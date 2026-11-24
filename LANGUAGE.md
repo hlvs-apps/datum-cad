@@ -890,7 +890,7 @@ fn main() {
     plate.material = aluminium_6061;
     let clip = clip_part();
     clip.process = fdm { infill: 1.0 };  // solid clip; other settings inherited
-    clip.material = petg;
+    clip.material = pla;
     emit plate;
     emit clip;
 }
@@ -1541,7 +1541,7 @@ fn beam() -> Solid {
 fn main() {
     process fdm { infill: 1.0 };
     let b = beam();
-    b.material = petg;        // REQUIRED: FEM never assumes a material (E0804)
+    b.material = pla;        // REQUIRED: FEM never assumes a material (E0804)
     emit b;
 }
 ```
@@ -1563,7 +1563,7 @@ fn main() {
   are fine). At least one fixture is required (`E0801`). A force region overlapping a fixture is
   `E0808`; a piece of the part with no fixture is `E0809`.
 - **The part** is ONE solid (an `assembly(...)` is `E0800`: give each member its own case). Its
-  **material is required** — `part.material = petg;` on the part or an enclosing assembly
+  **material is required** — `part.material = pla;` on the part or an enclosing assembly
   (`E0804`) — and so is its **process** — `process fdm;` in `fn main` or `part.process = fdm;`
   (`E0812`): FEM assumes neither. An `fdm` part's print model is its resolved `fdm { … }`
   settings (perimeters × line width of solid shell, the rest infill of stiffness `E · infill^k`);
@@ -1609,8 +1609,8 @@ process; `joint(...)` joins the parts they are fused into.
 
 | Builder | Signature | Returns |
 |---|---|---|
-| `ball_joint(d, tilt, twist, style [, material [, hold]])` | `(Length, Angle, Angle, style[, Material[, Force]])` | `Joint` |
-| `hinge_joint(d, width, lo, hi, style [, material [, hold]])` | `(Length, Length, Angle, Angle, style[, Material[, Force]])` | `Joint` |
+| `ball_joint(d, tilt, twist, style [, material [, hold [, max_insert]]])` | `(Length, Angle, Angle, style[, Material[, Force[, Force]]])` | `Joint` |
+| `hinge_joint(d, width, lo, hi, style [, material [, hold [, max_insert]]])` | `(Length, Length, Angle, Angle, style[, Material[, Force[, Force]]])` | `Joint` |
 
 - `d` — the ball / pin diameter; `width` — the hinge barrel length.
 - **Operating range.** A ball's neck tilts up to `tilt` (`[0°, 90°)`) from the socket axis in
@@ -1623,8 +1623,17 @@ process; `joint(...)` joins the parts they are fused into.
   rectangular jaws in a hinge clip), assembled once; `snap_repeated` — the same, sized for
   repeated assembly. Anything else is `E0721`.
 - `material` (snap only) — size the fingers for this filament instead of the most demanding
-  one; `hold` (snap only) — the required pull-out force (default `0.5N`). A keyed joint takes
-  neither (`E0720`).
+  one; `hold` (snap only) — the required pull-out force (default `0.5N`, which is NOT derived
+  from any load — the proof table says so; set it from the real load); `max_insert` (snap only)
+  — the largest force the joint may need to press together by hand (default `50N`). A keyed
+  joint takes none of them (`E0720`). `d` ≤ 500 mm, forces ≤ 10 kN (`E0720`); sizing is a
+  bounded, fuel-metered search (`E0300` if the budget runs out).
+- **Snap sizing** keeps margins: worst-case finger strain ≤ 0.8 × the permissible strain and
+  proven pull-out ≥ 1.25 × `hold`. The finger model is a constant-section cantilever loaded at
+  the hook edge, which sits inside the finger's centreline — its axial load's moment and
+  friction (μ ≤ 0.6 on insertion; none credited on pull-out) are included. With the defaults a
+  snap ball needs `d ≥ 10mm`, a snap hinge `d ≥ 10mm` and `width ≥ 10mm` (else `E0722` with the
+  limiting numbers); expect long fingers (≈ 3–4 × `d`).
 - **Fits come from the process** (`process fdm { … }`, read when the builder runs): cavity /
   bore = `d + 2 × running_clearance`; gaps inside one part (finger slits, finger-to-seat) ≥
   `print_in_place_clearance`; the opening is `d − 2 × tolerance − margin` (tolerance = the
@@ -1652,13 +1661,13 @@ translations and leaves the rotations INTENTIONALLY free; a `Hinge` leaves only 
 ```datum
 fn main() {
     process fdm;
-    let j = ball_joint(10mm, 20deg, 360deg, snap);
+    let j = ball_joint(10mm, 20deg, 360deg, snap, pla);
     let sock = move(j.socket, 10mm, 0mm, 4mm + j.receiver_bottom);   // socket on the cup's bar
     let cup = fuse(move(box(20mm, 12mm, 4mm), 0mm, -6mm, 0mm), sock);
-    cup.material = petg;                                              // snap fingers need one
+    cup.material = pla;                                              // snap fingers need one
     let ball = move(j.ball, 10mm, 0mm, 4mm + j.receiver_bottom);      // ball hangs into it
     let hanger = fuse(move(box(20mm, 12mm, 3mm), 0mm, -6mm, 4mm + j.receiver_bottom + j.mover_top), ball);
-    hanger.material = petg;
+    hanger.material = pla;
     joint(sock, ball);
     emit assembly(cup, hanger);
 }

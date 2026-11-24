@@ -43,17 +43,17 @@ fn pair(joint: &str, cut_open: bool) -> String {
             let j = {joint};
             let sock = move(j.socket, 10mm, 0mm, 4mm + j.receiver_bottom);
             let cup = {cup};
-            cup.material = petg;
+            cup.material = pla;
             let ball = move(j.ball, 10mm, 0mm, 4mm + j.receiver_bottom);
             let hanger = fuse(move(box(20mm, 12mm, 3mm), 0mm, -6mm, 4mm + j.receiver_bottom + j.mover_top), ball);
-            hanger.material = petg;
+            hanger.material = pla;
             joint(sock, ball);
             emit assembly(cup, hanger);
         }}"
     )
 }
 
-const SNAP: &str = "ball_joint(10mm, 20deg, 360deg, snap)";
+const SNAP: &str = "ball_joint(10mm, 20deg, 360deg, snap, pla)";
 const KEYED: &str = "ball_joint(10mm, 20deg, 30deg, keyed)";
 
 fn write(dir: &Path, name: &str, src: &str) -> String {

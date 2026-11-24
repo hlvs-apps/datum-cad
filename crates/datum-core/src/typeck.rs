@@ -2310,16 +2310,16 @@ impl Checker {
             (&[Type::length(), Type::length(), Type::angle(), Type::angle()], 4)
         };
         let usage = if name == "ball_joint" {
-            "ball_joint(diameter, tilt, twist, style [, material [, hold]])"
+            "ball_joint(diameter, tilt, twist, style [, material [, hold [, max_insert]]])"
         } else {
-            "hinge_joint(diameter, width, lo, hi, style [, material [, hold]])"
+            "hinge_joint(diameter, width, lo, hi, style [, material [, hold [, max_insert]]])"
         };
         if args.iter().any(|a| a.is_named()) {
             self.error_code(format!("`{name}` takes positional arguments only: {usage}"), span, "E0720");
         }
-        if args.len() < style_at + 1 || args.len() > style_at + 3 {
+        if args.len() < style_at + 1 || args.len() > style_at + 4 {
             self.error_code(
-                format!("`{name}` takes {} to {} arguments: {usage}", style_at + 1, style_at + 3, ),
+                format!("`{name}` takes {} to {} arguments: {usage}", style_at + 1, style_at + 4),
                 span,
                 "E0720",
             );

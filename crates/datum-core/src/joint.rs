@@ -102,9 +102,26 @@ pub const NECK_MAX_FRACTION: f64 = 0.6;
 /// deflection); fewer are stiffer. A layout rule, not a fit.
 pub const FINGER_ARC_MM: f64 = 3.0;
 
-/// The friction coefficient bound for the insertion-force UPPER bound (printed
-/// PLA/PETG/ABS on themselves: 0.3–0.5) [estimated].
-pub const MU_MAX: f64 = 0.5;
+/// The largest ball / pin diameter a joint builder sizes (mm): printed joints, with
+/// room to spare. Beyond it is `E0720` (the sizing searches are bounded by it).
+pub const MAX_JOINT_SIZE_MM: f64 = 500.0;
+
+/// The largest hold / insertion force a joint builder accepts (N).
+pub const MAX_JOINT_FORCE_N: f64 = 10_000.0;
+
+/// Sizing margins (OV4 review): the builder sizes snap fingers so the worst-case strain
+/// is at most this fraction of the permissible strain …
+pub const SIZING_STRAIN_MARGIN: f64 = 0.8;
+
+/// … and the proven pull-out force at least this multiple of the required hold, so a
+/// small model error cannot flip the proof at the design settings.
+pub const SIZING_HOLD_MARGIN: f64 = 1.25;
+
+/// The friction coefficient bound for the insertion UPPER bounds (force and root
+/// strain): printed PLA/PETG/ABS on themselves are typically 0.3–0.5; Bayer's snap-fit
+/// guide tabulates up to ~0.6 for like-on-like engineering polymers — 0.6 is taken as
+/// the conservative bound [estimated]. Pull-out LOWER bounds use no friction at all.
+pub const MU_MAX: f64 = 0.6;
 
 /// The lead-in angle of a snap hook (45° chamfer on the hook's top inner edge).
 pub const LEAD_ANGLE_DEG: f64 = 45.0;
@@ -308,6 +325,12 @@ pub struct JointSpec {
     pub range: JointRange,
     /// The required pull-out force of a snap joint (N).
     pub hold: f64,
+    /// Whether `hold` was given (else it is the default [`DEFAULT_HOLD_N`], not derived
+    /// from any load — the proof table and `W0722` say so).
+    pub hold_set: bool,
+    /// The largest hand insertion force a snap joint may need (N; default
+    /// [`MAX_INSERTION_FORCE_N`], overridable per joint).
+    pub max_insert: f64,
     /// The material a snap joint was sized for (`None` = the most demanding FDM
     /// filament, so any filament passes the strain proof at the sizing tolerances).
     pub sized_for: Option<&'static Material>,
@@ -446,6 +469,8 @@ pub struct JointRequest {
     pub material: Option<&'static Material>,
     /// The required pull-out force (N, snap only; default [`DEFAULT_HOLD_N`]).
     pub hold: Option<f64>,
+    /// The largest hand insertion force (N, snap only; default [`MAX_INSERTION_FORCE_N`]).
+    pub max_insert: Option<f64>,
 }
 
 impl JointRequest {
@@ -480,16 +505,20 @@ fn infeasible(message: String) -> JointBuildError {
 
 /// Validate the request's arguments (E0720).
 pub fn validate_request(r: &JointRequest) -> Result<(), JointBuildError> {
-    if !(r.d.is_finite() && r.d > 0.0) {
+    if !(r.d.is_finite() && r.d > 0.0 && r.d <= MAX_JOINT_SIZE_MM) {
         return Err(bad_arg(format!(
-            "the {} diameter must be positive, found {}mm",
+            "the {} diameter must be in (0mm, {}mm] (a printed joint), found {}mm",
             r.kind.name(),
+            num(MAX_JOINT_SIZE_MM),
             num(r.d)
         )));
     }
-    if r.kind == JointKind::Hinge && !(r.width.is_finite() && r.width > 0.0) {
+    if r.kind == JointKind::Hinge
+        && !(r.width.is_finite() && r.width > 0.0 && r.width <= 4.0 * MAX_JOINT_SIZE_MM)
+    {
         return Err(bad_arg(format!(
-            "the hinge width (barrel length) must be positive, found {}mm",
+            "the hinge width (barrel length) must be in (0mm, {}mm], found {}mm",
+            num(4.0 * MAX_JOINT_SIZE_MM),
             num(r.width)
         )));
     }
@@ -525,7 +554,9 @@ pub fn validate_request(r: &JointRequest) -> Result<(), JointBuildError> {
             }
         }
     }
-    if r.style == JointStyle::Keyed && (r.material.is_some() || r.hold.is_some()) {
+    if r.style == JointStyle::Keyed
+        && (r.material.is_some() || r.hold.is_some() || r.max_insert.is_some())
+    {
         return Err(bad_arg(
             "a keyed joint is sized by geometry alone; the material / hold-force arguments \
              apply to `snap` joints — drop them"
@@ -541,10 +572,20 @@ pub fn validate_request(r: &JointRequest) -> Result<(), JointBuildError> {
         }
     }
     if let Some(h) = r.hold {
-        if !(h.is_finite() && h > 0.0) {
+        if !(h.is_finite() && h > 0.0 && h <= MAX_JOINT_FORCE_N) {
             return Err(bad_arg(format!(
-                "the required hold (pull-out) force must be positive, found {}N",
+                "the required hold (pull-out) force must be in (0N, {}N], found {}N",
+                num(MAX_JOINT_FORCE_N),
                 num(h)
+            )));
+        }
+    }
+    if let Some(f) = r.max_insert {
+        if !(f.is_finite() && f > 0.0 && f <= MAX_JOINT_FORCE_N) {
+            return Err(bad_arg(format!(
+                "the largest insertion force must be in (0N, {}N], found {}N",
+                num(MAX_JOINT_FORCE_N),
+                num(f)
             )));
         }
     }
@@ -562,7 +603,11 @@ fn neck_for_tilt(half: f64, z_top: f64, tilt: f64, tol: f64, rc: f64) -> f64 {
 /// SIZE a joint from the request and the design-level settings: every dimension of
 /// both features. `E0722` when no printable geometry satisfies the request (with the
 /// limiting value and the fix).
-pub fn size_joint(r: &JointRequest, s: &FdmSettings) -> Result<JointDims, JointBuildError> {
+pub fn size_joint(
+    r: &JointRequest,
+    s: &FdmSettings,
+    fuel: &mut u64,
+) -> Result<JointDims, JointBuildError> {
     validate_request(r)?;
     let rc = s.running_clearance.value;
     let gpi = s.print_in_place_clearance.value;
@@ -640,9 +685,13 @@ pub fn size_joint(r: &JointRequest, s: &FdmSettings) -> Result<JointDims, JointB
                 let wf = slot - 2.0 * tol - 2.0 * rc;
                 wf > 2.0 * lw && flatted_width_at(d - tol, wf - tol, g) >= slot + tol + m - 1e-9
             };
+            // A bounded scan (at most SLOT_STEPS candidates, each charged to fuel).
+            let lo_slot = 2.0 * lw;
+            let step = ((opening - lo_slot) / SLOT_STEPS as f64).max(0.01);
             let mut slot = opening;
-            while slot > 2.0 * lw && !feasible(slot) {
-                slot -= 0.01;
+            while slot > lo_slot && !feasible(slot) {
+                spend(fuel)?;
+                slot -= step;
             }
             if !feasible(slot) {
                 let what = match r.range {
@@ -729,7 +778,7 @@ pub fn size_joint(r: &JointRequest, s: &FdmSettings) -> Result<JointDims, JointB
                 slit,
                 ..dims
             };
-            let (t_f, len, eps) = size_fingers(r, s, &probe, JointKind::Ball)?;
+            let (t_f, len, eps) = size_fingers(r, s, &probe, JointKind::Ball, fuel)?;
             let r_o = r_i + t_f;
             let half_angle = std::f64::consts::PI / n as f64 - (slit / 2.0) / r_o;
             // The cup (rigid seat) needs its floor: the fingers root below it.
@@ -813,10 +862,11 @@ pub fn size_joint(r: &JointRequest, s: &FdmSettings) -> Result<JointDims, JointB
             let probe = JointDims {
                 fingers: 2,
                 finger_b: r.width,
+                finger_ri: y_ji,
                 hook_z,
                 ..dims
             };
-            let (t_j, len, eps) = size_fingers(r, s, &probe, JointKind::Hinge)?;
+            let (t_j, len, eps) = size_fingers(r, s, &probe, JointKind::Hinge, fuel)?;
             let cradle_floor = -(rcav + sd);
             let root = (hook_z - len).min(cradle_floor);
             let z_cradle =
@@ -836,6 +886,7 @@ pub fn size_joint(r: &JointRequest, s: &FdmSettings) -> Result<JointDims, JointB
             dims.finger_t = t_j;
             dims.finger_len = hook_z - root;
             dims.finger_b = r.width;
+            dims.finger_ri = y_ji;
             dims.finger_root = root;
             dims.slit = gpi;
             dims.sized_strain = eps;
@@ -864,6 +915,7 @@ fn size_fingers(
     s: &FdmSettings,
     probe: &JointDims,
     kind: JointKind,
+    fuel: &mut u64,
 ) -> Result<(f64, f64, f64), JointBuildError> {
     let tol = size_tolerance(s);
     let sd = shell(s);
@@ -885,20 +937,27 @@ fn size_fingers(
         dm.finger_len = len;
         snap_numbers_with(&dm, kind, tol, tol, e)
     };
+    let max_insert = r.max_insert.unwrap_or(MAX_INSERTION_FORCE_N);
+    // Size WITH MARGINS (strain ≤ 0.8 × permissible, pull-out ≥ 1.25 × hold).
+    let eps_s = SIZING_STRAIN_MARGIN * eps;
+    let hold_s = SIZING_HOLD_MARGIN * hold;
+    let fits = |f: &FingerNumbers| f.strain.is_finite() && f.strain <= eps_s;
     let l_cap = 4.0 * r.d + 10.0;
     let t_cap = 4.0 * sd;
     let mut len = 2.0 * sd + tol;
     let mut best_force = 0.0_f64;
+    // Geometric steps (3 %): a bounded number of candidates whatever the size.
     while len <= l_cap {
+        spend(fuel)?;
         // The thickest wall (≥ the shell depth) whose worst-case strain fits…
-        if numbers(sd, len).strain <= eps {
+        if fits(&numbers(sd, len)) {
             let (mut lo, mut hi) = (sd, t_cap);
-            if numbers(hi, len).strain <= eps {
+            if fits(&numbers(hi, len)) {
                 lo = hi;
             } else {
                 for _ in 0..40 {
                     let mid = (lo + hi) / 2.0;
-                    if numbers(mid, len).strain <= eps {
+                    if fits(&numbers(mid, len)) {
                         lo = mid;
                     } else {
                         hi = mid;
@@ -907,14 +966,14 @@ fn size_fingers(
             }
             let t_max = lo;
             best_force = best_force.max(numbers(t_max, len).pullout);
-            if numbers(t_max, len).pullout >= hold {
+            if numbers(t_max, len).pullout >= hold_s {
                 // …then the THINNEST wall that still holds (least insertion force),
                 // rounded up to 0.01 mm.
                 let (mut a, mut b) = (sd, t_max);
-                if numbers(a, len).pullout < hold {
+                if numbers(a, len).pullout < hold_s {
                     for _ in 0..40 {
                         let mid = (a + b) / 2.0;
-                        if numbers(mid, len).pullout >= hold {
+                        if numbers(mid, len).pullout >= hold_s {
                             b = mid;
                         } else {
                             a = mid;
@@ -925,12 +984,12 @@ fn size_fingers(
                 }
                 let t = ((b * 100.0).ceil() / 100.0).max(sd);
                 let f = numbers(t, len);
-                if f.strain <= eps && f.pullout >= hold && f.insertion <= MAX_INSERTION_FORCE_N {
+                if fits(&f) && f.pullout >= hold_s && f.insertion <= max_insert {
                     return Ok((t, len, eps));
                 }
             }
         }
-        len += 0.25;
+        len *= 1.03;
     }
     Err(infeasible(format!(
         "a Ø{}mm snap {} cannot stay within the {} permissible snap strain, hold {}N and \
@@ -941,7 +1000,7 @@ fn size_fingers(
         kind.name(),
         pct(eps),
         num(hold),
-        num(MAX_INSERTION_FORCE_N),
+        num(max_insert),
         num(best_force),
         num(l_cap),
         if kind == JointKind::Ball {
@@ -950,6 +1009,21 @@ fn size_fingers(
             "pin"
         }
     )))
+}
+
+/// The candidate count of the keyed slot search.
+const SLOT_STEPS: usize = 400;
+
+/// Charge one sizing step to the evaluation budget (`E0300` when it runs out).
+fn spend(fuel: &mut u64) -> Result<(), JointBuildError> {
+    if *fuel == 0 {
+        return Err(JointBuildError {
+            code: "E0300",
+            message: "evaluation budget exceeded while sizing a joint".into(),
+        });
+    }
+    *fuel -= 1;
+    Ok(())
 }
 
 /// The E0722 message when a ball's tilt leaves no printable neck: the largest tilt
@@ -1869,7 +1943,7 @@ pub fn prove_analytic(spec: &JointSpec, site: &JointSite) -> AnalyticProof {
                          the recoverable snap strain and the forces depend on it",
                         spec.kind.name()
                     ),
-                    format!("give it a material: `{rname}.material = petg;` (or pla / abs)"),
+                    format!("give it a material: `{rname}.material = pla;` (or pla / abs)"),
                 ));
                 return p;
             };
@@ -2239,9 +2313,9 @@ pub fn snap_numbers(
     })
 }
 
-/// The worst-case section `(I, c_max)` of a finger: thick / wide (`upper`, for strain
+/// The worst-case section `(I, c_max, A)` of a finger: thick / wide (`upper`, for strain
 /// and insertion force) or thin / narrow (lower, for the pull-out lower bound).
-fn section_worst(dm: &JointDims, kind: JointKind, tr: f64, upper: bool) -> (f64, f64) {
+fn section_worst(dm: &JointDims, kind: JointKind, tr: f64, upper: bool) -> (f64, f64, f64) {
     let sign = if upper { 1.0 } else { -1.0 };
     let t = (dm.finger_t + sign * tr).max(1e-6);
     match kind {
@@ -2251,11 +2325,12 @@ fn section_worst(dm: &JointDims, kind: JointKind, tr: f64, upper: bool) -> (f64,
             // The slit takes the smallest angle at the outer radius (widest finger).
             let r_slit = if upper { ro } else { dm.finger_ri };
             let half = (std::f64::consts::PI / n_f - (dm.slit / 2.0) / r_slit).max(1e-6);
-            ring_segment(dm.finger_ri, ro, half)
+            let (i, c) = ring_segment(dm.finger_ri, ro, half);
+            (i, c, half * (ro * ro - dm.finger_ri * dm.finger_ri))
         }
         JointKind::Hinge => {
             let b = (dm.finger_b + sign * tr).max(1e-6);
-            (b * t.powi(3) / 12.0, t / 2.0)
+            (b * t.powi(3) / 12.0, t / 2.0, b * t)
         }
     }
 }
@@ -2274,36 +2349,70 @@ pub struct FingerNumbers {
 }
 
 /// The worst-case finger numbers of a snap joint for the size tolerances `tm`
-/// (feature) / `tr` (receiver) and Young's modulus `e` (MPa):
+/// (feature) / `tr` (receiver) and Young's modulus `e` (MPa). A constant-section
+/// cantilever (the validated ring-segment / rectangular sections) with, at its tip, the
+/// RADIAL contact force `P` and the AXIAL force `F = k·P` acting at the hook edge, which
+/// sits `e` inside the finger's centreline — so the tip also carries the moment `F·e`
+/// (review: the hook load is off-centre). With `δ = P L³/3EI ∓ F e L²/2EI`:
 ///
-///  - Strain: `3·δ·c / L²` (a constant-section cantilever with a tip deflection `δ`,
-///    exact for the ring-segment and rectangular sections used), with the feature at
-///    +tol, the opening at −tol, the finger thick (+tol) and short (−tol).
-///  - Insertion (upper bound): `N · P · (μ + tan α) / (1 − μ tan α)` with the tip force
-///    `P = 3·E·I·δ / L³` of the stiff finger, the 45° lead-in and `μ ≤` [`MU_MAX`].
-///  - Pull-out (lower bound): the feature (at −tol) bears on the hook's lower edge
-///    (opening at +tol); as it rises the finger deflects by `δ(z) = √(R² − z²) − r_o`
-///    and the axial force is `N · k · δ · z / √(R² − z²)` (frictionless — friction only
-///    adds), with the secant stiffness `k = 3 · SECANT_FACTOR · E · I / L³` of a thin
-///    (−tol), long (+tol) finger. The PEAK over the pull is bounded below by its
-///    largest sample.
-pub fn snap_numbers_with(
-    dm: &JointDims,
-    kind: JointKind,
-    tm: f64,
-    tr: f64,
-    e: f64,
-) -> FingerNumbers {
+///  - INSERTION (upper bounds; the feature at +tol, the opening at −tol, the finger thick
+///    and short): `k = (μ + tan α)/(1 − μ tan α)` with `μ ≤` [`MU_MAX`] and the steepest
+///    contact `tan α = √(R² − r_o²)/r_o` (the feature first meets the hook's inner edge —
+///    the builder keeps `r_o > R/√2`, so never the lead-in face); the moment CLOSES the finger, so `P = 3EIδ / (L³ (1 − 1.5 k e/L))`; the
+///    root strain is the bending `M c/EI` with `M = P L − F e`, i.e.
+///    `3δc/L² · (1 − k e/L)/(1 − 1.5 k e/L)`, PLUS the axial strain `F / E A`. The force
+///    is `N · F`.
+///  - PULL-OUT (lower bound; the feature at −tol, the opening at +tol, the finger thin
+///    and long, the secant modulus): the feature bears on the hook's lower edge; as it
+///    rises the finger deflects by `δ(z) = √(R² − z²) − r_o` with `tan α' = z/√(R² − z²)`;
+///    frictionless (friction only adds) `k = tan α'`; the moment OPENS the finger, so
+///    `P = 3EIδ / (L³ (1 + 1.5 k e/L))`. A sphere bears on all the hooks alike at
+///    EVERY tilt (rotation-invariant), so all `N` fingers count for an axial pull at any
+///    reachable pose; prying the neck past its physical stop is a different load case
+///    (reported, not claimed). The peak over the pull is bounded below by its largest
+///    sample.
+///
+/// A geometry outside the model (`1.5 k e/L ≥ 0.9`) yields a non-finite strain — the
+/// proof reads it INDETERMINATE, never a number.
+pub fn snap_numbers_with(dm: &JointDims, kind: JointKind, tm: f64, tr: f64, e: f64) -> FingerNumbers {
     let n = dm.fingers as f64;
     let delta = ((dm.d + tm) - (dm.opening - tr)) / 2.0;
-    let (i_max, c_max) = section_worst(dm, kind, tr, true);
-    let (i_min, _) = section_worst(dm, kind, tr, false);
+    let (i_max, c_max, a_max) = section_worst(dm, kind, tr, true);
+    let (i_min, _, _) = section_worst(dm, kind, tr, false);
     let l_min = (dm.finger_len - tr).max(1e-6);
     let l_max = dm.finger_len + tr;
-    let strain = 3.0 * delta * c_max / (l_min * l_min);
-    let p_max = 3.0 * e * i_max * delta / l_min.powi(3);
-    let lead = LEAD_ANGLE_DEG.to_radians().tan();
-    let insertion = n * p_max * (MU_MAX + lead) / (1.0 - MU_MAX * lead);
+    // The hook edge's offset inside the finger centreline (largest: thick finger, small
+    // opening).
+    let ecc = ((dm.finger_ri + (dm.finger_t + tr) / 2.0) - (dm.opening - tr) / 2.0).max(0.0);
+    // The steepest contact while the feature presses in: the builder keeps the hook
+    // opening wider than `R/√2`, so the feature never lands on the 45° lead-in face —
+    // it first meets the hook's inner edge, at `tan α = √(R² − r_o²)/r_o` (large feature,
+    // small opening), and the angle only falls as it goes deeper.
+    let (rmax, romin) = ((dm.d + tm) / 2.0, ((dm.opening - tr) / 2.0).max(1e-6));
+    let tan_first = if romin > rmax / std::f64::consts::SQRT_2 {
+        (rmax * rmax - romin * romin).max(0.0).sqrt() / romin
+    } else {
+        LEAD_ANGLE_DEG.to_radians().tan().max((rmax * rmax - romin * romin).max(0.0).sqrt() / romin)
+    };
+    if MU_MAX * tan_first >= 1.0 {
+        return FingerNumbers {
+            deflection: delta,
+            strain: f64::NAN,
+            insertion: f64::NAN,
+            pullout: 0.0,
+        };
+    }
+    let k_ins = (MU_MAX + tan_first) / (1.0 - MU_MAX * tan_first);
+    let closing = 1.5 * k_ins * ecc / l_min;
+    let (strain, insertion) = if closing >= 0.9 {
+        (f64::NAN, f64::NAN)
+    } else {
+        let p = 3.0 * e * i_max * delta / (l_min.powi(3) * (1.0 - closing));
+        let bend = 3.0 * delta * c_max / (l_min * l_min) * (1.0 - k_ins * ecc / l_min)
+            / (1.0 - closing);
+        let axial = k_ins * p / (e * a_max);
+        (bend + axial, n * k_ins * p)
+    };
     let r = (dm.d - tm) / 2.0;
     let ro = (dm.opening + tr) / 2.0;
     let k_min = 3.0 * e * SECANT_FACTOR * i_min / l_max.powi(3);
@@ -2317,7 +2426,9 @@ pub fn snap_numbers_with(
             if def <= 0.0 {
                 continue;
             }
-            pullout = pullout.max(n * k_min * def * z / rc);
+            let tan_a = z / rc;
+            let opening = 1.0 + 1.5 * tan_a * ecc / l_max;
+            pullout = pullout.max(n * k_min * def * tan_a / opening);
         }
     }
     FingerNumbers {
@@ -2325,6 +2436,15 @@ pub fn snap_numbers_with(
         strain,
         insertion,
         pullout,
+    }
+}
+
+/// The note after a hold figure: whether it was set or is the bare default.
+pub fn hold_note(spec: &JointSpec) -> &'static str {
+    if spec.hold_set {
+        ""
+    } else {
+        " (default, not derived from loads)"
     }
 }
 
@@ -2367,7 +2487,14 @@ fn prove_snap(
         JointKind::Ball => "ring-segment fingers",
         JointKind::Hinge => "rectangular jaws",
     };
-    let assembleable = if sn.strain > sn.permissible * (1.0 + 1e-9) {
+    let assembleable = if !(sn.strain.is_finite() && sn.insertion_force.is_finite()) {
+        ProofLine::indeterminate(
+            "the hook edge sits too far inside the fingers for the validated cantilever model \
+             (the axial load's moment dominates)"
+                .to_string(),
+            "use a larger joint (longer fingers)".to_string(),
+        )
+    } else if sn.strain > sn.permissible * (1.0 + 1e-9) {
         let fix = if across {
             format!(
                 "print `{rname}` with the joint axis in the layer plane (the fingers then bend \
@@ -2400,15 +2527,15 @@ fn prove_snap(
             ),
             fix,
         )
-    } else if sn.insertion_force > MAX_INSERTION_FORCE_N {
+    } else if sn.insertion_force > spec.max_insert {
         ProofLine::fail(
             "E0729",
-            Some(MAX_INSERTION_FORCE_N - sn.insertion_force),
+            Some(spec.max_insert - sn.insertion_force),
             format!(
                 "NOT ASSEMBLEABLE by hand: pressing the joint together needs up to {}N (worst \
                  case), more than {}N",
                 num(sn.insertion_force),
-                num(MAX_INSERTION_FORCE_N)
+                num(spec.max_insert)
             ),
             "use a softer material, a larger joint (longer, more flexible fingers), or `keyed`"
                 .to_string(),
@@ -2424,7 +2551,7 @@ fn prove_snap(
                 pct(sn.permissible),
                 mat.ident,
                 num(sn.insertion_force),
-                num(MAX_INSERTION_FORCE_N)
+                num(spec.max_insert)
             ),
         )
     };
@@ -2453,12 +2580,13 @@ fn prove_snap(
                 Some(sn.pullout_force - spec.hold),
                 format!(
                     "NOT RETAINED firmly enough: pulling the joint apart needs only ≥ {}N (proven \
-                 lower bound), less than the required {}N",
+                 lower bound), less than the required {}N{}",
                     num(sn.pullout_force),
-                    num(spec.hold)
+                    num(spec.hold),
+                    hold_note(spec)
                 ),
                 "use a larger joint, a stiffer material, or a lower required hold force (the \
-             builder's last argument)"
+             builder's `hold` argument)"
                     .to_string(),
             )
         } else {
@@ -2466,11 +2594,12 @@ fn prove_snap(
                 Some(overlap - t.m),
                 format!(
                 "overhang {}mm ≥ {}mm needed at every pose (rotation-invariant); pull-out ≥ {}N \
-                 ≥ {}N required",
+                 (proven lower bound) ≥ {}N required{}",
                 num(overlap),
                 num(t.m),
                 num(sn.pullout_force),
-                num(spec.hold)
+                num(spec.hold),
+                hold_note(spec)
             ),
             )
         };
@@ -4182,8 +4311,8 @@ mod tests {
             (
                 ball_src(
                     "process fdm;",
-                    "10mm, 25deg, 360deg, snap",
-                    "a.material = petg;",
+                    "10mm, 25deg, 360deg, snap, pla",
+                    "a.material = pla;",
                 ),
                 false,
             ),
@@ -4194,7 +4323,7 @@ mod tests {
             (
                 hinge_src(
                     "process fdm;",
-                    "5mm, 12mm, -90deg, 90deg, snap",
+                    "10mm, 12mm, -90deg, 90deg, snap, pla",
                     "a.material = pla;",
                 ),
                 false,
@@ -4367,45 +4496,43 @@ mod tests {
         // A snap joint is unconditional: no W0720.
         let r = compile(&ball_src(
             "process fdm;",
-            "10mm, 20deg, 360deg, snap",
-            "a.material = petg;",
+            "10mm, 20deg, 360deg, snap, pla",
+            "a.material = pla;",
         ));
         assert!(!codes(&r).contains(&"W0720".to_string()));
     }
 
     #[test]
     fn snap_over_strain_and_missing_material_are_e_codes() {
-        // The socket printed much less accurately: the fingers must bend further.
-        let src = ball_src(
+        // Fingers half as long as sized: four times the bending strain → E0728.
+        let (_, d) = proof_of(&ball_src(
             "process fdm;",
-            "10mm, 20deg, 360deg, snap",
-            "a.material = petg; a.process = fdm { xy_tolerance: 0.3mm };",
-        );
-        let r = compile(&src);
+            "10mm, 20deg, 360deg, snap, pla",
+            "a.material = pla;",
+        ));
+        let graph = crate::assembly::build_graph(&d);
+        let site = &joint_sites(&d, &graph)[0];
+        let mut spec = d.joints[0].clone();
+        spec.dims.finger_len /= 2.0;
+        let p = prove_analytic(&spec, site);
+        assert_eq!(p.assembleable.code, "E0728", "{:#?}", p.assembleable);
         assert!(
-            codes(&r).contains(&"E0728".to_string()),
-            "{:?}",
-            r.diagnostics
+            p.assembleable.detail.contains("permissible") && p.assembleable.detail.contains("pla"),
+            "{}",
+            p.assembleable.detail
         );
-        let m = &r
-            .diagnostics
-            .iter()
-            .find(|d| d.code.as_deref() == Some("E0728"))
-            .unwrap()
-            .message;
-        assert!(m.contains("permissible") && m.contains("petg"), "{m}");
         // No material on the socket part: E0726 with the fix.
-        let r = compile(&ball_src("process fdm;", "10mm, 20deg, 360deg, snap", ""));
+        let r = compile(&ball_src("process fdm;", "10mm, 20deg, 360deg, snap, pla", ""));
         let d = r
             .diagnostics
             .iter()
             .find(|d| d.code.as_deref() == Some("E0726"))
             .expect("E0726");
-        assert!(d.message.contains("a.material = petg;"), "{}", d.message);
+        assert!(d.message.contains("a.material = pla;"), "{}", d.message);
         // A metal has no permissible snap strain: indeterminate, never a pass.
         let r = compile(&ball_src(
             "",
-            "10mm, 20deg, 360deg, snap",
+            "10mm, 20deg, 360deg, snap, pla",
             "a.process = fdm; b.process = fdm; a.material = aluminium_6061;",
         ));
         let c = codes(&r);
@@ -4515,11 +4642,69 @@ mod tests {
     }
 
     #[test]
+    fn absurd_sizes_are_rejected_fast_and_sizing_is_fuel_metered() {
+        // Review 3: these used to spin for a minute outside the fuel budget.
+        let t = std::time::Instant::now();
+        for body in [
+            "process fdm; let j = ball_joint(1000000000000000mm, 45deg, 60deg, keyed); emit j.socket;",
+            "process fdm; let j = ball_joint(1000000mm, 20deg, 360deg, snap, petg, 1000000000000N); emit j.socket;",
+            "process fdm; let j = ball_joint(10mm, 20deg, 360deg, snap, pla, 1000000000000N); emit j.socket;",
+        ] {
+            let r = compile(&format!("fn main() {{ {body} }}"));
+            assert!(codes(&r).contains(&"E0720".to_string()), "{body}: {:?}", r.diagnostics);
+        }
+        // The largest allowed size still finishes quickly (bounded search).
+        let r = compile(
+            "fn main() { process fdm; let j = ball_joint(500mm, 20deg, 360deg, snap, pla, 10000N); emit j.socket; }",
+        );
+        assert!(!r.diagnostics.is_empty() || r.accepted());
+        assert!(t.elapsed().as_secs() < 20, "sizing took {:?}", t.elapsed());
+        // Every sizing step is charged: a tiny budget is E0300, never a hang.
+        let req = JointRequest {
+            kind: JointKind::Ball,
+            d: 10.0,
+            width: 0.0,
+            range: JointRange::Ball { tilt: 0.3, twist: 3.2 },
+            style: JointStyle::Snap { repeated: false },
+            material: crate::material::material_by_ident("pla"),
+            hold: None,
+            max_insert: None,
+        };
+        let mut fuel = 3;
+        let e = size_joint(&req, &FdmSettings::defaults(), &mut fuel).unwrap_err();
+        assert_eq!(e.code, "E0300");
+    }
+
+    #[test]
+    fn the_hook_moment_and_friction_raise_the_insertion_strain_and_sizing_keeps_margins() {
+        let (p, d) = proof_of(&ball_src(
+            "process fdm;",
+            "10mm, 20deg, 360deg, snap, pla",
+            "a.material = pla;",
+        ));
+        assert_eq!(p.status(), Status::Pass, "{p:#?}");
+        let spec = &d.joints[0];
+        let tol = size_tolerance(&spec.sizing);
+        let e = crate::material::material_by_ident("pla").unwrap().mechanical.youngs_modulus.value;
+        let f = snap_numbers_with(&spec.dims, spec.kind, tol, tol, e);
+        // The plain cantilever strain 3δc/L² (no hook moment, no friction, no axial term).
+        let (_, c, _) = section_worst(&spec.dims, spec.kind, tol, true);
+        let l = spec.dims.finger_len - tol;
+        let plain = 3.0 * f.deflection * c / (l * l);
+        assert!(f.strain > plain * 1.01, "moment + friction must raise it: {} vs {plain}", f.strain);
+        // Sized WITH margins at the design settings.
+        let eps = design_strain(spec.style, spec.sized_for).unwrap();
+        assert!(f.strain <= SIZING_STRAIN_MARGIN * eps + 1e-12, "{} > 0.8 × {eps}", f.strain);
+        assert!(f.pullout >= SIZING_HOLD_MARGIN * spec.hold - 1e-12, "{} < 1.25 × {}", f.pullout, spec.hold);
+        assert!(f.insertion <= spec.max_insert);
+    }
+
+    #[test]
     fn the_joint_spec_is_deterministic() {
         let src = ball_src(
             "process fdm;",
-            "10mm, 25deg, 360deg, snap",
-            "a.material = petg;",
+            "10mm, 25deg, 360deg, snap, pla",
+            "a.material = pla;",
         );
         let a = format!("{:?}", compile(&src).design);
         let b = format!("{:?}", compile(&src).design);

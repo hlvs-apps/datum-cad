@@ -574,7 +574,7 @@ if cond { … } else { … }         // STATEMENT (no value); else optional
 for v in lo..hi { … }            // bounded range loop (lo..hi half-open, Count bounds)
 for v in list { … }              // list loop
 part.process = cnc_mill;         // assignment: part.process / part.material only
-part.material = petg;
+part.material = pla;
 require(pred);  connect(a, b);   // bare expression statement
 ```
 
@@ -986,7 +986,7 @@ MUST have a material (`E0804` otherwise). `datum check` validates it; `datum sim
 fn main() {
     process fdm { infill: 1.0 };
     let b = beam();
-    b.material = petg;
+    b.material = pla;
     emit b;
 }
 
@@ -1016,13 +1016,13 @@ show it assembles, cannot come apart in its range and moves freely. Place the fe
 ```datum
 fn main() {
     process fdm;
-    let j = ball_joint(10mm, 20deg, 360deg, snap);        // Ø10 ball, tilt ≤ 20°, any twist
+    let j = ball_joint(10mm, 20deg, 360deg, snap, pla);        // Ø10 ball, tilt ≤ 20°, any twist
     let sock = move(j.socket, 10mm, 0mm, 4mm + j.receiver_bottom);
     let cup = fuse(move(box(20mm, 12mm, 4mm), 0mm, -6mm, 0mm), sock);
-    cup.material = petg;                                  // the snap fingers' material
+    cup.material = pla;                                  // the snap fingers' material
     let ball = move(j.ball, 10mm, 0mm, 4mm + j.receiver_bottom);
     let hanger = fuse(move(box(20mm, 12mm, 3mm), 0mm, -6mm, 4mm + j.receiver_bottom + j.mover_top), ball);
-    hanger.material = petg;
+    hanger.material = pla;
     joint(sock, ball);
     emit assembly(cup, hanger);
 }
@@ -1212,7 +1212,7 @@ argument, `E0721` an unknown style (`keyed` / `snap` / `snap_repeated`), `E0722`
 geometry (the message names the largest feasible tilt / range / size), `E0723` bad `joint`
 operands (pass the PLACED features, fused into two emitted parts), `E0724` an unknown joint
 field; proofs (`check`): `E0725` no FDM process, `E0726` snap fingers without a material
-(`part.material = petg;`), `E0727` keyed not assembleable, `E0728` snap fingers over-strained,
+(`part.material = pla;`), `E0727` keyed not assembleable, `E0728` snap fingers over-strained,
 `E0729` snap too stiff to press in by hand, `E0730` not retained (names the pose and margin),
 `E0731` a keyed escape pose inside the range (use `snap`), `E0732` snap holds too weakly,
 `E0733` not free (binding / neck hits the opening); kernel (before any write): `E0734` the

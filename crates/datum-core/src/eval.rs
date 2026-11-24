@@ -4647,12 +4647,12 @@ impl<'a> Evaluator<'a> {
             JointKind::Hinge
         };
         let style_at = if kind == JointKind::Ball { 3 } else { 4 };
-        if exprs.len() < style_at + 1 || exprs.len() > style_at + 3 {
+        if exprs.len() < style_at + 1 || exprs.len() > style_at + 4 {
             self.fatal(
                 format!(
                     "`{name}` takes {} to {} arguments, found {}",
                     style_at + 1,
-                    style_at + 3,
+                    style_at + 4,
                     exprs.len()
                 ),
                 span,
@@ -4738,6 +4738,25 @@ impl<'a> Evaluator<'a> {
                 }
             },
         };
+        let max_insert = match exprs.get(style_at + 3) {
+            None => None,
+            Some(e) => match self.eval_expr(e, scope)? {
+                Value::Number(q) if q.dim == crate::units::Dimension::Force => Some(q.value),
+                other => {
+                    self.fatal(
+                        format!(
+                            "argument {} of `{name}` (the largest hand insertion force) must be a \
+                             force (`80N`), found {}",
+                            style_at + 4,
+                            other.kind_name()
+                        ),
+                        e.span(),
+                        "E0720",
+                    );
+                    return Err(Abort);
+                }
+            },
+        };
         let (d, width, range) = match kind {
             JointKind::Ball => (
                 nums[0],
@@ -4772,6 +4791,7 @@ impl<'a> Evaluator<'a> {
             style,
             material,
             hold,
+            max_insert,
         };
         // The DESIGN-level FDM settings (`process fdm { … }`, else the defaults): the
         // proofs re-check each part with its own resolved settings.
@@ -4780,7 +4800,12 @@ impl<'a> Evaluator<'a> {
             .default_manufacturing()
             .fdm
             .unwrap_or_else(crate::process::FdmSettings::defaults);
-        let dims = match crate::joint::size_joint(&request, &sizing) {
+        // Sizing is a bounded search; every step is charged to the evaluation budget, so
+        // a runaway is E0300 like any other.
+        let mut fuel = self.fuel;
+        let sized = crate::joint::size_joint(&request, &sizing, &mut fuel);
+        self.fuel = fuel;
+        let dims = match sized {
             Ok(d) => d,
             Err(e) => {
                 self.fatal(e.message, span, e.code);
@@ -4796,6 +4821,8 @@ impl<'a> Evaluator<'a> {
             style,
             range,
             hold: hold.unwrap_or(crate::joint::DEFAULT_HOLD_N),
+            hold_set: hold.is_some(),
+            max_insert: max_insert.unwrap_or(crate::joint::MAX_INSERTION_FORCE_N),
             sized_for: material,
             sizing,
             dims,

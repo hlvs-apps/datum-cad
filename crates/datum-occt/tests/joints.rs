@@ -29,10 +29,10 @@ fn pair(process: &str, joint: &str, cup_extra: &str, hanger_extra: &str) -> Stri
             let j = {joint};
             let sock = move(j.socket, 10mm, 0mm, 4mm + j.receiver_bottom);
             let cup = {cup};
-            cup.material = petg;
+            cup.material = pla;
             let ball = move(j.ball, 10mm, 0mm, 4mm + j.receiver_bottom);
             let hanger = {hanger};
-            hanger.material = petg;
+            hanger.material = pla;
             joint(sock, ball);
             emit assembly(cup, hanger);
         }}",
@@ -50,7 +50,7 @@ fn pair(process: &str, joint: &str, cup_extra: &str, hanger_extra: &str) -> Stri
     )
 }
 
-const SNAP: &str = "ball_joint(10mm, 20deg, 360deg, snap)";
+const SNAP: &str = "ball_joint(10mm, 20deg, 360deg, snap, pla)";
 const KEYED: &str = "ball_joint(10mm, 20deg, 30deg, keyed)";
 
 fn report(d: &datum_core::ir::Design) -> datum_core::joint::JointReport {
