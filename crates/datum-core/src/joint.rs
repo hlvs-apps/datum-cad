@@ -4962,6 +4962,7 @@ pub fn report_with(
     if design.joints.is_empty() || !design.connectors.iter().any(|c| c.kind.joint().is_some()) {
         return JointReport::default();
     }
+    let t_all = std::time::Instant::now();
     let graph = crate::assembly::build_graph(design);
     let solved = crate::assembly::solve(design, &graph);
     let analytic: Vec<(JointSite, AnalyticProof)> = joint_sites(design, &graph)
@@ -4973,6 +4974,7 @@ pub fn report_with(
         })
         .collect();
     let kernel = prove_kernel(design, &graph, &solved, &analytic, backend, options);
+    profile("joint report (analytic + kernel, all joints)", t_all);
     let mut rows = Vec::new();
     for ((site, a), k) in analytic.into_iter().zip(kernel) {
         let Some(spec) = design.joints.get(site.joint) else {
