@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w2__metal_snap_strain_is_e0706.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2405 bytes, sha256 3d1700537cc57d8870b176f6f6e02fa208faffaad3a0825745875a9b32a8e7b1
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0706] Error: material `mild_steel` tabulates no `snap_strain_single` (no permissible snap strain is published for it)
+   ╭─[ crates/datum-cli/tests/golden/negative/w2__metal_snap_strain_is_e0706.datum:1:35 ]
+   │
+ 1 │ fn main() { process fdm; emit box(mild_steel.snap_strain_single * 1mm, 1mm, 1mm); }
+   │                                   ──────────────┬──────────────  
+   │                                                 ╰──────────────── material `mild_steel` tabulates no `snap_strain_single` (no permissible snap strain is published for it)
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w2__metal_snap_strain_is_e0706.datum` rejected with 1 error
+----- end -----

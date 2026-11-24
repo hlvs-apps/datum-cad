@@ -1,0 +1,1 @@
+fn main() { process fdm; emit box(mild_steel.snap_strain_single * 1mm, 1mm, 1mm); }

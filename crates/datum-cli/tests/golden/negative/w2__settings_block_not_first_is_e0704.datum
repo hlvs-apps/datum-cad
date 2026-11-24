@@ -1,0 +1,1 @@
+fn main() { let p = box(1mm, 1mm, 1mm); process fdm { infill: 0.3 }; emit p; }

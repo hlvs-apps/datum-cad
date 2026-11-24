@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w2__negative_clearance_is_e0702.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2560 bytes, sha256 a57d6493a192b964e9eea1541391afb04d82862a78b077e6d0977f313101fe6c
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0702] Error: setting `running_clearance` of `fdm` must be >= 0mm, got -0.1mm
+   ╭─[ crates/datum-cli/tests/golden/negative/w2__negative_clearance_is_e0702.datum:1:91 ]
+   │
+ 1 │ fn main() { process fdm; let p = box(1mm, 1mm, 1mm); p.process = fdm { running_clearance: -0.1mm }; emit p; }
+   │                                                                                           ───┬──  
+   │                                                                                              ╰──── setting `running_clearance` of `fdm` must be >= 0mm, got -0.1mm
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w2__negative_clearance_is_e0702.datum` rejected with 1 error
+----- end -----

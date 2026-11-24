@@ -21,6 +21,8 @@
 //!     sources of one test; a source shared by several tests is kept once.
 //!   * `integration__<test>[__n]` — the same, from `crates/datum-core/tests/integration.rs`.
 //!   * `cli__<test>` — the same, from `crates/datum-cli/tests/cli_build.rs`.
+//!   * `w2__<case>` — negative cases written for the W2 process-settings / material
+//!     codes (`E0700`–`E0709`), one per code path.
 //!   * `units__<test>[__n]` — source-level mirrors of the negative `units.rs` tests
 //!     (those drive the `Quantity` API directly, so they have no source of their own),
 //!     plus `units__comparison_needs_equal_dimensions` (an R7 preserved rule).
@@ -34,8 +36,9 @@
 //!
 //! - **`positive`** (`tests/golden/positive/`): small ACCEPTED programs written for the
 //!   value contract — every unit suffix (`mm`, `deg`, `rad`), Count / ratio arithmetic,
-//!   math builtins, derived parameter defaults, `require`/`ensure` values and a solved
-//!   assembly — so a units change that shifts a NUMBER (not just a diagnostic) is caught.
+//!   math builtins, derived parameter defaults, `require`/`ensure` outcomes, a solved
+//!   assembly, and (W2) process settings + materials — so a change that shifts a NUMBER
+//!   (not just a diagnostic) is caught.
 //!
 //! **Snapshot body.** The command, the exit status, then each stream's raw byte length +
 //! SHA-256, then each stream with its ANSI styling stripped (ariadne colours every
@@ -51,9 +54,13 @@
 //! evaluated values: the default process, the deferred-obligation count, the `emit`
 //! deliverables and each one's parameter values
 //! ([`datum_core::configure::discover_args`]: literal and derived defaults), the full IR [`datum_core::ir::Design`] (every shape/feature parameter,
-//! interface, connector, requirement/ensure/obligation value, …) and the kernel-free
+//! interface, connector, obligation predicate, and each `require`/`ensure`'s OUTCOME —
+//! the IR keeps whether it holds plus its source text, NOT its operand values, so a value
+//! a fixture must pin has to reach geometry or another IR field) and the kernel-free
 //! assembly solve ([`datum_core::assembly::build_graph`] + [`datum_core::assembly::solve`]:
-//! every member's derived placement). All of it is rendered with Rust's `{:#?}` — the IR
+//! every member's derived placement), plus — only for a design that uses process
+//! settings blocks or materials (W2) — every emitted part's RESOLVED manufacturing
+//! ([`datum_core::ir::Design::part_manufacturing`]). All of it is rendered with Rust's `{:#?}` — the IR
 //! is `Vec`/`BTreeMap`-only (deterministic order), and `f64` `Debug` prints the shortest
 //! string that round-trips to the SAME bits, so any 1-ulp change in any value shows up.
 //!
@@ -238,6 +245,22 @@ fn value_dump(root: &Path, arg: &str) -> Option<String> {
     let _ = writeln!(out, "assembly_graph: {graph:#?}");
     let _ = writeln!(out, "assembly_solve: {solved:#?}");
     let _ = writeln!(out, "design: {design:#?}");
+    // W2: each part's RESOLVED manufacturing (process, full FDM settings, material and
+    // its properties) — only for designs that use settings blocks or materials, so
+    // every other snapshot stays byte-identical.
+    if design.manufacturing.uses_settings_or_materials() {
+        for emit in &result.emits {
+            let Some(root) = emit.shape else { continue };
+            for part in datum_core::assembly::leaf_members(design, root) {
+                let resolved = design.part_manufacturing(part);
+                let _ = writeln!(
+                    out,
+                    "manufacturing of `{}` part {part:?}: {resolved:#?}",
+                    emit.name
+                );
+            }
+        }
+    }
     Some(out)
 }
 

@@ -37,7 +37,7 @@ use crate::ir::{
     NutRef, PanelNut, ProfileId, ShapeId, ShapeKind, Signature, StandardPartKind, SubShapeKind,
     SubShapeRef,
 };
-use crate::process::{is_process, seed_targets};
+use crate::process::{is_process, seed_targets, BuiltinProcess, FdmSettings, SettingError};
 use crate::span::{Span, Spanned};
 use crate::units::Quantity;
 
@@ -271,6 +271,14 @@ enum Value {
     Signature(Signature),
     /// A process target (e.g. `fdm`) — a built-in process ident.
     Target(String),
+    /// A process with explicit SETTINGS — a settings literal `fdm { infill: 1.0 }`
+    /// (W2): the process ident and its validated, canonical overrides.
+    ProcessSettings {
+        process: String,
+        settings: BTreeMap<String, Quantity>,
+    },
+    /// A tabulated material (`petg`) — W2.
+    Material(&'static crate::material::Material),
     /// A norm-referenced, PURCHASED standard part, by index into
     /// [`Design::standard_parts`].
     StandardPart(usize),
@@ -300,6 +308,8 @@ impl Value {
             Value::FitClass(_) => "fit class",
             Value::Signature(_) => "interface signature",
             Value::Target(_) => "process",
+            Value::ProcessSettings { .. } => "process settings",
+            Value::Material(_) => "material",
             Value::StandardPart(_) => "standard part",
             Value::List(_) => "list",
             Value::Tuple(_) => "tuple",
@@ -554,6 +564,10 @@ impl<'a> Evaluator<'a> {
         if self.aborted {
             return;
         }
+        self.check_material_process_compatibility();
+        if self.aborted {
+            return;
+        }
         // An ENTRY `fn main` that emits NOTHING builds no deliverable: a hard error
         // for an entry compilation (never a silent "OK; 0 obligations").
         if self.require_entry_main && self.emits.is_empty() {
@@ -690,8 +704,12 @@ impl<'a> Evaluator<'a> {
                 Stmt::Return { value, .. } => {
                     return Ok(BlockOutcome::Returned(self.eval_expr(value, scope)?));
                 }
-                Stmt::Process { process, span } => {
-                    self.eval_process_stmt(&process.node, process.span, *span)?;
+                Stmt::Process {
+                    process,
+                    settings,
+                    span,
+                } => {
+                    self.eval_process_stmt(&process.node, process.span, settings, *span, scope)?;
                 }
                 Stmt::Emit { value, span } => {
                     self.eval_emit_stmt(value, *span, scope)?;
@@ -880,9 +898,18 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    /// `process <ident>;` — set the build DEFAULT process. Honored only inside
-    /// `fn main`; elsewhere it is a no-op (the type checker already rejects it).
-    fn eval_process_stmt(&mut self, ident: &str, ident_span: Span, _span: Span) -> EvalOut<()> {
+    /// `process <ident> [{ settings }];` — set the build DEFAULT process and, with a
+    /// block, the design's process SETTINGS (W2). Honored only inside `fn main`;
+    /// elsewhere it is a no-op (the type checker already rejects it). Recorded into
+    /// [`Design::manufacturing`] so later builders (and `fdm.<setting>` reads) see it.
+    fn eval_process_stmt(
+        &mut self,
+        ident: &str,
+        ident_span: Span,
+        settings: &[FieldInit],
+        _span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<()> {
         if !is_process(ident) {
             self.fatal(
                 format!("`{}` is not a built-in process", ident),
@@ -891,10 +918,191 @@ impl<'a> Evaluator<'a> {
             );
             return Err(Abort);
         }
+        let settings = self.eval_settings(ident, settings, scope)?;
         if self.in_main {
             self.default_process = Some(ident.to_string());
+            self.design.manufacturing.default_process = Some(ident.to_string());
+            self.design.manufacturing.default_settings = settings;
         }
         Ok(())
+    }
+
+    /// Evaluate and validate the fields of a process SETTINGS block / literal (W2)
+    /// into canonical `name -> value` overrides: an unknown setting is `E0700`, a
+    /// wrong type `E0701`, a value out of range `E0702`, a repeated field `E0703`.
+    fn eval_settings(
+        &mut self,
+        process: &str,
+        fields: &[FieldInit],
+        scope: &mut Scope,
+    ) -> EvalOut<BTreeMap<String, Quantity>> {
+        let mut out = BTreeMap::new();
+        let Some(builtin) = BuiltinProcess::from_ident(process) else {
+            return Ok(out);
+        };
+        for fi in fields {
+            let name = fi.name.node.as_str();
+            let v = self.eval_expr(&fi.value, scope)?;
+            if out.contains_key(name) {
+                self.fatal(
+                    format!("setting `{}` is given more than once", name),
+                    fi.name.span,
+                    "E0703",
+                );
+                return Err(Abort);
+            }
+            let Some(spec) = builtin.setting(name) else {
+                let known: Vec<&str> = builtin.settings().iter().map(|s| s.name).collect();
+                let msg = if known.is_empty() {
+                    format!("process `{}` takes no settings, found `{}`", process, name)
+                } else {
+                    format!(
+                        "`{}` is not a setting of `{}` (expected one of {})",
+                        name,
+                        process,
+                        known.join(", ")
+                    )
+                };
+                self.fatal(msg, fi.name.span, "E0700");
+                return Err(Abort);
+            };
+            let q = match v {
+                Value::Number(q) => q,
+                other => {
+                    self.fatal(
+                        format!(
+                            "setting `{}` of `{}` expects {}, found {}",
+                            name,
+                            process,
+                            spec.kind.type_name(),
+                            other.kind_name()
+                        ),
+                        fi.value.span(),
+                        "E0701",
+                    );
+                    return Err(Abort);
+                }
+            };
+            match spec.kind.check(q) {
+                Ok(canonical) => {
+                    out.insert(name.to_string(), canonical);
+                }
+                Err(SettingError::WrongType { expected, found }) => {
+                    self.fatal(
+                        format!(
+                            "setting `{}` of `{}` expects {}, found `{}`",
+                            name,
+                            process,
+                            expected,
+                            found.type_name()
+                        ),
+                        fi.value.span(),
+                        "E0701",
+                    );
+                    return Err(Abort);
+                }
+                Err(SettingError::OutOfRange { rule }) => {
+                    self.fatal(
+                        format!(
+                            "setting `{}` of `{}` {}, got {}",
+                            name,
+                            process,
+                            rule,
+                            crate::ir::format_quantity(&q)
+                        ),
+                        fi.value.span(),
+                        "E0702",
+                    );
+                    return Err(Abort);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The RESOLVED FDM-style settings a `fdm.<setting>` read sees at this point of
+    /// evaluation: the built-in defaults ← the declared `process … { … }` block (when
+    /// it names `process`) ← `overrides` (a settings literal's own fields).
+    fn resolved_settings(
+        &self,
+        process: BuiltinProcess,
+        overrides: &BTreeMap<String, Quantity>,
+    ) -> FdmSettings {
+        let mut s = FdmSettings::defaults();
+        let m = &self.design.manufacturing;
+        if m.default_process.as_deref() == Some(process.ident()) {
+            s.apply(&m.default_settings);
+        }
+        s.apply(overrides);
+        s
+    }
+
+    /// A part value consumed (emitted / joined into an assembly) must agree with the
+    /// manufacturing record of its geometry: two names bound to ONE part that were
+    /// given different processes cannot both hold (`E0707`) — the record is keyed by
+    /// the geometry, so it would silently follow the last assignment.
+    fn check_part_process_consistent(
+        &mut self,
+        shape: ShapeId,
+        own: Option<&str>,
+        span: Span,
+    ) -> EvalOut<()> {
+        let recorded = self
+            .design
+            .manufacturing
+            .parts
+            .get(&shape)
+            .and_then(|p| p.process.clone());
+        if let Some(recorded) = recorded {
+            if own != Some(recorded.as_str()) {
+                self.fatal(
+                    format!(
+                        "this part's process is `{}` here, but the same part (another name \
+                         bound to the same geometry) was assigned `{}`; a part has one \
+                         process — build a separate part for each process",
+                        own.unwrap_or("the build default"),
+                        recorded
+                    ),
+                    span,
+                    "E0707",
+                );
+                return Err(Abort);
+            }
+        }
+        Ok(())
+    }
+
+    /// After `main`: every part that resolves to the `fdm` process must use an FDM
+    /// filament (`E0708`) — FEM and joint sizing would otherwise apply print
+    /// settings to, say, aluminium. Checked per material assignment, over every leaf
+    /// part it applies to (an assembly's material reaches its members).
+    fn check_material_process_compatibility(&mut self) {
+        let mut findings: Vec<(Span, String)> = Vec::new();
+        for (shape, spec) in &self.design.manufacturing.parts {
+            let (Some(ident), Some(span)) = (spec.material.as_deref(), spec.material_span) else {
+                continue;
+            };
+            for leaf in crate::assembly::leaf_members(&self.design, *shape) {
+                let pm = self.design.part_manufacturing(leaf);
+                if let (Some(BuiltinProcess::Fdm), Some(m)) = (pm.process, pm.material) {
+                    if m.ident == ident && !m.fdm_filament() {
+                        findings.push((
+                            span,
+                            format!(
+                                "material `{}` cannot be printed by `fdm` (an FDM part needs a \
+                                 filament: pla, petg or abs); give the part an FDM material or \
+                                 a process that can make it (`cnc_mill`, `turning`, `casting`)",
+                                ident
+                            ),
+                        ));
+                        break;
+                    }
+                }
+            }
+        }
+        for (span, msg) in findings {
+            self.fatal(msg, span, "E0708");
+        }
     }
 
     /// `emit <expr>;` — declare a deliverable. Evaluating the expression is what
@@ -909,6 +1117,14 @@ impl<'a> Evaluator<'a> {
         // emitted geometry's `ShapeId` (`None` for a pure purchased part, which has
         // no made solid) so `build -o` exports EXACTLY this deliverable, not the
         // design's last unconsumed shape.
+        match &v {
+            Value::Part { process, shape, .. } => {
+                let own = process.clone();
+                self.check_part_process_consistent(*shape, own.as_deref(), value.span())?;
+            }
+            Value::Shape(id) => self.check_part_process_consistent(*id, None, value.span())?,
+            _ => {}
+        }
         let (process, part, shape) = match &v {
             Value::Part { process, part, shape } => (
                 process.clone().or_else(|| self.default_process.clone()),
@@ -941,11 +1157,13 @@ impl<'a> Evaluator<'a> {
         Ok(())
     }
 
-    /// `target.field = value;` — a field assignment. The only assignable field in
-    /// v2 is a part's `process` (`part.process = cnc_mill;`): the target must be a
-    /// `<place>.process` field access where `<place>` is a `let`-bound solid/part,
-    /// and the value must be a built-in process ident. We mutate the binding in
-    /// place (the solid is promoted to a part carrying the process).
+    /// `target.field = value;` — a field assignment. The assignable fields in v2 are
+    /// a part's `process` (`part.process = cnc_mill;` / `= fdm { infill: 1.0 };`) and
+    /// `material` (`part.material = petg;`, W2): the target must be a
+    /// `<place>.<field>` access where `<place>` is a `let`-bound solid/part. A process
+    /// assignment mutates the binding in place (the solid is promoted to a part
+    /// carrying the process); both record into [`Design::manufacturing`], keyed by
+    /// the part's geometry.
     fn eval_assign_stmt(
         &mut self,
         target: &Expr,
@@ -955,15 +1173,18 @@ impl<'a> Evaluator<'a> {
     ) -> EvalOut<()> {
         let Expr::Field { base, field, .. } = target else {
             self.fatal(
-                "the only assignable field in v2 is a part's `process`",
+                "the only assignable fields in v2 are a part's `process` and `material`",
                 span,
                 "E0372",
             );
             return Err(Abort);
         };
-        if field.node != "process" {
+        if field.node != "process" && field.node != "material" {
             self.fatal(
-                format!("cannot assign field `{}` (only `process` is assignable)", field.node),
+                format!(
+                    "cannot assign field `{}` (only `process` and `material` are assignable)",
+                    field.node
+                ),
                 field.span,
                 "E0372",
             );
@@ -972,16 +1193,23 @@ impl<'a> Evaluator<'a> {
         // The base must be a bare `let`-bound name we can mutate.
         let Expr::Ident { name, .. } = base.as_ref() else {
             self.fatal(
-                "`part.process = ...` requires a named part on the left",
+                format!(
+                    "`part.{} = ...` requires a named part on the left",
+                    field.node
+                ),
                 base.span(),
                 "E0373",
             );
             return Err(Abort);
         };
-        // The value must be a process ident.
+        if field.node == "material" {
+            return self.eval_assign_material(name, base.span(), value, scope);
+        }
+        // The value must be a process ident, or a process with settings.
         let val = self.eval_expr(value, scope)?;
-        let process = match val {
-            Value::Target(p) => p,
+        let (process, settings) = match val {
+            Value::Target(p) => (p, BTreeMap::new()),
+            Value::ProcessSettings { process, settings } => (process, settings),
             other => {
                 self.fatal(
                     format!(
@@ -999,6 +1227,11 @@ impl<'a> Evaluator<'a> {
             self.fatal(format!("unbound name `{}`", name), base.span(), "E0302");
             return Err(Abort);
         };
+        if let Some(shape) = current.as_shape() {
+            let spec = self.design.manufacturing.parts.entry(shape).or_default();
+            spec.process = Some(process.clone());
+            spec.settings = settings;
+        }
         let new_value = match current {
             Value::Shape(shape) => Value::Part {
                 shape,
@@ -1032,6 +1265,56 @@ impl<'a> Evaluator<'a> {
             }
         };
         scope.rebind(name, new_value);
+        Ok(())
+    }
+
+    /// `part.material = <material>;` (W2): record the material of the part bound to
+    /// `name` into [`Design::manufacturing`], keyed by its geometry. The binding
+    /// itself is unchanged (the material belongs to the geometry).
+    fn eval_assign_material(
+        &mut self,
+        name: &str,
+        base_span: Span,
+        value: &Expr,
+        scope: &mut Scope,
+    ) -> EvalOut<()> {
+        let val = self.eval_expr(value, scope)?;
+        let material = match val {
+            Value::Material(m) => m,
+            other => {
+                self.fatal(
+                    format!(
+                        "`part.material` must be a material ({}), found {}",
+                        crate::material::material_idents(),
+                        other.kind_name()
+                    ),
+                    value.span(),
+                    "E0705",
+                );
+                return Err(Abort);
+            }
+        };
+        let Some(current) = scope.lookup(name).cloned() else {
+            self.fatal(format!("unbound name `{}`", name), base_span, "E0302");
+            return Err(Abort);
+        };
+        let shape = match current {
+            Value::Shape(shape) | Value::Part { shape, .. } => shape,
+            other => {
+                self.fatal(
+                    format!(
+                        "`.material` may only be assigned on a part, found {}",
+                        other.kind_name()
+                    ),
+                    base_span,
+                    "E0375",
+                );
+                return Err(Abort);
+            }
+        };
+        let spec = self.design.manufacturing.parts.entry(shape).or_default();
+        spec.material = Some(material.ident.to_string());
+        spec.material_span = Some(value.span());
         Ok(())
     }
 
@@ -1185,6 +1468,10 @@ impl<'a> Evaluator<'a> {
         if is_process(name) {
             return Ok(Value::Target(name.to_string()));
         }
+        // A tabulated material ident (`petg`) — W2.
+        if let Some(m) = crate::material::material_by_ident(name) {
+            return Ok(Value::Material(m));
+        }
         if crate::units::is_fit_class(name) {
             return Ok(Value::FitClass(FitSymbol::new(name)));
         }
@@ -1284,7 +1571,7 @@ impl<'a> Evaluator<'a> {
             BinOp::Gt => a.value > b.value,
             BinOp::Le => a.value <= b.value,
             BinOp::Lt => a.value < b.value,
-            BinOp::Eq => crate::units::approx_eq(a.value, b.value, crate::units::DEFAULT_EPSILON),
+            BinOp::Eq => crate::units::quantity_approx_eq(a, b),
             _ => unreachable!("eval_comparison only handles comparisons"),
         };
         Ok(Value::Bool(r))
@@ -1319,6 +1606,82 @@ impl<'a> Evaluator<'a> {
                     Err(Abort)
                 }
             };
+        }
+        // W2: `part.material` reads the part's OWN material (an enclosing assembly's
+        // is only known once it is assembled — see `Design::part_manufacturing`).
+        if field == "material" {
+            if let Some(shape) = base_v.as_shape() {
+                let ident = self
+                    .design
+                    .manufacturing
+                    .parts
+                    .get(&shape)
+                    .and_then(|p| p.material.clone());
+                return match ident
+                    .as_deref()
+                    .and_then(crate::material::material_by_ident)
+                {
+                    Some(m) => Ok(Value::Material(m)),
+                    None => {
+                        self.fatal(
+                            "this part has no material: assign one first (`part.material = petg;`)",
+                            span,
+                            "E0709",
+                        );
+                        Err(Abort)
+                    }
+                };
+            }
+        }
+        // W2: a material property (`petg.youngs_modulus`).
+        if let Value::Material(m) = &base_v {
+            let m = *m;
+            return match m.property(field) {
+                crate::material::PropertyValue::Known(q) => Ok(Value::Number(q)),
+                crate::material::PropertyValue::NotTabulated => {
+                    self.fatal(
+                        format!(
+                            "material `{}` tabulates no `{}` (no permissible snap strain is \
+                             published for it)",
+                            m.ident, field
+                        ),
+                        span,
+                        "E0706",
+                    );
+                    Err(Abort)
+                }
+                crate::material::PropertyValue::NoSuchProperty => {
+                    self.fatal(
+                        format!("a material has no property `{}`", field),
+                        span,
+                        "E0706",
+                    );
+                    Err(Abort)
+                }
+            };
+        }
+        // W2: a process setting (`fdm.running_clearance`, `(fdm { infill: 1.0 }).infill`)
+        // reads the RESOLVED value: defaults ← declared block ← the literal's fields.
+        let process_read = match &base_v {
+            Value::Target(p) => Some((p.clone(), BTreeMap::new())),
+            Value::ProcessSettings { process, settings } => {
+                Some((process.clone(), settings.clone()))
+            }
+            _ => None,
+        };
+        if let Some((ident, overrides)) = process_read {
+            let process = BuiltinProcess::from_ident(&ident);
+            if let Some(p) = process.filter(|p| p.setting(field).is_some()) {
+                if let Some(q) = self.resolved_settings(p, &overrides).get(field) {
+                    return Ok(Value::Number(q));
+                }
+            }
+            self.fatal(
+                format!("`{}` is not a setting of `{}`", field, ident),
+                span,
+                "E0700",
+            );
+            return Err(Abort);
         }
         // A COMPOSITE assembly (built by `assembly(...)`) EXPOSES its members'
         // still-open (not-yet-connected) interfaces by name, so an OUTER assembly can
@@ -1551,6 +1914,14 @@ impl<'a> Evaluator<'a> {
         span: Span,
         scope: &mut Scope,
     ) -> EvalOut<Value> {
+        // W2: `fdm { infill: 1.0 }` — a process SETTINGS literal.
+        if is_process(name) {
+            let settings = self.eval_settings(name, fields, scope)?;
+            return Ok(Value::ProcessSettings {
+                process: name.to_string(),
+                settings,
+            });
+        }
         let mut values: BTreeMap<String, (Value, Span)> = BTreeMap::new();
         for fi in fields {
             let v = self.eval_expr(&fi.value, scope)?;
@@ -2579,6 +2950,16 @@ impl<'a> Evaluator<'a> {
                     }
                 }
                 self.design.member_names.extend(new_names);
+                for (v, vspan) in argv.iter() {
+                    match v {
+                        Value::Part { process, shape, .. } => {
+                            let own = process.clone();
+                            self.check_part_process_consistent(*shape, own.as_deref(), *vspan)?;
+                        }
+                        Value::Shape(s) => self.check_part_process_consistent(*s, None, *vspan)?,
+                        _ => {}
+                    }
+                }
                 for (i, (v, vspan)) in argv.iter().enumerate() {
                     let (sid, child) = match v {
                         // A composite-Part member: a NESTED assembly. Its union shape
@@ -4648,15 +5029,14 @@ fn is_builtin(name: &str) -> bool {
 /// or `None` for a non-dimensional (geometry / list / tuple) type. Used to recover
 /// an override's reference dimension when the default is a DERIVED (non-const)
 /// expression (V14).
+///
+/// Every NAMED dimension of the unit algebra resolves (`Length`, `Angle`, `Count`,
+/// `Dimensionless`, `Force`, `Stress`, `Torque`, …) through the ONE table
+/// [`crate::units::Dimension::from_type_name`], so a derived-default parameter of any
+/// dimensioned type keeps its `E0362` override check.
 fn dimension_of_type(ty: &crate::ast::TypeExpr) -> Option<crate::units::Dimension> {
-    use crate::units::Dimension;
     match ty {
-        crate::ast::TypeExpr::Named { name, .. } => match name.as_str() {
-            "Length" => Some(Dimension::Length),
-            "Angle" => Some(Dimension::Angle),
-            "Count" => Some(Dimension::Count),
-            _ => None,
-        },
+        crate::ast::TypeExpr::Named { name, .. } => crate::units::Dimension::from_type_name(name),
         _ => None,
     }
 }
@@ -6351,6 +6731,52 @@ mod tests {
     }
 
     #[test]
+    fn a_wrong_dimension_override_of_a_derived_force_default_fires_e0362() {
+        // W1 review: the declared-type fallback knew only Length/Angle/Count, so a
+        // derived-default `Force` (or `Stress`, `Dimensionless`, …) parameter skipped
+        // the E0362 check and a Length override was silently accepted.
+        let src = r#"
+            fn beam(w: Length = 10.0mm, f: Force = w * 2MPa * 1.0mm) -> Solid {
+                let k: Stiffness = 100N / 1.0mm;
+                return box(f / k, w, w);
+            }
+            fn main() { emit beam(); }
+        "#;
+        let mut overrides = BTreeMap::new();
+        overrides.insert("f".to_string(), Quantity::mm(5.0)); // Length into a Force param
+        let r = eval_overrides(src, &overrides);
+        assert!(
+            has_code(&r, "E0362"),
+            "expected E0362 for a Length override of a Force param, got: {:?}",
+            r.diagnostics
+        );
+        // A same-dimension override of the derived Force default is still accepted.
+        let mut ok = BTreeMap::new();
+        ok.insert("f".to_string(), Quantity::newton(300.0));
+        let r = eval_overrides(src, &ok);
+        assert!(
+            !r.has_errors(),
+            "a Force override must be accepted: {:?}",
+            r.diagnostics
+        );
+        // And a derived `Dimensionless` default is checked too.
+        let ratio_src = r#"
+            fn plate(w: Length = 10.0mm, r: Dimensionless = w / 5.0mm) -> Solid {
+                return box(w * r, w, w);
+            }
+            fn main() { emit plate(); }
+        "#;
+        let mut bad = BTreeMap::new();
+        bad.insert("r".to_string(), Quantity::mm(2.0));
+        let r = eval_overrides(ratio_src, &bad);
+        assert!(
+            has_code(&r, "E0362"),
+            "Length into a Dimensionless param: {:?}",
+            r.diagnostics
+        );
+    }
+
+    #[test]
     fn a_non_finite_override_is_rejected_not_a_panic() {
         let mut overrides = BTreeMap::new();
         overrides.insert("outer_d".to_string(), Quantity::mm(f64::INFINITY));
@@ -7297,5 +7723,360 @@ mod tests {
              }",
         );
         assert!(!ok.has_errors() && !has_code(&ok, "E0488"), "{:?}", ok.diagnostics);
+    }
+}
+
+/// W2 — process settings blocks, per-part settings and materials, end to end through
+/// the evaluator (the typeck side is in `typeck.rs`).
+#[cfg(test)]
+mod manufacturing_tests {
+    use super::*;
+    use crate::lexer::lex;
+    use crate::parser::parse;
+    use crate::process::BuiltinProcess;
+
+    fn eval(src: &str) -> EvalResult {
+        let lexed = lex(src);
+        assert!(lexed.errors.is_empty(), "lex errors: {:?}", lexed.errors);
+        let parsed = parse(lexed.tokens, src.len());
+        assert!(
+            parsed.errors.is_empty(),
+            "parse errors: {:?}",
+            parsed.errors
+        );
+        evaluate(&parsed.program)
+    }
+
+    fn codes(r: &EvalResult) -> Vec<String> {
+        r.diagnostics
+            .iter()
+            .filter_map(|d| d.code.clone())
+            .collect()
+    }
+
+    fn ok(src: &str) -> EvalResult {
+        let r = eval(src);
+        assert!(!r.has_errors(), "unexpected errors: {:?}", r.diagnostics);
+        r
+    }
+
+    /// The emitted shape of deliverable `i`.
+    fn emitted(r: &EvalResult, i: usize) -> ShapeId {
+        r.emits[i].shape.expect("a made deliverable")
+    }
+
+    /// The first `box` x dimension under `root` (follows inputs).
+    fn box_x(d: &Design, root: ShapeId) -> f64 {
+        let mut stack = vec![root];
+        while let Some(s) = stack.pop() {
+            let shape = &d.shapes[s.0];
+            if let ShapeKind::Box { dx, .. } = &shape.kind {
+                return dx.value;
+            }
+            stack.extend(shape.inputs.iter().copied());
+        }
+        panic!("no box under {root:?}")
+    }
+
+    #[test]
+    fn the_declared_block_and_per_part_overrides_resolve_in_layers() {
+        let r = ok(r#"
+            fn link() -> Part {
+                let l = box(20mm, 10mm, 5mm);
+                l.process = fdm { infill: 1.0, perimeters: 4 };
+                l.material = petg;
+                return l;
+            }
+            fn main() {
+                process fdm { infill: 0.3, running_clearance: 0.35mm };
+                emit link();
+                emit box(5mm, 5mm, 5mm);
+            }
+        "#);
+        let d = &r.design;
+        assert_eq!(d.manufacturing.default_process.as_deref(), Some("fdm"));
+        assert_eq!(
+            d.manufacturing.default_settings.get("infill"),
+            Some(&Quantity::ratio(0.3))
+        );
+        // The link: defaults <- block (clearance 0.35, infill 0.3) <- own (infill 1, 4 walls).
+        let link = d.part_manufacturing(emitted(&r, 0));
+        assert_eq!(link.process, Some(BuiltinProcess::Fdm));
+        let s = link.fdm.expect("fdm settings");
+        assert_eq!(s.infill, Quantity::ratio(1.0));
+        assert_eq!(s.perimeters, Quantity::count(4.0));
+        assert_eq!(s.running_clearance, Quantity::mm(0.35));
+        assert_eq!(
+            s.line_width,
+            Quantity::mm(0.45),
+            "unset -> built-in default"
+        );
+        assert_eq!(link.material.map(|m| m.ident), Some("petg"));
+        // The plain box: the declared block only, no material.
+        let plain = d.part_manufacturing(emitted(&r, 1));
+        let s = plain.fdm.expect("fdm settings");
+        assert_eq!(s.infill, Quantity::ratio(0.3));
+        assert_eq!(s.perimeters, Quantity::count(2.0));
+        assert!(plain.material.is_none());
+        // The design-level view (what an eval-time builder reads).
+        let dflt = d.default_manufacturing();
+        assert_eq!(dflt.fdm.unwrap().running_clearance, Quantity::mm(0.35));
+    }
+
+    #[test]
+    fn settings_reads_see_the_declared_block_and_a_literal() {
+        // `fdm.running_clearance` sizes geometry from the declared block; a literal's
+        // own fields win; an unset field reads the built-in default.
+        let r = ok(r#"
+            fn main() {
+                process fdm { running_clearance: 0.4mm };
+                let p = box(10mm + 2 * fdm.running_clearance, 1mm, 1mm);
+                let q = box((fdm { line_width: 0.5mm }).line_width * 10, 1mm, 1mm);
+                let w = box(fdm.layer_height * 10, 1mm, 1mm);
+                emit p; emit q; emit w;
+            }
+        "#);
+        assert!((box_x(&r.design, emitted(&r, 0)) - 10.8).abs() < 1e-12);
+        assert!((box_x(&r.design, emitted(&r, 1)) - 5.0).abs() < 1e-12);
+        assert!((box_x(&r.design, emitted(&r, 2)) - 2.0).abs() < 1e-12);
+        // Without a block, the read is the built-in default (0.3mm).
+        let r =
+            ok("fn main() { process cnc_mill; emit box(fdm.running_clearance * 10, 1mm, 1mm); }");
+        assert!((box_x(&r.design, emitted(&r, 0)) - 3.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn material_properties_read_as_dimensioned_values() {
+        let r = ok(r#"
+            fn main() {
+                process fdm;
+                let p = box(petg.youngs_modulus / 1MPa * 0.01mm, 1mm, 1mm);
+                p.material = pla;
+                let q = box(p.material.tensile_strength_z / 1MPa * 1mm, 1mm, 1mm);
+                require(mild_steel.density > aluminium_6061.density);
+                require(petg.snap_strain_repeated < petg.snap_strain_single);
+                emit p; emit q;
+            }
+        "#);
+        assert!((box_x(&r.design, emitted(&r, 0)) - 15.0).abs() < 1e-9);
+        assert!((box_x(&r.design, emitted(&r, 1)) - 37.6).abs() < 1e-9);
+        assert!(r.design.requirements.iter().all(|q| q.holds));
+    }
+
+    #[test]
+    fn an_assembly_material_reaches_its_members_and_a_member_material_wins() {
+        let r = ok(r#"
+            fn main() {
+                process fdm;
+                let a = box(1mm, 1mm, 1mm);
+                let b = box(2mm, 2mm, 2mm);
+                b.material = pla;
+                b.process = fdm { infill: 0.5 };
+                let both = assembly(a, b);
+                both.material = petg;
+                both.process = fdm { perimeters: 3 };
+                emit both;
+            }
+        "#);
+        let d = &r.design;
+        let members = crate::assembly::leaf_members(d, emitted(&r, 0));
+        assert_eq!(members.len(), 2);
+        let a = d.part_manufacturing(members[0]);
+        let b = d.part_manufacturing(members[1]);
+        assert_eq!(a.material.map(|m| m.ident), Some("petg"), "inherited");
+        assert_eq!(b.material.map(|m| m.ident), Some("pla"), "own wins");
+        assert_eq!(a.fdm.unwrap().perimeters, Quantity::count(3.0));
+        assert_eq!(a.fdm.unwrap().infill, Quantity::ratio(0.2));
+        // b layers the assembly's perimeters under its own infill.
+        assert_eq!(b.fdm.unwrap().perimeters, Quantity::count(3.0));
+        assert_eq!(b.fdm.unwrap().infill, Quantity::ratio(0.5));
+    }
+
+    #[test]
+    fn another_process_drops_the_fdm_settings() {
+        let r = ok(r#"
+            fn main() {
+                process fdm { infill: 0.5 };
+                let p = box(1mm, 1mm, 1mm);
+                p.process = cnc_mill;
+                p.material = aluminium_6061;
+                emit p;
+            }
+        "#);
+        let pm = r.design.part_manufacturing(emitted(&r, 0));
+        assert_eq!(pm.process, Some(BuiltinProcess::CncMill));
+        assert!(pm.fdm.is_none());
+        assert_eq!(pm.material.map(|m| m.ident), Some("aluminium_6061"));
+        // No process anywhere: nothing resolves.
+        let r = ok("fn main() { emit box(1mm, 1mm, 1mm); }");
+        let pm = r.design.part_manufacturing(emitted(&r, 0));
+        assert_eq!(
+            pm,
+            crate::ir::PartManufacturing {
+                process: None,
+                fdm: None,
+                material: None
+            }
+        );
+    }
+
+    #[test]
+    fn out_of_range_settings_are_e0702() {
+        for bad in [
+            "infill: 2.0",
+            "infill: 0",
+            "infill: -0.5",
+            "perimeters: 0",
+            "perimeters: 2.5",
+            "top_layers: -1",
+            "running_clearance: -0.1mm",
+            "xy_tolerance: -0.01mm",
+            "line_width: 0mm",
+            "layer_height: -0.2mm",
+            "infill_stiffness_exponent: 0",
+        ] {
+            let src = format!("fn main() {{ process fdm {{ {bad} }}; emit box(1mm, 1mm, 1mm); }}");
+            let r = eval(&src);
+            assert_eq!(
+                codes(&r),
+                vec!["E0702".to_string()],
+                "{bad}: {:?}",
+                r.diagnostics
+            );
+        }
+        // The same check guards a per-part literal.
+        let r = eval(
+            "fn main() { let p = box(1mm, 1mm, 1mm); p.process = fdm { infill: 1.5 }; emit p; }",
+        );
+        assert_eq!(codes(&r), vec!["E0702".to_string()]);
+        // Boundary values are accepted.
+        ok("fn main() { process fdm { infill: 1, perimeters: 1, top_layers: 0, running_clearance: 0mm }; emit box(1mm, 1mm, 1mm); }");
+    }
+
+    #[test]
+    fn unknown_wrong_typed_and_repeated_settings_are_rejected_at_eval_too() {
+        let cases = [
+            ("process fdm { infil: 0.2 };", "E0700"),
+            ("process cnc_mill { infill: 0.2 };", "E0700"),
+            ("process fdm { running_clearance: 0.3 };", "E0701"),
+            ("process fdm { infill: 0.2mm };", "E0701"),
+            ("process fdm { perimeters: 2, perimeters: 3 };", "E0703"),
+        ];
+        for (stmt, code) in cases {
+            let src = format!("fn main() {{ {stmt} emit box(1mm, 1mm, 1mm); }}");
+            let r = eval(&src);
+            assert_eq!(
+                codes(&r),
+                vec![code.to_string()],
+                "{stmt}: {:?}",
+                r.diagnostics
+            );
+        }
+    }
+
+    #[test]
+    fn two_names_for_one_part_with_two_processes_is_e0707() {
+        let r = eval(
+            r#"
+            fn main() {
+                process fdm;
+                let a = box(1mm, 1mm, 1mm);
+                let b = a;
+                b.process = cnc_mill;
+                emit a;
+            }
+        "#,
+        );
+        assert_eq!(codes(&r), vec!["E0707".to_string()], "{:?}", r.diagnostics);
+        // In an assembly too.
+        let r = eval(
+            r#"
+            fn main() {
+                let a = box(1mm, 1mm, 1mm);
+                a.process = fdm;
+                let b = a;
+                b.process = sla;
+                emit assembly(a, box(2mm, 2mm, 2mm));
+            }
+        "#,
+        );
+        assert_eq!(codes(&r), vec!["E0707".to_string()], "{:?}", r.diagnostics);
+        // Re-assigning through the same name is fine.
+        ok("fn main() { let a = box(1mm, 1mm, 1mm); a.process = fdm; a.process = sla; emit a; }");
+    }
+
+    #[test]
+    fn a_metal_on_an_fdm_part_is_e0708_but_fine_when_machined() {
+        let r = eval("fn main() { process fdm; let p = box(1mm, 1mm, 1mm); p.material = mild_steel; emit p; }");
+        assert_eq!(codes(&r), vec!["E0708".to_string()], "{:?}", r.diagnostics);
+        // An assembly's metal reaching an FDM member is caught too.
+        let r = eval(
+            r#"
+            fn main() {
+                process cnc_mill;
+                let a = box(1mm, 1mm, 1mm);
+                a.process = fdm;
+                let both = assembly(a, box(2mm, 2mm, 2mm));
+                both.material = aluminium_6061;
+                emit both;
+            }
+        "#,
+        );
+        assert_eq!(codes(&r), vec!["E0708".to_string()], "{:?}", r.diagnostics);
+        ok("fn main() { process cnc_mill; let p = box(1mm, 1mm, 1mm); p.material = mild_steel; emit p; }");
+        ok("fn main() { let p = box(1mm, 1mm, 1mm); p.material = mild_steel; emit p; }");
+    }
+
+    #[test]
+    fn material_reads_that_cannot_hold_are_e0709_and_e0706() {
+        let r = eval("fn main() { let p = box(1mm, 1mm, 1mm); let m = p.material; emit p; }");
+        assert_eq!(codes(&r), vec!["E0709".to_string()]);
+        let r = eval("fn main() { emit box(mild_steel.snap_strain_single * 1mm, 1mm, 1mm); }");
+        assert_eq!(codes(&r), vec!["E0706".to_string()]);
+        let r = eval("fn main() { emit box(petg.stiffness * 1mm, 1mm, 1mm); }");
+        assert_eq!(codes(&r), vec!["E0706".to_string()]);
+        let r = eval("fn main() { emit box(cnc_mill.infill * 1mm, 1mm, 1mm); }");
+        assert_eq!(codes(&r), vec!["E0700".to_string()]);
+    }
+
+    #[test]
+    fn material_on_a_purchased_part_is_e0375_and_a_non_material_is_e0705() {
+        let r = eval("fn main() { let s = cap_screw(M3, 10); s.material = petg; emit s; }");
+        assert_eq!(codes(&r), vec!["E0375".to_string()], "{:?}", r.diagnostics);
+        let r = eval("fn main() { let p = box(1mm, 1mm, 1mm); p.material = fdm; emit p; }");
+        assert_eq!(codes(&r), vec!["E0705".to_string()]);
+    }
+
+    #[test]
+    fn the_ir_dump_hides_manufacturing_until_the_w2_syntax_is_used() {
+        // D9: pre-W2 programs keep a byte-identical `Design` Debug.
+        let legacy = ok(
+            "fn main() { process fdm; let p = box(1mm, 1mm, 1mm); p.process = cnc_mill; emit p; }",
+        );
+        assert!(!format!("{:#?}", legacy.design).contains("manufacturing"));
+        assert!(!legacy.design.manufacturing.uses_settings_or_materials());
+        // …yet the record (and so the resolution) is complete.
+        let pm = legacy.design.part_manufacturing(emitted(&legacy, 0));
+        assert_eq!(pm.process, Some(BuiltinProcess::CncMill));
+        let w2 =
+            ok("fn main() { process fdm; let p = box(1mm, 1mm, 1mm); p.material = petg; emit p; }");
+        assert!(format!("{:#?}", w2.design).contains("manufacturing"));
+    }
+
+    #[test]
+    fn evaluation_is_deterministic() {
+        let src = r#"
+            fn main() {
+                process fdm { infill: 0.25, perimeters: 3 };
+                let a = box(1mm, 1mm, 1mm);
+                a.material = abs;
+                a.process = fdm { top_layers: 6 };
+                emit a;
+            }
+        "#;
+        assert_eq!(
+            format!("{:#?}", eval(src).design),
+            format!("{:#?}", eval(src).design)
+        );
     }
 }

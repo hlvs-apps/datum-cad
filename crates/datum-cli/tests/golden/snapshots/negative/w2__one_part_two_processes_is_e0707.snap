@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w2__one_part_two_processes_is_e0707.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2561 bytes, sha256 6c4e0bf7c684669995806f2ece9bfded021eba3493fed4c4d6a0fb4ba67953b8
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0707] Error: this part's process is `the build default` here, but the same part (another name bound to the same geometry) was assigned `cnc_mill`; a part has one process — build a separate part for each process
+   ╭─[ crates/datum-cli/tests/golden/negative/w2__one_part_two_processes_is_e0707.datum:1:92 ]
+   │
+ 1 │ fn main() { process fdm; let a = box(1mm, 1mm, 1mm); let b = a; b.process = cnc_mill; emit a; }
+   │                                                                                            ┬  
+   │                                                                                            ╰── this part's process is `the build default` here, but the same part (another name bound to the same geometry) was assigned `cnc_mill`; a part has one process — build a separate part for each process
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w2__one_part_two_processes_is_e0707.datum` rejected with 1 error
+----- end -----

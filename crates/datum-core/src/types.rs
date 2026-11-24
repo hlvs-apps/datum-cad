@@ -73,6 +73,15 @@ pub enum Type {
     Struct(String),
     /// A process target (e.g. `fdm`).
     Target,
+    /// A process with explicit SETTINGS — the value of a settings literal
+    /// `fdm { infill: 1.0 }` (W2). Assignable to `part.process`; its fields read as
+    /// the resolved settings (`(fdm { infill: 1.0 }).infill`). NOT an obligation
+    /// target (that names a bare process) and not writable as an annotation.
+    ProcessSettings,
+    /// A tabulated MATERIAL (`pla`, `petg`, `abs`, `aluminium_6061`, `mild_steel`) —
+    /// assignable to `part.material`; its properties read as dimensioned values
+    /// (`petg.youngs_modulus` is a `Stress`). Annotatable as `Material`.
+    Material,
     /// A norm-referenced, PURCHASED standard part (the result of a standard-part
     /// builder: `cap_screw`, `hex_nut`, `ball_bearing`). Distinct from `Solid`: a
     /// standard part is bought (it carries mounting interfaces + an envelope, not
@@ -138,6 +147,8 @@ impl Type {
             // A norm-referenced purchased part (the result of a standard-part
             // builder). Usable as a `let`/return annotation.
             "StandardPart" => Some(Type::StandardPart),
+            // A tabulated material (`fn link(m: Material = petg)`).
+            "Material" => Some(Type::Material),
             _ => None,
         }
     }
@@ -205,6 +216,8 @@ impl Type {
             Type::FitClass => "FitClass".to_string(),
             Type::Struct(name) => name.clone(),
             Type::Target => "Target".to_string(),
+            Type::ProcessSettings => "ProcessSettings".to_string(),
+            Type::Material => "Material".to_string(),
             Type::StandardPart => "StandardPart".to_string(),
             Type::List(t) => format!("[{}]", t.display()),
             Type::Tuple(ts) => format!(

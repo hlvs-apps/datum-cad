@@ -20,7 +20,7 @@
 //! exactly as the design doc requires.
 //!
 //! v2 surface notes:
-//! - `process <ident>;`, `emit <expr>;`, and `lhs.field = expr;` are real
+//! - `process <ident> [{ settings }];`, `emit <expr>;`, and `lhs.field = expr;` are real
 //!   statements ([`Stmt::Process`] / [`Stmt::Emit`] / [`Stmt::Assign`]). They
 //!   are NOT calls, so the grammar disambiguates them up front.
 //! - `module::name` is an [`Expr::Path`] — a qualified reference into an imported
@@ -266,19 +266,23 @@ pub enum Stmt {
     },
     /// `return expr;`
     Return { value: Expr, span: Span },
-    /// `process <ident>;` — sets the build's DEFAULT process. Only meaningful in
-    /// `fn main`; the lowering rejects it elsewhere. `process` is the named
-    /// process ident (`fdm`, `cnc_mill`, ...).
+    /// `process <ident>;` / `process <ident> { field: expr, … };` — sets the build's
+    /// DEFAULT process and, with a block, the design's process SETTINGS (W2,
+    /// `process fdm { infill: 0.2, perimeters: 3 };`). Only meaningful in `fn main`;
+    /// the lowering rejects it elsewhere. `process` is the named process ident
+    /// (`fdm`, `cnc_mill`, ...); `settings` is empty for the bare form.
     Process {
         process: Spanned<String>,
+        settings: Vec<FieldInit>,
         span: Span,
     },
     /// `emit <expr>;` — declares a build deliverable (a `Solid` or `Part`). Only
     /// meaningful in `fn main`; `main` may emit several.
     Emit { value: Expr, span: Span },
-    /// `target.field = value;` — a field assignment. The only field v2 assigns is
-    /// the per-part `process` (`part.process = cnc_mill;`), but the grammar keeps
-    /// it general (a place expr `=` value); the lowering validates the target.
+    /// `target.field = value;` — a field assignment. The fields v2 assigns are the
+    /// per-part `process` (`part.process = cnc_mill;`, `= fdm { infill: 1.0 };`) and
+    /// `material` (`part.material = petg;`), but the grammar keeps it general (a
+    /// place expr `=` value); the lowering validates the target.
     Assign {
         target: Expr,
         value: Expr,

@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w2__settings_block_not_first_is_e0704.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2435 bytes, sha256 b8106a70c94a85c6af89ca4ec756c7fcde45aaf3b98ddaf7e4a90d5111c25dd6
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0704] Error: a `process` statement with a settings block must be the first statement of `fn main` (parts built before it would not see its settings); move it to the top
+   ╭─[ crates/datum-cli/tests/golden/negative/w2__settings_block_not_first_is_e0704.datum:1:41 ]
+   │
+ 1 │ fn main() { let p = box(1mm, 1mm, 1mm); process fdm { infill: 0.3 }; emit p; }
+   │                                         ──────────────┬─────────────  
+   │                                                       ╰─────────────── a `process` statement with a settings block must be the first statement of `fn main` (parts built before it would not see its settings); move it to the top
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w2__settings_block_not_first_is_e0704.datum` rejected with 1 error
+----- end -----

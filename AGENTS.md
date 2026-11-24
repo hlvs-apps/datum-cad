@@ -26,6 +26,7 @@ Pick your section:
 | [`docs/AUTHORING.md`](docs/AUTHORING.md) | **Author entry doc** — how to write datum in a generate → check → repair loop: idioms, hard limits, patterns that compile. |
 | [`LANGUAGE.md`](LANGUAGE.md) | Full surface-language reference: grammar, types, every builtin signature. |
 | [`docs/ERRORS.md`](docs/ERRORS.md) | **Diagnostic catalog** — every `E0xxx` / `W0xxx` / `D000x` code, the condition that fires it, and the fix. |
+| [`docs/MATERIALS.md`](docs/MATERIALS.md) | Material properties (`part.material = petg;`, `petg.youngs_modulus`) and FDM process-setting defaults (`process fdm { … }`), each with its source. |
 | [`CHANGELOG.md`](CHANGELOG.md) | Release history. |
 | [`TODOS.md`](TODOS.md) | Known issues and planned work. |
 

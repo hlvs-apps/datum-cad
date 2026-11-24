@@ -33,7 +33,8 @@ use crate::ast::{
     UnOp,
 };
 use crate::diag::{Diagnostic, Label, Severity};
-use crate::process::is_process;
+use crate::material::{is_material, material_idents, property_dimension, MATERIAL_PROPERTIES};
+use crate::process::{is_process, BuiltinProcess, SettingKind};
 use crate::span::Span;
 use crate::types::Type;
 use crate::units::{dimension_of_suffix, Dimension};
@@ -203,6 +204,23 @@ impl Checker {
     }
 
     fn collect_struct(&mut self, s: &StructDecl) {
+        // A struct may not take the name of a BUILT-IN type (`Length`, `Time`,
+        // `Area`, `Solid`, …): annotations resolve built-ins first, so the struct
+        // would be silently unreachable (`struct Time { … }` compiled while every
+        // `: Time` meant the dimension; `struct Area { … }` gave a baffling
+        // "expected `Area`, found `Area`"). Reject the declaration, naming the clash.
+        if Type::from_builtin_name(&s.name.node).is_some() {
+            self.error_code(
+                format!(
+                    "struct `{}` has the name of a built-in type; rename the struct \
+                     (every `: {}` annotation means the built-in type)",
+                    s.name.node, s.name.node
+                ),
+                s.name.span,
+                "E0120",
+            );
+            return;
+        }
         if self.structs.contains_key(&s.name.node) {
             self.error(
                 format!("struct `{}` is already declared", s.name.node),
@@ -374,8 +392,90 @@ impl Checker {
     }
 
     fn check_block(&mut self, block: &Block, scope: &mut Scope, ret: &Type, is_main: bool) {
+        if is_main {
+            self.check_process_settings_position(block);
+        }
         for stmt in &block.stmts {
             self.check_stmt(stmt, scope, ret, is_main);
+        }
+    }
+
+    /// W2: a `process` statement WITH a settings block (`process fdm { … };`) must be
+    /// the FIRST statement of `fn main` and the only `process` statement there, so
+    /// every part built and every setting read (`fdm.running_clearance`) during
+    /// evaluation sees the declared settings — never the defaults first and the
+    /// block later (`E0704`).
+    fn check_process_settings_position(&mut self, block: &Block) {
+        let with_settings = block
+            .stmts
+            .iter()
+            .position(|s| matches!(s, Stmt::Process { settings, .. } if !settings.is_empty()));
+        let Some(idx) = with_settings else {
+            return;
+        };
+        if idx != 0 {
+            self.error_code(
+                "a `process` statement with a settings block must be the first statement \
+                 of `fn main` (parts built before it would not see its settings); move it \
+                 to the top",
+                block.stmts[idx].span(),
+                "E0704",
+            );
+        }
+        for (i, stmt) in block.stmts.iter().enumerate() {
+            if i != idx && matches!(stmt, Stmt::Process { .. }) {
+                self.error_code(
+                    "`fn main` declares a `process` settings block, so it may contain no \
+                     other `process` statement (it would replace the settings)",
+                    stmt.span(),
+                    "E0704",
+                );
+            }
+        }
+    }
+
+    /// Type-check the fields of a process SETTINGS block — `process fdm { … };` or
+    /// the settings literal `fdm { … }` (W2). Each field must be a setting of that
+    /// process (`E0700`), given once (`E0703`), with the right type (`E0701`). The
+    /// value RANGE (`infill` in (0, 1], …) is checked at evaluation (`E0702`).
+    fn check_settings(&mut self, process: &str, fields: &[FieldInit], scope: &mut Scope) {
+        let builtin = BuiltinProcess::from_ident(process);
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        for fi in fields {
+            let t = self.infer_expr(&fi.value, scope);
+            if !seen.insert(fi.name.node.as_str()) {
+                self.error_code(
+                    format!("setting `{}` is given more than once", fi.name.node),
+                    fi.name.span,
+                    "E0703",
+                );
+                continue;
+            }
+            // An unknown process ident is reported by the caller.
+            let Some(p) = builtin else { continue };
+            let Some(spec) = p.setting(&fi.name.node) else {
+                self.error_code(
+                    unknown_setting_message(p, &fi.name.node),
+                    fi.name.span,
+                    "E0700",
+                );
+                continue;
+            };
+            match &t {
+                Type::Error => {}
+                Type::Scalar(d) if spec.kind.accepts(*d) => {}
+                other => self.error_code(
+                    format!(
+                        "setting `{}` of `{}` expects {}, found `{}`",
+                        fi.name.node,
+                        process,
+                        setting_type_phrase(spec.kind),
+                        other.display()
+                    ),
+                    fi.value.span(),
+                    "E0701",
+                ),
+            }
         }
     }
 
@@ -415,9 +515,14 @@ impl Checker {
                     self.check_assignable(&got, ret, value.span(), "return value");
                 }
             }
-            Stmt::Process { process, span } => {
-                // `process <ident>;` sets the build default — only meaningful in
-                // `fn main`, and the ident must name a built-in process.
+            Stmt::Process {
+                process,
+                settings,
+                span,
+            } => {
+                // `process <ident> [{ settings }];` sets the build default — only
+                // meaningful in `fn main`, and the ident must name a built-in process.
+                self.check_settings(&process.node, settings, scope);
                 if !is_main {
                     self.error(
                         "`process` may only set the build default inside `fn main`",
@@ -618,6 +723,51 @@ impl Checker {
     /// a built-in process ident.
     fn check_assign(&mut self, target: &Expr, value: &Expr, span: Span, scope: &mut Scope) {
         match target {
+            Expr::Field { base, field, .. } if field.node == "material" => {
+                let base_ty = self.infer_expr(base, scope);
+                if !matches!(base_ty, Type::Solid | Type::Part | Type::Error) {
+                    self.error(
+                        format!(
+                            "`.material` may only be assigned on a part, found `{}`",
+                            base_ty.display()
+                        ),
+                        base.span(),
+                    );
+                }
+                // An unbound bare name on the right is most likely a material typo
+                // (`nylon`): name the valid idents instead of a bare "unknown name".
+                if let Expr::Ident { name, span: vspan } = value {
+                    if scope.lookup(name).is_none()
+                        && !is_material(name)
+                        && !is_process(name)
+                        && !self.module_solids.contains(name)
+                        && !self.module_parts.contains(name)
+                    {
+                        self.error_code(
+                            format!(
+                                "unknown material `{}` (expected one of {})",
+                                name,
+                                material_idents()
+                            ),
+                            *vspan,
+                            "E0705",
+                        );
+                        return;
+                    }
+                }
+                let val_ty = self.infer_expr(value, scope);
+                if !matches!(val_ty, Type::Material | Type::Error) {
+                    self.error_code(
+                        format!(
+                            "`part.material` must be a material ({}), found `{}`",
+                            material_idents(),
+                            val_ty.display()
+                        ),
+                        value.span(),
+                        "E0705",
+                    );
+                }
+            }
             Expr::Field { base, field, .. } if field.node == "process" => {
                 let base_ty = self.infer_expr(base, scope);
                 if !matches!(base_ty, Type::Solid | Type::Part | Type::Error) {
@@ -630,7 +780,7 @@ impl Checker {
                     );
                 }
                 let val_ty = self.infer_expr(value, scope);
-                if !matches!(val_ty, Type::Target | Type::Error) {
+                if !matches!(val_ty, Type::Target | Type::ProcessSettings | Type::Error) {
                     self.error(
                         format!(
                             "`part.process` must be a built-in process, found `{}`",
@@ -645,7 +795,8 @@ impl Checker {
                 let _ = self.infer_expr(target, scope);
                 let _ = self.infer_expr(value, scope);
                 self.error(
-                    "the only assignable field in v2 is a part's `process` (`part.process = ...;`)",
+                    "the only assignable fields are a part's `process` and `material` \
+                     (`part.process = ...;`, `part.material = ...;`)",
                     span,
                 );
             }
@@ -869,6 +1020,10 @@ impl Checker {
         if is_process(name) {
             return Type::Target;
         }
+        // A tabulated material ident (`petg`) — W2.
+        if is_material(name) {
+            return Type::Material;
+        }
         if crate::units::is_fit_class(name) {
             return Type::FitClass;
         }
@@ -1080,8 +1235,65 @@ impl Checker {
         {
             return Type::FaceSet;
         }
+        // W2: a part's material (`link.material`).
+        if matches!(&base_ty, Type::Solid | Type::Part) && field_name == "material" {
+            return Type::Material;
+        }
         match &base_ty {
             Type::Error => Type::Error,
+            // A material property (`petg.youngs_modulus` is a `Stress`).
+            Type::Material => match property_dimension(field_name) {
+                Some(dim) => Type::Scalar(dim),
+                None => {
+                    self.error_code(
+                        format!(
+                            "a material has no property `{}` (expected one of {})",
+                            field_name,
+                            MATERIAL_PROPERTIES
+                                .iter()
+                                .map(|(n, _)| *n)
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                        span,
+                        "E0706",
+                    );
+                    Type::Error
+                }
+            },
+            // A process setting (`fdm.running_clearance`, `(fdm { infill: 1.0 }).infill`):
+            // the RESOLVED value. A bare process ident or settings literal names its
+            // process; any other process-typed base is checked against FDM's settings
+            // (the only process with settings) and re-checked at eval.
+            Type::Target | Type::ProcessSettings => {
+                let process = match base {
+                    Expr::Ident { name, .. } if scope.lookup(name).is_none() => {
+                        BuiltinProcess::from_ident(name)
+                    }
+                    Expr::StructLit { name, .. } => BuiltinProcess::from_ident(&name.node),
+                    _ => None,
+                }
+                .unwrap_or(BuiltinProcess::Fdm);
+                match process.setting(field_name) {
+                    Some(spec) => match spec.kind {
+                        SettingKind::NonNegativeLength | SettingKind::PositiveLength => {
+                            Type::length()
+                        }
+                        SettingKind::WholeCount { .. } => Type::count(),
+                        SettingKind::UnitInterval | SettingKind::PositiveRatio => {
+                            Type::dimensionless()
+                        }
+                    },
+                    None => {
+                        self.error_code(
+                            unknown_setting_message(process, field_name),
+                            span,
+                            "E0700",
+                        );
+                        Type::Error
+                    }
+                }
+            }
             // A symbolic named face/axis on a solid/part (`body.inner`,
             // `body.axis`). These are construction-history names resolved
             // pre-kernel; any name is accepted here and typed as an opaque Face.
@@ -1111,6 +1323,12 @@ impl Checker {
         _span: Span,
         scope: &mut Scope,
     ) -> Type {
+        // W2: `fdm { infill: 1.0 }` — a process SETTINGS literal (a built-in process
+        // ident is never a struct name), the value of `part.process = …`.
+        if is_process(name) {
+            self.check_settings(name, fields, scope);
+            return Type::ProcessSettings;
+        }
         // Type each provided field value first (always, so internal errors in a
         // field expression are reported even if the struct is unknown).
         let mut provided: BTreeMap<String, (Type, Span)> = BTreeMap::new();
@@ -2470,6 +2688,35 @@ fn builtin(name: &str) -> Option<Builtin> {
     })
 }
 
+/// The `E0700` message for a field that is not a setting of `process`.
+fn unknown_setting_message(process: BuiltinProcess, field: &str) -> String {
+    let names: Vec<&str> = process.settings().iter().map(|s| s.name).collect();
+    if names.is_empty() {
+        format!(
+            "process `{}` takes no settings (only `fdm` has settings in this version), \
+             found `{}`",
+            process.ident(),
+            field
+        )
+    } else {
+        format!(
+            "`{}` is not a setting of `{}` (expected one of {})",
+            field,
+            process.ident(),
+            names.join(", ")
+        )
+    }
+}
+
+/// How a setting's expected type reads in `E0701`.
+fn setting_type_phrase(kind: SettingKind) -> &'static str {
+    match kind {
+        SettingKind::NonNegativeLength | SettingKind::PositiveLength => "a `Length` (e.g. `0.3mm`)",
+        SettingKind::WholeCount { .. } => "a whole `Count` (e.g. `3`)",
+        SettingKind::UnitInterval | SettingKind::PositiveRatio => "a unit-less number (e.g. `0.2`)",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2505,6 +2752,124 @@ mod tests {
             .filter(|d| d.severity == Severity::Error)
             .filter_map(|d| d.code.clone())
             .collect()
+    }
+
+    #[test]
+    fn process_settings_and_materials_type_check() {
+        // W2: the accepted surface.
+        let ok = r#"
+            fn link(m: Material = petg) -> Part {
+                let l = box(20mm + 2 * fdm.running_clearance, 10mm, 5mm);
+                l.process = fdm { infill: 1.0, perimeters: 4, line_width: 0.5mm };
+                l.material = m;
+                let e: Stress = l.material.youngs_modulus;
+                let k: Dimensionless = petg.z_knockdown;
+                let n: Count = fdm.perimeters;
+                let rho: Density = pla.density;
+                require(e > 1GPa);
+                return l;
+            }
+            fn main() {
+                process fdm { infill: 0.2, perimeters: 3, running_clearance: 0.3mm };
+                let a = link();
+                a.process = fdm;
+                emit a;
+            }
+        "#;
+        let r = typeck(ok);
+        assert!(error_codes(&r).is_empty(), "{:?}", error_messages(&r));
+    }
+
+    #[test]
+    fn process_settings_errors_are_localized_codes() {
+        let cases = [
+            ("process fdm { infil: 0.2 };", "E0700"),
+            ("process cnc_mill { infill: 0.2 };", "E0700"),
+            ("process fdm { running_clearance: 0.3 };", "E0701"),
+            ("process fdm { perimeters: 0.3mm };", "E0701"),
+            ("process fdm { infill: 20deg };", "E0701"),
+            ("process fdm { infill: 0.2, infill: 0.3 };", "E0703"),
+        ];
+        for (stmt, code) in cases {
+            let src = format!("fn main() {{ {stmt} emit box(1mm, 1mm, 1mm); }}");
+            let r = typeck(&src);
+            assert_eq!(
+                error_codes(&r),
+                vec![code.to_string()],
+                "{stmt}: {:?}",
+                error_messages(&r)
+            );
+        }
+        // A per-part literal is checked the same way.
+        let r = typeck(
+            "fn main() { let p = box(1mm, 1mm, 1mm); p.process = fdm { walls: 3 }; emit p; }",
+        );
+        assert_eq!(error_codes(&r), vec!["E0700".to_string()]);
+        // A read of an unknown setting.
+        let r = typeck("fn main() { emit box(fdm.clearance, 1mm, 1mm); }");
+        assert_eq!(error_codes(&r), vec!["E0700".to_string()]);
+        // Range checks are eval's job (the value may be computed).
+        let r = typeck("fn main() { process fdm { infill: 2.0 }; emit box(1mm, 1mm, 1mm); }");
+        assert!(error_codes(&r).is_empty());
+    }
+
+    #[test]
+    fn a_settings_block_must_open_main_and_be_its_only_process_statement() {
+        let late = "fn main() { let p = box(1mm, 1mm, 1mm); process fdm { infill: 0.3 }; emit p; }";
+        assert_eq!(error_codes(&typeck(late)), vec!["E0704".to_string()]);
+        let twice =
+            "fn main() { process fdm { infill: 0.3 }; process sla; emit box(1mm, 1mm, 1mm); }";
+        assert_eq!(error_codes(&typeck(twice)), vec!["E0704".to_string()]);
+        // Bare process statements keep their old freedom (position, repetition).
+        let bare = "fn main() { let p = box(1mm, 1mm, 1mm); process fdm; process sla; emit p; }";
+        assert!(error_codes(&typeck(bare)).is_empty());
+    }
+
+    #[test]
+    fn material_errors_are_localized_codes() {
+        let r = typeck("fn main() { let p = box(1mm, 1mm, 1mm); p.material = nylon; emit p; }");
+        assert_eq!(error_codes(&r), vec!["E0705".to_string()]);
+        assert!(error_messages(&r)[0].contains("pla, petg"));
+        let r = typeck("fn main() { let p = box(1mm, 1mm, 1mm); p.material = fdm; emit p; }");
+        assert_eq!(error_codes(&r), vec!["E0705".to_string()]);
+        let r = typeck("fn main() { emit box(petg.E * 1mm / 1MPa, 1mm, 1mm); }");
+        assert_eq!(error_codes(&r), vec!["E0706".to_string()]);
+        // A material is not a length: the usual dimension rule applies.
+        let r = typeck("fn main() { emit box(petg.youngs_modulus, 1mm, 1mm); }");
+        assert_eq!(error_codes(&r), vec!["E0100".to_string()]);
+        // Process settings are not an obligation target (that names a bare process).
+        let r = typeck(
+            "fn main() { let p = box(1mm, 1mm, 1mm); obligation(clearance(p, p) >= 0.1mm, fdm { infill: 1.0 }); emit p; }",
+        );
+        assert!(
+            error_codes(&r).contains(&"E0100".to_string()),
+            "{:?}",
+            error_messages(&r)
+        );
+        // `.material` on a non-part.
+        let r = typeck("fn main() { let x = 1mm; x.material = petg; emit box(1mm, 1mm, 1mm); }");
+        assert_eq!(error_codes(&r), vec!["E0100".to_string()]);
+    }
+
+    #[test]
+    fn a_struct_named_like_a_built_in_type_is_e0120() {
+        // W1 review: a built-in type name silently shadowed a user struct.
+        for name in [
+            "Time", "Area", "Length", "Solid", "Force", "Density", "Material",
+        ] {
+            let src = format!("struct {name} {{ a: Length }}\nfn f() {{ }}");
+            let r = typeck(&src);
+            assert_eq!(
+                error_codes(&r),
+                vec!["E0120".to_string()],
+                "struct {name}: {:?}",
+                error_messages(&r)
+            );
+            assert!(error_messages(&r)[0].contains(&format!("struct `{name}`")));
+        }
+        // An ordinary struct name is still fine.
+        let r = typeck("struct Bore { d: Length }\nfn f() { }");
+        assert!(error_codes(&r).is_empty(), "{:?}", error_messages(&r));
     }
 
     #[test]

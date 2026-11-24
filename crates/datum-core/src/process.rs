@@ -16,6 +16,39 @@
 //! `"fdm"`, and the M2 discharge engine reads it exactly as before.
 //!
 //! The table is FROZEN data: deterministic, locale-independent, no global state.
+//!
+//! ## Process SETTINGS (W2, decision D8)
+//!
+//! A process may also carry tunable SETTINGS: `process fdm { infill: 0.2,
+//! perimeters: 3, running_clearance: 0.3mm };` in `fn main` declares the design's
+//! settings block, and `part.process = fdm { infill: 1.0 };` overrides fields per part.
+//! Unset fields inherit the declared block, which inherits the built-in defaults
+//! below. Only [`BuiltinProcess::Fdm`] has settings in this version
+//! ([`BuiltinProcess::settings`]); a settings block on any other process is `E0700`.
+//!
+//! The settings are deliberately NOT part of [`BuiltinProcess::params`] /
+//! [`crate::ir::TargetInfo`] (the obligation-target table stays exactly as it was);
+//! they are recorded in [`crate::ir::Design::manufacturing`] and resolved per part by
+//! [`crate::ir::Design::part_manufacturing`] into an [`FdmSettings`].
+//!
+//! ### FDM defaults and their sources
+//!
+//! | setting | type | default | valid | source |
+//! |---|---|---|---|---|
+//! | `running_clearance` | Length | 0.3 mm | ≥ 0 | [estimated] per-side gap for separately printed parts that slide/rotate; the reviewed plan's value (R6), ≥ the ~0.2 mm printer accuracy below plus margin. Calibrate with a clearance coupon. |
+//! | `print_in_place_clearance` | Length | 0.4 mm | ≥ 0 | [estimated] per-side gap between parts printed already assembled (adjacent extrusions must not fuse); larger than `running_clearance`. |
+//! | `xy_tolerance` | Length | 0.2 mm | ≥ 0 | ± in-plane dimensional deviation: "an Original Prusa will be accurate to at least 0.2 mm" (Prusa Knowledge Base, *Modeling with 3D printing in mind*). |
+//! | `z_tolerance` | Length | 0.1 mm | ≥ 0 | [estimated] ± vertical deviation: half of the default 0.2 mm layer (a feature edge snaps to the nearest layer boundary). |
+//! | `line_width` | Length | 0.45 mm | > 0 | PrusaSlicer 2.6.0 `PrusaResearch.ini` `[print:*common*]` `extrusion_width = 0.45` (0.4 mm nozzle). |
+//! | `layer_height` | Length | 0.2 mm | > 0 | PrusaSlicer 2.6.0 `[print:*0.20mm*]` `layer_height = 0.2`. |
+//! | `perimeters` | Count | 2 | whole ≥ 1 | PrusaSlicer 2.6.0 `[print:*common*]` `perimeters = 2`. |
+//! | `top_layers` | Count | 5 | whole ≥ 0 | PrusaSlicer 2.6.0 `[print:*0.20mm*]` `top_solid_layers = 5`. |
+//! | `bottom_layers` | Count | 4 | whole ≥ 0 | PrusaSlicer 2.6.0 `[print:*0.20mm*]` `bottom_solid_layers = 4`. |
+//! | `infill` | ratio | 0.2 | 0 < x ≤ 1 | PrusaSlicer 2.6.0 `[print:*common*]` `fill_density = 20%`. |
+//! | `infill_stiffness_exponent` | ratio | 2.0 | > 0 | `k` in `E·infill^k`: Gibson & Ashby, *Cellular Solids* (2nd ed., CUP 1997, ch. 5), bending-dominated `E*/E_s ≈ (ρ*/ρ_s)²` — the conservative (more compliant) choice; the same default as `datum_fem::DEFAULT_INFILL_STIFFNESS_EXPONENT`. |
+//!
+//! The build direction is part-local **+Z** ([`BUILD_AXIS`]): a part is printed in its
+//! own modeling frame, layers stacked along +Z.
 
 use std::collections::BTreeMap;
 
@@ -147,6 +180,359 @@ impl BuiltinProcess {
     }
 }
 
+impl BuiltinProcess {
+    /// The tunable SETTINGS this process accepts (`process fdm { … }`), in
+    /// documentation order. Only FDM has settings in this version; every other
+    /// process returns an empty slice (a settings block on it is `E0700`).
+    pub fn settings(self) -> &'static [SettingSpec] {
+        match self {
+            BuiltinProcess::Fdm => &FDM_SETTINGS,
+            _ => &[],
+        }
+    }
+
+    /// The setting `name` of this process, if it has one.
+    pub fn setting(self, name: &str) -> Option<&'static SettingSpec> {
+        self.settings().iter().find(|s| s.name == name)
+    }
+}
+
+/// The build (layer-stacking) direction of every FDM part, in the part's OWN
+/// modeling frame: part-local **+Z**. (`datum_fem::PrintModel::build_axis`.)
+pub const BUILD_AXIS: [f64; 3] = [0.0, 0.0, 1.0];
+
+/// How a process setting is typed and range-checked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingKind {
+    /// A `Length` `>= 0` (clearances, tolerances).
+    NonNegativeLength,
+    /// A `Length` `> 0` (line width, layer height).
+    PositiveLength,
+    /// A whole `Count` `>= min` (perimeters `>= 1`, top/bottom layers `>= 0`).
+    WholeCount {
+        /// The smallest allowed value.
+        min: u32,
+    },
+    /// A unit-less ratio in `(0, 1]` (infill).
+    UnitInterval,
+    /// A unit-less number `> 0` (the infill stiffness exponent).
+    PositiveRatio,
+}
+
+impl SettingKind {
+    /// The type a value of this kind must have, for diagnostics.
+    pub fn type_name(self) -> &'static str {
+        match self {
+            SettingKind::NonNegativeLength | SettingKind::PositiveLength => "Length",
+            SettingKind::WholeCount { .. } => "Count",
+            SettingKind::UnitInterval | SettingKind::PositiveRatio => "a unit-less ratio",
+        }
+    }
+
+    /// Whether a value of dimension `dim` has the right TYPE for this kind (the
+    /// range is [`SettingKind::check`]'s job). Counts and ratios accept either
+    /// scalar-like dimension (`3`, `0.2`, `4mm / 2mm`).
+    pub fn accepts(self, dim: Dimension) -> bool {
+        match self {
+            SettingKind::NonNegativeLength | SettingKind::PositiveLength => {
+                dim == Dimension::Length
+            }
+            SettingKind::WholeCount { .. }
+            | SettingKind::UnitInterval
+            | SettingKind::PositiveRatio => dim.is_scalar_like(),
+        }
+    }
+
+    /// Type- and range-check a value, returning it in its CANONICAL dimension
+    /// (`Length`; `Count` for counts; `Dimensionless` for ratios).
+    pub fn check(self, q: Quantity) -> Result<Quantity, SettingError> {
+        if !self.accepts(q.dim) {
+            return Err(SettingError::WrongType {
+                expected: self.type_name(),
+                found: q.dim,
+            });
+        }
+        let v = q.value;
+        let range = |ok: bool, rule: &'static str| -> Result<(), SettingError> {
+            if ok && v.is_finite() {
+                Ok(())
+            } else {
+                Err(SettingError::OutOfRange { rule })
+            }
+        };
+        match self {
+            SettingKind::NonNegativeLength => {
+                range(v >= 0.0, "must be >= 0mm")?;
+                Ok(Quantity::mm(v))
+            }
+            SettingKind::PositiveLength => {
+                range(v > 0.0, "must be > 0mm")?;
+                Ok(Quantity::mm(v))
+            }
+            SettingKind::WholeCount { min } => {
+                let rule = if min == 0 {
+                    "must be a whole number >= 0"
+                } else {
+                    "must be a whole number >= 1"
+                };
+                range(v.fract() == 0.0 && v >= f64::from(min) && v <= 1.0e6, rule)?;
+                Ok(Quantity::count(v))
+            }
+            SettingKind::UnitInterval => {
+                range(v > 0.0 && v <= 1.0, "must be in (0, 1] (1 = solid)")?;
+                Ok(Quantity::ratio(v))
+            }
+            SettingKind::PositiveRatio => {
+                range(v > 0.0, "must be > 0")?;
+                Ok(Quantity::ratio(v))
+            }
+        }
+    }
+}
+
+/// Why a setting value was rejected.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SettingError {
+    /// The value has the wrong dimension (`E0701`).
+    WrongType {
+        /// The expected type, for the message.
+        expected: &'static str,
+        /// The value's dimension.
+        found: Dimension,
+    },
+    /// The value is outside the setting's range (`E0702`).
+    OutOfRange {
+        /// The violated rule, for the message (`must be in (0, 1]`).
+        rule: &'static str,
+    },
+}
+
+/// One tunable process setting: its source name, kind and built-in default (in
+/// the kind's canonical unit: mm, a count, or a ratio).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SettingSpec {
+    /// The field name written in a settings block (`infill`).
+    pub name: &'static str,
+    /// Its type and valid range.
+    pub kind: SettingKind,
+    /// The built-in default (mm for a Length, the bare number otherwise).
+    pub default: f64,
+}
+
+impl SettingSpec {
+    /// The default as a canonical [`Quantity`].
+    pub fn default_quantity(&self) -> Quantity {
+        match self.kind {
+            SettingKind::NonNegativeLength | SettingKind::PositiveLength => {
+                Quantity::mm(self.default)
+            }
+            SettingKind::WholeCount { .. } => Quantity::count(self.default),
+            SettingKind::UnitInterval | SettingKind::PositiveRatio => Quantity::ratio(self.default),
+        }
+    }
+}
+
+/// The FDM settings, in documentation order (see the module docs for every
+/// default's source). [`FdmSettings`] holds one resolved value per entry.
+pub const FDM_SETTINGS: [SettingSpec; 11] = [
+    SettingSpec {
+        name: "running_clearance",
+        kind: SettingKind::NonNegativeLength,
+        default: 0.3,
+    },
+    SettingSpec {
+        name: "print_in_place_clearance",
+        kind: SettingKind::NonNegativeLength,
+        default: 0.4,
+    },
+    SettingSpec {
+        name: "xy_tolerance",
+        kind: SettingKind::NonNegativeLength,
+        default: 0.2,
+    },
+    SettingSpec {
+        name: "z_tolerance",
+        kind: SettingKind::NonNegativeLength,
+        default: 0.1,
+    },
+    SettingSpec {
+        name: "line_width",
+        kind: SettingKind::PositiveLength,
+        default: 0.45,
+    },
+    SettingSpec {
+        name: "layer_height",
+        kind: SettingKind::PositiveLength,
+        default: 0.2,
+    },
+    SettingSpec {
+        name: "perimeters",
+        kind: SettingKind::WholeCount { min: 1 },
+        default: 2.0,
+    },
+    SettingSpec {
+        name: "top_layers",
+        kind: SettingKind::WholeCount { min: 0 },
+        default: 5.0,
+    },
+    SettingSpec {
+        name: "bottom_layers",
+        kind: SettingKind::WholeCount { min: 0 },
+        default: 4.0,
+    },
+    SettingSpec {
+        name: "infill",
+        kind: SettingKind::UnitInterval,
+        default: 0.2,
+    },
+    SettingSpec {
+        name: "infill_stiffness_exponent",
+        kind: SettingKind::PositiveRatio,
+        default: 2.0,
+    },
+];
+
+/// The FULLY RESOLVED settings of an FDM part (built-in defaults ← the design's
+/// `process fdm { … }` block ← enclosing/own `part.process = fdm { … }`), as typed
+/// [`Quantity`]s in canonical units: Lengths in mm, counts as `Count`, ratios as
+/// `Dimensionless`. Read it with [`crate::ir::Design::part_manufacturing`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FdmSettings {
+    /// Per-side gap for separately printed parts that slide/rotate (Length).
+    pub running_clearance: Quantity,
+    /// Per-side gap between parts printed already assembled (Length).
+    pub print_in_place_clearance: Quantity,
+    /// ± in-plane (XY) dimensional deviation (Length).
+    pub xy_tolerance: Quantity,
+    /// ± vertical (Z) dimensional deviation (Length).
+    pub z_tolerance: Quantity,
+    /// Extrusion line width (Length).
+    pub line_width: Quantity,
+    /// Layer height (Length).
+    pub layer_height: Quantity,
+    /// Perimeter (wall) lines (whole Count ≥ 1).
+    pub perimeters: Quantity,
+    /// Solid top layers (whole Count ≥ 0).
+    pub top_layers: Quantity,
+    /// Solid bottom layers (whole Count ≥ 0).
+    pub bottom_layers: Quantity,
+    /// Infill density, `(0, 1]` (Dimensionless; 1 = solid).
+    pub infill: Quantity,
+    /// `k` in the infill stiffness `E · infill^k` (Dimensionless, > 0).
+    pub infill_stiffness_exponent: Quantity,
+}
+
+/// The plain-number print inputs of the FEM zone model — field for field
+/// `datum_fem::PrintModel` (mm; `build_axis` = part-local +Z), so the FEM
+/// integration is a straight mapping without `datum-core` depending on `datum-fem`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FemPrintInputs {
+    /// Perimeter lines (`PrintModel::perimeters`).
+    pub perimeters: u32,
+    /// Line width, mm (`PrintModel::line_width`).
+    pub line_width: f64,
+    /// Infill density 0..=1 (`PrintModel::infill`).
+    pub infill: f64,
+    /// Infill stiffness exponent (`PrintModel::infill_exponent`).
+    pub infill_exponent: f64,
+    /// Build direction in the part frame (`PrintModel::build_axis`).
+    pub build_axis: [f64; 3],
+}
+
+impl Default for FdmSettings {
+    fn default() -> Self {
+        FdmSettings::defaults()
+    }
+}
+
+impl FdmSettings {
+    /// The built-in FDM defaults ([`FDM_SETTINGS`]).
+    pub fn defaults() -> FdmSettings {
+        let mut s = FdmSettings {
+            running_clearance: Quantity::mm(0.0),
+            print_in_place_clearance: Quantity::mm(0.0),
+            xy_tolerance: Quantity::mm(0.0),
+            z_tolerance: Quantity::mm(0.0),
+            line_width: Quantity::mm(0.0),
+            layer_height: Quantity::mm(0.0),
+            perimeters: Quantity::count(0.0),
+            top_layers: Quantity::count(0.0),
+            bottom_layers: Quantity::count(0.0),
+            infill: Quantity::ratio(0.0),
+            infill_stiffness_exponent: Quantity::ratio(0.0),
+        };
+        for spec in &FDM_SETTINGS {
+            s.set(spec.name, spec.default_quantity());
+        }
+        s
+    }
+
+    /// Apply already-VALIDATED overrides (`name -> canonical value`, as recorded in
+    /// the IR) on top of `self`. An unknown name is ignored (it cannot reach the IR:
+    /// the front end rejects it with `E0700`).
+    pub fn apply(&mut self, overrides: &BTreeMap<String, Quantity>) {
+        for (name, q) in overrides {
+            self.set(name, *q);
+        }
+    }
+
+    /// The setting `name` (`None` for an unknown name).
+    pub fn get(&self, name: &str) -> Option<Quantity> {
+        Some(match name {
+            "running_clearance" => self.running_clearance,
+            "print_in_place_clearance" => self.print_in_place_clearance,
+            "xy_tolerance" => self.xy_tolerance,
+            "z_tolerance" => self.z_tolerance,
+            "line_width" => self.line_width,
+            "layer_height" => self.layer_height,
+            "perimeters" => self.perimeters,
+            "top_layers" => self.top_layers,
+            "bottom_layers" => self.bottom_layers,
+            "infill" => self.infill,
+            "infill_stiffness_exponent" => self.infill_stiffness_exponent,
+            _ => return None,
+        })
+    }
+
+    /// Set the setting `name`; `false` for an unknown name (nothing changes).
+    fn set(&mut self, name: &str, q: Quantity) -> bool {
+        let slot = match name {
+            "running_clearance" => &mut self.running_clearance,
+            "print_in_place_clearance" => &mut self.print_in_place_clearance,
+            "xy_tolerance" => &mut self.xy_tolerance,
+            "z_tolerance" => &mut self.z_tolerance,
+            "line_width" => &mut self.line_width,
+            "layer_height" => &mut self.layer_height,
+            "perimeters" => &mut self.perimeters,
+            "top_layers" => &mut self.top_layers,
+            "bottom_layers" => &mut self.bottom_layers,
+            "infill" => &mut self.infill,
+            "infill_stiffness_exponent" => &mut self.infill_stiffness_exponent,
+            _ => return false,
+        };
+        *slot = q;
+        true
+    }
+
+    /// The SHELL depth of the two-zone print model: `perimeters × line_width`
+    /// (Length, mm) — material within it of the boundary is solid wall.
+    pub fn shell_depth(&self) -> Quantity {
+        Quantity::mm(self.perimeters.value * self.line_width.value)
+    }
+
+    /// The plain-number inputs of `datum_fem::PrintModel` (see [`FemPrintInputs`]).
+    pub fn fem_print_inputs(&self) -> FemPrintInputs {
+        FemPrintInputs {
+            // A validated whole count in 1..=1e6, so the cast is exact.
+            perimeters: self.perimeters.value as u32,
+            line_width: self.line_width.value,
+            infill: self.infill.value,
+            infill_exponent: self.infill_stiffness_exponent.value,
+            build_axis: BUILD_AXIS,
+        }
+    }
+}
+
 /// Whether `name` is a built-in process ident.
 pub fn is_process(name: &str) -> bool {
     BuiltinProcess::from_ident(name).is_some()
@@ -210,6 +596,84 @@ mod tests {
                 p.ident()
             );
         }
+    }
+
+    #[test]
+    fn only_fdm_has_settings_and_every_default_is_valid() {
+        assert_eq!(BuiltinProcess::Fdm.settings().len(), FDM_SETTINGS.len());
+        for p in BuiltinProcess::ALL {
+            if p != BuiltinProcess::Fdm {
+                assert!(p.settings().is_empty(), "{} has no settings", p.ident());
+            }
+        }
+        let d = FdmSettings::defaults();
+        for spec in &FDM_SETTINGS {
+            let q = d.get(spec.name).expect("every spec is a field");
+            assert_eq!(spec.kind.check(q), Ok(q), "{} default is valid", spec.name);
+        }
+        assert_eq!(d.running_clearance, Quantity::mm(0.3));
+        assert_eq!(d.line_width, Quantity::mm(0.45));
+        assert_eq!(d.perimeters, Quantity::count(2.0));
+        assert_eq!(d.infill, Quantity::ratio(0.2));
+        assert_eq!(d.infill_stiffness_exponent, Quantity::ratio(2.0));
+        assert!(crate::units::approx_eq(d.shell_depth().value, 0.9, 1e-12));
+        let fem = d.fem_print_inputs();
+        assert_eq!(fem.perimeters, 2);
+        assert_eq!(fem.build_axis, [0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn settings_are_type_and_range_checked() {
+        let infill = BuiltinProcess::Fdm.setting("infill").unwrap().kind;
+        assert_eq!(infill.check(Quantity::count(1.0)), Ok(Quantity::ratio(1.0)));
+        assert!(matches!(
+            infill.check(Quantity::count(2.0)),
+            Err(SettingError::OutOfRange { .. })
+        ));
+        assert!(matches!(
+            infill.check(Quantity::count(0.0)),
+            Err(SettingError::OutOfRange { .. })
+        ));
+        assert!(matches!(
+            infill.check(Quantity::mm(0.2)),
+            Err(SettingError::WrongType { .. })
+        ));
+        let per = BuiltinProcess::Fdm.setting("perimeters").unwrap().kind;
+        assert!(per.check(Quantity::count(0.0)).is_err());
+        assert!(per.check(Quantity::count(2.5)).is_err());
+        assert_eq!(per.check(Quantity::ratio(3.0)), Ok(Quantity::count(3.0)));
+        let top = BuiltinProcess::Fdm.setting("top_layers").unwrap().kind;
+        assert_eq!(top.check(Quantity::count(0.0)), Ok(Quantity::count(0.0)));
+        let clr = BuiltinProcess::Fdm
+            .setting("running_clearance")
+            .unwrap()
+            .kind;
+        assert!(clr.check(Quantity::mm(-0.1)).is_err());
+        assert_eq!(clr.check(Quantity::mm(0.0)), Ok(Quantity::mm(0.0)));
+        assert!(matches!(
+            clr.check(Quantity::count(0.3)),
+            Err(SettingError::WrongType { .. })
+        ));
+        let lw = BuiltinProcess::Fdm.setting("line_width").unwrap().kind;
+        assert!(lw.check(Quantity::mm(0.0)).is_err());
+        assert!(BuiltinProcess::Fdm.setting("infil").is_none());
+    }
+
+    #[test]
+    fn overrides_layer_on_the_defaults() {
+        let mut s = FdmSettings::defaults();
+        let mut o = BTreeMap::new();
+        o.insert("infill".to_string(), Quantity::ratio(1.0));
+        o.insert("perimeters".to_string(), Quantity::count(4.0));
+        s.apply(&o);
+        assert_eq!(s.infill, Quantity::ratio(1.0));
+        assert_eq!(s.perimeters, Quantity::count(4.0));
+        assert_eq!(
+            s.line_width,
+            Quantity::mm(0.45),
+            "unset fields keep the default"
+        );
+        assert!(crate::units::approx_eq(s.shell_depth().value, 1.8, 1e-12));
     }
 
     #[test]

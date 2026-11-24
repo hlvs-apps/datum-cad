@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w2__metal_on_an_fdm_part_is_e0708.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2596 bytes, sha256 479a0c65e8a28f4f144953c8188025d6da9a1c96b746c6833b6e21ba59f949e8
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0708] Error: material `aluminium_6061` cannot be printed by `fdm` (an FDM part needs a filament: pla, petg or abs); give the part an FDM material or a process that can make it (`cnc_mill`, `turning`, `casting`)
+   ╭─[ crates/datum-cli/tests/golden/negative/w2__metal_on_an_fdm_part_is_e0708.datum:1:67 ]
+   │
+ 1 │ fn main() { process fdm; let p = box(1mm, 1mm, 1mm); p.material = aluminium_6061; emit p; }
+   │                                                                   ───────┬──────  
+   │                                                                          ╰──────── material `aluminium_6061` cannot be printed by `fdm` (an FDM part needs a filament: pla, petg or abs); give the part an FDM material or a process that can make it (`cnc_mill`, `turning`, `casting`)
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w2__metal_on_an_fdm_part_is_e0708.datum` rejected with 1 error
+----- end -----

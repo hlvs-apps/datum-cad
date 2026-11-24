@@ -1,0 +1,36 @@
+// Golden VALUE fixture (added by W2, process settings + materials): a declared FDM
+// settings block, per-part `fdm { … }` overrides, materials on a leaf and on an
+// assembly (inherited by its members), and the language reads `fdm.<setting>` and
+// `petg.<property>`. Every read value is routed into a box dimension, and the IR dump
+// carries the `manufacturing` record (the per-part resolution is a pure function of it).
+fn main() {
+    process fdm { infill: 0.3, perimeters: 3, running_clearance: 0.35mm };
+    emit link();
+    emit tray();
+}
+
+// A sliding pin + its bore, sized from the declared running clearance.
+pub fn link(pin: Length = 6.0mm) -> Part {
+    let bore = pin + 2 * fdm.running_clearance;
+    let l = box(bore + 4mm, pin * 2, fdm.layer_height * 20);
+    l.process = fdm { infill: 1.0, top_layers: 6 };
+    l.material = petg;
+    // Material reads (typed): E, Z strength, the repeated snap strain with the Z knockdown.
+    let e_mm: Length = petg.youngs_modulus / 1GPa * 1mm;
+    let z_mm: Length = petg.tensile_strength_z / 10MPa * 1mm;
+    let snap_mm: Length = petg.snap_strain_repeated * petg.z_knockdown * 1000mm;
+    let shell_mm: Length = fdm.perimeters * fdm.line_width;
+    require(pla.density < petg.density);
+    return assembly(l, box(e_mm + z_mm, snap_mm, shell_mm));
+}
+
+// An assembly whose material reaches both members; one member is machined metal.
+pub fn tray() -> Part {
+    let a = box(10mm, 10mm, 2mm);
+    let b = box(4mm, 4mm, 4mm);
+    b.process = cnc_mill;
+    b.material = aluminium_6061;
+    let both = assembly(a, b);
+    both.material = pla;
+    return both;
+}

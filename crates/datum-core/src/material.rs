@@ -1,4 +1,5 @@
-//! A small, cited table of engineering materials — density + relative cost.
+//! A small, cited table of engineering materials — density, relative cost, and
+//! (W2) MECHANICAL properties for FEM, joint sizing and `part.material = petg;`.
 //!
 //! Milestone 5's optimizers turn a measured `volume` (mm³, via
 //! [`crate::geom::GeometryBackend::volume`]) into a MASS (`mass = volume *
@@ -56,6 +57,131 @@
 //! a pricier material = costlier); the table exposes both inputs and the
 //! optimizer composes them. We are explicit that this is a coarse RELATIVE model,
 //! not a quote.
+//!
+//! **PETG** (added in W2): 1.27 g/cm³ (Prusament PETG technical data sheet,
+//! Prusa Polymers 2020, *Specific Gravity*, ISO 1183); cost factor 1.0 (Prusament PLA
+//! and PETG list at the same price per kg). It sits between PLA and aluminium in the
+//! lightest-first order, so the material optimizer's choice for any mass budget is
+//! unchanged (ABS, the lightest and cheapest, still wins whenever anything fits).
+//!
+//! ## Source idents
+//!
+//! `part.material = <ident>;` names a material by its [`Material::ident`]: `pla`,
+//! `petg`, `abs`, `aluminium_6061`, `mild_steel`.
+//!
+//! ## Mechanical properties ([`Mechanical`], W2 / OV4)
+//!
+//! Typed [`Quantity`]s in the canonical mm–N–MPa system. The full table with every
+//! source is `docs/MATERIALS.md`; in short:
+//!
+//! - **FDM filaments** (PLA, PETG, ABS) — values of PRINTED test specimens from one
+//!   manufacturer data sheet each: Prusament PLA TDS v1.0 (2018-09-20) and Prusament
+//!   PETG TDS (2020) (ISO 527-1, printed horizontal + vertical-Z), Polymaker PolyLite
+//!   ABS TDS V5.2 (ISO 527, X-Y + Z). Elongation at break where the primary sheet has
+//!   none: Ultimaker PLA TDS v3.006, Polymaker PolyLite PETG TDS V5.2.
+//! - **`tensile_strength_z`** is the across-layer (build +Z) strength; FDM prints are
+//!   weakest there.
+//! - **`interlayer_shear_strength`** — no consistent published value: DERIVED
+//!   conservatively as `tensile_strength_z / √3` (the von Mises shear/tension ratio),
+//!   below the brittle-bond maximum-principal-stress estimate `τ = σ_z`; the same
+//!   criterion `datum-fem` applies (`√(σn² + 3τ²) ≤ S_z`). [estimated]
+//! - **Permissible snap strain** (OV4: an ELASTIC-limit value, never elongation at
+//!   break): Bayer MaterialScience, *Snap-Fit Joints for Plastics — A Design Guide*
+//!   (2005), p. 11: for a single brief snap, amorphous polymers to ~70 % of the yield
+//!   strain; materials without a distinct yield point ~½ the elongation at break;
+//!   Table 2: for frequent separation and rejoining use ~60 % of the single value.
+//!   PLA/PETG: `0.7 × ε_yield` (printed horizontal); ABS (no yield point in its sheet):
+//!   `0.5 × ε_break`. Metals: none tabulated (snap sizing is then Indeterminate).
+//! - **`z_knockdown`** — the factor on an XY allowable for fibres crossing layers: the
+//!   SMALLER of the Z/XY strength ratio and the Z/XY yield-strain ratio (where both are
+//!   published), so it is safe for strength AND strain checks. Metals: 1.
+//! - **Metals** are isotropic: `tensile_strength_xy = tensile_strength_z` = the
+//!   YIELD strength (the design allowable), shear = yield / √3 (von Mises).
+//!
+//! These are typical values of the cited sheets, NOT design minima; cross-brand spread
+//! is large (PolyLite PETG V5.2 reports 13.4 MPa across layers vs Prusament's 30 MPa).
+//! Calibrate critical parts with test coupons.
+
+use crate::units::{Dimension, Quantity};
+
+/// A `Stress` in MPa, for the const table.
+const fn mpa(value: f64) -> Quantity {
+    Quantity {
+        value,
+        dim: Dimension::Stress,
+    }
+}
+
+/// A unit-less ratio, for the const table.
+const fn ratio(value: f64) -> Quantity {
+    Quantity {
+        value,
+        dim: Dimension::Dimensionless,
+    }
+}
+
+/// `1/√3` — the von Mises shear-to-tension strength ratio.
+const INV_SQRT3: f64 = 0.577_350_269_189_625_8;
+
+/// The MECHANICAL properties of a [`Material`] (W2), as typed [`Quantity`]s in
+/// canonical units: stresses in MPa (`Stress`), strains/ratios `Dimensionless`
+/// (`0.052` = 5.2 %). See the module docs for the sources and derivations.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mechanical {
+    /// Young's modulus `E` of the solid (printed) material.
+    pub youngs_modulus: Quantity,
+    /// Poisson's ratio `ν`.
+    pub poisson_ratio: Quantity,
+    /// Tensile strength in the layer plane (XY) — the design allowable (yield).
+    pub tensile_strength_xy: Quantity,
+    /// Tensile strength across layers (build +Z).
+    pub tensile_strength_z: Quantity,
+    /// Interlayer SHEAR strength (along the layer plane).
+    pub interlayer_shear_strength: Quantity,
+    /// Elongation at break (a FRACTURE strain — never a snap allowable).
+    pub elongation_at_break: Quantity,
+    /// Permissible (recoverable) strain of a snap joint assembled ONCE; `None` when
+    /// no value is tabulated (metals).
+    pub snap_strain_single: Option<Quantity>,
+    /// Permissible strain of a snap joint separated and rejoined REPEATEDLY.
+    pub snap_strain_repeated: Option<Quantity>,
+    /// Factor on an XY allowable (strength or strain) for fibres crossing layers.
+    pub z_knockdown: Quantity,
+    /// Whether this is an FDM filament (an `fdm` part may only use one).
+    pub fdm_filament: bool,
+    /// Provenance of the mechanical values (for reports).
+    pub source: &'static str,
+}
+
+/// The plain-number material inputs of the FEM engine — `datum_fem::Material`
+/// field for field (MPa), plus the interlayer shear strength — so the FEM
+/// integration is a straight mapping without `datum-core` depending on `datum-fem`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FemMaterialInputs {
+    /// Report name (`Material::name`).
+    pub name: &'static str,
+    /// Young's modulus, MPa.
+    pub youngs_modulus: f64,
+    /// Poisson's ratio.
+    pub poisson_ratio: f64,
+    /// XY tensile strength, MPa.
+    pub tensile_strength_xy: f64,
+    /// Z (across-layer) tensile strength, MPa.
+    pub tensile_strength_z: f64,
+    /// Interlayer shear strength, MPa (`tensile_strength_z / √3` for the filaments).
+    pub interlayer_shear_strength: f64,
+}
+
+/// The result of reading a material property by name ([`Material::property`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PropertyValue {
+    /// The tabulated value.
+    Known(Quantity),
+    /// A real property this material does not tabulate (a metal's snap strain).
+    NotTabulated,
+    /// No property of that name.
+    NoSuchProperty,
+}
 
 /// A tabulated engineering material: a name, a density, and a relative cost
 /// factor. All fields are plain data; the table ([`MATERIALS`]) is a `&'static`
@@ -64,6 +190,8 @@
 pub struct Material {
     /// A short, stable, human-readable name (e.g. `"PLA"`, `"Aluminium 6061"`).
     pub name: &'static str,
+    /// The source ident naming it in `part.material = <ident>;` (`"petg"`).
+    pub ident: &'static str,
     /// The material's nominal density in **grams per cubic centimetre (g/cm³)** —
     /// the familiar handbook figure. The mass formula uses
     /// [`Material::density_g_per_mm3`] (this / 1000) so a mm³ volume yields grams.
@@ -73,9 +201,76 @@ pub struct Material {
     pub cost_factor: f64,
     /// A short provenance note citing the density's source (for reports).
     pub source: &'static str,
+    /// The mechanical properties (W2). A `&'static` reference into the table keeps
+    /// `Material` a small `Copy` value (it travels inside optimizer results).
+    pub mechanical: &'static Mechanical,
 }
 
 impl Material {
+    /// The density as a typed `Density` [`Quantity`] in the canonical t/mm³
+    /// (1 g/cm³ = 1e-9 t/mm³) — what the language's `petg.density` reads.
+    pub fn density(&self) -> Quantity {
+        Quantity::new(self.density_g_cm3 * 1e-9, Dimension::Density)
+    }
+
+    /// Whether this is an FDM filament (an `fdm` part may only use one).
+    pub fn fdm_filament(&self) -> bool {
+        self.mechanical.fdm_filament
+    }
+
+    /// The FEM engine's material inputs (see [`FemMaterialInputs`]).
+    pub fn fem_inputs(&self) -> FemMaterialInputs {
+        let m = self.mechanical;
+        FemMaterialInputs {
+            name: self.name,
+            youngs_modulus: m.youngs_modulus.value,
+            poisson_ratio: m.poisson_ratio.value,
+            tensile_strength_xy: m.tensile_strength_xy.value,
+            tensile_strength_z: m.tensile_strength_z.value,
+            interlayer_shear_strength: m.interlayer_shear_strength.value,
+        }
+    }
+
+    /// The permissible snap strain for a joint assembled once (`repeated = false`)
+    /// or repeatedly, with the Z knockdown applied when the finger's bending strain
+    /// runs ACROSS layers. `None` when none is tabulated (metals).
+    pub fn snap_strain(&self, repeated: bool, across_layers: bool) -> Option<Quantity> {
+        let m = self.mechanical;
+        let base = if repeated {
+            m.snap_strain_repeated
+        } else {
+            m.snap_strain_single
+        }?;
+        let k = if across_layers {
+            m.z_knockdown.value
+        } else {
+            1.0
+        };
+        Some(Quantity::ratio(base.value * k))
+    }
+
+    /// A language-readable property (`petg.youngs_modulus`), by name.
+    pub fn property(&self, name: &str) -> PropertyValue {
+        let m = self.mechanical;
+        let value = match name {
+            "density" => Some(self.density()),
+            "youngs_modulus" => Some(m.youngs_modulus),
+            "poisson_ratio" => Some(m.poisson_ratio),
+            "tensile_strength_xy" => Some(m.tensile_strength_xy),
+            "tensile_strength_z" => Some(m.tensile_strength_z),
+            "interlayer_shear_strength" => Some(m.interlayer_shear_strength),
+            "elongation_at_break" => Some(m.elongation_at_break),
+            "snap_strain_single" => m.snap_strain_single,
+            "snap_strain_repeated" => m.snap_strain_repeated,
+            "z_knockdown" => Some(m.z_knockdown),
+            _ => return PropertyValue::NoSuchProperty,
+        };
+        match value {
+            Some(q) => PropertyValue::Known(q),
+            None => PropertyValue::NotTabulated,
+        }
+    }
+
     /// The density in g/cm³ (the human-facing handbook figure).
     pub fn density_g_per_cm3(&self) -> f64 {
         self.density_g_cm3
@@ -113,6 +308,29 @@ impl Material {
     }
 }
 
+/// The language-readable material properties and their dimensions, in
+/// documentation order (`petg.<name>`; typeck reads the dimension from here).
+pub const MATERIAL_PROPERTIES: [(&str, Dimension); 10] = [
+    ("density", Dimension::Density),
+    ("youngs_modulus", Dimension::Stress),
+    ("poisson_ratio", Dimension::Dimensionless),
+    ("tensile_strength_xy", Dimension::Stress),
+    ("tensile_strength_z", Dimension::Stress),
+    ("interlayer_shear_strength", Dimension::Stress),
+    ("elongation_at_break", Dimension::Dimensionless),
+    ("snap_strain_single", Dimension::Dimensionless),
+    ("snap_strain_repeated", Dimension::Dimensionless),
+    ("z_knockdown", Dimension::Dimensionless),
+];
+
+/// The dimension of the language-readable material property `name`, if any.
+pub fn property_dimension(name: &str) -> Option<Dimension> {
+    MATERIAL_PROPERTIES
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, d)| *d)
+}
+
 /// The material table, in a fixed, deterministic order (lightest → densest, which
 /// is also a stable, reproducible iteration order). A `&'static` slice, never a
 /// `HashMap`, so any selection over it is reproducible.
@@ -123,31 +341,124 @@ impl Material {
 pub static MATERIALS: &[Material] = &[
     Material {
         name: "ABS",
+        ident: "abs",
         // Acrylonitrile butadiene styrene, typical FDM grade.
         density_g_cm3: 1.04,
         cost_factor: 1.0,
         source: "ABS thermoplastic, ~1.04 g/cm³ (MatWeb 'Overview of materials for ABS')",
+        // Polymaker PolyLite ABS TDS V5.2 (ISO 527, printed X-Y / Z): E 2174 MPa,
+        // strength 33.3 / 25.4 MPa, elongation at break 2.7 % / 2.4 %. No yield point
+        // in the sheet -> snap = 0.5 x elongation at break (Bayer guide).
+        mechanical: &Mechanical {
+            youngs_modulus: mpa(2174.0),
+            poisson_ratio: ratio(0.35),
+            tensile_strength_xy: mpa(33.3),
+            tensile_strength_z: mpa(25.4),
+            interlayer_shear_strength: mpa(25.4 * INV_SQRT3),
+            elongation_at_break: ratio(0.027),
+            snap_strain_single: Some(ratio(0.5 * 0.027)),
+            snap_strain_repeated: Some(ratio(0.6 * 0.5 * 0.027)),
+            // min(25.4 / 33.3 strength, 2.4 / 2.7 break strain)
+            z_knockdown: ratio(25.4 / 33.3),
+            fdm_filament: true,
+            source: "Polymaker PolyLite ABS TDS V5.2; snap strain per Bayer snap-fit guide (2005)",
+        },
     },
     Material {
         name: "PLA",
+        ident: "pla",
         // Polylactic acid, a standard FDM thermoplastic.
         density_g_cm3: 1.24,
         cost_factor: 1.0,
         source: "PLA (polylactic acid), 1.24 g/cm³ (NatureWorks Ingeo 3D850 TDS)",
+        // Prusament PLA TDS v1.0 (ISO 527-1, printed horizontal / vertical Z):
+        // E 2.2 GPa, yield 50.8 / 37.6 MPa, yield strain 2.9 % / 1.9 %. Elongation at
+        // break 5.2 % (Ultimaker PLA TDS v3.006). Snap = 0.7 x yield strain (Bayer).
+        mechanical: &Mechanical {
+            youngs_modulus: mpa(2200.0),
+            poisson_ratio: ratio(0.36),
+            tensile_strength_xy: mpa(50.8),
+            tensile_strength_z: mpa(37.6),
+            interlayer_shear_strength: mpa(37.6 * INV_SQRT3),
+            elongation_at_break: ratio(0.052),
+            snap_strain_single: Some(ratio(0.7 * 0.029)),
+            snap_strain_repeated: Some(ratio(0.6 * 0.7 * 0.029)),
+            // min(37.6 / 50.8 strength, 1.9 / 2.9 yield strain)
+            z_knockdown: ratio(1.9 / 2.9),
+            fdm_filament: true,
+            source: "Prusament PLA TDS v1.0 (2018); Ultimaker PLA TDS v3.006; Bayer snap-fit guide (2005)",
+        },
+    },
+    Material {
+        name: "PETG",
+        ident: "petg",
+        // Polyethylene terephthalate glycol, a standard FDM copolyester.
+        density_g_cm3: 1.27,
+        cost_factor: 1.0,
+        source: "PETG, 1.27 g/cm³ (Prusament PETG TDS, ISO 1183)",
+        // Prusament PETG TDS (ISO 527-1, printed horizontal / vertical Z): E 1.5 GPa,
+        // yield 47 / 30 MPa, yield strain 5.1 % / 2.5 %. Elongation at break 6.8 %
+        // (Polymaker PolyLite PETG TDS V5.2). Snap = 0.7 x yield strain (Bayer).
+        mechanical: &Mechanical {
+            youngs_modulus: mpa(1500.0),
+            poisson_ratio: ratio(0.38),
+            tensile_strength_xy: mpa(47.0),
+            tensile_strength_z: mpa(30.0),
+            interlayer_shear_strength: mpa(30.0 * INV_SQRT3),
+            elongation_at_break: ratio(0.068),
+            snap_strain_single: Some(ratio(0.7 * 0.051)),
+            snap_strain_repeated: Some(ratio(0.6 * 0.7 * 0.051)),
+            // min(30 / 47 strength, 2.5 / 5.1 yield strain)
+            z_knockdown: ratio(2.5 / 5.1),
+            fdm_filament: true,
+            source: "Prusament PETG TDS (2020); Polymaker PolyLite PETG TDS V5.2; Bayer snap-fit guide (2005)",
+        },
     },
     Material {
         name: "Aluminium 6061",
+        ident: "aluminium_6061",
         // Common wrought aluminium alloy (6061-T6).
         density_g_cm3: 2.70,
         cost_factor: 6.0,
         source: "Aluminium 6061-T6, 2.70 g/cm³ (ASM / MatWeb)",
+        // ASM Aerospace Specification Metals / MatWeb, 6061-T6: E 68.9 GPa, ν 0.33,
+        // yield 276 MPa, elongation at break 12 %. Isotropic.
+        mechanical: &Mechanical {
+            youngs_modulus: mpa(68_900.0),
+            poisson_ratio: ratio(0.33),
+            tensile_strength_xy: mpa(276.0),
+            tensile_strength_z: mpa(276.0),
+            interlayer_shear_strength: mpa(276.0 * INV_SQRT3),
+            elongation_at_break: ratio(0.12),
+            snap_strain_single: None,
+            snap_strain_repeated: None,
+            z_knockdown: ratio(1.0),
+            fdm_filament: false,
+            source: "Aluminium 6061-T6 (ASM Aerospace Specification Metals / MatWeb)",
+        },
     },
     Material {
         name: "Steel (mild)",
+        ident: "mild_steel",
         // Low-carbon / mild steel, e.g. AISI 1018 (~7.87 g/cm³; 7.85 textbook).
         density_g_cm3: 7.85,
         cost_factor: 2.0,
         source: "Mild / low-carbon steel (AISI 1018), ~7.85 g/cm³ (MatWeb)",
+        // MatWeb AISI 1018, cold drawn: E 205 GPa, ν 0.29, yield 370 MPa, elongation
+        // at break 15 %. Isotropic.
+        mechanical: &Mechanical {
+            youngs_modulus: mpa(205_000.0),
+            poisson_ratio: ratio(0.29),
+            tensile_strength_xy: mpa(370.0),
+            tensile_strength_z: mpa(370.0),
+            interlayer_shear_strength: mpa(370.0 * INV_SQRT3),
+            elongation_at_break: ratio(0.15),
+            snap_strain_single: None,
+            snap_strain_repeated: None,
+            z_knockdown: ratio(1.0),
+            fdm_filament: false,
+            source: "AISI 1018 cold drawn (MatWeb)",
+        },
     },
 ];
 
@@ -159,6 +470,26 @@ pub fn material_by_name(name: &str) -> Option<&'static Material> {
     MATERIALS
         .iter()
         .find(|m| m.name.eq_ignore_ascii_case(name))
+}
+
+/// Look up a material by its exact source ident (`"petg"`, `"mild_steel"`) — what
+/// `part.material = <ident>;` resolves. Deterministic; `None` for any other name.
+pub fn material_by_ident(ident: &str) -> Option<&'static Material> {
+    MATERIALS.iter().find(|m| m.ident == ident)
+}
+
+/// Whether `name` is a material source ident.
+pub fn is_material(name: &str) -> bool {
+    material_by_ident(name).is_some()
+}
+
+/// Every material ident, in table order, for diagnostics (`pla, petg, …`).
+pub fn material_idents() -> String {
+    MATERIALS
+        .iter()
+        .map(|m| m.ident)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 #[cfg(test)]
@@ -216,6 +547,112 @@ mod tests {
         assert!(material_by_name("pla").is_some());
         assert!(material_by_name("PLA").is_some());
         assert!(material_by_name("unobtainium").is_none());
+    }
+
+    #[test]
+    fn existing_density_and_cost_are_unchanged() {
+        // W2 must keep the pre-existing materials' density/cost byte-identical.
+        let expect = [
+            ("ABS", 1.04, 1.0),
+            ("PLA", 1.24, 1.0),
+            ("Aluminium 6061", 2.70, 6.0),
+            ("Steel (mild)", 7.85, 2.0),
+        ];
+        for (name, d, c) in expect {
+            let m = material_by_name(name).unwrap();
+            assert_eq!(m.density_g_cm3.to_bits(), f64::to_bits(d), "{name}");
+            assert_eq!(m.cost_factor.to_bits(), f64::to_bits(c), "{name}");
+        }
+    }
+
+    #[test]
+    fn idents_resolve_and_are_unique() {
+        for m in MATERIALS {
+            assert_eq!(material_by_ident(m.ident).map(|x| x.name), Some(m.name));
+            assert!(is_material(m.ident));
+        }
+        assert_eq!(
+            material_idents(),
+            "abs, pla, petg, aluminium_6061, mild_steel"
+        );
+        assert!(
+            material_by_ident("PETG").is_none(),
+            "idents are exact (lowercase)"
+        );
+        assert!(material_by_ident("nylon").is_none());
+    }
+
+    #[test]
+    fn mechanical_properties_are_typed_and_physically_ordered() {
+        for m in MATERIALS {
+            let k = m.mechanical;
+            for q in [
+                k.youngs_modulus,
+                k.tensile_strength_xy,
+                k.tensile_strength_z,
+                k.interlayer_shear_strength,
+            ] {
+                assert_eq!(q.dim, Dimension::Stress, "{}", m.name);
+                assert!(q.value > 0.0);
+            }
+            for q in [k.poisson_ratio, k.elongation_at_break, k.z_knockdown] {
+                assert_eq!(q.dim, Dimension::Dimensionless, "{}", m.name);
+            }
+            assert!((0.0..0.5).contains(&k.poisson_ratio.value));
+            // Across layers is never stronger than in-plane; shear = Z / √3.
+            assert!(k.tensile_strength_z.value <= k.tensile_strength_xy.value);
+            assert!(
+                (k.interlayer_shear_strength.value * 3f64.sqrt() - k.tensile_strength_z.value)
+                    .abs()
+                    < 1e-9
+            );
+            assert!(k.z_knockdown.value > 0.0 && k.z_knockdown.value <= 1.0);
+            // OV4: a snap allowable is an elastic-limit value — strictly below the
+            // fracture strain, and the repeated value is 60 % of the single one.
+            match (k.snap_strain_single, k.snap_strain_repeated) {
+                (Some(s), Some(r)) => {
+                    assert!(s.value < k.elongation_at_break.value, "{}", m.name);
+                    assert!((r.value - 0.6 * s.value).abs() < 1e-12);
+                    assert!(m.fdm_filament());
+                }
+                (None, None) => assert!(!m.fdm_filament()),
+                _ => panic!("{}: single and repeated snap strain go together", m.name),
+            }
+        }
+        let petg = material_by_ident("petg").unwrap();
+        assert!((petg.mechanical.snap_strain_single.unwrap().value - 0.0357).abs() < 1e-12);
+        assert!((petg.mechanical.z_knockdown.value - 2.5 / 5.1).abs() < 1e-12);
+        let across = petg.snap_strain(true, true).unwrap().value;
+        assert!((across - 0.6 * 0.7 * 0.051 * (2.5 / 5.1)).abs() < 1e-12);
+        assert!(material_by_ident("mild_steel")
+            .unwrap()
+            .snap_strain(false, false)
+            .is_none());
+    }
+
+    #[test]
+    fn language_properties_cover_the_table_and_have_their_dimension() {
+        let pla = material_by_ident("pla").unwrap();
+        for (name, dim) in MATERIAL_PROPERTIES {
+            let PropertyValue::Known(q) = pla.property(name) else {
+                panic!("PLA tabulates {name}")
+            };
+            assert_eq!(q.dim, dim, "{name}");
+            assert_eq!(property_dimension(name), Some(dim));
+        }
+        assert_eq!(pla.property("E"), PropertyValue::NoSuchProperty);
+        let steel = material_by_ident("mild_steel").unwrap();
+        assert_eq!(
+            steel.property("snap_strain_single"),
+            PropertyValue::NotTabulated
+        );
+        let PropertyValue::Known(rho) = steel.property("density") else {
+            panic!("density")
+        };
+        assert!((rho.value - 7.85e-9).abs() < 1e-20);
+        let fem = material_by_ident("petg").unwrap().fem_inputs();
+        assert_eq!(fem.youngs_modulus, 1500.0);
+        assert_eq!(fem.tensile_strength_z, 30.0);
     }
 
     #[test]

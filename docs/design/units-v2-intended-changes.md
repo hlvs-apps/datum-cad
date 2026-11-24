@@ -25,6 +25,11 @@ was already rejected and stays rejected (exit 1).
 that pins the W1 semantics for later waves: `N`/`kN`/`MPa`/`GPa` literals, `Area`,
 `Stress` (`N/mm²`), `Torque`, `Stiffness`, a ratio and an anonymous `N·mm/rad`, each
 flowing back into a `Length` that builds the box (so the numbers are in the dump).
+*Correction (W1 review, fixed in W2):* as first committed, `kt` (`N·mm/rad`),
+`moment` (`Torque`) and `arm` reached only `require`/`ensure`, whose IR record keeps
+the outcome and source text but not the operand values — so no snapshot pinned a value
+of those dimensions. The fixture now routes all three into the box dimensions too; its
+snapshot changed accordingly (box `x` +7.639…mm, `y` +4mm, `z` +2mm), nothing else.
 
 ## The list
 
@@ -91,7 +96,26 @@ table-driven tests (`crates/datum-core/tests/units_algebra.rs`, `units.rs`,
 - the literal suffixes `N`, `kN`, `MPa`, `GPa` (a source like `20N` used to lex as
   `20` followed by the identifier `N`, a parse error);
 - the type names `Area`, `Volume`, `Mass`, `Time`, `Force`, `Stress`, `Torque`,
-  `Stiffness`, `Density` (as with `Length`, a builtin type name wins over a user
-  `struct` of the same name — no example declares one);
+  `Stiffness`, `Density` (a user `struct` of a built-in type's name is now rejected
+  with `E0120` — see *Review corrections* below; no example declares one);
 - the only remaining `*` / `/` dimension error is an exponent beyond ±64
   (`` dimension out of range for `*` … ``, E0100 / E0305).
+
+## Review corrections (W1 independent review, fixed during W2)
+
+- **E0362 on derived-default params of every named dimension** — the declared-type
+  fallback for an override's reference dimension knew only `Length`/`Angle`/`Count`, so
+  a `Force`/`Stress`/`Dimensionless`/… parameter with a DERIVED default accepted a
+  wrong-dimension `--set`/`optimize` override silently. It now reads
+  `Dimension::from_type_name` (regression test in `eval.rs`).
+- **E0120** — a `struct` named like a built-in type is rejected instead of being
+  silently unreachable.
+- **Value pinning** — see the correction note on `positive/units_derived_dimensions`.
+- **`trim_float`** — rendered whole numbers via `v as i64` (saturating at
+  `i64::MAX` for `1e11N * 1e11mm`); the integer form is now used only below 2^53.
+- **`==` tolerance** — was an absolute `1e-6` canonical units in the evaluator, so
+  every density (`t/mm³`, ~1e-9) compared equal. `==` (and the static signature
+  checks) now share `units::quantity_approx_eq`: relative `1e-6 · max(|a|, |b|, floor)`
+  with the familiar `1e-6` absolute floor for human-scale units (mass-free and
+  force-based ones) and no floor for a bare mass factor (`Mass`, `Density`). No golden
+  value or diagnostic changed.

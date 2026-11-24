@@ -1,0 +1,116 @@
+# Materials and FDM process settings — values and sources
+
+The data behind `part.material = petg;`, `petg.<property>` and `process fdm { … };`
+(LANGUAGE.md §11.2–§11.3). The tables live in Rust (`crates/datum-core/src/material.rs`,
+`crates/datum-core/src/process.rs`); this page is their cited reference. Values marked
+**[estimated]** are engineering judgement, not a measurement; **[derived]** values are
+computed from cited ones by the stated rule.
+
+These are **typical values of the cited data sheets, not design minima.** FDM strength
+varies a lot between brands, printers and settings — e.g. Polymaker PolyLite PETG TDS
+V5.2 reports 13.4 MPa across layers where Prusament PETG reports 30 MPa. Use a safety
+factor that covers this, and calibrate critical parts with printed test coupons.
+
+## Materials
+
+Canonical units: stresses in MPa, strains as fractions (`0.052` = 5.2 %), density in
+g/cm³ here (the language reads `Density` in t/mm³: 1 g/cm³ = 1e-9 t/mm³).
+
+| ident | density g/cm³ | E MPa | ν | σ XY MPa | σ Z MPa | τ interlayer MPa | ε break | snap ε single | snap ε repeated | Z knockdown |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `pla` | 1.24 | 2200 | 0.36 [est.] | 50.8 | 37.6 | 21.7 [derived] | 0.052 | 0.0203 [derived] | 0.0122 [derived] | 0.655 [derived] |
+| `petg` | 1.27 | 1500 | 0.38 [est.] | 47.0 | 30.0 | 17.3 [derived] | 0.068 | 0.0357 [derived] | 0.0214 [derived] | 0.490 [derived] |
+| `abs` | 1.04 | 2174 | 0.35 [est.] | 33.3 | 25.4 | 14.7 [derived] | 0.027 | 0.0135 [derived] | 0.0081 [derived] | 0.763 [derived] |
+| `aluminium_6061` | 2.70 | 68 900 | 0.33 | 276 (yield) | 276 | 159 [derived] | 0.12 | — | — | 1 |
+| `mild_steel` | 7.85 | 205 000 | 0.29 | 370 (yield) | 370 | 214 [derived] | 0.15 | — | — | 1 |
+
+Language property names: `density`, `youngs_modulus`, `poisson_ratio`,
+`tensile_strength_xy`, `tensile_strength_z`, `interlayer_shear_strength`,
+`elongation_at_break`, `snap_strain_single`, `snap_strain_repeated`, `z_knockdown`.
+`fdm` parts need a filament (`pla`, `petg`, `abs`) — a metal on an `fdm` part is `E0708`.
+
+### Sources
+
+- **PLA** — Prusa Polymers, *Technical Data Sheet: Prusament PLA*, v1.0 (2018-09-20),
+  printed specimens (ISO 527-1; Original Prusa i3 MK3, 0.20 mm FAST, 100 % rectilinear):
+  horizontal E 2.2 GPa, tensile yield 50.8 MPa, yield strain 2.9 %; vertical Z yield
+  37.6 MPa, yield strain 1.9 %. Elongation at break 5.2 %: Ultimaker, *PLA Technical
+  Data Sheet* v3.006 (ISO 527, printed XY). Density 1.24 g/cm³: NatureWorks Ingeo 3D850
+  TDS (unchanged pre-W2 value).
+- **PETG** — Prusa Polymers, *Technical Data Sheet: Prusament PETG* (2020), printed
+  specimens (ISO 527-1): horizontal E 1.5 GPa, tensile yield 47 MPa, yield strain 5.1 %;
+  vertical Z yield 30 MPa, yield strain 2.5 %; specific gravity 1.27 (ISO 1183).
+  Elongation at break 6.8 % (X-Y): Polymaker, *PolyLite PETG TDS* V5.2 (ISO 527).
+- **ABS** — Polymaker, *PolyLite ABS TDS* V5.2 (ISO 527, printed X-Y / Z): E 2174 MPa,
+  tensile strength 33.3 / 25.4 MPa, elongation at break 2.7 % / 2.4 %. (The sheet gives
+  no yield point.) Density 1.04 g/cm³: MatWeb *Overview of materials for ABS* (unchanged
+  pre-W2 value; the PolyLite sheet lists 1.12).
+- **Aluminium 6061-T6** — ASM Aerospace Specification Metals / MatWeb: E 68.9 GPa,
+  ν 0.33, yield 276 MPa, elongation at break 12 %, density 2.70 g/cm³.
+- **Mild steel (AISI 1018, cold drawn)** — MatWeb: E 205 GPa, ν 0.29, yield 370 MPa,
+  elongation at break 15 %, density 7.85 g/cm³ (textbook round figure; MatWeb 7.87).
+- **Poisson's ratio of the filaments** [estimated] — the data sheets do not state it;
+  typical handbook values for the bulk amorphous thermoplastics (0.35–0.40). FEM stresses
+  and deflections are insensitive to ν within this range.
+- **Cost factor** (relative, PLA = 1; unchanged for the pre-W2 materials): PETG 1.0 —
+  Prusament PLA and PETG list at the same price per kg.
+
+### Derivations
+
+- **Interlayer shear strength** [derived] — no consistent published value exists for
+  these filaments, so it is derived conservatively as `τ = σ_Z / √3`, the von Mises
+  shear-to-tension ratio applied to the layer bond. It is below the brittle-bond
+  maximum-principal-stress estimate `τ = σ_Z`, so it errs on the safe side, and it is the
+  same criterion the FEM engine applies (`√(σn² + 3τ²) ≤ σ_Z` on the layer plane). For the
+  metals the column is the von Mises shear yield `σ_y / √3` (no layers).
+- **Permissible snap strain** [derived] (OV4 — an ELASTIC-limit value, never the
+  elongation at break). Bayer MaterialScience, *Snap-Fit Joints for Plastics — A Design
+  Guide* (2005), p. 11: "during a single, brief snap-fitting operation, partially
+  crystalline materials may be stressed almost to the yield point, amorphous ones up to
+  about 70 % of the yield strain"; materials without a distinct yield point: "about half
+  the elongation at break"; Table 2: "for frequent separation and rejoining, use about
+  60 % of these values". Hence PLA and PETG (amorphous as printed): `0.7 × ε_yield`
+  (horizontal); ABS (no yield point in its sheet): `0.5 × ε_break`; repeated = `0.6 ×`
+  single. No value for the metals (snap sizing on a metal is Indeterminate).
+- **Z knockdown** [derived] — the factor applied to an XY allowable (strength or strain)
+  when the loaded fibres cross layers: the SMALLER of the Z/XY strength ratio and the Z/XY
+  strain ratio from the same sheet, so it is safe for both stress and strain checks. PLA:
+  min(37.6/50.8, 1.9/2.9) = 0.655; PETG: min(30/47, 2.5/5.1) = 0.490; ABS: min(25.4/33.3,
+  2.4/2.7 break strains) = 0.763. Metals: 1. A snap finger whose bending strain runs across
+  layers is sized against `snap_strain_* × z_knockdown`.
+
+## FDM process settings
+
+`process fdm { … };` (first statement of `fn main`) and `part.process = fdm { … };`. A part's
+resolved settings: built-in default ← the declared block ← enclosing assemblies' then its own
+`fdm { … }` fields.
+
+| setting | type | default | valid | source |
+|---|---|---|---|---|
+| `running_clearance` | Length | 0.3 mm | ≥ 0 | [estimated] per-side gap for separately printed parts that slide/rotate — the reviewed plan's value; ≥ the ~0.2 mm printer accuracy below plus margin. Calibrate with a clearance-ladder coupon. |
+| `print_in_place_clearance` | Length | 0.4 mm | ≥ 0 | [estimated] per-side gap between parts printed already assembled (adjacent extrusions must not fuse), larger than `running_clearance`. |
+| `xy_tolerance` | Length | 0.2 mm | ≥ 0 | ± in-plane deviation: "an Original Prusa will be accurate to at least 0.2 mm" — Prusa Knowledge Base, *Modeling with 3D printing in mind*. |
+| `z_tolerance` | Length | 0.1 mm | ≥ 0 | [estimated] ± vertical deviation: half of the default 0.2 mm layer (a feature edge snaps to the nearest layer boundary). |
+| `line_width` | Length | 0.45 mm | > 0 | PrusaSlicer 2.6.0 `resources/profiles/PrusaResearch.ini`, `[print:*common*]` `extrusion_width = 0.45` (0.4 mm nozzle). |
+| `layer_height` | Length | 0.2 mm | > 0 | PrusaSlicer 2.6.0, `[print:*0.20mm*]` `layer_height = 0.2`. |
+| `perimeters` | Count | 2 | whole ≥ 1 | PrusaSlicer 2.6.0, `[print:*common*]` `perimeters = 2`. |
+| `top_layers` | Count | 5 | whole ≥ 0 | PrusaSlicer 2.6.0, `[print:*0.20mm*]` `top_solid_layers = 5`. |
+| `bottom_layers` | Count | 4 | whole ≥ 0 | PrusaSlicer 2.6.0, `[print:*0.20mm*]` `bottom_solid_layers = 4`. |
+| `infill` | ratio | 0.2 | 0 < x ≤ 1 | PrusaSlicer 2.6.0, `[print:*common*]` `fill_density = 20%`. A FRACTION, `1` = solid. |
+| `infill_stiffness_exponent` | ratio | 2.0 | > 0 | `k` in the infill stiffness `E · infill^k`: L. J. Gibson & M. F. Ashby, *Cellular Solids*, 2nd ed. (CUP 1997), ch. 5 — bending-dominated `E*/E_s ≈ (ρ*/ρ_s)²`, the conservative (more compliant) choice; the same default as `datum_fem::DEFAULT_INFILL_STIFFNESS_EXPONENT`. |
+
+The build direction is the part's own **+Z** (its modeling frame is its print frame). The
+two-zone FEM model's shell depth is `perimeters × line_width` (0.9 mm by default).
+
+## For compiler work: reading a part's resolved values
+
+```rust
+let pm = design.part_manufacturing(part_shape);   // datum_core::ir::PartManufacturing
+pm.process        // Option<process::BuiltinProcess>
+pm.fdm            // Option<process::FdmSettings> (typed Quantities; .fem_print_inputs())
+pm.material       // Option<&'static material::Material> (.mechanical, .fem_inputs())
+design.default_manufacturing()                    // the design-level view (no part)
+```
+
+`FdmSettings::fem_print_inputs()` and `Material::fem_inputs()` map field for field onto
+`datum_fem::PrintModel` and `datum_fem::Material` (MPa, mm, build axis `[0, 0, 1]`).

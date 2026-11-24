@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w2__unknown_process_setting_is_e0700.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2065 bytes, sha256 58bc6c72bb234b400dc392488f1a689ce9adf9299316f0e484b635f7463444f8
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0700] Error: `infil` is not a setting of `fdm` (expected one of running_clearance, print_in_place_clearance, xy_tolerance, z_tolerance, line_width, layer_height, perimeters, top_layers, bottom_layers, infill, infill_stiffness_exponent)
+   ╭─[ crates/datum-cli/tests/golden/negative/w2__unknown_process_setting_is_e0700.datum:1:27 ]
+   │
+ 1 │ fn main() { process fdm { infil: 0.2 }; emit box(1mm, 1mm, 1mm); }
+   │                           ──┬──  
+   │                             ╰──── `infil` is not a setting of `fdm` (expected one of running_clearance, print_in_place_clearance, xy_tolerance, z_tolerance, line_width, layer_height, perimeters, top_layers, bottom_layers, infill, infill_stiffness_exponent)
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w2__unknown_process_setting_is_e0700.datum` rejected with 1 error
+----- end -----

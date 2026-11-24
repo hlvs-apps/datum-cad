@@ -1,0 +1,27 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w2__wrong_typed_process_setting_is_e0701.datum
+exit: 1
+stdout: 0 bytes
+stderr: 4549 bytes, sha256 0d9144bbde1748c156a24d6aa31e08a3853c34994b8dc6e97b9f68477c5fbe61
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0701] Error: setting `running_clearance` of `fdm` expects a `Length` (e.g. `0.3mm`), found `Count`
+   ╭─[ crates/datum-cli/tests/golden/negative/w2__wrong_typed_process_setting_is_e0701.datum:1:46 ]
+   │
+ 1 │ fn main() { process fdm { running_clearance: 0.3, perimeters: 0.4mm }; emit box(1mm, 1mm, 1mm); }
+   │                                              ─┬─  
+   │                                               ╰─── setting `running_clearance` of `fdm` expects a `Length` (e.g. `0.3mm`), found `Count`
+───╯
+
+[E0701] Error: setting `perimeters` of `fdm` expects a whole `Count` (e.g. `3`), found `Length`
+   ╭─[ crates/datum-cli/tests/golden/negative/w2__wrong_typed_process_setting_is_e0701.datum:1:63 ]
+   │
+ 1 │ fn main() { process fdm { running_clearance: 0.3, perimeters: 0.4mm }; emit box(1mm, 1mm, 1mm); }
+   │                                                               ──┬──  
+   │                                                                 ╰──── setting `perimeters` of `fdm` expects a whole `Count` (e.g. `3`), found `Length`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w2__wrong_typed_process_setting_is_e0701.datum` rejected with 2 errors
+----- end -----

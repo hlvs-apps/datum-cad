@@ -300,9 +300,10 @@ without it, exit 3.
 ## 3. The type system (what is assignable to what)
 
 Types you can write as an annotation: `Length`, `Angle`, `Count`, `Dimensionless`,
-`Bool`, `Solid`, `Part`, `Axis`, `FitClass`, `StandardPart`, any declared **struct
-name**, plus list `[T]` and tuple `(T, U, …)` forms. `Face` and `Target` (process)
-exist but are **not** writable annotations — they only arise from expressions.
+`Bool`, `Solid`, `Part`, `Axis`, `FitClass`, `StandardPart`, `Material`, any declared
+**struct name**, plus list `[T]` and tuple `(T, U, …)` forms. `Face`, `Target` (process)
+and `ProcessSettings` (`fdm { … }`) exist but are **not** writable annotations — they only
+arise from expressions.
 
 Where a value of type `S` is usable where `E` is expected:
 
@@ -498,7 +499,10 @@ Notes:
   a tag naming no edge is `E0434`, and an `edge_between` that is not exactly one edge is
   `E0444`. These references are specified on **primitive `box` solids** (Phase 2), not
   post-boolean solids.
-- The `==` in `ensure` is a **tolerance band**, never exact float equality.
+- The `==` in `ensure` is a **tolerance band**, never exact float equality: relative
+  `1e-6 · max(|a|, |b|)`, with a `1e-6` absolute floor in the canonical unit (so
+  `0.1mm + 0.2mm == 0.3mm` holds) except for a bare mass factor (`Mass`, `Density`),
+  whose tiny canonical magnitudes (`t`, `t/mm³`) compare purely relatively.
 - An `obligation` predicate must compare a metric (`clearance`/`interference`/
   `center_distance`) to a **constant threshold** to be measurable; metric-vs-metric
   is well-typed but yields INDETERMINATE at verify time (exit 3).
@@ -522,8 +526,21 @@ Notes:
   the `fit: FitClass` field of an interface struct: `Bore { d: 8.0mm, fit: H7 }`. A
   fit pair needs exactly one hole + one shaft; `H7/H7` (two holes) is invalid. An
   unmodeled symbol (`z9`) errors.
-- **Materials** (`PLA`, `ABS`, `Aluminium 6061`, `Steel (mild)`) are not nameable in
-  source — they back the `datum optimize --material` selector only.
+- **Process settings** (FDM only): `process fdm { infill: 0.2, perimeters: 3,
+  running_clearance: 0.3mm };` as the FIRST statement of `fn main` declares the design's
+  print settings; `part.process = fdm { infill: 1.0 };` overrides per part (unset fields
+  inherit). Settings: `running_clearance`, `print_in_place_clearance`, `xy_tolerance`,
+  `z_tolerance`, `line_width`, `layer_height` (Lengths), `perimeters`, `top_layers`,
+  `bottom_layers` (whole Counts), `infill` (a FRACTION in (0, 1] — `0.2`, never `20`),
+  `infill_stiffness_exponent`. Read one with `fdm.running_clearance`. Errors: unknown
+  `E0700`, wrong type `E0701`, out of range `E0702`, repeated `E0703`, block not first in
+  `main` `E0704`.
+- **Materials** (`pla`, `petg`, `abs`, `aluminium_6061`, `mild_steel`): `part.material =
+  petg;`. Properties read as typed values: `petg.youngs_modulus` (Stress),
+  `petg.tensile_strength_z`, `petg.snap_strain_single` (ratio), `pla.density` (Density) —
+  full list and sources in [`MATERIALS.md`](MATERIALS.md). An `fdm` part needs a filament
+  (`pla`/`petg`/`abs`, else `E0708`); an unknown material is `E0705`. (The
+  `datum optimize --material` selector uses the same table.)
 
 ---
 
@@ -535,12 +552,13 @@ A function body is a flat `{ stmt* }`. Statement forms:
 let name: Type = expr;          // type annotation optional; initializer REQUIRED
 let (a, b): (T, U) = expr;       // tuple destructuring (arity >= 2); annotation optional
 return expr;                     // value required (no bare `return;`)
-process fdm;                     // fn main only
+process fdm;                     // fn main only (`process fdm { infill: 0.2 };` = + settings, first stmt)
 emit expr;                       // fn main only; expr must be Solid/Part/StandardPart
 if cond { … } else { … }         // STATEMENT (no value); else optional
 for v in lo..hi { … }            // bounded range loop (lo..hi half-open, Count bounds)
 for v in list { … }              // list loop
-part.process = cnc_mill;         // the ONLY assignment form
+part.process = cnc_mill;         // assignment: part.process / part.material only
+part.material = petg;
 require(pred);  connect(a, b);   // bare expression statement
 ```
 
@@ -951,11 +969,15 @@ is `E0119`. A spread anywhere else (`let x = ..xs;`, `[..xs]`) is a parse error
 
 ---
 
-## 8. Per-part process & emit
+## 8. Per-part process, material & emit
 
-- `part.process = <process_ident>;` is the **only** assignment form. The base must be
-  a `Solid`/`Part` value; the value must be a process ident (`fdm`, `cnc_mill`, …).
-  Any other assignment target (e.g. `xs[0] = v;`) is rejected.
+- `part.process = <process_ident>;` (optionally with settings: `= fdm { infill: 1.0 };`)
+  and `part.material = <material>;` are the **only** assignment forms. The base must be
+  a `let`-bound `Solid`/`Part`; the value must be a process (`fdm`, `cnc_mill`, …) /
+  a material (`petg`, …). Any other assignment target (e.g. `xs[0] = v;`) is rejected.
+- A part's process, settings and material belong to its **geometry**: `let b = a;` makes
+  `b` the same part (giving `a` and `b` different processes is `E0707`). Set them on an
+  `assembly(...)` result and its members inherit them (a member's own setting wins).
 - `emit <expr>;` declares a deliverable; `<expr>` must be assignable to `Part` (a
   `Solid`, `Part`, or `StandardPart`). Emitting a list or tuple is `E0100`.
 - **`emit` controls export.** Only emitted parts are exported by `datum build -o`. A
@@ -979,8 +1001,8 @@ is `E0119`. A spread anywhere else (`let x = ..xs;`, `[..xs]`) is a parse error
 - **No user types beyond `struct`.** No enums, type aliases, unions, generics,
   function types, optionals.
 - **No general strings.** The only string literal is the `import "path";` path.
-- **No indexed assignment** (`xs[i] = v;` is rejected). The only assignable form is
-  `part.process = <process>;`.
+- **No indexed assignment** (`xs[i] = v;` is rejected). The only assignable forms are
+  `part.process = <process>;` and `part.material = <material>;`.
 - **No absolute coordinates for *part placement*.** A `Part`'s position in an
   assembly derives from connectors (`connect`/`bolt`/`mesh`), never x/y/z. (You
   *may* rigidly `move`/`rotate` a **`Solid`** to re-frame its own geometry — e.g.
