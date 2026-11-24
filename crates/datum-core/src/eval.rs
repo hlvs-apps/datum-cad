@@ -1637,8 +1637,8 @@ impl<'a> Evaluator<'a> {
         if let Value::Material(m) = &base_v {
             let m = *m;
             return match m.property(field) {
-                Ok(Some(q)) => Ok(Value::Number(q)),
-                Ok(None) => {
+                crate::material::PropertyValue::Known(q) => Ok(Value::Number(q)),
+                crate::material::PropertyValue::NotTabulated => {
                     self.fatal(
                         format!(
                             "material `{}` tabulates no `{}` (no permissible snap strain is \
@@ -1650,7 +1650,7 @@ impl<'a> Evaluator<'a> {
                     );
                     Err(Abort)
                 }
-                Err(()) => {
+                crate::material::PropertyValue::NoSuchProperty => {
                     self.fatal(
                         format!("a material has no property `{}`", field),
                         span,
