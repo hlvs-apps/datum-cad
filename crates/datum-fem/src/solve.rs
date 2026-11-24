@@ -53,7 +53,7 @@ use crate::material::{
     check as check_material, level_fraction, sub_tet_centroids, Material, PrintModel, Zone,
     SHELL_SAMPLES,
 };
-use crate::mesh::{mesh_geometry, BoundaryFacet, Geometry, MeshOptions, TetMesh};
+use crate::mesh::{mesh_geometry, BoundaryFacet, Geometry, LocalSize, MeshOptions, TetMesh};
 use crate::tools::Toolchain;
 
 /// Default cap on tetrahedra per mesh (A4; the plan's estimated value).
@@ -221,7 +221,7 @@ impl Timings {
 }
 
 /// Nodal / element fields of one solve (for VTU export and probing).
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Field {
     /// The mesh (Tet10, CalculiX / VTK node order).
     pub mesh: TetMesh,
@@ -292,6 +292,42 @@ pub struct Solution {
     pub timings: Timings,
     /// Nodal / element fields.
     pub field: Field,
+}
+
+impl Solution {
+    /// This solution without its nodal / element fields ([`Field`] empty):
+    /// every reported number, none of the per-node arrays. What the result
+    /// cache stores unless fields are requested.
+    pub fn without_field(&self) -> Solution {
+        Solution {
+            mesh_size: self.mesh_size,
+            nodes: self.nodes,
+            elements: self.elements,
+            shell_elements: self.shell_elements,
+            infill_elements: self.infill_elements,
+            mixed_elements: self.mixed_elements,
+            exclusion_distance: self.exclusion_distance,
+            excluded_nodes: self.excluded_nodes,
+            max_von_mises: self.max_von_mises,
+            max_interlayer: self.max_interlayer,
+            max_layer_normal: self.max_layer_normal,
+            max_layer_shear: self.max_layer_shear,
+            rim_max_von_mises: self.rim_max_von_mises,
+            rim_max_interlayer: self.rim_max_interlayer,
+            safety_factor: self.safety_factor,
+            max_deflection: self.max_deflection,
+            fixtures: self.fixtures.clone(),
+            forces: self.forces.clone(),
+            timings: self.timings,
+            field: Field::default(),
+        }
+    }
+
+    /// `true` when the nodal fields are present (a fresh solve, or a cache
+    /// entry stored with fields).
+    pub fn has_field(&self) -> bool {
+        !self.field.mesh.nodes.is_empty()
+    }
 }
 
 pub(crate) fn von_mises(s: &[f64; 6]) -> f64 {
@@ -435,12 +471,15 @@ impl Peaks {
     }
 }
 
-/// Solve `problem` once at mesh size `h` inside `work_dir`; `classifier`
-/// answers the [`crate::FacetSelector::External`] selectors.
+/// Solve `problem` once at mesh size `h` (refined to `local` in its boxes)
+/// inside `work_dir`; `classifier` answers the
+/// [`crate::FacetSelector::External`] selectors.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn solve_level(
     tools: &Toolchain,
     problem: &Problem<'_>,
     h: f64,
+    local: &[LocalSize],
     exclusion_distance: f64,
     limits: &Limits,
     work_dir: &Path,
@@ -457,6 +496,7 @@ pub(crate) fn solve_level(
     let t0 = Instant::now();
     let opts = MeshOptions {
         size: h,
+        local: local.to_vec(),
         element_cap: limits.element_cap,
         timeout: limits.timeout,
     };

@@ -20,7 +20,10 @@ use datum_core::geom::{
 
 mod fem;
 
-pub use fem::{auto_mesh_size, FemConfig, AUTO_TETS_PER_CUBIC_SIZE, FEM_REGION_TOLERANCE};
+pub use fem::{
+    auto_mesh_size, FemConfig, AUTO_TETS_PER_CUBIC_SIZE, EMPTY_OVERLAP_AREA, FEM_REGION_TOLERANCE,
+    FEM_SOURCE_HASH, REGION_AREA_TOLERANCE, REGION_ELEMENTS_ACROSS,
+};
 
 // `project_hlr` / `render_shaded` each take a handle + a view dir + a page-up (8+ args
 // once cxx adds the `self` receiver), one over clippy's default — the up vector is the
@@ -276,6 +279,12 @@ mod ffi {
             tol: f64,
         ) -> Result<Vec<u8>>;
         fn faces_in_region(
+            self: Pin<&mut OcctCtx>,
+            h: usize,
+            region: usize,
+            out: &mut Vec<f64>,
+        ) -> Result<()>;
+        fn region_overlap(
             self: Pin<&mut OcctCtx>,
             h: usize,
             region: usize,

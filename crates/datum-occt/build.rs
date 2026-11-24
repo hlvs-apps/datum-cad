@@ -87,6 +87,27 @@ fn toolkit_present(libdir: &str, tk: &str) -> bool {
     })
 }
 
+/// SHA-256 (hex) over the sources that decide FEM region selection, in a fixed
+/// order, each as (name length, name, content length, content).
+fn fem_source_hash(manifest: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    for name in ["src/shim.cpp", "src/shim.h", "src/fem.rs"] {
+        let path = std::path::Path::new(manifest).join(name);
+        let bytes = std::fs::read(&path)
+            .unwrap_or_else(|e| panic!("datum-occt build: read {}: {e}", path.display()));
+        hasher.update((name.len() as u64).to_le_bytes());
+        hasher.update(name.as_bytes());
+        hasher.update((bytes.len() as u64).to_le_bytes());
+        hasher.update(&bytes);
+    }
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 fn main() {
     let prefix = occt_prefix();
     let include = format!("{prefix}/include/opencascade");
@@ -126,6 +147,15 @@ fn main() {
 
     // So the binary finds the OCCT dylibs at runtime without DYLD_LIBRARY_PATH.
     println!("cargo:rustc-link-arg=-Wl,-rpath,{libdir}");
+
+    // The FEM region-selection code (the classifier + overlap in the shim, the
+    // Rust region rule in src/fem.rs) is hashed into every FEM region's cache key,
+    // so any change to it invalidates cached FEM results automatically.
+    println!(
+        "cargo:rustc-env=DATUM_OCCT_FEM_SOURCE_HASH={}",
+        fem_source_hash(&manifest)
+    );
+    println!("cargo:rerun-if-changed=src/fem.rs");
 
     println!("cargo:rerun-if-changed=src/shim.cpp");
     println!("cargo:rerun-if-changed=src/shim.h");
