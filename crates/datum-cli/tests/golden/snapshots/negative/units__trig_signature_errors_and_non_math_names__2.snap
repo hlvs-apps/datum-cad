@@ -4,15 +4,15 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/units__trig_signature_errors_and_non_math_names__2.datum
 exit: 1
 stdout: 0 bytes
-stderr: 1022 bytes, sha256 a3b71cd26e3c10de9f7437b2d44faea79db1e8b4b15da0bed83e8c5dfedc9d96
+stderr: 1118 bytes, sha256 87356aa168caf73936736cdf9c1ac731bfbef0289d2494212da80eb5d2298fc7
 ----- stdout (ANSI styling stripped) -----
 ----- stderr (ANSI styling stripped) -----
-[E0100] Error: argument 1 of `sqrt` expects `Dimensionless`, found `Length`
+[E0100] Error: argument 1 of `sqrt` expects `Dimensionless` or a dimension with a square root (e.g. `Area`), found `Length`
    ╭─[ crates/datum-cli/tests/golden/negative/units__trig_signature_errors_and_non_math_names__2.datum:9:18 ]
    │
  9 │     let r = sqrt(4mm);
    │                  ─┬─  
-   │                   ╰─── argument 1 of `sqrt` expects `Dimensionless`, found `Length`
+   │                   ╰─── argument 1 of `sqrt` expects `Dimensionless` or a dimension with a square root (e.g. `Area`), found `Length`
 ───╯
 
 error: `crates/datum-cli/tests/golden/negative/units__trig_signature_errors_and_non_math_names__2.datum` rejected with 1 error

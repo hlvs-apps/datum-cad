@@ -1,6 +1,6 @@
-// Golden mirror of units.rs `tests::length_times_length_has_no_dimension`.
-// That test drives the Quantity API directly; this is its source-level equivalent
-// through `datum check`.
+// Golden mirror of units.rs `tests::length_times_length_is_an_area` (W1 renamed it from
+// `length_times_length_has_no_dimension`: `mm * mm` is now an `Area`, so the error moved
+// to the `box` arguments). Source-level equivalent through `datum check`.
 fn main() {
     emit part();
 }

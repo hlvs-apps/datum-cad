@@ -4,15 +4,15 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/typeck__trig_builtins_reject_wrong_dimensions_and_arity__4.datum
 exit: 1
 stdout: 0 bytes
-stderr: 1505 bytes, sha256 1221cb89dda1dd5f8dd6f71ff802f2120300980c7bce203e4e65ea96ac93aa71
+stderr: 1601 bytes, sha256 c0d75264227b1cf1f06fec1ec0d2d72c106d01036beb59bf8ee171e7a9c0a738
 ----- stdout (ANSI styling stripped) -----
 ----- stderr (ANSI styling stripped) -----
-[E0100] Error: argument 1 of `sqrt` expects `Dimensionless`, found `Length`
+[E0100] Error: argument 1 of `sqrt` expects `Dimensionless` or a dimension with a square root (e.g. `Area`), found `Length`
    ╭─[ crates/datum-cli/tests/golden/negative/typeck__trig_builtins_reject_wrong_dimensions_and_arity__4.datum:2:39 ]
    │
  2 │                 fn f() { let x = sqrt(4.0mm); }
    │                                       ──┬──  
-   │                                         ╰──── argument 1 of `sqrt` expects `Dimensionless`, found `Length`
+   │                                         ╰──── argument 1 of `sqrt` expects `Dimensionless` or a dimension with a square root (e.g. `Area`), found `Length`
 ───╯
 
 error: `crates/datum-cli/tests/golden/negative/typeck__trig_builtins_reject_wrong_dimensions_and_arity__4.datum` rejected with 1 error

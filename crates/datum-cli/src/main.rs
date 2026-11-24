@@ -952,6 +952,12 @@ fn parse_set(
             }
             Quantity::count(value)
         }
+        // Only Length/Angle/Count arguments are tunable (`configure::tunable_dim`);
+        // stay total for any other dimension by requiring one of its own suffixes.
+        other => match datum_core::units::quantity_from_literal(value, unit) {
+            Ok(q) if q.dim == other => q,
+            _ => return Err(format!("`{name}` is a {other} — use a matching unit")),
+        },
     };
     Ok((name.to_string(), q))
 }

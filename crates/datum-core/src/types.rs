@@ -1,7 +1,8 @@
 //! The type lattice for datum cad's static type checker.
 //!
 //! A [`Type`] describes the static category of an expression. It spans both the
-//! dimensioned scalar types (Length/Angle/Count, which mirror [`Dimension`])
+//! dimensioned scalar types (Length/Angle/Count/Force/Stress/…, one per
+//! [`Dimension`] exponent vector)
 //! and the structural/geometry types (Solid, Axis, struct interfaces, etc.).
 //!
 //! These definitions are FROZEN; [`crate::typeck`] produces and consumes them.
@@ -11,7 +12,8 @@ use crate::units::Dimension;
 /// A static type.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Type {
-    /// A dimensioned scalar: `Length`, `Angle`, or `Count`.
+    /// A dimensioned scalar: `Length`, `Angle`, `Count`, `Force`, `Stress`, … or
+    /// any derived dimension (`N·mm/rad`) — see [`crate::units`].
     Scalar(Dimension),
     /// A boolean (the result of a comparison; argument to require/ensure).
     Bool,
@@ -115,12 +117,15 @@ impl Type {
     /// Unknown names yield `None`, letting the checker report an unknown-type
     /// error with the right span. Struct names are resolved by the checker
     /// against declared structs, so they are NOT handled here.
+    ///
+    /// Every NAMED dimension (`Length`, `Angle`, `Count`, `Dimensionless`, `Area`,
+    /// `Volume`, `Mass`, `Time`, `Force`, `Stress`, `Torque`, `Stiffness`,
+    /// `Density` — the table in [`crate::units`]) is a scalar type name.
     pub fn from_builtin_name(name: &str) -> Option<Type> {
+        if let Some(dim) = Dimension::from_type_name(name) {
+            return Some(Type::Scalar(dim));
+        }
         match name {
-            "Length" => Some(Type::length()),
-            "Angle" => Some(Type::angle()),
-            "Count" => Some(Type::count()),
-            "Dimensionless" => Some(Type::dimensionless()),
             "Bool" => Some(Type::Bool),
             "Solid" => Some(Type::Solid),
             "Part" => Some(Type::Part),
@@ -147,8 +152,9 @@ impl Type {
     /// - The two scalar-like dimensions (`Count` and `Dimensionless`) are
     ///   mutually compatible: a bare ratio and a bare count are both unit-less,
     ///   so a `Count`-annotated slot accepts a `Dimensionless` value and vice
-    ///   versa. Genuinely dimensioned scalars (`Length`, `Angle`) must match
-    ///   exactly — this is what rejects assigning an `Angle` to a `Length`.
+    ///   versa. Genuinely dimensioned scalars (`Length`, `Angle`, `Force`, a
+    ///   derived `N·mm/rad`, …) must match exactly — this is what rejects
+    ///   assigning an `Angle` to a `Length` or an `Area` to a `Length`.
     pub fn assignable_to(&self, expected: &Type) -> bool {
         if matches!(self, Type::Error) || matches!(expected, Type::Error) {
             return true;

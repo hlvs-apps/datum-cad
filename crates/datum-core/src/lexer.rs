@@ -37,7 +37,8 @@ fn classify_number(text: String) -> Token {
 
 /// Check a classified numeric token for an out-of-range magnitude. Returns
 /// `Some(message)` if the literal cannot be represented (a `Number` whose
-/// magnitude overflows `f64`, or an `Int` that overflows `i64`), else `None`.
+/// magnitude — or its canonical conversion, e.g. `kN` → N — overflows `f64`, or
+/// an `Int` that overflows `i64`), else `None`.
 ///
 /// This is what upholds the untrusted-input contract for numeric literals:
 /// a 300-digit magnitude is rejected with a localized error rather than being
@@ -45,9 +46,13 @@ fn classify_number(text: String) -> Token {
 fn range_error(token: &Token) -> Option<String> {
     match token {
         Token::Number(text) => {
-            let (num, _unit) = crate::units::split_unit(text);
+            // Out of range if the magnitude itself overflows, OR if its conversion
+            // to the canonical unit does (`kN`/`GPa` scale by 1000).
+            let (num, unit) = crate::units::split_unit(text);
             match num.parse::<f64>() {
-                Ok(v) if v.is_finite() => None,
+                Ok(v) if v.is_finite() && crate::units::quantity_from_literal(v, unit).is_ok() => {
+                    None
+                }
                 _ => Some(format!("numeric literal `{}` is out of range", text)),
             }
         }

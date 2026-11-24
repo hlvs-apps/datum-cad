@@ -958,17 +958,20 @@ impl Checker {
                     Type::Error
                 }
             },
+            // `*` / `/` combine exponent vectors (`Length * Length -> Area`,
+            // `Force / Area -> Stress`); the only failure left is an exponent beyond
+            // `units::MAX_EXPONENT`.
             BinOp::Mul => match ld.combine_mul(rd) {
                 Some(d) => Type::Scalar(d),
                 None => {
-                    self.dimension_mismatch(op, lhs, rhs, ld, rd, span);
+                    self.exponent_out_of_range(op, lhs, rhs, ld, rd, span);
                     Type::Error
                 }
             },
             BinOp::Div => match ld.combine_div(rd) {
                 Some(d) => Type::Scalar(d),
                 None => {
-                    self.dimension_mismatch(op, lhs, rhs, ld, rd, span);
+                    self.exponent_out_of_range(op, lhs, rhs, ld, rd, span);
                     Type::Error
                 }
             },
@@ -999,6 +1002,35 @@ impl Checker {
             op.symbol(),
             ld.type_name(),
             rd.type_name()
+        );
+        self.error_with_label(
+            message,
+            span,
+            Label::new(
+                lhs.span().merge(rhs.span()),
+                format!("`{}` here, `{}` there", ld.type_name(), rd.type_name()),
+            ),
+        );
+    }
+
+    /// Emit the localized error for a `*` / `/` whose result dimension would have
+    /// an exponent beyond [`crate::units::MAX_EXPONENT`] (a pathological
+    /// `mm * mm * …` chain) — the only way those operators fail dimensionally.
+    fn exponent_out_of_range(
+        &mut self,
+        op: BinOp,
+        lhs: &Expr,
+        rhs: &Expr,
+        ld: Dimension,
+        rd: Dimension,
+        span: Span,
+    ) {
+        let message = format!(
+            "dimension out of range for `{}`: `{}` and `{}`: {}",
+            op.symbol(),
+            ld.type_name(),
+            rd.type_name(),
+            crate::units::exponent_range_reason()
         );
         self.error_with_label(
             message,
@@ -1241,7 +1273,17 @@ impl Checker {
 
         // Built-in library function?
         if let Some(b) = builtin(&name) {
-            self.check_builtin_args(&name, &b, args, span, scope);
+            let arg_types = self.check_builtin_args(&name, &b, args, span, scope);
+            // `sqrt` is dimension-polymorphic (`sqrt(Area) -> Length`): its result
+            // halves the argument's exponents. Any other arity/argument shape keeps
+            // the table's `Dimensionless` (the argument error already fired).
+            if name == "sqrt" {
+                if let [Type::Scalar(d)] = arg_types.as_slice() {
+                    if let Some(root) = d.sqrt() {
+                        return Type::Scalar(root);
+                    }
+                }
+            }
             return b.ret;
         }
 
@@ -1495,6 +1537,7 @@ impl Checker {
     /// Check a call against a BUILTIN's fixed (optionally variadic) positional
     /// signature. Builtins take positional args only; a named argument to a
     /// builtin is an error.
+    /// Returns the inferred argument types (a spread argument as `Type::Error`).
     fn check_builtin_args(
         &mut self,
         name: &str,
@@ -1502,7 +1545,7 @@ impl Checker {
         args: &[Arg],
         span: Span,
         scope: &mut Scope,
-    ) {
+    ) -> Vec<Type> {
         let arg_types: Vec<(Type, Span)> = args
             .iter()
             .map(|a| match &a.value {
@@ -1598,6 +1641,26 @@ impl Checker {
             } else {
                 continue;
             };
+            // `sqrt` accepts ANY dimension with a square root (`Area`, `mm⁴`, a
+            // scalar), not just the table's `Dimensionless`.
+            if name == "sqrt" {
+                let ok = match at {
+                    Type::Scalar(d) => d.sqrt().is_some(),
+                    other => other.assignable_to(expected),
+                };
+                if !ok {
+                    self.error(
+                        format!(
+                            "argument {} of `sqrt` expects `Dimensionless` or a dimension with \
+                             a square root (e.g. `Area`), found `{}`",
+                            i + 1,
+                            at.display()
+                        ),
+                        *aspan,
+                    );
+                }
+                continue;
+            }
             if !at.assignable_to(expected) {
                 self.error(
                     format!(
@@ -1611,6 +1674,7 @@ impl Checker {
                 );
             }
         }
+        arg_types.into_iter().map(|(t, _)| t).collect()
     }
 
     /// Handle the reserved contract forms: `require`, `ensure`, `obligation`,
@@ -2388,10 +2452,12 @@ fn builtin(name: &str) -> Option<Builtin> {
         ),
         // --- Pure math (the shared `units::MATH_BUILTINS` table) -----------------
         // `sin/cos/tan(Angle) -> Dimensionless` so `w * sin(7deg)` is a Length;
-        // `atan2(y: Length, x: Length) -> Angle`; `sqrt(Dimensionless) ->
-        // Dimensionless` (Length² is not a datum dimension, so there is no sqrt of a
-        // Length). A pole of `tan`, `sqrt` of a negative and `atan2(0, 0)` are the
-        // evaluator's E0485.
+        // `atan2(y: Length, x: Length) -> Angle`; `sqrt` is dimension-polymorphic
+        // (`sqrt(Dimensionless) -> Dimensionless`, `sqrt(Area) -> Length`; odd
+        // exponents like a `Length` have no root) — checked inline in
+        // `check_builtin_args` / `infer_call`; this row gives its arity and its
+        // fallback type. A pole of `tan`, `sqrt` of a negative and `atan2(0, 0)`
+        // are the evaluator's E0485.
         "sin" | "cos" | "tan" => b(vec![Type::angle()], Type::dimensionless()),
         "atan2" => b(vec![Type::length(), Type::length()], Type::angle()),
         "sqrt" => b(vec![Type::dimensionless()], Type::dimensionless()),
