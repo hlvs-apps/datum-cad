@@ -8,4 +8,209 @@ stderr: 0 bytes
 ----- stdout (ANSI styling stripped) -----
 OK: purchased_bolt [purchased] compiled; 0 obligations deferred to post-build
 ----- stderr (ANSI styling stripped) -----
+----- evaluated values (in-process compile_path, {:#?}) -----
+default_process: None
+deferred_obligations: 0
+emits: [
+    EmittedDeliverable {
+        name: "purchased_bolt",
+        process: Some(
+            "purchased",
+        ),
+        part: None,
+        shape: None,
+        span: 1229..1251,
+    },
+]
+args of `purchased_bolt`: Ok(
+    ArgModel {
+        fn_name: "purchased_bolt",
+        callee: "purchased_bolt",
+        import: None,
+        ret: Some(
+            "StandardPart",
+        ),
+        rows: [],
+    },
+)
+assembly_graph: AssemblyGraph {
+    parts: [],
+    edges: [],
+    dangling: [],
+}
+assembly_solve: SolveResult {
+    placements: [],
+    disconnected: [],
+    redundant_connectors: [],
+}
+design: Design {
+    shapes: [],
+    profiles: [],
+    paths: [],
+    imported_assets: [],
+    interfaces: [],
+    connections: [],
+    connectors: [],
+    parts: [],
+    requirements: [],
+    ensures: [],
+    obligations: [],
+    standard_parts: [
+        StandardPart {
+            designation: "M8x20",
+            kind: CapScrew,
+            process: Purchased {
+                norm: "ISO 4762",
+            },
+            dimensions: {
+                "head_diameter": Quantity {
+                    value: 13.0,
+                    dim: Length,
+                },
+                "head_height": Quantity {
+                    value: 8.0,
+                    dim: Length,
+                },
+                "key_size": Quantity {
+                    value: 6.0,
+                    dim: Length,
+                },
+                "length": Quantity {
+                    value: 20.0,
+                    dim: Length,
+                },
+                "nominal": Quantity {
+                    value: 8.0,
+                    dim: Length,
+                },
+                "pitch": Quantity {
+                    value: 1.25,
+                    dim: Length,
+                },
+            },
+            mounting: [
+                MountingInterface {
+                    role: Provides,
+                    label: "clamp",
+                    signature: Generic {
+                        struct_name: "Clamp",
+                        fields: {},
+                    },
+                },
+                MountingInterface {
+                    role: Requires,
+                    label: "clearance_hole",
+                    signature: Bore {
+                        d: Quantity {
+                            value: 8.0,
+                            dim: Length,
+                        },
+                        fit: FitSymbol(
+                            "H12",
+                        ),
+                    },
+                },
+            ],
+            envelope: StackedCylinders {
+                segments: [
+                    (
+                        Quantity {
+                            value: 8.0,
+                            dim: Length,
+                        },
+                        Quantity {
+                            value: 20.0,
+                            dim: Length,
+                        },
+                    ),
+                    (
+                        Quantity {
+                            value: 13.0,
+                            dim: Length,
+                        },
+                        Quantity {
+                            value: 8.0,
+                            dim: Length,
+                        },
+                    ),
+                ],
+            },
+            span: 1532..1549,
+        },
+    ],
+    targets: {
+        "casting": TargetInfo {
+            kind: "CASTING",
+            fields: {
+                "draft": Quantity {
+                    value: 0.03490658503988659,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 3.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "cnc_mill": TargetInfo {
+            kind: "CNC_MILL",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 1.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "fdm": TargetInfo {
+            kind: "FDM",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.7853981633974483,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 1.2,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "sla": TargetInfo {
+            kind: "SLA",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.5235987755982988,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 0.6,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "turning": TargetInfo {
+            kind: "TURNING",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 0.4,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+    },
+    dim_provenance: [],
+    member_names: [],
+}
 ----- end -----

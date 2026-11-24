@@ -1,0 +1,513 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/positive/units_every_suffix.datum
+exit: 0
+stdout: 205 bytes, sha256 34b720d37a962c14064084ede6393246abcacee22844a575630d3598e4eff40b
+stderr: 0 bytes
+----- stdout (ANSI styling stripped) -----
+OK: compiled 3 deliverables: block [fdm], ring [fdm], spring [fdm]; 0 obligations deferred to post-build; default process fdm
+DFM: manufacturability checks passed for block (fdm), ring (fdm), spring (fdm)
+----- stderr (ANSI styling stripped) -----
+----- evaluated values (in-process compile_path, {:#?}) -----
+default_process: Some("fdm")
+deferred_obligations: 0
+emits: [
+    EmittedDeliverable {
+        name: "block",
+        process: Some(
+            "fdm",
+        ),
+        part: None,
+        shape: Some(
+            ShapeId(
+                3,
+            ),
+        ),
+        span: 292..305,
+    },
+    EmittedDeliverable {
+        name: "ring",
+        process: Some(
+            "fdm",
+        ),
+        part: None,
+        shape: Some(
+            ShapeId(
+                5,
+            ),
+        ),
+        span: 310..322,
+    },
+    EmittedDeliverable {
+        name: "spring",
+        process: Some(
+            "fdm",
+        ),
+        part: None,
+        shape: Some(
+            ShapeId(
+                10,
+            ),
+        ),
+        span: 327..341,
+    },
+]
+args of `block`: Ok(
+    ArgModel {
+        fn_name: "block",
+        callee: "block",
+        import: None,
+        ret: Some(
+            "Solid",
+        ),
+        rows: [],
+    },
+)
+args of `ring`: Ok(
+    ArgModel {
+        fn_name: "ring",
+        callee: "ring",
+        import: None,
+        ret: Some(
+            "Solid",
+        ),
+        rows: [],
+    },
+)
+args of `spring`: Ok(
+    ArgModel {
+        fn_name: "spring",
+        callee: "spring",
+        import: None,
+        ret: Some(
+            "Solid",
+        ),
+        rows: [],
+    },
+)
+assembly_graph: AssemblyGraph {
+    parts: [
+        SubPart {
+            shape: ShapeId(
+                10,
+            ),
+            index: 0,
+        },
+    ],
+    edges: [],
+    dangling: [],
+}
+assembly_solve: SolveResult {
+    placements: [
+        Some(
+            Transform {
+                rot: [
+                    [
+                        1.0,
+                        0.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        1.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        0.0,
+                        1.0,
+                    ],
+                ],
+                trans: [
+                    0.0,
+                    0.0,
+                    0.0,
+                ],
+            },
+        ),
+    ],
+    disconnected: [],
+    redundant_connectors: [],
+}
+design: Design {
+    shapes: [
+        Shape {
+            id: ShapeId(
+                0,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 19.75,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 22.5,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 10.4375,
+                    dim: Length,
+                },
+            },
+            span: 686..698,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                1,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Count,
+                },
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Count,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Count,
+                },
+                angle: Quantity {
+                    value: 0.5117993877991494,
+                    dim: Angle,
+                },
+            },
+            span: 679..714,
+            inputs: [
+                ShapeId(
+                    0,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                2,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 1.0,
+                    dim: Count,
+                },
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Count,
+                },
+                az: Quantity {
+                    value: 0.0,
+                    dim: Count,
+                },
+                angle: Quantity {
+                    value: -0.2558996938995747,
+                    dim: Angle,
+                },
+            },
+            span: 733..763,
+            inputs: [
+                ShapeId(
+                    1,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                3,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Count,
+                },
+                ay: Quantity {
+                    value: 1.0,
+                    dim: Count,
+                },
+                az: Quantity {
+                    value: 0.0,
+                    dim: Count,
+                },
+                angle: Quantity {
+                    value: 0.9764012244017012,
+                    dim: Angle,
+                },
+            },
+            span: 776..805,
+            inputs: [
+                ShapeId(
+                    2,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                4,
+            ),
+            kind: Axis,
+            span: 920..929,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                5,
+            ),
+            kind: Revolve {
+                width: Quantity {
+                    value: 4.0,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 2.5,
+                    dim: Length,
+                },
+                angle: Quantity {
+                    value: 4.61238898038469,
+                    dim: Angle,
+                },
+            },
+            span: 885..930,
+            inputs: [
+                ShapeId(
+                    4,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                6,
+            ),
+            kind: Sweep {
+                profile: ProfileId(
+                    0,
+                ),
+                path: PathId(
+                    0,
+                ),
+            },
+            span: 977..1032,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                7,
+            ),
+            kind: Sweep {
+                profile: ProfileId(
+                    1,
+                ),
+                path: PathId(
+                    1,
+                ),
+            },
+            span: 1049..1106,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                8,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 0.5,
+                    dim: Length,
+                },
+            },
+            span: 1123..1154,
+            inputs: [
+                ShapeId(
+                    6,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                9,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 40.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 1156..1188,
+            inputs: [
+                ShapeId(
+                    7,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                10,
+            ),
+            kind: Cut,
+            span: 1119..1189,
+            inputs: [
+                ShapeId(
+                    8,
+                ),
+                ShapeId(
+                    9,
+                ),
+            ],
+        },
+    ],
+    profiles: [
+        Circle {
+            d: Quantity {
+                value: 1.5,
+                dim: Length,
+            },
+        },
+        Circle {
+            d: Quantity {
+                value: 1.0,
+                dim: Length,
+            },
+        },
+    ],
+    paths: [
+        Arc {
+            radius: Quantity {
+                value: 20.0,
+                dim: Length,
+            },
+            angle: Quantity {
+                value: 0.75,
+                dim: Angle,
+            },
+        },
+        Helix {
+            radius: Quantity {
+                value: 6.0,
+                dim: Length,
+            },
+            pitch: Quantity {
+                value: 2.5,
+                dim: Length,
+            },
+            turns: Quantity {
+                value: 3.0,
+                dim: Count,
+            },
+        },
+    ],
+    imported_assets: [],
+    interfaces: [],
+    connections: [],
+    connectors: [],
+    parts: [],
+    requirements: [
+        Requirement {
+            holds: true,
+            description: "tilt > 29deg",
+            span: 589..601,
+        },
+        Requirement {
+            holds: true,
+            description: "spin < 1.5rad",
+            span: 616..629,
+        },
+    ],
+    ensures: [
+        Ensure {
+            holds: true,
+            description: "w + d == 42.25mm",
+            span: 643..659,
+        },
+    ],
+    obligations: [],
+    standard_parts: [],
+    targets: {
+        "casting": TargetInfo {
+            kind: "CASTING",
+            fields: {
+                "draft": Quantity {
+                    value: 0.03490658503988659,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 3.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "cnc_mill": TargetInfo {
+            kind: "CNC_MILL",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 1.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "fdm": TargetInfo {
+            kind: "FDM",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.7853981633974483,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 1.2,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "sla": TargetInfo {
+            kind: "SLA",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.5235987755982988,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 0.6,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "turning": TargetInfo {
+            kind: "TURNING",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 0.4,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+    },
+    dim_provenance: [],
+    member_names: [],
+}
+----- end -----

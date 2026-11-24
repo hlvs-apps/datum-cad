@@ -9,4 +9,2005 @@ stderr: 0 bytes
 OK: cabinet_hinge_mount [fdm] compiled; 0 obligations deferred to post-build; default process fdm
 DFM: manufacturability checks passed for cabinet_hinge_mount (fdm)
 ----- stderr (ANSI styling stripped) -----
+----- evaluated values (in-process compile_path, {:#?}) -----
+default_process: Some("fdm")
+deferred_obligations: 0
+emits: [
+    EmittedDeliverable {
+        name: "cabinet_hinge_mount",
+        process: Some(
+            "fdm",
+        ),
+        part: None,
+        shape: Some(
+            ShapeId(
+                76,
+            ),
+        ),
+        span: 2482..2509,
+    },
+]
+args of `cabinet_hinge_mount`: Ok(
+    ArgModel {
+        fn_name: "cabinet_hinge_mount",
+        callee: "cabinet_hinge_mount",
+        import: None,
+        ret: Some(
+            "Solid",
+        ),
+        rows: [
+            ArgRow {
+                name: "plate_len",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 60.0,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+            },
+            ArgRow {
+                name: "base_thick",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 3.5,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+            },
+            ArgRow {
+                name: "channel_thick",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 7.0,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+            },
+            ArgRow {
+                name: "bp_width",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 25.1,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+            },
+            ArgRow {
+                name: "side_clear",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 0.4,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+            },
+            ArgRow {
+                name: "cav_w",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 25.5,
+                        dim: Length,
+                    },
+                ),
+                derived: true,
+                formula: Some(
+                    "bp_width + side_clear",
+                ),
+            },
+            ArgRow {
+                name: "lip_over",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 3.0,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+            },
+            ArgRow {
+                name: "mouth_width",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 19.5,
+                        dim: Length,
+                    },
+                ),
+                derived: true,
+                formula: Some(
+                    "cav_w - 2 * lip_over",
+                ),
+            },
+            ArgRow {
+                name: "side_wall",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 2.75,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+            },
+            ArgRow {
+                name: "rib_width",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 31.0,
+                        dim: Length,
+                    },
+                ),
+                derived: true,
+                formula: Some(
+                    "cav_w + 2 * side_wall",
+                ),
+            },
+            ArgRow {
+                name: "wing_width",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 12.5,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+            },
+            ArgRow {
+                name: "plate_width",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 56.0,
+                        dim: Length,
+                    },
+                ),
+                derived: true,
+                formula: Some(
+                    "rib_width + 2 * wing_width",
+                ),
+            },
+            ArgRow {
+                name: "bp_thick",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 3.0,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+            },
+            ArgRow {
+                name: "lip_thick",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 1.5,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+            },
+            ArgRow {
+                name: "slide_clear",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 0.4,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+            },
+            ArgRow {
+                name: "back_stop",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 5.0,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+            },
+            ArgRow {
+                name: "screw_d",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 4.0,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+            },
+            ArgRow {
+                name: "head_d",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 8.0,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+            },
+            ArgRow {
+                name: "cs_depth",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 2.0,
+                        dim: Length,
+                    },
+                ),
+                derived: true,
+                formula: Some(
+                    "(head_d - screw_d) / 2",
+                ),
+            },
+            ArgRow {
+                name: "edge_margin",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 6.0,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+            },
+            ArgRow {
+                name: "round_d",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 0.6,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+            },
+            ArgRow {
+                name: "screw_spacing",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 16.0,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+            },
+            ArgRow {
+                name: "slot_w",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 5.0,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+            },
+            ArgRow {
+                name: "slot_len",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 7.0,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+            },
+        ],
+    },
+)
+assembly_graph: AssemblyGraph {
+    parts: [
+        SubPart {
+            shape: ShapeId(
+                76,
+            ),
+            index: 0,
+        },
+    ],
+    edges: [],
+    dangling: [],
+}
+assembly_solve: SolveResult {
+    placements: [
+        Some(
+            Transform {
+                rot: [
+                    [
+                        1.0,
+                        0.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        1.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        0.0,
+                        1.0,
+                    ],
+                ],
+                trans: [
+                    0.0,
+                    0.0,
+                    0.0,
+                ],
+            },
+        ),
+    ],
+    disconnected: [],
+    redundant_connectors: [],
+}
+design: Design {
+    shapes: [
+        Shape {
+            id: ShapeId(
+                0,
+            ),
+            kind: Axis,
+            span: 5621..5630,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                1,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 60.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 56.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 7.0,
+                    dim: Length,
+                },
+            },
+            span: 5896..5938,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                2,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 60.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 12.5,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 3.5,
+                    dim: Length,
+                },
+            },
+            span: 5966..5996,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                3,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 3.5,
+                    dim: Length,
+                },
+            },
+            span: 5961..6023,
+            inputs: [
+                ShapeId(
+                    2,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                4,
+            ),
+            kind: Cut,
+            span: 5953..6024,
+            inputs: [
+                ShapeId(
+                    1,
+                ),
+                ShapeId(
+                    3,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                5,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 60.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 12.5,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 3.5,
+                    dim: Length,
+                },
+            },
+            span: 6052..6082,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                6,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 43.5,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 3.5,
+                    dim: Length,
+                },
+            },
+            span: 6047..6124,
+            inputs: [
+                ShapeId(
+                    5,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                7,
+            ),
+            kind: Cut,
+            span: 6039..6125,
+            inputs: [
+                ShapeId(
+                    4,
+                ),
+                ShapeId(
+                    6,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                8,
+            ),
+            kind: Fillet {
+                radius: Quantity {
+                    value: 0.6,
+                    dim: Length,
+                },
+            },
+            span: 6480..6499,
+            inputs: [
+                ShapeId(
+                    7,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                9,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 56.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 25.5,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 3.4,
+                    dim: Length,
+                },
+            },
+            span: 6680..6707,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                10,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 5.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 15.25,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 2.1,
+                    dim: Length,
+                },
+            },
+            span: 6675..6783,
+            inputs: [
+                ShapeId(
+                    9,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                11,
+            ),
+            kind: Cut,
+            span: 6665..6784,
+            inputs: [
+                ShapeId(
+                    8,
+                ),
+                ShapeId(
+                    10,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                12,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 56.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 19.5,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 2.5,
+                    dim: Length,
+                },
+            },
+            span: 6812..6871,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                13,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 5.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 18.25,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 5.5,
+                    dim: Length,
+                },
+            },
+            span: 6807..6951,
+            inputs: [
+                ShapeId(
+                    12,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                14,
+            ),
+            kind: Cut,
+            span: 6799..6952,
+            inputs: [
+                ShapeId(
+                    11,
+                ),
+                ShapeId(
+                    13,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                15,
+            ),
+            kind: Axis,
+            span: 9140..9149,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                16,
+            ),
+            kind: Cylinder {
+                diameter: Quantity {
+                    value: 4.0,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 3.5,
+                    dim: Length,
+                },
+            },
+            span: 9183..9206,
+            inputs: [
+                ShapeId(
+                    15,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                17,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 6.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 6.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 9178..9220,
+            inputs: [
+                ShapeId(
+                    16,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                18,
+            ),
+            kind: Cut,
+            span: 9167..9221,
+            inputs: [
+                ShapeId(
+                    14,
+                ),
+                ShapeId(
+                    17,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                19,
+            ),
+            kind: Cone {
+                base_diameter: Quantity {
+                    value: 4.0,
+                    dim: Length,
+                },
+                top_diameter: Quantity {
+                    value: 8.0,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 2.0,
+                    dim: Length,
+                },
+            },
+            span: 9236..9270,
+            inputs: [
+                ShapeId(
+                    15,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                20,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 6.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 6.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 1.5,
+                    dim: Length,
+                },
+            },
+            span: 9346..9374,
+            inputs: [
+                ShapeId(
+                    19,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                21,
+            ),
+            kind: Cut,
+            span: 9335..9375,
+            inputs: [
+                ShapeId(
+                    18,
+                ),
+                ShapeId(
+                    20,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                22,
+            ),
+            kind: Axis,
+            span: 9140..9149,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                23,
+            ),
+            kind: Cylinder {
+                diameter: Quantity {
+                    value: 4.0,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 3.5,
+                    dim: Length,
+                },
+            },
+            span: 9183..9206,
+            inputs: [
+                ShapeId(
+                    22,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                24,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 22.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 6.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 9178..9220,
+            inputs: [
+                ShapeId(
+                    23,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                25,
+            ),
+            kind: Cut,
+            span: 9167..9221,
+            inputs: [
+                ShapeId(
+                    21,
+                ),
+                ShapeId(
+                    24,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                26,
+            ),
+            kind: Cone {
+                base_diameter: Quantity {
+                    value: 4.0,
+                    dim: Length,
+                },
+                top_diameter: Quantity {
+                    value: 8.0,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 2.0,
+                    dim: Length,
+                },
+            },
+            span: 9236..9270,
+            inputs: [
+                ShapeId(
+                    22,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                27,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 22.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 6.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 1.5,
+                    dim: Length,
+                },
+            },
+            span: 9346..9374,
+            inputs: [
+                ShapeId(
+                    26,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                28,
+            ),
+            kind: Cut,
+            span: 9335..9375,
+            inputs: [
+                ShapeId(
+                    25,
+                ),
+                ShapeId(
+                    27,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                29,
+            ),
+            kind: Axis,
+            span: 9140..9149,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                30,
+            ),
+            kind: Cylinder {
+                diameter: Quantity {
+                    value: 4.0,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 3.5,
+                    dim: Length,
+                },
+            },
+            span: 9183..9206,
+            inputs: [
+                ShapeId(
+                    29,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                31,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 38.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 6.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 9178..9220,
+            inputs: [
+                ShapeId(
+                    30,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                32,
+            ),
+            kind: Cut,
+            span: 9167..9221,
+            inputs: [
+                ShapeId(
+                    28,
+                ),
+                ShapeId(
+                    31,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                33,
+            ),
+            kind: Cone {
+                base_diameter: Quantity {
+                    value: 4.0,
+                    dim: Length,
+                },
+                top_diameter: Quantity {
+                    value: 8.0,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 2.0,
+                    dim: Length,
+                },
+            },
+            span: 9236..9270,
+            inputs: [
+                ShapeId(
+                    29,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                34,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 38.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 6.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 1.5,
+                    dim: Length,
+                },
+            },
+            span: 9346..9374,
+            inputs: [
+                ShapeId(
+                    33,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                35,
+            ),
+            kind: Cut,
+            span: 9335..9375,
+            inputs: [
+                ShapeId(
+                    32,
+                ),
+                ShapeId(
+                    34,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                36,
+            ),
+            kind: Axis,
+            span: 9140..9149,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                37,
+            ),
+            kind: Cylinder {
+                diameter: Quantity {
+                    value: 4.0,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 3.5,
+                    dim: Length,
+                },
+            },
+            span: 9183..9206,
+            inputs: [
+                ShapeId(
+                    36,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                38,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 54.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 6.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 9178..9220,
+            inputs: [
+                ShapeId(
+                    37,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                39,
+            ),
+            kind: Cut,
+            span: 9167..9221,
+            inputs: [
+                ShapeId(
+                    35,
+                ),
+                ShapeId(
+                    38,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                40,
+            ),
+            kind: Cone {
+                base_diameter: Quantity {
+                    value: 4.0,
+                    dim: Length,
+                },
+                top_diameter: Quantity {
+                    value: 8.0,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 2.0,
+                    dim: Length,
+                },
+            },
+            span: 9236..9270,
+            inputs: [
+                ShapeId(
+                    36,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                41,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 54.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 6.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 1.5,
+                    dim: Length,
+                },
+            },
+            span: 9346..9374,
+            inputs: [
+                ShapeId(
+                    40,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                42,
+            ),
+            kind: Cut,
+            span: 9335..9375,
+            inputs: [
+                ShapeId(
+                    39,
+                ),
+                ShapeId(
+                    41,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                43,
+            ),
+            kind: Axis,
+            span: 9140..9149,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                44,
+            ),
+            kind: Cylinder {
+                diameter: Quantity {
+                    value: 4.0,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 3.5,
+                    dim: Length,
+                },
+            },
+            span: 9183..9206,
+            inputs: [
+                ShapeId(
+                    43,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                45,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 6.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 50.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 9178..9220,
+            inputs: [
+                ShapeId(
+                    44,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                46,
+            ),
+            kind: Cut,
+            span: 9167..9221,
+            inputs: [
+                ShapeId(
+                    42,
+                ),
+                ShapeId(
+                    45,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                47,
+            ),
+            kind: Cone {
+                base_diameter: Quantity {
+                    value: 4.0,
+                    dim: Length,
+                },
+                top_diameter: Quantity {
+                    value: 8.0,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 2.0,
+                    dim: Length,
+                },
+            },
+            span: 9236..9270,
+            inputs: [
+                ShapeId(
+                    43,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                48,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 6.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 50.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 1.5,
+                    dim: Length,
+                },
+            },
+            span: 9346..9374,
+            inputs: [
+                ShapeId(
+                    47,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                49,
+            ),
+            kind: Cut,
+            span: 9335..9375,
+            inputs: [
+                ShapeId(
+                    46,
+                ),
+                ShapeId(
+                    48,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                50,
+            ),
+            kind: Axis,
+            span: 9140..9149,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                51,
+            ),
+            kind: Cylinder {
+                diameter: Quantity {
+                    value: 4.0,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 3.5,
+                    dim: Length,
+                },
+            },
+            span: 9183..9206,
+            inputs: [
+                ShapeId(
+                    50,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                52,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 22.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 50.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 9178..9220,
+            inputs: [
+                ShapeId(
+                    51,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                53,
+            ),
+            kind: Cut,
+            span: 9167..9221,
+            inputs: [
+                ShapeId(
+                    49,
+                ),
+                ShapeId(
+                    52,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                54,
+            ),
+            kind: Cone {
+                base_diameter: Quantity {
+                    value: 4.0,
+                    dim: Length,
+                },
+                top_diameter: Quantity {
+                    value: 8.0,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 2.0,
+                    dim: Length,
+                },
+            },
+            span: 9236..9270,
+            inputs: [
+                ShapeId(
+                    50,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                55,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 22.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 50.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 1.5,
+                    dim: Length,
+                },
+            },
+            span: 9346..9374,
+            inputs: [
+                ShapeId(
+                    54,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                56,
+            ),
+            kind: Cut,
+            span: 9335..9375,
+            inputs: [
+                ShapeId(
+                    53,
+                ),
+                ShapeId(
+                    55,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                57,
+            ),
+            kind: Axis,
+            span: 9140..9149,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                58,
+            ),
+            kind: Cylinder {
+                diameter: Quantity {
+                    value: 4.0,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 3.5,
+                    dim: Length,
+                },
+            },
+            span: 9183..9206,
+            inputs: [
+                ShapeId(
+                    57,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                59,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 38.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 50.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 9178..9220,
+            inputs: [
+                ShapeId(
+                    58,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                60,
+            ),
+            kind: Cut,
+            span: 9167..9221,
+            inputs: [
+                ShapeId(
+                    56,
+                ),
+                ShapeId(
+                    59,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                61,
+            ),
+            kind: Cone {
+                base_diameter: Quantity {
+                    value: 4.0,
+                    dim: Length,
+                },
+                top_diameter: Quantity {
+                    value: 8.0,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 2.0,
+                    dim: Length,
+                },
+            },
+            span: 9236..9270,
+            inputs: [
+                ShapeId(
+                    57,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                62,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 38.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 50.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 1.5,
+                    dim: Length,
+                },
+            },
+            span: 9346..9374,
+            inputs: [
+                ShapeId(
+                    61,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                63,
+            ),
+            kind: Cut,
+            span: 9335..9375,
+            inputs: [
+                ShapeId(
+                    60,
+                ),
+                ShapeId(
+                    62,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                64,
+            ),
+            kind: Axis,
+            span: 9140..9149,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                65,
+            ),
+            kind: Cylinder {
+                diameter: Quantity {
+                    value: 4.0,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 3.5,
+                    dim: Length,
+                },
+            },
+            span: 9183..9206,
+            inputs: [
+                ShapeId(
+                    64,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                66,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 54.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 50.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 9178..9220,
+            inputs: [
+                ShapeId(
+                    65,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                67,
+            ),
+            kind: Cut,
+            span: 9167..9221,
+            inputs: [
+                ShapeId(
+                    63,
+                ),
+                ShapeId(
+                    66,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                68,
+            ),
+            kind: Cone {
+                base_diameter: Quantity {
+                    value: 4.0,
+                    dim: Length,
+                },
+                top_diameter: Quantity {
+                    value: 8.0,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 2.0,
+                    dim: Length,
+                },
+            },
+            span: 9236..9270,
+            inputs: [
+                ShapeId(
+                    64,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                69,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 54.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 50.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 1.5,
+                    dim: Length,
+                },
+            },
+            span: 9346..9374,
+            inputs: [
+                ShapeId(
+                    68,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                70,
+            ),
+            kind: Cut,
+            span: 9335..9375,
+            inputs: [
+                ShapeId(
+                    67,
+                ),
+                ShapeId(
+                    69,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                71,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 5.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 7.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 4.5,
+                    dim: Length,
+                },
+            },
+            span: 8630..8671,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                72,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 22.5,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 16.5,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: -0.5,
+                    dim: Length,
+                },
+            },
+            span: 8625..8693,
+            inputs: [
+                ShapeId(
+                    71,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                73,
+            ),
+            kind: Cut,
+            span: 8617..8694,
+            inputs: [
+                ShapeId(
+                    70,
+                ),
+                ShapeId(
+                    72,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                74,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 5.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 7.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 4.5,
+                    dim: Length,
+                },
+            },
+            span: 8720..8761,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                75,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 22.5,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 32.5,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: -0.5,
+                    dim: Length,
+                },
+            },
+            span: 8715..8783,
+            inputs: [
+                ShapeId(
+                    74,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                76,
+            ),
+            kind: Cut,
+            span: 8707..8784,
+            inputs: [
+                ShapeId(
+                    73,
+                ),
+                ShapeId(
+                    75,
+                ),
+            ],
+        },
+    ],
+    profiles: [],
+    paths: [],
+    imported_assets: [],
+    interfaces: [],
+    connections: [],
+    connectors: [],
+    parts: [],
+    requirements: [
+        Requirement {
+            holds: true,
+            description: "cav_w > bp_width",
+            span: 4726..4742,
+        },
+        Requirement {
+            holds: true,
+            description: "mouth_width < bp_width",
+            span: 4837..4859,
+        },
+        Requirement {
+            holds: true,
+            description: "mouth_width < cav_w",
+            span: 4931..4950,
+        },
+        Requirement {
+            holds: true,
+            description: "rib_width > cav_w",
+            span: 5040..5057,
+        },
+        Requirement {
+            holds: true,
+            description: "plate_width > rib_width",
+            span: 5129..5152,
+        },
+        Requirement {
+            holds: true,
+            description: "base_thick < channel_thick",
+            span: 5223..5249,
+        },
+        Requirement {
+            holds: true,
+            description: "cav_bot > 0mm",
+            span: 5309..5324,
+        },
+        Requirement {
+            holds: true,
+            description: "lip_thick < channel_thick",
+            span: 5400..5425,
+        },
+        Requirement {
+            holds: true,
+            description: "back_stop < plate_len",
+            span: 5440..5461,
+        },
+        Requirement {
+            holds: true,
+            description: "screw_spacing + slot_len < plate_width",
+            span: 5476..5514,
+        },
+        Requirement {
+            holds: true,
+            description: "slot_w < plate_len",
+            span: 5581..5599,
+        },
+    ],
+    ensures: [],
+    obligations: [],
+    standard_parts: [],
+    targets: {
+        "casting": TargetInfo {
+            kind: "CASTING",
+            fields: {
+                "draft": Quantity {
+                    value: 0.03490658503988659,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 3.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "cnc_mill": TargetInfo {
+            kind: "CNC_MILL",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 1.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "fdm": TargetInfo {
+            kind: "FDM",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.7853981633974483,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 1.2,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "sla": TargetInfo {
+            kind: "SLA",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.5235987755982988,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 0.6,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "turning": TargetInfo {
+            kind: "TURNING",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 0.4,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+    },
+    dim_provenance: [],
+    member_names: [],
+}
 ----- end -----

@@ -32,12 +32,30 @@
 //!   stack overflow (debug build) — an open bug, and the abort text names an OS thread
 //!   id, so it cannot be a stable golden.
 //!
+//! - **`positive`** (`tests/golden/positive/`): small ACCEPTED programs written for the
+//!   value contract — every unit suffix (`mm`, `deg`, `rad`), Count / ratio arithmetic,
+//!   math builtins, derived parameter defaults, `require`/`ensure` values and a solved
+//!   assembly — so a units change that shifts a NUMBER (not just a diagnostic) is caught.
+//!
 //! **Snapshot body.** The command, the exit status, then each stream's raw byte length +
 //! SHA-256, then each stream with its ANSI styling stripped (ariadne colours every
 //! character, which would make diffs unreadable). The hash covers the RAW bytes
 //! (styling included; the canonical workspace root, if it ever appears, is first
 //! replaced by `<ROOT>`), so the contract stays byte-for-byte while the diff stays
 //! readable: a styling-only change shows up as a hash change with identical text.
+//!
+//! **Value dump.** A successful `datum check` prints only a headline, so a change that
+//! silently shifts every computed length would leave stdout/stderr untouched. Whenever
+//! the case EVALUATES (the in-process [`datum_core::pipeline::compile_path`] — the very
+//! function `datum check` calls — yields a design), the body therefore also carries the
+//! evaluated values: the default process, the deferred-obligation count, the `emit`
+//! deliverables and each one's parameter values
+//! ([`datum_core::configure::discover_args`]: literal and derived defaults), the full IR [`datum_core::ir::Design`] (every shape/feature parameter,
+//! interface, connector, requirement/ensure/obligation value, …) and the kernel-free
+//! assembly solve ([`datum_core::assembly::build_graph`] + [`datum_core::assembly::solve`]:
+//! every member's derived placement). All of it is rendered with Rust's `{:#?}` — the IR
+//! is `Vec`/`BTreeMap`-only (deterministic order), and `f64` `Debug` prints the shortest
+//! string that round-trips to the SAME bits, so any 1-ulp change in any value shows up.
 //!
 //! **On a mismatch** the test prints insta's diff for EVERY changed case, then fails
 //! listing them. **Bless** (accept the new output, and delete snapshots whose case no
@@ -132,10 +150,10 @@ fn is_test_scratch(p: &Path) -> bool {
         .is_some_and(|n| n.starts_with("_p5p3_probe_"))
 }
 
-/// Every negative fixture: each top-level `.datum` file and each top-level directory
-/// (checked as a module directory) in `tests/golden/negative/`.
-fn negative_cases(root: &Path) -> Vec<Case> {
-    let dir = root.join("crates/datum-cli/tests/golden/negative");
+/// Every fixture of `group`: each top-level `.datum` file and each top-level directory
+/// (checked as a module directory) in `tests/golden/<group>/` (`negative`, `positive`).
+fn fixture_cases(root: &Path, group: &str) -> Vec<Case> {
+    let dir = root.join("crates/datum-cli/tests/golden").join(group);
     let mut out = Vec::new();
     let mut mains = 0;
     for p in sorted_entries(&dir) {
@@ -165,7 +183,7 @@ fn negative_cases(root: &Path) -> Vec<Case> {
     // two or more, each fixture loads alone — which is what every case relies on.
     assert!(
         mains >= 2,
-        "tests/golden/negative must hold >= 2 files declaring `fn main` so each fixture \
+        "tests/golden/{group} must hold >= 2 files declaring `fn main` so each fixture \
          is checked alone (module::resolve_entry), found {mains}"
     );
     out
@@ -195,6 +213,32 @@ fn normalize_root(bytes: &[u8], root: &str) -> Vec<u8> {
         }
     }
     out
+}
+
+/// The evaluated-values section of a snapshot (see the module docs), or `None` when the
+/// case does not evaluate (a lex/parse/typeck/eval rejection has no design). Compiled
+/// in-process through the same [`datum_core::pipeline::compile_path`] `datum check`
+/// uses, on the canonical absolute path (any appearance of the workspace root in the
+/// dump is normalized to `<ROOT>` by the caller).
+fn value_dump(root: &Path, arg: &str) -> Option<String> {
+    let result = datum_core::pipeline::compile_path(&root.join(arg));
+    let design = result.design.as_ref()?;
+    let graph = datum_core::assembly::build_graph(design);
+    let solved = datum_core::assembly::solve(design, &graph);
+    let mut out = String::new();
+    let _ = writeln!(out, "default_process: {:?}", result.default_process);
+    let _ = writeln!(out, "deferred_obligations: {}", result.deferred_obligations);
+    let _ = writeln!(out, "emits: {:#?}", result.emits);
+    // Each emitted deliverable's PARAMETER values (literal + derived defaults, as the
+    // `datum configure` / `--set` model folds them).
+    for emit in &result.emits {
+        let args = datum_core::configure::discover_args(&result.program, &emit.name);
+        let _ = writeln!(out, "args of `{}`: {args:#?}", emit.name);
+    }
+    let _ = writeln!(out, "assembly_graph: {graph:#?}");
+    let _ = writeln!(out, "assembly_solve: {solved:#?}");
+    let _ = writeln!(out, "design: {design:#?}");
+    Some(out)
 }
 
 /// Run `datum check <arg>` from the workspace root and render the snapshot body.
@@ -238,6 +282,11 @@ fn run_check(root: &Path, arg: &str) -> String {
             body.push('\n');
         }
     }
+    if let Some(dump) = value_dump(root, arg) {
+        body.push_str("----- evaluated values (in-process compile_path, {:#?}) -----\n");
+        let dump = normalize_root(dump.as_bytes(), &root_str);
+        body.push_str(&String::from_utf8_lossy(&dump));
+    }
     body.push_str("----- end -----\n");
     body
 }
@@ -254,11 +303,16 @@ fn run_all(root: &Path, cases: &[Case]) -> Vec<String> {
         let handles: Vec<_> = cases
             .chunks(chunk)
             .map(|part| {
-                s.spawn(move || {
-                    part.iter()
-                        .map(|c| run_check(root, &c.arg))
-                        .collect::<Vec<String>>()
-                })
+                // The in-process value dump runs the recursive-descent front end on this
+                // thread: give it the main thread's headroom, not the 2 MiB default.
+                std::thread::Builder::new()
+                    .stack_size(64 * 1024 * 1024)
+                    .spawn_scoped(s, move || {
+                        part.iter()
+                            .map(|c| run_check(root, &c.arg))
+                            .collect::<Vec<String>>()
+                    })
+                    .expect("spawn a golden worker")
             })
             .collect();
         handles
@@ -340,5 +394,11 @@ fn golden_check_examples() {
 #[test]
 fn golden_check_negative_units_typeck() {
     let root = workspace_root();
-    assert_golden("negative", negative_cases(&root));
+    assert_golden("negative", fixture_cases(&root, "negative"));
+}
+
+#[test]
+fn golden_check_positive_values() {
+    let root = workspace_root();
+    assert_golden("positive", fixture_cases(&root, "positive"));
 }
