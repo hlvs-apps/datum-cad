@@ -45,6 +45,7 @@ use datum_core::pipeline::{compile_path, CompileResult};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod motion;
 mod part_export;
 mod simulate;
 
@@ -118,6 +119,13 @@ enum Command {
         /// kernel to cross-check it). A FAILING proof still writes nothing (exit 1).
         #[arg(long)]
         allow_indeterminate: bool,
+
+        /// Also run the MOTION check of every `ride(...)` (as `datum simulate --motion`):
+        /// a full circulation — joint ranges, tensioner, clearance. Runs after the build;
+        /// a FAIL is exit 1, an undecided bound exit 3. Without it only the build phase
+        /// is validated (by `check`).
+        #[arg(long)]
+        motion: bool,
     },
 
     /// Export EVERY part as its own STL (for printing) + STEP (the B-rep solid).
@@ -181,6 +189,10 @@ enum Command {
         /// obligations not run").
         #[arg(long)]
         fem: bool,
+
+        /// Also run the MOTION check of every `ride(...)` (as `datum simulate --motion`).
+        #[arg(long)]
+        motion: bool,
     },
 
     /// Run every FEM load case (`load_case(...)`) and discharge the FEM obligations.
@@ -193,6 +205,14 @@ enum Command {
     /// timings. `-o DIR` writes one VTU file per case (ParaView). Exits 1 on a defective
     /// load case or a failed FEM obligation, 3 when something could not be measured
     /// (gmsh / ccx missing, not converged, timeout), else 0.
+    ///
+    /// `--motion` runs the MOTION check of every `ride(...)` instead (add `--fem` for
+    /// both): the chain over a complete circulation (or its proven pattern period) — each
+    /// joint's tilt / twist (turn / off-axis) against its operating range, certified
+    /// between samples; the tensioner's closing travel; the chord deviation; and the
+    /// clearance of every moving body against the track / structure, kernel-measured and
+    /// certified between samples. Exit 1 on a violation (E0747–E0749), 3 on an undecided
+    /// bound (W0740).
     Simulate {
         /// The .datum source file (or module directory) to simulate.
         file: PathBuf,
@@ -200,6 +220,14 @@ enum Command {
         /// Write `<part>-<case>.vtu` per load case into this DIRECTORY (created).
         #[arg(short, long)]
         output: Option<PathBuf>,
+
+        /// Run the motion check of every ride (not the FEM cases, unless `--fem` too).
+        #[arg(long)]
+        motion: bool,
+
+        /// With `--motion`: run the FEM load cases too.
+        #[arg(long)]
+        fem: bool,
     },
 
     /// Solve the assembly and report its instructions, loose/collision verdicts,
@@ -429,19 +457,30 @@ fn main() -> ExitCode {
             no_check_obligations,
             fem,
             allow_indeterminate: _,
-        } => run_build(
+            motion,
+        } => with_motion(
+            run_build(
+                &file,
+                output.as_deref(),
+                deflection,
+                !no_check_obligations,
+                fem,
+            ),
             &file,
-            output.as_deref(),
-            deflection,
-            !no_check_obligations,
-            fem,
+            motion,
         ),
         Command::Verify {
             file,
             target: _,
             fem,
-        } => run_verify(&file, fem),
-        Command::Simulate { file, output } => run_simulate(&file, output.as_deref()),
+            motion,
+        } => with_motion(run_verify(&file, fem), &file, motion),
+        Command::Simulate {
+            file,
+            output,
+            motion,
+            fem,
+        } => run_simulate(&file, output.as_deref(), motion, fem),
         Command::Export {
             file,
             output,
@@ -1645,7 +1684,7 @@ fn run_verify(file: &Path, fem: bool) -> ExitCode {
 /// `datum simulate <PATH> [-o DIR]`: compile, then run every FEM load case and discharge
 /// the FEM obligations (see [`simulate`]). A rejected program is exit `1`; an `-o` that
 /// exists and is not a directory is `E0811` (exit `2`, before anything runs).
-fn run_simulate(file: &Path, output: Option<&Path>) -> ExitCode {
+fn run_simulate(file: &Path, output: Option<&Path>, motion: bool, fem: bool) -> ExitCode {
     if let Some(code) = missing_file_guard(file) {
         return code;
     }
@@ -1687,7 +1726,84 @@ fn run_simulate(file: &Path, output: Option<&Path>) -> ExitCode {
     let mut backend = datum_occt::OcctBackend::new();
     #[cfg(not(feature = "occt"))]
     let mut backend = datum_core::geom::StubBackend::new();
-    simulate::simulate(design, &result.emits, &source, output, &mut backend)
+    if !motion {
+        let code = simulate::simulate(design, &result.emits, &source, output, &mut backend);
+        if !design.rides.is_empty() {
+            println!(
+                "note: {} ride(s) not checked for motion here (`datum simulate --motion`)",
+                design.rides.len()
+            );
+        }
+        return code;
+    }
+    let fem_code = if fem {
+        Some(simulate::simulate(
+            design,
+            &result.emits,
+            &source,
+            output,
+            &mut backend,
+        ))
+    } else {
+        None
+    };
+    let graph = datum_core::assembly::build_graph(design);
+    let status = motion::run_motion(design, &graph, &source, &mut backend);
+    combine_exit(fem_code.unwrap_or(ExitCode::SUCCESS), status_exit(status))
+}
+
+/// The exit code of a motion verdict (`0` / `1` / `3`).
+fn status_exit(status: datum_core::discharge::Status) -> ExitCode {
+    match status {
+        datum_core::discharge::Status::Pass => ExitCode::SUCCESS,
+        datum_core::discharge::Status::Fail => ExitCode::FAILURE,
+        datum_core::discharge::Status::Indeterminate => ExitCode::from(EXIT_INDETERMINATE),
+    }
+}
+
+/// The worse of two exit codes: `2` (usage) and `1` (failure) beat `3` (indeterminate),
+/// which beats `0`.
+fn combine_exit(a: ExitCode, b: ExitCode) -> ExitCode {
+    let rank = |c: &ExitCode| {
+        if *c == ExitCode::SUCCESS {
+            0
+        } else if *c == ExitCode::from(EXIT_INDETERMINATE) {
+            1
+        } else if *c == ExitCode::FAILURE {
+            2
+        } else {
+            3
+        }
+    };
+    if rank(&b) > rank(&a) {
+        b
+    } else {
+        a
+    }
+}
+
+/// `--motion` on `build` / `verify`: after the command, the motion check of every ride
+/// (as `datum simulate --motion`), its verdict folded into the exit code. A program the
+/// command already rejected is not re-reported.
+fn with_motion(code: ExitCode, file: &Path, motion: bool) -> ExitCode {
+    if !motion {
+        return code;
+    }
+    let result = compile_input(file);
+    if !result.accepted() {
+        return code;
+    }
+    let Some(design) = result.design.as_ref() else {
+        return code;
+    };
+    let source = result.source_map(&file.display().to_string());
+    #[cfg(feature = "occt")]
+    let mut backend = datum_occt::OcctBackend::new();
+    #[cfg(not(feature = "occt"))]
+    let mut backend = datum_core::geom::StubBackend::new();
+    let graph = datum_core::assembly::build_graph(design);
+    let status = motion::run_motion(design, &graph, &source, &mut backend);
+    combine_exit(code, status_exit(status))
 }
 
 /// Compile, derive the connector-based assembly, and report it (Milestone 4):

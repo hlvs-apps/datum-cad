@@ -207,6 +207,7 @@ pub mod route;
 // deviation, kernel clearance against the track / structure) run by `datum simulate
 // --motion` and `--motion` on build / verify.
 pub mod ride;
+pub mod ride_motion;
 
 // Milestone 5: the OPTIMIZERS. `material` is the cited density/cost table (pure
 // data, no kernel). `optimize` is the constraint-driven optimizer engine: it uses
