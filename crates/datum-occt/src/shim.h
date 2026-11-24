@@ -421,6 +421,14 @@ struct OcctCtx {
   // geometry — no triangulation, so the shape is not touched). Finite and
   // non-negative; the FEM automatic mesh size uses volume / area (W4b).
   double surface_area(std::size_t h);
+  // The number of separate PIECES of material in shape `h` (the retained-joint
+  // attachment proof): its solids are first fused together (one multi-argument
+  // BRepAlgoAPI_Fuse — solids that overlap or share a face become one), then every
+  // resulting SOLID counts once per OUTER shell (a further shell lying inside the outer
+  // one is a void, not a piece), and every shell / face outside any solid counts as a
+  // piece of its own. Solids touching only along an edge or at a point stay separate.
+  // A null shape or a failed fuse throws (-> a Rust Err).
+  std::size_t connected_pieces(std::size_t h);
   // The extent (mm) of solid `h` along the unit direction `(dx, dy, dz)` — the sweep
   // length L for the swept-channel cutter. Builds the axis-aligned bounding box
   // (Bnd_Box + BRepBndLib::Add), projects its 8 corners onto the direction, and

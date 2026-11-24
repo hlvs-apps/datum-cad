@@ -42,20 +42,21 @@ fn track_path(l: Length, r: Length) -> Path {
     return closed_point_path(concat(right, left), (0, 0, 1));
 }
 
-/// The base: a plate under the chain with the left-hand guide post (the chain wraps it).
-fn base(l: Length, r: Length) -> Solid {
-    let plate = move(box(l + 2 * r + 50mm, 2 * r + 50mm, 3mm), -l / 2 - r - 25mm, -r - 25mm, -48mm);
-    let post = move(cylinder(14mm, 35mm, datum_z()), -l / 2, 0mm, -45mm);
+/// The base: a plate under the chain (its top `floor`, 4.5 mm below the cup links' bars)
+/// with the left-hand guide post the chain wraps round.
+fn base(l: Length, r: Length, floor: Length) -> Solid {
+    let plate = move(box(l + 2 * r + 50mm, 2 * r + 50mm, 3mm), -l / 2 - r - 25mm, -r - 25mm, floor - 3mm);
+    let post = move(cylinder(14mm, 25mm, datum_z()), -l / 2, 0mm, floor);
     let body = fuse(plate, post);
     // The idler's seat: on the plate top at the right-hand end's centre.
-    provide(body.idler_seat, Seat { d: 14mm }, move(box(1mm, 1mm, 1mm), l / 2, 0mm, -45mm));
+    provide(body.idler_seat, Seat { d: 14mm }, move(box(1mm, 1mm, 1mm), l / 2, 0mm, floor));
     return body;
 }
 
 /// The idler: the post the chain turns round at the right-hand end; it slides along +X
 /// with the tensioner.
 fn idler() -> Solid {
-    let body = cylinder(14mm, 35mm, datum_z());
+    let body = cylinder(14mm, 25mm, datum_z());
     provide(body.seat, Seat { d: 14mm }, box(1mm, 1mm, 1mm));
     return body;
 }
@@ -65,7 +66,10 @@ fn main() {
     let l = 29mm;
     let r = 25mm;
     let pitch = 26mm;
-    let j = ball_joint(10mm, 15deg, 80deg, snap, pla, 0.5N);   // hold ≈ 15 × a link's weight
+    // Ø10 mm snap balls for PLA: tilt ≤ 15°, twist ±80° (the ends twist each joint ~63°),
+    // a 0.5 N hold (≈ 15 × a link's weight), and up to 80 N to press a ball link onto its two
+    // cups (both thumbs / a vise) — which keeps the sockets compact (26.5 mm deep, Ø18 mm).
+    let j = ball_joint(10mm, 15deg, 80deg, snap, pla, 0.5N, 80N);
 
     let (a0, a0r, a0f) = cup_link(j, pitch);
     let (b1, b1r, b1f) = ball_link(j, pitch);
@@ -84,7 +88,7 @@ fn main() {
     joint(a6f, b7r);
     joint(a0r, b7f);
 
-    let track = base(l, r);
+    let track = base(l, r, -(4mm + j.receiver_bottom) - 4.5mm);
     let post = idler();
     glue(track.idler_seat, post.seat);
     let path = track_path(l, r);

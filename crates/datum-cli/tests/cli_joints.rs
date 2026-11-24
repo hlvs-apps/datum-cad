@@ -240,3 +240,119 @@ fn a_blocked_keyed_turn_writes_nothing() {
     );
     assert!(!out.exists());
 }
+
+#[test]
+fn a_socket_floating_off_its_part_writes_nothing() {
+    // Re-review probe `floatsock`: the socket 1 mm above the cup's plate used to pass
+    // every proof and write a TWO-piece cup.stl; now E0740, exit 1, nothing written.
+    let dir = tmp("floatsock");
+    let src = pair(SNAP, false).replace("4mm + j.receiver_bottom", "5mm + j.receiver_bottom");
+    let src = write(&dir, "floatsock.datum", &src);
+    let out = dir.join("floatsock.stl");
+    let (code, stdout, stderr) = run(&["build", &src, "-o", out.to_str().unwrap()], &[]);
+    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert!(stderr.contains("E0740"), "{stderr}");
+    assert!(stdout.contains(": FAIL"), "{stdout}");
+    assert!(
+        !out.exists(),
+        "a detached joint feature must not be written"
+    );
+    let parts = dir.join("parts");
+    let (code, _, _) = run(&["export", &src, "-o", parts.to_str().unwrap()], &[]);
+    assert_eq!(code, Some(1));
+    assert!(!parts.join("cup.stl").exists());
+    let (code, _, stderr) = run(&["verify", &src], &[]);
+    assert_eq!(code, Some(1), "{stderr}");
+}
+
+#[test]
+fn a_joint_that_cannot_be_put_together_never_reads_pass() {
+    // Re-review probe `trapped2`: a roof on posts over the hanger (clear of its whole
+    // operating range, but too low for the ~10 mm the ball needs to leave the socket).
+    // Every joint proof passes and only the insertion order fails (E0737): the joint
+    // line used to read PASS next to the refusal; now it carries the insertion verdict.
+    let dir = tmp("trapped");
+    let src = pair(SNAP, false).replace(
+        "let cup = fuse(move(box(20mm, 12mm, 4mm), 0mm, -6mm, 0mm), sock);",
+        "let top = 4mm + j.receiver_bottom + j.mover_top + 8.5mm;
+         let cup = fuse(move(box(20mm, 40mm, 4mm), 0mm, -20mm, 0mm), sock,
+             move(box(20mm, 3mm, top + 1mm), 0mm, 17mm, 0mm),
+             move(box(20mm, 3mm, top + 1mm), 0mm, -20mm, 0mm),
+             move(box(20mm, 40mm, 1mm), 0mm, -20mm, top));",
+    );
+    let src = write(&dir, "trapped.datum", &src);
+    let out = dir.join("trapped.stl");
+    let (code, stdout, stderr) = run(&["build", &src, "-o", out.to_str().unwrap()], &[]);
+    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert!(stderr.contains("E0737"), "{stderr}");
+    assert!(
+        stdout.contains("joint #0 ball snap Ø10mm `cup` ⟵ `hanger`: FAIL"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains(": PASS"), "{stdout}");
+    assert!(!out.exists());
+    let (code, stdout, _) = run(&["assembly", &src], &[]);
+    assert_eq!(code, Some(1));
+    assert!(stdout.contains("intact        PASS"), "{stdout}");
+    assert!(stdout.contains("assembly      FAIL"), "{stdout}");
+    assert!(!stdout.contains("UNCONDITIONAL"), "{stdout}");
+}
+
+#[test]
+fn an_unjoined_joint_feature_is_indeterminate_and_writes_nothing() {
+    // Decision (re-review): a chain link that emits ONE link — its socket and ball
+    // built in, never joined — used to write with exit 0. Its joint is not proven in
+    // this design: W0723 stays a warning but blocks like an INDETERMINATE proof.
+    let dir = tmp("onelink");
+    let src = write(
+        &dir,
+        "link.datum",
+        "fn main() {
+            process fdm;
+            let j = ball_joint(10mm, 20deg, 360deg, snap, pla);
+            let sock = move(j.socket, 10mm, 0mm, 4mm + j.receiver_bottom);
+            let ball = move(j.ball, 30mm, 0mm, 4mm);
+            let link = fuse(move(box(40mm, 12mm, 4mm), 0mm, -6mm, 0mm), sock, ball);
+            link.material = pla;
+            emit link;
+        }",
+    );
+    let (code, _, stderr) = run(&["check", &src], &[]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stderr.contains("W0723"), "{stderr}");
+    let out = dir.join("link.stl");
+    let (code, stdout, stderr) = run(&["build", &src, "-o", out.to_str().unwrap()], &[]);
+    assert_eq!(code, Some(3), "{stdout}\n{stderr}");
+    assert!(stderr.contains("W0723"), "{stderr}");
+    assert!(
+        stdout.contains("unjoined `socket` of a ball snap Ø10mm: INDETERMINATE"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("the joint is not proven in this design"),
+        "{stdout}"
+    );
+    assert!(
+        !out.exists(),
+        "an unproven joint feature must not be written"
+    );
+    let parts = dir.join("parts");
+    let (code, _, _) = run(&["export", &src, "-o", parts.to_str().unwrap()], &[]);
+    assert_eq!(code, Some(3));
+    assert!(!parts.join("link.stl").exists());
+    let (code, _, _) = run(&["verify", &src], &[]);
+    assert_eq!(code, Some(3));
+    // Allowed to write, still exit 3.
+    let (code, _, stderr) = run(
+        &[
+            "build",
+            &src,
+            "-o",
+            out.to_str().unwrap(),
+            "--allow-indeterminate",
+        ],
+        &[],
+    );
+    assert_eq!(code, Some(3), "{stderr}");
+    assert!(out.exists());
+}

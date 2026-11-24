@@ -1247,7 +1247,9 @@ field; proofs (`check`): `E0725` no FDM process, `E0726` snap fingers without a 
 joined; kernel (before any write): `E0734` the parts collide inside the range, `E0735` the
 real geometry lets the feature out (a later cut opened the joint), `E0736` a feature lost
 material in its part, `E0739` other material in the joint's keep-out space (a collar around
-the fingers, a post in the cavity), `E0737` the jointed parts cannot be put together.
+the fingers, a post in the cavity), `E0740` a jointed part is not one piece (a socket / ball
+floating off its body), `E0741` a joint feature barely attached (a hairline interface),
+`E0737` the jointed parts cannot be put together.
 Warnings: `W0720` keyed retention is conditional (names the escape pose), `W0721` a joint
 proof is indeterminate (exit 3 before a write unless `--allow-indeterminate`), `W0722` a
 hanging snap joint on the default hold, `W0723` a joint feature never joined.

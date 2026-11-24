@@ -145,7 +145,7 @@ fn a_paddle_that_hits_a_post_only_at_some_phase_is_caught_by_simulate_motion() {
         )
         .replace(
             "    let body = fuse(plate, post);",
-            "    let stop = move(cylinder(6mm, 40mm, datum_z()), 0mm, -r - 15mm, -45mm);\n    let body = fuse(fuse(plate, post), stop);",
+            "    let stop = move(cylinder(6mm, 30mm, datum_z()), 0mm, -r - 15mm, floor);\n    let body = fuse(fuse(plate, post), stop);",
         );
     assert_ne!(src, source());
     let f = write("post", &src);

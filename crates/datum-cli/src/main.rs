@@ -1277,10 +1277,13 @@ fn pre_write_gate(design: &datum_core::ir::Design, source: &SourceMap) -> Result
     if design.joints.is_empty() {
         return Ok(());
     }
-    let report = joint_report(design);
+    let mut report = joint_report(design);
     // Review 2: a joint that cannot be PUT TOGETHER (the snap path or the keyed turn is
-    // blocked by another feature) must not be written either.
+    // blocked by another feature) must not be written either — and its line says so.
     let order = joint_insertion(design, &report);
+    if let Some(o) = &order {
+        report.apply_insertion(o);
+    }
     joint_gate(&report, order.as_ref(), source, false)
 }
 
@@ -1433,6 +1436,10 @@ fn joint_gate(
                 r.site.names.1,
                 r.status().tag()
             );
+        }
+        // An unjoined builder feature (W0723, reported by the compile) is INDETERMINATE.
+        for line in report.unjoined_lines() {
+            println!("{line}");
         }
     }
     let joined = datum_core::joint::worst(report.status(), order_status);
@@ -1650,13 +1657,16 @@ fn run_verify(file: &Path, fem: bool) -> ExitCode {
     // about the off-axis layout here rather than let `verify` pass it silently.
     emit_layout_warnings(design, &source);
     // D13: `verify` writes nothing, so it runs the retained-joint proofs directly.
-    let joints = joint_report(design);
+    let mut joints = joint_report(design);
     let joint_verdict = if joints.is_empty() {
         None
     } else {
+        let order = joint_insertion(design, &joints);
+        if let Some(o) = &order {
+            joints.apply_insertion(o);
+        }
         print!("{}", joints.render_table());
         let mut diags = joints.kernel_diagnostics();
-        let order = joint_insertion(design, &joints);
         let (order_status, order_diag) = insertion_verdict(&joints, order.as_ref());
         diags.extend(order_diag);
         if !diags.is_empty() {
@@ -2030,8 +2040,11 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
     // blocked parts.
     // (W5) The retained-joint proofs run first: an ALTERED joint (review 9) gets no
     // certified insertion interference below.
-    let joints = joint_report(design);
+    let mut joints = joint_report(design);
     let order = insertion_order_with(design, &graph, &solved, &uncertified_joints(&joints));
+    if !joints.is_empty() {
+        joints.apply_insertion(&order);
+    }
     println!("{}: {}", order.outcome.label(), order.detail);
     if order.is_ordered() {
         println!(

@@ -873,10 +873,14 @@ snap_repeated (a bare word), found `clip` ``.
 The joint cannot be sized for the process: the retaining opening would be thinner than two
 extrusion lines (the ball / pin is too small for the tolerance + margin), a keyed pin keeps
 too little across its flats, or a ball's tilt leaves no neck of at least
-`max(0.3 × d, 2 × shell depth)`. The message names the limiting value and the largest tilt /
-smallest size that works, e.g. `` a tilt of 70° leaves a Ø10mm ball only a Ø1.2mm neck
-(needs at least Ø3mm): reduce the tilt to at most 41.3° or use a larger ball ``.
-**Fix:** as the message says — a smaller tilt, a larger ball / pin, or a finer process.
+`max(0.3 × d, 2 × shell depth)`, or no snap finger (up to 6 × d + 10 mm long, 6 shells thick)
+keeps the sizing margins — strain ≤ 0.8 × permissible, pull-out ≥ 1.25 × `hold`, insertion
+≤ 0.8 × `max_insert` (with no named material: holding with the softest filament, pressing in
+with the stiffest). The message names the limiting value and the largest tilt / smallest size
+that works, e.g. `` a tilt of 70° leaves a Ø10mm ball only a Ø1.2mm neck (needs at least Ø3mm):
+reduce the tilt to at most 41.3° or use a larger ball ``.
+**Fix:** as the message says — a smaller tilt, a larger ball / pin, a finer process; for snap
+sizing a lower `hold`, a higher `max_insert`, or name the fingers' material (`…, snap, pla)`).
 
 #### E0723 — `joint(...)` operands are not one joint's placed features (eval)
 `joint(receiver, mover)` takes the two features of ONE `ball_joint` / `hinge_joint`
@@ -935,8 +939,10 @@ material (`ball_joint(…, snap, petg)`), a larger joint, `snap` instead of `sna
 or `keyed`.
 
 #### E0729 — snap joint too stiff to press together by hand (check)
-The worst-case insertion force (fingers' tip force × friction / lead-in factor) exceeds
-50 N. **Fix:** a softer material, a larger joint (longer fingers), or `keyed`.
+The worst-case insertion force (fingers' tip force × friction / lead-in factor) exceeds the
+joint's `max_insert` (default 50 N). The builder sizes to at most 0.8 × `max_insert`, so this
+fires when a part is printed stiffer or less accurately than the joint was sized for.
+**Fix:** a softer material, a larger joint (longer fingers), or `keyed`.
 
 #### E0730 — a joint is not retained (check)
 Somewhere in the operating set the retaining width does not beat the opening by the margin
@@ -967,7 +973,12 @@ range. **Fix:** raise `running_clearance`, lower the parts' tolerances, or reduc
 `build -o` / `export` / `assembly` / `verify`: with the real geometry, the moving part's
 body (or its joint feature) overlaps the other part at some pose of the operating set
 (certified over the WHOLE set: a swept-envelope test, else Lipschitz-bounded kernel
-distances). Message names the pose, e.g. `` at tilt 20° toward 0°, twist 0° the moving
+distances — one certification per piece of the body, searched best-first so a collision is
+found within the pose budget rather than after everything before it). The builder's own
+mating pair is decided analytically: the moving part's material above the receiver feature's
+clear height (`j.mover_top` sits `2 × running_clearance` above it — the designed clearance
+between the mover's body and the socket rim / barrel) cannot meet the receiver feature at any
+pose, so it is checked against the rest of the receiving part only. Message names the pose, e.g. `` at tilt 20° toward 0°, twist 0° the moving
 part's body collides with the other part (3.2mm³ overlap) inside the operating range ``.
 **Fix:** move the bodies further from the joint centre (attach the mover's body at or
 above `j.mover_top`, the receiver's at or below `-j.receiver_bottom`), or reduce the range.
@@ -985,7 +996,11 @@ A placed joint feature (ball, socket — its fingers and lips —, pin, barrel) 
 its final part: a later `cut` or trim removed part of it, so the analytic proofs (which read
 the builder's geometry) no longer describe the part. The message names the feature, the
 missing volume and where it was lost (a boolean difference, measured — never a comparison
-of volumes). An altered feature VOIDS the joint's analytic verdicts (`assembleable`,
+of volumes). The allowance is ABSOLUTE and comes from the part's process: a quarter of one
+extrusion voxel (`layer_height × line_width²`, 0.01 mm³ with the defaults) — so a slice one
+layer thick through even one line width of a finger or a hook is caught at ANY joint size
+(an allowance relative to the feature's volume grew with `d³` and hid such a slice from
+`d ≈ 60 mm` on). An altered feature VOIDS the joint's analytic verdicts (`assembleable`,
 `retained`, `free` report FAIL with this code, the `hold` line says NOT PROVEN) and its snap
 push gets no certified interference. **Fix:** keep cuts and trims clear of the placed joint
 features.
@@ -1002,11 +1017,48 @@ certified interference. The message names the side and where the material sits. 
 keep the part's other material out of the joint's space (do not fuse collars, posts or
 bodies into the socket / barrel or the room its fingers flex into).
 
+#### E0740 — a jointed part is not one piece (kernel)
+`build -o` / `export` / `assembly` / `verify`: a part that carries a joint feature is two or
+more separate pieces of material — typically the socket / ball placed so it does not meet
+the part's body (`move(j.socket, …, 5mm + j.receiver_bottom)` over a 4 mm plate leaves a
+1 mm gap). Every other proof can pass (the feature pair itself is retained), yet printed the
+feature and whatever hangs on it come off the part with zero force. Pieces that overlap or
+share a face count as one; pieces touching only along an edge or at a point do not. The
+message names the part and how many pieces it is.
+```
+let sock = move(j.socket, 10mm, 0mm, 5mm + j.receiver_bottom);   // base 1 mm above the plate
+let cup = fuse(move(box(20mm, 12mm, 4mm), 0mm, -6mm, 0mm), sock);  // [E0740] 2 pieces
+```
+**Fix:** place the feature so its attachment face meets the body — the socket's base at
+`z = −j.receiver_bottom` below the joint centre on (or into) the body, the ball's neck top at
+`z = j.mover_top` above it — or remove the stray piece.
+
+#### E0741 — a joint feature is barely attached to its part (kernel)
+The part is one piece, but a joint feature shares only a hairline interface with the rest of
+it (a thin stem, a sliver of overlap). The contact area is measured exactly —
+`(A(feature) + A(rest) − A(part)) / 2` from the kernel's face areas — and must reach the
+larger of two floors, capped at the builder's own attachment face (a feature fused over its
+whole designed face is attached as well as the joint can be):
+- **print**: `(2 × shell)²` (`shell = perimeters × line_width`, 3.24 mm² with the defaults) —
+  a section narrower than two shells each way is perimeter lines with no solid core;
+- **load**: `2 × max(max_insert, hold) / σ_z` — the joint's design hand force (50 N by
+  default) at half the part material's ACROSS-LAYER tensile strength (the interface is often
+  a layer boundary; the weakest filament, abs at 25.4 MPa, when the part has no material:
+  3.94 mm²).
+
+The floor rules out hairline / edge / point contact; it is not a strength proof of the part
+(model that with a `load_case`, LANGUAGE.md §9.2). The message names the feature, the
+measured contact and the floor.
+**Fix:** fuse the feature onto the part's body over its attachment face (or embed it
+deeper).
+
 #### E0737 — a jointed assembly cannot be put together (before a write)
 The joints' assembly motion — a snap joint's straight push through its hooks, a keyed joint's
 turn to its assembly pose and push — is blocked by other geometry (a bridge over the socket,
 a post in the turn's way), so `build -o` / `export` / `assembly -o` write nothing. The message
-carries the insertion-order detail (the trapped parts). **Fix:** clear the joint's assembly
+carries the insertion-order detail (the trapped parts). The verdict is part of each affected
+joint's own verdict: its line in the gate (`joint #0 … : FAIL`) and the `assembly` line of the
+proof table never read PASS while the write is refused. **Fix:** clear the joint's assembly
 path, or reorder / split the parts.
 
 #### W0720 — keyed retention is conditional (warning)
@@ -1025,9 +1077,14 @@ is pulled apart along gravity — a hanging chain) and whose required hold is th
 default `0.5N` (not derived from any load). **Fix:** pass `hold` (the builder's 6th
 argument) from the real load — the weight hanging below the joint, with a safety factor.
 
-#### W0723 — a joint feature is built in but never joined (warning)
+#### W0723 — a joint feature is built in but never joined (warning; exit 3 before a write)
 A `j.ball` / `j.socket` / `j.pin` / `j.barrel` is fused (or cut) into a part but never passed
-to `joint(...)`, so nothing about it is proven. **Fix:** join it, or drop the feature.
+to `joint(...)`, so the joint is not proven in this design (a chain link emitted on its own:
+its socket and ball are never joined). `check` warns; for the exit code and the pre-write gate
+it counts as an INDETERMINATE proof: `build -o` / `export` / `assembly -o` write nothing and
+exit `3` unless `--allow-indeterminate` (then they write and still exit `3`), `verify` exits
+`3`; the gate and the proof table print `unjoined `socket` of a ball snap Ø10mm:
+INDETERMINATE`. **Fix:** join it (emit the parts it joins together), or drop the feature.
 
 #### E0738 — a joint's mating pair is built in but never joined (check)
 Both the moving and the receiving feature of one builder are built into parts without

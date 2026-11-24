@@ -4640,6 +4640,102 @@ double OcctCtx::surface_area(std::size_t h) {
   }
 }
 
+std::size_t OcctCtx::connected_pieces(std::size_t h) {
+  try {
+    const TopoDS_Shape& shape = at(h);
+    if (shape.IsNull()) {
+      throw std::runtime_error("connected_pieces: a null shape");
+    }
+    // Shells / faces outside any solid are pieces of their own (an open sheet).
+    std::size_t pieces = 0;
+    for (TopExp_Explorer ex(shape, TopAbs_SHELL, TopAbs_SOLID); ex.More(); ex.Next()) {
+      ++pieces;
+    }
+    for (TopExp_Explorer ex(shape, TopAbs_FACE, TopAbs_SHELL); ex.More(); ex.Next()) {
+      ++pieces;
+    }
+    TopTools_ListOfShape solids;
+    for (TopExp_Explorer ex(shape, TopAbs_SOLID); ex.More(); ex.Next()) {
+      solids.Append(ex.Current());
+    }
+    if (solids.IsEmpty()) {
+      return pieces;
+    }
+    // Merge solids that overlap or share a face (a `union` compound of overlapping
+    // members is ONE printed piece): one multi-argument fuse.
+    TopoDS_Shape merged = solids.First();
+    if (solids.Extent() > 1) {
+      TopTools_ListOfShape args;
+      TopTools_ListOfShape tools;
+      bool first = true;
+      for (TopTools_ListIteratorOfListOfShape it(solids); it.More(); it.Next()) {
+        if (first) {
+          args.Append(it.Value());
+          first = false;
+        } else {
+          tools.Append(it.Value());
+        }
+      }
+      BRepAlgoAPI_Fuse op;
+      op.SetArguments(args);
+      op.SetTools(tools);
+      op.Build();
+      if (!op.IsDone()) {
+        throw std::runtime_error("connected_pieces: fusing the solids failed");
+      }
+      merged = op.Shape();
+      if (merged.IsNull()) {
+        throw std::runtime_error("connected_pieces: fusing the solids produced a null shape");
+      }
+    }
+    for (TopExp_Explorer ex(merged, TopAbs_SOLID); ex.More(); ex.Next()) {
+      const TopoDS_Solid solid = TopoDS::Solid(ex.Current());
+      std::vector<TopoDS_Shell> shells;
+      for (TopoDS_Iterator it(solid); it.More(); it.Next()) {
+        if (it.Value().ShapeType() == TopAbs_SHELL) {
+          shells.push_back(TopoDS::Shell(it.Value()));
+        }
+      }
+      ++pieces;  // the outer shell
+      if (shells.size() <= 1) {
+        continue;
+      }
+      // Further shells: a VOID lies inside the outer shell; a separate lump does not.
+      const TopoDS_Shell outer = BRepClass3d::OuterShell(solid);
+      if (outer.IsNull()) {
+        throw std::runtime_error("connected_pieces: a solid without an outer shell");
+      }
+      BRepBuilderAPI_MakeSolid mk(outer);
+      if (!mk.IsDone()) {
+        throw std::runtime_error("connected_pieces: the outer shell does not close a solid");
+      }
+      TopoDS_Solid hull = mk.Solid();
+      BRepLib::OrientClosedSolid(hull);
+      BRepClass3d_SolidClassifier cls(hull);
+      for (const TopoDS_Shell& s : shells) {
+        if (s.IsSame(outer)) {
+          continue;
+        }
+        TopExp_Explorer ve(s, TopAbs_VERTEX);
+        if (!ve.More()) {
+          continue;
+        }
+        cls.Perform(BRep_Tool::Pnt(TopoDS::Vertex(ve.Current())), 1e-6);
+        if (cls.State() == TopAbs_OUT) {
+          ++pieces;
+        }
+      }
+    }
+    return pieces;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT connected_pieces: ") + e.GetMessageString());
+  } catch (const std::exception&) {
+    throw;
+  } catch (...) {
+    throw std::runtime_error("OCCT connected_pieces: unknown C++ exception");
+  }
+}
+
 double OcctCtx::bounding_extent(std::size_t h, double dx, double dy, double dz) {
   try {
     // A non-finite/zero direction has no projection axis; reject before OCCT so it

@@ -87,6 +87,12 @@ fn the_hanging_ball_chain_link_is_proven_retained_and_assembles_by_snapping() {
         "{:#?}",
         row.kernel
     );
+    assert_eq!(
+        row.kernel.attached.status,
+        Status::Pass,
+        "{:#?}",
+        row.kernel
+    );
     assert!(
         r.render_table().contains("UNCONDITIONAL (snap)"),
         "{}",
@@ -336,12 +342,12 @@ fn a_collar_fused_around_the_fingers_is_added_material_e0739() {
     );
 }
 
-/// The review-10 probe: a full-twist snap ball whose mover is the ball + neck + a 14×1×1 mm
-/// flag along joint `+X` at `z = j.mover_top`, and a receiver post at joint `x 8..9, y 8..9`
-/// rising through the flag's height from the base plate — the flag jams on the post about
-/// 45° into the twist. (The review's post at `x, y 6..7` lies inside this socket's finger
-/// flex room — `E0739` — so it is moved out to isolate the twist.) `cut_hemisphere` also
-/// cuts away the ball's lower half.
+/// The review-10 probe: a full-twist snap ball whose mover is the ball + neck + an 18×1×1 mm
+/// flag along joint `+X` at `z = j.mover_top`, and a receiver post at joint `x 10..11,
+/// y 10..11` rising through the flag's height from the base plate — the flag jams on the post
+/// about 45° into the twist. (The review's post at `x, y 6..7` lies inside this socket's finger
+/// flex room — `E0739` — so it is moved out, past the flex room of the insertion-margin-sized
+/// fingers, to isolate the twist.) `cut_hemisphere` also cuts away the ball's lower half.
 fn flag_and_post(cut_hemisphere: bool) -> String {
     // The cut is made AFTER placing (a `joint` operand is the placed feature itself).
     let body = if cut_hemisphere {
@@ -354,11 +360,11 @@ fn flag_and_post(cut_hemisphere: bool) -> String {
             process fdm;
             let j = ball_joint(10mm, 0deg, 360deg, snap, pla);
             let sock = move(j.socket, 10mm, 0mm, 4mm + j.receiver_bottom);
-            let post = move(box(1mm, 1mm, j.receiver_bottom + j.mover_top + 2mm), 18mm, 8mm, 4mm);
-            let cup = fuse(move(box(20mm, 20mm, 4mm), 0mm, -10mm, 0mm), sock, post);
+            let post = move(box(1mm, 1mm, j.receiver_bottom + j.mover_top + 2mm), 20mm, 10mm, 4mm);
+            let cup = fuse(move(box(30mm, 30mm, 4mm), -5mm, -15mm, 0mm), sock, post);
             cup.material = pla;
             let ball = move(j.ball, 10mm, 0mm, 4mm + j.receiver_bottom);
-            let flag = move(box(14mm, 1mm, 1mm), 10mm, -0.5mm, 4mm + j.receiver_bottom + j.mover_top);
+            let flag = move(box(18mm, 1mm, 1mm), 10mm, -0.5mm, 4mm + j.receiver_bottom + j.mover_top);
             let hanger = fuse({body}, flag);
             hanger.material = pla;
             joint(sock, ball);
@@ -479,4 +485,231 @@ fn the_joint_memo_gives_the_same_verdicts_as_proving_every_joint() {
     assert_eq!(ids[0], ids[1], "two cups");
     assert_eq!(ids[2], ids[3], "two hangers");
     assert_ne!(ids[0], ids[2]);
+}
+
+/// The hanging-ball chain link with the joint centre at `z` and the hanger's plate at
+/// `plate` above it (`extra` fused into the cup) — the re-review's attachment probes.
+fn link_at(z: &str, plate: &str, cup_extra: &str) -> String {
+    format!(
+        "fn main() {{
+            process fdm;
+            let j = ball_joint(10mm, 20deg, 360deg, snap, pla);
+            let c = {z};
+            let sock = move(j.socket, 10mm, 0mm, c);
+            let cup = fuse(move(box(20mm, 12mm, 4mm), 0mm, -6mm, 0mm), sock{cup_extra});
+            cup.material = pla;
+            let ball = move(j.ball, 10mm, 0mm, c);
+            let hanger = fuse(move(box(20mm, 12mm, 3mm), 0mm, -6mm, c + {plate}), ball);
+            hanger.material = pla;
+            joint(sock, ball);
+            emit assembly(cup, hanger);
+        }}"
+    )
+}
+
+#[test]
+fn a_socket_floating_above_its_plate_is_not_attached_e0740() {
+    // Re-review probe `floatsock`: the socket sits 1 mm above the cup's plate. Every other
+    // proof passes — the feature PAIR is retained — but printed, the socket and the
+    // hanger come off the cup with zero force: E0740, never "UNCONDITIONAL".
+    let d = design(&link_at("5mm + j.receiver_bottom", "j.mover_top", ""));
+    let r = report(&d);
+    let row = &r.rows[0];
+    assert_eq!(row.kernel.intact.status, Status::Pass, "{:#?}", row.kernel);
+    assert_eq!(
+        row.kernel.attached.status,
+        Status::Fail,
+        "{:#?}",
+        row.kernel
+    );
+    assert_eq!(row.kernel.attached.code, "E0740");
+    assert!(
+        row.kernel.attached.detail.contains("the socket's part")
+            && row.kernel.attached.detail.contains("2 separate pieces"),
+        "{}",
+        row.kernel.attached.detail
+    );
+    assert_eq!(row.status(), Status::Fail);
+    assert!(row.detached());
+    let table = r.render_table();
+    assert!(!table.contains("UNCONDITIONAL"), "{table}");
+    assert!(table.contains("not attached to its part"), "{table}");
+    // The diagnostic names the joint and its parts.
+    assert!(r
+        .kernel_diagnostics()
+        .iter()
+        .any(|x| x.code.as_deref() == Some("E0740") && x.message.contains("`cup` ⟵ `hanger`")));
+}
+
+#[test]
+fn a_hanger_plate_floating_above_the_neck_is_not_attached_e0740() {
+    // Re-review probe `floatball`: the hanger's plate 1 mm above the neck top.
+    let d = design(&link_at("4mm + j.receiver_bottom", "j.mover_top + 1mm", ""));
+    let r = report(&d);
+    let row = &r.rows[0];
+    assert_eq!(row.kernel.attached.code, "E0740", "{:#?}", row.kernel);
+    assert!(
+        row.kernel.attached.detail.contains("the ball's part"),
+        "{}",
+        row.kernel.attached.detail
+    );
+    assert_eq!(row.status(), Status::Fail);
+}
+
+#[test]
+fn a_hairline_stem_is_not_an_attachment_e0741() {
+    // One piece, but the floating socket hangs on a 0.5 × 0.5 mm stem: 0.25 mm² of
+    // contact against the 3.24 mm² print floor (two 0.9 mm shells each way).
+    let stem = ", move(box(0.5mm, 0.5mm, 1.2mm), 9.75mm, -0.25mm, 3.9mm)";
+    let d = design(&link_at("5mm + j.receiver_bottom", "j.mover_top", stem));
+    let r = report(&d);
+    let row = &r.rows[0];
+    assert_eq!(row.kernel.attached.code, "E0741", "{:#?}", row.kernel);
+    assert!(
+        row.kernel.attached.detail.contains("0.25mm²")
+            && row.kernel.attached.detail.contains("3.24mm²"),
+        "{}",
+        row.kernel.attached.detail
+    );
+    assert_eq!(row.status(), Status::Fail);
+    // The intact original is fused over the socket's whole base.
+    let d = design(&link_at("4mm + j.receiver_bottom", "j.mover_top", ""));
+    let r = report(&d);
+    assert_eq!(
+        r.rows[0].kernel.attached.status,
+        Status::Pass,
+        "{:#?}",
+        r.rows[0].kernel
+    );
+}
+
+#[test]
+fn a_layer_thick_slice_is_caught_at_any_scale() {
+    // Re-review: the old allowance (1e-4 × the feature's volume) grew with d³ — a
+    // 0.2 mm (one layer) slice 1 mm deep into a Ø60 mm keyed socket's wall (0.2 mm³)
+    // passed as "intact". The allowance is now a quarter of one extrusion voxel.
+    let src = |cut: bool| {
+        format!(
+            "fn main() {{
+                process fdm;
+                let j = ball_joint(60mm, 20deg, 30deg, keyed);
+                let c = 4mm + j.receiver_bottom;
+                let sock = move(j.socket, 0mm, 0mm, c);
+                let body = fuse(move(box(j.receiver_width + 4mm, j.receiver_width + 4mm, 4mm), -j.receiver_width / 2.0 - 2mm, -j.receiver_width / 2.0 - 2mm, 0mm), sock);
+                let cup = {};
+                let ball = move(j.ball, 0mm, 0mm, c);
+                let hanger = fuse(move(box(j.receiver_width + 4mm, j.receiver_width + 4mm, 3mm), -j.receiver_width / 2.0 - 2mm, -j.receiver_width / 2.0 - 2mm, c + j.mover_top), ball);
+                joint(sock, ball);
+                emit assembly(cup, hanger);
+            }}",
+            if cut {
+                "cut(body, move(box(2mm, 1mm, 0.2mm), j.receiver_width / 2.0 - 1mm, -0.5mm, c - 1mm))"
+            } else {
+                "body"
+            }
+        )
+    };
+    let d = design(&src(true));
+    let r = report(&d);
+    let row = &r.rows[0];
+    assert_eq!(row.kernel.intact.code, "E0736", "{:#?}", row.kernel.intact);
+    assert!(
+        row.kernel.intact.detail.contains("0.2mm³"),
+        "{}",
+        row.kernel.intact.detail
+    );
+    // Uncut, the same Ø60 mm joint is intact (the boolean round-off stays far below).
+    let d = design(&src(false));
+    let r = report(&d);
+    assert_eq!(
+        r.rows[0].kernel.intact.status,
+        Status::Pass,
+        "{:#?}",
+        r.rows[0].kernel.intact
+    );
+    assert_eq!(
+        r.rows[0].kernel.attached.status,
+        Status::Pass,
+        "{:#?}",
+        r.rows[0].kernel.attached
+    );
+}
+
+/// The re-review's free-motion probes: the chain link sized like the reviewed one
+/// (`max_insert` 62.5 N keeps 50 N of sizing head-room — the dims the review measured),
+/// a hanger plate over the socket at the builder's designed clearance, and `extra`
+/// fused into the hanger / `post` into a wide cup plate.
+fn free_motion_probe(extra: &str, post: &str) -> String {
+    format!(
+        "fn main() {{
+            process fdm;
+            let j = ball_joint(10mm, 20deg, 360deg, snap, pla, 0.5N, 62.5N);
+            let c = 4mm + j.receiver_bottom;
+            let sock = move(j.socket, 10mm, 0mm, c);
+            let cup = fuse(move(box(60mm, 30mm, 4mm), 0mm, -15mm, 0mm), sock{post});
+            cup.material = pla;
+            let ball = move(j.ball, 10mm, 0mm, c);
+            let hanger = fuse(move(box(22mm, 12mm, 3mm), -1mm, -6mm, c + j.mover_top), ball{extra});
+            hanger.material = pla;
+            joint(sock, ball);
+            emit assembly(cup, hanger);
+        }}"
+    )
+}
+
+#[test]
+fn the_designed_plate_clearance_no_longer_makes_free_motion_indeterminate() {
+    // Re-review: a small post hanging 1.5 mm below the hanger plate just outside the
+    // socket put the plate's part over the rim into a piece no envelope could clear, and
+    // the certified sampling ran out of poses on the builder's own designed clearance
+    // (closest approach 0.77 mm) — INDETERMINATE (exit 3) for a clear layout. The mover's
+    // material above the receiver's analytic clear height now meets only the receiver's
+    // rest: PASS.
+    let extra = ", move(box(1mm, 1mm, 3.5mm), 19.5mm, -0.5mm, c + j.mover_top - 1.5mm)";
+    let d = design(&free_motion_probe(extra, ""));
+    let r = report(&d);
+    let row = &r.rows[0];
+    assert_eq!(
+        row.kernel.free_bodies.status,
+        Status::Pass,
+        "{:#?}",
+        row.kernel.free_bodies
+    );
+    assert_eq!(row.status(), Status::Pass, "{}", r.render_table());
+    // The clear height is the builder's: 2 × running clearance below its attach plane.
+    let spec = &d.joints[0];
+    let gap = spec.dims.mover_top - datum_core::joint::receiver_clear_height(spec);
+    assert!(
+        (gap - 2.0 * spec.sizing.running_clearance.value).abs() < 1e-9,
+        "{gap}"
+    );
+}
+
+#[test]
+fn a_far_flag_that_hits_a_post_mid_twist_is_found_not_indeterminate() {
+    // Re-review: a 30 mm flag on the hanger sweeps into a post on the cup ~25° into the
+    // twist. The depth-first certification spent its 400 poses elsewhere and reported
+    // INDETERMINATE; the per-piece best-first search reaches the collision: E0734.
+    let flag = ", move(box(30mm, 2mm, 2mm), 10mm, -1mm, c + j.mover_top + 1mm)";
+    let post = ", move(box(3mm, 3mm, c + j.mover_top + 6mm), 36mm, 10mm, 0mm)";
+    let d = design(&free_motion_probe(flag, post));
+    let r = report(&d);
+    let row = &r.rows[0];
+    assert_eq!(
+        row.kernel.free_bodies.status,
+        Status::Fail,
+        "{:#?}",
+        row.kernel.free_bodies
+    );
+    assert_eq!(row.kernel.free_bodies.code, "E0734");
+    // The clear control (the post moved out of the flag's reach) passes.
+    let post = ", move(box(3mm, 3mm, c + j.mover_top + 6mm), 41mm, 10mm, 0mm)";
+    let d = design(&free_motion_probe(flag, post));
+    let r = report(&d);
+    assert_eq!(
+        r.rows[0].kernel.free_bodies.status,
+        Status::Pass,
+        "{:#?}",
+        r.rows[0].kernel.free_bodies
+    );
 }

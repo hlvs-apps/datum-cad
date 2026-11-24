@@ -1676,6 +1676,30 @@ pub trait GeometryBackend {
     /// number. The returned value is guaranteed finite and non-negative.
     fn volume(&mut self, h: Handle) -> GeometryResult<f64>;
 
+    /// The total face area (mm²) of shape `h` — exact (`BRepGProp::SurfaceProperties`
+    /// in the OCCT backend), no meshing. The retained-joint ATTACHMENT proof reads the
+    /// contact area of a feature with the rest of its part from it (`(A(f) + A(rest) −
+    /// A(part)) / 2`). A backend that cannot measure returns an `Err` (the default; the
+    /// [`StubBackend`] inherits it) — mapped to *indeterminate*, never a fabricated area.
+    fn surface_area(&mut self, _h: Handle) -> GeometryResult<f64> {
+        Err(GeometryError::new(
+            "this backend does not support area measurement (surface_area unimplemented)",
+        ))
+    }
+
+    /// The number of separate PIECES of material in `h`: solids that overlap or share a
+    /// face count as one (they are fused first), a solid counts once per outer shell (an
+    /// enclosed void is no piece), a free shell / face counts as a piece; solids touching
+    /// only along an edge or at a point stay separate. A part that prints as two pieces
+    /// reads `2` — the retained-joint attachment proof (`E0740`). A backend that cannot
+    /// measure returns an `Err` (the default; the [`StubBackend`] inherits it).
+    fn connected_pieces(&mut self, _h: Handle) -> GeometryResult<usize> {
+        Err(GeometryError::new(
+            "this backend does not support connectivity measurement (connected_pieces \
+             unimplemented)",
+        ))
+    }
+
     /// The extent (mm) of solid `h` along the unit direction `(dx, dy, dz)` — the
     /// sweep length `L` for the swept-channel cutter. The OCCT backend builds the
     /// axis-aligned bounding box (`Bnd_Box` + `BRepBndLib::Add`), projects its 8

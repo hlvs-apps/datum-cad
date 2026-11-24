@@ -1629,12 +1629,16 @@ process; `joint(...)` joins the parts they are fused into.
   — the largest force the joint may need to press together by hand (default `50N`). A keyed
   joint takes none of them (`E0720`). `d` ≤ 500 mm, forces ≤ 10 kN (`E0720`); sizing is a
   bounded, fuel-metered search (`E0300` if the budget runs out).
-- **Snap sizing** keeps margins: worst-case finger strain ≤ 0.8 × the permissible strain and
-  proven pull-out ≥ 1.25 × `hold`. The finger model is a constant-section cantilever loaded at
-  the hook edge, which sits inside the finger's centreline — its axial load's moment and
-  friction (μ ≤ 0.6 on insertion; none credited on pull-out) are included. With the defaults a
-  snap ball needs `d ≥ 10mm`, a snap hinge `d ≥ 10mm` and `width ≥ 10mm` (else `E0722` with the
-  limiting numbers); expect long fingers (≈ 3–4 × `d`).
+- **Snap sizing** keeps margins: worst-case finger strain ≤ 0.8 × the permissible strain,
+  proven pull-out ≥ 1.25 × `hold` and worst-case insertion force ≤ 0.8 × `max_insert` (40 N of
+  the default 50 N). The finger model is a constant-section cantilever loaded at the hook edge,
+  which sits inside the finger's centreline — its axial load's moment and friction (μ ≤ 0.6 on
+  insertion; none credited on pull-out) are included. Without a named `material` the fingers
+  must hold with the softest filament AND press in with the stiffest — with the default `hold`
+  and `max_insert` no snap joint sizes that way (`E0722`): name the material. With the defaults
+  and `pla` fingers a snap ball sizes from about `d = 9.5mm`, a snap hinge from about
+  `d = 9mm` (else `E0722` with the limiting numbers); expect long fingers (≈ 5–6 × `d`: the
+  pull-out lower bound is far below the insertion upper bound at worst-case tolerances).
 - **Fits come from the process** (`process fdm { … }`, read when the builder runs): cavity /
   bore = `d + 2 × running_clearance`; gaps inside one part (finger slits, finger-to-seat) ≥
   `print_in_place_clearance`; the opening is `d − 2 × tolerance − margin` (tolerance = the
@@ -1682,7 +1686,7 @@ less accurately than the joint was sized for is caught):
 | assembleable | at the assembly pose the flats / ball / neck pass the slot (`E0727`) | finger strain ≤ the material's permissible RECOVERABLE snap strain — across layers (× Z knockdown) unless the joint axis lies in the receiver's layer plane (its `+Z` is the build direction) (`E0728`); insertion force ≤ 50 N (`E0729`) |
 | retained | over the WHOLE operating set the width across the slot beats the opening by the margin — Lipschitz-certified sampling, so no dip hides between samples (`E0730`); an escape pose inside the range is `E0731` | the feature overhangs the opening by the margin (`E0730`); the proven pull-out force ≥ `hold` (`E0732`) |
 | free | no binding in the cavity / between the cheeks; the neck clears the opening over the tilt cone (`E0733`) | the same, plus clearance under the hooks |
-| kernel | both placed features survive INTACT in their parts (a later cut that removes any of them is `E0736`) and no other material of the parts enters the joint's keep-out space — finger flex room, cavity / bore, slot, insertion path (`E0739`); either voids the analytic verdicts; the bodies never collide over the operating set (`E0734`); a pull along the opening axis at the operating poses and in 26 directions at the neutral pose is blocked — disagreement with the analytic proof is `E0735`; the joints' assembly motion is free (insertion order; `E0737` before a write) | same |
+| kernel | both placed features survive INTACT in their parts (a later cut that removes more than a quarter of one extrusion voxel of them is `E0736`) and no other material of the parts enters the joint's keep-out space — finger flex room, cavity / bore, slot, insertion path (`E0739`); either voids the analytic verdicts; both features are ATTACHED — each jointed part is one piece of material (`E0740`) and each feature is fused to the rest of its part over at least `max((2 × shell)², 2 × max(max_insert, hold) / σ_z)` (capped at the builder's attachment face; `E0741`); the bodies never collide over the operating set (`E0734`; the mover's material above the receiver feature's analytic clear height — `2 × running_clearance` below `j.mover_top` — is checked against the receiving part's rest only); a pull along the opening axis at the operating poses and in 26 directions at the neutral pose is blocked — disagreement with the analytic proof is `E0735`; the joints' assembly motion is free (insertion order; `E0737` before a write) | same |
 
 **Reachable poses.** Retention is required wherever the joint can be moved WITHOUT force: a
 ball's neck can tilt until it meets the socket rim (the physical stop, worst case), so
@@ -1691,7 +1695,9 @@ is retained alike at every tilt; prying the neck past the stop is a force case t
 not claim). The proof table prints the stop (`reach`) and, for snap joints, the PROVEN pull-out
 force next to the required hold — marked "(default, not derived from loads)" when `hold` was
 not given; a snap joint pulled apart along gravity on the default hold is `W0722`. A builder
-feature fused into a part but never joined is `W0723` (`E0738` when both mating features are).
+feature fused into a part but never joined is `W0723` (`E0738` when both mating features are):
+its joint is not proven in this design, so for the exit code and the pre-write gate it counts as
+INDETERMINATE (exit `3`, nothing written unless `--allow-indeterminate`).
 
 The analytic proofs run in `datum check`; the kernel ones before any file is written. A keyed
 joint that passes is still **CONDITIONAL** (`W0720`): it names the escape pose and how far it

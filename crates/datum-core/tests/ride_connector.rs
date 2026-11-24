@@ -101,10 +101,12 @@ fn the_tensioner_solve_moves_the_idler() {
         "the stand-in's loop needs some travel (t = {t})"
     );
     // Without the ride's tensioner the idler would sit exactly on its seat: the seat is at
-    // x = l / 2 = 14.5 mm on the plate top (z = -45 mm); the tensioner slides it along +X.
+    // x = l / 2 = 14.5 mm on the plate top (4.5 mm below the cup bars, whose joint centres
+    // are 4 mm + receiver_bottom above them); the tensioner slides it along +X.
+    let floor = -(4.0 + design.joints[0].dims.receiver_bottom) - 4.5;
     let p = solved.placement(idler).expect("idler placed").trans;
     assert!((p[0] - (14.5 + t)).abs() < 1e-9, "{p:?} vs t = {t}");
-    assert!(p[1].abs() < 1e-9 && (p[2] + 45.0).abs() < 1e-9, "{p:?}");
+    assert!(p[1].abs() < 1e-9 && (p[2] - floor).abs() < 1e-9, "{p:?}");
     // A different travel range that forces a different closing t moves the idler with it.
     let shifted = STAND_IN.replace("let l = 29mm;", "let l = 27mm;");
     let r2 = compile(&shifted);
@@ -188,8 +190,8 @@ fn ride_argument_errors_are_e0740() {
 fn a_joint_out_of_range_at_the_build_phase_is_e0746() {
     // The flat stand-in twists each joint ~63° on the ends: a ±40° twist range is too small.
     let src = STAND_IN.replace(
-        "ball_joint(10mm, 15deg, 80deg, snap, pla, 0.5N)",
-        "ball_joint(10mm, 15deg, 40deg, snap, pla, 0.5N)",
+        "ball_joint(10mm, 15deg, 80deg, snap, pla, 0.5N, 80N)",
+        "ball_joint(10mm, 15deg, 40deg, snap, pla, 0.5N, 80N)",
     );
     let m = messages(&src);
     assert!(m.contains("[E0756]") && m.contains("twist"), "{m}");
