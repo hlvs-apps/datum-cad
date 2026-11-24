@@ -115,6 +115,20 @@ fn fmt_prec(expr: &Expr, parent: u8) -> String {
             let parts: Vec<String> = elems.iter().map(|e| fmt_prec(e, 0)).collect();
             (format!("[{}]", parts.join(", ")), PREC_POSTFIX)
         }
+        Expr::ListComp {
+            elem, var, iter, ..
+        } => {
+            let it = match iter.as_ref() {
+                crate::ast::ForIter::Range { start, end } => {
+                    format!("{}..{}", fmt_prec(start, 0), fmt_prec(end, 0))
+                }
+                crate::ast::ForIter::List(xs) => fmt_prec(xs, 0),
+            };
+            (
+                format!("[{} for {} in {}]", fmt_prec(elem, 0), var.node, it),
+                PREC_POSTFIX,
+            )
+        }
         Expr::Tuple { elems, .. } => {
             let parts: Vec<String> = elems.iter().map(|e| fmt_prec(e, 0)).collect();
             (format!("({})", parts.join(", ")), PREC_POSTFIX)

@@ -35,7 +35,7 @@ use crate::ast::{
 use crate::diag::{Diagnostic, Label, Severity};
 use crate::material::{is_material, material_idents, property_dimension, MATERIAL_PROPERTIES};
 use crate::process::{is_process, BuiltinProcess, SettingKind};
-use crate::span::Span;
+use crate::span::{Span, Spanned};
 use crate::types::Type;
 use crate::units::{dimension_of_suffix, Dimension};
 
@@ -619,39 +619,7 @@ impl Checker {
             Stmt::For {
                 var, iter, body, ..
             } => {
-                let elem = match iter {
-                    ForIter::Range { start, end } => {
-                        for e in [start, end] {
-                            let t = self.infer_expr(e, scope);
-                            if !t.assignable_to(&Type::count()) && !matches!(t, Type::Error) {
-                                self.error_code(
-                                    format!(
-                                        "range bound must be an integer Count, found `{}`",
-                                        t.display()
-                                    ),
-                                    e.span(),
-                                    "E0111",
-                                );
-                            }
-                        }
-                        Type::count()
-                    }
-                    ForIter::List(list_e) => match self.infer_expr(list_e, scope) {
-                        Type::List(t) => *t,
-                        Type::Error => Type::Error,
-                        other => {
-                            self.error_code(
-                                format!(
-                                    "`for` can only iterate a list or an integer range, found `{}`",
-                                    other.display()
-                                ),
-                                list_e.span(),
-                                "E0112",
-                            );
-                            Type::Error
-                        }
-                    },
-                };
+                let elem = self.infer_for_iter(iter, scope);
                 let mark = scope.bindings.len();
                 scope.bind(var.node.clone(), elem); // loop var visible in body only
                 // is_main DEMOTED to false: no `emit`/`process` inside a loop body,
@@ -885,6 +853,9 @@ impl Checker {
                 self.infer_struct_lit(name.node.as_str(), name.span, fields, *span, scope)
             }
             Expr::List { elems, span } => self.infer_list_lit(elems, *span, scope),
+            Expr::ListComp {
+                elem, var, iter, ..
+            } => self.infer_list_comp(elem, var, iter, scope),
             Expr::Index { base, index, span } => self.infer_index(base, index, *span, scope),
             Expr::Tuple { elems, span } => self.infer_tuple_lit(elems, *span, scope),
             Expr::Spread { span, .. } => {
@@ -981,6 +952,68 @@ impl Checker {
             }
         }
         Type::List(Box::new(elem_ty))
+    }
+
+    /// Infer a list comprehension `[elem for var in iter]` -> `[T]` (`T` = `elem`'s
+    /// type). The iterable follows the `for` statement's rules (an integer `Count`
+    /// range, E0111; or a list, E0112); `var` is bound for `elem` only; a `Unit`
+    /// element is E0114 (like a list literal's).
+    fn infer_list_comp(
+        &mut self,
+        elem: &Expr,
+        var: &Spanned<String>,
+        iter: &ForIter,
+        scope: &mut Scope,
+    ) -> Type {
+        let var_ty = self.infer_for_iter(iter, scope);
+        let mark = scope.bindings.len();
+        scope.bind(var.node.clone(), var_ty);
+        let mut t = self.infer_expr(elem, scope);
+        scope.bindings.truncate(mark);
+        if matches!(t, Type::Unit) {
+            self.error_code("a list element must be a value, found `()`", elem.span(), "E0114");
+            t = Type::Error;
+        }
+        Type::List(Box::new(t))
+    }
+
+    /// The loop-variable type of a `for` / comprehension iterable: `Count` for an
+    /// integer range (each bound must be a `Count`, E0111), the element type for a list
+    /// (anything else is E0112).
+    fn infer_for_iter(&mut self, iter: &ForIter, scope: &mut Scope) -> Type {
+        match iter {
+            ForIter::Range { start, end } => {
+                for e in [start, end] {
+                    let t = self.infer_expr(e, scope);
+                    if !t.assignable_to(&Type::count()) && !matches!(t, Type::Error) {
+                        self.error_code(
+                            format!(
+                                "range bound must be an integer Count, found `{}`",
+                                t.display()
+                            ),
+                            e.span(),
+                            "E0111",
+                        );
+                    }
+                }
+                Type::count()
+            }
+            ForIter::List(list_e) => match self.infer_expr(list_e, scope) {
+                Type::List(t) => *t,
+                Type::Error => Type::Error,
+                other => {
+                    self.error_code(
+                        format!(
+                            "`for` can only iterate a list or an integer range, found `{}`",
+                            other.display()
+                        ),
+                        list_e.span(),
+                        "E0112",
+                    );
+                    Type::Error
+                }
+            },
+        }
     }
 
     /// Infer an index expression `base[index]`. The index must be a `Count`; the
@@ -2382,6 +2415,7 @@ fn describe_arg_shape(expr: &Expr) -> &'static str {
         Expr::StructLit { .. } => "a struct literal",
         Expr::Path { .. } => "a path",
         Expr::List { .. } => "a list literal",
+        Expr::ListComp { .. } => "a list comprehension",
         Expr::Index { .. } => "an index expression",
         Expr::Tuple { .. } => "a tuple",
         Expr::Spread { .. } => "a spread",

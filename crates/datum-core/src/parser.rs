@@ -806,15 +806,63 @@ fn expr_parser_cfg(struct_lit_ok: bool) -> impl Parser<Token, Expr, Error = PErr
                 }
             });
 
-        // list literal: [a, b, c]  (possibly empty `[]`).
+        // list literal: [a, b, c]  (possibly empty `[]`), or a list COMPREHENSION
+        // `[elem for v in lo..hi]` / `[elem for v in xs]`. One parser for both: the
+        // first element is parsed ONCE, then either a `for` tail or the remaining
+        // `, elem`s — never a backtracking re-parse (nested lists stay linear).
+        enum ListTail {
+            Comp(Spanned<String>, ForIter),
+            Elems(Vec<Expr>),
+        }
+        let comp_tail = just(Token::For)
+            .ignore_then(ident())
+            .then_ignore(just(Token::In))
+            .then(
+                inner
+                    .clone()
+                    .then(just(Token::DotDot).ignore_then(inner.clone()).or_not()),
+            )
+            .map(|(var, (lo, hi))| {
+                let iter = match hi {
+                    Some(end) => ForIter::Range { start: lo, end },
+                    None => ForIter::List(lo),
+                };
+                ListTail::Comp(var, iter)
+            });
+        let rest_elems = just(Token::Comma)
+            .ignore_then(
+                inner
+                    .clone()
+                    .separated_by(just(Token::Comma))
+                    .allow_trailing(),
+            )
+            .or_not()
+            .map(|rest| ListTail::Elems(rest.unwrap_or_default()));
         let list_lit = inner
             .clone()
-            .separated_by(just(Token::Comma))
-            .allow_trailing()
+            .then(comp_tail.or(rest_elems))
+            .or_not()
             .delimited_by(just(Token::LBracket), just(Token::RBracket))
-            .map_with_span(|elems, span: std::ops::Range<usize>| Expr::List {
-                elems,
-                span: span.into(),
+            .map_with_span(|body, span: std::ops::Range<usize>| match body {
+                None => Expr::List {
+                    elems: Vec::new(),
+                    span: span.into(),
+                },
+                Some((first, ListTail::Elems(rest))) => {
+                    let mut elems = Vec::with_capacity(rest.len() + 1);
+                    elems.push(first);
+                    elems.extend(rest);
+                    Expr::List {
+                        elems,
+                        span: span.into(),
+                    }
+                }
+                Some((elem, ListTail::Comp(var, iter))) => Expr::ListComp {
+                    elem: Box::new(elem),
+                    var,
+                    iter: Box::new(iter),
+                    span: span.into(),
+                },
             });
 
         // Ordering matters (all four start with an ident): a path (`a::b`) must
@@ -1609,6 +1657,53 @@ mod tests {
             "expected an out-of-range message, got: {:?}",
             res.errors[0].message
         );
+    }
+
+    #[test]
+    fn parses_list_comprehensions() {
+        // `[e for v in lo..hi]` and `[e for v in xs]` parse to Expr::ListComp; a plain
+        // literal (incl. one element, a trailing comma) is still Expr::List.
+        let prog = parse_ok(
+            "fn f() { let a = [i * 2 for i in 0..n]; let b = [x + 1 for x in xs]; \
+             let c = [a]; let d = [a, b,]; let e = [[j for j in 0..2] for i in 0..3]; }",
+        );
+        let stmts = match &prog[0] {
+            Item::Fn(f) => &f.body.stmts,
+            other => panic!("expected Fn, got {:?}", other),
+        };
+        let value = |i: usize| match &stmts[i] {
+            Stmt::Let { value, .. } => value.clone(),
+            other => panic!("expected Let, got {:?}", other),
+        };
+        match value(0) {
+            Expr::ListComp { var, iter, .. } => {
+                assert_eq!(var.node, "i");
+                assert!(matches!(*iter, ForIter::Range { .. }));
+            }
+            other => panic!("expected ListComp, got {:?}", other),
+        }
+        match value(1) {
+            Expr::ListComp { iter, .. } => assert!(matches!(*iter, ForIter::List(_))),
+            other => panic!("expected ListComp, got {:?}", other),
+        }
+        assert!(matches!(value(2), Expr::List { ref elems, .. } if elems.len() == 1));
+        assert!(matches!(value(3), Expr::List { ref elems, .. } if elems.len() == 2));
+        match value(4) {
+            Expr::ListComp { elem, .. } => assert!(matches!(*elem, Expr::ListComp { .. })),
+            other => panic!("expected nested ListComp, got {:?}", other),
+        }
+        // A comprehension takes exactly one element expression.
+        assert!(!parse_source("fn f() { let a = [x, y for i in 0..2]; }").errors.is_empty());
+    }
+
+    #[test]
+    fn nested_list_literals_parse_in_linear_time() {
+        // The comprehension shares the first element's parse with the literal form, so
+        // a 40-deep `[[[…]]]` is not 2^40 re-parses.
+        let src = format!("fn f() {{ let a = {}1{}; }}", "[".repeat(40), "]".repeat(40));
+        let t = std::time::Instant::now();
+        let _ = parse_ok(&src);
+        assert!(t.elapsed().as_secs_f64() < 5.0, "took {:?}", t.elapsed());
     }
 
     #[test]

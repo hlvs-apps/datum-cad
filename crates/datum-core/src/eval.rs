@@ -44,6 +44,12 @@ use crate::units::Quantity;
 /// The default step budget for evaluation.
 pub const DEFAULT_FUEL: u64 = 1_000_000;
 
+/// The most elements one list comprehension may produce (`E0497` past it, checked
+/// BEFORE any element is built — a `[x for i in 0..10^12]` never allocates). Well
+/// below the fuel budget (each element costs at least one step), and 10× a point
+/// path's [`crate::geom::MAX_POINT_PATH_POINTS`].
+pub const MAX_COMPREHENSION_LEN: u64 = 100_000;
+
 /// The maximum function-call recursion depth.
 pub const MAX_CALL_DEPTH: usize = 256;
 
@@ -885,6 +891,78 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// Evaluate a list comprehension `[elem for var in iter]` (W3). Like a `for`
+    /// loop it spends fuel FIRST for every element (a runaway is E0300, never a hang)
+    /// and never materializes a range; on top, the element count is capped at
+    /// [`MAX_COMPREHENSION_LEN`] and checked BEFORE the first element is built
+    /// (`E0497`). `var` is bound for `elem` only. A call inside counts as nested (not
+    /// override-eligible), exactly like one in a loop body.
+    fn eval_list_comp(
+        &mut self,
+        elem: &Expr,
+        var: &Spanned<String>,
+        iter: &ForIter,
+        span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<Value> {
+        let too_long = |me: &mut Self, n: u64| {
+            me.fatal(
+                format!(
+                    "a list comprehension may produce at most {MAX_COMPREHENSION_LEN} \
+                     elements, but this one would produce {n}; sample more coarsely or split \
+                     the list"
+                ),
+                span,
+                "E0497",
+            );
+            Err(Abort)
+        };
+        let items: Vec<Value> = match iter {
+            ForIter::Range { start, end } => {
+                let lo = self.eval_count(start, scope)?;
+                let hi = self.eval_count(end, scope)?;
+                let n = u64::try_from(hi.saturating_sub(lo)).unwrap_or(0);
+                if n > MAX_COMPREHENSION_LEN {
+                    return too_long(self, n);
+                }
+                (lo..hi.max(lo))
+                    .map(|i| Value::Number(Quantity::count(i as f64)))
+                    .collect()
+            }
+            ForIter::List(list_e) => match self.eval_expr(list_e, scope)? {
+                Value::List(items) => {
+                    if items.len() as u64 > MAX_COMPREHENSION_LEN {
+                        return too_long(self, items.len() as u64);
+                    }
+                    items
+                }
+                other => {
+                    self.fatal(
+                        format!(
+                            "a list comprehension can only iterate a list or a range, found {}",
+                            other.kind_name()
+                        ),
+                        list_e.span(),
+                        "E0393",
+                    );
+                    return Err(Abort);
+                }
+            },
+        };
+        let mut out = Vec::with_capacity(items.len());
+        for item in items {
+            self.spend(span)?; // <-- MANDATORY per-element fuel
+            let mark = scope.bindings.len();
+            scope.bind(var.node.clone(), item);
+            self.block_nesting += 1; // override gate: nested => ineligible
+            let v = self.eval_expr(elem, scope);
+            self.block_nesting -= 1; // restore BEFORE `?` propagates an abort
+            scope.bindings.truncate(mark);
+            out.push(v?);
+        }
+        Ok(Value::List(out))
+    }
+
     /// Evaluate an expr that must be a non-negative whole Count, returning `i64`.
     /// Takes the LIVE scope so a range bound like `for i in 0..n` can resolve a
     /// local binding `n`. A bound above 2^53 cannot round-trip through f64 (the
@@ -1530,6 +1608,12 @@ impl<'a> Evaluator<'a> {
                 }
                 Ok(Value::List(out))
             }
+            Expr::ListComp {
+                elem,
+                var,
+                iter,
+                span,
+            } => self.eval_list_comp(elem, var, iter, *span, scope),
             Expr::Tuple { elems, span } => {
                 // typeck normally rejects a `< 2`-elem tuple with E0114; this is
                 // a defensive eval guard honoring the "a 0/1-tuple never reaches

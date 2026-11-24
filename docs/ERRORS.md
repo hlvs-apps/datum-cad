@@ -670,6 +670,20 @@ indexing.
 #### E0399 — tuple destructuring/arity at eval *(usually typeck `E0113`/`E0114` first)*
 **Fix:** destructure tuples with the matching arity.
 
+#### E0497 — list comprehension too long (genuinely fires — runtime-only)
+A list comprehension `[elem for i in lo..hi]` / `[elem for x in xs]` would produce more than
+**100000** elements. Checked BEFORE any element is built (a `0..10^12` range never allocates);
+like a `for` loop every element also spends fuel, so nested comprehensions that outrun the
+budget are `E0300`. The iterable follows the `for` rules: a range bound that is not a whole
+`Count` is `E0111` (typeck) / `E0394` (eval); a non-list, non-range iterable is `E0112` /
+`E0393`; a `()` element is `E0114`. Message: `` a list comprehension may produce at most 100000
+elements, but this one would produce … ``.
+```
+let xs = [i * 1.0mm for i in 0..1000000];   // [E0497]
+```
+**Fix:** sample more coarsely (a point path takes at most 10000 points anyway), or build the
+list in parts.
+
 ---
 
 ## 4b. Process settings and materials — the `E07xx` band (W2)
@@ -964,6 +978,7 @@ disambiguation.
 | E0494 | — | (eval) `invalid point_path: …` / `invalid closed_point_path: …` — a **degenerate point path**: too few points (open 2, closed 3) or more than 10000, two consecutive points coincide (incl. a loop repeating its first point), a closed loop whose points are all collinear, a zero/non-finite `up`, a per-point `up` list whose length ≠ the point count, or two consecutive `up`s more than 90° apart |
 | E0495 | — | (geom) `cannot sweep the profile along the point path: the path runs parallel to `up` near (x, y, z) …` / `… the `up` directions turn too fast near …` — the sweep frame degenerates where the path runs along `up` |
 | E0496 | — | (geom) `cannot sweep the profile along the point path: the sweep folds on itself near …` / `… the swept solid intersects itself near …` / `… the spine has a cusp …` — the swept solid would self-intersect |
+| E0497 | — | (eval) `a list comprehension may produce at most 100000 elements …` — see §4 *Collections at eval* |
 | W0491 | — | (**warning**) `cut_opt removed no material`: the tool does not reach the base, so the base is used **unchanged** — the build still succeeds (exit code unaffected). Printed by `build -o`, `draw` and `verify` |
 | E0469 | — | **degenerate `cone`** — its `height` is non-positive, a diameter is negative, both diameters are zero (no volume), or the two diameters are **equal** (an equal-Ø cone is a cylinder — use `cylinder`) |
 

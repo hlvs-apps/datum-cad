@@ -15,7 +15,11 @@ use datum_core::{compile, CompileResult};
 
 /// `fn main` emitting `part()`, with `body` as `part`'s body.
 fn program(body: &str) -> String {
-    format!("fn main() {{ process fdm; emit part(); }}\nfn part() -> Solid {{\n{body}\n}}")
+    format!(
+        "fn main() {{ process fdm; emit part(); }}\n\
+         fn sum4(xs: [Length]) -> Length {{ return xs[0] + xs[1] + xs[2] + xs[3]; }}\n\
+         fn part() -> Solid {{\n{body}\n}}"
+    )
 }
 
 fn accepted(body: &str) -> CompileResult {
@@ -36,14 +40,14 @@ fn rejected(body: &str, code: &str, needle: &str) -> Diagnostic {
         .find(|d| d.code.as_deref() == Some(code))
         .cloned()
         .unwrap_or_else(|| panic!("{body}: expected {code}, got {:#?}", r.diagnostics));
-    let at = src
-        .find(needle)
-        .unwrap_or_else(|| panic!("needle {needle:?} not in source"));
+    // The span must cover SOME occurrence of `needle` (it may occur more than once).
+    let hits: Vec<usize> = src.match_indices(needle).map(|(i, _)| i).collect();
+    assert!(!hits.is_empty(), "needle {needle:?} not in source");
     assert!(
-        d.span.start <= at && at + needle.len() <= d.span.end,
-        "{code} span {:?} must cover {needle:?} at {at}..{} in\n{src}",
-        d.span,
-        at + needle.len()
+        hits.iter()
+            .any(|&at| d.span.start <= at && at + needle.len() <= d.span.end),
+        "{code} span {:?} must cover {needle:?} (at {hits:?}) in\n{src}",
+        d.span
     );
     d
 }
@@ -379,4 +383,128 @@ fn a_user_fn_may_not_shadow_the_new_builtins() {
             r.diagnostics
         );
     }
+}
+
+// ---------------------------------------------------------------------------------------
+// list comprehensions
+// ---------------------------------------------------------------------------------------
+
+#[test]
+fn a_range_comprehension_builds_its_list_in_order() {
+    // Sum the comprehension's elements into the box x extent: 0 + 2 + 4 + 6 = 12mm.
+    let x = box_x("sum4([i * 2.0mm for i in 0..4])");
+    assert_eq!(x, 12.0);
+}
+
+#[test]
+fn a_list_comprehension_maps_a_list_and_nests() {
+    assert_eq!(
+        box_x("sum4([d + 1.0mm for d in [1.0mm, 2.0mm, 3.0mm, 4.0mm]])"),
+        14.0
+    );
+    // Nested: a list of lists, indexed.
+    assert_eq!(
+        box_x("[[i * 1.0mm + j * 10.0mm for i in 0..3] for j in 0..2][1][2]"),
+        12.0
+    );
+    // The variable does not leak out of the comprehension.
+    rejected(
+        "let xs = [i for i in 0..3];\nreturn box(i * 1.0mm, 1.0mm, 1.0mm);",
+        "E0100",
+        "i",
+    );
+    // An empty range gives an empty list (typed by its element expression).
+    let r = accepted(
+        "let xs = [i * 1.0mm for i in 3..3];\nreturn box((len(xs) + 1) * 1.0mm, 1.0mm, 1.0mm);",
+    );
+    assert!(r.accepted());
+}
+
+#[test]
+fn comprehension_iterables_and_elements_are_type_checked() {
+    rejected(
+        "let xs = [i for i in 0..2.5mm];\nreturn box(1.0mm, 1.0mm, 1.0mm);",
+        "E0111",
+        "2.5mm",
+    );
+    rejected(
+        "let xs = [i for i in 3.0mm];\nreturn box(1.0mm, 1.0mm, 1.0mm);",
+        "E0112",
+        "3.0mm",
+    );
+    rejected(
+        "let b = box(1.0mm, 1.0mm, 1.0mm);\nlet xs = [require(i >= 0) for i in 0..2];\nreturn b;",
+        "E0114",
+        "require(i >= 0)",
+    );
+}
+
+#[test]
+fn a_comprehension_past_the_length_cap_is_e0497_before_building_anything() {
+    let d = rejected(
+        "let xs = [i for i in 0..1000000000000];\nreturn box(1.0mm, 1.0mm, 1.0mm);",
+        "E0497",
+        "[i for i in 0..1000000000000]",
+    );
+    assert!(d.message.contains("at most 100000"), "{}", d.message);
+    // A negative / fractional bound is the `for` loop's E0394.
+    rejected(
+        "let xs = [i for i in 0..(0 - 3)];\nreturn box(1.0mm, 1.0mm, 1.0mm);",
+        "E0394",
+        "0 - 3",
+    );
+}
+
+#[test]
+fn nested_comprehensions_that_outrun_the_fuel_are_e0300_not_a_hang() {
+    let src = program(
+        "let xs = [[j for j in 0..100000] for i in 0..100000];\nreturn box(1.0mm, 1.0mm, 1.0mm);",
+    );
+    let r = compile(&src);
+    assert!(
+        r.diagnostics
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E0300")),
+        "{:#?}",
+        r.diagnostics
+    );
+}
+
+#[test]
+fn more_points_than_the_cap_is_e0494() {
+    let d = rejected(
+        "return sweep(circle_profile(1.0mm), point_path([(i * 1.0mm, 0.0mm, 0.0mm) for i in 0..10001], (0, 0, 1)));",
+        "E0494",
+        "point_path(",
+    );
+    assert!(d.message.contains("at most 10000"), "{}", d.message);
+}
+
+#[test]
+fn a_comprehension_builds_a_closed_point_path() {
+    let r = accepted(
+        "let n = 24;\n\
+         let pts = [(30.0mm * cos(i * 360deg / n), 30.0mm * sin(i * 360deg / n), 0.0mm) for i in 0..n];\n\
+         return sweep(circle_profile(4.0mm), closed_point_path(pts, (0, 0, 1)));",
+    );
+    match &r.design.as_ref().unwrap().paths[..] {
+        [Path::Points { points, closed, .. }] => {
+            assert_eq!(points.len(), 24);
+            assert!(*closed);
+            assert!((points[6].1.value - 30.0).abs() < 1e-9);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn list_literals_still_parse_as_before() {
+    // Trailing comma, single element, nested — unchanged by the comprehension grammar.
+    assert_eq!(box_x("sum4([1.0mm, 2.0mm, 3.0mm, 4.0mm,])"), 10.0);
+    assert_eq!(box_x("[[1.0mm], [2.0mm, 3.0mm]][1][1]"), 3.0);
+    rejected(
+        "let xs = [];\nreturn box(1.0mm, 1.0mm, 1.0mm);",
+        "E0114",
+        "[]",
+    );
 }
