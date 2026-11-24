@@ -569,7 +569,25 @@ fn solve_order_located(
     // that joint is assembled — a keyed joint turns to its assembly pose first (the
     // turn itself swept against every present part), a snap joint passes its partner's
     // hooks through the CERTIFIED interference region only (OV3).
-    let motions = joint_motions(design, graph, solved, &parents, &handles, backend, uncertified);
+    let motions = joint_motions(
+        design,
+        graph,
+        solved,
+        &parents,
+        &handles,
+        backend,
+        uncertified,
+    );
+    let extra = extra_snaps(
+        design,
+        graph,
+        solved,
+        &parents,
+        &axes,
+        &handles,
+        backend,
+        uncertified,
+    );
     let project = |b: &crate::geom::BBox, d: [f64; 3]| -> (f64, f64) {
         let mut lo = f64::INFINITY;
         let mut hi = f64::NEG_INFINITY;
@@ -621,13 +639,24 @@ fn solve_order_located(
                             carved_partner: Some(c),
                             ..
                         } if *partner == o => *c,
-                        _ => handles[o],
+                        _ => extra[m]
+                            .partners
+                            .iter()
+                            .find(|(p, _)| *p == o)
+                            .map(|(_, c)| *c)
+                            .unwrap_or(handles[o]),
                     };
                     statics.push(h);
                     excused.push(coaxially_mated(design, graph, m, o));
                 }
             }
             let mut pre = Status::Pass;
+            if let Some(c) = extra[m].carved_self {
+                moving = c;
+            }
+            if extra[m].unbuilt {
+                pre = Status::Indeterminate;
+            }
             match &motions[m] {
                 JointMotion::Snap {
                     carved_self: Some(c),
@@ -759,6 +788,104 @@ enum JointMotion {
         carved_partner: Option<Handle>,
         carved_self: Option<Handle>,
     },
+}
+
+/// The OTHER snap joints one member passes through on its straight withdrawal (see
+/// [`extra_snaps`]).
+#[derive(Clone, Debug, Default)]
+struct ExtraSnaps {
+    /// `(partner, the partner with its receiver's certified region carved out)` — the
+    /// member is the mover of those joints.
+    partners: Vec<(usize, Handle)>,
+    /// The member itself with every such region of a joint it RECEIVES carved out.
+    carved_self: Option<Handle>,
+    /// A qualifying joint whose region could not be built (never a bypass).
+    unbuilt: bool,
+}
+
+/// W6b — every snap joint a member passes through on its straight withdrawal BESIDES its
+/// parent joint ([`joint_motions`]): a closed chain's link (a ride) sits in two snap
+/// joints, and the link that closes the loop snaps both at once. For member `m`
+/// withdrawn along `axes[m]`, each certified snap joint to another member whose OPENING
+/// axis is that direction (the mover pulled out along the joint's `+Z`, the receiver
+/// along `−Z`) passes through its receiver's CERTIFIED interference region exactly like
+/// the parent joint (OV3); every other overlap or obstacle still collides. A member with
+/// no such joint gets nothing (the historical behaviour).
+#[allow(clippy::too_many_arguments)]
+fn extra_snaps(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    parents: &[Option<usize>],
+    axes: &[[f64; 3]],
+    handles: &[Handle],
+    backend: &mut impl GeometryBackend,
+    uncertified: &[usize],
+) -> Vec<ExtraSnaps> {
+    let n = graph.parts.len();
+    let mut out = vec![ExtraSnaps::default(); n];
+    if design.joints.is_empty() {
+        return out;
+    }
+    let resolver = design.manufacturing_resolver();
+    for (m, extra) in out.iter_mut().enumerate().skip(1) {
+        let parent = parents.get(m).copied().flatten();
+        let d = axes[m];
+        for (ei, edge) in graph.edges.iter().enumerate() {
+            if Some(ei) == parent || (edge.a != m && edge.b != m) {
+                continue;
+            }
+            let Some(conn) = design.connectors.get(edge.connector) else {
+                continue;
+            };
+            let Some(spec) = conn.kind.joint().and_then(|k| design.joints.get(k)) else {
+                continue;
+            };
+            if !spec.style.is_snap() || uncertified.contains(&edge.connector) {
+                continue;
+            }
+            // `edge.a` owns the connector's first (receiver) interface.
+            let (recv, mover) = (edge.a, edge.b);
+            let Some(w) =
+                crate::assembly::world_interface_frame(design, graph, solved, conn.a, recv)
+            else {
+                continue;
+            };
+            let z = w.z_axis();
+            let along = d[0] * z[0] + d[1] * z[1] + d[2] * z[2];
+            let qualifies =
+                (m == mover && along >= 1.0 - 1e-9) || (m == recv && along <= -(1.0 - 1e-9));
+            if !qualifies {
+                continue;
+            }
+            let tol = |member: usize| {
+                graph
+                    .parts
+                    .get(member)
+                    .and_then(|p| resolver.part(p.shape).fdm)
+                    .map(|s| crate::joint::size_tolerance(&s))
+                    .unwrap_or_else(|| crate::joint::size_tolerance(&spec.sizing))
+            };
+            let deflection = crate::joint::snap_deflection(spec, tol(mover), tol(recv));
+            let Some(region) = crate::joint::certified_region(spec, deflection, &w, backend) else {
+                extra.unbuilt = true;
+                continue;
+            };
+            if m == mover {
+                match backend.cut(handles[recv], region) {
+                    Ok(c) => extra.partners.push((recv, c)),
+                    Err(_) => extra.unbuilt = true,
+                }
+            } else {
+                let base = extra.carved_self.unwrap_or(handles[m]);
+                match backend.cut(base, region) {
+                    Ok(c) => extra.carved_self = Some(c),
+                    Err(_) => extra.unbuilt = true,
+                }
+            }
+        }
+    }
+    out
 }
 
 /// The joint motion of every member (index-aligned with the graph's parts).
