@@ -15,7 +15,7 @@ use datum_core::geom::{
     canonicalize_segments, validate_point_path, validate_revolve_profile, ArenaMark, BBox, EdgeKey,
     EdgeKind, FaceKey, FemCase, FemOutcome, GeometryBackend, GeometryError, GeometryResult, Handle,
     MateMeasurement, PathSpec, PathSpecKind, PathUp, PointClass, PointPathSpec, ProfileAxis,
-    RegionFace, SectionCut, Segment2D, TriMesh,
+    RegionFace, SectionCut, Segment2D, SpineSample, TriMesh,
 };
 
 mod fem;
@@ -269,6 +269,13 @@ mod ffi {
             closed: bool,
             up_dirs: &[f64],
         ) -> Result<usize>;
+        // The spine sweep_point_path fits (W6 cross-check): [x, y, z, dx, dy, dz] per param.
+        fn sample_point_path_spine(
+            self: &OcctCtx,
+            path_pts: &[f64],
+            closed: bool,
+            params: &[f64],
+        ) -> Result<Vec<f64>>;
         fn loft(self: Pin<&mut OcctCtx>, sections: &[usize]) -> Result<usize>;
         // FEM region queries: 0 = OUT, 1 = ON, 2 = IN per point; and the faces of `h`
         // inside `region` as flat [index, cx, cy, cz, area] records.
@@ -909,6 +916,31 @@ impl GeometryBackend for OcctBackend {
             .sweep_point_path(profile.0, &flat, path.closed, &ups)
             .map(Handle)
             .map_err(err)
+    }
+
+    fn sample_point_path_spine(
+        &mut self,
+        path: &PointPathSpec,
+        params: &[f64],
+    ) -> GeometryResult<Vec<SpineSample>> {
+        validate_point_path(path)
+            .map_err(|d| GeometryError::new(format!("sample_point_path_spine: {d}")))?;
+        let flat: Vec<f64> = path
+            .points
+            .iter()
+            .flat_map(|&(x, y, z)| [x, y, z])
+            .collect();
+        let raw = self
+            .ctx
+            .sample_point_path_spine(&flat, path.closed, params)
+            .map_err(err)?;
+        Ok(raw
+            .chunks_exact(6)
+            .map(|c| SpineSample {
+                point: [c[0], c[1], c[2]],
+                derivative: [c[3], c[4], c[5]],
+            })
+            .collect())
     }
 
     fn classify_points(

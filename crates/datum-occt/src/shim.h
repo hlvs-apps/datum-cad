@@ -367,6 +367,13 @@ struct OcctCtx {
   std::size_t sweep_point_path(std::size_t h, rust::Slice<const double> path_pts,
                                bool closed, rust::Slice<const double> up_dirs);
 
+  // SAMPLE the spine sweep_point_path fits for these points (W6 cross-check of the pure-Rust
+  // route): [x, y, z, dx/du, dy/du, dz/du] at each spine parameter in `params` (chord length,
+  // 0..U). Read-only. Throws for a malformed point list, a parameter outside the spine, or a
+  // failed fit.
+  rust::Vec<double> sample_point_path_spine(rust::Slice<const double> path_pts, bool closed,
+                                            rust::Slice<const double> params) const;
+
   // Blend between the ordered profile-face sections `sections` (handles, each already
   // PLACED at its height by datum-core) into a lofted solid. Runs
   // BRepOffsetAPI_ThruSections (isSolid) over the section wires, REQUIRING IsDone()

@@ -528,6 +528,16 @@ pub struct PointPathSpec {
     pub up: PathUp,
 }
 
+/// One sample of a point-path spine (see
+/// [`GeometryBackend::sample_point_path_spine`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpineSample {
+    /// The spine point (mm).
+    pub point: [f64; 3],
+    /// The first derivative `dP/du` there (not normalized).
+    pub derivative: [f64; 3],
+}
+
 /// Why a [`PointPathSpec`] is degenerate, decided WITHOUT geometry by
 /// [`validate_point_path`] (both backends run it first, so the front-end can run it too
 /// and map each variant to its own E-code). Geometric defects found while sweeping
@@ -1496,6 +1506,27 @@ pub trait GeometryBackend {
     ) -> GeometryResult<Handle> {
         Err(GeometryError::new(
             "this backend does not sweep along point paths (sweep_point_path unimplemented)",
+        ))
+    }
+
+    /// SAMPLE the spine [`sweep_point_path`](Self::sweep_point_path) fits for `path`: the
+    /// point and first derivative (`dP/du`) at each spine parameter in `params` (the
+    /// spine's own chord-length parameter, `0 ..= U`; a loop's `U` includes the closing
+    /// chord). A read-only query — nothing is built or pushed. It lets a test assert that
+    /// [`crate::route::Route`] (the pure-Rust copy of this spine the `ride` kinematics run
+    /// on) matches the kernel's curve within a stated tolerance.
+    ///
+    /// Errors (prefixed `sample_point_path_spine:`): the [`PointPathDefect`]s of
+    /// [`validate_point_path`], a parameter outside `[0, U]` or non-finite, a failed fit.
+    /// The default (and the stub, which has no kernel curve) errors.
+    fn sample_point_path_spine(
+        &mut self,
+        _path: &PointPathSpec,
+        _params: &[f64],
+    ) -> GeometryResult<Vec<SpineSample>> {
+        Err(GeometryError::new(
+            "this backend does not sample point-path spines (sample_point_path_spine \
+             unimplemented)",
         ))
     }
 

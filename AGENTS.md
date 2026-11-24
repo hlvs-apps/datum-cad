@@ -177,6 +177,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     assembly_collision.rs    collision detection
     insertion.rs             insertion-order solver (keyed-joint turn + snap certified interference)
     joint.rs                 retained joints: ball_joint/hinge_joint sizing, proofs, kernel cross-check
+    route.rs                 W6 kinematics math: kernel-exact point-path spine, proven arc length, chain closure + tensioner, certified motion sweep
     accessibility.rs         tool-accessibility checker
     discharge.rs             obligation discharge (Pass/Fail/Indeterminate; FEM obligations via fem_run.rs)
     fem_run.rs               FEM load case (IR) → FemCase → GeometryBackend::structural (simulate + --fem)
