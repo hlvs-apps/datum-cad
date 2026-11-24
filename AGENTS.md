@@ -193,11 +193,14 @@ artifacts/            built STL + STEP outputs committed for reference
 
 `datum-core` builds with **zero OCCT** — the geometry kernel stays behind a
 trait. The `datum-occt` crate (and therefore the full workspace test suite)
-requires **OpenCASCADE 7.9+** installed.
+requires **OpenCASCADE 7.9+** installed. The FEM tests additionally require
+**gmsh** and **CalculiX `ccx`** on `PATH` (`apt install gmsh calculix-ccx`):
+without them they **FAIL with an install hint — they never skip** (decision
+D10), so a green gate proves the FEM code actually ran.
 
 ```sh
 cargo build --workspace
-cargo test --workspace               # 528 tests (per README; needs OCCT for datum-occt)
+cargo test --workspace               # needs OCCT (datum-occt) + gmsh/ccx (FEM)
 # The shaded-render tests (`draw_color_*`, `cli_robot_plan`, `render_shaded_*`) need an X
 # display; on a headless box run the gate under a virtual one:
 xvfb-run -a -s "-screen 0 1280x1024x24" cargo test --workspace
@@ -206,6 +209,39 @@ cargo clippy --all-targets -- -D warnings
 
 Both `cargo test --workspace` and `cargo clippy --all-targets -- -D warnings`
 are gates — they must pass before you land a change.
+
+**Formatting.** The tree predates rustfmt: `cargo fmt --all` rewrites ~1000
+hunks across every crate and conflicts with every other branch — do not run it.
+Format only the files you touch: `rustfmt --edition 2021 <files>` (`--check`
+to verify).
+
+#### The gate image (`datum-tight-fem`)
+
+A host without OCCT / gmsh / ccx (the dev box has none of them) runs the gates in
+the docker image built from
+[`docker/datum-tight-fem.Dockerfile`](docker/datum-tight-fem.Dockerfile):
+Ubuntu 24.04, OCCT 7.9, Rust + clippy + rustfmt, `xvfb-run`, gmsh, CalculiX `ccx`.
+It derives from the local `datum-tight-xvfb` image (`datum-tight` + xvfb/Mesa),
+whose recipe is not in this repository.
+
+```sh
+docker build -t datum-tight-fem -f docker/datum-tight-fem.Dockerfile docker
+docker run --rm --entrypoint bash datum-tight-fem -c 'gmsh --version; ccx -v'   # ccx -v exits non-zero by design
+
+# The gates: checkout at /datum, target dir on a roomy disk (never under / or $HOME).
+docker run --rm --network host --init \
+  -v "$PWD":/datum -w /datum \
+  -v /srv/ci/<your-target-dir>:/target -e CARGO_TARGET_DIR=/target \
+  -v "$HOME/.cargo/registry":/root/.cargo/registry \
+  --entrypoint bash datum-tight-fem -c '
+    xvfb-run -a -s "-screen 0 1280x1024x24" cargo test --workspace &&
+    cargo clippy --all-targets -- -D warnings;
+    rc=$?; chown -R 1000:1000 /datum /target; exit $rc'
+```
+
+`--network host` is the configuration known to work on the dev box;
+`--entrypoint bash` replaces the base image's `datum` entrypoint; the trailing
+`chown` hands the root-owned build files back to the host user (use your uid).
 
 #### Regression contracts (they fail loudly — read the message)
 
