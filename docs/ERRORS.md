@@ -973,7 +973,12 @@ range. **Fix:** raise `running_clearance`, lower the parts' tolerances, or reduc
 `build -o` / `export` / `assembly` / `verify`: with the real geometry, the moving part's
 body (or its joint feature) overlaps the other part at some pose of the operating set
 (certified over the WHOLE set: a swept-envelope test, else Lipschitz-bounded kernel
-distances). Message names the pose, e.g. `` at tilt 20° toward 0°, twist 0° the moving
+distances — one certification per piece of the body, searched best-first so a collision is
+found within the pose budget rather than after everything before it). The builder's own
+mating pair is decided analytically: the moving part's material above the receiver feature's
+clear height (`j.mover_top` sits `2 × running_clearance` above it — the designed clearance
+between the mover's body and the socket rim / barrel) cannot meet the receiver feature at any
+pose, so it is checked against the rest of the receiving part only. Message names the pose, e.g. `` at tilt 20° toward 0°, twist 0° the moving
 part's body collides with the other part (3.2mm³ overlap) inside the operating range ``.
 **Fix:** move the bodies further from the joint centre (attach the mover's body at or
 above `j.mover_top`, the receiver's at or below `-j.receiver_bottom`), or reduce the range.

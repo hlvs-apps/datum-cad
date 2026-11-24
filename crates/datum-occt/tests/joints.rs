@@ -634,3 +634,82 @@ fn a_layer_thick_slice_is_caught_at_any_scale() {
         r.rows[0].kernel.attached
     );
 }
+
+/// The re-review's free-motion probes: the chain link sized like the reviewed one
+/// (`max_insert` 62.5 N keeps 50 N of sizing head-room — the dims the review measured),
+/// a hanger plate over the socket at the builder's designed clearance, and `extra`
+/// fused into the hanger / `post` into a wide cup plate.
+fn free_motion_probe(extra: &str, post: &str) -> String {
+    format!(
+        "fn main() {{
+            process fdm;
+            let j = ball_joint(10mm, 20deg, 360deg, snap, pla, 0.5N, 62.5N);
+            let c = 4mm + j.receiver_bottom;
+            let sock = move(j.socket, 10mm, 0mm, c);
+            let cup = fuse(move(box(60mm, 30mm, 4mm), 0mm, -15mm, 0mm), sock{post});
+            cup.material = pla;
+            let ball = move(j.ball, 10mm, 0mm, c);
+            let hanger = fuse(move(box(22mm, 12mm, 3mm), -1mm, -6mm, c + j.mover_top), ball{extra});
+            hanger.material = pla;
+            joint(sock, ball);
+            emit assembly(cup, hanger);
+        }}"
+    )
+}
+
+#[test]
+fn the_designed_plate_clearance_no_longer_makes_free_motion_indeterminate() {
+    // Re-review: a small post hanging 1.5 mm below the hanger plate just outside the
+    // socket put the plate's part over the rim into a piece no envelope could clear, and
+    // the certified sampling ran out of poses on the builder's own designed clearance
+    // (closest approach 0.77 mm) — INDETERMINATE (exit 3) for a clear layout. The mover's
+    // material above the receiver's analytic clear height now meets only the receiver's
+    // rest: PASS.
+    let extra = ", move(box(1mm, 1mm, 3.5mm), 19.5mm, -0.5mm, c + j.mover_top - 1.5mm)";
+    let d = design(&free_motion_probe(extra, ""));
+    let r = report(&d);
+    let row = &r.rows[0];
+    assert_eq!(
+        row.kernel.free_bodies.status,
+        Status::Pass,
+        "{:#?}",
+        row.kernel.free_bodies
+    );
+    assert_eq!(row.status(), Status::Pass, "{}", r.render_table());
+    // The clear height is the builder's: 2 × running clearance below its attach plane.
+    let spec = &d.joints[0];
+    let gap = spec.dims.mover_top - datum_core::joint::receiver_clear_height(spec);
+    assert!(
+        (gap - 2.0 * spec.sizing.running_clearance.value).abs() < 1e-9,
+        "{gap}"
+    );
+}
+
+#[test]
+fn a_far_flag_that_hits_a_post_mid_twist_is_found_not_indeterminate() {
+    // Re-review: a 30 mm flag on the hanger sweeps into a post on the cup ~25° into the
+    // twist. The depth-first certification spent its 400 poses elsewhere and reported
+    // INDETERMINATE; the per-piece best-first search reaches the collision: E0734.
+    let flag = ", move(box(30mm, 2mm, 2mm), 10mm, -1mm, c + j.mover_top + 1mm)";
+    let post = ", move(box(3mm, 3mm, c + j.mover_top + 6mm), 36mm, 10mm, 0mm)";
+    let d = design(&free_motion_probe(flag, post));
+    let r = report(&d);
+    let row = &r.rows[0];
+    assert_eq!(
+        row.kernel.free_bodies.status,
+        Status::Fail,
+        "{:#?}",
+        row.kernel.free_bodies
+    );
+    assert_eq!(row.kernel.free_bodies.code, "E0734");
+    // The clear control (the post moved out of the flag's reach) passes.
+    let post = ", move(box(3mm, 3mm, c + j.mover_top + 6mm), 41mm, 10mm, 0mm)";
+    let d = design(&free_motion_probe(flag, post));
+    let r = report(&d);
+    assert_eq!(
+        r.rows[0].kernel.free_bodies.status,
+        Status::Pass,
+        "{:#?}",
+        r.rows[0].kernel.free_bodies
+    );
+}

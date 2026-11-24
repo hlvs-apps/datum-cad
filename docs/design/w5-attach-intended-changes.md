@@ -45,3 +45,12 @@ the placements that read them (`j.receiver_bottom`, `j.mover_top`, `j.receiver_w
 - Snap joints sized with NO named material now use the stiffest filament for the insertion
   bound (they used the softest, so a PLA print of such a joint failed `E0729` at check); with
   the default `hold` / `max_insert` such a joint is `E0722` — name the material.
+- `free bodies`: one certification per pending piece (best-first, branch and bound) and the
+  mover's material above the receiver feature's analytic clear height checked against the
+  receiver's rest only; an INDETERMINATE now names the undecided piece
+  (`the free motion of the moving part's body (r–R mm from the joint centre) could not be
+  certified within N poses …`).
+- `crates/datum-cli/tests/cli_insertion_search.rs` (pruned vs exhaustive insertion search,
+  from integration 03f29c9): its joint probes print the new proof-table lines (`attached`,
+  `assembly`) and the re-sized snap dims, identically in both modes — the test compares the
+  modes, so no probe needed changing.

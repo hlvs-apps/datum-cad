@@ -4906,19 +4906,39 @@ fn free_bodies(
     // Stage 1 — swept ENVELOPES (sound, a few booleans per piece): everything a piece
     // can reach over the WHOLE operating set, checked once against the other part.
     let r1 = (spec.dims.receiver_width / 2.0).max(spec.dims.mover_top) + 2.0;
-    let mut pending: Vec<(crate::geom::Handle, crate::geom::Handle, f64, &str)> = Vec::new();
+    let mut pending: Vec<Pending> = Vec::new();
     let mut enveloped = 0usize;
     if let Some(mr) = m_rest {
         profile("  rest cuts", t_rest);
         let t_p = std::time::Instant::now();
         let frame = twist_frame(spec, w);
-        let pieces0 = body_pieces(backend, mr, &frame, r1);
+        // THE BUILDER'S OWN MATING PAIR, analytically: mover material above the receiver
+        // feature's clear height can meet the receiver FEATURE at no pose (its designed
+        // clearance — the hanger plate over the socket rim), so those pieces are checked
+        // against the receiver's REST only; the rest of the body against the whole part.
+        // A failed split keeps the whole body against the whole part (never a gap).
+        let (above, below) = match split_at_height(backend, spec, w, mr) {
+            Some(x) => x,
+            None => (None, Some(mr)),
+        };
+        let mut queue: Vec<(Piece, usize, Option<crate::geom::Handle>)> = Vec::new();
+        for (body, fixed) in [(below, Some(s_h)), (above, s_rest)] {
+            let Some(body) = body else { continue };
+            let Some(fixed) = fixed else {
+                // Above the clear height with no receiver rest: nothing to meet.
+                enveloped += 1;
+                continue;
+            };
+            for p in body_pieces(backend, body, &frame, r1) {
+                queue.push((p, 0, Some(fixed)));
+            }
+        }
         profile("  body pieces", t_p);
-        let mut queue: Vec<(Piece, usize)> = pieces0.into_iter().map(|p| (p, 0)).collect();
         queue.reverse();
-        while let Some((piece, depth)) = queue.pop() {
-            if halfspace_clear(backend, spec, w, piece, s_h)
-                || swept_box_clear(backend, spec, w, piece, s_h)
+        while let Some((piece, depth, fixed)) = queue.pop() {
+            let Some(fixed) = fixed else { continue };
+            if halfspace_clear(backend, spec, w, piece, fixed)
+                || swept_box_clear(backend, spec, w, piece, fixed)
             {
                 enveloped += 1;
             } else if depth < ENVELOPE_SPLIT_DEPTH {
@@ -4927,10 +4947,10 @@ fn free_bodies(
                 match halve_piece(backend, &frame, piece) {
                     Some(parts) => {
                         for p in parts.into_iter().rev() {
-                            queue.push((p, depth + 1));
+                            queue.push((p, depth + 1, Some(fixed)));
                         }
                     }
-                    None => pending.push((piece.h, s_h, piece.r_hi, "the moving part's body")),
+                    None => pending.push(Pending::body(piece, fixed)),
                 }
             } else {
                 if std::env::var("DATUM_JOINT_PROFILE").is_ok_and(|v| v == "1") {
@@ -4939,7 +4959,7 @@ fn free_bodies(
                         piece.r_lo, piece.r_hi
                     );
                 }
-                pending.push((piece.h, s_h, piece.r_hi, "the moving part's body"));
+                pending.push(Pending::body(piece, fixed));
             }
         }
     }
@@ -4983,7 +5003,13 @@ fn free_bodies(
                 let bb = local.and_then(|l| backend.measure_bbox_tight(l).ok());
                 eprintln!("[joint-profile] pending receiver side (feature reach {fm_reach:.2}) rest-local {bb:?}");
             }
-            pending.push((f_m, sr, fm_reach, "the moving part's joint feature"));
+            pending.push(Pending {
+                moving: f_m,
+                fixed: sr,
+                reach: fm_reach,
+                r_lo: 0.0,
+                what: "the moving part's joint feature",
+            });
         }
     }
     profile("  receiver side", t_r);
@@ -5035,105 +5061,324 @@ fn free_bodies(
             JointKind::Hinge => format!("angle {}°", deg(p[0])),
         }
     };
+    // One certification PER pending piece (its own reach is its Lipschitz constant, its
+    // own boxes are refined only where IT needs them), searched best-first so a real
+    // collision is reached within the budget instead of after certifying everything
+    // before it. Any confirmed overlap is a FAIL; else any undecided piece is
+    // INDETERMINATE; else PASS.
     let mark = backend.arena_mark();
-    let last = std::cell::RefCell::new(Vec::<f64>::new());
     let mut error: Option<String> = None;
-    let mut collision: Option<([f64; 3], f64, &str)> = None;
-    let reaches: Vec<f64> = pending.iter().map(|p| p.2).collect();
-    let cert = certify_min(
-        lo,
-        hi,
-        KERNEL_CONTACT_MM,
-        |_, rho, _| {
-            last.borrow()
-                .iter()
-                .zip(&reaches)
-                .map(|(d, r)| d - r * rho)
-                .fold(f64::INFINITY, f64::min)
-        },
-        radius,
-        |p| {
-            let r = pose_of(p);
-            let mut ds = Vec::with_capacity(pending.len());
-            for &(moving, fixed, _, what) in &pending {
+    let mut worst_pass = f64::INFINITY;
+    let mut undecided: Option<(f64, usize, &Pending)> = None;
+    let mut touch: Option<([f64; 3], f64)> = None;
+    for pd in &pending {
+        let mut collision: Option<([f64; 3], f64)> = None;
+        let cert = certify_min_focused(
+            lo,
+            hi,
+            KERNEL_CONTACT_MM,
+            |_, rho, v| v - pd.reach * rho,
+            radius,
+            |p| {
+                let r = pose_of(p);
                 let v = (|| -> Result<f64, String> {
-                    let posed = turn_in_joint(backend, moving, w, &r).map_err(|e| e.to_string())?;
-                    let d = backend.distance(posed, fixed).map_err(|e| e.to_string())?;
+                    let posed =
+                        turn_in_joint(backend, pd.moving, w, &r).map_err(|e| e.to_string())?;
+                    let d = backend
+                        .distance(posed, pd.fixed)
+                        .map_err(|e| e.to_string())?;
                     if d < KERNEL_CONTACT_MM {
                         let v = backend
-                            .common_volume(posed, fixed)
+                            .common_volume(posed, pd.fixed)
                             .map_err(|e| e.to_string())?;
                         if v > crate::insertion::MOTION_CLEARANCE_ALLOWANCE {
-                            collision.get_or_insert((*p, v, what));
+                            collision.get_or_insert((*p, v));
                         }
                     }
                     Ok(d)
                 })();
                 let _ = backend.arena_truncate(mark);
                 match v {
-                    Ok(d) => ds.push(d),
+                    Ok(d) => d,
                     Err(e) => {
                         error.get_or_insert(e);
-                        ds.push(f64::NAN);
+                        f64::NAN
                     }
                 }
+            },
+            KERNEL_FREE_BUDGET,
+        );
+        match cert {
+            Certified::Pass { worst, .. } => worst_pass = worst_pass.min(worst),
+            Certified::Fail { at, value } => match collision {
+                Some((p, v)) => {
+                    return ProofLine::fail(
+                        "E0734",
+                        Some(-v),
+                        format!(
+                            "NOT FREE: at {} {} collides with the other part ({}mm³ overlap) \
+                             inside the operating range ({})",
+                            words(&p),
+                            pd.what,
+                            num(v),
+                            spec.range.describe()
+                        ),
+                        "give the parts more room around the joint (move the bodies away from \
+                         the joint centre) or reduce the operating range"
+                            .to_string(),
+                    );
+                }
+                None => {
+                    touch.get_or_insert((at, value));
+                }
+            },
+            Certified::Indeterminate { worst, evaluated } => {
+                if undecided.is_none_or(|u| worst < u.0) {
+                    undecided = Some((worst, evaluated, pd));
+                }
             }
-            let min = ds.iter().copied().fold(f64::INFINITY, f64::min);
-            *last.borrow_mut() = ds;
-            min
-        },
-        KERNEL_FREE_BUDGET,
-    );
-    match cert {
-        Certified::Pass { worst, .. } => ProofLine::pass(
-            Some(worst),
+        }
+    }
+    if let Some(e) = error {
+        return unmeasured(e);
+    }
+    if let Some((at, value)) = touch {
+        return ProofLine::indeterminate(
             format!(
-                "the parts' bodies keep a clearance over the whole operating set ({}; closest \
-                 sampled {}mm; certified by kernel distances)",
-                spec.range.describe(),
+                "a body touches the other part at {} ({}mm apart) — contact is not a proven \
+                 clearance",
+                words(&at),
+                num(value)
+            ),
+            "leave a clearance around the joint".to_string(),
+        );
+    }
+    if let Some((worst, evaluated, pd)) = undecided {
+        return ProofLine::indeterminate(
+            format!(
+                "the free motion of {} ({}–{}mm from the joint centre) could not be certified \
+                 within {evaluated} poses (closest approach {}mm)",
+                pd.what,
+                num(pd.r_lo),
+                num(pd.reach),
                 num(worst)
             ),
+            "leave more clearance around the joint or narrow the operating range".to_string(),
+        );
+    }
+    ProofLine::pass(
+        Some(worst_pass),
+        format!(
+            "the parts' bodies keep a clearance over the whole operating set ({}; closest \
+             sampled {}mm; certified by kernel distances)",
+            spec.range.describe(),
+            num(worst_pass)
         ),
-        Certified::Fail { at, value } => {
-            if let Some((p, v, what)) = collision {
-                return ProofLine::fail(
-                    "E0734",
-                    Some(-v),
-                    format!(
-                        "NOT FREE: at {} {what} collides with the other part ({}mm³ overlap) \
-                         inside the operating range ({})",
-                        words(&p),
-                        num(v),
-                        spec.range.describe()
-                    ),
-                    "give the parts more room around the joint (move the bodies away from the \
-                     joint centre) or reduce the operating range"
-                        .to_string(),
-                );
-            }
-            ProofLine::indeterminate(
-                format!(
-                    "a body touches the other part at {} ({}mm apart) — contact is not a proven \
-                     clearance",
-                    words(&at),
-                    num(value)
-                ),
-                "leave a clearance around the joint".to_string(),
-            )
+    )
+}
+
+/// A moving piece the swept envelopes could not clear, for the certified sampling.
+struct Pending {
+    moving: crate::geom::Handle,
+    fixed: crate::geom::Handle,
+    /// The piece's reach from the joint centre (its Lipschitz constant, mm / rad).
+    reach: f64,
+    /// The inner radius its material is known to lie beyond (for the message).
+    r_lo: f64,
+    what: &'static str,
+}
+
+impl Pending {
+    fn body(piece: Piece, fixed: crate::geom::Handle) -> Pending {
+        Pending {
+            moving: piece.h,
+            fixed,
+            reach: piece.r_hi,
+            r_lo: piece.r_lo,
+            what: "the moving part's body",
         }
-        Certified::Indeterminate { worst, evaluated } => {
-            if let Some(e) = error {
-                return unmeasured(e);
-            }
-            ProofLine::indeterminate(
-                format!(
-                    "the free motion could not be certified within {evaluated} poses (closest \
-                     approach {}mm)",
-                    num(worst)
-                ),
-                "leave more clearance around the joint or narrow the operating range".to_string(),
-            )
+    }
+}
+
+/// The RECEIVER feature's clear height (joint frame, mm): no point of the mover lying at
+/// `z ≥` it at the neutral pose meets the receiver feature at ANY pose of the operating
+/// set. The receiver feature (the builder's, intact) lies in the hull `r ≤
+/// receiver_width / 2, −receiver_bottom ≤ z ≤ lip_top` (ball: a cylinder about `Z`;
+/// hinge: a box in the `YZ` section). A mover point `p` posed by `R` satisfies `(R p)·n =
+/// p_z` with `n = R e_z`, so it is clear when `p_z` exceeds the hull's support
+/// `max_q q·n` over every `n` the set reaches: a ball's `n` lies within the tilt `σ` of
+/// `Z` (`max_{θ ≤ σ} lip_top cos θ + R sin θ`, closed form — the twist keeps `n`); a
+/// hinge's `n = Rx(α) Z` over `[lo, hi]` (sampled every `range / 2048` with the support's
+/// Lipschitz slack, so the maximum is an upper bound). The builder places the mover's
+/// attachment plane `j.mover_top` exactly `2 × running_clearance` above it for a ball.
+pub fn receiver_clear_height(spec: &JointSpec) -> f64 {
+    let dm = &spec.dims;
+    let r = dm.receiver_width / 2.0;
+    match spec.range {
+        JointRange::Ball { tilt, .. } => {
+            let th = tilt.min(r.atan2(dm.lip_top));
+            dm.lip_top * th.cos() + r * th.sin()
         }
+        JointRange::Hinge { lo, hi } => {
+            let support = |a: f64| -> f64 {
+                let (s, c) = a.sin_cos();
+                let z = if c >= 0.0 {
+                    dm.lip_top * c
+                } else {
+                    -dm.receiver_bottom * c
+                };
+                r * s.abs() + z
+            };
+            let n = 2048usize;
+            let step = (hi - lo) / n as f64;
+            let lip = r.hypot(dm.lip_top.max(dm.receiver_bottom));
+            (0..=n)
+                .map(|k| support(lo + step * k as f64))
+                .fold(f64::NEG_INFINITY, f64::max)
+                + lip * step.abs() / 2.0
+        }
+    }
+}
+
+/// Split the mover's rest `body` at the receiver feature's clear height (plus the
+/// contact allowance) into `(above, below)` — each `None` when it holds no material
+/// (measured). `None` on any kernel failure (the caller keeps the whole body).
+fn split_at_height(
+    backend: &mut impl crate::geom::GeometryBackend,
+    spec: &JointSpec,
+    w: &Transform,
+    body: crate::geom::Handle,
+) -> Option<(Option<crate::geom::Handle>, Option<crate::geom::Handle>)> {
+    let h0 = receiver_clear_height(spec) + 2.0 * KERNEL_CONTACT_MM;
+    if !h0.is_finite() {
+        return None;
+    }
+    let bb = backend.measure_bbox(body).ok()?;
+    let big = reach_from(w.trans, &bb) + h0.abs() + 1.0;
+    let half = backend.box3(2.0 * big, 2.0 * big, big).ok()?;
+    let half = backend.translate(half, -big, -big, h0).ok()?;
+    let half = apply_transform(backend, half, w).ok()?;
+    let v = backend.volume(body).ok()?;
+    let c = backend.common_volume(body, half).ok()?;
+    let above = if c > 1e-9 {
+        Some(backend.intersect(body, half).ok()?)
+    } else {
+        None
+    };
+    let below = if v - c > 1e-9 {
+        Some(backend.cut(body, half).ok()?)
+    } else {
+        None
+    };
+    Some((above, below))
+}
+
+/// [`certify_min`] searched BEST-FIRST (branch and bound): the box with the smallest sound
+/// lower bound is refined next (ties in creation order — deterministic), so a
+/// counterexample anywhere in the set is reached within the budget instead of after
+/// everything the depth-first order visits before it. The verdict semantics are identical: a box
+/// is accepted only when its sound lower bound clears the threshold, a sample below it is
+/// a counterexample, the budget is a box count. (For a PASS the set of evaluated boxes is
+/// the same as the depth-first search's; only FAIL / INDETERMINATE can arrive sooner.)
+pub fn certify_min_focused(
+    lo: [f64; 3],
+    hi: [f64; 3],
+    threshold: f64,
+    mut lower: impl FnMut(&[f64; 3], f64, f64) -> f64,
+    radius: impl Fn(&[f64; 3], &[f64; 3]) -> f64,
+    mut f: impl FnMut(&[f64; 3]) -> f64,
+    budget: usize,
+) -> Certified {
+    #[derive(PartialEq)]
+    struct Key(f64, usize);
+    impl Eq for Key {}
+    impl PartialOrd for Key {
+        fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+            Some(self.cmp(o))
+        }
+    }
+    impl Ord for Key {
+        // A max-heap: the SMALLEST priority (then the earliest box) is the greatest.
+        fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+            o.0.total_cmp(&self.0).then(o.1.cmp(&self.1))
+        }
+    }
+    // The boxes by creation index; the heap orders their keys (unique indices).
+    let mut boxes: Vec<([f64; 3], [f64; 3])> = vec![(lo, hi)];
+    let mut heap: std::collections::BinaryHeap<Key> = std::collections::BinaryHeap::new();
+    heap.push(Key(f64::NEG_INFINITY, 0));
+    let mut evaluated = 0usize;
+    let mut proven = f64::INFINITY;
+    let threshold_lo = threshold - 1e-9 * threshold.abs().max(1.0);
+    let mut worst = f64::INFINITY;
+    let mut worst_at = lo;
+    while let Some(Key(_, i)) = heap.pop() {
+        let Some(&(a, b)) = boxes.get(i) else {
+            return Certified::Indeterminate { worst, evaluated };
+        };
+        if evaluated >= budget {
+            return Certified::Indeterminate { worst, evaluated };
+        }
+        evaluated += 1;
+        let c = [
+            (a[0] + b[0]) / 2.0,
+            (a[1] + b[1]) / 2.0,
+            (a[2] + b[2]) / 2.0,
+        ];
+        let h = [
+            (b[0] - a[0]) / 2.0,
+            (b[1] - a[1]) / 2.0,
+            (b[2] - a[2]) / 2.0,
+        ];
+        let v = f(&c);
+        if !v.is_finite() {
+            return Certified::Indeterminate { worst, evaluated };
+        }
+        if v < worst {
+            worst = v;
+            worst_at = c;
+        }
+        if v < threshold_lo {
+            return Certified::Fail { value: v, at: c };
+        }
+        let rho = radius(&h, &c);
+        let bound = lower(&c, rho, v);
+        if bound >= threshold_lo {
+            proven = proven.min(bound);
+            continue;
+        }
+        let mut best = 0usize;
+        let mut best_r = f64::INFINITY;
+        for k in 0..3 {
+            if h[k] <= 0.0 {
+                continue;
+            }
+            let mut hh = h;
+            hh[k] /= 2.0;
+            let r = radius(&hh, &c);
+            if r < best_r {
+                best_r = r;
+                best = k;
+            }
+        }
+        if !best_r.is_finite() {
+            return Certified::Indeterminate { worst, evaluated };
+        }
+        let mut b1 = b;
+        b1[best] = c[best];
+        let mut a2 = a;
+        a2[best] = c[best];
+        // Branch and bound: the children inherit this box's sound lower bound (theirs is
+        // no smaller); the least-certain box is refined first.
+        boxes.push((a, b1));
+        heap.push(Key(bound, boxes.len() - 1));
+        boxes.push((a2, b));
+        heap.push(Key(bound, boxes.len() - 1));
+    }
+    Certified::Pass {
+        lower_bound: if proven.is_finite() { proven } else { worst },
+        worst,
+        at: worst_at,
     }
 }
 
@@ -5950,6 +6195,69 @@ mod tests {
             d.message.contains("reduce the tilt to at most"),
             "{}",
             d.message
+        );
+    }
+
+    #[test]
+    fn the_focused_certifier_proves_what_the_depth_first_one_proves_and_finds_dips_sooner() {
+        // f(x) = |x - 0.731| + 0.002 on [0, 1] (1-Lipschitz): both prove f >= 0.001.
+        let f = |p: &[f64; 3]| (p[0] - 0.731).abs() + 0.002;
+        let lower = |_: &[f64; 3], rho: f64, v: f64| v - rho;
+        let radius = |h: &[f64; 3], _: &[f64; 3]| h[0];
+        let (lo, hi) = ([0.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+        let a = certify_min(lo, hi, 0.001, lower, radius, f, 100_000);
+        let b = certify_min_focused(lo, hi, 0.001, lower, radius, f, 100_000);
+        let (Certified::Pass { worst: wa, .. }, Certified::Pass { worst: wb, .. }) = (a, b) else {
+            panic!("{a:?} / {b:?}");
+        };
+        assert_eq!(wa, wb, "the same boxes are evaluated for a PASS");
+        // A long near miss on [0, 0.5) (deep refinement everywhere) before a dip below the
+        // threshold at 0.9: the depth-first search certifies the whole near miss first; the
+        // best-first one refines the least-certain box first and reaches the dip.
+        let g = |p: &[f64; 3]| {
+            if p[0] < 0.5 {
+                1e-4 + 0.01 * (p[0] - 0.25).abs()
+            } else {
+                (p[0] - 0.9).abs() - 1e-3
+            }
+        };
+        let count = |focused: bool| -> usize {
+            let mut n = 0usize;
+            let r = if focused {
+                certify_min_focused(
+                    lo,
+                    hi,
+                    0.0,
+                    lower,
+                    radius,
+                    |p| {
+                        n += 1;
+                        g(p)
+                    },
+                    10_000,
+                )
+            } else {
+                certify_min(
+                    lo,
+                    hi,
+                    0.0,
+                    lower,
+                    radius,
+                    |p| {
+                        n += 1;
+                        g(p)
+                    },
+                    10_000,
+                )
+            };
+            assert!(matches!(r, Certified::Fail { .. }), "{r:?}");
+            n
+        };
+        assert!(
+            count(true) < count(false),
+            "{} >= {}",
+            count(true),
+            count(false)
         );
     }
 
