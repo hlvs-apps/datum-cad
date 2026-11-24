@@ -1066,9 +1066,14 @@ is pulled apart along gravity — a hanging chain) and whose required hold is th
 default `0.5N` (not derived from any load). **Fix:** pass `hold` (the builder's 6th
 argument) from the real load — the weight hanging below the joint, with a safety factor.
 
-#### W0723 — a joint feature is built in but never joined (warning)
+#### W0723 — a joint feature is built in but never joined (warning; exit 3 before a write)
 A `j.ball` / `j.socket` / `j.pin` / `j.barrel` is fused (or cut) into a part but never passed
-to `joint(...)`, so nothing about it is proven. **Fix:** join it, or drop the feature.
+to `joint(...)`, so the joint is not proven in this design (a chain link emitted on its own:
+its socket and ball are never joined). `check` warns; for the exit code and the pre-write gate
+it counts as an INDETERMINATE proof: `build -o` / `export` / `assembly -o` write nothing and
+exit `3` unless `--allow-indeterminate` (then they write and still exit `3`), `verify` exits
+`3`; the gate and the proof table print `unjoined `socket` of a ball snap Ø10mm:
+INDETERMINATE`. **Fix:** join it (emit the parts it joins together), or drop the feature.
 
 #### E0738 — a joint's mating pair is built in but never joined (check)
 Both the moving and the receiving feature of one builder are built into parts without

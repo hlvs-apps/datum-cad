@@ -1398,6 +1398,10 @@ fn joint_gate(
                 r.status().tag()
             );
         }
+        // An unjoined builder feature (W0723, reported by the compile) is INDETERMINATE.
+        for line in report.unjoined_lines() {
+            println!("{line}");
+        }
     }
     let joined = datum_core::joint::worst(report.status(), order_status);
     match joined {

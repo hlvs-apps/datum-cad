@@ -2842,6 +2842,18 @@ fn world_opening_axis(
 /// frame in the solved assembly (a ball placed in its socket and never joined: clearly a
 /// mating pair).
 fn unjoined_features(design: &Design, graph: &crate::assembly::AssemblyGraph) -> Vec<Diagnostic> {
+    unjoined_scan(design, graph)
+        .into_iter()
+        .map(|(d, _)| d)
+        .collect()
+}
+
+/// [`unjoined_features`] with, for each `W0723`, the builder (index into
+/// [`Design::joints`]) and the side of the unjoined feature.
+fn unjoined_scan(
+    design: &Design,
+    graph: &crate::assembly::AssemblyGraph,
+) -> Vec<(Diagnostic, Option<(usize, JointSide)>)> {
     let joined: Vec<ShapeId> = design
         .connectors
         .iter()
@@ -2907,16 +2919,19 @@ fn unjoined_features(design: &Design, graph: &crate::assembly::AssemblyGraph) ->
                 paired[b] = true;
                 let spec = &design.joints[ka];
                 let (mn, rn) = spec.kind.feature_names();
-                out.push(error(
-                    "E0738",
-                    format!(
-                        "a `{mn}` sits in a `{rn}` of this {} (the same joint centre in the \
-                         assembly) but they are never joined: the pair is never proven (it could \
-                         fall apart). Join the placed features with `joint({rn}_feature, \
-                         {mn}_feature);`",
-                        spec.label()
+                out.push((
+                    error(
+                        "E0738",
+                        format!(
+                            "a `{mn}` sits in a `{rn}` of this {} (the same joint centre in the \
+                             assembly) but they are never joined: the pair is never proven (it \
+                             could fall apart). Join the placed features with \
+                             `joint({rn}_feature, {mn}_feature);`",
+                            spec.label()
+                        ),
+                        spec.span,
                     ),
-                    spec.span,
+                    None,
                 ));
             }
         }
@@ -2929,20 +2944,44 @@ fn unjoined_features(design: &Design, graph: &crate::assembly::AssemblyGraph) ->
             continue;
         };
         let (mn, rn) = spec.kind.feature_names();
-        out.push(
+        out.push((
             Diagnostic::warning(
                 format!(
                     "a placed `{}` of this {} is built into a part but never joined with \
-                     `joint(...)`, so nothing about it is proven",
+                     `joint(...)`, so the joint is not proven in this design: INDETERMINATE — \
+                     `build -o` / `export` / `assembly -o` write nothing (exit 3) unless \
+                     `--allow-indeterminate`. Join it, or drop the feature",
                     if side == JointSide::Mover { mn } else { rn },
                     spec.label()
                 ),
                 spec.span,
             )
             .with_code("W0723"),
-        );
+            Some((k, side)),
+        ));
     }
     out
+}
+
+/// The unjoined builder features of `design` (the `W0723` half of
+/// [`unjoined_features`]) for the [`JointReport`].
+fn unjoined_report(
+    design: &Design,
+    graph: &crate::assembly::AssemblyGraph,
+) -> Vec<UnjoinedFeature> {
+    unjoined_scan(design, graph)
+        .into_iter()
+        .filter_map(|(d, at)| {
+            let (k, side) = at?;
+            let spec = design.joints.get(k)?;
+            let (mn, rn) = spec.kind.feature_names();
+            Some(UnjoinedFeature {
+                feature: if side == JointSide::Mover { mn } else { rn },
+                label: spec.label(),
+                diagnostic: d,
+            })
+        })
+        .collect()
 }
 
 /// Render one joint's analytic proof as diagnostics (see [`analytic_diagnostics`]).
@@ -5118,19 +5157,55 @@ impl JointRow {
 pub struct JointReport {
     /// One row per `joint(...)`, in connector order.
     pub rows: Vec<JointRow>,
+    /// Builder features built into a part but never joined (`W0723`): nothing about
+    /// them is proven, so each counts as INDETERMINATE for the exit code and the
+    /// pre-write gate (decision: exit 3, nothing written unless `--allow-indeterminate`).
+    pub unjoined: Vec<UnjoinedFeature>,
+}
+
+/// A builder feature fused (or cut) into a part but never passed to `joint(...)`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UnjoinedFeature {
+    /// `ball` / `socket` / `pin` / `barrel`.
+    pub feature: &'static str,
+    /// The builder's label (`ball snap Ø10mm`).
+    pub label: String,
+    /// Its `W0723` warning (reported by `check`; the gate does not repeat it).
+    pub diagnostic: Diagnostic,
 }
 
 impl JointReport {
-    /// Whether the design has any joint to prove.
+    /// Whether the design has nothing to prove: no joint and no unjoined builder feature.
     pub fn is_empty(&self) -> bool {
-        self.rows.is_empty()
+        self.rows.is_empty() && self.unjoined.is_empty()
     }
 
-    /// The joined status (`Pass` for no joints).
+    /// The joined status (`Pass` for no joints): an unjoined builder feature is
+    /// INDETERMINATE — its joint is not proven in this design.
     pub fn status(&self) -> Status {
-        self.rows
+        let s = self
+            .rows
             .iter()
-            .fold(Status::Pass, |s, r| worst(s, r.status()))
+            .fold(Status::Pass, |s, r| worst(s, r.status()));
+        if self.unjoined.is_empty() {
+            s
+        } else {
+            worst(s, Status::Indeterminate)
+        }
+    }
+
+    /// One verdict line per unjoined builder feature (the gate's and the table's).
+    pub fn unjoined_lines(&self) -> Vec<String> {
+        self.unjoined
+            .iter()
+            .map(|u| {
+                format!(
+                    "unjoined `{}` of a {}: INDETERMINATE — built into a part but never joined \
+                     with `joint(...)`: the joint is not proven in this design [W0723]",
+                    u.feature, u.label
+                )
+            })
+            .collect()
     }
 
     /// `(passed, failed, indeterminate)` joint counts.
@@ -5237,10 +5312,13 @@ impl JointReport {
     /// The per-joint proof table (deterministic text).
     pub fn render_table(&self) -> String {
         let mut t = String::new();
-        if self.rows.is_empty() {
+        if self.is_empty() {
             return t;
         }
         t.push_str("Joint proofs (worst-case tolerances):\n");
+        for line in self.unjoined_lines() {
+            t.push_str(&format!("  {line}\n"));
+        }
         for (i, r) in self.rows.iter().enumerate() {
             t.push_str(&format!(
                 "  joint #{i} {} `{}` ⟵ `{}` ({})\n",
@@ -5342,11 +5420,18 @@ pub fn report_with(
     backend: &mut impl crate::geom::GeometryBackend,
     options: KernelOptions,
 ) -> JointReport {
-    if design.joints.is_empty() || !design.connectors.iter().any(|c| c.kind.joint().is_some()) {
+    if design.joints.is_empty() {
         return JointReport::default();
     }
-    let t_all = std::time::Instant::now();
     let graph = crate::assembly::build_graph(design);
+    let unjoined = unjoined_report(design, &graph);
+    if !design.connectors.iter().any(|c| c.kind.joint().is_some()) {
+        return JointReport {
+            rows: Vec::new(),
+            unjoined,
+        };
+    }
+    let t_all = std::time::Instant::now();
     let solved = crate::assembly::solve(design, &graph);
     let analytic: Vec<(JointSite, AnalyticProof)> = joint_sites(design, &graph)
         .into_iter()
@@ -5381,7 +5466,7 @@ pub fn report_with(
             assembly: None,
         });
     }
-    JointReport { rows }
+    JointReport { rows, unjoined }
 }
 
 /// The CERTIFIED INTERFERENCE region of a snap joint (OV3), in WORLD coordinates for
@@ -5951,6 +6036,21 @@ mod tests {
             codes(&r).contains(&"W0723".to_string()),
             "{:?}",
             r.diagnostics
+        );
+        // Decision (re-review): an unjoined feature's joint is NOT PROVEN in this design —
+        // INDETERMINATE for the exit code and the pre-write gate (no kernel needed).
+        let d = r.design.expect("design");
+        let rep = report(&d, &mut crate::geom::StubBackend::new());
+        assert!(rep.rows.is_empty());
+        assert!(!rep.is_empty());
+        assert_eq!(rep.unjoined.len(), 1, "{rep:?}");
+        assert_eq!(rep.unjoined[0].feature, "socket");
+        assert_eq!(rep.status(), Status::Indeterminate);
+        assert!(
+            rep.render_table()
+                .contains("unjoined `socket` of a ball keyed Ø10mm: INDETERMINATE"),
+            "{}",
+            rep.render_table()
         );
         // A ball placed in its socket (glued parts put the two centres together) but
         // never joined: a clear mating pair.

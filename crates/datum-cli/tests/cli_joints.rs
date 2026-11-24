@@ -297,3 +297,62 @@ fn a_joint_that_cannot_be_put_together_never_reads_pass() {
     assert!(stdout.contains("assembly      FAIL"), "{stdout}");
     assert!(!stdout.contains("UNCONDITIONAL"), "{stdout}");
 }
+
+#[test]
+fn an_unjoined_joint_feature_is_indeterminate_and_writes_nothing() {
+    // Decision (re-review): a chain link that emits ONE link — its socket and ball
+    // built in, never joined — used to write with exit 0. Its joint is not proven in
+    // this design: W0723 stays a warning but blocks like an INDETERMINATE proof.
+    let dir = tmp("onelink");
+    let src = write(
+        &dir,
+        "link.datum",
+        "fn main() {
+            process fdm;
+            let j = ball_joint(10mm, 20deg, 360deg, snap, pla);
+            let sock = move(j.socket, 10mm, 0mm, 4mm + j.receiver_bottom);
+            let ball = move(j.ball, 30mm, 0mm, 4mm);
+            let link = fuse(move(box(40mm, 12mm, 4mm), 0mm, -6mm, 0mm), sock, ball);
+            link.material = pla;
+            emit link;
+        }",
+    );
+    let (code, _, stderr) = run(&["check", &src], &[]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stderr.contains("W0723"), "{stderr}");
+    let out = dir.join("link.stl");
+    let (code, stdout, stderr) = run(&["build", &src, "-o", out.to_str().unwrap()], &[]);
+    assert_eq!(code, Some(3), "{stdout}\n{stderr}");
+    assert!(stderr.contains("W0723"), "{stderr}");
+    assert!(
+        stdout.contains("unjoined `socket` of a ball snap Ø10mm: INDETERMINATE"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("the joint is not proven in this design"),
+        "{stdout}"
+    );
+    assert!(
+        !out.exists(),
+        "an unproven joint feature must not be written"
+    );
+    let parts = dir.join("parts");
+    let (code, _, _) = run(&["export", &src, "-o", parts.to_str().unwrap()], &[]);
+    assert_eq!(code, Some(3));
+    assert!(!parts.join("link.stl").exists());
+    let (code, _, _) = run(&["verify", &src], &[]);
+    assert_eq!(code, Some(3));
+    // Allowed to write, still exit 3.
+    let (code, _, stderr) = run(
+        &[
+            "build",
+            &src,
+            "-o",
+            out.to_str().unwrap(),
+            "--allow-indeterminate",
+        ],
+        &[],
+    );
+    assert_eq!(code, Some(3), "{stderr}");
+    assert!(out.exists());
+}

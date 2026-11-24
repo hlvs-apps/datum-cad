@@ -1690,7 +1690,9 @@ is retained alike at every tilt; prying the neck past the stop is a force case t
 not claim). The proof table prints the stop (`reach`) and, for snap joints, the PROVEN pull-out
 force next to the required hold — marked "(default, not derived from loads)" when `hold` was
 not given; a snap joint pulled apart along gravity on the default hold is `W0722`. A builder
-feature fused into a part but never joined is `W0723` (`E0738` when both mating features are).
+feature fused into a part but never joined is `W0723` (`E0738` when both mating features are):
+its joint is not proven in this design, so for the exit code and the pre-write gate it counts as
+INDETERMINATE (exit `3`, nothing written unless `--allow-indeterminate`).
 
 The analytic proofs run in `datum check`; the kernel ones before any file is written. A keyed
 joint that passes is still **CONDITIONAL** (`W0720`): it names the escape pose and how far it
