@@ -4265,6 +4265,70 @@ std::size_t OcctCtx::sweep_point_path(std::size_t h, rust::Slice<const double> p
   }
 }
 
+rust::Vec<double> OcctCtx::sample_point_path_spine(rust::Slice<const double> path_pts,
+                                                   bool closed,
+                                                   rust::Slice<const double> params) const {
+  try {
+    if ((path_pts.size() % 3) != 0) {
+      throw std::runtime_error("malformed point buffer");
+    }
+    const std::size_t n = path_pts.size() / 3;
+    if (n < (closed ? 3u : 2u)) {
+      throw std::runtime_error(closed ? "a closed path needs at least 3 points"
+                                      : "an open path needs at least 2 points");
+    }
+    std::vector<gp_Pnt> pts(n);
+    for (std::size_t i = 0; i < n; ++i) {
+      const double x = path_pts[3 * i], y = path_pts[3 * i + 1], z = path_pts[3 * i + 2];
+      if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) {
+        throw std::runtime_error("point " + std::to_string(i) + " is not finite");
+      }
+      pts[i] = gp_Pnt(x, y, z);
+    }
+    // The SAME chord-length parameters and interpolant as sweep_point_path.
+    std::vector<double> knots;
+    knots.push_back(0.0);
+    for (std::size_t i = 1; i < n + (closed ? 1u : 0u); ++i) {
+      const double d = pts[i - 1].Distance(pts[i % n]);
+      if (d < PP_MIN_SPACING) {
+        throw std::runtime_error("points " + std::to_string(i - 1) + " and " +
+                                 std::to_string(i % n) + " coincide");
+      }
+      knots.push_back(knots.back() + d);
+    }
+    Handle(Geom_BSplineCurve) curve = interpolate_through(pts, knots, closed);
+    if (curve.IsNull()) {
+      throw std::runtime_error("could not fit a smooth spine through the points");
+    }
+    const double u0 = curve->FirstParameter();
+    const double u1 = curve->LastParameter();
+    if (std::fabs(u0 - knots.front()) > 1e-9 ||
+        std::fabs(u1 - knots.back()) > 1e-9 * std::max(1.0, knots.back())) {
+      throw std::runtime_error("the fitted spine is not on the chord-length parameters");
+    }
+    rust::Vec<double> out;
+    out.reserve(params.size() * 6);
+    for (const double u : params) {
+      if (!std::isfinite(u) || u < u0 - 1e-9 || u > u1 + 1e-9) {
+        throw std::runtime_error("a parameter lies outside the spine's range");
+      }
+      gp_Pnt p;
+      gp_Vec d1;
+      curve->D1(std::min(std::max(u, u0), u1), p, d1);
+      for (const double v : {p.X(), p.Y(), p.Z(), d1.X(), d1.Y(), d1.Z()}) {
+        out.push_back(v);
+      }
+    }
+    return out;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT sample_point_path_spine: ") + e.GetMessageString());
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("sample_point_path_spine: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT sample_point_path_spine: unknown C++ exception");
+  }
+}
+
 std::size_t OcctCtx::loft(rust::Slice<const std::size_t> sections) {
   try {
     // A loft needs >= 2 sections to blend. The lowerer already rejects a <2-section

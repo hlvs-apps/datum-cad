@@ -908,3 +908,17 @@ fn the_motion_check_is_deterministic() {
     let route2 = Route::from_point_path(&rounded_square(150.0, 6.0).spec).unwrap();
     assert_eq!(route, route2);
 }
+
+#[test]
+fn the_stub_backend_cannot_sample_a_spine() {
+    use datum_core::geom::GeometryBackend;
+    let mut stub = datum_core::geom::StubBackend::new();
+    let err = stub
+        .sample_point_path_spine(&circle_spec(8, 10.0), &[0.0])
+        .unwrap_err();
+    assert!(
+        err.message.contains("sample_point_path_spine"),
+        "{}",
+        err.message
+    );
+}
