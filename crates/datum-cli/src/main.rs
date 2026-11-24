@@ -113,6 +113,11 @@ enum Command {
         /// obligations exits 3 ("FEM obligations not run").
         #[arg(long)]
         fem: bool,
+
+        /// Write the file even when a retained joint's proof is INDETERMINATE (e.g. no
+        /// kernel to cross-check it). A FAILING proof still writes nothing (exit 1).
+        #[arg(long)]
+        allow_indeterminate: bool,
     },
 
     /// Export EVERY part as its own STL (for printing) + STEP (the B-rep solid).
@@ -150,6 +155,11 @@ enum Command {
         /// Also run the FEM obligations, as for `build --fem`.
         #[arg(long)]
         fem: bool,
+
+        /// Write the file even when a retained joint's proof is INDETERMINATE (e.g. no
+        /// kernel to cross-check it). A FAILING proof still writes nothing (exit 1).
+        #[arg(long)]
+        allow_indeterminate: bool,
     },
 
     /// Compile and discharge obligations against built geometry (no export).
@@ -217,6 +227,11 @@ enum Command {
         /// Write the assembled multi-body STEP here (`.step` / `.stp`).
         #[arg(short, long)]
         output: Option<PathBuf>,
+
+        /// Write the file even when a retained joint's proof is INDETERMINATE (e.g. no
+        /// kernel to cross-check it). A FAILING proof still writes nothing (exit 1).
+        #[arg(long)]
+        allow_indeterminate: bool,
     },
 
     /// Choose a design PARAM or a MATERIAL from declared constraints (Milestone 5).
@@ -389,6 +404,21 @@ enum Command {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    if let Command::Build {
+        allow_indeterminate: true,
+        ..
+    }
+    | Command::Export {
+        allow_indeterminate: true,
+        ..
+    }
+    | Command::Assembly {
+        allow_indeterminate: true,
+        ..
+    } = &cli.command
+    {
+        ALLOW_INDETERMINATE.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     match cli.command {
         Command::Check { file, target: _ } => run_compile(&file),
         Command::Build {
@@ -398,6 +428,7 @@ fn main() -> ExitCode {
             target: _,
             no_check_obligations,
             fem,
+            allow_indeterminate: _,
         } => run_build(
             &file,
             output.as_deref(),
@@ -417,8 +448,9 @@ fn main() -> ExitCode {
             deflection,
             no_check_obligations,
             fem,
+            ..
         } => run_export(&file, &output, deflection, !no_check_obligations, fem),
-        Command::Assembly { file, output } => run_assembly(&file, output.as_deref()),
+        Command::Assembly { file, output, .. } => run_assembly(&file, output.as_deref()),
         Command::Optimize {
             file,
             var,
@@ -1203,8 +1235,89 @@ fn select_export_target(
 /// this hook; `draw` / `robot-plan` / `configure` write drawings, plans and source, not
 /// printable geometry, and are deliberately not routed through it.)
 fn pre_write_gate(design: &datum_core::ir::Design, source: &SourceMap) -> Result<(), ExitCode> {
-    let _ = (design, source);
-    Ok(())
+    if design.joints.is_empty() {
+        return Ok(());
+    }
+    let report = joint_report(design);
+    joint_gate(&report, source, false)
+}
+
+/// `--allow-indeterminate` on `build` / `export` / `assembly` (set once in `main`).
+static ALLOW_INDETERMINATE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Every retained joint's proofs (analytic + kernel) against the best available
+/// backend: OCCT under the `occt` feature, else the stub (kernel proofs INDETERMINATE —
+/// never a silent pass).
+///
+/// `DATUM_JOINT_KERNEL=off` forces the stub for the kernel half (a diagnostic knob: the
+/// kernel proofs then read INDETERMINATE — exit 3 before a write — never a pass).
+fn joint_report(design: &datum_core::ir::Design) -> datum_core::joint::JointReport {
+    if std::env::var("DATUM_JOINT_KERNEL").is_ok_and(|v| v == "off") {
+        let mut backend = datum_core::geom::StubBackend::new();
+        return datum_core::joint::report(design, &mut backend);
+    }
+    #[cfg(feature = "occt")]
+    let mut backend = datum_occt::OcctBackend::new();
+    #[cfg(not(feature = "occt"))]
+    let mut backend = datum_core::geom::StubBackend::new();
+    datum_core::joint::report(design, &mut backend)
+}
+
+/// D13 enforcement of a computed joint report: render the kernel diagnostics (the
+/// analytic ones were reported by the compile), print one verdict line per joint
+/// (unless `table_printed`), and decide: any FAIL → exit 1; any INDETERMINATE → exit 3
+/// unless `--allow-indeterminate`; else admit the write.
+fn joint_gate(
+    report: &datum_core::joint::JointReport,
+    source: &SourceMap,
+    table_printed: bool,
+) -> Result<(), ExitCode> {
+    use datum_core::discharge::Status;
+    if report.is_empty() {
+        return Ok(());
+    }
+    let diags = report.kernel_diagnostics();
+    if !diags.is_empty() {
+        eprint!("{}", render_all_mapped(&diags, source));
+    }
+    if !table_printed {
+        for (i, r) in report.rows.iter().enumerate() {
+            println!(
+                "joint #{i} {} `{}` ⟵ `{}`: {}",
+                r.label,
+                r.site.names.0,
+                r.site.names.1,
+                r.status().tag()
+            );
+        }
+    }
+    match report.status() {
+        Status::Pass => Ok(()),
+        Status::Fail => {
+            eprintln!(
+                "error: a retained joint failed its proofs — nothing was written (fix the joint, \
+                 see the errors above)"
+            );
+            Err(ExitCode::FAILURE)
+        }
+        Status::Indeterminate => {
+            if ALLOW_INDETERMINATE.load(std::sync::atomic::Ordering::Relaxed) {
+                eprintln!(
+                    "warning: a retained joint's proof is INDETERMINATE; writing anyway \
+                     (--allow-indeterminate)"
+                );
+                Ok(())
+            } else {
+                eprintln!(
+                    "error: a retained joint's proof could not be decided (indeterminate) — \
+                     nothing was written; exit {EXIT_INDETERMINATE} (pass --allow-indeterminate \
+                     to write anyway)"
+                );
+                Err(ExitCode::from(EXIT_INDETERMINATE))
+            }
+        }
+    }
 }
 
 /// `--deflection` for `export`: a positive, finite mesh deflection in mm (a usage error
@@ -1391,7 +1504,33 @@ fn run_verify(file: &Path, fem: bool) -> ExitCode {
     // A tilted gear chain still discharges (meshes are interference-free), so warn
     // about the off-axis layout here rather than let `verify` pass it silently.
     emit_layout_warnings(design, &source);
-    discharge_obligations(design, &source, true, fem)
+    // D13: `verify` writes nothing, so it runs the retained-joint proofs directly.
+    let joints = joint_report(design);
+    let joint_verdict = if joints.is_empty() {
+        None
+    } else {
+        print!("{}", joints.render_table());
+        let diags = joints.kernel_diagnostics();
+        if !diags.is_empty() {
+            eprint!("{}", render_all_mapped(&diags, &source));
+        }
+        Some(joints.status())
+    };
+    let discharged = discharge_obligations(design, &source, true, fem);
+    match joint_verdict {
+        Some(datum_core::discharge::Status::Fail) => {
+            eprintln!("error: a retained joint failed its proofs");
+            ExitCode::FAILURE
+        }
+        Some(datum_core::discharge::Status::Indeterminate) if discharged == ExitCode::SUCCESS => {
+            eprintln!(
+                "error: a retained joint's proof could not be decided (indeterminate) — exit \
+                 {EXIT_INDETERMINATE}"
+            );
+            ExitCode::from(EXIT_INDETERMINATE)
+        }
+        _ => discharged,
+    }
 }
 
 /// `datum simulate <PATH> [-o DIR]`: compile, then run every FEM load case and discharge
@@ -1669,6 +1808,12 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
     // hoped" gate: a kernel offset/copy-fusion quirk or a mis-seated insert is caught
     // here. (The insert is a CARVING REFERENCE, not an assembled part, so it is correctly
     // absent from the loose-parts / insertion-order checks above.)
+    // (W5) RETAINED JOINTS: every joint's analytic + kernel proofs, as a table.
+    let joints = joint_report(design);
+    if !joints.is_empty() {
+        print!("{}", joints.render_table());
+    }
+
     let channels = channel_report(design);
     if !channels.channels.is_empty() {
         for c in &channels.channels {
@@ -1686,8 +1831,9 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
     // failed (it is a faithful picture of the solve); a refusal (unplaced member,
     // unplaceable fastener, writer failure) is its own hard error.
     if let Some(out) = output {
-        // D13: the shared pre-write gate runs BEFORE the assembled STEP is written.
-        if let Err(code) = pre_write_gate(design, &source) {
+        // D13: the shared pre-write gate runs BEFORE the assembled STEP is written
+        // (the joint proofs were just computed for the table — the same verdict).
+        if let Err(code) = joint_gate(&joints, &source, true) {
             return code;
         }
         let top = result
@@ -1719,8 +1865,17 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
     // `OK:` line and exit 0 — we never print "all clear" while a result is unmeasured
     // (that would be self-contradictory and could green-light CI on an un-checked
     // collision/order/channel).
+    if output.is_none() && !joints.is_empty() {
+        let diags = joints.kernel_diagnostics();
+        if !diags.is_empty() {
+            eprint!("{}", render_all_mapped(&diags, &source));
+        }
+    }
     if loose.has_definite_loose() {
         eprintln!("error: the assembly has loose (under-constrained) part(s)");
+        ExitCode::FAILURE
+    } else if joints.status() == datum_core::discharge::Status::Fail {
+        eprintln!("error: a retained joint failed its proofs");
         ExitCode::FAILURE
     } else if collision.has_collision() {
         eprintln!("error: the assembly has colliding part(s)");
@@ -1742,7 +1897,8 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
             || access.indeterminate() > 0
             || order.is_indeterminate()
             || channels.indeterminate() > 0
-            || loose.has_pending();
+            || loose.has_pending()
+            || joints.status() == datum_core::discharge::Status::Indeterminate;
         if indeterminate {
             if loose.has_pending() {
                 eprintln!(
@@ -1767,6 +1923,9 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
                 eprintln!(
                     "warning: the insertion order could not be confidently decided (indeterminate)"
                 );
+            }
+            if joints.status() == datum_core::discharge::Status::Indeterminate {
+                eprintln!("warning: a retained joint's proof could not be decided (indeterminate)");
             }
             if channels.indeterminate() > 0 {
                 eprintln!(
