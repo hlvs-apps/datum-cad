@@ -115,6 +115,24 @@ pub struct NonConvergence {
     pub location: Vec3,
 }
 
+impl NonConvergence {
+    /// `true` when the stress grew under refinement (max von Mises or max
+    /// deflection increased, or the safety factor dropped): the signature of
+    /// a stress singularity or an unresolved concentration — report
+    /// "add a fillet / spread the load" at [`NonConvergence::location`].
+    ///
+    /// `false` when it shrank: the coarse mesh was too coarse (typically
+    /// for the print shell, see [`crate::PrintModel::resolving_mesh_size`]);
+    /// the hint is "use a smaller mesh size". Either way the analysis is
+    /// INDETERMINATE.
+    pub fn grows(&self) -> bool {
+        match self.quantity {
+            Quantity::MaxVonMises | Quantity::MaxDeflection => self.refined > self.coarse,
+            Quantity::SafetyFactor => self.refined < self.coarse,
+        }
+    }
+}
+
 /// Outcome of the convergence gate.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Convergence {

@@ -4,8 +4,8 @@
 //! Cells are `QUADRATIC_TETRA` (VTK type 24; same node order as CalculiX
 //! C3D10). Point arrays: `displacement` (mm, vector), `von_mises` (MPa),
 //! `layer_normal_stress` (MPa), `safety_factor` (capped at 1e9 for display),
-//! `excluded` (1 inside the fixture exclusion zone). Cell array: `zone`
-//! (0 shell, 1 infill).
+//! `excluded` (1 inside the fixture exclusion zone). Cell arrays: `zone`
+//! (0 shell, 1 infill) and `shell_fraction` (0..=1).
 
 use std::path::Path;
 
@@ -59,6 +59,11 @@ pub fn write_vtu(solution: &Solution, path: &Path) -> Result<(), FemError> {
         .collect();
     let excluded: Vec<u8> = f.excluded.iter().map(|&x| u8::from(x)).collect();
     let zone: Vec<u8> = f.zones.iter().map(|z| z.index() as u8).collect();
+    let shell_fraction: Vec<f64> = f
+        .shell_level
+        .iter()
+        .map(|&k| crate::material::level_fraction(k))
+        .collect();
     let vtk = Vtk {
         version: Version::new_xml(1, 0),
         title: String::from("datum-fem"),
@@ -81,7 +86,10 @@ pub fn write_vtu(solution: &Solution, path: &Path) -> Result<(), FemError> {
                     Attribute::scalars("safety_factor", 1).with_data(sf),
                     Attribute::scalars("excluded", 1).with_data(excluded),
                 ],
-                cell: vec![Attribute::scalars("zone", 1).with_data(zone)],
+                cell: vec![
+                    Attribute::scalars("zone", 1).with_data(zone),
+                    Attribute::scalars("shell_fraction", 1).with_data(shell_fraction),
+                ],
             },
         }),
     };

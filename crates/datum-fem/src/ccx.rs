@@ -1,11 +1,11 @@
-//! CalculiX: `.inp` writer (C3D10, `*STATIC`, one element set per zone),
+//! CalculiX: `.inp` writer (C3D10, `*STATIC`, one element set + material per
+//! shell-fraction level),
 //! the bounded `ccx` run (one thread), and the `.dat` result parser.
 //!
 //! Results are read from the `.dat` file: nodal displacements (`*NODE
 //! PRINT U`) and the six stress components at each of the four integration
 //! points of every element (`*EL PRINT S`). Integration-point stresses are
-//! extrapolated per element in [`crate::solve`], so no stress is averaged
-//! across the shell/infill interface by the solver.
+//! extrapolated per element in [`crate::solve`].
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -15,7 +15,7 @@ use std::time::Duration;
 use crate::case::ResolvedCase;
 use crate::error::{FemError, Stage};
 use crate::geom::Vec3;
-use crate::material::{Material, PrintModel, Zone};
+use crate::material::{level_fraction, Material, PrintModel, SHELL_SAMPLES};
 use crate::mesh::TetMesh;
 use crate::process::run_bounded;
 use crate::tools::Toolchain;
@@ -46,7 +46,7 @@ pub(crate) fn ccx_real(v: f64) -> String {
 /// Write the CalculiX input deck.
 pub(crate) fn write_inp(
     mesh: &TetMesh,
-    zones: &[Zone],
+    levels: &[u8],
     case: &ResolvedCase,
     material: &Material,
     print: &PrintModel,
@@ -77,48 +77,42 @@ pub(crate) fn write_inp(
         num(&mut s, p[2]);
         s.push('\n');
     }
-    let mut used = [false; 2];
-    for zone in Zone::ALL {
-        let ids: Vec<usize> = (0..mesh.elements.len())
-            .filter(|&e| zones[e] == zone)
-            .collect();
+    // One element set (and material) per shell-fraction level k/64 in use.
+    let mut by_level: Vec<Vec<usize>> = vec![Vec::new(); SHELL_SAMPLES + 1];
+    for (e, &k) in levels.iter().enumerate() {
+        by_level[k as usize].push(e);
+    }
+    let mut names = Vec::new();
+    for (k, ids) in by_level.iter().enumerate() {
         if ids.is_empty() {
             continue;
         }
-        used[zone.index()] = true;
-        let _ = writeln!(s, "*ELEMENT, TYPE=C3D10, ELSET={}", set_name(zone));
-        for e in ids {
+        let _ = writeln!(s, "*ELEMENT, TYPE=C3D10, ELSET=F{k}");
+        for &e in ids {
             let _ = write!(s, "{}", e + 1);
             for &n in &mesh.elements[e] {
                 let _ = write!(s, ", {}", n + 1);
             }
             s.push('\n');
         }
+        names.push(format!("F{k}"));
     }
     s.push_str("*ELSET, ELSET=EALL\n");
-    let names: Vec<&str> = Zone::ALL
-        .iter()
-        .filter(|z| used[z.index()])
-        .map(|&z| set_name(z))
-        .collect();
-    let _ = writeln!(s, "{}", names.join(", "));
-    let ratio = print.infill_ratio();
-    for zone in Zone::ALL.iter().copied().filter(|z| used[z.index()]) {
-        let e = match zone {
-            Zone::Shell => material.youngs_modulus,
-            Zone::Infill => material.youngs_modulus * ratio,
-        };
-        let _ = writeln!(s, "*MATERIAL, NAME=M{}", set_name(zone));
+    for chunk in names.chunks(8) {
+        let _ = writeln!(s, "{}", chunk.join(", "));
+    }
+    for (k, ids) in by_level.iter().enumerate() {
+        if ids.is_empty() {
+            continue;
+        }
+        let e = material.youngs_modulus * print.stiffness_ratio(level_fraction(k as u8));
+        let _ = writeln!(s, "*MATERIAL, NAME=MF{k}");
         s.push_str("*ELASTIC\n");
         num(&mut s, e);
         s.push_str(", ");
         num(&mut s, material.poisson_ratio);
         s.push('\n');
-        let _ = writeln!(
-            s,
-            "*SOLID SECTION, ELSET={0}, MATERIAL=M{0}",
-            set_name(zone)
-        );
+        let _ = writeln!(s, "*SOLID SECTION, ELSET=F{k}, MATERIAL=MF{k}");
     }
     s.push_str("*NSET, NSET=NFIXED\n");
     let fixed: Vec<usize> = (0..case.fixed.len()).filter(|&n| case.fixed[n]).collect();
@@ -142,13 +136,6 @@ pub(crate) fn write_inp(
     }
     s.push_str("*NODE PRINT, NSET=NALL\nU\n*EL PRINT, ELSET=EALL\nS\n*END STEP\n");
     s
-}
-
-fn set_name(zone: Zone) -> &'static str {
-    match zone {
-        Zone::Shell => "SHELL",
-        Zone::Infill => "INFILL",
-    }
 }
 
 /// Run `ccx -i job` in `work_dir` (the deck must already be `job.inp`).

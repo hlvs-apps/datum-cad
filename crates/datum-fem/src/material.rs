@@ -4,26 +4,43 @@
 //!
 //! Two zones per part:
 //!
-//! * **Shell** — elements whose centroid lies within the shell depth
-//!   (`perimeters × line_width`) of the part boundary: solid material.
-//! * **Infill** — all other elements: an isotropic smeared material with
-//!   Young's modulus `E · infill^k`.
+//! * **Shell** — material within the shell depth (`perimeters × line_width`)
+//!   of the part boundary: solid printed material, Young's modulus `E`.
+//! * **Infill** — everything deeper: an isotropic smeared material with
+//!   `E · infill^k` ([`PrintModel::infill_ratio`]).
 //!
-//! Strength checks (see [`crate::Solution::safety_factor`]):
+//! ## Per element: shell volume fraction
 //!
-//! * in-plane: von Mises stress against the XY tensile strength;
-//! * layer-normal: the normal stress along the build axis (tension only)
+//! Each tetrahedron gets the shell volume fraction `φ` it contains, measured
+//! by sampling the centroids of its 64 equal-volume sub-tetrahedra (two
+//! levels of red refinement) against the distance to the boundary, and the
+//! Voigt (parallel) mix `E_e = E · (φ + (1 − φ) · infill^k)`
+//! ([`PrintModel::stiffness_ratio`]). Where the mesh resolves the shell this
+//! is exactly the two-zone model (φ is 0 or 1); where elements are coarser
+//! than the shell depth it keeps the shell's stiffness in the boundary
+//! element layer instead of dropping or inflating it.
+//!
+//! Why not "element centroid within the shell depth → solid": on a mesh
+//! coarser than the shell depth (0.9 mm for two 0.45 mm perimeters) only a
+//! few scattered boundary elements qualify, so the part's stiffness and peak
+//! stresses swing by 30–60 % between `h` and `0.6·h` and the convergence
+//! gate reports every infill < 100 % analysis as NON-CONVERGED (measured with
+//! gmsh 4.12.1 / ccx 2.21 while building this crate). The volume fraction
+//! converges to the same two-zone model under refinement.
+//!
+//! ## Strength: strain equivalence
+//!
+//! The material (wall / strand) stress of an element is its smeared stress
+//! scaled back to solid: `σ* = σ · E / E_e` (= `E · ε`; in a pure-shell
+//! element `σ* = σ`). The infill fails when its smeared strain reaches the
+//! solid's failure strain, so one criterion holds for both zones:
+//!
+//! * in-plane: von Mises of `σ*` against the XY tensile strength;
+//! * layer-normal: the tensile normal component of `σ*` along the build axis
 //!   against the reduced Z tensile strength.
 //!
-//! In the infill zone both strengths are scaled by the same `infill^k` as the
-//! stiffness. That is a strain-equivalence assumption: the smeared infill
-//! fails when its smeared strain reaches the solid's failure strain
-//! `σ_f / E` (its strands carry the solid stress at that strain).
-//!
-//! Caveat: the zone split is decided per element, so it is only as fine as
-//! the mesh. With a mesh size much larger than the shell depth, the boundary
-//! element layer stands in for the shell; [`crate::Solution`] reports the
-//! shell / infill element counts so callers can see it.
+//! The reported stresses ([`crate::Solution::max_von_mises`],
+//! [`crate::Solution::max_layer_normal`]) are these material stresses.
 
 use crate::error::FemError;
 use crate::geom::{norm, Vec3};
@@ -32,15 +49,19 @@ use crate::geom::{norm, Vec3};
 ///
 /// `2.0` is the Gibson–Ashby bending-dominated cellular-solid scaling
 /// (`E*/E_s ≈ (ρ*/ρ_s)²`, L. J. Gibson & M. F. Ashby, *Cellular Solids*,
-/// 2nd ed., Cambridge University Press 1997, §5.3). Stretch-dominated infill
-/// patterns (grid, triangles, gyroid under in-plane load) are closer to
-/// `k ≈ 1`; `2.0` is the conservative (more compliant) choice.
+/// 2nd ed., Cambridge University Press 1997, ch. 5). Stretch-dominated infill
+/// patterns (grid, triangles under in-plane load) are closer to `k ≈ 1`;
+/// `2.0` is the conservative (more compliant) choice.
 pub const DEFAULT_INFILL_STIFFNESS_EXPONENT: f64 = 2.0;
 
 /// Smallest infill stiffness ratio used (stands in for an empty, 0 %
 /// infill interior so the stiffness matrix stays non-singular; the shell
 /// then carries the load).
 pub const MIN_INFILL_STIFFNESS_RATIO: f64 = 1e-6;
+
+/// Number of sub-tetrahedron samples per element for the shell volume
+/// fraction; fractions are multiples of `1 / SHELL_SAMPLES`.
+pub const SHELL_SAMPLES: usize = 64;
 
 /// Isotropic linear-elastic bulk material with directional strength (MPa).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -93,36 +114,117 @@ impl PrintModel {
         self.perimeters as f64 * self.line_width
     }
 
-    /// Stiffness (and strength) ratio of the infill zone, `max(infill^k, 1e-6)`.
+    /// Stiffness ratio of the infill zone, `max(infill^k, 1e-6)`.
     pub fn infill_ratio(&self) -> f64 {
         self.infill
             .powf(self.infill_exponent)
             .max(MIN_INFILL_STIFFNESS_RATIO)
     }
+
+    /// Mesh-size guidance for parts with infill < 1: `1.2 × shell_depth`.
+    ///
+    /// The volume-fraction model converges from above (coarse meshes smear
+    /// the shell inward: more deflection, more stress — the conservative
+    /// side). Measured with gmsh 4.12.1 / ccx 2.21: a 12 mm box beam with a
+    /// 1.5 mm shell changed 0.3 % in peak stress between h = 1.2·d and
+    /// 0.72·d; a 10 mm beam with a 0.9 mm shell still changed 23 % between
+    /// h = 1.67·d and 1.0·d. Coarser meshes make the convergence gate report
+    /// NON-CONVERGED with a *shrinking* stress ([`crate::NonConvergence::grows`]
+    /// is `false`): refine rather than fillet.
+    pub fn resolving_mesh_size(&self) -> f64 {
+        1.2 * self.shell_depth()
+    }
+
+    /// Stiffness ratio `E_e / E` of an element with shell volume fraction
+    /// `phi` (Voigt mix): `phi + (1 − phi) · infill_ratio`.
+    pub fn stiffness_ratio(&self, phi: f64) -> f64 {
+        phi + (1.0 - phi) * self.infill_ratio()
+    }
 }
 
-/// The material zone of an element.
+/// The material zone label of an element (for reports and VTU): shell when
+/// at least half its volume is within the shell depth.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
 pub enum Zone {
-    /// Within the shell depth of the boundary: solid material.
+    /// Shell volume fraction ≥ 1/2: mostly solid walls.
     Shell,
-    /// Interior: smeared infill material.
+    /// Shell volume fraction < 1/2: mostly infill.
     Infill,
 }
 
 impl Zone {
-    /// Both zones, in element-set order.
-    pub const ALL: [Zone; 2] = [Zone::Shell, Zone::Infill];
-
-    /// Index used in per-zone arrays and the VTU `zone` cell array (0 shell, 1 infill).
+    /// Index used in the VTU `zone` cell array (0 shell, 1 infill).
     pub fn index(self) -> usize {
         match self {
             Zone::Shell => 0,
             Zone::Infill => 1,
         }
     }
+
+    /// The label of a shell-fraction level `k / SHELL_SAMPLES`.
+    pub fn of_level(k: u8) -> Zone {
+        if 2 * k as usize >= SHELL_SAMPLES {
+            Zone::Shell
+        } else {
+            Zone::Infill
+        }
+    }
+}
+
+/// The shell fraction of level `k` (`k / SHELL_SAMPLES`).
+pub fn level_fraction(k: u8) -> f64 {
+    k as f64 / SHELL_SAMPLES as f64
+}
+
+/// Barycentric centroids of the 64 equal-volume sub-tetrahedra of two levels
+/// of red refinement of the reference tetrahedron (deterministic order).
+pub(crate) fn sub_tet_centroids() -> Vec<[f64; 4]> {
+    type Tet = [[f64; 4]; 4];
+    fn mid(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+        [
+            (a[0] + b[0]) / 2.0,
+            (a[1] + b[1]) / 2.0,
+            (a[2] + b[2]) / 2.0,
+            (a[3] + b[3]) / 2.0,
+        ]
+    }
+    fn split(t: &Tet) -> [Tet; 8] {
+        let [v0, v1, v2, v3] = *t;
+        let (m01, m02, m03) = (mid(v0, v1), mid(v0, v2), mid(v0, v3));
+        let (m12, m13, m23) = (mid(v1, v2), mid(v1, v3), mid(v2, v3));
+        [
+            [v0, m01, m02, m03],
+            [v1, m01, m12, m13],
+            [v2, m02, m12, m23],
+            [v3, m03, m13, m23],
+            // Inner octahedron split along the m02–m13 diagonal.
+            [m02, m13, m01, m12],
+            [m02, m13, m12, m23],
+            [m02, m13, m23, m03],
+            [m02, m13, m03, m01],
+        ]
+    }
+    let root: Tet = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
+    let mut out = Vec::with_capacity(SHELL_SAMPLES);
+    for child in split(&root) {
+        for grand in split(&child) {
+            let mut c = [0.0; 4];
+            for v in grand {
+                for k in 0..4 {
+                    c[k] += v[k] / 4.0;
+                }
+            }
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// Validate material + print settings; returns the normalized build axis.
@@ -177,4 +279,45 @@ pub(crate) fn check(material: &Material, print: &PrintModel) -> Result<Vec3, Fem
         print.build_axis[1] / n,
         print.build_axis[2] / n,
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sub_tet_centroids_are_an_equal_volume_rule() {
+        let pts = sub_tet_centroids();
+        assert_eq!(pts.len(), SHELL_SAMPLES);
+        // Mean of the centroids = element centroid (equal volumes).
+        for k in 0..4 {
+            let mean: f64 = pts.iter().map(|p| p[k]).sum::<f64>() / pts.len() as f64;
+            assert!((mean - 0.25).abs() < 1e-12);
+        }
+        // Integrates linear and quadratic monomials exactly? Linear exactly:
+        // ∫L1 dV / V = 1/4 (checked above). Every point is interior.
+        for p in &pts {
+            assert!(p.iter().all(|&c| c > 0.0 && c < 1.0));
+            assert!((p.iter().sum::<f64>() - 1.0).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn stiffness_mix() {
+        let p = PrintModel {
+            infill: 0.2,
+            ..PrintModel::solid()
+        };
+        assert!((p.infill_ratio() - 0.04).abs() < 1e-15);
+        assert_eq!(p.stiffness_ratio(1.0), 1.0);
+        assert!((p.stiffness_ratio(0.0) - 0.04).abs() < 1e-15);
+        assert!((p.stiffness_ratio(0.5) - 0.52).abs() < 1e-15);
+        let hollow = PrintModel {
+            infill: 0.0,
+            ..PrintModel::solid()
+        };
+        assert_eq!(hollow.infill_ratio(), MIN_INFILL_STIFFNESS_RATIO);
+        assert_eq!(Zone::of_level(32), Zone::Shell);
+        assert_eq!(Zone::of_level(31), Zone::Infill);
+    }
 }

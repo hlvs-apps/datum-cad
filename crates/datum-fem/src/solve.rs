@@ -1,14 +1,18 @@
-//! One solve at one mesh size: mesh → zones → load resolution → `.inp` →
-//! ccx → stress recovery → extrema and safety factor.
+//! One solve at one mesh size: mesh → shell fractions → load resolution →
+//! `.inp` → ccx → stress recovery → extrema and safety factor.
 //!
 //! Stress recovery: CalculiX reports the stress tensor at the four
 //! integration points of each C3D10. Within an element the four values
 //! define a linear field exactly; it is extrapolated to the corners
 //! (`c_i = (f_i − b·Σf) / (a − b)` with the 4-point rule's barycentric
 //! coordinates `a = 0.5854…`, `b = 0.1382…`; mid-edge nodes take the edge
-//! mean) and then averaged per node **within one zone only**, so the stress
-//! jump at the shell/infill interface is never smeared. This recovers surface
-//! peaks (bending) that the interior integration points underestimate.
+//! mean). The nodal material stress is the stiffness-weighted mean of the
+//! sharing elements' material stresses `σ*_e = σ_e · E / E_e` (see
+//! [`crate::material`]), i.e. `Σ σ_e / Σ (E_e / E)`: at a shell/infill
+//! interface the load-carrying material dominates, so a coarse element
+//! mostly made of soft infill cannot inflate the wall stress.
+//! Extrapolation recovers surface peaks (bending) that the interior
+//! integration points underestimate.
 //!
 //! Fixture exclusion: an all-DOF clamp is an idealization with a stress
 //! singularity along its rim. Nodes within the exclusion distance of a
@@ -24,7 +28,10 @@ use crate::case::{resolve, FixtureReport, ForceReport, LoadCase};
 use crate::ccx::{parse_dat, run_ccx, write_inp};
 use crate::error::FemError;
 use crate::geom::{norm, TriangleIndex, Vec3};
-use crate::material::{check as check_material, Material, PrintModel, Zone};
+use crate::material::{
+    check as check_material, level_fraction, sub_tet_centroids, Material, PrintModel, Zone,
+    SHELL_SAMPLES,
+};
 use crate::mesh::{mesh_geometry, Geometry, MeshOptions, TetMesh};
 use crate::tools::Toolchain;
 
@@ -101,7 +108,7 @@ pub struct Extremum {
     pub value: f64,
     /// Where (undeformed node position), mm.
     pub location: Vec3,
-    /// Zone the value was evaluated in (`None` for deflection).
+    /// Zone label at that node (`None` for deflection).
     pub zone: Option<Zone>,
 }
 
@@ -123,13 +130,14 @@ pub struct SafetyFactor {
     pub value: f64,
     /// Where it occurs, mm.
     pub location: Vec3,
-    /// In which zone.
+    /// Zone label at that node (shell when the mean shell fraction of the
+    /// elements sharing it is ≥ 1/2).
     pub zone: Zone,
     /// Against which strength.
     pub direction: StressDirection,
     /// The stress used, MPa.
     pub stress: f64,
-    /// The (zone-scaled) strength used, MPa.
+    /// The strength used (XY or Z tensile strength), MPa.
     pub strength: f64,
 }
 
@@ -158,18 +166,20 @@ impl Timings {
 pub struct Field {
     /// The mesh (Tet10, CalculiX / VTK node order).
     pub mesh: TetMesh,
-    /// Zone per element.
+    /// Shell volume fraction per element, in `1 / SHELL_SAMPLES` steps
+    /// ([`crate::material::level_fraction`]).
+    pub shell_level: Vec<u8>,
+    /// Zone label per element ([`Zone::of_level`]).
     pub zones: Vec<Zone>,
     /// Displacement per node, mm.
     pub displacement: Vec<Vec3>,
-    /// Recovered stress per node `[sxx, syy, szz, sxy, sxz, syz]` (MPa) of
-    /// the zone with the highest von Mises stress at that node.
+    /// Recovered material stress per node `[sxx, syy, szz, sxy, sxz, syz]`, MPa.
     pub stress: Vec<[f64; 6]>,
-    /// von Mises stress per node, max over the zones meeting there, MPa.
+    /// von Mises of the material stress per node, MPa.
     pub von_mises: Vec<f64>,
-    /// Normal stress along the build axis per node, max over zones, MPa.
+    /// Material normal stress along the build axis per node, MPa.
     pub layer_normal: Vec<f64>,
-    /// Safety factor per node, min over zones and directions.
+    /// Safety factor per node, min over both directions.
     pub safety_factor: Vec<f64>,
     /// `true` for nodes inside the fixture exclusion zone.
     pub excluded: Vec<bool>,
@@ -184,20 +194,22 @@ pub struct Solution {
     pub nodes: usize,
     /// Tetrahedron count.
     pub elements: usize,
-    /// Elements in the shell zone.
+    /// Elements entirely within the shell depth (shell fraction 1).
     pub shell_elements: usize,
-    /// Elements in the infill zone.
+    /// Elements entirely deeper than the shell depth (shell fraction 0).
     pub infill_elements: usize,
+    /// Elements that straddle the shell depth (0 < shell fraction < 1).
+    pub mixed_elements: usize,
     /// The fixture exclusion distance used, mm.
     pub exclusion_distance: f64,
     /// Nodes left out of stress extrema (fixture exclusion zone).
     pub excluded_nodes: usize,
-    /// Maximum von Mises stress, MPa (outside the exclusion zone).
+    /// Maximum von Mises material stress, MPa (outside the exclusion zone).
     pub max_von_mises: Extremum,
-    /// Maximum normal stress along the build axis, MPa (outside the
-    /// exclusion zone). `value ≤ 0` means no layer-normal tension anywhere.
+    /// Maximum material normal stress along the build axis, MPa (outside
+    /// the exclusion zone). `value ≤ 0` means no layer-normal tension anywhere.
     pub max_layer_normal: Extremum,
-    /// Governing safety factor (min over zones and both directions).
+    /// Governing safety factor (min over nodes and both directions).
     pub safety_factor: SafetyFactor,
     /// Maximum displacement magnitude, mm (all nodes).
     pub max_deflection: Extremum,
@@ -226,20 +238,45 @@ pub(crate) fn normal_stress(s: &[f64; 6], n: Vec3) -> f64 {
         + 2.0 * (xy * n[0] * n[1] + xz * n[0] * n[2] + yz * n[1] * n[2])
 }
 
-/// Assign a zone to every element (centroid within the shell depth of any
-/// boundary facet → shell).
-pub(crate) fn assign_zones(
-    mesh: &TetMesh,
-    boundary: &TriangleIndex,
-    shell_depth: f64,
-) -> Vec<Zone> {
+/// Shell volume fraction level (`0..=SHELL_SAMPLES`) of every element:
+/// how many of its 64 equal-volume sub-tetrahedron centroids lie within
+/// `shell_depth` of a boundary facet.
+pub(crate) fn shell_levels(mesh: &TetMesh, boundary: &TriangleIndex, shell_depth: f64) -> Vec<u8> {
+    let samples = sub_tet_centroids();
     (0..mesh.elements.len())
         .map(|e| {
-            if boundary.within(mesh.centroid(e), shell_depth) {
-                Zone::Shell
-            } else {
-                Zone::Infill
+            let el = &mesh.elements[e];
+            let p = [
+                mesh.nodes[el[0] as usize],
+                mesh.nodes[el[1] as usize],
+                mesh.nodes[el[2] as usize],
+                mesh.nodes[el[3] as usize],
+            ];
+            let c = mesh.centroid(e);
+            let reach = p
+                .iter()
+                .map(|q| norm([q[0] - c[0], q[1] - c[1], q[2] - c[2]]))
+                .fold(0.0, f64::max);
+            // Every point of the element is within `reach` of its centroid.
+            if !boundary.within(c, shell_depth + reach) {
+                return 0; // no point within the shell depth
             }
+            if shell_depth > reach && boundary.within(c, shell_depth - reach) {
+                return SHELL_SAMPLES as u8; // every point within the shell depth
+            }
+            let mut inside = 0u8;
+            for b in &samples {
+                let mut x = [0.0; 3];
+                for (k, q) in p.iter().enumerate() {
+                    for d in 0..3 {
+                        x[d] += b[k] * q[d];
+                    }
+                }
+                if boundary.within(x, shell_depth) {
+                    inside += 1;
+                }
+            }
+            inside
         })
         .collect()
 }
@@ -280,11 +317,11 @@ pub(crate) fn solve_level(
         ]
     };
     let boundary = TriangleIndex::new(facets.iter().map(tri));
-    let zones = assign_zones(&mesh, &boundary, problem.print.shell_depth());
+    let levels = shell_levels(&mesh, &boundary, problem.print.shell_depth());
     let resolved = resolve(problem.case, &mesh, &facets)?;
     let deck = write_inp(
         &mesh,
-        &zones,
+        &levels,
         &resolved,
         problem.material,
         problem.print,
@@ -311,13 +348,18 @@ pub(crate) fn solve_level(
         vec![false; mesh.nodes.len()]
     };
 
-    // Per-zone nodal averaging of the element-extrapolated stress.
+    // Element-extrapolated stress → nodal material stress: the
+    // stiffness-weighted mean of the elements' material stresses,
+    // Σ ratio_e·σ*_e / Σ ratio_e = Σ σ_e / Σ ratio_e (σ_e smeared stress).
     let n = mesh.nodes.len();
-    let mut acc = vec![[[0.0f64; 6]; 2]; n];
-    let mut cnt = vec![[0u32; 2]; n];
+    let mut acc = vec![[0.0f64; 6]; n];
+    let mut weight = vec![0.0f64; n];
+    let mut phi_sum = vec![0.0f64; n];
+    let mut cnt = vec![0u32; n];
     const EDGES: [(usize, usize); 6] = [(0, 1), (1, 2), (2, 0), (0, 3), (1, 3), (2, 3)];
     for (e, el) in mesh.elements.iter().enumerate() {
-        let z = zones[e].index();
+        let phi = level_fraction(levels[e]);
+        let ratio = problem.print.stiffness_ratio(phi);
         let ips = &raw.ip_stress[e];
         let mut corner = [[0.0f64; 6]; 4];
         for k in 0..6 {
@@ -337,88 +379,79 @@ pub(crate) fn solve_level(
                 }
                 m
             };
-            let slot = &mut acc[node as usize][z];
+            let slot = &mut acc[node as usize];
             for k in 0..6 {
                 slot[k] += v[k];
             }
-            cnt[node as usize][z] += 1;
+            weight[node as usize] += ratio;
+            phi_sum[node as usize] += phi;
+            cnt[node as usize] += 1;
         }
     }
 
-    let ratio = problem.print.infill_ratio();
-    let strength = |zone: Zone| -> (f64, f64) {
-        let s = match zone {
-            Zone::Shell => 1.0,
-            Zone::Infill => ratio,
-        };
-        (
-            problem.material.tensile_strength_xy * s,
-            problem.material.tensile_strength_z * s,
-        )
-    };
-
+    let (s_xy, s_z) = (
+        problem.material.tensile_strength_xy,
+        problem.material.tensile_strength_z,
+    );
     let mut stress = vec![[0.0f64; 6]; n];
     let mut vm_field = vec![0.0f64; n];
-    let mut ln_field = vec![f64::NEG_INFINITY; n];
+    let mut ln_field = vec![0.0f64; n];
     let mut sf_field = vec![f64::INFINITY; n];
     let mut best_vm: Option<Extremum> = None;
     let mut best_ln: Option<Extremum> = None;
     let mut best_sf: Option<SafetyFactor> = None;
     for node in 0..n {
-        let mut node_vm = f64::NEG_INFINITY;
-        for zone in Zone::ALL {
-            let c = cnt[node][zone.index()];
-            if c == 0 {
-                continue;
-            }
-            let mut s = acc[node][zone.index()];
-            for v in s.iter_mut() {
-                *v /= c as f64;
-            }
-            let vm = von_mises(&s);
-            let sn = normal_stress(&s, build_axis);
-            let (s_xy, s_z) = strength(zone);
-            let sf_vm = if vm > 0.0 { s_xy / vm } else { f64::INFINITY };
-            let sf_n = if sn > 0.0 { s_z / sn } else { f64::INFINITY };
-            if vm > node_vm {
-                node_vm = vm;
-                stress[node] = s;
-            }
-            vm_field[node] = vm_field[node].max(vm);
-            ln_field[node] = ln_field[node].max(sn);
-            sf_field[node] = sf_field[node].min(sf_vm.min(sf_n));
-            if excluded[node] {
-                continue;
-            }
-            let loc = mesh.nodes[node];
-            if best_vm.is_none_or(|b| vm > b.value) {
-                best_vm = Some(Extremum {
-                    value: vm,
+        let c = cnt[node].max(1) as f64;
+        let mut s = acc[node];
+        // σ* = Σσ_e / Σ(E_e/E): strain equivalence (see crate::material).
+        let w = weight[node].max(f64::MIN_POSITIVE);
+        for v in s.iter_mut() {
+            *v /= w;
+        }
+        let zone = if 2.0 * phi_sum[node] >= c {
+            Zone::Shell
+        } else {
+            Zone::Infill
+        };
+        let vm = von_mises(&s);
+        let sn = normal_stress(&s, build_axis);
+        let sf_vm = if vm > 0.0 { s_xy / vm } else { f64::INFINITY };
+        let sf_n = if sn > 0.0 { s_z / sn } else { f64::INFINITY };
+        stress[node] = s;
+        vm_field[node] = vm;
+        ln_field[node] = sn;
+        sf_field[node] = sf_vm.min(sf_n);
+        if excluded[node] {
+            continue;
+        }
+        let loc = mesh.nodes[node];
+        if best_vm.is_none_or(|b| vm > b.value) {
+            best_vm = Some(Extremum {
+                value: vm,
+                location: loc,
+                zone: Some(zone),
+            });
+        }
+        if best_ln.is_none_or(|b| sn > b.value) {
+            best_ln = Some(Extremum {
+                value: sn,
+                location: loc,
+                zone: Some(zone),
+            });
+        }
+        for (sf, direction, st, strength) in [
+            (sf_vm, StressDirection::InPlane, vm, s_xy),
+            (sf_n, StressDirection::LayerNormal, sn, s_z),
+        ] {
+            if best_sf.is_none_or(|b| sf < b.value) {
+                best_sf = Some(SafetyFactor {
+                    value: sf,
                     location: loc,
-                    zone: Some(zone),
+                    zone,
+                    direction,
+                    stress: st,
+                    strength,
                 });
-            }
-            if best_ln.is_none_or(|b| sn > b.value) {
-                best_ln = Some(Extremum {
-                    value: sn,
-                    location: loc,
-                    zone: Some(zone),
-                });
-            }
-            for (sf, dir, st, stren) in [
-                (sf_vm, StressDirection::InPlane, vm, s_xy),
-                (sf_n, StressDirection::LayerNormal, sn, s_z),
-            ] {
-                if best_sf.is_none_or(|b| sf < b.value) {
-                    best_sf = Some(SafetyFactor {
-                        value: sf,
-                        location: loc,
-                        zone,
-                        direction: dir,
-                        stress: st,
-                        strength: stren,
-                    });
-                }
             }
         }
     }
@@ -444,7 +477,10 @@ pub(crate) fn solve_level(
             };
         }
     }
-    let shell_elements = zones.iter().filter(|z| **z == Zone::Shell).count();
+    let full = SHELL_SAMPLES as u8;
+    let shell_elements = levels.iter().filter(|&&k| k == full).count();
+    let infill_elements = levels.iter().filter(|&&k| k == 0).count();
+    let zones: Vec<Zone> = levels.iter().map(|&k| Zone::of_level(k)).collect();
     let t_post = t3.elapsed();
 
     Ok(Solution {
@@ -452,7 +488,8 @@ pub(crate) fn solve_level(
         nodes: mesh.nodes.len(),
         elements: mesh.elements.len(),
         shell_elements,
-        infill_elements: mesh.elements.len() - shell_elements,
+        infill_elements,
+        mixed_elements: mesh.elements.len() - shell_elements - infill_elements,
         exclusion_distance,
         excluded_nodes: excluded.iter().filter(|x| **x).count(),
         max_von_mises,
@@ -469,6 +506,7 @@ pub(crate) fn solve_level(
         },
         field: Field {
             mesh,
+            shell_level: levels,
             zones,
             displacement: raw.displacement,
             stress,
