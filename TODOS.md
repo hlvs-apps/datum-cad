@@ -589,3 +589,53 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   _Fix: add nut–nut / nut–fastener rows in `assembly_collision::check_panel_nuts`; flag a nut with
   NO overlap with its own part (or no body inside its bore) as INDETERMINATE._
   _Source: FIX-3 post-implementation review._
+
+## Retained joints / FEM / kinematics (deferred, 2026-11-24, eng-review on design-hand-cranked-conveyor-belt)
+
+### In-process Rust FEM engine
+
+**What:** Replace the gmsh + CalculiX subprocess engine with an in-process Rust FEM (own Tet10 linear-elastic solver, e.g. on the `faer` sparse Cholesky).
+
+**Why:** No external tools to install; FEM would work wherever datum runs.
+
+**Context:** The first FEM (wave W4) runs gmsh and CalculiX as separate processes behind `GeometryBackend::structural` and the `datum-fem` crate's data-only `mesh(step, opts)` / `solve(mesh, bcs, zones)` API. A Rust solver replaces `solve()` first; the analytic benchmark tests (cantilever deflection/stress, tension bar) are the acceptance bar. Pros: single binary, no temp files, full control of the print-zone logic. Cons: about 2,000 lines of numerics to verify, while the subprocess engine already works. User: "in the far future maybe our own rust based setup".
+
+**Effort:** L
+**Priority:** P4
+**Depends on:** W4 (`datum-fem` crate and its benchmark tests)
+
+### Discharge FEM obligations in every build once it is fast
+
+**What:** Make `datum build` / `datum verify` discharge FEM obligations by default, not only `datum simulate` and `--fem`.
+
+**Why:** A plain green build would then mean the stress checks passed too, with no flag to remember.
+
+**Context:** For speed, FEM is simulate-only for now: a plain build/verify of a design with FEM obligations exits 3 "FEM obligations not run". Flip the default once the content-addressed FEM cache exists and the timings measured in REPORT.md / the simulate table show uncached cases are comfortably fast (aim ≤ 60 s uncached, ≤ 1 s cached). Cons: slower builds when the cache misses. User: "when its fast enough later we can have it everywhere".
+
+**Effort:** S
+**Priority:** P3
+**Depends on:** W4 FEM + the FEM result cache
+
+### Mechanism animation and stress plots
+
+**What:** Render the ride/kinematic simulation as an animation (frame sequence, GIF or MP4) and FEM results as colour stress plots, beyond the VTU export.
+
+**Why:** Seeing the chain run and the stress hot spots builds trust before printing, without opening ParaView.
+
+**Context:** W6 produces per-phase link poses and W4 writes VTU. Reuse the shaded offscreen renderer behind `datum draw --color` to render one frame per phase. These are per-machine GPU renders and not byte-deterministic, so keep them out of golden tests. The user ranked the visual side as the least important part of simulation.
+
+**Effort:** M
+**Priority:** P3
+**Depends on:** W4 (VTU results), W6 (ride poses)
+
+### Slicer-exact print structure for FEM
+
+**What:** Model the real printed structure in FEM: infill pattern geometry, perimeter paths and layer bonding, from datum's own slicing or from slicer output.
+
+**Why:** The approximate two-zone model (a solid shell over a core with infill-scaled stiffness, plus a layer-normal Z-strength check) can misjudge thin or bending-loaded parts.
+
+**Context:** W4 ships the two-zone approximation driven by `process fdm { infill, perimeters, ... }`. Before investing, compare it against printed test coupons. Cons: very large effort; datum would have to own or drive slicing and use toolpath-anisotropic materials. User: "not outright practiable right now".
+
+**Effort:** XL
+**Priority:** P4
+**Depends on:** W4 FEM; measured test-coupon results
