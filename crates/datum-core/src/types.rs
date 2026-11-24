@@ -104,6 +104,10 @@ pub enum Type {
     /// in the IR ([`crate::ir::FemLoadCase`]) and read by the `safety_factor` /
     /// `max_deflection` obligation metrics. Annotatable as `LoadCase`.
     LoadCase,
+    /// A ride TENSIONER (W6b): `tensioner(points, direction, lo, hi [, idler])` — which
+    /// track-path points slide, along which direction, over which travel, and the idler
+    /// part it moves. Annotatable as `Tensioner`; consumed by `ride(...)`.
+    Tensioner,
     /// A homogeneous list `[T]`. An eval-time-only collection; never reaches IR.
     List(Box<Type>),
     /// A heterogeneous, fixed-arity tuple `(T1, T2, ...)`. Eval-time only;
@@ -172,6 +176,8 @@ impl Type {
             "Fixture" => Some(Type::Fixture),
             "ForceLoad" => Some(Type::ForceLoad),
             "LoadCase" => Some(Type::LoadCase),
+            // A ride tensioner (W6b), annotatable so a helper can build one.
+            "Tensioner" => Some(Type::Tensioner),
             _ => None,
         }
     }
@@ -246,6 +252,7 @@ impl Type {
             Type::Fixture => "Fixture".to_string(),
             Type::ForceLoad => "ForceLoad".to_string(),
             Type::LoadCase => "LoadCase".to_string(),
+            Type::Tensioner => "Tensioner".to_string(),
             Type::List(t) => format!("[{}]", t.display()),
             Type::Tuple(ts) => format!(
                 "({})",

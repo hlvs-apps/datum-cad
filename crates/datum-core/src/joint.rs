@@ -3471,6 +3471,32 @@ fn prove_kernel_one(
     let t0 = std::time::Instant::now();
     let f_m = world_feature(design, graph, solved, backend, mm, conn.b);
     let f_s = world_feature(design, graph, solved, backend, rm, conn.a);
+    // A joint the assembly ARTICULATES (W6b: a ride poses its links along the track, so a
+    // joint between consecutive links is turned away from its neutral pose): the proofs
+    // are about the joint itself over its operating set, which is measured from the
+    // NEUTRAL pose — bring the mover there (its joint frame onto the receiver's).
+    let (m_h, f_m) = match crate::assembly::world_interface_frame(design, graph, solved, conn.b, mm)
+    {
+        Some(wm) => {
+            let delta = w.compose(&wm.inverse());
+            // (The located walk makes every un-articulated joint coincide to float noise;
+            // such a joint is left exactly as it is.)
+            let neutral =
+                delta.rot_is_identity_within(1e-9) && delta.trans.iter().all(|v| v.abs() <= 1e-6);
+            if neutral {
+                (m_h, f_m)
+            } else {
+                match apply_transform(backend, m_h, &delta) {
+                    Ok(h) => (
+                        h,
+                        f_m.and_then(|f| apply_transform(backend, f, &delta).ok()),
+                    ),
+                    Err(_) => return not("the articulated joint could not be brought to neutral"),
+                }
+            }
+        }
+        None => return not("the joint's world frame could not be derived"),
+    };
     profile("features", t0);
     let t0 = std::time::Instant::now();
     let intact = match (f_m, f_s) {

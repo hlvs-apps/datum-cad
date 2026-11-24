@@ -199,6 +199,15 @@ pub mod robot_plan;
 // owns placements and calls in here.
 pub mod route;
 
+// W6b RIDES: the `ride(track, path, links, phase [, tensioner])` connector in the assembly
+// walk — resolve the chain against the graph (link frames derived from the joints, one
+// pitch), close the loop with the tensioner at the build phase, place every link and the
+// idler, and report (E0741–E0746) — plus `ride_motion`, the on-demand full-circulation
+// motion check (joint ranges in each joint's own frame, tensioner envelope, chord
+// deviation, kernel clearance against the track / structure) run by `datum simulate
+// --motion` and `--motion` on build / verify.
+pub mod ride;
+
 // Milestone 5: the OPTIMIZERS. `material` is the cited density/cost table (pure
 // data, no kernel). `optimize` is the constraint-driven optimizer engine: it uses
 // the param-OVERRIDE compile (`pipeline::compile_with_overrides`) + the obligation

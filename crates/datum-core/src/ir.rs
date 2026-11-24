@@ -1395,6 +1395,19 @@ pub enum ConnectorKind {
         /// Index into [`Design::joints`].
         joint: usize,
     },
+    /// A RIDE (`ride(track, path, links, phase [, tensioner])`, W6b): link `link` of
+    /// ride `ride` (index into [`Design::rides`]) rides the ride's closed track path —
+    /// interface `a` is on the track, `b` on the link. The link's pose is SOLVED with the
+    /// whole chain (joint centres on the path, one pitch apart, the loop closed by the
+    /// tensioner; see [`crate::ride`]), so the connector fixes all six DOF of the link
+    /// at the build phase: the travel along the track is the MECHANISM's single
+    /// intended freedom (the phase), checked by `datum simulate --motion`.
+    Ride {
+        /// Index into [`Design::rides`].
+        ride: usize,
+        /// The link's position in the ride's chain order.
+        link: usize,
+    },
 }
 
 impl ConnectorKind {
@@ -1411,6 +1424,15 @@ impl ConnectorKind {
             ConnectorKind::PanelMount => "panel mount",
             ConnectorKind::Ball { .. } => "ball joint",
             ConnectorKind::Hinge { .. } => "hinge",
+            ConnectorKind::Ride { .. } => "ride",
+        }
+    }
+
+    /// The ride this connector places a link of (`(ride, link)`), if it is one.
+    pub fn ride(self) -> Option<(usize, usize)> {
+        match self {
+            ConnectorKind::Ride { ride, link } => Some((ride, link)),
+            _ => None,
         }
     }
 
@@ -1455,8 +1477,11 @@ impl ConnectorKind {
             ConnectorKind::Bayonet { .. } => {
                 DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Tz, Dof::Rx, Dof::Ry, Dof::Rz])
             }
-            // A bond and a clamped panel mount hold the part in every direction.
-            ConnectorKind::Glued | ConnectorKind::PanelMount => DofSet::ALL,
+            // A bond and a clamped panel mount hold the part in every direction; a ride
+            // poses its link completely (the chain's travel is the mechanism's phase).
+            ConnectorKind::Glued | ConnectorKind::PanelMount | ConnectorKind::Ride { .. } => {
+                DofSet::ALL
+            }
             // A nest locates the part (in-plane, tilt, spin, and pressing INTO the
             // pocket) but does NOT hold it against lifting OUT: Tz stays free here
             // and the retention proof decides it.
@@ -1556,7 +1581,8 @@ impl Connector {
             | ConnectorKind::Bayonet { .. }
             | ConnectorKind::Glued
             | ConnectorKind::Nested
-            | ConnectorKind::PanelMount => DofSet::EMPTY,
+            | ConnectorKind::PanelMount
+            | ConnectorKind::Ride { .. } => DofSet::EMPTY,
         }
     }
 
@@ -1837,6 +1863,49 @@ impl Metric {
     }
 }
 
+/// A RIDE (W6b): `ride(track, path, links, phase [, tensioner])` — a CLOSED chain of
+/// links riding a closed point path. Plain data recorded by the evaluator; the
+/// assembly walk ([`crate::ride`], [`crate::assembly::solve`]) solves the poses.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RideSpec {
+    /// The solid whose MODELLING frame the path's points are in: the track (or a
+    /// feature of it — a channel cutter, a rail), inside one assembly member.
+    pub track: ShapeId,
+    /// The route: a CLOSED point path (index into [`Design::paths`]) — the line the
+    /// links' JOINT CENTRES ride on.
+    pub path: PathId,
+    /// The links in chain order (the direction of travel: increasing arc length).
+    pub links: Vec<ShapeId>,
+    /// The build phase (mm): the arc length along the path, from its first point, of
+    /// link 0's REAR joint centre (the joint it shares with the last link).
+    pub phase: f64,
+    /// The tensioner that closes the loop (`None` = the loop must close on the bare
+    /// path at every phase).
+    pub tensioner: Option<RideTensioner>,
+    /// The track-side interface (index into [`Design::interfaces`]).
+    pub track_interface: usize,
+    /// The `ride(...)` call.
+    pub span: Span,
+}
+
+/// A ride's TENSIONER (`tensioner(points, direction, lo, hi [, idler])`, W6b): the
+/// listed path points slide rigidly by `t · direction` for a travel `t ∈ [lo, hi]` (mm);
+/// the solve picks the `t` that closes the loop. The optional `idler` part is moved by
+/// the same `t · direction` (in the track's frame).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RideTensioner {
+    /// The indices of the path points that move (0-based, in path order, distinct).
+    pub points: Vec<usize>,
+    /// The slide direction in the track's frame (unit-less; normalized by the solve).
+    pub direction: [f64; 3],
+    /// The travel range `(lo, hi)` (mm, `lo ≤ hi`).
+    pub travel: (f64, f64),
+    /// The part (or a feature of a member) the tensioner moves, if modelled.
+    pub idler: Option<ShapeId>,
+    /// The `tensioner(...)` call.
+    pub span: Span,
+}
+
 /// A FEM load case, by index into [`Design::fem_cases`] (W4b).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FemCaseId(pub usize);
@@ -2032,6 +2101,9 @@ pub struct Design {
     /// FEM LOAD CASES (W4b), in `load_case(...)` evaluation order, indexed by
     /// [`FemCaseId`]. Run by `datum simulate` and the `--fem` discharge.
     pub fem_cases: Vec<FemLoadCase>,
+    /// RIDES (W6b): every `ride(...)`, in evaluation order. A
+    /// [`ConnectorKind::Ride`] connector indexes into it. See [`crate::ride`].
+    pub rides: Vec<RideSpec>,
 }
 
 impl std::fmt::Debug for Design {
@@ -2057,6 +2129,7 @@ impl std::fmt::Debug for Design {
             manufacturing,
             joints,
             fem_cases,
+            rides,
         } = self;
         let mut d = f.debug_struct("Design");
         d.field("shapes", shapes)
@@ -2088,6 +2161,10 @@ impl std::fmt::Debug for Design {
         // golden IR dump byte-identical (D9).
         if !fem_cases.is_empty() {
             d.field("fem_cases", fem_cases);
+        }
+        // Omitted while empty (W6b): every ride-free design's IR dump is unchanged.
+        if !rides.is_empty() {
+            d.field("rides", rides);
         }
         d.finish()
     }

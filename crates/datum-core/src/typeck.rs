@@ -1540,6 +1540,11 @@ impl Checker {
             return self.check_fem_builtin(&name, args, span, scope);
         }
 
+        // Rides (W6b): `tensioner(points, direction, lo, hi [, idler]) -> Tensioner`.
+        if name == "tensioner" {
+            return self.check_tensioner(args, span, scope);
+        }
+
         // `shell(solid, open_faces, thickness) -> Solid` (Pillar 2 Phase 1). Its
         // second parameter is OVERLOADED — a single `FaceSet` (`b.face_top`) OR a
         // `[FaceSet]` (`[b.face_top, b.face_xmin]`), the single form being sugar for a
@@ -2226,6 +2231,55 @@ impl Checker {
                     }
                 }
             }
+            "ride" => {
+                // `ride(track, path, links, phase [, tensioner])` (W6b): the semantic
+                // checks (a CLOSED point path, ≥ 3 distinct links, …) are eval's E0740.
+                if arg_types.len() != 4 && arg_types.len() != 5 {
+                    self.error_code(
+                        format!(
+                            "`ride` takes 4 or 5 arguments (track, path, links, phase[, \
+                             tensioner]), found {}",
+                            arg_types.len()
+                        ),
+                        span,
+                        "E0740",
+                    );
+                }
+                let expected: [(Type, &str); 5] = [
+                    (Type::Solid, "the track solid (the path's frame)"),
+                    (Type::Path, "the closed point path the joint centres ride"),
+                    (
+                        Type::List(Box::new(Type::Solid)),
+                        "the links `[Solid]` in chain order",
+                    ),
+                    (Type::length(), "the build phase (an arc length)"),
+                    (Type::Tensioner, "the tensioner"),
+                ];
+                for (i, ((t, s), (want, what))) in arg_types.iter().zip(&expected).enumerate() {
+                    let ok = match want {
+                        Type::Solid => matches!(t, Type::Solid | Type::Part | Type::Error),
+                        Type::List(_) => {
+                            matches!(
+                                t,
+                                Type::List(e) if matches!(**e, Type::Solid | Type::Part | Type::Error)
+                            ) || matches!(t, Type::Error)
+                        }
+                        other => t.assignable_to(other),
+                    };
+                    if !ok {
+                        self.error_code(
+                            format!(
+                                "argument {} of `ride` ({what}) expects `{}`, found `{}`",
+                                i + 1,
+                                want.display(),
+                                t.display()
+                            ),
+                            *s,
+                            "E0740",
+                        );
+                    }
+                }
+            }
             "joint" => {
                 // `joint(receiver_feature, mover_feature)` — the two PLACED features of
                 // one `ball_joint`/`hinge_joint` (traced and validated at eval, E0723).
@@ -2607,6 +2661,69 @@ impl Checker {
     }
 }
 
+impl Checker {
+    /// `tensioner(points: [Count], direction: (n, n, n), lo: Length, hi: Length
+    /// [, idler: Solid]) -> Tensioner` (W6b). Shape errors are `E0740`; the value checks
+    /// (point indices, a zero direction, `lo > hi`) are the evaluator's.
+    fn check_tensioner(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> Type {
+        let arg_types: Vec<(Type, Span)> = args
+            .iter()
+            .map(|a| (self.infer_expr(&a.value, scope), a.value.span()))
+            .collect();
+        if let Some(n) = args.iter().find_map(|a| a.name.as_ref()) {
+            self.error(
+                "`tensioner` does not take named arguments".to_string(),
+                n.span,
+            );
+        }
+        if arg_types.len() != 4 && arg_types.len() != 5 {
+            self.error_code(
+                format!(
+                    "`tensioner` takes 4 or 5 arguments (points, direction, lo, hi[, idler]), \
+                     found {}",
+                    arg_types.len()
+                ),
+                span,
+                "E0740",
+            );
+            return Type::Tensioner;
+        }
+        let unitless = |t: &Type| {
+            matches!(t, Type::Error) || matches!(t, Type::Scalar(d) if d.is_scalar_like())
+        };
+        for (i, (t, s)) in arg_types.iter().enumerate() {
+            let (ok, want) = match i {
+                0 => (
+                    matches!(t, Type::Error) || matches!(t, Type::List(e) if unitless(e)),
+                    "the moving path point indices `[Count]`",
+                ),
+                1 => (
+                    matches!(t, Type::Error)
+                        || matches!(t, Type::Tuple(xs) if xs.len() == 3 && xs.iter().all(unitless)),
+                    "the slide direction `(x, y, z)` (bare numbers)",
+                ),
+                2 | 3 => (t.assignable_to(&Type::length()), "a travel limit `Length`"),
+                _ => (
+                    matches!(t, Type::Solid | Type::Part | Type::Error),
+                    "the idler part `Solid`",
+                ),
+            };
+            if !ok {
+                self.error_code(
+                    format!(
+                        "argument {} of `tensioner` ({want}) has the wrong type: found `{}`",
+                        i + 1,
+                        t.display()
+                    ),
+                    *s,
+                    "E0740",
+                );
+            }
+        }
+        Type::Tensioner
+    }
+}
+
 /// Whether `name` is one of the FEM load-case builtins handled by
 /// [`Checker::check_fem_builtin`] (and the evaluator's `eval_fem_builtin`).
 pub(crate) fn is_fem_builtin(name: &str) -> bool {
@@ -2666,6 +2783,7 @@ fn is_reserved_callee(name: &str) -> bool {
             | "nest"
             | "panel_mount"
             | "joint"
+            | "ride"
     )
 }
 
@@ -2700,7 +2818,10 @@ fn join(a: &Type, b: &Type) -> Option<Type> {
 /// then every builtin) — the call-site resolution the declaration can never win.
 fn shadows_builtin(name: &str) -> bool {
     builtin(name).is_some()
-        || matches!(name, "len" | "concat" | "shell" | "fillet_profile")
+        || matches!(
+            name,
+            "len" | "concat" | "shell" | "fillet_profile" | "tensioner"
+        )
         || is_fem_builtin(name)
         || is_reserved_callee(name)
         || is_standard_builder(name)

@@ -399,6 +399,9 @@ enum Value {
     },
     /// A FEM load case (W4b), by id into [`Design::fem_cases`].
     LoadCase(crate::ir::FemCaseId),
+    /// A ride tensioner `tensioner(points, direction, lo, hi [, idler])` (W6b), validated.
+    /// Consumed by `ride(...)`.
+    Tensioner(crate::ir::RideTensioner),
     /// A homogeneous, eval-time-only collection. NEVER reaches the IR.
     List(Vec<Value>),
     /// A fixed-arity heterogeneous tuple (multi-value return / destructuring).
@@ -432,6 +435,7 @@ impl Value {
             Value::FemFixture { .. } => "fixture",
             Value::FemForce { .. } => "force load",
             Value::LoadCase(_) => "load case",
+            Value::Tensioner(_) => "tensioner",
             Value::List(_) => "list",
             Value::Tuple(_) => "tuple",
             Value::Unit => "()",
@@ -2551,6 +2555,8 @@ impl<'a> Evaluator<'a> {
             "glue" => return self.eval_frame_connector("glue", ConnectorKind::Glued, args, span, scope),
             "nest" => return self.eval_frame_connector("nest", ConnectorKind::Nested, args, span, scope),
             "joint" => return self.eval_joint_connector(args, span, scope),
+            "ride" => return self.eval_ride(args, span, scope),
+            "tensioner" => return self.eval_tensioner(args, span, scope),
             "ball_joint" | "hinge_joint" => return self.eval_joint_builder(&name, args, span, scope),
             "panel_mount" => {
                 return self.eval_frame_connector(
@@ -5000,6 +5006,421 @@ impl<'a> Evaluator<'a> {
         };
         self.design
             .add_connector(Connector::new(kind, ifaces[0], ifaces[1], span));
+        Ok(Value::Unit)
+    }
+
+    /// `tensioner(points, direction, lo, hi [, idler])` (W6b): the path points (0-based
+    /// indices, distinct, non-negative integers) that slide by `t · direction` for a travel
+    /// `t ∈ [lo, hi]`, and the optional idler part moved with them. The indices are
+    /// checked against the path in `ride(...)`. Bad values are `E0740`.
+    fn eval_tensioner(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
+        let argv = self.eval_positional_args("tensioner", args, scope)?;
+        let bad = |me: &mut Self, msg: String, at: Span| -> EvalOut<Value> {
+            me.fatal(msg, at, "E0740");
+            Err(Abort)
+        };
+        if argv.len() != 4 && argv.len() != 5 {
+            return bad(
+                self,
+                format!(
+                    "`tensioner` takes 4 or 5 arguments (points, direction, lo, hi[, idler]), \
+                     found {}",
+                    argv.len()
+                ),
+                span,
+            );
+        }
+        let (pts_v, pts_at) = &argv[0];
+        let mut points = Vec::new();
+        match pts_v {
+            Value::List(items) if !items.is_empty() => {
+                for it in items {
+                    let ok = match it {
+                        Value::Number(q)
+                            if q.dim.is_scalar_like()
+                                && q.value.is_finite()
+                                && q.value >= 0.0
+                                && q.value.fract() == 0.0
+                                && q.value < 1e9 =>
+                        {
+                            Some(q.value as usize)
+                        }
+                        _ => None,
+                    };
+                    match ok {
+                        Some(i) if !points.contains(&i) => points.push(i),
+                        Some(i) => {
+                            return bad(
+                                self,
+                                format!("the tensioner lists path point {i} twice"),
+                                *pts_at,
+                            )
+                        }
+                        None => {
+                            return bad(
+                                self,
+                                "the tensioner's moving points are path point INDICES: \
+                                 non-negative whole numbers like `[0, 1, 2]`"
+                                    .to_string(),
+                                *pts_at,
+                            )
+                        }
+                    }
+                }
+            }
+            _ => {
+                return bad(
+                    self,
+                    format!(
+                        "the first argument of `tensioner` lists the moving path point indices \
+                         (a non-empty `[Count]`), found {}",
+                        pts_v.kind_name()
+                    ),
+                    *pts_at,
+                )
+            }
+        }
+        let (dir_v, dir_at) = &argv[1];
+        let mut direction = [0.0; 3];
+        match dir_v {
+            Value::Tuple(xs) if xs.len() == 3 => {
+                for (k, x) in xs.iter().enumerate() {
+                    match x {
+                        Value::Number(q) if q.dim.is_scalar_like() && q.value.is_finite() => {
+                            direction[k] = q.value
+                        }
+                        _ => {
+                            return bad(
+                                self,
+                                "the tensioner direction is three bare numbers `(x, y, z)`"
+                                    .to_string(),
+                                *dir_at,
+                            )
+                        }
+                    }
+                }
+            }
+            _ => {
+                return bad(
+                    self,
+                    "the tensioner direction is three bare numbers `(x, y, z)`".to_string(),
+                    *dir_at,
+                )
+            }
+        }
+        let norm = (direction[0].powi(2) + direction[1].powi(2) + direction[2].powi(2)).sqrt();
+        if norm.is_nan() || norm <= 1e-12 {
+            return bad(
+                self,
+                "the tensioner direction must not be zero".to_string(),
+                *dir_at,
+            );
+        }
+        let mut travel = [0.0; 2];
+        for (k, slot) in travel.iter_mut().enumerate() {
+            let (v, at) = &argv[2 + k];
+            match v {
+                Value::Number(q)
+                    if q.dim == crate::units::Dimension::Length && q.value.is_finite() =>
+                {
+                    *slot = q.value
+                }
+                other => {
+                    return bad(
+                        self,
+                        format!(
+                            "the tensioner travel limits are finite lengths, found {}",
+                            other.kind_name()
+                        ),
+                        *at,
+                    )
+                }
+            }
+        }
+        if travel[0] > travel[1] {
+            return bad(
+                self,
+                format!(
+                    "the tensioner travel needs lo ≤ hi, found {} mm > {} mm",
+                    crate::ir::format_value(travel[0]),
+                    crate::ir::format_value(travel[1])
+                ),
+                argv[2].1,
+            );
+        }
+        if travel[1] - travel[0] > 1e5 {
+            return bad(
+                self,
+                "the tensioner travel is longer than 100 m".to_string(),
+                argv[3].1,
+            );
+        }
+        let idler = match argv.get(4) {
+            None => None,
+            Some((Value::Shape(id), _))
+            | Some((
+                Value::Part {
+                    shape: id,
+                    part: None,
+                    ..
+                },
+                _,
+            )) => Some(*id),
+            Some((other, at)) => {
+                return bad(
+                    self,
+                    format!(
+                        "the tensioner's idler is the part it moves (a solid), found {}",
+                        other.kind_name()
+                    ),
+                    *at,
+                )
+            }
+        };
+        Ok(Value::Tensioner(crate::ir::RideTensioner {
+            points,
+            direction,
+            travel: (travel[0], travel[1]),
+            idler,
+            span,
+        }))
+    }
+
+    /// `ride(track, path, links, phase [, tensioner])` (W6b): a CLOSED chain of `links`
+    /// (in chain order) whose joint centres ride the closed point path `path`, drawn in
+    /// `track`'s modelling frame, link 0's rear joint at arc length `phase`; the loop is
+    /// closed by `tensioner` (else it must close on the bare path). Records the
+    /// [`crate::ir::RideSpec`], one interface on the track and one per link (identity
+    /// frames: the members' own modelling frames) and one [`ConnectorKind::Ride`] per
+    /// link. The poses are solved in the assembly walk ([`crate::ride`]). Bad operands
+    /// are `E0740`.
+    fn eval_ride(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
+        let argv = self.eval_positional_args("ride", args, scope)?;
+        let bad = |me: &mut Self, msg: String, at: Span| -> EvalOut<Value> {
+            me.fatal(msg, at, "E0740");
+            Err(Abort)
+        };
+        if argv.len() != 4 && argv.len() != 5 {
+            return bad(
+                self,
+                format!(
+                    "`ride` takes 4 or 5 arguments (track, path, links, phase[, tensioner]), \
+                     found {}",
+                    argv.len()
+                ),
+                span,
+            );
+        }
+        let solid = |v: &Value| match v {
+            Value::Shape(id)
+            | Value::Part {
+                shape: id,
+                part: None,
+                ..
+            } => Some(*id),
+            _ => None,
+        };
+        let Some(track) = solid(&argv[0].0) else {
+            return bad(
+                self,
+                format!(
+                    "the first argument of `ride` is the track solid the path is drawn in, \
+                     found {}",
+                    argv[0].0.kind_name()
+                ),
+                argv[0].1,
+            );
+        };
+        let path = match &argv[1].0 {
+            Value::Path(id) => *id,
+            other => {
+                return bad(
+                    self,
+                    format!(
+                        "the second argument of `ride` is the closed point path the joint \
+                         centres ride (`closed_point_path(...)`), found {}",
+                        other.kind_name()
+                    ),
+                    argv[1].1,
+                )
+            }
+        };
+        let n_points = match self.design.paths.get(path.0) {
+            Some(crate::ir::Path::Points {
+                points,
+                closed: true,
+                ..
+            }) => points.len(),
+            Some(crate::ir::Path::Points { closed: false, .. }) => {
+                return bad(
+                    self,
+                    "a ride's chain is a closed loop, so its path must be CLOSED: use \
+                     `closed_point_path(...)` (an open `point_path` has ends the chain would \
+                     run off)"
+                        .to_string(),
+                    argv[1].1,
+                )
+            }
+            _ => {
+                return bad(
+                    self,
+                    "a ride's path must be a `closed_point_path(...)` (an arc / helix path \
+                     cannot carry a closed chain)"
+                        .to_string(),
+                    argv[1].1,
+                )
+            }
+        };
+        let links: Vec<ShapeId> = match &argv[2].0 {
+            Value::List(items) => {
+                let mut out = Vec::with_capacity(items.len());
+                for it in items {
+                    let Some(id) = solid(it) else {
+                        return bad(
+                            self,
+                            format!("every ride link must be a solid, found {}", it.kind_name()),
+                            argv[2].1,
+                        );
+                    };
+                    if out.contains(&id) || id == track {
+                        return bad(
+                            self,
+                            "a ride's links must be distinct solids, none of them the track \
+                             (build each link with its own call)"
+                                .to_string(),
+                            argv[2].1,
+                        );
+                    }
+                    out.push(id);
+                }
+                out
+            }
+            other => {
+                return bad(
+                    self,
+                    format!(
+                        "the third argument of `ride` lists the links `[Solid]` in chain order, \
+                         found {}",
+                        other.kind_name()
+                    ),
+                    argv[2].1,
+                )
+            }
+        };
+        if links.len() < 3 {
+            return bad(
+                self,
+                format!(
+                    "a ride's closed chain needs at least 3 links, found {}",
+                    links.len()
+                ),
+                argv[2].1,
+            );
+        }
+        if links.len() > 100_000 {
+            return bad(
+                self,
+                format!("a ride has at most 100000 links, found {}", links.len()),
+                argv[2].1,
+            );
+        }
+        let phase = match &argv[3].0 {
+            Value::Number(q) if q.dim == crate::units::Dimension::Length && q.value.is_finite() => {
+                q.value
+            }
+            other => {
+                return bad(
+                    self,
+                    format!(
+                        "the fourth argument of `ride` is the build phase, a finite arc length \
+                         (`0mm`), found {}",
+                        other.kind_name()
+                    ),
+                    argv[3].1,
+                )
+            }
+        };
+        let tensioner = match argv.get(4) {
+            None => None,
+            Some((Value::Tensioner(t), at)) => {
+                if let Some(&i) = t.points.iter().find(|&&i| i >= n_points) {
+                    return bad(
+                        self,
+                        format!(
+                            "the tensioner moves path point {i}, but the ride's path has only \
+                             {n_points} points (indices 0..{})",
+                            n_points - 1
+                        ),
+                        *at,
+                    );
+                }
+                if t.points.len() == n_points {
+                    return bad(
+                        self,
+                        "the tensioner moves EVERY path point: that slides the whole track and \
+                         closes nothing; list only the idler's points"
+                            .to_string(),
+                        *at,
+                    );
+                }
+                Some(t.clone())
+            }
+            Some((other, at)) => {
+                return bad(
+                    self,
+                    format!(
+                        "the fifth argument of `ride` is a `tensioner(...)`, found {}",
+                        other.kind_name()
+                    ),
+                    *at,
+                )
+            }
+        };
+        let r = self.design.rides.len();
+        let identity = crate::assembly::Transform::IDENTITY.to_frame();
+        let signature = Signature::Generic {
+            struct_name: "Ride".to_string(),
+            fields: BTreeMap::new(),
+        };
+        self.design.interfaces.push(Interface {
+            face: FaceRef {
+                shape: track,
+                name: format!("ride{r}_track"),
+            },
+            signature: signature.clone(),
+            span,
+            frame: Some(identity),
+            locator: None,
+        });
+        let track_interface = self.design.interfaces.len() - 1;
+        for (k, &link) in links.iter().enumerate() {
+            self.design.interfaces.push(Interface {
+                face: FaceRef {
+                    shape: link,
+                    name: format!("ride{r}_link{k}"),
+                },
+                signature: signature.clone(),
+                span,
+                frame: Some(identity),
+                locator: None,
+            });
+            let li = self.design.interfaces.len() - 1;
+            self.design.add_connector(Connector::new(
+                ConnectorKind::Ride { ride: r, link: k },
+                track_interface,
+                li,
+                span,
+            ));
+        }
+        self.design.rides.push(crate::ir::RideSpec {
+            track,
+            path,
+            links,
+            phase,
+            tensioner,
+            track_interface,
+            span,
+        });
         Ok(Value::Unit)
     }
 
