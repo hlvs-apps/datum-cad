@@ -3715,7 +3715,9 @@ fn keep_out_clear(
     match res {
         Ok(None) => ProofLine::pass(
             None,
-            format!("both features are intact and nothing else occupies the joint's keep-out space ({whose} side checked)"),
+            "both features are intact and no other material occupies the joint's keep-out \
+             space (flex room, cavity, insertion path) on either side"
+                .to_string(),
         ),
         Ok(Some((v, place))) => ProofLine::fail(
             "E0739",
@@ -3735,7 +3737,9 @@ fn keep_out_clear(
              posts or bodies into the socket / barrel or the room its fingers flex into)"
                 .to_string(),
         ),
-        Err(e) => ProofLine::indeterminate(format!("keep-out space unmeasured: {e}"), String::new()),
+        Err(e) => {
+            ProofLine::indeterminate(format!("keep-out space unmeasured: {e}"), String::new())
+        }
     }
 }
 
@@ -4159,8 +4163,9 @@ pub const TIGHT_BOX_INFLATE_MM: f64 = 0.01;
 /// elevation) a piece whose box spans radii `[a, b]`, azimuths `[α0, α1]` and elevations
 /// `[ε0, ε1]` therefore stays inside radii `[a, b]`, azimuths `[α0 + t0 − δ, α1 + t1 + δ]`
 /// and elevations `[ε0 − σ, ε1 + σ]` (`δ = asin(sin σ / cos ε)`, the azimuth a cap of
-/// radius `σ` spans at latitude `ε`; full azimuth near the pole) — a partial solid of
-/// revolution built here (circumscribed in radius, exact in azimuth). The fixed part
+/// radius `σ` spans at latitude `ε`; full azimuth near the pole) — built here as the
+/// exact spherical shell intersected with the elevation × azimuth wedge (exact spheres
+/// keep the distance query cheap: a polygonal meridian made it ~10× slower). The fixed part
 /// keeping a positive distance from it proves the piece free for EVERY pose at once.
 fn swept_box_clear(
     backend: &mut impl crate::geom::GeometryBackend,
@@ -4250,39 +4255,30 @@ fn swept_box_clear(
         let start = az0 + t0 - delta;
         let el_lo = (e_lo - sigma).max(-FRAC_PI_2);
         let el_hi = (e_hi + sigma).min(FRAC_PI_2);
-        // The meridian section: radii [near, far] × elevations [el_lo, el_hi],
-        // circumscribed outside, chords inside — (x = ρ, y = z).
-        let n = 24;
-        let step = (el_hi - el_lo) / n as f64;
-        let r_out = (far + 0.01) / (step / 2.0).cos().max(0.5);
+        // The envelope, EXACT in radius: the spherical shell [near, far] (true spheres —
+        // two analytic faces, so the distance query stays cheap on many-faced parts)
+        // intersected with the elevation × azimuth WEDGE. The wedge's meridian section is
+        // the fan from the centre through `2·far` at `el_lo`, the middle elevation and
+        // `el_hi`: each chord subtends at most 90°, so it stays at radius ≥ 2·far·cos 45°
+        // > far — the fan covers the whole sector out to the shell (x = ρ, y = z).
+        let r_out = far + 0.01;
         let r_in = (near - 0.01).max(0.0);
-        let mut pts: Vec<(f64, f64)> = Vec::new();
-        for i in 0..=n {
-            let e = el_lo + step * i as f64;
-            pts.push(((r_out * e.cos()).max(0.0), r_out * e.sin()));
-        }
-        if r_in > 1e-6 {
-            for i in (0..=n).rev() {
-                let e = el_lo + step * i as f64;
-                pts.push(((r_in * e.cos()).max(0.0), r_in * e.sin()));
-            }
-        } else {
-            pts.push((0.0, 0.0));
+        let fan = 2.0 * r_out;
+        let el_mid = (el_lo + el_hi) / 2.0;
+        let mut pts: Vec<(f64, f64)> = vec![(0.0, 0.0)];
+        for e in [el_lo, el_mid, el_hi] {
+            pts.push(((fan * e.cos()).max(0.0), fan * e.sin()));
         }
         pts.dedup_by(|p, q| (p.0 - q.0).abs() < 1e-9 && (p.1 - q.1).abs() < 1e-9);
-        while pts.len() > 2 {
-            let (f, l) = (pts[0], pts[pts.len() - 1]);
-            if (f.0 - l.0).abs() < 1e-9 && (f.1 - l.1).abs() < 1e-9 {
-                pts.pop();
-            } else {
-                break;
-            }
+        // Pole to pole: the centre lies ON the axis edge between the two poles — drop it.
+        if pts.len() == 4 && pts[1].0 < 1e-9 && pts[3].0 < 1e-9 {
+            pts.remove(0);
         }
-        if pts.len() < 3 {
+        if pts.len() < 3 || el_hi - el_lo < 1e-6 {
             return Some(false);
         }
         let face = backend.profile(&pts).ok()?;
-        let solid = if span >= TAU - 1e-9 {
+        let wedge = if span >= TAU - 1e-9 {
             backend
                 .revolve_profile(face, crate::geom::ProfileAxis::Y, TAU)
                 .ok()?
@@ -4296,12 +4292,21 @@ fn swept_box_clear(
                 backend.rotate(sec, 0.0, 0.0, 1.0, start).ok()?
             }
         };
+        let outer = backend.sphere(2.0 * r_out).ok()?;
+        let shell = if r_in > 1e-6 {
+            let inner = backend.sphere(2.0 * r_in).ok()?;
+            backend.cut(outer, inner).ok()?
+        } else {
+            outer
+        };
+        let solid = backend.intersect(shell, wedge).ok()?;
         let world = apply_transform(backend, solid, &twist_frame).ok()?;
+        let t_d = std::time::Instant::now();
         let d = backend.distance(world, fixed).ok()?;
         if std::env::var("DATUM_JOINT_PROFILE").is_ok_and(|v| v == "1") {
             eprintln!(
-                "[joint-profile] swept box: local {bb:?} r [{near:.2}, {far:.2}] el [{:.1}, {:.1}] az start {:.1} span {:.1} -> d {d:.3}",
-                el_lo.to_degrees(), el_hi.to_degrees(), start.to_degrees(), span.to_degrees()
+                "[joint-profile] swept box: r [{near:.2}, {far:.2}] el [{:.1}, {:.1}] span {:.1} -> d {d:.3} in {:.3}s",
+                el_lo.to_degrees(), el_hi.to_degrees(), span.to_degrees(), t_d.elapsed().as_secs_f64()
             );
         }
         Some(d > KERNEL_CONTACT_MM)
