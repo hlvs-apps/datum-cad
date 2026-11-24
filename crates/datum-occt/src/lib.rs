@@ -12,9 +12,10 @@
 use std::path::Path;
 
 use datum_core::geom::{
-    canonicalize_segments, BBox, EdgeKey, EdgeKind, FaceKey, GeometryBackend, GeometryError,
-    GeometryResult, Handle, MateMeasurement, PathSpec, PathSpecKind, SectionCut, Segment2D,
-    TriMesh,
+    canonicalize_segments, validate_point_path, validate_revolve_profile, ArenaMark, BBox,
+    EdgeKey, EdgeKind, FaceKey, GeometryBackend, GeometryError, GeometryResult, Handle,
+    MateMeasurement, PathSpec, PathSpecKind, PathUp, PointClass, PointPathSpec, ProfileAxis,
+    RegionFace, SectionCut, Segment2D, TriMesh,
 };
 
 // `project_hlr` / `render_shaded` each take a handle + a view dir + a page-up (8+ args
@@ -96,6 +97,16 @@ mod ffi {
             self: Pin<&mut OcctCtx>,
             width: f64,
             height: f64,
+            angle: f64,
+        ) -> Result<usize>;
+        fn sphere(self: Pin<&mut OcctCtx>, diameter: f64) -> Result<usize>;
+        fn revolve_profile(
+            self: Pin<&mut OcctCtx>,
+            h: usize,
+            ax: f64,
+            ay: f64,
+            dx: f64,
+            dy: f64,
             angle: f64,
         ) -> Result<usize>;
         fn gear_prism(
@@ -244,7 +255,32 @@ mod ffi {
             angle: f64,
             path_pts: &[f64],
         ) -> Result<usize>;
+        fn sweep_point_path(
+            self: Pin<&mut OcctCtx>,
+            h: usize,
+            path_pts: &[f64],
+            closed: bool,
+            up_dirs: &[f64],
+        ) -> Result<usize>;
         fn loft(self: Pin<&mut OcctCtx>, sections: &[usize]) -> Result<usize>;
+        // FEM region queries: 0 = OUT, 1 = ON, 2 = IN per point; and the faces of `h`
+        // inside `region` as flat [index, cx, cy, cz, area] records.
+        fn classify_points(
+            self: Pin<&mut OcctCtx>,
+            region: usize,
+            pts: &[f64],
+            tol: f64,
+        ) -> Result<Vec<u8>>;
+        fn faces_in_region(
+            self: Pin<&mut OcctCtx>,
+            h: usize,
+            region: usize,
+            out: &mut Vec<f64>,
+        ) -> Result<()>;
+        // Arena mark / truncate (P3): a mark is (arena_len, arena_epoch).
+        fn arena_len(self: &OcctCtx) -> usize;
+        fn arena_epoch(self: &OcctCtx) -> u64;
+        fn arena_truncate(self: Pin<&mut OcctCtx>, len: usize, epoch: u64) -> Result<()>;
         fn compound(self: Pin<&mut OcctCtx>, parts: &[usize]) -> Result<usize>;
         fn distance(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
         fn common_volume(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
@@ -437,6 +473,29 @@ impl GeometryBackend for OcctBackend {
         self.ctx
             .pin_mut()
             .revolve(width, height, angle)
+            .map(Handle)
+            .map_err(err)
+    }
+
+    fn sphere(&mut self, diameter: f64) -> GeometryResult<Handle> {
+        self.ctx.pin_mut().sphere(diameter).map(Handle).map_err(err)
+    }
+
+    fn revolve_profile(
+        &mut self,
+        profile: Handle,
+        axis: ProfileAxis,
+        angle: f64,
+    ) -> GeometryResult<Handle> {
+        // The geometry-free rules first (the same text the stub reports); the shim
+        // re-guards them and adds the geometric axis-crossing check.
+        validate_revolve_profile(axis, angle)
+            .map_err(|d| GeometryError::new(format!("revolve_profile: {d}")))?;
+        let (ax, ay) = axis.point;
+        let (dx, dy) = axis.dir;
+        self.ctx
+            .pin_mut()
+            .revolve_profile(profile.0, ax, ay, dx, dy, angle)
             .map(Handle)
             .map_err(err)
     }
@@ -810,6 +869,98 @@ impl GeometryBackend for OcctBackend {
             .sweep(h.0, kind, radius, angle, &flat)
             .map(Handle)
             .map_err(err)
+    }
+
+    fn sweep_point_path(
+        &mut self,
+        profile: Handle,
+        path: &PointPathSpec,
+    ) -> GeometryResult<Handle> {
+        validate_point_path(path)
+            .map_err(|d| GeometryError::new(format!("sweep_point_path: {d}")))?;
+        let mut flat = Vec::with_capacity(path.points.len() * 3);
+        for (x, y, z) in &path.points {
+            flat.extend_from_slice(&[*x, *y, *z]);
+        }
+        // One direction (fixed) or one per point — the shim tells them apart by length.
+        let ups: Vec<f64> = match &path.up {
+            PathUp::Fixed((x, y, z)) => vec![*x, *y, *z],
+            PathUp::PerPoint(v) => v.iter().flat_map(|(x, y, z)| [*x, *y, *z]).collect(),
+        };
+        self.ctx
+            .pin_mut()
+            .sweep_point_path(profile.0, &flat, path.closed, &ups)
+            .map(Handle)
+            .map_err(err)
+    }
+
+    fn classify_points(
+        &mut self,
+        region: Handle,
+        points: &[[f64; 3]],
+        tolerance: f64,
+    ) -> GeometryResult<Vec<PointClass>> {
+        let flat: Vec<f64> = points.iter().flatten().copied().collect();
+        let codes = self
+            .ctx
+            .pin_mut()
+            .classify_points(region.0, &flat, tolerance)
+            .map_err(err)?;
+        if codes.len() != points.len() {
+            return Err(GeometryError::new(format!(
+                "classify_points: {} classifications for {} points",
+                codes.len(),
+                points.len()
+            )));
+        }
+        codes
+            .into_iter()
+            .map(|c| match c {
+                0 => Ok(PointClass::Outside),
+                1 => Ok(PointClass::OnBoundary),
+                2 => Ok(PointClass::Inside),
+                other => Err(GeometryError::new(format!(
+                    "classify_points: unknown classification code {other}"
+                ))),
+            })
+            .collect()
+    }
+
+    fn faces_in_region(&mut self, h: Handle, region: Handle) -> GeometryResult<Vec<RegionFace>> {
+        let mut flat: Vec<f64> = Vec::new();
+        self.ctx
+            .pin_mut()
+            .faces_in_region(h.0, region.0, &mut flat)
+            .map_err(err)?;
+        if !flat.len().is_multiple_of(5) {
+            return Err(GeometryError::new("faces_in_region: malformed face buffer"));
+        }
+        Ok(flat
+            .chunks_exact(5)
+            .map(|c| RegionFace {
+                index: c[0] as usize,
+                centroid: [c[1], c[2], c[3]],
+                area: c[4],
+            })
+            .collect())
+    }
+
+    fn arena_mark(&self) -> ArenaMark {
+        ArenaMark {
+            len: self.ctx.arena_len(),
+            epoch: self.ctx.arena_epoch(),
+        }
+    }
+
+    fn arena_truncate(&mut self, mark: ArenaMark) -> GeometryResult<()> {
+        self.ctx
+            .pin_mut()
+            .arena_truncate(mark.len, mark.epoch)
+            .map_err(err)
+    }
+
+    fn arena_len(&self) -> Option<usize> {
+        Some(self.ctx.arena_len())
     }
 
     fn loft(&mut self, sections: &[Handle]) -> GeometryResult<Handle> {

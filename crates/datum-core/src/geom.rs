@@ -394,6 +394,363 @@ pub enum PathSpecKind {
     },
 }
 
+/// An axis in a profile's own `Z = 0` section plane — the line a
+/// [`GeometryBackend::revolve_profile`] spins the profile about. `point` is a point on the
+/// axis and `dir` its direction (need not be unit length; MUST be non-zero), both in the
+/// profile's `(x, y)` coordinates (mm).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ProfileAxis {
+    /// A point on the axis, `(x, y)` mm in the profile plane.
+    pub point: (f64, f64),
+    /// The axis direction `(dx, dy)` in the profile plane (non-zero; normalized by the
+    /// backend).
+    pub dir: (f64, f64),
+}
+
+impl ProfileAxis {
+    /// The profile's own `+Y` axis through its origin — draw the section as
+    /// `(x = radius, y = height)` and it revolves exactly like the rectangular
+    /// [`GeometryBackend::revolve`] section (radial `+X`, axial `+Z`).
+    pub const Y: ProfileAxis = ProfileAxis {
+        point: (0.0, 0.0),
+        dir: (0.0, 1.0),
+    };
+}
+
+/// Why a [`GeometryBackend::revolve_profile`] request is degenerate, decided WITHOUT
+/// geometry by [`validate_revolve_profile`] (both backends run it first, so the front-end
+/// can run it too and map each variant to its own E-code). The one geometric defect — a
+/// profile that crosses its axis — needs the kernel and comes back as a backend `Err`
+/// (see [`GeometryBackend::revolve_profile`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RevolveDefect {
+    /// The axis point or direction has a non-finite component.
+    NonFiniteAxis,
+    /// The axis direction is (numerically) zero — there is no axis to spin about.
+    ZeroAxis,
+    /// The angle is non-finite, `<= 0`, or more than a full turn (`2π`).
+    AngleOutOfRange {
+        /// The offending angle (radians).
+        angle: f64,
+    },
+}
+
+impl std::fmt::Display for RevolveDefect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RevolveDefect::NonFiniteAxis => {
+                f.write_str("the revolve axis point and direction must be finite")
+            }
+            RevolveDefect::ZeroAxis => f.write_str("the revolve axis direction must be non-zero"),
+            RevolveDefect::AngleOutOfRange { angle } => write!(
+                f,
+                "the revolve angle must be greater than 0 and at most 2π (got {angle} rad)"
+            ),
+        }
+    }
+}
+
+/// Validate the geometry-free half of a [`GeometryBackend::revolve_profile`] request: a
+/// finite, non-zero axis and an angle in `(0, 2π]` (a hair of float slack above `2π` is
+/// accepted as a full turn). The single source of truth both backends run.
+pub fn validate_revolve_profile(axis: ProfileAxis, angle: f64) -> Result<(), RevolveDefect> {
+    let (px, py) = axis.point;
+    let (dx, dy) = axis.dir;
+    if ![px, py, dx, dy].iter().all(|v| v.is_finite()) {
+        return Err(RevolveDefect::NonFiniteAxis);
+    }
+    if dx.hypot(dy) <= 1e-12 {
+        return Err(RevolveDefect::ZeroAxis);
+    }
+    if !angle.is_finite() || angle <= 0.0 || angle > std::f64::consts::TAU + 1e-9 {
+        return Err(RevolveDefect::AngleOutOfRange { angle });
+    }
+    Ok(())
+}
+
+/// The hard ceiling on a [`PointPathSpec`]'s point count. The point list is an UNTRUSTED,
+/// computed input (a list comprehension) that drives non-fuel-limited backend work (the
+/// spline fit, the per-station frame / fold checks), so it is bounded like
+/// [`MAX_PATH_SEGMENTS`]. 10 000 points samples a 2.4 m conveyor loop every 0.25 mm.
+pub const MAX_POINT_PATH_POINTS: usize = 10_000;
+
+/// Two consecutive [`PointPathSpec`] points closer than this (mm) COINCIDE — a repeated
+/// point, which leaves the spline fit undefined (a zero-length span). Also the floor below
+/// which a loop's points count as collinear.
+pub const POINT_PATH_MIN_SPACING: f64 = 1e-4;
+
+/// The `up` control of a [`PointPathSpec`]: which way the swept profile's local `+Y`
+/// points at every station of the spine.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PathUp {
+    /// One direction for the whole path (need not be unit length; MUST be non-zero) — a
+    /// flat or gently ramped track with the profile kept upright.
+    Fixed((f64, f64, f64)),
+    /// One direction PER POINT (same count and order as the points; each non-zero; two
+    /// consecutive ones — and a loop's last and first — at most 90° apart), blended
+    /// smoothly between the points (a C1 cubic on the spine's own point parameters). For a
+    /// path that turns toward vertical (a tower), or a banked one: the profile's `+Y`
+    /// follows the given directions instead of one fixed axis.
+    PerPoint(Vec<(f64, f64, f64)>),
+}
+
+/// A resolved POINT-PATH sweep request (W3 `point_path(points)` + `up`): the ordered spine
+/// points, whether the spine closes into a loop, and the `up` control that keeps the swept
+/// profile upright. Consumed by [`GeometryBackend::sweep_point_path`].
+///
+/// The SPINE is a C2 cubic B-spline INTERPOLATING every point at its chord-length
+/// parameter (it passes exactly through each point); for a `closed` loop it is periodic —
+/// smooth through the seam as well — and the closing span runs from the last point back to
+/// the first, which must NOT be repeated. At every station the profile's local `+Z` runs
+/// along the TRUE spine tangent (each section is perpendicular to the path) and its local
+/// `+Y` along the `up` direction there with its tangential part removed; local `+X` is
+/// `Y × Z` (to the LEFT of travel for an upward `up`). The section therefore never twists
+/// or flips — unlike a Frenet frame, which flips at every inflection and is undefined on
+/// straights.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PointPathSpec {
+    /// The ordered spine points `(x, y, z)` mm. Open: at least 2; closed: at least 3,
+    /// the first NOT repeated at the end. At most [`MAX_POINT_PATH_POINTS`].
+    pub points: Vec<(f64, f64, f64)>,
+    /// Whether the spine is a closed loop (last point joins the first smoothly).
+    pub closed: bool,
+    /// The `up` control. The path must never run within 1° of the `up` in force at that
+    /// station (the frame `(tangent, up)` degenerates there).
+    pub up: PathUp,
+}
+
+/// Why a [`PointPathSpec`] is degenerate, decided WITHOUT geometry by
+/// [`validate_point_path`] (both backends run it first, so the front-end can run it too
+/// and map each variant to its own E-code). Geometric defects found while sweeping
+/// (`up` along the path, a fold, a self-intersection) come back as backend `Err`s — see
+/// [`GeometryBackend::sweep_point_path`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PointPathDefect {
+    /// Fewer points than the path kind needs (open: 2, closed: 3).
+    TooFewPoints {
+        /// How many points were given.
+        got: usize,
+        /// How many this path kind needs.
+        min: usize,
+    },
+    /// More points than [`MAX_POINT_PATH_POINTS`].
+    TooManyPoints {
+        /// How many points were given.
+        got: usize,
+        /// The cap.
+        max: usize,
+    },
+    /// Point `index` has a non-finite coordinate.
+    NonFinitePoint {
+        /// The 0-based index of the bad point.
+        index: usize,
+    },
+    /// Consecutive points `first` and `second` are closer than
+    /// [`POINT_PATH_MIN_SPACING`] (for a loop this includes the last point and the
+    /// first, i.e. a repeated closing point).
+    DuplicatePoint {
+        /// The 0-based index of the earlier point.
+        first: usize,
+        /// The 0-based index of the later point (`0` for a loop's closing pair).
+        second: usize,
+    },
+    /// Every point of a CLOSED path lies on one line: the loop encloses nothing and
+    /// folds back on itself. (An open collinear path is a valid straight sweep.)
+    CollinearLoop,
+    /// An `up` direction is zero or has a non-finite component (`index` = the point for a
+    /// [`PathUp::PerPoint`], `0` for a [`PathUp::Fixed`]).
+    DegenerateUp {
+        /// The 0-based index of the bad direction.
+        index: usize,
+    },
+    /// A [`PathUp::PerPoint`] does not give exactly one direction per point.
+    UpCountMismatch {
+        /// How many directions were given.
+        got: usize,
+        /// How many points the path has.
+        points: usize,
+    },
+    /// Two consecutive [`PathUp::PerPoint`] directions (a loop's last and first included)
+    /// are more than 90° apart — too sharp to blend into a smooth up field.
+    UpTurnTooSharp {
+        /// The 0-based index of the earlier point.
+        first: usize,
+        /// The 0-based index of the later point (`0` for a loop's closing pair).
+        second: usize,
+    },
+}
+
+impl std::fmt::Display for PointPathDefect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PointPathDefect::TooFewPoints { got, min } => write!(
+                f,
+                "a point path needs at least {min} points here (got {got})"
+            ),
+            PointPathDefect::TooManyPoints { got, max } => {
+                write!(f, "a point path may have at most {max} points (got {got})")
+            }
+            PointPathDefect::NonFinitePoint { index } => {
+                write!(f, "point path point {index} is not finite")
+            }
+            PointPathDefect::DuplicatePoint { first, second } => write!(
+                f,
+                "point path points {first} and {second} coincide (closer than \
+                 {POINT_PATH_MIN_SPACING} mm)"
+            ),
+            PointPathDefect::CollinearLoop => {
+                f.write_str("the points of a closed point path are all collinear")
+            }
+            PointPathDefect::DegenerateUp { index } => write!(
+                f,
+                "a point path's `up` must be a finite, non-zero direction (direction {index})"
+            ),
+            PointPathDefect::UpCountMismatch { got, points } => write!(
+                f,
+                "a per-point `up` needs one direction per point ({got} directions for \
+                 {points} points)"
+            ),
+            PointPathDefect::UpTurnTooSharp { first, second } => write!(
+                f,
+                "the `up` directions at points {first} and {second} differ by more than 90°"
+            ),
+        }
+    }
+}
+
+/// Validate the geometry-free rules of a [`PointPathSpec`] (see [`PointPathDefect`]), in
+/// a fixed order: point count, finiteness, `up` count / degeneracy / turn (index order),
+/// consecutive duplicate points (index order), then — for a loop — collinearity. The
+/// single source of truth both backends run first.
+pub fn validate_point_path(spec: &PointPathSpec) -> Result<(), PointPathDefect> {
+    let n = spec.points.len();
+    let min = if spec.closed { 3 } else { 2 };
+    if n < min {
+        return Err(PointPathDefect::TooFewPoints { got: n, min });
+    }
+    if n > MAX_POINT_PATH_POINTS {
+        return Err(PointPathDefect::TooManyPoints {
+            got: n,
+            max: MAX_POINT_PATH_POINTS,
+        });
+    }
+    for (index, (x, y, z)) in spec.points.iter().enumerate() {
+        if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+            return Err(PointPathDefect::NonFinitePoint { index });
+        }
+    }
+    let ups: &[(f64, f64, f64)] = match &spec.up {
+        PathUp::Fixed(u) => std::slice::from_ref(u),
+        PathUp::PerPoint(v) => {
+            if v.len() != n {
+                return Err(PointPathDefect::UpCountMismatch {
+                    got: v.len(),
+                    points: n,
+                });
+            }
+            v
+        }
+    };
+    let norm = |u: (f64, f64, f64)| (u.0 * u.0 + u.1 * u.1 + u.2 * u.2).sqrt();
+    for (index, &u) in ups.iter().enumerate() {
+        let m = norm(u);
+        if !m.is_finite() || m <= 1e-12 {
+            return Err(PointPathDefect::DegenerateUp { index });
+        }
+    }
+    let pairs = if spec.closed { n } else { n - 1 };
+    if ups.len() > 1 {
+        for i in 0..pairs {
+            let (a, b) = (ups[i], ups[(i + 1) % n]);
+            if a.0 * b.0 + a.1 * b.1 + a.2 * b.2 < 0.0 {
+                return Err(PointPathDefect::UpTurnTooSharp {
+                    first: i,
+                    second: (i + 1) % n,
+                });
+            }
+        }
+    }
+    let dist = |a: (f64, f64, f64), b: (f64, f64, f64)| {
+        ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2) + (a.2 - b.2).powi(2)).sqrt()
+    };
+    for i in 0..pairs {
+        let j = (i + 1) % n;
+        if dist(spec.points[i], spec.points[j]) < POINT_PATH_MIN_SPACING {
+            return Err(PointPathDefect::DuplicatePoint {
+                first: i,
+                second: j,
+            });
+        }
+    }
+    if spec.closed {
+        // The farthest point from the first fixes a line; a loop needs a point off it.
+        let a = spec.points[0];
+        let mut far = a;
+        for &p in &spec.points {
+            if dist(a, p) > dist(a, far) {
+                far = p;
+            }
+        }
+        let axis = (far.0 - a.0, far.1 - a.1, far.2 - a.2);
+        let alen = (axis.0 * axis.0 + axis.1 * axis.1 + axis.2 * axis.2).sqrt();
+        let off = spec
+            .points
+            .iter()
+            .map(|p| {
+                let v = (p.0 - a.0, p.1 - a.1, p.2 - a.2);
+                let c = (
+                    v.1 * axis.2 - v.2 * axis.1,
+                    v.2 * axis.0 - v.0 * axis.2,
+                    v.0 * axis.1 - v.1 * axis.0,
+                );
+                (c.0 * c.0 + c.1 * c.1 + c.2 * c.2).sqrt() / alen
+            })
+            .fold(0.0_f64, f64::max);
+        if !(off >= POINT_PATH_MIN_SPACING) {
+            return Err(PointPathDefect::CollinearLoop);
+        }
+    }
+    Ok(())
+}
+
+/// Where a point lies relative to a region solid — the result of
+/// [`GeometryBackend::classify_points`]. Ordered `Outside < OnBoundary < Inside`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PointClass {
+    /// Strictly outside every region solid (farther than the tolerance from it).
+    Outside,
+    /// Within the tolerance of a region solid's boundary (and inside none).
+    OnBoundary,
+    /// Strictly inside a region solid.
+    Inside,
+}
+
+/// One face of a shape selected by [`GeometryBackend::faces_in_region`]: its index in the
+/// shape's canonical face map plus its GEOMETRIC key (area centroid + area) — the key a
+/// mesher's surface entities are matched on (gmsh reports the same two quantities per
+/// surface), since an index can renumber across a STEP round trip.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RegionFace {
+    /// The face's 0-based position in the shape's face map (OCCT:
+    /// `TopExp::MapShapes(shape, FACE)` order — deterministic for a given shape).
+    pub index: usize,
+    /// The face's area centroid `[x, y, z]` (mm).
+    pub centroid: [f64; 3],
+    /// The face's area (mm²).
+    pub area: f64,
+}
+
+/// A position in a backend's shape arena, taken by [`GeometryBackend::arena_mark`] and
+/// handed back to [`GeometryBackend::arena_truncate`]. The fields are backend-defined
+/// (the arena length and its truncation epoch); callers treat a mark as opaque.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArenaMark {
+    /// The arena length (shape count) when the mark was taken.
+    pub len: usize,
+    /// The arena's truncation epoch when the mark was taken.
+    pub epoch: u64,
+}
+
 /// A failure from a geometry backend (a kernel error, an unsupported operation,
 /// or an export I/O failure).
 ///
@@ -509,6 +866,58 @@ pub trait GeometryBackend {
     fn revolve(&mut self, _width: f64, _height: f64, _angle: f64) -> GeometryResult<Handle> {
         Err(GeometryError::new(
             "this backend does not build revolutions (revolve unimplemented)",
+        ))
+    }
+
+    /// A solid SPHERE of the given `diameter` (mm), centred on the ORIGIN (unlike
+    /// [`cylinder`](Self::cylinder), whose base sits on `Z = 0`, a sphere has no base —
+    /// the caller places it). The OCCT backend builds it with `BRepPrimAPI_MakeSphere`;
+    /// its volume is `π·d³/6`.
+    ///
+    /// Errors: a non-finite or non-positive `diameter` is an `Err` (message
+    /// `sphere: the diameter must be positive and finite` — the front-end should reject it
+    /// first with its own E-code); a kernel failure is an `Err` prefixed `sphere:` /
+    /// `OCCT sphere:`. The default errors so focused test mocks need not provide it.
+    fn sphere(&mut self, _diameter: f64) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not build spheres (sphere unimplemented)",
+        ))
+    }
+
+    /// GENERAL revolve: spin the planar profile FACE `profile` (built by
+    /// [`profile`](Self::profile) / [`offset_profile`](Self::offset_profile) /
+    /// [`fillet_profile`](Self::fillet_profile) — a single outline in the `Z = 0` plane)
+    /// about `axis` (a line in that plane, see [`ProfileAxis`]) by `angle` radians in
+    /// `(0, 2π]`, producing a solid of revolution.
+    ///
+    /// The result is RE-SEATED so the revolve axis is the global `+Z` axis: the axis point
+    /// maps to the origin, the axis direction to `+Z`, and the direction's right-hand
+    /// perpendicular `(dy, -dx)` to `+X` (radial). With [`ProfileAxis::Y`] a profile
+    /// drawn as `(x = radius, y = height)` therefore lands in the X-Z half-plane exactly
+    /// like the rectangular [`revolve`](Self::revolve) section, and `revolve(w, h, a)`
+    /// equals `revolve_profile(rect (0,0)-(w,h), ProfileAxis::Y, a)`. A partial angle
+    /// starts at that half-plane and turns counter-clockwise about `+Z` (right-hand rule).
+    /// The solid is returned VALID with positive volume (Pappus: `2π·r̄·A` for a full turn,
+    /// `angle·r̄·A` for a partial one, `r̄` the profile centroid's distance from the axis).
+    ///
+    /// Errors (each an `Err` whose message is prefixed `revolve_profile:`):
+    ///  - the geometry-free defects of [`validate_revolve_profile`] (non-finite / zero
+    ///    axis, angle outside `(0, 2π]`) — the message is the [`RevolveDefect`] text;
+    ///  - `the profile crosses the revolve axis …` — the profile reaches more than 1e-6 mm
+    ///    to BOTH sides of the axis (touching or lying along it is fine): it would sweep
+    ///    through itself;
+    ///  - `the profile is not a face` / `… is not planar` / `… does not lie in the z = 0
+    ///    plane`, a stale/unknown handle, or a kernel failure / invalid / empty result.
+    ///
+    /// The default errors so focused test mocks need not provide it.
+    fn revolve_profile(
+        &mut self,
+        _profile: Handle,
+        _axis: ProfileAxis,
+        _angle: f64,
+    ) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not revolve profiles (revolve_profile unimplemented)",
         ))
     }
 
@@ -1036,6 +1445,49 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// POINT-PATH sweep: drag the planar profile FACE `profile` (a single outline in the
+    /// `Z = 0` plane, no holes) along the smooth spine of `path` (see [`PointPathSpec`]),
+    /// keeping it UPRIGHT relative to `path.up` — the conveyor track / chain-guide channel
+    /// primitive. Existing [`sweep`](Self::sweep)s keep their Frenet frame unchanged.
+    ///
+    /// Placement: the profile's origin rides the spine, its local `+Z` along the TRUE
+    /// tangent (so every section is perpendicular to the path, and the profile's `+Z` face
+    /// normal points in the travel direction, as for [`sweep`](Self::sweep)) and its local
+    /// `+Y` along the `up` in force there minus its tangential part; its local `+X` is
+    /// `Y × Z`. The OCCT backend runs `BRepOffsetAPI_MakePipeShell` with an AUXILIARY SPINE
+    /// (the spine shifted along that projected `up`) in normal-plane mode, which yields
+    /// exactly this frame — it never twists or flips. A closed loop yields a closed tube
+    /// with no end caps. The result is a VALID solid with positive volume; for a section
+    /// whose centroid is on the spine its volume is `A·L` (A = profile area, L = spine
+    /// length, Pappus), on a 3D path too.
+    ///
+    /// Errors (each an `Err` whose message is prefixed `sweep_point_path:`):
+    ///  - the geometry-free defects of [`validate_point_path`] (the [`PointPathDefect`]
+    ///    text — run it first in the front-end to map each to an E-code);
+    ///  - `the path runs parallel to \`up\` near (x, y, z) …` — the tangent comes within 1°
+    ///    of the `up` in force somewhere (use a [`PathUp::PerPoint`] for a path that turns
+    ///    vertical); `the \`up\` directions turn too fast near …` — a per-point blend
+    ///    collapsed between two points;
+    ///  - `the sweep folds on itself near (x, y, z): the path bends at radius R mm there but
+    ///    the profile reaches E mm toward the bend` — a LOCAL self-intersection;
+    ///  - `the swept solid intersects itself near (x, y, z): …` — a GLOBAL one (two
+    ///    non-adjacent stretches of the sweep touch or overlap);
+    ///  - `the spine has a cusp …`, `could not fit a smooth spine …`, a bad profile (`not
+    ///    a face` / `not planar` / `not in the z = 0 plane` / `must be a single closed
+    ///    outline (no holes)`), a stale/unknown handle, or a kernel failure / invalid
+    ///    result.
+    ///
+    /// The default errors so focused test mocks need not provide it.
+    fn sweep_point_path(
+        &mut self,
+        _profile: Handle,
+        _path: &PointPathSpec,
+    ) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not sweep along point paths (sweep_point_path unimplemented)",
+        ))
+    }
+
     /// Blend between the ordered profile-face `sections` (each already placed at its
     /// own height by the lowerer), producing a lofted solid — a smoothly
     /// transitioning horn (Pillar 2 Phase 3). The OCCT backend runs
@@ -1249,6 +1701,79 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// Batch POINT-IN-SOLID classification (FEM load / fixture regions): classify every
+    /// point of `points` (mm) against the region solid(s) `region` — `Inside`, `OnBoundary`
+    /// (within `tolerance` mm of a region boundary), or `Outside` — returned in input order,
+    /// one entry per point. Over a region of several solids `Inside` wins over `OnBoundary`
+    /// over `Outside`. The OCCT backend reuses the `fillet_in` region classifier
+    /// (`BRepClass3d_SolidClassifier`, a bbox prefilter per region solid). Deterministic.
+    ///
+    /// Errors (each prefixed `classify_points:`): `tolerance` not finite and `> 0`; a
+    /// non-finite point; a region with no solid, or a solid without positive volume (open
+    /// / inverted); a point the classifier cannot decide (a malformed region); a
+    /// stale/unknown handle. The stub cannot classify (no geometry): it returns an `Err`
+    /// that callers treat as INDETERMINATE. The default errors likewise.
+    fn classify_points(
+        &mut self,
+        _region: Handle,
+        _points: &[[f64; 3]],
+        _tolerance: f64,
+    ) -> GeometryResult<Vec<PointClass>> {
+        Err(GeometryError::new(
+            "this backend does not classify points (classify_points unimplemented)",
+        ))
+    }
+
+    /// The FACES of solid `h` lying entirely inside-or-on ONE solid of `region` (FEM load /
+    /// fixture face selection), in ascending [`RegionFace::index`] order. A face is selected
+    /// iff every boundary edge passes the `fillet_in` edge containment rule (9 / 33 samples
+    /// IN/ON plus the midpoint of every piece between the edge's exact crossings with the
+    /// region boundary, tolerance 1e-4 mm) AND a 9×9 grid of interior `(u, v)` samples on
+    /// the face is IN/ON. Each selection carries the face's centroid + area so a mesher's
+    /// surfaces can be matched GEOMETRICALLY (see [`RegionFace`]).
+    ///
+    /// An EMPTY selection is `Ok(vec![])`, NOT an error: the caller (the FEM layer) must
+    /// reject an empty load / fixture region with its own E-code. Errors (prefixed
+    /// `faces_in_region:`): a null / face-less shape, an unusable region (as
+    /// [`classify_points`](Self::classify_points)), a stale/unknown handle. The stub cannot
+    /// select (no geometry) and returns an `Err` (INDETERMINATE); the default errors
+    /// likewise.
+    fn faces_in_region(&mut self, _h: Handle, _region: Handle) -> GeometryResult<Vec<RegionFace>> {
+        Err(GeometryError::new(
+            "this backend does not select faces by region (faces_in_region unimplemented)",
+        ))
+    }
+
+    /// Mark the current END of the shape arena (P3 — bounded memory in long sampling
+    /// loops: kinematic phase sweeps, joint proofs). Hand the mark to
+    /// [`arena_truncate`](Self::arena_truncate) to release every shape created after it.
+    /// One mark may be truncated to repeatedly (mark once before a loop, truncate at the end
+    /// of every iteration). The default returns a dummy mark (its truncate is a no-op).
+    fn arena_mark(&self) -> ArenaMark {
+        ArenaMark { len: 0, epoch: 0 }
+    }
+
+    /// RELEASE every shape created after `mark` (their kernel memory is freed); shapes
+    /// created before it are untouched. Afterwards every [`Handle`] to a released shape is
+    /// STALE: any operation on it is an `Err` (`… stale …` / `… out of range …`), even once
+    /// the arena has grown past the mark again — a stale handle can never silently name a
+    /// newer shape (handles carry a generation). Deterministic: the same call sequence
+    /// yields the same handles.
+    ///
+    /// Errors: a STALE mark — an earlier truncate already released part of the arena the
+    /// mark names (e.g. an inner mark after its enclosing mark was truncated) — is an `Err`
+    /// and releases nothing. The default is a no-op `Ok(())` (a backend that cannot release
+    /// simply keeps every shape — correct, only unbounded).
+    fn arena_truncate(&mut self, _mark: ArenaMark) -> GeometryResult<()> {
+        Ok(())
+    }
+
+    /// The number of shapes the arena currently holds (live + not yet released), for
+    /// tests and diagnostics; `None` when the backend does not track it (the default).
+    fn arena_len(&self) -> Option<usize> {
+        None
+    }
+
     /// Export shape `h` to a STEP file at `path` (an ISO-10303-21 part file).
     fn write_step(&mut self, h: Handle, path: &std::path::Path) -> GeometryResult<()>;
 
@@ -1305,6 +1830,22 @@ pub enum StubNode {
         width: f64,
         height: f64,
         angle: f64,
+    },
+    /// `sphere(diameter)` — a sphere centred on the origin.
+    Sphere { diameter: f64 },
+    /// `revolve_profile(profile, axis, angle)` — a profile face revolved about an
+    /// in-plane axis (re-seated onto `+Z`).
+    RevolveProfile {
+        profile: Handle,
+        axis: ProfileAxis,
+        angle: f64,
+    },
+    /// `sweep_point_path(profile, path)` — a profile face swept along a point-path spine
+    /// (the stub records the point count and closure, not the geometry).
+    PointPathSweep {
+        inner: Handle,
+        path_points: usize,
+        closed: bool,
     },
     /// `cut(a, b)`.
     Cut { a: Handle, b: Handle },
@@ -1449,39 +1990,67 @@ pub enum StubNode {
 /// still yields *a* file, but the stub cannot produce real geometry.
 #[derive(Debug, Default)]
 pub struct StubBackend {
-    /// The recorded construction nodes, indexed by `Handle.0`. Insertion-ordered
+    /// The recorded construction nodes, indexed by a handle's SLOT. Insertion-ordered
     /// (deterministic), never a `HashMap`.
     nodes: Vec<StubNode>,
+    /// Per-slot generation: the arena epoch current when the slot was filled.
+    gens: Vec<u32>,
+    /// Advances once per (non-empty) [`GeometryBackend::arena_truncate`].
+    epoch: u32,
 }
+
+/// The stub's handle encoding — the same scheme as the OCCT shim: a handle is
+/// `(generation << STUB_SLOT_BITS) | slot`. Before the first arena truncate every
+/// generation is 0, so a handle IS the node index (the historical numbering).
+const STUB_SLOT_BITS: u32 = usize::BITS / 2;
 
 impl StubBackend {
     /// A fresh, empty stub backend.
     pub fn new() -> Self {
-        StubBackend { nodes: Vec::new() }
+        StubBackend::default()
     }
 
-    /// The recorded construction nodes, in creation order. For tests/inspection.
+    /// The recorded construction nodes, in creation order (only the live ones after an
+    /// arena truncate). For tests/inspection.
     pub fn nodes(&self) -> &[StubNode] {
         &self.nodes
     }
 
-    /// The node a handle refers to, if it is in range.
+    /// The node a handle refers to, if it is in range and not stale.
     pub fn node(&self, h: Handle) -> Option<&StubNode> {
-        self.nodes.get(h.0)
+        self.slot(h).map(|i| &self.nodes[i])
+    }
+
+    /// The node slot a handle names, or `None` when it is out of range or STALE (its node
+    /// was released by an arena truncate).
+    fn slot(&self, h: Handle) -> Option<usize> {
+        let slot = h.0 & ((1usize << STUB_SLOT_BITS) - 1);
+        let gen = h.0 >> STUB_SLOT_BITS;
+        (slot < self.nodes.len() && self.gens[slot] as usize == gen).then_some(slot)
     }
 
     /// Push a node and return its handle.
     fn push(&mut self, node: StubNode) -> Handle {
-        let h = Handle(self.nodes.len());
+        let slot = self.nodes.len();
+        debug_assert!(
+            slot < (1usize << STUB_SLOT_BITS),
+            "stub arena slot overflow"
+        );
         self.nodes.push(node);
-        h
+        self.gens.push(self.epoch);
+        Handle(((self.epoch as usize) << STUB_SLOT_BITS) | slot)
     }
 
-    /// Validate that a handle is in range, or return a backend error (never a
-    /// panic / out-of-bounds).
+    /// Validate that a handle is in range (and not stale), or return a backend error
+    /// (never a panic / out-of-bounds).
     fn require(&self, h: Handle) -> GeometryResult<()> {
-        if h.0 < self.nodes.len() {
+        if self.slot(h).is_some() {
             Ok(())
+        } else if (h.0 & ((1usize << STUB_SLOT_BITS) - 1)) < self.nodes.len() {
+            Err(GeometryError::new(format!(
+                "stub backend: handle {} is stale (released by an arena truncate)",
+                h.0
+            )))
         } else {
             Err(GeometryError::new(format!(
                 "stub backend: handle {} is out of range",
@@ -1533,6 +2102,34 @@ impl GeometryBackend for StubBackend {
         Ok(self.push(StubNode::Revolve {
             width,
             height,
+            angle,
+        }))
+    }
+
+    fn sphere(&mut self, diameter: f64) -> GeometryResult<Handle> {
+        // Mirror the kernel floor so a direct caller cannot record a degenerate sphere.
+        if !diameter.is_finite() || diameter <= 0.0 {
+            return Err(GeometryError::new(
+                "stub backend: sphere: the diameter must be positive and finite",
+            ));
+        }
+        Ok(self.push(StubNode::Sphere { diameter }))
+    }
+
+    fn revolve_profile(
+        &mut self,
+        profile: Handle,
+        axis: ProfileAxis,
+        angle: f64,
+    ) -> GeometryResult<Handle> {
+        self.require(profile)?;
+        // The geometry-free rules are shared with the kernel; the axis-crossing check
+        // needs real geometry, so the stub cannot make it (it records the call).
+        validate_revolve_profile(axis, angle)
+            .map_err(|d| GeometryError::new(format!("stub backend: revolve_profile: {d}")))?;
+        Ok(self.push(StubNode::RevolveProfile {
+            profile,
+            axis,
             angle,
         }))
     }
@@ -1852,6 +2449,24 @@ impl GeometryBackend for StubBackend {
         }))
     }
 
+    fn sweep_point_path(
+        &mut self,
+        profile: Handle,
+        path: &PointPathSpec,
+    ) -> GeometryResult<Handle> {
+        self.require(profile)?;
+        // The geometry-free rules are shared with the kernel; the geometric ones (`up`
+        // along the path, a fold, a self-intersection) need a real spine, so the stub
+        // records the call.
+        validate_point_path(path)
+            .map_err(|d| GeometryError::new(format!("stub backend: sweep_point_path: {d}")))?;
+        Ok(self.push(StubNode::PointPathSweep {
+            inner: profile,
+            path_points: path.points.len(),
+            closed: path.closed,
+        }))
+    }
+
     fn loft(&mut self, sections: &[Handle]) -> GeometryResult<Handle> {
         // The lowerer already rejected a <2-section loft (E0442); the stub mirrors the
         // kernel floor so a direct caller cannot record a degenerate loft. It records
@@ -1899,13 +2514,20 @@ impl GeometryBackend for StubBackend {
         // import is still that import (the real OCCT backend measures the baked-in
         // transformed B-rep). Peel any Translate/Rotate wrappers to the underlying
         // recorded import node, bounded by the arena length so it never loops.
-        let mut cur = h.0;
+        let Some(mut cur) = self.slot(h) else {
+            return Err(GeometryError::new(
+                "stub backend: measure_mate() requires an imported solid handle",
+            ));
+        };
         let mut guard = self.nodes.len() + 1;
         while let StubNode::Translate { inner, .. }
         | StubNode::RotateZ { inner, .. }
         | StubNode::Rotate { inner, .. } = &self.nodes[cur]
         {
-            cur = inner.0;
+            let Some(next) = self.slot(*inner) else {
+                break;
+            };
+            cur = next;
             guard -= 1;
             if guard == 0 {
                 break;
@@ -1993,6 +2615,66 @@ impl GeometryBackend for StubBackend {
             "stub backend: bounding_extent() is unmeasurable without a real kernel (built without OCCT)",
         )
         .with_code("E0413"))
+    }
+
+    fn classify_points(
+        &mut self,
+        region: Handle,
+        _points: &[[f64; 3]],
+        _tolerance: f64,
+    ) -> GeometryResult<Vec<PointClass>> {
+        // No geometry to classify against: unmeasurable (INDETERMINATE upstream), never a
+        // fabricated classification. A query, so no node is pushed.
+        self.require(region)?;
+        Err(GeometryError::new(
+            "stub backend: classify_points() is unmeasurable without a real kernel (built without OCCT)",
+        ))
+    }
+
+    fn faces_in_region(&mut self, h: Handle, region: Handle) -> GeometryResult<Vec<RegionFace>> {
+        self.require(h)?;
+        self.require(region)?;
+        Err(GeometryError::new(
+            "stub backend: faces_in_region() is unmeasurable without a real kernel (built without OCCT)",
+        ))
+    }
+
+    fn arena_mark(&self) -> ArenaMark {
+        ArenaMark {
+            len: self.nodes.len(),
+            epoch: u64::from(self.epoch),
+        }
+    }
+
+    fn arena_truncate(&mut self, mark: ArenaMark) -> GeometryResult<()> {
+        // Stale when an earlier truncate already released part of the prefix the mark
+        // names (the arena is shorter, or the slot below `len` was refilled later).
+        let stale = mark.epoch > u64::from(self.epoch)
+            || mark.len > self.nodes.len()
+            || (mark.len > 0 && u64::from(self.gens[mark.len - 1]) > mark.epoch);
+        if stale {
+            return Err(GeometryError::new(
+                "stub backend: arena_truncate: the mark is stale (an earlier truncate already \
+                 released part of the arena it names)",
+            ));
+        }
+        if mark.len == self.nodes.len() {
+            return Ok(());
+        }
+        let max_epoch = (1u64 << (usize::BITS - STUB_SLOT_BITS)) - 1;
+        if u64::from(self.epoch) >= max_epoch.min(u64::from(u32::MAX)) {
+            return Err(GeometryError::new(
+                "stub backend: arena_truncate: the arena generation counter is exhausted",
+            ));
+        }
+        self.nodes.truncate(mark.len);
+        self.gens.truncate(mark.len);
+        self.epoch += 1;
+        Ok(())
+    }
+
+    fn arena_len(&self) -> Option<usize> {
+        Some(self.nodes.len())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -8372,6 +9054,9 @@ mod tests {
                 StubNode::Cone { .. } => "cone",
                 StubNode::Box { .. } => "box",
                 StubNode::Revolve { .. } => "revolve",
+                StubNode::Sphere { .. } => "sphere",
+                StubNode::RevolveProfile { .. } => "revolve_profile",
+                StubNode::PointPathSweep { .. } => "sweep_point_path",
                 StubNode::Cut { .. } => "cut",
                 StubNode::Fuse { .. } => "fuse",
                 StubNode::Intersect { .. } => "intersect",
