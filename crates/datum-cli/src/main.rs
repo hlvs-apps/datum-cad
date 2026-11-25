@@ -1401,9 +1401,19 @@ fn order_verdict(
     o: &datum_core::insertion::InsertionOrder,
 ) -> (
     datum_core::discharge::Status,
-    Option<datum_core::Diagnostic>,
+    Vec<datum_core::Diagnostic>,
 ) {
     use datum_core::discharge::Status;
+    // (W6b) A ride's chain decided it: its own localized codes (E0763–E0767 / W0750), not
+    // a generic blocked-joint E0737.
+    if (o.has_no_order() || o.is_indeterminate()) && !o.chain_diagnostics.is_empty() {
+        let status = if o.has_no_order() {
+            Status::Fail
+        } else {
+            Status::Indeterminate
+        };
+        return (status, o.chain_diagnostics.clone());
+    }
     if o.has_no_order() {
         let d = datum_core::Diagnostic::error(
             format!(
@@ -1415,7 +1425,7 @@ fn order_verdict(
             first.site.span,
         )
         .with_code("E0737");
-        (Status::Fail, Some(d))
+        (Status::Fail, vec![d])
     } else if o.is_indeterminate() {
         let d = datum_core::Diagnostic::warning(
             format!(
@@ -1425,9 +1435,9 @@ fn order_verdict(
             first.site.span,
         )
         .with_code("W0721");
-        (Status::Indeterminate, Some(d))
+        (Status::Indeterminate, vec![d])
     } else {
-        (Status::Pass, None)
+        (Status::Pass, Vec::new())
     }
 }
 
@@ -1525,10 +1535,17 @@ fn joint_gate(
     match joined {
         Status::Pass => Ok(()),
         Status::Fail => {
-            eprintln!(
-                "error: a retained joint failed its proofs — nothing was written (fix the joint, \
-                 see the errors above)"
-            );
+            if orders.iter().any(|(_, o)| !o.chain_diagnostics.is_empty()) {
+                eprintln!(
+                    "error: a ride's chain cannot be put together — nothing was written (see \
+                     the errors above)"
+                );
+            } else {
+                eprintln!(
+                    "error: a retained joint failed its proofs — nothing was written (fix the \
+                     joint, see the errors above)"
+                );
+            }
             Err(ExitCode::FAILURE)
         }
         Status::Indeterminate => {
@@ -2147,9 +2164,10 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
     if order.is_ordered() {
         println!("insertion order: {}", render_insertion_order(&order.order));
     }
-    // (W6b) A ride's chain that cannot be assembled open: the localized E0763 / E0764.
-    if !design.rides.is_empty() && !order.is_ordered() {
-        ride_assembly_diagnostics(design, &graph, &solved, &source);
+    // (W6b) A ride's chain that cannot be assembled: its localized E0763–E0767 (with `-o`
+    // the pre-write gate reports them, below).
+    if output.is_none() && !order.chain_diagnostics.is_empty() {
+        eprint!("{}", render_all_mapped(&order.chain_diagnostics, &source));
     }
 
     // (BUILD 3) INSERTION-CHANNEL verification: for every `insertion_channel` node, the
@@ -3850,32 +3868,6 @@ fn insertion_order_with(
     use datum_occt::OcctBackend;
     let mut backend = OcctBackend::new();
     datum_core::insertion::solve_order_with(design, graph, solved, &mut backend, uncertified)
-}
-
-/// The localized diagnostics (`E0763` a blocked open-chain snap, `E0764` a blocked lay-in)
-/// of every ride's chain assembly ([`datum_core::ride_assembly`]).
-fn ride_assembly_diagnostics(
-    design: &datum_core::ir::Design,
-    graph: &datum_core::assembly::AssemblyGraph,
-    solved: &datum_core::assembly::SolveResult,
-    source: &SourceMap,
-) {
-    #[cfg(feature = "occt")]
-    let mut backend = datum_occt::OcctBackend::new();
-    #[cfg(not(feature = "occt"))]
-    let mut backend = datum_core::geom::StubBackend::new();
-    let Ok((_, placements)) = datum_core::geom::lower_with_placements(design, &mut backend) else {
-        return;
-    };
-    let names = datum_core::assembly::member_display_names(design, graph);
-    let diags: Vec<datum_core::Diagnostic> =
-        datum_core::ride_assembly::check(design, graph, solved, &placements, &mut backend)
-            .iter()
-            .flat_map(|c| c.diagnostics(design, &names))
-            .collect();
-    if !diags.is_empty() {
-        eprint!("{}", render_all_mapped(&diags, source));
-    }
 }
 
 /// Without OCCT there is no kernel to clear the insertion samples, so an order

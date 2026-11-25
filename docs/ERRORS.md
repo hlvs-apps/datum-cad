@@ -1086,8 +1086,10 @@ turn to its assembly pose and push — is blocked by other geometry (a bridge ov
 a post in the turn's way), so `build -o` / `export` / `assembly -o` write nothing. The message
 carries the insertion-order detail (the trapped parts). The verdict is part of each affected
 joint's own verdict: its line in the gate (`joint #0 … : FAIL`) and the `assembly` line of the
-proof table never read PASS while the write is refused. **Fix:** clear the joint's assembly
-path, or reorder / split the parts.
+proof table never read PASS while the write is refused. A ride's chain that cannot be put
+together is reported by its OWN code instead (`E0763`–`E0767`, §4d), in the gate and on the
+joints' proof lines alike. **Fix:** clear the joint's assembly path, or reorder / split the
+parts.
 
 #### W0720 — keyed retention is conditional (warning)
 Every keyed joint that passes (or cannot decide) its proofs is retained only INSIDE its

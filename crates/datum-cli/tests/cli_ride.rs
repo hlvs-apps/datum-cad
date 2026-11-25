@@ -647,3 +647,23 @@ fn an_idler_rubbing_its_end_stop_is_caught() {
         "{stdout}"
     );
 }
+
+/// Review W6b-gate: `build -o` refuses a design whose ride chain cannot be put together by
+/// the chain's OWN code (here E0764: links under a roof cannot be laid in) — never the
+/// generic E0737 that blames a joint's snap motion — and writes nothing.
+#[test]
+fn build_reports_the_chains_own_code_and_writes_nothing() {
+    let f = write("roof_build", &roofed("3mm", ""));
+    let out = PathBuf::from(&f).with_extension("step");
+    let (code, stdout, stderr) = run(&["build", "-o", out.to_str().unwrap(), &f]);
+    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("[E0764]") && !stderr.contains("[E0737]"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("a ride's chain cannot be put together — nothing was written"),
+        "{stderr}"
+    );
+    assert!(!out.exists(), "nothing may be written");
+}
