@@ -1845,6 +1845,38 @@ are never placed one by one, and never by a coordinate.
   (`R` must be the radius the path wraps the wheel at); bad arguments are `E0750`. The wheels go
   after the tensioner: `ride(track, path, links, phase, tensioner, [wheel(…)])` or, without a
   tensioner, `ride(track, path, links, phase, [wheel(…)])`.
+
+  **Modelling a hand crank (what turns with a wheel).** The DECLARED CONNECTOR GRAPH is the
+  truth, never the order the connectors are written in or their argument order: a part
+  connected to the frame IS frame; only the parts that hang SOLELY on the wheel (reach the rest
+  of the design through the wheel alone) turn with it; the part named in `wheel(...)` is the
+  explicit override — it turns, on its one connector to the frame, with everything hanging on
+  it.
+
+  ```datum
+  // (excerpts; `rl` a roller, `cr` a crank arm, the roller's axis at (-l / 2, 0, 0))
+  // 1. The crank TURNS with the roller: the roller sits on the frame (its bearing) and the
+  //    crank hangs on the roller alone. `glue(cr.seat, rl.arm_seat)` is the same thing.
+  glue(track.left_seat, rl.seat);     // the roller's bearing
+  glue(rl.arm_seat, cr.seat);         // the crank, on the roller only
+  ride(track, path, links, 0mm, slide, [wheel(rl, (-l / 2, 0mm, 0mm), (0, 0, 1), r)]);
+
+  // 2. The crank is FRAME: it is glued to the frame, and the roller turns on its glue to the
+  //    crank (a bracket / an axle) — the crank stays put.
+  glue(track.left_seat, cr.seat);
+  glue(cr.roller_seat, rl.seat);      // the roller's bearing
+  ride(track, path, links, 0mm, slide, [wheel(rl, (-l / 2, 0mm, 0mm), (0, 0, 1), r)]);
+
+  // 3. The same connectors as 2, but the crank should turn (a crank hub that carries the
+  //    roller): name the CRANK as the wheel — it turns on its glue to the frame, and the
+  //    roller, hanging on it alone, turns with it.
+  ride(track, path, links, 0mm, slide, [wheel(cr, (-l / 2, 0mm, 0mm), (0, 0, 1), r)]);
+  ```
+
+  A hand crank on a drive sprocket is case 1: `glue(frame.bearing, sprocket.axis)`,
+  `glue(sprocket.crank, arm.hub)`, `glue(arm.knob, knob.axle)` — sprocket, arm and knob turn
+  together; the frame part the sprocket's bearing sits in does not. Gluing the arm (or the
+  knob) to the frame as well would LOCK the wheel (`E0760`).
 - **The assembly** (last, optional) — how the open chain gets INTO the track (below): by
   default every link is laid in from above (along its `up`); `drop_in(direction)` lowers every
   link along ONE direction (three bare numbers, the track's frame: the way the links move IN)
