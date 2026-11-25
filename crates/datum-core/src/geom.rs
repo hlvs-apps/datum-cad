@@ -7555,22 +7555,33 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             .map_err(|e| e.into_diagnostic(span))
     }
 
-    /// The solved transform for the union member built from `input`, by matching
-    /// it to its sub-part in the assembly graph. `None` if the member has no
-    /// sub-part / no solved position.
     /// The connector graph that places this lowering's assembly members: that of the
-    /// deliverable being lowered ([`crate::assembly::build_graph_for`]) when it is not
-    /// the design's inferred root (an emitted deliverable built before another shape),
-    /// else [`crate::assembly::build_graph`] (the same graph, unchanged).
+    /// deliverable being lowered ([`crate::assembly::build_graph_for`]) when it is an
+    /// ASSEMBLY (a `union` root) that is not the design's inferred root — an emitted
+    /// deliverable built before another shape (W7 bug 3) — else
+    /// [`crate::assembly::build_graph`] (the design's graph, as always). A single PART
+    /// lowered on its own (`datum export`, one part at a time — B22) keeps the design's
+    /// graph: a `union` INSIDE a part (a fillet region, a cut tool) groups geometry and
+    /// is never solved as an assembly of its own (its one-member graph would fail the
+    /// design's ride checks, E0751).
     fn assembly_graph(&self) -> crate::assembly::AssemblyGraph {
         match self.root {
-            Some(r) if Some(r) != crate::history::assembly_root(self.design) => {
+            Some(r)
+                if Some(r) != crate::history::assembly_root(self.design)
+                    && matches!(
+                        self.design.shapes.get(r.0).map(|s| &s.kind),
+                        Some(crate::ir::ShapeKind::Union)
+                    ) =>
+            {
                 crate::assembly::build_graph_for(self.design, r)
             }
             _ => crate::assembly::build_graph(self.design),
         }
     }
 
+    /// The solved transform for the union member built from `input`, by matching
+    /// it to its sub-part in the assembly graph. `None` if the member has no
+    /// sub-part / no solved position.
     fn member_transform(
         &self,
         graph: &crate::assembly::AssemblyGraph,

@@ -779,3 +779,38 @@ fn the_open_chain_reuses_identical_snap_and_lock_windows() {
         "{stdout}"
     );
 }
+
+#[test]
+fn per_part_export_of_a_ride_builds_each_part_alone_in_print_orientation() {
+    // B22: `datum export` lowers one part at a time; a part with a `union` INSIDE it (here
+    // the ball links' lightening holes, cut by one union tool) was solved as an assembly
+    // of its own — a one-member graph the ride checks rejected (E0751) — so no ride design
+    // could be exported.
+    let src = source()
+        .replace(
+            "    let bar = move(box(pitch + 12mm, 8mm, 4mm), -6mm, -4mm, j.mover_top);
+    return (fuse(fuse(bar, rear), front), rear, front);",
+            "    let holes = union(move(cylinder(3mm, 10mm, datum_z()), pitch / 2 - 4mm, 0mm, j.mover_top - 1mm),
+                      move(cylinder(3mm, 10mm, datum_z()), pitch / 2 + 4mm, 0mm, j.mover_top - 1mm));
+    let bar = cut(move(box(pitch + 12mm, 8mm, 4mm), -6mm, -4mm, j.mover_top), holes);
+    let body = fuse(fuse(bar, rear), front);
+    body.print_up = (0, 0, -1);
+    return (body, rear, front);",
+        );
+    assert!(src.contains("let holes = union("), "the stand-in's ball link changed");
+    let path = write("export_union_link", &src);
+    let out = tmp("export_union_link_parts");
+    let (code, stdout, stderr) = run(&["export", &path, "-o", out.to_str().unwrap()]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    assert!(!stderr.contains("E0751"), "{stderr}");
+    for part in ["track", "post", "a0", "b1", "a2", "b3", "a4", "b5", "a6", "b7"] {
+        assert!(out.join(format!("{part}.stl")).exists(), "{part}: {stdout}");
+        assert!(out.join(format!("{part}.step")).exists(), "{part}");
+    }
+    // The ball links print upside down: their STLs are written turned.
+    let b1 = stdout
+        .lines()
+        .find(|l| l.starts_with("part `b1`"))
+        .expect("the b1 line");
+    assert!(b1.contains("STL in print orientation, part (0, 0, -1) up"), "{b1}");
+}
