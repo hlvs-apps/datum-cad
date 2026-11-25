@@ -382,7 +382,12 @@ pub fn ride_groups(design: &Design, graph: &AssemblyGraph, setup: &RideSetup) ->
     for (w, ws) in setup.wheels.iter().enumerate() {
         movers.push((ws.member, Carrier::Wheel(w)));
     }
-    if let Some(i) = setup.idler_member {
+    // The idler, unless it IS a wheel (a sprocket on the sliding end): then that wheel's
+    // one connector to the structure is both its bearing and the slide seat.
+    let idler_wheel = setup
+        .idler_member
+        .and_then(|i| setup.wheels.iter().position(|w| w.member == i));
+    if let (Some(i), None) = (setup.idler_member, idler_wheel) {
         movers.push((i, Carrier::Idler));
     }
     let special = |m: usize| m == setup.track_member || movers.iter().any(|&(x, _)| x == m);
@@ -451,8 +456,13 @@ pub fn ride_groups(design: &Design, graph: &AssemblyGraph, setup: &RideSetup) ->
                     .collect();
                 if let [(e, met)] = seats.as_slice() {
                     out.bearings[w] = Some(*e);
-                    out.wheel_idler[w] =
-                        carries(met, setup.idler_member) && !met.contains(&setup.track_member);
+                    if idler_wheel == Some(w) {
+                        out.wheel_idler[w] = true;
+                        out.slide_seat = Some(*e);
+                    } else {
+                        out.wheel_idler[w] =
+                            carries(met, setup.idler_member) && !met.contains(&setup.track_member);
+                    }
                 } else {
                     out.locked
                         .push((c, seats.iter().map(|(e, _)| *e).collect()));
