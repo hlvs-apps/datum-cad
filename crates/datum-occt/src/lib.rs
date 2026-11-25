@@ -320,6 +320,17 @@ mod ffi {
             region: usize,
             out: &mut Vec<f64>,
         ) -> Result<()>;
+        // FEM peak guidance: [smallest curved-face radius (0 = flat), sharp re-entrant edge
+        // (0 / 1)] within `reach` of the point.
+        fn surface_curvature_near(
+            self: Pin<&mut OcctCtx>,
+            h: usize,
+            x: f64,
+            y: f64,
+            z: f64,
+            reach: f64,
+            out: &mut Vec<f64>,
+        ) -> Result<()>;
         // Arena mark / truncate (P3): a mark is (arena_len, arena_epoch).
         fn arena_len(self: &OcctCtx) -> usize;
         fn arena_epoch(self: &OcctCtx) -> u64;

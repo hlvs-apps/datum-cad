@@ -219,3 +219,47 @@ fn vtu_export_round_trips() {
     let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_file(&path2);
 }
+
+#[test]
+fn curvature_refined_meshes_are_identical_and_finer_on_a_small_hole() {
+    // A 30 × 20 × 4 mm plate with a Ø2 mm hole at h = 2 mm: the curvature refinement
+    // meshes the hole wall at 2π·1/12 ≈ 0.52 mm (the floor is h / 4 = 0.5 mm).
+    let g = Geometry::GeoScript(
+        "SetFactory(\"OpenCASCADE\");\n\
+         Box(1) = {0, 0, 0, 30, 20, 4};\n\
+         Cylinder(2) = {15, 10, -1, 0, 0, 6, 1};\n\
+         BooleanDifference(3) = { Volume{1}; Delete; }{ Volume{2}; Delete; };\n"
+            .to_string(),
+    );
+    let mesh = |curvature: Option<CurvatureSizing>, tag: &str| {
+        let dir = work_root().join(format!("determinism-curvature-{tag}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let opts = MeshOptions {
+            size: 2.0,
+            local: Vec::new(),
+            curvature,
+            element_cap: 1_000_000,
+            timeout: std::time::Duration::from_secs(120),
+        };
+        mesh_geometry(&tools(), &g, &opts, &dir).unwrap()
+    };
+    let on = CurvatureRefinement::default().at(2.0, 1.0);
+    let (a, b) = (mesh(on, "a"), mesh(on, "b"));
+    assert_eq!(
+        a, b,
+        "the curvature-refined mesh must be bit-identical run to run"
+    );
+    let plain = mesh(None, "off");
+    eprintln!(
+        "[timing] holed plate h = 2: {} tets with curvature refinement, {} without",
+        a.elements.len(),
+        plain.elements.len()
+    );
+    assert!(
+        a.elements.len() > plain.elements.len(),
+        "{} vs {}",
+        a.elements.len(),
+        plain.elements.len()
+    );
+}

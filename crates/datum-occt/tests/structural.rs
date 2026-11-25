@@ -530,6 +530,7 @@ fn a_sharp_reentrant_corner_is_not_converged_and_names_the_corner() {
                     coarse,
                     refined,
                     location,
+                    peak_surface,
                     ref run,
                     ..
                 } => {
@@ -547,7 +548,14 @@ fn a_sharp_reentrant_corner_is_not_converged_and_names_the_corner() {
                     let d = ((location[0] - 10.0).powi(2) + (location[1] - 10.0).powi(2)).sqrt();
                     assert!(d <= run.refined.mesh_size, "location {location:?}");
                     assert!(msg.contains("NOT CONVERGED"), "{msg}");
-                    assert!(hint.contains("fillet"), "{hint}");
+                    // The kernel sees the sharp re-entrant edge at the peak: the
+                    // singularity hint, never mesh-size advice.
+                    let surface = peak_surface.expect("the peak's surface is queried");
+                    assert!(surface.sharp_reentrant_edge, "{surface:?}");
+                    assert!(
+                        hint.contains("a stress singularity") && hint.contains("fillet"),
+                        "{hint}"
+                    );
                     // The VTU of the refined mesh is written for inspection.
                     let vtu = run.vtu.as_ref().expect("a VTU was requested");
                     assert_eq!(vtu.error, None);
@@ -555,6 +563,121 @@ fn a_sharp_reentrant_corner_is_not_converged_and_names_the_corner() {
                 }
                 ref other => panic!("expected NonConverged, got {other:?}"),
             }
+        }
+        other => panic!("expected INDETERMINATE (not converged), got {other:?}"),
+    }
+}
+
+/// The L bracket of the test above: arm A along X, arm B along Y, 10 mm thick, the
+/// re-entrant edge along Z at (10, 10).
+fn l_bracket(b: &mut OcctBackend) -> Handle {
+    let a = b.box3(40.0, 10.0, 10.0).unwrap();
+    let arm_b = b.box3(10.0, 40.0, 10.0).unwrap();
+    b.fuse(a, arm_b).unwrap()
+}
+
+/// The bracket with its re-entrant edge rounded at `r` (a concave fillet centred on the
+/// axis x = y = 10 + r).
+fn filleted_l_bracket(b: &mut OcctBackend, r: f64) -> Handle {
+    let part = l_bracket(b);
+    let region = b.box3(2.0, 2.0, 12.0).unwrap();
+    let region = b.translate(region, 9.0, 9.0, -1.0).unwrap();
+    b.fillet_in(part, region, r).unwrap()
+}
+
+#[test]
+fn the_peak_surface_query_tells_a_small_fillet_from_a_sharp_corner() {
+    let mut b = OcctBackend::new();
+    // The sharp L: only planes near the re-entrant edge, and the edge itself is sharp
+    // and re-entrant; a convex outer edge is no corner.
+    let sharp = l_bracket(&mut b);
+    assert_eq!(
+        b.surface_curvature_near(sharp, [10.0, 10.0, 5.0], 1.0)
+            .unwrap(),
+        (None, true)
+    );
+    assert_eq!(
+        b.surface_curvature_near(sharp, [40.0, 0.0, 5.0], 1.0)
+            .unwrap(),
+        (None, false)
+    );
+    // Rounded at 2 mm: the fillet's radius on its face (45° point), no sharp re-entrant
+    // edge — the fillet is tangent to both arms, and where it meets the top face the
+    // edge is CONVEX (90° of material).
+    let round = filleted_l_bracket(&mut b, 2.0);
+    let mid = 12.0 - 2.0 * std::f64::consts::FRAC_1_SQRT_2;
+    for z in [5.0, 9.8] {
+        let (radius, sharp_edge) = b.surface_curvature_near(round, [mid, mid, z], 1.0).unwrap();
+        let radius = radius.expect("a curved face in reach");
+        assert!((radius - 2.0).abs() < 1e-6, "z {z}: radius {radius}");
+        assert!(!sharp_edge, "z {z}");
+    }
+    // Out of reach of everything curved: flat.
+    assert_eq!(
+        b.surface_curvature_near(round, [30.0, 0.0, 5.0], 1.0)
+            .unwrap(),
+        (None, false)
+    );
+    assert!(b
+        .surface_curvature_near(round, [f64::NAN, 0.0, 0.0], 1.0)
+        .is_err());
+    assert!(b
+        .surface_curvature_near(round, [0.0, 0.0, 0.0], 0.0)
+        .is_err());
+}
+
+#[test]
+fn a_fillet_below_the_refinement_floor_gets_mesh_size_advice() {
+    let mut b = backend();
+    // The L bracket of the sharp-corner test with its re-entrant edge rounded at 0.3 mm,
+    // meshed at h = 4 mm: the curvature refinement's floor (h / 4 = 1 mm) is far above
+    // 2π·0.3/12 = 0.157 mm, so the fillet is one element across and its peak grows.
+    let part = filleted_l_bracket(&mut b, 0.3);
+    let fix = b.box3(20.0, 1.0, 20.0).unwrap();
+    let fix = b.translate(fix, -5.0, 40.0, -5.0).unwrap();
+    let load = b.box3(1.0, 20.0, 20.0).unwrap();
+    let load = b.translate(load, 40.0, -5.0, -5.0).unwrap();
+    let case = FemCase {
+        name: "small fillet".into(),
+        part,
+        fixtures: vec![FemFixture {
+            name: "arm B end".into(),
+            region: fix,
+        }],
+        forces: vec![FemForce {
+            name: "arm A end".into(),
+            region: load,
+            force: [0.0, -50.0, 0.0],
+        }],
+        material: pla(),
+        print: FemPrint::solid(),
+        mesh: FemMeshSpec {
+            size: Some(4.0),
+            ..FemMeshSpec::default()
+        },
+        limits: FemLimits::default(),
+        vtu: None,
+    };
+    match b.structural(&case).unwrap() {
+        FemOutcome::Indeterminate(i) => {
+            let (msg, hint) = (i.to_string(), i.hint());
+            eprintln!("[fem] small fillet: {msg}; fix: {hint}");
+            let FemIndeterminate::NonConverged { peak_surface, .. } = *i else {
+                panic!("expected NonConverged, got {i:?}");
+            };
+            let surface = peak_surface.expect("the peak's surface is queried");
+            let radius = surface.radius.expect("the peak sits on the fillet");
+            assert!((radius - 0.3).abs() < 1e-6, "{surface:?}");
+            assert!(!surface.sharp_reentrant_edge, "{surface:?}");
+            assert_eq!(surface.elements_per_turn, 12, "{surface:?}");
+            assert!((surface.min_element - 1.0).abs() < 1e-12, "{surface:?}");
+            // 2π·0.3/12 · 4 / 1 = 0.628 mm lets the refinement reach the fillet.
+            assert!(
+                hint.contains("radius 0.300 mm")
+                    && hint.contains("too small for the automatic curvature refinement")
+                    && hint.contains("at most 0.628 mm"),
+                "{hint}"
+            );
         }
         other => panic!("expected INDETERMINATE (not converged), got {other:?}"),
     }

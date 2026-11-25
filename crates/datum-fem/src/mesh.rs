@@ -17,9 +17,10 @@
 //! their 2D Frontal-Delaunay places nodes differently on a few curved faces,
 //! and the 3D Delaunay carries that through the volume (tet counts differ by
 //! ≈ 0.1 %). A resolved stress does not notice; a peak at a feature smaller
-//! than h is mesh noise (a 1.4 mm fillet meshed at h = 2 mm: ±10 % between
-//! builds or random seeds), which the convergence gate rightly refuses. The
-//! gmsh version is part of the result-cache key, and every analysis reports it.
+//! than the elements on it is mesh noise (a 1.4 mm fillet meshed at h = 2 mm
+//! without the curvature refinement below: ±10 % between builds or random
+//! seeds), which the convergence gate rightly refuses. The gmsh version is
+//! part of the result-cache key, and every analysis reports it.
 //!
 //! Why straight-sided `Mesh.SecondOrderLinear = 1`: curved mid-edge nodes on
 //! a coarse mesh of a curved surface can invert an element (non-positive
@@ -27,6 +28,22 @@
 //! when the linear mesh is, keep Tet10 stress accuracy, and make the facet
 //! areas / consistent loads exact. The cost is the same faceting of curved
 //! surfaces a linear mesh has, which refinement removes.
+//!
+//! ## Curvature refinement (small fillets)
+//!
+//! A fillet, hole or round of radius `R` well below h is a stress
+//! concentration the base size cannot resolve (one or two elements across a
+//! 1.4 mm fillet at h = 2 mm), so the gate refuses it although it has a finite
+//! answer. Every run therefore sizes curved surfaces and curves from their
+//! curvature (gmsh `Mesh.MeshSizeFromCurvature`, [`CurvatureSizing`]): about
+//! `2πR / n` with `n` elements per full turn, never above h and never below
+//! a floor (`Mesh.MeshSizeMin`, a fixed fraction of h) that keeps the element
+//! count and the run time bounded. Plain gmsh curvature sizing does not scale
+//! with h, so the convergence gate's `h → h × r` step would leave exactly
+//! those faces unrefined and could pass a peak it never tested; the levels of
+//! an analysis therefore use `n / r` elements per turn and a floor of `r` × the
+//! base floor ([`CurvatureRefinement::at`]): EVERY size in the mesh — h, the
+//! local boxes, the curvature sizes, the floor — shrinks by the same `r`.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -107,6 +124,114 @@ pub struct LocalSize {
     pub size: f64,
 }
 
+/// Default elements per full turn (2π) of a curved surface or curve at the
+/// base mesh level ([`CurvatureRefinement::elements_per_turn`]): 12 = three
+/// quadratic elements across a quarter-round fillet, element size ≈ `0.52 R`.
+/// See [`CurvatureRefinement`] for how the defaults were measured.
+pub const DEFAULT_CURVATURE_ELEMENTS: u32 = 12;
+
+/// Default floor of the curvature sizing, as a fraction of the level's h
+/// ([`CurvatureRefinement::min_size_fraction`]): no curvature-sized element
+/// is smaller than h / 4, so the refinement adds at most `(h / floor)²` = 16×
+/// the surface elements on a curved face and the element cap / timeout keep
+/// their meaning. With 12 elements per turn, faces of radius `R ≥ 0.48 h`
+/// get the full `2πR / 12`; smaller ones are meshed at the floor.
+pub const DEFAULT_CURVATURE_MIN_FRACTION: f64 = 0.25;
+
+/// Curvature sizing of ONE gmsh run: gmsh `Mesh.MeshSizeFromCurvature` =
+/// `elements_per_turn` and `Mesh.MeshSizeMin` = `min_size` (or the smallest
+/// [`LocalSize::size`] when that is smaller, so the floor never coarsens a
+/// local box). A curved face of radius `R` gets elements of about
+/// `max(2πR / elements_per_turn, min_size)`, capped at h.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CurvatureSizing {
+    /// Target elements per full turn (2π) of curvature, ≥ 1.
+    pub elements_per_turn: u32,
+    /// The smallest element size, mm (finite, > 0, ≤ h).
+    pub min_size: f64,
+}
+
+/// The curvature refinement of an analysis (part of
+/// [`crate::Settings`] and so of the cache key): the base level's elements
+/// per turn and floor fraction, scaled per level by [`CurvatureRefinement::at`]
+/// so the refined level refines curved faces by the same factor as h.
+///
+/// The defaults ([`DEFAULT_CURVATURE_ELEMENTS`],
+/// [`DEFAULT_CURVATURE_MIN_FRACTION`]) were chosen by measurement (gmsh 4.14,
+/// CalculiX 2.21, changes relative to the governing utilization):
+///
+/// * Planes and straight edges have no curvature: the box / L-bracket
+///   benchmarks (analytic cantilever and tension bar, box beam, interlayer
+///   shear bar, fixture rim) mesh BYTE-IDENTICALLY, and the sharp L bracket is
+///   still NON-CONVERGED (a sharp edge has nothing to refine — fillet it).
+/// * The locked Ø18 socket link of `datum-cli`'s `cli_simulate` (its peak on a
+///   1.4 mm foot fillet, h = 2 mm): without curvature sizing +10.7 %
+///   (NON-CONVERGED, 48 405 + 129 702 tets); 6 per turn +13.1 %; 9, 12, 15 and
+///   18 per turn settle (12: +5.1 % von Mises, +4.4 % interlayer, 80 738 +
+///   241 154 tets). The floor sets the cost: h / 2 → 58 k + 158 k tets, h / 3
+///   → 76 k + 199 k, h / 4 → 81 k + 241 k, h / 8 → 146 k + 421 k.
+/// * The W7 gate's stand-in ball link (a 1.5 mm neck fillet at the automatic
+///   h = 2.45 mm): with a floor of h / 3 the fillet sits ON the floor and
+///   grows +10.2 % (NON-CONVERGED); h / 4 resolves it at 2π·1.5/12 = 0.79 mm
+///   and settles at +0.6 % (7 910 + 30 310 tets; it was a −17 % mesh-limited
+///   upper bound at 4 374 + 14 738 without curvature sizing).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CurvatureRefinement {
+    /// Elements per full turn at the base level; `0` disables curvature sizing.
+    pub elements_per_turn: u32,
+    /// The floor as a fraction of each level's h, in `(0, 1]`.
+    pub min_size_fraction: f64,
+}
+
+impl Default for CurvatureRefinement {
+    fn default() -> CurvatureRefinement {
+        CurvatureRefinement {
+            elements_per_turn: DEFAULT_CURVATURE_ELEMENTS,
+            min_size_fraction: DEFAULT_CURVATURE_MIN_FRACTION,
+        }
+    }
+}
+
+impl CurvatureRefinement {
+    /// No curvature sizing (sizes from h and the local boxes only).
+    pub const OFF: CurvatureRefinement = CurvatureRefinement {
+        elements_per_turn: 0,
+        min_size_fraction: 1.0,
+    };
+
+    /// The sizing of a level meshed at `h` that is `scale` × the base size
+    /// (`1` for the base level, the refinement factor `r` for the refined
+    /// one): `elements_per_turn / scale` elements per turn (rounded; exact for
+    /// the default 12 and `r = 0.6`: 20) and a floor of `min_size_fraction ×
+    /// h`. `None` when disabled.
+    pub fn at(&self, h: f64, scale: f64) -> Option<CurvatureSizing> {
+        if self.elements_per_turn == 0 {
+            return None;
+        }
+        let n = (f64::from(self.elements_per_turn) / scale).round();
+        let n = if n.is_finite() && n >= 1.0 {
+            n.min(f64::from(u32::MAX)) as u32
+        } else {
+            self.elements_per_turn
+        };
+        Some(CurvatureSizing {
+            elements_per_turn: n,
+            min_size: self.min_size_fraction * h,
+        })
+    }
+
+    /// Validate: a floor fraction in `(0, 1]` (only checked when enabled).
+    pub(crate) fn check(&self) -> Result<(), FemError> {
+        let f = self.min_size_fraction;
+        if self.elements_per_turn > 0 && !(f.is_finite() && f > 0.0 && f <= 1.0) {
+            return Err(FemError::invalid(format!(
+                "curvature refinement floor fraction must be in (0, 1], got {f}"
+            )));
+        }
+        Ok(())
+    }
+}
+
 /// Mesh size and resource bounds for one gmsh run.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MeshOptions {
@@ -114,6 +239,8 @@ pub struct MeshOptions {
     pub size: f64,
     /// Local refinement boxes (each `size` ≤ h is meaningful; larger is a no-op).
     pub local: Vec<LocalSize>,
+    /// Curvature sizing (`None`: sizes from h and `local` only).
+    pub curvature: Option<CurvatureSizing>,
     /// Maximum number of tetrahedra (A4). Checked twice: before 3D meshing
     /// from the solid volume ([`TETS_PER_CUBIC_SIZE`]), and exactly on the
     /// written mesh before it is parsed.
@@ -341,10 +468,11 @@ const PINNED_IMPORT_OPTIONS: &[(&str, &str)] = &[
 /// Mesh options the driver pins before `Mesh 3` (after the size options,
 /// which depend on h). Same policy as [`PINNED_IMPORT_OPTIONS`].
 ///
-/// * Sizes come only from `Mesh.MeshSizeMax` = h and the local-size fields:
-///   no curvature sizing (it would not scale with h, so the convergence
-///   gate's `h → h × r` step would leave curved regions unrefined), no
-///   size factor, the default minimum node counts on curves.
+/// * Sizes come only from `Mesh.MeshSizeMax` = h, the local-size fields and
+///   the curvature sizing (`Mesh.MeshSizeFromCurvature` / `Mesh.MeshSizeMin`,
+///   written per run from [`MeshOptions::curvature`] — scaled with h, see the
+///   module docs; `Mesh.MeshSizeFromCurvatureIsotropic` pinned to its default),
+///   no size factor, the default minimum node counts on curves.
 /// * 2D Frontal-Delaunay, 3D Delaunay, fixed seed, gmsh's own tet optimizer
 ///   (Netgen is not part of every gmsh build — Debian's 4.14 has none).
 /// * Complete second-order tetrahedra with straight (linear-placed) mid-edge
@@ -352,11 +480,10 @@ const PINNED_IMPORT_OPTIONS: &[(&str, &str)] = &[
 ///   is accepted by [`parse_msh`]), unscaled ASCII msh 4.1 of the physical
 ///   volume only.
 const PINNED_MESH_OPTIONS: &[(&str, &str)] = &[
-    ("Mesh.MeshSizeMin", "0"),
     ("Mesh.MeshSizeFactor", "1"),
     ("Mesh.MeshSizeFromPoints", "1"),
     ("Mesh.MeshSizeFromParametricPoints", "0"),
-    ("Mesh.MeshSizeFromCurvature", "0"),
+    ("Mesh.MeshSizeFromCurvatureIsotropic", "0"),
     ("Mesh.MeshSizeExtendFromBoundary", "1"),
     ("Mesh.MinimumCircleNodes", "7"),
     ("Mesh.MinimumCurveNodes", "3"),
@@ -408,6 +535,15 @@ fn driver_script(geometry: &Geometry, opts: &MeshOptions) -> String {
         Geometry::GeoScript(_) => "Include \"model.geo\";".to_string(),
     };
     let h = opts.size;
+    // Curvature sizing (0 = off) and its floor; the floor never exceeds a
+    // local box's size, so it can only bound the curvature sizes.
+    let (per_turn, floor) = match opts.curvature {
+        Some(c) => (
+            c.elements_per_turn,
+            opts.local.iter().map(|l| l.size).fold(c.min_size, f64::min),
+        ),
+        None => (0, 0.0),
+    };
     // Local refinement: one Box field per box, combined with Min as the
     // background size (the global MeshSizeMax still caps everything at h).
     let mut fields = String::new();
@@ -453,6 +589,8 @@ If (datum_estimate > {cap})
 EndIf
 Physical Volume(1) = {{datum_vols()}};
 Mesh.MeshSizeMax = {h:e};
+Mesh.MeshSizeMin = {floor:e};
+Mesh.MeshSizeFromCurvature = {per_turn};
 {fields}{mesh}Mesh 3;
 Save "mesh.msh";
 Printf("DATUM_SAVED");
@@ -477,6 +615,16 @@ pub(crate) fn check_options(opts: &MeshOptions) -> Result<(), FemError> {
     }
     if opts.timeout.is_zero() {
         return Err(FemError::invalid("mesh timeout must be > 0"));
+    }
+    if let Some(c) = &opts.curvature {
+        let m = c.min_size;
+        if c.elements_per_turn == 0 || !(m.is_finite() && m > 0.0 && m <= opts.size) {
+            return Err(FemError::invalid(format!(
+                "curvature sizing needs >= 1 element per turn and a floor in (0, h = {}] mm, \
+                 got {} and {m}",
+                opts.size, c.elements_per_turn
+            )));
+        }
     }
     for l in &opts.local {
         let finite = l.min.iter().chain(&l.max).all(|v| v.is_finite());
@@ -912,6 +1060,10 @@ mod tests {
                 max: [1.0; 3],
                 size: 0.5,
             }],
+            curvature: Some(CurvatureSizing {
+                elements_per_turn: 12,
+                min_size: 0.75,
+            }),
             element_cap: 1000,
             timeout: Duration::from_secs(60),
         };
@@ -943,8 +1095,36 @@ mod tests {
                 assert!(at < before, "{name} must be set before line {before}");
             }
         }
-        // The h-dependent sizes and the refinement fields come before meshing too.
-        assert!(line_of("Mesh.MeshSizeMax = 2e0;") < mesh && fields < mesh);
+        // The h-dependent sizes and the refinement fields come before meshing too,
+        // each assigned once; the floor is the smaller of the curvature floor and
+        // the local box size (0.5 < 0.75), so it never coarsens the box.
+        for (name, line) in [
+            ("Mesh.MeshSizeMax", "Mesh.MeshSizeMax = 2e0;"),
+            ("Mesh.MeshSizeMin", "Mesh.MeshSizeMin = 5e-1;"),
+            (
+                "Mesh.MeshSizeFromCurvature",
+                "Mesh.MeshSizeFromCurvature = 12;",
+            ),
+        ] {
+            assert!(names.insert(name), "{name} pinned twice");
+            let set = script
+                .lines()
+                .filter(|l| l.trim_start().starts_with(&format!("{name} =")))
+                .count();
+            assert_eq!(set, 1, "{name} assigned {set} times");
+            assert!(line_of(line) < mesh, "{line}");
+        }
+        assert!(fields < mesh);
+        // Off: no curvature sizing and no floor.
+        let off = driver_script(
+            &Geometry::Step(Vec::new()),
+            &MeshOptions {
+                curvature: None,
+                ..opts.clone()
+            },
+        );
+        assert!(off.contains("Mesh.MeshSizeMin = 0e0;\n"), "{off}");
+        assert!(off.contains("Mesh.MeshSizeFromCurvature = 0;\n"), "{off}");
         // Names gmsh 4.12 does not know (4.14-only spellings) would fail there.
         for name in [
             "Mesh.MinCircleNodes",
@@ -953,6 +1133,51 @@ mod tests {
         ] {
             assert!(!names.contains(name), "{name} is unknown to gmsh 4.12");
         }
+    }
+
+    #[test]
+    fn curvature_refinement_scales_with_the_level_like_h() {
+        let c = CurvatureRefinement::default();
+        assert_eq!(
+            c.at(2.0, 1.0),
+            Some(CurvatureSizing {
+                elements_per_turn: 12,
+                min_size: 0.5,
+            })
+        );
+        // The refined level (r = 0.6): 12 / 0.6 = 20 per turn, the floor 1.2 / 4 mm —
+        // every curvature size and the floor shrink by r, like h.
+        let r = c.at(1.2, 0.6).unwrap();
+        assert_eq!(r.elements_per_turn, 20);
+        assert!((r.min_size - 0.3).abs() < 1e-12);
+        assert_eq!(CurvatureRefinement::OFF.at(2.0, 1.0), None);
+        assert!(CurvatureRefinement::OFF.check().is_ok());
+        for bad in [0.0, -0.1, 1.5, f64::NAN] {
+            let c = CurvatureRefinement {
+                min_size_fraction: bad,
+                ..CurvatureRefinement::default()
+            };
+            assert!(c.check().is_err(), "{bad}");
+        }
+        // A level's floor above h, or zero elements per turn, is malformed.
+        let mut opts = MeshOptions {
+            size: 1.0,
+            local: Vec::new(),
+            curvature: Some(CurvatureSizing {
+                elements_per_turn: 12,
+                min_size: 2.0,
+            }),
+            element_cap: 10,
+            timeout: Duration::from_secs(1),
+        };
+        assert!(check_options(&opts).is_err());
+        opts.curvature = Some(CurvatureSizing {
+            elements_per_turn: 0,
+            min_size: 0.25,
+        });
+        assert!(check_options(&opts).is_err());
+        opts.curvature = c.at(1.0, 1.0);
+        assert!(check_options(&opts).is_ok());
     }
 
     #[test]

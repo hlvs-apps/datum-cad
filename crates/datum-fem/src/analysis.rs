@@ -61,7 +61,7 @@ use crate::case::{FacetClassifier, NoClassifier};
 use crate::error::FemError;
 use crate::geom::Vec3;
 use crate::material::{Material, Zone};
-use crate::mesh::LocalSize;
+use crate::mesh::{CurvatureRefinement, CurvatureSizing, LocalSize};
 use crate::solve::{
     solve_level, Extremum, FixtureExclusion, LayerPeak, Limits, Problem, SafetyFactor, Solution,
     StressDirection,
@@ -115,6 +115,10 @@ pub struct Settings {
     /// region); the refined level scales each box's size by
     /// [`ConvergencePolicy::refinement`] like h. Part of the cache key.
     pub local_sizes: Vec<LocalSize>,
+    /// Curvature-based local refinement of small fillets / holes / rounds
+    /// (default on; [`CurvatureRefinement::at`] scales it per level like h).
+    /// Part of the cache key.
+    pub curvature: CurvatureRefinement,
     /// Element cap and per-subprocess timeout.
     pub limits: Limits,
     /// The convergence gate.
@@ -130,6 +134,7 @@ impl Settings {
         Settings {
             mesh_size,
             local_sizes: Vec::new(),
+            curvature: CurvatureRefinement::default(),
             limits: Limits::default(),
             convergence: ConvergencePolicy::default(),
             exclusion: FixtureExclusion::MeshSize,
@@ -569,10 +574,10 @@ impl Engine {
         })
     }
 
-    /// Solve once at mesh size `h` (no convergence gate). The numbers of a
-    /// single solve are NOT a measurement on their own: use
-    /// [`Engine::analyze`] for obligations. Useful for diagnostics and VTU
-    /// output at a chosen size.
+    /// Solve once at mesh size `h` (no convergence gate; the default
+    /// [`CurvatureRefinement`] at `h`). The numbers of a single solve are NOT
+    /// a measurement on their own: use [`Engine::analyze`] for obligations.
+    /// Useful for diagnostics and VTU output at a chosen size.
     pub fn solve(
         &self,
         problem: &Problem<'_>,
@@ -602,6 +607,7 @@ impl Engine {
             problem,
             h,
             &[],
+            CurvatureRefinement::default().at(h, 1.0),
             exclusion.distance(h),
             limits,
             &dir,
@@ -637,9 +643,11 @@ impl Engine {
         classifier: &mut dyn FacetClassifier,
     ) -> Result<Analysis, FemError> {
         check_policy(&settings.convergence)?;
+        settings.curvature.check()?;
         crate::mesh::check_options(&crate::mesh::MeshOptions {
             size: settings.mesh_size,
             local: settings.local_sizes.clone(),
+            curvature: settings.curvature.at(settings.mesh_size, 1.0),
             element_cap: settings.limits.element_cap,
             timeout: settings.limits.timeout,
         })?;
@@ -670,6 +678,7 @@ impl Engine {
             problem,
             h,
             &settings.local_sizes,
+            settings.curvature.at(h, 1.0),
             excl,
             settings,
             scratch.path(),
@@ -691,6 +700,7 @@ impl Engine {
             problem,
             h1,
             &local1,
+            settings.curvature.at(h1, r),
             excl,
             settings,
             scratch.path(),
@@ -725,6 +735,7 @@ fn level(
     problem: &Problem<'_>,
     h: f64,
     local: &[LocalSize],
+    curvature: Option<CurvatureSizing>,
     excl: f64,
     settings: &Settings,
     root: &Path,
@@ -739,6 +750,7 @@ fn level(
         problem,
         h,
         local,
+        curvature,
         excl,
         &settings.limits,
         &dir,

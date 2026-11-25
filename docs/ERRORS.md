@@ -1443,10 +1443,25 @@ looked — `DATUM_GMSH=…` / `DATUM_CCX=…` / `PATH` — and the install hint 
 calculix-ccx`), or this `datum` has no geometry kernel (built without OCCT). Exit 3. **Fix (the
 machine, not the source):** install the tools or fix `DATUM_GMSH` / `DATUM_CCX`.
 
-#### W0802 — FEM not converged (a stress singularity)
+#### W0802 — FEM not converged (a stress singularity or an unresolved small face)
 A quantity GREW under mesh refinement beyond its tolerance (a sharp re-entrant corner, a point-like
-load): it has no finite answer. The message names the quantity, both values and the location.
-Exit 3. **Fix:** fillet the sharp corner at that location, or spread the load over a larger region.
+load, or a concentration the mesh does not resolve): no number is reported. The message names the
+quantity, both values and the location. Small curved faces are already refined automatically
+(about 12 elements per turn, never below `h / 4`; LANGUAGE.md §9.2), and the hint reads the exact
+geometry within one refined element of the peak:
+- a sharp re-entrant edge there, or only flat faces: `` … (a stress singularity): fillet the sharp
+  corner or spread the load there `` — **Fix:** fillet the corner, or spread the load over a larger
+  region;
+- a curved face of radius `R` below `4 h` and no sharp corner: `` … on a curved face of radius
+  1.400 mm the mesh did not resolve (elements of about 0.733 mm there after the automatic curvature
+  refinement, h = 2.000 mm): give the load case a smaller mesh size (… e.g. 0.367 mm) … `` — **Fix:**
+  pass a smaller mesh size as the last argument of `load_case` / `joint_tension`; when the face is
+  below the refinement's floor the hint says so and gives the largest mesh size that reaches it
+  (`` … too small for the automatic curvature refinement at this mesh size (h = 2.000 mm: its
+  elements stop at 0.500 mm): give the load case a mesh size of at most 0.838 mm … ``), or enlarge
+  the radius.
+
+Exit 3.
 
 #### W0803 — FEM resource limit (element cap / timeout)
 The mesh would exceed the element cap (1,000,000 tetrahedra) or a tool run exceeded its

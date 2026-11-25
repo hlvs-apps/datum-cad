@@ -458,8 +458,12 @@ fn the_print_orientation_decides_which_strength_governs() {
 /// pawl the notch left a sliver of cup tapering to a knife edge, and the socket's base disc
 /// met the link's plate in a re-entrant corner. The builder now opens the notch onto the ball
 /// where the sliver would thin below a line width, rounds the cup's rim and the flange's
-/// corner, and gives the socket a FOOT (a concave fillet tangent to the plate) — the case
-/// comes back MEASURED. Real gmsh + CalculiX at a 2 mm mesh (≈ 6 min): run with
+/// corner, and gives the socket a FOOT (a 1.4 mm concave fillet tangent to the plate). At the
+/// 2 mm mesh that fillet was still one element across (`W0802`, +10.7 %); `datum-fem`'s
+/// curvature refinement now meshes it at 2π·1.4/12 ≈ 0.73 mm (0.44 mm on the refined level)
+/// and the case comes back MEASURED and settled, with no hand-tuned mesh size. `#[ignore]`d
+/// for its run time only: real gmsh + CalculiX on ≈ 81 k + 241 k tetrahedra (≈ 8 min in a
+/// debug build, TODOS.md): run with
 /// `cargo test -p datum-cli --test cli_simulate -- --ignored socket_link`.
 #[test]
 #[ignore]

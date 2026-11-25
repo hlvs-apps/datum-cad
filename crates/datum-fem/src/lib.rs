@@ -9,7 +9,8 @@
 //! ## Pipeline
 //!
 //! ```text
-//! Geometry (STEP bytes | gmsh .geo) ─ gmsh (1 thread, Tet10, size h, element-cap pre-check)
+//! Geometry (STEP bytes | gmsh .geo) ─ gmsh (1 thread, Tet10, size h + curvature refinement,
+//!                                            element-cap pre-check)
 //!   → TetMesh (own msh 4.1 parser) → boundary facets
 //!   → shell volume fraction per tet (within perimeters × line width of the boundary)
 //!   → LoadCase resolved on facets (fixtures: all DOF; forces: uniform traction, consistent loads)
@@ -140,7 +141,8 @@ pub use material::{
     Material, PrintModel, Zone, DEFAULT_INFILL_STIFFNESS_EXPONENT, MIN_INFILL_STIFFNESS_RATIO,
 };
 pub use mesh::{
-    mesh_geometry, parse_msh, BoundaryFacet, Geometry, LocalSize, MeshOptions, TetMesh,
+    mesh_geometry, parse_msh, BoundaryFacet, CurvatureRefinement, CurvatureSizing, Geometry,
+    LocalSize, MeshOptions, TetMesh, DEFAULT_CURVATURE_ELEMENTS, DEFAULT_CURVATURE_MIN_FRACTION,
     TETS_PER_CUBIC_SIZE,
 };
 pub use solve::{
