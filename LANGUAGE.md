@@ -49,7 +49,7 @@ Generating any of these is a compile error. They are called out here so you neve
   A spread is legal only in a call's argument list, into a variadic builtin. (The `..` of a range
   `lo..hi` in a `for` or a list comprehension is not a spread.)
 - **Assignment `=` is a statement, not an expression**, and the **only** assignable places are
-  `part.process` and `part.material` ([§7.4](#74-process-emit-and-the-per-part-process)).
+  `part.process`, `part.material` and `part.print_up` ([§7.4](#74-process-emit-and-the-per-part-process)).
   `xs[i] = v;` parses but is rejected.
 - **`let` requires an initializer.** No uninitialized or top-level `let`.
 - **A non-unit function must contain a `return`.** Bodies are flat (no implicit
@@ -883,11 +883,27 @@ expr_or_assign := expr ( '=' expr )? ';'
 - **Per-part material** `part.material = <material>;` (`pla`, `petg`, `abs`,
   `aluminium_6061`, `mild_steel` — [§11.3](#113-materials)). A part whose effective process
   is `fdm` must use a filament (`pla`/`petg`/`abs`), else `E0708`.
-- `part.process` and `part.material` are the **only** assignable forms; any other assignment
-  target → `E0100`. Assign them on a `let`-bound part before `emit`-ing it.
-- **A part's process, settings and material belong to its geometry.** Two names bound to the
-  same geometry (`let b = a;`) are one part: an assignment through either applies to both;
-  two BINDINGS that WRITE different processes, settings or materials are `E0707` — a binding
+- **Per-part print orientation** `part.print_up = (x, y, z);` — the direction, in the part's
+  OWN modeling frame, that points UP (away from the bed) when it is printed: its BUILD
+  direction (the layers are the planes normal to it). Default `+Z` (`(0, 0, 1)`): the part
+  prints as modelled. A part modelled upright for the assembly but printed upside down is
+  `(0, 0, -1)`; one printed standing on its `x = 0` end is `(1, 0, 0)`. Three unit-less
+  numbers, normalized (`(0, 0, -2)` is `(0, 0, -1)`); a zero or non-finite direction, or a
+  non-direction value (`(0mm, 0mm, 1mm)`), is `E0710`. Inherited from an enclosing assembly
+  like the material (each member in its own frame). It is the build axis of everything that
+  depends on the layers: the FEM print model (§9.2), the snap joints' across-layer strain
+  (§9.3) — and every exported STL is WRITTEN IN PRINT ORIENTATION: `datum export` (and
+  `build -o part.stl` of a single part) turns the part by the smallest rotation about its
+  origin that brings `print_up` to `+Z` (`(0, 0, -1)`: half a turn about `+X`), so the STL
+  needs no rotating in the slicer (which only drops it onto the bed). The STEP stays in the
+  modeling frame — it is the B-rep CAD deliverable (`build -o part.step` writes the same
+  file), not a print file.
+- `part.process`, `part.material` and `part.print_up` are the **only** assignable forms; any
+  other assignment target → `E0100`. Assign them on a `let`-bound part before `emit`-ing it.
+- **A part's process, settings, material and print orientation belong to its geometry.** Two
+  names bound to the same geometry (`let b = a;`) are one part: an assignment through either
+  applies to both; two BINDINGS that WRITE different processes, settings, materials or print
+  orientations are `E0707` — a binding
   is one `let` / parameter / loop-variable instance, so two calls of one function writing
   different values are `E0707` whatever their parameters are called; one binding may
   re-assign its own value only while no other binding has written that field — and so is a
@@ -1581,7 +1597,9 @@ fn main() {
   (a smaller mesh size or a wider region fixes it). `datum simulate` notes both areas.
 - **One frame.** The part, every region and every force vector are in the part's OWN modeling frame
   (the frame its function built it in, before any connector places it). The **build direction is
-  the part's `+Z`**: the layers are the XY planes.
+  the part's print orientation** `part.print_up` (§7.4; default its `+Z`, the layers the XY
+  planes): the interlayer check reads the stress on the planes normal to it, so printing a part
+  on its side can flip which strength (XY or across-layer Z) governs.
 - **Forces** are `Force` vectors — `(0N, 0N, -50N)`, `(2kN, 0N, 0N)`; at least one must be nonzero,
   and the forces on ONE region solid must not cancel (`E0802`; opposite forces on different regions
   are fine). At least one fixture is required (`E0801`). A force region overlapping a fixture is
@@ -1713,7 +1731,7 @@ less accurately than the joint was sized for is caught):
 
 | proof | keyed | snap |
 |---|---|---|
-| assembleable | at the assembly pose the flats / ball / neck pass the slot (`E0727`) | finger strain ≤ the material's permissible RECOVERABLE snap strain — across layers (× Z knockdown) unless the joint axis lies in the receiver's layer plane (its `+Z` is the build direction) (`E0728`); insertion force ≤ 50 N (`E0729`) |
+| assembleable | at the assembly pose the flats / ball / neck pass the slot (`E0727`) | finger strain ≤ the material's permissible RECOVERABLE snap strain — across layers (× Z knockdown) unless the joint axis lies in the receiver's layer plane (normal to its build direction, the receiving part's `print_up` — default its `+Z`) (`E0728`); insertion force ≤ 50 N (`E0729`) |
 | retained | over the WHOLE operating set the width across the slot beats the opening by the margin — Lipschitz-certified sampling, so no dip hides between samples (`E0730`); an escape pose inside the range is `E0731` | the feature overhangs the opening by the margin (`E0730`); the proven pull-out force ≥ `hold` (`E0732`) |
 | free | no binding in the cavity / between the cheeks; the neck clears the opening over the tilt cone (`E0733`) | the same, plus clearance under the hooks |
 | kernel | both placed features survive INTACT in their parts (a later cut that removes more than a quarter of one extrusion voxel of them is `E0736`) and no other material of the parts enters the joint's keep-out space — finger flex room, cavity / bore, slot, insertion path (`E0739`); either voids the analytic verdicts; both features are ATTACHED — each jointed part is one piece of material (`E0740`) and each feature is fused to the rest of its part over at least `max((2 × shell)², 2 × max(max_insert, hold) / σ_z)` (capped at the builder's attachment face; `E0741`); the bodies never collide over the operating set (`E0734`; the mover's material above the receiver feature's analytic clear height — `2 × running_clearance` below `j.mover_top` — is checked against the receiving part's rest only); a pull along the opening axis at the operating poses and in 26 directions at the neutral pose is blocked — disagreement with the analytic proof is `E0735`; the joints' assembly motion is free (insertion order; `E0737` before a write) | same |
@@ -1995,7 +2013,8 @@ otherwise on each part's RESOLVED settings after `main` — so `p.process = fdm 
 `layer_height: 0.2mm`.
 
 A wrong type is `E0701` (`running_clearance: 0.3` needs `0.3mm`), an unknown setting `E0700`,
-a repeated one `E0703`. The build direction is the part's own **+Z**. Sources for every default:
+a repeated one `E0703`. The build direction is the part's print orientation — its own **+Z**
+unless `part.print_up` says otherwise (§7.4). Sources for every default:
 [`docs/MATERIALS.md`](docs/MATERIALS.md).
 
 ### 11.3 Materials
@@ -2178,6 +2197,9 @@ Subcommands (each accepts a `.datum` file or a module directory):
 
 - `datum check FILE` — compile + static checks (runs typeck and eval; no output written).
 - `datum build FILE -o out.stl|.step [--fem]` — compile, lower, export, discharge obligations.
+  (An `.stl` of a single part is written in its print orientation, §7.4.)
+- `datum export FILE -o DIR` — one `<part>.step` (modeling frame) + `<part>.stl` (IN PRINT
+  ORIENTATION: turned so the part's `print_up` points `+Z`, §7.4) per fabricated part.
 - `datum verify FILE [--fem]` — compile + measure obligations (no export). FEM obligations
   (§9.2) are measured only with `--fem`; without it they are INDETERMINATE (`W0800`, exit 3).
 - `datum simulate FILE --motion [--fem]` — the MOTION check of every `ride(...)` (§9.4): per ride

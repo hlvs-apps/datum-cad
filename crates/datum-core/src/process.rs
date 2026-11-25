@@ -197,9 +197,53 @@ impl BuiltinProcess {
     }
 }
 
-/// The build (layer-stacking) direction of every FDM part, in the part's OWN
-/// modeling frame: part-local **+Z**. (`datum_fem::PrintModel::build_axis`.)
+/// The DEFAULT build (layer-stacking) direction of an FDM part, in the part's OWN
+/// modeling frame: part-local **+Z**. A part's `print_up` (W7 B7,
+/// [`crate::ir::PartManufacturing::print_up`]) overrides it.
+/// (`datum_fem::PrintModel::build_axis`.)
 pub const BUILD_AXIS: [f64; 3] = [0.0, 0.0, 1.0];
+
+/// A print orientation in reports: `(0, 0, -1)`.
+pub fn describe_up(up: [f64; 3]) -> String {
+    let c: Vec<String> = up
+        .iter()
+        .map(|v| crate::ir::format_value(if v.abs() < 1e-12 { 0.0 } else { *v }))
+        .collect();
+    format!("({})", c.join(", "))
+}
+
+/// The rotation that puts a part into its PRINT ORIENTATION: the smallest rotation
+/// (about the part's origin) taking the part-local direction `up` to `+Z`, as
+/// `(axis, angle)` — `None` when `up` already is `+Z` (nothing to do). An `up` of
+/// `-Z` turns half a turn about `+X`. `up` must be a unit vector.
+pub fn print_rotation(up: [f64; 3]) -> Option<([f64; 3], f64)> {
+    let [x, y, z] = up;
+    // axis = up × Z = (y, -x, 0); |axis| = sin θ, cos θ = z.
+    let axis = [y, -x, 0.0];
+    let s = (axis[0] * axis[0] + axis[1] * axis[1]).sqrt();
+    let angle = s.atan2(z);
+    if angle.abs() < 1e-12 {
+        return None;
+    }
+    if s < 1e-12 {
+        // Antiparallel: any axis normal to Z; +X is the deterministic choice.
+        return Some(([1.0, 0.0, 0.0], std::f64::consts::PI));
+    }
+    Some(([axis[0] / s, axis[1] / s, 0.0], angle))
+}
+
+/// Normalize a written print orientation: `None` for a zero, non-finite or
+/// too-small direction (the `E0710` cases).
+pub fn normalize_up(v: [f64; 3]) -> Option<[f64; 3]> {
+    if v.iter().any(|c| !c.is_finite()) {
+        return None;
+    }
+    let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if !(n.is_finite() && n > 1e-9) {
+        return None;
+    }
+    Some([v[0] / n, v[1] / n, v[2] / n])
+}
 
 /// How a process setting is typed and range-checked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -717,5 +761,57 @@ mod tests {
             45.0_f64.to_radians(),
             1e-12
         ));
+    }
+
+    /// Rotate `v` by `(axis, angle)` (Rodrigues).
+    fn rotate(v: [f64; 3], (k, a): ([f64; 3], f64)) -> [f64; 3] {
+        let (c, s) = (a.cos(), a.sin());
+        let kv = k[0] * v[0] + k[1] * v[1] + k[2] * v[2];
+        let kxv = [
+            k[1] * v[2] - k[2] * v[1],
+            k[2] * v[0] - k[0] * v[2],
+            k[0] * v[1] - k[1] * v[0],
+        ];
+        [0, 1, 2].map(|i| v[i] * c + kxv[i] * s + k[i] * kv * (1.0 - c))
+    }
+
+    #[test]
+    fn the_print_rotation_brings_the_print_up_direction_to_plus_z() {
+        // W7 B7: identity for +Z, half a turn about +X for -Z, the smallest turn else.
+        assert_eq!(print_rotation(BUILD_AXIS), None);
+        assert_eq!(
+            print_rotation([0.0, 0.0, -1.0]),
+            Some(([1.0, 0.0, 0.0], std::f64::consts::PI))
+        );
+        for up in [
+            [1.0, 0.0, 0.0],
+            [0.0, -1.0, 0.0],
+            [0.0, 0.0, -1.0],
+            normalize_up([1.0, 2.0, -3.0]).unwrap(),
+            normalize_up([1e-7, 0.0, -1.0]).unwrap(),
+        ] {
+            let r = print_rotation(up).expect("not +Z");
+            let z = rotate(up, r);
+            assert!(
+                (z[0]).abs() < 1e-9 && (z[1]).abs() < 1e-9 && (z[2] - 1.0).abs() < 1e-9,
+                "{up:?} → {z:?}"
+            );
+        }
+        // Printed on its side about +X: the part's +X is up, so its +Z turns to -X.
+        let side = print_rotation([1.0, 0.0, 0.0]).unwrap();
+        let z = rotate([0.0, 0.0, 1.0], side);
+        assert!(
+            (z[0] + 1.0).abs() < 1e-9 && z[1].abs() < 1e-9 && z[2].abs() < 1e-9,
+            "{z:?}"
+        );
+    }
+
+    #[test]
+    fn a_print_up_direction_is_normalized_and_a_degenerate_one_refused() {
+        assert_eq!(normalize_up([0.0, 0.0, -2.0]), Some([0.0, 0.0, -1.0]));
+        assert_eq!(normalize_up([0.0, 0.0, 0.0]), None);
+        assert_eq!(normalize_up([f64::NAN, 0.0, 1.0]), None);
+        assert_eq!(normalize_up([f64::INFINITY, 0.0, 1.0]), None);
+        assert_eq!(describe_up([0.0, -0.0, -1.0]), "(0, 0, -1)");
     }
 }

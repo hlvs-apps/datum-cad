@@ -1665,8 +1665,18 @@ fn run_export(
         Ok(exported) => {
             render_warnings(&exported.warnings, &source);
             for p in &exported.parts {
+                // A re-oriented part says so (W7 B7); every other line is unchanged.
+                let oriented = p
+                    .print_up
+                    .map(|up| {
+                        format!(
+                            "; STL in print orientation, part {} up",
+                            datum_core::process::describe_up(up)
+                        )
+                    })
+                    .unwrap_or_default();
                 println!(
-                    "part `{}` (deliverable `{}`): {} + {} ({} triangles)",
+                    "part `{}` (deliverable `{}`): {} + {} ({} triangles{oriented})",
                     p.name,
                     p.deliverable,
                     p.step.display(),
@@ -3924,11 +3934,30 @@ fn export(
 
     match ext.as_str() {
         "stl" => {
+            // The STL is a print file: a SINGLE part is written in its print orientation
+            // (W7 B7, like `datum export`); an assembly's STL is the assembled picture.
+            let up = emitted
+                .filter(|&root| datum_core::assembly::leaf_members(design, root) == [root])
+                .map(|root| design.manufacturing_resolver().part(root).print_up);
+            let rotation = up.and_then(datum_core::process::print_rotation);
+            let mesh = match rotation {
+                Some((axis, angle)) => backend
+                    .rotate(handle, axis[0], axis[1], axis[2], angle)
+                    .map_err(to_diag)?,
+                None => handle,
+            };
             let tris = backend
-                .write_stl(handle, output, deflection)
+                .write_stl(mesh, output, deflection)
                 .map_err(to_diag)?;
+            let oriented = match (rotation, up) {
+                (Some(_), Some(up)) => format!(
+                    ", in print orientation: part {} up",
+                    datum_core::process::describe_up(up)
+                ),
+                _ => String::new(),
+            };
             let message = format!(
-                "OK: wrote {} ({} triangles, {})",
+                "OK: wrote {} ({} triangles, {}{oriented})",
                 output.display(),
                 tris,
                 file_size(output)

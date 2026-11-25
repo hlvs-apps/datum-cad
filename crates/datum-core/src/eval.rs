@@ -222,7 +222,7 @@ pub fn evaluate_for_configure(
 // Runtime values
 // ---------------------------------------------------------------------------
 
-/// The `.process` and `.material` writes to one part's geometry (see
+/// The `.process`, `.material` and `.print_up` writes to one part's geometry (see
 /// `Evaluator::part_writers`).
 #[derive(Clone, Debug, Default)]
 struct PartWriters {
@@ -230,6 +230,8 @@ struct PartWriters {
     process: Option<FieldWriters<(String, BTreeMap<String, Quantity>)>>,
     /// The material ident written by `.material`.
     material: Option<FieldWriters<&'static str>>,
+    /// The (normalized) print orientation written by `.print_up` (W7 B7).
+    print_up: Option<FieldWriters<[f64; 3]>>,
 }
 
 /// The writes of ONE manufacturing field of one part (W3a review). The rule (`E0707`):
@@ -1554,16 +1556,18 @@ impl<'a> Evaluator<'a> {
     ) -> EvalOut<()> {
         let Expr::Field { base, field, .. } = target else {
             self.fatal(
-                "the only assignable fields in v2 are a part's `process` and `material`",
+                "the only assignable fields in v2 are a part's `process`, `material` and \
+                 `print_up`",
                 span,
                 "E0372",
             );
             return Err(Abort);
         };
-        if field.node != "process" && field.node != "material" {
+        if field.node != "process" && field.node != "material" && field.node != "print_up" {
             self.fatal(
                 format!(
-                    "cannot assign field `{}` (only `process` and `material` are assignable)",
+                    "cannot assign field `{}` (only `process`, `material` and `print_up` are \
+                     assignable)",
                     field.node
                 ),
                 field.span,
@@ -1585,6 +1589,9 @@ impl<'a> Evaluator<'a> {
         };
         if field.node == "material" {
             return self.eval_assign_material(name, base.span(), value, scope);
+        }
+        if field.node == "print_up" {
+            return self.eval_assign_print_up(name, base.span(), value, scope);
         }
         // The value must be a process ident, or a process with settings.
         let val = self.eval_expr(value, scope)?;
@@ -1731,6 +1738,96 @@ impl<'a> Evaluator<'a> {
         let spec = self.design.manufacturing.parts.entry(shape).or_default();
         spec.material = Some(material.ident.to_string());
         spec.material_span = Some(value.span());
+        Ok(())
+    }
+
+    /// `part.print_up = (x, y, z);` (W7 B7): record the PRINT ORIENTATION of the part
+    /// bound to `name` — the direction, in its own modeling frame, that points up when
+    /// it is printed — into [`Design::manufacturing`], keyed by its geometry (like
+    /// `.material`; two bindings writing different orientations are `E0707`). The
+    /// value is a tuple of three unit-less numbers, normalized; a zero or non-finite
+    /// direction is `E0710`.
+    fn eval_assign_print_up(
+        &mut self,
+        name: &str,
+        base_span: Span,
+        value: &Expr,
+        scope: &mut Scope,
+    ) -> EvalOut<()> {
+        let val = self.eval_expr(value, scope)?;
+        let written = match &val {
+            Value::Tuple(xs) if xs.len() == 3 => {
+                let mut v = [0.0; 3];
+                let mut ok = true;
+                for (slot, x) in v.iter_mut().zip(xs) {
+                    match x {
+                        Value::Number(q) if q.dim.is_scalar_like() => *slot = q.value,
+                        _ => ok = false,
+                    }
+                }
+                ok.then_some(v)
+            }
+            _ => None,
+        };
+        let Some(written) = written else {
+            self.fatal(
+                format!(
+                    "`part.print_up` must be a direction `(x, y, z)` of three unit-less \
+                     numbers, found {}",
+                    val.kind_name()
+                ),
+                value.span(),
+                "E0710",
+            );
+            return Err(Abort);
+        };
+        let Some(up) = crate::process::normalize_up(written) else {
+            self.fatal(
+                "`part.print_up` must be a non-zero, finite direction (the part-local \
+                 direction that points up when printed, e.g. `(0, 0, -1)` to print it upside \
+                 down)",
+                value.span(),
+                "E0710",
+            );
+            return Err(Abort);
+        };
+        let Some(current) = scope.lookup(name).cloned() else {
+            self.fatal(format!("unbound name `{}`", name), base_span, "E0302");
+            return Err(Abort);
+        };
+        let shape = match current {
+            Value::Shape(shape) | Value::Part { shape, .. } => shape,
+            other => {
+                self.fatal(
+                    format!(
+                        "`.print_up` may only be assigned on a part, found {}",
+                        other.kind_name()
+                    ),
+                    base_span,
+                    "E0375",
+                );
+                return Err(Abort);
+            }
+        };
+        let serial = scope.lookup_serial(name).unwrap_or(0);
+        let writers = self.part_writers.entry(shape).or_default();
+        if let Some(fw) = &writers.print_up {
+            if let Some(other) = fw.conflict(serial, &up) {
+                let msg = format!(
+                    "this part is printed up {} here, but the same part ({}) was assigned \
+                     up {}; a part has one print orientation — build a separate part (call the \
+                     builder again) for each",
+                    crate::process::describe_up(up),
+                    other_binding(other, name),
+                    crate::process::describe_up(fw.value)
+                );
+                self.fatal(msg, value.span(), "E0707");
+                return Err(Abort);
+            }
+        }
+        FieldWriters::record(&mut writers.print_up, serial, name, up);
+        let spec = self.design.manufacturing.parts.entry(shape).or_default();
+        spec.print_up = Some(up);
         Ok(())
     }
 
@@ -10319,7 +10416,8 @@ mod manufacturing_tests {
             crate::ir::PartManufacturing {
                 process: None,
                 fdm: None,
-                material: None
+                material: None,
+                print_up: crate::process::BUILD_AXIS,
             }
         );
     }
@@ -10690,5 +10788,75 @@ mod manufacturing_tests {
             format!("{:#?}", eval(src).design),
             format!("{:#?}", eval(src).design)
         );
+    }
+
+    #[test]
+    fn a_print_orientation_is_recorded_normalized_inherited_and_conflicts_are_e0707() {
+        // W7 B7: `part.print_up` belongs to the part's geometry, normalized; an
+        // assembly's is inherited by members that set none; default +Z.
+        let r = eval(
+            "fn main() { process fdm;
+                let a = box(1mm, 1mm, 1mm); a.print_up = (0, 0, -2);
+                let b = box(2mm, 2mm, 2mm);
+                let c = box(3mm, 3mm, 3mm); c.print_up = (1, 0, 0);
+                let s = assembly(a, b); s.print_up = (0, 1, 0);
+                emit s; emit c; emit box(4mm, 4mm, 4mm); }",
+        );
+        assert!(!r.has_errors(), "{:?}", r.diagnostics);
+        let d = &r.design;
+        let res = d.manufacturing_resolver();
+        let up = |dx: f64| {
+            let id = d
+                .shapes
+                .iter()
+                .find(|s| matches!(s.kind, ShapeKind::Box { dx: q, .. } if q.value == dx))
+                .unwrap()
+                .id;
+            res.part(id).print_up
+        };
+        assert_eq!(up(1.0), [0.0, 0.0, -1.0]); // its own, normalized
+        assert_eq!(up(2.0), [0.0, 1.0, 0.0]); // inherited from the assembly
+        assert_eq!(up(3.0), [1.0, 0.0, 0.0]);
+        assert_eq!(up(4.0), crate::process::BUILD_AXIS); // the default
+        // The record renders (and only then — see `PartSpec`'s `Debug`).
+        assert!(format!("{d:?}").contains("print_up"));
+        // Two bindings writing different orientations: E0707.
+        let r = eval(
+            "fn main() { process fdm; let a = box(1mm, 1mm, 1mm); let b = a;
+                a.print_up = (0, 0, -1); b.print_up = (1, 0, 0); emit a; }",
+        );
+        assert!(codes(&r).contains(&"E0707".to_string()), "{:?}", r.diagnostics);
+        // A part two assemblies print differently: E0707.
+        let r = eval(
+            "fn main() { process fdm; let a = box(1mm, 1mm, 1mm);
+                let s = assembly(a); s.print_up = (0, 0, -1);
+                let t = assembly(a); t.print_up = (1, 0, 0);
+                emit s; emit t; }",
+        );
+        assert!(codes(&r).contains(&"E0707".to_string()), "{:?}", r.diagnostics);
+        // A zero direction: E0710.
+        let r = eval("fn main() { process fdm; let a = box(1mm, 1mm, 1mm); a.print_up = (0, 0, 0); emit a; }");
+        assert!(codes(&r).contains(&"E0710".to_string()), "{:?}", r.diagnostics);
+        // Without any `print_up` the IR renders exactly as before.
+        let r = eval("fn main() { process fdm; let a = box(1mm, 1mm, 1mm); a.material = pla; emit a; }");
+        assert!(!format!("{:?}", r.design).contains("print_up"));
+        let a = r.design.shapes[0].id;
+        assert!(!format!("{:?}", r.design.part_manufacturing(a)).contains("print_up"));
+    }
+
+    #[test]
+    fn the_fem_build_axis_is_the_print_orientation() {
+        let r = eval(
+            "fn main() { process fdm; let a = box(1mm, 1mm, 1mm); a.material = pla;
+                a.print_up = (0, -1, 0); emit a; emit box(2mm, 2mm, 2mm); }",
+        );
+        assert!(!r.has_errors(), "{:?}", r.diagnostics);
+        let res = r.design.manufacturing_resolver();
+        let oriented = crate::fem_run::fem_print(&res.part(r.design.shapes[0].id));
+        assert_eq!(oriented.build_axis, [0.0, -1.0, 0.0]);
+        let plain = crate::fem_run::fem_print(&res.part(r.design.shapes[1].id));
+        assert_eq!(plain.build_axis, crate::process::BUILD_AXIS);
+        assert!(crate::fem_run::describe_print(&res.part(r.design.shapes[0].id))
+            .ends_with("printed up (0, -1, 0)"));
     }
 }

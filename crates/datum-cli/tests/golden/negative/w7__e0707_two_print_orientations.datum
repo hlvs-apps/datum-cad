@@ -1,0 +1,9 @@
+// W7 (B7): one part, two print orientations through two bindings (E0707).
+fn main() {
+    process fdm;
+    let a = box(20mm, 10mm, 4mm);
+    let b = a;
+    a.print_up = (0, 0, -1);
+    b.print_up = (1, 0, 0);
+    emit a;
+}

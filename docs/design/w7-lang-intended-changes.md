@@ -14,8 +14,8 @@ syntax and fields that no existing program uses.
 | Group | Existing cases | Byte-identical | Changed | Added |
 |---|---|---|---|---|
 | `examples` | all | all | 0 | 0 |
-| `positive` | all | all | 0 | 2 |
-| `negative` | all | all | 0 | 3 |
+| `positive` | all | all | 0 | 3 |
+| `negative` | all | all | 0 | 6 |
 
 ### Added (new cases, not changes)
 
@@ -33,6 +33,17 @@ syntax and fields that no existing program uses.
   a literal: two `E0385`, each labelled at the private declaration.
 - `negative/w7__e0121_unknown_struct_field` (B6) — `s.width` on a struct that declares only
   `d` and `depth`: `E0121`, listing the fields.
+- `positive/w7_print_orientation` (B7) — `link_b()` sets `b.print_up = (0, 0, -1)` inside
+  its builder, a bar `(2, 0, 0)` (normalized to `(1, 0, 0)`), an assembly `(0, 1, 0)`
+  inherited by both members. The dump pins each `PartSpec::print_up` and every emitted part's
+  resolved `PartManufacturing::print_up`.
+- `negative/w7__e0710_zero_print_up` (B7) — `(0, 0, 0)`: `E0710` at eval.
+- `negative/w7__e0710_print_up_lengths` (B7) — `(0mm, 0mm, -1mm)`: `E0710` at typeck.
+- `negative/w7__e0707_two_print_orientations` (B7) — two bindings of one part writing
+  `(0, 0, -1)` and `(1, 0, 0)`: `E0707`.
+
+`PartSpec` and `PartManufacturing` gained `print_up`; their `Debug` is hand-written and omits it
+while unset / the default `+Z`, so every existing dump is byte-identical.
 
 ## Outside the snapshot (tests)
 
@@ -49,3 +60,15 @@ syntax and fields that no existing program uses.
 - `crates/datum-cli/tests/cli_joints.rs` — B4 with OCCT: `check` / `verify` / `assembly` /
   `export` exit 0 on the repro; the `verify` proof table is the single-emit design's line for
   line; every part (`plate`, `k`, `cylinder`) is exported.
+- B7 unit tests — `process.rs` (`print_rotation` brings `print_up` to `+Z` for axis, oblique
+  and antiparallel directions; normalization), `eval.rs` (recorded normalized, inherited from
+  an assembly, default `+Z`; `E0707` through two bindings and through two assemblies; `E0710`;
+  no `print_up` in a dump without one; the FEM print model's build axis is `print_up`),
+  `joint.rs` (a snap receiver printed on its side bends its fingers in the layer plane — a
+  higher permissible strain; turned over it is unchanged).
+- `crates/datum-cli/tests/cli_export.rs` — B7 with OCCT: the STLs are turned (`(0, 0, -1)`:
+  half a turn about `+X`; `(1, 0, 0)`: `+X` up), the STEPs byte-identical to the un-oriented
+  export, `build -o part.stl` of a single part oriented too.
+- `crates/datum-cli/tests/cli_simulate.rs` — B7 with gmsh + CalculiX: a holed PETG plate in
+  tension governs by the XY strength printed flat and by the across-layer Z strength printed
+  `(1, 0, 0)` (lower safety factor); turned over `(0, 0, -1)` it reads the same numbers.

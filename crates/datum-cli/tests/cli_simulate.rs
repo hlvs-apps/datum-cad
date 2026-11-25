@@ -378,3 +378,77 @@ fn unprovable_directions_and_a_missing_process_are_rejected_by_check() {
         "{err}"
     );
 }
+
+/// A 80 × 20 × 4 mm PETG plate with a Ø8 hole in the middle, clamped at x = 0 and
+/// pulled 400 N along +X at x = 80 (the hole concentrates the stress away from the
+/// clamp), printed with `orient`.
+fn holed_plate(orient: &str) -> String {
+    format!(
+        r#"
+fn main() {{
+    process fdm {{ infill: 1.0 }};
+    let p = plate();
+    p.material = petg;
+    {orient}
+    emit p;
+}}
+
+fn plate() -> Solid {{
+    let body = cut(box(80mm, 20mm, 4mm), move(cylinder(8mm, 6mm, datum_z()), 40mm, 10mm, -1mm));
+    let root = move(box(1mm, 30mm, 10mm), -1mm, -5mm, -3mm);
+    let tip = move(box(1mm, 30mm, 10mm), 80mm, -5mm, -3mm);
+    let pull = load_case(body, [fixture(root)], [force(tip, (400N, 0N, 0N))], 2mm);
+    obligation(safety_factor(body, pull) >= 1.2, fdm);
+    return body;
+}}
+"#
+    )
+}
+
+/// `p / pull`'s safety-factor note line.
+fn sf_note(stdout: &str) -> String {
+    stdout
+        .lines()
+        .find(|l| l.starts_with("note: p / pull: safety factor"))
+        .unwrap_or_else(|| panic!("no safety factor note in:\n{stdout}"))
+        .to_string()
+}
+
+#[test]
+fn the_print_orientation_decides_which_strength_governs() {
+    // W7 B7: the build axis of the FEM print model is the part's `print_up`. Printed
+    // flat, the pull runs along the layers (the in-plane XY strength governs at the
+    // hole); printed standing on its end (`print_up = (1, 0, 0)`), the same stress is
+    // NORMAL to the layers and the across-layer Z strength governs. Turned over, the
+    // layers are the same planes: the same numbers.
+    let flat = source("orient_flat", &holed_plate(""));
+    let (code, stdout, stderr) = run(&["simulate", flat.1.to_str().unwrap()], None, &[]);
+    assert_eq!(code, Some(0), "{TOOLS}\n{stdout}\n{stderr}");
+    let flat_note = sf_note(&stdout);
+    assert!(
+        flat_note.contains("= 47 MPa /") && flat_note.contains("(xy check)"),
+        "{flat_note}"
+    );
+
+    let up = source("orient_up", &holed_plate("p.print_up = (1, 0, 0);"));
+    let (_, stdout, stderr) = run(&["simulate", up.1.to_str().unwrap()], None, &[]);
+    let up_note = sf_note(&stdout);
+    assert!(
+        up_note.contains("= 30 MPa /") && up_note.contains("(layer-normal check)"),
+        "{up_note}\n{stderr}"
+    );
+    assert!(stdout.contains("printed up (1, 0, 0)"), "{stdout}");
+    let sf = |note: &str| -> f64 {
+        note.split("safety factor ")
+            .nth(1)
+            .and_then(|r| r.split_whitespace().next())
+            .and_then(|v| v.parse().ok())
+            .expect("a safety factor")
+    };
+    assert!(sf(&up_note) < sf(&flat_note), "{up_note} vs {flat_note}");
+
+    let over = source("orient_over", &holed_plate("p.print_up = (0, 0, -1);"));
+    let (code, stdout, _) = run(&["simulate", over.1.to_str().unwrap()], None, &[]);
+    assert_eq!(code, Some(0));
+    assert_eq!(sf(&sf_note(&stdout)), sf(&flat_note));
+}

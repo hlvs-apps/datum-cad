@@ -797,13 +797,40 @@ impl Checker {
                     );
                 }
             }
+            // W7 B7: the print orientation, a direction of three unit-less numbers.
+            Expr::Field { base, field, .. } if field.node == "print_up" => {
+                let base_ty = self.infer_expr(base, scope);
+                if !matches!(base_ty, Type::Solid | Type::Part | Type::Error) {
+                    self.error(
+                        format!(
+                            "`.print_up` may only be assigned on a part, found `{}`",
+                            base_ty.display()
+                        ),
+                        base.span(),
+                    );
+                }
+                let val_ty = self.infer_expr(value, scope);
+                let dir = Type::Tuple(vec![Type::dimensionless(); 3]);
+                if !matches!(val_ty, Type::Error) && !val_ty.assignable_to(&dir) {
+                    self.error_code(
+                        format!(
+                            "`part.print_up` must be a direction `(x, y, z)` of three \
+                             unit-less numbers (e.g. `(0, 0, -1)`), found `{}`",
+                            val_ty.display()
+                        ),
+                        value.span(),
+                        "E0710",
+                    );
+                }
+            }
             _ => {
                 // Type the operands so their internal errors still surface.
                 let _ = self.infer_expr(target, scope);
                 let _ = self.infer_expr(value, scope);
                 self.error(
-                    "the only assignable fields are a part's `process` and `material` \
-                     (`part.process = ...;`, `part.material = ...;`)",
+                    "the only assignable fields are a part's `process`, `material` and \
+                     `print_up` (`part.process = ...;`, `part.material = ...;`, \
+                     `part.print_up = (0, 0, -1);`)",
                     span,
                 );
             }

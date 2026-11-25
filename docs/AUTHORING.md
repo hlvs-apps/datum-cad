@@ -982,7 +982,8 @@ pub fn wedge_cleat(len: Length = 40.0mm, h: Length = 20.0mm, lean: Angle = 15deg
 ### 6.10 A load case gated by a safety factor (FEM)
 
 A part carries a LOAD CASE: region solids (thin slabs flush with the faces) say where it is
-clamped and where the force acts, in the part's own frame (`+Z` = build direction). The part
+clamped and where the force acts, in the part's own frame (`+Z` = build direction, unless the
+part sets `p.print_up = (x, y, z);` — e.g. `(1, 0, 0)` printed standing on its end). The part
 MUST have a material (`E0804` otherwise). `datum check` validates it; `datum simulate` (or
 `build`/`verify --fem`) meshes and solves it with gmsh + CalculiX and gates the obligations.
 
@@ -1120,7 +1121,10 @@ is `E0119`. A spread anywhere else (`let x = ..xs;`, `[..xs]`) is a parse error
   function types, optionals.
 - **No general strings.** The only string literal is the `import "path";` path.
 - **No indexed assignment** (`xs[i] = v;` is rejected). The only assignable forms are
-  `part.process = <process>;` and `part.material = <material>;`.
+  `part.process = <process>;`, `part.material = <material>;` and
+  `part.print_up = (x, y, z);` (the print orientation: the part-local direction that points
+  up when printed — the FEM / snap-joint build axis; `datum export` writes the STL turned so
+  it points `+Z`).
 - **No absolute coordinates for *part placement*.** A `Part`'s position in an
   assembly derives from connectors (`connect`/`bolt`/`mesh`), never x/y/z. (You
   *may* rigidly `move`/`rotate` a **`Solid`** to re-frame its own geometry — e.g.

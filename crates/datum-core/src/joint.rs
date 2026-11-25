@@ -1751,8 +1751,8 @@ pub fn range_margin(spec: &JointSpec, r: &[[f64; 3]; 3]) -> f64 {
 // ---------------------------------------------------------------------------
 
 /// One `joint(...)` connector as the proofs see it: the spec, the two parts and their
-/// RESOLVED manufacturing, and the joint axis in the receiver part's modelling frame
-/// (whose `+Z` is the build direction).
+/// RESOLVED manufacturing (with the build direction, `print_up`), and the joint axis in
+/// the receiver part's modelling frame.
 #[derive(Clone, Debug)]
 pub struct JointSite {
     /// Index into [`Design::connectors`].
@@ -2095,9 +2095,13 @@ pub fn prove_analytic(spec: &JointSpec, site: &JointSite) -> AnalyticProof {
                 ));
                 return p;
             };
+            // The fingers' bending strain runs ACROSS the layers unless the joint axis
+            // lies in the receiver's layer plane — normal to its BUILD direction, the
+            // part's print orientation (`print_up`, W7 B7; default its `+Z`).
+            let up = site.receiver_mfg.print_up;
             let across = site
                 .receiver_axis
-                .map(|z| z[2].abs() > 1e-6)
+                .map(|z| (z[0] * up[0] + z[1] * up[1] + z[2] * up[2]).abs() > 1e-6)
                 .unwrap_or(true);
             snap = snap_numbers(spec, tol.tm, tol.tr, mat, repeated, across);
             prove_snap(spec, &tol, mat, repeated, across, rname)
@@ -3596,8 +3600,14 @@ fn memo_key(
     let fm = crate::assembly::interface_member_frame(design, conn.b, ms).ok()??;
     // The parts' resolved settings and materials: the integrity tolerance and the
     // attachment floor read them (the canonical shape ids do not carry them).
-    let mfg =
-        |m: &crate::ir::PartManufacturing| format!("{:?}|{:?}", m.fdm, m.material.map(|x| x.ident));
+    let mfg = |m: &crate::ir::PartManufacturing| {
+        format!(
+            "{:?}|{:?}|{:?}",
+            m.fdm,
+            m.material.map(|x| x.ident),
+            m.print_up
+        )
+    };
     Some(format!(
         "{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{}|{}|{}",
         canon.id(rs)?,
@@ -6832,5 +6842,42 @@ mod tests {
             "{:?}",
             r.diagnostics
         );
+    }
+
+    #[test]
+    fn the_print_orientation_decides_whether_snap_fingers_bend_across_layers() {
+        // W7 B7: the fingers' strain is across layers unless the joint axis lies in the
+        // receiver's layer plane — normal to its print orientation (`print_up`).
+        let proof = |extra: &str| {
+            proof_of(&ball_src(
+                "process fdm;",
+                "10mm, 20deg, 360deg, snap, pla",
+                &format!("a.material = pla; {extra}"),
+            ))
+            .0
+        };
+        let flat = proof("");
+        let upside_down = proof("a.print_up = (0, 0, -1);");
+        let on_its_side = proof("a.print_up = (1, 0, 0);");
+        let layer = |p: &AnalyticProof| p.assembleable.detail.clone();
+        assert!(layer(&flat).contains("across layers"), "{}", layer(&flat));
+        assert_eq!(
+            upside_down, flat,
+            "turning it over keeps the layers across the fingers"
+        );
+        assert!(
+            layer(&on_its_side).contains("in the layer plane"),
+            "{}",
+            layer(&on_its_side)
+        );
+        // In the layer plane the permissible strain carries no Z knockdown.
+        let (a, b) = (flat.snap.unwrap(), on_its_side.snap.unwrap());
+        assert!(
+            b.permissible > a.permissible,
+            "{} vs {}",
+            b.permissible,
+            a.permissible
+        );
+        assert_eq!(a.strain, b.strain);
     }
 }
