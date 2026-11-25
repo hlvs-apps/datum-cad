@@ -1931,8 +1931,10 @@ slack end of its travel — and `datum assembly` (and every write) proves exactl
      along `direction` / its `up`) clear of the structure (`E0764`); every link, from when it is
      in the track, certified clear of the structure all the way (the motion check's certified
      clearance over the open chain's motion: kernel distances at samples, proven motion bounds
-     between them — `E0765`; the wheels turn meshed with the chain in the track, the idler sits
-     at the held travel); every joint between two links within its operating range all the way
+     between them — `E0765`; the idler sits at the held travel; a wheel engages where the
+     path comes onto its pitch circle — its WRAP, found geometrically, so the result does not
+     depend on where the path's points start — turns with the head along the wrap and then
+     with the chain on it; an entry on a wheel's wrap is not modelled, INDETERMINATE); every joint between two links within its operating range all the way
      (certified — `E0766`). Only the HEAD-MOST link of each kind is swept (it goes farthest; the
      links of a kind are congruent) unless a wheel is not symmetric under one tooth (checked
      with the kernel), then every link is. Link-against-link clearance is the circulation's

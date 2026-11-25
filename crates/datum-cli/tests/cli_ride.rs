@@ -519,3 +519,61 @@ fn a_closing_snap_without_room_for_its_stroke_is_e0767() {
         "{stdout}"
     );
 }
+
+/// The sprocket stand-in with 2 mm teeth (review probes `spn_ctrl` / `spn_rot`).
+fn narrow_sprocket() -> String {
+    sprocket(6, 60, "r").replace(
+        "move(box(15mm, 4mm, j.receiver_bottom - 3.5mm), 7mm, -2mm, 10mm)",
+        "move(box(15mm, 2mm, j.receiver_bottom - 3.5mm), 7mm, -1mm, 10mm)",
+    )
+}
+
+/// The same track with its path points starting mid-way round the right-hand wrap (the
+/// tensioner's points, the build phase and the entry renumbered to match).
+fn rotated_path(s: &str) -> String {
+    let mut s = s.to_string();
+    for (from, to) in [
+        (
+            "    return closed_point_path(concat(right, left), (0, 0, 1));",
+            "    let ra = [(l / 2 + r * sin(i * 22.5deg), -r * cos(i * 22.5deg), 0mm) for i in 4..9];
+    let rb = [(l / 2 + r * sin(i * 22.5deg), -r * cos(i * 22.5deg), 0mm) for i in 0..4];
+    return closed_point_path(concat(concat(ra, left), rb), (0, 0, 1));",
+        ),
+        (
+            "tensioner([0, 1, 2, 3, 4, 5, 6, 7, 8], (1, 0, 0), -6mm, 4mm, post);",
+            "tensioner([0, 1, 2, 3, 4, 14, 15, 16, 17], (1, 0, 0), -6mm, 4mm, post);",
+        ),
+        (
+            "[a0, b1, a2, b3, a4, b5, a6, b7], 0mm, slide,",
+            "[a0, b1, a2, b3, a4, b5, a6, b7], 13.614mm, slide,",
+        ),
+    ] {
+        assert_eq!(s.matches(from).count(), 1, "{from}");
+        s = s.replace(from, to);
+    }
+    s
+}
+
+/// Review W6b-wheel (probes `spn_ctrl` / `spn_rot`): threading over a sprocket does not
+/// depend on where the path's points start — the wheel engages at its wrap (found
+/// geometrically) and turns with the head from there, so the same sprocket and entry pass
+/// both ways round (the rotated one used to park the wheel until mid-wrap: a false E0765).
+#[test]
+fn threading_over_a_sprocket_does_not_depend_on_the_paths_start() {
+    let base = narrow_sprocket();
+    let ctrl = base.replace("(0, 0, 1), r)]);", "(0, 0, 1), r)], thread_from(150mm));");
+    let rot = rotated_path(&base).replace(
+        "(0, 0, 1), r)]);",
+        "(0, 0, 1), r)], thread_from(109.16mm));",
+    );
+    for (stem, src) in [("spn_ctrl", ctrl), ("spn_rot", rot)] {
+        assert!(src.contains("thread_from("), "{stem}");
+        let f = write(stem, &src);
+        let (code, stdout, stderr) = run(&["assembly", &f]);
+        assert_eq!(code, Some(0), "{stem}:\n{stdout}\n{stderr}");
+        assert!(
+            stdout.contains("pulled along the path head first") && !stderr.contains("[E0765]"),
+            "{stem}:\n{stdout}\n{stderr}"
+        );
+    }
+}

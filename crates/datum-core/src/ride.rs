@@ -101,7 +101,9 @@ pub struct RideSetup {
 ///
 /// **The wheel's motion.** It turns by one TOOTH ANGLE `δ = 2·asin(p / 2R)` (the angle one
 /// pitch `p` subtends on its pitch circle of radius `R`) per pitch of chain passing its
-/// REFERENCE STATION `σ` — the point of the path nearest its pitch circle: with the chain's
+/// REFERENCE STATION `σ` — the MIDDLE of its WRAP (the stretch of the path on its pitch
+/// circle, found geometrically, so it does not depend on where the path's points start):
+/// with the chain's
 /// MATERIAL coordinate `μ(σ)` there (`k·p` at joint `k`, linear in arc length along each
 /// link), `θ(φ) = sign · δ · (μ(σ, φ_build) − μ(σ, φ)) / p`. For joint centres seated on the
 /// pitch circle (the path's wrap IS the pitch circle) this is exactly how a meshing sprocket
@@ -124,8 +126,13 @@ pub struct WheelSetup {
     pub sign: f64,
     /// The tooth angle `2·asin(p / 2R)` (rad).
     pub tooth: f64,
-    /// The reference station: the base-route arc length nearest the pitch circle.
+    /// The reference station: the middle of the wrap (base-route arc length, in `[0, L)`).
     pub station: f64,
+    /// The WRAP: `(start, length)` — the base-route arc length where the path (in the
+    /// direction of travel) comes onto the pitch circle and how long it stays on it (within
+    /// `0.005·R`, at least 0.05 mm, of the nearest approach). A threaded chain's head
+    /// engages the wheel at the wrap's start ([`crate::ride_motion::check_threading`]).
+    pub wrap: (f64, f64),
 }
 
 /// The chain's MATERIAL coordinate at base-route arc length `sigma` with the chain at
@@ -207,10 +214,13 @@ fn setup_wheels(
                 w.span,
             ));
         }
-        // The reference station: the path point nearest the pitch circle.
+        // The WRAP: the stretch of path samples on the pitch circle (within a small
+        // tolerance of the nearest approach), the run containing the nearest sample; the
+        // reference station is its middle — geometric, independent of the path's start.
         let len = route.length();
         let stations = ((len / 0.25).ceil() as usize).clamp(512, 40_000);
-        let mut best: Option<(f64, f64, f64, f64)> = None; // (score, s, radial err, axial)
+        let mut scores = Vec::with_capacity(stations);
+        let mut best: Option<(usize, f64, f64, f64)> = None; // (sample, score, radial, axial)
         for i in 0..stations {
             let sv = len * i as f64 / stations as f64;
             let p = route.point_at(sv);
@@ -223,13 +233,29 @@ fn setup_wheels(
             ];
             let rho = (rad[0] * rad[0] + rad[1] * rad[1] + rad[2] * rad[2]).sqrt();
             let score = (rho - r).abs() + ax.abs();
-            if best.is_none_or(|b| score < b.0) {
-                best = Some((score, sv, rho - r, ax));
+            if best.is_none_or(|b| score < b.1) {
+                best = Some((i, score, rho - r, ax));
             }
+            scores.push(score);
         }
-        let Some((_, station, rerr, axial)) = best else {
+        let Some((ib, sbest, rerr, axial)) = best else {
             continue;
         };
+        let tol = sbest + (0.005 * r).max(0.05);
+        let on = |i: usize| scores[i % stations] <= tol;
+        let mut back = 0usize;
+        while back + 1 < stations && on(ib + stations - back - 1) {
+            back += 1;
+        }
+        let mut ahead = 0usize;
+        while back + ahead + 1 < stations && on(ib + ahead + 1) {
+            ahead += 1;
+        }
+        let step = len / stations as f64;
+        let wrap_start = (ib as f64 - back as f64) * step;
+        let wrap_start = wrap_start.rem_euclid(len);
+        let wrap_len = (back + ahead) as f64 * step;
+        let station = (wrap_start + 0.5 * wrap_len).rem_euclid(len);
         if rerr.abs() > (0.1 * r).max(1.0) || axial.abs() > (0.5 * r).max(2.0) {
             return Err(err(
                 "E0751",
@@ -263,6 +289,7 @@ fn setup_wheels(
             sign: if turn < 0.0 { -1.0 } else { 1.0 },
             tooth: 2.0 * (pitch / (2.0 * r)).asin(),
             station,
+            wrap: (wrap_start, wrap_len),
         });
     }
     Ok(out)

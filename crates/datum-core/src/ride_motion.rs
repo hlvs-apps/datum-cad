@@ -542,9 +542,11 @@ enum WheelMode {
     /// of the material coordinate at the wheel (modulo one lap of chain).
     Circulation,
     /// The open chain THREADED from `entry`: the turn is absolute,
-    /// `sign·δ·(μ_build − μ)/p`, with `μ` read off the chain already in the track
-    /// ([`material_in_track`]) — continuous: a wheel the head has not reached is parked at
-    /// the angle the head meets it at.
+    /// `sign·δ·(μ_build − μ)/p`, with `μ` the material coordinate the chain has at the
+    /// wheel's station ([`thread_material`]): read off the chain once it covers the station;
+    /// while the head is on the wrap short of the station, that of the chain continued
+    /// beyond the head along the pitch circle (the wheel turns with the head, rolling); and
+    /// before the head reaches the wrap, parked at the angle the head meets it at.
     Thread {
         /// The entry station (base-route arc length).
         entry: f64,
@@ -582,6 +584,35 @@ fn material_in_track(
     }
 }
 
+/// The material coordinate at wheel `ws`'s station of an open chain threaded from `entry`
+/// ([`WheelMode::Thread`]): continuous in the motion. With `σ_in ≤ σ_st` the wrap's start
+/// and the station on the lap from the entry and `h` the head's (joint `n`'s) arc:
+/// `h ≥ σ_st` — the chain covers the station ([`material_in_track`]); `σ_in ≤ h < σ_st` —
+/// `n·p + (σ_st − h)·p / (R·δ)` (on the pitch circle one pitch of chain spans `R·δ` of arc:
+/// the chain continued beyond the head, seated); `h < σ_in` — parked at its value for
+/// `h = σ_in`. (An entry ON the wrap is refused by the caller.)
+fn thread_material(
+    pose: &route::ChainPose,
+    pitch: f64,
+    route_len: f64,
+    entry: f64,
+    ws: &ride::WheelSetup,
+) -> f64 {
+    let nj = pose.joints.len();
+    if nj < 2 || route_len.is_nan() || route_len <= 0.0 {
+        return 0.0;
+    }
+    let lap = |x: f64| entry + (x - entry).rem_euclid(route_len);
+    let st = lap(ws.station);
+    let head = pose.joints[nj - 1].arc;
+    if head >= st {
+        return material_in_track(pose, pitch, route_len, entry, ws.station);
+    }
+    let win = lap(ws.wrap.0).min(st);
+    let per_arc = pitch / (ws.radius * ws.tooth).max(1e-12);
+    (nj - 1) as f64 * pitch + (st - head.max(win)) * per_arc
+}
+
 impl WheelMode {
     /// Wheel `w`'s `(μ, θ)` with the chain at `pose`, given its previous `(μ, θ)` (the
     /// circulation accumulates from it; `None` = the build pose, θ = 0).
@@ -610,7 +641,7 @@ impl WheelMode {
                 (mu, theta)
             }
             WheelMode::Thread { entry, mu_build } => {
-                let mu = material_in_track(pose, p, route_len, *entry, ws.station);
+                let mu = thread_material(pose, p, route_len, *entry, ws);
                 let mb = mu_build.get(w).copied().unwrap_or(mu);
                 (mu, ws.sign * ws.tooth * (mb - mu) / p)
             }
@@ -1639,13 +1670,27 @@ fn clearance_sweep(
 ///  - **Joint ranges** — every joint between two links (not the free ends) over the whole
 ///    window, certified ([`Ride::simulate`] over [`MotionSpan::Thread`]).
 ///
+/// **The wheels.** A wheel turns with the chain on it: its angle is the circulation's
+/// coupling `sign·δ·(μ_build − μ)/p` with `μ` the material coordinate at its station (the
+/// middle of its wrap) of the chain SEATED on its pitch circle — the real chain once it
+/// covers the station, the chain continued beyond the head along the pitch circle while the
+/// head is on the wrap short of it (the wheel turns with the head), and parked at the
+/// head's meshing angle before the head reaches the wrap ([`WheelMode::Thread`]). It does
+/// not depend on where the path's points start (the wrap is found geometrically). An entry
+/// on a wrap is not modelled (INDETERMINATE).
+///
 /// **Which links.** A link of kind `K` occupies, while threaded, the stations from the
 /// entry to its final one; the HEAD-MOST link of each kind (its highest chain position)
 /// goes farthest, so it covers every other link of that kind — the kinds are congruent
-/// (same geometry, same carried parts) — provided each wheel looks the same after one
-/// tooth (the links of a kind meet a wheel one tooth apart): checked with the kernel
-/// (common volume of the wheel's bodies and their copies turned by one tooth). If some
-/// wheel is not symmetric, EVERY link is checked.
+/// (same geometry, same carried parts). With the wheels: the wheel's angle is a function of
+/// the seated chain alone, which on the wrap is the same chord walk whoever leads (the
+/// virtual continuation beyond the head is exactly where real seated links would be), so a
+/// link of kind `K` at a station sees a wheel exactly as the head-most link of kind `K` saw
+/// it there, turned by a whole number of teeth (the links between them) — the same, provided
+/// each wheel looks the same after one tooth: checked with the kernel (common volume of the
+/// wheel's bodies and their copies turned by one tooth); if some wheel is not symmetric,
+/// EVERY link is checked. Only the very head sees a PARKED wheel (any other link reaches the
+/// wrap after the head did), and the head is always checked.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThreadCheck {
     /// The ride (index into [`Design::rides`]).
@@ -1847,6 +1892,27 @@ pub fn check_threading(
         out.every_link = true;
     }
     out.links = links.clone();
+    // An entry ON a wheel's wrap would feed the links onto its teeth: not modelled.
+    for ws in &setup.wheels {
+        let into = (entry - ws.wrap.0).rem_euclid(route_len);
+        if into > 1e-9 && into < ws.wrap.1 - 1e-9 {
+            let names = crate::assembly::member_display_names(design, graph);
+            return unavailable(
+                out,
+                format!(
+                    "the entry (s = {} mm) lies on the wrap of wheel {} (s = {} … {} mm): put \
+                     it where the chain runs free of the wheels",
+                    crate::joint::num(entry),
+                    names
+                        .get(ws.member)
+                        .cloned()
+                        .unwrap_or_else(|| format!("part #{}", ws.member)),
+                    crate::joint::num(ws.wrap.0),
+                    crate::joint::num((ws.wrap.0 + ws.wrap.1).rem_euclid(route_len))
+                ),
+            );
+        }
+    }
     let Some(&head_most) = links.last() else {
         return unavailable(out, "the chain has no links".into());
     };
