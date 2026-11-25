@@ -452,3 +452,41 @@ fn the_print_orientation_decides_which_strength_governs() {
     assert_eq!(code, Some(0));
     assert_eq!(sf(&sf_note(&stdout)), sf(&flat_note));
 }
+
+/// A locked Ø18 SOCKET LINK (the conveyor's A link without its paddle seat) pulled through
+/// its two joints by 40 N (`joint_tension`). Its FEM never converged (`W0802`): behind each
+/// pawl the notch left a sliver of cup tapering to a knife edge, and the socket's base disc
+/// met the link's plate in a re-entrant corner. The builder now opens the notch onto the ball
+/// where the sliver would thin below a line width, rounds the cup's rim and the flange's
+/// corner, and gives the socket a FOOT (a concave fillet tangent to the plate) — the case
+/// comes back MEASURED. Real gmsh + CalculiX at a 2 mm mesh (≈ 6 min): run with
+/// `cargo test -p datum-cli --test cli_simulate -- --ignored socket_link`.
+#[test]
+#[ignore]
+fn a_locked_socket_links_joint_tension_fem_is_measured() {
+    let src = "fn main() {
+    process fdm;
+    let j = ball_joint(18mm, 25deg, 75deg, snap_locked, pla, 20N, 65N);
+    let p = 51.5mm;
+    let zb = 0mm - j.receiver_bottom - 5mm;
+    let rear = move(j.socket, 0mm, 0mm, 0mm);
+    let front = move(j.socket, p, 0mm, 0mm);
+    let plate = move(extrude(rounded_rect_profile(p + 14mm, 14mm, 7mm), 5mm, datum_z()), p / 2, 0mm, zb);
+    let a = fuse(fuse(plate, rear), front);
+    a.process = fdm { infill: 1.0 };
+    a.material = pla;
+    let pull = joint_tension(a, rear, front, 40N, 2mm);
+    obligation(safety_factor(a, pull) >= 1, fdm);
+    emit a;
+}
+";
+    let (_dir, file) = source("socket_link", src);
+    let (_, stdout, stderr) = run(&["simulate", file.to_str().unwrap()], None, &[]);
+    let all = format!("{stdout}\n{stderr}");
+    assert!(!all.contains("W0802"), "{all}");
+    let row = stdout
+        .lines()
+        .find(|l| l.contains("| pull "))
+        .unwrap_or_else(|| panic!("{all}"));
+    assert!(row.contains("settled"), "{row}\n{all}");
+}

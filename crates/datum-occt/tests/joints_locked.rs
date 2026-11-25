@@ -345,3 +345,36 @@ fn the_collar_is_the_same_part_either_way_up() {
         "{v} vs {common} in common"
     );
 }
+
+#[test]
+fn a_filleted_neck_root_is_certified_free_against_the_collar() {
+    // B17: the conveyor's ball link has a fillet at its neck root (its strength); at Ø18 the
+    // free motion against the lock collar came out INDETERMINATE ("could not be certified
+    // within 400 poses", closest 4.55 mm): the body near the neck was bounded by its full
+    // reach over three pose angles. The collar's tube hull (two angles) and the twist bound
+    // by the distance from the neck's axis certify it.
+    let src = "fn main() {
+            process fdm;
+            let j = ball_joint(18mm, 25deg, 75deg, snap_locked, pla, 20N, 65N);
+            let sock = move(j.socket, 0mm, 0mm, 0mm);
+            let cup = fuse(move(cylinder(16mm, 5mm, datum_z()), 0mm, 0mm, 0mm - j.receiver_bottom - 5mm), sock);
+            cup.material = pla;
+            let ball = move(j.ball, 0mm, 0mm, 0mm);
+            let bar = move(box(40mm, 18mm, 7mm), -20mm, -9mm, j.mover_top);
+            let raw = fuse(bar, ball);
+            let ring = move(cylinder(17mm, 1mm, datum_z()), 0mm, 0mm, j.mover_top - 0.5mm);
+            let hanger = fillet_in(raw, 4mm, ring);
+            hanger.material = pla;
+            let lk = move(j.lock, 0mm, 0mm, 0mm);
+            lk.material = pla;
+            joint(sock, ball, lk);
+            emit assembly(cup, hanger, lk);
+        }";
+    let d = design(src);
+    let r = report(&d);
+    let table = r.render_table();
+    eprintln!("{table}");
+    let row = &r.rows[0];
+    assert_eq!(row.kernel.free_bodies.status, Status::Pass, "{table}");
+    assert_eq!(row.status(), Status::Pass, "{table}");
+}

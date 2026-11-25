@@ -40,7 +40,7 @@ emits: [
         ),
         shape: Some(
             ShapeId(
-                219,
+                233,
             ),
         ),
         span: 623..650,
@@ -55,13 +55,13 @@ assembly_graph: AssemblyGraph {
     parts: [
         SubPart {
             shape: ShapeId(
-                214,
+                228,
             ),
             index: 0,
         },
         SubPart {
             shape: ShapeId(
-                218,
+                232,
             ),
             index: 1,
         },
@@ -216,40 +216,12 @@ design: Design {
             id: ShapeId(
                 5,
             ),
-            kind: Sphere {
-                diameter: Quantity {
-                    value: 14.6,
-                    dim: Length,
-                },
-            },
-            span: 170..230,
-            inputs: [],
-        },
-        Shape {
-            id: ShapeId(
-                6,
-            ),
-            kind: Cut,
-            span: 170..230,
-            inputs: [
-                ShapeId(
-                    4,
-                ),
-                ShapeId(
-                    5,
-                ),
-            ],
-        },
-        Shape {
-            id: ShapeId(
-                7,
-            ),
             kind: RevolveProfile {
                 profile: ProfileId(
                     1,
                 ),
                 angle: Quantity {
-                    value: 0.2560425945849124,
+                    value: 6.283185307179586,
                     dim: Angle,
                 },
                 axis_offset: Quantity {
@@ -262,28 +234,59 @@ design: Design {
         },
         Shape {
             id: ShapeId(
-                8,
+                6,
             ),
-            kind: Rotate {
-                ax: Quantity {
-                    value: 0.0,
-                    dim: Dimensionless,
-                },
-                ay: Quantity {
-                    value: 0.0,
-                    dim: Dimensionless,
-                },
-                az: Quantity {
-                    value: 1.0,
-                    dim: Dimensionless,
-                },
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    2,
+                ),
                 angle: Quantity {
-                    value: -0.1280212972924562,
+                    value: 6.283185307179586,
                     dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 12.78,
+                    dim: Length,
+                },
+            },
+            span: 170..230,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                7,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: -27.268106612124818,
+                    dim: Length,
                 },
             },
             span: 170..230,
             inputs: [
+                ShapeId(
+                    6,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                8,
+            ),
+            kind: Cut,
+            span: 170..230,
+            inputs: [
+                ShapeId(
+                    5,
+                ),
                 ShapeId(
                     7,
                 ),
@@ -295,10 +298,10 @@ design: Design {
             ),
             kind: RevolveProfile {
                 profile: ProfileId(
-                    2,
+                    3,
                 ),
                 angle: Quantity {
-                    value: 0.2560425945849124,
+                    value: 6.283185307179586,
                     dim: Angle,
                 },
                 axis_offset: Quantity {
@@ -313,45 +316,16 @@ design: Design {
             id: ShapeId(
                 10,
             ),
-            kind: Rotate {
-                ax: Quantity {
-                    value: 0.0,
-                    dim: Dimensionless,
-                },
-                ay: Quantity {
-                    value: 0.0,
-                    dim: Dimensionless,
-                },
-                az: Quantity {
-                    value: 1.0,
-                    dim: Dimensionless,
-                },
-                angle: Quantity {
-                    value: 0.9191762539041415,
-                    dim: Angle,
-                },
-            },
-            span: 170..230,
-            inputs: [
-                ShapeId(
-                    9,
-                ),
-            ],
-        },
-        Shape {
-            id: ShapeId(
-                11,
-            ),
             kind: RevolveProfile {
                 profile: ProfileId(
-                    3,
+                    4,
                 ),
                 angle: Quantity {
-                    value: 0.2560425945849124,
+                    value: 6.283185307179586,
                     dim: Angle,
                 },
                 axis_offset: Quantity {
-                    value: 0.0,
+                    value: 10.879999999999999,
                     dim: Length,
                 },
             },
@@ -360,28 +334,39 @@ design: Design {
         },
         Shape {
             id: ShapeId(
-                12,
+                11,
             ),
-            kind: Rotate {
-                ax: Quantity {
+            kind: Translate {
+                dx: Quantity {
                     value: 0.0,
-                    dim: Dimensionless,
+                    dim: Length,
                 },
-                ay: Quantity {
+                dy: Quantity {
                     value: 0.0,
-                    dim: Dimensionless,
+                    dim: Length,
                 },
-                az: Quantity {
-                    value: 1.0,
-                    dim: Dimensionless,
-                },
-                angle: Quantity {
-                    value: 1.9663738051007391,
-                    dim: Angle,
+                dz: Quantity {
+                    value: -26.418106612124816,
+                    dim: Length,
                 },
             },
             span: 170..230,
             inputs: [
+                ShapeId(
+                    10,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                12,
+            ),
+            kind: Cut,
+            span: 170..230,
+            inputs: [
+                ShapeId(
+                    9,
+                ),
                 ShapeId(
                     11,
                 ),
@@ -391,16 +376,27 @@ design: Design {
             id: ShapeId(
                 13,
             ),
-            kind: RevolveProfile {
-                profile: ProfileId(
+            kind: Fuse,
+            span: 170..230,
+            inputs: [
+                ShapeId(
                     4,
                 ),
-                angle: Quantity {
-                    value: 0.2560425945849124,
-                    dim: Angle,
-                },
-                axis_offset: Quantity {
-                    value: 0.0,
+                ShapeId(
+                    8,
+                ),
+                ShapeId(
+                    12,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                14,
+            ),
+            kind: Sphere {
+                diameter: Quantity {
+                    value: 14.6,
                     dim: Length,
                 },
             },
@@ -409,43 +405,29 @@ design: Design {
         },
         Shape {
             id: ShapeId(
-                14,
+                15,
             ),
-            kind: Rotate {
-                ax: Quantity {
-                    value: 0.0,
-                    dim: Dimensionless,
-                },
-                ay: Quantity {
-                    value: 0.0,
-                    dim: Dimensionless,
-                },
-                az: Quantity {
-                    value: 1.0,
-                    dim: Dimensionless,
-                },
-                angle: Quantity {
-                    value: 3.0135713562973367,
-                    dim: Angle,
-                },
-            },
+            kind: Cut,
             span: 170..230,
             inputs: [
                 ShapeId(
                     13,
                 ),
+                ShapeId(
+                    14,
+                ),
             ],
         },
         Shape {
             id: ShapeId(
-                15,
+                16,
             ),
             kind: RevolveProfile {
                 profile: ProfileId(
                     5,
                 ),
                 angle: Quantity {
-                    value: 0.2560425945849124,
+                    value: 6.283185307179586,
                     dim: Angle,
                 },
                 axis_offset: Quantity {
@@ -455,35 +437,6 @@ design: Design {
             },
             span: 170..230,
             inputs: [],
-        },
-        Shape {
-            id: ShapeId(
-                16,
-            ),
-            kind: Rotate {
-                ax: Quantity {
-                    value: 0.0,
-                    dim: Dimensionless,
-                },
-                ay: Quantity {
-                    value: 0.0,
-                    dim: Dimensionless,
-                },
-                az: Quantity {
-                    value: 1.0,
-                    dim: Dimensionless,
-                },
-                angle: Quantity {
-                    value: 4.060768907493935,
-                    dim: Angle,
-                },
-            },
-            span: 170..230,
-            inputs: [
-                ShapeId(
-                    15,
-                ),
-            ],
         },
         Shape {
             id: ShapeId(
@@ -494,11 +447,11 @@ design: Design {
                     6,
                 ),
                 angle: Quantity {
-                    value: 0.2560425945849124,
+                    value: 6.283185307179586,
                     dim: Angle,
                 },
                 axis_offset: Quantity {
-                    value: 0.0,
+                    value: 7.73692445355388,
                     dim: Length,
                 },
             },
@@ -509,22 +462,18 @@ design: Design {
             id: ShapeId(
                 18,
             ),
-            kind: Rotate {
-                ax: Quantity {
+            kind: Translate {
+                dx: Quantity {
                     value: 0.0,
-                    dim: Dimensionless,
+                    dim: Length,
                 },
-                ay: Quantity {
+                dy: Quantity {
                     value: 0.0,
-                    dim: Dimensionless,
+                    dim: Length,
                 },
-                az: Quantity {
-                    value: 1.0,
-                    dim: Dimensionless,
-                },
-                angle: Quantity {
-                    value: 5.107966458690532,
-                    dim: Angle,
+                dz: Quantity {
+                    value: -0.45,
+                    dim: Length,
                 },
             },
             span: 170..230,
@@ -538,21 +487,9 @@ design: Design {
             id: ShapeId(
                 19,
             ),
-            kind: Fuse,
+            kind: Cut,
             span: 170..230,
             inputs: [
-                ShapeId(
-                    8,
-                ),
-                ShapeId(
-                    10,
-                ),
-                ShapeId(
-                    12,
-                ),
-                ShapeId(
-                    14,
-                ),
                 ShapeId(
                     16,
                 ),
@@ -569,7 +506,7 @@ design: Design {
             span: 170..230,
             inputs: [
                 ShapeId(
-                    6,
+                    15,
                 ),
                 ShapeId(
                     19,
@@ -663,7 +600,7 @@ design: Design {
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 0.2210445531064097,
+                    value: 0.9191762539041415,
                     dim: Angle,
                 },
             },
@@ -712,7 +649,7 @@ design: Design {
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 0.5701104035052755,
+                    value: 1.9663738051007391,
                     dim: Angle,
                 },
             },
@@ -761,7 +698,7 @@ design: Design {
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 0.9191762539041415,
+                    value: 3.0135713562973367,
                     dim: Angle,
                 },
             },
@@ -810,7 +747,7 @@ design: Design {
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 1.2682421043030074,
+                    value: 4.060768907493935,
                     dim: Angle,
                 },
             },
@@ -859,7 +796,7 @@ design: Design {
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 1.6173079547018734,
+                    value: 5.107966458690532,
                     dim: Angle,
                 },
             },
@@ -874,46 +811,39 @@ design: Design {
             id: ShapeId(
                 33,
             ),
-            kind: RevolveProfile {
-                profile: ProfileId(
-                    13,
-                ),
-                angle: Quantity {
-                    value: 0.2560425945849124,
-                    dim: Angle,
-                },
-                axis_offset: Quantity {
-                    value: 0.0,
-                    dim: Length,
-                },
-            },
+            kind: Fuse,
             span: 170..230,
-            inputs: [],
+            inputs: [
+                ShapeId(
+                    22,
+                ),
+                ShapeId(
+                    24,
+                ),
+                ShapeId(
+                    26,
+                ),
+                ShapeId(
+                    28,
+                ),
+                ShapeId(
+                    30,
+                ),
+                ShapeId(
+                    32,
+                ),
+            ],
         },
         Shape {
             id: ShapeId(
                 34,
             ),
-            kind: Rotate {
-                ax: Quantity {
-                    value: 0.0,
-                    dim: Dimensionless,
-                },
-                ay: Quantity {
-                    value: 0.0,
-                    dim: Dimensionless,
-                },
-                az: Quantity {
-                    value: 1.0,
-                    dim: Dimensionless,
-                },
-                angle: Quantity {
-                    value: 1.9663738051007391,
-                    dim: Angle,
-                },
-            },
+            kind: Cut,
             span: 170..230,
             inputs: [
+                ShapeId(
+                    20,
+                ),
                 ShapeId(
                     33,
                 ),
@@ -925,7 +855,7 @@ design: Design {
             ),
             kind: RevolveProfile {
                 profile: ProfileId(
-                    14,
+                    13,
                 ),
                 angle: Quantity {
                     value: 0.2560425945849124,
@@ -957,7 +887,7 @@ design: Design {
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 2.315439655499605,
+                    value: -0.1280212972924562,
                     dim: Angle,
                 },
             },
@@ -974,7 +904,7 @@ design: Design {
             ),
             kind: RevolveProfile {
                 profile: ProfileId(
-                    15,
+                    14,
                 ),
                 angle: Quantity {
                     value: 0.2560425945849124,
@@ -1006,7 +936,7 @@ design: Design {
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 2.664505505898471,
+                    value: 0.2210445531064097,
                     dim: Angle,
                 },
             },
@@ -1023,7 +953,7 @@ design: Design {
             ),
             kind: RevolveProfile {
                 profile: ProfileId(
-                    16,
+                    15,
                 ),
                 angle: Quantity {
                     value: 0.2560425945849124,
@@ -1055,7 +985,7 @@ design: Design {
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.0135713562973367,
+                    value: 0.5701104035052755,
                     dim: Angle,
                 },
             },
@@ -1072,7 +1002,7 @@ design: Design {
             ),
             kind: RevolveProfile {
                 profile: ProfileId(
-                    17,
+                    16,
                 ),
                 angle: Quantity {
                     value: 0.2560425945849124,
@@ -1104,7 +1034,7 @@ design: Design {
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.3626372066962027,
+                    value: 0.9191762539041415,
                     dim: Angle,
                 },
             },
@@ -1121,7 +1051,7 @@ design: Design {
             ),
             kind: RevolveProfile {
                 profile: ProfileId(
-                    18,
+                    17,
                 ),
                 angle: Quantity {
                     value: 0.2560425945849124,
@@ -1153,7 +1083,7 @@ design: Design {
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.711703057095068,
+                    value: 1.2682421043030074,
                     dim: Angle,
                 },
             },
@@ -1170,7 +1100,7 @@ design: Design {
             ),
             kind: RevolveProfile {
                 profile: ProfileId(
-                    19,
+                    18,
                 ),
                 angle: Quantity {
                     value: 0.2560425945849124,
@@ -1202,7 +1132,7 @@ design: Design {
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 4.060768907493935,
+                    value: 1.6173079547018734,
                     dim: Angle,
                 },
             },
@@ -1219,7 +1149,7 @@ design: Design {
             ),
             kind: RevolveProfile {
                 profile: ProfileId(
-                    20,
+                    19,
                 ),
                 angle: Quantity {
                     value: 0.2560425945849124,
@@ -1251,7 +1181,7 @@ design: Design {
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 4.409834757892801,
+                    value: 1.9663738051007391,
                     dim: Angle,
                 },
             },
@@ -1268,7 +1198,7 @@ design: Design {
             ),
             kind: RevolveProfile {
                 profile: ProfileId(
-                    21,
+                    20,
                 ),
                 angle: Quantity {
                     value: 0.2560425945849124,
@@ -1300,7 +1230,7 @@ design: Design {
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 4.7589006082916665,
+                    value: 2.315439655499605,
                     dim: Angle,
                 },
             },
@@ -1317,7 +1247,7 @@ design: Design {
             ),
             kind: RevolveProfile {
                 profile: ProfileId(
-                    22,
+                    21,
                 ),
                 angle: Quantity {
                     value: 0.2560425945849124,
@@ -1349,7 +1279,7 @@ design: Design {
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 5.107966458690532,
+                    value: 2.664505505898471,
                     dim: Angle,
                 },
             },
@@ -1366,7 +1296,7 @@ design: Design {
             ),
             kind: RevolveProfile {
                 profile: ProfileId(
-                    23,
+                    22,
                 ),
                 angle: Quantity {
                     value: 0.2560425945849124,
@@ -1398,7 +1328,7 @@ design: Design {
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 5.457032309089398,
+                    value: 3.0135713562973367,
                     dim: Angle,
                 },
             },
@@ -1415,7 +1345,7 @@ design: Design {
             ),
             kind: RevolveProfile {
                 profile: ProfileId(
-                    24,
+                    23,
                 ),
                 angle: Quantity {
                     value: 0.2560425945849124,
@@ -1447,7 +1377,7 @@ design: Design {
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 5.806098159488265,
+                    value: 3.3626372066962027,
                     dim: Angle,
                 },
             },
@@ -1464,10 +1394,10 @@ design: Design {
             ),
             kind: RevolveProfile {
                 profile: ProfileId(
-                    25,
+                    24,
                 ),
                 angle: Quantity {
-                    value: 0.09302325581395349,
+                    value: 0.2560425945849124,
                     dim: Angle,
                 },
                 axis_offset: Quantity {
@@ -1482,20 +1412,28 @@ design: Design {
             id: ShapeId(
                 58,
             ),
-            kind: Cylinder {
-                diameter: Quantity {
-                    value: 0.8,
-                    dim: Length,
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
                 },
-                height: Quantity {
-                    value: 11.43,
-                    dim: Length,
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: 3.711703057095068,
+                    dim: Angle,
                 },
             },
             span: 170..230,
             inputs: [
                 ShapeId(
-                    1,
+                    57,
                 ),
             ],
         },
@@ -1503,47 +1441,42 @@ design: Design {
             id: ShapeId(
                 59,
             ),
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    25,
+                ),
+                angle: Quantity {
+                    value: 0.2560425945849124,
+                    dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 170..230,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                60,
+            ),
             kind: Rotate {
                 ax: Quantity {
                     value: 0.0,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: 1.0,
+                    value: 0.0,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: 0.0,
+                    value: 1.0,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 1.5707963267948966,
+                    value: 4.060768907493935,
                     dim: Angle,
-                },
-            },
-            span: 170..230,
-            inputs: [
-                ShapeId(
-                    58,
-                ),
-            ],
-        },
-        Shape {
-            id: ShapeId(
-                60,
-            ),
-            kind: Translate {
-                dx: Quantity {
-                    value: 0.0,
-                    dim: Length,
-                },
-                dy: Quantity {
-                    value: 0.0,
-                    dim: Length,
-                },
-                dz: Quantity {
-                    value: -24.626130193904906,
-                    dim: Length,
                 },
             },
             span: 170..230,
@@ -1557,85 +1490,12 @@ design: Design {
             id: ShapeId(
                 61,
             ),
-            kind: Rotate {
-                ax: Quantity {
-                    value: 0.0,
-                    dim: Dimensionless,
-                },
-                ay: Quantity {
-                    value: 0.0,
-                    dim: Dimensionless,
-                },
-                az: Quantity {
-                    value: 1.0,
-                    dim: Dimensionless,
-                },
-                angle: Quantity {
-                    value: 0.046511627906976744,
-                    dim: Angle,
-                },
-            },
-            span: 170..230,
-            inputs: [
-                ShapeId(
-                    60,
-                ),
-            ],
-        },
-        Shape {
-            id: ShapeId(
-                62,
-            ),
-            kind: Cut,
-            span: 170..230,
-            inputs: [
-                ShapeId(
-                    57,
-                ),
-                ShapeId(
-                    61,
-                ),
-            ],
-        },
-        Shape {
-            id: ShapeId(
-                63,
-            ),
-            kind: Rotate {
-                ax: Quantity {
-                    value: 0.0,
-                    dim: Dimensionless,
-                },
-                ay: Quantity {
-                    value: 0.0,
-                    dim: Dimensionless,
-                },
-                az: Quantity {
-                    value: 1.0,
-                    dim: Dimensionless,
-                },
-                angle: Quantity {
-                    value: 0.1280212972924562,
-                    dim: Angle,
-                },
-            },
-            span: 170..230,
-            inputs: [
-                ShapeId(
-                    62,
-                ),
-            ],
-        },
-        Shape {
-            id: ShapeId(
-                64,
-            ),
             kind: RevolveProfile {
                 profile: ProfileId(
                     26,
                 ),
                 angle: Quantity {
-                    value: 0.09302325581395349,
+                    value: 0.2560425945849124,
                     dim: Angle,
                 },
                 axis_offset: Quantity {
@@ -1648,24 +1508,101 @@ design: Design {
         },
         Shape {
             id: ShapeId(
-                65,
+                62,
             ),
-            kind: Cylinder {
-                diameter: Quantity {
-                    value: 0.8,
-                    dim: Length,
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
                 },
-                height: Quantity {
-                    value: 11.43,
-                    dim: Length,
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: 4.409834757892801,
+                    dim: Angle,
                 },
             },
             span: 170..230,
             inputs: [
                 ShapeId(
-                    1,
+                    61,
                 ),
             ],
+        },
+        Shape {
+            id: ShapeId(
+                63,
+            ),
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    27,
+                ),
+                angle: Quantity {
+                    value: 0.2560425945849124,
+                    dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 170..230,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                64,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: 4.7589006082916665,
+                    dim: Angle,
+                },
+            },
+            span: 170..230,
+            inputs: [
+                ShapeId(
+                    63,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                65,
+            ),
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    28,
+                ),
+                angle: Quantity {
+                    value: 0.2560425945849124,
+                    dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 170..230,
+            inputs: [],
         },
         Shape {
             id: ShapeId(
@@ -1677,15 +1614,15 @@ design: Design {
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: 1.0,
-                    dim: Dimensionless,
-                },
-                az: Quantity {
                     value: 0.0,
                     dim: Dimensionless,
                 },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
                 angle: Quantity {
-                    value: 1.5707963267948966,
+                    value: 5.107966458690532,
                     dim: Angle,
                 },
             },
@@ -1700,26 +1637,21 @@ design: Design {
             id: ShapeId(
                 67,
             ),
-            kind: Translate {
-                dx: Quantity {
-                    value: 0.0,
-                    dim: Length,
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    29,
+                ),
+                angle: Quantity {
+                    value: 0.2560425945849124,
+                    dim: Angle,
                 },
-                dy: Quantity {
+                axis_offset: Quantity {
                     value: 0.0,
-                    dim: Length,
-                },
-                dz: Quantity {
-                    value: -24.626130193904906,
                     dim: Length,
                 },
             },
             span: 170..230,
-            inputs: [
-                ShapeId(
-                    66,
-                ),
-            ],
+            inputs: [],
         },
         Shape {
             id: ShapeId(
@@ -1739,7 +1671,7 @@ design: Design {
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 0.046511627906976744,
+                    value: 5.457032309089398,
                     dim: Angle,
                 },
             },
@@ -1754,16 +1686,21 @@ design: Design {
             id: ShapeId(
                 69,
             ),
-            kind: Cut,
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    30,
+                ),
+                angle: Quantity {
+                    value: 0.2560425945849124,
+                    dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
             span: 170..230,
-            inputs: [
-                ShapeId(
-                    64,
-                ),
-                ShapeId(
-                    68,
-                ),
-            ],
+            inputs: [],
         },
         Shape {
             id: ShapeId(
@@ -1783,7 +1720,7 @@ design: Design {
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 0.4770871476913221,
+                    value: 5.806098159488265,
                     dim: Angle,
                 },
             },
@@ -1800,7 +1737,7 @@ design: Design {
             ),
             kind: RevolveProfile {
                 profile: ProfileId(
-                    27,
+                    31,
                 ),
                 angle: Quantity {
                     value: 0.09302325581395349,
@@ -1951,7 +1888,7 @@ design: Design {
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 0.826152998090188,
+                    value: 0.1280212972924562,
                     dim: Angle,
                 },
             },
@@ -1968,7 +1905,7 @@ design: Design {
             ),
             kind: RevolveProfile {
                 profile: ProfileId(
-                    28,
+                    32,
                 ),
                 angle: Quantity {
                     value: 0.09302325581395349,
@@ -2119,7 +2056,7 @@ design: Design {
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 1.1752188484890538,
+                    value: 0.4770871476913221,
                     dim: Angle,
                 },
             },
@@ -2136,7 +2073,7 @@ design: Design {
             ),
             kind: RevolveProfile {
                 profile: ProfileId(
-                    29,
+                    33,
                 ),
                 angle: Quantity {
                     value: 0.09302325581395349,
@@ -2287,7 +2224,7 @@ design: Design {
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 1.5242846988879197,
+                    value: 0.826152998090188,
                     dim: Angle,
                 },
             },
@@ -2304,7 +2241,7 @@ design: Design {
             ),
             kind: RevolveProfile {
                 profile: ProfileId(
-                    30,
+                    34,
                 ),
                 angle: Quantity {
                     value: 0.09302325581395349,
@@ -2455,7 +2392,7 @@ design: Design {
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 1.8733505492867857,
+                    value: 1.1752188484890538,
                     dim: Angle,
                 },
             },
@@ -2472,7 +2409,7 @@ design: Design {
             ),
             kind: RevolveProfile {
                 profile: ProfileId(
-                    31,
+                    35,
                 ),
                 angle: Quantity {
                     value: 0.09302325581395349,
@@ -2623,7 +2560,7 @@ design: Design {
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 2.222416399685651,
+                    value: 1.5242846988879197,
                     dim: Angle,
                 },
             },
@@ -2640,7 +2577,7 @@ design: Design {
             ),
             kind: RevolveProfile {
                 profile: ProfileId(
-                    32,
+                    36,
                 ),
                 angle: Quantity {
                     value: 0.09302325581395349,
@@ -2791,7 +2728,7 @@ design: Design {
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 2.571482250084517,
+                    value: 1.8733505492867857,
                     dim: Angle,
                 },
             },
@@ -2808,7 +2745,7 @@ design: Design {
             ),
             kind: RevolveProfile {
                 profile: ProfileId(
-                    33,
+                    37,
                 ),
                 angle: Quantity {
                     value: 0.09302325581395349,
@@ -2959,7 +2896,7 @@ design: Design {
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 2.920548100483383,
+                    value: 2.222416399685651,
                     dim: Angle,
                 },
             },
@@ -2976,7 +2913,7 @@ design: Design {
             ),
             kind: RevolveProfile {
                 profile: ProfileId(
-                    34,
+                    38,
                 ),
                 angle: Quantity {
                     value: 0.09302325581395349,
@@ -3127,7 +3064,7 @@ design: Design {
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.269613950882249,
+                    value: 2.571482250084517,
                     dim: Angle,
                 },
             },
@@ -3144,7 +3081,7 @@ design: Design {
             ),
             kind: RevolveProfile {
                 profile: ProfileId(
-                    35,
+                    39,
                 ),
                 angle: Quantity {
                     value: 0.09302325581395349,
@@ -3295,7 +3232,7 @@ design: Design {
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.618679801281115,
+                    value: 2.920548100483383,
                     dim: Angle,
                 },
             },
@@ -3312,7 +3249,7 @@ design: Design {
             ),
             kind: RevolveProfile {
                 profile: ProfileId(
-                    36,
+                    40,
                 ),
                 angle: Quantity {
                     value: 0.09302325581395349,
@@ -3463,7 +3400,7 @@ design: Design {
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.967745651679981,
+                    value: 3.269613950882249,
                     dim: Angle,
                 },
             },
@@ -3480,7 +3417,7 @@ design: Design {
             ),
             kind: RevolveProfile {
                 profile: ProfileId(
-                    37,
+                    41,
                 ),
                 angle: Quantity {
                     value: 0.09302325581395349,
@@ -3631,7 +3568,7 @@ design: Design {
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 4.3168115020788465,
+                    value: 3.618679801281115,
                     dim: Angle,
                 },
             },
@@ -3648,7 +3585,7 @@ design: Design {
             ),
             kind: RevolveProfile {
                 profile: ProfileId(
-                    38,
+                    42,
                 ),
                 angle: Quantity {
                     value: 0.09302325581395349,
@@ -3799,7 +3736,7 @@ design: Design {
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 4.665877352477713,
+                    value: 3.967745651679981,
                     dim: Angle,
                 },
             },
@@ -3816,7 +3753,7 @@ design: Design {
             ),
             kind: RevolveProfile {
                 profile: ProfileId(
-                    39,
+                    43,
                 ),
                 angle: Quantity {
                     value: 0.09302325581395349,
@@ -3967,7 +3904,7 @@ design: Design {
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 5.014943202876578,
+                    value: 4.3168115020788465,
                     dim: Angle,
                 },
             },
@@ -3984,7 +3921,7 @@ design: Design {
             ),
             kind: RevolveProfile {
                 profile: ProfileId(
-                    40,
+                    44,
                 ),
                 angle: Quantity {
                     value: 0.09302325581395349,
@@ -4135,7 +4072,7 @@ design: Design {
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 5.364009053275444,
+                    value: 4.665877352477713,
                     dim: Angle,
                 },
             },
@@ -4152,7 +4089,7 @@ design: Design {
             ),
             kind: RevolveProfile {
                 profile: ProfileId(
-                    41,
+                    45,
                 ),
                 angle: Quantity {
                     value: 0.09302325581395349,
@@ -4303,7 +4240,7 @@ design: Design {
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 5.71307490367431,
+                    value: 5.014943202876578,
                     dim: Angle,
                 },
             },
@@ -4320,7 +4257,7 @@ design: Design {
             ),
             kind: RevolveProfile {
                 profile: ProfileId(
-                    42,
+                    46,
                 ),
                 angle: Quantity {
                     value: 0.09302325581395349,
@@ -4471,7 +4408,7 @@ design: Design {
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 6.062140754073177,
+                    value: 5.364009053275444,
                     dim: Angle,
                 },
             },
@@ -4486,30 +4423,345 @@ design: Design {
             id: ShapeId(
                 183,
             ),
-            kind: Fuse,
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    47,
+                ),
+                angle: Quantity {
+                    value: 0.09302325581395349,
+                    dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 170..230,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                184,
+            ),
+            kind: Cylinder {
+                diameter: Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 11.43,
+                    dim: Length,
+                },
+            },
             span: 170..230,
             inputs: [
                 ShapeId(
-                    20,
+                    1,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                185,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                ay: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: 1.5707963267948966,
+                    dim: Angle,
+                },
+            },
+            span: 170..230,
+            inputs: [
+                ShapeId(
+                    184,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                186,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: -24.626130193904906,
+                    dim: Length,
+                },
+            },
+            span: 170..230,
+            inputs: [
+                ShapeId(
+                    185,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                187,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: 0.046511627906976744,
+                    dim: Angle,
+                },
+            },
+            span: 170..230,
+            inputs: [
+                ShapeId(
+                    186,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                188,
+            ),
+            kind: Cut,
+            span: 170..230,
+            inputs: [
+                ShapeId(
+                    183,
                 ),
                 ShapeId(
-                    22,
+                    187,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                189,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: 5.71307490367431,
+                    dim: Angle,
+                },
+            },
+            span: 170..230,
+            inputs: [
+                ShapeId(
+                    188,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                190,
+            ),
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    48,
+                ),
+                angle: Quantity {
+                    value: 0.09302325581395349,
+                    dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 170..230,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                191,
+            ),
+            kind: Cylinder {
+                diameter: Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 11.43,
+                    dim: Length,
+                },
+            },
+            span: 170..230,
+            inputs: [
+                ShapeId(
+                    1,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                192,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                ay: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: 1.5707963267948966,
+                    dim: Angle,
+                },
+            },
+            span: 170..230,
+            inputs: [
+                ShapeId(
+                    191,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                193,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: -24.626130193904906,
+                    dim: Length,
+                },
+            },
+            span: 170..230,
+            inputs: [
+                ShapeId(
+                    192,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                194,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: 0.046511627906976744,
+                    dim: Angle,
+                },
+            },
+            span: 170..230,
+            inputs: [
+                ShapeId(
+                    193,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                195,
+            ),
+            kind: Cut,
+            span: 170..230,
+            inputs: [
+                ShapeId(
+                    190,
                 ),
                 ShapeId(
-                    24,
+                    194,
                 ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                196,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: 6.062140754073177,
+                    dim: Angle,
+                },
+            },
+            span: 170..230,
+            inputs: [
                 ShapeId(
-                    26,
+                    195,
                 ),
-                ShapeId(
-                    28,
-                ),
-                ShapeId(
-                    30,
-                ),
-                ShapeId(
-                    32,
-                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                197,
+            ),
+            kind: Fuse,
+            span: 170..230,
+            inputs: [
                 ShapeId(
                     34,
                 ),
@@ -4547,7 +4799,22 @@ design: Design {
                     56,
                 ),
                 ShapeId(
-                    63,
+                    58,
+                ),
+                ShapeId(
+                    60,
+                ),
+                ShapeId(
+                    62,
+                ),
+                ShapeId(
+                    64,
+                ),
+                ShapeId(
+                    66,
+                ),
+                ShapeId(
+                    68,
                 ),
                 ShapeId(
                     70,
@@ -4600,15 +4867,21 @@ design: Design {
                 ShapeId(
                     182,
                 ),
+                ShapeId(
+                    189,
+                ),
+                ShapeId(
+                    196,
+                ),
             ],
         },
         Shape {
             id: ShapeId(
-                184,
+                198,
             ),
             kind: RevolveProfile {
                 profile: ProfileId(
-                    43,
+                    49,
                 ),
                 angle: Quantity {
                     value: 6.283185307179586,
@@ -4624,354 +4897,11 @@ design: Design {
         },
         Shape {
             id: ShapeId(
-                185,
-            ),
-            kind: RevolveProfile {
-                profile: ProfileId(
-                    44,
-                ),
-                angle: Quantity {
-                    value: 0.30876667191355917,
-                    dim: Angle,
-                },
-                axis_offset: Quantity {
-                    value: 0.0,
-                    dim: Length,
-                },
-            },
-            span: 170..230,
-            inputs: [],
-        },
-        Shape {
-            id: ShapeId(
-                186,
-            ),
-            kind: Rotate {
-                ax: Quantity {
-                    value: 0.0,
-                    dim: Dimensionless,
-                },
-                ay: Quantity {
-                    value: 0.0,
-                    dim: Dimensionless,
-                },
-                az: Quantity {
-                    value: 1.0,
-                    dim: Dimensionless,
-                },
-                angle: Quantity {
-                    value: -0.15438333595677958,
-                    dim: Angle,
-                },
-            },
-            span: 170..230,
-            inputs: [
-                ShapeId(
-                    185,
-                ),
-            ],
-        },
-        Shape {
-            id: ShapeId(
-                187,
-            ),
-            kind: RevolveProfile {
-                profile: ProfileId(
-                    45,
-                ),
-                angle: Quantity {
-                    value: 0.30876667191355917,
-                    dim: Angle,
-                },
-                axis_offset: Quantity {
-                    value: 0.0,
-                    dim: Length,
-                },
-            },
-            span: 170..230,
-            inputs: [],
-        },
-        Shape {
-            id: ShapeId(
-                188,
-            ),
-            kind: Rotate {
-                ax: Quantity {
-                    value: 0.0,
-                    dim: Dimensionless,
-                },
-                ay: Quantity {
-                    value: 0.0,
-                    dim: Dimensionless,
-                },
-                az: Quantity {
-                    value: 1.0,
-                    dim: Dimensionless,
-                },
-                angle: Quantity {
-                    value: -0.15438333595677958,
-                    dim: Angle,
-                },
-            },
-            span: 170..230,
-            inputs: [
-                ShapeId(
-                    187,
-                ),
-            ],
-        },
-        Shape {
-            id: ShapeId(
-                189,
-            ),
-            kind: RevolveProfile {
-                profile: ProfileId(
-                    46,
-                ),
-                angle: Quantity {
-                    value: 0.30876667191355917,
-                    dim: Angle,
-                },
-                axis_offset: Quantity {
-                    value: 0.0,
-                    dim: Length,
-                },
-            },
-            span: 170..230,
-            inputs: [],
-        },
-        Shape {
-            id: ShapeId(
-                190,
-            ),
-            kind: Rotate {
-                ax: Quantity {
-                    value: 0.0,
-                    dim: Dimensionless,
-                },
-                ay: Quantity {
-                    value: 0.0,
-                    dim: Dimensionless,
-                },
-                az: Quantity {
-                    value: 1.0,
-                    dim: Dimensionless,
-                },
-                angle: Quantity {
-                    value: 0.8928142152398181,
-                    dim: Angle,
-                },
-            },
-            span: 170..230,
-            inputs: [
-                ShapeId(
-                    189,
-                ),
-            ],
-        },
-        Shape {
-            id: ShapeId(
-                191,
-            ),
-            kind: RevolveProfile {
-                profile: ProfileId(
-                    47,
-                ),
-                angle: Quantity {
-                    value: 0.30876667191355917,
-                    dim: Angle,
-                },
-                axis_offset: Quantity {
-                    value: 0.0,
-                    dim: Length,
-                },
-            },
-            span: 170..230,
-            inputs: [],
-        },
-        Shape {
-            id: ShapeId(
-                192,
-            ),
-            kind: Rotate {
-                ax: Quantity {
-                    value: 0.0,
-                    dim: Dimensionless,
-                },
-                ay: Quantity {
-                    value: 0.0,
-                    dim: Dimensionless,
-                },
-                az: Quantity {
-                    value: 1.0,
-                    dim: Dimensionless,
-                },
-                angle: Quantity {
-                    value: 0.8928142152398181,
-                    dim: Angle,
-                },
-            },
-            span: 170..230,
-            inputs: [
-                ShapeId(
-                    191,
-                ),
-            ],
-        },
-        Shape {
-            id: ShapeId(
-                193,
-            ),
-            kind: RevolveProfile {
-                profile: ProfileId(
-                    48,
-                ),
-                angle: Quantity {
-                    value: 0.30876667191355917,
-                    dim: Angle,
-                },
-                axis_offset: Quantity {
-                    value: 0.0,
-                    dim: Length,
-                },
-            },
-            span: 170..230,
-            inputs: [],
-        },
-        Shape {
-            id: ShapeId(
-                194,
-            ),
-            kind: Rotate {
-                ax: Quantity {
-                    value: 0.0,
-                    dim: Dimensionless,
-                },
-                ay: Quantity {
-                    value: 0.0,
-                    dim: Dimensionless,
-                },
-                az: Quantity {
-                    value: 1.0,
-                    dim: Dimensionless,
-                },
-                angle: Quantity {
-                    value: 1.9400117664364156,
-                    dim: Angle,
-                },
-            },
-            span: 170..230,
-            inputs: [
-                ShapeId(
-                    193,
-                ),
-            ],
-        },
-        Shape {
-            id: ShapeId(
-                195,
-            ),
-            kind: RevolveProfile {
-                profile: ProfileId(
-                    49,
-                ),
-                angle: Quantity {
-                    value: 0.30876667191355917,
-                    dim: Angle,
-                },
-                axis_offset: Quantity {
-                    value: 0.0,
-                    dim: Length,
-                },
-            },
-            span: 170..230,
-            inputs: [],
-        },
-        Shape {
-            id: ShapeId(
-                196,
-            ),
-            kind: Rotate {
-                ax: Quantity {
-                    value: 0.0,
-                    dim: Dimensionless,
-                },
-                ay: Quantity {
-                    value: 0.0,
-                    dim: Dimensionless,
-                },
-                az: Quantity {
-                    value: 1.0,
-                    dim: Dimensionless,
-                },
-                angle: Quantity {
-                    value: 1.9400117664364156,
-                    dim: Angle,
-                },
-            },
-            span: 170..230,
-            inputs: [
-                ShapeId(
-                    195,
-                ),
-            ],
-        },
-        Shape {
-            id: ShapeId(
-                197,
-            ),
-            kind: RevolveProfile {
-                profile: ProfileId(
-                    50,
-                ),
-                angle: Quantity {
-                    value: 0.30876667191355917,
-                    dim: Angle,
-                },
-                axis_offset: Quantity {
-                    value: 0.0,
-                    dim: Length,
-                },
-            },
-            span: 170..230,
-            inputs: [],
-        },
-        Shape {
-            id: ShapeId(
-                198,
-            ),
-            kind: Rotate {
-                ax: Quantity {
-                    value: 0.0,
-                    dim: Dimensionless,
-                },
-                ay: Quantity {
-                    value: 0.0,
-                    dim: Dimensionless,
-                },
-                az: Quantity {
-                    value: 1.0,
-                    dim: Dimensionless,
-                },
-                angle: Quantity {
-                    value: 2.9872093176330137,
-                    dim: Angle,
-                },
-            },
-            span: 170..230,
-            inputs: [
-                ShapeId(
-                    197,
-                ),
-            ],
-        },
-        Shape {
-            id: ShapeId(
                 199,
             ),
             kind: RevolveProfile {
                 profile: ProfileId(
-                    51,
+                    50,
                 ),
                 angle: Quantity {
                     value: 0.30876667191355917,
@@ -5003,7 +4933,7 @@ design: Design {
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 2.9872093176330137,
+                    value: -0.15438333595677958,
                     dim: Angle,
                 },
             },
@@ -5020,7 +4950,7 @@ design: Design {
             ),
             kind: RevolveProfile {
                 profile: ProfileId(
-                    52,
+                    51,
                 ),
                 angle: Quantity {
                     value: 0.30876667191355917,
@@ -5052,7 +4982,7 @@ design: Design {
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 4.034406868829611,
+                    value: -0.15438333595677958,
                     dim: Angle,
                 },
             },
@@ -5069,7 +4999,7 @@ design: Design {
             ),
             kind: RevolveProfile {
                 profile: ProfileId(
-                    53,
+                    52,
                 ),
                 angle: Quantity {
                     value: 0.30876667191355917,
@@ -5101,7 +5031,7 @@ design: Design {
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 4.034406868829611,
+                    value: 0.8928142152398181,
                     dim: Angle,
                 },
             },
@@ -5118,7 +5048,7 @@ design: Design {
             ),
             kind: RevolveProfile {
                 profile: ProfileId(
-                    54,
+                    53,
                 ),
                 angle: Quantity {
                     value: 0.30876667191355917,
@@ -5150,7 +5080,7 @@ design: Design {
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 5.081604420026208,
+                    value: 0.8928142152398181,
                     dim: Angle,
                 },
             },
@@ -5167,7 +5097,7 @@ design: Design {
             ),
             kind: RevolveProfile {
                 profile: ProfileId(
-                    55,
+                    54,
                 ),
                 angle: Quantity {
                     value: 0.30876667191355917,
@@ -5199,7 +5129,7 @@ design: Design {
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 5.081604420026208,
+                    value: 1.9400117664364156,
                     dim: Angle,
                 },
             },
@@ -5214,30 +5144,352 @@ design: Design {
             id: ShapeId(
                 209,
             ),
-            kind: Fuse,
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    55,
+                ),
+                angle: Quantity {
+                    value: 0.30876667191355917,
+                    dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 170..230,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                210,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: 1.9400117664364156,
+                    dim: Angle,
+                },
+            },
             span: 170..230,
             inputs: [
                 ShapeId(
-                    186,
+                    209,
                 ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                211,
+            ),
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    56,
+                ),
+                angle: Quantity {
+                    value: 0.30876667191355917,
+                    dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 170..230,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                212,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: 2.9872093176330137,
+                    dim: Angle,
+                },
+            },
+            span: 170..230,
+            inputs: [
                 ShapeId(
-                    188,
+                    211,
                 ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                213,
+            ),
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    57,
+                ),
+                angle: Quantity {
+                    value: 0.30876667191355917,
+                    dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 170..230,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                214,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: 2.9872093176330137,
+                    dim: Angle,
+                },
+            },
+            span: 170..230,
+            inputs: [
                 ShapeId(
-                    190,
+                    213,
                 ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                215,
+            ),
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    58,
+                ),
+                angle: Quantity {
+                    value: 0.30876667191355917,
+                    dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 170..230,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                216,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: 4.034406868829611,
+                    dim: Angle,
+                },
+            },
+            span: 170..230,
+            inputs: [
                 ShapeId(
-                    192,
+                    215,
                 ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                217,
+            ),
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    59,
+                ),
+                angle: Quantity {
+                    value: 0.30876667191355917,
+                    dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 170..230,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                218,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: 4.034406868829611,
+                    dim: Angle,
+                },
+            },
+            span: 170..230,
+            inputs: [
                 ShapeId(
-                    194,
+                    217,
                 ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                219,
+            ),
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    60,
+                ),
+                angle: Quantity {
+                    value: 0.30876667191355917,
+                    dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 170..230,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                220,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: 5.081604420026208,
+                    dim: Angle,
+                },
+            },
+            span: 170..230,
+            inputs: [
                 ShapeId(
-                    196,
+                    219,
                 ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                221,
+            ),
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    61,
+                ),
+                angle: Quantity {
+                    value: 0.30876667191355917,
+                    dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 170..230,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                222,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: 5.081604420026208,
+                    dim: Angle,
+                },
+            },
+            span: 170..230,
+            inputs: [
                 ShapeId(
-                    198,
+                    221,
                 ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                223,
+            ),
+            kind: Fuse,
+            span: 170..230,
+            inputs: [
                 ShapeId(
                     200,
                 ),
@@ -5253,26 +5505,47 @@ design: Design {
                 ShapeId(
                     208,
                 ),
+                ShapeId(
+                    210,
+                ),
+                ShapeId(
+                    212,
+                ),
+                ShapeId(
+                    214,
+                ),
+                ShapeId(
+                    216,
+                ),
+                ShapeId(
+                    218,
+                ),
+                ShapeId(
+                    220,
+                ),
+                ShapeId(
+                    222,
+                ),
             ],
         },
         Shape {
             id: ShapeId(
-                210,
+                224,
             ),
             kind: Cut,
             span: 170..230,
             inputs: [
                 ShapeId(
-                    184,
+                    198,
                 ),
                 ShapeId(
-                    209,
+                    223,
                 ),
             ],
         },
         Shape {
             id: ShapeId(
-                211,
+                225,
             ),
             kind: Translate {
                 dx: Quantity {
@@ -5291,13 +5564,13 @@ design: Design {
             span: 247..296,
             inputs: [
                 ShapeId(
-                    183,
+                    197,
                 ),
             ],
         },
         Shape {
             id: ShapeId(
-                212,
+                226,
             ),
             kind: Box {
                 dx: Quantity {
@@ -5318,7 +5591,7 @@ design: Design {
         },
         Shape {
             id: ShapeId(
-                213,
+                227,
             ),
             kind: Translate {
                 dx: Quantity {
@@ -5337,28 +5610,28 @@ design: Design {
             span: 317..362,
             inputs: [
                 ShapeId(
-                    212,
+                    226,
                 ),
             ],
         },
         Shape {
             id: ShapeId(
-                214,
+                228,
             ),
             kind: Fuse,
             span: 312..369,
             inputs: [
                 ShapeId(
-                    213,
+                    227,
                 ),
                 ShapeId(
-                    211,
+                    225,
                 ),
             ],
         },
         Shape {
             id: ShapeId(
-                215,
+                229,
             ),
             kind: Translate {
                 dx: Quantity {
@@ -5383,7 +5656,7 @@ design: Design {
         },
         Shape {
             id: ShapeId(
-                216,
+                230,
             ),
             kind: Box {
                 dx: Quantity {
@@ -5404,7 +5677,7 @@ design: Design {
         },
         Shape {
             id: ShapeId(
-                217,
+                231,
             ),
             kind: Translate {
                 dx: Quantity {
@@ -5423,37 +5696,37 @@ design: Design {
             span: 481..560,
             inputs: [
                 ShapeId(
-                    216,
+                    230,
                 ),
             ],
         },
         Shape {
             id: ShapeId(
-                218,
+                232,
             ),
             kind: Fuse,
             span: 476..567,
             inputs: [
                 ShapeId(
-                    217,
+                    231,
                 ),
                 ShapeId(
-                    215,
+                    229,
                 ),
             ],
         },
         Shape {
             id: ShapeId(
-                219,
+                233,
             ),
             kind: Union,
             span: 628..649,
             inputs: [
                 ShapeId(
-                    214,
+                    228,
                 ),
                 ShapeId(
-                    218,
+                    232,
                 ),
             ],
         },
@@ -5473,7 +5746,7 @@ design: Design {
                 ),
                 (
                     Quantity {
-                        value: 12.78,
+                        value: 11.38,
                         dim: Length,
                     },
                     Quantity {
@@ -5483,47 +5756,191 @@ design: Design {
                 ),
                 (
                     Quantity {
+                        value: 11.38,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -26.868106612124816,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 10.43,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -26.868106612124816,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 10.43,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -25.026130193904905,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.2,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -25.026130193904905,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.2,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 0.0,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 0.0,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 0.0,
+                        dim: Length,
+                    },
+                ),
+            ],
+        },
+        Polygon {
+            points: [
+                (
+                    Quantity {
+                        value: 11.290000000000001,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -28.758106612124816,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
                         value: 12.78,
                         dim: Length,
                     },
                     Quantity {
-                        value: -26.868106612124816,
+                        value: -28.758106612124816,
                         dim: Length,
                     },
                 ),
                 (
                     Quantity {
-                        value: 10.43,
+                        value: 12.78,
                         dim: Length,
                     },
                     Quantity {
-                        value: -26.868106612124816,
-                        dim: Length,
-                    },
-                ),
-                (
-                    Quantity {
-                        value: 10.43,
-                        dim: Length,
-                    },
-                    Quantity {
-                        value: -25.026130193904905,
+                        value: -27.268106612124818,
                         dim: Length,
                     },
                 ),
                 (
                     Quantity {
-                        value: 8.2,
+                        value: 11.290000000000001,
                         dim: Length,
                     },
                     Quantity {
-                        value: -25.026130193904905,
+                        value: -27.268106612124818,
+                        dim: Length,
+                    },
+                ),
+            ],
+        },
+        Circle {
+            d: Quantity {
+                value: 2.799999999999998,
+                dim: Length,
+            },
+        },
+        Polygon {
+            points: [
+                (
+                    Quantity {
+                        value: 10.34,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -26.958106612124816,
                         dim: Length,
                     },
                 ),
                 (
                     Quantity {
-                        value: 8.2,
+                        value: 10.879999999999999,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -26.958106612124816,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 10.879999999999999,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -26.418106612124816,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 10.34,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -26.418106612124816,
+                        dim: Length,
+                    },
+                ),
+            ],
+        },
+        Circle {
+            d: Quantity {
+                value: 0.9,
+                dim: Length,
+            },
+        },
+        Polygon {
+            points: [
+                (
+                    Quantity {
+                        value: 7.287683678831396,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -0.4238709677419355,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 7.73692445355388,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -0.45,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 7.73692445355388,
                         dim: Length,
                     },
                     Quantity {
@@ -5533,7 +5950,7 @@ design: Design {
                 ),
                 (
                     Quantity {
-                        value: 0.0,
+                        value: 6.3,
                         dim: Length,
                     },
                     Quantity {
@@ -5541,7 +5958,23 @@ design: Design {
                         dim: Length,
                     },
                 ),
+                (
+                    Quantity {
+                        value: 6.3,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -0.4238709677419355,
+                        dim: Length,
+                    },
+                ),
             ],
+        },
+        Circle {
+            d: Quantity {
+                value: 0.9,
+                dim: Length,
+            },
         },
         Polygon {
             points: [
@@ -5577,41 +6010,7 @@ design: Design {
                 ),
                 (
                     Quantity {
-                        value: 7.1000000000000005,
-                        dim: Length,
-                    },
-                    Quantity {
-                        value: 1.0,
-                        dim: Length,
-                    },
-                ),
-            ],
-        },
-        Polygon {
-            points: [
-                (
-                    Quantity {
-                        value: 7.1000000000000005,
-                        dim: Length,
-                    },
-                    Quantity {
-                        value: -15.64397040222768,
-                        dim: Length,
-                    },
-                ),
-                (
-                    Quantity {
-                        value: 8.399999999999999,
-                        dim: Length,
-                    },
-                    Quantity {
-                        value: -15.64397040222768,
-                        dim: Length,
-                    },
-                ),
-                (
-                    Quantity {
-                        value: 8.399999999999999,
+                        value: 0.0,
                         dim: Length,
                     },
                     Quantity {
@@ -5621,45 +6020,11 @@ design: Design {
                 ),
                 (
                     Quantity {
-                        value: 7.1000000000000005,
+                        value: 0.0,
                         dim: Length,
                     },
                     Quantity {
-                        value: 1.0,
-                        dim: Length,
-                    },
-                ),
-            ],
-        },
-        Polygon {
-            points: [
-                (
-                    Quantity {
-                        value: 7.1000000000000005,
-                        dim: Length,
-                    },
-                    Quantity {
-                        value: -15.64397040222768,
-                        dim: Length,
-                    },
-                ),
-                (
-                    Quantity {
-                        value: 8.399999999999999,
-                        dim: Length,
-                    },
-                    Quantity {
-                        value: -15.64397040222768,
-                        dim: Length,
-                    },
-                ),
-                (
-                    Quantity {
-                        value: 8.399999999999999,
-                        dim: Length,
-                    },
-                    Quantity {
-                        value: 1.0,
+                        value: -3.0112289849827087,
                         dim: Length,
                     },
                 ),
@@ -5669,7 +6034,7 @@ design: Design {
                         dim: Length,
                     },
                     Quantity {
-                        value: 1.0,
+                        value: -3.0112289849827087,
                         dim: Length,
                     },
                 ),
@@ -5709,11 +6074,31 @@ design: Design {
                 ),
                 (
                     Quantity {
-                        value: 7.1000000000000005,
+                        value: 0.0,
                         dim: Length,
                     },
                     Quantity {
                         value: 1.0,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 0.0,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -3.0112289849827087,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 7.1000000000000005,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -3.0112289849827087,
                         dim: Length,
                     },
                 ),
@@ -5753,11 +6138,31 @@ design: Design {
                 ),
                 (
                     Quantity {
-                        value: 7.1000000000000005,
+                        value: 0.0,
                         dim: Length,
                     },
                     Quantity {
                         value: 1.0,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 0.0,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -3.0112289849827087,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 7.1000000000000005,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -3.0112289849827087,
                         dim: Length,
                     },
                 ),
@@ -5797,11 +6202,159 @@ design: Design {
                 ),
                 (
                     Quantity {
-                        value: 7.1000000000000005,
+                        value: 0.0,
                         dim: Length,
                     },
                     Quantity {
                         value: 1.0,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 0.0,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -3.0112289849827087,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 7.1000000000000005,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -3.0112289849827087,
+                        dim: Length,
+                    },
+                ),
+            ],
+        },
+        Polygon {
+            points: [
+                (
+                    Quantity {
+                        value: 7.1000000000000005,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -15.64397040222768,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.399999999999999,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -15.64397040222768,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.399999999999999,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 1.0,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 0.0,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 1.0,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 0.0,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -3.0112289849827087,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 7.1000000000000005,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -3.0112289849827087,
+                        dim: Length,
+                    },
+                ),
+            ],
+        },
+        Polygon {
+            points: [
+                (
+                    Quantity {
+                        value: 7.1000000000000005,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -15.64397040222768,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.399999999999999,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -15.64397040222768,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.399999999999999,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 1.0,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 0.0,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 1.0,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 0.0,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -3.0112289849827087,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 7.1000000000000005,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -3.0112289849827087,
                         dim: Length,
                     },
                 ),
@@ -9770,7 +10323,7 @@ design: Design {
         Interface {
             face: FaceRef {
                 shape: ShapeId(
-                    211,
+                    225,
                 ),
                 name: "joint0_socket",
             },
@@ -9807,14 +10360,14 @@ design: Design {
             ),
             locator: Some(
                 ShapeId(
-                    211,
+                    225,
                 ),
             ),
         },
         Interface {
             face: FaceRef {
                 shape: ShapeId(
-                    215,
+                    229,
                 ),
                 name: "joint0_ball",
             },
@@ -9851,7 +10404,7 @@ design: Design {
             ),
             locator: Some(
                 ShapeId(
-                    215,
+                    229,
                 ),
             ),
         },
@@ -9879,7 +10432,7 @@ design: Design {
             ),
             kind: Solid(
                 ShapeId(
-                    214,
+                    228,
                 ),
             ),
             process: None,
@@ -9891,7 +10444,7 @@ design: Design {
             ),
             kind: Solid(
                 ShapeId(
-                    218,
+                    232,
                 ),
             ),
             process: None,
@@ -9998,13 +10551,13 @@ design: Design {
     member_names: [
         (
             ShapeId(
-                214,
+                228,
             ),
             "cup",
         ),
         (
             ShapeId(
-                218,
+                232,
             ),
             "hanger",
         ),
@@ -10016,7 +10569,7 @@ design: Design {
         default_settings: {},
         parts: {
             ShapeId(
-                214,
+                228,
             ): PartSpec {
                 process: None,
                 settings: {},
@@ -10028,7 +10581,7 @@ design: Design {
                 ),
             },
             ShapeId(
-                218,
+                232,
             ): PartSpec {
                 process: None,
                 settings: {},
@@ -10042,7 +10595,7 @@ design: Design {
         },
         assemblies: {
             ShapeId(
-                219,
+                233,
             ),
         },
     },
@@ -10190,7 +10743,7 @@ design: Design {
                 3,
             ),
             receiver: ShapeId(
-                183,
+                197,
             ),
             span: 170..230,
             ext: JointExt {
@@ -10230,6 +10783,9 @@ design: Design {
                             root_radius: 0.4,
                             z_tip: 6.235971267868916,
                             z_flange: -26.868106612124816,
+                            foot: 1.399999999999999,
+                            fillet: 0.45,
+                            rim: 0.45,
                             travel: 27.10407787999373,
                             fin: [
                                 0.0,
@@ -10242,7 +10798,7 @@ design: Design {
                             ],
                         },
                         shape: ShapeId(
-                            210,
+                            224,
                         ),
                     },
                 ),
@@ -10251,7 +10807,7 @@ design: Design {
         },
     ],
 }
-manufacturing of `assembly` part ShapeId(214): PartManufacturing {
+manufacturing of `assembly` part ShapeId(228): PartManufacturing {
     process: Some(
         Fdm,
     ),
@@ -10361,7 +10917,7 @@ manufacturing of `assembly` part ShapeId(214): PartManufacturing {
         },
     ),
 }
-manufacturing of `assembly` part ShapeId(218): PartManufacturing {
+manufacturing of `assembly` part ShapeId(232): PartManufacturing {
     process: Some(
         Fdm,
     ),

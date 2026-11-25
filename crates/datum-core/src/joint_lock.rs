@@ -231,6 +231,14 @@ pub struct LockDims {
     pub z_tip: f64,
     /// The flange top (`z`): the collar's parking floor.
     pub z_flange: f64,
+    /// The radius of the socket's FOOT: a concave fillet round the base disc's bottom edge,
+    /// tangent to the plate it is fused to (no re-entrant corner there); the flange above it
+    /// is this much narrower than the collar.
+    pub foot: f64,
+    /// The fillet at the flange's corner with the socket's core (under the parked collar).
+    pub fillet: f64,
+    /// The radius that rounds the cup's rim (the cavity meeting the cup's top).
+    pub rim: f64,
     /// The collar's slide from its open (parked) position up to the locked one.
     pub travel: f64,
     /// Peg key fins: thickness, outer radius, bottom `z`. All 0 for a ball.
@@ -871,6 +879,9 @@ fn lock_layout(
         root_radius: (dm.slit / 2.0).min(s.print_in_place_clearance.value),
         z_tip,
         z_flange: dm.finger_root,
+        foot: 0.0,
+        fillet: 0.0,
+        rim: 0.0,
         travel: 0.0,
         fin,
         play,
@@ -1241,6 +1252,11 @@ pub fn size_locked(
             }
             let z_flange = (dims.finger_root + s_ok - h_c - open_gap).min(dims.finger_root);
             ld.z_flange = z_flange;
+            // The socket's rounds (no sharp re-entrant corner on the tension's load path,
+            // no knife edge at the cup — the socket link's FEM converges).
+            ld.foot = foot_skirt(s, &ld, 2.0 * sd);
+            ld.fillet = base_fillet(s, &ld, dims.finger_ri + dims.finger_t);
+            ld.rim = s.line_width.value;
             // Parked, the collar's BOTTOM (below its band: it is symmetric) rests `open_gap`
             // over the flange.
             ld.travel = ld.z_collar_bottom - (z_flange + open_gap);
@@ -1335,30 +1351,68 @@ pub fn build_locked(
     }
     let mover = ir.fuse(&mparts);
     // Receiver: the flange + base core + cup, minus the cavity, notched behind each pawl.
+    // The flange's corner with the core is filleted (`base_fillet`: a re-entrant corner the
+    // tension's load path turns through), small enough to stay under the parked collar.
+    // The base disc is `foot` narrower than the collar above its FOOT — a concave fillet of
+    // that radius round its bottom edge, tangent to the plate it is fused to (no re-entrant
+    // corner where the tension's load path turns into the plate); the flange's corner with
+    // the core is filleted too (under the parked collar).
+    let r_flange = ld.r_outer - ld.foot;
     let base = ir.revolve(&clean(&[
         (0.0, z_bb),
-        (ld.r_outer, z_bb),
-        (ld.r_outer, ld.z_flange),
+        (r_flange, z_bb),
+        (r_flange, ld.z_flange),
         (r_o, ld.z_flange),
         (r_o, root),
         (r_cup, root),
         (r_cup, ld.cup_z),
         (0.0, ld.cup_z),
     ]));
+    let mut base_parts = vec![base];
+    if ld.foot > 0.0 {
+        base_parts.push(corner_fillet(
+            &mut ir, r_flange, z_bb, ld.foot, 1.0, 1.0, eps,
+        ));
+    }
+    if ld.fillet > 0.0 {
+        base_parts.push(corner_fillet(
+            &mut ir,
+            r_o,
+            ld.z_flange,
+            ld.fillet,
+            1.0,
+            1.0,
+            eps,
+        ));
+    }
+    let base = ir.fuse(&base_parts);
     let cavity = ir.sphere(dm.cavity_d);
     let mut body = ir.cut(base, cavity);
+    // The cup's rim (the cavity meets the cup's top) rounded: no sharp edge where the
+    // ball's bearing patch ends.
+    if let Some(tool) = rim_round_tool(&mut ir, rcav, ld.cup_z, r_cup, ld.rim) {
+        body = ir.cut(body, tool);
+    }
     let mut notches = Vec::new();
     for k in (0..n).filter(|&k| ld.is_pawl(k, peg)) {
         let a = half;
-        let sector = ir.revolve_part(
-            &[
-                (ld.notch_r, ld.pawl_root),
-                (r_cup + gpi_half(s), ld.pawl_root),
-                (r_cup + gpi_half(s), ld.cup_z + 1.0),
-                (ld.notch_r, ld.cup_z + 1.0),
-            ],
-            2.0 * a,
-        );
+        // The notch behind a pawl (room for its inward flex). Where its floor (`notch_r`)
+        // lies inside the cavity's radius it would leave a sliver of cup tapering to a
+        // KNIFE EDGE where the floor meets the sphere (a stress singularity — the socket
+        // link's FEM never converged there): above the height where that sliver is still
+        // a line width thick, the notch takes the whole cup wall (a window onto the ball).
+        let mut prof = vec![
+            (ld.notch_r, ld.pawl_root),
+            (r_cup + gpi_half(s), ld.pawl_root),
+            (r_cup + gpi_half(s), ld.cup_z + 1.0),
+        ];
+        match notch_window(rcav, ld.notch_r, s.line_width.value) {
+            Some(zs) if zs < ld.cup_z => {
+                prof.extend([(0.0, ld.cup_z + 1.0), (0.0, zs), (ld.notch_r, zs)])
+            }
+            _ => prof.push((ld.notch_r, ld.cup_z + 1.0)),
+        }
+        let sector = ir.revolve_part(&prof, 2.0 * a);
         notches.push(place(&mut ir, sector, a, k));
     }
     if !notches.is_empty() {
@@ -1488,6 +1542,98 @@ pub fn build_locked(
 
 /// The segments of a builder fillet's quarter circle.
 const FILLET_STEPS: usize = 4;
+
+/// The height below which a pawl's notch keeps its cylindrical floor (`notch_r`): where the
+/// cup's sliver between the cavity (radius `rcav`) and the floor is still `lw` thick — `None`
+/// when the floor clears the cavity (no sliver, no knife edge).
+pub fn notch_window(rcav: f64, notch_r: f64, lw: f64) -> Option<f64> {
+    (notch_r < rcav && notch_r > lw)
+        .then(|| -(rcav * rcav - (notch_r - lw).powi(2)).max(0.0).sqrt())
+}
+
+/// The radius of the socket's FOOT (see [`LockDims::foot`]): as large as stays below the
+/// flange's top (`base` = the base disc's height under it) by the running clearance and keeps
+/// the narrowed flange overlapping the collar's bore by the retention margin's line width at
+/// the sizing tolerances (it stays captive).
+pub fn foot_skirt(s: &FdmSettings, ld: &LockDims, base: f64) -> f64 {
+    let tol = size_tolerance(s);
+    let by_height = base - s.running_clearance.value;
+    let by_flange = (ld.r_outer - ld.r_bore) - tol - retention_margin(s) / 2.0;
+    by_height.min(by_flange).max(0.0)
+}
+
+/// The fillet at the flange's corner with the socket's core (`r_o`, `z_flange`): a line
+/// width, as large as stays under the PARKED collar (its bore at `r_bore − tol/2` at worst,
+/// `tol` above the flange) — the fillet's height there at most half that gap.
+pub fn base_fillet(s: &FdmSettings, ld: &LockDims, r_o: f64) -> f64 {
+    let tol = size_tolerance(s);
+    let d = (ld.r_bore - tol / 2.0) - r_o;
+    let mut f = s.line_width.value;
+    while f > 0.05 {
+        let h = if d >= f {
+            0.0
+        } else {
+            f - (f * f - (f - d).powi(2)).max(0.0).sqrt()
+        };
+        if h <= tol / 2.0 {
+            return f;
+        }
+        f -= 0.05;
+    }
+    0.0
+}
+
+/// The tool that rounds the cup's rim — the cavity sphere (`rcav`) meeting the cup's flat
+/// top (`cup_z`) — with an EXACT radius `f`: the revolved sliver between the sharp edge and
+/// the torus tangent to both (`None` when it does not fit the cup).
+fn rim_round_tool(ir: &mut Ir, rcav: f64, cup_z: f64, r_cup: f64, f: f64) -> Option<ShapeId> {
+    if cup_z.abs() >= rcav - f || f <= 0.0 {
+        return None;
+    }
+    // The round's centre circle: tangent to the plane from below, to the sphere from
+    // outside.
+    let cz = cup_z - f;
+    let cr = ((rcav + f).powi(2) - cz * cz).sqrt();
+    if cr + f > r_cup {
+        return None;
+    }
+    let k = rcav / (rcav + f);
+    let t2 = (cr * k, cz * k);
+    let rc = (rcav * rcav - cup_z * cup_z).sqrt();
+    // The polygon t2 → centre → t1 → (over the cavity) round the sharp edge; less the
+    // torus, it is exactly the sliver (inside the sphere it is cavity anyway).
+    let corner = ir.revolve(&[
+        t2,
+        (cr, cz),
+        (cr, cup_z),
+        ((rc - 1.0).max(0.0), cup_z),
+        ((rc - 1.0).max(0.0), t2.1),
+    ]);
+    let torus = ir.torus(cr, f);
+    let torus = ir.mv(torus, 0.0, 0.0, cz);
+    Some(ir.cut(corner, torus))
+}
+
+/// A concave fillet solid of EXACT radius `f` in the corner at `(r, z)` between a
+/// horizontal face (going outward, `+r`) and a vertical face (going up, `+z`): the square
+/// `[r, r + f] × [z, z + f]` less the torus round `(r + f, z + f)` (`dr` / `dz` pick the
+/// quadrant: `+1` outward / upward, `−1` inward / downward from the corner).
+fn corner_fillet(ir: &mut Ir, r: f64, z: f64, f: f64, dr: f64, dz: f64, e: f64) -> ShapeId {
+    let (r0, r1) = if dr > 0.0 {
+        (r - e, r + f)
+    } else {
+        (r - f, r + e)
+    };
+    let (z0, z1) = if dz > 0.0 {
+        (z - e, z + f)
+    } else {
+        (z - f, z + e)
+    };
+    let square = ir.revolve(&[(r0, z0), (r1, z0), (r1, z1), (r0, z1)]);
+    let torus = ir.torus(r + dr * f, f);
+    let torus = ir.mv(torus, 0.0, 0.0, z + dz * f);
+    ir.cut(square, torus)
+}
 
 /// A polygon without repeated consecutive vertices (a zero-length edge is not a wire).
 fn clean(pts: &[(f64, f64)]) -> Vec<(f64, f64)> {
@@ -1665,6 +1811,8 @@ pub fn prove_lock(
         .map(|q| q.value)
         .unwrap_or(0.0);
     let (i_min, _) = detent.interference;
+    // The flange (narrowed by the socket's foot) still under the parked collar's bore.
+    let flange = (ld.r_outer - ld.foot - t.tr / 2.0) - (ld.r_bore + t.tl / 2.0);
     let lock_line = if slack.is_nan() || slack < -crate::joint::EXACT_EPS {
         fail(
             format!(
@@ -1697,6 +1845,17 @@ pub fn prove_lock(
             ),
             "lower the parts' tolerances, or size the joint with the same settings",
             Some(i_min - lw_margin),
+        )
+    } else if flange < lw_margin - crate::joint::EXACT_EPS {
+        fail(
+            format!(
+                "the flange overlaps the parked collar's bore by only {}mm (worst case; needs \
+                 {}mm): the collar could slip off the socket's base",
+                num(flange),
+                num(lw_margin)
+            ),
+            "lower the parts' tolerances, or size the joint with the same settings",
+            Some(flange - lw_margin),
         )
     } else if detent.hold < LOCK_INCIDENTAL_N * (1.0 - 1e-9) {
         fail(
@@ -2631,6 +2790,44 @@ mod tests {
              emit j.socket; }}"
         )));
         assert!(c.contains(&"E0722".to_string()), "{c:?}");
+    }
+
+    /// The socket link's FEM (`joint_tension`) never converged at the cup: behind each pawl
+    /// the notch's floor lay inside the cavity's radius, leaving a sliver of cup that tapered
+    /// to a KNIFE EDGE (Ø18: notch floor r 9.1 inside the cavity's 9.3). Above the height
+    /// where the sliver is still a line width thick the notch now takes the whole wall; the
+    /// cup's rim is rounded and the flange's corner filleted, under the parked collar.
+    #[test]
+    fn the_socket_has_no_knife_edge_and_its_corners_are_rounded() {
+        let r = compile(
+            "fn main() { process fdm; let j = ball_joint(18mm, 25deg, 75deg, snap_locked, pla, \
+             20N, 65N); emit j.socket; }",
+        );
+        let d = r.design.expect("design");
+        let spec = &d.joints[0];
+        let (dm, ld) = (spec.dims, spec.lock().expect("lock").dims);
+        let rcav = dm.cavity_d / 2.0;
+        let lw = spec.sizing.line_width.value;
+        assert!(ld.notch_r < rcav, "{ld:?}");
+        let zs = notch_window(rcav, ld.notch_r, lw).expect("a window");
+        // The sliver at the window's floor is a line width thick (no knife edge), and the
+        // window reaches up through the cup's top.
+        let sliver = ld.notch_r - (rcav * rcav - zs * zs).sqrt();
+        assert!((sliver - lw).abs() < 1e-9 && zs < ld.cup_z, "{sliver} {zs}");
+        // A notch floor outside the cavity needs no window.
+        assert!(notch_window(9.0, 9.2, lw).is_none());
+        // The flange fillet: a line width, its height under the parked collar's worst bore
+        // at most half the parking gap.
+        let r_o = dm.finger_ri + dm.finger_t;
+        let f = base_fillet(&spec.sizing, &ld, r_o);
+        let tol = crate::joint::size_tolerance(&spec.sizing);
+        let dist = (ld.r_bore - tol / 2.0) - r_o;
+        let h = if dist >= f {
+            0.0
+        } else {
+            f - (f * f - (f - dist).powi(2)).sqrt()
+        };
+        assert!(f > 0.0 && h <= tol / 2.0 + 1e-12, "{f} {h}");
     }
 
     #[test]

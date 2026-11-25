@@ -1323,6 +1323,22 @@ impl Ir<'_> {
             Vec::new(),
         )
     }
+    /// A torus about `+Z` (its centre circle of radius `major` in the plane `z = 0`, its
+    /// tube of radius `minor`): a circle revolved a full turn about an offset axis.
+    pub(crate) fn torus(&mut self, major: f64, minor: f64) -> ShapeId {
+        let p = self.design.add_profile(crate::ir::Profile::Circle {
+            d: Quantity::mm(2.0 * minor),
+        });
+        self.design.add_shape(
+            crate::ir::ShapeKind::RevolveProfile {
+                profile: p,
+                angle: Quantity::rad(std::f64::consts::TAU),
+                axis_offset: Quantity::mm(major),
+            },
+            self.span,
+            Vec::new(),
+        )
+    }
     /// A cylinder along `+X` of diameter `d` from `x0` to `x1`.
     pub(crate) fn cyl_x(&mut self, d: f64, x0: f64, x1: f64) -> ShapeId {
         let c = self.cyl(d, x1 - x0);
@@ -4828,7 +4844,7 @@ fn prove_kernel_one(
     let t0 = std::time::Instant::now();
     let free_bodies = match (f_m, f_s) {
         (Some(f_m), Some(f_s)) => {
-            let fb = free_bodies(backend, spec, &w, s_h, m_h, f_s, f_m, None);
+            let fb = free_bodies(backend, spec, &w, s_h, m_h, f_s, f_m, None, None);
             // W5c: the locked collar rides with the receiver — the mover moves against its
             // part too. The collar feature against the mover's feature is the builder's own
             // pair (the lock proof: the neck — a peg's key fins — clears its bore up to the
@@ -4861,7 +4877,13 @@ fn prove_kernel_one(
                     let exempt = spec
                         .lock()
                         .and_then(|lk| lock_feature_exempt(backend, spec, &lk.dims, &w));
-                    let fl = free_bodies(backend, spec, &w, l_h, m_h, f_l, f_m, exempt);
+                    // B17: the collar is a solid of revolution about the joint axis but for
+                    // its pockets — its TUBE (a sound hull) lets the moving body's free motion
+                    // be certified over two angles instead of three.
+                    let hull = spec
+                        .lock()
+                        .and_then(|lk| collar_hull(backend, &lk.dims, &w));
+                    let fl = free_bodies(backend, spec, &w, l_h, m_h, f_l, f_m, exempt, hull);
                     match fl.status {
                         Status::Pass if fb.status == Status::Pass => ProofLine::pass(
                             fb.margin,
@@ -6271,6 +6293,7 @@ fn free_bodies(
     f_s: crate::geom::Handle,
     f_m: crate::geom::Handle,
     feature_exempt: Option<crate::geom::Handle>,
+    feature_hull: Option<crate::geom::Handle>,
 ) -> ProofLine {
     let o = w.trans;
     // The two pairs the analytic proof does not cover. A part that IS its feature has
@@ -6459,48 +6482,137 @@ fn free_bodies(
     // collision is reached within the budget instead of after certifying everything
     // before it. Any confirmed overlap is a FAIL; else any undecided piece is
     // INDETERMINATE; else PASS.
+    //
+    // B17 — two sound refinements of the Lipschitz bound. (1) A ball pose is
+    // `swing(φ, ψ) · Rz(τ)`: over a pose box a point moves at most `|p| · swing angle +
+    // ρ_z · |Δτ|`, `ρ_z` its distance from the mover's own axis (the twist turns it about
+    // that axis only) — a body near the neck (a neck fillet) is bounded by its small `ρ_z`,
+    // not its full reach. (2) Against a fixed part that is the receiver feature's
+    // AXISYMMETRIC hull `H` (+ the part's rest), `dist(swing(φ, ψ) Rz(τ) P, H) =
+    // dist(swing(φ, 0) Rz(τ − ψ) P, H)`: two angles, `φ` and `τ' = τ − ψ` over the whole
+    // turn, certified first; clear of `H` and of the rest is clear of the part.
     let mark = backend.arena_mark();
     let mut error: Option<String> = None;
     let mut worst_pass = f64::INFINITY;
     let mut undecided: Option<(f64, usize, &Pending)> = None;
     let mut touch: Option<([f64; 3], f64)> = None;
+    let is_ball = matches!(spec.range, JointRange::Ball { .. });
+    let hull_set = match (feature_hull, is_ball) {
+        (Some(h), true) => Some((h, s_rest)),
+        _ => None,
+    };
     for pd in &pending {
+        // ρ_z: the piece's distance from the mover's axis (the joint `Z` at the neutral pose).
+        let rho_z = if is_ball {
+            axis_distance(backend, pd.moving, w)
+                .unwrap_or(pd.reach)
+                .min(pd.reach)
+        } else {
+            pd.reach
+        };
+        let reach = pd.reach;
         let mut collision: Option<([f64; 3], f64)> = None;
-        let cert = certify_min_focused(
-            lo,
-            hi,
-            KERNEL_CONTACT_MM,
-            |_, rho, v| v - pd.reach * rho,
-            radius,
-            |p| {
-                let r = pose_of(p);
-                let v = (|| -> Result<f64, String> {
-                    let posed =
-                        turn_in_joint(backend, pd.moving, w, &r).map_err(|e| e.to_string())?;
-                    let d = backend
-                        .distance(posed, pd.fixed)
-                        .map_err(|e| e.to_string())?;
-                    if d < KERNEL_CONTACT_MM {
-                        let v = backend
-                            .common_volume(posed, pd.fixed)
-                            .map_err(|e| e.to_string())?;
-                        if v > crate::insertion::MOTION_CLEARANCE_ALLOWANCE {
-                            collision.get_or_insert((*p, v));
+        let mut certify = |fixed: crate::geom::Handle,
+                           lo: [f64; 3],
+                           hi: [f64; 3],
+                           two: bool,
+                           collision: &mut Option<([f64; 3], f64)>,
+                           error: &mut Option<String>|
+         -> Certified {
+            certify_min_focused(
+                lo,
+                hi,
+                KERNEL_CONTACT_MM,
+                |_, bound, v| v - bound,
+                |h, c| {
+                    if two {
+                        reach * h[0] + rho_z * h[1]
+                    } else if is_ball {
+                        let phi_max = c[0] + h[0];
+                        reach * (h[0] + phi_max * h[1]) + rho_z * h[2]
+                    } else {
+                        reach * radius(h, c)
+                    }
+                },
+                |p| {
+                    let r = if two {
+                        ball_pose(p[0], 0.0, p[1])
+                    } else {
+                        pose_of(p)
+                    };
+                    let v = (|| -> Result<f64, String> {
+                        let posed =
+                            turn_in_joint(backend, pd.moving, w, &r).map_err(|e| e.to_string())?;
+                        let d = backend.distance(posed, fixed).map_err(|e| e.to_string())?;
+                        if d < KERNEL_CONTACT_MM {
+                            let v = backend
+                                .common_volume(posed, fixed)
+                                .map_err(|e| e.to_string())?;
+                            if v > crate::insertion::MOTION_CLEARANCE_ALLOWANCE {
+                                collision.get_or_insert((*p, v));
+                            }
+                        }
+                        Ok(d)
+                    })();
+                    let _ = backend.arena_truncate(mark);
+                    match v {
+                        Ok(d) => d,
+                        Err(e) => {
+                            error.get_or_insert(e);
+                            f64::NAN
                         }
                     }
-                    Ok(d)
-                })();
-                let _ = backend.arena_truncate(mark);
-                match v {
-                    Ok(d) => d,
-                    Err(e) => {
-                        error.get_or_insert(e);
-                        f64::NAN
-                    }
+                },
+                KERNEL_FREE_BUDGET,
+            )
+        };
+        // The hull first (the designed mating pair, two angles); a miss there falls back
+        // to the whole part over all three — never a weaker verdict.
+        let via_hull = match (hull_set, pd.fixed == s_h) {
+            (Some((hull, rest)), true) => {
+                let (tilt_hi, _) = match spec.range {
+                    JointRange::Ball { tilt, twist } => (tilt, twist),
+                    JointRange::Hinge { .. } => (0.0, 0.0),
+                };
+                let mut ghost = None;
+                let mut herr = None;
+                let c_hull = certify(
+                    hull,
+                    [0.0, 0.0, 0.0],
+                    [tilt_hi, std::f64::consts::TAU, 0.0],
+                    true,
+                    &mut ghost,
+                    &mut herr,
+                );
+                match (c_hull, herr) {
+                    (Certified::Pass { worst: wh, .. }, None) => match rest {
+                        None => Some(Certified::Pass {
+                            lower_bound: wh,
+                            worst: wh,
+                            at: [0.0; 3],
+                        }),
+                        Some(rest) => {
+                            let c_rest = certify(rest, lo, hi, false, &mut collision, &mut error);
+                            match c_rest {
+                                Certified::Pass { worst: wr, .. } => Some(Certified::Pass {
+                                    lower_bound: wh.min(wr),
+                                    worst: wh.min(wr),
+                                    at: [0.0; 3],
+                                }),
+                                other => Some(other),
+                            }
+                        }
+                    },
+                    _ => None,
                 }
-            },
-            KERNEL_FREE_BUDGET,
-        );
+            }
+            _ => None,
+        };
+        let cert = match via_hull {
+            Some(c @ Certified::Pass { .. }) => c,
+            Some(c @ Certified::Fail { .. }) if collision.is_some() => c,
+            _ => certify(pd.fixed, lo, hi, false, &mut collision, &mut error),
+        };
         match cert {
             Certified::Pass { worst, .. } => worst_pass = worst_pass.min(worst),
             Certified::Fail { at, value } => match collision {
@@ -6568,6 +6680,41 @@ fn free_bodies(
             num(worst_pass)
         ),
     )
+}
+
+/// B17: the largest distance of `h`'s material from the joint `Z` axis of `w` (the mover's
+/// own axis at the neutral pose), from its exact box in the joint frame — an upper bound
+/// (`None` on a kernel failure).
+fn axis_distance(
+    backend: &mut impl crate::geom::GeometryBackend,
+    h: crate::geom::Handle,
+    w: &Transform,
+) -> Option<f64> {
+    let local = apply_transform(backend, h, &w.inverse()).ok()?;
+    let b = tight_box(backend, local)?;
+    let x = b.min[0].abs().max(b.max[0].abs());
+    let y = b.min[1].abs().max(b.max[1].abs());
+    Some(x.hypot(y))
+}
+
+/// B17: a lock collar's sound AXISYMMETRIC hull in the world — its tube (bore to outer
+/// radius, bottom to top, LOCKED; the pockets only remove material), a hair larger.
+fn collar_hull(
+    backend: &mut impl crate::geom::GeometryBackend,
+    ld: &crate::joint_lock::LockDims,
+    w: &Transform,
+) -> Option<crate::geom::Handle> {
+    let e = 0.01;
+    let z0 = ld.z_collar_bottom - e;
+    let z1 = ld.z_collar[2] + e;
+    let outer = backend.cylinder(2.0 * (ld.r_outer + e), z1 - z0).ok()?;
+    let inner = backend
+        .cylinder(2.0 * (ld.r_bore - e).max(1e-3), z1 - z0 + 2.0)
+        .ok()?;
+    let inner = backend.translate(inner, 0.0, 0.0, -1.0).ok()?;
+    let tube = backend.cut(outer, inner).ok()?;
+    let tube = backend.translate(tube, 0.0, 0.0, z0).ok()?;
+    apply_transform(backend, tube, w).ok()
 }
 
 /// A moving piece the swept envelopes could not clear, for the certified sampling.
@@ -7548,6 +7695,75 @@ pub fn carve_detent(
 mod tests {
     use super::*;
     use crate::pipeline::compile;
+
+    fn apply(r: &[[f64; 3]; 3], p: [f64; 3]) -> [f64; 3] {
+        [
+            r[0][0] * p[0] + r[0][1] * p[1] + r[0][2] * p[2],
+            r[1][0] * p[0] + r[1][1] * p[1] + r[1][2] * p[2],
+            r[2][0] * p[0] + r[2][1] * p[1] + r[2][2] * p[2],
+        ]
+    }
+
+    /// B17: the free-motion certifier's two refinements are sound. (1) Over a pose box a
+    /// point moves at most `|p| · (h_φ + φ_max · h_ψ) + ρ_z · h_τ` (`ρ_z` its distance from
+    /// the mover's axis); (2) `swing(φ, ψ) · Rz(τ) = Rz(ψ) · swing(φ, 0) · Rz(τ − ψ)`, so
+    /// against a hull symmetric about `Z` only `φ` and `τ − ψ` matter, and over the reduced
+    /// box a point moves at most `|p| · h_φ + ρ_z · h_τ'`. Checked on a deterministic grid.
+    #[test]
+    fn the_free_motion_bounds_by_the_axis_distance_and_the_hull_symmetry_are_sound() {
+        let pts: [[f64; 3]; 5] = [
+            [4.5, 0.0, 15.0],
+            [8.0, 3.0, 13.5],
+            [0.5, -6.0, 16.0],
+            [12.0, 9.0, 14.0],
+            [2.0, 2.0, -9.0],
+        ];
+        let mut k = 0usize;
+        for &p in &pts {
+            let r = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+            let rz = p[0].hypot(p[1]);
+            for c in [[0.2, 1.0, 0.4], [0.05, 4.0, -1.1], [0.4, 2.5, 0.0]] {
+                for h in [[0.05, 0.3, 0.2], [0.1, 1.0, 0.6], [0.02, 0.1, 1.3]] {
+                    let rc = ball_pose(c[0], c[1], c[2]);
+                    let qc = apply(&rc, p);
+                    let phi_max = c[0] + h[0];
+                    let bound3 = r * (h[0] + phi_max * h[1]) + rz * h[2];
+                    let bound2 = r * h[0] + rz * h[2];
+                    let rc2 = ball_pose(c[0], 0.0, c[2]);
+                    let qc2 = apply(&rc2, p);
+                    for s in [-1.0, -0.5, 0.0, 0.5, 1.0] {
+                        for t in [-1.0, 0.0, 1.0] {
+                            for u in [-1.0, -0.3, 0.3, 1.0] {
+                                k += 1;
+                                let x = [c[0] + s * h[0], c[1] + t * h[1], c[2] + u * h[2]];
+                                let q = apply(&ball_pose(x[0], x[1], x[2]), p);
+                                let d = ((q[0] - qc[0]).powi(2)
+                                    + (q[1] - qc[1]).powi(2)
+                                    + (q[2] - qc[2]).powi(2))
+                                .sqrt();
+                                assert!(d <= bound3 + 1e-9, "3D {p:?} {c:?} {h:?} {x:?}");
+                                // The symmetry: the same point posed through Rz(ψ)·swing(φ,0)·Rz(τ−ψ).
+                                let a = Transform::rotation(0.0, 0.0, 1.0, x[1]).expect("rot").rot;
+                                let q2 = apply(&matmul(&a, &ball_pose(x[0], 0.0, x[2] - x[1])), p);
+                                for i in 0..3 {
+                                    assert!((q[i] - q2[i]).abs() < 1e-9, "symmetry {x:?}");
+                                }
+                                // The reduced (ψ = 0) box.
+                                let y = [c[0] + s * h[0], 0.0, c[2] + u * h[2]];
+                                let q3 = apply(&ball_pose(y[0], 0.0, y[2]), p);
+                                let d2 = ((q3[0] - qc2[0]).powi(2)
+                                    + (q3[1] - qc2[1]).powi(2)
+                                    + (q3[2] - qc2[2]).powi(2))
+                                .sqrt();
+                                assert!(d2 <= bound2 + 1e-9, "2D {p:?} {c:?} {h:?} {y:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(k > 1000);
+    }
 
     fn codes(r: &crate::pipeline::CompileResult) -> Vec<String> {
         r.diagnostics
