@@ -1,0 +1,2 @@
+// A 1.5 mm tongue cannot take both hooks into one hole at this process (E0722).
+fn main() { process fdm; let j = tongue_joint(1.5mm, 5mm, snap_locked, pla, 26N, 50N); emit j.tongue; }

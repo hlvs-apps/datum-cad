@@ -1399,10 +1399,7 @@ fn insertion_verdict(
 fn order_verdict(
     first: &datum_core::joint::JointRow,
     o: &datum_core::insertion::InsertionOrder,
-) -> (
-    datum_core::discharge::Status,
-    Vec<datum_core::Diagnostic>,
-) {
+) -> (datum_core::discharge::Status, Vec<datum_core::Diagnostic>) {
     use datum_core::discharge::Status;
     // (W6b) A ride's chain decided it: its own localized codes (E0763–E0767 / W0750), not
     // a generic blocked-joint E0737.
@@ -1943,8 +1940,6 @@ fn with_motion(code: ExitCode, file: &Path, motion: bool) -> ExitCode {
 ///     obligation discharge (which also exits `3` on indeterminate);
 ///   - `0` otherwise (genuinely all-clear: every result measured, none failing).
 fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
-    use datum_core::assembly::{build_graph, instructions, loose_parts, solve};
-
     // A missing path is a usage / I/O error (exit 2), not a compile rejection (exit 1).
     if let Some(code) = missing_file_guard(file) {
         return code;
@@ -2000,6 +1995,112 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
         return ExitCode::from(2);
     };
 
+    // WHICH assembly: the EMITTED deliverable(s), never a non-emitted last-built shape
+    // (each analysed on the design scoped to it, `Design::scoped_to`).
+    let targets = assembly_targets(&result, design);
+    if let (Some(out), true) = (output, targets.len() > 1) {
+        let names: Vec<&str> = targets.iter().map(|t| t.name.as_str()).collect();
+        eprintln!(
+            "error: `-o {}` is ambiguous: the program emits {} assemblies ({}), and one \
+             assembled STEP names one of them. Emit one assembly per file (or run `datum \
+             assembly` without `-o` to check them all).",
+            out.display(),
+            names.len(),
+            names.join(", ")
+        );
+        return ExitCode::from(2);
+    }
+    // The joint proofs run once for every deliverable; each section shows its own rows.
+    let all_joints = joint_report(design, &emit_roots(&result));
+    let fallback = result
+        .part_name()
+        .map(str::to_string)
+        .or_else(|| {
+            file.file_stem()
+                .and_then(|s| s.to_str())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| "assembly".to_string());
+    let several = targets.len() > 1;
+    let mut code = ExitCode::SUCCESS;
+    for (i, t) in targets.iter().enumerate() {
+        if several {
+            println!("== assembly `{}` ==", t.name);
+        }
+        let scoped = datum_core::joint::scoped_design(design, t.root);
+        let joints = all_joints.for_deliverable(t.root, i == 0);
+        let top = t
+            .root
+            .map(|_| t.name.clone())
+            .unwrap_or_else(|| fallback.clone());
+        let c = assemble_deliverable(&scoped, &source, output, &top, joints, i == 0);
+        code = combine_exit(code, c);
+    }
+    code
+}
+
+/// One assembly `datum assembly` analyses: an emitted deliverable's name and shape
+/// (`root: None` — a program whose only deliverable is a purchased part — analyses the
+/// design's inferred root, as before).
+struct AssemblyTarget {
+    name: String,
+    root: Option<datum_core::ir::ShapeId>,
+}
+
+/// The assemblies `datum assembly` analyses (W7 bug 2): exactly the emitted deliverable
+/// when there is one; with several `emit`s each one that is an ASSEMBLY (more than one
+/// leaf member), in emit order (a shape emitted twice once) — or the first deliverable
+/// when none is. Never a non-emitted shape built last.
+fn assembly_targets(
+    result: &CompileResult,
+    design: &datum_core::ir::Design,
+) -> Vec<AssemblyTarget> {
+    let mut seen = std::collections::BTreeSet::new();
+    let emitted: Vec<AssemblyTarget> = result
+        .emits
+        .iter()
+        .filter_map(|e| e.shape.map(|r| (e, r)))
+        .filter(|(_, r)| seen.insert(*r))
+        .map(|(e, r)| AssemblyTarget {
+            name: e.name.clone(),
+            root: Some(r),
+        })
+        .collect();
+    if emitted.len() <= 1 {
+        return if emitted.is_empty() {
+            vec![AssemblyTarget {
+                name: result.part_name().unwrap_or("assembly").to_string(),
+                root: None,
+            }]
+        } else {
+            emitted
+        };
+    }
+    let is_assembly = |t: &AssemblyTarget| {
+        t.root
+            .is_some_and(|r| datum_core::assembly::leaf_members(design, r).len() > 1)
+    };
+    if emitted.iter().any(is_assembly) {
+        emitted.into_iter().filter(is_assembly).collect()
+    } else {
+        emitted.into_iter().take(1).collect()
+    }
+}
+
+/// `datum assembly` for ONE deliverable: `design` is scoped to it (its root graph,
+/// lowering and insertion order are the deliverable's), `joints` its joint rows; `top`
+/// names the assembled STEP's top product. `first` runs the design-wide insertion-channel
+/// check (once per run).
+fn assemble_deliverable(
+    design: &datum_core::ir::Design,
+    source: &SourceMap,
+    output: Option<&Path>,
+    top: &str,
+    mut joints: datum_core::joint::JointReport,
+    first: bool,
+) -> ExitCode {
+    use datum_core::assembly::{build_graph, instructions, loose_parts, solve};
+
     // Derive the part graph and SOLVE positions from the connector graph.
     let graph = build_graph(design);
 
@@ -2009,7 +2110,7 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
     // localized diagnostic and exit nonzero instead. A single gear pair is fine.
     let train_diags = datum_core::assembly::gear_train_diagnostics(design, &graph);
     if !train_diags.is_empty() {
-        eprint!("{}", render_all_mapped(&train_diags, &source));
+        eprint!("{}", render_all_mapped(&train_diags, source));
         eprintln!(
             "error: the assembly has a gear train that cannot be placed (needs an explicit \
              mesh bearing angle, not yet modeled)"
@@ -2072,7 +2173,7 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
     datum_core::retention::apply_retention(&mut loose, &retention);
     let retention_diags = datum_core::retention::retention_diagnostics(design, &retention);
     if !retention_diags.is_empty() {
-        eprint!("{}", render_all_mapped(&retention_diags, &source));
+        eprint!("{}", render_all_mapped(&retention_diags, source));
     }
     if loose.has_loose() {
         for l in &loose.loose {
@@ -2156,7 +2257,6 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
     // blocked parts.
     // (W5) The retained-joint proofs run first: an ALTERED joint (review 9) gets no
     // certified insertion interference below.
-    let mut joints = joint_report(design, &emit_roots(&result));
     let order = insertion_order_with(design, &graph, &solved, &uncertified_joints(&joints));
     // Each jointed deliverable's order folds into its own rows (this graph's is `order`).
     let joint_orders = joint_orders(design, &mut joints, Some((&graph, &order)));
@@ -2167,7 +2267,7 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
     // (W6b) A ride's chain that cannot be assembled: its localized E0763–E0767 (with `-o`
     // the pre-write gate reports them, below).
     if output.is_none() && !order.chain_diagnostics.is_empty() {
-        eprint!("{}", render_all_mapped(&order.chain_diagnostics, &source));
+        eprint!("{}", render_all_mapped(&order.chain_diagnostics, source));
     }
 
     // (BUILD 3) INSERTION-CHANNEL verification: for every `insertion_channel` node, the
@@ -2182,7 +2282,13 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
         print!("{}", joints.render_table());
     }
 
-    let channels = channel_report(design);
+    // (Insertion channels are design-wide nodes: verified once, with the first
+    // deliverable.)
+    let channels = if first {
+        channel_report(design)
+    } else {
+        Default::default()
+    };
     if !channels.channels.is_empty() {
         for c in &channels.channels {
             println!("{}: insertion channel — {}", c.status.tag(), c.detail);
@@ -2201,23 +2307,14 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
     if let Some(out) = output {
         // D13: the shared pre-write gate runs BEFORE the assembled STEP is written
         // (the joint proofs were just computed for the table — the same verdict).
-        if let Err(code) = joint_gate(&joints, &joint_orders, &source, true) {
+        if let Err(code) = joint_gate(&joints, &joint_orders, source, true) {
             return code;
         }
-        let top = result
-            .part_name()
-            .map(str::to_string)
-            .or_else(|| {
-                file.file_stem()
-                    .and_then(|s| s.to_str())
-                    .map(str::to_string)
-            })
-            .unwrap_or_else(|| "assembly".to_string());
-        match assembly_step(design, &graph, &solved, &top, out) {
+        match assembly_step(design, &graph, &solved, top, out) {
             Ok(summary) => println!("{summary}"),
             Err(diags) => {
                 if !diags.is_empty() {
-                    eprint!("{}", render_all_mapped(&diags, &source));
+                    eprint!("{}", render_all_mapped(&diags, source));
                 }
                 eprintln!("error: the assembled STEP was not written");
                 return if diags.is_empty() {
@@ -2240,7 +2337,7 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
     if output.is_none() && !joints.is_empty() {
         let diags = joints.kernel_diagnostics();
         if !diags.is_empty() {
-            eprint!("{}", render_all_mapped(&diags, &source));
+            eprint!("{}", render_all_mapped(&diags, source));
         }
     }
     if loose.has_definite_loose() {

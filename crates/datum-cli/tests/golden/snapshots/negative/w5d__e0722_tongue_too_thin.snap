@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w5d__e0722_tongue_too_thin.datum
+exit: 1
+stdout: 0 bytes
+stderr: 3079 bytes, sha256 dbafdff3d162a5cda58daf88a3990da2c7e93a9f78bd3d55a7a8738d303e4b81
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0722] Error: a 1.5mm tongue is too thin for this process: both hooks (0.75mm each, into one hole) need at least 2.3mm; use a thicker tongue or a finer process
+   ╭─[ crates/datum-cli/tests/golden/negative/w5d__e0722_tongue_too_thin.datum:2:34 ]
+   │
+ 2 │ fn main() { process fdm; let j = tongue_joint(1.5mm, 5mm, snap_locked, pla, 26N, 50N); emit j.tongue; }
+   │                                  ──────────────────────────┬─────────────────────────  
+   │                                                            ╰─────────────────────────── a 1.5mm tongue is too thin for this process: both hooks (0.75mm each, into one hole) need at least 2.3mm; use a thicker tongue or a finer process
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w5d__e0722_tongue_too_thin.datum` rejected with 1 error
+----- end -----

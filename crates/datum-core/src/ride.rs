@@ -369,7 +369,7 @@ impl RideSetup {
 /// clearance is used up. A ball joint has none (it is free in every direction).
 pub fn hinge_play(spec: &crate::joint::JointSpec) -> f64 {
     match spec.kind {
-        crate::joint::JointKind::Ball => 0.0,
+        crate::joint::JointKind::Ball | crate::joint::JointKind::Tongue => 0.0,
         crate::joint::JointKind::Hinge => {
             let tol = crate::joint::size_tolerance(&spec.sizing);
             let gap = spec.dims.cavity_d - spec.dims.d - 2.0 * tol;

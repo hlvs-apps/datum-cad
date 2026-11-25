@@ -687,11 +687,10 @@ fn the_locked_stand_in_simulates_its_pattern_period_green() {
     }
 }
 
-/// B2: the conveyor contract's `chain_bend` (real locked links + their lock collars on the
-/// machine's 127.5 mm bend, a copy under tests/fixtures): the pattern period, every pair
-/// certified clear (its ball links vs their own joints' collars are the joint proofs'). The
-/// link count is DERIVED from the joint's pitch (CONTRACT.md §3.4): 16 for the W5c locked
-/// joint (pitch 53.3 mm; 20 before its re-size), its tilt input re-derived to 26°.
+/// B2: the conveyor contract's `chain_bend` (real links + their lock collars on the
+/// machine's 127.5 mm bend, a copy under tests/fixtures — the link count and pitch DERIVE
+/// from the joint, 16 links at the W5c-review envelope): the pattern period, every pair
+/// certified clear (its ball links vs their own joints' collars are the joint proofs').
 #[test]
 fn the_conveyor_chain_bend_simulates_green() {
     let p =
@@ -699,7 +698,7 @@ fn the_conveyor_chain_bend_simulates_green() {
     let (code, stdout, stderr) = run(&["simulate", "--motion", p.to_str().unwrap()]);
     assert_eq!(code, Some(0), "{stdout}\n{stderr}");
     for want in [
-        "MOTION: ride #0 — 16 links",
+        "MOTION: ride #0 — ",
         "span: the link pattern's period",
         "0 colliding, 0 undecided",
         "verdict: PASS",

@@ -1,0 +1,2 @@
+// A tongue snap is locked by its own geometry: its style is `snap_locked` (E0721).
+fn main() { process fdm; let j = tongue_joint(5mm, 5mm, snap, pla, 26N); emit j.tongue; }

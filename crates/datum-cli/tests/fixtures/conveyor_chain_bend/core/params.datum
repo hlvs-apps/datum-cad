@@ -25,9 +25,7 @@ pub fn chain_joint() -> Joint {
 
 /// The joint's operating tilt (an INPUT: ≥ `tilt_needed(j)` + 2°, checked by `datum check` in
 /// machine/main.datum; the neck thins as it grows).
-// (test fixture: re-derived for the W5c lock fix's larger locked joint — its pitch, derived from
-// the joint below, puts the bend's tilt at 24.2°; the conveyor's 22° predates it.)
-pub fn chain_tilt() -> Angle { return 26deg; }
+pub fn chain_tilt() -> Angle { return 26.5deg; }
 
 /// The joint's required hold (an INPUT: ≥ 2 × the whole chain's weight, decision Q3). datum has
 /// no volume query in source, so it is re-derived by measuring the parts (CONTRACT.md §3.9
