@@ -1676,6 +1676,15 @@ pub trait GeometryBackend {
     /// never a silent pass.
     fn distance(&mut self, a: Handle, b: Handle) -> GeometryResult<f64>;
 
+    /// The SEPARATION (mm) of solids `a` and `b`: [`Self::distance`], but `0.0` also when
+    /// one lies wholly INSIDE the other, so a positive value PROVES the two share no volume
+    /// (the insertion sweep skips a boolean on it). OCCT's distance is the gap between the
+    /// boundaries — a solid nested inside a COMPOUND (a boolean result) reads as apart — so
+    /// its backend overrides this; the default is the distance.
+    fn separation(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+        self.distance(a, b)
+    }
+
     /// The volume (mm³) of the boolean intersection (common part) of solids `a`
     /// and `b`. `0.0` (or a value within a small epsilon of it) when the two
     /// solids do not interpenetrate. A positive value means they interfere. This

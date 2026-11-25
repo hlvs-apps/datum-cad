@@ -327,6 +327,7 @@ mod ffi {
         fn memo_instance(self: Pin<&mut OcctCtx>, slot: usize) -> Result<usize>;
         fn compound(self: Pin<&mut OcctCtx>, parts: &[usize]) -> Result<usize>;
         fn distance(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
+        fn separation(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
         fn common_volume(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
         fn volume(self: Pin<&mut OcctCtx>, h: usize) -> Result<f64>;
         fn surface_area(self: Pin<&mut OcctCtx>, h: usize) -> Result<f64>;
@@ -1111,6 +1112,10 @@ impl GeometryBackend for OcctBackend {
 
     fn distance(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
         self.ctx.pin_mut().distance(a.0, b.0).map_err(err)
+    }
+
+    fn separation(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+        self.ctx.pin_mut().separation(a.0, b.0).map_err(err)
     }
 
     fn common_volume(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {

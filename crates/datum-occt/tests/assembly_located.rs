@@ -9,6 +9,7 @@ use datum_core::accessibility::check_accessibility;
 use datum_core::assembly::{build_graph, loose_parts, solve, ClaimKind, LooseReason};
 use datum_core::assembly_collision::check_collisions;
 use datum_core::discharge::Status;
+use datum_core::geom::GeometryBackend;
 use datum_core::insertion::{solve_order, OrderOutcome};
 use datum_core::ir::Design;
 use datum_core::pipeline::{compile, compile_path};
@@ -323,4 +324,40 @@ fn a_long_beam_under_a_post_arm_goes_in_before_the_post() {
         assert_eq!(order.outcome, OrderOutcome::Ordered, "{}", order.detail);
         assert_eq!(order.order, want, "arm at y {arm_y}: {}", order.detail);
     }
+}
+
+/// The kernel SEPARATION is `0` for touching, overlapping AND nested solids — also when
+/// the container is a COMPOUND (a boolean result), where OCCT's boundary distance (and its
+/// own "inner solution") reads the nested body as apart; a body in a VOID of a hollow solid
+/// is apart.
+#[test]
+fn the_kernel_separation_of_a_solid_nested_in_a_boolean_result_is_zero() {
+    let mut b = OcctBackend::new();
+    let slab = b.box3(40.0, 40.0, 10.0).unwrap();
+    let post = b.box3(5.0, 40.0, 30.0).unwrap();
+    let holder = b.fuse(slab, post).unwrap();
+    let chip = b.box3(10.0, 10.0, 0.5).unwrap();
+    let inside = b.translate(chip, 15.0, 15.0, 4.0).unwrap();
+    assert_eq!(
+        b.separation(inside, holder).unwrap(),
+        0.0,
+        "nested in the fused slab"
+    );
+    assert_eq!(
+        b.separation(holder, inside).unwrap(),
+        0.0,
+        "either argument order"
+    );
+    let above = b.translate(chip, 15.0, 15.0, 12.0).unwrap();
+    let d = b.separation(above, holder).unwrap();
+    assert!((d - 2.0).abs() < 1e-6, "2 mm above the slab: {d}");
+    // A hollow block (an inner void) with the chip inside the void: apart, no overlap.
+    let block = b.box3(30.0, 30.0, 30.0).unwrap();
+    let void = b.box3(20.0, 20.0, 20.0).unwrap();
+    let void = b.translate(void, 5.0, 5.0, 5.0).unwrap();
+    let hollow = b.cut(block, void).unwrap();
+    let in_void = b.translate(chip, 10.0, 10.0, 10.0).unwrap();
+    let d = b.separation(in_void, hollow).unwrap();
+    assert!((d - 5.0).abs() < 1e-6, "5 mm from the void's floor: {d}");
+    assert!(b.common_volume(in_void, hollow).unwrap().abs() < 1e-6);
 }

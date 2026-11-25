@@ -2762,7 +2762,8 @@ pub(crate) fn sweep_pair(
     // Offsets certified clear by a measured DISTANCE: a translation by Δ along the unit axis
     // moves every point by exactly |Δ|, so a sample `d` apart from the other body proves every
     // offset within `d` of it disjoint (no common volume at all) — those samples need no
-    // boolean. (The kernel's distance is 0 for touching, overlapping or nested solids.)
+    // boolean. (The kernel's SEPARATION is 0 for touching, overlapping or nested solids —
+    // not its boundary distance, which reads a body wholly inside a compound as apart.)
     let mut clear: Option<(f64, f64)> = None;
     let st = (|| {
         for s in window {
@@ -2790,7 +2791,7 @@ pub(crate) fn sweep_pair(
                     continue;
                 }
             };
-            if let Ok(d) = backend.distance(moved, stat) {
+            if let Ok(d) = backend.separation(moved, stat) {
                 let d = d.min(clip_margin);
                 if d.is_finite() && d > SWEEP_CLEAR_EPS {
                     clear = Some((offset - d, offset + d));
