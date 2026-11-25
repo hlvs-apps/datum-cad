@@ -1194,7 +1194,9 @@ joint axis in the layer plane.
 One of the lock's own proofs fails (worst case, the parts' resolved tolerances): the PARKED
 collar touches the spreading hook fingers while the ball snaps in; the collar's band does not
 fit between the pawls' detent bumps and stop ledges (it cannot reach its locked position);
-the bumps / ledges overlap the band by less than a line width; the detent holds less than the
+the bumps / ledges overlap the band by less than a line width; the flange (narrowed by the
+socket's foot fillet) overlaps the parked collar's bore by less than a line width; the detent
+holds less than the
 1.5 N incidental load (a part brushing past the collar); the pawls bend beyond the permissible
 snap strain; locking needs more than 0.6 × `max_insert` (or parking more than `max_insert`); a
 flexed pawl reaches the ball or the seat; the bore no longer covers the finger tops at every

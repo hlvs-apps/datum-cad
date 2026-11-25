@@ -1323,6 +1323,22 @@ impl Ir<'_> {
             Vec::new(),
         )
     }
+    /// A torus about `+Z` (its centre circle of radius `major` in the plane `z = 0`, its
+    /// tube of radius `minor`): a circle revolved a full turn about an offset axis.
+    pub(crate) fn torus(&mut self, major: f64, minor: f64) -> ShapeId {
+        let p = self.design.add_profile(crate::ir::Profile::Circle {
+            d: Quantity::mm(2.0 * minor),
+        });
+        self.design.add_shape(
+            crate::ir::ShapeKind::RevolveProfile {
+                profile: p,
+                angle: Quantity::rad(std::f64::consts::TAU),
+                axis_offset: Quantity::mm(major),
+            },
+            self.span,
+            Vec::new(),
+        )
+    }
     /// A cylinder along `+X` of diameter `d` from `x0` to `x1`.
     pub(crate) fn cyl_x(&mut self, d: f64, x0: f64, x1: f64) -> ShapeId {
         let c = self.cyl(d, x1 - x0);
