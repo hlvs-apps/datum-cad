@@ -1,0 +1,5387 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w5c__e0743_socket_in_a_weaker_material.datum
+exit: 1
+stdout: 0 bytes
+stderr: 3634 bytes, sha256 d206ed74b21d61e5f153032372f20431a16ea14463b110e492784747ccc16dea
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0743] Error: ball snap_locked Ø14mm joint `cup` ⟵ `hanger`: LOCKED HOLD TOO WEAK: the finger roots (bending + tension) break at 25.997N (proven lower bound, by strength), less than the required 30N. Fix: use a stronger material, a larger joint, or a lower required hold; print the socket with its joint axis in the layer plane (the finger roots then pull along the layers)
+    ╭─[ crates/datum-cli/tests/golden/negative/w5c__e0743_socket_in_a_weaker_material.datum:14:5 ]
+    │
+ 14 │     joint(sock, ball, lock);
+    │     ───────────┬───────────  
+    │                ╰───────────── ball snap_locked Ø14mm joint `cup` ⟵ `hanger`: LOCKED HOLD TOO WEAK: the finger roots (bending + tension) break at 25.997N (proven lower bound, by strength), less than the required 30N. Fix: use a stronger material, a larger joint, or a lower required hold; print the socket with its joint axis in the layer plane (the finger roots then pull along the layers)
+────╯
+
+[E0744] Error: ball snap_locked Ø14mm joint `cup` ⟵ `hanger`: LOCK NOT PROVEN: the detent pawls of `cup` bend 1.057% while the collar passes — more than the 1.03% permissible snap strain. Fix: print the socket with its joint axis in the layer plane, use a material with a higher permissible strain, or a larger joint
+    ╭─[ crates/datum-cli/tests/golden/negative/w5c__e0743_socket_in_a_weaker_material.datum:14:5 ]
+    │
+ 14 │     joint(sock, ball, lock);
+    │     ───────────┬───────────  
+    │                ╰───────────── ball snap_locked Ø14mm joint `cup` ⟵ `hanger`: LOCK NOT PROVEN: the detent pawls of `cup` bend 1.057% while the collar passes — more than the 1.03% permissible snap strain. Fix: print the socket with its joint axis in the layer plane, use a material with a higher permissible strain, or a larger joint
+────╯
+
+error: `crates/datum-cli/tests/golden/negative/w5c__e0743_socket_in_a_weaker_material.datum` rejected with 2 errors
+----- evaluated values (in-process compile_path, {:#?}) -----
+default_process: Some("fdm")
+deferred_obligations: 0
+emits: [
+    EmittedDeliverable {
+        name: "assembly",
+        process: Some(
+            "fdm",
+        ),
+        part: Some(
+            PartId(
+                3,
+            ),
+        ),
+        shape: Some(
+            ShapeId(
+                82,
+            ),
+        ),
+        span: 708..741,
+    },
+]
+args of `assembly`: Err(
+    FnNotFound {
+        name: "assembly",
+    },
+)
+assembly_graph: AssemblyGraph {
+    parts: [
+        SubPart {
+            shape: ShapeId(
+                76,
+            ),
+            index: 0,
+        },
+        SubPart {
+            shape: ShapeId(
+                80,
+            ),
+            index: 1,
+        },
+        SubPart {
+            shape: ShapeId(
+                81,
+            ),
+            index: 2,
+        },
+    ],
+    edges: [
+        AssemblyEdge {
+            a: 0,
+            b: 1,
+            connector: 0,
+        },
+        AssemblyEdge {
+            a: 0,
+            b: 2,
+            connector: 1,
+        },
+    ],
+    dangling: [],
+}
+assembly_solve: SolveResult {
+    placements: [
+        Some(
+            Transform {
+                rot: [
+                    [
+                        1.0,
+                        0.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        1.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        0.0,
+                        1.0,
+                    ],
+                ],
+                trans: [
+                    0.0,
+                    0.0,
+                    0.0,
+                ],
+            },
+        ),
+        Some(
+            Transform {
+                rot: [
+                    [
+                        1.0,
+                        0.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        1.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        0.0,
+                        1.0,
+                    ],
+                ],
+                trans: [
+                    0.0,
+                    0.0,
+                    0.0,
+                ],
+            },
+        ),
+        Some(
+            Transform {
+                rot: [
+                    [
+                        1.0,
+                        0.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        1.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        0.0,
+                        1.0,
+                    ],
+                ],
+                trans: [
+                    0.0,
+                    0.0,
+                    0.0,
+                ],
+            },
+        ),
+    ],
+    disconnected: [],
+    redundant_connectors: [],
+}
+design: Design {
+    shapes: [
+        Shape {
+            id: ShapeId(
+                0,
+            ),
+            kind: Sphere {
+                diameter: Quantity {
+                    value: 14.0,
+                    dim: Length,
+                },
+            },
+            span: 162..220,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                1,
+            ),
+            kind: Axis,
+            span: 162..220,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                2,
+            ),
+            kind: Cylinder {
+                diameter: Quantity {
+                    value: 5.924586181411617,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 11.002048881185281,
+                    dim: Length,
+                },
+            },
+            span: 162..220,
+            inputs: [
+                ShapeId(
+                    1,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                3,
+            ),
+            kind: Fuse,
+            span: 162..220,
+            inputs: [
+                ShapeId(
+                    0,
+                ),
+                ShapeId(
+                    2,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                4,
+            ),
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    0,
+                ),
+                angle: Quantity {
+                    value: 6.283185307179586,
+                    dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 162..220,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                5,
+            ),
+            kind: Sphere {
+                diameter: Quantity {
+                    value: 14.6,
+                    dim: Length,
+                },
+            },
+            span: 162..220,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                6,
+            ),
+            kind: Cut,
+            span: 162..220,
+            inputs: [
+                ShapeId(
+                    4,
+                ),
+                ShapeId(
+                    5,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                7,
+            ),
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    1,
+                ),
+                angle: Quantity {
+                    value: 0.2560425945849124,
+                    dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 162..220,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                8,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: -0.1280212972924562,
+                    dim: Angle,
+                },
+            },
+            span: 162..220,
+            inputs: [
+                ShapeId(
+                    7,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                9,
+            ),
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    2,
+                ),
+                angle: Quantity {
+                    value: 0.2560425945849124,
+                    dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 162..220,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                10,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: 0.9191762539041415,
+                    dim: Angle,
+                },
+            },
+            span: 162..220,
+            inputs: [
+                ShapeId(
+                    9,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                11,
+            ),
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    3,
+                ),
+                angle: Quantity {
+                    value: 0.2560425945849124,
+                    dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 162..220,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                12,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: 1.9663738051007391,
+                    dim: Angle,
+                },
+            },
+            span: 162..220,
+            inputs: [
+                ShapeId(
+                    11,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                13,
+            ),
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    4,
+                ),
+                angle: Quantity {
+                    value: 0.2560425945849124,
+                    dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 162..220,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                14,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: 3.0135713562973367,
+                    dim: Angle,
+                },
+            },
+            span: 162..220,
+            inputs: [
+                ShapeId(
+                    13,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                15,
+            ),
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    5,
+                ),
+                angle: Quantity {
+                    value: 0.2560425945849124,
+                    dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 162..220,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                16,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: 4.060768907493935,
+                    dim: Angle,
+                },
+            },
+            span: 162..220,
+            inputs: [
+                ShapeId(
+                    15,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                17,
+            ),
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    6,
+                ),
+                angle: Quantity {
+                    value: 0.2560425945849124,
+                    dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 162..220,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                18,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: 5.107966458690532,
+                    dim: Angle,
+                },
+            },
+            span: 162..220,
+            inputs: [
+                ShapeId(
+                    17,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                19,
+            ),
+            kind: Fuse,
+            span: 162..220,
+            inputs: [
+                ShapeId(
+                    8,
+                ),
+                ShapeId(
+                    10,
+                ),
+                ShapeId(
+                    12,
+                ),
+                ShapeId(
+                    14,
+                ),
+                ShapeId(
+                    16,
+                ),
+                ShapeId(
+                    18,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                20,
+            ),
+            kind: Cut,
+            span: 162..220,
+            inputs: [
+                ShapeId(
+                    6,
+                ),
+                ShapeId(
+                    19,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                21,
+            ),
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    7,
+                ),
+                angle: Quantity {
+                    value: 0.2560425945849124,
+                    dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 162..220,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                22,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: -0.1280212972924562,
+                    dim: Angle,
+                },
+            },
+            span: 162..220,
+            inputs: [
+                ShapeId(
+                    21,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                23,
+            ),
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    8,
+                ),
+                angle: Quantity {
+                    value: 0.2560425945849124,
+                    dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 162..220,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                24,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: 0.2210445531064097,
+                    dim: Angle,
+                },
+            },
+            span: 162..220,
+            inputs: [
+                ShapeId(
+                    23,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                25,
+            ),
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    9,
+                ),
+                angle: Quantity {
+                    value: 0.2560425945849124,
+                    dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 162..220,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                26,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: 0.5701104035052755,
+                    dim: Angle,
+                },
+            },
+            span: 162..220,
+            inputs: [
+                ShapeId(
+                    25,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                27,
+            ),
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    10,
+                ),
+                angle: Quantity {
+                    value: 0.2560425945849124,
+                    dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 162..220,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                28,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: 0.9191762539041415,
+                    dim: Angle,
+                },
+            },
+            span: 162..220,
+            inputs: [
+                ShapeId(
+                    27,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                29,
+            ),
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    11,
+                ),
+                angle: Quantity {
+                    value: 0.2560425945849124,
+                    dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 162..220,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                30,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: 1.2682421043030074,
+                    dim: Angle,
+                },
+            },
+            span: 162..220,
+            inputs: [
+                ShapeId(
+                    29,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                31,
+            ),
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    12,
+                ),
+                angle: Quantity {
+                    value: 0.2560425945849124,
+                    dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 162..220,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                32,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: 1.6173079547018734,
+                    dim: Angle,
+                },
+            },
+            span: 162..220,
+            inputs: [
+                ShapeId(
+                    31,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                33,
+            ),
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    13,
+                ),
+                angle: Quantity {
+                    value: 0.2560425945849124,
+                    dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 162..220,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                34,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: 1.9663738051007391,
+                    dim: Angle,
+                },
+            },
+            span: 162..220,
+            inputs: [
+                ShapeId(
+                    33,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                35,
+            ),
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    14,
+                ),
+                angle: Quantity {
+                    value: 0.2560425945849124,
+                    dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 162..220,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                36,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: 2.315439655499605,
+                    dim: Angle,
+                },
+            },
+            span: 162..220,
+            inputs: [
+                ShapeId(
+                    35,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                37,
+            ),
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    15,
+                ),
+                angle: Quantity {
+                    value: 0.2560425945849124,
+                    dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 162..220,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                38,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: 2.664505505898471,
+                    dim: Angle,
+                },
+            },
+            span: 162..220,
+            inputs: [
+                ShapeId(
+                    37,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                39,
+            ),
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    16,
+                ),
+                angle: Quantity {
+                    value: 0.2560425945849124,
+                    dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 162..220,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                40,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: 3.0135713562973367,
+                    dim: Angle,
+                },
+            },
+            span: 162..220,
+            inputs: [
+                ShapeId(
+                    39,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                41,
+            ),
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    17,
+                ),
+                angle: Quantity {
+                    value: 0.2560425945849124,
+                    dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 162..220,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                42,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: 3.3626372066962027,
+                    dim: Angle,
+                },
+            },
+            span: 162..220,
+            inputs: [
+                ShapeId(
+                    41,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                43,
+            ),
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    18,
+                ),
+                angle: Quantity {
+                    value: 0.2560425945849124,
+                    dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 162..220,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                44,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: 3.711703057095068,
+                    dim: Angle,
+                },
+            },
+            span: 162..220,
+            inputs: [
+                ShapeId(
+                    43,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                45,
+            ),
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    19,
+                ),
+                angle: Quantity {
+                    value: 0.2560425945849124,
+                    dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 162..220,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                46,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: 4.060768907493935,
+                    dim: Angle,
+                },
+            },
+            span: 162..220,
+            inputs: [
+                ShapeId(
+                    45,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                47,
+            ),
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    20,
+                ),
+                angle: Quantity {
+                    value: 0.2560425945849124,
+                    dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 162..220,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                48,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: 4.409834757892801,
+                    dim: Angle,
+                },
+            },
+            span: 162..220,
+            inputs: [
+                ShapeId(
+                    47,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                49,
+            ),
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    21,
+                ),
+                angle: Quantity {
+                    value: 0.2560425945849124,
+                    dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 162..220,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                50,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: 4.7589006082916665,
+                    dim: Angle,
+                },
+            },
+            span: 162..220,
+            inputs: [
+                ShapeId(
+                    49,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                51,
+            ),
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    22,
+                ),
+                angle: Quantity {
+                    value: 0.2560425945849124,
+                    dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 162..220,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                52,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: 5.107966458690532,
+                    dim: Angle,
+                },
+            },
+            span: 162..220,
+            inputs: [
+                ShapeId(
+                    51,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                53,
+            ),
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    23,
+                ),
+                angle: Quantity {
+                    value: 0.2560425945849124,
+                    dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 162..220,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                54,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: 5.457032309089398,
+                    dim: Angle,
+                },
+            },
+            span: 162..220,
+            inputs: [
+                ShapeId(
+                    53,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                55,
+            ),
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    24,
+                ),
+                angle: Quantity {
+                    value: 0.2560425945849124,
+                    dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 162..220,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                56,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: 5.806098159488265,
+                    dim: Angle,
+                },
+            },
+            span: 162..220,
+            inputs: [
+                ShapeId(
+                    55,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                57,
+            ),
+            kind: Fuse,
+            span: 162..220,
+            inputs: [
+                ShapeId(
+                    20,
+                ),
+                ShapeId(
+                    22,
+                ),
+                ShapeId(
+                    24,
+                ),
+                ShapeId(
+                    26,
+                ),
+                ShapeId(
+                    28,
+                ),
+                ShapeId(
+                    30,
+                ),
+                ShapeId(
+                    32,
+                ),
+                ShapeId(
+                    34,
+                ),
+                ShapeId(
+                    36,
+                ),
+                ShapeId(
+                    38,
+                ),
+                ShapeId(
+                    40,
+                ),
+                ShapeId(
+                    42,
+                ),
+                ShapeId(
+                    44,
+                ),
+                ShapeId(
+                    46,
+                ),
+                ShapeId(
+                    48,
+                ),
+                ShapeId(
+                    50,
+                ),
+                ShapeId(
+                    52,
+                ),
+                ShapeId(
+                    54,
+                ),
+                ShapeId(
+                    56,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                58,
+            ),
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    25,
+                ),
+                angle: Quantity {
+                    value: 6.283185307179586,
+                    dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 162..220,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                59,
+            ),
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    26,
+                ),
+                angle: Quantity {
+                    value: 0.3116496381437632,
+                    dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 162..220,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                60,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: -0.1558248190718816,
+                    dim: Angle,
+                },
+            },
+            span: 162..220,
+            inputs: [
+                ShapeId(
+                    59,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                61,
+            ),
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    27,
+                ),
+                angle: Quantity {
+                    value: 0.3116496381437632,
+                    dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 162..220,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                62,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: 0.891372732124716,
+                    dim: Angle,
+                },
+            },
+            span: 162..220,
+            inputs: [
+                ShapeId(
+                    61,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                63,
+            ),
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    28,
+                ),
+                angle: Quantity {
+                    value: 0.3116496381437632,
+                    dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 162..220,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                64,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: 1.9385702833213136,
+                    dim: Angle,
+                },
+            },
+            span: 162..220,
+            inputs: [
+                ShapeId(
+                    63,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                65,
+            ),
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    29,
+                ),
+                angle: Quantity {
+                    value: 0.3116496381437632,
+                    dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 162..220,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                66,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: 2.9857678345179117,
+                    dim: Angle,
+                },
+            },
+            span: 162..220,
+            inputs: [
+                ShapeId(
+                    65,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                67,
+            ),
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    30,
+                ),
+                angle: Quantity {
+                    value: 0.3116496381437632,
+                    dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 162..220,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                68,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: 4.032965385714509,
+                    dim: Angle,
+                },
+            },
+            span: 162..220,
+            inputs: [
+                ShapeId(
+                    67,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                69,
+            ),
+            kind: RevolveProfile {
+                profile: ProfileId(
+                    31,
+                ),
+                angle: Quantity {
+                    value: 0.3116496381437632,
+                    dim: Angle,
+                },
+                axis_offset: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 162..220,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                70,
+            ),
+            kind: Rotate {
+                ax: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                ay: Quantity {
+                    value: 0.0,
+                    dim: Dimensionless,
+                },
+                az: Quantity {
+                    value: 1.0,
+                    dim: Dimensionless,
+                },
+                angle: Quantity {
+                    value: 5.0801629369111065,
+                    dim: Angle,
+                },
+            },
+            span: 162..220,
+            inputs: [
+                ShapeId(
+                    69,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                71,
+            ),
+            kind: Fuse,
+            span: 162..220,
+            inputs: [
+                ShapeId(
+                    60,
+                ),
+                ShapeId(
+                    62,
+                ),
+                ShapeId(
+                    64,
+                ),
+                ShapeId(
+                    66,
+                ),
+                ShapeId(
+                    68,
+                ),
+                ShapeId(
+                    70,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                72,
+            ),
+            kind: Cut,
+            span: 162..220,
+            inputs: [
+                ShapeId(
+                    58,
+                ),
+                ShapeId(
+                    71,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                73,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 24.137442649855863,
+                    dim: Length,
+                },
+            },
+            span: 237..286,
+            inputs: [
+                ShapeId(
+                    57,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                74,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 30.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 30.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 4.0,
+                    dim: Length,
+                },
+            },
+            span: 312..332,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                75,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: -15.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: -15.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 307..352,
+            inputs: [
+                ShapeId(
+                    74,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                76,
+            ),
+            kind: Fuse,
+            span: 302..359,
+            inputs: [
+                ShapeId(
+                    75,
+                ),
+                ShapeId(
+                    73,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                77,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 24.137442649855863,
+                    dim: Length,
+                },
+            },
+            span: 400..447,
+            inputs: [
+                ShapeId(
+                    3,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                78,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 30.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 30.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 3.0,
+                    dim: Length,
+                },
+            },
+            span: 476..496,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                79,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: -15.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: -15.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 35.139491531041145,
+                    dim: Length,
+                },
+            },
+            span: 471..550,
+            inputs: [
+                ShapeId(
+                    78,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                80,
+            ),
+            kind: Fuse,
+            span: 466..557,
+            inputs: [
+                ShapeId(
+                    79,
+                ),
+                ShapeId(
+                    77,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                81,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 24.137442649855863,
+                    dim: Length,
+                },
+            },
+            span: 601..648,
+            inputs: [
+                ShapeId(
+                    72,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                82,
+            ),
+            kind: Union,
+            span: 713..740,
+            inputs: [
+                ShapeId(
+                    76,
+                ),
+                ShapeId(
+                    80,
+                ),
+                ShapeId(
+                    81,
+                ),
+            ],
+        },
+    ],
+    profiles: [
+        Polygon {
+            points: [
+                (
+                    Quantity {
+                        value: 0.0,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -20.137442649855863,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 12.19,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -20.137442649855863,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 12.19,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -18.337442649855863,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -18.337442649855863,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -18.145009530773336,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.2,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -18.145009530773336,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.2,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 0.0,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 0.0,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 0.0,
+                        dim: Length,
+                    },
+                ),
+            ],
+        },
+        Polygon {
+            points: [
+                (
+                    Quantity {
+                        value: 7.1000000000000005,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -12.8502791060798,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.399999999999999,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -12.8502791060798,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.399999999999999,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 1.0,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 7.1000000000000005,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 1.0,
+                        dim: Length,
+                    },
+                ),
+            ],
+        },
+        Polygon {
+            points: [
+                (
+                    Quantity {
+                        value: 7.1000000000000005,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -12.8502791060798,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.399999999999999,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -12.8502791060798,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.399999999999999,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 1.0,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 7.1000000000000005,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 1.0,
+                        dim: Length,
+                    },
+                ),
+            ],
+        },
+        Polygon {
+            points: [
+                (
+                    Quantity {
+                        value: 7.1000000000000005,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -12.8502791060798,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.399999999999999,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -12.8502791060798,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.399999999999999,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 1.0,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 7.1000000000000005,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 1.0,
+                        dim: Length,
+                    },
+                ),
+            ],
+        },
+        Polygon {
+            points: [
+                (
+                    Quantity {
+                        value: 7.1000000000000005,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -12.8502791060798,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.399999999999999,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -12.8502791060798,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.399999999999999,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 1.0,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 7.1000000000000005,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 1.0,
+                        dim: Length,
+                    },
+                ),
+            ],
+        },
+        Polygon {
+            points: [
+                (
+                    Quantity {
+                        value: 7.1000000000000005,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -12.8502791060798,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.399999999999999,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -12.8502791060798,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.399999999999999,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 1.0,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 7.1000000000000005,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 1.0,
+                        dim: Length,
+                    },
+                ),
+            ],
+        },
+        Polygon {
+            points: [
+                (
+                    Quantity {
+                        value: 7.1000000000000005,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -12.8502791060798,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.399999999999999,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -12.8502791060798,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.399999999999999,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 1.0,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 7.1000000000000005,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 1.0,
+                        dim: Length,
+                    },
+                ),
+            ],
+        },
+        Polygon {
+            points: [
+                (
+                    Quantity {
+                        value: 8.11,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -18.235009530773336,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -18.235009530773336,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -0.31261621533013084,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 10.79,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 1.3328320518603014,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 10.79,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 1.7828320518603014,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 2.7328320518603006,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 4.1828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 10.79,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 4.1828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 10.79,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 4.632832051860301,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 6.278280319050733,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.6,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 6.278280319050733,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.6,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -12.8502791060798,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.11,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -12.8502791060798,
+                        dim: Length,
+                    },
+                ),
+            ],
+        },
+        Polygon {
+            points: [
+                (
+                    Quantity {
+                        value: 8.6,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -18.235009530773336,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -18.235009530773336,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 5.7828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 6.25,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 5.7828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 5.8,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 5.3328320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 5.8,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 4.4328320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.6,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 1.6328320518603006,
+                        dim: Length,
+                    },
+                ),
+            ],
+        },
+        Polygon {
+            points: [
+                (
+                    Quantity {
+                        value: 8.6,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -18.235009530773336,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -18.235009530773336,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 5.7828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 6.25,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 5.7828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 5.8,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 5.3328320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 5.8,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 4.4328320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.6,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 1.6328320518603006,
+                        dim: Length,
+                    },
+                ),
+            ],
+        },
+        Polygon {
+            points: [
+                (
+                    Quantity {
+                        value: 8.11,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -18.235009530773336,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -18.235009530773336,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -0.31261621533013084,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 10.79,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 1.3328320518603014,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 10.79,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 1.7828320518603014,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 2.7328320518603006,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 4.1828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 10.79,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 4.1828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 10.79,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 4.632832051860301,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 6.278280319050733,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.6,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 6.278280319050733,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.6,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -12.8502791060798,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.11,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -12.8502791060798,
+                        dim: Length,
+                    },
+                ),
+            ],
+        },
+        Polygon {
+            points: [
+                (
+                    Quantity {
+                        value: 8.6,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -18.235009530773336,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -18.235009530773336,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 5.7828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 6.25,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 5.7828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 5.8,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 5.3328320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 5.8,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 4.4328320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.6,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 1.6328320518603006,
+                        dim: Length,
+                    },
+                ),
+            ],
+        },
+        Polygon {
+            points: [
+                (
+                    Quantity {
+                        value: 8.6,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -18.235009530773336,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -18.235009530773336,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 5.7828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 6.25,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 5.7828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 5.8,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 5.3328320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 5.8,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 4.4328320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.6,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 1.6328320518603006,
+                        dim: Length,
+                    },
+                ),
+            ],
+        },
+        Polygon {
+            points: [
+                (
+                    Quantity {
+                        value: 8.11,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -18.235009530773336,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -18.235009530773336,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -0.31261621533013084,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 10.79,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 1.3328320518603014,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 10.79,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 1.7828320518603014,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 2.7328320518603006,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 4.1828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 10.79,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 4.1828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 10.79,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 4.632832051860301,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 6.278280319050733,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.6,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 6.278280319050733,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.6,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -12.8502791060798,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.11,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -12.8502791060798,
+                        dim: Length,
+                    },
+                ),
+            ],
+        },
+        Polygon {
+            points: [
+                (
+                    Quantity {
+                        value: 8.6,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -18.235009530773336,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -18.235009530773336,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 5.7828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 6.25,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 5.7828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 5.8,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 5.3328320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 5.8,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 4.4328320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.6,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 1.6328320518603006,
+                        dim: Length,
+                    },
+                ),
+            ],
+        },
+        Polygon {
+            points: [
+                (
+                    Quantity {
+                        value: 8.6,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -18.235009530773336,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -18.235009530773336,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 5.7828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 6.25,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 5.7828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 5.8,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 5.3328320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 5.8,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 4.4328320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.6,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 1.6328320518603006,
+                        dim: Length,
+                    },
+                ),
+            ],
+        },
+        Polygon {
+            points: [
+                (
+                    Quantity {
+                        value: 8.11,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -18.235009530773336,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -18.235009530773336,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -0.31261621533013084,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 10.79,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 1.3328320518603014,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 10.79,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 1.7828320518603014,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 2.7328320518603006,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 4.1828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 10.79,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 4.1828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 10.79,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 4.632832051860301,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 6.278280319050733,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.6,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 6.278280319050733,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.6,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -12.8502791060798,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.11,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -12.8502791060798,
+                        dim: Length,
+                    },
+                ),
+            ],
+        },
+        Polygon {
+            points: [
+                (
+                    Quantity {
+                        value: 8.6,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -18.235009530773336,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -18.235009530773336,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 5.7828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 6.25,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 5.7828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 5.8,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 5.3328320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 5.8,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 4.4328320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.6,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 1.6328320518603006,
+                        dim: Length,
+                    },
+                ),
+            ],
+        },
+        Polygon {
+            points: [
+                (
+                    Quantity {
+                        value: 8.6,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -18.235009530773336,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -18.235009530773336,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 5.7828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 6.25,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 5.7828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 5.8,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 5.3328320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 5.8,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 4.4328320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.6,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 1.6328320518603006,
+                        dim: Length,
+                    },
+                ),
+            ],
+        },
+        Polygon {
+            points: [
+                (
+                    Quantity {
+                        value: 8.11,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -18.235009530773336,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -18.235009530773336,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -0.31261621533013084,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 10.79,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 1.3328320518603014,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 10.79,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 1.7828320518603014,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 2.7328320518603006,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 4.1828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 10.79,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 4.1828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 10.79,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 4.632832051860301,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 6.278280319050733,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.6,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 6.278280319050733,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.6,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -12.8502791060798,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.11,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -12.8502791060798,
+                        dim: Length,
+                    },
+                ),
+            ],
+        },
+        Polygon {
+            points: [
+                (
+                    Quantity {
+                        value: 8.6,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -18.235009530773336,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -18.235009530773336,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 5.7828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 6.25,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 5.7828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 5.8,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 5.3328320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 5.8,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 4.4328320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.6,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 1.6328320518603006,
+                        dim: Length,
+                    },
+                ),
+            ],
+        },
+        Polygon {
+            points: [
+                (
+                    Quantity {
+                        value: 8.6,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -18.235009530773336,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -18.235009530773336,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 5.7828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 6.25,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 5.7828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 5.8,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 5.3328320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 5.8,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 4.4328320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.6,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 1.6328320518603006,
+                        dim: Length,
+                    },
+                ),
+            ],
+        },
+        Polygon {
+            points: [
+                (
+                    Quantity {
+                        value: 8.11,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -18.235009530773336,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -18.235009530773336,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -0.31261621533013084,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 10.79,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 1.3328320518603014,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 10.79,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 1.7828320518603014,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 2.7328320518603006,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 4.1828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 10.79,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 4.1828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 10.79,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 4.632832051860301,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 6.278280319050733,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.6,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 6.278280319050733,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.6,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -12.8502791060798,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.11,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -12.8502791060798,
+                        dim: Length,
+                    },
+                ),
+            ],
+        },
+        Polygon {
+            points: [
+                (
+                    Quantity {
+                        value: 8.6,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -18.235009530773336,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -18.235009530773336,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 5.7828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 6.25,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 5.7828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 5.8,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 5.3328320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 5.8,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 4.4328320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.6,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 1.6328320518603006,
+                        dim: Length,
+                    },
+                ),
+            ],
+        },
+        Polygon {
+            points: [
+                (
+                    Quantity {
+                        value: 8.6,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -18.235009530773336,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: -18.235009530773336,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 9.84,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 5.7828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 6.25,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 5.7828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 5.8,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 5.3328320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 5.8,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 4.4328320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 8.6,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 1.6328320518603006,
+                        dim: Length,
+                    },
+                ),
+            ],
+        },
+        Polygon {
+            points: [
+                (
+                    Quantity {
+                        value: 10.14,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 2.6328320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 12.19,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 2.6328320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 12.19,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 6.632832051860301,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 10.14,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 6.632832051860301,
+                        dim: Length,
+                    },
+                ),
+            ],
+        },
+        Polygon {
+            points: [
+                (
+                    Quantity {
+                        value: 10.05,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 3.9828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 11.09,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 3.9828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 11.09,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 7.632832051860301,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 10.05,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 7.632832051860301,
+                        dim: Length,
+                    },
+                ),
+            ],
+        },
+        Polygon {
+            points: [
+                (
+                    Quantity {
+                        value: 10.05,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 3.9828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 11.09,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 3.9828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 11.09,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 7.632832051860301,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 10.05,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 7.632832051860301,
+                        dim: Length,
+                    },
+                ),
+            ],
+        },
+        Polygon {
+            points: [
+                (
+                    Quantity {
+                        value: 10.05,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 3.9828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 11.09,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 3.9828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 11.09,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 7.632832051860301,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 10.05,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 7.632832051860301,
+                        dim: Length,
+                    },
+                ),
+            ],
+        },
+        Polygon {
+            points: [
+                (
+                    Quantity {
+                        value: 10.05,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 3.9828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 11.09,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 3.9828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 11.09,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 7.632832051860301,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 10.05,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 7.632832051860301,
+                        dim: Length,
+                    },
+                ),
+            ],
+        },
+        Polygon {
+            points: [
+                (
+                    Quantity {
+                        value: 10.05,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 3.9828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 11.09,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 3.9828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 11.09,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 7.632832051860301,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 10.05,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 7.632832051860301,
+                        dim: Length,
+                    },
+                ),
+            ],
+        },
+        Polygon {
+            points: [
+                (
+                    Quantity {
+                        value: 10.05,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 3.9828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 11.09,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 3.9828320518603,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 11.09,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 7.632832051860301,
+                        dim: Length,
+                    },
+                ),
+                (
+                    Quantity {
+                        value: 10.05,
+                        dim: Length,
+                    },
+                    Quantity {
+                        value: 7.632832051860301,
+                        dim: Length,
+                    },
+                ),
+            ],
+        },
+    ],
+    paths: [],
+    imported_assets: [],
+    interfaces: [
+        Interface {
+            face: FaceRef {
+                shape: ShapeId(
+                    73,
+                ),
+                name: "joint0_socket",
+            },
+            signature: Generic {
+                struct_name: "BallJoint",
+                fields: {},
+            },
+            span: 679..702,
+            frame: Some(
+                MateFrame {
+                    rot: [
+                        [
+                            1.0,
+                            0.0,
+                            0.0,
+                        ],
+                        [
+                            0.0,
+                            1.0,
+                            0.0,
+                        ],
+                        [
+                            0.0,
+                            0.0,
+                            1.0,
+                        ],
+                    ],
+                    origin: [
+                        0.0,
+                        0.0,
+                        24.137442649855863,
+                    ],
+                },
+            ),
+            locator: Some(
+                ShapeId(
+                    73,
+                ),
+            ),
+        },
+        Interface {
+            face: FaceRef {
+                shape: ShapeId(
+                    77,
+                ),
+                name: "joint0_ball",
+            },
+            signature: Generic {
+                struct_name: "BallJoint",
+                fields: {},
+            },
+            span: 679..702,
+            frame: Some(
+                MateFrame {
+                    rot: [
+                        [
+                            1.0,
+                            0.0,
+                            0.0,
+                        ],
+                        [
+                            0.0,
+                            1.0,
+                            0.0,
+                        ],
+                        [
+                            0.0,
+                            0.0,
+                            1.0,
+                        ],
+                    ],
+                    origin: [
+                        0.0,
+                        0.0,
+                        24.137442649855863,
+                    ],
+                },
+            ),
+            locator: Some(
+                ShapeId(
+                    77,
+                ),
+            ),
+        },
+        Interface {
+            face: FaceRef {
+                shape: ShapeId(
+                    81,
+                ),
+                name: "joint0_lock",
+            },
+            signature: Generic {
+                struct_name: "BallJoint",
+                fields: {},
+            },
+            span: 679..702,
+            frame: Some(
+                MateFrame {
+                    rot: [
+                        [
+                            1.0,
+                            0.0,
+                            0.0,
+                        ],
+                        [
+                            0.0,
+                            1.0,
+                            0.0,
+                        ],
+                        [
+                            0.0,
+                            0.0,
+                            1.0,
+                        ],
+                    ],
+                    origin: [
+                        0.0,
+                        0.0,
+                        24.137442649855863,
+                    ],
+                },
+            ),
+            locator: Some(
+                ShapeId(
+                    81,
+                ),
+            ),
+        },
+    ],
+    connections: [],
+    connectors: [
+        Connector {
+            kind: Ball {
+                joint: 0,
+            },
+            a: 0,
+            b: 1,
+            intended_free: DofSet {
+                bits: 56,
+            },
+            cd_override: None,
+            panel_nut: None,
+            span: 679..702,
+        },
+        Connector {
+            kind: Lock {
+                joint: 0,
+            },
+            a: 0,
+            b: 2,
+            intended_free: DofSet {
+                bits: 0,
+            },
+            cd_override: None,
+            panel_nut: None,
+            span: 679..702,
+        },
+    ],
+    parts: [
+        Part {
+            id: PartId(
+                0,
+            ),
+            kind: Solid(
+                ShapeId(
+                    76,
+                ),
+            ),
+            process: None,
+            span: 722..725,
+        },
+        Part {
+            id: PartId(
+                1,
+            ),
+            kind: Solid(
+                ShapeId(
+                    80,
+                ),
+            ),
+            process: None,
+            span: 727..733,
+        },
+        Part {
+            id: PartId(
+                2,
+            ),
+            kind: Solid(
+                ShapeId(
+                    81,
+                ),
+            ),
+            process: None,
+            span: 735..739,
+        },
+        Part {
+            id: PartId(
+                3,
+            ),
+            kind: Assembly {
+                children: [
+                    PartId(
+                        0,
+                    ),
+                    PartId(
+                        1,
+                    ),
+                    PartId(
+                        2,
+                    ),
+                ],
+                connectors: [
+                    0,
+                    1,
+                ],
+            },
+            process: None,
+            span: 713..740,
+        },
+    ],
+    requirements: [],
+    ensures: [],
+    obligations: [],
+    standard_parts: [],
+    targets: {
+        "casting": TargetInfo {
+            kind: "CASTING",
+            fields: {
+                "draft": Quantity {
+                    value: 0.03490658503988659,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 3.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "cnc_mill": TargetInfo {
+            kind: "CNC_MILL",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 1.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "fdm": TargetInfo {
+            kind: "FDM",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.7853981633974483,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 1.2,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "sla": TargetInfo {
+            kind: "SLA",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.5235987755982988,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 0.6,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "turning": TargetInfo {
+            kind: "TURNING",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 0.4,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+    },
+    dim_provenance: [],
+    member_names: [
+        (
+            ShapeId(
+                76,
+            ),
+            "cup",
+        ),
+        (
+            ShapeId(
+                80,
+            ),
+            "hanger",
+        ),
+        (
+            ShapeId(
+                81,
+            ),
+            "lock",
+        ),
+    ],
+    manufacturing: Manufacturing {
+        default_process: Some(
+            "fdm",
+        ),
+        default_settings: {},
+        parts: {
+            ShapeId(
+                76,
+            ): PartSpec {
+                process: None,
+                settings: {},
+                material: Some(
+                    "abs",
+                ),
+                material_span: Some(
+                    380..383,
+                ),
+            },
+            ShapeId(
+                80,
+            ): PartSpec {
+                process: None,
+                settings: {},
+                material: Some(
+                    "pla",
+                ),
+                material_span: Some(
+                    581..584,
+                ),
+            },
+            ShapeId(
+                81,
+            ): PartSpec {
+                process: None,
+                settings: {},
+                material: Some(
+                    "pla",
+                ),
+                material_span: Some(
+                    670..673,
+                ),
+            },
+        },
+        assemblies: {
+            ShapeId(
+                82,
+            ),
+        },
+    },
+    joints: [
+        JointSpec {
+            kind: Ball,
+            style: Snap {
+                repeated: false,
+            },
+            range: Ball {
+                tilt: 0.3490658503988659,
+                twist: 1.5707963267948966,
+            },
+            hold: 30.0,
+            hold_set: true,
+            max_insert: 50.0,
+            sized_for: Some(
+                Material {
+                    name: "PLA",
+                    ident: "pla",
+                    density_g_cm3: 1.24,
+                    cost_factor: 1.0,
+                    source: "PLA (polylactic acid), 1.24 g/cm³ (NatureWorks Ingeo 3D850 TDS)",
+                    mechanical: Mechanical {
+                        youngs_modulus: Quantity {
+                            value: 2200.0,
+                            dim: Stress,
+                        },
+                        poisson_ratio: Quantity {
+                            value: 0.36,
+                            dim: Dimensionless,
+                        },
+                        tensile_strength_xy: Quantity {
+                            value: 50.8,
+                            dim: Stress,
+                        },
+                        tensile_strength_z: Quantity {
+                            value: 37.6,
+                            dim: Stress,
+                        },
+                        interlayer_shear_strength: Quantity {
+                            value: 21.70837012152993,
+                            dim: Stress,
+                        },
+                        elongation_at_break: Quantity {
+                            value: 0.052,
+                            dim: Dimensionless,
+                        },
+                        elongation_at_break_z: Quantity {
+                            value: 0.034068965517241374,
+                            dim: Dimensionless,
+                        },
+                        snap_strain_single: Some(
+                            Quantity {
+                                value: 0.0203,
+                                dim: Dimensionless,
+                            },
+                        ),
+                        snap_strain_repeated: Some(
+                            Quantity {
+                                value: 0.01218,
+                                dim: Dimensionless,
+                            },
+                        ),
+                        z_knockdown: Quantity {
+                            value: 0.6551724137931034,
+                            dim: Dimensionless,
+                        },
+                        fdm_filament: true,
+                        source: "Prusament PLA TDS v1.0 (2018); Ultimaker PLA TDS v3.006; Bayer snap-fit guide (2005)",
+                    },
+                },
+            ),
+            sizing: FdmSettings {
+                running_clearance: Quantity {
+                    value: 0.3,
+                    dim: Length,
+                },
+                print_in_place_clearance: Quantity {
+                    value: 0.4,
+                    dim: Length,
+                },
+                xy_tolerance: Quantity {
+                    value: 0.2,
+                    dim: Length,
+                },
+                z_tolerance: Quantity {
+                    value: 0.1,
+                    dim: Length,
+                },
+                line_width: Quantity {
+                    value: 0.45,
+                    dim: Length,
+                },
+                layer_height: Quantity {
+                    value: 0.2,
+                    dim: Length,
+                },
+                perimeters: Quantity {
+                    value: 2.0,
+                    dim: Count,
+                },
+                top_layers: Quantity {
+                    value: 5.0,
+                    dim: Count,
+                },
+                bottom_layers: Quantity {
+                    value: 4.0,
+                    dim: Count,
+                },
+                infill: Quantity {
+                    value: 0.2,
+                    dim: Dimensionless,
+                },
+                infill_stiffness_exponent: Quantity {
+                    value: 2.0,
+                    dim: Dimensionless,
+                },
+            },
+            dims: JointDims {
+                d: 14.0,
+                cavity_d: 14.6,
+                opening: 11.6,
+                length: 0.0,
+                flats: 14.0,
+                flat_angle: 0.0,
+                neck_d: 5.924586181411617,
+                lip_top: 5.7828320518603,
+                hook_z: 4.4328320518603,
+                mover_top: 11.002048881185281,
+                receiver_bottom: 20.137442649855863,
+                receiver_width: 24.38,
+                cheek_gap: 0.0,
+                fingers: 18,
+                finger_t: 1.24,
+                finger_len: 22.577841582633635,
+                finger_ri: 8.6,
+                finger_half_angle: 0.1280212972924562,
+                finger_b: 0.0,
+                finger_root: -18.145009530773336,
+                slit: 0.8,
+                sized_strain: 0.0133,
+            },
+            mover: ShapeId(
+                3,
+            ),
+            receiver: ShapeId(
+                57,
+            ),
+            span: 162..220,
+            ext: JointExt {
+                lock: Some(
+                    LockSpec {
+                        dims: LockDims {
+                            positions: 18,
+                            hook_fingers: 12,
+                            pawls: 6,
+                            key_slots: 0,
+                            gap: 0.3,
+                            pawl_root: -12.8502791060798,
+                            notch_r: 7.1000000000000005,
+                            cup_z: 0.0,
+                            r_bump: 10.79,
+                            z_bump: [
+                                -0.31261621533013084,
+                                1.3328320518603014,
+                                1.7828320518603014,
+                                2.7328320518603006,
+                            ],
+                            z_ledge: [
+                                4.1828320518603,
+                                4.632832051860301,
+                                6.278280319050733,
+                            ],
+                            r_bore: 10.14,
+                            r_pocket: 11.09,
+                            pocket_half: 0.1558248190718816,
+                            r_outer: 12.19,
+                            z_collar: [
+                                2.6328320518603,
+                                3.9828320518603,
+                                6.632832051860301,
+                            ],
+                            z_flange: -18.337442649855863,
+                            travel: 20.770274701716165,
+                            fin: [
+                                0.0,
+                                0.0,
+                                0.0,
+                            ],
+                        },
+                        shape: ShapeId(
+                            72,
+                        ),
+                    },
+                ),
+                peg: false,
+            },
+        },
+    ],
+}
+manufacturing of `assembly` part ShapeId(76): PartManufacturing {
+    process: Some(
+        Fdm,
+    ),
+    fdm: Some(
+        FdmSettings {
+            running_clearance: Quantity {
+                value: 0.3,
+                dim: Length,
+            },
+            print_in_place_clearance: Quantity {
+                value: 0.4,
+                dim: Length,
+            },
+            xy_tolerance: Quantity {
+                value: 0.2,
+                dim: Length,
+            },
+            z_tolerance: Quantity {
+                value: 0.1,
+                dim: Length,
+            },
+            line_width: Quantity {
+                value: 0.45,
+                dim: Length,
+            },
+            layer_height: Quantity {
+                value: 0.2,
+                dim: Length,
+            },
+            perimeters: Quantity {
+                value: 2.0,
+                dim: Count,
+            },
+            top_layers: Quantity {
+                value: 5.0,
+                dim: Count,
+            },
+            bottom_layers: Quantity {
+                value: 4.0,
+                dim: Count,
+            },
+            infill: Quantity {
+                value: 0.2,
+                dim: Dimensionless,
+            },
+            infill_stiffness_exponent: Quantity {
+                value: 2.0,
+                dim: Dimensionless,
+            },
+        },
+    ),
+    material: Some(
+        Material {
+            name: "ABS",
+            ident: "abs",
+            density_g_cm3: 1.04,
+            cost_factor: 1.0,
+            source: "ABS thermoplastic, ~1.04 g/cm³ (MatWeb 'Overview of materials for ABS')",
+            mechanical: Mechanical {
+                youngs_modulus: Quantity {
+                    value: 2174.0,
+                    dim: Stress,
+                },
+                poisson_ratio: Quantity {
+                    value: 0.35,
+                    dim: Dimensionless,
+                },
+                tensile_strength_xy: Quantity {
+                    value: 33.3,
+                    dim: Stress,
+                },
+                tensile_strength_z: Quantity {
+                    value: 25.4,
+                    dim: Stress,
+                },
+                interlayer_shear_strength: Quantity {
+                    value: 14.664696837416496,
+                    dim: Stress,
+                },
+                elongation_at_break: Quantity {
+                    value: 0.027,
+                    dim: Dimensionless,
+                },
+                elongation_at_break_z: Quantity {
+                    value: 0.024,
+                    dim: Dimensionless,
+                },
+                snap_strain_single: Some(
+                    Quantity {
+                        value: 0.0135,
+                        dim: Dimensionless,
+                    },
+                ),
+                snap_strain_repeated: Some(
+                    Quantity {
+                        value: 0.0081,
+                        dim: Dimensionless,
+                    },
+                ),
+                z_knockdown: Quantity {
+                    value: 0.7627627627627628,
+                    dim: Dimensionless,
+                },
+                fdm_filament: true,
+                source: "Polymaker PolyLite ABS TDS V5.2; snap strain per Bayer snap-fit guide (2005)",
+            },
+        },
+    ),
+}
+manufacturing of `assembly` part ShapeId(80): PartManufacturing {
+    process: Some(
+        Fdm,
+    ),
+    fdm: Some(
+        FdmSettings {
+            running_clearance: Quantity {
+                value: 0.3,
+                dim: Length,
+            },
+            print_in_place_clearance: Quantity {
+                value: 0.4,
+                dim: Length,
+            },
+            xy_tolerance: Quantity {
+                value: 0.2,
+                dim: Length,
+            },
+            z_tolerance: Quantity {
+                value: 0.1,
+                dim: Length,
+            },
+            line_width: Quantity {
+                value: 0.45,
+                dim: Length,
+            },
+            layer_height: Quantity {
+                value: 0.2,
+                dim: Length,
+            },
+            perimeters: Quantity {
+                value: 2.0,
+                dim: Count,
+            },
+            top_layers: Quantity {
+                value: 5.0,
+                dim: Count,
+            },
+            bottom_layers: Quantity {
+                value: 4.0,
+                dim: Count,
+            },
+            infill: Quantity {
+                value: 0.2,
+                dim: Dimensionless,
+            },
+            infill_stiffness_exponent: Quantity {
+                value: 2.0,
+                dim: Dimensionless,
+            },
+        },
+    ),
+    material: Some(
+        Material {
+            name: "PLA",
+            ident: "pla",
+            density_g_cm3: 1.24,
+            cost_factor: 1.0,
+            source: "PLA (polylactic acid), 1.24 g/cm³ (NatureWorks Ingeo 3D850 TDS)",
+            mechanical: Mechanical {
+                youngs_modulus: Quantity {
+                    value: 2200.0,
+                    dim: Stress,
+                },
+                poisson_ratio: Quantity {
+                    value: 0.36,
+                    dim: Dimensionless,
+                },
+                tensile_strength_xy: Quantity {
+                    value: 50.8,
+                    dim: Stress,
+                },
+                tensile_strength_z: Quantity {
+                    value: 37.6,
+                    dim: Stress,
+                },
+                interlayer_shear_strength: Quantity {
+                    value: 21.70837012152993,
+                    dim: Stress,
+                },
+                elongation_at_break: Quantity {
+                    value: 0.052,
+                    dim: Dimensionless,
+                },
+                elongation_at_break_z: Quantity {
+                    value: 0.034068965517241374,
+                    dim: Dimensionless,
+                },
+                snap_strain_single: Some(
+                    Quantity {
+                        value: 0.0203,
+                        dim: Dimensionless,
+                    },
+                ),
+                snap_strain_repeated: Some(
+                    Quantity {
+                        value: 0.01218,
+                        dim: Dimensionless,
+                    },
+                ),
+                z_knockdown: Quantity {
+                    value: 0.6551724137931034,
+                    dim: Dimensionless,
+                },
+                fdm_filament: true,
+                source: "Prusament PLA TDS v1.0 (2018); Ultimaker PLA TDS v3.006; Bayer snap-fit guide (2005)",
+            },
+        },
+    ),
+}
+manufacturing of `assembly` part ShapeId(81): PartManufacturing {
+    process: Some(
+        Fdm,
+    ),
+    fdm: Some(
+        FdmSettings {
+            running_clearance: Quantity {
+                value: 0.3,
+                dim: Length,
+            },
+            print_in_place_clearance: Quantity {
+                value: 0.4,
+                dim: Length,
+            },
+            xy_tolerance: Quantity {
+                value: 0.2,
+                dim: Length,
+            },
+            z_tolerance: Quantity {
+                value: 0.1,
+                dim: Length,
+            },
+            line_width: Quantity {
+                value: 0.45,
+                dim: Length,
+            },
+            layer_height: Quantity {
+                value: 0.2,
+                dim: Length,
+            },
+            perimeters: Quantity {
+                value: 2.0,
+                dim: Count,
+            },
+            top_layers: Quantity {
+                value: 5.0,
+                dim: Count,
+            },
+            bottom_layers: Quantity {
+                value: 4.0,
+                dim: Count,
+            },
+            infill: Quantity {
+                value: 0.2,
+                dim: Dimensionless,
+            },
+            infill_stiffness_exponent: Quantity {
+                value: 2.0,
+                dim: Dimensionless,
+            },
+        },
+    ),
+    material: Some(
+        Material {
+            name: "PLA",
+            ident: "pla",
+            density_g_cm3: 1.24,
+            cost_factor: 1.0,
+            source: "PLA (polylactic acid), 1.24 g/cm³ (NatureWorks Ingeo 3D850 TDS)",
+            mechanical: Mechanical {
+                youngs_modulus: Quantity {
+                    value: 2200.0,
+                    dim: Stress,
+                },
+                poisson_ratio: Quantity {
+                    value: 0.36,
+                    dim: Dimensionless,
+                },
+                tensile_strength_xy: Quantity {
+                    value: 50.8,
+                    dim: Stress,
+                },
+                tensile_strength_z: Quantity {
+                    value: 37.6,
+                    dim: Stress,
+                },
+                interlayer_shear_strength: Quantity {
+                    value: 21.70837012152993,
+                    dim: Stress,
+                },
+                elongation_at_break: Quantity {
+                    value: 0.052,
+                    dim: Dimensionless,
+                },
+                elongation_at_break_z: Quantity {
+                    value: 0.034068965517241374,
+                    dim: Dimensionless,
+                },
+                snap_strain_single: Some(
+                    Quantity {
+                        value: 0.0203,
+                        dim: Dimensionless,
+                    },
+                ),
+                snap_strain_repeated: Some(
+                    Quantity {
+                        value: 0.01218,
+                        dim: Dimensionless,
+                    },
+                ),
+                z_knockdown: Quantity {
+                    value: 0.6551724137931034,
+                    dim: Dimensionless,
+                },
+                fdm_filament: true,
+                source: "Prusament PLA TDS v1.0 (2018); Ultimaker PLA TDS v3.006; Bayer snap-fit guide (2005)",
+            },
+        },
+    ),
+}
+----- end -----

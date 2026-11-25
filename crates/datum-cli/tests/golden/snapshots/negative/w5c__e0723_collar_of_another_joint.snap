@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w5c__e0723_collar_of_another_joint.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1258 bytes, sha256 64e8c5978f95b54d946c33b6494f73153d3fd3f3ea1a66eb5910ee961551eb7f
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0723] Error: the lock collar comes from a different joint builder than the joined features; pass the collar of the SAME `ball_joint` / `peg_joint`
+    ╭─[ crates/datum-cli/tests/golden/negative/w5c__e0723_collar_of_another_joint.datum:13:23 ]
+    │
+ 13 │     joint(sock, ball, lock);
+    │                       ──┬─  
+    │                         ╰─── the lock collar comes from a different joint builder than the joined features; pass the collar of the SAME `ball_joint` / `peg_joint`
+────╯
+
+error: `crates/datum-cli/tests/golden/negative/w5c__e0723_collar_of_another_joint.datum` rejected with 1 error
+----- end -----

@@ -179,6 +179,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     assembly_collision.rs    collision detection
     insertion.rs             insertion-order solver (keyed-joint turn + snap certified interference)
     joint.rs                 retained joints: ball_joint/hinge_joint sizing, proofs, kernel cross-check, attachment
+    joint_lock.rs            W5c locked snaps (snap_locked) + rigid snap pegs (peg_joint): collar/pawl sizing, strength + lock proofs
     route.rs                 W6 kinematics math: kernel-exact point-path spine, proven arc length, chain closure + tensioner, certified motion sweep (+ joint ranges in each joint's frame)
     ride.rs                  W6b `ride(...)`: chain resolved against the graph (link frames from the joints), closed at the build phase, link + idler placement (assembly::solve_walk), E0751–E0756
     ride_motion.rs           W6b `simulate --motion`: link kinds + proven pattern period, the joint-range/tensioner/deviation sweep, certified kernel clearance (E0757–E0759, W0750)

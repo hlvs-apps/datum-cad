@@ -1,0 +1,16 @@
+// W5c: the conveyor's chain joint — a Ø14 PLA ball snapped in softly, then LOCKED by its
+// captive collar: proven to hold 23.8 N by the hooks' strength at <= 50 N per snap.
+fn main() {
+    process fdm;
+    let j = ball_joint(14mm, 20deg, 90deg, snap_locked, pla, 23.8N, 50N);
+    let sock = move(j.socket, 0mm, 0mm, 4mm + j.receiver_bottom);
+    let cup = fuse(move(box(30mm, 30mm, 4mm), -15mm, -15mm, 0mm), sock);
+    cup.material = pla;
+    let ball = move(j.ball, 0mm, 0mm, 4mm + j.receiver_bottom);
+    let hanger = fuse(move(box(30mm, 30mm, 3mm), -15mm, -15mm, 4mm + j.receiver_bottom + j.mover_top), ball);
+    hanger.material = pla;
+    let lock = move(j.lock, 0mm, 0mm, 4mm + j.receiver_bottom);
+    lock.material = pla;
+    joint(sock, ball, lock);
+    emit assembly(cup, hanger, lock);
+}

@@ -479,7 +479,7 @@ A `StandardPart` exposes named nominal dimensions via field access, each a `Leng
 | `connect(a: Face, b: Face [, cd: Length])` | join two interfaces (opt. centre dist) | `connect(mesh(g1), mesh(g2));` or `connect(mesh(g1), mesh(g2), 48.0mm);` |
 | `bolt(a: Face, b: Face, fastener: StandardPart)` | join two interfaces through a fastener | `bolt(plate_a.inner, plate_b.inner, screw);` |
 | `bayonet(a: Face, b: Face, angle: Angle)` | join two interfaces with a coaxial seat LOCKED by a twist | `bayonet(sock.inner, pin.seat, 30deg);` |
-| `joint(receiver: Solid, mover: Solid)` | a RETAINED joint between the PLACED features of one `ball_joint` / `hinge_joint` (idiom 6.11) | `joint(sock, ball);` |
+| `joint(receiver: Solid, mover: Solid [, lock: Solid])` | a RETAINED joint between the PLACED features of one `ball_joint` / `hinge_joint` / `peg_joint` (idiom 6.11); the third operand is a locked joint's placed collar | `joint(sock, ball);` / `joint(sock, ball, lock);` |
 | `ride(track: Solid, path: Path, links: [Solid], phase: Length [, t: Tensioner])` | a CLOSED chain of jointed links riding a closed track path, the loop closed by a `tensioner(points, (x, y, z), lo, hi [, idler])` (idiom 6.12) | `ride(track, path, [a0, b1, a2, b3], 0mm, slide);` |
 
 Notes:
@@ -1034,6 +1034,25 @@ Attach the mover's body at or above `j.mover_top` and the receiver's at or below
 material but is retained only inside its range (`W0720` names how it comes apart); a hinge is
 `hinge_joint(d, width, lo, hi, style)` with features `j.pin` / `j.barrel`. Never model a ball
 in an open cup — with `nest`/`connect` it is (rightly) loose or unretained.
+
+**A joint that must survive handling** (a chain lifted by one link) needs more than an elastic
+snap can prove (≈ 1 N for a Ø14 PLA ball): use `snap_locked` — the ball snaps in softly, then a
+captive collar blocks the fingers and the hooks' STRENGTH holds it. The collar is its own part,
+placed like the socket and joined as `joint`'s third operand:
+
+```datum
+    let j = ball_joint(14mm, 20deg, 90deg, snap_locked, pla, 23.8N, 50N);
+    let sock = move(j.socket, 0mm, 0mm, 4mm + j.receiver_bottom);
+    let ball = move(j.ball, 0mm, 0mm, 4mm + j.receiver_bottom);
+    let lock = move(j.lock, 0mm, 0mm, 4mm + j.receiver_bottom);   // the collar, LOCKED
+    lock.material = pla;
+    joint(sock, ball, lock);
+    emit assembly(cup, hanger, lock);
+```
+
+A paddle that must not swing is a rigid snap peg: `peg_joint(d, snap_locked, pla, hold)` with
+`j.peg` / `j.socket` / `j.lock` (three key fins at 120° hold every rotation). Keep the ring round
+the socket (to `j.receiver_width / 2`, flange to collar top) free of other material (`E0742`).
 
 ### 6.12 A chain that runs round a track — `ride` + `tensioner`
 
