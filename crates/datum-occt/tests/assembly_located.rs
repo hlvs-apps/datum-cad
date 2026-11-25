@@ -288,3 +288,39 @@ fn a_part_nested_in_a_tilted_pocket_is_placed_and_collision_free() {
     let [_, y, zz] = lift.claim.axis;
     assert!((y + 0.5).abs() < 1e-9 && (zz - 0.75f64.sqrt()).abs() < 1e-9);
 }
+
+/// A LONG beam withdrawn past a post whose arm reaches over its far end: the sweep measures
+/// only the beam's end near the post (the moving body CLIPPED to where it can meet the
+/// static one) and still finds it blocked — the beam goes in before the post. Without the
+/// arm over it, the beam is free and comes out first (goes in last).
+#[test]
+fn a_long_beam_under_a_post_arm_goes_in_before_the_post() {
+    let src = |arm_y: &str| {
+        r#"
+        struct Spot { w: Length }
+        fn main() { emit a(); }
+        fn a() -> Part {
+            let plate = box(400.0mm, 60.0mm, 5.0mm);
+            provide(plate.beam_spot, Spot { w: 20.0mm }, move(box(300.0mm, 20.0mm, 1.0mm), 20.0mm, 20.0mm, 5.0mm));
+            provide(plate.post_spot, Spot { w: 10.0mm }, move(box(10.0mm, 10.0mm, 1.0mm), 300.0mm, 45.0mm, 5.0mm));
+            let beam = box(300.0mm, 20.0mm, 20.0mm);
+            provide(beam.bottom, Spot { w: 20.0mm }, box(300.0mm, 20.0mm, 1.0mm));
+            let post = fuse(box(10.0mm, 10.0mm, 30.0mm), move(box(10.0mm, 30.0mm, 5.0mm), 0.0mm, ARM_Y, 25.0mm));
+            provide(post.bottom, Spot { w: 10.0mm }, box(10.0mm, 10.0mm, 1.0mm));
+            glue(plate.beam_spot, beam.bottom);
+            glue(plate.post_spot, post.bottom);
+            return assembly(plate, beam, post);
+        }
+    "#
+        .replace("ARM_Y", arm_y)
+    };
+    for (arm_y, want) in [("-25.0mm", vec![0, 1, 2]), ("0.0mm", vec![0, 2, 1])] {
+        let d = design_of(&src(arm_y));
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        let mut b = OcctBackend::new();
+        let order = solve_order(&d, &g, &s, &mut b);
+        assert_eq!(order.outcome, OrderOutcome::Ordered, "{}", order.detail);
+        assert_eq!(order.order, want, "arm at y {arm_y}: {}", order.detail);
+    }
+}

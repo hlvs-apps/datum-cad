@@ -718,7 +718,19 @@ fn solve_order_located(
     // W5c: a locked joint's COLLAR withdraws DOWN the joint axis to its parked position
     // only (it is captive) through its certified detent, and while it is present (locked)
     // the joint's two parts cannot be withdrawn (the fingers cannot spread).
-    let slides = crate::joint::lock_slides(design, graph, solved);
+    // W6b: a ride's chain is never withdrawn part by part here (`ride_assembly` proves its
+    // open assembly): its members' joint motions, snaps and collar slides are not built.
+    let chain = crate::ride_assembly::chain_members(design, graph);
+    let mut skip = vec![false; n];
+    for &m in &chain {
+        if let Some(x) = skip.get_mut(m) {
+            *x = true;
+        }
+    }
+    let slides: Vec<crate::joint::LockSlide> = crate::joint::lock_slides(design, graph, solved)
+        .into_iter()
+        .filter(|sl| !skip.get(sl.lock).copied().unwrap_or(false))
+        .collect();
     for sl in &slides {
         if let Some(a) = axes.get_mut(sl.lock) {
             *a = sl.axis;
@@ -732,6 +744,7 @@ fn solve_order_located(
         &handles,
         backend,
         uncertified,
+        &skip,
     );
     let mut extra = extra_snaps(
         design,
@@ -742,6 +755,7 @@ fn solve_order_located(
         &handles,
         backend,
         uncertified,
+        &skip,
     );
     for (i, sl) in slides.iter().enumerate() {
         // One collar part may lock several sockets of one receiver (a figure-8 lock): its
@@ -828,6 +842,10 @@ fn solve_order_located(
         retractions,
         coax: CoaxialPairs::new(design, graph),
     };
+    crate::ride_assembly::note(
+        &format!("insertion order: setup ({n} members, joint motions, collar slides)"),
+        t_order,
+    );
     // The pruned search's memo and lazily-built per-member movers.
     let mut pruned = match search {
         OrderSearch::Exhaustive => None,
@@ -851,7 +869,6 @@ fn solve_order_located(
     // into the track, closed by one snap — `ride_assembly`), never part by part in its
     // closed pose: its links and the parts they carry go in LAST, in chain order, and this
     // search orders the structure without them.
-    let chain = crate::ride_assembly::chain_members(design, graph);
     for &m in chain.iter().rev() {
         if m == 0 || m >= n || !present[m] {
             continue;
@@ -913,6 +930,8 @@ fn solve_order_located(
             };
         }
         // The first clear LEAF in member order, else the first clear member.
+        let t_pick = std::time::Instant::now();
+        let mut tried = 0usize;
         let (pick, any_indeterminate) = pick_candidate(
             &remaining,
             |m| match search {
@@ -920,10 +939,26 @@ fn solve_order_located(
                 OrderSearch::Pruned => dependents[m] == 0,
             },
             search,
-            |m| match pruned.as_mut() {
-                None => geom.status_exhaustive(backend, m, &present),
-                Some((memo, movers)) => geom.status_pruned(backend, memo, movers, m, &present),
+            |m| {
+                tried += 1;
+                let t_c = std::time::Instant::now();
+                let st = match pruned.as_mut() {
+                    None => geom.status_exhaustive(backend, m, &present),
+                    Some((memo, movers)) => geom.status_pruned(backend, memo, movers, m, &present),
+                };
+                if t_c.elapsed().as_secs_f64() > 2.0 {
+                    crate::ride_assembly::note(&format!("    candidate #{m} ({:?})", st), t_c);
+                }
+                st
             },
+        );
+        crate::ride_assembly::note(
+            &format!(
+                "  structure: withdrew {:?} ({} remaining, {tried} candidates tried)",
+                pick,
+                remaining.len()
+            ),
+            t_pick,
         );
         if let Some(m) = pick {
             present[m] = false;
@@ -934,6 +969,13 @@ fn solve_order_located(
                 }
             }
             continue;
+        }
+        // (Profiling only: time the chain's assembly anyway — its verdict is not used.)
+        if crate::ride_assembly::profiling() && !chain.is_empty() {
+            crate::ride_assembly::note("insertion order: the structure (blocked)", t_order);
+            let t_chain = std::time::Instant::now();
+            let _ = crate::ride_assembly::check(design, graph, solved, &placements, backend);
+            crate::ride_assembly::note("  (profiling) the chain's assembly", t_chain);
         }
         // Only the ground is a confirmed prefix: the removed parts go in LAST.
         let order = vec![0usize];
@@ -1125,6 +1167,7 @@ fn extra_snaps(
     handles: &[Handle],
     backend: &mut impl GeometryBackend,
     uncertified: &[usize],
+    skip: &[bool],
 ) -> Vec<ExtraSnaps> {
     let n = graph.parts.len();
     let mut out = vec![ExtraSnaps::default(); n];
@@ -1153,6 +1196,9 @@ fn extra_snaps(
         Some(crate::joint::snap_force_numbers(spec, tol(mover), tol(recv), e).insertion)
     };
     for (m, extra) in out.iter_mut().enumerate().skip(1) {
+        if skip.get(m).copied().unwrap_or(false) {
+            continue;
+        }
         let parent = parents.get(m).copied().flatten();
         let d = axes[m];
         // The press: every snap joint this withdrawal passes (the parent's included).
@@ -1236,6 +1282,7 @@ fn extra_snaps(
 }
 
 /// The joint motion of every member (index-aligned with the graph's parts).
+#[allow(clippy::too_many_arguments)]
 fn joint_motions(
     design: &Design,
     graph: &AssemblyGraph,
@@ -1244,6 +1291,7 @@ fn joint_motions(
     handles: &[Handle],
     backend: &mut impl GeometryBackend,
     uncertified: &[usize],
+    skip: &[bool],
 ) -> Vec<JointMotion> {
     let n = graph.parts.len();
     let mut out = vec![JointMotion::Straight; n];
@@ -1252,6 +1300,9 @@ fn joint_motions(
     }
     let resolver = design.manufacturing_resolver();
     for (m, motion) in out.iter_mut().enumerate().skip(1) {
+        if skip.get(m).copied().unwrap_or(false) {
+            continue;
+        }
         let Some(edge) = parents.get(m).copied().flatten().and_then(|e| graph.edges.get(e)) else {
             continue;
         };
@@ -1880,8 +1931,14 @@ fn translate_sample(
     if offset == 0.0 {
         return Ok(handle);
     }
+    // A query only: the shared geometry under a location (no copy).
     backend
-        .translate(handle, axis[0] * offset, axis[1] * offset, axis[2] * offset)
+        .locate(
+            handle,
+            [0.0; 3],
+            0.0,
+            [axis[0] * offset, axis[1] * offset, axis[2] * offset],
+        )
         .map_err(|_| ())
 }
 
@@ -2525,23 +2582,49 @@ impl LocatedGeom<'_> {
             }
         }
         let r = self.retractions[m];
-        worst(
-            status,
-            sweep_pair(
-                backend,
-                mv.moving,
-                mv.bbox.as_ref(),
-                self.axes[m],
-                r,
-                sample_count(r),
-                stat,
-                sbox.as_ref(),
-                self.coax.contains(m, o),
-                PRESS_FIT_ALLOWANCE,
-            ),
-        )
+        let t_pair = std::time::Instant::now();
+        let st = sweep_pair(
+            backend,
+            mv.moving,
+            mv.bbox.as_ref(),
+            self.axes[m],
+            r,
+            sample_count(r),
+            stat,
+            sbox.as_ref(),
+            self.coax.contains(m, o),
+            PRESS_FIT_ALLOWANCE,
+        );
+        if t_pair.elapsed().as_secs_f64() > 1.0 {
+            let vol = |x: &Option<BBox>| {
+                x.map(|x| {
+                    (0..3)
+                        .map(|k| (x.max[k] - x.min[k]).max(0.0))
+                        .product::<f64>()
+                })
+                .unwrap_or(f64::NAN)
+            };
+            crate::ride_assembly::note(
+                &format!(
+                    "      pair #{m} vs #{o} ({st:?}, retraction {r:.1} mm along {:?}, box volumes {:.0} / {:.0} cm³)",
+                    self.axes[m],
+                    vol(&mv.bbox) / 1000.0,
+                    vol(&sbox) / 1000.0
+                ),
+                t_pair,
+            );
+        }
+        worst(status, st)
     }
 }
+
+/// A measured sweep distance above this (mm) certifies the samples within it clear
+/// ([`sweep_pair`]).
+const SWEEP_CLEAR_EPS: f64 = 1e-6;
+
+/// How far (mm) the clipped static body of a sweep reaches beyond the moving body's swept
+/// column ([`sweep_pair`]).
+const SWEEP_CLIP_MARGIN_MM: f64 = 5.0;
 
 /// ONE `(moving, static)` pair of [`sweep_overlap_status`] — the same sample grid, the
 /// same per-sample decision — with bounding-box GATING: when both conservative boxes are
@@ -2578,42 +2661,161 @@ pub(crate) fn sweep_pair(
         },
     };
     let mut saw_indeterminate = false;
-    for s in window {
-        let offset = sample_offset(retraction, samples, s);
-        if !offset.is_finite() {
-            saw_indeterminate = true;
-            continue;
-        }
-        if offset == 0.0 && excused {
-            // The intended coaxial shaft-in-bore overlap at the seat: not a collision.
-            continue;
-        }
-        if let Some((a, b)) = gate {
-            if box_separation(&shifted_box(a, axis, offset), b).is_some() {
-                continue;
+    // The STATIC body CLIPPED to the moving body's swept column (its boxes over the window,
+    // + `SWEEP_CLIP_MARGIN_MM`): every sampled pose lies inside the column, so its common
+    // volume with the clipped body is exactly its common volume with the whole one, and its
+    // distance to the whole one is at least min(distance to the clipped one, the margin) —
+    // the kernel then works on the part of a big body (a track segment, a frame) that can
+    // matter, not on all of it. A clip the kernel cannot build keeps the whole body.
+    let (mut stat, mut moving) = (stat, moving);
+    let mut clip_margin = f64::INFINITY;
+    let mut mark = None;
+    if let (Some((a, b)), Some(first)) = (gate, window.clone().next()) {
+        let last = window.end.saturating_sub(1).max(first);
+        let (t0, t1) = (
+            sample_offset(retraction, samples, first),
+            sample_offset(retraction, samples, last),
+        );
+        let (s0, s1) = (shifted_box(a, axis, t0), shifted_box(a, axis, t1));
+        let m = SWEEP_CLIP_MARGIN_MM;
+        let col = BBox {
+            min: std::array::from_fn(|k| s0.min[k].min(s1.min[k]) - m),
+            max: std::array::from_fn(|k| s0.max[k].max(s1.max[k]) + m),
+        };
+        let vol = |x: &BBox| {
+            (0..3)
+                .map(|k| (x.max[k] - x.min[k]).max(0.0))
+                .product::<f64>()
+        };
+        // Worth it only when the static body reaches well beyond the column.
+        if vol(b) > 4.0 * vol(&col) {
+            mark.get_or_insert_with(|| backend.arena_mark());
+            let clipped = backend
+                .box3(
+                    col.max[0] - col.min[0],
+                    col.max[1] - col.min[1],
+                    col.max[2] - col.min[2],
+                )
+                .and_then(|bx| backend.translate(bx, col.min[0], col.min[1], col.min[2]))
+                .and_then(|bx| backend.intersect(stat, bx));
+            if let Ok(c) = clipped {
+                match backend.measure_bbox(c) {
+                    Ok(cb) if (0..3).all(|k| cb.min[k].is_finite() && cb.max[k] >= cb.min[k]) => {
+                        stat = c;
+                        clip_margin = m;
+                    }
+                    // Nothing of the static body in the column: every pose is clear (an EMPTY common: no box, no volume).
+                    _ if backend.volume(c).is_ok_and(|v| v == 0.0) => {
+                        if let Some(mk) = mark {
+                            let _ = backend.arena_truncate(mk);
+                        }
+                        return Status::Pass;
+                    }
+                    // Unmeasurable: the whole body.
+                    _ => {}
+                }
             }
         }
-        let moved = match translate_sample(backend, moving, axis, offset) {
-            Ok(h) => h,
-            Err(()) => {
+        // The MOVING body clipped likewise, to the part of it that can come near the static
+        // one at some sampled offset (the static box + the margin, swept back over the
+        // window's offsets): a moving point outside it lies more than the margin from the
+        // static box at every sample, so the common volume is exactly the clipped one's and
+        // the distance at least min(the clipped one's, the margin) — two big neighbours
+        // (track segments glued end to end) are then measured at their joint only.
+        let span = |k: usize| {
+            let (u, v) = (-t0 * axis[k], -t1 * axis[k]);
+            (u.min(v), u.max(v))
+        };
+        let near = BBox {
+            min: std::array::from_fn(|k| (b.min[k] - m + span(k).0).max(a.min[k])),
+            max: std::array::from_fn(|k| (b.max[k] + m + span(k).1).min(a.max[k])),
+        };
+        if (0..3).all(|k| near.max[k] > near.min[k]) && vol(a) > 4.0 * vol(&near) {
+            mark.get_or_insert_with(|| backend.arena_mark());
+            let clipped = backend
+                .box3(
+                    near.max[0] - near.min[0],
+                    near.max[1] - near.min[1],
+                    near.max[2] - near.min[2],
+                )
+                .and_then(|bx| backend.translate(bx, near.min[0], near.min[1], near.min[2]))
+                .and_then(|bx| backend.intersect(moving, bx));
+            if let Ok(c) = clipped {
+                match backend.measure_bbox(c) {
+                    Ok(cb) if (0..3).all(|k| cb.min[k].is_finite() && cb.max[k] >= cb.min[k]) => {
+                        moving = c;
+                        clip_margin = m;
+                    }
+                    // Nothing of the moving body comes near: every pose is clear (an EMPTY common: no box, no volume).
+                    _ if backend.volume(c).is_ok_and(|v| v == 0.0) => {
+                        if let Some(mk) = mark {
+                            let _ = backend.arena_truncate(mk);
+                        }
+                        return Status::Pass;
+                    }
+                    // Unmeasurable: the whole body.
+                    _ => {}
+                }
+            }
+        }
+    }
+    // Offsets certified clear by a measured DISTANCE: a translation by Δ along the unit axis
+    // moves every point by exactly |Δ|, so a sample `d` apart from the other body proves every
+    // offset within `d` of it disjoint (no common volume at all) — those samples need no
+    // boolean. (The kernel's distance is 0 for touching, overlapping or nested solids.)
+    let mut clear: Option<(f64, f64)> = None;
+    let st = (|| {
+        for s in window {
+            let offset = sample_offset(retraction, samples, s);
+            if !offset.is_finite() {
                 saw_indeterminate = true;
                 continue;
             }
-        };
-        match backend.common_volume(moved, stat) {
-            Ok(v) => match decide_overlap(v, allowance) {
-                Status::Fail => return Status::Fail,
-                Status::Indeterminate => saw_indeterminate = true,
-                Status::Pass => {}
-            },
-            Err(_) => saw_indeterminate = true,
+            if offset == 0.0 && excused {
+                // The intended coaxial shaft-in-bore overlap at the seat: not a collision.
+                continue;
+            }
+            if let Some((a, b)) = gate {
+                if box_separation(&shifted_box(a, axis, offset), b).is_some() {
+                    continue;
+                }
+            }
+            if clear.is_some_and(|(lo, hi)| offset > lo && offset < hi) {
+                continue;
+            }
+            let moved = match translate_sample(backend, moving, axis, offset) {
+                Ok(h) => h,
+                Err(()) => {
+                    saw_indeterminate = true;
+                    continue;
+                }
+            };
+            if let Ok(d) = backend.distance(moved, stat) {
+                let d = d.min(clip_margin);
+                if d.is_finite() && d > SWEEP_CLEAR_EPS {
+                    clear = Some((offset - d, offset + d));
+                    continue;
+                }
+            }
+            match backend.common_volume(moved, stat) {
+                Ok(v) => match decide_overlap(v, allowance) {
+                    Status::Fail => return Status::Fail,
+                    Status::Indeterminate => saw_indeterminate = true,
+                    Status::Pass => {}
+                },
+                Err(_) => saw_indeterminate = true,
+            }
         }
+        if saw_indeterminate {
+            Status::Indeterminate
+        } else {
+            Status::Pass
+        }
+    })();
+    if let Some(mk) = mark {
+        let _ = backend.arena_truncate(mk);
     }
-    if saw_indeterminate {
-        Status::Indeterminate
-    } else {
-        Status::Pass
-    }
+    st
 }
 
 /// `b` translated by `axis * t`.

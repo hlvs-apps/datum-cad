@@ -77,6 +77,12 @@ pub const CLEARANCE_MAX_SAMPLES: usize = 20_000;
 /// The clearance sweep's bisection depth cap.
 pub const CLEARANCE_MAX_DEPTH: u32 = 16;
 
+/// The THREADING partition's sample budget over its whole window — streamed in chunks of
+/// [`CLEARANCE_MAX_SAMPLES`] (a long open chain pulled round a whole loop needs tens of
+/// thousands of closure samples: its head joints' rates are enclosed only over short
+/// intervals). As the motion check's own budget ([`route::DEFAULT_MAX_SAMPLES`]).
+pub const THREAD_MAX_SAMPLES: usize = route::DEFAULT_MAX_SAMPLES;
+
 /// Which way a member moves along the circulation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Carrier {
@@ -721,6 +727,8 @@ struct Partition {
     /// Whether some interval could not be enclosed even at the finest split (its bounds are
     /// infinite: nothing across it is certified).
     capped: bool,
+    /// Whether the last sample is the span's end (a chunk of [`for_chunks`] may stop short).
+    complete: bool,
 }
 
 /// How a wheel's turn follows the chain ([`ride::WheelSetup`]).
@@ -847,6 +855,32 @@ impl Partition {
         pitch: f64,
         mode: WheelMode,
     ) -> Result<Partition, RouteError> {
+        Self::build_upto(ride, setup, wheel_idler, start, end, pitch, mode, None)
+    }
+
+    /// [`Self::build`], but with `stop` it ENDS EARLY — at the first step boundary that
+    /// has at least `stop` samples — instead of capping the refinement there: the
+    /// partition then stops short of `end` (`complete` false) and the caller goes on from
+    /// its last sample ([`for_chunks`]). Only a THREADING partition is chunked: its wheel
+    /// turns are absolute ([`WheelMode::Thread`]), so a chunk needs nothing of the one
+    /// before (a circulation's accumulate from the build pose — never chunked).
+    #[allow(clippy::too_many_arguments)]
+    fn build_upto(
+        ride: &Ride<'_>,
+        setup: &RideSetup,
+        wheel_idler: &[bool],
+        start: &RideSample,
+        end: f64,
+        pitch: f64,
+        mode: WheelMode,
+        stop: Option<usize>,
+    ) -> Result<Partition, RouteError> {
+        let stop = stop.filter(|_| matches!(mode, WheelMode::Thread { .. }));
+        // A chunk refines up to a whole cap of samples past its stop (one step never needs
+        // more unless an interval is irregular at the finest split anyway).
+        let cap = stop.map_or(CLEARANCE_MAX_SAMPLES, |k| {
+            k.saturating_add(CLEARANCE_MAX_SAMPLES)
+        });
         // Per JOINT travel (an open chain has one more joint than links).
         let n = ride.joint_count();
         let s0 = start.pose().phase;
@@ -854,7 +888,12 @@ impl Partition {
         let mut samples = vec![start.clone()];
         let mut motions: Vec<Option<route::LinkMotion>> = Vec::new();
         let mut capped = false;
+        let mut complete = true;
         for i in 1..=steps {
+            if stop.is_some_and(|k| samples.len() >= k) {
+                complete = false;
+                break;
+            }
             let phase = if i == steps {
                 end
             } else {
@@ -872,9 +911,7 @@ impl Partition {
                         samples.push(b);
                         motions.push(Some(m));
                     }
-                    None if depth < CLEARANCE_MAX_DEPTH
-                        && samples.len() < CLEARANCE_MAX_SAMPLES =>
-                    {
+                    None if depth < CLEARANCE_MAX_DEPTH && samples.len() < cap => {
                         let mid = 0.5 * (a.pose().phase + b.pose().phase);
                         let hint = 0.5 * (a.pose().tension + b.pose().tension);
                         let m = ride.sample_at(mid, Some(hint))?;
@@ -951,6 +988,7 @@ impl Partition {
             wheel_idler: wheel_idler.to_vec(),
             mode,
             capped,
+            complete,
         })
     }
 
@@ -1298,11 +1336,22 @@ fn certify_pair_from<B: GeometryBackend>(
         res.bound = f64::NEG_INFINITY;
         return res;
     };
+    let (t_pair, mut t_note) = (Instant::now(), Instant::now());
+    let k_pair = ctx.kernel_calls;
     while i < last {
         if ci <= CONTACT_TOL {
             res.status = Status::Fail;
             res.bound = res.bound.min(ci);
             return res;
+        }
+        // Profiling: the progress of a long pair.
+        if crate::ride_assembly::profiling() && t_note.elapsed().as_secs_f64() > 30.0 {
+            t_note = Instant::now();
+            eprintln!(
+                "[assembly-profile]       pair {a} vs {b}: sample {i}/{last} (from {from}), c = {ci:.4} mm, {} kernel calls, {:.0} s",
+                ctx.kernel_calls - k_pair,
+                t_pair.elapsed().as_secs_f64()
+            );
         }
         // The farthest j whose motion stays under ~1.9 c_i (a guess at c_j ≈ c_i).
         let mut lo = i + 1;
@@ -1338,7 +1387,15 @@ fn certify_pair_from<B: GeometryBackend>(
             }
             if j == i + 1 {
                 // Not certifiable at the partition's resolution: split this interval with
-                // fresh samples (closure solves + kernel distances) until it is.
+                // fresh samples (closure solves + kernel distances) until it is — unless the
+                // pair is already INDETERMINATE: it can no longer pass, so the rest of the
+                // run only looks for a contact at the samples (a pair sliding along a face
+                // would spend the refinement's whole budget on every interval).
+                if res.status == Status::Indeterminate {
+                    i = j;
+                    ci = cj;
+                    break;
+                }
                 let pa = Pt::of(part, i);
                 let pb = Pt::of(part, j);
                 let mut budget = 2 * CLEARANCE_MAX_DEPTH as usize * 8;
@@ -1358,6 +1415,69 @@ fn certify_pair_from<B: GeometryBackend>(
         }
     }
     res
+}
+
+impl PairResult {
+    /// This run followed by the next one (they share their boundary sample).
+    fn then(self, next: PairResult) -> PairResult {
+        PairResult {
+            bound: self.bound.min(next.bound),
+            min_sampled: if next.min_sampled.0 < self.min_sampled.0 {
+                next.min_sampled
+            } else {
+                self.min_sampled
+            },
+            status: crate::joint::worst(self.status, next.status),
+        }
+    }
+}
+
+/// The partition from `start` to `end` STREAMED in chunks of about `chunk` samples
+/// ([`Partition::build_upto`]; consecutive chunks share their boundary sample), each handed
+/// to `f` in phase order — the memory of one chunk, whatever the window's length. At most
+/// [`THREAD_MAX_SAMPLES`] samples in all. Returns the samples, whether an interval was
+/// irregular at the finest split (`capped`: its bounds are infinite) and whether the
+/// partition is COMPLETE (a budget spent before `end` leaves the rest uncovered: nothing
+/// there is certified).
+#[allow(clippy::too_many_arguments)]
+fn for_chunks(
+    ride: &Ride<'_>,
+    setup: &RideSetup,
+    wheel_idler: &[bool],
+    start: &RideSample,
+    end: f64,
+    pitch: f64,
+    mode: &WheelMode,
+    chunk: usize,
+    mut f: impl FnMut(&Partition),
+) -> Result<(usize, bool, bool), RouteError> {
+    let mut from = start.clone();
+    let (mut total, mut capped) = (1usize, false);
+    loop {
+        let part = Partition::build_upto(
+            ride,
+            setup,
+            wheel_idler,
+            &from,
+            end,
+            pitch,
+            mode.clone(),
+            Some(chunk.max(2)),
+        )?;
+        total += part.samples.len().saturating_sub(1);
+        capped |= part.capped;
+        f(&part);
+        if part.complete {
+            return Ok((total, capped, true));
+        }
+        if total >= THREAD_MAX_SAMPLES {
+            return Ok((total, capped, false));
+        }
+        from = match part.samples.last() {
+            Some(s) => s.clone(),
+            None => return Ok((total, capped, false)),
+        };
+    }
 }
 
 /// A posed chain for the refinement (see [`refine`]).
@@ -2099,6 +2219,8 @@ pub struct ThreadCheck {
     pub entries: Vec<(usize, Status)>,
     /// Per blocked entry: the part in the way (link, member).
     pub entry_hits: Vec<(usize, usize)>,
+    /// The path check was not run: an entry is blocked (fix the entry first).
+    pub path_skipped: bool,
     /// Per checked link: its bodies against the structure along the path.
     pub pairs: Vec<(usize, ClearancePair)>,
     /// The joint ranges along the threading (`None`: not reached).
@@ -2165,6 +2287,7 @@ pub fn check_threading<B: GeometryBackend>(
         cores: Vec::new(),
         entries: Vec::new(),
         entry_hits: Vec::new(),
+        path_skipped: false,
         pairs: Vec::new(),
         ranges: None,
         samples: 0,
@@ -2413,24 +2536,6 @@ pub fn check_threading<B: GeometryBackend>(
         Ok(f) => f,
         Err(e) => return unavailable(out, format!("the open chain could not be posed: {e}")),
     };
-    let part = match Partition::build(
-        &ride_obj,
-        setup,
-        &wheel_idler,
-        &first,
-        phi_b,
-        pitch,
-        mode.clone(),
-    ) {
-        Ok(p) => p,
-        Err(e) => return unavailable(out, format!("the open chain could not be posed: {e}")),
-    };
-    out.samples = part.samples.len();
-    out.capped = part.capped;
-    crate::ride_assembly::note(
-        &format!("  threading: partition ({} samples)", part.samples.len()),
-        t_threading,
-    );
     let mated = |a: usize, b: usize| {
         graph.edges.iter().any(|e| {
             ((e.a == a && e.b == b) || (e.a == b && e.b == a))
@@ -2448,14 +2553,18 @@ pub fn check_threading<B: GeometryBackend>(
             )
         })
         .collect();
+    // The partition's size over the path passes (the largest) and whether one was capped,
+    // or why the chain could not be posed along the path.
+    let mut sampled: (usize, bool) = (0, false);
+    let mut posing: Option<String> = None;
     // One pass: the entries and the pairs along the path of `links`, each wheel part `m`
     // replaced by `subst[m]` (its turning envelope) where given.
     #[allow(clippy::type_complexity)]
-    let pass = |ctx: &mut ClearCtx<'_, '_, B>,
-                links: &[usize],
-                targets: &[usize],
-                subst: &[Vec<usize>],
-                with: (bool, bool)|
+    let mut pass = |ctx: &mut ClearCtx<'_, '_, B>,
+                    links: &[usize],
+                    targets: &[usize],
+                    subst: &[Vec<usize>],
+                    with: (bool, bool)|
      -> (
         Vec<(usize, Status)>,
         Vec<(usize, ClearancePair, usize)>,
@@ -2464,11 +2573,14 @@ pub fn check_threading<B: GeometryBackend>(
         let mut entries = Vec::new();
         let mut pairs_out = Vec::new();
         let mut hits = Vec::new();
+        // The pairs along the path: (link, its body, the target, the target's body).
+        let mut jobs: Vec<(usize, usize, usize, usize)> = Vec::new();
         for &r in links {
             let group: Vec<usize> = (0..nm)
                 .filter(|&m| carriers[m] == Carrier::Link(r))
                 .collect();
             if with.0 {
+                let t_entry = Instant::now();
                 // ENTRY: link r with its rear joint at the entry, swept in along the entry
                 // direction against the structure (at the held travel, the wheels meshed).
                 let status = (|| -> Option<(Status, Option<usize>)> {
@@ -2547,6 +2659,12 @@ pub fn check_threading<B: GeometryBackend>(
                     st
                 })()
                 .unwrap_or((Status::Indeterminate, None));
+                if t_entry.elapsed().as_secs_f64() > 1.0 {
+                    crate::ride_assembly::note(
+                        &format!("    threading: entry of link {r} ({:?})", status.0),
+                        t_entry,
+                    );
+                }
                 entries.push((r, status.0));
                 if let Some(m) = status.1 {
                     hits.push((r, m));
@@ -2555,13 +2673,6 @@ pub fn check_threading<B: GeometryBackend>(
             if !with.1 {
                 continue;
             }
-            // ALONG THE PATH: from the last sample before its rear joint passes the entry.
-            let from = part
-                .samples
-                .iter()
-                .position(|s| s.pose().joints[r].arc > entry)
-                .map(|i| i.saturating_sub(1))
-                .unwrap_or(part.samples.len() - 1);
             for &a in &group {
                 for &b in targets {
                     if mated(a, b) {
@@ -2573,23 +2684,101 @@ pub fn check_threading<B: GeometryBackend>(
                         subst[b].clone()
                     };
                     for x in of {
-                        let res = certify_pair_from(ctx, &part, a, x, from);
-                        pairs_out.push((
-                            r,
-                            ClearancePair {
-                                a,
-                                b,
-                                min_sampled: res.min_sampled.0,
-                                phase: res.min_sampled.1,
-                                bound: res.bound.min(res.min_sampled.0),
-                                status: res.status,
-                                contact: None,
-                            },
-                            x,
-                        ));
+                        jobs.push((r, a, b, x));
                     }
                 }
             }
+        }
+        if jobs.is_empty() {
+            return (entries, pairs_out, hits);
+        }
+        // ALONG THE PATH, chunk by chunk: each link from the last sample before its rear
+        // joint passes the entry (a pair that collided is done).
+        let t_path = Instant::now();
+        let mut acc: Vec<Option<PairResult>> = jobs.iter().map(|_| None).collect();
+        let mut spent: Vec<(f64, usize)> = vec![(0.0, 0); jobs.len()];
+        let mut chunks = 0usize;
+        let streamed = for_chunks(
+            &ride_obj,
+            setup,
+            &wheel_idler,
+            &first,
+            phi_b,
+            pitch,
+            &mode,
+            CLEARANCE_MAX_SAMPLES,
+            |part| {
+                chunks += 1;
+                for (k, &(r, a, _, x)) in jobs.iter().enumerate() {
+                    if acc[k].as_ref().is_some_and(|p| p.status == Status::Fail) {
+                        continue;
+                    }
+                    let Some(from) = part
+                        .samples
+                        .iter()
+                        .position(|s| s.pose().joints[r].arc > entry)
+                        .map(|i| i.saturating_sub(1))
+                    else {
+                        continue;
+                    };
+                    let (k0, t0) = (ctx.kernel_calls, Instant::now());
+                    let res = certify_pair_from(ctx, part, a, x, from);
+                    spent[k].0 += t0.elapsed().as_secs_f64();
+                    spent[k].1 += ctx.kernel_calls - k0;
+                    acc[k] = Some(match acc[k].take() {
+                        Some(p) => p.then(res),
+                        None => res,
+                    });
+                }
+            },
+        );
+        let complete = match streamed {
+            Ok((total, capped, complete)) => {
+                sampled = (sampled.0.max(total), sampled.1 || capped || !complete);
+                crate::ride_assembly::note(
+                    &format!(
+                        "    threading: {} pairs along the path ({total} samples in {chunks} chunks{})",
+                        jobs.len(),
+                        if complete { "" } else { ", the budget spent" }
+                    ),
+                    t_path,
+                );
+                complete
+            }
+            Err(e) => {
+                posing.get_or_insert_with(|| e.to_string());
+                false
+            }
+        };
+        for (k, &(r, a, b, x)) in jobs.iter().enumerate() {
+            // A pair no chunk reached, or a window not covered to its end: not certified.
+            let res = match acc[k].take() {
+                Some(p) if complete || p.status == Status::Fail => p,
+                _ => PairResult {
+                    bound: f64::NEG_INFINITY,
+                    min_sampled: (f64::INFINITY, f64::NAN),
+                    status: Status::Indeterminate,
+                },
+            };
+            if crate::ride_assembly::profiling() && spent[k].0 > 1.0 {
+                eprintln!(
+                    "[assembly-profile]     threading pair link {r}: {a} vs {b} (body {x}): {} kernel calls, {:.1} s, {:?}",
+                    spent[k].1, spent[k].0, res.status
+                );
+            }
+            pairs_out.push((
+                r,
+                ClearancePair {
+                    a,
+                    b,
+                    min_sampled: res.min_sampled.0,
+                    phase: res.min_sampled.1,
+                    bound: res.bound.min(res.min_sampled.0),
+                    status: res.status,
+                    contact: None,
+                },
+                x,
+            ));
         }
         (entries, pairs_out, hits)
     };
@@ -2601,33 +2790,12 @@ pub fn check_threading<B: GeometryBackend>(
         .copied()
         .filter(|m| !far.contains(m))
         .collect();
-    let (mut entries, pairs_a, mut hits) = pass(&mut ctx, &links, &near, &subst, (true, true));
     let all: Vec<usize> = (0..n).collect();
-    let core_ok = pairs_a
-        .iter()
-        .filter(|x| envelope_bodies.contains(&x.2))
-        .all(|x| x.1.status == Status::Pass)
-        && entries.iter().all(|e| e.1 == Status::Pass);
-    let mut pairs_out: Vec<(usize, ClearancePair, usize)> = pairs_a;
-    let mut real: Vec<usize> = Vec::new();
-    if !core_ok && !split.is_empty() {
-        // A core was not certified clear: those parts against every link, real.
-        let ms: Vec<usize> = split.iter().map(|x| x.0).collect();
-        pairs_out.retain(|x| !ms.contains(&x.1.b));
-        let (e, p, h) = pass(&mut ctx, &all, &ms, &none, (true, true));
-        for (k, st) in e {
-            match entries.iter_mut().find(|x| x.0 == k) {
-                Some(x) => x.1 = crate::joint::worst(x.1, st),
-                None => entries.push((k, st)),
-            }
-        }
-        pairs_out.extend(p);
-        hits.extend(h);
-        real.extend(ms);
-    }
+    // ENTRIES first: the representatives against the structure, every link against the
+    // unsymmetric wheel parts at their real turn. A blocked entry stops the threading there
+    // (the path check waits for a clear entry: no point pulling a chain that cannot go in).
+    let (mut entries, _, mut hits) = pass(&mut ctx, &links, &near, &subst, (true, false));
     if !far.is_empty() {
-        // Their ENTRY: every link, against those parts at their real turn (small parts,
-        // mostly box-separated — cheap).
         let (e_far, _, h_far) = pass(&mut ctx, &all, &far, &none, (true, false));
         hits.extend(h_far);
         for (k, st) in e_far {
@@ -2636,35 +2804,71 @@ pub fn check_threading<B: GeometryBackend>(
                 None => entries.push((k, st)),
             }
         }
-        // Along the path: the representatives against their turning envelopes, else every
-        // link against the real parts.
-        let env = if built {
-            let (_, p, _) = pass(&mut ctx, &links, &far, &subst, (false, true));
-            p.iter().all(|x| x.1.status == Status::Pass).then_some(p)
-        } else {
-            None
-        };
-        if crate::ride_assembly::profiling() {
-            eprintln!(
-                "[assembly-profile]   threading: turning envelopes of {far:?}: {}",
-                if !built {
-                    "not built"
-                } else if env.is_some() {
-                    "certified clear"
-                } else {
-                    "NOT clear: every link against the real parts"
+    }
+    let blocked = entries.iter().any(|e| e.1 == Status::Fail);
+    let mut pairs_out: Vec<(usize, ClearancePair, usize)> = Vec::new();
+    let mut real: Vec<usize> = Vec::new();
+    if blocked {
+        out.path_skipped = true;
+    } else {
+        let (_, pairs_a, _) = pass(&mut ctx, &links, &near, &subst, (false, true));
+        let core_ok = pairs_a
+            .iter()
+            .filter(|x| envelope_bodies.contains(&x.2))
+            .all(|x| x.1.status == Status::Pass)
+            && entries.iter().all(|e| e.1 == Status::Pass);
+        pairs_out = pairs_a;
+        if !core_ok && !split.is_empty() {
+            // A core was not certified clear: those parts against every link, real.
+            let ms: Vec<usize> = split.iter().map(|x| x.0).collect();
+            pairs_out.retain(|x| !ms.contains(&x.1.b));
+            let (e, p, h) = pass(&mut ctx, &all, &ms, &none, (true, true));
+            for (k, st) in e {
+                match entries.iter_mut().find(|x| x.0 == k) {
+                    Some(x) => x.1 = crate::joint::worst(x.1, st),
+                    None => entries.push((k, st)),
                 }
-            );
+            }
+            pairs_out.extend(p);
+            hits.extend(h);
+            real.extend(ms);
         }
-        match env {
-            Some(p) => pairs_out.extend(p),
-            None => {
-                let (_, p, _) = pass(&mut ctx, &all, &far, &none, (false, true));
-                pairs_out.extend(p);
-                real.extend(far.iter().copied());
+        if !far.is_empty() {
+            // Along the path: the representatives against their turning envelopes, else
+            // every link against the real parts.
+            let env = if built {
+                let (_, p, _) = pass(&mut ctx, &links, &far, &subst, (false, true));
+                p.iter().all(|x| x.1.status == Status::Pass).then_some(p)
+            } else {
+                None
+            };
+            if crate::ride_assembly::profiling() {
+                eprintln!(
+                    "[assembly-profile]   threading: turning envelopes of {far:?}: {}",
+                    if !built {
+                        "not built"
+                    } else if env.is_some() {
+                        "certified clear"
+                    } else {
+                        "NOT clear: every link against the real parts"
+                    }
+                );
+            }
+            match env {
+                Some(p) => pairs_out.extend(p),
+                None => {
+                    let (_, p, _) = pass(&mut ctx, &all, &far, &none, (false, true));
+                    pairs_out.extend(p);
+                    real.extend(far.iter().copied());
+                }
             }
         }
     }
+    if let Some(e) = posing {
+        return unavailable(out, format!("the open chain could not be posed: {e}"));
+    }
+    out.samples = sampled.0;
+    out.capped = sampled.1;
     if !real.is_empty() {
         out.every_link = true;
         out.cores.retain(|c| !real.contains(&c.0));
@@ -2985,5 +3189,77 @@ mod tests {
         }
         // And it is a USEFUL bound, not a vacuous 0.
         assert!(tight > 50, "only {tight} tight cases");
+    }
+
+    /// A threading partition STREAMED in chunks ([`for_chunks`]) tiles its window like the
+    /// whole one: consecutive chunks share their boundary sample, the last ends at the
+    /// window's end, every interval is enclosed (finite motion bounds from the chunk's own
+    /// first sample), and a chunk stops at its size, not later than one step past it.
+    #[test]
+    fn a_threading_partition_streams_in_chunks_that_tile_its_window() {
+        let src = include_str!("../../../examples/stand_in_chain.datum");
+        let r = crate::pipeline::compile(src);
+        let design = r.design.as_ref().expect("a design");
+        let graph = crate::assembly::build_graph(design);
+        let setups = ride::setups(design, &graph);
+        let setup = setups[0].as_ref().expect("the ride resolves");
+        let n = setup.links.len();
+        let pitch = setup.chain.pitch;
+        let pattern = LinkPattern::new(vec!["link".into()], vec![0; n]).expect("a pattern");
+        let chain = route::ChainSpec {
+            links: n,
+            pitch,
+            closed: false,
+        };
+        let ride_obj = Ride::threading(&setup.route, &setup.tensioner, 0.0, chain, pattern)
+            .expect("an open chain");
+        let first = ride_obj.sample_at(0.0, None).expect("posed");
+        let end = setup.route.length();
+        let mode = WheelMode::Thread {
+            entry: 0.0,
+            mu_build: vec![0.0; setup.wheels.len()],
+        };
+        let idler = vec![false; setup.wheels.len()];
+        let whole = Partition::build(&ride_obj, setup, &idler, &first, end, pitch, mode.clone())
+            .expect("the whole partition");
+        assert!(whole.complete && !whole.capped);
+        let mut chunks: Vec<(f64, f64, usize)> = Vec::new();
+        let (total, capped, complete) = for_chunks(
+            &ride_obj,
+            setup,
+            &idler,
+            &first,
+            end,
+            pitch,
+            &mode,
+            16,
+            |p| {
+                let last = p.samples.len() - 1;
+                for k in 0..n {
+                    assert!(p.travel[k][0] == 0.0 && p.travel[k][last].is_finite());
+                    assert!(p.turn[k][last].is_finite());
+                }
+                chunks.push((
+                    p.samples[0].pose().phase,
+                    p.samples[last].pose().phase,
+                    p.samples.len(),
+                ));
+            },
+        )
+        .expect("streamed");
+        assert!(complete && !capped);
+        assert!(chunks.len() > 3, "{chunks:?}");
+        for w in chunks.windows(2) {
+            assert_eq!(w[0].1, w[1].0, "chunks share their boundary sample");
+        }
+        assert_eq!(chunks[0].0, 0.0);
+        assert_eq!(chunks.last().map(|c| c.1), Some(end));
+        let sum: usize = chunks.iter().map(|c| c.2 - 1).sum();
+        assert_eq!(total, sum + 1);
+        // The streamed partition is about as fine as the whole one (its own step grid).
+        assert!(
+            total <= 2 * whole.samples.len() + 4 * chunks.len(),
+            "{total}"
+        );
     }
 }

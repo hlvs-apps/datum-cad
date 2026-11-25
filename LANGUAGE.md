@@ -2145,7 +2145,11 @@ slack end of its travel — and `datum assembly` (and every write) proves exactl
      holding every turn of it) — or every link against the real part when that envelope is not
      clear. A blocked entry names the part in the way (a crank
      knob turning over the entry with the chain on the drive is a real obstruction: put the
-     entry beyond its reach, or thread from the side). Link-against-link clearance is the circulation's
+     entry beyond its reach, or thread from the side). The entries are checked FIRST: while one
+     is blocked the pull along the path is not run (the summary says it waits for a clear
+     entry). The path's samples (closure solves; a long chain pulled round a whole loop needs
+     tens of thousands) are streamed in chunks, at most 200 000 — past that the rest of the
+     path is INDETERMINATE. Link-against-link clearance is the circulation's
      (`datum simulate --motion`): on the path the threaded links sit as they do there.
      ```datum
      // an enclosed channel (a roof over the top run), threaded from the bottom run

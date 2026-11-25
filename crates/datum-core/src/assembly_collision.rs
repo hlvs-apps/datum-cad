@@ -72,7 +72,8 @@ pub const PREFILTER_MARGIN_MM: f64 = 0.1;
 pub enum PairFilter {
     /// Skip a pair whose conservative bounding boxes are separated by more than
     /// [`PREFILTER_MARGIN_MM`] (the common volume is provably zero, so the verdict is a
-    /// PASS without a boolean). The default; what `datum assembly` runs.
+    /// PASS without a boolean), and a pair whose solids a kernel distance above zero proves
+    /// apart (the same proof, exact). The default; what `datum assembly` runs.
     #[default]
     BoundingBox,
     /// Boolean EVERY pair (the pre-prefilter behaviour) — the reference the prefilter's
@@ -187,7 +188,10 @@ pub fn check_collisions_with(
     filter: PairFilter,
 ) -> CollisionReport {
     // Build the assembly once, capturing each member's placed handle.
-    let placements = match lower_with_placements(design, backend) {
+    let t_lower = std::time::Instant::now();
+    let lowered = lower_with_placements(design, backend);
+    crate::ride_assembly::note("  collision: the geometry", t_lower);
+    let placements = match lowered {
         Ok((_root, placements)) => placements,
         Err(diags) => {
             // The geometry could not be built: report every pair as indeterminate
@@ -252,7 +256,36 @@ pub fn check_collisions_with(
                     continue;
                 }
             }
-            pairs.push(measure_pair(graph, &placements, i, j, seated, backend));
+            let t_pair = std::time::Instant::now();
+            let prove_apart = filter == PairFilter::BoundingBox;
+            pairs.push(measure_pair(
+                graph,
+                &placements,
+                i,
+                j,
+                seated,
+                prove_apart,
+                backend,
+            ));
+            if t_pair.elapsed().as_secs_f64() > 1.0 {
+                let vol = |x: &Option<BBox>| {
+                    x.map(|x| {
+                        (0..3)
+                            .map(|k| (x.max[k] - x.min[k]).max(0.0))
+                            .product::<f64>()
+                    })
+                    .unwrap_or(f64::NAN)
+                };
+                crate::ride_assembly::note(
+                    &format!(
+                        "  collision pair #{i} / #{j} ({:?}, box volumes {:.0} / {:.0} cm³)",
+                        pairs.last().map(|p| p.status),
+                        vol(&boxes[i]) / 1000.0,
+                        vol(&boxes[j]) / 1000.0
+                    ),
+                    t_pair,
+                );
+            }
         }
     }
     let nuts = check_panel_nuts(design, graph, &placements, &boxes, backend);
@@ -447,12 +480,14 @@ impl CoaxialPairs {
 /// Measure and decide one pair `(i, j)`. `seated` is `true` when the two members are
 /// directly coaxially mated (an intended shaft-in-bore seat) so an overlap is the
 /// intended fit, not a collision.
+#[allow(clippy::too_many_arguments)]
 fn measure_pair(
     graph: &AssemblyGraph,
     placements: &crate::geom::Placements,
     i: usize,
     j: usize,
     seated: bool,
+    prove_apart: bool,
     backend: &mut impl GeometryBackend,
 ) -> PairCollision {
     let shape_i = graph.parts[i].shape;
@@ -470,6 +505,25 @@ fn measure_pair(
                 .to_string(),
         };
     };
+    // With `prove_apart` (the prefiltered run), a kernel DISTANCE above zero proves the pair
+    // apart — no common volume at all (the distance is 0 for touching, overlapping or nested
+    // solids) — so the boolean is not needed: the exact counterpart of the box prefilter for
+    // solids whose boxes overlap (a link riding in a big track segment's channel). Same row
+    // as the boolean's `0`. A seated pair always takes the boolean (its verdict is the
+    // seat's); an unmeasurable distance falls back to it.
+    if prove_apart && !seated {
+        if let Ok(d) = backend.distance(hi, hj) {
+            if d.is_finite() && d > APART_EPS {
+                return PairCollision {
+                    a: i,
+                    b: j,
+                    measured: Some(0.0),
+                    status: Status::Pass,
+                    detail: detail_line(Status::Pass, 0.0),
+                };
+            }
+        }
+    }
     match backend.common_volume(hi, hj) {
         Ok(v) => {
             // A coaxially-seated pair's overlap is the intended seat: report PASS
@@ -510,6 +564,9 @@ fn measure_pair(
         },
     }
 }
+
+/// A kernel distance above this (mm) proves two solids apart ([`measure_pair`]).
+const APART_EPS: f64 = 1e-6;
 
 /// Decide a [`Status`] for a measured common volume against the press-fit
 /// allowance, honoring the near-boundary determinism band.

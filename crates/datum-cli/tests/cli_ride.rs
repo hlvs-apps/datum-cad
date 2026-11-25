@@ -423,6 +423,11 @@ fn a_threading_entry_where_the_channel_is_closed_is_e0764() {
         "{stderr}"
     );
     assert!(!stderr.contains("[E0765]"), "{stderr}");
+    // The pull along the path waits for a clear entry (it is not run: no E0765 either way).
+    assert!(
+        stdout.contains("its pull along the path is checked once the entry is clear"),
+        "{stdout}"
+    );
 }
 
 /// `drop_in(direction)`: every link lowered along one declared direction.

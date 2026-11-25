@@ -4567,8 +4567,14 @@ std::size_t OcctCtx::compound(rust::Slice<const std::size_t> parts) {
 double OcctCtx::distance(std::size_t a, std::size_t b) {
   try {
     // BRepExtrema_DistShapeShape computes the minimal distance between two
-    // shapes; Value() is 0 when they touch or overlap.
-    BRepExtrema_DistShapeShape dss(at(a), at(b));
+    // shapes; Value() is 0 when they touch or overlap. Its sub-shape pairs are measured
+    // in PARALLEL: the value is their minimum, the same whatever order the threads take
+    // (a big curved track segment against a link: ~5 s on one thread, ~0.6 s on 24).
+    BRepExtrema_DistShapeShape dss;
+    dss.SetMultiThread(Standard_True);
+    dss.LoadS1(at(a));
+    dss.LoadS2(at(b));
+    dss.Perform();
     if (!dss.IsDone()) {
       throw std::runtime_error("distance computation did not converge");
     }

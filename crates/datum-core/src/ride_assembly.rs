@@ -65,12 +65,12 @@ use crate::ride_motion::{Carrier, ThreadCheck};
 
 /// `DATUM_ASSEMBLY_PROFILE=1`: the chain assembly's phase timings on stderr (never the
 /// report).
-pub(crate) fn profiling() -> bool {
+pub fn profiling() -> bool {
     std::env::var("DATUM_ASSEMBLY_PROFILE").is_ok_and(|v| v == "1")
 }
 
 /// Print one profile line (`label`, seconds since `t0`) when profiling.
-pub(crate) fn note(label: &str, t0: std::time::Instant) {
+pub fn note(label: &str, t0: std::time::Instant) {
     if profiling() {
         eprintln!(
             "[assembly-profile] {label}: {:.3} s",
@@ -366,6 +366,12 @@ fn thread_problems(t: &ThreadCheck, names: &[String]) -> Vec<String> {
         out.push(format!("its threading was not checked: {why}"));
         return out;
     }
+    if t.path_skipped {
+        out.push(
+            "its pull along the path is checked once the entry is clear (an entry is blocked)"
+                .into(),
+        );
+    }
     for (r, p) in &t.pairs {
         match p.status {
             Status::Fail => out.push(format!(
@@ -602,7 +608,8 @@ pub(crate) fn sweep(
     for (mh, mb) in moving {
         let r = retraction(mb, &all, d);
         let samples = crate::insertion::sample_count(r);
-        for (sh, sb) in statics {
+        for (si, (sh, sb)) in statics.iter().enumerate() {
+            let t0 = std::time::Instant::now();
             let s = crate::insertion::sweep_pair(
                 backend,
                 *mh,
@@ -615,6 +622,12 @@ pub(crate) fn sweep(
                 false,
                 crate::assembly_collision::PRESS_FIT_ALLOWANCE,
             );
+            if profiling() && t0.elapsed().as_secs_f64() > 2.0 {
+                eprintln!(
+                    "[assembly-profile]       sweep vs static #{si} ({s:?}): {:.1} s over {r:.0} mm, {samples} samples; boxes {mb:?} / {sb:?}",
+                    t0.elapsed().as_secs_f64()
+                );
+            }
             st = crate::joint::worst(st, s);
             if st == Status::Fail {
                 return st;

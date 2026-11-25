@@ -2011,7 +2011,9 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
         return ExitCode::from(2);
     }
     // The joint proofs run once for every deliverable; each section shows its own rows.
+    let t_phase = std::time::Instant::now();
     let all_joints = joint_report(design, &emit_roots(&result));
+    datum_core::ride_assembly::note("assembly: joint proofs", t_phase);
     let fallback = result
         .part_name()
         .map(str::to_string)
@@ -2157,7 +2159,9 @@ fn assemble_deliverable(
     // (2) No-loose-parts (DOF) check, then the geometric RETENTION proof for every
     // form-fit `nest` (lift out / spin) the DOF tally could not settle by itself.
     let mut loose = loose_parts(design, &graph, &solved);
+    let t_phase = std::time::Instant::now();
     let retention = retention_report(design, &graph, &solved, &loose);
+    datum_core::ride_assembly::note("assembly: retention", t_phase);
     for r in &retention.results {
         let what = match r.claim.kind {
             datum_core::assembly::ClaimKind::Lift => "lift-out",
@@ -2198,7 +2202,9 @@ fn assemble_deliverable(
     }
 
     // (3) Assembly collision in the solved positions.
+    let t_phase = std::time::Instant::now();
     let collision = collision_report(design, &graph);
+    datum_core::ride_assembly::note("assembly: collision", t_phase);
     for p in &collision.pairs {
         println!(
             "{}: parts #{} / #{} — {}",
@@ -2228,7 +2234,9 @@ fn assemble_deliverable(
     // (BUILD 1) Fastener / tool ACCESSIBILITY in the solved positions: per bolted
     // fastener, can a tool reach the head along the fastener axis from outside
     // without hitting another part? REACHABLE / OBSTRUCTED-by-part / indeterminate.
+    let t_phase = std::time::Instant::now();
     let access = accessibility_report(design, &graph, &solved);
+    datum_core::ride_assembly::note("assembly: accessibility", t_phase);
     if access.fasteners.is_empty() {
         println!("accessibility: no bolted fasteners to check");
     } else {
@@ -2257,7 +2265,9 @@ fn assemble_deliverable(
     // blocked parts.
     // (W5) The retained-joint proofs run first: an ALTERED joint (review 9) gets no
     // certified insertion interference below.
+    let t_phase = std::time::Instant::now();
     let order = insertion_order_with(design, &graph, &solved, &uncertified_joints(&joints));
+    datum_core::ride_assembly::note("assembly: insertion order", t_phase);
     // Each jointed deliverable's order folds into its own rows (this graph's is `order`).
     let joint_orders = joint_orders(design, &mut joints, Some((&graph, &order)));
     println!("{}: {}", order.outcome.label(), order.detail);

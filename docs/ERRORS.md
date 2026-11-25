@@ -1642,7 +1642,8 @@ along the declared direction or its `up`) collides: the channel is not open at t
 the head is back at the entry, the tensioner held at its slack end; a link (the head-most of its
 kind — or every link when a wheel is not symmetric under one tooth) or a part it carries comes
 into contact with the structure (the track, a roof, the idler, a wheel turning with the chain)
-somewhere on the way — certified between samples like the motion check's clearance. Message:
+somewhere on the way — certified between samples like the motion check's clearance (run once
+every entry is clear: a blocked entry is `E0764` first). Message:
 `` threaded along the path from the entry (s = 200 mm, tensioner at -6 mm), link 7's b7 runs
 into cover (joint 0 at phase 59.921 mm) … ``.
 **Fix:** give the links room in the channel (lower the links, raise the roof), or thread from
