@@ -1,0 +1,129 @@
+// stand_in_gate.datum — the W7 GATE fixture (T14): the 8-link stand-in chain
+// (examples/stand_in_chain.datum) carrying a realistic chain tension, checked end to end:
+//
+//   datum check examples/stand_in_gate.datum              # joints sized, the loop closes
+//   datum assembly examples/stand_in_gate.datum           # 8 retained snap joints, no collisions
+//   datum simulate --motion examples/stand_in_gate.datum  # a full circulation
+//   datum simulate examples/stand_in_gate.datum           # the link's FEM tension case
+//
+// The chain, the track and the tensioner are the stand-in's; what differs is what FEM asked
+// for. On the stand-in's Ø10 mm joints (tilt 15° → a Ø5.1 mm neck) a ball link under the
+// tension below bends its necks ACROSS the print layers: the junction of neck and bar is a
+// sharp corner (NOT CONVERGED, W0802) and the neck is far too thin (≈ 45 MPa there against
+// PLA's 37.6 MPa across layers). So here: Ø14 mm joints with a 10° tilt (all a flat track
+// needs — the motion check certifies ≤ 0.5°), which gives a Ø8.4 mm neck and SHORTER sockets
+// (20.8 mm instead of 26.5 mm deep with the same 80 N press); a 1.5 mm fillet where each neck
+// meets its bar; deeper bars (the tension runs below the ball link's bar and above the cup
+// link's, so each bar is bent by it); and links printed solid.
+//
+// The chain tension (from the hand crank, hardware/cube-conveyor/README.md): one crank turn
+// moves 120 mm of chain, so the drive sprocket's pitch radius is r = 120 mm / 2π = 19.1 mm.
+// A hand turns a ~40 mm crank arm with ~20 N (a firm turn) to ~50 N (forcing a jam), i.e. a
+// torque of 0.8–2.0 N·m, and the chain's tight side carries T = F · 40 mm / 19.1 mm =
+// 2.09 · F = 42 N … 105 N (the slack side taken as zero: the whole torque is tension). The
+// case below is the firm-turn tension, 42 N, with a safety factor of 2 — the link survives
+// an 84 N pull (≈ 40 N at the handle). Forcing a jam (105 N) is beyond it: see the W7a notes.
+
+struct Seat { d: Length }
+
+/// A cup link: a bar with a snap socket at each end, its joint centres one pitch apart on
+/// its X axis (the rear one at the origin), upright on +Z.
+fn cup_link(j: Joint, pitch: Length, bar_h: Length) -> (Solid, Solid, Solid) {
+    let zc = bar_h + j.receiver_bottom;
+    let rear = move(j.socket, 0mm, 0mm, zc);
+    let front = move(j.socket, pitch, 0mm, zc);
+    let bar = move(box(pitch + 14mm, 12mm, bar_h), -7mm, -6mm, 0mm);
+    return (fuse(fuse(bar, rear), front), rear, front);
+}
+
+/// A ball link: a bar on top, a ball hanging below each end (joint centres at z = 0). Each
+/// neck is carried 1.6 mm past `j.mover_top` (a Ø8.4 mm stub: the builder's neck for Ø14 mm at
+/// 10°, 0.6 × d) into the bar, and meets it in a 1.5 mm fillet — so the fillet stays above
+/// the joint's clear height (`j.mover_top` − 2 × running clearance) and the joint proofs
+/// decide the bar analytically.
+fn ball_link(j: Joint, pitch: Length) -> (Solid, Solid, Solid) {
+    let rear = move(j.ball, 0mm, 0mm, 0mm);
+    let front = move(j.ball, pitch, 0mm, 0mm);
+    let top = j.mover_top + 1.6mm;
+    let stub = cylinder(8.4mm, 2.1mm, datum_z());
+    let necks = fuse(move(stub, 0mm, 0mm, j.mover_top - 0.5mm), move(stub, pitch, 0mm, j.mover_top - 0.5mm));
+    let bar = move(box(pitch + 14mm, 14mm, 8mm), -7mm, -7mm, top);
+    let body = fuse(fuse(fuse(bar, necks), rear), front);
+    // The neck-to-bar edges: a thin ring round each neck at the bar's underside.
+    let at_rear = move(cylinder(12mm, 1mm, datum_z()), 0mm, 0mm, top - 0.5mm);
+    let at_front = move(cylinder(12mm, 1mm, datum_z()), pitch, 0mm, top - 0.5mm);
+    return (fillet_in(fillet_in(body, 1.5mm, at_rear), 1.5mm, at_front), rear, front);
+}
+
+/// The joint-centre line: a stadium (straights `l`, end radius `r`), counter-clockwise from
+/// the bottom of the right-hand end; points 0..8 are the right-hand end (the tensioner's).
+fn track_path(l: Length, r: Length) -> Path {
+    let right = [(l / 2 + r * sin(i * 22.5deg), -r * cos(i * 22.5deg), 0mm) for i in 0..9];
+    let left = [(-l / 2 - r * sin(i * 22.5deg), r * cos(i * 22.5deg), 0mm) for i in 0..9];
+    return closed_point_path(concat(right, left), (0, 0, 1));
+}
+
+/// The base: a plate under the chain (its top `floor`, 4.5 mm below the cup links' bars)
+/// with the left-hand guide post the chain wraps round.
+fn base(l: Length, r: Length, floor: Length) -> Solid {
+    let plate = move(box(l + 2 * r + 50mm, 2 * r + 50mm, 3mm), -l / 2 - r - 25mm, -r - 25mm, floor - 3mm);
+    let post = move(cylinder(14mm, 25mm, datum_z()), -l / 2, 0mm, floor);
+    let body = fuse(plate, post);
+    // The idler's seat: on the plate top at the right-hand end's centre.
+    provide(body.idler_seat, Seat { d: 14mm }, move(box(1mm, 1mm, 1mm), l / 2, 0mm, floor));
+    return body;
+}
+
+/// The idler: the post the chain turns round at the right-hand end; it slides along +X
+/// with the tensioner.
+fn idler() -> Solid {
+    let body = cylinder(14mm, 25mm, datum_z());
+    provide(body.seat, Seat { d: 14mm }, box(1mm, 1mm, 1mm));
+    return body;
+}
+
+fn main() {
+    // Small links are printed solid.
+    process fdm { infill: 1.0 };
+    let l = 29mm;
+    let r = 25mm;
+    let pitch = 26mm;
+    let cup_bar = 6mm;
+    // Ø14 mm snap balls for PLA: tilt ≤ 10°, twist ±80° (the ends twist each joint ~63°),
+    // a 0.5 N hold, and up to 80 N to press a ball into its socket.
+    let j = ball_joint(14mm, 10deg, 80deg, snap, pla, 0.5N, 80N);
+
+    let (a0, a0r, a0f) = cup_link(j, pitch, cup_bar);
+    let (b1, b1r, b1f) = ball_link(j, pitch);
+    let (a2, a2r, a2f) = cup_link(j, pitch, cup_bar);
+    let (b3, b3r, b3f) = ball_link(j, pitch);
+    let (a4, a4r, a4f) = cup_link(j, pitch, cup_bar);
+    let (b5, b5r, b5f) = ball_link(j, pitch);
+    let (a6, a6r, a6f) = cup_link(j, pitch, cup_bar);
+    let (b7, b7r, b7f) = ball_link(j, pitch);
+    joint(a0f, b1r);
+    joint(a2r, b1f);
+    joint(a2f, b3r);
+    joint(a4r, b3f);
+    joint(a4f, b5r);
+    joint(a6r, b5f);
+    joint(a6f, b7r);
+    joint(a0r, b7f);
+
+    // The chain tension through ball link b1: held at its rear ball by the cup link behind
+    // it, pulled at its front ball by the one ahead — the bearing patches (where each
+    // socket's seat presses on the ball) are derived from the joint, never drawn.
+    let tension = joint_tension(b1, b1r, b1f, 42N);
+    obligation(safety_factor(b1, tension) >= 2, fdm);
+
+    let track = base(l, r, -(cup_bar + j.receiver_bottom) - 4.5mm);
+    let post = idler();
+    glue(track.idler_seat, post.seat);
+    let path = track_path(l, r);
+    let slide = tensioner([0, 1, 2, 3, 4, 5, 6, 7, 8], (1, 0, 0), -4mm, 4mm, post);
+    ride(track, path, [a0, b1, a2, b3, a4, b5, a6, b7], 0mm, slide);
+
+    let chain = assembly(track, post, a0, b1, a2, b3, a4, b5, a6, b7);
+    chain.material = pla;
+    emit chain;
+}

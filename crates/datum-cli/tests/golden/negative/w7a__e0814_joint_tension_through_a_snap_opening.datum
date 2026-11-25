@@ -1,0 +1,11 @@
+fn main() {
+    process fdm;
+    let j = ball_joint(14mm, 10deg, 80deg, snap, pla, 0.5N, 80N);
+    let zc = 6mm + j.receiver_bottom;
+    let low = move(j.socket, 0mm, 0mm, zc);
+    let high = move(j.socket, 0mm, 0mm, zc + 2 * j.receiver_bottom + 20mm);
+    let column = fuse(fuse(move(box(10mm, 10mm, 90mm), -5mm, -5mm, 0mm), low), high);
+    column.material = pla;
+    let up = joint_tension(column, low, high, 40N);
+    emit column;
+}

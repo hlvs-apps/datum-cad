@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w7a__e0813_joint_tension_on_the_part_not_its_feature.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1807 bytes, sha256 fd9954c18fede183a9f54517e3dbc657082a4d3b190ee75a1aaa992c21ae9c4a
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0813] Error: `link` is not a joint feature: pass the PLACED feature of a `ball_joint` / `hinge_joint` (e.g. `let rear = move(j.socket, …);`, fused into the part), not the part or another solid
+   ╭─[ crates/datum-cli/tests/golden/negative/w7a__e0813_joint_tension_on_the_part_not_its_feature.datum:9:36 ]
+   │
+ 9 │     let pull = joint_tension(link, link, front, 40N);
+   │                                    ──┬─  
+   │                                      ╰─── `link` is not a joint feature: pass the PLACED feature of a `ball_joint` / `hinge_joint` (e.g. `let rear = move(j.socket, …);`, fused into the part), not the part or another solid
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w7a__e0813_joint_tension_on_the_part_not_its_feature.datum` rejected with 1 error
+----- end -----

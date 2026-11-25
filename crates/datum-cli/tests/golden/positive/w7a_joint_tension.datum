@@ -1,0 +1,11 @@
+fn main() {
+    process fdm { infill: 1.0 };
+    let j = ball_joint(14mm, 10deg, 80deg, snap, pla, 0.5N, 80N);
+    let rear = move(j.ball, 0mm, 0mm, 0mm);
+    let front = move(j.ball, 26mm, 0mm, 0mm);
+    let link = fuse(fuse(move(box(40mm, 14mm, 8mm), -7mm, -7mm, j.mover_top), rear), front);
+    link.material = pla;
+    let tension = joint_tension(link, rear, front, 42N, 1.5mm);
+    obligation(safety_factor(link, tension) >= 2, fdm);
+    emit link;
+}
