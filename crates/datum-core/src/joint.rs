@@ -4437,8 +4437,9 @@ pub fn reach_from(o: [f64; 3], b: &crate::geom::BBox) -> f64 {
 ///  - FREE BODIES: the mover minus its joint feature against the whole receiver, and
 ///    the mover's feature against the receiver minus its feature (the feature pair is
 ///    the analytic proof's) — certified over the WHOLE operating set by
-///    [`certify_min`] on the kernel distance (a point at radius `r` from the joint centre
-///    moves at most `r·ρ`). A sampled overlap is `E0734` naming the pose.
+///    [`certify_min`] on the kernel SEPARATION (a point at radius `r` from the joint centre
+///    moves at most `r·ρ`; 0 also for a body wholly inside the other, so a positive value
+///    is never a nested body read as apart). A sampled overlap is `E0734` naming the pose.
 ///
 /// With the dependency-free stub every measurement is an error → INDETERMINATE.
 ///
@@ -5912,7 +5913,8 @@ fn cross_check(
 /// twist about its own axis keeps a half-space), inside the union of the half-spaces
 /// `{x·n ≥ h}` (`n` in the cone) intersected with the ball of radius `b` — built here as a
 /// solid of revolution (chords inside the spherical cap so it over-covers). The fixed
-/// part keeping a positive distance from it proves the piece free.
+/// part keeping a positive SEPARATION from it proves the piece free (never the boundary
+/// distance: a fixed piece wholly INSIDE the envelope touches none of its faces).
 fn halfspace_clear(
     backend: &mut impl crate::geom::GeometryBackend,
     spec: &JointSpec,
@@ -5966,7 +5968,7 @@ fn halfspace_clear(
         let ball = backend.sphere(2.0 * reach).ok()?;
         let clipped = backend.intersect(solid, ball).ok()?;
         let world = apply_transform(backend, clipped, w).ok()?;
-        let d = backend.distance(world, fixed).ok()?;
+        let d = backend.separation(world, fixed).ok()?;
         Some(d > KERNEL_CONTACT_MM)
     })()
     .unwrap_or(false);
@@ -6015,7 +6017,8 @@ pub const TIGHT_BOX_INFLATE_MM: f64 = 0.01;
 /// radius `σ` spans at latitude `ε`; full azimuth near the pole) — built here as the
 /// exact spherical shell intersected with the elevation × azimuth wedge (exact spheres
 /// keep the distance query cheap: a polygonal meridian made it ~10× slower). The fixed part
-/// keeping a positive distance from it proves the piece free for EVERY pose at once.
+/// keeping a positive SEPARATION from it (not the boundary distance, which reads a fixed
+/// piece wholly inside the envelope as apart) proves the piece free for EVERY pose at once.
 fn swept_box_clear(
     backend: &mut impl crate::geom::GeometryBackend,
     spec: &JointSpec,
@@ -6151,7 +6154,7 @@ fn swept_box_clear(
         let solid = backend.intersect(shell, wedge).ok()?;
         let world = apply_transform(backend, solid, &twist_frame).ok()?;
         let t_d = std::time::Instant::now();
-        let d = backend.distance(world, fixed).ok()?;
+        let d = backend.separation(world, fixed).ok()?;
         if std::env::var("DATUM_JOINT_PROFILE").is_ok_and(|v| v == "1") {
             eprintln!(
                 "[joint-profile] swept box: r [{near:.2}, {far:.2}] el [{:.1}, {:.1}] span {:.1} -> d {d:.3} in {:.3}s",
@@ -6339,6 +6342,52 @@ fn halve_piece(
     Some(out)
 }
 
+/// Clear `piece` (at split `depth`) against `fixed` over the WHOLE operating set by its
+/// swept envelopes ([`halfspace_clear`], [`swept_box_clear`]), halving it across its longest
+/// extent (in `frame`) up to [`ENVELOPE_SPLIT_DEPTH`] times — smaller pieces have tighter
+/// envelopes. Returns how many pieces the envelopes cleared and the ones they could not
+/// (for the certified poses; a failed split keeps the whole piece — never a gap).
+#[allow(clippy::too_many_arguments)]
+fn envelope_clear(
+    backend: &mut impl crate::geom::GeometryBackend,
+    spec: &JointSpec,
+    w: &Transform,
+    frame: &Transform,
+    piece: Piece,
+    depth: usize,
+    fixed: crate::geom::Handle,
+    what: &'static str,
+) -> (usize, Vec<Pending>) {
+    let mut cleared = 0usize;
+    let mut left = Vec::new();
+    let mut queue = vec![(piece, depth)];
+    while let Some((piece, depth)) = queue.pop() {
+        if halfspace_clear(backend, spec, w, piece, fixed)
+            || swept_box_clear(backend, spec, w, piece, fixed)
+        {
+            cleared += 1;
+        } else if depth < ENVELOPE_SPLIT_DEPTH {
+            match halve_piece(backend, frame, piece) {
+                Some(parts) => {
+                    for p in parts.into_iter().rev() {
+                        queue.push((p, depth + 1));
+                    }
+                }
+                None => left.push(Pending::piece(piece, fixed, what)),
+            }
+        } else {
+            if std::env::var("DATUM_JOINT_PROFILE").is_ok_and(|v| v == "1") {
+                eprintln!(
+                    "[joint-profile] pending piece of {what} r [{:.2}, {:.2}]",
+                    piece.r_lo, piece.r_hi
+                );
+            }
+            left.push(Pending::piece(piece, fixed, what));
+        }
+    }
+    (cleared, left)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn free_bodies(
     backend: &mut impl crate::geom::GeometryBackend,
@@ -6400,30 +6449,18 @@ fn free_bodies(
         queue.reverse();
         while let Some((piece, depth, fixed)) = queue.pop() {
             let Some(fixed) = fixed else { continue };
-            if halfspace_clear(backend, spec, w, piece, fixed)
-                || swept_box_clear(backend, spec, w, piece, fixed)
-            {
-                enveloped += 1;
-            } else if depth < ENVELOPE_SPLIT_DEPTH {
-                // Halve the piece across its longest extent (in the twist frame) and
-                // retry: smaller pieces have tighter swept envelopes.
-                match halve_piece(backend, &frame, piece) {
-                    Some(parts) => {
-                        for p in parts.into_iter().rev() {
-                            queue.push((p, depth + 1, Some(fixed)));
-                        }
-                    }
-                    None => pending.push(Pending::body(piece, fixed)),
-                }
-            } else {
-                if std::env::var("DATUM_JOINT_PROFILE").is_ok_and(|v| v == "1") {
-                    eprintln!(
-                        "[joint-profile] pending mover piece r [{:.2}, {:.2}]",
-                        piece.r_lo, piece.r_hi
-                    );
-                }
-                pending.push(Pending::body(piece, fixed));
-            }
+            let (n, left) = envelope_clear(
+                backend,
+                spec,
+                w,
+                &frame,
+                piece,
+                depth,
+                fixed,
+                "the moving part's body",
+            );
+            enveloped += n;
+            pending.extend(left);
         }
     }
     profile("  envelopes", t_rest);
@@ -6447,7 +6484,7 @@ fn free_bodies(
             && (|| -> Option<bool> {
                 let ball = backend.sphere(2.0 * fm_reach).ok()?;
                 let ball = backend.translate(ball, o[0], o[1], o[2]).ok()?;
-                Some(backend.distance(ball, sr).ok()? > KERNEL_CONTACT_MM)
+                Some(backend.separation(ball, sr).ok()? > KERNEL_CONTACT_MM)
             })()
             .unwrap_or(false);
         // A ball feature never dips below `z = −R` of the joint frame at any tilt (the
@@ -6465,7 +6502,7 @@ fn free_bodies(
             && !below
             && fm_reach.is_finite()
             && feature_swept_region(backend, spec, w, f_m, fm_reach)
-                .and_then(|region| backend.distance(region, sr).ok())
+                .and_then(|region| backend.separation(region, sr).ok())
                 .is_some_and(|d| d > KERNEL_CONTACT_MM);
         if reach_clear || below || swept_clear {
             enveloped += 1;
@@ -6475,13 +6512,33 @@ fn free_bodies(
                 let bb = local.and_then(|l| backend.measure_bbox_tight(l).ok());
                 eprintln!("[joint-profile] pending receiver side (feature reach {fm_reach:.2}) rest-local {bb:?}");
             }
-            pending.push(Pending {
-                moving: f_m,
-                fixed: sr,
-                reach: fm_reach,
-                r_lo: 0.0,
-                what: "the moving part's joint feature",
-            });
+            // The receiver's rest lies (partly) INSIDE the feature's coarse swept region
+            // (a collar's bridge root beside the collar, within the feature's reach):
+            // that region is not the feature's path. The FINER sound check, as for the
+            // body: the feature in pieces (its ball — its own sphere at every pose — apart
+            // from its neck), each through its own swept envelopes; only what they cannot
+            // clear goes to the certified poses, each piece with its own reach.
+            let frame = twist_frame(spec, w);
+            let r1 = (spec.dims.d / 2.0).max(1.0) + 0.01;
+            let mut queue: Vec<(Piece, usize)> = body_pieces(backend, f_m, &frame, r1)
+                .into_iter()
+                .map(|p| (p, 0))
+                .collect();
+            queue.reverse();
+            while let Some((piece, depth)) = queue.pop() {
+                let (n, left) = envelope_clear(
+                    backend,
+                    spec,
+                    w,
+                    &frame,
+                    piece,
+                    depth,
+                    sr,
+                    "the moving part's joint feature",
+                );
+                enveloped += n;
+                pending.extend(left);
+            }
         }
     }
     profile("  receiver side", t_r);
@@ -6499,8 +6556,11 @@ fn free_bodies(
             },
         );
     }
-    // Stage 2 — Lipschitz-certified kernel distances over the operating set for the
-    // pieces no envelope cleared: each piece with its own reach as Lipschitz constant.
+    // Stage 2 — Lipschitz-certified kernel separations over the operating set for the
+    // pieces no envelope cleared: each piece with its own reach as Lipschitz constant. (The
+    // boundary distance is Lipschitz too, and a nested pair can only come apart through a
+    // contact — but the sample itself must not be a nested pair read as apart: the
+    // separation is 0 there, so the overlap is measured.)
     let (lo, hi, radius): ([f64; 3], [f64; 3], PoseRadius) = match spec.range {
         JointRange::Ball { tilt, twist } => {
             let tw = twist.min(std::f64::consts::PI);
@@ -6599,7 +6659,9 @@ fn free_bodies(
                     let v = (|| -> Result<f64, String> {
                         let posed =
                             turn_in_joint(backend, pd.moving, w, &r).map_err(|e| e.to_string())?;
-                        let d = backend.distance(posed, fixed).map_err(|e| e.to_string())?;
+                        let d = backend
+                            .separation(posed, fixed)
+                            .map_err(|e| e.to_string())?;
                         if d < KERNEL_CONTACT_MM {
                             let v = backend
                                 .common_volume(posed, fixed)
@@ -6785,13 +6847,13 @@ struct Pending {
 }
 
 impl Pending {
-    fn body(piece: Piece, fixed: crate::geom::Handle) -> Pending {
+    fn piece(piece: Piece, fixed: crate::geom::Handle, what: &'static str) -> Pending {
         Pending {
             moving: piece.h,
             fixed,
             reach: piece.r_hi,
             r_lo: piece.r_lo,
-            what: "the moving part's body",
+            what,
         }
     }
 }

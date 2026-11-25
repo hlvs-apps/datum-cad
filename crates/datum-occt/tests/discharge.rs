@@ -214,3 +214,33 @@ fn volume_mass_and_weight_are_measured_on_the_exact_kernel_volume() {
     let m: Vec<Option<f64>> = again.results.iter().map(|x| x.measured).collect();
     assert_eq!(m, r.iter().map(|x| x.measured).collect::<Vec<_>>());
 }
+
+/// A body wholly INSIDE another has NO clearance: the `clearance` obligation measures the
+/// kernel SEPARATION (0 for nested solids), never the boundary gap (here 4 mm — a pin
+/// buried in a block's material would otherwise PASS `clearance >= 1mm`). The control,
+/// the same pin 2 mm above the block, measures its 2 mm.
+#[test]
+fn a_pin_buried_in_a_block_has_no_clearance() {
+    let src = |z: &str| {
+        format!(
+            "fn main() {{
+                process fdm;
+                let block = cut(box(40mm, 40mm, 20mm), move(cylinder(6mm, 30mm, datum_z()), 30mm, 30mm, -5mm));
+                block.material = pla;
+                let pin = move(cylinder(4mm, 8mm, datum_z()), 10mm, 10mm, {z});
+                pin.material = pla;
+                obligation(clearance(block, pin) >= 1mm, fdm);
+                emit assembly(block, pin);
+            }}"
+        )
+    };
+    let report = discharge(&design_of_src(&src("6mm")), &mut OcctBackend::new());
+    let r = &report.results[0];
+    assert_eq!(r.status, Status::Fail, "{}", r.detail);
+    assert_eq!(r.measured, Some(0.0), "{}", r.detail);
+    let report = discharge(&design_of_src(&src("22mm")), &mut OcctBackend::new());
+    let r = &report.results[0];
+    assert_eq!(r.status, Status::Pass, "{}", r.detail);
+    let m = r.measured.expect("measured");
+    assert!((m - 2.0).abs() < 1e-6, "2 mm above the block: {m}");
+}

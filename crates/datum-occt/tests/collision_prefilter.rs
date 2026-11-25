@@ -285,3 +285,49 @@ fn prefilter_matches_exhaustive_on_a_larger_synthetic_stack() {
         report.pairs
     );
 }
+
+/// A pin wholly INSIDE a block's material (touching nothing): the two boundaries are 4 mm
+/// apart, so the kernel's boundary DISTANCE is positive — yet the parts share the pin's
+/// whole volume. The prefiltered run's "proven apart" shortcut takes the SEPARATION (0 for
+/// nested solids), never the distance: the pair collides in both runs. The block is a
+/// boolean result (a compound), where OCCT's own inner-solution test does not apply.
+#[test]
+fn a_pin_wholly_inside_a_block_collides_though_the_boundaries_are_apart() {
+    let src = "fn main() {
+        process fdm;
+        let block = cut(box(40mm, 40mm, 20mm), move(cylinder(6mm, 30mm, datum_z()), 30mm, 30mm, -5mm));
+        block.material = pla;
+        let pin = move(cylinder(4mm, 8mm, datum_z()), 10mm, 10mm, 6mm);
+        pin.material = pla;
+        emit assembly(block, pin);
+    }";
+    let result = compile(src);
+    assert!(result.accepted(), "{:?}", result.diagnostics);
+    let design = result.design.expect("ir");
+    let graph = build_graph(&design);
+    assert_eq!(graph.parts.len(), 2);
+    // The boundaries really are apart: the boundary distance alone would read "clear".
+    let mut b = OcctBackend::new();
+    let (_, placements) =
+        datum_core::geom::lower_with_placements(&design, &mut b).expect("lowered");
+    let h = |i: usize| {
+        datum_core::geom::placement_of(&placements, graph.parts[i].shape).expect("placed")
+    };
+    let (block, pin) = (h(0), h(1));
+    use datum_core::geom::GeometryBackend;
+    let d = b.distance(block, pin).expect("distance");
+    assert!(d > 1.0, "the boundaries are apart: {d}");
+    assert_eq!(b.separation(block, pin).expect("separation"), 0.0);
+    let want = std::f64::consts::PI * 4.0 * 8.0;
+    for filter in [PairFilter::BoundingBox, PairFilter::Exhaustive] {
+        let report = check_collisions_with(&design, &graph, &mut OcctBackend::new(), filter);
+        assert_eq!(report.pairs.len(), 1);
+        let p = &report.pairs[0];
+        assert_eq!(p.status, Status::Fail, "{filter:?}: {p:?}");
+        let v = p.measured.expect("a measured common volume");
+        assert!(
+            (v - want).abs() < 1e-3 * want,
+            "{filter:?}: the pin's volume, got {v}"
+        );
+    }
+}

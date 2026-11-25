@@ -773,7 +773,9 @@ fn measure(
     backend: &mut impl GeometryBackend,
 ) -> Result<f64, String> {
     let result = match metric {
-        Metric::Clearance => backend.distance(a, b),
+        // The SEPARATION, not the boundary distance: a body wholly inside the other has
+        // no clearance (the boundary gap would read positive and pass the obligation).
+        Metric::Clearance => backend.separation(a, b),
         Metric::Interference => backend.common_volume(a, b),
         // FEM metrics never reach here: `discharge_with` routes them to the load-case
         // run. Defensive, never a number.

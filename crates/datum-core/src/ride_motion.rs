@@ -28,7 +28,8 @@
 //!    variation) — is a sum. Each pair is then certified greedily, `(c_i + c_j − D_ij) / 2 > 0`
 //!    (the Lipschitz split), with `c` a distance LOWER bound: the bodies' boxes' gap —
 //!    axis-aligned, and oriented in each part's own frame (a separating-axis gap) — while it
-//!    is at least [`CHEAP_ACCEPT`], else the kernel distance (queried on the shared geometry
+//!    is at least [`CHEAP_ACCEPT`], else the kernel SEPARATION (0 also for a body wholly
+//!    inside the other — the boundary gap alone reads it as apart; queried on the shared geometry
 //!    under a location, the relative pose only — never a copy). A sampled contact or overlap is `E0759`; a pair that cannot
 //!    be certified at the partition's resolution is INDETERMINATE (`W0750`).
 //!
@@ -1256,9 +1257,11 @@ impl<B: GeometryBackend> ClearCtx<'_, '_, B> {
             (Some(x), Some(y)) => {
                 self.kernel_calls += 1;
                 let t1 = Instant::now();
+                // The SEPARATION (0 also for a body wholly inside the other), never the
+                // boundary gap: a positive value certifies the pair apart.
                 let d = self
                     .backend
-                    .distance(x, y)
+                    .separation(x, y)
                     .ok()
                     .filter(|v| v.is_finite())
                     .map(|d| d.max(gap));
