@@ -1707,7 +1707,8 @@ translations and leaves the rotations INTENTIONALLY free; a `Hinge` leaves only 
 a calibration coupon): every joint is proven inside the deliverable that holds both of its
 parts — against that deliverable's own connector solve and geometry, exactly as if it were
 emitted alone — at `check`, before every write, in `verify` and in `assembly`'s proof table.
-A joint whose two parts are emitted as two SEPARATE deliverables joins nothing (`E0723`).
+A joint whose two parts are emitted as two SEPARATE deliverables joins nothing (`E0723`). The
+located-frame checks (`E0364` / `E0365`) run in every deliverable too.
 (`datum assembly`'s positions, collisions and insertion order are those of the deliverable
 built last; its joint table covers every deliverable.)
 

@@ -6880,4 +6880,43 @@ mod tests {
         );
         assert_eq!(a.strain, b.strain);
     }
+
+    #[test]
+    fn a_second_emit_still_checks_an_earlier_deliverables_located_frames() {
+        // B4 (same root cause): `check`'s located-frame consistency (E0365 — a bolt
+        // pattern whose second hole is 0.5mm off) ran over the LAST deliverable only.
+        let src = |extra: &str| {
+            format!(
+                "struct Hole {{ d: Length }}
+                fn main() {{ emit plates(); {extra} }}
+                fn plates() -> Part {{
+                    let axis: Axis = datum_z();
+                    let base = box(60.0mm, 30.0mm, 6.0mm);
+                    let h1 = move(cylinder(3.0mm, 1.0mm, axis), 10.0mm, 15.0mm, 6.0mm);
+                    let h2 = move(cylinder(3.0mm, 1.0mm, axis), 50.0mm, 15.0mm, 6.0mm);
+                    provide(base.h1, Hole {{ d: 3.0mm }}, h1);
+                    provide(base.h2, Hole {{ d: 3.0mm }}, h2);
+                    let lid = box(60.0mm, 30.0mm, 2.0mm);
+                    let k1 = move(cylinder(3.0mm, 1.0mm, axis), 10.0mm, 15.0mm, 0.0mm);
+                    let k2 = move(cylinder(3.0mm, 1.0mm, axis), 49.5mm, 15.0mm, 0.0mm);
+                    provide(lid.h1, Hole {{ d: 3.0mm }}, k1);
+                    provide(lid.h2, Hole {{ d: 3.0mm }}, k2);
+                    bolt(base.h1, lid.h1, cap_screw(M3, 10));
+                    bolt(base.h2, lid.h2, cap_screw(M3, 10));
+                    return assembly(base, lid);
+                }}"
+            )
+        };
+        let e0365 = |r: &crate::pipeline::CompileResult| {
+            r.diagnostics
+                .iter()
+                .filter(|d| d.code.as_deref() == Some("E0365"))
+                .count()
+        };
+        let alone = compile(&src(""));
+        assert_eq!(e0365(&alone), 1, "{:?}", alone.diagnostics);
+        let two = compile(&src("emit box(1mm, 1mm, 1mm);"));
+        assert_eq!(e0365(&two), 1, "{:?}", two.diagnostics);
+        assert!(!two.accepted());
+    }
 }

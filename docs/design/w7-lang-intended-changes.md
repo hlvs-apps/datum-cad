@@ -56,7 +56,8 @@ while unset / the default `+Z`, so every existing dump is byte-identical.
 - `crates/datum-core/src/joint.rs` unit tests — B4: the repro proves the same analytic verdict
   and solved placements as the single-emit design (the other deliverable emitted after, or
   before and after); a design scoped to an earlier deliverable has it as its root and graph;
-  features in two separate deliverables stay `E0723`.
+  features in two separate deliverables stay `E0723`; a bolt pattern 0.5 mm off in the first of
+  two deliverables is still `E0365` (the located-frame check ran over the last one only).
 - `crates/datum-cli/tests/cli_joints.rs` — B4 with OCCT: `check` / `verify` / `assembly` /
   `export` exit 0 on the repro; the `verify` proof table is the single-emit design's line for
   line; every part (`plate`, `k`, `cylinder`) is exported.

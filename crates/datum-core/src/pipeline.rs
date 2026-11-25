@@ -219,6 +219,24 @@ fn run_semantic_phases(
             &graph,
             &solved,
         ));
+        // B4: with several `emit`s, an EARLIER deliverable's located connectors are
+        // checked in its own graph too (the root graph above is the last one's); a
+        // diagnostic two deliverables share is reported once.
+        let roots: Vec<crate::ir::ShapeId> =
+            result.emits.iter().filter_map(|e| e.shape).collect();
+        let mut checked = vec![graph];
+        for g in crate::joint::deliverable_graphs(&eval.design, &roots) {
+            if checked.contains(&g) {
+                continue;
+            }
+            let solved = crate::assembly::solve(&eval.design, &g);
+            for d in crate::assembly::frame_diagnostics(&eval.design, &g, &solved) {
+                if !result.diagnostics.contains(&d) {
+                    result.diagnostics.push(d);
+                }
+            }
+            checked.push(g);
+        }
         // Retained joints (W5): the ANALYTIC proofs (assembleable / retained / free,
         // worst-case tolerances, Lipschitz-certified) are geometry-free, so `check`
         // rejects a joint that can fall apart (E0725–E0733) and warns about a keyed
@@ -227,8 +245,6 @@ fn run_semantic_phases(
         // second `emit` made the inferred root — the last unconsumed shape — the only
         // graph, and every joint of an earlier deliverable read unjoined).
         if !eval.design.joints.is_empty() {
-            let roots: Vec<crate::ir::ShapeId> =
-                result.emits.iter().filter_map(|e| e.shape).collect();
             let graphs = crate::joint::deliverable_graphs(&eval.design, &roots);
             result
                 .diagnostics
