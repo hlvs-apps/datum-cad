@@ -10984,7 +10984,7 @@ mod tests {
                 let b = move(box(10mm, 10mm, 10mm), 20mm, 0mm, 0mm); b.material = pla;
                 let chain = assembly(a, b);
                 obligation(clearance(a, b) >= gap(2), fdm);
-                obligation(interference(a, b) <= 0 * gap(1) * gap(1) * gap(1), fdm);
+                obligation(interference(a, b) <= 0 * two(), fdm);
                 obligation(2 * weight(chain) <= hold(), fdm);
                 obligation(hold() / two() >= weight(chain), fdm);
                 obligation(two() * standard_gravity() * mass(chain) <= hold(), fdm);
