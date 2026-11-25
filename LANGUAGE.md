@@ -337,6 +337,9 @@ absolute path, a `../..` that climbs out, or a symlink pointing outside — is r
 **Modules are directories.** All `.datum` files in one directory share a scope (sibling files
 see each other's top-level items with no import — the Go package model). The **entry module**
 is the one containing `fn main`. The CLI accepts a single `.datum` file or a directory.
+A local binding (`let`, a parameter, a loop or comprehension variable) shadows a top-level item
+of the same name inside its block — identically whether the module is the entry or imported; a
+call `ring(2mm)` always names the function.
 
 **A single file is a module too.** `import "common.datum";` loads just that file (alias
 `common`) — the way **several single-file deliverables share helpers**: in a folder of scripts
@@ -1382,7 +1385,8 @@ like `clearance`, they are MEASURED on the built geometry: write them in an obli
 `build` / `verify` / `export` discharge against the exact kernel volume of every leaf member of
 the part (lowered on its own; structurally identical members are measured once). The predicate
 is ONE metric call — optionally scaled by a constant (`2 * weight(chain)`,
-`2 * standard_gravity() * mass(chain)`, `volume(a) / 2`) — compared with a constant:
+`2 * standard_gravity() * mass(chain)`, `volume(a) / 2`) — compared with a constant (any
+expression that evaluates to a number, e.g. `core::chain_hold()`):
 
 ```datum
 let hold = 26N;                                     // the joint's required hold
@@ -1469,7 +1473,7 @@ Reserved callee names, parsed as ordinary calls; **positional args only**; all r
 |---|---|---|---|
 | `require(pred)` | 1 | `Bool` | build-time precondition (recorded as a requirement) |
 | `ensure(pred)` | 1 | `Bool` | build-time invariant; `==` uses tolerance-band equality (relative `1e-6`, `1e-6` absolute floor except for `Mass`/`Density`) |
-| `obligation(pred, process)` | 2 | `Bool`, process ident | a **post-build measured** predicate, checked under `process` |
+| `obligation(pred, process)` | 2 | `Bool`, process ident | a **post-build measured** predicate, checked under `process`: ONE measurement call (`clearance`, `interference`, `volume` / `mass` / `weight` — optionally scaled by constants —, `safety_factor`, `max_deflection`) compared, on either side, with ANY expression that evaluates to a number — a literal, a bound name, arithmetic, a call of a function or a module-qualified call (`<= core::chain_hold()`), evaluated exactly as if it were bound first |
 | `provide(face, signature [, locator])` | 2 or 3 | `Face`, `Struct(_)`, optional `Solid` | registers an interface on a face (one per face; duplicate → `E0332`); the optional `locator` makes it a **located** interface (its mate frame = the locator's construction frame, `E0356` if underivable) |
 | `connect(a, b [, center_distance])` | 2 or 3 | `Face`, `Face`, optional `Length` | joins two **provided** interfaces; 3rd arg overrides the nominal gear-mesh center distance |
 | `bolt(a, b, fastener)` | 3 | `Face`, `Face`, `StandardPart` | joins two **provided** interfaces through a purchased fastener |
@@ -1767,8 +1771,7 @@ parts — against that deliverable's own connector solve and geometry, exactly a
 emitted alone — at `check`, before every write, in `verify` and in `assembly`'s proof table.
 A joint whose two parts are emitted as two SEPARATE deliverables joins nothing (`E0723`). The
 located-frame checks (`E0364` / `E0365`) run in every deliverable too.
-(`datum assembly`'s positions, collisions and insertion order are those of the deliverable
-built last; its joint table covers every deliverable.)
+(`datum assembly` analyses each emitted assembly on its own — §14.)
 
 ```datum
 fn main() {
@@ -2451,7 +2454,9 @@ Subcommands (each accepts a `.datum` file or a module directory):
   and LAST a `timings` block — the only non-deterministic lines (wall clock; whether the result
   came from the cache). Exit `1` on a defective case / failed FEM obligation, `3` when something
   could not be measured, else `0`.
-- `datum assembly FILE [-o out.step]` — solve the assembly: instructions, no-loose-parts (DOF +
+- `datum assembly FILE [-o out.step]` — solve the EMITTED assembly (with several `emit`s: each
+  emitted assembly in turn, under an `== assembly <name> ==` header; never a shape that is
+  built but not emitted; `-o` with several is a usage error, exit `2`): instructions, no-loose-parts (DOF +
   the `nest` retention proof), collision, fastener access, insertion order. With `-o` it also writes
   ONE **assembled STEP** (`.step`/`.stp`, else `E0501`, exit 2): every member at its solved pose as a
   separate named, coloured solid (product names from the `assembly(a, b, …)` bindings, nested as
@@ -2461,7 +2466,7 @@ Subcommands (each accepts a `.datum` file or a module directory):
   checks. Refusals: `E0503` an unplaced member, `E0504` an unplaceable fastener, `E0502` a writer
   failure.
 - `datum draw FILE -o out.{svg|pdf|png}` — compile a part (the same path as `build`), select the
-  single emitted deliverable, and write a **deterministic 2D engineering drawing** (M11). The
+  single emitted deliverable (an assembly drawn as BUILT: every member at its solved pose), and write a **deterministic 2D engineering drawing** (M11). The
   emitted solid is HLR-projected from the OCCT B-rep into the **four** standard views —
   **front, top, right, iso** — and laid out in a fixed 2×2 grid on a 297×210 (A4) sheet, with
   view labels and a **title block** (part name, measured overall W×D×H mm, scale, units, the

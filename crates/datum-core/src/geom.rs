@@ -4257,6 +4257,7 @@ fn lower_root(
     root: ShapeId,
 ) -> Result<Lowered, Vec<Diagnostic>> {
     let mut lowerer = Lowerer::new(design, backend);
+    lowerer.root = Some(root);
     match lowerer.lower_shape(root) {
         Ok(Some(h)) => {
             // The root itself is a placed member (covers a single-part design,
@@ -4449,6 +4450,11 @@ struct Lowerer<'a, B: GeometryBackend> {
     /// P2: this lowering's structural memo plan ([`memo`]) — `None` when the backend
     /// does not memoize (or its memo is switched off), and then every shape is built.
     memo: Option<memo::MemoPlan>,
+    /// The deliverable this lowering builds ([`lower_root`]'s `root`): its assembly is
+    /// PLACED by its own connector graph ([`Self::assembly_graph`]) — an emitted
+    /// deliverable that is not the design's last-built shape is still solved, never
+    /// drawn / exported with its members unplaced (W7 bug 3).
+    root: Option<ShapeId>,
 }
 
 impl<'a, B: GeometryBackend> Lowerer<'a, B> {
@@ -4467,6 +4473,7 @@ impl<'a, B: GeometryBackend> Lowerer<'a, B> {
             placements: Vec::new(),
             warnings: Vec::new(),
             memo,
+            root: None,
         }
     }
 }
@@ -7011,7 +7018,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
 
         // Build + solve the assembly graph ONCE. The graph's members are the union
         // inputs in order, so member index == position in `shape.inputs`.
-        let graph = crate::assembly::build_graph(self.design);
+        let graph = self.assembly_graph();
         // A gear train the closed-form solver cannot place (3+ meshing gears — the
         // IR carries no mesh bearing angle) is REJECTED here rather than built with
         // wrong, collinearly-stacked geometry. A single gear pair is never flagged.
@@ -7551,6 +7558,19 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     /// The solved transform for the union member built from `input`, by matching
     /// it to its sub-part in the assembly graph. `None` if the member has no
     /// sub-part / no solved position.
+    /// The connector graph that places this lowering's assembly members: that of the
+    /// deliverable being lowered ([`crate::assembly::build_graph_for`]) when it is not
+    /// the design's inferred root (an emitted deliverable built before another shape),
+    /// else [`crate::assembly::build_graph`] (the same graph, unchanged).
+    fn assembly_graph(&self) -> crate::assembly::AssemblyGraph {
+        match self.root {
+            Some(r) if Some(r) != crate::history::assembly_root(self.design) => {
+                crate::assembly::build_graph_for(self.design, r)
+            }
+            _ => crate::assembly::build_graph(self.design),
+        }
+    }
+
     fn member_transform(
         &self,
         graph: &crate::assembly::AssemblyGraph,

@@ -4300,7 +4300,7 @@ impl<'a> Evaluator<'a> {
             return Err(Abort);
         }
         let description = describe_expr(exprs[0]);
-        let predicate = self.normalize_obligation_predicate(exprs[0], scope);
+        let predicate = self.normalize_obligation_predicate(exprs[0], scope)?;
         self.check_fem_obligation(exprs[0], predicate.as_ref())?;
         let target_v = self.eval_expr(exprs[1], scope)?;
         let target = match target_v {
@@ -4327,12 +4327,12 @@ impl<'a> Evaluator<'a> {
     }
 
     fn normalize_obligation_predicate(
-        &self,
+        &mut self,
         pred: &Expr,
-        scope: &Scope,
-    ) -> Option<ObligationPredicate> {
+        scope: &mut Scope,
+    ) -> EvalOut<Option<ObligationPredicate>> {
         let Expr::Binary { op, lhs, rhs, span } = pred else {
-            return None;
+            return Ok(None);
         };
         let cmp = match op {
             BinOp::Ge => CompareOp::Ge,
@@ -4340,7 +4340,7 @@ impl<'a> Evaluator<'a> {
             BinOp::Le => CompareOp::Le,
             BinOp::Lt => CompareOp::Lt,
             BinOp::Eq => CompareOp::Eq,
-            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => return None,
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => return Ok(None),
         };
         let flip = |op: CompareOp| match op {
             CompareOp::Ge => CompareOp::Le,
@@ -4349,93 +4349,116 @@ impl<'a> Evaluator<'a> {
             CompareOp::Lt => CompareOp::Gt,
             CompareOp::Eq => CompareOp::Eq,
         };
-        if let Some((metric, a, b)) = self.match_metric_call(lhs, scope) {
-            let threshold = self.const_quantity(rhs, scope)?;
-            return Some(ObligationPredicate {
-                metric,
-                a,
-                b,
-                op: cmp,
-                threshold,
-                span: *span,
-            });
-        }
-        if let Some((metric, a, b)) = self.match_metric_call(rhs, scope) {
-            let threshold = self.const_quantity(lhs, scope)?;
-            return Some(ObligationPredicate {
-                metric,
-                a,
-                b,
-                op: flip(cmp),
-                threshold,
-                span: *span,
-            });
+        for (side, other, op) in [(lhs, rhs, cmp), (rhs, lhs, flip(cmp))] {
+            if let Some((metric, a, b)) = self.match_metric_call(side, scope) {
+                let Some(threshold) = self.obligation_constant(other, scope)? else {
+                    return Ok(None);
+                };
+                return Ok(Some(ObligationPredicate {
+                    metric,
+                    a,
+                    b,
+                    op,
+                    threshold,
+                    span: *span,
+                }));
+            }
         }
         // B14: a physical-property metric SCALED by a constant (`2 * weight(chain) <= hold`,
         // `2 * standard_gravity() * mass(chain) <= hold`) — `k · m op T` is `m op T / k`
         // (the comparison flips for a negative k; a zero k decides nothing).
         for (side, other, op) in [(lhs, rhs, cmp), (rhs, lhs, flip(cmp))] {
-            if let Some((metric, a, k)) = self.match_scaled_physical(side, scope) {
-                let t = self.const_quantity(other, scope)?;
+            if let Some((metric, a, k)) = self.match_scaled_physical(side, scope)? {
+                let Some(t) = self.obligation_constant(other, scope)? else {
+                    return Ok(None);
+                };
                 if k.value == 0.0 || !k.value.is_finite() {
-                    return None;
+                    return Ok(None);
                 }
-                let threshold = t.checked_div(k).ok()?;
+                let Ok(threshold) = t.checked_div(k) else {
+                    return Ok(None);
+                };
                 let expected = match metric {
                     Metric::Volume => crate::units::Dimension::Volume,
                     Metric::Mass => crate::units::Dimension::Mass,
                     _ => crate::units::Dimension::Force,
                 };
                 if threshold.dim != expected {
-                    return None;
+                    return Ok(None);
                 }
                 let op = if k.value < 0.0 { flip(op) } else { op };
-                return Some(ObligationPredicate {
+                return Ok(Some(ObligationPredicate {
                     metric,
                     a,
                     b: a,
                     op,
                     threshold,
                     span: *span,
-                });
+                }));
             }
         }
-        None
+        Ok(None)
+    }
+
+    /// The CONSTANT side of a measured obligation (its threshold, or a factor scaling a
+    /// physical metric) — B15: ANY expression that evaluates to a number, exactly as if
+    /// it were bound first (`let hold = core::chain_hold();`): a literal / bound name /
+    /// arithmetic is folded purely (as before); anything else (a call of a function, a
+    /// module-qualified call, a material property) runs through the fueled evaluator.
+    /// A side that itself measures (`clearance(…)` on both sides) is not a constant
+    /// (`None`: the obligation is then an unsupported predicate, as before).
+    fn obligation_constant(
+        &mut self,
+        expr: &Expr,
+        scope: &mut Scope,
+    ) -> EvalOut<Option<Quantity>> {
+        if let Some(q) = self.const_quantity(expr, scope) {
+            return Ok(Some(q));
+        }
+        if mentions_measurement(expr) {
+            return Ok(None);
+        }
+        Ok(match self.eval_expr(expr, scope)? {
+            Value::Number(q) => Some(q),
+            _ => None,
+        })
     }
 
     /// `k · metric(part)` / `metric(part) · k` / `metric(part) / k` (nested) for a
-    /// physical-property metric (B14) and a constant `k`: the metric, the part and the
-    /// accumulated factor. A bare metric call is factor 1 (handled by the caller).
+    /// physical-property metric (B14) and a constant `k` ([`Self::obligation_constant`]):
+    /// the metric, the part and the accumulated factor. A bare metric call is factor 1.
+    /// A constant is evaluated only once its other operand is known to hold the metric.
     fn match_scaled_physical(
-        &self,
+        &mut self,
         expr: &Expr,
-        scope: &Scope,
-    ) -> Option<(Metric, ShapeId, Quantity)> {
+        scope: &mut Scope,
+    ) -> EvalOut<Option<(Metric, ShapeId, Quantity)>> {
         if let Some((metric, a, _)) = self.match_metric_call(expr, scope) {
-            return metric
+            return Ok(metric
                 .is_physical()
-                .then_some((metric, a, Quantity::count(1.0)));
+                .then_some((metric, a, Quantity::count(1.0))));
         }
         let Expr::Binary { op, lhs, rhs, .. } = expr else {
-            return None;
+            return Ok(None);
         };
-        match op {
-            BinOp::Mul => {
-                if let Some((m, a, k)) = self.match_scaled_physical(rhs, scope) {
-                    let c = self.const_quantity(lhs, scope)?;
-                    return Some((m, a, c.checked_mul(k).ok()?));
-                }
-                let (m, a, k) = self.match_scaled_physical(lhs, scope)?;
-                let c = self.const_quantity(rhs, scope)?;
-                Some((m, a, k.checked_mul(c).ok()?))
-            }
-            BinOp::Div => {
-                let (m, a, k) = self.match_scaled_physical(lhs, scope)?;
-                let c = self.const_quantity(rhs, scope)?;
-                Some((m, a, k.checked_div(c).ok()?))
-            }
-            _ => None,
-        }
+        let (metric_side, factor, divide) = match op {
+            BinOp::Mul if mentions_measurement(rhs) => (rhs, lhs, false),
+            BinOp::Mul => (lhs, rhs, false),
+            BinOp::Div => (lhs, rhs, true),
+            _ => return Ok(None),
+        };
+        let Some((m, a, k)) = self.match_scaled_physical(metric_side, scope)? else {
+            return Ok(None);
+        };
+        let Some(c) = self.obligation_constant(factor, scope)? else {
+            return Ok(None);
+        };
+        let scaled = if divide {
+            k.checked_div(c)
+        } else {
+            k.checked_mul(c)
+        };
+        Ok(scaled.ok().map(|k| (m, a, k)))
     }
 
     fn match_metric_call(&self, expr: &Expr, scope: &Scope) -> Option<(Metric, ShapeId, ShapeId)> {
@@ -7838,6 +7861,36 @@ fn metric_argument(description: &str, metric: &str) -> Option<String> {
     None
 }
 
+/// The measurement calls an obligation predicate may contain (they never evaluate).
+const MEASUREMENTS: [&str; 7] = [
+    "clearance",
+    "interference",
+    "volume",
+    "mass",
+    "weight",
+    "safety_factor",
+    "max_deflection",
+];
+
+/// Whether `e` calls a measurement ([`MEASUREMENTS`]) anywhere — such a side is never
+/// evaluated as an obligation constant.
+fn mentions_measurement(e: &Expr) -> bool {
+    match e {
+        Expr::Call { callee, args, .. } => {
+            matches!(callee.as_ref(), Expr::Ident { name, .. } if MEASUREMENTS.contains(&name.as_str()))
+                || args.iter().any(|a| mentions_measurement(&a.value))
+        }
+        Expr::Binary { lhs, rhs, .. } => mentions_measurement(lhs) || mentions_measurement(rhs),
+        Expr::Unary { operand, .. } => mentions_measurement(operand),
+        Expr::Field { base, .. } => mentions_measurement(base),
+        Expr::Index { base, index, .. } => mentions_measurement(base) || mentions_measurement(index),
+        Expr::Tuple { elems, .. } | Expr::List { elems, .. } => {
+            elems.iter().any(mentions_measurement)
+        }
+        _ => false,
+    }
+}
+
 /// Whether an obligation predicate calls `safety_factor` / `max_deflection` anywhere.
 fn mentions_fem_metric(e: &Expr) -> bool {
     match e {
@@ -10913,6 +10966,99 @@ mod tests {
             .collect();
         assert_eq!(msgs.len(), 1, "{:?}", r.diagnostics);
         assert!(msgs[0].contains("part `bare`"), "{}", msgs[0]);
+    }
+
+    #[test]
+    fn a_measured_obligation_accepts_any_constant_expression_on_its_constant_side() {
+        // B15: `obligation(2 * weight(chain) <= core::chain_hold(), fdm)` was an
+        // unsupported predicate (INDETERMINATE) while `let hold = …; <= hold` worked:
+        // the constant side was only folded, never evaluated. Every measured metric now
+        // takes ANY expression that evaluates to a number, on either side, exactly as
+        // if it were bound first.
+        let src = "fn hold() -> Force { return 26N; }
+            fn gap(k: Count) -> Length { return k * 0.1mm; }
+            fn two() -> Count { return 2; }
+            fn beam() -> Solid {
+                let body = box(60mm, 10mm, 10mm);
+                let root = move(box(1mm, 20mm, 20mm), -1mm, -5mm, -5mm);
+                let tip = move(box(1mm, 20mm, 20mm), 60mm, -5mm, -5mm);
+                let bend = load_case(body, [fixture(root)], [force(tip, (0N, 0N, -50N))]);
+                obligation(safety_factor(body, bend) >= two() - 0.5, fdm);
+                obligation(max_deflection(body, bend) <= gap(20), fdm);
+                return body;
+            }
+            fn main() { process fdm;
+                let a = box(10mm, 10mm, 10mm); a.material = pla;
+                let b = move(box(10mm, 10mm, 10mm), 20mm, 0mm, 0mm); b.material = pla;
+                let chain = assembly(a, b);
+                obligation(clearance(a, b) >= gap(2), fdm);
+                obligation(interference(a, b) <= 0 * two(), fdm);
+                obligation(2 * weight(chain) <= hold(), fdm);
+                obligation(hold() / two() >= weight(chain), fdm);
+                obligation(two() * standard_gravity() * mass(chain) <= hold(), fdm);
+                obligation(volume(a) <= 1000 * gap(10) * gap(10) * gap(10) + 1mm * 1mm * 1mm, fdm);
+                let e = beam(); e.material = petg;
+                emit chain; emit e; }";
+        let r = eval(src);
+        assert!(!r.has_errors(), "{:?}", r.diagnostics);
+        let preds: Vec<&ObligationPredicate> = r
+            .design
+            .obligations
+            .iter()
+            .map(|o| {
+                o.predicate
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("`{}` was not normalized", o.description))
+            })
+            .collect();
+        assert_eq!(preds.len(), 8);
+        let fem: Vec<_> = preds
+            .iter()
+            .filter(|p| p.metric.fem_case().is_some())
+            .map(|p| (p.op, p.threshold.value))
+            .collect();
+        assert_eq!(fem, [(CompareOp::Ge, 1.5), (CompareOp::Le, 2.0)]);
+        let rest: Vec<_> = preds
+            .iter()
+            .filter(|p| p.metric.fem_case().is_none())
+            .map(|p| (p.metric, p.op))
+            .collect();
+        assert_eq!(
+            rest,
+            [
+                (Metric::Clearance, CompareOp::Ge),
+                (Metric::Interference, CompareOp::Le),
+                (Metric::Weight, CompareOp::Le),
+                (Metric::Weight, CompareOp::Le),
+                (Metric::Mass, CompareOp::Le),
+                (Metric::Volume, CompareOp::Le),
+            ]
+        );
+        let th: Vec<f64> = preds.iter().map(|p| p.threshold.value).collect();
+        // (main's obligations first, then `beam()`'s FEM ones, in evaluation order)
+        assert!((th[0] - 0.2).abs() < 1e-12, "{th:?}"); // clearance >= gap(2)
+        assert_eq!(th[2], 13.0); // 2 * weight <= 26N
+        assert_eq!(th[3], 13.0); // 26N / 2 >= weight
+        assert_eq!(th[5], 1001.0); // volume <= 1000 * gap(10)³ + 1 mm³
+        // The inline form records exactly what the bound form does.
+        let bound = eval(
+            "fn hold() -> Force { return 26N; }
+             fn main() { process fdm; let a = box(1mm, 1mm, 1mm); a.material = pla;
+                let h = hold(); obligation(2 * weight(a) <= h, fdm); emit a; }",
+        );
+        let inline = eval(
+            "fn hold() -> Force { return 26N; }
+             fn main() { process fdm; let a = box(1mm, 1mm, 1mm); a.material = pla;
+                obligation(2 * weight(a) <= hold(), fdm); emit a; }",
+        );
+        let pred = |r: &EvalResult| {
+            r.design.obligations[0]
+                .predicate
+                .as_ref()
+                .map(|p| (p.metric, p.a, p.b, p.op, p.threshold))
+        };
+        assert_eq!(pred(&bound), pred(&inline));
+        assert!(pred(&inline).is_some());
     }
 }
 

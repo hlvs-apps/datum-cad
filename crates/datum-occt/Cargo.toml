@@ -20,3 +20,5 @@ sha2 = "0.11.1"
 [dev-dependencies]
 # Signal numbers + raise() for the fresh-process signal-disposition tests.
 libc = "0.2"
+# Gzipped STEP regression fixtures (tests/fixtures/*.step.gz).
+flate2 = "1"
