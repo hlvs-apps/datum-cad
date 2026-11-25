@@ -301,7 +301,10 @@ without it, exit 3.
 
 Types you can write as an annotation: `Length`, `Angle`, `Count`, `Dimensionless`,
 `Bool`, `Solid`, `Part`, `Axis`, `FitClass`, `StandardPart`, `Material`, any declared
-**struct name**, plus list `[T]` and tuple `(T, U, …)` forms. `Face`, `Target` (process)
+**struct name** (an imported module's `pub struct` as `alias::Name`, e.g. `lib::Seat`), plus
+list `[T]` and tuple `(T, U, …)` forms. A struct value is also a RECORD: read its fields with
+`s.field` (typed as declared; an undeclared field is `E0121`), so shared configuration can be
+one `pub struct` + one constructor instead of a `pub fn` per value. `Face`, `Target` (process)
 and `ProcessSettings` (`fdm { … }`) exist but are **not** writable annotations — they only
 arise from expressions.
 

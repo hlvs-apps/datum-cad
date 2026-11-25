@@ -14,8 +14,8 @@ syntax and fields that no existing program uses.
 | Group | Existing cases | Byte-identical | Changed | Added |
 |---|---|---|---|---|
 | `examples` | all | all | 0 | 0 |
-| `positive` | all | all | 0 | 1 |
-| `negative` | all | all | 0 | 1 |
+| `positive` | all | all | 0 | 2 |
+| `negative` | all | all | 0 | 3 |
 
 ### Added (new cases, not changes)
 
@@ -24,8 +24,23 @@ syntax and fields that no existing program uses.
   diagnostic (it was `E0723`); the dump pins the IR.
 - `negative/w7__e0723_features_in_two_deliverables` (B4) — the socket's part and the ball's
   part emitted SEPARATELY: no deliverable holds both, `E0723`.
+- `positive/w7_struct_records/` (B5/B6, a module directory) — `lib/` exports
+  `pub struct Seat { d, depth, n, body: Solid, steps: [Length] }` and a constructor; the entry
+  names it as `lib::Seat` in a struct field, a parameter, a list parameter, a return type, a
+  `let` annotation and a literal, and reads its fields (`s.d`, `s.steps[1]`, `h.s.body`). The
+  dump pins the computed geometry (ring Ø18 × 8 mm from `seat(2)`, box 28 × 10.3 × 4 mm).
+- `negative/w7__e0385_private_struct/` (B5) — the same struct without `pub`, named in a type and
+  a literal: two `E0385`, each labelled at the private declaration.
+- `negative/w7__e0121_unknown_struct_field` (B6) — `s.width` on a struct that declares only
+  `d` and `depth`: `E0121`, listing the fields.
 
 ## Outside the snapshot (tests)
+
+- B5/B6 unit tests — `parser.rs` (qualified types in every position, a qualified struct literal,
+  `for x in lib::xs { … }` still opens the body), `module.rs` (a `pub struct` across modules in
+  types, literals and field reads with the computed values; `E0385` / `E0386` / `E0384`; a field
+  read typed as declared, `E0121`), `eval.rs` (every field type reads back; a struct's list field
+  is charged per cell on each copy — fuel-metered).
 
 - `crates/datum-core/src/joint.rs` unit tests — B4: the repro proves the same analytic verdict
   and solved placements as the single-emit design (the other deliverable emitted after, or

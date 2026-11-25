@@ -165,6 +165,7 @@ Any byte matching no rule (e.g. `@`, `!`) is lex error `E0001`; the lexer never 
 
 ```ebnf
 type := Ident                              ; a named type
+      | Ident '::' Ident                   ; a `pub struct` of an imported module: lib::Seat
       | '[' type ']'                       ; homogeneous list, nestable: [Solid], [[Count]]
       | '(' type ( ',' type )+ ','? ')'    ; tuple, ARITY >= 2: (Solid, Solid)
 ```
@@ -197,7 +198,7 @@ type := Ident                              ; a named type
 | Profile | `Profile` | a `*_profile(...)` builtin (`rect_profile`, `circle_profile`, …) — an opaque closed 2D section |
 | Path | `Path` | a `*_path(...)` builtin (`arc_path`, `helix_path`, `point_path`, `closed_point_path`) — an opaque sweep path |
 | FitClass | `FitClass` | a fit symbol ident (`H7`, `g6`) |
-| Struct(Name) | the struct's name (e.g. `Bore`) | a struct literal |
+| Struct(Name) | the struct's name (e.g. `Bore`), or `alias::Name` for an imported module's `pub struct` | a struct literal |
 | Target | *(not writable as an annotation)* | a process ident (`fdm`, `cnc_mill`, …) |
 | ProcessSettings | *(not writable as an annotation)* | a process settings literal `fdm { infill: 1.0 }` ([§11.2](#112-process-settings-fdm)) — assignable to `part.process`, NOT an obligation target |
 | Material | `Material` | a material ident (`pla`, `petg`, `abs`, `aluminium_6061`, `mild_steel`), or `part.material` ([§11.3](#113-materials)) |
@@ -379,6 +380,24 @@ Fields are comma-separated with an optional trailing comma; the list may be empt
 the **only** user-defined type form. Structs are used both as plain records and as **interface
 signatures** passed to `provide(face, Signature { … })`.
 
+**Records.** A struct value's fields are READ with `s.field` — typed as declared
+(`seat.d` is a `Length` of `struct Seat { d: Length }`; any field type works, `Solid` and lists
+included); a field the struct does not declare is `E0121`. So shared configuration travels as a
+record instead of one `pub fn` per value:
+
+```datum
+pub struct Seat { d: Length, depth: Length, n: Count }
+pub fn seat(k: Count) -> Seat { return Seat { d: 14mm, depth: 6mm + k * 1mm, n: k }; }
+fn ring(s: Seat) -> Solid { return cylinder(s.d + 4mm, s.depth, datum_z()); }
+```
+
+**Across modules.** A `pub struct` is named `alias::Name` outside its module — in every type
+position (`fn f(s: lib::Seat)`, `let s: lib::Seat = …`, `[lib::Seat]`, a field
+`struct Holder { s: lib::Seat }`, a return type) and in struct literals
+(`lib::Seat { d: 14mm, depth: 6mm, n: 2 }`). A private struct is `E0385`, a name the module
+does not declare (or that is not a struct) `E0386`, an alias never imported `E0384`. A
+struct may be named before it is declared (items are order-free).
+
 ### 3.3 `fn`
 
 ```ebnf
@@ -556,7 +575,7 @@ left-to-right: `xs[i].field`, `f(xs)[0]`, `m[i][j]`, `body.inner`.
 | number | `2.0mm`, `20deg`, `3.14` | unit ∈ {``, `mm`, `deg`, `rad`} |
 | int | `17` | a `Count` literal |
 | ident | `bore`, `H7`, `fdm`, `petg` | variable / fn / fit class / process ident / material ident |
-| path | `drivetrain::gear` | qualified import reference |
+| path | `drivetrain::gear` | qualified import reference (`lib::Seat { … }` is a struct literal, §5.2) |
 | struct literal | `Bore { d: 8.0mm, fit: H7 }` | see §5.2 |
 | list literal | `[a, b, c]`, `[]` | see §6.1 |
 | list comprehension | `[i * 2.0mm for i in 0..n]`, `[d + 1mm for d in ds]` | see §6.1 |
@@ -565,13 +584,14 @@ left-to-right: `xs[i].field`, `f(xs)[0]`, `m[i][j]`, `body.inner`.
 ### 5.2 Struct literals
 
 ```ebnf
-struct_lit := Ident '{' ( field_init ( ',' field_init )* ','? )? '}'
+struct_lit := ( Ident '::' )? Ident '{' ( field_init ( ',' field_init )* ','? )? '}'
 field_init := Ident ':' expr
 ```
 
 ```datum
 Bore { d: bore, fit: H7 }
 GearMesh { module: module, pa: pa, teeth: teeth }
+lib::Seat { d: 14mm, depth: 6mm, n: 2 }     // a `pub struct` of the imported module `lib`
 ```
 
 Every declared field must be set exactly once with an assignable value; extra or mistyped fields
@@ -604,11 +624,14 @@ part.material     // the part's material (a Material; also assignable)
 fdm.running_clearance   // a resolved process setting (Length) — §11.2
 petg.youngs_modulus     // a material property (Stress) — §11.3
 screw.nominal     // a named nominal dimension (Length) on a StandardPart
+seat.d            // a struct value's field, typed as declared (§3.2)
 ```
 
 Field access on a `Solid`/`Part`/`Face` yields a `Face` (an opaque construction-history name —
 any name is accepted, resolved pre-kernel). Field access on a `StandardPart` yields a `Length`
-(a named nominal dimension; the name is validated at eval against the norm tables). `.process`
+(a named nominal dimension; the name is validated at eval against the norm tables). Field
+access on a **struct** value yields that field's declared type (unknown field → `E0121`);
+reading a bound struct copies it, its lists charged cell by cell like any list copy. `.process`
 is the soft-keyword field used for the per-part process; `.material` on a `Solid`/`Part` is
 the part's material (reading it before any `part.material = …;` is `E0709`). Field access on a
 **process** (`fdm.infill`, `(fdm { infill: 1.0 }).infill`) reads a resolved setting
@@ -2050,6 +2073,8 @@ collection / control-flow band carries precise codes:
 | `E0117` | indexing a tuple (destructure instead) |
 | `E0118` | `len` / `concat` misuse / indexing a non-list |
 | `E0119` | bad spread (non-variadic target, non-list, or outside arg position) |
+| `E0120` | a struct named like a built-in type or process |
+| `E0121` | a struct field read names a field the struct does not declare (§3.2) |
 
 **Evaluator (`E03xx`)** — notable: `E0300` fuel exhausted, `E0301` arithmetic, `E0302` unbound
 name, `E0305` division by zero, `E0310` unknown function, `E0311`–`E0314` builder/accessor,

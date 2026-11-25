@@ -1,0 +1,23 @@
+// W7 (B5/B6): a `pub struct` named across modules (`lib::Seat` in types and literals)
+// and its fields read (`s.d`), so shared values travel as one record.
+import "lib";
+
+struct Holder { s: lib::Seat, gap: Length }
+
+fn ring(s: lib::Seat) -> Solid {
+    return cylinder(s.d + 2 * s.steps[1], s.depth, datum_z());
+}
+
+fn widest(ss: [lib::Seat]) -> lib::Seat {
+    return ss[1];
+}
+
+fn main() {
+    process fdm;
+    let a: lib::Seat = lib::Seat { d: 10mm, depth: 4mm, n: 1, body: box(10mm, 10mm, 2mm), steps: [0.5mm, 1mm] };
+    let h = Holder { s: lib::seat(2), gap: 0.3mm };
+    let w = widest([a, h.s]);
+    emit ring(w);
+    emit move(box(w.d * w.n, a.d + h.gap, a.depth), 30mm, 0mm, 0mm);
+    emit h.s.body;
+}

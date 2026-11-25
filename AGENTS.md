@@ -141,7 +141,9 @@ unsupported form — avoid it up front. From `docs/AUTHORING.md` / `LANGUAGE.md`
 - **No boolean operators** (`&& || !`), no `!=`, no `%`, no exponent, no bitwise,
   no ternary. The operator set is exactly `+ - * / >= > <= < == =`. Booleans come
   only from comparisons — there are no `true`/`false` literals.
-- **No user types beyond `struct`** (interface signatures). No enums, type
+- **No user types beyond `struct`** (interface signatures and records: fields read as
+  `s.field`, typed as declared, `E0121` for an undeclared one; an imported module's
+  `pub struct` is `alias::Name` in types and literals). No enums, type
   aliases, generics, optionals.
 - **No general strings** — the only string literal is an `import "path";` path.
 - **No absolute coordinates** — part positions derive from connectors

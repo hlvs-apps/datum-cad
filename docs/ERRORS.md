@@ -262,6 +262,15 @@ struct sla { w: Length }               // [E0120]
 ```
 **Fix:** rename the struct (`struct Footprint { w: Length, h: Length }`).
 
+### E0121 — a struct has no such field (typeck / eval)
+A field read `s.f` on a struct value whose struct does not declare `f`. Message:
+`` struct `Seat` has no field `width` (its fields: d, depth, n) ``.
+```
+struct Seat { d: Length }
+fn w(s: Seat) -> Length { return s.width; }   // [E0121]
+```
+**Fix:** read a declared field, or add it to the struct (and to every literal of it).
+
 ---
 
 ## 4. Phase: eval (`eval.rs`) — the `E03xx` band
@@ -294,7 +303,8 @@ An identifier resolves to no binding/process/fit class. You will almost always s
 **Fix:** declare the binding, import the module, or use a real builtin.
 
 #### E0376 — unresolved `module::name` at eval *(the module loader pre-empts → `E0381`/`E0384`–`E0386`)*
-A qualified reference or call `m::n` reached the evaluator without being resolved. Message:
+A qualified reference, call or struct literal (`m::n`, `m::Seat { … }`) reached the evaluator
+without being resolved. Message:
 `` unresolved module reference `m::n` `` or `` unresolved module call `m::n` (cross-module calls need
 the module loader) ``. Every CLI command loads its entry through the module loader (§5), which
 rewrites `m::n` to the imported item or rejects it first (`E0381` cannot load, `E0384` unknown alias,
@@ -1464,12 +1474,16 @@ fn main() { let x = nomod::thing(); emit x; }   // [E0384]
 
 ### E0385 — private cross-module item
 `m::n` where `n` exists but isn't `pub`. Message: `` `n` is private to module `m`; only `pub` items
-are visible across a module boundary ``. **Fix:** mark the item `pub` in its module, or stop
+are visible across a module boundary `` — for a qualified struct TYPE or struct LITERAL
+(`m::Seat`, `m::Seat { … }`): `` struct `Seat` is private to module `m`; only a `pub struct` is
+visible across a module boundary ``. **Fix:** mark the item `pub` in its module, or stop
 referencing it across the boundary.
 
 ### E0386 — no such cross-module item
-`m::n` where `n` doesn't exist in `m`. Message: `` module `m` has no item named `n` ``.
-**Fix:** reference an item that exists in that module.
+`m::n` where `n` doesn't exist in `m`. Message: `` module `m` has no item named `n` ``. A
+qualified struct type / literal names a struct: `` module `m` has no struct named `Seat` ``, or
+`` `m::seat` is not a struct: only a `pub struct` names a type or a struct literal `` (a `fn`).
+**Fix:** reference an item that exists in that module (a type: a `pub struct`).
 
 ### E0387 — cyclic import graph
 A back-edge in the import DFS. Message: `cyclic `import` graph: this import closes a module cycle (a

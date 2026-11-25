@@ -366,8 +366,10 @@ enum Value {
     Interface(usize),
     /// A fit-class symbol (`H7`, `g6`).
     FitClass(FitSymbol),
-    /// An evaluated struct literal / interface signature.
-    Signature(Signature),
+    /// An evaluated struct literal: its interface signature (what `provide` records)
+    /// and EVERY field's value by name (what a field read `s.d` returns, W7 B6 — the
+    /// signature keeps only the numeric fields of a non-builtin struct).
+    Signature(Signature, BTreeMap<String, Value>),
     /// A process target (e.g. `fdm`) — a built-in process ident.
     Target(String),
     /// A process with explicit SETTINGS — a settings literal `fdm { infill: 1.0 }`
@@ -428,7 +430,7 @@ impl Value {
             Value::EdgeSet { .. } => "edge set",
             Value::Interface(_) => "interface",
             Value::FitClass(_) => "fit class",
-            Value::Signature(_) => "interface signature",
+            Value::Signature(..) => "interface signature",
             Value::Target(_) => "process",
             Value::ProcessSettings { .. } => "process settings",
             Value::Material(_) => "material",
@@ -1767,8 +1769,25 @@ impl<'a> Evaluator<'a> {
             Expr::Binary { op, lhs, rhs, span } => self.eval_binary(*op, lhs, rhs, *span, scope),
             Expr::Call { callee, args, span } => self.eval_call(callee, args, *span, scope),
             Expr::Field { base, field, span } => self.eval_field(base, &field.node, *span, scope),
-            Expr::StructLit { name, fields, span } => {
-                self.eval_struct_lit(&name.node, fields, *span, scope)
+            Expr::StructLit {
+                module: None,
+                name,
+                fields,
+                span,
+            } => self.eval_struct_lit(&name.node, fields, *span, scope),
+            Expr::StructLit {
+                module: Some(module),
+                name,
+                span,
+                ..
+            } => {
+                // `lib::Seat { … }` the module loader did not resolve (see `Expr::Path`).
+                self.fatal(
+                    format!("unresolved module reference `{}::{}`", module.node, name.node),
+                    *span,
+                    "E0376",
+                );
+                Err(Abort)
             }
             Expr::List { elems, .. } => {
                 let mut out = Vec::with_capacity(elems.len());
@@ -2128,6 +2147,25 @@ impl<'a> Evaluator<'a> {
         if let Value::Joint(k) = &base_v {
             return self.eval_joint_field(*k, field, span);
         }
+        // W7 B6: a struct value's field. The base was copied (and charged) when it was
+        // read; the field is moved out of that copy.
+        if let Value::Signature(sig, mut fields) = base_v {
+            return match fields.remove(field) {
+                Some(v) => Ok(v),
+                None => {
+                    self.fatal(
+                        format!(
+                            "struct `{}` has no field `{}`",
+                            unmangle_name(sig.struct_name()),
+                            field
+                        ),
+                        span,
+                        "E0121",
+                    );
+                    Err(Abort)
+                }
+            };
+        }
         // W2: a material property (`petg.youngs_modulus`).
         if let Value::Material(m) = &base_v {
             let m = *m;
@@ -2431,7 +2469,8 @@ impl<'a> Evaluator<'a> {
             values.insert(fi.name.node.clone(), (v, fi.value.span()));
         }
         let sig = self.normalize_signature(name, &values, span)?;
-        Ok(Value::Signature(sig))
+        let fields = values.into_iter().map(|(k, (v, _))| (k, v)).collect();
+        Ok(Value::Signature(sig, fields))
     }
 
     fn normalize_signature(
@@ -4365,7 +4404,7 @@ impl<'a> Evaluator<'a> {
         };
         let sig_v = self.eval_expr(exprs[1], scope)?;
         let signature = match sig_v {
-            Value::Signature(s) => s,
+            Value::Signature(s, _) => s,
             other => {
                 self.fatal(
                     format!(
@@ -7217,19 +7256,30 @@ fn bound_element<'s>(scope: &'s Scope, name: &str, path: &[usize]) -> Option<&'s
 }
 
 /// The list/tuple CELLS a copy of `v` materializes: one per element, at every
-/// nesting level (a scalar, shape or other handle is 0 — it copies in O(1)).
+/// nesting level, through struct fields too (a scalar, shape or other handle is 0 — it
+/// copies in O(1)).
 /// Iterative, and it visits only nested containers, so it is O(cells) with no
 /// recursion.
 fn value_cells(v: &Value) -> u64 {
     let mut cells = 0u64;
     let mut stack: Vec<&Value> = vec![v];
     while let Some(v) = stack.pop() {
-        if let Value::List(xs) | Value::Tuple(xs) = v {
-            cells = cells.saturating_add(xs.len() as u64);
-            stack.extend(
-                xs.iter()
-                    .filter(|x| matches!(x, Value::List(_) | Value::Tuple(_))),
-            );
+        match v {
+            Value::List(xs) | Value::Tuple(xs) => {
+                cells = cells.saturating_add(xs.len() as u64);
+                stack.extend(xs.iter().filter(|x| {
+                    matches!(x, Value::List(_) | Value::Tuple(_) | Value::Signature(..))
+                }));
+            }
+            // A struct value's fields are copied with it (W7 B6): its own fields are a
+            // fixed, source-declared handful (O(1), like a scalar), but the lists they
+            // hold are paid for cell by cell.
+            Value::Signature(_, fields) => {
+                stack.extend(fields.values().filter(|x| {
+                    matches!(x, Value::List(_) | Value::Tuple(_) | Value::Signature(..))
+                }));
+            }
+            _ => {}
         }
     }
     cells
@@ -10033,6 +10083,50 @@ mod tests {
              }",
         );
         assert!(!ok.has_errors() && !has_code(&ok, "E0488"), "{:?}", ok.diagnostics);
+    }
+
+    #[test]
+    fn a_struct_field_read_returns_the_field_and_its_lists_are_paid_for_on_copy() {
+        // W7 B6: every field, of any type, reads back as written.
+        let src = "struct Rec { d: Length, n: Count, body: Solid, xs: [Length] }\n\
+                   fn rec(d: Length) -> Rec { return Rec { d: d, n: 2, body: box(d, d, d), xs: [d, 3 * d] }; }\n\
+                   fn main() { process fdm; let r = rec(2mm); emit box(r.d * r.n, r.xs[1], 1mm); emit r.body; }";
+        let r = eval(src);
+        assert!(!r.has_errors(), "{:?}", r.diagnostics);
+        let dims: Vec<(f64, f64, f64)> = r
+            .design
+            .shapes
+            .iter()
+            .filter_map(|s| match s.kind {
+                ShapeKind::Box { dx, dy, dz } => Some((dx.value, dy.value, dz.value)),
+                _ => None,
+            })
+            .collect();
+        assert!(dims.contains(&(4.0, 6.0, 1.0)), "{dims:?}");
+        assert!(dims.contains(&(2.0, 2.0, 2.0)), "{dims:?}");
+        // Reading a bound struct COPIES it: its list field is charged per cell, so a
+        // struct of a long list read in a loop costs (much) more than one of a short.
+        let cost = |len: usize| -> u64 {
+            let s = format!(
+                "struct Rec {{ xs: [Length] }}\n\
+                 fn main() {{ process fdm; let r = Rec {{ xs: [i * 1mm for i in 0..{len}] }};\n\
+                 for k in 0..50 {{ let c = r; }} emit box(1mm, 1mm, 1mm); }}"
+            );
+            assert!(!eval(&s).has_errors());
+            let (mut lo, mut hi) = (1u64, DEFAULT_FUEL);
+            while lo < hi {
+                let mid = (lo + hi) / 2;
+                if eval_fuel(&s, mid).has_errors() {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            lo
+        };
+        let (short, long) = (cost(10), cost(110));
+        // 100 more cells: built once (≥ 100) and copied by each of the 50 reads.
+        assert!(long - short >= 100 * 50, "short {short}, long {long}");
     }
 }
 
