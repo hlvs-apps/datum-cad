@@ -1917,10 +1917,44 @@ pub struct RideSpec {
     /// The WHEELS the chain turns (sprockets, idler rollers): each rotates about its axis
     /// with the chain passing it (`wheel(part, center, axis, pitch_radius)`).
     pub wheels: Vec<RideWheel>,
+    /// How the open chain gets INTO the track before its closing snap
+    /// ([`crate::ride_assembly`]): laid in from above (the default), dropped in along a
+    /// declared direction, or threaded along the path from an entry.
+    pub assembly: RideAssembly,
     /// The track-side interface (index into [`Design::interfaces`]).
     pub track_interface: usize,
     /// The `ride(...)` call.
     pub span: Span,
+}
+
+/// How a ride's open chain gets into its track (W6b, [`crate::ride_assembly`]). Before
+/// that the chain is snapped together open one joint at a time; after it, one closing
+/// snap at the tensioner's slack end.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RideAssembly {
+    /// The default: every link lowered into the track along its own `up` (a track open
+    /// on its upper side).
+    LayIn,
+    /// `drop_in(direction)`: every link lowered along ONE declared direction (track frame;
+    /// unit-less, normalized here) — a track open on that side.
+    DropIn {
+        /// The direction the links move IN along (track frame, unit).
+        direction: [f64; 3],
+        /// The `drop_in(...)` call.
+        span: Span,
+    },
+    /// `thread_from(entry [, direction])`: an ENCLOSED channel — each link is put in at
+    /// the entry station (arc length along the path, like the phase) along `direction`
+    /// (track frame; `None` = the link's own `up`) and the open chain is pulled along the
+    /// path, head first, until the head is back at the entry.
+    Thread {
+        /// The entry station (mm of arc length from the path's first point).
+        entry: f64,
+        /// The direction a link enters along at the entry (track frame, unit), if declared.
+        direction: Option<[f64; 3]>,
+        /// The `thread_from(...)` call.
+        span: Span,
+    },
 }
 
 /// A ride's TENSIONER (`tensioner(points, direction, lo, hi [, idler])`, W6b): the
@@ -2158,6 +2192,27 @@ pub struct Design {
     /// RIDES (W6b): every `ride(...)`, in evaluation order. A
     /// [`ConnectorKind::Ride`] connector indexes into it. See [`crate::ride`].
     pub rides: Vec<RideSpec>,
+    /// The deliverable this design's single-root analyses are SCOPED to
+    /// ([`Design::scoped_to`]): the root [`crate::assembly::build_graph`], the inferred
+    /// lowering ([`crate::geom::lower_with_placements`]) and the insertion order read.
+    /// `None` — every compiled design — is the inferred root, the last unconsumed shape.
+    /// A design with several `emit`s analyses an EARLIER deliverable (its joints, B4)
+    /// through a copy scoped to that deliverable's shape. Not rendered by `Debug` while
+    /// `None`.
+    pub scope_root: Option<ShapeId>,
+}
+
+impl Design {
+    /// A copy of this design whose single-root analyses (the assembly graph, the
+    /// inferred lowering, the insertion order) are about the deliverable `root` — an
+    /// `emit`'s shape — instead of the last unconsumed shape. The IR is otherwise
+    /// identical.
+    pub fn scoped_to(&self, root: ShapeId) -> Design {
+        Design {
+            scope_root: Some(root),
+            ..self.clone()
+        }
+    }
 }
 
 impl std::fmt::Debug for Design {
@@ -2184,6 +2239,7 @@ impl std::fmt::Debug for Design {
             joints,
             fem_cases,
             rides,
+            scope_root,
         } = self;
         let mut d = f.debug_struct("Design");
         d.field("shapes", shapes)
@@ -2220,6 +2276,10 @@ impl std::fmt::Debug for Design {
         if !rides.is_empty() {
             d.field("rides", rides);
         }
+        // Never set by the compiler (only on an analysis copy, `Design::scoped_to`).
+        if let Some(root) = scope_root {
+            d.field("scope_root", root);
+        }
         d.finish()
     }
 }
@@ -2250,18 +2310,21 @@ pub struct Manufacturing {
 
 impl Manufacturing {
     /// Whether anything here came from the W2 syntax (a settings block or a
-    /// material) — the condition for [`Design`]'s `Debug` to render this record.
+    /// material) or names a print orientation (W7) — the condition for [`Design`]'s
+    /// `Debug` to render this record.
     pub fn uses_settings_or_materials(&self) -> bool {
         !self.default_settings.is_empty()
-            || self
-                .parts
-                .values()
-                .any(|p| !p.settings.is_empty() || p.material.is_some())
+            || self.parts.values().any(|p| {
+                !p.settings.is_empty() || p.material.is_some() || p.print_up.is_some()
+            })
     }
 }
 
 /// One part's manufacturing assignments, exactly as written (unset = inherit).
-#[derive(Clone, Debug, Default, PartialEq)]
+///
+/// `Debug` is implemented by hand only so that [`Self::print_up`] is omitted while
+/// unset (every design before W7 renders exactly as `#[derive(Debug)]` did).
+#[derive(Clone, Default, PartialEq)]
 pub struct PartSpec {
     /// `part.process = <ident>` / `= <ident> { … }`: the part's own process ident.
     pub process: Option<String>,
@@ -2272,10 +2335,39 @@ pub struct PartSpec {
     pub material: Option<String>,
     /// The span of the `.material` assignment (for diagnostics).
     pub material_span: Option<Span>,
+    /// `part.print_up = (x, y, z)` (W7 B7): the PRINT ORIENTATION — the direction, in
+    /// the part's own modeling frame, that points UP (away from the bed) when it is
+    /// printed, i.e. its build direction. A unit vector (the written direction,
+    /// normalized). `None` = inherit (the default is the part's `+Z`).
+    pub print_up: Option<[f64; 3]>,
+}
+
+impl std::fmt::Debug for PartSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let PartSpec {
+            process,
+            settings,
+            material,
+            material_span,
+            print_up,
+        } = self;
+        let mut d = f.debug_struct("PartSpec");
+        d.field("process", process)
+            .field("settings", settings)
+            .field("material", material)
+            .field("material_span", material_span);
+        if let Some(up) = print_up {
+            d.field("print_up", up);
+        }
+        d.finish()
+    }
 }
 
 /// A part's RESOLVED manufacturing — what FEM, joint sizing and reports read.
-#[derive(Clone, Copy, Debug, PartialEq)]
+///
+/// `Debug` is implemented by hand only so that [`Self::print_up`] is omitted while it
+/// is the default `+Z` (every design before W7 renders exactly as before).
+#[derive(Clone, Copy, PartialEq)]
 pub struct PartManufacturing {
     /// The effective process: the part's own, else the nearest enclosing
     /// assembly's, else the build default; `None` when nothing names one.
@@ -2287,6 +2379,31 @@ pub struct PartManufacturing {
     /// The part's material: its own, else the nearest enclosing assembly's; `None`
     /// when unset.
     pub material: Option<&'static crate::material::Material>,
+    /// The PRINT ORIENTATION (W7 B7): the unit direction, in the part's own modeling
+    /// frame, that points up when printed — the BUILD direction (the layers are the
+    /// planes normal to it). Its own `part.print_up`, else the nearest enclosing
+    /// assembly's, else the part's `+Z` ([`crate::process::BUILD_AXIS`]). The FEM print
+    /// model, the joints' across-layer strain and the exported STL all read it.
+    pub print_up: [f64; 3],
+}
+
+impl std::fmt::Debug for PartManufacturing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let PartManufacturing {
+            process,
+            fdm,
+            material,
+            print_up,
+        } = self;
+        let mut d = f.debug_struct("PartManufacturing");
+        d.field("process", process)
+            .field("fdm", fdm)
+            .field("material", material);
+        if *print_up != crate::process::BUILD_AXIS {
+            d.field("print_up", print_up);
+        }
+        d.finish()
+    }
 }
 
 /// The manufacturing a node of the assembly hierarchy carries down to its members:
@@ -2307,12 +2424,15 @@ struct MfgContext {
     /// The span of the assignment that gave [`Self::material`] (diagnostics only — not
     /// part of [`Self::equivalent`]).
     material_span: Option<Span>,
+    /// The innermost assigned print orientation (W7 B7).
+    print_up: Option<[f64; 3]>,
     /// Diagnostics only (not part of [`Self::equivalent`]): the assembly whose own
     /// assignment gave [`Self::process`] / the innermost settings / [`Self::material`]
     /// (`None` for the part's own assignment, or when unset) …
     process_src: Option<ShapeId>,
     settings_src: Option<ShapeId>,
     material_src: Option<ShapeId>,
+    print_up_src: Option<ShapeId>,
     /// … and the outermost assembly this context came down from.
     origin: Option<ShapeId>,
 }
@@ -2323,6 +2443,7 @@ impl MfgContext {
         self.process == other.process
             && self.settings == other.settings
             && self.material == other.material
+            && self.print_up == other.print_up
     }
 
     /// This context with `spec` (a node's own assignments) layered on top; `src` is the
@@ -2353,6 +2474,10 @@ impl MfgContext {
             c.material_span = spec.material_span;
             c.material_src = src;
         }
+        if let Some(up) = spec.print_up {
+            c.print_up = Some(up);
+            c.print_up_src = src;
+        }
         c
     }
 
@@ -2369,6 +2494,8 @@ impl MfgContext {
             (self.process_src, other.process_src)
         } else if mine.material.map(|m| m.ident) != theirs.material.map(|m| m.ident) {
             (self.material_src, other.material_src)
+        } else if mine.print_up != theirs.print_up {
+            (self.print_up_src, other.print_up_src)
         } else {
             (self.settings_src, other.settings_src)
         };
@@ -2401,7 +2528,12 @@ impl MfgContext {
             })
             .unwrap_or_default();
         let material = self.material.as_deref().unwrap_or("no material");
-        format!("{process}{settings}, {material}")
+        // (Only a set print orientation is named: every pre-W7 message is unchanged.)
+        let up = self
+            .print_up
+            .map(|u| format!(", printed up {}", crate::process::describe_up(u)))
+            .unwrap_or_default();
+        format!("{process}{settings}, {material}{up}")
     }
 }
 
@@ -2431,6 +2563,7 @@ fn resolve_context(m: &Manufacturing, c: &MfgContext) -> PartManufacturing {
         process,
         fdm,
         material,
+        print_up: c.print_up.unwrap_or(crate::process::BUILD_AXIS),
     }
 }
 

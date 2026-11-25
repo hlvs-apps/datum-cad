@@ -1259,6 +1259,9 @@ impl Ir<'_> {
     pub(crate) fn cut(&mut self, a: ShapeId, b: ShapeId) -> ShapeId {
         crate::geom_stub::cut(self.design, a, b, self.span)
     }
+    pub(crate) fn intersect(&mut self, a: ShapeId, b: ShapeId) -> ShapeId {
+        crate::geom_stub::intersect(self.design, a, b, self.span)
+    }
     pub(crate) fn fuse(&mut self, parts: &[ShapeId]) -> ShapeId {
         if parts.len() == 1 {
             return parts[0];
@@ -1386,7 +1389,7 @@ pub fn build_features(
             let z_u = z_h - (r_i - ro_hook);
             let root = dims.finger_root;
             let z_bb = -dims.receiver_bottom;
-            let z_cup = (z_h + ro_hook - r_cup - std::f64::consts::SQRT_2 * gpi - 1e-3).min(0.0);
+            let z_cup = seat_top(r.style, dims, s);
             let body = ir.revolve(&[
                 (0.0, z_bb),
                 (r_o, z_bb),
@@ -1487,7 +1490,7 @@ pub fn build_features(
                 let z_u = z_h - (y_ji - ro_hook);
                 let root = dims.finger_root;
                 let z_bb = -dims.receiver_bottom;
-                let z_cr = (z_h + ro_hook - y_c - std::f64::consts::SQRT_2 * gpi - 1e-3).min(0.0);
+                let z_cr = seat_top(style, dims, s);
                 let section = [
                     (-y_jo, z_bb),
                     (y_jo, z_bb),
@@ -1575,6 +1578,435 @@ pub fn side_name(spec: &JointSpec, side: JointSide) -> &'static str {
         JointSide::Receiver => r,
         JointSide::Lock => "lock",
     }
+}
+
+// ---------------------------------------------------------------------------
+// Bearing regions — joint-derived FEM loads (W7a, `joint_tension`)
+// ---------------------------------------------------------------------------
+//
+// A chain link is loaded THROUGH its joints: the neighbour behind it holds it at one
+// joint, the neighbour ahead pulls it at the other. `joint_tension(link, a, b, T)`
+// turns that into an ordinary FEM load case (the same IR as `load_case`): a fixture on
+// joint `a`'s BEARING PATCH and the force `T · (centre_b − centre_a)/|…|` on joint `b`'s.
+//
+// Where the partner presses (derived from the builder's geometry, never stated): the
+// force ON the part at a joint is `f` (`−u` at `a`, `+u` at `b`, `u` = a → b). A
+// RECEIVER (socket / barrel) is pushed by the partner's ball / pin on its cavity wall in
+// the direction `f` from the joint centre; a MOVER (ball / pin) is pushed by the
+// partner's cavity wall on its own surface on the side OPPOSITE to `f`. The contact
+// direction `w` (joint frame) is therefore `f` for a receiver and `−f` for a mover, and
+// the patch is the contact surface (cavity sphere / bore of `cavity_d`, or the ball /
+// pin of `d`) within [`BEARING_HALF_ANGLE_DEG`] of `w` — and only where the receiver's
+// RIGID SEAT is ([`seat_top`]): a snap joint's hooks are elastic fingers that hold only
+// the proven pull-out force, a keyed joint's top is its slot, so a load that pulls the
+// feature out through the opening has no bearing surface (`E0814`).
+
+/// The half-angle of a joint's BEARING PATCH: the contact surface within this angle of
+/// the contact direction carries the load, spread evenly. A ball or pin seated with a
+/// running clearance first touches its cavity at one point; under load the contact
+/// spreads over the conforming surfaces — a cosine pressure over the loaded half is the
+/// classic pin-bearing model, a uniform patch of ±45° carries the same resultant through
+/// the same point with a somewhat higher local pressure (conservative for the bearing
+/// itself, and the load's line of action — what bends the necks and bars — is the same).
+pub const BEARING_HALF_ANGLE_DEG: f64 = 45.0;
+
+/// The bearing region's radial half-thickness, as a fraction of the sizing
+/// `running_clearance`: the region is a shell `r ± band` around the contact surface, so
+/// it selects that surface only (the clearance gap is the nearest other geometry).
+pub const BEARING_BAND_CLEARANCE: f64 = 0.5;
+
+/// The smallest bearing band (mm), for a near-zero running clearance.
+pub const BEARING_BAND_MIN_MM: f64 = 0.02;
+
+/// The top `z` of a receiver's RIGID SEAT in the joint frame (mm): a snap socket's cup /
+/// a snap clip's cradle ends there (above it are the elastic fingers and their hooks),
+/// a keyed housing / barrel at `z = 0` (above it is the slot). The SAME expression the
+/// geometry builder ([`build_features`]) cuts the seat with.
+pub fn seat_top(style: JointStyle, dims: &JointDims, s: &FdmSettings) -> f64 {
+    match style {
+        JointStyle::Keyed => 0.0,
+        JointStyle::Snap { .. } => {
+            let r_seat = dims.cavity_d / 2.0 + shell(s);
+            (dims.hook_z + dims.opening / 2.0
+                - r_seat
+                - std::f64::consts::SQRT_2 * s.print_in_place_clearance.value
+                - 1e-3)
+                .min(0.0)
+        }
+    }
+}
+
+/// One joint feature's BEARING PATCH in a joint-derived load case.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bearing {
+    /// The joint ([`Design::joints`] index).
+    pub joint: usize,
+    /// Which feature of the joint the part carries.
+    pub side: JointSide,
+    /// The joint centre, in the part's modelling frame (mm).
+    pub centre: [f64; 3],
+    /// The contact direction from the joint centre, in the JOINT frame (unit).
+    pub contact: [f64; 3],
+    /// The same direction in the part's modelling frame (unit).
+    pub contact_part: [f64; 3],
+    /// The contact surface's radius (mm): the ball / pin (`d / 2`) on a mover, the
+    /// cavity / bore (`cavity_d / 2`) on a receiver.
+    pub radius: f64,
+    /// The region solid selecting the patch, in the part's modelling frame.
+    pub region: ShapeId,
+}
+
+/// A chain-tension load case derived from two joints of one part.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TensionBearings {
+    /// The held joint (`a`): its patch is the fixture.
+    pub fixture: Bearing,
+    /// The pulled joint (`b`): its patch carries the force.
+    pub force: Bearing,
+    /// The tension direction `u` (part frame, unit): joint centre `a` → joint centre `b`.
+    pub direction: [f64; 3],
+    /// The force on `b`'s patch: `tension · u` (N, part frame).
+    pub force_vector: [f64; 3],
+}
+
+/// Which argument of `joint_tension(part, a, b, tension)` a [`TensionError`] is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TensionArg {
+    /// The held feature `a`.
+    A,
+    /// The pulled feature `b`.
+    B,
+    /// The tension.
+    Tension,
+}
+
+/// Why a joint-derived load case cannot be built (`E0803` / `E0813` / `E0814`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TensionError {
+    /// The E-code.
+    pub code: &'static str,
+    /// The message (names the feature and the fix).
+    pub message: String,
+    /// The argument it is about.
+    pub at: TensionArg,
+}
+
+/// Whether `feature` is MATERIAL of `part` in the part's own frame: reachable from
+/// `part` through booleans (every operand of a `fuse` / `union` / `intersect`, the base
+/// of a `cut`) and local modifiers (fillets, chamfers, shells — their base) only. A
+/// feature reached through a `move` / `rotate` / `mirror` / pattern is in another frame
+/// (and a cut's TOOL is not material), so it does not count.
+pub fn part_contains(design: &Design, part: ShapeId, feature: ShapeId) -> bool {
+    use crate::ir::ShapeKind as K;
+    let mut seen = vec![false; design.shapes.len()];
+    let mut stack = vec![part];
+    while let Some(id) = stack.pop() {
+        if id == feature {
+            return true;
+        }
+        let Some(s) = design.shapes.get(id.0) else {
+            continue;
+        };
+        if std::mem::replace(&mut seen[id.0], true) {
+            continue;
+        }
+        match s.kind {
+            K::Union | K::Fuse | K::Intersect => stack.extend(s.inputs.iter().copied()),
+            K::Cut
+            | K::CutOpt
+            | K::Fillet { .. }
+            | K::Chamfer { .. }
+            | K::FilletIn { .. }
+            | K::ChamferIn { .. }
+            | K::FilletEdges { .. }
+            | K::ChamferEdges { .. }
+            | K::Shell { .. } => stack.extend(s.inputs.first().copied()),
+            _ => {}
+        }
+    }
+    false
+}
+
+/// The `move` / `rotate` steps that placed `placed` from the builder feature `base`, in
+/// application order (`None` when `placed` is not `base` placed by those only).
+fn placement_chain(
+    design: &Design,
+    base: ShapeId,
+    placed: ShapeId,
+) -> Option<Vec<crate::ir::ShapeKind>> {
+    let mut chain = Vec::new();
+    let mut cur = placed;
+    for _ in 0..=design.shapes.len() {
+        if cur == base {
+            chain.reverse();
+            return Some(chain);
+        }
+        let s = design.shapes.get(cur.0)?;
+        match s.kind {
+            crate::ir::ShapeKind::Translate { .. } | crate::ir::ShapeKind::Rotate { .. } => {
+                chain.push(s.kind.clone());
+                cur = *s.inputs.first()?;
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn unit(v: [f64; 3]) -> Option<[f64; 3]> {
+    let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    (n.is_finite() && n > 1e-12).then(|| [v[0] / n, v[1] / n, v[2] / n])
+}
+
+/// The bearing patch of the placed feature `placed` (joint `k`, `side`) loaded by the
+/// force direction `f` (part frame, unit) — the region solid in the part's frame.
+fn bearing(
+    design: &mut Design,
+    k: usize,
+    side: JointSide,
+    placed: ShapeId,
+    f: [f64; 3],
+    (label, at): (&str, TensionArg),
+    span: Span,
+) -> Result<Bearing, TensionError> {
+    let bad = |code: &'static str, message: String| TensionError { code, message, at };
+    let spec = design.joints[k].clone();
+    let base = match side {
+        JointSide::Mover => spec.mover,
+        JointSide::Receiver => spec.receiver,
+        // W5c: a lock collar bears no chain tension (its push on the fingers is radial).
+        JointSide::Lock => {
+            return Err(bad(
+                "E0813",
+                format!(
+                    "`{label}` is a joint's lock collar, which carries no chain tension: pass the \
+                     placed socket or ball the tension runs through"
+                ),
+            ))
+        }
+    };
+    let frame = placed_joint_frame(design, base, placed).map_err(|e| {
+        bad(
+            "E0813",
+            format!("the joint frame of `{label}` cannot be derived: {e}"),
+        )
+    })?;
+    let chain = placement_chain(design, base, placed).ok_or_else(|| {
+        bad(
+            "E0813",
+            format!("`{label}` is not a joint feature placed by `move` / `rotate` only"),
+        )
+    })?;
+    // f in the joint frame: Rᵀ f (the frame maps joint vectors into the part frame).
+    let r = frame.rot;
+    let fj = [
+        r[0][0] * f[0] + r[1][0] * f[1] + r[2][0] * f[2],
+        r[0][1] * f[0] + r[1][1] * f[1] + r[2][1] * f[2],
+        r[0][2] * f[0] + r[1][2] * f[1] + r[2][2] * f[2],
+    ];
+    let sign = if side == JointSide::Receiver {
+        1.0
+    } else {
+        -1.0
+    };
+    let mut w = [sign * fj[0], sign * fj[1], sign * fj[2]];
+    let (mover_name, receiver_name) = spec.kind.feature_names();
+    let feature = if side == JointSide::Mover {
+        mover_name
+    } else {
+        receiver_name
+    };
+    if spec.kind == JointKind::Hinge {
+        if w[0].abs() > 1e-6 {
+            return Err(bad(
+                "E0814",
+                format!(
+                    "the tension pulls the hinge {feature} `{label}` along its axis ({}° out \
+                     of the plane across the pin): a hinge bears a load across its pin, its \
+                     cheeks are not a thrust bearing; orient the hinges so the chain pulls \
+                     across their axes (joint `+X` perpendicular to the line between the joint \
+                     centres)",
+                    deg(w[0].abs().min(1.0).asin())
+                ),
+            ));
+        }
+        w = unit([0.0, w[1], w[2]]).unwrap_or([0.0, 0.0, -1.0]);
+    }
+    let dm = spec.dims;
+    let s = spec.sizing;
+    let rcav = dm.cavity_d / 2.0;
+    let seat = seat_top(spec.style, &dm, &s);
+    if w[2] * rcav > seat + 1e-9 {
+        let above = w[2].clamp(-1.0, 1.0).asin() - (seat / rcav).clamp(-1.0, 1.0).asin();
+        let through = match spec.style {
+            JointStyle::Keyed => "its slot, which bears nothing".to_string(),
+            JointStyle::Snap { .. } => format!(
+                "its elastic hooks, which hold only the snap pull-out force (the `hold` of \
+                 {}N), not a chain tension",
+                num(spec.hold)
+            ),
+        };
+        return Err(bad(
+            "E0814",
+            format!(
+                "the tension pulls the {feature} `{label}` toward its joint's OPENING: the \
+                 contact lies {}° above the rim of the {} seat (joint frame `+Z` is the \
+                 opening axis), so the load would go through {through}; orient the joint so \
+                 the chain pulls ACROSS its opening axis (as a chain of hanging balls does: \
+                 the opening up, the pull horizontal) or into its seat",
+                deg(above),
+                spec.kind.name()
+            ),
+        ));
+    }
+    let radius = if side == JointSide::Receiver {
+        rcav
+    } else {
+        dm.d / 2.0
+    };
+    let band = (BEARING_BAND_CLEARANCE * s.running_clearance.value).max(BEARING_BAND_MIN_MM);
+    let phi = BEARING_HALF_ANGLE_DEG.to_radians();
+    let mut ir = Ir {
+        design,
+        span,
+        axis: None,
+    };
+    let e = radius + band + 1.0;
+    let shell = match spec.kind {
+        JointKind::Ball => {
+            let outer = ir.sphere(2.0 * (radius + band));
+            let inner = ir.sphere(2.0 * (radius - band));
+            ir.cut(outer, inner)
+        }
+        JointKind::Hinge => {
+            let half = dm.length / 2.0;
+            let outer = ir.cyl_x(2.0 * (radius + band), -half, half);
+            let inner = ir.cyl_x(2.0 * (radius - band), -half - 1.0, half + 1.0);
+            ir.cut(outer, inner)
+        }
+    };
+    // The cap {p · w ≥ radius·cos φ}: a slab built about +Z, turned onto w.
+    let slab = ir.boxed((-e, e), (-e, e), (radius * phi.cos(), e));
+    let axis = [-w[1], w[0], 0.0];
+    let cap = if axis[0].hypot(axis[1]) > 1e-12 {
+        ir.rot(slab, axis, w[2].clamp(-1.0, 1.0).acos())
+    } else if w[2] > 0.0 {
+        slab
+    } else {
+        ir.rot(slab, [1.0, 0.0, 0.0], std::f64::consts::PI)
+    };
+    let below = ir.boxed((-e, e), (-e, e), (-e, seat + band));
+    let patch = ir.intersect(shell, cap);
+    let mut region = ir.intersect(patch, below);
+    for kind in chain {
+        region = design.add_shape(kind, span, vec![region]);
+    }
+    let contact_part = [
+        r[0][0] * w[0] + r[0][1] * w[1] + r[0][2] * w[2],
+        r[1][0] * w[0] + r[1][1] * w[1] + r[1][2] * w[2],
+        r[2][0] * w[0] + r[2][1] * w[1] + r[2][2] * w[2],
+    ];
+    Ok(Bearing {
+        joint: k,
+        side,
+        centre: frame.trans,
+        contact: w,
+        contact_part,
+        radius,
+        region,
+    })
+}
+
+/// Derive a chain-tension load case on `part` from its two joint features (W7a): `a`
+/// (held: the fixture) and `b` (pulled with `tension` N toward `b`, away from `a`). Both
+/// must be placed builder features (`move` / `rotate` of a `j.socket` / `j.ball` /
+/// `j.barrel` / `j.pin`) fused into `part`. `labels` are the arguments' names for the
+/// messages. Adds the two region solids to the design (pure IR; nothing runs).
+pub fn tension_bearings(
+    design: &mut Design,
+    part: ShapeId,
+    a: ShapeId,
+    b: ShapeId,
+    tension: f64,
+    labels: (&str, &str),
+    span: Span,
+) -> Result<TensionBearings, TensionError> {
+    if !(tension.is_finite() && tension > 0.0) {
+        return Err(TensionError {
+            code: "E0803",
+            message: format!(
+                "the chain tension must be a positive force, got {}N (a chain only pulls; \
+                 model a push with `load_case`)",
+                num(tension)
+            ),
+            at: TensionArg::Tension,
+        });
+    }
+    let traced = |x: ShapeId, label: &str, at: TensionArg| {
+        trace_feature(design, x).ok_or_else(|| TensionError {
+            code: "E0813",
+            message: format!(
+                "`{label}` is not a joint feature: pass the PLACED feature of a \
+                 `ball_joint` / `hinge_joint` (e.g. `let rear = move(j.socket, …);`, fused \
+                 into the part), not the part or another solid"
+            ),
+            at,
+        })
+    };
+    let (ka, sa) = traced(a, labels.0, TensionArg::A)?;
+    let (kb, sb) = traced(b, labels.1, TensionArg::B)?;
+    for (x, label, at) in [(a, labels.0, TensionArg::A), (b, labels.1, TensionArg::B)] {
+        if !part_contains(design, part, x) {
+            return Err(TensionError {
+                code: "E0813",
+                message: format!(
+                    "`{label}` is not material of the loaded part: fuse the placed feature \
+                     into it in the part's own frame (a feature reached only through a later \
+                     `move` / `rotate`, or a cut's tool, does not count)"
+                ),
+                at,
+            });
+        }
+    }
+    let frame_of = |x: ShapeId, k: usize, side: JointSide, label: &str, at: TensionArg| {
+        let spec = &design.joints[k];
+        let base = side_shape(spec, side).unwrap_or(spec.receiver);
+        placed_joint_frame(design, base, x).map_err(|e| TensionError {
+            code: "E0813",
+            message: format!("the joint frame of `{label}` cannot be derived: {e}"),
+            at,
+        })
+    };
+    let ca = frame_of(a, ka, sa, labels.0, TensionArg::A)?.trans;
+    let cb = frame_of(b, kb, sb, labels.1, TensionArg::B)?.trans;
+    let gap = [cb[0] - ca[0], cb[1] - ca[1], cb[2] - ca[2]];
+    let u = unit(gap)
+        .filter(|_| (gap[0] * gap[0] + gap[1] * gap[1] + gap[2] * gap[2]).sqrt() > 1e-6)
+        .ok_or_else(|| TensionError {
+            code: "E0813",
+            message: format!(
+                "`{}` and `{}` share one joint centre: a tension runs between the part's TWO \
+                 joints (the one it is held by and the one it is pulled by)",
+                labels.0, labels.1
+            ),
+            at: TensionArg::B,
+        })?;
+    let fixture = bearing(
+        design,
+        ka,
+        sa,
+        a,
+        [-u[0], -u[1], -u[2]],
+        (labels.0, TensionArg::A),
+        span,
+    )?;
+    let force = bearing(design, kb, sb, b, u, (labels.1, TensionArg::B), span)?;
+    Ok(TensionBearings {
+        fixture,
+        force,
+        direction: u,
+        force_vector: [tension * u[0], tension * u[1], tension * u[2]],
+    })
 }
 
 /// Build a diagnostic with `code` at `span` (error severity).
@@ -1888,14 +2320,18 @@ pub fn range_margin(spec: &JointSpec, r: &[[f64; 3]; 3]) -> f64 {
 // ---------------------------------------------------------------------------
 
 /// One `joint(...)` connector as the proofs see it: the spec, the two parts and their
-/// RESOLVED manufacturing, and the joint axis in the receiver part's modelling frame
-/// (whose `+Z` is the build direction).
+/// RESOLVED manufacturing (with the build direction, `print_up`), and the joint axis in
+/// the receiver part's modelling frame.
 #[derive(Clone, Debug)]
 pub struct JointSite {
     /// Index into [`Design::connectors`].
     pub connector: usize,
     /// Index into [`Design::joints`].
     pub joint: usize,
+    /// The deliverable graph the joint was resolved in (index into the graphs passed to
+    /// [`joint_sites_over`] / [`deliverable_graphs`]; `0` for a single graph or an
+    /// unjoined joint). [`Self::receiver`] / [`Self::mover`] index THAT graph's members.
+    pub scope: usize,
     /// The receiver member (index into the assembly graph), if the joint is in it.
     pub receiver: Option<usize>,
     /// The mover member, if the joint is in the assembly graph.
@@ -1932,22 +2368,83 @@ pub struct LockSite {
 /// Every `joint(...)` connector of the design, in connector order, resolved against the
 /// assembly graph (its members, names and manufacturing).
 pub fn joint_sites(design: &Design, graph: &crate::assembly::AssemblyGraph) -> Vec<JointSite> {
+    joint_sites_over(design, std::slice::from_ref(graph))
+}
+
+/// The connector graphs the joint proofs run over: one per EMITTED deliverable
+/// (`roots`, the `emit`s' shapes in emit order; a root emitted twice counts once), so a
+/// design with several `emit`s proves every joint inside the deliverable that holds it
+/// (B4: the single inferred root — the LAST unconsumed shape — made every joint of an
+/// earlier `emit` look unjoined, `E0723`). With no roots, the design's inferred root
+/// ([`crate::assembly::build_graph`]) — what a single-deliverable caller means.
+///
+/// A joint held by several deliverables (a sub-assembly emitted on its own AND inside a
+/// bigger one) is proven once, in the first graph that holds it; the design's inferred
+/// root, when it is one of the emits, comes first — so the single-deliverable commands
+/// (`datum assembly`) see the same rows.
+pub fn deliverable_graphs(
+    design: &Design,
+    roots: &[ShapeId],
+) -> Vec<crate::assembly::AssemblyGraph> {
+    deliverables(design, roots)
+        .into_iter()
+        .map(|(_, g)| g)
+        .collect()
+}
+
+/// [`deliverable_graphs`] with each graph's deliverable root (`None` for the inferred
+/// root of a caller that names none).
+fn deliverables(
+    design: &Design,
+    roots: &[ShapeId],
+) -> Vec<(Option<ShapeId>, crate::assembly::AssemblyGraph)> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut ordered: Vec<ShapeId> = roots.iter().copied().filter(|r| seen.insert(*r)).collect();
+    if let Some(root) = crate::history::assembly_root(design) {
+        if let Some(i) = ordered.iter().position(|&r| r == root) {
+            let r = ordered.remove(i);
+            ordered.insert(0, r);
+        }
+    }
+    if ordered.is_empty() {
+        return vec![(None, crate::assembly::build_graph(design))];
+    }
+    ordered
+        .into_iter()
+        .map(|r| (Some(r), crate::assembly::build_graph_for(design, r)))
+        .collect()
+}
+
+/// [`joint_sites`] over several deliverables' graphs ([`deliverable_graphs`]): each joint
+/// connector, in connector order, resolved in the FIRST graph that joins two of its
+/// members ([`JointSite::scope`] names it). A joint no graph joins is unjoined (no
+/// members — `E0723` at `check`).
+pub fn joint_sites_over(
+    design: &Design,
+    graphs: &[crate::assembly::AssemblyGraph],
+) -> Vec<JointSite> {
     let resolver = design.manufacturing_resolver();
-    let names = crate::assembly::member_display_names(design, graph);
+    let names: Vec<Vec<String>> = graphs
+        .iter()
+        .map(|g| crate::assembly::member_display_names(design, g))
+        .collect();
     let mut out = Vec::new();
     for (ci, conn) in design.connectors.iter().enumerate() {
         let Some(k) = conn.kind.joint() else { continue };
-        let edge = graph.edges.iter().find(|e| e.connector == ci);
-        // The connector was built receiver-first: interface `a` is the receiver's.
-        let (recv, mov) = match edge {
-            Some(e) => {
-                let a_iface_owner = crate::assembly::interface_owner(design, conn.a);
-                if a_iface_owner == Some(e.b) {
-                    (Some(e.b), Some(e.a))
-                } else {
-                    (Some(e.a), Some(e.b))
-                }
-            }
+        let found = graphs
+            .iter()
+            .enumerate()
+            .find_map(|(gi, g)| g.edges.iter().find(|e| e.connector == ci).map(|e| (gi, e)));
+        let scope = found.map(|(gi, _)| gi).unwrap_or(0);
+        let empty = crate::assembly::AssemblyGraph::default();
+        let graph = graphs.get(scope).unwrap_or(&empty);
+        let no_names = Vec::new();
+        let names = names.get(scope).unwrap_or(&no_names);
+        // The connector was built receiver-first: interface `a` is the receiver's, and
+        // a graph edge's `a` is always the member owning the connector's interface `a`
+        // (in that graph — [`crate::assembly::build_graph_for`] numbers its own members).
+        let (recv, mov) = match found {
+            Some((_, e)) => (Some(e.a), Some(e.b)),
             None => (None, None),
         };
         let shape_of = |m: Option<usize>, iface: usize| -> ShapeId {
@@ -2000,6 +2497,7 @@ pub fn joint_sites(design: &Design, graph: &crate::assembly::AssemblyGraph) -> V
         out.push(JointSite {
             connector: ci,
             joint: k,
+            scope,
             receiver: recv,
             mover: mov,
             names: (
@@ -2236,9 +2734,13 @@ pub fn prove_analytic(spec: &JointSpec, site: &JointSite) -> AnalyticProof {
                 ));
                 return p;
             };
+            // The fingers' bending strain runs ACROSS the layers unless the joint axis
+            // lies in the receiver's layer plane — normal to its BUILD direction, the
+            // part's print orientation (`print_up`, W7 B7; default its `+Z`).
+            let up = site.receiver_mfg.print_up;
             let across = site
                 .receiver_axis
-                .map(|z| z[2].abs() > 1e-6)
+                .map(|z| (z[0] * up[0] + z[1] * up[1] + z[2] * up[2]).abs() > 1e-6)
                 .unwrap_or(true);
             if let Some(lk) = spec.lock() {
                 return prove_locked_analytic(spec, site, &tol, mat, across, lk, free, reach);
@@ -2369,7 +2871,13 @@ fn prove_locked_analytic(
         return p;
     };
     let tl = size_tolerance(&lfdm);
-    let lock_across = ls.axis.map(|z| z[2].abs() < VERTICAL_COS).unwrap_or(true);
+    // The collar's hoop lies in its layer plane only when its axis IS its build direction
+    // (`print_up`, W7 B7; default its `+Z`) — any tilt and some hoop fibres cross layers.
+    let lup = ls.mfg.print_up;
+    let lock_across = ls
+        .axis
+        .map(|z| (z[0] * lup[0] + z[1] * lup[1] + z[2] * lup[2]).abs() < 1.0 - 1e-6)
+        .unwrap_or(true);
     let mats = jl::LockMats {
         recv: jl::StrengthProps::of(mat),
         lock: jl::StrengthProps::of(lmat),
@@ -3191,12 +3699,17 @@ fn prove_snap_with(
 /// The diagnostics of the ANALYTIC proofs over every joint of the design (run by the
 /// `check` phase): an error per FAIL (its E-code, the margin and the fix), a `W0721`
 /// warning per INDETERMINATE, and the keyed joints' conditional-retention `W0720`.
+///
+/// `graphs` are the emitted deliverables' connector graphs ([`deliverable_graphs`]):
+/// every joint is proven in the deliverable that holds it.
 pub fn analytic_diagnostics(
     design: &Design,
-    graph: &crate::assembly::AssemblyGraph,
+    graphs: &[crate::assembly::AssemblyGraph],
 ) -> Vec<Diagnostic> {
     let mut out = Vec::new();
-    for site in joint_sites(design, graph) {
+    let empty = crate::assembly::AssemblyGraph::default();
+    for site in joint_sites_over(design, graphs) {
+        let graph = graphs.get(site.scope).unwrap_or(&empty);
         let Some(spec) = design.joints.get(site.joint) else {
             continue;
         };
@@ -3260,7 +3773,7 @@ pub fn analytic_diagnostics(
             }
         }
     }
-    out.extend(unjoined_features(design, graph));
+    out.extend(unjoined_features(design, graphs));
     out
 }
 
@@ -3284,8 +3797,11 @@ fn world_opening_axis(
 /// moving feature and an unjoined receiving feature of one builder sit on the SAME joint
 /// frame in the solved assembly (a ball placed in its socket and never joined: clearly a
 /// mating pair).
-fn unjoined_features(design: &Design, graph: &crate::assembly::AssemblyGraph) -> Vec<Diagnostic> {
-    unjoined_scan(design, graph)
+fn unjoined_features(
+    design: &Design,
+    graphs: &[crate::assembly::AssemblyGraph],
+) -> Vec<Diagnostic> {
+    unjoined_scan(design, graphs)
         .into_iter()
         .map(|(d, _)| d)
         .collect()
@@ -3293,9 +3809,12 @@ fn unjoined_features(design: &Design, graph: &crate::assembly::AssemblyGraph) ->
 
 /// [`unjoined_features`] with, for each `W0723`, the builder (index into
 /// [`Design::joints`]) and the side of the unjoined feature.
+///
+/// A pair is judged inside each deliverable's graph (`graphs`): two features sit on the
+/// same joint frame only when one deliverable holds both.
 fn unjoined_scan(
     design: &Design,
-    graph: &crate::assembly::AssemblyGraph,
+    graphs: &[crate::assembly::AssemblyGraph],
 ) -> Vec<(Diagnostic, Option<(usize, JointSide)>)> {
     let joined: Vec<ShapeId> = design
         .connectors
@@ -3331,29 +3850,38 @@ fn unjoined_scan(
     if loose.is_empty() {
         return Vec::new();
     }
-    let solved = crate::assembly::solve(design, graph);
-    let world = |k: usize, side: JointSide, shape: ShapeId| -> Option<Transform> {
+    let solved: Vec<crate::assembly::SolveResult> = graphs
+        .iter()
+        .map(|g| crate::assembly::solve(design, g))
+        .collect();
+    let world = |g: usize, k: usize, side: JointSide, shape: ShapeId| -> Option<Transform> {
         let spec = design.joints.get(k)?;
         let base = side_shape(spec, side)?;
         let local = placed_joint_frame(design, base, shape).ok()?;
-        crate::assembly::shape_world_frame(design, graph, &solved, shape, &local)
+        crate::assembly::shape_world_frame(design, graphs.get(g)?, solved.get(g)?, shape, &local)
     };
-    let mut paired = vec![false; loose.len()];
-    let mut out = Vec::new();
-    for a in 0..loose.len() {
-        for b in 0..loose.len() {
-            let ((ka, sa, xa), (kb, sb, xb)) = (loose[a], loose[b]);
-            if ka != kb || sa != JointSide::Receiver || sb != JointSide::Mover {
-                continue;
-            }
-            let (Some(fa), Some(fb)) = (world(ka, sa, xa), world(kb, sb, xb)) else {
-                continue;
+    // Whether the two features sit on one joint frame inside ONE deliverable.
+    let coincide = |a: (usize, JointSide, ShapeId), b: (usize, JointSide, ShapeId)| -> bool {
+        (0..graphs.len()).any(|g| {
+            let (Some(fa), Some(fb)) = (world(g, a.0, a.1, a.2), world(g, b.0, b.1, b.2)) else {
+                return false;
             };
             let gap = (0..3)
                 .map(|i| (fa.trans[i] - fb.trans[i]).powi(2))
                 .sum::<f64>()
                 .sqrt();
-            if gap <= 1e-3 {
+            gap <= 1e-3
+        })
+    };
+    let mut paired = vec![false; loose.len()];
+    let mut out = Vec::new();
+    for a in 0..loose.len() {
+        for b in 0..loose.len() {
+            let ((ka, sa, _), (kb, sb, _)) = (loose[a], loose[b]);
+            if ka != kb || sa != JointSide::Receiver || sb != JointSide::Mover {
+                continue;
+            }
+            if coincide(loose[a], loose[b]) {
                 paired[a] = true;
                 paired[b] = true;
                 let spec = &design.joints[ka];
@@ -3405,9 +3933,9 @@ fn unjoined_scan(
 /// [`unjoined_features`]) for the [`JointReport`].
 fn unjoined_report(
     design: &Design,
-    graph: &crate::assembly::AssemblyGraph,
+    graphs: &[crate::assembly::AssemblyGraph],
 ) -> Vec<UnjoinedFeature> {
-    unjoined_scan(design, graph)
+    unjoined_scan(design, graphs)
         .into_iter()
         .filter_map(|(d, at)| {
             let (k, side) = at?;
@@ -3715,6 +4243,9 @@ pub fn reach_from(o: [f64; 3], b: &crate::geom::BBox) -> f64 {
 ///    moves at most `r·ρ`). A sampled overlap is `E0734` naming the pose.
 ///
 /// With the dependency-free stub every measurement is an error → INDETERMINATE.
+///
+/// `graph` is `design`'s root graph — for an earlier deliverable of several, pass a
+/// design scoped to it ([`Design::scoped_to`]), which is also what gets lowered.
 pub fn prove_kernel(
     design: &Design,
     graph: &crate::assembly::AssemblyGraph,
@@ -3918,8 +4449,14 @@ fn memo_key(
     let fm = crate::assembly::interface_member_frame(design, conn.b, ms).ok()??;
     // The parts' resolved settings and materials: the integrity tolerance and the
     // attachment floor read them (the canonical shape ids do not carry them).
-    let mfg =
-        |m: &crate::ir::PartManufacturing| format!("{:?}|{:?}", m.fdm, m.material.map(|x| x.ident));
+    let mfg = |m: &crate::ir::PartManufacturing| {
+        format!(
+            "{:?}|{:?}|{:?}",
+            m.fdm,
+            m.material.map(|x| x.ident),
+            m.print_up
+        )
+    };
     // W5c: a locked joint's collar part (its geometry, relation and settings) and the
     // spec extension are part of the verdict too.
     let lock = match &site.lock {
@@ -6151,6 +6688,11 @@ pub struct JointReport {
     /// them is proven, so each counts as INDETERMINATE for the exit code and the
     /// pre-write gate (decision: exit 3, nothing written unless `--allow-indeterminate`).
     pub unjoined: Vec<UnjoinedFeature>,
+    /// The deliverables the rows were proven in ([`deliverable_graphs`]; a row's
+    /// [`JointSite::scope`] indexes it, and its `receiver` / `mover` are that graph's
+    /// members). A jointed deliverable's insertion order is solved over its graph, on
+    /// the design scoped to it ([`scoped_design`], [`JointReport::apply_insertion_in`]).
+    pub scopes: Vec<JointScope>,
 }
 
 /// A builder feature fused (or cut) into a part but never passed to `joint(...)`.
@@ -6217,6 +6759,30 @@ impl JointReport {
     /// every joint, when the order names no part — is no longer a PASS, so its line in
     /// the gate and the table never reads PASS while the write is refused.
     pub fn apply_insertion(&mut self, order: &crate::insertion::InsertionOrder) {
+        self.apply(order, None);
+    }
+
+    /// [`Self::apply_insertion`] for ONE deliverable: `order` was solved over
+    /// `self.scopes[scope]`, so it applies to that deliverable's rows only.
+    pub fn apply_insertion_in(&mut self, order: &crate::insertion::InsertionOrder, scope: usize) {
+        self.apply(order, Some(scope));
+    }
+
+    /// The deliverables (indices into [`Self::scopes`]) that hold at least one joint
+    /// whose two parts are members — the ones an insertion order is solved for.
+    pub fn jointed_scopes(&self) -> Vec<usize> {
+        let mut out: Vec<usize> = self
+            .rows
+            .iter()
+            .filter(|r| r.site.receiver.is_some() && r.site.mover.is_some())
+            .map(|r| r.site.scope)
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    fn apply(&mut self, order: &crate::insertion::InsertionOrder, scope: Option<usize>) {
         let verdict = if order.has_no_order() {
             Status::Fail
         } else if order.is_indeterminate() {
@@ -6225,6 +6791,9 @@ impl JointReport {
             Status::Pass
         };
         for r in &mut self.rows {
+            if scope.is_some_and(|g| g != r.site.scope) {
+                continue;
+            }
             let involved = order.blocked.is_empty()
                 || [
                     r.site.receiver,
@@ -6447,20 +7016,42 @@ pub fn report_with(
     backend: &mut impl crate::geom::GeometryBackend,
     options: KernelOptions,
 ) -> JointReport {
+    report_for(design, &[], backend, options)
+}
+
+/// [`report_with`] over the EMITTED deliverables `roots` (the `emit`s' shapes, in emit
+/// order — see [`deliverable_graphs`]): every joint is proven inside the deliverable that
+/// holds it, against that deliverable's own lowering and connector solve. No roots is the
+/// design's inferred root ([`report_with`]).
+pub fn report_for(
+    design: &Design,
+    roots: &[ShapeId],
+    backend: &mut impl crate::geom::GeometryBackend,
+    options: KernelOptions,
+) -> JointReport {
     if design.joints.is_empty() {
         return JointReport::default();
     }
-    let graph = crate::assembly::build_graph(design);
-    let unjoined = unjoined_report(design, &graph);
+    let scopes = deliverables(design, roots);
+    let graphs: Vec<crate::assembly::AssemblyGraph> =
+        scopes.iter().map(|(_, g)| g.clone()).collect();
+    let unjoined = unjoined_report(design, &graphs);
+    let report_scopes: Vec<JointScope> = scopes
+        .iter()
+        .map(|(root, graph)| JointScope {
+            root: *root,
+            graph: graph.clone(),
+        })
+        .collect();
     if !design.connectors.iter().any(|c| c.kind.joint().is_some()) {
         return JointReport {
             rows: Vec::new(),
             unjoined,
+            scopes: report_scopes,
         };
     }
     let t_all = std::time::Instant::now();
-    let solved = crate::assembly::solve(design, &graph);
-    let analytic: Vec<(JointSite, AnalyticProof)> = joint_sites(design, &graph)
+    let analytic: Vec<(JointSite, AnalyticProof)> = joint_sites_over(design, &graphs)
         .into_iter()
         .filter_map(|site| {
             let spec = design.joints.get(site.joint)?;
@@ -6468,10 +7059,32 @@ pub fn report_with(
             Some((site, p))
         })
         .collect();
-    let kernel = prove_kernel(design, &graph, &solved, &analytic, backend, options);
+    // The kernel proofs, deliverable by deliverable (each lowered and solved once); an
+    // unjoined joint (no members) is proven in scope 0, where it reads INDETERMINATE.
+    let mut kernel: Vec<Option<KernelProof>> = vec![None; analytic.len()];
+    for (gi, (root, graph)) in scopes.iter().enumerate() {
+        let idx: Vec<usize> = (0..analytic.len())
+            .filter(|&i| analytic[i].0.scope == gi)
+            .collect();
+        if idx.is_empty() {
+            continue;
+        }
+        let part: Vec<(JointSite, AnalyticProof)> =
+            idx.iter().map(|&i| analytic[i].clone()).collect();
+        // The deliverable's own lowering and solve: a design scoped to it.
+        let scoped = scoped_design(design, *root);
+        let solved = crate::assembly::solve(&scoped, graph);
+        let proofs = prove_kernel(&scoped, graph, &solved, &part, backend, options);
+        for (i, k) in idx.into_iter().zip(proofs) {
+            kernel[i] = Some(k);
+        }
+    }
     profile("joint report (analytic + kernel, all joints)", t_all);
     let mut rows = Vec::new();
     for ((site, a), k) in analytic.into_iter().zip(kernel) {
+        let Some(k) = k else {
+            continue;
+        };
         let Some(spec) = design.joints.get(site.joint) else {
             continue;
         };
@@ -6495,7 +7108,31 @@ pub fn report_with(
             locked_unjoined,
         });
     }
-    JointReport { rows, unjoined }
+    JointReport {
+        rows,
+        unjoined,
+        scopes: report_scopes,
+    }
+}
+
+/// `design` scoped to the deliverable `root` ([`Design::scoped_to`]); `None` is the
+/// design itself (its inferred root).
+pub fn scoped_design(design: &Design, root: Option<ShapeId>) -> std::borrow::Cow<'_, Design> {
+    match root {
+        Some(r) if crate::history::assembly_root(design) != Some(r) => {
+            std::borrow::Cow::Owned(design.scoped_to(r))
+        }
+        _ => std::borrow::Cow::Borrowed(design),
+    }
+}
+
+/// One deliverable the joint proofs ran in ([`JointReport::scopes`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct JointScope {
+    /// The deliverable's shape (an `emit`'s); `None` for the design's inferred root.
+    pub root: Option<ShapeId>,
+    /// Its connector graph (the members the scope's rows index).
+    pub graph: crate::assembly::AssemblyGraph,
 }
 
 /// The CERTIFIED INTERFERENCE region of a snap joint (OV3), in WORLD coordinates for
@@ -7322,5 +7959,200 @@ mod tests {
         let a = format!("{:?}", compile(&src).design);
         let b = format!("{:?}", compile(&src).design);
         assert_eq!(a, b);
+    }
+
+    /// The B4 repro (W7 contract §9): a jointed assembly plus a second deliverable.
+    /// `ball_at` is where the ball part is MODELLED (the joint places it); `emits` the
+    /// statements after the joint.
+    fn two_emits(ball_at: &str, emits: &str) -> String {
+        // (`ball_at` is the ball feature as placed before it is fused into `k`.)
+        format!(
+            "fn main() {{ process fdm;
+                let j = ball_joint(14mm, 20deg, 90deg, snap, pla, 0.25N, 50N);
+                let s = move(j.socket, 30mm, 20mm, 8mm + j.receiver_bottom);
+                let plate = fuse(box(60mm, 40mm, 8mm), s);
+                let ball = {ball_at};
+                let k = fuse(move(box(30mm, 12mm, 5mm), -15mm, -6mm, j.mover_top), ball);
+                joint(s, ball);
+                {emits}
+            }}"
+        )
+    }
+
+    #[test]
+    fn a_second_emit_keeps_every_joint_proven_in_its_own_deliverable() {
+        // B4: the inferred root (the LAST unconsumed shape) was the only graph, so a
+        // second `emit` made the jointed assembly's joint `E0723`.
+        let one = two_emits(
+            "j.ball",
+            "let c = assembly(plate, k); c.material = pla; emit c;",
+        );
+        for src in [
+            two_emits(
+                "j.ball",
+                "let c = assembly(plate, k); c.material = pla; emit c; \
+                 emit cylinder(10mm, 10mm, datum_z());",
+            ),
+            // The other deliverable built (and emitted) first.
+            two_emits(
+                "j.ball",
+                "let pin = cylinder(10mm, 10mm, datum_z()); emit pin; \
+                 let c = assembly(plate, k); c.material = pla; emit c; \
+                 emit cylinder(4mm, 4mm, datum_z());",
+            ),
+        ] {
+            let r = compile(&src);
+            assert!(r.accepted(), "{:?}", r.diagnostics);
+            assert!(
+                !codes(&r).contains(&"E0723".to_string()),
+                "{:?}",
+                r.diagnostics
+            );
+            let d = r.design.as_ref().unwrap();
+            let roots: Vec<ShapeId> = r.emits.iter().filter_map(|e| e.shape).collect();
+            let graphs = deliverable_graphs(d, &roots);
+            let sites = joint_sites_over(d, &graphs);
+            assert_eq!(sites.len(), 1);
+            let site = &sites[0];
+            assert!(site.receiver.is_some() && site.mover.is_some(), "{site:?}");
+            assert_eq!(site.names, ("plate".to_string(), "k".to_string()));
+            // Proven exactly like the single-deliverable design.
+            let single = compile(&one);
+            let sd = single.design.as_ref().unwrap();
+            let ssite = &joint_sites(sd, &crate::assembly::build_graph(sd))[0];
+            let spec = &d.joints[site.joint];
+            assert_eq!(
+                prove_analytic(spec, site),
+                prove_analytic(&sd.joints[ssite.joint], ssite)
+            );
+            assert_eq!(site.receiver_axis, ssite.receiver_axis);
+            // Its deliverable's graph places the jointed assembly like the single one.
+            let g = &graphs[site.scope];
+            let solved = crate::assembly::solve(d, g);
+            let ssolved = crate::assembly::solve(sd, &crate::assembly::build_graph(sd));
+            assert_eq!(solved.placements, ssolved.placements);
+        }
+    }
+
+    #[test]
+    fn a_joint_placed_by_its_connector_in_an_earlier_emit_is_solved_in_that_deliverable() {
+        // The ball part is modelled at the origin; the joint places it under the socket.
+        let src = two_emits(
+            "j.ball",
+            "let c = assembly(plate, k); c.material = pla; emit c; \
+             emit cylinder(10mm, 10mm, datum_z());",
+        );
+        let r = compile(&src);
+        assert!(r.accepted(), "{:?}", r.diagnostics);
+        let d = r.design.as_ref().unwrap();
+        let roots: Vec<ShapeId> = r.emits.iter().filter_map(|e| e.shape).collect();
+        // The design's inferred root is the trailing cylinder; scoped to `c` it is `c`.
+        let c = roots[0];
+        assert_ne!(crate::history::assembly_root(d), Some(c));
+        let scoped = scoped_design(d, Some(c));
+        assert_eq!(crate::history::assembly_root(&scoped), Some(c));
+        let g = crate::assembly::build_graph(&scoped);
+        assert_eq!(g, crate::assembly::build_graph_for(d, c));
+        let solved = crate::assembly::solve(&scoped, &g);
+        let k = solved.placement(1).expect("the ball part is placed");
+        // Moved up onto the socket (30, 20, 8 + receiver_bottom) from the origin.
+        assert!(
+            (k.trans[0] - 30.0).abs() < 1e-9 && (k.trans[1] - 20.0).abs() < 1e-9,
+            "{k:?}"
+        );
+        // Unscoped (`None`) is the design itself.
+        assert_eq!(format!("{:?}", scoped_design(d, None)), format!("{d:?}"));
+    }
+
+    #[test]
+    fn joint_features_in_two_separate_deliverables_are_unjoined() {
+        // The socket's part and the ball's part are emitted on their own: no deliverable
+        // holds both, so the joint joins nothing — still `E0723`.
+        let src = two_emits(
+            "j.ball",
+            "plate.material = pla; k.material = pla; emit plate; emit k;",
+        );
+        let r = compile(&src);
+        assert!(
+            codes(&r).contains(&"E0723".to_string()),
+            "{:?}",
+            r.diagnostics
+        );
+    }
+
+    #[test]
+    fn the_print_orientation_decides_whether_snap_fingers_bend_across_layers() {
+        // W7 B7: the fingers' strain is across layers unless the joint axis lies in the
+        // receiver's layer plane — normal to its print orientation (`print_up`).
+        let proof = |extra: &str| {
+            proof_of(&ball_src(
+                "process fdm;",
+                "10mm, 20deg, 360deg, snap, pla",
+                &format!("a.material = pla; {extra}"),
+            ))
+            .0
+        };
+        let flat = proof("");
+        let upside_down = proof("a.print_up = (0, 0, -1);");
+        let on_its_side = proof("a.print_up = (1, 0, 0);");
+        let layer = |p: &AnalyticProof| p.assembleable.detail.clone();
+        assert!(layer(&flat).contains("across layers"), "{}", layer(&flat));
+        assert_eq!(
+            upside_down, flat,
+            "turning it over keeps the layers across the fingers"
+        );
+        assert!(
+            layer(&on_its_side).contains("in the layer plane"),
+            "{}",
+            layer(&on_its_side)
+        );
+        // In the layer plane the permissible strain carries no Z knockdown.
+        let (a, b) = (flat.snap.unwrap(), on_its_side.snap.unwrap());
+        assert!(
+            b.permissible > a.permissible,
+            "{} vs {}",
+            b.permissible,
+            a.permissible
+        );
+        assert_eq!(a.strain, b.strain);
+    }
+
+    #[test]
+    fn a_second_emit_still_checks_an_earlier_deliverables_located_frames() {
+        // B4 (same root cause): `check`'s located-frame consistency (E0365 — a bolt
+        // pattern whose second hole is 0.5mm off) ran over the LAST deliverable only.
+        let src = |extra: &str| {
+            format!(
+                "struct Hole {{ d: Length }}
+                fn main() {{ emit plates(); {extra} }}
+                fn plates() -> Part {{
+                    let axis: Axis = datum_z();
+                    let base = box(60.0mm, 30.0mm, 6.0mm);
+                    let h1 = move(cylinder(3.0mm, 1.0mm, axis), 10.0mm, 15.0mm, 6.0mm);
+                    let h2 = move(cylinder(3.0mm, 1.0mm, axis), 50.0mm, 15.0mm, 6.0mm);
+                    provide(base.h1, Hole {{ d: 3.0mm }}, h1);
+                    provide(base.h2, Hole {{ d: 3.0mm }}, h2);
+                    let lid = box(60.0mm, 30.0mm, 2.0mm);
+                    let k1 = move(cylinder(3.0mm, 1.0mm, axis), 10.0mm, 15.0mm, 0.0mm);
+                    let k2 = move(cylinder(3.0mm, 1.0mm, axis), 49.5mm, 15.0mm, 0.0mm);
+                    provide(lid.h1, Hole {{ d: 3.0mm }}, k1);
+                    provide(lid.h2, Hole {{ d: 3.0mm }}, k2);
+                    bolt(base.h1, lid.h1, cap_screw(M3, 10));
+                    bolt(base.h2, lid.h2, cap_screw(M3, 10));
+                    return assembly(base, lid);
+                }}"
+            )
+        };
+        let e0365 = |r: &crate::pipeline::CompileResult| {
+            r.diagnostics
+                .iter()
+                .filter(|d| d.code.as_deref() == Some("E0365"))
+                .count()
+        };
+        let alone = compile(&src(""));
+        assert_eq!(e0365(&alone), 1, "{:?}", alone.diagnostics);
+        let two = compile(&src("emit box(1mm, 1mm, 1mm);"));
+        assert_eq!(e0365(&two), 1, "{:?}", two.diagnostics);
+        assert!(!two.accepted());
     }
 }

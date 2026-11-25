@@ -98,6 +98,14 @@ fn the_stand_in_assembles_with_its_links_on_the_track() {
     );
     assert!(stdout.contains("0 colliding"), "{stdout}");
     assert!(stdout.contains("8 passed, 0 failed"), "{stdout}");
+    // Assembled OPEN one snap at a time (each within the 80 N press), laid in, and closed
+    // by one snap at the tensioner's slack end.
+    assert!(
+        stdout.contains("snapped together open one joint at a time (7 snaps, each clear)")
+            && stdout.contains("insertion ≤ 62.815N ≤ 80N")
+            && stdout.contains("slack 12.333 mm ≥ the closing stroke 9.378 mm"),
+        "{stdout}"
+    );
 }
 
 #[test]
@@ -285,17 +293,149 @@ fn an_idler_that_slides_into_an_end_stop_is_caught_by_simulate_motion() {
     );
 }
 
-/// Review W6-3: a closed snap chain's ball link snaps into BOTH its cups at once; their
-/// insertion forces add up. At an 80 N hand-press limit the pair needs ~126 N: no order.
+/// A part pressed into TWO snap joints at once (a plate with two balls dropped onto a base
+/// with two sockets — no ride): their insertion forces add up; at an 80 N hand-press limit
+/// the pair needs ~126 N, so no order (review W6-3, kept outside rides).
 #[test]
-fn a_simultaneous_double_snap_over_the_press_limit_has_no_insertion_order() {
-    let src = source().replace("snap, pla, 0.5N, 200N)", "snap, pla, 0.5N, 80N)");
-    let f = write("press80", &src);
+fn a_simultaneous_double_snap_outside_a_ride_still_sums_its_forces() {
+    let src = "fn main() {
+        process fdm;
+        let j = ball_joint(10mm, 15deg, 80deg, snap, pla, 0.5N, 80N);
+        let s1 = move(j.socket, 10mm, 0mm, 4mm + j.receiver_bottom);
+        let s2 = move(j.socket, 40mm, 0mm, 4mm + j.receiver_bottom);
+        let base = fuse(move(box(50mm, 12mm, 4mm), 0mm, -6mm, 0mm), s1, s2);
+        base.material = pla;
+        let b1 = move(j.ball, 10mm, 0mm, 4mm + j.receiver_bottom);
+        let b2 = move(j.ball, 40mm, 0mm, 4mm + j.receiver_bottom);
+        let top = move(box(50mm, 12mm, 3mm), 0mm, -6mm, 4mm + j.receiver_bottom + j.mover_top);
+        let plate = fuse(top, b1, b2);
+        plate.material = pla;
+        joint(s1, b1);
+        joint(s2, b2);
+        emit assembly(base, plate);
+    }";
+    let f = write("press2", src);
     let (code, stdout, stderr) = run(&["assembly", &f]);
     assert_eq!(code, Some(1), "{stdout}\n{stderr}");
     assert!(
         stdout.contains("NO-ORDER")
             && stdout.contains("through 2 snap joints at once, over the 80 N limit"),
+        "{stdout}"
+    );
+}
+
+/// The stand-in with a ROOF over its top run (glued to the base): an enclosed stretch of
+/// channel the links cannot be lowered into. `gap` is the roof's clearance over the
+/// ball links' bars; `assembly` the ride's assembly argument (`""` = the default lay-in).
+fn roofed(gap: &str, assembly: &str) -> String {
+    let src = source();
+    let roof = "
+/// A roof over the top run (its own frame: the origin on the plate top under the run's
+/// middle): a 3 mm slab `gap` above the chain's top, held by an outer wall.
+fn roof(top: Length, gap: Length, floor: Length) -> Solid {
+    let h = top + gap - floor;
+    let slab = move(box(16mm, 32mm, 3mm), -8mm, -12mm, h);
+    let wall = move(box(16mm, 4mm, h), -8mm, 16mm, 0mm);
+    let body = fuse(slab, wall);
+    provide(body.seat, Seat { d: 14mm }, box(1mm, 1mm, 1mm));
+    return body;
+}
+
+fn main() {";
+    let out = src
+        .replacen("\nfn main() {", roof, 1)
+        .replace(
+            "    provide(body.idler_seat, Seat { d: 14mm }, move(box(1mm, 1mm, 1mm), l / 2, 0mm, floor));",
+            "    provide(body.idler_seat, Seat { d: 14mm }, move(box(1mm, 1mm, 1mm), l / 2, 0mm, floor));
+    provide(body.roof_seat, Seat { d: 14mm }, move(box(1mm, 1mm, 1mm), 0mm, r, floor));",
+        )
+        .replace(
+            "    let track = base(l, r, -(4mm + j.receiver_bottom) - 4.5mm);",
+            &format!(
+                "    let floor = -(4mm + j.receiver_bottom) - 4.5mm;
+    let track = base(l, r, floor);
+    let cover = roof(j.mover_top + 4mm, {gap}, floor);
+    glue(track.roof_seat, cover.seat);"
+            ),
+        )
+        .replace("assembly(track, post, a0,", "assembly(track, post, cover, a0,")
+        .replace("0mm, slide);", &format!("0mm, slide{assembly});"));
+    assert!(
+        out.contains("cover.seat") && out.contains("roof_seat"),
+        "the stand-in moved"
+    );
+    out
+}
+
+/// B1: a chain in an ENCLOSED channel cannot be laid in from above (E0764, pointing at
+/// threading); `thread_from(entry)` feeds it in where the channel is open and pulls it along
+/// the path with the tensioner at its slack end — certified clear, every joint in range.
+#[test]
+fn an_enclosed_channel_is_threaded_from_its_entry() {
+    let laid = write("roof_laid", &roofed("3mm", ""));
+    let (code, stdout, stderr) = run(&["assembly", &laid]);
+    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("[E0764]")
+            && stderr.contains("cannot be laid into the track")
+            && stderr.contains("thread_from(entry)"),
+        "{stderr}"
+    );
+    let threaded = write("roof_thread", &roofed("3mm", ", thread_from(200mm)"));
+    let (code, stdout, stderr) = run(&["assembly", &threaded]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    for want in [
+        "snapped together open one joint at a time (7 snaps, each clear)",
+        "threaded in at the entry (s = 200 mm; 2 links (the head-most of each kind) clear there)",
+        "pulled along the path head first until the head is back at the entry",
+        "the tensioner held at its slack end (t = -6 mm)",
+        "certified clear of the structure",
+        "with every joint in range, closed by one snap at the tensioner's slack end",
+    ] {
+        assert!(stdout.contains(want), "missing `{want}`:\n{stdout}");
+    }
+}
+
+/// A roof that does not clear the chain: the threaded link runs into it along the path.
+#[test]
+fn a_channel_too_low_to_thread_through_is_e0765() {
+    let f = write("roof_low", &roofed("-0.5mm", ", thread_from(200mm)"));
+    let (code, stdout, stderr) = run(&["assembly", &f]);
+    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("[E0765]")
+            && stderr.contains("threaded along the path from the entry (s = 200 mm")
+            && stderr.contains("runs into cover"),
+        "{stderr}"
+    );
+}
+
+/// An entry under the roof: the links cannot go in there.
+#[test]
+fn a_threading_entry_where_the_channel_is_closed_is_e0764() {
+    let f = write("roof_entry", &roofed("3mm", ", thread_from(93mm)"));
+    let (code, stdout, stderr) = run(&["assembly", &f]);
+    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("[E0764]")
+            && stderr.contains("cannot be put into the track at the entry")
+            && stderr.contains("(s = 93 mm)"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("[E0765]"), "{stderr}");
+}
+
+/// `drop_in(direction)`: every link lowered along one declared direction.
+#[test]
+fn a_declared_drop_in_direction_lowers_every_link_along_it() {
+    let f = write(
+        "drop_in",
+        &source().replace("0mm, slide);", "0mm, slide, drop_in((0, 0, -1)));"),
+    );
+    let (code, stdout, stderr) = run(&["assembly", &f]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains("dropped into the track along the declared direction (8 links clear)"),
         "{stdout}"
     );
 }

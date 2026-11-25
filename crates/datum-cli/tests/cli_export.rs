@@ -393,3 +393,111 @@ fn a_failing_obligation_flips_the_exit_code_but_keeps_the_export_like_build() {
     );
     let _ = std::fs::remove_dir_all(&out);
 }
+
+/// The bounding box `[(min, max); 3]` of an STL (binary or ASCII).
+fn stl_bounds(path: &Path) -> [(f64, f64); 3] {
+    let d = std::fs::read(path).expect("read the STL");
+    let mut pts: Vec<[f64; 3]> = Vec::new();
+    if d.starts_with(b"solid") {
+        for l in String::from_utf8_lossy(&d).lines() {
+            let mut it = l.split_whitespace();
+            if it.next() == Some("vertex") {
+                let v: Vec<f64> = it.map(|x| x.parse().expect("a coordinate")).collect();
+                pts.push([v[0], v[1], v[2]]);
+            }
+        }
+    } else {
+        let n = u32::from_le_bytes(d[80..84].try_into().unwrap()) as usize;
+        for i in 0..n {
+            let t = &d[84 + 50 * i..84 + 50 * i + 50];
+            for k in 1..4 {
+                let f = |j: usize| {
+                    let o = 12 * k + 4 * j;
+                    f32::from_le_bytes(t[o..o + 4].try_into().unwrap()) as f64
+                };
+                pts.push([f(0), f(1), f(2)]);
+            }
+        }
+    }
+    assert!(!pts.is_empty(), "an empty STL");
+    [0, 1, 2].map(|k| {
+        let lo = pts.iter().map(|p| p[k]).fold(f64::INFINITY, f64::min);
+        let hi = pts.iter().map(|p| p[k]).fold(f64::NEG_INFINITY, f64::max);
+        ((lo * 1e3).round() / 1e3, (hi * 1e3).round() / 1e3)
+    })
+}
+
+/// A 20 × 10 × 4 mm plate with a Ø6 × 10 mm peg on top, `orient` before its emit, plus
+/// a plain 30 × 10 × 5 mm bar `side` with `side_orient`.
+fn oriented(orient: &str, side_orient: &str) -> String {
+    format!(
+        "fn main() {{
+            process fdm;
+            let a = fuse(box(20mm, 10mm, 4mm), move(cylinder(6mm, 10mm, datum_z()), 10mm, 5mm, 4mm));
+            {orient}
+            let side = box(30mm, 10mm, 5mm);
+            {side_orient}
+            emit a;
+            emit side;
+        }}"
+    )
+}
+
+#[test]
+fn every_exported_stl_is_in_print_orientation_and_the_step_stays_modelled() {
+    // W7 B7: `part.print_up` turns the STL so the part's up direction is +Z (the slicer
+    // only drops it on the bed); the STEP is the modeling-frame B-rep.
+    let plain_out = unique_tmp("orient_plain");
+    let src = source_file("orient_plain", &oriented("", ""));
+    let (code, stdout, stderr) = export(src.to_str().unwrap(), &plain_out);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    assert!(!stdout.contains("print orientation"), "{stdout}");
+    assert_eq!(
+        stl_bounds(&plain_out.join("a.stl")),
+        [(0.0, 20.0), (0.0, 10.0), (0.0, 14.0)]
+    );
+
+    let out = unique_tmp("orient");
+    let src = source_file(
+        "orient",
+        &oriented("a.print_up = (0, 0, -1);", "side.print_up = (1, 0, 0);"),
+    );
+    let (code, stdout, stderr) = export(src.to_str().unwrap(), &out);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains("STL in print orientation, part (0, 0, -1) up"),
+        "{stdout}"
+    );
+    // Upside down: half a turn about +X — the peg now points down, the plate on top.
+    assert_eq!(
+        stl_bounds(&out.join("a.stl")),
+        [(0.0, 20.0), (-10.0, 0.0), (-14.0, 0.0)]
+    );
+    // On its side: the part's +X is up (x 0..30 → z 0..30), its +Z turns to -X.
+    assert_eq!(
+        stl_bounds(&out.join("side.stl")),
+        [(-5.0, 0.0), (0.0, 10.0), (0.0, 30.0)]
+    );
+    // The STEP is the modelled solid, byte for byte.
+    for part in ["a", "side"] {
+        assert_eq!(
+            std::fs::read(out.join(format!("{part}.step"))).unwrap(),
+            std::fs::read(plain_out.join(format!("{part}.step"))).unwrap(),
+            "{part}.step"
+        );
+    }
+    // `build -o part.stl` of a single part writes it in print orientation too.
+    let one = source_file(
+        "orient_one",
+        "fn main() { process fdm; let a = box(20mm, 10mm, 4mm); a.print_up = (0, 0, -1); emit a; }",
+    );
+    let stl = one.with_file_name("one.stl");
+    let (code, stdout, stderr) =
+        run(&["build", one.to_str().unwrap(), "-o", stl.to_str().unwrap()]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains("in print orientation: part (0, 0, -1) up"),
+        "{stdout}"
+    );
+    assert_eq!(stl_bounds(&stl), [(0.0, 20.0), (-10.0, 0.0), (-4.0, 0.0)]);
+}

@@ -391,8 +391,11 @@ pub enum Expr {
         field: Spanned<String>,
         span: Span,
     },
-    /// A struct literal: `Bore { d: bore, fit: H7 }`.
+    /// A struct literal: `Bore { d: bore, fit: H7 }`, or a QUALIFIED one naming a
+    /// `pub struct` of an imported module, `lib::Seat { d: 1mm }` (`module` = the import
+    /// alias; the module loader resolves it to the struct's flat symbol and clears it).
     StructLit {
+        module: Option<Spanned<String>>,
         name: Spanned<String>,
         fields: Vec<FieldInit>,
         span: Span,
@@ -502,6 +505,14 @@ pub enum TypeExpr {
     List { elem: Box<TypeExpr>, span: Span },
     /// A heterogeneous, fixed-arity tuple type `(T, U, ...)` — arity >= 2.
     Tuple { elems: Vec<TypeExpr>, span: Span },
+    /// A QUALIFIED type naming a `pub struct` of an imported module: `lib::Seat`
+    /// (`module` = the import alias). The module loader rewrites it to a
+    /// [`TypeExpr::Named`] of the struct's flat symbol.
+    Path {
+        module: Spanned<String>,
+        name: Spanned<String>,
+        span: Span,
+    },
 }
 
 impl TypeExpr {
@@ -510,6 +521,7 @@ impl TypeExpr {
             TypeExpr::Named { span, .. } => *span,
             TypeExpr::List { span, .. } => *span,
             TypeExpr::Tuple { span, .. } => *span,
+            TypeExpr::Path { span, .. } => *span,
         }
     }
 
@@ -522,6 +534,7 @@ impl TypeExpr {
             TypeExpr::Named { name, .. } => name,
             TypeExpr::List { .. } => "[..]",
             TypeExpr::Tuple { .. } => "(..)",
+            TypeExpr::Path { name, .. } => &name.node,
         }
     }
 }

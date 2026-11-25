@@ -5,7 +5,8 @@
 //! ```text
 //! Design::fem_cases[id] ─ part + region shapes lowered in the PART's own frame
 //!   + the part's RESOLVED material (part.material, never a default) and print model
-//!     (its FdmSettings → two-zone model; any other process → solid), build axis +Z
+//!     (its FdmSettings → two-zone model; any other process → solid), build axis = its
+//!     print orientation (`print_up`; part-local +Z by default)
 //!   → FemCase → GeometryBackend::structural → FemOutcome
 //! ```
 //!
@@ -127,9 +128,10 @@ pub fn fem_material(pm: &PartManufacturing) -> Option<FemMaterial> {
 }
 
 /// The print model of a resolved part: its FDM settings (perimeters, line width,
-/// infill, infill exponent; build axis = part-local `+Z`) when it is printed FDM, else
-/// (a resolved non-FDM process: machined, cast, …) a fully solid part. A part with NO
-/// process never gets here: it is `E0812` at check time.
+/// infill, infill exponent; build axis = the part's print orientation `print_up`, W7 B7
+/// — part-local `+Z` by default) when it is printed FDM, else (a resolved non-FDM
+/// process: machined, cast, …) a fully solid part. A part with NO process never gets
+/// here: it is `E0812` at check time.
 pub fn fem_print(pm: &PartManufacturing) -> FemPrint {
     match &pm.fdm {
         Some(fdm) => {
@@ -139,7 +141,7 @@ pub fn fem_print(pm: &PartManufacturing) -> FemPrint {
                 line_width: p.line_width,
                 infill: p.infill,
                 infill_exponent: p.infill_exponent,
-                build_axis: p.build_axis,
+                build_axis: pm.print_up,
             }
         }
         None => FemPrint::solid(),
@@ -151,8 +153,15 @@ pub fn describe_print(pm: &PartManufacturing) -> String {
     match &pm.fdm {
         Some(_) => {
             let p = fem_print(pm);
+            // (A re-oriented part names its build direction; the default `+Z` keeps the
+            // pre-W7 line.)
+            let up = if pm.print_up == crate::process::BUILD_AXIS {
+                String::new()
+            } else {
+                format!(", printed up {}", crate::process::describe_up(pm.print_up))
+            };
             format!(
-                "fdm: {} × {} mm walls, {} % infill",
+                "fdm: {} × {} mm walls, {} % infill{up}",
                 p.perimeters,
                 crate::ir::format_value(p.line_width),
                 crate::ir::format_value((p.infill * 1000.0).round() / 10.0)

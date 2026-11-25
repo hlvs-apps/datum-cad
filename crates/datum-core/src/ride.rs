@@ -831,6 +831,65 @@ pub fn joint_measures_at(
         .collect()
 }
 
+/// The closing snap of a ride's chain (see [`crate::ride_assembly`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClosingCheck {
+    /// The SLACK (mm): how much longer the chain is than the loop at the slack end.
+    pub slack: f64,
+    /// The tensioner travel of the slack end (mm).
+    pub slack_t: f64,
+    /// The closing joint's insertion stroke (mm): lip top + ball / pin radius.
+    pub stroke: f64,
+    /// A tensioner travel that would give the stroke (linear estimate), when one exists.
+    pub travel_needed: Option<f64>,
+}
+
+/// The closing check of `s` at its build phase (the tensioner closes the loop at
+/// `t_build` there): the chain's slack at the end of the travel where the loop is shortest,
+/// against the closing joint's (joint 0's) insertion stroke. `None` without a snap /
+/// keyed closing joint spec (nothing to check).
+pub fn closing_check(
+    design: &Design,
+    s: &RideSetup,
+    spec: &RideSpec,
+    t_build: f64,
+) -> Option<ClosingCheck> {
+    let joint = design.joints.get(s.joints.first()?.joint)?;
+    let stroke = joint.dims.lip_top + joint.dims.d / 2.0;
+    let residual = |t: f64| -> Option<f64> {
+        let tr = s.route.tensioned(&s.tensioner, t).ok()?;
+        let phase = tr.arc_at_param(s.route.param_at_arc(spec.phase));
+        tr.place_chain(&s.chain, phase)
+            .ok()?
+            .closure
+            .map(|c| c.residual)
+    };
+    let ends: Vec<f64> = match &spec.tensioner {
+        Some(t) => vec![t.travel.0, t.travel.1],
+        None => vec![t_build],
+    };
+    let mut best: Option<(f64, f64)> = None;
+    for t in ends {
+        if let Some(r) = residual(t) {
+            if best.is_none_or(|b| r > b.0) {
+                best = Some((r, t));
+            }
+        }
+    }
+    let (slack, slack_t) = best.unwrap_or((0.0, t_build));
+    let travel_needed = if slack > 0.0 && (slack_t - t_build).abs() > 1e-9 {
+        Some(t_build + (slack_t - t_build) * stroke / slack)
+    } else {
+        None
+    };
+    Some(ClosingCheck {
+        slack,
+        slack_t,
+        stroke,
+        travel_needed,
+    })
+}
+
 /// A short rendering of a measure's limit: `≤ 25°` / `-30°..90°`.
 pub fn limit_text(limit: (f64, f64)) -> String {
     if limit.0 == f64::NEG_INFINITY {
@@ -890,6 +949,33 @@ pub fn ride_diagnostics(design: &Design, graph: &AssemblyGraph) -> Vec<Diagnosti
                 continue;
             }
         };
+        // The closing snap: the slack at the tensioner's slack end vs the closing joint's
+        // insertion stroke (the chain is assembled open and closed by ONE snap there).
+        if let Some(c) = closing_check(design, &s, spec, placed.pose.tension) {
+            if c.slack.is_nan() || c.slack < c.stroke {
+                out.push(err(
+                    "E0762",
+                    format!(
+                        "the chain cannot be closed: it is assembled open, laid into the track \
+                         and shut by ONE snap (joint 0, {} / {}) with the tensioner at its slack \
+                         end, but there (t = {} mm) the chain is only {} mm longer than the \
+                         loop — less than that joint's insertion stroke of {} mm (lip top + ball \
+                         radius), so its ball cannot be lifted out to snap it shut — extend the \
+                         tensioner's travel toward the slack end{}",
+                        name_of(&names, s.links[s.links.len() - 1]),
+                        name_of(&names, s.links[0]),
+                        mm(c.slack_t),
+                        mm(c.slack.max(0.0)),
+                        mm(c.stroke),
+                        match c.travel_needed {
+                            Some(t) => format!(" (to about t = {} mm)", mm(t)),
+                            None => String::new(),
+                        }
+                    ),
+                    tspan,
+                ));
+            }
+        }
         let n = s.links.len();
         for j in 0..n {
             for (meas, v, (lo, hi)) in joint_measures_at(design, &s, &placed.pose, j) {
@@ -1092,9 +1178,21 @@ pub fn build_phase_summary(design: &Design, graph: &AssemblyGraph) -> Vec<String
                 )
             })
             .collect();
+        let closing = closing_check(design, &s, spec, t)
+            .map(|c| {
+                format!(
+                    "; assembled open and closed by one snap at the slack end (t = {} mm: slack {} \
+                     mm {} the closing stroke {} mm)",
+                    mm(c.slack_t),
+                    mm(c.slack),
+                    if c.slack >= c.stroke { "≥" } else { "<" },
+                    mm(c.stroke)
+                )
+            })
+            .unwrap_or_default();
         out.push(format!(
             "RIDE #{r}: {} links, pitch {} mm, closed at the build phase {} mm with {}, residual \
-             {} mm; worst joint {} — the full circulation is `datum simulate --motion`",
+             {} mm; worst joint {}{closing} — the full circulation is `datum simulate --motion`",
             s.links.len(),
             mm(s.chain.pitch),
             mm(spec.phase),

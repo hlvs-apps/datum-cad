@@ -96,7 +96,12 @@ fn fmt_prec(expr: &Expr, parent: u8) -> String {
             format!("{}[{}]", fmt_prec(base, PREC_POSTFIX), fmt_prec(index, 0)),
             PREC_POSTFIX,
         ),
-        Expr::StructLit { name, fields, .. } => {
+        Expr::StructLit {
+            module,
+            name,
+            fields,
+            ..
+        } => {
             let fs: Vec<String> = fields
                 .iter()
                 .map(|f| format!("{}: {}", f.name.node, fmt_prec(&f.value, 0)))
@@ -106,8 +111,16 @@ fn fmt_prec(expr: &Expr, parent: u8) -> String {
             } else {
                 format!(" {} ", fs.join(", "))
             };
+            let qualifier = module
+                .as_ref()
+                .map(|m| format!("{}::", m.node))
+                .unwrap_or_default();
             (
-                format!("{}{{{}}}", crate::eval::unmangle_name(&name.node), body),
+                format!(
+                    "{qualifier}{}{{{}}}",
+                    crate::eval::unmangle_name(&name.node),
+                    body
+                ),
                 PREC_POSTFIX,
             )
         }

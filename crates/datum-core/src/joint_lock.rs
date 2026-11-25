@@ -1928,6 +1928,34 @@ mod tests {
     }
 
     #[test]
+    fn the_print_orientation_decides_the_locked_strength_and_the_collars_hoop() {
+        // W7 B7 `print_up`: the finger roots pull ACROSS the socket's layers unless its joint
+        // axis lies in its layer plane; the collar's hoop lies in ITS layer plane only when
+        // its axis is its build direction.
+        let n = |extra: &str| {
+            let (p, _) = proof(&ball(CHAIN, extra, "joint(sock, m, lk);"));
+            assert_eq!(p.status(), Status::Pass, "{extra}: {p:#?}");
+            p.locked.expect("locked").locked
+        };
+        let flat = n("");
+        let socket_on_its_side = n("a.print_up = (1, 0, 0);");
+        let collar_on_its_side = n("lk.print_up = (1, 0, 0);");
+        let collar_upside_down = n("lk.print_up = (0, 0, -1);");
+        // Along the layers the roots are stronger (XY vs Z strength).
+        assert!(
+            socket_on_its_side.root > flat.root * 1.2,
+            "{socket_on_its_side:?} {flat:?}"
+        );
+        // A collar printed on its side: its hoop crosses layers — weaker.
+        assert!(
+            collar_on_its_side.hoop < flat.hoop,
+            "{collar_on_its_side:?} {flat:?}"
+        );
+        // Upside down its axis is still its build direction: the hoop stays in-plane.
+        assert_eq!(collar_upside_down.hoop, flat.hoop);
+    }
+
+    #[test]
     fn the_spec_extension_is_absent_from_an_elastic_joints_dump() {
         let r = compile(
             "fn main() { process fdm; let j = ball_joint(10mm, 20deg, 30deg, keyed); emit j.ball; }",

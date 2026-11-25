@@ -217,7 +217,7 @@ const MAX_SAMPLES: usize = 4096;
 /// The number of insertion samples for a sweep of `travel` mm: at least
 /// [`INSERTION_SAMPLES`], raised so the inter-sample step is `<= `[`MAX_SAMPLE_STEP_MM`],
 /// and capped at [`MAX_SAMPLES`]. Deterministic in `travel`.
-fn sample_count(travel: f64) -> usize {
+pub(crate) fn sample_count(travel: f64) -> usize {
     if !(travel.is_finite() && travel > 0.0) {
         return INSERTION_SAMPLES;
     }
@@ -835,16 +835,60 @@ fn solve_order_located(
     }
     let mut present = vec![true; n];
     let mut removed_order: Vec<usize> = Vec::new();
+    // W6b: a ride's chain is assembled OPEN (snapped together one joint at a time, laid
+    // into the track, closed by one snap — `ride_assembly`), never part by part in its
+    // closed pose: its links and the parts they carry go in LAST, in chain order, and this
+    // search orders the structure without them.
+    let chain = crate::ride_assembly::chain_members(design, graph);
+    for &m in chain.iter().rev() {
+        if m == 0 || m >= n || !present[m] {
+            continue;
+        }
+        present[m] = false;
+        removed_order.push(m);
+        for p in parent_touch(graph, &parents, m).into_iter().flatten() {
+            if let Some(d) = dependents.get_mut(p) {
+                *d = d.saturating_sub(1);
+            }
+        }
+    }
     loop {
         let remaining: Vec<usize> = (1..n).filter(|&m| present[m]).collect();
         if remaining.is_empty() {
             let mut order = vec![0usize];
             order.extend(removed_order.iter().rev().copied());
-            let detail = order_detail(&order_excluding_ground(&order));
+            let mut detail = order_detail(&order_excluding_ground(&order));
+            let mut outcome = OrderOutcome::Ordered;
+            if !chain.is_empty() {
+                let names = crate::assembly::member_display_names(design, graph);
+                let mut lines = Vec::new();
+                for ca in crate::ride_assembly::check(design, graph, solved, &placements, backend) {
+                    lines.push(ca.summary(&names));
+                    match ca.status() {
+                        Status::Fail => outcome = OrderOutcome::Blocked,
+                        Status::Indeterminate if outcome == OrderOutcome::Ordered => {
+                            outcome = OrderOutcome::Indeterminate
+                        }
+                        _ => {}
+                    }
+                }
+                detail = if outcome == OrderOutcome::Ordered {
+                    format!("{detail}; {}", lines.join("; "))
+                } else {
+                    format!(
+                        "{} (the rest of the assembly orders: {detail})",
+                        lines.join("; ")
+                    )
+                };
+            }
             return InsertionOrder {
-                outcome: OrderOutcome::Ordered,
+                blocked: if outcome == OrderOutcome::Ordered {
+                    Vec::new()
+                } else {
+                    chain.clone()
+                },
+                outcome,
                 order,
-                blocked: Vec::new(),
                 detail,
             };
         }
@@ -2484,7 +2528,7 @@ impl LocatedGeom<'_> {
 /// common volume is provably `0`). Without both boxes every sample is measured, exactly
 /// as the reference does.
 #[allow(clippy::too_many_arguments)]
-fn sweep_pair(
+pub(crate) fn sweep_pair(
     backend: &mut impl GeometryBackend,
     moving: Handle,
     mbox: Option<&BBox>,

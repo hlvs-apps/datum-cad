@@ -301,7 +301,10 @@ without it, exit 3.
 
 Types you can write as an annotation: `Length`, `Angle`, `Count`, `Dimensionless`,
 `Bool`, `Solid`, `Part`, `Axis`, `FitClass`, `StandardPart`, `Material`, any declared
-**struct name**, plus list `[T]` and tuple `(T, U, …)` forms. `Face`, `Target` (process)
+**struct name** (an imported module's `pub struct` as `alias::Name`, e.g. `lib::Seat`), plus
+list `[T]` and tuple `(T, U, …)` forms. A struct value is also a RECORD: read its fields with
+`s.field` (typed as declared; an undeclared field is `E0121`), so shared configuration can be
+one `pub struct` + one constructor instead of a `pub fn` per value. `Face`, `Target` (process)
 and `ProcessSettings` (`fdm { … }`) exist but are **not** writable annotations — they only
 arise from expressions.
 
@@ -979,7 +982,8 @@ pub fn wedge_cleat(len: Length = 40.0mm, h: Length = 20.0mm, lean: Angle = 15deg
 ### 6.10 A load case gated by a safety factor (FEM)
 
 A part carries a LOAD CASE: region solids (thin slabs flush with the faces) say where it is
-clamped and where the force acts, in the part's own frame (`+Z` = build direction). The part
+clamped and where the force acts, in the part's own frame (`+Z` = build direction, unless the
+part sets `p.print_up = (x, y, z);` — e.g. `(1, 0, 0)` printed standing on its end). The part
 MUST have a material (`E0804` otherwise). `datum check` validates it; `datum simulate` (or
 `build`/`verify --fem`) meshes and solves it with gmsh + CalculiX and gates the obligations.
 
@@ -1006,6 +1010,16 @@ A region that misses the part is `E0806` (never a ~0 MPa pass); `safety_factor` 
 `obligation` is `E0313`. `INDETERMINATE` (exit 3) from `simulate` means "not measured" (tools
 missing `W0801`, not converged `W0802` — fillet the corner it names, element cap / timeout
 `W0803`), never "passed".
+
+A part loaded THROUGH its joints (a chain link: held by the link behind, pulled by the link
+ahead) needs no hand-drawn regions: `joint_tension(link, rear, front, 42N)` takes the two PLACED
+joint features of the link (the bindings you fused in — `let rear = move(j.ball, …)`), holds it
+where the partner presses on `rear` and pulls it toward `front` where the partner presses on
+`front` — the builder knows those bearing patches (a socket's far wall, a ball's near side, on the
+rigid seat). Pull ACROSS the joints' opening axes (a snap joint's hooks hold only its `hold`:
+`E0814` otherwise). Fillet where a neck meets its bar (`fillet_in`), or the sharp corner is
+`W0802`; keep the fillet above `j.mover_top − 2 × running_clearance` so the joint proofs still
+decide the bar analytically. The whole chain: `examples/stand_in_gate.datum`.
 
 ### 6.11 A joint that must never fall apart — `ball_joint` + `joint`
 
@@ -1081,6 +1095,13 @@ Choose the joint range from the track: the twist on a bend of radius `R` is abou
 If `E0755` says the chain is too long / short, change the track length or the link count, or
 widen the tensioner travel.
 
+`datum assembly` assembles the chain OPEN and lays it in from above. A channel the links cannot
+be lowered into (a roof, lips over the links — `E0764`) is THREADED instead: add
+`thread_from(entry)` as the last `ride` argument, with `entry` an arc length along the path
+where the channel is open (each link goes in there) — the open chain is then pulled along the
+path and certified clear of the structure (`E0765`) with every joint in range (`E0766`). A
+track open on one side takes `drop_in((x, y, z))` (the direction the links move in).
+
 ## 7. The `..` spread
 
 `..list` is valid **only as a call argument**, and only into a **variadic** builtin
@@ -1136,7 +1157,10 @@ is `E0119`. A spread anywhere else (`let x = ..xs;`, `[..xs]`) is a parse error
   function types, optionals.
 - **No general strings.** The only string literal is the `import "path";` path.
 - **No indexed assignment** (`xs[i] = v;` is rejected). The only assignable forms are
-  `part.process = <process>;` and `part.material = <material>;`.
+  `part.process = <process>;`, `part.material = <material>;` and
+  `part.print_up = (x, y, z);` (the print orientation: the part-local direction that points
+  up when printed — the FEM / snap-joint build axis; `datum export` writes the STL turned so
+  it points `+Z`).
 - **No absolute coordinates for *part placement*.** A `Part`'s position in an
   assembly derives from connectors (`connect`/`bolt`/`mesh`), never x/y/z. (You
   *may* rigidly `move`/`rotate` a **`Solid`** to re-frame its own geometry — e.g.
@@ -1279,7 +1303,8 @@ Post-build discharge (only `datum verify`/`build`): `D0001` obligation FAIL (exi
 FEM (§6.10, `docs/ERRORS.md` §4c): check time `E0800` bad `fixture`/`force`/`load_case` argument,
 `E0801` no fixture, `E0802` no nonzero force, `E0803` bad mesh size, `E0804` loaded part without
 a material, `E0805` malformed FEM obligation (incl. `safety_factor <=`/`==`, `max_deflection >=`/`==`),
-`E0812` loaded part without a process; `simulate`/`--fem` `E0806` empty region, `E0807` bad
+`E0812` loaded part without a process, `E0813` / `E0814` a bad `joint_tension` (not a placed joint
+feature of the part / pulling a joint toward its opening); `simulate`/`--fem` `E0806` empty region, `E0807` bad
 region, `E0808` force on a fixture, `E0809` unconstrained piece, `E0810` exclusion covers the part,
 `E0811` `simulate -o` output; INDETERMINATE `W0800` not run (no `--fem`), `W0801` tools missing,
 `W0802` not converged, `W0803` element cap / timeout, `W0804` pipeline failure, `W0805` FAIL on a

@@ -182,3 +182,41 @@ fn one_builder_two_sockets_and_a_figure_eight_lock_like_the_conveyors_a_link() {
     let pos = |m: usize| o.order.iter().position(|&x| x == m).expect("ordered");
     assert!(pos(1) < pos(3) && pos(2) < pos(3), "{:?}", o.order);
 }
+
+#[test]
+fn a_locked_closed_ride_snaps_open_then_locks_each_collar_at_50n() {
+    // The W5c twin of the stand-in chain: 8 locked joints, 8 collars, one snap at a time
+    // (max_insert 50 N). The open-chain assembly parks every collar, snaps joint k, locks
+    // its collar, and closes the loop with one snap whose collar locks last.
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/stand_in_locked_chain.datum"
+    );
+    let src = std::fs::read_to_string(path).expect("read the example");
+    let d = design(&src);
+    let graph = build_graph(&d);
+    let solved = solve(&d, &graph);
+    let mut backend = OcctBackend::new();
+    let (_, placements) =
+        datum_core::geom::lower_with_placements(&d, &mut backend).expect("lowered");
+    let ca = datum_core::ride_assembly::check(&d, &graph, &solved, &placements, &mut backend);
+    assert_eq!(ca.len(), 1);
+    let c = &ca[0];
+    for s in &c.snaps {
+        eprintln!(
+            "link {} member {} {:?}: {}",
+            s.link, s.member, s.status, s.detail
+        );
+    }
+    assert_eq!(c.status(), Status::Pass, "{c:#?}");
+    let locks = c
+        .snaps
+        .iter()
+        .filter(|s| s.detail.starts_with("locks its joint's collar"))
+        .count();
+    // 7 open-chain snaps, each followed by its collar's lock, + the closing collar.
+    assert_eq!(locks, 8, "{c:#?}");
+    assert_eq!(c.snaps.len(), 15);
+    // The closing collar locks LAST.
+    assert_eq!(c.snaps.last().map(|s| s.link), Some(0));
+}

@@ -126,6 +126,11 @@ const MAX_EXPR_DEPTH: usize = crate::eval::MAX_EXPR_DEPTH;
 
 struct Checker {
     structs: BTreeMap<String, StructDef>,
+    /// Every struct NAME the program declares, registered before any field or
+    /// signature is resolved, so a type annotation may name a struct declared LATER in
+    /// the flat program — items are order-free, and the module loader places an
+    /// imported module's `pub struct` after the entry's items (W7 B5: `lib::Seat`).
+    struct_names: std::collections::BTreeSet<String>,
     fns: BTreeMap<String, FnSig>,
     /// Aliases of imported modules (`import "a/drivetrain"` -> `drivetrain`).
     /// A `module::name` path into a known alias is typed opaquely; an unknown
@@ -150,6 +155,7 @@ impl Checker {
     fn new() -> Self {
         Checker {
             structs: BTreeMap::new(),
+            struct_names: std::collections::BTreeSet::new(),
             fns: BTreeMap::new(),
             imports: BTreeSet::new(),
             module_solids: BTreeSet::new(),
@@ -184,6 +190,14 @@ impl Checker {
     // -- pass 1: collect top-level declarations ----------------------------
 
     fn collect_decls(&mut self, program: &Program) {
+        for item in program {
+            if let Item::Struct(st) = item {
+                let n = &st.name.node;
+                if Type::from_builtin_name(n).is_none() && !crate::process::is_process(n) {
+                    self.struct_names.insert(n.clone());
+                }
+            }
+        }
         for item in program {
             match item {
                 Item::Struct(s) => self.collect_struct(s),
@@ -309,7 +323,7 @@ impl Checker {
                 if let Some(t) = Type::from_builtin_name(name) {
                     return t;
                 }
-                if self.structs.contains_key(name) {
+                if self.structs.contains_key(name) || self.struct_names.contains(name) {
                     return Type::Struct(name.to_string());
                 }
                 self.error(format!("unknown type `{}`", name), *span);
@@ -318,6 +332,12 @@ impl Checker {
             TypeExpr::List { elem, .. } => Type::List(Box::new(self.resolve_type_expr(elem))),
             TypeExpr::Tuple { elems, .. } => {
                 Type::Tuple(elems.iter().map(|e| self.resolve_type_expr(e)).collect())
+            }
+            // `lib::Seat` survives only a compile WITHOUT the module loader (the library
+            // `compile(src)`): the loader rewrites it to the struct's flat symbol. Like a
+            // `module::name` path there, it is opaque when the module is imported.
+            TypeExpr::Path { module, name, span } => {
+                self.infer_path(&module.node, module.span, &name.node, *span)
             }
         }
     }
@@ -777,13 +797,40 @@ impl Checker {
                     );
                 }
             }
+            // W7 B7: the print orientation, a direction of three unit-less numbers.
+            Expr::Field { base, field, .. } if field.node == "print_up" => {
+                let base_ty = self.infer_expr(base, scope);
+                if !matches!(base_ty, Type::Solid | Type::Part | Type::Error) {
+                    self.error(
+                        format!(
+                            "`.print_up` may only be assigned on a part, found `{}`",
+                            base_ty.display()
+                        ),
+                        base.span(),
+                    );
+                }
+                let val_ty = self.infer_expr(value, scope);
+                let dir = Type::Tuple(vec![Type::dimensionless(); 3]);
+                if !matches!(val_ty, Type::Error) && !val_ty.assignable_to(&dir) {
+                    self.error_code(
+                        format!(
+                            "`part.print_up` must be a direction `(x, y, z)` of three \
+                             unit-less numbers (e.g. `(0, 0, -1)`), found `{}`",
+                            val_ty.display()
+                        ),
+                        value.span(),
+                        "E0710",
+                    );
+                }
+            }
             _ => {
                 // Type the operands so their internal errors still surface.
                 let _ = self.infer_expr(target, scope);
                 let _ = self.infer_expr(value, scope);
                 self.error(
-                    "the only assignable fields are a part's `process` and `material` \
-                     (`part.process = ...;`, `part.material = ...;`)",
+                    "the only assignable fields are a part's `process`, `material` and \
+                     `print_up` (`part.process = ...;`, `part.material = ...;`, \
+                     `part.print_up = (0, 0, -1);`)",
                     span,
                 );
             }
@@ -849,9 +896,25 @@ impl Checker {
             Expr::Field { base, field, .. } => {
                 self.infer_field(base, &field.node, field.span, scope)
             }
-            Expr::StructLit { name, fields, span } => {
-                self.infer_struct_lit(name.node.as_str(), name.span, fields, *span, scope)
+            Expr::StructLit {
+                module: Some(module),
+                name,
+                fields,
+                span,
+            } => {
+                // Unresolved by a loader (see `TypeExpr::Path`): type the field values,
+                // then treat it like a `module::name` path.
+                for fi in fields {
+                    self.infer_expr(&fi.value, scope);
+                }
+                self.infer_path(&module.node, module.span, &name.node, *span)
             }
+            Expr::StructLit {
+                module: None,
+                name,
+                fields,
+                span,
+            } => self.infer_struct_lit(name.node.as_str(), name.span, fields, *span, scope),
             Expr::List { elems, span } => self.infer_list_lit(elems, *span, scope),
             Expr::ListComp {
                 elem, var, iter, ..
@@ -1375,9 +1438,33 @@ impl Checker {
             // part as a `Length` (all norm dimensions are mm lengths). The
             // specific name is validated against the cited tables in the evaluator.
             Type::StandardPart => Type::length(),
-            // Accessing a struct field yields a Face-like opaque reference (struct
-            // field access on values is not used by the reference programs).
-            Type::Struct(_) => Type::Face,
+            // A struct value's field (W7 B6): its DECLARED type (`seat.d` is the
+            // `Length` of `struct Seat { d: Length }`); an undeclared field is `E0121`.
+            Type::Struct(name) => match self
+                .structs
+                .get(name)
+                .and_then(|d| d.fields.get(field_name))
+            {
+                Some((ty, _)) => ty.clone(),
+                None => {
+                    let fields = self
+                        .structs
+                        .get(name)
+                        .map(|d| d.order.join(", "))
+                        .unwrap_or_default();
+                    self.error_code(
+                        format!(
+                            "struct `{}` has no field `{}` (its fields: {})",
+                            crate::eval::unmangle_name(name),
+                            field_name,
+                            if fields.is_empty() { "none" } else { fields.as_str() }
+                        ),
+                        span,
+                        "E0121",
+                    );
+                    Type::Error
+                }
+            },
             other => {
                 self.error(
                     format!("cannot access a field of `{}`", other.display()),
@@ -1547,6 +1634,10 @@ impl Checker {
         }
         if name == "wheel" {
             return self.check_wheel(args, span, scope);
+        }
+        // `drop_in(direction) -> RideAssembly`, `thread_from(entry [, direction])`.
+        if name == "drop_in" || name == "thread_from" {
+            return self.check_ride_assembly(&name, args, span, scope);
         }
 
         // `shell(solid, open_faces, thickness) -> Solid` (Pillar 2 Phase 1). Its
@@ -2236,14 +2327,15 @@ impl Checker {
                 }
             }
             "ride" => {
-                // `ride(track, path, links, phase [, tensioner] [, wheels])` (W6b): the
-                // semantic checks (a CLOSED point path, ≥ 3 distinct links, …) are eval's
-                // E0750. The 5th argument is the tensioner or the wheel list.
-                if !(4..=6).contains(&arg_types.len()) {
+                // `ride(track, path, links, phase [, tensioner] [, wheels] [, assembly])`
+                // (W6b): the semantic checks (a CLOSED point path, ≥ 3 distinct links, …)
+                // are eval's E0750. The optional arguments come in that order, each at
+                // most once.
+                if !(4..=7).contains(&arg_types.len()) {
                     self.error_code(
                         format!(
-                            "`ride` takes 4 to 6 arguments (track, path, links, phase[, \
-                             tensioner][, wheels]), found {}",
+                            "`ride` takes 4 to 7 arguments (track, path, links, phase[, \
+                             tensioner][, wheels][, assembly]), found {}",
                             arg_types.len()
                         ),
                         span,
@@ -2251,29 +2343,34 @@ impl Checker {
                     );
                 }
                 let wheels = Type::List(Box::new(Type::Wheel));
-                let fifth_is_wheels = arg_types.get(4).is_some_and(|(t, _)| *t == wheels);
+                let mut rank = 0;
                 for (i, (t, s)) in arg_types.iter().enumerate().skip(4) {
-                    let ok = if i == 4 {
-                        fifth_is_wheels || t.assignable_to(&Type::Tensioner)
+                    if matches!(t, Type::Error) {
+                        continue;
+                    }
+                    let r = if t.assignable_to(&Type::Tensioner) {
+                        1
+                    } else if *t == wheels {
+                        2
+                    } else if t.assignable_to(&Type::RideAssembly) {
+                        3
                     } else {
-                        !fifth_is_wheels && t.assignable_to(&wheels)
+                        0
                     };
-                    if !ok {
+                    if r == 0 || r <= rank {
                         self.error_code(
                             format!(
                                 "argument {} of `ride` expects {}, found `{}`",
                                 i + 1,
-                                if i == 4 {
-                                    "the `Tensioner` or the wheels `[Wheel]`"
-                                } else {
-                                    "the wheels `[Wheel]` (after the tensioner)"
-                                },
+                                "the `Tensioner`, the wheels `[Wheel]` or the `RideAssembly` \
+                                 (in that order, each at most once)",
                                 t.display()
                             ),
                             *s,
                             "E0750",
                         );
                     }
+                    rank = rank.max(r);
                 }
                 let expected: [(Type, &str); 4] = [
                     (Type::Solid, "the track solid (the path's frame)"),
@@ -2610,6 +2707,8 @@ impl Checker {
     /// - `force(region: Solid, (Fx, Fy, Fz): (Force, Force, Force)) -> ForceLoad`
     /// - `load_case(part: Part, fixtures: [Fixture], forces: [ForceLoad]
     ///   [, mesh_size: Length]) -> LoadCase`
+    /// - `joint_tension(part: Part, a: Solid, b: Solid, tension: Force
+    ///   [, mesh_size: Length]) -> LoadCase` (W7a: a chain tension through two joints)
     /// - `safety_factor(part: Part, case: LoadCase) -> Dimensionless` and
     ///   `max_deflection(part: Part, case: LoadCase) -> Length` — obligation metrics,
     ///   legal only inside `obligation(...)` (the evaluator's `E0313`, like `clearance`).
@@ -2648,6 +2747,17 @@ impl Checker {
                     (Type::Part, "the part"),
                     (list(Type::Fixture), "the fixtures `[fixture(…), …]`"),
                     (list(Type::ForceLoad), "the forces `[force(…), …]`"),
+                    (Type::length(), "the mesh size"),
+                ],
+                1,
+                Type::LoadCase,
+            ),
+            "joint_tension" => (
+                vec![
+                    (Type::Part, "the part"),
+                    (Type::Solid, "the held joint feature"),
+                    (Type::Solid, "the pulled joint feature"),
+                    (Type::Scalar(Dimension::Force), "the chain tension"),
                     (Type::length(), "the mesh size"),
                 ],
                 1,
@@ -2820,6 +2930,77 @@ impl Checker {
         }
         Type::Wheel
     }
+
+    /// `drop_in(direction: (n, n, n)) -> RideAssembly`, `thread_from(entry: Length [,
+    /// direction: (n, n, n)]) -> RideAssembly` (W6b). Shape errors are `E0750`.
+    fn check_ride_assembly(
+        &mut self,
+        name: &str,
+        args: &[Arg],
+        span: Span,
+        scope: &mut Scope,
+    ) -> Type {
+        let arg_types: Vec<(Type, Span)> = args
+            .iter()
+            .map(|a| (self.infer_expr(&a.value, scope), a.value.span()))
+            .collect();
+        if let Some(n) = args.iter().find_map(|a| a.name.as_ref()) {
+            self.error(format!("`{name}` does not take named arguments"), n.span);
+        }
+        let thread = name == "thread_from";
+        let arity_ok = if thread {
+            (1..=2).contains(&arg_types.len())
+        } else {
+            arg_types.len() == 1
+        };
+        if !arity_ok {
+            self.error_code(
+                if thread {
+                    format!(
+                        "`thread_from` takes 1 or 2 arguments (entry[, direction]), found {}",
+                        arg_types.len()
+                    )
+                } else {
+                    format!(
+                        "`drop_in` takes 1 argument (direction), found {}",
+                        arg_types.len()
+                    )
+                },
+                span,
+                "E0750",
+            );
+            return Type::RideAssembly;
+        }
+        let unitless = |t: &Type| {
+            matches!(t, Type::Error) || matches!(t, Type::Scalar(d) if d.is_scalar_like())
+        };
+        for (i, (t, s)) in arg_types.iter().enumerate() {
+            let (ok, want) = if thread && i == 0 {
+                (
+                    t.assignable_to(&Type::length()),
+                    "the entry station `Length` (an arc length along the path)",
+                )
+            } else {
+                (
+                    matches!(t, Type::Error)
+                        || matches!(t, Type::Tuple(xs) if xs.len() == 3 && xs.iter().all(unitless)),
+                    "the direction `(x, y, z)` (bare numbers)",
+                )
+            };
+            if !ok {
+                self.error_code(
+                    format!(
+                        "argument {} of `{name}` ({want}) has the wrong type: found `{}`",
+                        i + 1,
+                        t.display()
+                    ),
+                    *s,
+                    "E0750",
+                );
+            }
+        }
+        Type::RideAssembly
+    }
 }
 
 /// Whether `name` is one of the FEM load-case builtins handled by
@@ -2827,7 +3008,7 @@ impl Checker {
 pub(crate) fn is_fem_builtin(name: &str) -> bool {
     matches!(
         name,
-        "fixture" | "force" | "load_case" | "safety_factor" | "max_deflection"
+        "fixture" | "force" | "load_case" | "joint_tension" | "safety_factor" | "max_deflection"
     )
 }
 
@@ -2918,7 +3099,14 @@ fn shadows_builtin(name: &str) -> bool {
     builtin(name).is_some()
         || matches!(
             name,
-            "len" | "concat" | "shell" | "fillet_profile" | "tensioner" | "wheel"
+            "len"
+                | "concat"
+                | "shell"
+                | "fillet_profile"
+                | "tensioner"
+                | "wheel"
+                | "drop_in"
+                | "thread_from"
         )
         || is_fem_builtin(name)
         || is_reserved_callee(name)

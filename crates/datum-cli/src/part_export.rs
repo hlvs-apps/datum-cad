@@ -17,8 +17,15 @@
 //!   with nothing to fabricate is `E0509`.
 //!
 //! Each part is lowered in its OWN modeling frame — never its assembled pose — which is
-//! the frame it was designed (and is printed) in; `datum assembly -o` is the assembled
-//! picture.
+//! the frame it was designed in; `datum assembly -o` is the assembled picture.
+//!
+//! **Print orientation (W7 B7).** Every STL is written ALREADY IN PRINT ORIENTATION: a
+//! part whose resolved `print_up` (`part.print_up = (0, 0, -1);`, or inherited from an
+//! enclosing assembly) is not its `+Z` is turned by the smallest rotation about its
+//! origin that brings that direction to `+Z` ([`datum_core::process::print_rotation`]) —
+//! the slicer only drops it onto the bed. The STEP stays in the modeling frame (the B-rep
+//! CAD deliverable, byte-identical to `datum build -o <stem>.step`). A part printed in its
+//! own `+Z` is written exactly as before.
 //!
 //! **File names** ([`file_stems`]): the part name with every character outside
 //! `[A-Za-z0-9_-]` replaced by `_` (`br/a` → `br_a`), capped at [`MAX_STEM`] bytes, a
@@ -62,6 +69,9 @@ pub struct PlannedPart {
     pub shape: ShapeId,
     /// The collision-free file stem (`<stem>.step` / `<stem>.stl`).
     pub stem: String,
+    /// The part's resolved print orientation (its build direction, part-local): the
+    /// STL is turned so it points `+Z` (see the module docs).
+    pub print_up: [f64; 3],
 }
 
 /// Everything the export writes, plus the purchased deliverables it skips.
@@ -117,12 +127,14 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
         }
     }
     let names: Vec<String> = named.iter().map(|(n, _, _)| n.clone()).collect();
+    let resolver = design.manufacturing_resolver();
     for ((name, deliverable, shape), stem) in named.into_iter().zip(file_stems(&names)) {
         plan.parts.push(PlannedPart {
             name,
             deliverable,
             shape,
             stem,
+            print_up: resolver.part(shape).print_up,
         });
     }
     plan
@@ -205,6 +217,9 @@ pub struct WrittenPart {
     pub stl: PathBuf,
     /// The STL's triangle count.
     pub triangles: usize,
+    /// The print orientation the STL was turned to (`None`: printed in its own `+Z`,
+    /// written as modelled).
+    pub print_up: Option<[f64; 3]>,
 }
 
 /// A successful export: the written parts and the lowering's non-fatal warnings.
@@ -221,6 +236,7 @@ pub struct Exported {
 #[cfg(feature = "occt")]
 pub fn export_parts(
     design: &Design,
+    roots: &[ShapeId],
     source: &datum_core::diag::SourceMap,
     plan: &PartPlan,
     dir: &Path,
@@ -250,7 +266,15 @@ pub fn export_parts(
             }
         }
     }
-    let parts = write_part_files(&mut backend, design, source, &lowered, dir, deflection)?;
+    let parts = write_part_files(
+        &mut backend,
+        design,
+        roots,
+        source,
+        &lowered,
+        dir,
+        deflection,
+    )?;
     Ok(Exported { parts, warnings })
 }
 
@@ -258,6 +282,7 @@ pub fn export_parts(
 #[cfg(not(feature = "occt"))]
 pub fn export_parts(
     _design: &Design,
+    _roots: &[ShapeId],
     _source: &datum_core::diag::SourceMap,
     _plan: &PartPlan,
     _dir: &Path,
@@ -292,13 +317,14 @@ pub fn export_parts(
 fn write_part_files(
     backend: &mut impl datum_core::geom::GeometryBackend,
     design: &Design,
+    roots: &[ShapeId],
     source: &datum_core::diag::SourceMap,
     lowered: &[(&PlannedPart, datum_core::geom::Handle)],
     dir: &Path,
     deflection: f64,
 ) -> Result<Vec<WrittenPart>, ExportError> {
     // D13 — nothing may be written before the gate admits the design.
-    crate::pre_write_gate(design, source).map_err(|code| ExportError {
+    crate::pre_write_gate(design, roots, source).map_err(|code| ExportError {
         diags: Vec::new(),
         message: "error: the design was refused before writing — nothing was written".into(),
         code,
@@ -366,7 +392,22 @@ fn stage_and_commit(
     let mut parts = Vec::with_capacity(lowered.len());
     for (part, handle) in lowered {
         let (_, stl) = part_paths(&new_dir, &part.stem);
-        let triangles = backend.write_stl(*handle, &stl, deflection).map_err(|e| {
+        // The STL is the PRINT file: turned into the part's print orientation.
+        let rotation = datum_core::process::print_rotation(part.print_up);
+        let mesh = match rotation {
+            Some((axis, angle)) => backend
+                .rotate(*handle, axis[0], axis[1], axis[2], angle)
+                .map_err(|e| {
+                    format!(
+                        "could not turn part `{}` into its print orientation: {} — {}",
+                        part.name,
+                        e.message,
+                        untouched()
+                    )
+                })?,
+            None => *handle,
+        };
+        let triangles = backend.write_stl(mesh, &stl, deflection).map_err(|e| {
             format!(
                 "could not write the STL of part `{}`: {} — {}",
                 part.name,
@@ -381,6 +422,7 @@ fn stage_and_commit(
             step,
             stl,
             triangles,
+            print_up: rotation.map(|_| part.print_up),
         });
     }
     let targets: Vec<PathBuf> = parts

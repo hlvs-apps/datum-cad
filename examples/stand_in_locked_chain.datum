@@ -1,0 +1,118 @@
+// stand_in_locked_chain.datum — the W5c twin of `stand_in_chain.datum`: the same 8-link
+// ball chain on a small closed track, but every joint a LOCKED snap (Ø14 PLA, 23.8 N held
+// by the hooks' strength at <= 50 N per snap) with its own lock collar on the socket.
+//
+// Assembly (proven by `datum assembly`): every collar is parked on its socket first; the
+// chain is snapped together OPEN one joint at a time and each joint's collar is slid up
+// into its lock right after its snap; the chain is laid into the track and closed by ONE
+// snap at the tensioner's slack end (−10 mm: the Ø14 joint's insertion stroke is 12.8 mm),
+// whose collar locks last.
+//
+//   datum check examples/stand_in_locked_chain.datum
+//   datum assembly examples/stand_in_locked_chain.datum
+
+struct Seat { d: Length }
+
+/// A cup link: a bar with a locked snap socket at each end, its joint centres one pitch apart on
+/// its X axis (the rear one at the origin), upright on +Z.
+fn cup_link(j: Joint, pitch: Length) -> (Solid, Solid, Solid) {
+    let zc = 4mm + j.receiver_bottom;
+    let rear = move(j.socket, 0mm, 0mm, zc);
+    let front = move(j.socket, pitch, 0mm, zc);
+    let bar = move(box(pitch + 12mm, 8mm, 4mm), -6mm, -4mm, 0mm);
+    return (fuse(fuse(bar, rear), front), rear, front);
+}
+/// The lock collar of the cup link's socket at `x` (placed like the socket: LOCKED).
+fn collar(j: Joint, x: Length) -> Solid {
+    return move(j.lock, x, 0mm, 4mm + j.receiver_bottom);
+}
+
+/// A ball link: a bar on top, a ball hanging below each end (joint centres at z = 0).
+fn ball_link(j: Joint, pitch: Length) -> (Solid, Solid, Solid) {
+    let rear = move(j.ball, 0mm, 0mm, 0mm);
+    let front = move(j.ball, pitch, 0mm, 0mm);
+    let bar = move(box(pitch + 12mm, 8mm, 4mm), -6mm, -4mm, j.mover_top);
+    return (fuse(fuse(bar, rear), front), rear, front);
+}
+
+/// The joint-centre line: a stadium (straights `l`, end radius `r`), counter-clockwise from
+/// the bottom of the right-hand end; points 0..8 are the right-hand end (the tensioner's).
+fn track_path(l: Length, r: Length) -> Path {
+    let right = [(l / 2 + r * sin(i * 22.5deg), -r * cos(i * 22.5deg), 0mm) for i in 0..9];
+    let left = [(-l / 2 - r * sin(i * 22.5deg), r * cos(i * 22.5deg), 0mm) for i in 0..9];
+    return closed_point_path(concat(right, left), (0, 0, 1));
+}
+
+/// The base: a plate under the chain (its top `floor`, 4.5 mm below the cup links' bars)
+/// with the left-hand guide post the chain wraps round.
+fn base(l: Length, r: Length, floor: Length) -> Solid {
+    let plate = move(box(l + 2 * r + 50mm, 2 * r + 50mm, 3mm), -l / 2 - r - 25mm, -r - 25mm, floor - 3mm);
+    let post = move(cylinder(14mm, 25mm, datum_z()), -l / 2, 0mm, floor);
+    let body = fuse(plate, post);
+    // The idler's seat: on the plate top at the right-hand end's centre.
+    provide(body.idler_seat, Seat { d: 14mm }, move(box(1mm, 1mm, 1mm), l / 2, 0mm, floor));
+    return body;
+}
+
+/// The idler: the post the chain turns round at the right-hand end; it slides along +X
+/// with the tensioner.
+fn idler() -> Solid {
+    let body = cylinder(14mm, 25mm, datum_z());
+    provide(body.seat, Seat { d: 14mm }, box(1mm, 1mm, 1mm));
+    return body;
+}
+
+fn main() {
+    process fdm;
+    let l = 18mm;
+    let r = 35mm;
+    let pitch = 32mm;
+    // Ø14 mm LOCKED snap balls for PLA: tilt ≤ 20°, twist ±90° (the ends twist each joint
+    // ~54°), the 23.8 N handling hold (the chain lifted by one link) held by the hooks'
+    // strength once each collar is locked; one snap at a time, so `max_insert` 50 N.
+    let j = ball_joint(14mm, 20deg, 90deg, snap_locked, pla, 23.8N, 50N);
+
+    let (a0, a0r, a0f) = cup_link(j, pitch);
+    let (b1, b1r, b1f) = ball_link(j, pitch);
+    let (a2, a2r, a2f) = cup_link(j, pitch);
+    let (b3, b3r, b3f) = ball_link(j, pitch);
+    let (a4, a4r, a4f) = cup_link(j, pitch);
+    let (b5, b5r, b5f) = ball_link(j, pitch);
+    let (a6, a6r, a6f) = cup_link(j, pitch);
+    let (b7, b7r, b7f) = ball_link(j, pitch);
+    let c0 = collar(j, pitch);
+    c0.material = pla;
+    joint(a0f, b1r, c0);
+    let c1 = collar(j, 0mm);
+    c1.material = pla;
+    joint(a2r, b1f, c1);
+    let c2 = collar(j, pitch);
+    c2.material = pla;
+    joint(a2f, b3r, c2);
+    let c3 = collar(j, 0mm);
+    c3.material = pla;
+    joint(a4r, b3f, c3);
+    let c4 = collar(j, pitch);
+    c4.material = pla;
+    joint(a4f, b5r, c4);
+    let c5 = collar(j, 0mm);
+    c5.material = pla;
+    joint(a6r, b5f, c5);
+    let c6 = collar(j, pitch);
+    c6.material = pla;
+    joint(a6f, b7r, c6);
+    let c7 = collar(j, 0mm);
+    c7.material = pla;
+    joint(a0r, b7f, c7);
+
+    let track = base(l, r, -(4mm + j.receiver_bottom) - 4.5mm);
+    let post = idler();
+    glue(track.idler_seat, post.seat);
+    let path = track_path(l, r);
+    let slide = tensioner([0, 1, 2, 3, 4, 5, 6, 7, 8], (1, 0, 0), -10mm, 4mm, post);
+    ride(track, path, [a0, b1, a2, b3, a4, b5, a6, b7], 0mm, slide);
+
+    let chain = assembly(track, post, a0, b1, a2, b3, a4, b5, a6, b7, c0, c1, c2, c3, c4, c5, c6, c7);
+    chain.material = pla;
+    emit chain;
+}

@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w7a__e0803_joint_tension_non_positive.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1604 bytes, sha256 c157f2242c3fea1e368191886ad4e56357ff549382e6acbb22efd9a4bd3c4b42
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0803] Error: the chain tension must be a positive force, got 0N (a chain only pulls; model a push with `load_case`)
+   ╭─[ crates/datum-cli/tests/golden/negative/w7a__e0803_joint_tension_non_positive.datum:8:49 ]
+   │
+ 8 │     let pull = joint_tension(link, rear, front, 0N);
+   │                                                 ─┬  
+   │                                                  ╰── the chain tension must be a positive force, got 0N (a chain only pulls; model a push with `load_case`)
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w7a__e0803_joint_tension_non_positive.datum` rejected with 1 error
+----- end -----

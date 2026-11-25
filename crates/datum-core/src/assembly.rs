@@ -1309,7 +1309,11 @@ pub(crate) fn shape_world_frame(
     shape: ShapeId,
     local: &Transform,
 ) -> Option<Transform> {
-    let owner = member_owner_map(design, &top_level_members(design));
+    // The owner map of THIS graph's members (a per-deliverable graph,
+    // [`build_graph_for`], has its own member indices; for [`build_graph`] it is the
+    // design root's map).
+    let members: Vec<ShapeId> = graph.parts.iter().map(|p| p.shape).collect();
+    let owner = member_owner_map(design, &members);
     let m = owner.get(shape.0).copied().flatten()?;
     let member_shape = graph.parts.get(m)?.shape;
     let path = path_transform(design, member_shape, shape).ok()?;

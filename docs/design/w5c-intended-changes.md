@@ -15,11 +15,15 @@ LANGUAGE.md §9.3; listing it would change the `w5__e0721_unknown_style` snapsho
 
 | Group | Existing cases | Byte-identical | Changed | Added |
 |---|---|---|---|---|
-| `examples` | all | all | 0 | 0 |
+| `examples` | all | all | 0 | 1 |
 | `positive` | all | all | 0 | 2 |
 | `negative` | all | all | 0 | 8 |
 
 ### Added (new cases, not changes)
+
+- `examples/stand_in_locked_chain.datum` — the W5c twin of `stand_in_chain`: 8 locked Ø14
+  PLA joints (23.8 N) with their collars on a closed ride at <= 50 N per snap; accepted with
+  no diagnostic (`datum assembly` proves the open-chain sequence: snap, lock, …, close, lock).
 
 - `positive/w5c_ball_locked_chain_joint` — the conveyor's chain joint: Ø14 PLA,
   `hold` 23.8 N, `max_insert` 50 N, `snap_locked`, joined with its collar

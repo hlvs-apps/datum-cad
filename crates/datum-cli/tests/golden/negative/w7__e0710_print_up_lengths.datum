@@ -1,0 +1,7 @@
+// W7 (B7): a print orientation is a direction of three unit-less numbers, not lengths (E0710).
+fn main() {
+    process fdm;
+    let b = box(20mm, 10mm, 4mm);
+    b.print_up = (0mm, 0mm, -1mm);
+    emit b;
+}

@@ -129,7 +129,7 @@ Message varies by site. High-frequency cases you will hit, each verified to fire
 | a 65-factor `mm * mm * …` | `` dimension out of range for `*`: … `` | A dimension exponent is bounded at ±64. Real formulas never get close — restructure the expression. |
 | `emit datum_z()` (an `Axis`) | `` `emit` expects a deliverable (a Solid or Part), found `Axis` `` | `emit` only a `Solid`, `Part`, or `StandardPart`. |
 | `process laser;` | `` `laser` is not a built-in process (expected one of fdm, sla, cnc_mill, turning, casting) `` | Use one of the five processes (§ language ref). |
-| `p.color = red;` | `` the only assignable fields are a part's `process` and `material` … `` | Only `part.process = …;` and `part.material = …;` are assignable. |
+| `p.color = red;` | `` the only assignable fields are a part's `process`, `material` and `print_up` … `` | Only `part.process = …;`, `part.material = …;` and `part.print_up = (x, y, z);` are assignable. |
 | `emit nope;` (undeclared) | `` unknown name `nope` `` | Declare/bind the name, or call a real `fn`/builtin. |
 | `require()` | `` `require` takes 1 argument(s), found 0 `` | Give the exact arity (see contract table §lang). |
 | `cap_screw(M8)` | `` `cap_screw` takes 2 argument(s), found 1 `` | `cap_screw(size, length)` needs both. |
@@ -262,6 +262,15 @@ struct sla { w: Length }               // [E0120]
 ```
 **Fix:** rename the struct (`struct Footprint { w: Length, h: Length }`).
 
+### E0121 — a struct has no such field (typeck / eval)
+A field read `s.f` on a struct value whose struct does not declare `f`. Message:
+`` struct `Seat` has no field `width` (its fields: d, depth, n) ``.
+```
+struct Seat { d: Length }
+fn w(s: Seat) -> Length { return s.width; }   // [E0121]
+```
+**Fix:** read a declared field, or add it to the struct (and to every literal of it).
+
 ---
 
 ## 4. Phase: eval (`eval.rs`) — the `E03xx` band
@@ -294,7 +303,8 @@ An identifier resolves to no binding/process/fit class. You will almost always s
 **Fix:** declare the binding, import the module, or use a real builtin.
 
 #### E0376 — unresolved `module::name` at eval *(the module loader pre-empts → `E0381`/`E0384`–`E0386`)*
-A qualified reference or call `m::n` reached the evaluator without being resolved. Message:
+A qualified reference, call or struct literal (`m::n`, `m::Seat { … }`) reached the evaluator
+without being resolved. Message:
 `` unresolved module reference `m::n` `` or `` unresolved module call `m::n` (cross-module calls need
 the module loader) ``. Every CLI command loads its entry through the module loader (§5), which
 rewrites `m::n` to the imported item or rejects it first (`E0381` cannot load, `E0384` unknown alias,
@@ -631,7 +641,7 @@ its part along its own mate axis, which the planner does not model yet. **Fix:**
 | E0363 | override value is non-finite | give a finite value |
 | E0370 | `process <id>;` where `id` is not a built-in process *(typeck → `E0100`)* | use `fdm`/`sla`/`cnc_mill`/`turning`/`casting` |
 | E0371 | `emit <e>;` where `e` is not a Solid/Part/StandardPart *(typeck → `E0100`)* | emit only a deliverable |
-| E0372 | assignment target is not `part.process` / `part.material` *(typeck → `E0100`)* | the only assignable places are `part.process` and `part.material` |
+| E0372 | assignment target is not `part.process` / `part.material` / `part.print_up` *(typeck → `E0100`)* | the only assignable places are `part.process`, `part.material` and `part.print_up` |
 | E0373 | `part.process = …` / `part.material = …` LHS base isn't a bare name | name the part on the left |
 | E0374 | RHS of `part.process = …` isn't a process (`fdm`) or process settings (`fdm { … }`) | assign a built-in process ident, optionally with settings |
 | E0375 | `.process` / `.material` assigned on a non-part (e.g. a standard part) | assign them only on a made part |
@@ -782,9 +792,11 @@ a material has no property `E` (expected one of density, youngs_modulus, …) ``
 material `mild_steel` tabulates no `snap_strain_single` … ``. **Fix:** use a property
 from [`docs/MATERIALS.md`](MATERIALS.md); snap strains exist for `pla`, `petg`, `abs` only.
 
-#### E0707 — one part, two processes / settings / materials (eval)
-A part's process, settings and material belong to its GEOMETRY. Two names bound to the same
-geometry disagree:
+#### E0707 — one part, two processes / settings / materials / print orientations (eval)
+A part's process, settings, material and print orientation (`print_up`, W7) belong to its
+GEOMETRY. Two names bound to the same geometry disagree (for a print orientation: `` this part
+is printed up (1, 0, 0) here, but the same part (bound to `a`) was assigned up (0, 0, -1) … ``;
+through two assemblies the description names `printed up (…)`):
 - one name is emitted or assembled while the other was assigned a different process (a name
   that assigned nothing is made by the build default — which agrees with an assignment of
   that same process). Message: `` this part's process is the build default `fdm` here, but
@@ -843,6 +855,20 @@ fn main() { process fdm; let p = box(1mm, 1mm, 1mm); p.material = aluminium_6061
 Message: `` this part has no material: assign one first (`part.material = petg;`) ``.
 **Fix:** assign the material first, or read the material ident directly (`petg.…`).
 
+#### E0710 — not a print orientation (typeck / eval)
+`part.print_up = …;` (W7) takes a DIRECTION: three unit-less numbers `(x, y, z)` in the part's
+own frame — the way that points up when the part is printed. A value of another type
+(`(0mm, 0mm, 1mm)`, a single number) is rejected by typeck: `` `part.print_up` must be a
+direction `(x, y, z)` of three unit-less numbers (e.g. `(0, 0, -1)`), found `(Length, Length,
+Length)` ``; a zero or non-finite direction at eval: `` `part.print_up` must be a non-zero,
+finite direction … ``.
+```
+b.print_up = (0, 0, 0);          // [E0710] no direction
+b.print_up = (0mm, 0mm, -1mm);   // [E0710] lengths, not a direction
+```
+**Fix:** `b.print_up = (0, 0, -1);` to print it upside down, `(1, 0, 0)` standing on its `x = 0`
+end; omit it to print as modelled (`+Z` up).
+
 ## 4c. Retained joints — the `E072x`/`E073x` band (W5)
 
 `ball_joint(d, tilt, twist, style [, material [, hold]])` /
@@ -888,8 +914,10 @@ sizing a lower `hold`, a higher `max_insert`, or name the fingers' material (`�
 Fires for a wrong arity, a non-solid operand, a solid that is not a joint feature (e.g. the
 part the feature was fused into), features of two different builders, two features of the
 same side, a feature that is already joined, a placement whose frame cannot be derived, or
-(at `check`) features that are not fused into two different members of the emitted
-assembly.
+(at `check`) features that are not fused into two different members of ONE emitted
+deliverable. With several `emit`s each joint is proven in the deliverable that holds both its
+parts; features fused into two parts that are emitted SEPARATELY (`emit plate; emit k;`) join
+nothing — emit them together (`emit assembly(plate, k);`).
 ```
 let j = ball_joint(10mm, 20deg, 30deg, keyed);
 let cup = fuse(base, move(j.socket, 0mm, 0mm, 8mm));
@@ -1164,7 +1192,7 @@ with a material) and pass it as the third operand: `joint(sock, ball, lock);`.
 [, mesh_size])` and the obligation metrics `safety_factor(part, case)` /
 `max_deflection(part, case)` (LANGUAGE.md §9.2). Three moments report them:
 
-- **`datum check`** (no tools run): `E0800`–`E0805`, `E0812` — the source is rejected (exit 1).
+- **`datum check`** (no tools run): `E0800`–`E0805`, `E0812`–`E0814` — the source is rejected (exit 1).
 - **`datum simulate` / `--fem`**: a defective case is `E0806`–`E0810` (exit 1, at the region
   or `load_case` to fix — never a ~0 MPa pass); `E0806` / `E0807` are decided on the exact
   geometry before any tool runs, the others on the mesh. A case that cannot be measured is
@@ -1209,8 +1237,9 @@ let c = load_case(body, [fixture(root)], [force(tip, (0N, 0N, -500N)), force(tip
 **Fix:** give the region its net force vector (one `force` per region is usual).
 
 #### E0803 — FEM input out of range
-A number of the case is out of range: the mesh size `<= 0mm`, a material / print value outside
-its range, or (from the analysis) a part with no volume. Message: `` load case `c`: invalid FEM
+A number of the case is out of range: the mesh size `<= 0mm`, a `joint_tension` tension `<= 0N`
+(a chain only pulls), a material / print value outside its range, or (from the analysis) a part
+with no volume. Message: `` load case `c`: invalid FEM
 input: mesh size must be > 0 mm, got -1 ``. **Fix:** a positive mesh size (or omit it: automatic).
 
 #### E0804 — a loaded part without a material
@@ -1286,6 +1315,38 @@ fn main() { let b = beam(); b.material = petg; emit b; }   // beam() has a load 
 **Fix:** `process fdm;` (with its settings, `process fdm { infill: 0.2 };`) as the first statement
 of `fn main`, or `b.process = fdm;` on the part.
 
+#### E0813 — a `joint_tension` feature is not a placed joint feature of the part
+`joint_tension(part, a, b, tension)` derives its regions from two joint FEATURES of the part:
+each must be a builder feature (`j.ball` / `j.socket` / `j.pin` / `j.barrel`) placed with `move` /
+`rotate` only, and MATERIAL of the part in its own frame (fused in — a feature reached only
+through a later `move` / `rotate` of the part, or used as a cut's tool, does not count); the two
+must have different joint centres. Messages: `` `cup` is not a joint feature: pass the PLACED
+feature of a `ball_joint` / `hinge_joint` … `` / `` `br` is not material of the loaded part … `` /
+`` `cf` and `cf` share one joint centre … ``.
+```
+let rear = move(j.socket, 0mm, 0mm, zc);
+let link = fuse(fuse(bar, rear), front);
+let c = joint_tension(link, link, front, 40N);   // [E0813] pass the placed feature `rear`
+```
+**Fix:** bind each placed feature (`let rear = move(j.socket, …);`), fuse it into the part, and
+pass the bindings: `joint_tension(link, rear, front, 40N)`.
+
+#### E0814 — a `joint_tension` pulls a joint toward its opening
+A joint carries a chain tension only where its partner presses on the RIGID SEAT (a snap
+socket's cup, a snap clip's cradle, a keyed housing below its slot). A tension whose contact lies
+above the seat rim pulls the feature out through the OPENING: a snap joint's elastic hooks hold
+only the snap pull-out force (`hold`), a keyed joint's top is its slot — no bearing surface, so no
+honest load case. A hinge pulled along its axis is the same (its cheeks are no thrust bearing).
+Message: `` the tension pulls the socket `high` toward its joint's OPENING: the contact lies 90°
+above the rim of the ball seat … ``.
+```
+let low = move(j.socket, 0mm, 0mm, zc);
+let high = move(j.socket, 0mm, 0mm, zc + 60mm);             // stacked on the opening axis
+let up = joint_tension(column, low, high, 40N);              // [E0814] pulls `high` out
+```
+**Fix:** orient the joints so the chain pulls ACROSS their opening axes (a chain of hanging balls:
+openings up, the pull horizontal — `examples/stand_in_gate.datum`), or into the seat.
+
 #### E0811 — `datum simulate -o` output problem
 `-o` names an existing non-directory (exit 2, before anything runs), or a VTU file could not be
 written (exit 1; the analysis and the obligations still stand). **Fix:** pass a writable
@@ -1353,6 +1414,9 @@ moments report them:
   its operating range there.
 - **`datum simulate --motion`** (and `build` / `verify` with `--motion`): `E0757`–`E0759` over the
   whole circulation, `W0750` (exit 3) when a bound could not be certified.
+- **`datum assembly`** (and every write): the chain's open assembly — `E0763` a snap onto the
+  open chain blocked, `E0764` a link that cannot get into the track, `E0765` / `E0766` a threaded
+  chain colliding / over-bending along the path.
 
 #### E0750 — bad `ride` / `tensioner` argument (typeck / eval)
 Wrong arity or type, a path that is not a `closed_point_path` (`` a ride's chain is a closed loop,
@@ -1457,18 +1521,64 @@ Message: `` a0 (moving with link 0) and b1 (moving with link 1) are joined by a 
 connector, but they move differently as the chain runs ``.
 **Fix:** join neighbouring links only by their joints; fix a part to ONE link (or to the track).
 
+#### E0762 — not enough slack to close the chain (check)
+A ride's chain is snapped together open and shut by ONE snap (joint 0, between the last link
+and link 0) with the tensioner at the slack end of its travel. There the chain is longer than
+the loop by the SLACK; the closing joint's mover must be lifted out by its insertion stroke (lip
+top + ball / pin radius) — the slack must be at least that. Message: `` … there (t = -4 mm) the
+chain is only 8.33 mm longer than the loop — less than that joint's insertion stroke of 9.378 mm …
+extend the tensioner's travel toward the slack end (to about t = -4.6 mm) ``.
+**Fix:** a longer travel toward the slack end (or a ride without a closing snap problem: a
+smaller ball, a shallower socket).
+
+#### E0763 — a link cannot be snapped onto the open chain (`datum assembly`, before writes)
+In the straight open layout (every joint neutral), the new link's straight approach along its
+joint's axis onto the free end collides with the chain beyond the snap's certified
+interference region.
+**Fix:** give the links room around their joints (the neighbour's bar over the socket), or a
+different joint orientation.
+
+#### E0764 — a link cannot be laid / dropped / put into the track (`datum assembly`, before writes)
+By the ride's assembly argument: a link (with the parts it carries) lowered along its own `up`
+into its final place (the default), or along the declared `drop_in(direction)`, collides with
+the structure (a channel lip, a roof, a post, a wheel) on the way in — the default's message
+points at `thread_from(entry)` for an enclosed channel; or, THREADED (`thread_from(entry [,
+direction])`), the head-most link of a kind put in at the entry station (its rear joint there,
+along the declared direction or its `up`) collides: the channel is not open at the entry.
+**Fix:** open the channel from above / that side, thread an enclosed channel
+(`thread_from(entry)`), or put the entry where the channel is open.
+
+#### E0765 — a threaded link collides along the path (`datum assembly`, before writes)
+`thread_from(entry)`: the open chain is pulled along the path from the entry, head first, until
+the head is back at the entry, the tensioner held at its slack end; a link (the head-most of its
+kind — or every link when a wheel is not symmetric under one tooth) or a part it carries comes
+into contact with the structure (the track, a roof, the idler, a wheel turning with the chain)
+somewhere on the way — certified between samples like the motion check's clearance. Message:
+`` threaded along the path from the entry (s = 200 mm, tensioner at -6 mm), link 7's b7 runs
+into cover (joint 0 at phase 59.921 mm) … ``.
+**Fix:** give the links room in the channel (lower the links, raise the roof), or thread from
+another entry.
+
+#### E0766 — a joint out of its range while threaded (`datum assembly`, before writes)
+The open chain on the path with the tensioner at its slack end bends a joint (every joint but
+the chain's two free ends) past its operating range somewhere along the threading (certified,
+like `E0757`).
+**Fix:** a wider joint range, a shorter pitch, or an easier bend (a larger radius near the
+tensioner).
+
 #### E0761 — more than one ride (check)
 The motion check moves one chain at a time: a second `ride(...)` would see the first chain's
 links as fixed structure (and vice versa), so a design has at most one ride for now.
 **Fix:** one `ride(...)` per design (several chains on one structure are not supported yet).
 
-#### W0750 — a motion bound could not be certified (`simulate --motion`; INDETERMINATE)
+#### W0750 — a motion bound could not be certified (`simulate --motion` / a chain's assembly; INDETERMINATE)
 Every sample is inside its limits but the certified bound between samples is not (refinement
 capped), the tensioner's certified closing-travel envelope reaches past an end of its travel
 between samples (the loop might not close there — the verdict is INDETERMINATE, exit 3; a sample
 past it would have been `E0758`), or a
 clearance could not be measured / certified (no kernel, a pair closer than the motion bounds
-resolve). Exit 3.
+resolve); or, at `datum assembly`, a step of a ride chain's assembly (a snap path, a lay-in /
+entry, a threaded clearance or joint range) could not be shown. Exit 3.
 **Fix:** usually more margin (a wider range, more clearance, more travel); with no kernel, run in
 an OCCT build.
 
@@ -1519,12 +1629,16 @@ fn main() { let x = nomod::thing(); emit x; }   // [E0384]
 
 ### E0385 — private cross-module item
 `m::n` where `n` exists but isn't `pub`. Message: `` `n` is private to module `m`; only `pub` items
-are visible across a module boundary ``. **Fix:** mark the item `pub` in its module, or stop
+are visible across a module boundary `` — for a qualified struct TYPE or struct LITERAL
+(`m::Seat`, `m::Seat { … }`): `` struct `Seat` is private to module `m`; only a `pub struct` is
+visible across a module boundary ``. **Fix:** mark the item `pub` in its module, or stop
 referencing it across the boundary.
 
 ### E0386 — no such cross-module item
-`m::n` where `n` doesn't exist in `m`. Message: `` module `m` has no item named `n` ``.
-**Fix:** reference an item that exists in that module.
+`m::n` where `n` doesn't exist in `m`. Message: `` module `m` has no item named `n` ``. A
+qualified struct type / literal names a struct: `` module `m` has no struct named `Seat` ``, or
+`` `m::seat` is not a struct: only a `pub struct` names a type or a struct literal `` (a `fn`).
+**Fix:** reference an item that exists in that module (a type: a `pub struct`).
 
 ### E0387 — cyclic import graph
 A back-edge in the import DFS. Message: `cyclic `import` graph: this import closes a module cycle (a
