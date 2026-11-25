@@ -205,8 +205,10 @@ pub mod route;
 // idler, and report (E0751–E0756) — plus `ride_motion`, the on-demand full-circulation
 // motion check (joint ranges in each joint's own frame, tensioner envelope, chord
 // deviation, kernel clearance against the track / structure) run by `datum simulate
-// --motion` and `--motion` on build / verify.
+// --motion` and `--motion` on build / verify — and `ride_assembly`, how the chain is put
+// together: snapped OPEN one joint at a time, laid in, closed by one snap at slack.
 pub mod ride;
+pub mod ride_assembly;
 pub mod ride_motion;
 
 // Milestone 5: the OPTIMIZERS. `material` is the cited density/cost table (pure

@@ -175,8 +175,8 @@ fn ride_argument_errors_are_e0740() {
             "[0, 1, 2, 3, 4, 5, 6, 7, 8], (1, 0, 0)",
             "[0, 1, 2, 30], (1, 0, 0)",
         ),
-        ("(1, 0, 0), -4mm, 4mm, post", "(0, 0, 0), -4mm, 4mm, post"),
-        ("(1, 0, 0), -4mm, 4mm, post", "(1, 0, 0), 4mm, -4mm, post"),
+        ("(1, 0, 0), -6mm, 4mm, post", "(0, 0, 0), -6mm, 4mm, post"),
+        ("(1, 0, 0), -6mm, 4mm, post", "(1, 0, 0), 4mm, -6mm, post"),
         ("0mm, slide)", "0deg, slide)"),
     ] {
         let src = STAND_IN.replace(from, to);
@@ -190,8 +190,8 @@ fn ride_argument_errors_are_e0740() {
 fn a_joint_out_of_range_at_the_build_phase_is_e0746() {
     // The flat stand-in twists each joint ~63° on the ends: a ±40° twist range is too small.
     let src = STAND_IN.replace(
-        "ball_joint(10mm, 15deg, 80deg, snap, pla, 0.5N, 200N)",
-        "ball_joint(10mm, 15deg, 40deg, snap, pla, 0.5N, 200N)",
+        "ball_joint(10mm, 15deg, 80deg, snap, pla, 0.5N, 80N)",
+        "ball_joint(10mm, 15deg, 40deg, snap, pla, 0.5N, 80N)",
     );
     let m = messages(&src);
     assert!(m.contains("[E0756]") && m.contains("twist"), "{m}");
@@ -360,7 +360,7 @@ fn a_tensioner_envelope_past_its_travel_never_passes() {
         dense_max = dense_max.max(ride.pose(phase).unwrap().tension);
     }
     let hi = dense_max - 1e-7;
-    let src = STAND_IN.replace("-4mm, 4mm, post", &format!("-4mm, {hi:.12}mm, post"));
+    let src = STAND_IN.replace("-6mm, 4mm, post", &format!("-6mm, {hi:.12}mm, post"));
     let r = compile(&src);
     assert!(r.accepted(), "{}", messages(&src));
     let design = r.design.as_ref().unwrap();
@@ -372,4 +372,28 @@ fn a_tensioner_envelope_past_its_travel_never_passes() {
         assert_ne!(m.verdict(), Verdict::Pass, "hi {hi}: {:?}", m.tension);
     }
     assert_ne!(rm.status(), Status::Pass);
+}
+
+/// The chain is assembled open and closed by ONE snap at the tensioner's slack end: the
+/// slack there must give the closing joint's insertion stroke (lip top + ball radius).
+#[test]
+fn too_little_slack_for_the_closing_snap_is_e0762() {
+    let r = compile(STAND_IN);
+    assert!(r.accepted(), "{}", messages(STAND_IN));
+    let d = r.design.as_ref().unwrap();
+    let g = build_graph(d);
+    let s = datum_core::ride::setups(d, &g)[0].clone().unwrap();
+    let t = s.place_at(d.rides[0].phase).unwrap().pose.tension;
+    let c = datum_core::ride::closing_check(d, &s, &d.rides[0], t).unwrap();
+    assert_eq!(c.slack_t, -6.0);
+    assert!(c.slack >= c.stroke, "{c:?}");
+    let j = &d.joints[0];
+    assert!((c.stroke - (j.dims.lip_top + j.dims.d / 2.0)).abs() < 1e-12);
+    // A travel of only 4 mm toward the slack end leaves ~8 mm of slack: too little.
+    let src = STAND_IN.replace("-6mm, 4mm, post", "-4mm, 4mm, post");
+    let m = messages(&src);
+    assert!(
+        m.contains("[E0762]") && m.contains("insertion stroke"),
+        "{m}"
+    );
 }

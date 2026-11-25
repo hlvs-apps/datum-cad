@@ -1816,6 +1816,29 @@ ride carries no explicit obligation, so a plain build/verify does not exit 3 for
 `build -o … --motion` writes its file FIRST and runs the motion check after: a motion FAIL still
 exits 1, with the file written.
 
+**How the chain is assembled (always, for a ride).** A closed chain is never put together
+in its closed pose (there every link sits in two snaps at once). It is snapped together OPEN,
+one joint at a time, laid onto the track, and shut by ONE snap with the tensioner at the
+slack end of its travel — and `datum assembly` (and every write) proves exactly that:
+
+1. **Open chain** — link 0, then each next link added by the single snap of its joint onto
+   the free end, in the straight layout (every joint at its neutral pose): it approaches along
+   the joint's axis and passes the receiver's certified interference region only, clear of the
+   links already on the chain (blocked = `E0763`). Each snap's force is that joint's own (its
+   proof: `≤ max_insert`) — no double press.
+2. **Laid in** — every link (with the parts it carries), at its final pose, lowered along its
+   own `up` into the track, clear of the structure (the track, idler, wheels, everything else;
+   blocked = `E0764`).
+3. **Closing snap** — at the tensioner's SLACK end (the end of its travel where the loop is
+   shortest) the chain is longer than the loop by the SLACK; closing the last joint lifts its
+   mover out by the joint's insertion stroke (lip top + ball radius): the slack must give at
+   least that (`E0762` at `datum check`, with the travel it would take).
+
+The insertion-order search orders the rest of the assembly (the structure) and puts the
+chain in LAST. A part pressed into SEVERAL snap joints at once elsewhere (a plate with two
+balls onto two sockets) still has their insertion forces summed against the smallest
+`max_insert`.
+
 **Limits.** A HINGE chain may bend off its pin axis by the pin's play
 (`atan((bore − pin − 2·tol) / length)`) in the motion check, but the hinge's own proofs (free
 motion, retention) cover the turn about its axis only, and neighbouring links are not
@@ -1824,10 +1847,7 @@ clearance-checked against each other (the joint proofs' business) — keep hinge
 lifting out of its channel) is not proven — check it with the clearance (a channel with a lip) or keep the links captive by
 geometry. Insertion: a closed chain's closing link snaps through two joints at once; the
 insertion search passes every coaxial snap joint's certified region (a keyed closed chain has no
-single straight insertion). Its forces ADD UP: a part pressed through several snap joints at
-once needs the sum of their insertion forces within the smallest `max_insert` (else that order is
-blocked — `NO-ORDER` names the press); give a closed chain's joints a `max_insert` for the double
-press (the stand-in uses 200 N, a vise). Rides of OPEN chains are not supported (`E0750`).
+single straight insertion) — a ride's chain is instead assembled open (above). Rides of OPEN chains are not supported (`E0750`).
 
 ---
 

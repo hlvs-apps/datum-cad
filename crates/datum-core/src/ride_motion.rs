@@ -522,6 +522,8 @@ struct Partition {
     placed: Vec<ride::RidePlacement>,
     /// Per wheel, per sample: its turn `θ` from the build pose (rad, about its `+axis`).
     wheel_theta: Vec<Vec<f64>>,
+    /// Per wheel, per sample: the chain's material coordinate at its reference station.
+    wheel_mu: Vec<Vec<f64>>,
     /// Per wheel: the prefix sums of its turn bounds (rad).
     wheel_turn: Vec<Vec<f64>>,
     /// Per wheel: whether it also slides with the tensioner's idler.
@@ -610,12 +612,15 @@ impl Partition {
         let route_len = setup.route.length();
         let mut wheel_theta = Vec::with_capacity(setup.wheels.len());
         let mut wheel_turn = Vec::with_capacity(setup.wheels.len());
+        let mut wheel_mu = Vec::with_capacity(setup.wheels.len());
         for w in &setup.wheels {
             let mut theta = Vec::with_capacity(len);
+            let mut mus = Vec::with_capacity(len);
             let mut adv = 0.0;
             let mut prev_mu: Option<f64> = None;
             for s in &samples {
                 let mu = ride::material_at(s.pose(), p, route_len, w.station);
+                mus.push(mu);
                 if let Some(pm) = prev_mu {
                     let mut d = mu - pm;
                     d -= lap * (d / lap).round();
@@ -634,6 +639,7 @@ impl Partition {
             }
             wheel_theta.push(theta);
             wheel_turn.push(tv);
+            wheel_mu.push(mus);
         }
         Ok(Partition {
             samples,
@@ -643,6 +649,7 @@ impl Partition {
             placed,
             wheel_theta,
             wheel_turn,
+            wheel_mu,
             wheel_idler: wheel_idler.to_vec(),
             capped,
         })
@@ -671,7 +678,8 @@ impl Partition {
     }
 }
 
-struct ClearCtx<'r, B: GeometryBackend> {
+struct ClearCtx<'r, 'a, B: GeometryBackend> {
+    ride: &'r Ride<'a>,
     setup: &'r RideSetup,
     carriers: &'r [Carrier],
     /// Per member: its placed handle at the build pose and its build-pose bbox.
@@ -686,7 +694,7 @@ struct ClearCtx<'r, B: GeometryBackend> {
     kernel_calls: usize,
 }
 
-impl<B: GeometryBackend> ClearCtx<'_, B> {
+impl<B: GeometryBackend> ClearCtx<'_, '_, B> {
     /// A wheel's axis (world): a point on it with the idler at `placed` and the direction.
     fn wheel_axis(
         &self,
@@ -709,13 +717,25 @@ impl<B: GeometryBackend> ClearCtx<'_, B> {
 
     /// The motion of member `m` from the build pose to sample `i` of `part` (world).
     fn delta(&self, m: usize, part: &Partition, i: usize) -> Transform {
-        let placed = &part.placed[i];
+        let thetas: Vec<f64> = part.wheel_theta.iter().map(|t| t[i]).collect();
+        self.delta_at(m, &part.placed[i], &thetas, &part.wheel_idler)
+    }
+
+    /// The motion of member `m` from the build pose to the chain `placed` with the wheels
+    /// turned by `thetas` (world).
+    fn delta_at(
+        &self,
+        m: usize,
+        placed: &ride::RidePlacement,
+        thetas: &[f64],
+        wheel_idler: &[bool],
+    ) -> Transform {
         match self.carriers[m] {
             Carrier::Wheel(w) => {
-                let idler = part.wheel_idler.get(w).copied().unwrap_or(false);
+                let idler = wheel_idler.get(w).copied().unwrap_or(false);
                 let (c0, dir) = self.wheel_axis(w, &self.build, idler);
                 let (c1, _) = self.wheel_axis(w, placed, idler);
-                let theta = part.wheel_theta[w][i];
+                let theta = thetas.get(w).copied().unwrap_or(0.0);
                 let rot = Transform::rotation(dir[0], dir[1], dir[2], theta)
                     .unwrap_or(Transform::IDENTITY);
                 Transform::translation(c1[0], c1[1], c1[2])
@@ -768,10 +788,27 @@ impl<B: GeometryBackend> ClearCtx<'_, B> {
         i: usize,
         enough: f64,
     ) -> Option<f64> {
+        let thetas: Vec<f64> = part.wheel_theta.iter().map(|t| t[i]).collect();
+        self.lower_at(a, b, &part.placed[i], &thetas, &part.wheel_idler, enough)
+    }
+
+    /// [`Self::lower`] at an arbitrary posed chain (`placed`, wheel turns `thetas`).
+    fn lower_at(
+        &mut self,
+        a: usize,
+        b: usize,
+        placed: &ride::RidePlacement,
+        thetas: &[f64],
+        wheel_idler: &[bool],
+        enough: f64,
+    ) -> Option<f64> {
         let (Some((ha, ba)), Some((hb, bb))) = (self.bodies[a], self.bodies[b]) else {
             return None;
         };
-        let (da, db) = (self.delta(a, part, i), self.delta(b, part, i));
+        let (da, db) = (
+            self.delta_at(a, placed, thetas, wheel_idler),
+            self.delta_at(b, placed, thetas, wheel_idler),
+        );
         let gap = box_gap(&moved_box(&ba, &da), &moved_box(&bb, &db));
         if gap >= enough {
             return Some(gap);
@@ -810,7 +847,7 @@ struct PairResult {
 }
 
 fn certify_pair<B: GeometryBackend>(
-    ctx: &mut ClearCtx<'_, B>,
+    ctx: &mut ClearCtx<'_, '_, B>,
     part: &Partition,
     a: usize,
     b: usize,
@@ -825,20 +862,23 @@ fn certify_pair<B: GeometryBackend>(
         status: Status::Pass,
     };
     let mut memo: Vec<Option<Option<f64>>> = vec![None; part.samples.len()];
-    let mut eval =
-        |ctx: &mut ClearCtx<'_, B>, i: usize, enough: f64, res: &mut PairResult| -> Option<f64> {
-            if let Some(v) = memo[i] {
-                return v;
+    let mut eval = |ctx: &mut ClearCtx<'_, '_, B>,
+                    i: usize,
+                    enough: f64,
+                    res: &mut PairResult|
+     -> Option<f64> {
+        if let Some(v) = memo[i] {
+            return v;
+        }
+        let v = ctx.lower(a, b, part, i, enough);
+        if let Some(x) = v {
+            if x < res.min_sampled.0 {
+                res.min_sampled = (x, part.samples[i].pose().phase);
             }
-            let v = ctx.lower(a, b, part, i, enough);
-            if let Some(x) = v {
-                if x < res.min_sampled.0 {
-                    res.min_sampled = (x, part.samples[i].pose().phase);
-                }
-            }
-            memo[i] = Some(v);
-            v
-        };
+        }
+        memo[i] = Some(v);
+        v
+    };
     // A box gap of twice the whole span's motion certifies everything at once.
     let whole = d(0, last);
     let mut i = 0;
@@ -886,9 +926,19 @@ fn certify_pair<B: GeometryBackend>(
                 return res;
             }
             if j == i + 1 {
-                // Not certifiable at the partition's resolution.
-                res.status = Status::Indeterminate;
-                res.bound = f64::NEG_INFINITY;
+                // Not certifiable at the partition's resolution: split this interval with
+                // fresh samples (closure solves + kernel distances) until it is.
+                let pa = Pt::of(part, i);
+                let pb = Pt::of(part, j);
+                let mut budget = 2 * CLEARANCE_MAX_DEPTH as usize * 8;
+                match refine(ctx, part, a, b, &pa, ci, &pb, cj, 0, &mut budget, &mut res) {
+                    Status::Pass => {}
+                    Status::Fail => return res,
+                    Status::Indeterminate => {
+                        res.status = crate::joint::worst(res.status, Status::Indeterminate);
+                        res.bound = f64::NEG_INFINITY;
+                    }
+                }
                 i = j;
                 ci = cj;
                 break;
@@ -897,6 +947,131 @@ fn certify_pair<B: GeometryBackend>(
         }
     }
     res
+}
+
+/// A posed chain for the refinement (see [`refine`]).
+struct Pt {
+    sample: RideSample,
+    thetas: Vec<f64>,
+    mus: Vec<f64>,
+}
+
+impl Pt {
+    fn of(part: &Partition, i: usize) -> Pt {
+        Pt {
+            sample: part.samples[i].clone(),
+            thetas: part.wheel_theta.iter().map(|t| t[i]).collect(),
+            mus: part.wheel_mu.iter().map(|m| m[i]).collect(),
+        }
+    }
+}
+
+/// A body's motion bound (mm) over one interval with motion bounds `m` (see
+/// [`Partition::displacement`]).
+fn displacement_from(
+    setup: &RideSetup,
+    wheel_idler: &[bool],
+    c: Carrier,
+    r: f64,
+    m: &route::LinkMotion,
+) -> f64 {
+    let n = m.travel.len().max(1);
+    match c {
+        Carrier::Static => 0.0,
+        Carrier::Link(k) => {
+            0.5 * (m.travel.get(k).copied().unwrap_or(f64::INFINITY)
+                + m.travel.get((k + 1) % n).copied().unwrap_or(f64::INFINITY))
+                + m.turn.get(k).copied().unwrap_or(f64::INFINITY) * r
+        }
+        Carrier::Idler => m.tension,
+        Carrier::Wheel(w) => {
+            let ws = &setup.wheels[w];
+            r * ws.tooth / setup.chain.pitch * m.travel.iter().copied().fold(0.0_f64, f64::max)
+                + if wheel_idler.get(w).copied().unwrap_or(false) {
+                    m.tension
+                } else {
+                    0.0
+                }
+        }
+    }
+}
+
+/// Certify pair `(a, b)` over the interval between `pa` and `pb` (lower bounds `ca` / `cb`)
+/// by bisection with fresh samples: the Lipschitz split `(c_a + c_b − D) / 2 > 0` on each
+/// piece (the motion bound of the piece from [`Ride::motion_between`]), the kernel distance
+/// at each new sample. `budget` caps the new samples.
+#[allow(clippy::too_many_arguments)]
+fn refine<B: GeometryBackend>(
+    ctx: &mut ClearCtx<'_, '_, B>,
+    part: &Partition,
+    a: usize,
+    b: usize,
+    pa: &Pt,
+    ca: f64,
+    pb: &Pt,
+    cb: f64,
+    depth: u32,
+    budget: &mut usize,
+    res: &mut PairResult,
+) -> Status {
+    let (cra, crb) = (ctx.carriers[a], ctx.carriers[b]);
+    let (ra, rb) = (ctx.radius[a], ctx.radius[b]);
+    if let Some(m) = ctx.ride.motion_between(&pa.sample, &pb.sample) {
+        let d = displacement_from(ctx.setup, &part.wheel_idler, cra, ra, &m)
+            + displacement_from(ctx.setup, &part.wheel_idler, crb, rb, &m);
+        let cert = 0.5 * (ca + cb - d);
+        if cert > 0.0 {
+            res.bound = res.bound.min(cert);
+            return Status::Pass;
+        }
+    }
+    if depth >= CLEARANCE_MAX_DEPTH || *budget == 0 {
+        return Status::Indeterminate;
+    }
+    *budget -= 1;
+    let (fa, fb) = (pa.sample.pose(), pb.sample.pose());
+    let mid = 0.5 * (fa.phase + fb.phase);
+    let Ok(sample) = ctx
+        .ride
+        .sample_at(mid, Some(0.5 * (fa.tension + fb.tension)))
+    else {
+        return Status::Indeterminate;
+    };
+    let placed = ctx.setup.place(sample.pose());
+    let p = ctx.setup.chain.pitch;
+    let lap = ctx.setup.chain.links as f64 * p;
+    let route_len = ctx.setup.route.length();
+    let mut thetas = Vec::with_capacity(ctx.setup.wheels.len());
+    let mut mus = Vec::with_capacity(ctx.setup.wheels.len());
+    for (w, ws) in ctx.setup.wheels.iter().enumerate() {
+        let mu = ride::material_at(sample.pose(), p, route_len, ws.station);
+        let mut dmu = mu - pa.mus[w];
+        dmu -= lap * (dmu / lap).round();
+        thetas.push(pa.thetas[w] - ws.sign * ws.tooth * dmu / p);
+        mus.push(mu);
+    }
+    let Some(cm) = ctx.lower_at(a, b, &placed, &thetas, &part.wheel_idler, f64::INFINITY) else {
+        return Status::Indeterminate;
+    };
+    if cm < res.min_sampled.0 {
+        res.min_sampled = (cm, mid);
+    }
+    if cm <= CONTACT_TOL {
+        res.status = Status::Fail;
+        res.bound = res.bound.min(cm);
+        return Status::Fail;
+    }
+    let pm = Pt {
+        sample,
+        thetas,
+        mus,
+    };
+    let left = refine(ctx, part, a, b, pa, ca, &pm, cm, depth + 1, budget, res);
+    if left == Status::Fail {
+        return left;
+    }
+    let right = refine(ctx, part, a, b, &pm, cm, pb, cb, depth + 1, budget, res);
+    crate::joint::worst(left, right)
 }
 
 /// The motion step (mm of the bodies' motion bound) between two interference samples of
@@ -911,7 +1086,7 @@ const CONTACT_STEP_TURN: f64 = 0.5;
 /// idler running into an end stop, a wheel turning into its support. Sampled like the
 /// insertion sweep (a feature thinner than the step could slip between samples).
 fn contact_pair<B: GeometryBackend>(
-    ctx: &mut ClearCtx<'_, B>,
+    ctx: &mut ClearCtx<'_, '_, B>,
     part: &Partition,
     a: usize,
     b: usize,
@@ -1169,6 +1344,7 @@ fn clearance_sweep(
         Err(e) => return unavailable(format!("the chain could not be posed: {e}")),
     };
     let mut ctx = ClearCtx {
+        ride: ride_obj,
         setup,
         carriers,
         bodies,

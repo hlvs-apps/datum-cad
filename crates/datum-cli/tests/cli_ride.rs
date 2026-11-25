@@ -98,6 +98,14 @@ fn the_stand_in_assembles_with_its_links_on_the_track() {
     );
     assert!(stdout.contains("0 colliding"), "{stdout}");
     assert!(stdout.contains("8 passed, 0 failed"), "{stdout}");
+    // Assembled OPEN one snap at a time (each within the 80 N press), laid in, and closed
+    // by one snap at the tensioner's slack end.
+    assert!(
+        stdout.contains("snapped together open one joint at a time (7 snaps, each clear)")
+            && stdout.contains("insertion ≤ 62.815N ≤ 80N")
+            && stdout.contains("slack 12.333 mm ≥ the closing stroke 9.378 mm"),
+        "{stdout}"
+    );
 }
 
 #[test]
@@ -285,12 +293,28 @@ fn an_idler_that_slides_into_an_end_stop_is_caught_by_simulate_motion() {
     );
 }
 
-/// Review W6-3: a closed snap chain's ball link snaps into BOTH its cups at once; their
-/// insertion forces add up. At an 80 N hand-press limit the pair needs ~126 N: no order.
+/// A part pressed into TWO snap joints at once (a plate with two balls dropped onto a base
+/// with two sockets — no ride): their insertion forces add up; at an 80 N hand-press limit
+/// the pair needs ~126 N, so no order (review W6-3, kept outside rides).
 #[test]
-fn a_simultaneous_double_snap_over_the_press_limit_has_no_insertion_order() {
-    let src = source().replace("snap, pla, 0.5N, 200N)", "snap, pla, 0.5N, 80N)");
-    let f = write("press80", &src);
+fn a_simultaneous_double_snap_outside_a_ride_still_sums_its_forces() {
+    let src = "fn main() {
+        process fdm;
+        let j = ball_joint(10mm, 15deg, 80deg, snap, pla, 0.5N, 80N);
+        let s1 = move(j.socket, 10mm, 0mm, 4mm + j.receiver_bottom);
+        let s2 = move(j.socket, 40mm, 0mm, 4mm + j.receiver_bottom);
+        let base = fuse(move(box(50mm, 12mm, 4mm), 0mm, -6mm, 0mm), s1, s2);
+        base.material = pla;
+        let b1 = move(j.ball, 10mm, 0mm, 4mm + j.receiver_bottom);
+        let b2 = move(j.ball, 40mm, 0mm, 4mm + j.receiver_bottom);
+        let top = move(box(50mm, 12mm, 3mm), 0mm, -6mm, 4mm + j.receiver_bottom + j.mover_top);
+        let plate = fuse(top, b1, b2);
+        plate.material = pla;
+        joint(s1, b1);
+        joint(s2, b2);
+        emit assembly(base, plate);
+    }";
+    let f = write("press2", src);
     let (code, stdout, stderr) = run(&["assembly", &f]);
     assert_eq!(code, Some(1), "{stdout}\n{stderr}");
     assert!(

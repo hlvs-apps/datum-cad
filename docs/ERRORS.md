@@ -1400,6 +1400,28 @@ Message: `` a0 (moving with link 0) and b1 (moving with link 1) are joined by a 
 connector, but they move differently as the chain runs ``.
 **Fix:** join neighbouring links only by their joints; fix a part to ONE link (or to the track).
 
+#### E0762 — not enough slack to close the chain (check)
+A ride's chain is snapped together open and shut by ONE snap (joint 0, between the last link
+and link 0) with the tensioner at the slack end of its travel. There the chain is longer than
+the loop by the SLACK; the closing joint's mover must be lifted out by its insertion stroke (lip
+top + ball / pin radius) — the slack must be at least that. Message: `` … there (t = -4 mm) the
+chain is only 8.33 mm longer than the loop — less than that joint's insertion stroke of 9.378 mm …
+extend the tensioner's travel toward the slack end (to about t = -4.6 mm) ``.
+**Fix:** a longer travel toward the slack end (or a ride without a closing snap problem: a
+smaller ball, a shallower socket).
+
+#### E0763 — a link cannot be snapped onto the open chain (`datum assembly`, before writes)
+In the straight open layout (every joint neutral), the new link's straight approach along its
+joint's axis onto the free end collides with the chain beyond the snap's certified
+interference region.
+**Fix:** give the links room around their joints (the neighbour's bar over the socket), or a
+different joint orientation.
+
+#### E0764 — a link cannot be laid into the track (`datum assembly`, before writes)
+A link (with the parts it carries) lowered along its own `up` into its final place collides
+with the structure (a channel lip, a post, a wheel) on the way in.
+**Fix:** open the channel from above (or along the links' up), or move the obstacle.
+
 #### E0761 — more than one ride (check)
 The motion check moves one chain at a time: a second `ride(...)` would see the first chain's
 links as fixed structure (and vice versa), so a design has at most one ride for now.
