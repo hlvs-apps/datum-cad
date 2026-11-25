@@ -731,10 +731,26 @@ fn solve_order_located(
         backend,
         uncertified,
     );
-    for sl in &slides {
-        let carved = design.joints.get(sl.joint).and_then(|spec| {
-            crate::joint::carve_detent(spec, &sl.frame, handles[sl.receiver], backend)
-        });
+    for (i, sl) in slides.iter().enumerate() {
+        // One collar part may lock several sockets of one receiver (a figure-8 lock): its
+        // slide passes every one of their detents — carve them all (a lock spanning two
+        // receivers keeps the last one's, so the other still collides: never a bypass).
+        let base = slides[..i]
+            .iter()
+            .rev()
+            .find(|p| p.lock == sl.lock && p.receiver == sl.receiver)
+            .and_then(|_| match motions.get(sl.lock) {
+                Some(JointMotion::Snap {
+                    carved_partner: Some(c),
+                    ..
+                }) => Some(*c),
+                _ => None,
+            })
+            .unwrap_or(handles[sl.receiver]);
+        let carved = design
+            .joints
+            .get(sl.joint)
+            .and_then(|spec| crate::joint::carve_detent(spec, &sl.frame, base, backend));
         if let Some(m) = motions.get_mut(sl.lock) {
             *m = JointMotion::Snap {
                 partner: sl.receiver,
@@ -776,9 +792,16 @@ fn solve_order_located(
             (far - lo).max(0.0) + RETRACTION_MARGIN_MM
         })
         .collect();
+    // The slide: the first collar's travel; a longer one of the same part is swept too.
+    let mut slid = vec![false; n];
     for sl in &slides {
         if let Some(r) = retractions.get_mut(sl.lock) {
-            *r = sl.travel;
+            *r = if slid[sl.lock] {
+                r.max(sl.travel)
+            } else {
+                sl.travel
+            };
+            slid[sl.lock] = true;
         }
     }
     let geom = LocatedGeom {

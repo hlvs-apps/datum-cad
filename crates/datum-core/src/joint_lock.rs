@@ -1878,6 +1878,56 @@ mod tests {
     }
 
     #[test]
+    fn one_builder_serves_two_joints_each_with_its_own_collar() {
+        let s = format!(
+            "fn main() {{
+                process fdm;
+                let j = ball_joint({CHAIN});
+                let z = 4mm + j.receiver_bottom;
+                let s1 = move(j.socket, -16mm, 0mm, z);
+                let s2 = move(j.socket, 16mm, 0mm, z);
+                let a = fuse(move(box(64mm, 26mm, 4mm), -32mm, -13mm, 0mm), s1, s2);
+                a.material = pla;
+                let b1 = move(j.ball, -16mm, 0mm, z);
+                let h1 = fuse(move(box(26mm, 26mm, 3mm), -29mm, -13mm, z + j.mover_top), b1);
+                h1.material = pla;
+                let b2 = move(j.ball, 16mm, 0mm, z);
+                let h2 = fuse(move(box(26mm, 26mm, 3mm), 3mm, -13mm, z + j.mover_top), b2);
+                h2.material = pla;
+                let l1 = move(j.lock, -16mm, 0mm, z);
+                l1.material = pla;
+                let l2 = move(j.lock, 16mm, 0mm, z);
+                l2.material = pla;
+                joint(s1, b1, l1);
+                joint(s2, b2, l2);
+                emit assembly(a, h1, h2, l1, l2);
+            }}"
+        );
+        let r = compile(&s);
+        assert!(r.accepted() && codes(&r).is_empty(), "{:?}", r.diagnostics);
+        let d = r.design.expect("design");
+        let graph = crate::assembly::build_graph(&d);
+        let sites = joint_sites(&d, &graph);
+        assert_eq!(sites.len(), 2);
+        let members: Vec<Option<usize>> = sites
+            .iter()
+            .map(|s| s.lock.as_ref().and_then(|l| l.member))
+            .collect();
+        assert!(
+            members[0].is_some() && members[0] != members[1],
+            "{members:?}"
+        );
+        for site in &sites {
+            let p = prove_analytic(&d.joints[site.joint], site);
+            assert_eq!(p.status(), Status::Pass, "{p:#?}");
+        }
+        let solved = crate::assembly::solve(&d, &graph);
+        let slides = crate::joint::lock_slides(&d, &graph, &solved);
+        assert_eq!(slides.len(), 2);
+        assert_ne!(slides[0].lock, slides[1].lock);
+    }
+
+    #[test]
     fn the_spec_extension_is_absent_from_an_elastic_joints_dump() {
         let r = compile(
             "fn main() { process fdm; let j = ball_joint(10mm, 20deg, 30deg, keyed); emit j.ball; }",

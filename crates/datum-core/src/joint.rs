@@ -1965,12 +1965,14 @@ pub fn joint_sites(design: &Design, graph: &crate::assembly::AssemblyGraph) -> V
             .ok()
             .flatten()
             .map(|t| t.z_axis());
-        // W5c: the collar's connector (the same joint, a `Lock` kind), if one was joined.
+        // W5c: the collar's connector (a `Lock` kind of the same builder, recorded by the
+        // same `joint(...)` call: it shares this joint's receiver interface — one builder
+        // may serve many joints, each with its own collar), if one was joined.
         let lock = design
             .connectors
             .iter()
             .enumerate()
-            .find(|(_, c)| c.kind.lock() == Some(k))
+            .find(|(_, c)| c.kind.lock() == Some(k) && c.a == conn.a)
             .map(|(li, lc)| {
                 let edge = graph.edges.iter().find(|e| e.connector == li);
                 let member = edge.and_then(|e| {
@@ -4161,13 +4163,44 @@ fn prove_kernel_one(
     let cross_check = cross_check(backend, spec, &w, s_h, m_h, proof);
     profile("cross-check", t0);
     let t0 = std::time::Instant::now();
-    // W5c: the locked collar rides with the receiver — the mover moves against both.
-    let s_body = match lock {
-        Some((l_h, _, _, _)) => backend.fuse(s_h, l_h).unwrap_or(s_h),
-        None => s_h,
-    };
     let free_bodies = match (f_m, f_s) {
-        (Some(f_m), Some(f_s)) => free_bodies(backend, spec, &w, s_body, m_h, f_s, f_m),
+        (Some(f_m), Some(f_s)) => {
+            let fb = free_bodies(backend, spec, &w, s_h, m_h, f_s, f_m, None);
+            // W5c: the locked collar rides with the receiver — the mover moves against its
+            // part too. The collar feature against the mover's feature is the builder's own
+            // pair (the lock proof: the neck clears its bore up to the tilt stop, the ball
+            // sits inside the cavity), so — as for the socket — the mover's BODY is checked
+            // against the whole collar part (above the clear height, which tops the collar,
+            // against its rest only) and the mover's feature against the collar part's rest.
+            match lock {
+                None => fb,
+                Some(_) if fb.status == Status::Fail => fb,
+                Some((_, None, _, _)) => ProofLine::indeterminate(
+                    "the lock collar could not be placed in the kernel".into(),
+                    String::new(),
+                ),
+                Some((l_h, Some(f_l), _, _)) => {
+                    // The mover's feature never reaches outside the collar below its top
+                    // (the lock proof's bound): the collar part's rest there (a bridge to a
+                    // second collar) is exempt from the FEATURE check.
+                    let exempt = spec
+                        .lock()
+                        .and_then(|lk| lock_feature_exempt(backend, spec, &lk.dims, &w));
+                    let fl = free_bodies(backend, spec, &w, l_h, m_h, f_l, f_m, exempt);
+                    match fl.status {
+                        Status::Pass if fb.status == Status::Pass => ProofLine::pass(
+                            fb.margin,
+                            format!("{}; and clear of the lock collar's part", fb.detail),
+                        ),
+                        Status::Pass => fb,
+                        _ => ProofLine {
+                            detail: format!("against the lock collar's part: {}", fl.detail),
+                            ..fl
+                        },
+                    }
+                }
+            }
+        }
         _ => ProofLine::indeterminate(
             "the joint features could not be placed in the kernel".into(),
             String::new(),
@@ -4423,6 +4456,44 @@ fn keep_out_clear(
             ProofLine::indeterminate(format!("keep-out space unmeasured: {e}"), String::new())
         }
     }
+}
+
+/// W5c — the region (world) a locked joint's MOVER FEATURE never enters over its
+/// operating set: outside the collar's outer radius (plus the running clearance) below the
+/// collar's top. The ball stays inside its sphere (smaller than the collar), and the neck's
+/// points below the collar's top lie within `z_top tan φ + (neck + tol)/(2 cos φ)` of the
+/// axis at the operating tilt `φ` (a peg's fins within the finger ring). `None` when that
+/// bound does not hold (then nothing is exempt).
+fn lock_feature_exempt(
+    backend: &mut impl crate::geom::GeometryBackend,
+    spec: &JointSpec,
+    ld: &crate::joint_lock::LockDims,
+    w: &Transform,
+) -> Option<crate::geom::Handle> {
+    let dm = &spec.dims;
+    let tol = size_tolerance(&spec.sizing).max(1.0);
+    let c = spec.sizing.running_clearance.value;
+    let tilt = match spec.range {
+        JointRange::Ball { tilt, .. } => tilt,
+        JointRange::Hinge { .. } => return None,
+    };
+    let top = ld.z_collar[2];
+    let r_in = ld.r_outer + c;
+    // Generous tolerances (≥ 1 mm on every size) keep the bound clearly conservative.
+    let neck = (top + tol) * tilt.tan() + (dm.neck_d + tol) / (2.0 * tilt.cos());
+    let ball = (dm.d + tol) / 2.0;
+    let fins = if spec.ext.peg { ld.fin[1] + tol } else { 0.0 };
+    let reach = neck.max(ball).max(fins);
+    if reach.is_nan() || reach >= r_in {
+        return None;
+    }
+    let big = 1.0e4;
+    let outer = backend.cylinder(2.0 * big, big).ok()?;
+    let inner = backend.cylinder(2.0 * r_in, big + 2.0).ok()?;
+    let inner = backend.translate(inner, 0.0, 0.0, -1.0).ok()?;
+    let ring = backend.cut(outer, inner).ok()?;
+    let ring = backend.translate(ring, 0.0, 0.0, top - big).ok()?;
+    apply_transform(backend, ring, w).ok()
 }
 
 /// W5c — the lock collar's TRAVEL PATH ([`crate::joint_lock::lock_envelope`]) holds no
@@ -5491,6 +5562,7 @@ fn halve_piece(
     Some(out)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn free_bodies(
     backend: &mut impl crate::geom::GeometryBackend,
     spec: &JointSpec,
@@ -5499,6 +5571,7 @@ fn free_bodies(
     m_h: crate::geom::Handle,
     f_s: crate::geom::Handle,
     f_m: crate::geom::Handle,
+    feature_exempt: Option<crate::geom::Handle>,
 ) -> ProofLine {
     let o = w.trans;
     // The two pairs the analytic proof does not cover. A part that IS its feature has
@@ -5577,6 +5650,15 @@ fn free_bodies(
     }
     profile("  envelopes", t_rest);
     let t_r = std::time::Instant::now();
+    // W5c: a region the mover's FEATURE provably never enters (analytically) is taken out
+    // of the receiver's rest for the feature's check only (its body is checked in full).
+    let s_rest = match (s_rest, feature_exempt) {
+        (Some(sr), Some(x)) => match part_rest(backend, sr, x) {
+            Ok(r) => r,
+            Err(_) => Some(sr),
+        },
+        (sr, _) => sr,
+    };
     if let Some(sr) = s_rest {
         // The mover's feature stays within its own reach of the centre.
         let fm_reach = backend
@@ -5826,10 +5908,14 @@ impl Pending {
 pub fn receiver_clear_height(spec: &JointSpec) -> f64 {
     let dm = &spec.dims;
     let r = dm.receiver_width / 2.0;
+    // W5c: a locked socket's collar (as wide as its flange) tops the hooks.
+    let top = spec
+        .lock()
+        .map_or(dm.lip_top, |l| dm.lip_top.max(l.dims.z_collar[2]));
     match spec.range {
         JointRange::Ball { tilt, .. } => {
-            let th = tilt.min(r.atan2(dm.lip_top));
-            dm.lip_top * th.cos() + r * th.sin()
+            let th = tilt.min(r.atan2(top));
+            top * th.cos() + r * th.sin()
         }
         JointRange::Hinge { lo, hi } => {
             let support = |a: f64| -> f64 {
