@@ -1490,6 +1490,9 @@ Key semantics:
   (`clearance`/`interference`/`center_distance`) against a constant threshold, e.g.
   `obligation(clearance(g1, g2) >= 0.2mm, fdm)`. The 2nd argument names the process the
   obligation is checked under. This is the **only** legal context for `clearance`/`interference`.
+  `clearance(a, b)` is the measured gap between the two solids — `0` when they touch, overlap
+  or one lies wholly INSIDE the other (a pin buried in a block has no clearance, though its
+  surface is apart from the block's).
 - The two `connect`/`bolt`/`bayonet` operands must each be a **face with a `provide`d interface**
   (typically `mesh(part)` or a `provide`d `part.field`). A face with no provided interface is
   rejected at eval. The optional 3rd arg of `connect` is a positive `Length` center distance
@@ -2099,7 +2102,7 @@ them clear over the joint's whole operating range, which this check certifies th
 in; directly mated parts touch by design): distance lower bounds at sample phases, certified
 between them by the bodies' proven motion bounds — the bodies' boxes (axis-aligned and, in each
 part's own frame, oriented: a separating-axis gap) when they are at least 1 mm apart, the
-kernel distance when they come closer — a contact or overlap at some phase is `E0759`. A WHEEL turns with the chain in this check; over a
+kernel separation when they come closer (`0` also for a body wholly inside another) — a contact or overlap at some phase is `E0759`. A WHEEL turns with the chain in this check; over a
 pattern period it must be symmetric under the turn the period gives it (`m` tooth angles —
 checked with the kernel: the turned copy's common volume with the original equals its volume),
 else its pairs are checked over the complete circulation. A wheel whose teeth hit the links (a

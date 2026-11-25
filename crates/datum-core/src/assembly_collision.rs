@@ -505,14 +505,15 @@ fn measure_pair(
                 .to_string(),
         };
     };
-    // With `prove_apart` (the prefiltered run), a kernel DISTANCE above zero proves the pair
-    // apart — no common volume at all (the distance is 0 for touching, overlapping or nested
-    // solids) — so the boolean is not needed: the exact counterpart of the box prefilter for
+    // With `prove_apart` (the prefiltered run), a kernel SEPARATION above zero proves the
+    // pair apart — no common volume at all (the separation is 0 for touching, overlapping
+    // AND nested solids; the boundary distance is not: a pin wholly inside a block reads as
+    // apart) — so the boolean is not needed: the exact counterpart of the box prefilter for
     // solids whose boxes overlap (a link riding in a big track segment's channel). Same row
     // as the boolean's `0`. A seated pair always takes the boolean (its verdict is the
-    // seat's); an unmeasurable distance falls back to it.
+    // seat's); an unmeasurable separation falls back to it.
     if prove_apart && !seated {
-        if let Ok(d) = backend.distance(hi, hj) {
+        if let Ok(d) = backend.separation(hi, hj) {
             if d.is_finite() && d > APART_EPS {
                 return PairCollision {
                     a: i,
@@ -565,7 +566,7 @@ fn measure_pair(
     }
 }
 
-/// A kernel distance above this (mm) proves two solids apart ([`measure_pair`]).
+/// A kernel separation above this (mm) proves two solids apart ([`measure_pair`]).
 const APART_EPS: f64 = 1e-6;
 
 /// Decide a [`Status`] for a measured common volume against the press-fit

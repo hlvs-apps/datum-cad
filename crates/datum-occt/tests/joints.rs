@@ -713,3 +713,44 @@ fn a_far_flag_that_hits_a_post_mid_twist_is_found_not_indeterminate() {
         r.rows[0].kernel.free_bodies
     );
 }
+
+/// A free-motion probe whose obstacle is a FLOATING pellet of the cup (`post`): a piece
+/// lying wholly INSIDE a swept envelope, touching none of its faces, so the envelope's
+/// boundary DISTANCE to the cup is positive although the pellet is in it. The envelopes
+/// clear a piece only by the kernel SEPARATION (0 when one solid holds the other).
+#[test]
+fn a_pellet_wholly_inside_the_swept_envelope_is_never_cleared_by_it() {
+    // (1) Beside the NECK, just above the socket's lip: the neck tilting 20° toward it
+    // sweeps through it. It lies inside the feature's coarse swept region (its reach ball
+    // above `z = −R`), which used to clear it: not cleared now — the feature's pieces go
+    // to the certified poses, which find the overlap.
+    // (The socket's lip top is 3.7 mm below `mover_top` here, the neck Ø4.2 mm.)
+    let pellet = ", move(box(1mm, 1mm, 0.8mm), 12.5mm, -0.5mm, c + j.mover_top - 3mm)";
+    let d = design(&free_motion_probe("", pellet));
+    let r = report(&d);
+    let fb = &r.rows[0].kernel.free_bodies;
+    assert_ne!(fb.status, Status::Pass, "{fb:#?}");
+    assert_eq!(fb.code, "E0734", "{fb:#?}");
+    // (2) In the far FLAG's path (the flag sweeps the full twist), inside one radial
+    // shell of the flag's swept envelope: E0734, as for a post standing on the plate.
+    let flag = ", move(box(30mm, 2mm, 2mm), 10mm, -1mm, c + j.mover_top + 1mm)";
+    let pellet = ", move(box(1mm, 1mm, 1mm), 9.5mm, 17.5mm, c + j.mover_top + 1.5mm)";
+    let d = design(&free_motion_probe(flag, pellet));
+    let r = report(&d);
+    let fb = &r.rows[0].kernel.free_bodies;
+    assert_ne!(fb.status, Status::Pass, "{fb:#?}");
+    assert_eq!(fb.code, "E0734", "{fb:#?}");
+}
+
+#[test]
+fn a_pellet_inside_the_features_reach_but_off_its_path_is_proven_clear() {
+    // Beside the socket's wall, level with the joint centre: within the feature's reach
+    // (its coarse swept region holds it), but the ball stays in its own sphere and the
+    // neck never comes down to it. The finer check — the feature in pieces, each through
+    // its own swept envelopes — proves it clear: PASS, by a sound argument.
+    let pellet = ", move(box(0.5mm, 1mm, 1mm), 20mm, -0.5mm, c - 1mm)";
+    let d = design(&free_motion_probe("", pellet));
+    let r = report(&d);
+    let fb = &r.rows[0].kernel.free_bodies;
+    assert_eq!(fb.status, Status::Pass, "{fb:#?}");
+}

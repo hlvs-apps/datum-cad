@@ -1668,8 +1668,10 @@ pub trait GeometryBackend {
     fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle>;
 
     /// The minimal distance (mm) between solids `a` and `b`. `0.0` when the two
-    /// solids touch or overlap. This is the measurement that discharges a
-    /// `clearance(a, b) >= threshold` obligation.
+    /// solids touch or overlap — but it is the gap between their BOUNDARIES, so a solid
+    /// wholly inside another can read positive: never take it as proof that two bodies
+    /// are apart (that is [`Self::separation`], which also discharges a
+    /// `clearance(a, b) >= threshold` obligation).
     ///
     /// A backend that cannot measure (e.g. the dependency-free stub) returns an
     /// `Err`, which the M2 discharge engine maps to an *indeterminate* result —
@@ -1677,10 +1679,13 @@ pub trait GeometryBackend {
     fn distance(&mut self, a: Handle, b: Handle) -> GeometryResult<f64>;
 
     /// The SEPARATION (mm) of solids `a` and `b`: [`Self::distance`], but `0.0` also when
-    /// one lies wholly INSIDE the other, so a positive value PROVES the two share no volume
-    /// (the insertion sweep skips a boolean on it). OCCT's distance is the gap between the
-    /// boundaries — a solid nested inside a COMPOUND (a boolean result) reads as apart — so
-    /// its backend overrides this; the default is the distance.
+    /// one lies wholly INSIDE the other, so a positive value PROVES the two share no volume.
+    /// EVERY reading that takes a positive value as "apart" uses it — the insertion sweep's
+    /// skipped booleans, the collision pass's shortcut, the joint proofs' swept envelopes
+    /// and certified poses, the ride / threading clearances and the `clearance` obligation.
+    /// OCCT's distance is the gap between the boundaries — a solid nested inside a COMPOUND
+    /// (a boolean result) reads as apart — so its backend overrides this; the default is
+    /// the distance.
     fn separation(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
         self.distance(a, b)
     }
