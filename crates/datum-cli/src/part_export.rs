@@ -248,9 +248,31 @@ pub fn export_parts(
     let mut backend = OcctBackend::new();
     let mut lowered = Vec::with_capacity(plan.parts.len());
     let mut warnings = Vec::new();
+    // Structurally IDENTICAL parts (the same construction — `joint::Canon`: same kinds,
+    // parameters, profiles and inputs; 34 identical chain links) are lowered ONCE and every
+    // copy is written from that solid: a part is lowered in its own frame, so identical
+    // constructions are identical solids and their files are byte-identical to separate
+    // builds (each STEP still names its own product). Warnings repeat per part, as before.
+    let canon = datum_core::joint::Canon::new(design);
+    let mut built_once: std::collections::BTreeMap<
+        usize,
+        (datum_core::geom::Handle, Vec<datum_core::Diagnostic>),
+    > = std::collections::BTreeMap::new();
     for part in &plan.parts {
-        match lower_shape_to_with_warnings(design, &mut backend, part.shape) {
+        let key = canon.id(part.shape);
+        if let Some((h, w)) = key.and_then(|k| built_once.get(&k)) {
+            warnings.extend(w.iter().cloned());
+            lowered.push((part, *h));
+            continue;
+        }
+        let t0 = std::time::Instant::now();
+        let built = lower_shape_to_with_warnings(design, &mut backend, part.shape);
+        export_profile(&format!("lower part `{}`", part.name), t0);
+        match built {
             Ok(l) => {
+                if let Some(k) = key {
+                    built_once.insert(k, (l.handle, l.warnings.clone()));
+                }
                 warnings.extend(l.warnings);
                 lowered.push((part, l.handle));
             }
@@ -276,6 +298,17 @@ pub fn export_parts(
         deflection,
     )?;
     Ok(Exported { parts, warnings })
+}
+
+/// `DATUM_EXPORT_PROFILE=1`: print how long each export step took (stderr; a diagnostic
+/// knob, never part of the deterministic output).
+pub fn export_profile(what: &str, t0: std::time::Instant) {
+    if std::env::var("DATUM_EXPORT_PROFILE").is_ok_and(|v| v == "1") {
+        eprintln!(
+            "[export-profile] {what}: {:.3}s",
+            t0.elapsed().as_secs_f64()
+        );
+    }
 }
 
 /// Without the `occt` feature there is no kernel to build with (mirrors `build -o`).
@@ -324,7 +357,10 @@ fn write_part_files(
     deflection: f64,
 ) -> Result<Vec<WrittenPart>, ExportError> {
     // D13 — nothing may be written before the gate admits the design.
-    crate::pre_write_gate(design, roots, source).map_err(|code| ExportError {
+    let t0 = std::time::Instant::now();
+    let gate = crate::pre_write_gate(design, roots, source);
+    export_profile("pre-write gate (joint proofs + insertion)", t0);
+    gate.map_err(|code| ExportError {
         diags: Vec::new(),
         message: "error: the design was refused before writing — nothing was written".into(),
         code,
@@ -380,7 +416,10 @@ fn stage_and_commit(
     // triangulation to the shape in place, and two parts may share kernel geometry).
     for (part, handle) in lowered {
         let (step, _) = part_paths(&new_dir, &part.stem);
-        backend.write_step(*handle, &step).map_err(|e| {
+        let t0 = std::time::Instant::now();
+        let written = backend.write_step(*handle, &step);
+        export_profile(&format!("STEP `{}`", part.name), t0);
+        written.map_err(|e| {
             format!(
                 "could not write the STEP of part `{}`: {} — {}",
                 part.name,
@@ -407,7 +446,10 @@ fn stage_and_commit(
                 })?,
             None => *handle,
         };
-        let triangles = backend.write_stl(mesh, &stl, deflection).map_err(|e| {
+        let t0 = std::time::Instant::now();
+        let triangles = backend.write_stl(mesh, &stl, deflection);
+        export_profile(&format!("STL `{}`", part.name), t0);
+        let triangles = triangles.map_err(|e| {
             format!(
                 "could not write the STL of part `{}`: {} — {}",
                 part.name,

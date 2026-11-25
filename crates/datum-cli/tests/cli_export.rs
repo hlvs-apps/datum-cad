@@ -501,3 +501,68 @@ fn every_exported_stl_is_in_print_orientation_and_the_step_stays_modelled() {
     );
     assert_eq!(stl_bounds(&stl), [(0.0, 20.0), (-10.0, 0.0), (-4.0, 0.0)]);
 }
+
+#[test]
+fn identical_parts_are_built_once_and_written_under_their_own_names() {
+    // Export performance: structurally identical parts (here three links built by one
+    // function, and one different part) are lowered ONCE; every copy is still written as its
+    // own STEP + STL, byte-identical to a separate build (each STEP names its own product).
+    let src = source_file(
+        "identical_parts",
+        "fn link() -> Solid {
+            return cut(box(30mm, 10mm, 6mm), move(cylinder(4mm, 8mm, datum_z()), 15mm, 5mm, -1mm));
+        }
+        fn main() {
+            process fdm;
+            let a = link();
+            let b = link();
+            let c = link();
+            let d = box(5mm, 5mm, 5mm);
+            emit assembly(a, b, c, d);
+        }",
+    );
+    let out = unique_tmp("identical_parts_out");
+    let res = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args(["export", src.to_str().unwrap(), "-o", out.to_str().unwrap()])
+        .env("DATUM_EXPORT_PROFILE", "1")
+        .output()
+        .expect("run datum");
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&res.stdout),
+        String::from_utf8_lossy(&res.stderr),
+    );
+    assert_eq!(res.status.code(), Some(0), "{stdout}\n{stderr}");
+    assert_eq!(files_in(&out), pairs_of(&["a", "b", "c", "d"]));
+    // Lowered once per construction: `a` (shared by b and c) and `d`.
+    let lowered: Vec<&str> = stderr
+        .lines()
+        .filter(|l| l.starts_with("[export-profile] lower part"))
+        .collect();
+    assert_eq!(lowered.len(), 2, "{stderr}");
+    // The copies' meshes are byte-identical; each STEP is a separate build of the same solid.
+    let stl = |p: &str| std::fs::read(out.join(format!("{p}.stl"))).unwrap();
+    assert_eq!(stl("a"), stl("b"));
+    assert_eq!(stl("a"), stl("c"));
+    // A copy's STEP is byte-identical to `datum build -o` of that part alone.
+    let alone = source_file(
+        "identical_parts_alone",
+        "fn link() -> Solid {
+            return cut(box(30mm, 10mm, 6mm), move(cylinder(4mm, 8mm, datum_z()), 15mm, 5mm, -1mm));
+        }
+        fn main() { process fdm; emit link(); }",
+    );
+    let dir = unique_tmp("identical_parts_alone_out");
+    std::fs::create_dir_all(&dir).unwrap();
+    let step = dir.join("c.step");
+    let (code, stdout, stderr) = run(&[
+        "build",
+        alone.to_str().unwrap(),
+        "-o",
+        step.to_str().unwrap(),
+    ]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    assert_eq!(
+        std::fs::read(&step).unwrap(),
+        std::fs::read(out.join("c.step")).unwrap()
+    );
+}

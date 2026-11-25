@@ -227,6 +227,13 @@ MiB (default 256, least recently used entries evicted). Entries hold the reporte
 numbers only (per-node fields only when a VTU is requested); a cache that cannot be
 written is a warning on the result, never a lost result.
 
+Export knob (read by the CLI only): `DATUM_EXPORT_PROFILE=1` prints, on stderr, how long
+`datum export` spent compiling, lowering each part, in the pre-write gate (the joint proofs +
+insertion order — run ONCE per export, and the bulk of the time on a jointed design), and
+writing each STEP / STL. `datum export` lowers each structurally IDENTICAL construction once
+(`joint::Canon`) and writes every copy from that solid — the files are byte-identical to
+separate builds. (`DATUM_JOINT_PROFILE=1` times the joint proofs' phases.)
+
 Retained-joint knob (read by the CLI only): `DATUM_JOINT_KERNEL=off` runs the joint proofs'
 kernel half on the stub backend — those proofs read INDETERMINATE (exit 3 before any write,
 unless `--allow-indeterminate`), never a pass. Used by the D13 enforcement tests.

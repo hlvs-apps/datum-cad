@@ -1622,7 +1622,9 @@ fn run_export(
         return ExitCode::from(2);
     }
     let filename = file.display().to_string();
+    let t_compile = std::time::Instant::now();
     let result = compile_input(file);
+    part_export::export_profile("compile (check)", t_compile);
     let source = result.source_map(&filename);
 
     if !result.accepted() {
@@ -1652,7 +1654,9 @@ fn run_export(
         describe_default_process(&result)
     );
 
+    let t_plan = std::time::Instant::now();
     let plan = part_export::plan_parts(design, &result.emits);
+    part_export::export_profile("plan parts", t_plan);
     for name in &plan.purchased {
         println!(
             "note: `{name}` is a purchased (standard) part — not fabricated, so not exported \
@@ -1704,7 +1708,8 @@ fn run_export(
                 if n == 1 { "" } else { "s" },
                 output.display()
             );
-            if check_obligations {
+            let t_dis = std::time::Instant::now();
+            let code = if check_obligations {
                 joint_exit(discharge_obligations(design, &source, false, fem))
             } else {
                 let n = result.deferred_obligations;
@@ -1714,7 +1719,9 @@ fn run_export(
                     n, plural
                 );
                 joint_exit(ExitCode::SUCCESS)
-            }
+            };
+            part_export::export_profile("discharge obligations", t_dis);
+            code
         }
         Err(err) => {
             if !err.diags.is_empty() {
