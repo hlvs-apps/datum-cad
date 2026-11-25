@@ -227,6 +227,23 @@ MiB (default 256, least recently used entries evicted). Entries hold the reporte
 numbers only (per-node fields only when a VTU is requested); a cache that cannot be
 written is a warning on the result, never a lost result.
 
+Gate-verdict cache (read by the CLI only): the D13 pre-write gate's verdict — every
+retained joint's kernel proofs and each jointed deliverable's insertion order, the slow part
+of `datum assembly` / `verify` / `build -o` / `export` on a jointed design — is cached in
+`DATUM_GATE_CACHE` (`off` / empty disables it; default `$XDG_CACHE_HOME/datum/gate` or
+`~/.cache/datum/gate`), capped at `DATUM_GATE_CACHE_MAX_MB` MiB (default 256, least recently
+used evicted), so a command on an UNCHANGED design (an export after an assembly, a re-run)
+reuses it and says so on stderr: `note: gate verdict reused from cache (key …)`. The trust
+model is the FEM cache's — the key is the exact IR (+ its manufacturing record), the
+deliverable roots, the imported assets' contents, every proof switch (`DATUM_JOINT_KERNEL`,
+`DATUM_JOINT_MEMO`, `DATUM_INSERTION_EXHAUSTIVE`, `DATUM_GEOM_MEMO`), a build-time SHA-256
+of the compiler sources (`datum-core/src`, the `datum-occt` shim, `datum-cli/src` —
+`crates/datum-cli/build.rs`), the OpenCascade version and the datum version; anything else
+is a miss. FAIL and INDETERMINATE verdicts are cached too (`--allow-indeterminate` only
+changes the write decision). The analytic proofs always re-run; a corrupt or foreign entry
+is a miss; a failed store is a `note:`. Code: `crates/datum-cli/src/gate_cache.rs`, tests
+`crates/datum-cli/tests/cli_gate_cache.rs`.
+
 Export knob (read by the CLI only): `DATUM_EXPORT_PROFILE=1` prints, on stderr, how long
 `datum export` spent compiling, lowering each part, in the pre-write gate (the joint proofs +
 insertion order — run ONCE per export, and the bulk of the time on a jointed design), and

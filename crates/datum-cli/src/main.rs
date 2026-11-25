@@ -45,6 +45,7 @@ use datum_core::pipeline::{compile_path, CompileResult};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod gate_cache;
 mod motion;
 mod part_export;
 mod simulate;
@@ -1300,11 +1301,68 @@ fn pre_write_gate(
     if design.joints.is_empty() {
         return Ok(());
     }
-    let mut report = joint_report(design, roots);
     // Review 2: a joint that cannot be PUT TOGETHER (the snap path or the keyed turn is
     // blocked by another feature) must not be written either — and its line says so.
-    let orders = joint_orders(design, &mut report, None);
+    let (report, orders) = gate_verdict(design, roots);
     joint_gate(&report, &orders, source, false)
+}
+
+/// The kernel that computes the gate's verdicts (part of the gate-verdict cache key).
+fn kernel_version() -> String {
+    if std::env::var("DATUM_JOINT_KERNEL").is_ok_and(|v| v == "off") {
+        return "stub".to_string();
+    }
+    #[cfg(feature = "occt")]
+    return format!("occt {}", datum_occt::occt_version());
+    #[cfg(not(feature = "occt"))]
+    return "stub".to_string();
+}
+
+/// THE GATE'S VERDICT over `design`'s deliverables `roots`: the joint report (every row's
+/// insertion verdict folded in) and each jointed deliverable's insertion order. Reused
+/// from the gate-verdict cache ([`gate_cache`], `DATUM_GATE_CACHE`) when an entry with an
+/// equal key exists — `note: gate verdict reused from cache (key …)` on stderr — else
+/// computed and stored (best effort). The analytic proofs always re-run; the cache
+/// replaces the kernel proofs and the insertion search only.
+fn gate_verdict(
+    design: &datum_core::ir::Design,
+    roots: &[datum_core::ir::ShapeId],
+) -> (
+    datum_core::joint::JointReport,
+    Vec<(usize, datum_core::insertion::InsertionOrder)>,
+) {
+    if design.joints.is_empty() {
+        return (datum_core::joint::JointReport::default(), Vec::new());
+    }
+    let cache = gate_cache::GateCache::from_env();
+    let key = cache
+        .as_ref()
+        .map(|_| gate_cache::cache_key(design, roots, &kernel_version()));
+    if let (Some(c), Some(k)) = (&cache, &key) {
+        if let Some(v) = c.load(k) {
+            let mut report = joint_report_with(design, roots, Some(v.kernel.clone()));
+            // Used only when the stored kernel proofs are this design's, row for row.
+            if report.kernel_proofs() == v.kernel {
+                for (scope, order) in &v.orders {
+                    report.apply_insertion_in(order, *scope);
+                }
+                eprintln!("note: gate verdict reused from cache (key {})", k.hex);
+                return (report, v.orders);
+            }
+        }
+    }
+    let mut report = joint_report(design, roots);
+    let orders = joint_orders(design, &mut report, None);
+    if let (Some(c), Some(k)) = (&cache, &key) {
+        let verdict = gate_cache::Verdict {
+            kernel: report.kernel_proofs(),
+            orders: orders.clone(),
+        };
+        if let Err(e) = c.store(k, &verdict) {
+            eprintln!("note: the gate verdict could not be cached: {e}");
+        }
+    }
+    (report, orders)
 }
 
 /// The shapes of the program's `emit`s, in emit order (a purchased deliverable has none)
@@ -1479,18 +1537,34 @@ fn joint_report(
     design: &datum_core::ir::Design,
     roots: &[datum_core::ir::ShapeId],
 ) -> datum_core::joint::JointReport {
+    joint_report_with(design, roots, None)
+}
+
+/// [`joint_report`] with the kernel proofs `precomputed` (the gate-verdict cache) — see
+/// [`datum_core::joint::report_for_with`].
+fn joint_report_with(
+    design: &datum_core::ir::Design,
+    roots: &[datum_core::ir::ShapeId],
+    precomputed: Option<Vec<datum_core::joint::KernelProof>>,
+) -> datum_core::joint::JointReport {
     let options = datum_core::joint::KernelOptions {
         memo: !std::env::var("DATUM_JOINT_MEMO").is_ok_and(|v| v == "off"),
     };
     if std::env::var("DATUM_JOINT_KERNEL").is_ok_and(|v| v == "off") {
         let mut backend = datum_core::geom::StubBackend::new();
-        return datum_core::joint::report_for(design, roots, &mut backend, options);
+        return datum_core::joint::report_for_with(
+            design,
+            roots,
+            &mut backend,
+            options,
+            precomputed,
+        );
     }
     #[cfg(feature = "occt")]
     let mut backend = datum_occt::OcctBackend::new();
     #[cfg(not(feature = "occt"))]
     let mut backend = datum_core::geom::StubBackend::new();
-    datum_core::joint::report_for(design, roots, &mut backend, options)
+    datum_core::joint::report_for_with(design, roots, &mut backend, options, precomputed)
 }
 
 /// D13 enforcement of a computed joint report: render the kernel diagnostics (the
@@ -1777,11 +1851,10 @@ fn run_verify(file: &Path, fem: bool) -> ExitCode {
     // about the off-axis layout here rather than let `verify` pass it silently.
     emit_layout_warnings(design, &source);
     // D13: `verify` writes nothing, so it runs the retained-joint proofs directly.
-    let mut joints = joint_report(design, &emit_roots(&result));
+    let (joints, orders) = gate_verdict(design, &emit_roots(&result));
     let joint_verdict = if joints.is_empty() {
         None
     } else {
-        let orders = joint_orders(design, &mut joints, None);
         print!("{}", joints.render_table());
         let mut diags = joints.kernel_diagnostics();
         let (order_status, order_diag) = insertion_verdict(&joints, &orders);
@@ -2018,7 +2091,9 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
         return ExitCode::from(2);
     }
     // The joint proofs run once for every deliverable; each section shows its own rows.
-    let all_joints = joint_report(design, &emit_roots(&result));
+    // The gate's verdict (every deliverable's joint proofs + jointed insertion orders),
+    // computed once — or reused from the gate-verdict cache.
+    let (all_joints, all_orders) = gate_verdict(design, &emit_roots(&result));
     let fallback = result
         .part_name()
         .map(str::to_string)
@@ -2040,7 +2115,15 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
             .root
             .map(|_| t.name.clone())
             .unwrap_or_else(|| fallback.clone());
-        let c = assemble_deliverable(&scoped, &source, output, &top, joints, i == 0);
+        let c = assemble_deliverable(
+            &scoped,
+            &source,
+            output,
+            &top,
+            joints,
+            (&all_joints.scopes, &all_orders),
+            i == 0,
+        );
         code = combine_exit(code, c);
     }
     code
@@ -2103,7 +2186,11 @@ fn assemble_deliverable(
     source: &SourceMap,
     output: Option<&Path>,
     top: &str,
-    mut joints: datum_core::joint::JointReport,
+    joints: datum_core::joint::JointReport,
+    (scopes, gate_orders): (
+        &[datum_core::joint::JointScope],
+        &[(usize, datum_core::insertion::InsertionOrder)],
+    ),
     first: bool,
 ) -> ExitCode {
     use datum_core::assembly::{build_graph, instructions, loose_parts, solve};
@@ -2264,9 +2351,17 @@ fn assemble_deliverable(
     // blocked parts.
     // (W5) The retained-joint proofs run first: an ALTERED joint (review 9) gets no
     // certified insertion interference below.
-    let order = insertion_order_with(design, &graph, &solved, &uncertified_joints(&joints));
-    // Each jointed deliverable's order folds into its own rows (this graph's is `order`).
-    let joint_orders = joint_orders(design, &mut joints, Some((&graph, &order)));
+    // The gate already solved (or the cache recalled) the order of every JOINTED
+    // deliverable and folded it into the joint rows; this deliverable's is reused.
+    let gate_order = gate_orders
+        .iter()
+        .find(|(scope, _)| scopes.get(*scope).is_some_and(|s| s.graph == graph))
+        .map(|(_, o)| o.clone());
+    let order = match gate_order {
+        Some(o) => o,
+        None => insertion_order_with(design, &graph, &solved, &uncertified_joints(&joints)),
+    };
+    let joint_orders = gate_orders.to_vec();
     println!("{}: {}", order.outcome.label(), order.detail);
     if order.is_ordered() {
         println!("insertion order: {}", render_insertion_order(&order.order));

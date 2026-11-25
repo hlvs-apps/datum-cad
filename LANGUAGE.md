@@ -1815,7 +1815,8 @@ lies beyond the range ("comes apart if twisted 90° about the neck") — only `s
 retaining part) is unconditional. An undecidable proof is `W0721` (INDETERMINATE).
 
 **Enforcement (D13).** `build -o`, `export` and `assembly -o` run every joint's proofs BEFORE
-writing: a FAIL writes nothing (exit `1`); an INDETERMINATE writes nothing (exit `3`) unless
+writing (the proofs and the insertion order of an UNCHANGED design are reused from the
+gate-verdict cache, `DATUM_GATE_CACHE` — AGENTS.md; `note: gate verdict reused from cache`): a FAIL writes nothing (exit `1`); an INDETERMINATE writes nothing (exit `3`) unless
 `--allow-indeterminate`. `verify` runs them too; `assembly` prints a per-joint proof table.
 Insertion: a keyed joint is assembled by turning to its assembly pose, then a straight push
 (the turn itself is swept); a snap joint passes its partner's hooks through a CERTIFIED

@@ -31,6 +31,8 @@ fn run(memo: bool, args: &[&str]) -> (Option<i32>, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_datum"))
         .args(args)
         .env("DATUM_GEOM_MEMO", if memo { "on" } else { "off" })
+        // Both modes must really compute (never a gate verdict cached by another test).
+        .env("DATUM_GATE_CACHE", "off")
         .output()
         .expect("run datum");
     (

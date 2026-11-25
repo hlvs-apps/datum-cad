@@ -6960,6 +6960,12 @@ impl JointReport {
         }
     }
 
+    /// The kernel proofs of every row, in row order — what [`report_for_with`] takes back
+    /// as precomputed (the gate-verdict cache).
+    pub fn kernel_proofs(&self) -> Vec<KernelProof> {
+        self.rows.iter().map(|r| r.kernel.clone()).collect()
+    }
+
     /// The deliverables (indices into [`Self::scopes`]) that hold at least one joint
     /// whose two parts are members — the ones an insertion order is solved for.
     pub fn jointed_scopes(&self) -> Vec<usize> {
@@ -7244,6 +7250,21 @@ pub fn report_for(
     backend: &mut impl crate::geom::GeometryBackend,
     options: KernelOptions,
 ) -> JointReport {
+    report_for_with(design, roots, backend, options, None)
+}
+
+/// [`report_for`] with the KERNEL proofs optionally PRECOMPUTED (the CLI's gate-verdict
+/// cache: the kernel proofs of this very design, in joint-row order, as a previous run
+/// produced them — [`JointReport::kernel_proofs`]). The analytic proofs always run (they
+/// are cheap); precomputed kernel proofs are used only when they are one per joint, for
+/// the same connectors in the same order — anything else proves the kernel half afresh.
+pub fn report_for_with(
+    design: &Design,
+    roots: &[ShapeId],
+    backend: &mut impl crate::geom::GeometryBackend,
+    options: KernelOptions,
+    precomputed: Option<Vec<KernelProof>>,
+) -> JointReport {
     if design.joints.is_empty() {
         return JointReport::default();
     }
@@ -7277,9 +7298,19 @@ pub fn report_for(
     // The kernel proofs, deliverable by deliverable (each lowered and solved once); an
     // unjoined joint (no members) is proven in scope 0, where it reads INDETERMINATE.
     let mut kernel: Vec<Option<KernelProof>> = vec![None; analytic.len()];
+    let reuse = precomputed.filter(|ks| {
+        ks.len() == analytic.len()
+            && ks
+                .iter()
+                .zip(&analytic)
+                .all(|(k, (site, _))| k.connector == site.connector)
+    });
+    if let Some(ks) = reuse {
+        kernel = ks.into_iter().map(Some).collect();
+    }
     for (gi, (root, graph)) in scopes.iter().enumerate() {
         let idx: Vec<usize> = (0..analytic.len())
-            .filter(|&i| analytic[i].0.scope == gi)
+            .filter(|&i| analytic[i].0.scope == gi && kernel[i].is_none())
             .collect();
         if idx.is_empty() {
             continue;

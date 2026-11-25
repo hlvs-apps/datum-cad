@@ -52,6 +52,7 @@
 #include <BRepBuilderAPI_Sewing.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <Standard_Version.hxx>
 #include <BRepClass3d.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
 #include <Geom2d_Curve.hxx>
@@ -5849,6 +5850,8 @@ static void install_kernel_signal_handlers() {
     sigaction(sig, &dispatch, &g_fault_occt[sig]);
   }
 }
+
+rust::String occt_version() { return rust::String(OCC_VERSION_COMPLETE); }
 
 std::unique_ptr<OcctCtx> new_ctx() {
   // OCCT keeps PROCESS-GLOBAL singletons that are not thread-safe to touch

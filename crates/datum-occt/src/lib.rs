@@ -20,6 +20,12 @@ use datum_core::geom::{
 
 mod fem;
 
+/// The linked OpenCascade's version (`OCC_VERSION_COMPLETE`, e.g. `7.9.1`) — part of
+/// every cache key whose verdicts the kernel computes (the CLI's gate-verdict cache).
+pub fn occt_version() -> String {
+    ffi::occt_version()
+}
+
 pub use fem::{
     auto_mesh_size, FemConfig, AUTO_TETS_PER_CUBIC_SIZE, EMPTY_OVERLAP_AREA, FEM_REGION_TOLERANCE,
     FEM_SOURCE_HASH, REGION_AREA_TOLERANCE, REGION_ELEMENTS_ACROSS,
@@ -91,6 +97,9 @@ mod ffi {
         type OcctCtx;
 
         fn new_ctx() -> UniquePtr<OcctCtx>;
+
+        /// The linked OpenCascade's version (`OCC_VERSION_COMPLETE`, e.g. `7.9.1`).
+        fn occt_version() -> String;
 
         fn cylinder(self: Pin<&mut OcctCtx>, diameter: f64, height: f64) -> Result<usize>;
         fn cone(

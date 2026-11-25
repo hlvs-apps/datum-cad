@@ -485,6 +485,7 @@ struct OcctCtx {
 };
 
 std::unique_ptr<OcctCtx> new_ctx();
+rust::String occt_version();
 
 // Import readers (Pillar 5) — FREE functions (see the note in `OcctCtx`). Read a
 // foreign B-rep from `path` into `ctx`'s arena, returning {handle, content_hash}:
