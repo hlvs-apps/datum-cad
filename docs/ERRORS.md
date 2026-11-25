@@ -2369,7 +2369,10 @@ After geometry is built, the CLI measures each `obligation(...)` and attaches a 
 - **D0001** (error) — the obligation **FAILED** against built geometry. Message is the obligation
   detail, e.g. `measured clearance 0mm violates required >= 0.2mm`. Drives exit **1**.
 - **D0002** (warning) — the obligation was **INDETERMINATE** (could not be measured). Drives exit
-  **3**.
+  **3**. An "unsupported obligation predicate" is one that is not ONE measurement call compared
+  with a number (its constant side may be any expression that evaluates to one — a call, a
+  module-qualified call, arithmetic): e.g. a sum of two measurements, or a measurement on both
+  sides.
 - **D0003** (note) — the obligation **PASSED**.
 
 A FEM obligation (`safety_factor` / `max_deflection`) that is defective or unmeasured carries its

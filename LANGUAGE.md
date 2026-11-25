@@ -1385,7 +1385,8 @@ like `clearance`, they are MEASURED on the built geometry: write them in an obli
 `build` / `verify` / `export` discharge against the exact kernel volume of every leaf member of
 the part (lowered on its own; structurally identical members are measured once). The predicate
 is ONE metric call — optionally scaled by a constant (`2 * weight(chain)`,
-`2 * standard_gravity() * mass(chain)`, `volume(a) / 2`) — compared with a constant:
+`2 * standard_gravity() * mass(chain)`, `volume(a) / 2`) — compared with a constant (any
+expression that evaluates to a number, e.g. `core::chain_hold()`):
 
 ```datum
 let hold = 26N;                                     // the joint's required hold
@@ -1472,7 +1473,7 @@ Reserved callee names, parsed as ordinary calls; **positional args only**; all r
 |---|---|---|---|
 | `require(pred)` | 1 | `Bool` | build-time precondition (recorded as a requirement) |
 | `ensure(pred)` | 1 | `Bool` | build-time invariant; `==` uses tolerance-band equality (relative `1e-6`, `1e-6` absolute floor except for `Mass`/`Density`) |
-| `obligation(pred, process)` | 2 | `Bool`, process ident | a **post-build measured** predicate, checked under `process` |
+| `obligation(pred, process)` | 2 | `Bool`, process ident | a **post-build measured** predicate, checked under `process`: ONE measurement call (`clearance`, `interference`, `volume` / `mass` / `weight` — optionally scaled by constants —, `safety_factor`, `max_deflection`) compared, on either side, with ANY expression that evaluates to a number — a literal, a bound name, arithmetic, a call of a function or a module-qualified call (`<= core::chain_hold()`), evaluated exactly as if it were bound first |
 | `provide(face, signature [, locator])` | 2 or 3 | `Face`, `Struct(_)`, optional `Solid` | registers an interface on a face (one per face; duplicate → `E0332`); the optional `locator` makes it a **located** interface (its mate frame = the locator's construction frame, `E0356` if underivable) |
 | `connect(a, b [, center_distance])` | 2 or 3 | `Face`, `Face`, optional `Length` | joins two **provided** interfaces; 3rd arg overrides the nominal gear-mesh center distance |
 | `bolt(a, b, fastener)` | 3 | `Face`, `Face`, `StandardPart` | joins two **provided** interfaces through a purchased fastener |

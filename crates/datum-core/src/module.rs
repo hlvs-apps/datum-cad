@@ -2478,4 +2478,30 @@ mod tests {
         };
         assert_eq!(kinds(&imported), kinds(&entry));
     }
+
+    #[test]
+    fn a_module_qualified_call_is_a_measured_obligations_threshold() {
+        // B15, the conveyor's form: `obligation(2 * weight(chain) <= core::chain_hold(), fdm)`.
+        let t = TempTree::new();
+        t.write("proj/core/params.datum", "pub fn chain_hold() -> Force { return 26N; }\n");
+        t.write(
+            "proj/rig/main.datum",
+            "import \"../core\";\n\
+             fn main() { process fdm; let a = box(10mm, 10mm, 10mm); a.material = pla;\n\
+                 obligation(2 * weight(a) <= core::chain_hold(), fdm);\n\
+                 obligation(core::chain_hold() >= 4 * weight(a), fdm);\n\
+                 emit a; }\n",
+        );
+        let r = crate::pipeline::compile_path(&t.path("proj/rig/main.datum"));
+        assert!(!r.has_errors(), "{:?}", r.diagnostics);
+        let th: Vec<Option<f64>> = r
+            .design
+            .as_ref()
+            .unwrap()
+            .obligations
+            .iter()
+            .map(|o| o.predicate.as_ref().map(|p| p.threshold.value))
+            .collect();
+        assert_eq!(th, [Some(13.0), Some(6.5)]);
+    }
 }
