@@ -1279,7 +1279,9 @@ fn joint_motions(
         match spec.style {
             crate::joint::JointStyle::Keyed => {
                 let (axis, angle) = match spec.kind {
-                    crate::joint::JointKind::Ball => (w.z_axis(), std::f64::consts::FRAC_PI_2),
+                    crate::joint::JointKind::Ball | crate::joint::JointKind::Tongue => {
+                        (w.z_axis(), std::f64::consts::FRAC_PI_2)
+                    }
                     crate::joint::JointKind::Hinge => (
                         [w.rot[0][0], w.rot[1][0], w.rot[2][0]],
                         crate::joint::keyed_hinge_assembly_angle(spec),

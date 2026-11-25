@@ -162,6 +162,7 @@ pub mod joint;
 // LOCKED SNAP JOINTS (W5c): `ball_joint(…, snap_locked, …)` / `peg_joint(…)` — a soft
 // snap locked by a captive collar, retained by the hooks' strength.
 pub mod joint_lock;
+pub mod joint_tongue;
 // `channel` is the build-time INSERTION-CHANNEL verification check: for every
 // `insertion_channel` node it rebuilds the carved body + seated insert via the SAME
 // `geom::build_channel` derivation the lowering uses, then VERIFIES (not hopes) the

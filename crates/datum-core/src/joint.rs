@@ -170,21 +170,26 @@ pub const CERTIFY_BUDGET: usize = 20_000;
 // The spec carried into the IR
 // ---------------------------------------------------------------------------
 
-/// Ball (spherical) or hinge (revolute) joint.
+/// Ball (spherical) or hinge (revolute) joint — or (W5d) a rigid TONGUE snap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JointKind {
     /// A ball on a neck in a socket: tilt (any direction) + twist about the neck.
     Ball,
     /// A pin in a barrel / clip: rotation about the joint `+X` axis.
     Hinge,
+    /// W5d: a flat TONGUE in a seat (`tongue_joint`, [`crate::joint_tongue`]): rigid
+    /// within its fit play, locked by its own geometry. Its operating range is that play
+    /// (a [`JointRange::Ball`]).
+    Tongue,
 }
 
 impl JointKind {
-    /// `ball` / `hinge`.
+    /// `ball` / `hinge` / `tongue`.
     pub fn name(self) -> &'static str {
         match self {
             JointKind::Ball => "ball",
             JointKind::Hinge => "hinge",
+            JointKind::Tongue => "tongue",
         }
     }
 
@@ -193,6 +198,7 @@ impl JointKind {
         match self {
             JointKind::Ball => ("ball", "socket"),
             JointKind::Hinge => ("pin", "barrel"),
+            JointKind::Tongue => ("tongue", "seat"),
         }
     }
 }
@@ -411,9 +417,14 @@ impl JointSpec {
         self.ext.lock.as_ref()
     }
 
+    /// W5d: a tongue snap's geometry, if it is one.
+    pub fn tongue(&self) -> Option<&crate::joint_tongue::TongueSpec> {
+        self.ext.tongue.as_ref()
+    }
+
     /// The style as written (`snap_locked` for a locked joint).
     pub fn style_ident(&self) -> &'static str {
-        if self.ext.lock.is_some() {
+        if self.ext.lock.is_some() || self.ext.tongue.is_some() {
             "snap_locked"
         } else {
             self.style.ident()
@@ -449,6 +460,7 @@ impl JointSpec {
                 num(self.dims.d),
                 num(self.dims.length)
             ),
+            JointKind::Tongue => format!("tongue {} {}mm", self.style_ident(), num(self.dims.d)),
         }
     }
 }
@@ -697,6 +709,12 @@ pub fn size_joint(
     fuel: &mut u64,
 ) -> Result<JointDims, JointBuildError> {
     validate_request(r)?;
+    if r.kind == JointKind::Tongue {
+        // (Sized by `crate::joint_tongue::size_tongue`; the builder never routes it here.)
+        return Err(bad_arg(
+            "a tongue snap is built by `tongue_joint(t, plate, snap_locked …)`".to_string(),
+        ));
+    }
     let rc = s.running_clearance.value;
     let gpi = s.print_in_place_clearance.value;
     let tol = size_tolerance(s);
@@ -987,6 +1005,8 @@ pub fn size_joint(
             dims.receiver_bottom = -(root - 2.0 * sd);
             dims.receiver_width = dh;
         }
+        // Returned above.
+        (JointKind::Tongue, _) => {}
     }
     Ok(dims)
 }
@@ -1518,6 +1538,13 @@ pub fn build_features(
             let _ = rc;
             (mover, receiver)
         }
+        // (Built by `crate::joint_tongue::build_tongue`; the builder never routes it here —
+        // a degenerate pair, never a panic.)
+        (JointKind::Tongue, _) => {
+            let a = ir.boxed((0.0, sd), (0.0, sd), (0.0, sd));
+            let b = ir.boxed((0.0, sd), (0.0, sd), (-sd, 0.0));
+            (a, b)
+        }
     }
 }
 
@@ -1771,6 +1798,14 @@ fn bearing(
 ) -> Result<Bearing, TensionError> {
     let bad = |code: &'static str, message: String| TensionError { code, message, at };
     let spec = design.joints[k].clone();
+    if spec.kind == JointKind::Tongue {
+        return Err(bad(
+            "E0813",
+            format!(
+                "`{label}` is a tongue snap's feature: a tongue joint is a rigid attachment, not                  a chain joint — load its part with `load_case` and an explicit `force`"
+            ),
+        ));
+    }
     let base = match side {
         JointSide::Mover => spec.mover,
         JointSide::Receiver => spec.receiver,
@@ -1878,7 +1913,8 @@ fn bearing(
             let inner = ir.sphere(2.0 * (radius - band));
             ir.cut(outer, inner)
         }
-        JointKind::Hinge => {
+        // (Rejected above: a tongue carries no chain tension.)
+        JointKind::Hinge | JointKind::Tongue => {
             let half = dm.length / 2.0;
             let outer = ir.cyl_x(2.0 * (radius + band), -half, half);
             let inner = ir.cyl_x(2.0 * (radius - band), -half - 1.0, half + 1.0);
@@ -2039,6 +2075,11 @@ pub fn assembly_step_text(spec: &JointSpec, who: &str, onto: &str) -> String {
              apart only at that angle).",
             deg(keyed_hinge_assembly_angle(spec)),
             spec.range.describe()
+        ),
+        (JointKind::Tongue, _) => format!(
+            "Snap {who} and {onto} together: push the tongue straight up through the {r}'s slot \
+             until both hooks click into its hole (tongue snap_locked — locked by its own \
+             geometry, no lock part)."
         ),
         (_, JointStyle::Snap { .. }) if spec.lock().is_some() => format!(
             "Snap {who} and {onto} together: with the {r}'s lock collar parked at its base, \
@@ -2344,6 +2385,8 @@ pub struct JointSite {
     pub mover_mfg: crate::ir::PartManufacturing,
     /// The joint `+Z` (opening / finger axis) in the receiver part's frame, if derivable.
     pub receiver_axis: Option<[f64; 3]>,
+    /// The joint `+X` in the MOVER part's frame, if derivable (W5d: a tongue printed flat).
+    pub mover_x: Option<[f64; 3]>,
     /// W5c: the joint's LOCK collar, when its `joint(...)` named one.
     pub lock: Option<LockSite>,
     /// The `joint(...)` call.
@@ -2462,6 +2505,10 @@ pub fn joint_sites_over(
             .ok()
             .flatten()
             .map(|t| t.z_axis());
+        let mover_x = crate::assembly::interface_member_frame(design, conn.b, ms)
+            .ok()
+            .flatten()
+            .map(|t| t.apply_dir([1.0, 0.0, 0.0]));
         // W5c: the collar's connector (a `Lock` kind of the same builder, recorded by the
         // same `joint(...)` call: it shares this joint's receiver interface — one builder
         // may serve many joints, each with its own collar), if one was joined.
@@ -2507,6 +2554,7 @@ pub fn joint_sites_over(
             receiver_mfg: resolver.part(rs),
             mover_mfg: resolver.part(ms),
             receiver_axis,
+            mover_x,
             lock,
             span: conn.span,
         });
@@ -2608,6 +2656,8 @@ pub struct AnalyticProof {
     /// W5c: a locked joint's numbers (the locked capacity by strength, the detent, the
     /// elastic hold of the hook fingers) and whether the collar is joined.
     pub locked: Option<crate::joint_lock::LockProofNumbers>,
+    /// W5d: a tongue snap's numbers (its locked capacity by strength, its fit play).
+    pub tongue: Option<crate::joint_tongue::TongueNumbers>,
 }
 
 /// What lies between a ball joint's operating range and its physical stop.
@@ -2680,6 +2730,7 @@ pub fn prove_analytic(spec: &JointSpec, site: &JointSite) -> AnalyticProof {
         reach: None,
         lock: None,
         locked: None,
+        tongue: None,
     };
     // Both parts must resolve FDM settings: the fits come from them.
     let (Some(rs), Some(ms)) = (site.receiver_mfg.fdm, site.mover_mfg.fdm) else {
@@ -2745,6 +2796,32 @@ pub fn prove_analytic(spec: &JointSpec, site: &JointSite) -> AnalyticProof {
             if let Some(lk) = spec.lock() {
                 return prove_locked_analytic(spec, site, &tol, mat, across, lk, free, reach);
             }
+            // W5d: a tongue snap — its seat printed `+z` up (the joint's `−Z` its build
+            // direction), its tongue lying flat (the joint's `X` its build direction).
+            if let Some(ts) = spec.tongue() {
+                let up = site.receiver_mfg.print_up;
+                let seat_upright = site
+                    .receiver_axis
+                    .map(|z| z[0] * up[0] + z[1] * up[1] + z[2] * up[2] <= -1.0 + 1e-6)
+                    .unwrap_or(false);
+                let mup = site.mover_mfg.print_up;
+                let tongue_flat = site
+                    .mover_x
+                    .map(|x| (x[0] * mup[0] + x[1] * mup[1] + x[2] * mup[2]).abs() >= 1.0 - 1e-6)
+                    .unwrap_or(false);
+                return crate::joint_tongue::prove_tongue(
+                    spec,
+                    ts,
+                    tol.tm,
+                    tol.tr,
+                    mat,
+                    site.mover_mfg.material,
+                    across,
+                    seat_upright,
+                    tongue_flat,
+                    rname,
+                );
+            }
             snap = snap_numbers(spec, tol.tm, tol.tr, mat, repeated, across);
             prove_snap(spec, &tol, mat, repeated, across, rname)
         }
@@ -2759,6 +2836,7 @@ pub fn prove_analytic(spec: &JointSpec, site: &JointSite) -> AnalyticProof {
         reach,
         lock: None,
         locked: None,
+        tongue: None,
     }
 }
 
@@ -2800,6 +2878,7 @@ fn prove_locked_analytic(
         reach: reach.clone(),
         lock: None,
         locked: None,
+        tongue: None,
     };
     let Some(sn) = snap else {
         let line = ProofLine::indeterminate(
@@ -2920,6 +2999,7 @@ fn prove_locked_analytic(
         reach,
         lock: Some(lock_line),
         locked: Some(numbers),
+        tongue: None,
     }
 }
 
@@ -3220,7 +3300,7 @@ fn prove_keyed(
     };
     let pose_text = |p: &[f64; 3]| -> String {
         match spec.kind {
-            JointKind::Ball => format!(
+            JointKind::Ball | JointKind::Tongue => format!(
                 "tilt {}° toward {}°, twist {}°",
                 deg(p[0]),
                 deg(p[1]),
@@ -3230,7 +3310,7 @@ fn prove_keyed(
         }
     };
     let escape_fix = match spec.kind {
-        JointKind::Ball => format!(
+        JointKind::Ball | JointKind::Tongue => format!(
             "limit the twist to less than {}° (retention is lost there), or use `snap` (or a \
              retaining part) if the joint must turn further",
             deg(lost_at)
@@ -3400,7 +3480,7 @@ pub(crate) fn section_worst(
             let (i, c) = ring_segment(dm.finger_ri, ro, half);
             (i, c, half * (ro * ro - dm.finger_ri * dm.finger_ri))
         }
-        JointKind::Hinge => {
+        JointKind::Hinge | JointKind::Tongue => {
             let b = (dm.finger_b + sign * tr).max(1e-6);
             (b * t.powi(3) / 12.0, t / 2.0, b * t)
         }
@@ -3583,6 +3663,7 @@ fn prove_snap_with(
     let geometry = match spec.kind {
         JointKind::Ball => "ring-segment fingers",
         JointKind::Hinge => "rectangular jaws",
+        JointKind::Tongue => "rectangular arms",
     };
     let assembleable = if !(sn.strain.is_finite() && sn.insertion_force.is_finite()) {
         ProofLine::indeterminate(
@@ -4020,6 +4101,25 @@ pub fn proof_diagnostics(
                 .with_code("W0725"),
             );
         }
+    }
+    // W5d: a tongue snap, likewise (its slot and grooves; the axial play to its ceilings).
+    if let (Some(ts), JointRange::Ball { tilt, twist }) = (spec.tongue(), spec.range) {
+        let axial = proof.tongue.map_or(ts.dims.up_play, |n| n.axial);
+        out.push(
+            Diagnostic::warning(
+                format!(
+                    "{head}: the tongue is held within its fit play — up to {}° of tilt, ±{}° of \
+                     twist and {}mm along its axis at worst-case tolerances (the slot, the posts' \
+                     grooves, the hooks and the ceilings); every proof covers that play, but the \
+                     part is not clamped: a paddle on it can rock by that much",
+                    deg(tilt),
+                    deg(twist),
+                    num(axial)
+                ),
+                site.span,
+            )
+            .with_code("W0725"),
+        );
     }
     // W5c: a locked joint joined WITHOUT its collar is only the elastic snap.
     if spec.lock().is_some() && proof.setup.is_none() && proof.lock.is_none() {
@@ -4864,6 +4964,15 @@ fn keep_out_solids(
     };
     let path_top = dm.mover_top;
     let mut out = Vec::new();
+    // W5d: a tongue snap's own keep-out (the passage, the arms' flex room / the seat's
+    // envelope above the mounting face).
+    if let Some(ts) = spec.tongue() {
+        return match side {
+            JointSide::Receiver => crate::joint_tongue::keep_out_receiver(backend, &ts.dims, c),
+            JointSide::Mover => crate::joint_tongue::keep_out_mover(backend, &ts.dims, c),
+            JointSide::Lock => Some(out),
+        };
+    }
     if side == JointSide::Lock {
         // The collar's own part: its slide and its locked pose are swept / collision-
         // checked against the other parts (insertion, free bodies); nothing else here.
@@ -4952,7 +5061,7 @@ fn keep_out_solids(
             }
         }
         // Returned above.
-        (JointKind::Ball, _, JointSide::Lock) => {}
+        (JointKind::Ball, _, JointSide::Lock) | (JointKind::Tongue, _, _) => {}
     }
     Some(out)
 }
@@ -5245,6 +5354,15 @@ pub fn attachment_face_area(spec: &JointSpec, side: JointSide) -> f64 {
             2.0 * t_ch * dm.receiver_width
         }
         (JointKind::Hinge, JointSide::Receiver) => dm.length * dm.receiver_width,
+        // W5d: the tongue's foot (its whole section at the mounting face); the seat's base
+        // block around its slot.
+        (JointKind::Tongue, JointSide::Mover) => {
+            spec.tongue().map_or(0.0, |t| t.dims.t * t.dims.width)
+        }
+        (JointKind::Tongue, JointSide::Receiver) => spec.tongue().map_or(0.0, |t| {
+            let (sx, sy) = t.dims.slot_half();
+            4.0 * (t.dims.half_x * t.dims.half_y - sx * sy)
+        }),
         (_, JointSide::Lock) => spec.lock().map_or(0.0, |l| {
             std::f64::consts::PI * (l.dims.r_outer.powi(2) - l.dims.r_bore.powi(2))
         }),
@@ -5487,6 +5605,7 @@ fn joint_region(
     let half_x = match spec.kind {
         JointKind::Ball => half_y,
         JointKind::Hinge => (dm.cheek_gap / 2.0 + dm.d + 2.0).max(half_y),
+        JointKind::Tongue => (dm.length / 2.0 + 2.0).max(half_y),
     };
     let z0 = -dm.receiver_bottom - 1.0;
     let z1 = dm.mover_top + 1.0;
@@ -5781,7 +5900,7 @@ fn halfspace_clear(
 /// twists about (a ball's neck = joint `Z`; a hinge's pin = joint `X`).
 fn twist_frame(spec: &JointSpec, w: &Transform) -> Transform {
     match spec.kind {
-        JointKind::Ball => *w,
+        JointKind::Ball | JointKind::Tongue => *w,
         JointKind::Hinge => {
             // Joint X → frame Z: a quarter turn about joint Y.
             let q = Transform::rotation(0.0, 1.0, 0.0, std::f64::consts::FRAC_PI_2)
@@ -5994,6 +6113,11 @@ fn feature_swept_region(
                 .box3(bb.max[0] - bb.min[0] + 0.02, 2.0 * big, 2.0 * big)
                 .ok()?;
             backend.translate(b, bb.min[0] - 0.01, -big, -big).ok()?
+        }
+        // A tongue: its reach ball (no further bound).
+        JointKind::Tongue => {
+            let b = backend.box3(2.0 * big, 2.0 * big, 2.0 * big).ok()?;
+            backend.translate(b, -big, -big, -big).ok()?
         }
     };
     let region = backend.intersect(ball, cut_box).ok()?;
@@ -6321,7 +6445,7 @@ fn free_bodies(
     };
     let words = |p: &[f64; 3]| -> String {
         match spec.kind {
-            JointKind::Ball => format!(
+            JointKind::Ball | JointKind::Tongue => format!(
                 "tilt {}° toward {}°, twist {}°",
                 deg(p[0]),
                 deg(p[1]),
@@ -6482,6 +6606,12 @@ impl Pending {
 /// attachment plane `j.mover_top` exactly `2 × running_clearance` above it for a ball.
 pub fn receiver_clear_height(spec: &JointSpec) -> f64 {
     let dm = &spec.dims;
+    if let (Some(ts), JointRange::Ball { tilt, .. }) = (spec.tongue(), spec.range) {
+        // A tongue's seat lies wholly at `Z ≤ 0` (above the mounting face): its mounting
+        // corners, turned by the play.
+        let r = ts.dims.half_x.hypot(ts.dims.half_y);
+        return r * tilt.sin();
+    }
     let r = dm.receiver_width / 2.0;
     // W5c: a locked socket's collar (as wide as its flange) tops the hooks.
     let top = spec
@@ -7038,6 +7168,11 @@ impl JointReport {
                 (None, Status::Indeterminate) => "NOT PROVEN (indeterminate)".to_string(),
                 (None, Status::Pass) => match r.analytic.reach.as_ref().and_then(|x| x.escape.as_ref()) {
                     Some(e) => format!("CONDITIONAL — comes apart when {e} [W0720]"),
+                    None if r.analytic.tongue.is_some() => {
+                        "UNCONDITIONAL (tongue snap, LOCKED by its own geometry: retained by \
+                         strength)"
+                            .to_string()
+                    }
                     None if r.analytic.lock.is_some() => {
                         "UNCONDITIONAL (snap, LOCKED by its collar: retained by the hooks' \
                          strength)"
@@ -7207,6 +7342,11 @@ pub fn certified_region(
     if !(spec.style.is_snap() && deflection.is_finite() && deflection > 0.0) {
         return None;
     }
+    if let Some(ts) = spec.tongue() {
+        let tol = size_tolerance(&spec.sizing);
+        let local = crate::joint_tongue::certified_region(backend, &ts.dims, tol)?;
+        return apply_transform(backend, local, w).ok();
+    }
     let dm = &spec.dims;
     let ro = dm.opening / 2.0;
     let eps = 0.05;
@@ -7220,7 +7360,7 @@ pub fn certified_region(
             let ring = backend.cut(outer, inner).ok()?;
             backend.translate(ring, 0.0, 0.0, z0).ok()?
         }
-        JointKind::Hinge => {
+        JointKind::Hinge | JointKind::Tongue => {
             let len = dm.length + 2.0;
             let thick = deflection + eps;
             let a = backend.box3(len, thick, h).ok()?;
@@ -7237,6 +7377,11 @@ pub fn certified_region(
 
 /// The worst-case finger deflection of a snap joint for size tolerances `tm` / `tr`.
 pub fn snap_deflection(spec: &JointSpec, tm: f64, tr: f64) -> f64 {
+    if let Some(ts) = spec.tongue() {
+        // The arms' outward flex while the tongue passes.
+        let td = &ts.dims;
+        return (td.hook + tr / 2.0) - (td.arm_gap - (tr + tm) / 2.0).max(0.0);
+    }
     ((spec.dims.d + tm) - (spec.dims.opening - tr)) / 2.0
 }
 
@@ -7244,6 +7389,25 @@ pub fn snap_deflection(spec: &JointSpec, tm: f64, tr: f64) -> f64 {
 /// of the fingers that actually bear: a locked socket's hook fingers only (its pawls never
 /// touch the ball; a peg's key slots hold nothing) — what an insertion press adds up.
 pub fn snap_force_numbers(spec: &JointSpec, tm: f64, tr: f64, e: f64) -> FingerNumbers {
+    if let Some(ts) = spec.tongue() {
+        let n = crate::joint_tongue::tongue_numbers(
+            &ts.dims,
+            crate::joint_tongue::TongueTol { tm, tr },
+            e,
+            &crate::joint_tongue::TongueMats {
+                recv: crate::joint_lock::StrengthProps::weakest_filament(),
+                mover: crate::joint_lock::StrengthProps::weakest_filament(),
+                recv_across: true,
+                mover_across: false,
+            },
+        );
+        return FingerNumbers {
+            deflection: n.deflection,
+            strain: n.strain,
+            insertion: n.insertion,
+            pullout: n.capacity,
+        };
+    }
     match spec.lock() {
         Some(l) => crate::joint_lock::hook_snap_numbers(&spec.dims, &l.dims, tm, tr, e),
         None => snap_numbers_with(&spec.dims, spec.kind, tm, tr, e),

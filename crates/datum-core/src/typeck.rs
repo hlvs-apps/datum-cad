@@ -1415,14 +1415,18 @@ impl Checker {
             }
             // A retained joint's features and attachment dimensions (W5).
             Type::Joint => match field_name {
-                "ball" | "socket" | "pin" | "barrel" | "peg" | "lock" => Type::Solid,
-                "mover_top" | "receiver_bottom" | "receiver_width" => Type::length(),
+                "ball" | "socket" | "pin" | "barrel" | "peg" | "lock" | "tongue" | "seat"
+                | "slot" => Type::Solid,
+                "mover_top" | "receiver_bottom" | "receiver_width" | "receiver_length" => {
+                    Type::length()
+                }
                 _ => {
                     self.error_code(
                         format!(
                             "a joint has no field `{field_name}` (a ball joint has `ball` and \
-                             `socket`, a hinge `pin` and `barrel`; both have `mover_top`, \
-                             `receiver_bottom` and `receiver_width`)"
+                             `socket`, a hinge `pin` and `barrel`, a tongue `tongue`, `seat` and \
+                             `slot`; all have `mover_top`, `receiver_bottom` and \
+                             `receiver_width`)"
                         ),
                         span,
                         "E0724",
@@ -2490,6 +2494,8 @@ impl Checker {
             (&[Type::length(), Type::angle(), Type::angle()], 3)
         } else if name == "peg_joint" {
             (&[Type::length()], 1)
+        } else if name == "tongue_joint" {
+            (&[Type::length(), Type::length()], 2)
         } else {
             (&[Type::length(), Type::length(), Type::angle(), Type::angle()], 4)
         };
@@ -2497,6 +2503,8 @@ impl Checker {
             "ball_joint(diameter, tilt, twist, style [, material [, hold [, max_insert]]])"
         } else if name == "peg_joint" {
             "peg_joint(diameter, snap_locked [, material [, hold [, max_insert]]])"
+        } else if name == "tongue_joint" {
+            "tongue_joint(thickness, plate, snap_locked [, material [, hold [, max_insert]]])"
         } else {
             "hinge_joint(diameter, width, lo, hi, style [, material [, hold [, max_insert]]])"
         };
@@ -3117,7 +3125,10 @@ fn shadows_builtin(name: &str) -> bool {
 /// Whether `name` is a retained-joint builder handled by
 /// [`Checker::check_joint_builder`].
 fn is_joint_builder(name: &str) -> bool {
-    matches!(name, "ball_joint" | "hinge_joint" | "peg_joint")
+    matches!(
+        name,
+        "ball_joint" | "hinge_joint" | "peg_joint" | "tongue_joint"
+    )
 }
 
 /// Whether `name` is a standard-part builder handled by
