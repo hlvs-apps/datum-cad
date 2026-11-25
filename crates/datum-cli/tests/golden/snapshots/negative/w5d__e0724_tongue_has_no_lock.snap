@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w5d__e0724_tongue_has_no_lock.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2858 bytes, sha256 da751c24292745655770d73acea183143ca760d13005861ba2bf630b3cb74129
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0724] Error: a tongue joint has no field `lock`: its features are `tongue` (the moving part's), `seat` (the receiving part's) and `slot` (cut it from the receiving plate first); its dimensions `mover_top`, `receiver_bottom` (the seat's height above the mounting face), `receiver_width` and `receiver_length`
+   ╭─[ crates/datum-cli/tests/golden/negative/w5d__e0724_tongue_has_no_lock.datum:2:91 ]
+   │
+ 2 │ fn main() { process fdm; let j = tongue_joint(5mm, 5mm, snap_locked, pla, 26N, 50N); emit j.lock; }
+   │                                                                                           ───┬──  
+   │                                                                                              ╰──── a tongue joint has no field `lock`: its features are `tongue` (the moving part's), `seat` (the receiving part's) and `slot` (cut it from the receiving plate first); its dimensions `mover_top`, `receiver_bottom` (the seat's height above the mounting face), `receiver_width` and `receiver_length`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w5d__e0724_tongue_has_no_lock.datum` rejected with 1 error
+----- end -----

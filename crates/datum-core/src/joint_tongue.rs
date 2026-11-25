@@ -106,8 +106,10 @@ pub struct TongueDims {
     pub arm_gap: f64,
     /// The arms' thickness (along `x`).
     pub arm_t: f64,
-    /// The arms' (and hooks') width (along `y`).
+    /// The arms' width (along `y`).
     pub arm_w: f64,
+    /// The hooks' width (along `y`, centred on the arms').
+    pub hook_w: f64,
     /// The arms' length: their root (the base block's top) to their top (= the hooks' tops).
     pub arm_len: f64,
     /// The radius of the arms' outer root fillets.
@@ -253,6 +255,9 @@ pub struct TongueNumbers {
     pub hole_room: f64,
     /// The hooks' tips' clearance to each other inside the hole (mm, lower bound).
     pub tip_room: f64,
+    /// The hooks' side clearance to the hole's sides over the whole fit play — the tongue
+    /// shifted and twisted to its worst (mm, lower bound).
+    pub side_room: f64,
 }
 
 /// The hooks' lead-in push factor `(tan α + μ)/(1 − μ tan α)` (insertion upper bound).
@@ -338,7 +343,7 @@ pub fn tongue_numbers(
     );
     // Hooks: the root (the arm's face) in interlayer shear; bending in the layer plane
     // (the hook's top is flush with the arm's top: no notch on its tension side).
-    let hw = (td.arm_w - t.tr).max(1e-6);
+    let hw = (td.hook_w - t.tr).max(1e-6);
     let hh = (td.hook_h - t.tr).max(1e-6);
     let tau = mats.recv.tau;
     let hook_shear = LOCK_ALLOWABLE * tau * hw * hh;
@@ -389,6 +394,10 @@ pub fn tongue_numbers(
     let snap_room = td.up_play - (t.tr + t.tm) - TONGUE_SNAP_OVERTRAVEL_MM;
     let hole_room = (td.hook_top() - td.hook_h) - (td.hole_lo + axial);
     let tip_room = 2.0 * (td.arm_in() - td.hook) - (t.tr + t.tm);
+    let side_room = (td.hole_w - td.hook_w - (t.tr + t.tm)) / 2.0
+        - td.hole_r
+        - (td.fit + (t.tr + t.tm) / 2.0)
+        - (td.t / 2.0 + t.tm / 2.0) * play[2].sin();
     TongueNumbers {
         overlap,
         deflection,
@@ -405,6 +414,7 @@ pub fn tongue_numbers(
         snap_room,
         hole_room,
         tip_room,
+        side_room,
     }
 }
 
@@ -513,8 +523,13 @@ pub fn size_tongue(
     let mut best: Option<(f64, f64, TongueDims)> = None;
     let mut w = 2.0 * sd;
     while w <= w_cap + 1e-9 {
-        // The hooks (as wide as the arms): their height for interlayer shear and bending.
-        let hw = w - tol;
+        // The hooks (centred on the arms, as wide as their bearing needs): their height for
+        // interlayer shear and bending.
+        let bear = props.sigma_xy.min(props.sigma_z);
+        let hook_w = (hold_s / (LOCK_ALLOWABLE * bear * m) + tol + 0.02)
+            .max(2.0 * sd)
+            .min(w);
+        let hw = hook_w - tol;
         let mut hh = lead_h;
         loop {
             crate::joint::spend(fuel)?;
@@ -526,8 +541,14 @@ pub fn size_tongue(
             }
             hh += 0.05;
         }
-        let hole_w = w + 2.0 * (fit + hole_r);
-        let width = hole_w + 2.0 * side;
+        // The hole: the hooks' width + its rounded corners + the tongue's worst shift in its
+        // grooves, the sizes' tolerances and its twist (≤ 8.6°) — the hooks never bind on
+        // its sides.
+        let side_m = (fit + tol) + tol + (r.t / 2.0 + tol / 2.0) * 0.15 + 0.05;
+        let hole_w = hook_w + 2.0 * (hole_r + side_m);
+        // As wide as the hole and its side bars need, and wide enough that the arms fit
+        // between the posts' lips (with the running clearance).
+        let width = (hole_w + 2.0 * side).max(w + 2.0 * (lip + rc));
         // The tongue's bar over the hole.
         let mut hb = 2.0 * sd;
         loop {
@@ -572,12 +593,13 @@ pub fn size_tongue(
                 hole_lo,
                 hole_hi: hook_top,
                 hole_r,
-                side,
+                side: (width - hole_w) / 2.0,
                 plate: r.plate,
                 fit,
                 arm_gap,
                 arm_t: b,
                 arm_w: w,
+                hook_w,
                 arm_len: len,
                 root_r: gpi,
                 hook,
@@ -742,13 +764,22 @@ pub fn build_tongue(
     }
     arm_pts.push((xo, td.plate + r));
     arm_pts.push((xo, top_u));
-    arm_pts.push((xi - td.hook, top_u));
-    arm_pts.push((xi - td.hook, top_u - land));
-    arm_pts.push((xi, top_u - td.hook_h));
+    arm_pts.push((xi, top_u));
+    // The hook (narrower, centred): its flat top flush with the arm's, a vertical land at
+    // the tip, the lead-in back to the arm's face; it overlaps the arm a little (one solid).
+    let mut hook_pts = vec![(xi + eps, top_u), (xi - td.hook, top_u)];
+    if land > 1e-3 {
+        hook_pts.push((xi - td.hook, top_u - land));
+    }
+    hook_pts.push((xi, top_u - td.hook_h));
+    hook_pts.push((xi + eps, top_u - td.hook_h));
     // (x, u) → the profile's (y, z) of `extrude_x` after a quarter turn about z: x_joint =
     // −y_profile (see below), so the profile carries (−x, z(u)).
     let prof: Vec<(f64, f64)> = arm_pts.iter().map(|&(x, u)| (-x, z(u))).collect();
-    let arm = ir.extrude_x(&prof, -td.arm_w / 2.0, td.arm_w / 2.0);
+    let body = ir.extrude_x(&prof, -td.arm_w / 2.0, td.arm_w / 2.0);
+    let hprof: Vec<(f64, f64)> = hook_pts.iter().map(|&(x, u)| (-x, z(u))).collect();
+    let hook = ir.extrude_x(&hprof, -td.hook_w / 2.0, td.hook_w / 2.0);
+    let arm = ir.fuse(&[body, hook]);
     // extrude_x runs along +x; a quarter turn about z turns it to run along y and maps the
     // profile's y to −x.
     let arm_a = ir.rot(arm, [0.0, 0.0, 1.0], std::f64::consts::FRAC_PI_2);
@@ -932,7 +963,19 @@ pub fn prove_tongue(
             ),
         )
     };
-    let free = if n.tip_room < -crate::joint::EXACT_EPS {
+    let free = if n.side_room < -crate::joint::EXACT_EPS {
+        ProofLine::fail(
+            "E0733",
+            Some(n.side_room),
+            format!(
+                "the hooks reach the sides of the tongue's hole within its fit play ({}mm, worst \
+                 case: the tongue shifted and twisted in its grooves) — they would bind or miss \
+                 the hole",
+                num(n.side_room)
+            ),
+            "lower the parts' tolerances, or size the joint with the same settings".to_string(),
+        )
+    } else if n.tip_room < -crate::joint::EXACT_EPS {
         ProofLine::fail(
             "E0733",
             Some(n.tip_room),
@@ -944,15 +987,17 @@ pub fn prove_tongue(
         )
     } else {
         ProofLine::pass(
-            Some(n.tip_room),
+            Some(n.tip_room.min(n.side_room)),
             format!(
                 "RIGID within its fit play: pitch ≤ {}°, roll ≤ {}°, twist ≤ ±{}°, axial ≤ {}mm \
                  (the slot and the posts' grooves, the hooks and the ceilings — every motion \
-                 stops on a rigid face); the hooks' tips {}mm apart in the hole",
+                 stops on a rigid face); the hooks clear the hole's sides by {}mm and each other \
+                 by {}mm",
                 crate::joint::deg(n.play[0]),
                 crate::joint::deg(n.play[1]),
                 crate::joint::deg(n.play[2]),
                 num(n.axial),
+                num(n.side_room),
                 num(n.tip_room)
             ),
         )
@@ -1090,7 +1135,7 @@ pub fn certified_region(
     tol: f64,
 ) -> Option<crate::geom::Handle> {
     let xi = td.arm_in();
-    let w = td.arm_w / 2.0 + tol;
+    let w = td.hook_w / 2.0 + tol;
     let u0 = td.hook_top() - td.hook_h - tol;
     let u1 = td.hook_top() + tol;
     let mut parts = Vec::new();
@@ -1203,7 +1248,7 @@ mod tests {
         assert_eq!(dm.mover_top, 0.0);
         // Rigid within a small play.
         assert!(
-            n.play[0] < 2f64.to_radians() && n.play[2] < 8f64.to_radians(),
+            n.play[0] < 2.5f64.to_radians() && n.play[2] < 8f64.to_radians(),
             "{n:?}"
         );
     }

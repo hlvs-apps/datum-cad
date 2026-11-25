@@ -1,0 +1,2 @@
+// A tongue snap has no lock part: `j.lock` is not one of its fields (E0724).
+fn main() { process fdm; let j = tongue_joint(5mm, 5mm, snap_locked, pla, 26N, 50N); emit j.lock; }
