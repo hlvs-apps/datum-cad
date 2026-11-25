@@ -2078,6 +2078,123 @@ fn configure_set_non_finite_value_is_e0477() {
     }
 }
 
+/// The clamp part of the Force/Stress configure tests: its `fn main` emits it with
+/// `main_args`, and it `ensure`s the force and stress it is EVALUATED with — so a
+/// wrapper that writes a wrong value fails `datum check` at eval time.
+fn clamp_part(main_emit: &str) -> String {
+    format!(
+        "fn main() {{ process fdm; emit {main_emit}; }}\n\
+         fn clamp(f: Force = 20N, s: Stress = 30MPa, k: Stiffness = 5N / 1mm) -> Solid {{\n\
+         \x20   ensure(f == 2500N);\n\
+         \x20   ensure(s == 45MPa);\n\
+         \x20   return box(f / k, 10mm, 10mm);\n\
+         }}\n"
+    )
+}
+
+#[test]
+fn configure_set_force_and_stress_params_round_trip_through_the_wrapper() {
+    // `--set f=2.5kN --set s=45MPa` on a part taking a `Force` and a `Stress` (once
+    // E0475): the wrapper writes each with a suffix of its dimension, type-checks as
+    // a Go-style sibling, and — when `fn main` emits the WRAPPER — evaluates to the
+    // same values (the part's `ensure`s hold).
+    let dir = unique_tmp("datum_cli_cfg_force_stress", "d");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let part = dir.join("part.datum");
+    std::fs::write(&part, clamp_part("clamp(f: 2500N, s: 45MPa)")).unwrap();
+    let out = dir.join("tuned.gen.datum");
+
+    let (code, stdout, stderr) = run_full(&[
+        "configure",
+        "--headless",
+        part.to_str().unwrap(),
+        "-o",
+        out.to_str().unwrap(),
+        "--set",
+        "f=2.5kN",
+        "--set",
+        "s=45MPa",
+    ]);
+    assert_eq!(code, Some(0), "configure must exit 0:\n{stdout}\n{stderr}");
+    let text = std::fs::read_to_string(&out).expect("wrapper written");
+    assert!(
+        text.contains("        f: 2500N,\n"),
+        "the Force is pinned in N:\n{text}"
+    );
+    assert!(
+        text.contains("        s: 45MPa,\n"),
+        "the Stress is pinned in MPa:\n{text}"
+    );
+    // The constant `Stiffness` default (no literal suffix exists) is a FREE row,
+    // pinned in an exact source spelling.
+    assert!(
+        text.contains("        k: 5N / 1mm,\n"),
+        "the Stiffness is pinned:\n{text}"
+    );
+
+    // Now let `fn main` emit the wrapper itself: the module type-checks and the
+    // part's `ensure(f == 2500N)` / `ensure(s == 45MPa)` hold at eval.
+    std::fs::write(&part, clamp_part("clamp_configured()")).unwrap();
+    let (code, stdout, stderr) = run_full(&["check", dir.to_str().unwrap()]);
+    assert_eq!(
+        code,
+        Some(0),
+        "the module emitting the wrapper must check clean:\n{stdout}\n{stderr}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn configure_set_wrong_unit_for_a_force_is_e0477() {
+    // `--set f=20mm` for a `Force` argument is the localized usage error E0477 naming
+    // the dimension and its units — never a wrapper that fails to compile later.
+    let dir = unique_tmp("datum_cli_cfg_wrong_unit", "d");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let part = dir.join("part.datum");
+    std::fs::write(&part, clamp_part("clamp(f: 2500N, s: 45MPa)")).unwrap();
+    let out = dir.join("tuned.gen.datum");
+    for bad in ["f=20mm", "s=20N", "k=5"] {
+        let (code, _stdout, stderr) = run_full(&[
+            "configure",
+            "--headless",
+            part.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+            "--set",
+            bad,
+        ]);
+        assert_eq!(
+            code,
+            Some(2),
+            "`--set {bad}` must be a usage error (exit 2)"
+        );
+        assert!(
+            stderr.contains("[E0477]"),
+            "`--set {bad}` carries E0477:\n{stderr}"
+        );
+        assert!(
+            !out.exists(),
+            "no wrapper is written when `--set {bad}` is rejected"
+        );
+    }
+    let (_, _, stderr) = run_full(&[
+        "configure",
+        "--headless",
+        part.to_str().unwrap(),
+        "-o",
+        out.to_str().unwrap(),
+        "--set",
+        "f=20mm",
+    ]);
+    assert!(
+        stderr.contains("`f` is a Force — use N or kN (got `mm`)"),
+        "the message names the dimension and its units:\n{stderr}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn configure_headless_refuses_to_overwrite_the_source_file() {
     // `configure part.datum --headless -o part.datum` must NOT clobber the source with

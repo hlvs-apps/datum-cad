@@ -2145,13 +2145,18 @@ disambiguation.
   are CLI-side invocation errors (like the `draw` extension guard), reported before any window opens — the
   evaluator never sees a malformed `configure` call. **`E0473`**: the part function could not be
   determined — pass `--fn <name>` (`--fn <alias>::<name>` for a `pub fn` of an imported module; a private or unknown one is `E0473` too), or ensure the **first** `emit` in `fn main` names a user function (local or `alias::name`). **`E0475`**:
-  the chosen function has a parameter that is not `Length`/`Angle`/`Count` (a `Solid`/`Profile`/`Axis` arg the
-  GUI cannot tune) — `configure` pins **every** argument to a value, so a geometry-typed parameter makes the
-  function non-configurable. **`E0476`**: the generated wrapper does not compile against the original — the
+  the chosen function has a parameter that is not a number of a **named dimension** (`Length`, `Angle`,
+  `Count`, `Dimensionless`, `Area`, `Volume`, `Mass`, `Time`, `Force`, `Stress`, `Torque`, `Stiffness`,
+  `Density` are all tunable) — a `Solid`/`Profile`/`Axis`/`Bool` arg, a list, a tuple or a struct the GUI
+  cannot tune. `configure` pins **every** argument to a value, so such a parameter makes the function
+  non-configurable. **`E0476`**: the generated wrapper does not compile against the original — the
   Go-style private sibling needs the part to live in a clean **single-module directory** so sibling
   visibility resolves it; move the part into its own folder. **`E0477`**: a malformed `--set name=value`
   override (unknown argument, a value whose unit does not match the argument's dimension, or a
-  **non-finite** value such as `inf`/`nan`). **`E0478`**: a
+  **non-finite** value such as `inf`/`nan`). The units of each dimension: `mm` (or a bare number) for a
+  `Length`, `deg`/`rad`, a bare number for a `Count`/ratio, `N`/`kN`, `MPa`/`GPa`, `mm²`, `mm³`,
+  `N·mm`/`N·m`, `N/mm`, `kg`/`g`/`t`, `s`/`ms`, `g/cm³`/`kg/m³`/`t/mm³` (`²`/`³`/`·` also as `2`/`3`/`*`);
+  e.g. `--set f=20mm` for a `Force` reports ``error: [E0477] `f` is a Force — use N or kN (got `mm`)``. **`E0478`**: a
   **required** parameter (one with **no default** at all — not a derived default, which computes itself) has no
   value at generate time, so the wrapper would have nothing to write for it (the old silent-`0mm` hole).
   **Fix:** pass `--set <name>=<value>` or set it in the GUI. For example, a part `fn tiny(w: Length) -> Solid`

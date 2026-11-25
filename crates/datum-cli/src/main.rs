@@ -388,8 +388,9 @@ enum Command {
 
     /// Generate a configured wrapper for a part function's arguments.
     ///
-    /// Discovers the tunable (Length/Angle/Count) arguments of a part function,
-    /// pins each to a value (its default, overridden by `--set name=value`), and
+    /// Discovers the tunable arguments of a part function (a number of any named
+    /// dimension: Length, Angle, Count, Force, Stress, Area, Mass, …), pins each to
+    /// a value (its default, overridden by `--set name=value`), and
     /// writes a Go-style private-sibling wrapper `fn <part>_configured()` to `-o`
     /// — no `pub`, no `import`, no `fn main`, so other files in the same module
     /// folder call it directly. The generated file is compile-checked; a function
@@ -409,8 +410,9 @@ enum Command {
         #[arg(short, long)]
         output: PathBuf,
 
-        /// Pin an argument: `--set name=value` (e.g. `--set plate_len=62.5mm`).
-        /// Repeatable; overrides the argument's default.
+        /// Pin an argument: `--set name=value` (e.g. `--set plate_len=62.5mm`,
+        /// `--set load=20N`, `--set s=30MPa`). Repeatable; overrides the argument's
+        /// default. The unit must match the argument's dimension.
         #[arg(long = "set")]
         set: Vec<String>,
 
@@ -734,9 +736,10 @@ fn run_compile(file: &Path) -> ExitCode {
 /// so a part that calls into — or lives in — an imported module evaluates) →
 /// resolve the part function (`--fn name` / `--fn alias::name`, or the `fn main`
 /// emit target — local or qualified — else E0473) → discover its tunable args
-/// (E0475 on a non-dimensional parameter) → pin each to its default overridden by
-/// `--set` (E0477 on a bad spec) → render the wrapper → COMPILE-CHECK it as a sibling
-/// of the entry module (E0476 if it cannot resolve the part) → write `-o`.
+/// (E0475 on a parameter that is not a number of a named dimension) → pin each to its
+/// default overridden by `--set` (E0477 on a bad spec) → render the wrapper →
+/// COMPILE-CHECK it as a sibling of the entry module (E0476 if it cannot resolve the
+/// part) → write `-o`.
 fn run_configure(
     file: &Path,
     fn_name: Option<&str>,
@@ -1070,13 +1073,12 @@ fn run_configure_render(
 }
 
 /// Parse one `--set name=value` override against the discovered model. The value's
-/// unit must match the argument's dimension (Length→mm, Angle→deg/rad, Count→bare).
+/// unit must be a unit of the argument's dimension (`configure::parse_value`:
+/// `62.5mm`, `90deg`, `4`, `20N`, `2.5kN`, `30MPa`, `12mm²`, `2kg`, `5N/mm`, …).
 fn parse_set(
     spec: &str,
     model: &datum_core::configure::ArgModel,
 ) -> Result<(String, datum_core::units::Quantity), String> {
-    use datum_core::units::{Dimension, Quantity};
-
     let (name, valstr) = spec
         .split_once('=')
         .ok_or_else(|| format!("`--set {spec}` must be `name=value`"))?;
@@ -1085,42 +1087,7 @@ fn parse_set(
         .iter()
         .find(|r| r.name == name)
         .ok_or_else(|| format!("`{name}` is not a tunable argument of `{}`", model.fn_name))?;
-    let (num, unit) = datum_core::units::split_unit(valstr);
-    let value: f64 = num
-        .parse()
-        .map_err(|_| format!("`{valstr}` is not a number"))?;
-    // A non-finite pin (`NaN`, `inf`, `-inf`) must not enter the pinned map: it would
-    // render into the wrapper as literal `NaNmm`/`infmm` (an identifier, not a number)
-    // and surface later as a misleading compile error instead of a localized usage
-    // rejection. Reject it here so `--set` fails loudly with E0477.
-    if !value.is_finite() {
-        return Err(format!("`{valstr}` is not a finite number"));
-    }
-    let q = match row.dim {
-        Dimension::Length => {
-            if !unit.is_empty() && unit != "mm" {
-                return Err(format!("`{name}` is a Length — use mm (got `{unit}`)"));
-            }
-            Quantity::mm(value)
-        }
-        Dimension::Angle => match unit {
-            "deg" => Quantity::rad(value * std::f64::consts::PI / 180.0),
-            "rad" => Quantity::rad(value),
-            _ => return Err(format!("`{name}` is an Angle — use deg or rad")),
-        },
-        Dimension::Count | Dimension::Dimensionless => {
-            if !unit.is_empty() {
-                return Err(format!("`{name}` is a Count — use a bare number"));
-            }
-            Quantity::count(value)
-        }
-        // Only Length/Angle/Count arguments are tunable (`configure::tunable_dim`);
-        // stay total for any other dimension by requiring one of its own suffixes.
-        other => match datum_core::units::quantity_from_literal(value, unit) {
-            Ok(q) if q.dim == other => q,
-            _ => return Err(format!("`{name}` is a {other} — use a matching unit")),
-        },
-    };
+    let q = datum_core::configure::parse_value(name, valstr, row.dim)?;
     Ok((name.to_string(), q))
 }
 
