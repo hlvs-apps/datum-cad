@@ -2709,6 +2709,7 @@ impl<'a> Evaluator<'a> {
             "ball_joint" | "hinge_joint" | "peg_joint" => {
                 return self.eval_joint_builder(&name, args, span, scope)
             }
+            "tongue_joint" => return self.eval_tongue_builder(args, span, scope),
             "panel_mount" => {
                 return self.eval_frame_connector(
                     "panel_mount",
@@ -5096,7 +5097,8 @@ impl<'a> Evaluator<'a> {
                     twist: nums[2].min(std::f64::consts::PI),
                 },
             ),
-            JointKind::Hinge => (
+            // (`tongue_joint` has its own builder; `kind` comes from the name.)
+            JointKind::Hinge | JointKind::Tongue => (
                 nums[0],
                 nums[1],
                 JointRange::Hinge {
@@ -5112,7 +5114,7 @@ impl<'a> Evaluator<'a> {
                 tilt: nums[1],
                 twist: nums[2],
             },
-            JointKind::Hinge => range,
+            JointKind::Hinge | JointKind::Tongue => range,
         };
         let request = JointRequest {
             kind,
@@ -5173,6 +5175,7 @@ impl<'a> Evaluator<'a> {
                     crate::joint_lock::JointExt {
                         lock: Some(crate::joint_lock::LockSpec { dims: ld, shape: l }),
                         peg,
+                        tongue: None,
                     },
                 )
             }
@@ -5201,6 +5204,179 @@ impl<'a> Evaluator<'a> {
         Ok(Value::Joint(k))
     }
 
+    /// `tongue_joint(t, plate, snap_locked [, material [, hold [, max_insert]]])` (W5d,
+    /// [`crate::joint_tongue`]): validate (`E0720` / `E0721`), SIZE from the design-level
+    /// FDM settings (`E0722`), build the tongue, the seat and the slot cutter and record
+    /// the [`crate::joint::JointSpec`] (its range = the fit play). Returns a `Value::Joint`.
+    fn eval_tongue_builder(
+        &mut self,
+        args: &[Arg],
+        span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<Value> {
+        let name = "tongue_joint";
+        let exprs = self.positional_exprs(name, args)?;
+        let style_at = 2;
+        if exprs.len() < style_at + 1 || exprs.len() > style_at + 4 {
+            self.fatal(
+                format!(
+                    "`{name}` takes 3 to 6 arguments (thickness, plate, snap_locked [, material [, \
+                     hold [, max_insert]]]), found {}",
+                    exprs.len()
+                ),
+                span,
+                "E0720",
+            );
+            return Err(Abort);
+        }
+        self.spend_n(64, span)?;
+        let mut nums: Vec<f64> = Vec::new();
+        for (i, e) in exprs.iter().enumerate().take(style_at) {
+            match self.eval_expr(e, scope)? {
+                Value::Number(q) if q.dim == crate::units::Dimension::Length => nums.push(q.value),
+                other => {
+                    self.fatal(
+                        format!(
+                            "argument {} of `{name}` (the {}) must be a length, found {}",
+                            i + 1,
+                            if i == 0 {
+                                "tongue's thickness"
+                            } else {
+                                "receiving plate's thickness"
+                            },
+                            other.kind_name()
+                        ),
+                        e.span(),
+                        "E0720",
+                    );
+                    return Err(Abort);
+                }
+            }
+        }
+        let locked = matches!(exprs[style_at], Expr::Ident { name: n, .. }
+            if scope.lookup(n).is_none() && n == "snap_locked");
+        if !locked {
+            self.fatal(
+                "a tongue snap is LOCKED by its own geometry: its style is `snap_locked` \
+                 (`tongue_joint(thickness, plate, snap_locked [, material [, hold [, \
+                 max_insert]]])`)"
+                    .to_string(),
+                exprs[style_at].span(),
+                "E0721",
+            );
+            return Err(Abort);
+        }
+        let material = match exprs.get(style_at + 1) {
+            None => None,
+            Some(e) => match self.eval_expr(e, scope)? {
+                Value::Material(m) => Some(m),
+                other => {
+                    self.fatal(
+                        format!(
+                            "argument 4 of `{name}` (the material it is sized for) must be a \
+                             material (`pla`, `petg`, `abs`), found {}",
+                            other.kind_name()
+                        ),
+                        e.span(),
+                        "E0720",
+                    );
+                    return Err(Abort);
+                }
+            },
+        };
+        let mut forces = [None, None];
+        for (slot, idx) in [(0usize, style_at + 2), (1, style_at + 3)] {
+            if let Some(e) = exprs.get(idx) {
+                match self.eval_expr(e, scope)? {
+                    Value::Number(q) if q.dim == crate::units::Dimension::Force => {
+                        forces[slot] = Some(q.value)
+                    }
+                    other => {
+                        self.fatal(
+                            format!(
+                                "argument {} of `{name}` ({}) must be a force (`26N`), found {}",
+                                idx + 1,
+                                if slot == 0 {
+                                    "the required hold"
+                                } else {
+                                    "the largest hand insertion force"
+                                },
+                                other.kind_name()
+                            ),
+                            e.span(),
+                            "E0720",
+                        );
+                        return Err(Abort);
+                    }
+                }
+            }
+        }
+        let [hold, max_insert] = forces;
+        let request = crate::joint_tongue::TongueRequest {
+            t: nums[0],
+            plate: nums[1],
+            material,
+            hold,
+            max_insert,
+        };
+        let sizing = self
+            .design
+            .default_manufacturing()
+            .fdm
+            .unwrap_or_else(crate::process::FdmSettings::defaults);
+        let mut fuel = self.fuel;
+        let sized = crate::joint_tongue::size_tongue(&request, &sizing, &mut fuel);
+        self.fuel = fuel;
+        let (dims, td) = match sized {
+            Ok(d) => d,
+            Err(e) => {
+                self.fatal(e.message, span, e.code);
+                return Err(Abort);
+            }
+        };
+        let (mover, receiver, slot) =
+            crate::joint_tongue::build_tongue(&mut self.design, &sizing, &td, span);
+        // The features the author sees are the builder frame (`+z` up into the seat): the
+        // joint frame turned half a turn about `x`.
+        let view = |design: &mut Design, s: ShapeId| {
+            crate::geom_stub::rotate_shape(
+                design,
+                s,
+                Quantity::ratio(1.0),
+                Quantity::ratio(0.0),
+                Quantity::ratio(0.0),
+                Quantity::rad(std::f64::consts::PI),
+                span,
+            )
+        };
+        let views = [
+            view(&mut self.design, mover),
+            view(&mut self.design, receiver),
+            view(&mut self.design, slot),
+        ];
+        let k = self.design.joints.len();
+        self.design.joints.push(crate::joint::JointSpec {
+            kind: crate::joint::JointKind::Tongue,
+            style: crate::joint::JointStyle::Snap { repeated: false },
+            range: crate::joint_tongue::play_range(&td),
+            hold: hold.unwrap_or(crate::joint::DEFAULT_HOLD_N),
+            hold_set: hold.is_some(),
+            max_insert: max_insert.unwrap_or(crate::joint::MAX_INSERTION_FORCE_N),
+            sized_for: material,
+            sizing,
+            dims,
+            mover,
+            receiver,
+            span,
+            ext: crate::joint_lock::JointExt {
+                lock: None,
+                peg: false,
+                tongue: Some(crate::joint_tongue::TongueSpec { dims: td, views }),
+            },
+        });
+        Ok(Value::Joint(k))
+    }
+
     /// `j.<field>` on a joint: the two features (`ball`/`socket`, `pin`/`barrel`) and
     /// the attachment dimensions. A feature of the other kind is `E0724`.
     fn eval_joint_field(&mut self, k: usize, field: &str, span: Span) -> EvalOut<Value> {
@@ -5210,13 +5386,31 @@ impl<'a> Evaluator<'a> {
         };
         let (m, r) = spec.feature_names();
         let lock = spec.lock().map(|l| l.shape);
+        // W5d: a tongue's features are exposed in its builder frame (see `tongue_joint`).
+        let views = spec.tongue().map(|t| t.views);
         let v = match field {
-            f if f == m => Value::Shape(spec.mover),
-            f if f == r => Value::Shape(spec.receiver),
+            f if f == m => Value::Shape(views.map_or(spec.mover, |v| v[0])),
+            f if f == r => Value::Shape(views.map_or(spec.receiver, |v| v[1])),
+            "slot" if views.is_some() => Value::Shape(views.map_or(spec.receiver, |v| v[2])),
+            "receiver_length" if views.is_some() => Value::Number(Quantity::mm(spec.dims.length)),
             "lock" if lock.is_some() => Value::Shape(lock.unwrap_or(spec.receiver)),
             "mover_top" => Value::Number(Quantity::mm(spec.dims.mover_top)),
             "receiver_bottom" => Value::Number(Quantity::mm(spec.dims.receiver_bottom)),
             "receiver_width" => Value::Number(Quantity::mm(spec.dims.receiver_width)),
+            _ if views.is_some() => {
+                self.fatal(
+                    format!(
+                        "a tongue joint has no field `{field}`: its features are `tongue` (the \
+                         moving part's), `seat` (the receiving part's) and `slot` (cut it from \
+                         the receiving plate first); its dimensions `mover_top`, \
+                         `receiver_bottom` (the seat's height above the mounting face), \
+                         `receiver_width` and `receiver_length`"
+                    ),
+                    span,
+                    "E0724",
+                );
+                return Err(Abort);
+            }
             _ => {
                 let kind = if spec.ext.peg {
                     "peg"
@@ -5429,6 +5623,8 @@ impl<'a> Evaluator<'a> {
             crate::joint::JointKind::Ball if is_peg => ConnectorKind::Peg { joint: k },
             crate::joint::JointKind::Ball => ConnectorKind::Ball { joint: k },
             crate::joint::JointKind::Hinge => ConnectorKind::Hinge { joint: k },
+            // W5d: a tongue snap is rigid (its fit play aside): every DOF removed.
+            crate::joint::JointKind::Tongue => ConnectorKind::Peg { joint: k },
         };
         self.design
             .add_connector(Connector::new(kind, ifaces[0], ifaces[1], span));

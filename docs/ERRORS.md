@@ -900,6 +900,9 @@ The style slot is a bare word: `keyed`, `snap` (assembled once) or `snap_repeate
 (assembled repeatedly). Message: `` the joint style must be one of keyed, snap,
 snap_repeated (a bare word), found `clip` ``.
 **Fix:** write one of the three style words (not a string, not a variable).
+`snap_locked` is a fourth (W5c/W5d): for `ball_joint` and `peg_joint`, and the ONLY style of a
+`peg_joint` / `tongue_joint` — any other style there is `E0721` too (`a tongue snap is LOCKED
+by its own geometry: its style is snap_locked`), as is `snap_locked` on a hinge.
 
 #### E0722 — no printable joint geometry for this request (eval)
 The joint cannot be sized for the process: the retaining opening would be thinner than two
@@ -933,8 +936,10 @@ joint(cup, move(j.ball, 0mm, 0mm, 8mm));   // [E0723] pass the placed FEATURE, n
 and pass the bound features: `joint(sock, ball);`.
 
 #### E0724 — a joint has no such field (typeck / eval)
-A ball joint has `ball` and `socket`; a hinge has `pin` and `barrel`; both have the
-attachment dimensions `mover_top`, `receiver_bottom` and `receiver_width` (`Length`s).
+A ball joint has `ball` and `socket`; a hinge has `pin` and `barrel`; all have the
+attachment dimensions `mover_top`, `receiver_bottom` and `receiver_width` (`Length`s). A
+locked joint adds `lock`, a peg has `peg` / `socket` / `lock`, and a tongue snap (W5d) has
+`tongue`, `seat`, `slot` and `receiver_length` (no `lock`: it has no lock part).
 **Fix:** use one of the listed fields.
 
 ### The joint proofs (`check` — analytic; `build`/`export`/`assembly`/`verify` — kernel)
@@ -1043,7 +1048,10 @@ features.
 The other direction of `E0736`: nothing of the feature was removed, but OTHER material of a
 jointed part lies in the space the joint needs — the snap fingers' flex room (out to their
 worst-case deflection), their slits, the cavity / bore, the slot, or the insertion path
-above the opening on the receiver; the receiver's hull (with the flex room) on the mover.
+above the opening on the receiver; the receiver's hull (with the flex room) on the mover. A
+tongue snap's (W5d) receiving plate left in the tongue's passage — the plate not cut with
+`j.slot` before the seat was fused (`fuse(cut(plate, j.slot), j.seat)`) — is `E0739` too, as is
+material in its arms' outward flex room, or the moving part's body above the mounting face.
 A collar fused around the fingers braces them; a post in the cavity blocks the ball. The
 beam model, the retention proofs and the certified insertion interference no longer describe
 the part, so — as for `E0736` — the analytic verdicts are voided and the push gets no
@@ -1222,6 +1230,37 @@ clearance are all checked over it — so nothing collides; the warning says a pa
 can rock by that much.
 **Fix:** nothing to fix when that rocking is acceptable; for less, print the socket and the peg
 more accurately (a smaller tolerance tightens the fins), or use a fused joint.
+A `tongue_joint` (W5d) says the same of its tongue — its slot and grooves, the hooks and the
+ceilings stop it within a few degrees of tilt and twist and about a millimetre along its axis
+(`` up to 2.003° of tilt, ±6.04° of twist and 1.05mm along its axis ``).
+
+### Tongue snaps (W5d) — `tongue_joint`
+
+A `tongue_joint(t, plate, snap_locked, …)` (LANGUAGE.md §9.3) is a rigid attachment LOCKED by
+its own geometry (the arms carry a pull in compression and bend INTO the tongue's hole). Its
+proofs reuse the joint codes, with these meanings:
+
+- `E0722` — no seat sizes: the tongue too thin for its two hooks, the plate thinner than a
+  shell, or no arm (up to 14 shells wide, 6 thick, 80 mm long) that both passes the insertion
+  strain / push and proves `1.25 × hold` by strength (the message names the limit);
+- `E0721` — any style but `snap_locked`; `E0724` — a field it has not (it has `tongue`, `seat`,
+  `slot`, `receiver_length`, and the attachment dimensions);
+- `E0728` / `E0729` — the arms bend past the permissible strain / the snap push exceeds
+  `max_insert` (a stiffer or less accurate seat than it was sized for);
+- `E0730` — the deeper hook overlaps the hole's top by less than a line width (worst case);
+- `E0743` — `LOCKED HOLD TOO WEAK`: the arms (compression + the hooks' inboard bending,
+  propped by the tongue only as far as the worst-case gap closes), the hooks (interlayer
+  shear, bending), the tongue's bar over the hole and side bars, or the bearing break below
+  `1.25 × hold` — one hook bearing, 70 % of the tabulated strength, `K_t` included;
+- `E0733` — the hooks reach the hole's sides within the fit play, or their tips meet inside it;
+- `E0744` — the ceilings stop the tongue before the hooks can click in, or an upward push to
+  the ceilings brings the hole's edge onto the hooks' lead-ins;
+- `W0721` — the printability claim (lead-ins 60°, ceilings 45° from the bed, no flat overhang)
+  needs the seat printed `+z` up and the tongue lying flat; another orientation is
+  INDETERMINATE;
+- `W0725` — the fit play (above); `E0739` — the plate not cut with `j.slot`, or material in the
+  arms' flex room / the moving body above the mounting face;
+- `E0813` — `joint_tension` on a tongue's feature (it is no chain joint).
 
 ---
 

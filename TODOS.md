@@ -639,3 +639,27 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 **Effort:** XL
 **Priority:** P4
 **Depends on:** W4 FEM; measured test-coupon results
+
+### A positively latched lock collar (twist-lock / print-in-place)
+
+**What:** Give `snap_locked` / `peg_joint` a collar that cannot leave its lock without a deliberate unlatching motion: a twist-lock (a bayonet quarter-turn into a pocket behind the stop ledges), or a collar printed in place on the socket and freed by breakaway tabs.
+
+**Why:** Today's collar is held in its lock by an elastic detent (≥ 1.5 N proven against a brushing part) plus the friction-walk proof under load. That is enough for the conveyor, but it is not a positive latch: a deliberate ≈ 2 N push still unlocks it.
+
+**Context:** W5c review (2026-11-25). A loose collar parked from ABOVE must cross every latch both ways, so this architecture cannot have a rigid up-and-down latch. A twist-lock needs the stop ledges to become a helical pocket, and a proof that the twist cannot back out under the fingers' radial push and friction. Print-in-place needs the joint's export to emit the receiver and its parked collar as one print, plus breakaway tabs and a proof that the tabs break below `max_insert`. Accepted as a documented limitation for B11.
+
+**Effort:** M
+**Priority:** P3
+**Depends on:** W5c (`joint_lock.rs`)
+
+### A parking detent for the lock collar
+
+**What:** Hold a PARKED collar on its flange (a light detent), so it cannot slide up and brace the fingers while the ball snaps in.
+
+**Why:** The parked collar is proven clear of the spreading fingers (0.02 mm worst case), but only gravity keeps it parked. It can slide ≈ 18 mm up to the bumps, so the assembly procedure must keep the link upright.
+
+**Context:** W5c review. A bump that low on a pawl is (L / s)³ ≈ 30× stiffer than the lock bump, so a printable interference is far below the ±0.2 mm tolerance; a press ring on the flange fails the same way against the stiff collar. Candidates: a flexible tab on the flange, or a collar with its own small flexure. Accepted as a documented limitation (procedure: keep the link upright while the collar is parked).
+
+**Effort:** S–M
+**Priority:** P3
+**Depends on:** W5c (`joint_lock.rs`)

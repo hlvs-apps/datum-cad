@@ -140,18 +140,34 @@ pub const LOCK_POSITIONS_MAX: u32 = 24;
 /// What a joint spec carries beyond the elastic builders ([`JointSpec::ext`]). Empty
 /// (`Default`) for every `keyed` / `snap` / `snap_repeated` joint, so their IR dump is
 /// unchanged.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub struct JointExt {
     /// The lock of a `snap_locked` ball joint / a peg.
     pub lock: Option<LockSpec>,
     /// A rigid snap PEG (`peg_joint`): key fins in key slots, no free rotation.
     pub peg: bool,
+    /// W5d: a TONGUE snap (`tongue_joint`): its derived geometry and slot cutter.
+    pub tongue: Option<crate::joint_tongue::TongueSpec>,
+}
+
+impl std::fmt::Debug for JointExt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Exhaustive on purpose; `tongue` is left out when absent, so the IR dump of every
+        // W5c joint reads as before.
+        let JointExt { lock, peg, tongue } = self;
+        let mut d = f.debug_struct("JointExt");
+        d.field("lock", lock).field("peg", peg);
+        if tongue.is_some() {
+            d.field("tongue", tongue);
+        }
+        d.finish()
+    }
 }
 
 impl JointExt {
     /// Whether nothing is carried (an elastic joint).
     pub fn is_empty(&self) -> bool {
-        self.lock.is_none() && !self.peg
+        self.lock.is_none() && !self.peg && self.tongue.is_none()
     }
 }
 
@@ -329,7 +345,7 @@ impl StrengthProps {
 
 /// The stiffest FDM filament's Young's modulus (the insertion / engagement UPPER bounds
 /// of an unnamed material).
-fn stiffest_filament_e() -> f64 {
+pub(crate) fn stiffest_filament_e() -> f64 {
     crate::material::MATERIALS
         .iter()
         .filter(|m| m.fdm_filament())

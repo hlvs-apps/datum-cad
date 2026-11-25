@@ -25,7 +25,7 @@ pub fn chain_joint() -> Joint {
 
 /// The joint's operating tilt (an INPUT: ≥ `tilt_needed(j)` + 2°, checked by `datum check` in
 /// machine/main.datum; the neck thins as it grows).
-pub fn chain_tilt() -> Angle { return 22deg; }
+pub fn chain_tilt() -> Angle { return 26.5deg; }
 
 /// The joint's required hold (an INPUT: ≥ 2 × the whole chain's weight, decision Q3). datum has
 /// no volume query in source, so it is re-derived by measuring the parts (CONTRACT.md §3.9

@@ -1478,7 +1478,7 @@ Reserved callee names, parsed as ordinary calls; **positional args only**; all r
 | `connect(a, b [, center_distance])` | 2 or 3 | `Face`, `Face`, optional `Length` | joins two **provided** interfaces; 3rd arg overrides the nominal gear-mesh center distance |
 | `bolt(a, b, fastener)` | 3 | `Face`, `Face`, `StandardPart` | joins two **provided** interfaces through a purchased fastener |
 | `bayonet(a, b, angle)` | 3 | `Face`, `Face`, `Angle` | joins two **provided** interfaces with a coaxial seat LOCKED by a twist of `angle`; `angle` must be in `(0, 2π]` (else `E0354`) |
-| `joint(receiver, mover)` | 2 | `Solid`, `Solid` (the PLACED features of one `ball_joint` / `hinge_joint`) | a RETAINED JOINT (§9.3): a ball held in its socket / a pin in its barrel, free to move inside its operating range and PROVEN unable to come apart (`E0723` for bad operands) |
+| `joint(receiver, mover)` | 2 | `Solid`, `Solid` (the PLACED features of one `ball_joint` / `hinge_joint` / `tongue_joint`; a locked joint's collar as a third) | a RETAINED JOINT (§9.3): a ball held in its socket / a pin in its barrel, free to move inside its operating range and PROVEN unable to come apart (`E0723` for bad operands) |
 | `ride(track, path, links, phase [, tensioner])` | 4–5 | `Solid`, `Path` (a `closed_point_path`), `[Solid]`, `Length`, optional `Tensioner` | a CLOSED CHAIN of `links` riding the track path, its loop closed by the tensioner (§9.4) — the links' poses are SOLVED, never stated |
 | `glue(a, b)` | 2 | `Face`, `Face` (both **located**) | an ADHESIVE BOND: the mating faces coincide and are bonded — removes all 6 DOF; adhesive is a BOM consumable |
 | `nest(pocket, part)` | 2 | `Face`, `Face` (both **located**) | a FORM-FIT NEST: the part sits in its pocket, located in-plane and in tilt, NOT fastened — its lift-out and spin must be PROVEN retained by geometry (else `E0366`) |
@@ -1890,6 +1890,63 @@ orientation; the table prints a `lock` row and the locked hold):
 | free (peg) | the key fins clear their slots (all rotations held within the fit play, `W0725`) | `E0733` |
 | kernel | the collar is intact in its part (`E0736`) and its part one piece (`E0740`); its travel path — the ring it slides in, flange to top — holds no other material of either jointed part (`E0742`); the free motion is checked with the collar in place, over every reachable pose (a ball up to its neck's stop at the rim, a peg over its fit play) | `E0742` / `E0734` |
 | assembly | the collar withdraws only down to its parked position through its certified detent, and while it is locked neither jointed part can be withdrawn: the order is the socket, the ball, then the lock. In a ride's OPEN-chain assembly (§9.4) every collar is parked when its link joins the chain and locked right after its own joint's snap, before the next link (the chain is handled locked); the closing joint's collar stays parked through the lay-in and the closing snap (its `E0767` room sweep) and locks last, after it — each lock a checked step (the collar's slide through its detent) | `E0737` / `E0742` |
+
+#### Tongue snaps — `tongue_joint` (W5d)
+
+A compact, RIGID attachment of a flat-printed part (a paddle) to a plate (a chain link) that
+no elastic snap or peg fits: a flat TONGUE pushed up through a slot into a SEAT, LOCKED by its
+own geometry — there is no lock part.
+
+| Builder | Signature | Returns |
+|---|---|---|
+| `tongue_joint(t, plate, snap_locked [, material [, hold [, max_insert]]])` | `(Length, Length, style[, Material[, Force[, Force]]])` | `Joint` with `j.tongue`, `j.seat`, `j.slot` |
+
+The features are modelled in their natural frame: origin on the MOUNTING face (the underside
+of the receiving plate), `+z` up into the seat, `x` the tongue's thickness `t`, `y` its width;
+`plate` is the receiving plate's thickness.
+
+- **The tongue** (`j.tongue`, the moving part's feature): a plate `t` × `width` from the
+  mounting face up, with one through-hole (along `x`) near its top. Attach the moving part's
+  body below the mounting face (`j.mover_top` = 0) and inside the slot's footprint where it
+  meets it (a body wider than the slot stays clear of the plate's underside — `E0734`
+  otherwise). Print it lying flat (`x` its build direction).
+- **The seat** (`j.seat`, the receiving part's): a base block `plate` thick with a close-fitting
+  slot; two ARMS at ±x standing on it, each with an inward HOOK at its top (a 30° lead-in below,
+  a flat top flush with the arm's); two POSTS at ±y whose C-grooves guide the tongue's edges
+  and whose 45° CEILINGS stop it from above. Print it `+z` up. Its envelope: `|x| ≤
+  j.receiver_length / 2` (plus the arms' outward flex room while the tongue passes — keep it
+  free), `|y| ≤ j.receiver_width / 2`, `0 ≤ z ≤ j.receiver_bottom`.
+- **The slot** (`j.slot`): the passage through the receiving plate — cut it FIRST, then fuse
+  the seat: `let link = fuse(cut(plate, j.slot), j.seat);` (a plate left in the passage is
+  `E0739`).
+- **Joining**: `joint(seat, tongue)` (two operands) records a `Peg` connector — every DOF
+  removed. Assembly: push the tongue straight up until both hooks click into its hole.
+- **Why it is locked**: a pull presses the hole's top on the hooks' flat tops — the arms carry
+  it in compression and the hooks' inboard load bends them INTO the hole (against the tongue),
+  never outward; nothing the joint carries opens an arm, so it is retained by STRENGTH. Pushed
+  up it stops on the ceilings; sideways and in every rotation in the grooves — its FIT PLAY,
+  reported as `W0725` and covered by every proof.
+- **Sizing** (from the design-level `process fdm`): the hooks from the retention margin and the
+  fits, the arms' width / thickness / length from the locked strength (`1.25 × hold` on ONE
+  hook — the tongue may sit against one arm — at the 70 % design allowable with `K_t`, the arms
+  propped by the tongue only as far as the worst-case gap closes) and the insertion strain and
+  push (≤ 0.8 × the permissible strain across the seat's layers, ≤ 0.8 × `max_insert`), the
+  tongue's bars and the posts; of all that pass, the most compact seat (the smallest circle
+  round its footprint). A 5 mm PLA tongue on a 5 mm plate sizes for `hold` 26 N at `max_insert`
+  50 N with a seat `|x| ≤ 4.95` (6.3 with the arms' flex room), `|y| ≤ 5.95`, 29.1 mm tall:
+  insertion ≤ 27.9 N, locked ≥ 32.6 N, play 2° tilt / ±6° twist / 1.05 mm axial. Infeasible:
+  `E0722`; a style other than `snap_locked`: `E0721`.
+
+**Tongue proofs** (worst case, each part's resolved tolerance, material and print
+orientation):
+
+| proof | what is shown | code |
+|---|---|---|
+| assembleable | the arms' strain (across the seat's layers) and the snap push | `E0728` / `E0729` |
+| retained (locked) | the deeper hook overlaps the hole's top by a line width; the locked pull-out by strength ≥ 1.25 × `hold`, one hook bearing, 70 % of the tabulated strength with `K_t`: the arms (compression + bending, propped), the hooks (interlayer shear, bending), the tongue's bar over the hole and its side bars, the bearing | `E0730` / `E0743` |
+| free | rigid within its fit play (the slot and the grooves; the axial play to the ceilings); the hooks clear the hole's sides and each other over it | `E0733` |
+| lock | locked by its own geometry; the hooks click in with room under the ceilings, which stop an upward push before the hole's edge reaches the hooks' lead-ins; printable (seat `+z` up, tongue flat — else INDETERMINATE `W0721`) | `E0744` |
+| kernel | the features intact, nothing in the passage / the arms' flex room / above the mounting face (`E0739`), both attached, extraction blocked, the bodies free over the fit play; the order: the receiving part, then the tongue's | `E0736`–`E0741` / `E0734` / `E0737` |
 
 ---
 

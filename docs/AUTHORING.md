@@ -482,7 +482,7 @@ A `StandardPart` exposes named nominal dimensions via field access, each a `Leng
 | `connect(a: Face, b: Face [, cd: Length])` | join two interfaces (opt. centre dist) | `connect(mesh(g1), mesh(g2));` or `connect(mesh(g1), mesh(g2), 48.0mm);` |
 | `bolt(a: Face, b: Face, fastener: StandardPart)` | join two interfaces through a fastener | `bolt(plate_a.inner, plate_b.inner, screw);` |
 | `bayonet(a: Face, b: Face, angle: Angle)` | join two interfaces with a coaxial seat LOCKED by a twist | `bayonet(sock.inner, pin.seat, 30deg);` |
-| `joint(receiver: Solid, mover: Solid [, lock: Solid])` | a RETAINED joint between the PLACED features of one `ball_joint` / `hinge_joint` / `peg_joint` (idiom 6.11); the third operand is a locked joint's placed collar | `joint(sock, ball);` / `joint(sock, ball, lock);` |
+| `joint(receiver: Solid, mover: Solid [, lock: Solid])` | a RETAINED joint between the PLACED features of one `ball_joint` / `hinge_joint` / `peg_joint` / `tongue_joint` (idiom 6.11); the third operand is a locked joint's placed collar | `joint(sock, ball);` / `joint(sock, ball, lock);` |
 | `ride(track: Solid, path: Path, links: [Solid], phase: Length [, t: Tensioner])` | a CLOSED chain of jointed links riding a closed track path, the loop closed by a `tensioner(points, (x, y, z), lo, hi [, idler])` (idiom 6.12) | `ride(track, path, [a0, b1, a2, b3], 0mm, slide);` |
 
 Notes:
@@ -1071,6 +1071,24 @@ flange to collar top) free of other material (`E0742`), and attach the moving bo
 `j.mover_top` — the builder sizes it to clear the collar up to the neck's tilt stop (a peg: its
 play). Print the socket with the joint axis up and the collar on its end (the lock's
 printability is claimed for that orientation); the collar works either way up.
+
+Where no peg fits (a thin paddle under a narrow plate), use a TONGUE snap — rigid, locked by its
+own geometry, no lock part. Cut its slot from the plate first, then fuse the seat; the tongue
+goes on the paddle (printed lying flat), the paddle's body below the mounting face:
+
+```datum
+    let j = tongue_joint(5mm, 5mm, snap_locked, pla, 26N, 50N);   // tongue t, plate thickness
+    let seat = move(j.seat, x0, 0mm, z_under);                      // z_under: the plate's underside
+    let link = fuse(cut(plate, move(j.slot, x0, 0mm, z_under)), seat);
+    let t = move(j.tongue, x0, 0mm, z_under);
+    let paddle = fuse(stem_and_pusher, t);
+    paddle.print_up = (1, 0, 0);                                    // lying flat
+    joint(seat, t);
+```
+
+Keep the seat's envelope free (`|x| ≤ j.receiver_length / 2` plus the arms' flex, `|y| ≤
+j.receiver_width / 2`, up to `j.receiver_bottom` above the underside); `W0725` states its few
+degrees of play.
 
 ### 6.12 A chain that runs round a track — `ride` + `tensioner`
 
