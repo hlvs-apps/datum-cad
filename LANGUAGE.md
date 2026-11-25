@@ -1835,11 +1835,16 @@ fingers: the ball is retained by the hooks' STRENGTH, not their stiffness.
   by the margin with the fingers pushed out to the collar's worst-case gap), every third
   finger position a DETENT PAWL (no hook — it never touches the ball; bonded to the seat
   below and free above, the seat notched behind it) carrying a detent bump (30° lead-in
-  under, 45° top) and a STOP LEDGE (a flat underside of about two line widths — rigid from
-  below — and a 30° lead-in on top), and a base FLANGE as wide as the collar.
+  under, a 40° hold face on top) and a STOP LEDGE (a flat bearing underside at most 1.5 line
+  widths wide on a 45° support — self-supporting, rigid from below — and a 30° lead-in on
+  top), and a base FLANGE as wide as the collar. The hook fingers' outer tops rise above the
+  hook edge (the collar's reaction there balances the hook's eccentric pull), and their roots
+  and the slit ends are rounded (radius `min(slit / 2, print_in_place_clearance)`).
 - **The lock** (`j.lock`) is its OWN part (give it a material): a ring — printed flat, no
   overhang, its hoop in the layer plane — whose bore fits over the finger tips with the
-  running clearance, with a pocket over each pawl. It is CAPTIVE once parked: before the ball
+  running clearance, with a pocket over each pawl. It is SYMMETRIC about its mid-height (the
+  same wall and pockets above and below its band), so it works either way up. It is CAPTIVE
+  once parked: before the ball
   it is pushed down over the finger tips (only the pawls flex) onto the flange; it can then
   neither come back up (the flat ledges) nor fall off (the flange). After the snap it is slid
   up `travel` until its bottom band clicks over the detent bumps and stops at the ledges.
@@ -1847,21 +1852,29 @@ fingers: the ball is retained by the hooks' STRENGTH, not their stiffness.
   the fingers' push makes no force along the axis.
 - **A peg** is the same locked socket with three special positions left EMPTY as key slots
   and three radial KEY FINS on the peg (at 120°): every rotation is held, so `joint(sock,
-  peg, lock)` removes all six DOF (a rigid, retained snap — for paddles on chain links). It
-  has no operating range.
+  peg, lock)` removes all six DOF (a rigid, retained snap — for paddles on chain links). The
+  fins slide in their slots with a close fit (0.05 mm per side over the tolerance), so the
+  peg is held within its FIT PLAY — a few degrees of tilt and twist at worst case, reported
+  as `W0725`; that play is its operating set (the free motion, the collar's and the moving
+  body's clearances are all checked over it).
 - **Joining**: `joint(sock, ball, lock)` (the collar is the THIRD operand, placed with the
   same `move`/`rotate`s as the socket: `move(j.lock, …)` is the LOCKED position). It records
   the joint connector plus a `Lock` connector that locates the collar on the socket. Joined
   with only two operands, the joint is UNLOCKED — the elastic snap — and `W0724` says so (its
   retention then needs the elastic pull-out ≥ `hold`).
-- **Sizing** (from the design-level `process fdm`): the hook fingers' thickness from the
-  LOCKED strength (≥ 1.25 × `hold`), their length from the insertion strain and force (≤ 0.8 ×
-  the permissible strain, ≤ 0.8 × `max_insert`; only the hook fingers bear), the pawls from
-  the detent (hold ≥ 1.25 × the 0.8 N incidental load), the collar wall from its hoop, the
-  parked position low enough that the spreading fingers clear it. A Ø14 mm PLA ball sizes for
-  `hold` 23.8 N at `max_insert` 50 N with a 20.6 mm deep, 24.4 mm wide socket (insertion ≤
-  36.2 N per snap, locked pull-out ≥ 38.5 N proven, elastic ≥ 0.23 N). Infeasible: `E0722`.
-  `snap_locked` on a hinge, or a peg without it, is `E0721`.
+- **Sizing** (from the design-level `process fdm`): the hook fingers' thickness and length
+  together — the shortest finger whose insertion strain and force pass (≤ 0.8 × the
+  permissible strain, ≤ 0.8 × `max_insert`; only the hook fingers bear) and whose LOCKED
+  strength proves 1.25 × `hold` (at the 70 % design allowable, `K_t`, the worse of a fixed
+  and a propped finger) — the pawls from the detent (hold ≥ 1.25 × the 1.5 N incidental
+  load), the collar wall from its hoop, the parked position low enough that the spreading
+  fingers clear it, and `j.mover_top` so that the moving body clears the collar up to the
+  neck's physical tilt stop at the socket rim (a peg: over its fit play). A Ø14 mm PLA ball
+  sizes for `hold` 23.8 N at `max_insert` 50 N with a 28.67 mm deep, 25.56 mm wide socket
+  (insertion ≤ 38.0 N per snap, locked pull-out ≥ 29.8 N proven ≥ 1.25 × 23.8 N, elastic ≥
+  0.42 N, detent ≥ 1.87 N). Infeasible: `E0722` (also a process whose tolerance makes the stop
+  ledges' flat wider than 1.5 line widths). `snap_locked` on a hinge, or a peg without it, is
+  `E0721`.
 
 **Locked proofs** (worst case, each part's resolved tolerance, material and print
 orientation; the table prints a `lock` row and the locked hold):
@@ -1869,10 +1882,10 @@ orientation; the table prints a `lock` row and the locked hold):
 | proof | what is shown | code |
 |---|---|---|
 | assembleable | the hook fingers' elastic snap, as `snap` (strain, insertion force) | `E0728` / `E0729` |
-| retained (locked) | the ball overhangs the opening with the fingers out to the collar (gap + tolerances + the collar's hoop growth) by the margin; the LOCKED pull-out by strength ≥ `hold`: the finger roots (tension + bending across layers, the hook edge's eccentricity and the collar's reaction), the hook ledges (interlayer shear), the collar's hoop, the neck — the pull shared by at least half the hook fingers | `E0730` / `E0743` |
-| lock | the parked collar clears the spreading fingers while the ball snaps in; the collar's band fits between the bumps and the ledges (it reaches its locked position); the detent holds ≥ 0.8 N; locking needs ≤ 0.5 × `max_insert`, parking ≤ `max_insert`; the pawls' strain ≤ the permissible snap strain and their flexed faces clear the ball and the seat; the ledges and the flange overlap the band by a line width (rigid stop, captive); the bore covers the finger tops at every rattle position (no axial unlock force); the collar clears the neck up to its tilt stop | `E0744` |
-| free (peg) | the key fins clear their slots (rigid: all rotations held) | `E0733` |
-| kernel | the collar is intact in its part (`E0736`) and its part one piece (`E0740`); its travel path — the ring it slides in, flange to top — holds no other material of either jointed part (`E0742`); the free motion is checked with the collar in place | `E0742` |
+| retained (locked) | the ball overhangs the opening with the fingers out to the collar (gap + tolerances + the collar's hoop growth) by the margin; the LOCKED pull-out by strength ≥ 1.25 × `hold`, every mode at 70 % of the tabulated strength: the finger roots (tension + bending across layers; the worse of a finger fixed at the collar and one propped by it, `K_t` at the rounded root and the hook's transition), the hook ledges (interlayer shear), the collar's hoop, the neck — the pull shared by at least half the hook fingers | `E0730` / `E0743` |
+| lock | the parked collar clears the spreading fingers while the ball snaps in; the collar's band fits between the bumps and the ledges (it reaches its locked position); the detent holds ≥ 1.5 N; locking needs ≤ 0.6 × `max_insert`, parking ≤ `max_insert`; the pawls' strain ≤ the permissible snap strain and their flexed faces clear the ball and the seat; the ledges and the flange overlap the band by a line width (rigid stop, captive); the bore covers the finger tops at every rattle position (no axial unlock force); the moving part's body (and a peg's key fins) clears the collar at every reachable tilt (up to the neck's stop; a peg: its fit play); no friction walk (the detent's hold face is not self-locking, so no load cycle ratchets the collar down, and the finger tips' axial travel under load — stretch + tilt swing — stays below the bump ramp's height); printable (the stop ledges' flat ≤ 1.5 line widths; claimed for a socket printed joint-axis up and a collar on its end, else INDETERMINATE `W0721`); the collar clears the neck up to its tilt stop | `E0744` |
+| free (peg) | the key fins clear their slots (all rotations held within the fit play, `W0725`) | `E0733` |
+| kernel | the collar is intact in its part (`E0736`) and its part one piece (`E0740`); its travel path — the ring it slides in, flange to top — holds no other material of either jointed part (`E0742`); the free motion is checked with the collar in place, over every reachable pose (a ball up to its neck's stop at the rim, a peg over its fit play) | `E0742` / `E0734` |
 | assembly | the collar withdraws only down to its parked position through its certified detent, and while it is locked neither jointed part can be withdrawn: the order is the socket, the ball, then the lock. In a ride's OPEN-chain assembly (§9.4) every collar is parked when its link joins the chain and locked right after its own joint's snap, before the next link (the chain is handled locked); the closing joint's collar stays parked through the lay-in and the closing snap (its `E0767` room sweep) and locks last, after it — each lock a checked step (the collar's slide through its detent) | `E0737` / `E0742` |
 
 ---

@@ -1065,8 +1065,12 @@ placed like the socket and joined as `joint`'s third operand:
 ```
 
 A paddle that must not swing is a rigid snap peg: `peg_joint(d, snap_locked, pla, hold)` with
-`j.peg` / `j.socket` / `j.lock` (three key fins at 120° hold every rotation). Keep the ring round
-the socket (to `j.receiver_width / 2`, flange to collar top) free of other material (`E0742`).
+`j.peg` / `j.socket` / `j.lock` (three key fins at 120° hold every rotation within a few degrees
+of fit play, which `W0725` states). Keep the ring round the socket (to `j.receiver_width / 2`,
+flange to collar top) free of other material (`E0742`), and attach the moving body at or above
+`j.mover_top` — the builder sizes it to clear the collar up to the neck's tilt stop (a peg: its
+play). Print the socket with the joint axis up and the collar on its end (the lock's
+printability is claimed for that orientation); the collar works either way up.
 
 ### 6.12 A chain that runs round a track — `ride` + `tensioner`
 

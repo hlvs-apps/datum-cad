@@ -1129,11 +1129,14 @@ Both the moving and the receiving feature of one builder are built into parts wi
 
 #### W0721 — a joint proof is indeterminate (warning; exit 3 before a write)
 A proof could not be decided: a material with no tabulated permissible snap strain (a
-metal), the Lipschitz certifier's budget, or (kernel) no OCCT / `DATUM_JOINT_KERNEL=off` /
-an unmeasurable geometry / a free motion that cannot be certified within its pose budget.
+metal), the Lipschitz certifier's budget, a locked socket / collar printed in an orientation
+its lock's printability claim does not cover (`E0744`'s note), or (kernel) no OCCT /
+`DATUM_JOINT_KERNEL=off` / an unmeasurable geometry / a free motion that cannot be certified
+within its pose budget.
 `build -o` / `export` / `assembly -o` then write nothing and exit `3` unless
 `--allow-indeterminate`.
-**Fix:** the remedy named in the message (a filament material, a slightly smaller range).
+**Fix:** the remedy named in the message (a filament material, a slightly smaller range, the
+locked socket printed with its joint axis up).
 
 ### Locked snaps and pegs (W5c) — `snap_locked`, `peg_joint`
 
@@ -1167,10 +1170,14 @@ the structure at the closing station) is `E0742` too, naming the link.
 #### E0743 — a locked joint holds too weakly by strength (check)
 With the collar locked the ball is retained by the hooks' STRENGTH; the proven lower bound
 — the smallest of the finger roots (tension + bending, across layers when the joint axis is
-the receiver's build direction, the pull shared by half the hook fingers), the hook ledges'
-interlayer shear, the collar's hoop and the neck — is below the required `hold`. The message
-names the first mode to break, e.g. `` LOCKED HOLD TOO WEAK: the finger roots (bending +
-tension) break at 19.2N (proven lower bound, by strength), less than the required 23.8N ``.
+the receiver's build direction, the pull shared by half the hook fingers; the worse of a
+finger fixed at the collar and one PROPPED by it, with the stress-concentration factor `K_t`
+of the rounded root and of the hook's transition), the hook ledges' interlayer shear, the
+collar's hoop and the neck, each at the design allowable (70 % of the tabulated mean
+strength) — is below 1.25 × the required `hold` (the safety factor is applied at the proof,
+not only at sizing). The message names the first mode to break, e.g. `` LOCKED HOLD TOO
+WEAK: the finger roots (bending + tension) break at 19.2N (proven lower bound, by strength at
+70% of the tabulated strength, K_t included), less than 1.25 × the required 23.8N ``.
 Typically the socket's part is printed in a weaker material than the joint was sized for.
 **Fix:** a stronger material, a larger joint, a lower `hold`, or print the socket with its
 joint axis in the layer plane.
@@ -1180,11 +1187,21 @@ One of the lock's own proofs fails (worst case, the parts' resolved tolerances):
 collar touches the spreading hook fingers while the ball snaps in; the collar's band does not
 fit between the pawls' detent bumps and stop ledges (it cannot reach its locked position);
 the bumps / ledges overlap the band by less than a line width; the detent holds less than the
-0.8 N incidental load; the pawls bend beyond the permissible snap strain; locking needs more
-than half of `max_insert` (or parking more than `max_insert`); a flexed pawl reaches the ball
-or the seat; the bore no longer covers the finger tops at every rattle position (the fingers'
-push could then slide the collar off); or the neck reaches the collar before the socket rim
-stops it. The message names which.
+1.5 N incidental load (a part brushing past the collar); the pawls bend beyond the permissible
+snap strain; locking needs more than 0.6 × `max_insert` (or parking more than `max_insert`); a
+flexed pawl reaches the ball or the seat; the bore no longer covers the finger tops at every
+rattle position (the fingers' push could then slide the collar off); the moving part's BODY
+reaches the collar at a reachable tilt (up to the neck's physical stop at the socket rim — a
+peg: over its fit play), where it would load the collar toward unlocking; a peg's key fins
+reach the collar's bore over its fit play (they would press it and drag it down); friction could WALK
+the collar out of its lock (the finger tips' axial travel under load — their stretch at the
+locked capacity plus their top corners' swing — is not below the height of the detent bump's
+ramp: the hold face is not self-locking, so no load cycle ratchets the collar down, but one
+cycle's excursion must stay inside the ramp); the stop ledges' flat bearing band is wider than 1.5 line widths (an
+unsupported flat that would sag into a ramp); or the neck reaches the collar before the socket
+rim stops it. The message names which. A socket not printed with its joint axis as its
+`print_up`, or a collar not printed on its end, makes the line INDETERMINATE (`W0721`): the
+printability claim covers those orientations only.
 **Fix:** as the message says — usually the parts are printed less accurately than the joint
 was sized for (lower their tolerances, or size the joint with the same settings), or a softer /
 stiffer socket material.
@@ -1195,6 +1212,16 @@ only the elastic snap — its retention is the elastic pull-out (which must then
 `E0732` otherwise), not the locked hold. The proof table says `UNLOCKED`.
 **Fix:** place the collar (`let lock = move(j.lock, …);`, the same placement as the socket,
 with a material) and pass it as the third operand: `joint(sock, ball, lock);`.
+
+#### W0725 — a peg is held within its fit play (warning)
+A `peg_joint` removes all six DOF, but its key fins sit in their slots with a close sliding
+fit, not a clamp: at worst-case tolerances the peg can tilt and twist by a few degrees (the
+message gives both, e.g. `` up to 4.1° of tilt and ±3.3° of twist ``). That play is the
+peg's operating set — the free motion, the collar's clearance and the moving body's
+clearance are all checked over it — so nothing collides; the warning says a paddle on the peg
+can rock by that much.
+**Fix:** nothing to fix when that rocking is acceptable; for less, print the socket and the peg
+more accurately (a smaller tolerance tightens the fins), or use a fused joint.
 
 ---
 
