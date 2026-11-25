@@ -42,8 +42,8 @@
 
 use crate::ir::{Design, ShapeId};
 use crate::joint::{
-    num, pct, shell, size_tolerance, AnalyticProof, JointBuildError, JointDims, JointRange,
-    JointSpec, ProofLine, MU_MAX,
+    arc_mid, clean_outline, num, pct, shell, size_tolerance, AnalyticProof, JointBuildError,
+    JointDims, JointRange, JointSpec, OPt, ProofLine, MU_MAX,
 };
 use crate::joint_lock::{
     stress_concentration, StrengthProps, LOCK_ALLOWABLE, LOCK_STRENGTH_SF, PEG_FIT_MM,
@@ -721,24 +721,22 @@ pub fn build_tongue(
     ];
     let plate = ir.extrude_x(&outline, -td.t / 2.0, td.t / 2.0);
     let hw2 = td.hole_w / 2.0;
-    let mut hole_pts = vec![(-hw2, z(td.hole_lo)), (hw2, z(td.hole_lo))];
-    let steps = 4usize;
-    // The two top corners rounded (quarter circles of `hole_r`).
-    for (cx, from, to) in [
-        (hw2 - td.hole_r, 0.0_f64, std::f64::consts::FRAC_PI_2),
-        (
-            -hw2 + td.hole_r,
-            std::f64::consts::FRAC_PI_2,
-            std::f64::consts::PI,
-        ),
-    ] {
-        let cu = td.hole_hi - td.hole_r;
-        for k in 0..=steps {
-            let a = from + (to - from) * k as f64 / steps as f64;
-            hole_pts.push((cx + td.hole_r * a.cos(), z(cu + td.hole_r * a.sin())));
-        }
-    }
-    let hole = ir.extrude_x(&hole_pts, -td.t / 2.0 - 1.0, td.t / 2.0 + 1.0);
+    // The two top corners rounded: EXACT quarter circles of `hole_r` (true cylinders once
+    // extruded), centred `hole_r` in from the sides and below the top.
+    let hr = td.hole_r.max(0.0);
+    let cu = td.hole_hi - hr;
+    let corner = |c: (f64, f64), p: (f64, f64), q: (f64, f64)| {
+        let (c, p, q) = ((c.0, z(c.1)), (p.0, z(p.1)), (q.0, z(q.1)));
+        [(p, (hr > 0.0).then(|| arc_mid(c, p, q))), (q, None)]
+    };
+    let mut hole_pts: Vec<OPt> = vec![((-hw2, z(td.hole_lo)), None), ((hw2, z(td.hole_lo)), None)];
+    hole_pts.extend(corner((hw2 - hr, cu), (hw2, cu), (hw2 - hr, td.hole_hi)));
+    hole_pts.extend(corner((-hw2 + hr, cu), (-hw2 + hr, td.hole_hi), (-hw2, cu)));
+    let hole = ir.extrude_x_outline(
+        &clean_outline(&hole_pts),
+        -td.t / 2.0 - 1.0,
+        td.t / 2.0 + 1.0,
+    );
     let tongue = ir.cut(plate, hole);
     // --- the seat: the base block with its slot.
     let base = ir.boxed(
@@ -754,17 +752,19 @@ pub fn build_tongue(
     let (xi, xo) = (td.arm_in(), td.arm_out());
     let top_u = td.hook_top();
     let land = (td.hook_h - td.lead_h()).max(0.0);
-    let mut arm_pts = vec![(xi, td.plate - eps)];
-    let r = td.root_r;
-    arm_pts.push((xo + r, td.plate - eps));
-    arm_pts.push((xo + r, td.plate));
-    for k in 1..steps {
-        let a = std::f64::consts::FRAC_PI_2 * k as f64 / steps as f64;
-        arm_pts.push((xo + r - r * a.sin(), td.plate + r - r * a.cos()));
-    }
-    arm_pts.push((xo, td.plate + r));
-    arm_pts.push((xo, top_u));
-    arm_pts.push((xi, top_u));
+    // The outer root: an EXACT quarter circle of `root_r` (a true cylinder once extruded)
+    // from the plate's top round to the arm's outer face, centred `(xo + r, plate + r)`.
+    let r = td.root_r.max(0.0);
+    let (r0, r1) = ((xo + r, td.plate), (xo, td.plate + r));
+    let root_arc = (r > 0.0).then(|| arc_mid((xo + r, td.plate + r), r0, r1));
+    let arm_pts: Vec<OPt> = vec![
+        ((xi, td.plate - eps), None),
+        ((xo + r, td.plate - eps), None),
+        (r0, root_arc),
+        (r1, None),
+        ((xo, top_u), None),
+        ((xi, top_u), None),
+    ];
     // The hook (narrower, centred): its flat top flush with the arm's, a vertical land at
     // the tip, the lead-in back to the arm's face; it overlaps the arm a little (one solid).
     let mut hook_pts = vec![(xi + eps, top_u), (xi - td.hook, top_u)];
@@ -775,8 +775,12 @@ pub fn build_tongue(
     hook_pts.push((xi + eps, top_u - td.hook_h));
     // (x, u) → the profile's (y, z) of `extrude_x` after a quarter turn about z: x_joint =
     // −y_profile (see below), so the profile carries (−x, z(u)).
-    let prof: Vec<(f64, f64)> = arm_pts.iter().map(|&(x, u)| (-x, z(u))).collect();
-    let body = ir.extrude_x(&prof, -td.arm_w / 2.0, td.arm_w / 2.0);
+    let flip = |(x, u): (f64, f64)| (-x, z(u));
+    let prof: Vec<OPt> = arm_pts
+        .iter()
+        .map(|&(p, through)| (flip(p), through.map(flip)))
+        .collect();
+    let body = ir.extrude_x_outline(&clean_outline(&prof), -td.arm_w / 2.0, td.arm_w / 2.0);
     let hprof: Vec<(f64, f64)> = hook_pts.iter().map(|&(x, u)| (-x, z(u))).collect();
     let hook = ir.extrude_x(&hprof, -td.hook_w / 2.0, td.hook_w / 2.0);
     let arm = ir.fuse(&[body, hook]);

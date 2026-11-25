@@ -166,6 +166,8 @@ mod ffi {
         fn fillet(self: Pin<&mut OcctCtx>, h: usize, radius: f64) -> Result<usize>;
         fn chamfer(self: Pin<&mut OcctCtx>, h: usize, distance: f64) -> Result<usize>;
         fn profile(self: Pin<&mut OcctCtx>, pts: &[f64]) -> Result<usize>;
+        fn profile_outline(self: Pin<&mut OcctCtx>, pts: &[f64]) -> Result<usize>;
+        fn face_surface_types(self: Pin<&mut OcctCtx>, h: usize, out: &mut Vec<u8>) -> Result<()>;
         fn offset_profile(self: Pin<&mut OcctCtx>, h: usize, distance: f64) -> Result<usize>;
         fn fillet_profile(
             self: Pin<&mut OcctCtx>,
@@ -500,6 +502,53 @@ impl OcctBackend {
     pub fn edges_in_region(&mut self, h: Handle, region: Handle) -> GeometryResult<usize> {
         self.ctx.pin_mut().edges_in_region(h.0, region.0).map_err(err)
     }
+
+    /// The surface type of every face of `h`, in its canonical face map order (the
+    /// [`datum_core::geom::RegionFace::index`] of [`GeometryBackend::faces_in_region`]) — a
+    /// measurement for tests and diagnostics (an EXACT fillet is one toroidal / cylindrical
+    /// face, a polygon-approximated one many conical / planar facets).
+    pub fn face_surface_types(&mut self, h: Handle) -> GeometryResult<Vec<SurfaceType>> {
+        let mut raw = Vec::new();
+        self.ctx
+            .pin_mut()
+            .face_surface_types(h.0, &mut raw)
+            .map_err(err)?;
+        Ok(raw.into_iter().map(SurfaceType::from_geomabs).collect())
+    }
+}
+
+/// The kind of a face's underlying surface (OCCT `GeomAbs_SurfaceType`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SurfaceType {
+    Plane,
+    Cylinder,
+    Cone,
+    Sphere,
+    Torus,
+    Bezier,
+    BSpline,
+    Revolution,
+    Extrusion,
+    Offset,
+    Other,
+}
+
+impl SurfaceType {
+    fn from_geomabs(v: u8) -> SurfaceType {
+        match v {
+            0 => SurfaceType::Plane,
+            1 => SurfaceType::Cylinder,
+            2 => SurfaceType::Cone,
+            3 => SurfaceType::Sphere,
+            4 => SurfaceType::Torus,
+            5 => SurfaceType::Bezier,
+            6 => SurfaceType::BSpline,
+            7 => SurfaceType::Revolution,
+            8 => SurfaceType::Extrusion,
+            9 => SurfaceType::Offset,
+            _ => SurfaceType::Other,
+        }
+    }
 }
 
 /// A `Path` must be valid UTF-8 to cross the cxx boundary as `&str`.
@@ -666,6 +715,23 @@ impl GeometryBackend for OcctBackend {
             flat.push(*y);
         }
         self.ctx.pin_mut().profile(&flat).map(Handle).map_err(err)
+    }
+
+    fn profile_outline(
+        &mut self,
+        outline: &[datum_core::geom::OutlinePoint],
+    ) -> GeometryResult<Handle> {
+        // Interleaved [x, y, arc, tx, ty] per vertex (arc = 1: the edge to the next vertex
+        // is the exact circular arc through (tx, ty)); the shim builds true circle edges.
+        let mut flat = Vec::with_capacity(outline.len() * 5);
+        for v in outline {
+            let (arc, t) = match v.arc_through {
+                Some(t) => (1.0, t),
+                None => (0.0, (0.0, 0.0)),
+            };
+            flat.extend_from_slice(&[v.at.0, v.at.1, arc, t.0, t.1]);
+        }
+        self.ctx.pin_mut().profile_outline(&flat).map(Handle).map_err(err)
     }
 
     fn offset_profile(&mut self, face: Handle, distance: f64) -> GeometryResult<Handle> {

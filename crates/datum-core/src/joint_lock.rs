@@ -58,9 +58,9 @@
 use crate::discharge::Status;
 use crate::ir::{Design, ShapeId};
 use crate::joint::{
-    deg, num, pct, retention_margin, section_worst, shell, size_tolerance, snap_numbers_with,
-    FingerNumbers, Ir, JointBuildError, JointDims, JointKind, JointRange, JointRequest, JointSpec,
-    ProofLine, MU_MAX, SECANT_FACTOR,
+    arc_mid, clean_outline, deg, num, pct, retention_margin, section_worst, shell, size_tolerance,
+    snap_numbers_with, FingerNumbers, Ir, JointBuildError, JointDims, JointKind, JointRange,
+    JointRequest, JointSpec, OPt, ProofLine, MU_MAX, SECANT_FACTOR,
 };
 use crate::material::Material;
 use crate::process::FdmSettings;
@@ -1351,30 +1351,25 @@ pub fn build_locked(
     }
     let mover = ir.fuse(&mparts);
     // Receiver: the flange + base core + cup, minus the cavity, notched behind each pawl.
-    // The flange's corner with the core is filleted (`base_fillet`: a re-entrant corner the
-    // tension's load path turns through), small enough to stay under the parked collar.
-    // The base disc is `foot` narrower than the collar above its FOOT — a concave fillet of
-    // that radius round its bottom edge, tangent to the plate it is fused to (no re-entrant
-    // corner where the tension's load path turns into the plate); the flange's corner with
-    // the core is filleted too (under the parked collar).
+    // Its rounds are EXACT arcs of its revolved outline ([`base_outline`]): the FOOT (a
+    // concave fillet round the base disc's bottom edge, tangent to the plate it is fused
+    // to — no re-entrant corner where the tension's load path turns into the plate), the
+    // flange's corner with the core (`base_fillet`, under the parked collar) and the cup's
+    // rim (no sharp edge where the ball's bearing patch ends). A revolved arc is a true
+    // torus, so the socket link's FEM meshes smooth fillets, not a polygon's cone bands.
+    let bo = base_outline(dm, ld, r_o, r_cup, eps);
+    let mut body = ir.revolve_outline(&bo.pts, std::f64::consts::TAU);
+    // A round that does not fit its corner of the outline is fused on as a solid of the
+    // same exact radius; a cavity that does not open through the cup's top above the base's
+    // bottom is cut as a sphere (and its rim rounded by a cut).
     let r_flange = ld.r_outer - ld.foot;
-    let base = ir.revolve(&clean(&[
-        (0.0, z_bb),
-        (r_flange, z_bb),
-        (r_flange, ld.z_flange),
-        (r_o, ld.z_flange),
-        (r_o, root),
-        (r_cup, root),
-        (r_cup, ld.cup_z),
-        (0.0, ld.cup_z),
-    ]));
-    let mut base_parts = vec![base];
-    if ld.foot > 0.0 {
+    let mut base_parts = vec![body];
+    if bo.foot_solid {
         base_parts.push(corner_fillet(
             &mut ir, r_flange, z_bb, ld.foot, 1.0, 1.0, eps,
         ));
     }
-    if ld.fillet > 0.0 {
+    if bo.fillet_solid {
         base_parts.push(corner_fillet(
             &mut ir,
             r_o,
@@ -1385,13 +1380,15 @@ pub fn build_locked(
             eps,
         ));
     }
-    let base = ir.fuse(&base_parts);
-    let cavity = ir.sphere(dm.cavity_d);
-    let mut body = ir.cut(base, cavity);
-    // The cup's rim (the cavity meets the cup's top) rounded: no sharp edge where the
-    // ball's bearing patch ends.
-    if let Some(tool) = rim_round_tool(&mut ir, rcav, ld.cup_z, r_cup, ld.rim) {
-        body = ir.cut(body, tool);
+    if base_parts.len() > 1 {
+        body = ir.fuse(&base_parts);
+    }
+    if bo.cavity_cut {
+        let cavity = ir.sphere(dm.cavity_d);
+        body = ir.cut(body, cavity);
+        if let Some(tool) = rim_round_tool(&mut ir, rcav, ld.cup_z, r_cup, ld.rim) {
+            body = ir.cut(body, tool);
+        }
     }
     let mut notches = Vec::new();
     for k in (0..n).filter(|&k| ld.is_pawl(k, peg)) {
@@ -1423,9 +1420,10 @@ pub fn build_locked(
     // Hook fingers: ring segments from the root (embedded in the base) to the hooks, the
     // inner root corner rounded by `root_radius` (a quarter circle into the cup gap; the
     // outer face runs straight on into the base core — no corner there).
-    let rf = ld.root_radius;
-    let mut finger = vec![(r_i - rf, root - eps), (r_o, root - eps)];
-    finger.extend([
+    let rf = ld.root_radius.max(0.0);
+    let mut finger: Vec<OPt> = [
+        (r_i - rf, root - eps),
+        (r_o, root - eps),
         (r_o, ld.z_tip.max(z_top)),
         (r_i, ld.z_tip.max(z_top)),
         (r_i, z_top),
@@ -1433,13 +1431,15 @@ pub fn build_locked(
         (ro_hook, z_top - ch),
         (ro_hook, z_h),
         (r_i, z_u),
-    ]);
-    for i in 0..=FILLET_STEPS {
-        // From (r_i, root + rf) round to (r_i − rf, root), centre (r_i − rf, root + rf).
-        let th = -std::f64::consts::FRAC_PI_2 * i as f64 / FILLET_STEPS as f64;
-        finger.push((r_i - rf + rf * th.cos(), root + rf + rf * th.sin()));
-    }
-    let finger = clean(&finger);
+    ]
+    .map(|p| (p, None))
+    .to_vec();
+    // From (r_i, root + rf) round to (r_i − rf, root), centre (r_i − rf, root + rf): an
+    // EXACT quarter circle (a torus sector once revolved).
+    let (from, to) = ((r_i, root + rf), (r_i - rf, root));
+    let arc = (rf > 0.0).then(|| arc_mid((r_i - rf, root + rf), from, to));
+    finger.extend([(from, arc), (to, None)]);
+    let finger = clean_outline(&finger);
     // Pawls: no hook; bonded to the cup up to `pawl_root`; detent bump + stop ledge.
     let rb = ld.r_bump;
     let [b0, b1, b2, bt] = ld.z_bump;
@@ -1469,7 +1469,7 @@ pub fn build_locked(
         } else if ld.is_pawl(k, peg) {
             ir.revolve_part(&pawl, 2.0 * half)
         } else {
-            ir.revolve_part(&finger, 2.0 * half)
+            ir.revolve_outline(&finger, 2.0 * half)
         };
         parts.push(place(&mut ir, solid, half, k));
     }
@@ -1540,9 +1540,6 @@ pub fn build_locked(
     (mover, receiver, lock)
 }
 
-/// The segments of a builder fillet's quarter circle.
-const FILLET_STEPS: usize = 4;
-
 /// The height below which a pawl's notch keeps its cylindrical floor (`notch_r`): where the
 /// cup's sliver between the cavity (radius `rcav`) and the floor is still `lw` thick — `None`
 /// when the floor clears the cavity (no sliver, no knife edge).
@@ -1583,22 +1580,133 @@ pub fn base_fillet(s: &FdmSettings, ld: &LockDims, r_o: f64) -> f64 {
     0.0
 }
 
-/// The tool that rounds the cup's rim — the cavity sphere (`rcav`) meeting the cup's flat
-/// top (`cup_z`) — with an EXACT radius `f`: the revolved sliver between the sharp edge and
-/// the torus tangent to both (`None` when it does not fit the cup).
-fn rim_round_tool(ir: &mut Ir, rcav: f64, cup_z: f64, r_cup: f64, f: f64) -> Option<ShapeId> {
+/// The round of the cup's rim ([`rim_round`]), `(r, z)` points of the socket's section.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RimRound {
+    /// The round's centre: tangent to the cup's top from below, to the cavity from outside.
+    pub centre: (f64, f64),
+    /// Its tangent point on the cup's top.
+    pub on_top: (f64, f64),
+    /// Its tangent point on the cavity sphere.
+    pub on_cavity: (f64, f64),
+}
+
+/// The round of the cup's rim — the cavity sphere (`rcav`) meeting the cup's flat top
+/// (`cup_z`) — of EXACT radius `f`. `None` when it does not fit the cup (`r_cup`).
+pub fn rim_round(rcav: f64, cup_z: f64, r_cup: f64, f: f64) -> Option<RimRound> {
     if cup_z.abs() >= rcav - f || f <= 0.0 {
         return None;
     }
-    // The round's centre circle: tangent to the plane from below, to the sphere from
-    // outside.
     let cz = cup_z - f;
     let cr = ((rcav + f).powi(2) - cz * cz).sqrt();
     if cr + f > r_cup {
         return None;
     }
     let k = rcav / (rcav + f);
-    let t2 = (cr * k, cz * k);
+    Some(RimRound {
+        centre: (cr, cz),
+        on_top: (cr, cup_z),
+        on_cavity: (cr * k, cz * k),
+    })
+}
+
+/// The socket base's revolved `(r, z)` outline ([`build_locked`]) and the rounds / cut it
+/// leaves to booleans.
+struct BaseOutline {
+    /// The outline, CCW from the base's bottom on the axis.
+    pts: Vec<OPt>,
+    /// The foot does not fit its corner (fuse it as a [`corner_fillet`]).
+    foot_solid: bool,
+    /// The flange's fillet does not fit its corner (fuse it as a [`corner_fillet`]).
+    fillet_solid: bool,
+    /// The cavity does not open through the cup's top above the base's bottom (cut it as a
+    /// sphere, then round its rim with [`rim_round_tool`]).
+    cavity_cut: bool,
+}
+
+/// The socket base — the base disc, the flange, the core up to the finger root and the
+/// cup — as ONE revolved outline whose rounds are EXACT arcs, LESS the ball's cavity (a
+/// sphere arc) where it opens through the cup's top above the base's bottom:
+///  - the FOOT ([`LockDims::foot`]): a concave fillet round the base disc's bottom edge,
+///    tangent to the plate it is fused to; like the fillet solid it replaces it reaches
+///    `eps` into the plate over `[r_flange − eps, r_outer]`;
+///  - the flange's corner with the core ([`LockDims::fillet`]);
+///  - the cup's rim ([`LockDims::rim`], [`rim_round`]).
+///
+/// The region is exactly the union of the base polygon and the [`corner_fillet`] solids,
+/// less the cavity sphere and the [`rim_round_tool`] sliver (the previous construction),
+/// built with no boolean and no tangent contact for the kernel to resolve.
+fn base_outline(dm: &JointDims, ld: &LockDims, r_o: f64, r_cup: f64, eps: f64) -> BaseOutline {
+    let z_bb = -dm.receiver_bottom;
+    let rcav = dm.cavity_d / 2.0;
+    let root = dm.finger_root;
+    let (zf, foot, f) = (ld.z_flange, ld.foot, ld.fillet);
+    let r_flange = ld.r_outer - foot;
+    const GAP: f64 = 1e-6;
+    let foot_in = foot > 0.0 && z_bb + foot < zf - GAP && r_flange - eps > GAP;
+    let fillet_in = f > 0.0 && r_o + f < r_flange - GAP && zf + f < root - GAP;
+    let cavity_in = rcav > ld.cup_z.abs() + GAP && z_bb < -rcav - GAP;
+    let line = |p: (f64, f64)| (p, None);
+    let arc = |p: (f64, f64), c: (f64, f64), q: (f64, f64)| (p, Some(arc_mid(c, p, q)));
+    let mut pts = vec![line((0.0, z_bb))];
+    if foot_in {
+        let top = (r_flange, z_bb + foot);
+        pts.extend([
+            line((r_flange - eps, z_bb)),
+            line((r_flange - eps, z_bb - eps)),
+            line((ld.r_outer, z_bb - eps)),
+            arc((ld.r_outer, z_bb), (ld.r_outer, z_bb + foot), top),
+            line(top),
+        ]);
+    } else {
+        pts.push(line((r_flange, z_bb)));
+    }
+    pts.push(line((r_flange, zf)));
+    if fillet_in {
+        let top = (r_o, zf + f);
+        pts.extend([arc((r_o + f, zf), (r_o + f, zf + f), top), line(top)]);
+    } else {
+        pts.push(line((r_o, zf)));
+    }
+    pts.extend([
+        line((r_o, root)),
+        line((r_cup, root)),
+        line((r_cup, ld.cup_z)),
+    ]);
+    if cavity_in {
+        let bottom = (0.0, -rcav);
+        match rim_round(rcav, ld.cup_z, r_cup, ld.rim) {
+            Some(rr) => pts.extend([
+                arc(rr.on_top, rr.centre, rr.on_cavity),
+                arc(rr.on_cavity, (0.0, 0.0), bottom),
+            ]),
+            None => {
+                let rc = (rcav * rcav - ld.cup_z * ld.cup_z).sqrt();
+                pts.push(arc((rc, ld.cup_z), (0.0, 0.0), bottom));
+            }
+        }
+        pts.push(line(bottom));
+    } else {
+        pts.push(line((0.0, ld.cup_z)));
+    }
+    BaseOutline {
+        pts: clean_outline(&pts),
+        foot_solid: foot > 0.0 && !foot_in,
+        fillet_solid: f > 0.0 && !fillet_in,
+        cavity_cut: !cavity_in,
+    }
+}
+
+/// The tool that rounds the cup's rim — the cavity sphere (`rcav`) meeting the cup's flat
+/// top (`cup_z`) — with an EXACT radius `f`: the revolved sliver between the sharp edge and
+/// the torus tangent to both (`None` when it does not fit the cup). Only for a cavity
+/// [`base_outline`] could not take in (it rounds the rim in its outline).
+fn rim_round_tool(ir: &mut Ir, rcav: f64, cup_z: f64, r_cup: f64, f: f64) -> Option<ShapeId> {
+    let RimRound {
+        centre: (cr, cz),
+        on_cavity: t2,
+        ..
+    } = rim_round(rcav, cup_z, r_cup, f)?;
     let rc = (rcav * rcav - cup_z * cup_z).sqrt();
     // The polygon t2 → centre → t1 → (over the cavity) round the sharp edge; less the
     // torus, it is exactly the sliver (inside the sphere it is cavity anyway).
@@ -1617,7 +1725,8 @@ fn rim_round_tool(ir: &mut Ir, rcav: f64, cup_z: f64, r_cup: f64, f: f64) -> Opt
 /// A concave fillet solid of EXACT radius `f` in the corner at `(r, z)` between a
 /// horizontal face (going outward, `+r`) and a vertical face (going up, `+z`): the square
 /// `[r, r + f] × [z, z + f]` less the torus round `(r + f, z + f)` (`dr` / `dz` pick the
-/// quadrant: `+1` outward / upward, `−1` inward / downward from the corner).
+/// quadrant: `+1` outward / upward, `−1` inward / downward from the corner). Only for a
+/// round [`base_outline`] could not take in.
 fn corner_fillet(ir: &mut Ir, r: f64, z: f64, f: f64, dr: f64, dz: f64, e: f64) -> ShapeId {
     let (r0, r1) = if dr > 0.0 {
         (r - e, r + f)
@@ -2828,6 +2937,73 @@ mod tests {
             f - (f * f - (f - dist).powi(2)).sqrt()
         };
         assert!(f > 0.0 && h <= tol / 2.0 + 1e-12, "{f} {h}");
+    }
+
+    /// The socket's rounds are EXACT arcs of builder outlines (the FEM met a 64-gon torus's
+    /// 0.14 mm cone bands on the foot): the base is ONE revolved outline holding the foot,
+    /// the flange fillet, the rim round and the cavity — no fillet solid, no sphere cut, no
+    /// polygon circle anywhere — and every arc has its designed radius.
+    #[test]
+    fn the_sockets_rounds_are_exact_outline_arcs_of_their_designed_radii() {
+        let r = compile(
+            "fn main() { process fdm; let j = ball_joint(18mm, 25deg, 75deg, snap_locked, pla, \
+             20N, 65N); emit j.socket; }",
+        );
+        let d = r.design.expect("design");
+        let spec = &d.joints[0];
+        let (dm, ld) = (spec.dims, spec.lock().expect("lock").dims);
+        let sd = shell(&spec.sizing);
+        let (r_o, r_cup) = (dm.finger_ri + dm.finger_t, dm.cavity_d / 2.0 + sd);
+        let bo = base_outline(&dm, &ld, r_o, r_cup, 0.1 * sd);
+        assert!(
+            !bo.foot_solid && !bo.fillet_solid && !bo.cavity_cut,
+            "the Ø18 socket's rounds all fit its outline"
+        );
+        let radii = |pts: &[OPt]| -> Vec<f64> {
+            (0..pts.len())
+                .filter_map(|i| {
+                    let (p, t) = pts[i];
+                    let q = pts[(i + 1) % pts.len()].0;
+                    crate::geom::circle_through(p, t?, q).map(|(_, r)| r)
+                })
+                .collect()
+        };
+        let want = [ld.foot, ld.fillet, ld.rim, dm.cavity_d / 2.0];
+        let got = radii(&bo.pts);
+        assert_eq!(got.len(), want.len(), "{got:?}");
+        for (g, w) in got.iter().zip(want) {
+            assert!((g - w).abs() < 1e-9, "{got:?} vs {want:?}");
+        }
+        // In the design: no polygon circle (the old torus), and every outline arc a
+        // designed radius (the base's four, each finger root's).
+        assert!(
+            !d.profiles
+                .iter()
+                .any(|p| matches!(p, crate::ir::Profile::Circle { .. })),
+            "a polygon circle profile in the socket"
+        );
+        let mut designed = want.to_vec();
+        designed.push(ld.root_radius);
+        let mut arcs = 0;
+        for p in &d.profiles {
+            if let crate::ir::Profile::Outline { vertices } = p {
+                let pts: Vec<OPt> = vertices
+                    .iter()
+                    .map(|v| {
+                        (
+                            (v.at.0.value, v.at.1.value),
+                            v.arc_through.as_ref().map(|(x, y)| (x.value, y.value)),
+                        )
+                    })
+                    .collect();
+                for r in radii(&pts) {
+                    assert!(designed.iter().any(|w| (r - w).abs() < 1e-9), "{r}");
+                    arcs += 1;
+                }
+            }
+        }
+        // The base's four arcs and one root round per (shared) finger outline.
+        assert!(arcs >= 5, "{arcs}");
     }
 
     #[test]

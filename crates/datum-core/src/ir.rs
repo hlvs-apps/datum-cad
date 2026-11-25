@@ -97,6 +97,23 @@ pub enum Profile {
     /// `fillet_profile(base, radius | [radius, …])` — `base`'s sharp corners rounded
     /// with exact tangent arcs. A radius that does not fit is E0488.
     Fillet { base: ProfileId, radii: FilletRadii },
+    /// A BUILDER outline (no builtin makes it; the joint builders draw their fillets and
+    /// rounds with it): one closed loop of straight segments and EXACT circular arcs, in
+    /// order, the first vertex NOT repeated (the lowerer normalizes the winding). The
+    /// kernel builds each arc as a true circle edge, so a revolved / extruded arc is a
+    /// true toroidal / spherical / cylindrical face — not a polygon's narrow facets.
+    Outline { vertices: Vec<OutlineVertex> },
+}
+
+/// One vertex of a [`Profile::Outline`] and the edge that LEAVES it (to the next vertex,
+/// the last one's to the first).
+#[derive(Clone, Debug, PartialEq)]
+pub struct OutlineVertex {
+    /// The vertex `(x, y)` (section-local mm).
+    pub at: (Quantity, Quantity),
+    /// The edge to the next vertex: `None` a straight segment, `Some(p)` the circular arc
+    /// from this vertex through `p` to the next one.
+    pub arc_through: Option<(Quantity, Quantity)>,
 }
 
 /// The radius spec of a [`Profile::Fillet`].

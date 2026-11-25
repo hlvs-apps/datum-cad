@@ -1112,6 +1112,21 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// Build a planar FACE from a closed builder OUTLINE of straight segments and EXACT
+    /// circular arcs ([`crate::ir::Profile::Outline`]) in the `Z = 0` plane, CCW, the
+    /// first vertex NOT repeated. The OCCT backend builds every arc as a true circle edge
+    /// (`GC_MakeArcOfCircle` through the three points), so a revolve / extrude of it has
+    /// true toroidal / spherical / cylindrical faces; it REQUIRES a valid face of
+    /// positive area.
+    ///
+    /// The default builds [`Self::profile`] of the outline's DETERMINISTIC polygon
+    /// ([`outline_polygon`]) — the approximation a backend without arcs (a focused test
+    /// mock, the stub) falls back to.
+    fn profile_outline(&mut self, outline: &[OutlinePoint]) -> GeometryResult<Handle> {
+        let polygon = outline_polygon(outline).map_err(GeometryError::new)?;
+        self.profile(&polygon)
+    }
+
     /// Offset the planar profile FACE `face` by `distance` mm in its own plane —
     /// OUTWARD for a positive distance (convex corners become ROUND arcs), inward for a
     /// negative one — returning a new planar face. The OCCT backend uses
@@ -3132,6 +3147,115 @@ fn pattern_count(
 /// part size while keeping the polygon (and the prism it extrudes) small.
 pub const PROFILE_ARC_SEGMENTS: u32 = 64;
 
+/// One vertex of a builder outline handed to [`GeometryBackend::profile_outline`] (the
+/// plain-`f64` form of [`crate::ir::OutlineVertex`]): the vertex and, when the edge to
+/// the next vertex is a circular arc, a point that arc passes through.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OutlinePoint {
+    /// The vertex `(x, y)` (mm).
+    pub at: (f64, f64),
+    /// `None`: a straight edge to the next vertex; `Some(p)`: the circular arc through `p`.
+    pub arc_through: Option<(f64, f64)>,
+}
+
+/// The circle through three points `(centre, radius)`, `None` when they are (nearly)
+/// collinear or coincide (no circle — a degenerate arc).
+pub fn circle_through(a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> Option<((f64, f64), f64)> {
+    let (bx, by) = (b.0 - a.0, b.1 - a.1);
+    let (cx, cy) = (c.0 - a.0, c.1 - a.1);
+    let d = 2.0 * (bx * cy - by * cx);
+    let scale = (bx * bx + by * by).max(cx * cx + cy * cy);
+    if !scale.is_finite() || !d.is_finite() || d.abs() <= 1e-12 * scale {
+        return None;
+    }
+    let b2 = bx * bx + by * by;
+    let c2 = cx * cx + cy * cy;
+    let ux = (cy * b2 - by * c2) / d;
+    let uy = (bx * c2 - cx * b2) / d;
+    Some(((a.0 + ux, a.1 + uy), ux.hypot(uy)))
+}
+
+/// The arc from `p` through `t` to `q`: `(centre, radius, start angle, signed sweep)` —
+/// the sweep positive counter-clockwise; `None` for a degenerate arc (collinear points).
+pub fn arc_through(
+    p: (f64, f64),
+    t: (f64, f64),
+    q: (f64, f64),
+) -> Option<((f64, f64), f64, f64, f64)> {
+    use std::f64::consts::TAU;
+    let (c, r) = circle_through(p, t, q)?;
+    let ang = |v: (f64, f64)| (v.1 - c.1).atan2(v.0 - c.0);
+    let (a0, at, a1) = (ang(p), ang(t), ang(q));
+    let ccw = (a1 - a0).rem_euclid(TAU);
+    let sweep = if (at - a0).rem_euclid(TAU) < ccw {
+        ccw
+    } else {
+        ccw - TAU
+    };
+    Some((c, r, a0, sweep))
+}
+
+/// The DETERMINISTIC polygon of a builder outline (the approximation for a backend
+/// without arcs, and the validation of the loop): each arc sampled at a FIXED count of
+/// segments, [`PROFILE_ARC_SEGMENTS`] per full turn (at least 2 per arc), every vertex
+/// kept exactly. `Err` for fewer than 2 vertices, a non-finite point or a degenerate arc.
+pub fn outline_polygon(outline: &[OutlinePoint]) -> Result<Vec<(f64, f64)>, String> {
+    let n = outline.len();
+    if n < 2 {
+        return Err(format!(
+            "a builder outline needs at least 2 vertices (got {n})"
+        ));
+    }
+    let finite = |p: (f64, f64)| p.0.is_finite() && p.1.is_finite();
+    let mut pts = Vec::new();
+    for (i, v) in outline.iter().enumerate() {
+        if !finite(v.at) || v.arc_through.is_some_and(|t| !finite(t)) {
+            return Err(format!("vertex {i} of a builder outline is not finite"));
+        }
+        pts.push(v.at);
+        let Some(t) = v.arc_through else {
+            continue;
+        };
+        let q = outline[(i + 1) % n].at;
+        let (c, r, a0, sweep) = arc_through(v.at, t, q).ok_or_else(|| {
+            format!("the arc leaving vertex {i} of a builder outline is degenerate")
+        })?;
+        let k = ((sweep.abs() / std::f64::consts::TAU * PROFILE_ARC_SEGMENTS as f64).ceil() as u32)
+            .clamp(2, PROFILE_ARC_SEGMENTS);
+        for j in 1..k {
+            let a = a0 + sweep * j as f64 / k as f64;
+            pts.push((c.0 + r * a.cos(), c.1 + r * a.sin()));
+        }
+    }
+    Ok(pts)
+}
+
+/// A builder outline validated (its [`outline_polygon`] a simple loop of non-zero area —
+/// [`polygon_points`]) and wound COUNTER-CLOCKWISE (a clockwise loop reversed, each arc
+/// keeping its through point).
+pub fn outline_ccw(outline: &[OutlinePoint]) -> Result<Vec<OutlinePoint>, String> {
+    let poly = outline_polygon(outline)?;
+    polygon_points(&poly)?;
+    let area2: f64 = (0..poly.len())
+        .map(|i| {
+            let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+            a.0 * b.1 - b.0 * a.1
+        })
+        .sum();
+    if area2 > 0.0 {
+        return Ok(outline.to_vec());
+    }
+    // Reversed: vertex k is the old n−1−k; the edge from it to the next is the old edge
+    // into it, so it takes that edge's through point.
+    let n = outline.len();
+    Ok((0..n)
+        .map(|k| OutlinePoint {
+            at: outline[n - 1 - k].at,
+            arc_through: outline[(2 * n - 2 - k) % n].arc_through,
+        })
+        .collect())
+}
+
 /// The hard ceiling on a `regular_profile`'s side count. A regular polygon's side
 /// count `n` is an UNTRUSTED input that drives a `lower()`-time loop (one polygon
 /// vertex per side), and `lower()` is NOT fuel-limited — so `regular_profile(2_000_000_000, …)`
@@ -3386,7 +3510,7 @@ pub fn fillet_corners(
     let corners: Vec<(f64, f64)> = match profile {
         Profile::Polygon { points } => points.iter().map(|(x, y)| (x.value, y.value)).collect(),
         Profile::Rect { .. } | Profile::Regular { .. } => profile_polygon(profile, span)?,
-        Profile::Circle { .. } | Profile::RoundedRect { .. } => {
+        Profile::Circle { .. } | Profile::RoundedRect { .. } | Profile::Outline { .. } => {
             return Err(fail(
                 "fillet_profile's base is already round (a circle_profile / \
                  rounded_rect_profile has no sharp corner to fillet)"
@@ -3461,6 +3585,17 @@ pub fn fillet_corners(
         }
     }
     Ok(Some(out))
+}
+
+/// The plain-`f64` points of an IR builder outline.
+fn outline_points(vertices: &[crate::ir::OutlineVertex]) -> Vec<OutlinePoint> {
+    vertices
+        .iter()
+        .map(|v| OutlinePoint {
+            at: (v.at.0.value, v.at.1.value),
+            arc_through: v.arc_through.as_ref().map(|(x, y)| (x.value, y.value)),
+        })
+        .collect()
 }
 
 /// Discretize a 2D [`Profile`] into a CLOSED polygon — a CCW list of `(x, y)` mm
@@ -3590,6 +3725,17 @@ fn profile_polygon(profile: &Profile, span: Span) -> Result<Vec<(f64, f64)>, Dia
                 Diagnostic::error(format!("invalid polygon_profile: {m}"), span).with_code("E0486")
             })
         }
+        // A builder outline's polygon is its deterministic approximation (the kernel
+        // face is built from the exact arcs — `Lowerer::profile_face`).
+        Profile::Outline { vertices } => outline_ccw(&outline_points(vertices))
+            .and_then(|o| outline_polygon(&o))
+            .map_err(|m| {
+                Diagnostic::error(
+                    format!("internal error: invalid builder outline: {m}"),
+                    span,
+                )
+                .with_code("E0439")
+            }),
         // An offset/fillet is an OPERATION on a face, not a polygon: the lowerer walks
         // the chain in `Lowerer::profile_face` and only ever asks for a primitive here.
         Profile::Offset { .. } | Profile::Fillet { .. } => Err(Diagnostic::error(
@@ -5505,8 +5651,22 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 prim => break prim,
             }
         };
-        let polygon = profile_polygon(base, span)?;
-        let mut face = self.backend.profile(&polygon).map_err(|e| {
+        let built = if let Profile::Outline { vertices } = base {
+            // A builder outline: its EXACT arcs go to the kernel (validated and wound CCW
+            // here, on its deterministic polygon).
+            let outline = outline_ccw(&outline_points(vertices)).map_err(|m| {
+                Diagnostic::error(
+                    format!("internal error: invalid builder outline: {m}"),
+                    span,
+                )
+                .with_code("E0439")
+            })?;
+            self.backend.profile_outline(&outline)
+        } else {
+            let polygon = profile_polygon(base, span)?;
+            self.backend.profile(&polygon)
+        };
+        let mut face = built.map_err(|e| {
             let span = e.span.unwrap_or(span);
             Diagnostic::error(format!("could not build {what} (kernel: {})", e.message), span)
                 .with_code("E0443")
@@ -9245,6 +9405,70 @@ mod tests {
             err.iter().any(|d| d.code.as_deref() == Some("E0439")),
             "got: {err:?}"
         );
+    }
+
+    /// A builder outline's polygon keeps every vertex, samples each arc ON its circle at
+    /// the fixed count, and a clockwise outline winds counter-clockwise with each arc
+    /// keeping its through point (reversing twice is the identity).
+    #[test]
+    fn a_builder_outline_discretizes_on_its_circles_and_winds_ccw() {
+        let pt = |x: f64, y: f64, t: Option<(f64, f64)>| OutlinePoint {
+            at: (x, y),
+            arc_through: t,
+        };
+        // A rounded slot (CCW): two half circles of r 2 about (±5, 0).
+        let slot = [
+            pt(-5.0, -2.0, None),
+            pt(5.0, -2.0, Some((7.0, 0.0))),
+            pt(5.0, 2.0, None),
+            pt(-5.0, 2.0, Some((-7.0, 0.0))),
+        ];
+        let poly = outline_polygon(&slot).expect("polygon");
+        // Half a turn is half the full-turn count: 32 segments per arc.
+        let half = PROFILE_ARC_SEGMENTS as usize / 2;
+        assert_eq!(poly.len(), 4 + 2 * (half - 1));
+        for &(x, y) in &poly {
+            let c = if x > 5.0 + 1e-12 {
+                (5.0, 0.0)
+            } else if x < -5.0 - 1e-12 {
+                (-5.0, 0.0)
+            } else {
+                continue;
+            };
+            assert!(((x - c.0).hypot(y - c.1) - 2.0).abs() < 1e-12, "({x}, {y})");
+        }
+        assert_eq!(outline_ccw(&slot).expect("ccw"), slot.to_vec());
+        // The same slot drawn clockwise: rewound, each arc still the same half circle.
+        let cw = [
+            pt(-5.0, -2.0, Some((-7.0, 0.0))),
+            pt(-5.0, 2.0, None),
+            pt(5.0, 2.0, Some((7.0, 0.0))),
+            pt(5.0, -2.0, None),
+        ];
+        let back = outline_ccw(&cw).expect("rewound");
+        assert_eq!(
+            back,
+            vec![
+                pt(5.0, -2.0, Some((7.0, 0.0))),
+                pt(5.0, 2.0, None),
+                pt(-5.0, 2.0, Some((-7.0, 0.0))),
+                pt(-5.0, -2.0, None),
+            ]
+        );
+        let area2 = |p: &[(f64, f64)]| {
+            (0..p.len())
+                .map(|i| p[i].0 * p[(i + 1) % p.len()].1 - p[(i + 1) % p.len()].0 * p[i].1)
+                .sum::<f64>()
+        };
+        let want = 2.0 * (4.0 * 5.0 * 2.0 + std::f64::consts::PI * 4.0);
+        let got = area2(&outline_polygon(&back).unwrap());
+        assert!(got > 0.0 && (got - want).abs() < 0.01 * want, "{got} {want}");
+        // A degenerate arc (collinear points) is an Err, never a panic.
+        assert!(outline_polygon(&[pt(0.0, 0.0, Some((1.0, 0.0))), pt(2.0, 0.0, None)]).is_err());
+        // The default backend face is the deterministic polygon (the stub's node count).
+        let mut b = StubBackend::new();
+        let h = b.profile_outline(&slot).expect("stub face");
+        assert!(matches!(b.node(h), Some(StubNode::Profile { points }) if *points == poly.len()));
     }
 
     #[test]

@@ -1195,222 +1195,201 @@ design: Design {
                 ),
             ],
         },
-        Polygon {
-            points: [
-                (
-                    Quantity {
-                        value: -2.972002701789936,
-                        dim: Length,
-                    },
-                    Quantity {
-                        value: -21.01637506555742,
-                        dim: Length,
-                    },
-                ),
-                (
-                    Quantity {
-                        value: 2.972002701789936,
-                        dim: Length,
-                    },
-                    Quantity {
-                        value: -21.01637506555742,
-                        dim: Length,
-                    },
-                ),
-                (
-                    Quantity {
-                        value: 2.972002701789936,
-                        dim: Length,
-                    },
-                    Quantity {
-                        value: -23.648425873126296,
-                        dim: Length,
-                    },
-                ),
-                (
-                    Quantity {
-                        value: 2.941554514794451,
-                        dim: Length,
-                    },
-                    Quantity {
-                        value: -23.801499246072332,
-                        dim: Length,
-                    },
-                ),
-                (
-                    Quantity {
-                        value: 2.854845414264555,
-                        dim: Length,
-                    },
-                    Quantity {
-                        value: -23.931268585600915,
-                        dim: Length,
-                    },
-                ),
-                (
-                    Quantity {
-                        value: 2.725076074735972,
-                        dim: Length,
-                    },
-                    Quantity {
-                        value: -24.01797768613081,
-                        dim: Length,
-                    },
-                ),
-                (
-                    Quantity {
-                        value: 2.5720027017899363,
-                        dim: Length,
-                    },
-                    Quantity {
-                        value: -24.048425873126295,
-                        dim: Length,
-                    },
-                ),
-                (
-                    Quantity {
-                        value: -2.5720027017899363,
-                        dim: Length,
-                    },
-                    Quantity {
-                        value: -24.048425873126295,
-                        dim: Length,
-                    },
-                ),
-                (
-                    Quantity {
-                        value: -2.725076074735972,
-                        dim: Length,
-                    },
-                    Quantity {
-                        value: -24.01797768613081,
-                        dim: Length,
-                    },
-                ),
-                (
-                    Quantity {
-                        value: -2.854845414264555,
-                        dim: Length,
-                    },
-                    Quantity {
-                        value: -23.931268585600915,
-                        dim: Length,
-                    },
-                ),
-                (
-                    Quantity {
-                        value: -2.941554514794451,
-                        dim: Length,
-                    },
-                    Quantity {
-                        value: -23.801499246072332,
-                        dim: Length,
-                    },
-                ),
-                (
-                    Quantity {
-                        value: -2.972002701789936,
-                        dim: Length,
-                    },
-                    Quantity {
-                        value: -23.648425873126296,
-                        dim: Length,
-                    },
-                ),
+        Outline {
+            vertices: [
+                OutlineVertex {
+                    at: (
+                        Quantity {
+                            value: -2.972002701789936,
+                            dim: Length,
+                        },
+                        Quantity {
+                            value: -21.01637506555742,
+                            dim: Length,
+                        },
+                    ),
+                    arc_through: None,
+                },
+                OutlineVertex {
+                    at: (
+                        Quantity {
+                            value: 2.972002701789936,
+                            dim: Length,
+                        },
+                        Quantity {
+                            value: -21.01637506555742,
+                            dim: Length,
+                        },
+                    ),
+                    arc_through: None,
+                },
+                OutlineVertex {
+                    at: (
+                        Quantity {
+                            value: 2.972002701789936,
+                            dim: Length,
+                        },
+                        Quantity {
+                            value: -23.648425873126296,
+                            dim: Length,
+                        },
+                    ),
+                    arc_through: Some(
+                        (
+                            Quantity {
+                                value: 2.854845414264555,
+                                dim: Length,
+                            },
+                            Quantity {
+                                value: -23.931268585600915,
+                                dim: Length,
+                            },
+                        ),
+                    ),
+                },
+                OutlineVertex {
+                    at: (
+                        Quantity {
+                            value: 2.5720027017899363,
+                            dim: Length,
+                        },
+                        Quantity {
+                            value: -24.048425873126295,
+                            dim: Length,
+                        },
+                    ),
+                    arc_through: None,
+                },
+                OutlineVertex {
+                    at: (
+                        Quantity {
+                            value: -2.5720027017899363,
+                            dim: Length,
+                        },
+                        Quantity {
+                            value: -24.048425873126295,
+                            dim: Length,
+                        },
+                    ),
+                    arc_through: Some(
+                        (
+                            Quantity {
+                                value: -2.8548454142645543,
+                                dim: Length,
+                            },
+                            Quantity {
+                                value: -23.931268585600915,
+                                dim: Length,
+                            },
+                        ),
+                    ),
+                },
+                OutlineVertex {
+                    at: (
+                        Quantity {
+                            value: -2.972002701789936,
+                            dim: Length,
+                        },
+                        Quantity {
+                            value: -23.648425873126296,
+                            dim: Length,
+                        },
+                    ),
+                    arc_through: None,
+                },
             ],
         },
-        Polygon {
-            points: [
-                (
-                    Quantity {
-                        value: -2.75,
-                        dim: Length,
-                    },
-                    Quantity {
-                        value: -4.91,
-                        dim: Length,
-                    },
-                ),
-                (
-                    Quantity {
-                        value: -5.35,
-                        dim: Length,
-                    },
-                    Quantity {
-                        value: -4.91,
-                        dim: Length,
-                    },
-                ),
-                (
-                    Quantity {
-                        value: -5.35,
-                        dim: Length,
-                    },
-                    Quantity {
-                        value: -5.0,
-                        dim: Length,
-                    },
-                ),
-                (
-                    Quantity {
-                        value: -5.196926627053964,
-                        dim: Length,
-                    },
-                    Quantity {
-                        value: -5.030448186995486,
-                        dim: Length,
-                    },
-                ),
-                (
-                    Quantity {
-                        value: -5.06715728752538,
-                        dim: Length,
-                    },
-                    Quantity {
-                        value: -5.117157287525381,
-                        dim: Length,
-                    },
-                ),
-                (
-                    Quantity {
-                        value: -4.980448186995485,
-                        dim: Length,
-                    },
-                    Quantity {
-                        value: -5.2469266270539645,
-                        dim: Length,
-                    },
-                ),
-                (
-                    Quantity {
-                        value: -4.949999999999999,
-                        dim: Length,
-                    },
-                    Quantity {
-                        value: -5.4,
-                        dim: Length,
-                    },
-                ),
-                (
-                    Quantity {
-                        value: -4.949999999999999,
-                        dim: Length,
-                    },
-                    Quantity {
-                        value: -24.048425873126295,
-                        dim: Length,
-                    },
-                ),
-                (
-                    Quantity {
-                        value: -2.75,
-                        dim: Length,
-                    },
-                    Quantity {
-                        value: -24.048425873126295,
-                        dim: Length,
-                    },
-                ),
+        Outline {
+            vertices: [
+                OutlineVertex {
+                    at: (
+                        Quantity {
+                            value: -2.75,
+                            dim: Length,
+                        },
+                        Quantity {
+                            value: -4.91,
+                            dim: Length,
+                        },
+                    ),
+                    arc_through: None,
+                },
+                OutlineVertex {
+                    at: (
+                        Quantity {
+                            value: -5.35,
+                            dim: Length,
+                        },
+                        Quantity {
+                            value: -4.91,
+                            dim: Length,
+                        },
+                    ),
+                    arc_through: None,
+                },
+                OutlineVertex {
+                    at: (
+                        Quantity {
+                            value: -5.35,
+                            dim: Length,
+                        },
+                        Quantity {
+                            value: -5.0,
+                            dim: Length,
+                        },
+                    ),
+                    arc_through: Some(
+                        (
+                            Quantity {
+                                value: -5.06715728752538,
+                                dim: Length,
+                            },
+                            Quantity {
+                                value: -5.117157287525381,
+                                dim: Length,
+                            },
+                        ),
+                    ),
+                },
+                OutlineVertex {
+                    at: (
+                        Quantity {
+                            value: -4.949999999999999,
+                            dim: Length,
+                        },
+                        Quantity {
+                            value: -5.4,
+                            dim: Length,
+                        },
+                    ),
+                    arc_through: None,
+                },
+                OutlineVertex {
+                    at: (
+                        Quantity {
+                            value: -4.949999999999999,
+                            dim: Length,
+                        },
+                        Quantity {
+                            value: -24.048425873126295,
+                            dim: Length,
+                        },
+                    ),
+                    arc_through: None,
+                },
+                OutlineVertex {
+                    at: (
+                        Quantity {
+                            value: -2.75,
+                            dim: Length,
+                        },
+                        Quantity {
+                            value: -24.048425873126295,
+                            dim: Length,
+                        },
+                    ),
+                    arc_through: None,
+                },
             ],
         },
         Polygon {

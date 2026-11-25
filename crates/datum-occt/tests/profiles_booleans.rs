@@ -323,3 +323,68 @@ fn cut_opt_that_swallows_the_base_is_still_e0467() {
     );
     assert!(d.message.contains("cut_opt removed all material"), "{}", d.message);
 }
+
+/// A builder OUTLINE (how the joint builders draw their fillets and rounds) is EXACT: each
+/// arc is one true circle edge, so a revolved circle is a TORUS of Pappus volume 2π²Rr², a
+/// half circle revolved about its diameter a SPHERE, an extruded rounded slot true
+/// CYLINDERS — never the polygon a `circle_profile` is discretized to (whose revolve is a
+/// band of cones).
+#[test]
+fn a_builder_outline_revolves_and_extrudes_into_exact_tori_spheres_and_cylinders() {
+    use datum_core::geom::{OutlinePoint, ProfileAxis};
+    use datum_occt::SurfaceType;
+    let pt = |x: f64, y: f64, t: Option<(f64, f64)>| OutlinePoint {
+        at: (x, y),
+        arc_through: t,
+    };
+    let mut b = OcctBackend::new();
+    // A circle (two arcs) of r 1.5 centred 6 from the axis.
+    let (big, r) = (6.0, 1.5);
+    let face = b
+        .profile_outline(&[
+            pt(big + r, 0.0, Some((big, r))),
+            pt(big - r, 0.0, Some((big, -r))),
+        ])
+        .expect("circle face");
+    let torus = b
+        .revolve_profile(face, ProfileAxis::Y, std::f64::consts::TAU)
+        .expect("torus");
+    close(b.volume(torus).unwrap(), 2.0 * PI * PI * big * r * r, 1e-9, "torus");
+    let kinds = b.face_surface_types(torus).unwrap();
+    assert!(
+        !kinds.is_empty() && kinds.iter().all(|&k| k == SurfaceType::Torus),
+        "{kinds:?}"
+    );
+    // A half disc on the axis: a sphere.
+    let face = b
+        .profile_outline(&[pt(0.0, -4.0, Some((4.0, 0.0))), pt(0.0, 4.0, None)])
+        .expect("half disc");
+    let ball = b
+        .revolve_profile(face, ProfileAxis::Y, std::f64::consts::TAU)
+        .expect("sphere");
+    close(b.volume(ball).unwrap(), 4.0 / 3.0 * PI * 64.0, 1e-9, "sphere");
+    assert_eq!(b.face_surface_types(ball).unwrap(), vec![SurfaceType::Sphere]);
+    // A rounded slot 2a + 2r long, 2r wide, extruded 3: area 4ar + πr², two cylinders.
+    let (a, r) = (5.0, 2.0);
+    let face = b
+        .profile_outline(&[
+            pt(-a, -r, None),
+            pt(a, -r, Some((a + r, 0.0))),
+            pt(a, r, None),
+            pt(-a, r, Some((-a - r, 0.0))),
+        ])
+        .expect("slot");
+    let slot = b.extrude(face, 3.0).expect("prism");
+    close(b.volume(slot).unwrap(), 3.0 * (4.0 * a * r + PI * r * r), 1e-9, "slot");
+    let kinds = b.face_surface_types(slot).unwrap();
+    let count = |k: SurfaceType| kinds.iter().filter(|&&x| x == k).count();
+    assert_eq!(
+        (count(SurfaceType::Cylinder), count(SurfaceType::Plane), kinds.len()),
+        (2, 4, 6),
+        "{kinds:?}"
+    );
+    // A degenerate arc (its three points collinear) is a clean Err, never a crash.
+    assert!(b
+        .profile_outline(&[pt(0.0, 0.0, Some((1.0, 0.0))), pt(2.0, 0.0, None), pt(1.0, 3.0, None)])
+        .is_err());
+}

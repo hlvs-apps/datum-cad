@@ -1296,48 +1296,58 @@ impl Ir<'_> {
                 .collect(),
         )
     }
-    /// Revolve an `(r, z)` polygon a full turn about `+Z` (frame at the origin).
-    pub(crate) fn revolve(&mut self, pts: &[(f64, f64)]) -> ShapeId {
-        let p = self.polygon(pts);
+    /// A builder outline of straight segments and EXACT circular arcs (see [`OPt`]).
+    pub(crate) fn outline(&mut self, pts: &[OPt]) -> crate::ir::ProfileId {
+        let q = |(x, y): (f64, f64)| (Quantity::mm(x), Quantity::mm(y));
+        crate::geom_stub::outline_profile(
+            self.design,
+            pts.iter()
+                .map(|&(at, through)| crate::ir::OutlineVertex {
+                    at: q(at),
+                    arc_through: through.map(q),
+                })
+                .collect(),
+        )
+    }
+    /// Revolve the profile `p` by `angle` about the axis `axis_offset` from its origin
+    /// (the joint's `+Z` for 0).
+    fn revolve_id(&mut self, p: crate::ir::ProfileId, angle: f64, axis_offset: f64) -> ShapeId {
         self.design.add_shape(
             crate::ir::ShapeKind::RevolveProfile {
                 profile: p,
-                angle: Quantity::rad(std::f64::consts::TAU),
-                axis_offset: Quantity::mm(0.0),
+                angle: Quantity::rad(angle),
+                axis_offset: Quantity::mm(axis_offset),
             },
             self.span,
             Vec::new(),
         )
+    }
+    /// Revolve an `(r, z)` polygon a full turn about `+Z` (frame at the origin).
+    pub(crate) fn revolve(&mut self, pts: &[(f64, f64)]) -> ShapeId {
+        let p = self.polygon(pts);
+        self.revolve_id(p, std::f64::consts::TAU, 0.0)
     }
     /// Revolve an `(r, z)` polygon by `angle` about `+Z`, starting at the `+X`
     /// half-plane and turning counter-clockwise (a SECTOR of a solid of revolution).
     pub(crate) fn revolve_part(&mut self, pts: &[(f64, f64)], angle: f64) -> ShapeId {
         let p = self.polygon(pts);
-        self.design.add_shape(
-            crate::ir::ShapeKind::RevolveProfile {
-                profile: p,
-                angle: Quantity::rad(angle),
-                axis_offset: Quantity::mm(0.0),
-            },
-            self.span,
-            Vec::new(),
-        )
+        self.revolve_id(p, angle, 0.0)
+    }
+    /// Revolve an `(r, z)` builder outline (its arcs EXACT — a revolved arc is a true
+    /// torus / sphere) by `angle` about `+Z`, from the `+X` half-plane counter-clockwise.
+    pub(crate) fn revolve_outline(&mut self, pts: &[OPt], angle: f64) -> ShapeId {
+        let p = self.outline(pts);
+        self.revolve_id(p, angle, 0.0)
     }
     /// A torus about `+Z` (its centre circle of radius `major` in the plane `z = 0`, its
-    /// tube of radius `minor`): a circle revolved a full turn about an offset axis.
+    /// tube of radius `minor`): an EXACT circle (two arcs) revolved a full turn about an
+    /// offset axis — a true toroidal face.
     pub(crate) fn torus(&mut self, major: f64, minor: f64) -> ShapeId {
-        let p = self.design.add_profile(crate::ir::Profile::Circle {
-            d: Quantity::mm(2.0 * minor),
-        });
-        self.design.add_shape(
-            crate::ir::ShapeKind::RevolveProfile {
-                profile: p,
-                angle: Quantity::rad(std::f64::consts::TAU),
-                axis_offset: Quantity::mm(major),
-            },
-            self.span,
-            Vec::new(),
-        )
+        let p = self.outline(&[
+            ((minor, 0.0), Some((0.0, minor))),
+            ((-minor, 0.0), Some((0.0, -minor))),
+        ]);
+        self.revolve_id(p, std::f64::consts::TAU, major)
     }
     /// A cylinder along `+X` of diameter `d` from `x0` to `x1`.
     pub(crate) fn cyl_x(&mut self, d: f64, x0: f64, x1: f64) -> ShapeId {
@@ -1349,6 +1359,15 @@ impl Ir<'_> {
     /// Extrude a `(y, z)` polygon along `+X` from `x0` to `x1`.
     pub(crate) fn extrude_x(&mut self, pts: &[(f64, f64)], x0: f64, x1: f64) -> ShapeId {
         let p = self.polygon(pts);
+        self.extrude_x_id(p, x0, x1)
+    }
+    /// Extrude a `(y, z)` builder outline (its arcs EXACT — an extruded arc is a true
+    /// cylinder) along `+X` from `x0` to `x1`.
+    pub(crate) fn extrude_x_outline(&mut self, pts: &[OPt], x0: f64, x1: f64) -> ShapeId {
+        let p = self.outline(pts);
+        self.extrude_x_id(p, x0, x1)
+    }
+    fn extrude_x_id(&mut self, p: crate::ir::ProfileId, x0: f64, x1: f64) -> ShapeId {
         let axis = self.z_axis();
         let e = crate::geom_stub::extrude(self.design, p, Quantity::mm(x1 - x0), axis, self.span);
         // The section's (x, y, z) become the joint's (y, z, x): a 120° turn about (1,1,1).
@@ -1356,6 +1375,43 @@ impl Ir<'_> {
         let r = self.rot(e, [s3, s3, s3], 2.0 * std::f64::consts::PI / 3.0);
         self.mv(r, x0, 0.0, 0.0)
     }
+}
+
+/// A vertex of a builder outline ([`Ir::outline`]): the point, and — when the edge to the
+/// NEXT vertex is a circular arc — a point that arc passes through ([`arc_mid`]).
+pub(crate) type OPt = ((f64, f64), Option<(f64, f64)>);
+
+/// The middle of the SHORTER circular arc about `c` from `p` to `q` (both at the same
+/// distance from `c`; a sweep under half a turn): the through point of an [`OPt`] arc.
+pub(crate) fn arc_mid(c: (f64, f64), p: (f64, f64), q: (f64, f64)) -> (f64, f64) {
+    let r = (p.0 - c.0).hypot(p.1 - c.1);
+    let a0 = (p.1 - c.1).atan2(p.0 - c.0);
+    let a1 = (q.1 - c.1).atan2(q.0 - c.0);
+    let mut d = a1 - a0;
+    if d > std::f64::consts::PI {
+        d -= std::f64::consts::TAU;
+    } else if d < -std::f64::consts::PI {
+        d += std::f64::consts::TAU;
+    }
+    let a = a0 + d / 2.0;
+    (c.0 + r * a.cos(), c.1 + r * a.sin())
+}
+
+/// A builder outline without repeated consecutive vertices (a zero-length edge is not a
+/// wire): a dropped vertex hands its outgoing edge (line or arc) to the one it repeats.
+pub(crate) fn clean_outline(pts: &[OPt]) -> Vec<OPt> {
+    let same = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9;
+    let mut out: Vec<OPt> = Vec::with_capacity(pts.len());
+    for &(p, through) in pts {
+        match out.last_mut() {
+            Some(last) if same(last.0, p) => last.1 = through,
+            _ => out.push((p, through)),
+        }
+    }
+    if out.len() > 1 && same(out[0].0, out[out.len() - 1].0) {
+        out.pop();
+    }
+    out
 }
 
 /// Build both features of a sized joint as IR shapes in the joint frame. Returns

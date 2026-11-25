@@ -241,6 +241,12 @@ pub fn polygon_profile(design: &mut Design, points: Vec<(Quantity, Quantity)>) -
     design.add_profile(Profile::Polygon { points })
 }
 
+/// A builder outline of straight segments and exact circular arcs (no builtin makes it —
+/// see [`Profile::Outline`]).
+pub fn outline_profile(design: &mut Design, vertices: Vec<crate::ir::OutlineVertex>) -> ProfileId {
+    design.add_profile(Profile::Outline { vertices })
+}
+
 /// `offset_profile(base, distance)` — `base` offset outward (`distance > 0`) or inward.
 pub fn offset_profile(design: &mut Design, base: ProfileId, distance: Quantity) -> ProfileId {
     design.add_profile(Profile::Offset { base, distance })
