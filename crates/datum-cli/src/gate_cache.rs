@@ -1,0 +1,581 @@
+//! The PRE-WRITE GATE's verdict cache (`DATUM_GATE_CACHE`).
+//!
+//! The D13 gate — every retained joint's kernel proofs and each jointed deliverable's
+//! collision-free insertion order — is by far the slowest part of `datum assembly` /
+//! `verify` / `export` on a jointed design (minutes on a chain loop, hours on the conveyor
+//! machine), and it is a deterministic function of the design. This cache stores that
+//! verdict so a later command on the UNCHANGED design (`datum assembly`, then `datum
+//! export`; a re-export) reuses it instead of re-proving.
+//!
+//! ## The trust model (the FEM result cache's, `datum_fem::cache`)
+//!
+//! An entry is reused only when EVERYTHING the verdict depends on is equal — the key
+//! material is SHA-256'd into the entry's file name and stored in full in the entry, and a
+//! load compares it byte for byte:
+//!
+//! - the cache format version and the datum version (`VERSION`);
+//! - [`SOURCE_HASH`], a build-time SHA-256 of the compiler sources that compute verdicts
+//!   (all of `datum-core/src`, the `datum-occt` shim, this crate's `src` — `build.rs`):
+//!   any code change misses;
+//! - the OpenCascade version (or `stub` for the dependency-free backend);
+//! - the exact IR: SHA-256 of the `Debug` rendering of the [`Design`] AND of its
+//!   manufacturing record (which `Debug` omits for a pre-W2 design);
+//! - the CONTENT (SHA-256) of every imported asset file the IR references;
+//! - the deliverable roots (the `emit`s' shapes, in order);
+//! - every switch the proofs read: `DATUM_JOINT_KERNEL`, `DATUM_JOINT_MEMO`,
+//!   `DATUM_INSERTION_EXHAUSTIVE`, `DATUM_GEOM_MEMO`. (`--allow-indeterminate` does not
+//!   change a verdict — only whether an INDETERMINATE one may be written — so it is not
+//!   part of the key.)
+//!
+//! A FAIL or INDETERMINATE verdict is cached like a PASS: a re-run reports the same
+//! failure, fast. The stored value is what the analytic proofs cannot recompute cheaply —
+//! every joint's KERNEL proofs and every jointed deliverable's insertion order; the
+//! analytic proofs re-run on load (milliseconds) and the report is rebuilt exactly
+//! ([`datum_core::joint::report_for_with`]).
+//!
+//! ## Location, size, failures
+//!
+//! `DATUM_GATE_CACHE` names the directory (`off` / empty disables the cache); unset, it is
+//! `$XDG_CACHE_HOME/datum/gate`, else `$HOME/.cache/datum/gate` (none when neither is set).
+//! Capped at `DATUM_GATE_CACHE_MAX_MB` MiB (default 256): after a store, the least recently
+//! used entries (modification time, refreshed on every hit; ties by name) are evicted. A
+//! missing, unreadable, corrupt or foreign entry is a miss. Storing is best effort: entries
+//! are written to a uniquely named temporary file in the directory and renamed into place
+//! (`tempfile::NamedTempFile::persist`), never seen half-written; a failed store is a
+//! `note:`, never a lost verdict.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use datum_core::discharge::Status;
+use datum_core::ir::{Design, ShapeId};
+use datum_core::joint::{KernelProof, ProofLine};
+use sha2::{Digest, Sha256};
+
+/// Bump when the stored format changes (the source hash covers every code change).
+pub const CACHE_FORMAT_VERSION: u32 = 1;
+
+/// Default size cap of the cache directory: 256 MiB.
+pub const DEFAULT_CACHE_MAX_BYTES: u64 = 256 * 1024 * 1024;
+
+/// SHA-256 of the verdict-computing compiler sources (see the module docs, `build.rs`).
+pub const SOURCE_HASH: &str = env!("DATUM_GATE_SOURCE_HASH");
+
+/// The datum version (the repository's `VERSION` file).
+const DATUM_VERSION: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../VERSION"));
+
+/// The proof switches read from the environment (part of the key).
+const SWITCHES: [&str; 4] = [
+    "DATUM_JOINT_KERNEL",
+    "DATUM_JOINT_MEMO",
+    "DATUM_INSERTION_EXHAUSTIVE",
+    "DATUM_GEOM_MEMO",
+];
+
+/// A gate verdict: what the gate cannot recompute cheaply.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Verdict {
+    /// Every joint's kernel proofs, in joint-row order.
+    pub kernel: Vec<KernelProof>,
+    /// Each jointed deliverable's insertion order, by scope index.
+    pub orders: Vec<(usize, datum_core::insertion::InsertionOrder)>,
+}
+
+/// An opaque cache key: the hex SHA-256 (the entry's file stem) and the key material.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CacheKey {
+    /// Lower-case hex SHA-256 of `material`.
+    pub hex: String,
+    material: String,
+}
+
+/// The cache directory and its size cap.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GateCache {
+    dir: PathBuf,
+    max_bytes: u64,
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn sha_hex(data: &[u8]) -> String {
+    hex(&Sha256::digest(data))
+}
+
+/// The key material of a gate verdict over `design`'s deliverables `roots`, computed by
+/// the kernel `kernel_version` (see the module docs). One JSON object — every field a
+/// string or a list, so the material is canonical (`serde_json` writes keys in this order).
+pub fn cache_key(design: &Design, roots: &[ShapeId], kernel_version: &str) -> CacheKey {
+    #[derive(serde::Serialize)]
+    struct Material<'a> {
+        format: u32,
+        datum_version: &'a str,
+        source_hash: &'a str,
+        kernel_version: &'a str,
+        ir_sha256: String,
+        manufacturing_sha256: String,
+        assets: Vec<(String, String)>,
+        roots: Vec<usize>,
+        switches: Vec<(&'a str, Option<String>)>,
+    }
+    let assets = design
+        .imported_assets
+        .iter()
+        .map(|a| {
+            let path = a.path.clone();
+            let content = std::fs::read(&path)
+                .map(|b| sha_hex(&b))
+                .unwrap_or_else(|e| format!("unreadable: {e}"));
+            (path, content)
+        })
+        .collect();
+    let m = Material {
+        format: CACHE_FORMAT_VERSION,
+        datum_version: DATUM_VERSION.trim(),
+        source_hash: SOURCE_HASH,
+        kernel_version,
+        ir_sha256: sha_hex(format!("{design:?}").as_bytes()),
+        manufacturing_sha256: sha_hex(format!("{:?}", design.manufacturing).as_bytes()),
+        assets,
+        roots: roots.iter().map(|r| r.0).collect(),
+        switches: SWITCHES
+            .iter()
+            .map(|v| (*v, std::env::var(v).ok()))
+            .collect(),
+    };
+    // Plain strings and numbers: serializing cannot fail; an empty material would only be
+    // a guaranteed miss.
+    let material = serde_json::to_string(&m).unwrap_or_default();
+    CacheKey {
+        hex: sha_hex(material.as_bytes()),
+        material,
+    }
+}
+
+// ---- the stored form (owned, serde) ------------------------------------------------
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct LineRec {
+    status: u8,
+    /// `f64::to_bits` (bit-exact, and NaN / infinity survive).
+    margin: Option<u64>,
+    detail: String,
+    code: String,
+    fix: String,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct KernelRec {
+    connector: usize,
+    intact: LineRec,
+    attached: LineRec,
+    cross_check: LineRec,
+    free_bodies: LineRec,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct DiagRec {
+    severity: u8,
+    message: String,
+    span: (usize, usize),
+    labels: Vec<((usize, usize), String)>,
+    code: Option<String>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct OrderRec {
+    scope: usize,
+    outcome: u8,
+    order: Vec<usize>,
+    blocked: Vec<usize>,
+    detail: String,
+    chain_diagnostics: Vec<DiagRec>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Entry {
+    format: u32,
+    key: String,
+    kernel: Vec<KernelRec>,
+    orders: Vec<OrderRec>,
+}
+
+fn status_code(s: Status) -> u8 {
+    match s {
+        Status::Pass => 0,
+        Status::Fail => 1,
+        Status::Indeterminate => 2,
+    }
+}
+
+fn status_of(c: u8) -> Option<Status> {
+    match c {
+        0 => Some(Status::Pass),
+        1 => Some(Status::Fail),
+        2 => Some(Status::Indeterminate),
+        _ => None,
+    }
+}
+
+/// A stored code back as the `&'static str` a [`ProofLine`] carries: the codes are a
+/// small fixed set, leaked once per distinct code per process (a CLI run is short-lived).
+fn static_code(code: &str) -> &'static str {
+    use std::sync::Mutex;
+    static CODES: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+    if code.is_empty() {
+        return "";
+    }
+    let mut known = CODES.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(c) = known.iter().find(|c| **c == code) {
+        return c;
+    }
+    let leaked: &'static str = Box::leak(code.to_string().into_boxed_str());
+    known.push(leaked);
+    leaked
+}
+
+fn line_rec(l: &ProofLine) -> LineRec {
+    LineRec {
+        status: status_code(l.status),
+        margin: l.margin.map(f64::to_bits),
+        detail: l.detail.clone(),
+        code: l.code.to_string(),
+        fix: l.fix.clone(),
+    }
+}
+
+fn line_of(r: LineRec) -> Option<ProofLine> {
+    Some(ProofLine {
+        status: status_of(r.status)?,
+        margin: r.margin.map(f64::from_bits),
+        detail: r.detail,
+        code: static_code(&r.code),
+        fix: r.fix,
+    })
+}
+
+fn diag_rec(d: &datum_core::Diagnostic) -> DiagRec {
+    DiagRec {
+        severity: match d.severity {
+            datum_core::Severity::Error => 0,
+            datum_core::Severity::Warning => 1,
+            datum_core::Severity::Note => 2,
+        },
+        message: d.message.clone(),
+        span: (d.span.start, d.span.end),
+        labels: d
+            .labels
+            .iter()
+            .map(|l| ((l.span.start, l.span.end), l.message.clone()))
+            .collect(),
+        code: d.code.clone(),
+    }
+}
+
+fn diag_of(r: DiagRec) -> Option<datum_core::Diagnostic> {
+    let severity = match r.severity {
+        0 => datum_core::Severity::Error,
+        1 => datum_core::Severity::Warning,
+        2 => datum_core::Severity::Note,
+        _ => return None,
+    };
+    Some(datum_core::Diagnostic {
+        severity,
+        message: r.message,
+        span: datum_core::Span::new(r.span.0, r.span.1),
+        labels: r
+            .labels
+            .into_iter()
+            .map(|((a, b), m)| datum_core::diag::Label::new(datum_core::Span::new(a, b), m))
+            .collect(),
+        code: r.code,
+    })
+}
+
+fn entry_of(key: &CacheKey, v: &Verdict) -> Entry {
+    use datum_core::insertion::OrderOutcome;
+    Entry {
+        format: CACHE_FORMAT_VERSION,
+        key: key.material.clone(),
+        kernel: v
+            .kernel
+            .iter()
+            .map(|k| KernelRec {
+                connector: k.connector,
+                intact: line_rec(&k.intact),
+                attached: line_rec(&k.attached),
+                cross_check: line_rec(&k.cross_check),
+                free_bodies: line_rec(&k.free_bodies),
+            })
+            .collect(),
+        orders: v
+            .orders
+            .iter()
+            .map(|(scope, o)| OrderRec {
+                scope: *scope,
+                outcome: match o.outcome {
+                    OrderOutcome::Ordered => 0,
+                    OrderOutcome::Blocked => 1,
+                    OrderOutcome::Indeterminate => 2,
+                },
+                order: o.order.clone(),
+                blocked: o.blocked.clone(),
+                detail: o.detail.clone(),
+                chain_diagnostics: o.chain_diagnostics.iter().map(diag_rec).collect(),
+            })
+            .collect(),
+    }
+}
+
+fn verdict_of(e: Entry) -> Option<Verdict> {
+    use datum_core::insertion::{InsertionOrder, OrderOutcome};
+    let mut kernel = Vec::with_capacity(e.kernel.len());
+    for k in e.kernel {
+        kernel.push(KernelProof {
+            connector: k.connector,
+            intact: line_of(k.intact)?,
+            attached: line_of(k.attached)?,
+            cross_check: line_of(k.cross_check)?,
+            free_bodies: line_of(k.free_bodies)?,
+        });
+    }
+    let mut orders = Vec::with_capacity(e.orders.len());
+    for o in e.orders {
+        let outcome = match o.outcome {
+            0 => OrderOutcome::Ordered,
+            1 => OrderOutcome::Blocked,
+            2 => OrderOutcome::Indeterminate,
+            _ => return None,
+        };
+        let mut chain_diagnostics = Vec::with_capacity(o.chain_diagnostics.len());
+        for d in o.chain_diagnostics {
+            chain_diagnostics.push(diag_of(d)?);
+        }
+        orders.push((
+            o.scope,
+            InsertionOrder {
+                outcome,
+                order: o.order,
+                blocked: o.blocked,
+                detail: o.detail,
+                chain_diagnostics,
+            },
+        ));
+    }
+    Some(Verdict { kernel, orders })
+}
+
+impl GateCache {
+    /// The cache from the environment: `DATUM_GATE_CACHE` when set (`off` / empty
+    /// disables it), else the user cache directory; capped at `DATUM_GATE_CACHE_MAX_MB`
+    /// MiB (default 256; an unparsable value keeps the default). `None` = no cache.
+    pub fn from_env() -> Option<GateCache> {
+        let dir = match std::env::var_os("DATUM_GATE_CACHE") {
+            Some(v) if v.is_empty() || v == "off" => return None,
+            Some(v) => PathBuf::from(v),
+            None => default_dir()?,
+        };
+        let max_bytes = std::env::var("DATUM_GATE_CACHE_MAX_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map(|mb| mb.saturating_mul(1024 * 1024))
+            .unwrap_or(DEFAULT_CACHE_MAX_BYTES);
+        Some(GateCache { dir, max_bytes })
+    }
+
+    fn path(&self, key: &CacheKey) -> PathBuf {
+        self.dir.join(format!("{}.json", key.hex))
+    }
+
+    /// The verdict stored under `key`, or `None` on a miss / unreadable / corrupt /
+    /// foreign entry. A hit refreshes the entry's modification time (LRU; best effort).
+    pub fn load(&self, key: &CacheKey) -> Option<Verdict> {
+        let path = self.path(key);
+        let bytes = std::fs::read(&path).ok()?;
+        let entry: Entry = serde_json::from_slice(&bytes).ok()?;
+        if entry.format != CACHE_FORMAT_VERSION || entry.key != key.material {
+            return None;
+        }
+        let verdict = verdict_of(entry)?;
+        if let Ok(f) = std::fs::File::options().write(true).open(&path) {
+            let _ = f.set_modified(SystemTime::now());
+        }
+        Some(verdict)
+    }
+
+    /// Store `verdict` under `key`, then evict least recently used entries down to the
+    /// cap. Atomic (a unique temporary file renamed into place); `Err` is the reason a
+    /// store failed (best effort: the caller notes it).
+    pub fn store(&self, key: &CacheKey, verdict: &Verdict) -> Result<(), String> {
+        let bytes = serde_json::to_vec(&entry_of(key, verdict))
+            .map_err(|e| format!("encode the entry: {e}"))?;
+        if bytes.len() as u64 > self.max_bytes {
+            return Err(format!(
+                "the entry ({} bytes) is larger than the cache cap ({} bytes); not stored",
+                bytes.len(),
+                self.max_bytes
+            ));
+        }
+        std::fs::create_dir_all(&self.dir)
+            .map_err(|e| format!("create {}: {e}", self.dir.display()))?;
+        let mut tmp = tempfile::Builder::new()
+            .prefix(".tmp-")
+            .suffix(".part")
+            .tempfile_in(&self.dir)
+            .map_err(|e| format!("create a temporary file in {}: {e}", self.dir.display()))?;
+        tmp.write_all(&bytes)
+            .and_then(|()| tmp.flush())
+            .map_err(|e| format!("write {}: {e}", tmp.path().display()))?;
+        let dst = self.path(key);
+        tmp.persist(&dst)
+            .map_err(|e| format!("rename into {}: {}", dst.display(), e.error))?;
+        self.evict(&dst)
+            .map_err(|e| format!("evict in {}: {e}", self.dir.display()))
+    }
+
+    /// `(modified, file name, size, path)` of every entry, oldest first (ties by name).
+    fn entries(&self) -> Vec<(SystemTime, String, u64, PathBuf)> {
+        let Ok(rd) = std::fs::read_dir(&self.dir) else {
+            return Vec::new();
+        };
+        let mut out: Vec<(SystemTime, String, u64, PathBuf)> = rd
+            .filter_map(Result::ok)
+            .filter_map(|d| {
+                let path = d.path();
+                let name = path.file_name()?.to_str()?.to_string();
+                if !name.ends_with(".json") {
+                    return None;
+                }
+                let meta = d.metadata().ok()?;
+                if !meta.is_file() {
+                    return None;
+                }
+                let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+                Some((modified, name, meta.len(), path))
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// Delete the least recently used entries (never `keep`) until the total fits.
+    fn evict(&self, keep: &Path) -> std::io::Result<()> {
+        let entries = self.entries();
+        let mut total: u64 = entries.iter().map(|e| e.2).sum();
+        for (_, _, size, path) in &entries {
+            if total <= self.max_bytes {
+                break;
+            }
+            if path == keep {
+                continue;
+            }
+            match std::fs::remove_file(path) {
+                Ok(()) => total = total.saturating_sub(*size),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    total = total.saturating_sub(*size)
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `$XDG_CACHE_HOME/datum/gate`, else `$HOME/.cache/datum/gate`; `None` when neither
+/// variable is set.
+fn default_dir() -> Option<PathBuf> {
+    if let Some(x) = std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(x).join("datum").join("gate"));
+    }
+    std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(|h| PathBuf::from(h).join(".cache").join("datum").join("gate"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn design(src: &str) -> Design {
+        let r = datum_core::pipeline::compile(src);
+        assert!(r.accepted(), "{:?}", r.diagnostics);
+        r.design.expect("a design")
+    }
+
+    #[test]
+    fn the_source_hash_is_a_sha256_and_part_of_every_key() {
+        assert_eq!(SOURCE_HASH.len(), 64);
+        assert!(SOURCE_HASH.chars().all(|c| c.is_ascii_hexdigit()));
+        let d = design("fn main() { process fdm; emit box(1mm, 1mm, 1mm); }");
+        let k = cache_key(&d, &[], "7.9.1");
+        assert!(k.material.contains(SOURCE_HASH), "{}", k.material);
+        // A different compiler-source hash is a different key (the hash of the material).
+        let other = k.material.replace(SOURCE_HASH, &"0".repeat(64));
+        assert_ne!(sha_hex(other.as_bytes()), k.hex);
+    }
+
+    #[test]
+    fn the_key_covers_the_ir_roots_kernel_and_manufacturing() {
+        let a = design("fn main() { process fdm; emit box(1mm, 1mm, 1mm); }");
+        let b = design("fn main() { process fdm; emit box(1mm, 1mm, 2mm); }");
+        let k = cache_key(&a, &[], "7.9.1");
+        assert_eq!(k, cache_key(&a, &[], "7.9.1"), "deterministic");
+        assert_ne!(
+            k.hex,
+            cache_key(&b, &[], "7.9.1").hex,
+            "any IR change misses"
+        );
+        assert_ne!(k.hex, cache_key(&a, &[ShapeId(0)], "7.9.1").hex, "roots");
+        assert_ne!(k.hex, cache_key(&a, &[], "7.9.0").hex, "kernel version");
+        // A manufacturing-only change `Debug` does not render (a pre-W2 process).
+        let c = design("fn main() { process sla; emit box(1mm, 1mm, 1mm); }");
+        assert_ne!(k.hex, cache_key(&c, &[], "7.9.1").hex, "process");
+    }
+
+    #[test]
+    fn a_verdict_round_trips_bit_exactly() {
+        use datum_core::insertion::{InsertionOrder, OrderOutcome};
+        let line = |s: Status, m: Option<f64>, code: &'static str| ProofLine {
+            status: s,
+            margin: m,
+            detail: "d".into(),
+            code,
+            fix: "f".into(),
+        };
+        let v = Verdict {
+            kernel: vec![KernelProof {
+                connector: 3,
+                intact: line(Status::Pass, Some(0.1 + 0.2), ""),
+                attached: line(Status::Fail, Some(f64::INFINITY), "E0741"),
+                cross_check: line(Status::Indeterminate, None, ""),
+                free_bodies: line(Status::Pass, Some(-0.0), ""),
+            }],
+            orders: vec![(
+                1,
+                InsertionOrder {
+                    outcome: OrderOutcome::Blocked,
+                    order: vec![0, 2],
+                    blocked: vec![1],
+                    detail: "x".into(),
+                    chain_diagnostics: vec![datum_core::Diagnostic::error(
+                        "m",
+                        datum_core::Span::new(1, 4),
+                    )
+                    .with_code("E0763")],
+                },
+            )],
+        };
+        let d = design("fn main() { process fdm; emit box(1mm, 1mm, 1mm); }");
+        let key = cache_key(&d, &[], "7.9.1");
+        let json = serde_json::to_vec(&entry_of(&key, &v)).unwrap();
+        let back = verdict_of(serde_json::from_slice(&json).unwrap()).unwrap();
+        assert_eq!(back, v);
+        assert_eq!(
+            back.kernel[0].intact.margin.map(f64::to_bits),
+            Some((0.1f64 + 0.2).to_bits())
+        );
+    }
+}

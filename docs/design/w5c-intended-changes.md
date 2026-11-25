@@ -79,3 +79,20 @@ messages move. The changes are intended:
 - `w5c__e0744_collar_printed_too_coarse`: the same `E0744` (band does not fit) + `E0730`,
   new numbers.
 - `w5c__w0724_unlocked_collar`: the elastic pull-out is now 0.425 N (was 0.234 N).
+
+## The rounded socket (FEM convergence of a socket link) — W5c-only snapshot changes
+
+The conveyor's socket-link FEM (`joint_tension` at 40 N) never converged (`W0802`): behind each
+pawl the notch's floor lay inside the cavity's radius, leaving a sliver of cup tapering to a
+KNIFE EDGE, and the socket's base disc met the link's plate in a re-entrant corner. The locked
+socket now opens the notch onto the ball above the height where the sliver is a line width
+thick, rounds the cup's rim (a line width), fillets the flange's corner with the core (a line
+width, under the parked collar) and gives the base disc a FOOT — a concave fillet tangent to
+the plate (`2 × shell − running_clearance`, capped so the flange it narrows still holds the
+parked collar's bore by a line width: a new lock check). All exact radii (tori), no dimension
+the author reads changes (`receiver_width`, `receiver_bottom`, `mover_top`). Only the W5c
+cases' IR dumps change (`LockDims` gains `foot`, `fillet`, `rim`; the receiver's IR has the new
+nodes); every diagnostic and exit code is byte-identical: `positive/w5c_ball_locked_chain_joint`,
+`positive/w5c_snap_peg`, `examples/stand_in_locked_chain`,
+`negative/w5c__e0743_socket_in_a_weaker_material`, `negative/w5c__e0744_collar_printed_too_coarse`,
+`negative/w5c__w0724_unlocked_collar`.

@@ -238,6 +238,8 @@ fn joint_fixtures(dir: &Path) -> Vec<PathBuf> {
 fn assemble(path: &Path, exhaustive: bool) -> (Option<i32>, String, String, Duration) {
     let mut c = Command::new(env!("CARGO_BIN_EXE_datum"));
     c.arg("assembly").arg(path).current_dir(workspace());
+    // Both searches must really run (never a gate verdict cached by another test).
+    c.env("DATUM_GATE_CACHE", "off");
     if exhaustive {
         c.env("DATUM_INSERTION_EXHAUSTIVE", "1");
     } else {

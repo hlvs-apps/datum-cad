@@ -16,8 +16,15 @@ datum-core = { path = "../datum-core" }
 datum-occt = { path = "../datum-occt", optional = true }
 datum-gui = { path = "../datum-gui", optional = true }
 serde_json.workspace = true
+serde.workspace = true
+# The gate-verdict cache key (src/gate_cache.rs).
+sha2 = "0.10"
 # A uniquely-named staging directory for `datum export` (never a pid-derived name).
 tempfile = "3"
+
+# The build script hashes the verdict-computing compiler sources (DATUM_GATE_SOURCE_HASH).
+[build-dependencies]
+sha2 = "0.10"
 
 [features]
 # The `occt` feature pulls in the OpenCascade backend so `datum build -o` can

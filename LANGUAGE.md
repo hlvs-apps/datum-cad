@@ -1815,7 +1815,8 @@ lies beyond the range ("comes apart if twisted 90° about the neck") — only `s
 retaining part) is unconditional. An undecidable proof is `W0721` (INDETERMINATE).
 
 **Enforcement (D13).** `build -o`, `export` and `assembly -o` run every joint's proofs BEFORE
-writing: a FAIL writes nothing (exit `1`); an INDETERMINATE writes nothing (exit `3`) unless
+writing (the proofs and the insertion order of an UNCHANGED design are reused from the
+gate-verdict cache, `DATUM_GATE_CACHE` — AGENTS.md; `note: gate verdict reused from cache`): a FAIL writes nothing (exit `1`); an INDETERMINATE writes nothing (exit `3`) unless
 `--allow-indeterminate`. `verify` runs them too; `assembly` prints a per-joint proof table.
 Insertion: a keyed joint is assembled by turning to its assembly pose, then a straight push
 (the turn itself is swept); a snap joint passes its partner's hooks through a CERTIFIED
@@ -1840,9 +1841,16 @@ fingers: the ball is retained by the hooks' STRENGTH, not their stiffness.
   below and free above, the seat notched behind it) carrying a detent bump (30° lead-in
   under, a 40° hold face on top) and a STOP LEDGE (a flat bearing underside at most 1.5 line
   widths wide on a 45° support — self-supporting, rigid from below — and a 30° lead-in on
-  top), and a base FLANGE as wide as the collar. The hook fingers' outer tops rise above the
+  top), and a base FLANGE under the collar. The hook fingers' outer tops rise above the
   hook edge (the collar's reaction there balances the hook's eccentric pull), and their roots
-  and the slit ends are rounded (radius `min(slit / 2, print_in_place_clearance)`).
+  and the slit ends are rounded (radius `min(slit / 2, print_in_place_clearance)`). No sharp
+  re-entrant corner or knife edge lies on the tension's load path (a socket link's
+  `joint_tension` FEM converges): the socket's FOOT is a concave fillet round its base disc,
+  tangent to the plate it is fused to (`2 × shell − running_clearance`, at most what keeps the
+  flange — that much narrower than the collar — under the parked collar's bore by a line
+  width); the flange's corner with the core is filleted (a line width, under the parked
+  collar); the cup's rim is rounded by a line width; and where the notch behind a pawl would
+  leave the cup thinner than a line width, it opens onto the ball.
 - **The lock** (`j.lock`) is its OWN part (give it a material): a ring — printed flat, no
   overhang, its hoop in the layer plane — whose bore fits over the finger tips with the
   running clearance, with a pocket over each pawl. It is SYMMETRIC about its mid-height (the
