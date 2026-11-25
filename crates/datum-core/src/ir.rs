@@ -1882,6 +1882,9 @@ pub struct RideSpec {
     /// The tensioner that closes the loop (`None` = the loop must close on the bare
     /// path at every phase).
     pub tensioner: Option<RideTensioner>,
+    /// The WHEELS the chain turns (sprockets, idler rollers): each rotates about its axis
+    /// with the chain passing it (`wheel(part, center, axis, pitch_radius)`).
+    pub wheels: Vec<RideWheel>,
     /// The track-side interface (index into [`Design::interfaces`]).
     pub track_interface: usize,
     /// The `ride(...)` call.
@@ -1903,6 +1906,25 @@ pub struct RideTensioner {
     /// The part (or a feature of a member) the tensioner moves, if modelled.
     pub idler: Option<ShapeId>,
     /// The `tensioner(...)` call.
+    pub span: Span,
+}
+
+/// A ride's WHEEL (`wheel(part, center, axis, pitch_radius)`, W6b): a part the chain turns
+/// as it passes — a sprocket or an idler roller. It rotates about the axis through `center`
+/// (both in the ride's track frame, like the path) by one TOOTH ANGLE
+/// `2·asin(pitch / (2·pitch_radius))` per pitch of chain passing its pitch circle (see
+/// [`crate::ride`]). A wheel that is the tensioner's idler also slides with it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RideWheel {
+    /// The part that turns (a member, or a feature of one: the member turns).
+    pub part: ShapeId,
+    /// A point on the axis (mm, track frame) — the pitch circle's centre.
+    pub center: [f64; 3],
+    /// The axis direction (track frame; unit-less, normalized by the solve).
+    pub axis: [f64; 3],
+    /// The pitch radius (mm): where the chain's joint centres sit on the wheel.
+    pub pitch_radius: f64,
+    /// The `wheel(...)` call.
     pub span: Span,
 }
 

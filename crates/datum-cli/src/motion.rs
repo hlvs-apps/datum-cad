@@ -412,6 +412,34 @@ fn clearance_lines(
         c.kernel_calls,
         if c.capped { " (refinement capped)" } else { "" }
     ));
+    for w in &c.wheels {
+        out.push_str(&format!(
+            "  wheel {}: turns {} per pitch ({} over the span, {}); {}\n",
+            member_name(names, w.member),
+            deg(w.tooth),
+            deg(w.period_turn),
+            if w.sign > 0.0 {
+                "counter-clockwise about +axis"
+            } else {
+                "clockwise about +axis"
+            },
+            match w.symmetric {
+                Some(true) => "symmetric under that turn: checked over the pattern period",
+                Some(false) => {
+                    "NOT symmetric under the pattern period's turn: its pairs were checked over \
+                     the complete circulation"
+                }
+                None => "checked over the complete circulation",
+            }
+        ));
+    }
+    let wheel_of = |m: usize| {
+        rm.setup
+            .wheels
+            .iter()
+            .find(|w| w.member == m)
+            .map(|w| (w, spec.wheels.get(w.wheel)))
+    };
     for p in &c.pairs {
         match p.status {
             Status::Fail => {
@@ -422,18 +450,36 @@ fn clearance_lines(
                     mm(p.phase),
                     mm(p.min_sampled.max(0.0))
                 ));
+                let wheel = wheel_of(p.a).or_else(|| wheel_of(p.b));
+                let (hint, at) = match wheel {
+                    Some((ws, w)) => (
+                        format!(
+                            " — a wheel must MESH the chain: its pitch radius ({} mm) is the radius \
+                             the path wraps it at, and its teeth sit one tooth angle apart, \
+                             2·asin(pitch / 2R) = {} (i.e. 360° / tooth count), phased between \
+                             the links at the build phase",
+                            mm(ws.radius),
+                            deg(ws.tooth)
+                        ),
+                        w.map(|w| w.span).unwrap_or(spec.span),
+                    ),
+                    None => (
+                        " — move the obstacle or reshape the part".to_string(),
+                        spec.span,
+                    ),
+                };
                 diags.push(
                     Diagnostic::error(
                         format!(
                             "{} hits {} at phase {} mm of the circulation (distance {} mm): \
-                             it is clear at the build phase, but not everywhere the chain goes \
-                             — move the obstacle or reshape the part",
+                             it is clear at the build phase, but not everywhere the chain goes\
+                             {hint}",
                             member_name(names, p.a),
                             member_name(names, p.b),
                             mm(p.phase),
                             mm(p.min_sampled.max(0.0))
                         ),
-                        spec.span,
+                        at,
                     )
                     .with_code("E0759"),
                 );

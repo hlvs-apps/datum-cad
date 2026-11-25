@@ -1723,7 +1723,8 @@ are never placed one by one, and never by a coordinate.
 | Form | Signature | Returns |
 |---|---|---|
 | `tensioner(points, direction, lo, hi [, idler])` | `([Count], (n, n, n), Length, Length [, Solid])` | `Tensioner` |
-| `ride(track, path, links, phase [, tensioner])` | `(Solid, Path, [Solid], Length [, Tensioner])` | `()` (a statement) |
+| `wheel(part, center, axis, pitch_radius)` | `(Solid, (Length, Length, Length), (n, n, n), Length)` | `Wheel` |
+| `ride(track, path, links, phase [, tensioner] [, wheels])` | `(Solid, Path, [Solid], Length [, Tensioner] [, [Wheel]])` | `()` (a statement) |
 
 - **`track`** — the solid the path is DRAWN IN: the track part, or a feature it is built from
   (a channel cutter, a rail) — the path's points are FEATURE-LOCAL coordinates in its modelling
@@ -1745,6 +1746,16 @@ are never placed one by one, and never by a coordinate.
   together with every part placed through it — give it a seat connector (a `glue` / `bolt` …) at
   its `t = 0` position. Without a tensioner the loop must close on the bare path at every phase,
   which a real (polygon-effect) loop never does.
+- **`wheel(part, center, axis, pitch_radius)`** — a part the chain TURNS as it passes (a
+  sprocket, an idler roller): it rotates about the axis through `center` (both in the track's
+  frame, like the path) by one TOOTH ANGLE `2·asin(pitch / 2R)` per pitch of chain passing its
+  pitch circle (radius `R` = `pitch_radius`) — exactly how a sprocket turns when the path's wrap
+  is its pitch circle, chordal action included; the sense follows the chain. Model it at its
+  build-phase angle (teeth between the links there) with its own seat connector; a wheel that is
+  the tensioner's idler also slides with it. A pitch circle the path does not meet is `E0751`
+  (`R` must be the radius the path wraps the wheel at); bad arguments are `E0750`. The wheels go
+  last: `ride(track, path, links, phase, tensioner, [wheel(…)])` or, without a tensioner,
+  `ride(track, path, links, phase, [wheel(…)])`.
 
 **How the links are placed (derived, never stated).** Each link's LINK FRAME comes from its own
 two joints: origin = its rear joint centre, `+X` toward its front joint centre, `+Z` = the
@@ -1787,7 +1798,11 @@ CLEARANCE of every moving body (each link and every part it — or the idler —
 the track and the rest of the structure and against the other links (a link's joint partners
 are the joint proofs' business; directly mated parts touch by design): kernel distances at
 sample phases, certified between them by the bodies' proven motion bounds — a contact or
-overlap at some phase is `E0759`. A loop that cannot close somewhere in the circulation is
+overlap at some phase is `E0759`. A WHEEL turns with the chain in this check; over a
+pattern period it must be symmetric under the turn the period gives it (`m` tooth angles —
+checked with the kernel: the turned copy's common volume with the original equals its volume),
+else its pairs are checked over the complete circulation. A wheel whose teeth hit the links (a
+wrong tooth count, a pitch radius that makes it turn at the wrong rate) is `E0759`. A loop that cannot close somewhere in the circulation is
 `E0758`; a bound that stays undecided is INDETERMINATE (`W0750`, exit 3). `datum build` /
 `verify` take `--motion` to run the same check after their own work; without it they validate
 the ride at its build phase only (by `check`), like FEM obligations without `--fem` — but a

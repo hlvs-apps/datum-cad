@@ -164,3 +164,83 @@ fn plain_simulate_notes_the_unchecked_ride() {
     assert_eq!(code, Some(0), "{stdout}");
     assert!(stdout.contains("not checked for motion here"), "{stdout}");
 }
+
+/// The stand-in with a SPROCKET as its idler: the right-hand end wraps the chain at the
+/// sprocket's pitch radius (26 mm: six 26 mm pitches round it), and `teeth` radial teeth
+/// `step` apart sit between the cup links' sockets. The wheel turns one tooth angle per
+/// pitch of chain (`wheel(post, centre, axis, pitch_radius)`).
+fn sprocket(teeth: u32, step_deg: u32, pitch_radius: &str) -> String {
+    let mut s = source();
+    for (from, to) in [
+        (
+            "    let l = 29mm;\n".to_string(),
+            "    let l = 26mm;\n".to_string(),
+        ),
+        (
+            "    let r = 25mm;\n".to_string(),
+            "    let r = 26mm;\n".to_string(),
+        ),
+        (
+            "fn idler() -> Solid {\n    let body = cylinder(14mm, 25mm, datum_z());".to_string(),
+            format!(
+                "fn idler() -> Solid {{\n    let hub = cylinder(14mm, 35mm, datum_z());\n    \
+                 let tooth = move(box(17mm, 4mm, 24mm), 7mm, -2mm, 11mm);\n    let body = \
+                 fuse(hub, ..[rotate(tooth, 0, 0, 1, i * {step_deg}deg) for i in 0..{teeth}]);"
+            ),
+        ),
+        (
+            "0mm, slide);".to_string(),
+            format!("0mm, slide, [wheel(post, (l / 2, 0mm, 0mm), (0, 0, 1), {pitch_radius})]);"),
+        ),
+    ] {
+        assert_eq!(s.matches(&from).count(), 1, "{from}");
+        s = s.replace(&from, &to);
+    }
+    s
+}
+
+#[test]
+fn a_sprocket_that_meshes_the_chain_turns_with_it_and_clears() {
+    let f = write("sprocket6", &sprocket(6, 60, "r"));
+    let (code, stdout, stderr) = run(&["check", &f]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    let (code, stdout, stderr) = run(&["simulate", "--motion", &f]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains("wheel post: turns 60.000° per pitch")
+            && stdout.contains("symmetric under that turn: checked over the pattern period"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("0 colliding"), "{stdout}");
+}
+
+#[test]
+fn a_sprocket_with_the_wrong_tooth_count_hits_the_links() {
+    let f = write("sprocket5", &sprocket(5, 72, "r"));
+    let (code, stdout, stderr) = run(&["simulate", "--motion", &f]);
+    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert!(stdout.contains("NOT symmetric"), "{stdout}");
+    assert!(
+        stderr.contains("[E0759]") && stderr.contains("a wheel must MESH the chain"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_sprocket_with_the_wrong_pitch_radius_drifts_into_the_links() {
+    // 25.5 mm: close enough to meet the 26 mm wrap, but it turns 61.3° per pitch instead
+    // of 60°, so its teeth walk into the sockets as the chain runs.
+    let f = write("sprocket_r", &sprocket(6, 60, "25.5mm"));
+    let (code, stdout, stderr) = run(&["simulate", "--motion", &f]);
+    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert!(stdout.contains("turns 61.302° per pitch"), "{stdout}");
+    assert!(stderr.contains("[E0759]"), "{stderr}");
+    // Far off the wrap, the pitch circle does not meet the path at all: E0751 at check.
+    let f = write("sprocket_r22", &sprocket(6, 60, "22mm"));
+    let (code, stdout, stderr) = run(&["check", &f]);
+    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("[E0751]") && stderr.contains("pitch circle"),
+        "{stderr}"
+    );
+}

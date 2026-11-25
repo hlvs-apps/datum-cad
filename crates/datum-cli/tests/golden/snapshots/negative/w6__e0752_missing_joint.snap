@@ -5554,6 +5554,7 @@ design: Design {
                     span: 3419..3485,
                 },
             ),
+            wheels: [],
             track_interface: 16,
             span: 3491..3554,
         },

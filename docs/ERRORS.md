@@ -1302,7 +1302,9 @@ Wrong arity or type, a path that is not a `closed_point_path` (`` a ride's chain
 so its path must be CLOSED ``), fewer than 3 links, a link given twice or equal to the track, a
 non-finite phase, tensioner point indices that are not distinct non-negative whole numbers or lie
 past the path's last point, a zero direction, `lo > hi`, a tensioner that moves EVERY point, an
-idler that is not a solid.
+idler that is not a solid; for `wheel(part, center, axis, pitch_radius)`: a non-solid part, a
+centre that is not three lengths, a zero axis, a pitch radius that is not a positive length, a
+wheel that is a link or the track, the same part twice.
 ```
 ride(track, point_path(pts, (0, 0, 1)), links, 0mm);   // [E0750] the path must be closed
 ```
@@ -1312,7 +1314,10 @@ ride(track, point_path(pts, (0, 0, 1)), links, 0mm);   // [E0750] the path must 
 A link is not its own member of the emitted assembly (or is part of the track's member), two
 links are the same member, a link rides two tracks, the track solid's frame cannot be carried
 into its member (it is not in the member's construction), or the tensioner's idler is not a
-member / is the track, a link or the ground part.
+member / is the track, a link or the ground part; a WHEEL that is not its own member (or is the
+ground part), a pitch radius below half the chain pitch, or a pitch circle the path does not meet
+(`` the wheel's pitch circle (radius 22 mm about its axis) does not meet the ride's path: the
+nearest path point is 3.837 mm off the circle ``).
 **Fix:** `emit assembly(track, idler, ..links)` with every link its own member; pass the track
 part (or a feature it is built from) as the ride's first argument; the idler is its own part with
 a seat connector.
@@ -1371,8 +1376,11 @@ message names the phase and the best residual.
 #### E0759 — a body collides at some phase (`simulate --motion`)
 A moving body — a link, or a part a link or the idler carries — touches or overlaps the track /
 structure or another (non-neighbouring) link at a SAMPLED phase of the circulation, e.g. a paddle
-that passes a post only when its link reaches it. Message: `` a0 hits track at phase 160.4 mm of
-the circulation (distance 0 mm) ``.
+that passes a post only when its link reaches it, or a WHEEL whose teeth hit the links (a wrong
+tooth count; a pitch radius that turns it at the wrong rate — the message then adds `` a wheel
+must MESH the chain: its pitch radius (…) is the radius the path wraps it at, and its teeth sit
+one tooth angle apart, 2·asin(pitch / 2R) = 60° ``). Message: `` a0 hits track at phase 160.4 mm
+of the circulation (distance 0 mm) ``.
 **Fix:** move the obstacle out of the swept path or reshape the part.
 
 #### W0750 — a motion bound could not be certified (`simulate --motion`; INDETERMINATE)

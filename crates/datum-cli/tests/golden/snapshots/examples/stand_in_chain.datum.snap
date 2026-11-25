@@ -5838,6 +5838,7 @@ design: Design {
                     span: 4585..4651,
                 },
             ),
+            wheels: [],
             track_interface: 18,
             span: 4657..4720,
         },

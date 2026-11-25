@@ -71,6 +71,9 @@ pub enum Carrier {
     Link(usize),
     /// With the tensioner's idler (a pure translation `t · direction`).
     Idler,
+    /// Turning with ride wheel `w` (the wheel itself or a part placed through it) — and
+    /// sliding with the idler when the wheel is (or hangs on) the tensioner's idler.
+    Wheel(usize),
 }
 
 /// One link kind.
@@ -113,6 +116,25 @@ pub struct ClearanceReport {
     pub capped: bool,
     /// Why the sweep could not run at all (no kernel geometry), if so.
     pub unavailable: Option<String>,
+    /// The ride's wheels and how their pairs were covered.
+    pub wheels: Vec<WheelNote>,
+}
+
+/// How one wheel was checked.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WheelNote {
+    /// The wheel member.
+    pub member: usize,
+    /// Its tooth angle (rad per pitch of chain).
+    pub tooth: f64,
+    /// Its turning sense about `+axis`.
+    pub sign: f64,
+    /// Its turn over the checked span (rad).
+    pub period_turn: f64,
+    /// Over a pattern period: whether every body it turns is symmetric under that turn
+    /// (`Some(false)`: its pairs took the complete circulation); `None` over a complete
+    /// circulation (no symmetry needed).
+    pub symmetric: Option<bool>,
 }
 
 impl ClearanceReport {
@@ -260,9 +282,19 @@ pub fn check_rides(
                 Some(match placements {
                     Ok(p) => {
                         let p = p.clone();
+                        let wheel_idler = wheel_with_idler(graph, &parent, &setup);
                         clearance_sweep(
-                            design, graph, &solved, &setup, &ride_obj, &carriers, &p, span,
-                            spec.phase, backend,
+                            design,
+                            graph,
+                            &solved,
+                            &setup,
+                            &ride_obj,
+                            &carriers,
+                            &wheel_idler,
+                            &p,
+                            span,
+                            spec.phase,
+                            backend,
                         )
                     }
                     Err(why) => ClearanceReport {
@@ -271,6 +303,7 @@ pub fn check_rides(
                         kernel_calls: 0,
                         capped: false,
                         unavailable: Some(why.clone()),
+                        wheels: Vec::new(),
                     },
                 })
             }
@@ -292,6 +325,41 @@ pub fn check_rides(
     out
 }
 
+/// Per wheel: whether it also slides with the tensioner — it IS the idler, or hangs on it
+/// (its walk-parent chain passes the idler before the track).
+pub fn wheel_with_idler(
+    graph: &AssemblyGraph,
+    parent: &[Option<usize>],
+    setup: &RideSetup,
+) -> Vec<bool> {
+    let n = graph.parts.len();
+    setup
+        .wheels
+        .iter()
+        .map(|w| {
+            let mut cur = w.member;
+            for _ in 0..=n {
+                if Some(cur) == setup.idler_member {
+                    return true;
+                }
+                if cur == setup.track_member {
+                    return false;
+                }
+                let Some(e) = parent
+                    .get(cur)
+                    .copied()
+                    .flatten()
+                    .and_then(|e| graph.edges.get(e))
+                else {
+                    return false;
+                };
+                cur = if e.a == cur { e.b } else { e.a };
+            }
+            false
+        })
+        .collect()
+}
+
 /// Per member: how it moves along the ride's circulation (by its walk-parent chain).
 pub fn carriers(
     graph: &AssemblyGraph,
@@ -305,6 +373,9 @@ pub fn carriers(
             for _ in 0..=n {
                 if let Some(k) = setup.links.iter().position(|&l| l == cur) {
                     return Carrier::Link(k);
+                }
+                if let Some(w) = setup.wheels.iter().position(|w| w.member == cur) {
+                    return Carrier::Wheel(w);
                 }
                 if Some(cur) == setup.idler_member {
                     return Carrier::Idler;
@@ -444,6 +515,12 @@ struct Partition {
     tension: Vec<f64>,
     /// Per sample: the chain placed (member placements rel. the track member).
     placed: Vec<ride::RidePlacement>,
+    /// Per wheel, per sample: its turn `θ` from the build pose (rad, about its `+axis`).
+    wheel_theta: Vec<Vec<f64>>,
+    /// Per wheel: the prefix sums of its turn bounds (rad).
+    wheel_turn: Vec<Vec<f64>>,
+    /// Per wheel: whether it also slides with the tensioner's idler.
+    wheel_idler: Vec<bool>,
     /// Whether some interval could not be enclosed even at the finest split (its bounds are
     /// infinite: nothing across it is certified).
     capped: bool,
@@ -453,6 +530,7 @@ impl Partition {
     fn build(
         ride: &Ride<'_>,
         setup: &RideSetup,
+        wheel_idler: &[bool],
         start: &RideSample,
         end: f64,
         pitch: f64,
@@ -517,12 +595,50 @@ impl Partition {
             tension[i + 1] = tension[i] + m.as_ref().map(|m| m.tension).unwrap_or(f64::INFINITY);
         }
         let placed = samples.iter().map(|s| setup.place(s.pose())).collect();
+        // The wheels: each turns one tooth angle per pitch of chain passing its reference
+        // station (`ride::WheelSetup`). The material coordinate there moves at most as far
+        // as the farthest joint along the path (a convex combination of two joints' arc
+        // speeds, scaled by p / arc ≤ 1), so the turn over an interval is at most
+        // `tooth / p · max_k travel_k`.
+        let p = setup.chain.pitch;
+        let lap = n as f64 * p;
+        let route_len = setup.route.length();
+        let mut wheel_theta = Vec::with_capacity(setup.wheels.len());
+        let mut wheel_turn = Vec::with_capacity(setup.wheels.len());
+        for w in &setup.wheels {
+            let mut theta = Vec::with_capacity(len);
+            let mut adv = 0.0;
+            let mut prev_mu: Option<f64> = None;
+            for s in &samples {
+                let mu = ride::material_at(s.pose(), p, route_len, w.station);
+                if let Some(pm) = prev_mu {
+                    let mut d = mu - pm;
+                    d -= lap * (d / lap).round();
+                    adv -= d;
+                }
+                prev_mu = Some(mu);
+                theta.push(w.sign * w.tooth * adv / p);
+            }
+            let mut tv = vec![0.0; len];
+            for (i, m) in motions.iter().enumerate() {
+                let step = match m {
+                    Some(m) => w.tooth / p * m.travel.iter().copied().fold(0.0_f64, f64::max),
+                    None => f64::INFINITY,
+                };
+                tv[i + 1] = tv[i] + step;
+            }
+            wheel_theta.push(theta);
+            wheel_turn.push(tv);
+        }
         Ok(Partition {
             samples,
             travel,
             turn,
             tension,
             placed,
+            wheel_theta,
+            wheel_turn,
+            wheel_idler: wheel_idler.to_vec(),
             capped,
         })
     }
@@ -538,11 +654,20 @@ impl Partition {
                     + span(&self.turn[k]) * r
             }
             Carrier::Idler => span(&self.tension),
+            Carrier::Wheel(w) => {
+                span(&self.wheel_turn[w]) * r
+                    + if self.wheel_idler.get(w).copied().unwrap_or(false) {
+                        span(&self.tension)
+                    } else {
+                        0.0
+                    }
+            }
         }
     }
 }
 
 struct ClearCtx<'r, B: GeometryBackend> {
+    setup: &'r RideSetup,
     carriers: &'r [Carrier],
     /// Per member: its placed handle at the build pose and its build-pose bbox.
     bodies: Vec<Option<(Handle, BBox)>>,
@@ -557,9 +682,41 @@ struct ClearCtx<'r, B: GeometryBackend> {
 }
 
 impl<B: GeometryBackend> ClearCtx<'_, B> {
-    /// The motion of member `m` from the build pose to `placed` (world).
-    fn delta(&self, m: usize, placed: &ride::RidePlacement) -> Transform {
+    /// A wheel's axis (world): a point on it with the idler at `placed` and the direction.
+    fn wheel_axis(
+        &self,
+        w: usize,
+        placed: &ride::RidePlacement,
+        idler: bool,
+    ) -> ([f64; 3], [f64; 3]) {
+        let ws = &self.setup.wheels[w];
+        let mut c = self.setup.track_frame.apply(ws.center);
+        if idler {
+            for (ck, ok) in c.iter_mut().zip(placed.idler_offset) {
+                *ck += ok;
+            }
+        }
+        let dir = self
+            .track_world
+            .apply_dir(self.setup.track_frame.apply_dir(ws.axis));
+        (self.track_world.apply(c), dir)
+    }
+
+    /// The motion of member `m` from the build pose to sample `i` of `part` (world).
+    fn delta(&self, m: usize, part: &Partition, i: usize) -> Transform {
+        let placed = &part.placed[i];
         match self.carriers[m] {
+            Carrier::Wheel(w) => {
+                let idler = part.wheel_idler.get(w).copied().unwrap_or(false);
+                let (c0, dir) = self.wheel_axis(w, &self.build, idler);
+                let (c1, _) = self.wheel_axis(w, placed, idler);
+                let theta = part.wheel_theta[w][i];
+                let rot = Transform::rotation(dir[0], dir[1], dir[2], theta)
+                    .unwrap_or(Transform::IDENTITY);
+                Transform::translation(c1[0], c1[1], c1[2])
+                    .compose(&rot)
+                    .compose(&Transform::translation(-c0[0], -c0[1], -c0[2]))
+            }
             Carrier::Static => Transform::IDENTITY,
             Carrier::Link(k) => {
                 let now = self.track_world.compose(&placed.links[k]);
@@ -574,6 +731,27 @@ impl<B: GeometryBackend> ClearCtx<'_, B> {
         }
     }
 
+    /// Whether body `m` (turned by a wheel) is unchanged by its motion to sample `i`: the
+    /// common volume of the body and its moved copy equals the body's volume (within
+    /// `1e-6` of it + 0.001 mm³ — kernel round-off). A body or boolean the kernel cannot
+    /// measure is NOT symmetric (the caller then takes the complete circulation).
+    fn symmetric_under(&mut self, m: usize, part: &Partition, i: usize) -> bool {
+        let Some((h, _)) = self.bodies[m] else {
+            return false;
+        };
+        let d = self.delta(m, part, i);
+        let mark = self.backend.arena_mark();
+        let ok = (|| -> Option<bool> {
+            let moved = crate::joint::apply_transform(self.backend, h, &d).ok()?;
+            let v = self.backend.volume(h).ok()?;
+            let c = self.backend.common_volume(h, moved).ok()?;
+            Some(v - c <= 1e-6 * v + 1e-3)
+        })()
+        .unwrap_or(false);
+        let _ = self.backend.arena_truncate(mark);
+        ok
+    }
+
     /// A lower bound of the distance (mm) between members `a` and `b` with the chain at
     /// `pose`: the bounding-box gap when it alone is at least `enough`, else the kernel
     /// distance (never below the box gap). `None`: unmeasurable.
@@ -581,13 +759,14 @@ impl<B: GeometryBackend> ClearCtx<'_, B> {
         &mut self,
         a: usize,
         b: usize,
-        placed: &ride::RidePlacement,
+        part: &Partition,
+        i: usize,
         enough: f64,
     ) -> Option<f64> {
         let (Some((ha, ba)), Some((hb, bb))) = (self.bodies[a], self.bodies[b]) else {
             return None;
         };
-        let (da, db) = (self.delta(a, placed), self.delta(b, placed));
+        let (da, db) = (self.delta(a, part, i), self.delta(b, part, i));
         let gap = box_gap(&moved_box(&ba, &da), &moved_box(&bb, &db));
         if gap >= enough {
             return Some(gap);
@@ -646,7 +825,7 @@ fn certify_pair<B: GeometryBackend>(
             if let Some(v) = memo[i] {
                 return v;
             }
-            let v = ctx.lower(a, b, &part.placed[i], enough);
+            let v = ctx.lower(a, b, part, i, enough);
             if let Some(x) = v {
                 if x < res.min_sampled.0 {
                     res.min_sampled = (x, part.samples[i].pose().phase);
@@ -754,6 +933,7 @@ fn clearance_sweep(
     setup: &RideSetup,
     ride_obj: &Ride<'_>,
     carriers: &[Carrier],
+    wheel_idler: &[bool],
     placements: &crate::geom::Placements,
     span: MotionSpan,
     start: f64,
@@ -766,6 +946,7 @@ fn clearance_sweep(
         kernel_calls: 0,
         capped: false,
         unavailable: Some(why),
+        wheels: Vec::new(),
     };
     let Some(track_world) = solved.placement(setup.track_member) else {
         return unavailable("the track member is not placed".into());
@@ -791,6 +972,30 @@ fn clearance_sweep(
                     .compose(&setup.link_frames[k]);
                 let mid = f.apply([0.5 * setup.chain.pitch, 0.0, 0.0]);
                 crate::joint::reach_from(mid, &b)
+            }
+            // A wheel's bodies: the farthest box corner from its axis LINE.
+            (Carrier::Wheel(w), Some((_, b))) => {
+                let ws = &setup.wheels[w];
+                let mut c = setup.track_frame.apply(ws.center);
+                if wheel_idler.get(w).copied().unwrap_or(false) {
+                    for (ck, ok) in c.iter_mut().zip(build.idler_offset) {
+                        *ck += ok;
+                    }
+                }
+                let c = track_world.apply(c);
+                let d = track_world.apply_dir(setup.track_frame.apply_dir(ws.axis));
+                let mut r: f64 = 0.0;
+                for &x in &[b.min[0], b.max[0]] {
+                    for &y in &[b.min[1], b.max[1]] {
+                        for &z in &[b.min[2], b.max[2]] {
+                            let v = [x - c[0], y - c[1], z - c[2]];
+                            let a = v[0] * d[0] + v[1] * d[1] + v[2] * d[2];
+                            let q = [v[0] - a * d[0], v[1] - a * d[1], v[2] - a * d[2]];
+                            r = r.max((q[0] * q[0] + q[1] * q[1] + q[2] * q[2]).sqrt());
+                        }
+                    }
+                }
+                r
             }
             _ => 0.0,
         })
@@ -842,17 +1047,22 @@ fn clearance_sweep(
             kernel_calls: 0,
             capped: false,
             unavailable: None,
+            wheels: Vec::new(),
         };
     }
     // The partition (closure solves only), then each pair over it.
-    let part = match ride_obj.sample_at(start, None).and_then(|first| {
-        let (end, _) = ride_obj.span_from(span, &first)?;
-        Partition::build(ride_obj, setup, &first, end, setup.chain.pitch)
+    let first = match ride_obj.sample_at(start, None) {
+        Ok(f) => f,
+        Err(e) => return unavailable(format!("the chain could not be posed: {e}")),
+    };
+    let part = match ride_obj.span_from(span, &first).and_then(|(end, _)| {
+        Partition::build(ride_obj, setup, wheel_idler, &first, end, setup.chain.pitch)
     }) {
         Ok(p) => p,
         Err(e) => return unavailable(format!("the chain could not be posed: {e}")),
     };
     let mut ctx = ClearCtx {
+        setup,
         carriers,
         bodies,
         radius,
@@ -861,10 +1071,53 @@ fn clearance_sweep(
         backend,
         kernel_calls: 0,
     };
+    // WHEELS over a pattern period: after it the wheel has turned by exactly m tooth
+    // angles, so the period covers every configuration only if each body it turns is
+    // SYMMETRIC under that rotation — checked with the kernel (common volume of the body
+    // and its rotated copy equals its volume); otherwise its pairs take the complete
+    // circulation.
+    let mut notes = Vec::new();
+    let mut full_wheels: Vec<usize> = Vec::new();
+    for (w, ws) in setup.wheels.iter().enumerate() {
+        let last = part.samples.len() - 1;
+        let turn = part.wheel_theta[w][last];
+        let symmetric = if span == MotionSpan::FullCirculation {
+            None
+        } else {
+            let ok = (0..n)
+                .filter(|&m| ctx.carriers[m] == Carrier::Wheel(w))
+                .all(|m| ctx.symmetric_under(m, &part, last));
+            if !ok {
+                full_wheels.push(w);
+            }
+            Some(ok)
+        };
+        notes.push(WheelNote {
+            member: ws.member,
+            tooth: ws.tooth,
+            sign: ws.sign,
+            period_turn: turn,
+            symmetric,
+        });
+    }
+    let full = if full_wheels.is_empty() {
+        None
+    } else {
+        let end = first.pose().phase + setup.route.length();
+        match Partition::build(ride_obj, setup, wheel_idler, &first, end, setup.chain.pitch) {
+            Ok(p) => Some(p),
+            Err(e) => return unavailable(format!("the chain could not be posed: {e}")),
+        }
+    };
+    let on_full = |m: usize| matches!(carriers[m], Carrier::Wheel(w) if full_wheels.contains(&w));
     let report_pairs = pairs
         .iter()
         .map(|&(a, b)| {
-            let r = certify_pair(&mut ctx, &part, a, b);
+            let which = match &full {
+                Some(f) if on_full(a) || on_full(b) => f,
+                _ => &part,
+            };
+            let r = certify_pair(&mut ctx, which, a, b);
             ClearancePair {
                 a,
                 b,
@@ -877,9 +1130,10 @@ fn clearance_sweep(
         .collect();
     ClearanceReport {
         pairs: report_pairs,
-        samples: part.samples.len(),
+        samples: part.samples.len() + full.as_ref().map(|f| f.samples.len()).unwrap_or(0),
         kernel_calls: ctx.kernel_calls,
-        capped: part.capped,
+        capped: part.capped || full.as_ref().is_some_and(|f| f.capped),
         unavailable: None,
+        wheels: notes,
     }
 }

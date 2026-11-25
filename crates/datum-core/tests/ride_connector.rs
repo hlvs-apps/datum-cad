@@ -263,3 +263,41 @@ fn the_ride_report_is_deterministic() {
     };
     assert_eq!(pick(&a), pick(&b));
 }
+
+#[test]
+fn wheel_errors_are_e0750_and_e0751() {
+    let with = |w: &str| STAND_IN.replace("0mm, slide);", &format!("0mm, slide, [{w}]);"));
+    for w in [
+        "wheel(post, (l / 2, 0mm, 0mm), (0, 0, 0), r)",
+        "wheel(post, (l / 2, 0mm, 0mm), (0, 0, 1), -2mm)",
+        "wheel(post, (1, 0, 0), (0, 0, 1), r)",
+        "wheel(a0, (l / 2, 0mm, 0mm), (0, 0, 1), r)",
+    ] {
+        let src = with(w);
+        assert!(
+            codes(&src).contains(&"E0750".to_string()),
+            "{w}: {}",
+            messages(&src)
+        );
+    }
+    // A pitch circle that does not meet the path (the wrap is R 25 mm about this centre).
+    let src = with("wheel(post, (l / 2, 0mm, 0mm), (0, 0, 1), 15mm)");
+    let m = messages(&src);
+    assert!(m.contains("[E0751]") && m.contains("pitch circle"), "{m}");
+    // The wheel's sense of turning follows the chain: counter-clockwise about +Z here.
+    let src = with("wheel(post, (l / 2, 0mm, 0mm), (0, 0, 1), r)");
+    let r = compile(&src);
+    assert!(r.accepted(), "{}", messages(&src));
+    let d = r.design.as_ref().unwrap();
+    let g = build_graph(d);
+    let s = datum_core::ride::setups(d, &g)[0].clone().unwrap();
+    assert_eq!(s.wheels.len(), 1);
+    assert_eq!(s.wheels[0].sign, 1.0);
+    let flipped = with("wheel(post, (l / 2, 0mm, 0mm), (0, 0, -1), r)");
+    let r = compile(&flipped);
+    let d = r.design.as_ref().unwrap();
+    let s = datum_core::ride::setups(d, &build_graph(d))[0]
+        .clone()
+        .unwrap();
+    assert_eq!(s.wheels[0].sign, -1.0);
+}

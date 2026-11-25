@@ -93,6 +93,179 @@ pub struct RideSetup {
     /// The tensioner's unit slide direction in the track solid's frame (`[0; 3]` without
     /// a tensioner).
     pub slide: [f64; 3],
+    /// The wheels the chain turns, in `ride(...)` order.
+    pub wheels: Vec<WheelSetup>,
+}
+
+/// A ride's WHEEL, resolved (see [`crate::ir::RideWheel`]).
+///
+/// **The wheel's motion.** It turns by one TOOTH ANGLE `δ = 2·asin(p / 2R)` (the angle one
+/// pitch `p` subtends on its pitch circle of radius `R`) per pitch of chain passing its
+/// REFERENCE STATION `σ` — the point of the path nearest its pitch circle: with the chain's
+/// MATERIAL coordinate `μ(σ)` there (`k·p` at joint `k`, linear in arc length along each
+/// link), `θ(φ) = sign · δ · (μ(σ, φ_build) − μ(σ, φ)) / p`. For joint centres seated on the
+/// pitch circle (the path's wrap IS the pitch circle) this is exactly how a meshing sprocket
+/// turns — chordal action included — and it is a function of the chain's configuration, so
+/// after one link-pattern period the wheel has turned by exactly `m·δ`. `sign` is `+1` when
+/// the chain passes the wheel counter-clockwise about its `+axis`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WheelSetup {
+    /// Index into the ride's `wheels`.
+    pub wheel: usize,
+    /// The member that turns.
+    pub member: usize,
+    /// The axis point (track-solid frame, mm).
+    pub center: [f64; 3],
+    /// The unit axis (track-solid frame).
+    pub axis: [f64; 3],
+    /// The pitch radius (mm).
+    pub radius: f64,
+    /// `+1` / `-1`: the turning sense about `+axis`.
+    pub sign: f64,
+    /// The tooth angle `2·asin(p / 2R)` (rad).
+    pub tooth: f64,
+    /// The reference station: the base-route arc length nearest the pitch circle.
+    pub station: f64,
+}
+
+/// The chain's MATERIAL coordinate at base-route arc length `sigma` with the chain at
+/// `pose`: `k·p` at joint `k`, linear in arc length along each link, in `[0, n·p)`.
+pub fn material_at(pose: &ChainPose, pitch: f64, route_len: f64, sigma: f64) -> f64 {
+    let n = pose.joints.len();
+    if n == 0 || route_len.is_nan() || route_len <= 0.0 {
+        return 0.0;
+    }
+    let s0 = pose.joints[0].arc;
+    let sg = s0 + (sigma - s0).rem_euclid(route_len);
+    let arc = |j: usize| {
+        if j == n {
+            s0 + route_len
+        } else {
+            pose.joints[j].arc
+        }
+    };
+    for k in 0..n {
+        let (a, b) = (arc(k), arc(k + 1));
+        if sg >= a && sg < b {
+            return k as f64 * pitch + pitch * (sg - a) / (b - a).max(1e-12);
+        }
+    }
+    (n as f64 - 1.0) * pitch
+}
+
+/// Resolve the wheels of ride `spec` (E0751 for an unusable one).
+#[allow(clippy::too_many_arguments)]
+fn setup_wheels(
+    design: &Design,
+    graph: &AssemblyGraph,
+    names: &[String],
+    spec: &RideSpec,
+    route: &Route,
+    track_member: usize,
+    links: &[usize],
+    pitch: f64,
+) -> Result<Vec<WheelSetup>, Diagnostic> {
+    let mut out = Vec::new();
+    for (wi, w) in spec.wheels.iter().enumerate() {
+        let m = shape_member(design, graph, w.part).ok_or_else(|| {
+            err(
+                "E0751",
+                "the wheel is not part of the emitted assembly",
+                w.span,
+            )
+        })?;
+        if m == track_member || links.contains(&m) || m == 0 {
+            return Err(err(
+                "E0751",
+                format!(
+                    "a wheel ({}) must be its own part — not the track, a link or the ground \
+                     part (the wheel is what turns)",
+                    name_of(names, m)
+                ),
+                w.span,
+            ));
+        }
+        if out.iter().any(|x: &WheelSetup| x.member == m) {
+            return Err(err(
+                "E0751",
+                "two wheels of this ride are the same part",
+                w.span,
+            ));
+        }
+        let an = (w.axis[0].powi(2) + w.axis[1].powi(2) + w.axis[2].powi(2)).sqrt();
+        let axis = [w.axis[0] / an, w.axis[1] / an, w.axis[2] / an];
+        let r = w.pitch_radius;
+        if pitch >= 2.0 * r {
+            return Err(err(
+                "E0751",
+                format!(
+                    "the wheel's pitch radius {} mm is too small for the chain's {} mm pitch (a \
+                     pitch spans at most a diameter)",
+                    mm(r),
+                    mm(pitch)
+                ),
+                w.span,
+            ));
+        }
+        // The reference station: the path point nearest the pitch circle.
+        let len = route.length();
+        let stations = ((len / 0.25).ceil() as usize).clamp(512, 40_000);
+        let mut best: Option<(f64, f64, f64, f64)> = None; // (score, s, radial err, axial)
+        for i in 0..stations {
+            let sv = len * i as f64 / stations as f64;
+            let p = route.point_at(sv);
+            let d = [p[0] - w.center[0], p[1] - w.center[1], p[2] - w.center[2]];
+            let ax = d[0] * axis[0] + d[1] * axis[1] + d[2] * axis[2];
+            let rad = [
+                d[0] - ax * axis[0],
+                d[1] - ax * axis[1],
+                d[2] - ax * axis[2],
+            ];
+            let rho = (rad[0] * rad[0] + rad[1] * rad[1] + rad[2] * rad[2]).sqrt();
+            let score = (rho - r).abs() + ax.abs();
+            if best.is_none_or(|b| score < b.0) {
+                best = Some((score, sv, rho - r, ax));
+            }
+        }
+        let Some((_, station, rerr, axial)) = best else {
+            continue;
+        };
+        if rerr.abs() > (0.1 * r).max(1.0) || axial.abs() > (0.5 * r).max(2.0) {
+            return Err(err(
+                "E0751",
+                format!(
+                    "the wheel's pitch circle (radius {} mm about its axis) does not meet the \
+                     ride's path: the nearest path point is {} mm off the circle and {} mm off \
+                     its plane — the pitch radius must be the radius the path wraps the wheel \
+                     at",
+                    mm(r),
+                    mm(rerr),
+                    mm(axial)
+                ),
+                w.span,
+            ));
+        }
+        let p = route.point_at(station);
+        let tng = route.tangent_at(station);
+        let d = [p[0] - w.center[0], p[1] - w.center[1], p[2] - w.center[2]];
+        let c = [
+            d[1] * tng[2] - d[2] * tng[1],
+            d[2] * tng[0] - d[0] * tng[2],
+            d[0] * tng[1] - d[1] * tng[0],
+        ];
+        let turn = c[0] * axis[0] + c[1] * axis[1] + c[2] * axis[2];
+        out.push(WheelSetup {
+            wheel: wi,
+            member: m,
+            center: w.center,
+            axis,
+            radius: r,
+            sign: if turn < 0.0 { -1.0 } else { 1.0 },
+            tooth: 2.0 * (pitch / (2.0 * r)).asin(),
+            station,
+        });
+    }
+    Ok(out)
 }
 
 /// The chain placed at one phase.
@@ -558,6 +731,16 @@ fn setup_one(
             )
         }
     };
+    let wheels = setup_wheels(
+        design,
+        graph,
+        names,
+        spec,
+        &route,
+        track_member,
+        &links,
+        pitch0,
+    )?;
     Ok(RideSetup {
         ride: r,
         track_member,
@@ -574,6 +757,7 @@ fn setup_one(
         link_frames,
         joints,
         slide,
+        wheels,
     })
 }
 
