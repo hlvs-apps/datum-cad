@@ -394,7 +394,7 @@ fn clearance_lines(
         .pairs
         .iter()
         .filter(|p| p.status == Status::Pass && p.contact.is_none())
-        .min_by(|a, b| a.bound.total_cmp(&b.bound));
+        .min_by(|a, b| a.min_sampled.total_cmp(&b.min_sampled));
     out.push_str(&format!(
         "  clearance: {} pairs — {pass} proven clear{}, {fail} colliding, {ind} undecided; {} \
          samples, {} kernel calls{}\n",
