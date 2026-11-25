@@ -2561,7 +2561,9 @@ impl<'a> Evaluator<'a> {
             "ride" => return self.eval_ride(args, span, scope),
             "tensioner" => return self.eval_tensioner(args, span, scope),
             "wheel" => return self.eval_wheel(args, span, scope),
-            "ball_joint" | "hinge_joint" => return self.eval_joint_builder(&name, args, span, scope),
+            "ball_joint" | "hinge_joint" | "peg_joint" => {
+                return self.eval_joint_builder(&name, args, span, scope)
+            }
             "panel_mount" => {
                 return self.eval_frame_connector(
                     "panel_mount",
@@ -4651,12 +4653,19 @@ impl<'a> Evaluator<'a> {
     ) -> EvalOut<Value> {
         use crate::joint::{JointKind, JointRange, JointRequest, JointStyle};
         let exprs = self.positional_exprs(name, args)?;
-        let kind = if name == "ball_joint" {
-            JointKind::Ball
-        } else {
+        let peg = name == "peg_joint";
+        let kind = if name == "hinge_joint" {
             JointKind::Hinge
+        } else {
+            JointKind::Ball
         };
-        let style_at = if kind == JointKind::Ball { 3 } else { 4 };
+        let style_at = if peg {
+            1
+        } else if kind == JointKind::Ball {
+            3
+        } else {
+            4
+        };
         if exprs.len() < style_at + 1 || exprs.len() > style_at + 4 {
             self.fatal(
                 format!(
@@ -4695,10 +4704,36 @@ impl<'a> Evaluator<'a> {
                 }
             }
         }
+        // W5c: `snap_locked` — a snap whose fingers a lock collar blocks after the snap
+        // (ball joints and pegs; a peg is always locked).
+        let mut locked = false;
         let style = match exprs[style_at] {
-            Expr::Ident { name: n, .. } if scope.lookup(n).is_none() => JointStyle::from_ident(n),
+            Expr::Ident { name: n, .. } if scope.lookup(n).is_none() => {
+                if n == "snap_locked" {
+                    locked = true;
+                    Some(JointStyle::Snap { repeated: false })
+                } else {
+                    JointStyle::from_ident(n)
+                }
+            }
             _ => None,
         };
+        if (peg && !locked) || (locked && kind == JointKind::Hinge) {
+            self.fatal(
+                if peg {
+                    "a peg is a LOCKED snap: its style is `snap_locked` (`peg_joint(d, \
+                     snap_locked [, material [, hold [, max_insert]]])`)"
+                        .to_string()
+                } else {
+                    "`snap_locked` is built for ball joints (and pegs); a hinge is `keyed`, `snap` \
+                     or `snap_repeated`"
+                        .to_string()
+                },
+                exprs[style_at].span(),
+                "E0721",
+            );
+            return Err(Abort);
+        }
         let Some(style) = style else {
             self.fatal(
                 format!(
@@ -4768,6 +4803,15 @@ impl<'a> Evaluator<'a> {
             },
         };
         let (d, width, range) = match kind {
+            // A peg has no operating range: its key fins hold every rotation.
+            JointKind::Ball if peg => (
+                nums[0],
+                0.0,
+                JointRange::Ball {
+                    tilt: 0.0,
+                    twist: 0.0,
+                },
+            ),
             JointKind::Ball => (
                 nums[0],
                 0.0,
@@ -4787,6 +4831,7 @@ impl<'a> Evaluator<'a> {
         };
         // A ball twist above a half turn is "unlimited" — validate the raw value.
         let raw_range = match kind {
+            JointKind::Ball if peg => range,
             JointKind::Ball => JointRange::Ball {
                 tilt: nums[1],
                 twist: nums[2],
@@ -4813,9 +4858,14 @@ impl<'a> Evaluator<'a> {
         // Sizing is a bounded search; every step is charged to the evaluation budget, so
         // a runaway is E0300 like any other.
         let mut fuel = self.fuel;
-        let sized = crate::joint::size_joint(&request, &sizing, &mut fuel);
+        let sized = if locked {
+            crate::joint_lock::size_locked(&request, &sizing, peg, &mut fuel)
+                .map(|(d, l)| (d, Some(l)))
+        } else {
+            crate::joint::size_joint(&request, &sizing, &mut fuel).map(|d| (d, None))
+        };
         self.fuel = fuel;
-        let dims = match sized {
+        let (dims, lock_dims) = match sized {
             Ok(d) => d,
             Err(e) => {
                 self.fatal(e.message, span, e.code);
@@ -4823,8 +4873,31 @@ impl<'a> Evaluator<'a> {
             }
         };
         let request = JointRequest { range, ..request };
-        let (mover, receiver) =
-            crate::joint::build_features(&mut self.design, &request, &sizing, &dims, span);
+        let (mover, receiver, ext) = match lock_dims {
+            Some(ld) => {
+                let (m, r, l) = crate::joint_lock::build_locked(
+                    &mut self.design,
+                    &sizing,
+                    &dims,
+                    &ld,
+                    peg,
+                    span,
+                );
+                (
+                    m,
+                    r,
+                    crate::joint_lock::JointExt {
+                        lock: Some(crate::joint_lock::LockSpec { dims: ld, shape: l }),
+                        peg,
+                    },
+                )
+            }
+            None => {
+                let (m, r) =
+                    crate::joint::build_features(&mut self.design, &request, &sizing, &dims, span);
+                (m, r, crate::joint_lock::JointExt::default())
+            }
+        };
         let k = self.design.joints.len();
         self.design.joints.push(crate::joint::JointSpec {
             kind,
@@ -4839,6 +4912,7 @@ impl<'a> Evaluator<'a> {
             mover,
             receiver,
             span,
+            ext,
         });
         Ok(Value::Joint(k))
     }
@@ -4850,19 +4924,30 @@ impl<'a> Evaluator<'a> {
             self.fatal("internal: a joint value without its spec", span, "E0724");
             return Err(Abort);
         };
-        let (m, r) = spec.kind.feature_names();
+        let (m, r) = spec.feature_names();
+        let lock = spec.lock().map(|l| l.shape);
         let v = match field {
             f if f == m => Value::Shape(spec.mover),
             f if f == r => Value::Shape(spec.receiver),
+            "lock" if lock.is_some() => Value::Shape(lock.unwrap_or(spec.receiver)),
             "mover_top" => Value::Number(Quantity::mm(spec.dims.mover_top)),
             "receiver_bottom" => Value::Number(Quantity::mm(spec.dims.receiver_bottom)),
             "receiver_width" => Value::Number(Quantity::mm(spec.dims.receiver_width)),
             _ => {
-                let kind = spec.kind.name();
+                let kind = if spec.ext.peg {
+                    "peg"
+                } else {
+                    spec.kind.name()
+                };
+                let lock = if lock.is_some() {
+                    " and `lock` (the lock collar, its own part)"
+                } else {
+                    ""
+                };
                 self.fatal(
                     format!(
                         "a {kind} joint has no field `{field}`: its features are `{m}` (the \
-                         moving part's) and `{r}` (the receiving part's); its dimensions \
+                         moving part's) and `{r}` (the receiving part's){lock}; its dimensions \
                          `mover_top`, `receiver_bottom`, `receiver_width`"
                     ),
                     span,
@@ -4888,11 +4973,11 @@ impl<'a> Evaluator<'a> {
     ) -> EvalOut<Value> {
         use crate::joint::JointSide;
         let exprs = self.positional_exprs("joint", args)?;
-        if exprs.len() != 2 {
+        if exprs.len() != 2 && exprs.len() != 3 {
             self.fatal(
                 format!(
                     "`joint` takes 2 arguments (the placed receiver feature, then the placed \
-                     mover feature), found {}",
+                     mover feature) — or 3 with a locked joint's placed lock collar — found {}",
                     exprs.len()
                 ),
                 span,
@@ -4932,7 +5017,43 @@ impl<'a> Evaluator<'a> {
                 }
             }
         }
+        // W5c: a third operand is the joint's LOCK collar (`j.lock`, placed).
+        let lock_op = if traced.len() == 3 {
+            let pos = traced.iter().position(|t| t.2 == JointSide::Lock);
+            let Some(pos) = pos else {
+                self.fatal(
+                    "`joint`'s third operand is a locked joint's placed lock collar (`move(j.lock, \
+                     …)`); none of the three operands is one",
+                    span,
+                    "E0723",
+                );
+                return Err(Abort);
+            };
+            Some(traced.remove(pos))
+        } else {
+            None
+        };
+        if let Some(t) = traced.iter().find(|t| t.2 == JointSide::Lock) {
+            self.fatal(
+                "a lock collar is `joint`'s THIRD operand, after the receiver and mover features: \
+                 `joint(sock, ball, lock);`",
+                t.3,
+                "E0723",
+            );
+            return Err(Abort);
+        }
         let (a, b) = (traced[0], traced[1]);
+        if let Some(l) = lock_op {
+            if l.1 != a.1 {
+                self.fatal(
+                    "the lock collar comes from a different joint builder than the joined \
+                     features; pass the collar of the SAME `ball_joint` / `peg_joint`",
+                    l.3,
+                    "E0723",
+                );
+                return Err(Abort);
+            }
+        }
         if a.1 != b.1 {
             self.fatal(
                 "the two `joint` operands come from different joint builders; both must be \
@@ -4943,7 +5064,7 @@ impl<'a> Evaluator<'a> {
             return Err(Abort);
         }
         if a.2 == b.2 {
-            let (m, r) = self.design.joints[a.1].kind.feature_names();
+            let (m, r) = self.design.joints[a.1].feature_names();
             self.fatal(
                 format!(
                     "`joint` needs one receiving feature (`{r}`) and one moving feature (`{m}`); \
@@ -4959,12 +5080,24 @@ impl<'a> Evaluator<'a> {
         let (recv, mov) = if a.2 == JointSide::Receiver { (a, b) } else { (b, a) };
         let k = recv.1;
         let spec_kind = self.design.joints[k].kind;
-        let (m_name, r_name) = spec_kind.feature_names();
-        let mut ifaces = [0usize; 2];
-        for (slot, (shape, _, side, sp)) in [recv, mov].into_iter().enumerate() {
-            let base = match side {
-                JointSide::Mover => self.design.joints[k].mover,
-                JointSide::Receiver => self.design.joints[k].receiver,
+        let is_peg = self.design.joints[k].ext.peg;
+        let (m_name, r_name) = self.design.joints[k].feature_names();
+        let mut ifaces = [0usize; 3];
+        let ops: Vec<(ShapeId, usize, JointSide, Span)> = [Some(recv), Some(mov), lock_op]
+            .into_iter()
+            .flatten()
+            .collect();
+        for (slot, (shape, _, side, sp)) in ops.into_iter().enumerate() {
+            let base = match crate::joint::side_shape(&self.design.joints[k], side) {
+                Some(b) => b,
+                None => {
+                    self.fatal(
+                        "internal: a joint feature without its builder shape",
+                        sp,
+                        "E0723",
+                    );
+                    return Err(Abort);
+                }
             };
             let frame = match crate::joint::placed_joint_frame(&self.design, base, shape) {
                 Ok(t) => t.to_frame(),
@@ -4980,7 +5113,11 @@ impl<'a> Evaluator<'a> {
             let name = format!(
                 "joint{}_{}",
                 k,
-                if side == JointSide::Mover { m_name } else { r_name }
+                match side {
+                    JointSide::Mover => m_name,
+                    JointSide::Receiver => r_name,
+                    JointSide::Lock => "lock",
+                }
             );
             let face = FaceRef { shape, name };
             if self.design.interfaces.iter().any(|i| i.face.shape == shape && i.locator == Some(shape)) {
@@ -5005,11 +5142,21 @@ impl<'a> Evaluator<'a> {
             ifaces[slot] = self.design.interfaces.len() - 1;
         }
         let kind = match spec_kind {
+            crate::joint::JointKind::Ball if is_peg => ConnectorKind::Peg { joint: k },
             crate::joint::JointKind::Ball => ConnectorKind::Ball { joint: k },
             crate::joint::JointKind::Hinge => ConnectorKind::Hinge { joint: k },
         };
         self.design
             .add_connector(Connector::new(kind, ifaces[0], ifaces[1], span));
+        // W5c: the collar is located on the socket (its frame = the joint frame, LOCKED).
+        if lock_op.is_some() {
+            self.design.add_connector(Connector::new(
+                ConnectorKind::Lock { joint: k },
+                ifaces[0],
+                ifaces[2],
+                span,
+            ));
+        }
         Ok(Value::Unit)
     }
 

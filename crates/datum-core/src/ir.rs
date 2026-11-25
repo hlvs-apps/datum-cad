@@ -1395,6 +1395,21 @@ pub enum ConnectorKind {
         /// Index into [`Design::joints`].
         joint: usize,
     },
+    /// A RIGID SNAP PEG (`joint(socket, peg, lock)` over a `peg_joint(...)`'s features,
+    /// W5c): a locked snap ball whose key fins sit in key slots — every translation AND
+    /// rotation is held, so it removes all six DOF (proven by [`crate::joint`]).
+    Peg {
+        /// Index into [`Design::joints`].
+        joint: usize,
+    },
+    /// The LOCK COLLAR of a `snap_locked` ball joint / a peg (W5c): interface `a` is the
+    /// joint's placed socket, `b` the placed collar, their frames coincident (the collar
+    /// LOCKED). The collar is keyed by the socket's pawls (no spin) and held between its
+    /// stop ledges and its detent, so it removes all six DOF.
+    Lock {
+        /// Index into [`Design::joints`].
+        joint: usize,
+    },
     /// A RIDE (`ride(track, path, links, phase [, tensioner])`, W6b): link `link` of
     /// ride `ride` (index into [`Design::rides`]) rides the ride's closed track path —
     /// interface `a` is on the track, `b` on the link. The link's pose is SOLVED with the
@@ -1424,6 +1439,8 @@ impl ConnectorKind {
             ConnectorKind::PanelMount => "panel mount",
             ConnectorKind::Ball { .. } => "ball joint",
             ConnectorKind::Hinge { .. } => "hinge",
+            ConnectorKind::Peg { .. } => "snap peg",
+            ConnectorKind::Lock { .. } => "joint lock",
             ConnectorKind::Ride { .. } => "ride",
         }
     }
@@ -1439,7 +1456,17 @@ impl ConnectorKind {
     /// The retained joint this connector realizes (index into [`Design::joints`]).
     pub fn joint(self) -> Option<usize> {
         match self {
-            ConnectorKind::Ball { joint } | ConnectorKind::Hinge { joint } => Some(joint),
+            ConnectorKind::Ball { joint }
+            | ConnectorKind::Hinge { joint }
+            | ConnectorKind::Peg { joint } => Some(joint),
+            _ => None,
+        }
+    }
+
+    /// The retained joint whose LOCK collar this connector places (W5c).
+    pub fn lock(self) -> Option<usize> {
+        match self {
+            ConnectorKind::Lock { joint } => Some(joint),
             _ => None,
         }
     }
@@ -1478,10 +1505,13 @@ impl ConnectorKind {
                 DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Tz, Dof::Rx, Dof::Ry, Dof::Rz])
             }
             // A bond and a clamped panel mount hold the part in every direction; a ride
-            // poses its link completely (the chain's travel is the mechanism's phase).
-            ConnectorKind::Glued | ConnectorKind::PanelMount | ConnectorKind::Ride { .. } => {
-                DofSet::ALL
-            }
+            // poses its link completely (the chain's travel is the mechanism's phase); a
+            // snap peg and a joint's lock collar are held in every direction (W5c).
+            ConnectorKind::Glued
+            | ConnectorKind::PanelMount
+            | ConnectorKind::Ride { .. }
+            | ConnectorKind::Peg { .. }
+            | ConnectorKind::Lock { .. } => DofSet::ALL,
             // A nest locates the part (in-plane, tilt, spin, and pressing INTO the
             // pocket) but does NOT hold it against lifting OUT: Tz stays free here
             // and the retention proof decides it.
@@ -1582,7 +1612,9 @@ impl Connector {
             | ConnectorKind::Glued
             | ConnectorKind::Nested
             | ConnectorKind::PanelMount
-            | ConnectorKind::Ride { .. } => DofSet::EMPTY,
+            | ConnectorKind::Ride { .. }
+            | ConnectorKind::Peg { .. }
+            | ConnectorKind::Lock { .. } => DofSet::EMPTY,
         }
     }
 

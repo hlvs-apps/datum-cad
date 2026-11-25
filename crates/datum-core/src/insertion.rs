@@ -703,7 +703,16 @@ fn solve_order_located(
     // that joint is assembled — a keyed joint turns to its assembly pose first (the
     // turn itself swept against every present part), a snap joint passes its partner's
     // hooks through the CERTIFIED interference region only (OV3).
-    let motions = joint_motions(
+    // W5c: a locked joint's COLLAR withdraws DOWN the joint axis to its parked position
+    // only (it is captive) through its certified detent, and while it is present (locked)
+    // the joint's two parts cannot be withdrawn (the fingers cannot spread).
+    let slides = crate::joint::lock_slides(design, graph, solved);
+    for sl in &slides {
+        if let Some(a) = axes.get_mut(sl.lock) {
+            *a = sl.axis;
+        }
+    }
+    let mut motions = joint_motions(
         design,
         graph,
         solved,
@@ -712,7 +721,7 @@ fn solve_order_located(
         backend,
         uncertified,
     );
-    let extra = extra_snaps(
+    let mut extra = extra_snaps(
         design,
         graph,
         solved,
@@ -722,6 +731,23 @@ fn solve_order_located(
         backend,
         uncertified,
     );
+    for sl in &slides {
+        let carved = design.joints.get(sl.joint).and_then(|spec| {
+            crate::joint::carve_detent(spec, &sl.frame, handles[sl.receiver], backend)
+        });
+        if let Some(m) = motions.get_mut(sl.lock) {
+            *m = JointMotion::Snap {
+                partner: sl.receiver,
+                carved_partner: carved,
+                carved_self: None,
+            };
+        }
+        for b in sl.blocks {
+            if let Some(x) = extra.get_mut(b) {
+                x.locked_by.push(sl.lock);
+            }
+        }
+    }
     let project = |b: &crate::geom::BBox, d: [f64; 3]| -> (f64, f64) {
         let mut lo = f64::INFINITY;
         let mut hi = f64::NEG_INFINITY;
@@ -739,7 +765,7 @@ fn solve_order_located(
     // Each member's retraction: the whole assembly's extent along its axis + the margin.
     // Constant for the whole search (the extent is over EVERY member's box, present or
     // not), so it is computed once.
-    let retractions: Vec<f64> = (0..n)
+    let mut retractions: Vec<f64> = (0..n)
         .map(|m| {
             let d = axes[m];
             let (lo, _) = project(&boxes[m], d);
@@ -750,6 +776,11 @@ fn solve_order_located(
             (far - lo).max(0.0) + RETRACTION_MARGIN_MM
         })
         .collect();
+    for sl in &slides {
+        if let Some(r) = retractions.get_mut(sl.lock) {
+            *r = sl.travel;
+        }
+    }
     let geom = LocatedGeom {
         design,
         graph,
@@ -908,6 +939,9 @@ struct ExtraSnaps {
     /// Every snap joint this withdrawal passes (the parent's included): `(partner, its
     /// insertion-force upper bound — None when no material is known —, its \`max_insert\`)`.
     press: Vec<(usize, Option<f64>, f64)>,
+    /// W5c: the LOCK collars that block this member's withdrawal while they are present
+    /// (locked): the member's snap cannot open until its collar is slid down.
+    locked_by: Vec<usize>,
 }
 
 impl ExtraSnaps {
@@ -921,6 +955,13 @@ impl ExtraSnaps {
     fn press_detail(&self, present: &[bool]) -> Option<String> {
         if self.press_status(present) != Status::Fail {
             return None;
+        }
+        if let Some(l) = self
+            .locked_by
+            .iter()
+            .find(|l| present.get(**l).copied().unwrap_or(false))
+        {
+            return Some(format!("is held by the locked collar #{l} of its joint"));
         }
         let now: Vec<&(usize, Option<f64>, f64)> = self
             .press
@@ -938,6 +979,13 @@ impl ExtraSnaps {
     }
 
     fn press_status(&self, present: &[bool]) -> Status {
+        if self
+            .locked_by
+            .iter()
+            .any(|l| present.get(*l).copied().unwrap_or(false))
+        {
+            return Status::Fail;
+        }
         let now: Vec<&(usize, Option<f64>, f64)> = self
             .press
             .iter()
@@ -1014,10 +1062,7 @@ fn extra_snaps(
             .and_then(|p| resolver.part(p.shape).material)
             .or(spec.sized_for)?;
         let e = mat.mechanical.youngs_modulus.value;
-        Some(
-            crate::joint::snap_numbers_with(&spec.dims, spec.kind, tol(mover), tol(recv), e)
-                .insertion,
-        )
+        Some(crate::joint::snap_force_numbers(spec, tol(mover), tol(recv), e).insertion)
     };
     for (m, extra) in out.iter_mut().enumerate().skip(1) {
         let parent = parents.get(m).copied().flatten();

@@ -1099,6 +1099,63 @@ an unmeasurable geometry / a free motion that cannot be certified within its pos
 `--allow-indeterminate`.
 **Fix:** the remedy named in the message (a filament material, a slightly smaller range).
 
+### Locked snaps and pegs (W5c) — `snap_locked`, `peg_joint`
+
+A `snap_locked` ball joint / a `peg_joint` (LANGUAGE.md §9.3) is proven like a snap joint
+(its hook fingers' `assembleable`, the `free` proof, every kernel proof) plus a LOCK proof and
+a LOCKED retention by strength. Sizing failures are `E0722` (no locked socket for this ball:
+too small for the process, the neck too weak, the hooks unable to hold `hold` by strength, no
+detent that both holds and stays within the strain), a wrong style is `E0721` (`snap_locked`
+on a hinge; a peg without it), and a bad collar operand of `joint(sock, ball, lock)` is
+`E0723` (not a placed `j.lock`, the collar of another builder, or a collar that is not its
+own member of the emitted assembly). A collar part without a process / material is `E0725` /
+`E0726`.
+
+#### E0742 — the lock collar's travel path is blocked (kernel)
+Other material of a jointed part (not its joint feature) lies in the ring the collar slides
+in — from its parked position on the socket's flange up to its locked position over the finger
+tips, out to the collar's outer radius plus the running clearance: a rib, a wall or a body
+around the socket. The collar could not be parked or locked (and material there would brace
+the fingers). The message names the side and where the material sits.
+```
+let cup = fuse(plate, sock, move(cylinder(30mm, 6mm), 0mm, 0mm, 4mm));   // a boss around the socket
+joint(sock, ball, lk);                                                     // [E0742]
+```
+**Fix:** keep the part's other material out of the ring around the socket (radius up to
+`j.receiver_width / 2` + the running clearance, from the flange to the collar's top).
+
+#### E0743 — a locked joint holds too weakly by strength (check)
+With the collar locked the ball is retained by the hooks' STRENGTH; the proven lower bound
+— the smallest of the finger roots (tension + bending, across layers when the joint axis is
+the receiver's build direction, the pull shared by half the hook fingers), the hook ledges'
+interlayer shear, the collar's hoop and the neck — is below the required `hold`. The message
+names the first mode to break, e.g. `` LOCKED HOLD TOO WEAK: the finger roots (bending +
+tension) break at 19.2N (proven lower bound, by strength), less than the required 23.8N ``.
+Typically the socket's part is printed in a weaker material than the joint was sized for.
+**Fix:** a stronger material, a larger joint, a lower `hold`, or print the socket with its
+joint axis in the layer plane.
+
+#### E0744 — the lock collar is not proven (check)
+One of the lock's own proofs fails (worst case, the parts' resolved tolerances): the PARKED
+collar touches the spreading hook fingers while the ball snaps in; the collar's band does not
+fit between the pawls' detent bumps and stop ledges (it cannot reach its locked position);
+the bumps / ledges overlap the band by less than a line width; the detent holds less than the
+0.8 N incidental load; the pawls bend beyond the permissible snap strain; locking needs more
+than half of `max_insert` (or parking more than `max_insert`); a flexed pawl reaches the ball
+or the seat; the bore no longer covers the finger tops at every rattle position (the fingers'
+push could then slide the collar off); or the neck reaches the collar before the socket rim
+stops it. The message names which.
+**Fix:** as the message says — usually the parts are printed less accurately than the joint
+was sized for (lower their tolerances, or size the joint with the same settings), or a softer /
+stiffer socket material.
+
+#### W0724 — a locked joint is joined without its collar (warning)
+`joint(sock, ball)` on a `snap_locked` / peg joint: the collar is not joined, so the joint is
+only the elastic snap — its retention is the elastic pull-out (which must then reach `hold`,
+`E0732` otherwise), not the locked hold. The proof table says `UNLOCKED`.
+**Fix:** place the collar (`let lock = move(j.lock, …);`, the same placement as the socket,
+with a material) and pass it as the third operand: `joint(sock, ball, lock);`.
+
 ---
 
 ## 4c. FEM load cases and obligations — the `E08xx` / `W08xx` band (W4b)

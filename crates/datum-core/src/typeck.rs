@@ -1352,7 +1352,7 @@ impl Checker {
             }
             // A retained joint's features and attachment dimensions (W5).
             Type::Joint => match field_name {
-                "ball" | "socket" | "pin" | "barrel" => Type::Solid,
+                "ball" | "socket" | "pin" | "barrel" | "peg" | "lock" => Type::Solid,
                 "mover_top" | "receiver_bottom" | "receiver_width" => Type::length(),
                 _ => {
                     self.error_code(
@@ -2310,20 +2310,22 @@ impl Checker {
                 }
             }
             "joint" => {
-                // `joint(receiver_feature, mover_feature)` — the two PLACED features of
-                // one `ball_joint`/`hinge_joint` (traced and validated at eval, E0723).
-                if arg_types.len() != 2 {
+                // `joint(receiver_feature, mover_feature [, lock])` — the PLACED features
+                // of one `ball_joint`/`hinge_joint`/`peg_joint` (W5c: the third is a locked
+                // joint's collar; traced and validated at eval, E0723).
+                if arg_types.len() != 2 && arg_types.len() != 3 {
                     self.error_code(
                         format!(
                             "`joint` takes 2 arguments (the placed receiver feature, then the \
-                             placed mover feature), found {}",
+                             placed mover feature) — or 3 with a locked joint's placed lock \
+                             collar — found {}",
                             arg_types.len()
                         ),
                         span,
                         "E0723",
                     );
                 }
-                for (t, s) in arg_types.iter().take(2) {
+                for (t, s) in arg_types.iter().take(3) {
                     if !matches!(t, Type::Solid | Type::Part | Type::Error) {
                         self.error_code(
                             format!(
@@ -2389,11 +2391,15 @@ impl Checker {
     ) -> Type {
         let (dims, style_at): (&[Type], usize) = if name == "ball_joint" {
             (&[Type::length(), Type::angle(), Type::angle()], 3)
+        } else if name == "peg_joint" {
+            (&[Type::length()], 1)
         } else {
             (&[Type::length(), Type::length(), Type::angle(), Type::angle()], 4)
         };
         let usage = if name == "ball_joint" {
             "ball_joint(diameter, tilt, twist, style [, material [, hold [, max_insert]]])"
+        } else if name == "peg_joint" {
+            "peg_joint(diameter, snap_locked [, material [, hold [, max_insert]]])"
         } else {
             "hinge_joint(diameter, width, lo, hi, style [, material [, hold [, max_insert]]])"
         };
@@ -2409,8 +2415,11 @@ impl Checker {
         }
         for (i, a) in args.iter().enumerate() {
             if i == style_at {
+                // W5c: `snap_locked` (ball joints and pegs; the evaluator rejects it on a
+                // hinge and anything else on a peg, E0721).
                 let ok = matches!(&a.value, Expr::Ident { name: n, .. }
-                    if scope.lookup(n).is_none() && crate::joint::JointStyle::from_ident(n).is_some());
+                    if scope.lookup(n).is_none()
+                        && (crate::joint::JointStyle::from_ident(n).is_some() || n == "snap_locked"));
                 if !ok {
                     self.error_code(
                         format!(
@@ -2920,7 +2929,7 @@ fn shadows_builtin(name: &str) -> bool {
 /// Whether `name` is a retained-joint builder handled by
 /// [`Checker::check_joint_builder`].
 fn is_joint_builder(name: &str) -> bool {
-    matches!(name, "ball_joint" | "hinge_joint")
+    matches!(name, "ball_joint" | "hinge_joint" | "peg_joint")
 }
 
 /// Whether `name` is a standard-part builder handled by

@@ -1648,7 +1648,8 @@ process; `joint(...)` joins the parts they are fused into.
   with no printable geometry is `E0722` naming the limit (e.g. the largest feasible tilt).
 
 **Fields of a `Joint`** (`j.<field>`, `E0724` otherwise): the features `ball` + `socket`
-(ball joint) / `pin` + `barrel` (hinge) — `Solid`s modelled in the **joint frame** — and the
+(ball joint) / `pin` + `barrel` (hinge) / `peg` + `socket` (peg) — plus `lock` for a locked
+joint — `Solid`s modelled in the **joint frame** — and the
 `Length`s `mover_top` (the mover's attachment plane above the joint centre), `receiver_bottom`
 (the receiver feature's bottom, below the centre) and `receiver_width` (its outer width).
 
@@ -1711,6 +1712,62 @@ Insertion: a keyed joint is assembled by turning to its assembly pose, then a st
 (the turn itself is swept); a snap joint passes its partner's hooks through a CERTIFIED
 interference region (the proven finger deflection, hook rim only, along the joint axis) —
 every other overlap or obstacle is still a collision.
+
+#### Locked snaps and pegs — `snap_locked`, `peg_joint` (W5c)
+
+An elastic snap's proven pull-out is a small fraction of its insertion force (a Ø14 mm PLA
+snap ball reaches about 1 N at ≤ 80 N of insertion), so it cannot survive handling loads (a
+chain lifted by one link). A **locked** snap snaps in softly, then a LOCK COLLAR blocks the
+fingers: the ball is retained by the hooks' STRENGTH, not their stiffness.
+
+| Builder | Signature | Returns |
+|---|---|---|
+| `ball_joint(d, tilt, twist, snap_locked [, material [, hold [, max_insert]]])` | as `ball_joint` | `Joint` with `j.ball`, `j.socket`, `j.lock` |
+| `peg_joint(d, snap_locked [, material [, hold [, max_insert]]])` | `(Length, style[, Material[, Force[, Force]]])` | `Joint` with `j.peg`, `j.socket`, `j.lock` |
+
+- **The socket** is the snap socket with a smaller hook opening (the ball still overhangs it
+  by the margin with the fingers pushed out to the collar's worst-case gap), every third
+  finger position a DETENT PAWL (no hook — it never touches the ball; bonded to the seat
+  below and free above, the seat notched behind it) carrying a detent bump (30° lead-in
+  under, 45° top) and a STOP LEDGE (a flat underside of about two line widths — rigid from
+  below — and a 30° lead-in on top), and a base FLANGE as wide as the collar.
+- **The lock** (`j.lock`) is its OWN part (give it a material): a ring — printed flat, no
+  overhang, its hoop in the layer plane — whose bore fits over the finger tips with the
+  running clearance, with a pocket over each pawl. It is CAPTIVE once parked: before the ball
+  it is pushed down over the finger tips (only the pawls flex) onto the flange; it can then
+  neither come back up (the flat ledges) nor fall off (the flange). After the snap it is slid
+  up `travel` until its bottom band clicks over the detent bumps and stops at the ledges.
+  Locked, the fingers' outer top corners bear on the bore's cylinder — a radial contact, so
+  the fingers' push makes no force along the axis.
+- **A peg** is the same locked socket with three special positions left EMPTY as key slots
+  and three radial KEY FINS on the peg (at 120°): every rotation is held, so `joint(sock,
+  peg, lock)` removes all six DOF (a rigid, retained snap — for paddles on chain links). It
+  has no operating range.
+- **Joining**: `joint(sock, ball, lock)` (the collar is the THIRD operand, placed with the
+  same `move`/`rotate`s as the socket: `move(j.lock, …)` is the LOCKED position). It records
+  the joint connector plus a `Lock` connector that locates the collar on the socket. Joined
+  with only two operands, the joint is UNLOCKED — the elastic snap — and `W0724` says so (its
+  retention then needs the elastic pull-out ≥ `hold`).
+- **Sizing** (from the design-level `process fdm`): the hook fingers' thickness from the
+  LOCKED strength (≥ 1.25 × `hold`), their length from the insertion strain and force (≤ 0.8 ×
+  the permissible strain, ≤ 0.8 × `max_insert`; only the hook fingers bear), the pawls from
+  the detent (hold ≥ 1.25 × the 0.8 N incidental load), the collar wall from its hoop, the
+  parked position low enough that the spreading fingers clear it. A Ø14 mm PLA ball sizes for
+  `hold` 23.8 N at `max_insert` 50 N with a 20.1 mm deep, 24.4 mm wide socket (insertion ≤
+  36.2 N per snap, locked pull-out ≥ 38.5 N proven, elastic ≥ 0.23 N). Infeasible: `E0722`.
+  `snap_locked` on a hinge, or a peg without it, is `E0721`.
+
+**Locked proofs** (worst case, each part's resolved tolerance, material and print
+orientation; the table prints a `lock` row and the locked hold):
+
+| proof | what is shown | code |
+|---|---|---|
+| assembleable | the hook fingers' elastic snap, as `snap` (strain, insertion force) | `E0728` / `E0729` |
+| retained (locked) | the ball overhangs the opening with the fingers out to the collar (gap + tolerances + the collar's hoop growth) by the margin; the LOCKED pull-out by strength ≥ `hold`: the finger roots (tension + bending across layers, the hook edge's eccentricity and the collar's reaction), the hook ledges (interlayer shear), the collar's hoop, the neck — the pull shared by at least half the hook fingers | `E0730` / `E0743` |
+| lock | the parked collar clears the spreading fingers while the ball snaps in; the collar's band fits between the bumps and the ledges (it reaches its locked position); the detent holds ≥ 0.8 N; locking needs ≤ 0.5 × `max_insert`, parking ≤ `max_insert`; the pawls' strain ≤ the permissible snap strain and their flexed faces clear the ball and the seat; the ledges and the flange overlap the band by a line width (rigid stop, captive); the bore covers the finger tops at every rattle position (no axial unlock force); the collar clears the neck up to its tilt stop | `E0744` |
+| free (peg) | the key fins clear their slots (rigid: all rotations held) | `E0733` |
+| kernel | the collar is intact in its part (`E0736`) and its part one piece (`E0740`); its travel path — the ring it slides in, flange to top — holds no other material of either jointed part (`E0742`); the free motion is checked with the collar in place | `E0742` |
+| assembly | the collar withdraws only down to its parked position through its certified detent, and while it is locked neither jointed part can be withdrawn: the order is the socket, the ball, then the lock | `E0737` |
 
 ---
 

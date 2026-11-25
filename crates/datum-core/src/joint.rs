@@ -332,7 +332,7 @@ pub struct JointDims {
 /// A retained joint's SPEC, carried in the IR ([`Design::joints`]): what the author
 /// asked for, the settings it was sized with, the derived dimensions, and the two
 /// feature shapes the builder made.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct JointSpec {
     /// Ball or hinge.
     pub kind: JointKind,
@@ -361,16 +361,85 @@ pub struct JointSpec {
     pub receiver: ShapeId,
     /// The builder call.
     pub span: Span,
+    /// W5c: the lock (a `snap_locked` ball joint / a peg) and the peg's keys; empty for
+    /// the elastic builders (and then left out of the `Debug` dump, so the IR of every
+    /// elastic joint reads exactly as before).
+    pub ext: crate::joint_lock::JointExt,
+}
+
+impl std::fmt::Debug for JointSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Exhaustive on purpose: a new field fails to compile here until it is rendered.
+        let JointSpec {
+            kind,
+            style,
+            range,
+            hold,
+            hold_set,
+            max_insert,
+            sized_for,
+            sizing,
+            dims,
+            mover,
+            receiver,
+            span,
+            ext,
+        } = self;
+        let mut d = f.debug_struct("JointSpec");
+        d.field("kind", kind)
+            .field("style", style)
+            .field("range", range)
+            .field("hold", hold)
+            .field("hold_set", hold_set)
+            .field("max_insert", max_insert)
+            .field("sized_for", sized_for)
+            .field("sizing", sizing)
+            .field("dims", dims)
+            .field("mover", mover)
+            .field("receiver", receiver)
+            .field("span", span);
+        if !ext.is_empty() {
+            d.field("ext", ext);
+        }
+        d.finish()
+    }
 }
 
 impl JointSpec {
+    /// The lock of a `snap_locked` joint / a peg, if any.
+    pub fn lock(&self) -> Option<&crate::joint_lock::LockSpec> {
+        self.ext.lock.as_ref()
+    }
+
+    /// The style as written (`snap_locked` for a locked joint).
+    pub fn style_ident(&self) -> &'static str {
+        if self.ext.lock.is_some() {
+            "snap_locked"
+        } else {
+            self.style.ident()
+        }
+    }
+
+    /// The names of the (mover, receiver) features (`peg` / `socket` for a peg).
+    pub fn feature_names(&self) -> (&'static str, &'static str) {
+        if self.ext.peg {
+            ("peg", "socket")
+        } else {
+            self.kind.feature_names()
+        }
+    }
+
     /// A short human label: `ball/snap Ø10mm` / `hinge/keyed Ø5mm × 12mm`.
     pub fn label(&self) -> String {
         match self.kind {
             JointKind::Ball => format!(
                 "{} {} Ø{}mm",
-                self.kind.name(),
-                self.style.ident(),
+                if self.ext.peg {
+                    "peg"
+                } else {
+                    self.kind.name()
+                },
+                self.style_ident(),
                 num(self.dims.d)
             ),
             JointKind::Hinge => format!(
@@ -391,6 +460,8 @@ pub enum JointSide {
     Mover,
     /// The receiving feature (socket / barrel) — the connector's FIRST operand.
     Receiver,
+    /// The LOCK collar of a `snap_locked` joint / a peg (W5c) — `joint`'s third operand.
+    Lock,
 }
 
 // ---------------------------------------------------------------------------
@@ -506,14 +577,14 @@ pub struct JointBuildError {
     pub message: String,
 }
 
-fn bad_arg(message: String) -> JointBuildError {
+pub(crate) fn bad_arg(message: String) -> JointBuildError {
     JointBuildError {
         code: "E0720",
         message,
     }
 }
 
-fn infeasible(message: String) -> JointBuildError {
+pub(crate) fn infeasible(message: String) -> JointBuildError {
     JointBuildError {
         code: "E0722",
         message,
@@ -612,7 +683,7 @@ pub fn validate_request(r: &JointRequest) -> Result<(), JointBuildError> {
 /// The neck diameter that clears an opening of half-width `half` (minus clearance and
 /// tolerance) over a tilt `tilt`, with the lip reaching up to `z_top` — the inverse of
 /// the free proof's neck check: `z tanθ + (n + tol)/(2 cosθ) <= half - tol/2 - rc`.
-fn neck_for_tilt(half: f64, z_top: f64, tilt: f64, tol: f64, rc: f64) -> f64 {
+pub(crate) fn neck_for_tilt(half: f64, z_top: f64, tilt: f64, tol: f64, rc: f64) -> f64 {
     let z = z_top + tol / 2.0;
     2.0 * tilt.cos() * (half - tol / 2.0 - rc - z * tilt.tan()) - tol
 }
@@ -1060,7 +1131,7 @@ fn size_fingers(
 const SLOT_STEPS: usize = 400;
 
 /// Charge one sizing step to the evaluation budget (`E0300` when it runs out).
-fn spend(fuel: &mut u64) -> Result<(), JointBuildError> {
+pub(crate) fn spend(fuel: &mut u64) -> Result<(), JointBuildError> {
     if *fuel == 0 {
         return Err(JointBuildError {
             code: "E0300",
@@ -1073,7 +1144,12 @@ fn spend(fuel: &mut u64) -> Result<(), JointBuildError> {
 
 /// The E0722 message when a ball's tilt leaves no printable neck: the largest tilt
 /// that still works (found by bisection on `feasible`).
-fn tilt_message(r: &JointRequest, neck: f64, n_min: f64, feasible: impl Fn(f64) -> bool) -> String {
+pub(crate) fn tilt_message(
+    r: &JointRequest,
+    neck: f64,
+    n_min: f64,
+    feasible: impl Fn(f64) -> bool,
+) -> String {
     let tilt = match r.range {
         JointRange::Ball { tilt, .. } => tilt,
         JointRange::Hinge { .. } => 0.0,
@@ -1113,14 +1189,14 @@ fn tilt_message(r: &JointRequest, neck: f64, n_min: f64, feasible: impl Fn(f64) 
 
 /// A tiny IR builder over [`crate::geom_stub`] so the feature construction reads like
 /// the modelling it is. Every node carries the builder call's span.
-struct Ir<'d> {
-    design: &'d mut Design,
-    span: Span,
-    axis: Option<ShapeId>,
+pub(crate) struct Ir<'d> {
+    pub(crate) design: &'d mut Design,
+    pub(crate) span: Span,
+    pub(crate) axis: Option<ShapeId>,
 }
 
 impl Ir<'_> {
-    fn z_axis(&mut self) -> ShapeId {
+    pub(crate) fn z_axis(&mut self) -> ShapeId {
         if let Some(a) = self.axis {
             return a;
         }
@@ -1128,7 +1204,7 @@ impl Ir<'_> {
         self.axis = Some(a);
         a
     }
-    fn sphere(&mut self, d: f64) -> ShapeId {
+    pub(crate) fn sphere(&mut self, d: f64) -> ShapeId {
         self.design.add_shape(
             crate::ir::ShapeKind::Sphere {
                 diameter: Quantity::mm(d),
@@ -1138,7 +1214,7 @@ impl Ir<'_> {
         )
     }
     /// A cylinder along `+Z` from `z = 0` to `h`.
-    fn cyl(&mut self, d: f64, h: f64) -> ShapeId {
+    pub(crate) fn cyl(&mut self, d: f64, h: f64) -> ShapeId {
         let axis = self.z_axis();
         crate::geom_stub::cylinder(
             self.design,
@@ -1149,7 +1225,7 @@ impl Ir<'_> {
         )
     }
     /// A box `[x0, x1] × [y0, y1] × [z0, z1]`.
-    fn boxed(&mut self, x: (f64, f64), y: (f64, f64), z: (f64, f64)) -> ShapeId {
+    pub(crate) fn boxed(&mut self, x: (f64, f64), y: (f64, f64), z: (f64, f64)) -> ShapeId {
         let b = crate::geom_stub::box3(
             self.design,
             Quantity::mm(x.1 - x.0),
@@ -1159,7 +1235,7 @@ impl Ir<'_> {
         );
         self.mv(b, x.0, y.0, z.0)
     }
-    fn mv(&mut self, s: ShapeId, dx: f64, dy: f64, dz: f64) -> ShapeId {
+    pub(crate) fn mv(&mut self, s: ShapeId, dx: f64, dy: f64, dz: f64) -> ShapeId {
         crate::geom_stub::translate_shape(
             self.design,
             s,
@@ -1169,7 +1245,7 @@ impl Ir<'_> {
             self.span,
         )
     }
-    fn rot(&mut self, s: ShapeId, axis: [f64; 3], angle: f64) -> ShapeId {
+    pub(crate) fn rot(&mut self, s: ShapeId, axis: [f64; 3], angle: f64) -> ShapeId {
         crate::geom_stub::rotate_shape(
             self.design,
             s,
@@ -1180,16 +1256,16 @@ impl Ir<'_> {
             self.span,
         )
     }
-    fn cut(&mut self, a: ShapeId, b: ShapeId) -> ShapeId {
+    pub(crate) fn cut(&mut self, a: ShapeId, b: ShapeId) -> ShapeId {
         crate::geom_stub::cut(self.design, a, b, self.span)
     }
-    fn fuse(&mut self, parts: &[ShapeId]) -> ShapeId {
+    pub(crate) fn fuse(&mut self, parts: &[ShapeId]) -> ShapeId {
         if parts.len() == 1 {
             return parts[0];
         }
         crate::geom_stub::fuse(self.design, parts, self.span)
     }
-    fn polygon(&mut self, pts: &[(f64, f64)]) -> crate::ir::ProfileId {
+    pub(crate) fn polygon(&mut self, pts: &[(f64, f64)]) -> crate::ir::ProfileId {
         crate::geom_stub::polygon_profile(
             self.design,
             pts.iter()
@@ -1198,7 +1274,7 @@ impl Ir<'_> {
         )
     }
     /// Revolve an `(r, z)` polygon a full turn about `+Z` (frame at the origin).
-    fn revolve(&mut self, pts: &[(f64, f64)]) -> ShapeId {
+    pub(crate) fn revolve(&mut self, pts: &[(f64, f64)]) -> ShapeId {
         let p = self.polygon(pts);
         self.design.add_shape(
             crate::ir::ShapeKind::RevolveProfile {
@@ -1210,15 +1286,29 @@ impl Ir<'_> {
             Vec::new(),
         )
     }
+    /// Revolve an `(r, z)` polygon by `angle` about `+Z`, starting at the `+X`
+    /// half-plane and turning counter-clockwise (a SECTOR of a solid of revolution).
+    pub(crate) fn revolve_part(&mut self, pts: &[(f64, f64)], angle: f64) -> ShapeId {
+        let p = self.polygon(pts);
+        self.design.add_shape(
+            crate::ir::ShapeKind::RevolveProfile {
+                profile: p,
+                angle: Quantity::rad(angle),
+                axis_offset: Quantity::mm(0.0),
+            },
+            self.span,
+            Vec::new(),
+        )
+    }
     /// A cylinder along `+X` of diameter `d` from `x0` to `x1`.
-    fn cyl_x(&mut self, d: f64, x0: f64, x1: f64) -> ShapeId {
+    pub(crate) fn cyl_x(&mut self, d: f64, x0: f64, x1: f64) -> ShapeId {
         let c = self.cyl(d, x1 - x0);
         // Rotate +Z onto +X (a quarter turn about +Y), then shift to x0.
         let r = self.rot(c, [0.0, 1.0, 0.0], std::f64::consts::FRAC_PI_2);
         self.mv(r, x0, 0.0, 0.0)
     }
     /// Extrude a `(y, z)` polygon along `+X` from `x0` to `x1`.
-    fn extrude_x(&mut self, pts: &[(f64, f64)], x0: f64, x1: f64) -> ShapeId {
+    pub(crate) fn extrude_x(&mut self, pts: &[(f64, f64)], x0: f64, x1: f64) -> ShapeId {
         let p = self.polygon(pts);
         let axis = self.z_axis();
         let e = crate::geom_stub::extrude(self.design, p, Quantity::mm(x1 - x0), axis, self.span);
@@ -1453,6 +1543,9 @@ pub fn trace_feature(design: &Design, shape: ShapeId) -> Option<(usize, JointSid
             if j.receiver == cur {
                 return Some((k, JointSide::Receiver));
             }
+            if j.lock().is_some_and(|l| l.shape == cur) {
+                return Some((k, JointSide::Lock));
+            }
         }
         let s = design.shapes.get(cur.0)?;
         match s.kind {
@@ -1463,6 +1556,25 @@ pub fn trace_feature(design: &Design, shape: ShapeId) -> Option<(usize, JointSid
         }
     }
     None
+}
+
+/// The builder feature shape of one side of a joint (`None`: a lockless joint's lock).
+pub fn side_shape(spec: &JointSpec, side: JointSide) -> Option<ShapeId> {
+    match side {
+        JointSide::Mover => Some(spec.mover),
+        JointSide::Receiver => Some(spec.receiver),
+        JointSide::Lock => spec.lock().map(|l| l.shape),
+    }
+}
+
+/// The feature name of one side of a joint (`ball` / `socket` / `lock`, …).
+pub fn side_name(spec: &JointSpec, side: JointSide) -> &'static str {
+    let (m, r) = spec.feature_names();
+    match side {
+        JointSide::Mover => m,
+        JointSide::Receiver => r,
+        JointSide::Lock => "lock",
+    }
 }
 
 /// Build a diagnostic with `code` at `span` (error severity).
@@ -1496,6 +1608,17 @@ pub fn assembly_step_text(spec: &JointSpec, who: &str, onto: &str) -> String {
             deg(keyed_hinge_assembly_angle(spec)),
             spec.range.describe()
         ),
+        (_, JointStyle::Snap { .. }) if spec.lock().is_some() => format!(
+            "Snap {who} and {onto} together: with the {r}'s lock collar parked at its base, \
+             press the {} straight into the {r} until its fingers spring back over it ({} \
+             snap_locked) — then slide the collar up to lock it.",
+            spec.feature_names().0,
+            if spec.ext.peg {
+                "peg"
+            } else {
+                spec.kind.name()
+            }
+        ),
         (_, JointStyle::Snap { .. }) => format!(
             "Snap {who} and {onto} together: press the {m} straight into the {r} until its \
              fingers spring back over it ({} {}).",
@@ -1503,6 +1626,20 @@ pub fn assembly_step_text(spec: &JointSpec, who: &str, onto: &str) -> String {
             spec.style.ident()
         ),
     }
+}
+
+/// The assembly-instruction text for a locked joint's COLLAR `who` on its socket's part
+/// `onto` (W5c): parked before the snap, locked after it.
+pub fn lock_step_text(spec: &JointSpec, who: &str, onto: &str) -> String {
+    let travel = spec.lock().map(|l| l.dims.travel).unwrap_or(0.0);
+    format!(
+        "Lock {who} on {onto}: BEFORE the {m} goes in, push the collar down over the socket's \
+         finger tips (pockets over the pawls) until it rests on the flange; AFTER the snap, \
+         slide it up {}mm until it clicks over the detent bumps and stops at the ledges \
+         (locked: the {m} is then held by the hooks' strength).",
+        num(travel),
+        m = spec.feature_names().0
+    )
 }
 
 /// The hinge angle a keyed pin is assembled at: the flats' normal across the slot,
@@ -1771,8 +1908,25 @@ pub struct JointSite {
     pub mover_mfg: crate::ir::PartManufacturing,
     /// The joint `+Z` (opening / finger axis) in the receiver part's frame, if derivable.
     pub receiver_axis: Option<[f64; 3]>,
+    /// W5c: the joint's LOCK collar, when its `joint(...)` named one.
+    pub lock: Option<LockSite>,
     /// The `joint(...)` call.
     pub span: Span,
+}
+
+/// Where a locked joint's collar is in the assembly (see [`JointSite::lock`]).
+#[derive(Clone, Debug)]
+pub struct LockSite {
+    /// Index into [`Design::connectors`] of the [`crate::ir::ConnectorKind::Lock`].
+    pub connector: usize,
+    /// The collar's member (index into the assembly graph), if it is one.
+    pub member: Option<usize>,
+    /// The collar part's display name.
+    pub name: String,
+    /// The collar part's resolved manufacturing.
+    pub mfg: crate::ir::PartManufacturing,
+    /// The joint `+Z` in the collar part's frame, if derivable (its print orientation).
+    pub axis: Option<[f64; 3]>,
 }
 
 /// Every `joint(...)` connector of the design, in connector order, resolved against the
@@ -1811,6 +1965,36 @@ pub fn joint_sites(design: &Design, graph: &crate::assembly::AssemblyGraph) -> V
             .ok()
             .flatten()
             .map(|t| t.z_axis());
+        // W5c: the collar's connector (the same joint, a `Lock` kind), if one was joined.
+        let lock = design
+            .connectors
+            .iter()
+            .enumerate()
+            .find(|(_, c)| c.kind.lock() == Some(k))
+            .map(|(li, lc)| {
+                let edge = graph.edges.iter().find(|e| e.connector == li);
+                let member = edge.and_then(|e| {
+                    let owner = crate::assembly::interface_owner(design, lc.b);
+                    if owner == Some(e.a) {
+                        Some(e.a)
+                    } else if owner == Some(e.b) {
+                        Some(e.b)
+                    } else {
+                        None
+                    }
+                });
+                let ls = shape_of(member, lc.b);
+                LockSite {
+                    connector: li,
+                    member,
+                    name: name(member, "the lock collar"),
+                    mfg: resolver.part(ls),
+                    axis: crate::assembly::interface_member_frame(design, lc.b, ls)
+                        .ok()
+                        .flatten()
+                        .map(|t| t.z_axis()),
+                }
+            });
         out.push(JointSite {
             connector: ci,
             joint: k,
@@ -1823,6 +2007,7 @@ pub fn joint_sites(design: &Design, graph: &crate::assembly::AssemblyGraph) -> V
             receiver_mfg: resolver.part(rs),
             mover_mfg: resolver.part(ms),
             receiver_axis,
+            lock,
             span: conn.span,
         });
     }
@@ -1846,7 +2031,7 @@ pub struct ProofLine {
 }
 
 impl ProofLine {
-    fn pass(margin: Option<f64>, detail: String) -> ProofLine {
+    pub(crate) fn pass(margin: Option<f64>, detail: String) -> ProofLine {
         ProofLine {
             status: Status::Pass,
             margin,
@@ -1855,7 +2040,12 @@ impl ProofLine {
             fix: String::new(),
         }
     }
-    fn fail(code: &'static str, margin: Option<f64>, detail: String, fix: String) -> ProofLine {
+    pub(crate) fn fail(
+        code: &'static str,
+        margin: Option<f64>,
+        detail: String,
+        fix: String,
+    ) -> ProofLine {
         ProofLine {
             status: Status::Fail,
             margin,
@@ -1864,7 +2054,7 @@ impl ProofLine {
             fix,
         }
     }
-    fn indeterminate(detail: String, fix: String) -> ProofLine {
+    pub(crate) fn indeterminate(detail: String, fix: String) -> ProofLine {
         ProofLine {
             status: Status::Indeterminate,
             margin: None,
@@ -1873,7 +2063,7 @@ impl ProofLine {
             fix,
         }
     }
-    fn not_run(why: &str) -> ProofLine {
+    pub(crate) fn not_run(why: &str) -> ProofLine {
         ProofLine::indeterminate(format!("not run: {why}"), String::new())
     }
 }
@@ -1911,6 +2101,13 @@ pub struct AnalyticProof {
     /// — when retention fails at a REACHABLE pose beyond the operating range — that pose
     /// (review 5: retention must hold wherever the joint can be moved without force).
     pub reach: Option<Reach>,
+    /// W5c: a locked joint's LOCK proof (the collar: parked clear of the snap, its
+    /// detent, its stop, its push forces, no axial unlock force). `None` for an elastic
+    /// joint and for a locked one whose collar is not joined (UNLOCKED — `W0724`).
+    pub lock: Option<ProofLine>,
+    /// W5c: a locked joint's numbers (the locked capacity by strength, the detent, the
+    /// elastic hold of the hook fingers) and whether the collar is joined.
+    pub locked: Option<crate::joint_lock::LockProofNumbers>,
 }
 
 /// What lies between a ball joint's operating range and its physical stop.
@@ -1932,6 +2129,9 @@ impl AnalyticProof {
         for l in [&self.assembleable, &self.retained, &self.free] {
             s = worst(s, l.status);
         }
+        if let Some(l) = &self.lock {
+            s = worst(s, l.status);
+        }
         s
     }
 
@@ -1944,7 +2144,10 @@ impl AnalyticProof {
              ({}: see `intact`); the analytic model describes the builder's features only",
             by.code
         );
-        for l in [&mut self.assembleable, &mut self.retained, &mut self.free] {
+        for l in [&mut self.assembleable, &mut self.retained, &mut self.free]
+            .into_iter()
+            .chain(self.lock.as_mut())
+        {
             if l.status == Status::Pass {
                 *l = ProofLine::fail(by.code, None, detail.clone(), by.fix.clone());
             }
@@ -1975,6 +2178,8 @@ pub fn prove_analytic(spec: &JointSpec, site: &JointSite) -> AnalyticProof {
         escape: None,
         snap: None,
         reach: None,
+        lock: None,
+        locked: None,
     };
     // Both parts must resolve FDM settings: the fits come from them.
     let (Some(rs), Some(ms)) = (site.receiver_mfg.fdm, site.mover_mfg.fdm) else {
@@ -2033,6 +2238,9 @@ pub fn prove_analytic(spec: &JointSpec, site: &JointSite) -> AnalyticProof {
                 .receiver_axis
                 .map(|z| z[2].abs() > 1e-6)
                 .unwrap_or(true);
+            if let Some(lk) = spec.lock() {
+                return prove_locked_analytic(spec, site, &tol, mat, across, lk, free, reach);
+            }
             snap = snap_numbers(spec, tol.tm, tol.tr, mat, repeated, across);
             prove_snap(spec, &tol, mat, repeated, across, rname)
         }
@@ -2045,6 +2253,156 @@ pub fn prove_analytic(spec: &JointSpec, site: &JointSite) -> AnalyticProof {
         escape,
         snap,
         reach,
+        lock: None,
+        locked: None,
+    }
+}
+
+/// W5c: the analytic proofs of a LOCKED joint (`snap_locked` ball / peg) — see
+/// [`crate::joint_lock`]. Assembleable = the hook fingers' elastic snap (their count
+/// only); retained = the LOCKED retention (geometry + strength) when the collar is
+/// joined, else the elastic hold against `hold` (UNLOCKED, `W0724`); the lock line; a
+/// peg's key fins in `free`.
+#[allow(clippy::too_many_arguments)]
+fn prove_locked_analytic(
+    spec: &JointSpec,
+    site: &JointSite,
+    tol: &Tol,
+    mat: &'static Material,
+    across: bool,
+    lk: &crate::joint_lock::LockSpec,
+    free: ProofLine,
+    reach: Option<Reach>,
+) -> AnalyticProof {
+    use crate::joint_lock as jl;
+    let rname = &site.names.0;
+    let ld = &lk.dims;
+    // A peg's key fins block every tilt: no reach beyond its (zero) range.
+    let reach = if spec.ext.peg { None } else { reach };
+    let share = ld.hook_fingers as f64 / spec.dims.fingers.max(1) as f64;
+    let snap = snap_numbers(spec, tol.tm, tol.tr, mat, false, across).map(|mut sn| {
+        sn.insertion_force *= share;
+        sn.pullout_force *= share;
+        sn
+    });
+    let free0 = free.clone();
+    let base = |setup: Option<ProofLine>| AnalyticProof {
+        setup: setup.clone(),
+        assembleable: setup.clone().unwrap_or_else(|| ProofLine::not_run("setup")),
+        retained: setup.clone().unwrap_or_else(|| ProofLine::not_run("setup")),
+        free: free0.clone(),
+        escape: None,
+        snap,
+        reach: reach.clone(),
+        lock: None,
+        locked: None,
+    };
+    let Some(sn) = snap else {
+        let line = ProofLine::indeterminate(
+            format!(
+                "`{}` tabulates no permissible snap strain, so the finger sizing cannot be proven                  analytically",
+                mat.ident
+            ),
+            "print the socket in pla / petg / abs".to_string(),
+        );
+        return base(Some(line));
+    };
+    let (assembleable, elastic_retained, _) =
+        prove_snap_with(spec, tol, mat, false, across, rname, sn);
+    let free = if spec.ext.peg {
+        let keys = jl::prove_peg_keys(
+            &spec.dims,
+            ld,
+            jl::LockTol {
+                tm: tol.tm,
+                tr: tol.tr,
+                tl: tol.tr,
+            },
+        );
+        if keys.status == Status::Pass && free.status == Status::Pass {
+            let margin = match (free.margin, keys.margin) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            ProofLine::pass(margin, format!("{}; {}", free.detail, keys.detail))
+        } else if keys.status != Status::Pass {
+            keys
+        } else {
+            free
+        }
+    } else {
+        free
+    };
+    // UNLOCKED: the collar is not joined — the joint is the elastic snap only.
+    let Some(ls) = &site.lock else {
+        return AnalyticProof {
+            assembleable,
+            retained: elastic_retained,
+            free,
+            ..base(None)
+        };
+    };
+    // The collar's part must resolve FDM settings and a material (its hoop strength).
+    let (Some(lfdm), Some(lmat)) = (ls.mfg.fdm, ls.mfg.material) else {
+        let (code, what) = if ls.mfg.fdm.is_none() {
+            ("E0725", "no FDM process")
+        } else {
+            ("E0726", "no material")
+        };
+        let line = ProofLine::fail(
+            code,
+            None,
+            format!(
+                "the lock collar `{}` of this {} has {what}: its fits and hoop strength depend on                  it",
+                ls.name,
+                spec.label()
+            ),
+            format!(
+                "give it `process fdm;` (the design default) and a material: `{}.material = pla;`",
+                ls.name
+            ),
+        );
+        let mut p = base(Some(line));
+        p.free = free;
+        return p;
+    };
+    let tl = size_tolerance(&lfdm);
+    let lock_across = ls.axis.map(|z| z[2].abs() < VERTICAL_COS).unwrap_or(true);
+    let mats = jl::LockMats {
+        recv: jl::StrengthProps::of(mat),
+        lock: jl::StrengthProps::of(lmat),
+        mover: site
+            .mover_mfg
+            .material
+            .map(jl::StrengthProps::of)
+            .unwrap_or_else(jl::StrengthProps::weakest_filament),
+        across,
+        lock_across,
+    };
+    let (lock_line, locked_retained, numbers) = jl::prove_lock(
+        spec,
+        ld,
+        jl::LockTol {
+            tm: tol.tm,
+            tr: tol.tr,
+            tl,
+        },
+        &mats,
+        mat,
+        tol.m,
+        reach.as_ref().map(|r| r.stop),
+        rname,
+    );
+    AnalyticProof {
+        setup: None,
+        assembleable,
+        retained: locked_retained,
+        free,
+        escape: None,
+        snap,
+        reach,
+        lock: Some(lock_line),
+        locked: Some(numbers),
     }
 }
 
@@ -2507,7 +2865,12 @@ pub fn snap_numbers(
 
 /// The worst-case section `(I, c_max, A)` of a finger: thick / wide (`upper`, for strain
 /// and insertion force) or thin / narrow (lower, for the pull-out lower bound).
-fn section_worst(dm: &JointDims, kind: JointKind, tr: f64, upper: bool) -> (f64, f64, f64) {
+pub(crate) fn section_worst(
+    dm: &JointDims,
+    kind: JointKind,
+    tr: f64,
+    upper: bool,
+) -> (f64, f64, f64) {
     let sign = if upper { 1.0 } else { -1.0 };
     let t = (dm.finger_t + sign * tr).max(1e-6);
     match kind {
@@ -2659,7 +3022,6 @@ fn prove_snap(
     across: bool,
     rname: &str,
 ) -> (ProofLine, ProofLine, Option<ProofLine>) {
-    let dm = &spec.dims;
     let Some(sn) = snap_numbers(spec, t.tm, t.tr, mat, repeated, across) else {
         let why = format!(
             "`{}` tabulates no permissible snap strain, so the finger sizing cannot be proven \
@@ -2674,6 +3036,23 @@ fn prove_snap(
         );
         return (line.clone(), line.clone(), Some(line));
     };
+    prove_snap_with(spec, t, mat, repeated, across, rname, sn)
+}
+
+/// [`prove_snap`] on already computed worst-case numbers `sn` (a locked socket passes
+/// its hook fingers' numbers).
+fn prove_snap_with(
+    spec: &JointSpec,
+    t: &Tol,
+    mat: &'static Material,
+    repeated: bool,
+    across: bool,
+    rname: &str,
+    sn: SnapNumbers,
+) -> (ProofLine, ProofLine, Option<ProofLine>) {
+    let dm = &spec.dims;
+    // A locked socket's pawls never touch the ball: only its hook fingers bear.
+    let bearing = spec.lock().map_or(dm.fingers, |l| l.dims.hook_fingers);
     let layer = if across {
         "across layers"
     } else {
@@ -2715,7 +3094,7 @@ fn prove_snap(
                 "NOT ASSEMBLEABLE: the {} {geometry} of `{rname}` bend {} while the {} passes \
                  ({}mm deflection, worst case) — more than the {} permissible recoverable \
                  strain of {} ({layer}, {count})",
-                dm.fingers,
+                bearing,
                 pct(sn.strain),
                 if spec.kind == JointKind::Ball {
                     "ball"
@@ -2747,7 +3126,7 @@ fn prove_snap(
             format!(
                 "{} {geometry}: strain {} ≤ {} permissible ({}, {layer}, {count}); insertion \
                  ≤ {}N ≤ {}N",
-                dm.fingers,
+                bearing,
                 pct(sn.strain),
                 pct(sn.permissible),
                 mat.ident,
@@ -2834,6 +3213,23 @@ pub fn analytic_diagnostics(
             ));
             continue;
         }
+        // W5c: a joined collar must be its own member of the assembly.
+        if let Some(ls) = &site.lock {
+            if ls.member.is_none() || ls.member == site.receiver || ls.member == site.mover {
+                out.push(error(
+                    "E0723",
+                    format!(
+                        "the lock collar of this {} is not its own member of the emitted \
+                         assembly: place `j.lock` as a part by itself (`let lock = move(j.lock, \
+                         …);`, with a material) and emit it with the jointed parts \
+                         (`emit assembly(a, b, lock);`)",
+                        spec.label()
+                    ),
+                    site.span,
+                ));
+                continue;
+            }
+        }
         let proof = prove_analytic(spec, &site);
         out.extend(proof_diagnostics(spec, &site, &proof));
         // Review 6: a snap joint pulled along gravity (a hanging chain) with only the
@@ -2902,7 +3298,7 @@ fn unjoined_scan(
     let joined: Vec<ShapeId> = design
         .connectors
         .iter()
-        .filter(|c| c.kind.joint().is_some())
+        .filter(|c| c.kind.joint().is_some() || c.kind.lock().is_some())
         .flat_map(|c| [c.a, c.b])
         .filter_map(|i| design.interfaces.get(i).map(|x| x.face.shape))
         .collect();
@@ -2936,11 +3332,7 @@ fn unjoined_scan(
     let solved = crate::assembly::solve(design, graph);
     let world = |k: usize, side: JointSide, shape: ShapeId| -> Option<Transform> {
         let spec = design.joints.get(k)?;
-        let base = if side == JointSide::Mover {
-            spec.mover
-        } else {
-            spec.receiver
-        };
+        let base = side_shape(spec, side)?;
         let local = placed_joint_frame(design, base, shape).ok()?;
         crate::assembly::shape_world_frame(design, graph, &solved, shape, &local)
     };
@@ -2963,7 +3355,7 @@ fn unjoined_scan(
                 paired[a] = true;
                 paired[b] = true;
                 let spec = &design.joints[ka];
-                let (mn, rn) = spec.kind.feature_names();
+                let (mn, rn) = spec.feature_names();
                 out.push((
                     error(
                         "E0738",
@@ -2988,7 +3380,6 @@ fn unjoined_scan(
         let Some(spec) = design.joints.get(k) else {
             continue;
         };
-        let (mn, rn) = spec.kind.feature_names();
         out.push((
             Diagnostic::warning(
                 format!(
@@ -2996,7 +3387,7 @@ fn unjoined_scan(
                      `joint(...)`, so the joint is not proven in this design: INDETERMINATE — \
                      `build -o` / `export` / `assembly -o` write nothing (exit 3) unless \
                      `--allow-indeterminate`. Join it, or drop the feature",
-                    if side == JointSide::Mover { mn } else { rn },
+                    side_name(spec, side),
                     spec.label()
                 ),
                 spec.span,
@@ -3019,9 +3410,8 @@ fn unjoined_report(
         .filter_map(|(d, at)| {
             let (k, side) = at?;
             let spec = design.joints.get(k)?;
-            let (mn, rn) = spec.kind.feature_names();
             Some(UnjoinedFeature {
-                feature: if side == JointSide::Mover { mn } else { rn },
+                feature: side_name(spec, side),
                 label: spec.label(),
                 diagnostic: d,
             })
@@ -3047,6 +3437,7 @@ pub fn proof_diagnostics(
         lines.push(s);
     } else {
         lines.extend([&proof.assembleable, &proof.retained, &proof.free]);
+        lines.extend(proof.lock.as_ref());
     }
     let mut seen_indeterminate = false;
     for l in lines {
@@ -3073,6 +3464,24 @@ pub fn proof_diagnostics(
             }
             _ => {}
         }
+    }
+    // W5c: a locked joint joined WITHOUT its collar is only the elastic snap.
+    if spec.lock().is_some() && proof.setup.is_none() && proof.lock.is_none() {
+        let elastic = proof.snap.map(|s| s.pullout_force).unwrap_or(0.0);
+        out.push(
+            Diagnostic::warning(
+                format!(
+                    "{head}: UNLOCKED — its lock collar (`j.lock`) is not joined, so the joint is \
+                     the elastic snap only: pull-out ≥ {}N (proven, elastic), not the locked hold. \
+                     Place the collar and pass it as `joint`'s third operand: `joint(sock, {}, \
+                     lock);`",
+                    num(elastic),
+                    spec.feature_names().0
+                ),
+                site.span,
+            )
+            .with_code("W0724"),
+        );
     }
     // Review 5: a keyed ball that comes apart at a REACHABLE tilt beyond its range.
     if proof.status() != Status::Fail {
@@ -3509,8 +3918,25 @@ fn memo_key(
     // attachment floor read them (the canonical shape ids do not carry them).
     let mfg =
         |m: &crate::ir::PartManufacturing| format!("{:?}|{:?}", m.fdm, m.material.map(|x| x.ident));
+    // W5c: a locked joint's collar part (its geometry, relation and settings) and the
+    // spec extension are part of the verdict too.
+    let lock = match &site.lock {
+        None => String::new(),
+        Some(ls) => {
+            let lm = ls.member?;
+            let lshape = graph.parts.get(lm)?.shape;
+            let lc = design.connectors.get(ls.connector)?;
+            let fl = crate::assembly::interface_member_frame(design, lc.b, lshape).ok()??;
+            format!("|lock:{}|{:?}|{}", canon.id(lshape)?, fl, mfg(&ls.mfg))
+        }
+    };
+    let ext = if spec.ext.is_empty() {
+        String::new()
+    } else {
+        format!("|{:?}|{:?}", spec.ext.peg, spec.ext.lock.map(|l| l.dims))
+    };
     Some(format!(
-        "{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{}|{}|{}",
+        "{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{}|{}|{}{ext}{lock}",
         canon.id(rs)?,
         canon.id(ms)?,
         fr,
@@ -3597,10 +4023,21 @@ fn prove_kernel_one(
         None => return not("the joint's world frame could not be derived"),
     };
     profile("features", t0);
+    // W5c: the LOCK collar's part and its placed feature (it rides with the receiver).
+    let lock = site.lock.as_ref().and_then(|ls| {
+        let lm = ls.member?;
+        let lc = design.connectors.get(ls.connector)?;
+        let l_h = graph
+            .parts
+            .get(lm)
+            .and_then(|p| crate::geom::placement_of(placements, p.shape))?;
+        let f_l = world_feature(design, graph, solved, backend, lm, lc.b);
+        Some((l_h, f_l, ls.mfg.fdm.unwrap_or(spec.sizing), ls.mfg.material))
+    });
     let t0 = std::time::Instant::now();
     let fdm_r = site.receiver_mfg.fdm.unwrap_or(spec.sizing);
     let fdm_m = site.mover_mfg.fdm.unwrap_or(spec.sizing);
-    let (m, r) = spec.kind.feature_names();
+    let (m, r) = spec.feature_names();
     let intact = match (f_m, f_s) {
         (Some(f_m), Some(f_s)) => (|| -> ProofLine {
             let (lost_r, tol_r) = match feature_intact(backend, f_s, s_h, r, &fdm_r) {
@@ -3611,6 +4048,17 @@ fn prove_kernel_one(
                 Ok(x) => x,
                 Err(l) => return l,
             };
+            if let Some((l_h, f_l, fdm_l, _)) = lock {
+                let Some(f_l) = f_l else {
+                    return ProofLine::indeterminate(
+                        "the lock collar could not be placed in the kernel".into(),
+                        String::new(),
+                    );
+                };
+                if let Err(l) = feature_intact(backend, f_l, l_h, "lock", &fdm_l) {
+                    return l;
+                }
+            }
             // REVIEW 9 — the other direction: nothing ADDED into the joint's keep-out
             // space (finger flex room, cavity, insertion path) by either part.
             for (part, feature, side) in [
@@ -3620,6 +4068,13 @@ fn prove_kernel_one(
                 let k = keep_out_clear(backend, spec, &w, part, feature, side);
                 if k.status != Status::Pass {
                     return k;
+                }
+                // W5c: the collar's travel path is free of either part's other material.
+                if let Some(lk) = spec.lock() {
+                    let k = lock_path_clear(backend, spec, &lk.dims, &w, part, feature, side);
+                    if k.status != Status::Pass {
+                        return k;
+                    }
                 }
             }
             ProofLine::pass(
@@ -3671,11 +4126,29 @@ fn prove_kernel_one(
                     intact: intact_ok,
                 },
             );
-            match (lr, lm) {
-                (Ok((ma, da)), Ok((mb, db))) => {
+            let ll = match lock {
+                Some((l_h, Some(f_l), fdm_l, mat_l)) => Some(feature_attached(
+                    backend,
+                    spec,
+                    &Attachment {
+                        part: l_h,
+                        feature: f_l,
+                        side: JointSide::Lock,
+                        settings: &fdm_l,
+                        material: mat_l,
+                        intact: intact_ok,
+                    },
+                )),
+                _ => None,
+            };
+            match (lr, lm, ll) {
+                (Ok((ma, da)), Ok((mb, db)), None) => {
                     ProofLine::pass(Some(ma.min(mb)), format!("{da}; {db}"))
                 }
-                (Err(l), _) | (_, Err(l)) => l,
+                (Ok((ma, da)), Ok((mb, db)), Some(Ok((mc, dc)))) => {
+                    ProofLine::pass(Some(ma.min(mb).min(mc)), format!("{da}; {db}; {dc}"))
+                }
+                (Err(l), _, _) | (_, Err(l), _) | (_, _, Some(Err(l))) => l,
             }
         }
         _ => ProofLine::indeterminate(
@@ -3688,8 +4161,13 @@ fn prove_kernel_one(
     let cross_check = cross_check(backend, spec, &w, s_h, m_h, proof);
     profile("cross-check", t0);
     let t0 = std::time::Instant::now();
+    // W5c: the locked collar rides with the receiver — the mover moves against both.
+    let s_body = match lock {
+        Some((l_h, _, _, _)) => backend.fuse(s_h, l_h).unwrap_or(s_h),
+        None => s_h,
+    };
     let free_bodies = match (f_m, f_s) {
-        (Some(f_m), Some(f_s)) => free_bodies(backend, spec, &w, s_h, m_h, f_s, f_m),
+        (Some(f_m), Some(f_s)) => free_bodies(backend, spec, &w, s_body, m_h, f_s, f_m),
         _ => ProofLine::indeterminate(
             "the joint features could not be placed in the kernel".into(),
             String::new(),
@@ -3778,6 +4256,18 @@ fn keep_out_solids(
     };
     let path_top = dm.mover_top;
     let mut out = Vec::new();
+    if side == JointSide::Lock {
+        // The collar's own part: its slide and its locked pose are swept / collision-
+        // checked against the other parts (insertion, free bodies); nothing else here.
+        return Some(out);
+    }
+    if let (Some(lk), JointSide::Mover) = (spec.lock(), side) {
+        // A locked socket's hull includes its collar (over its whole travel).
+        let r_out = (dm.finger_ri + dm.finger_t + flex).max(lk.dims.r_outer + c);
+        let top = dm.lip_top.max(lk.dims.z_collar[2] + c).min(path_top);
+        out.push(cyl_z(backend, r_out, -dm.receiver_bottom, top)?);
+        return Some(out);
+    }
     match (spec.kind, spec.style, side) {
         (JointKind::Ball, JointStyle::Snap { .. }, JointSide::Receiver) => {
             let r_out = dm.finger_ri + dm.finger_t + flex;
@@ -3849,8 +4339,12 @@ fn keep_out_solids(
                         (-dm.receiver_bottom, dm.lip_top),
                     )?);
                 }
+                // Returned above (a hinge has no lock).
+                (_, JointSide::Lock) => {}
             }
         }
+        // Returned above.
+        (JointKind::Ball, _, JointSide::Lock) => {}
     }
     Some(out)
 }
@@ -3868,8 +4362,7 @@ fn keep_out_clear(
     feature: crate::geom::Handle,
     side: JointSide,
 ) -> ProofLine {
-    let (m, r) = spec.kind.feature_names();
-    let whose = if side == JointSide::Mover { m } else { r };
+    let whose = side_name(spec, side);
     let res = (|| -> Result<Option<(f64, String)>, String> {
         let Some(rest) = part_rest(backend, part, feature)? else {
             return Ok(None);
@@ -3929,6 +4422,72 @@ fn keep_out_clear(
         Err(e) => {
             ProofLine::indeterminate(format!("keep-out space unmeasured: {e}"), String::new())
         }
+    }
+}
+
+/// W5c — the lock collar's TRAVEL PATH ([`crate::joint_lock::lock_envelope`]) holds no
+/// material of `part` other than its own joint feature: `E0742` (the collar could not
+/// reach — or stay in — its locked position, or the material braces the fingers).
+fn lock_path_clear(
+    backend: &mut impl crate::geom::GeometryBackend,
+    spec: &JointSpec,
+    ld: &crate::joint_lock::LockDims,
+    w: &Transform,
+    part: crate::geom::Handle,
+    feature: crate::geom::Handle,
+    side: JointSide,
+) -> ProofLine {
+    let whose = side_name(spec, side);
+    let c = spec.sizing.running_clearance.value;
+    let res = (|| -> Result<Option<(f64, String)>, String> {
+        let Some(rest) = part_rest(backend, part, feature)? else {
+            return Ok(None);
+        };
+        let env = crate::joint_lock::lock_envelope(backend, &spec.dims, ld, c)
+            .ok_or("the lock's travel envelope could not be built")?;
+        let env = apply_transform(backend, env, w).map_err(|e| e.to_string())?;
+        let v = backend
+            .common_volume(rest, env)
+            .map_err(|e| e.to_string())?;
+        if v <= KEEP_OUT_TOL {
+            return Ok(None);
+        }
+        let place = backend
+            .intersect(rest, env)
+            .ok()
+            .and_then(|x| backend.measure_bbox(x).ok())
+            .map(|b| {
+                format!(
+                    " around x {}..{}, y {}..{}, z {}..{} mm",
+                    num(b.min[0]),
+                    num(b.max[0]),
+                    num(b.min[1]),
+                    num(b.max[1]),
+                    num(b.min[2]),
+                    num(b.max[2])
+                )
+            })
+            .unwrap_or_default();
+        Ok(Some((v, place)))
+    })();
+    match res {
+        Ok(None) => ProofLine::pass(None, "the lock collar's travel path is clear".to_string()),
+        Ok(Some((v, place))) => ProofLine::fail(
+            "E0742",
+            Some(-v),
+            format!(
+                "LOCK BLOCKED: {}mm³ of the {whose}'s part (not the joint feature){place} lies in \
+                 the lock collar's travel path (from its parked position on the flange up to \
+                 its locked position over the finger tips) — the collar cannot be parked or \
+                 locked",
+                num(v)
+            ),
+            "keep the part's other material out of the ring around the socket the collar slides \
+             in (radius up to `j.receiver_width / 2` + the running clearance, from the flange to \
+             the collar's top)"
+                .to_string(),
+        ),
+        Err(e) => ProofLine::indeterminate(format!("lock path unmeasured: {e}"), String::new()),
     }
 }
 
@@ -4040,6 +4599,9 @@ pub fn attachment_face_area(spec: &JointSpec, side: JointSide) -> f64 {
             2.0 * t_ch * dm.receiver_width
         }
         (JointKind::Hinge, JointSide::Receiver) => dm.length * dm.receiver_width,
+        (_, JointSide::Lock) => spec.lock().map_or(0.0, |l| {
+            std::f64::consts::PI * (l.dims.r_outer.powi(2) - l.dims.r_bore.powi(2))
+        }),
     }
 }
 
@@ -4057,6 +4619,23 @@ pub fn attachment_required(
     material: Option<&'static Material>,
 ) -> (f64, String) {
     let a_print = (ATTACH_MIN_SHELLS * shell(settings)).powi(2);
+    if side == JointSide::Lock {
+        // The collar carries no external load (its detent and its push only): the PRINT
+        // floor alone, capped at its bottom face.
+        let face = attachment_face_area(spec, side);
+        return if face < a_print {
+            (face, format!("its whole bottom face, {}mm²", num(face)))
+        } else {
+            (
+                a_print,
+                format!(
+                    "{}mm²: two shells ({}mm) each way",
+                    num(a_print),
+                    num(ATTACH_MIN_SHELLS * shell(settings))
+                ),
+            )
+        };
+    }
     let (sigma, mat) = match material.filter(|m| m.fdm_filament()) {
         Some(m) => (m.mechanical.tensile_strength_z.value, m.ident),
         None => crate::material::MATERIALS
@@ -4126,8 +4705,15 @@ fn feature_attached(
     spec: &JointSpec,
     a: &Attachment<'_>,
 ) -> Result<(f64, String), ProofLine> {
-    let (mname, rname) = spec.kind.feature_names();
-    let (what, role, face, body) = if a.side == JointSide::Mover {
+    let (mname, rname) = spec.feature_names();
+    let (what, role, face, body) = if a.side == JointSide::Lock {
+        (
+            "lock",
+            "the lock collar's part",
+            "bottom face",
+            "outer wall",
+        )
+    } else if a.side == JointSide::Mover {
         (
             mname,
             "the moving part",
@@ -5432,6 +6018,8 @@ pub struct JointRow {
     /// `None` until [`JointReport::apply_insertion`] folds it in. `E0737` when one of
     /// the joint's parts cannot be put in place.
     pub assembly: Option<ProofLine>,
+    /// W5c: a locked joint joined WITHOUT its collar (UNLOCKED: elastic hold only).
+    pub locked_unjoined: bool,
 }
 
 impl JointRow {
@@ -5552,10 +6140,14 @@ impl JointReport {
         };
         for r in &mut self.rows {
             let involved = order.blocked.is_empty()
-                || [r.site.receiver, r.site.mover]
-                    .iter()
-                    .flatten()
-                    .any(|m| order.blocked.contains(m));
+                || [
+                    r.site.receiver,
+                    r.site.mover,
+                    r.site.lock.as_ref().and_then(|l| l.member),
+                ]
+                .iter()
+                .flatten()
+                .any(|m| order.blocked.contains(m));
             r.assembly = Some(match verdict {
                 Status::Fail if involved => ProofLine::fail(
                     "E0737",
@@ -5647,6 +6239,9 @@ impl JointReport {
             lines.push(("assembleable", &r.analytic.assembleable));
             lines.push(("retained", &r.analytic.retained));
             lines.push(("free", &r.analytic.free));
+            if let Some(l) = &r.analytic.lock {
+                lines.push(("lock", l));
+            }
             lines.push(("intact", &r.kernel.intact));
             lines.push(("attached", &r.kernel.attached));
             lines.push(("cross-check", &r.kernel.cross_check));
@@ -5667,10 +6262,32 @@ impl JointReport {
                     "hold",
                     num(r.hold.0)
                 ));
+            } else if let Some(ln) = r.analytic.locked.filter(|_| r.analytic.lock.is_some()) {
+                t.push_str(&format!(
+                    "    {:<13} LOCKED pull-out ≥ {}N proven (by strength: {} first) vs {}N \
+                     required{}; with the collar open (unlocked) ≥ {}N (elastic); the collar's \
+                     detent holds ≥ {}N\n",
+                    "hold",
+                    num(ln.locked.capacity),
+                    ln.locked.mode,
+                    num(r.hold.0),
+                    if r.hold.1 {
+                        ""
+                    } else {
+                        " (default, not derived from loads)"
+                    },
+                    num(ln.elastic),
+                    num(ln.detent.hold)
+                ));
             } else if let Some(sn) = &r.analytic.snap {
                 let spec_hold = r.hold;
+                let unlocked = if r.locked_unjoined {
+                    " — UNLOCKED: the collar is not joined, elastic hold only [W0724]"
+                } else {
+                    ""
+                };
                 t.push_str(&format!(
-                    "    {:<13} pull-out ≥ {}N proven vs {}N required{}\n",
+                    "    {:<13} pull-out ≥ {}N proven vs {}N required{}{unlocked}\n",
                     "hold",
                     num(sn.pullout_force),
                     num(spec_hold.0),
@@ -5710,6 +6327,14 @@ impl JointReport {
                 (None, Status::Indeterminate) => "NOT PROVEN (indeterminate)".to_string(),
                 (None, Status::Pass) => match r.analytic.reach.as_ref().and_then(|x| x.escape.as_ref()) {
                     Some(e) => format!("CONDITIONAL — comes apart when {e} [W0720]"),
+                    None if r.analytic.lock.is_some() => {
+                        "UNCONDITIONAL (snap, LOCKED by its collar: retained by the hooks' \
+                         strength)"
+                            .to_string()
+                    }
+                    None if r.locked_unjoined => {
+                        "UNCONDITIONAL (snap) — but UNLOCKED: elastic hold only [W0724]".to_string()
+                    }
                     None => "UNCONDITIONAL (snap)".to_string(),
                 },
             };
@@ -5772,6 +6397,7 @@ pub fn report_with(
         } else {
             a
         };
+        let locked_unjoined = spec.lock().is_some() && site.lock.is_none();
         rows.push(JointRow {
             label: spec.label(),
             range: spec.range.describe(),
@@ -5780,6 +6406,7 @@ pub fn report_with(
             analytic: a,
             kernel: k,
             assembly: None,
+            locked_unjoined,
         });
     }
     JointReport { rows, unjoined }
@@ -5832,6 +6459,91 @@ pub fn certified_region(
 /// The worst-case finger deflection of a snap joint for size tolerances `tm` / `tr`.
 pub fn snap_deflection(spec: &JointSpec, tm: f64, tr: f64) -> f64 {
     ((spec.dims.d + tm) - (spec.dims.opening - tr)) / 2.0
+}
+
+/// The worst-case snap finger numbers of `spec` ([`snap_numbers_with`]) with the forces
+/// of the fingers that actually bear: a locked socket's hook fingers only (its pawls never
+/// touch the ball; a peg's key slots hold nothing) — what an insertion press adds up.
+pub fn snap_force_numbers(spec: &JointSpec, tm: f64, tr: f64, e: f64) -> FingerNumbers {
+    match spec.lock() {
+        Some(l) => crate::joint_lock::hook_snap_numbers(&spec.dims, &l.dims, tm, tr, e),
+        None => snap_numbers_with(&spec.dims, spec.kind, tm, tr, e),
+    }
+}
+
+/// W5c — the LOCK SLIDE of a locked joint's collar, for the insertion-order search: the
+/// collar member, its withdrawal (DOWN the joint axis to its parked position — it is
+/// captive, so it never leaves the socket), the travel, the receiver member, and the two
+/// members whose snap the LOCKED collar blocks (the joint's receiver and mover: the
+/// fingers cannot spread while it is locked, so it must be slid down — "removed" — before
+/// either is withdrawn; reversed: ball first, then lock).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LockSlide {
+    /// The collar's member.
+    pub lock: usize,
+    /// Its withdrawal direction (world): `−Z` of the joint frame.
+    pub axis: [f64; 3],
+    /// The slide length to the parked position (mm).
+    pub travel: f64,
+    /// The receiver member (its detent region is carved for the slide).
+    pub receiver: usize,
+    /// The members whose withdrawal the locked collar blocks.
+    pub blocks: [usize; 2],
+    /// The joint's world frame (for the certified detent region).
+    pub frame: Transform,
+    /// Index into [`Design::joints`].
+    pub joint: usize,
+}
+
+/// Every joined lock collar's slide (see [`LockSlide`]), in connector order.
+pub fn lock_slides(
+    design: &Design,
+    graph: &crate::assembly::AssemblyGraph,
+    solved: &crate::assembly::SolveResult,
+) -> Vec<LockSlide> {
+    let mut out = Vec::new();
+    for site in joint_sites(design, graph) {
+        let (Some(ls), Some(rm), Some(mm)) = (&site.lock, site.receiver, site.mover) else {
+            continue;
+        };
+        let Some(lm) = ls.member else { continue };
+        let Some(spec) = design.joints.get(site.joint) else {
+            continue;
+        };
+        let Some(lk) = spec.lock() else { continue };
+        let Some(conn) = design.connectors.get(site.connector) else {
+            continue;
+        };
+        let Some(w) = crate::assembly::world_interface_frame(design, graph, solved, conn.a, rm)
+        else {
+            continue;
+        };
+        let z = w.z_axis();
+        out.push(LockSlide {
+            lock: lm,
+            axis: [-z[0], -z[1], -z[2]],
+            travel: lk.dims.travel,
+            receiver: rm,
+            blocks: [rm, mm],
+            frame: w,
+            joint: site.joint,
+        });
+    }
+    out
+}
+
+/// The receiver `recv` (world handle) with a locked joint's CERTIFIED DETENT region
+/// carved out: the collar's slide may pass through the pawls' bumps only there.
+pub fn carve_detent(
+    spec: &JointSpec,
+    w: &Transform,
+    recv: crate::geom::Handle,
+    backend: &mut impl crate::geom::GeometryBackend,
+) -> Option<crate::geom::Handle> {
+    let lk = spec.lock()?;
+    let region = crate::joint_lock::detent_region(backend, &spec.dims, &lk.dims)?;
+    let region = apply_transform(backend, region, w).ok()?;
+    backend.cut(recv, region).ok()
 }
 
 #[cfg(test)]

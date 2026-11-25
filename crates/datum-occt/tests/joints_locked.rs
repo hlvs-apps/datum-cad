@@ -1,0 +1,84 @@
+//! W5c LOCKED SNAP JOINTS against the REAL OCCT kernel: a `snap_locked` ball joint and a
+//! `peg_joint` built, every kernel proof run (integrity, the collar's travel path, the
+//! attachment, the cross-check, the free motion with the collar in place), and the
+//! insertion order — the ball snaps in FIRST, the collar slides up AFTER it.
+
+use datum_core::assembly::{build_graph, loose_parts, solve};
+use datum_core::discharge::Status;
+use datum_core::insertion::{solve_order, OrderOutcome};
+use datum_core::pipeline::compile;
+use datum_occt::OcctBackend;
+
+fn design(src: &str) -> datum_core::ir::Design {
+    let r = compile(src);
+    assert!(
+        r.accepted(),
+        "front end rejected:\n{src}\n{:?}",
+        r.diagnostics
+    );
+    r.design.expect("design")
+}
+
+/// The conveyor's chain joint in miniature: `cup` (a plate with the socket on top),
+/// `hanger` (a plate above with the ball hanging into it) and the collar `lk`.
+fn locked(joint: &str, join: &str, cup_extra: &str, extra: &str) -> String {
+    format!(
+        "fn main() {{
+            process fdm;
+            let j = {joint};
+            let sock = move(j.socket, 0mm, 0mm, 4mm + j.receiver_bottom);
+            let cup = fuse(move(box(30mm, 30mm, 4mm), -15mm, -15mm, 0mm), sock{cup_extra});
+            cup.material = pla;
+            let ball = move(j.ball, 0mm, 0mm, 4mm + j.receiver_bottom);
+            let hanger = fuse(move(box(30mm, 30mm, 3mm), -15mm, -15mm, 4mm + j.receiver_bottom + j.mover_top), ball);
+            hanger.material = pla;
+            let lk = move(j.lock, 0mm, 0mm, 4mm + j.receiver_bottom);
+            lk.material = pla;
+            {join}
+            {extra}
+            emit assembly(cup, hanger, lk);
+        }}"
+    )
+}
+
+const BALL: &str = "ball_joint(14mm, 20deg, 90deg, snap_locked, pla, 23.8N, 50N)";
+
+fn report(d: &datum_core::ir::Design) -> datum_core::joint::JointReport {
+    let mut backend = OcctBackend::new();
+    datum_core::joint::report(d, &mut backend)
+}
+
+fn order(d: &datum_core::ir::Design) -> datum_core::insertion::InsertionOrder {
+    let graph = build_graph(d);
+    let solved = solve(d, &graph);
+    let mut backend = OcctBackend::new();
+    solve_order(d, &graph, &solved, &mut backend)
+}
+
+#[test]
+fn the_locked_chain_joint_is_proven_and_locks_after_the_snap() {
+    let d = design(&locked(BALL, "joint(sock, ball, lk);", "", ""));
+    let graph = build_graph(&d);
+    let solved = solve(&d, &graph);
+    assert!(!loose_parts(&d, &graph, &solved).has_loose());
+    let r = report(&d);
+    assert_eq!(r.rows.len(), 1);
+    let row = &r.rows[0];
+    let table = r.render_table();
+    eprintln!("{table}");
+    assert_eq!(row.analytic.status(), Status::Pass, "{:#?}", row.analytic);
+    for l in [
+        &row.kernel.intact,
+        &row.kernel.attached,
+        &row.kernel.cross_check,
+        &row.kernel.free_bodies,
+    ] {
+        assert_eq!(l.status, Status::Pass, "{table}\n{:#?}", row.kernel);
+    }
+    assert!(table.contains("LOCKED by its collar"), "{table}");
+    // The ball goes in first, the collar after it.
+    let o = order(&d);
+    assert_eq!(o.outcome, OrderOutcome::Ordered, "{}", o.detail);
+    let pos = |m: usize| o.order.iter().position(|&x| x == m).expect("ordered");
+    assert!(pos(1) < pos(2), "{:?}", o.order);
+}

@@ -827,6 +827,8 @@ fn relative_transform(
         | ConnectorKind::PanelMount
         | ConnectorKind::Ball { .. }
         | ConnectorKind::Hinge { .. }
+        | ConnectorKind::Peg { .. }
+        | ConnectorKind::Lock { .. }
         // A ride link is placed from its ride's solved chain in `solve_walk`, never here.
         | ConnectorKind::Ride { .. } => Transform::IDENTITY,
     }
@@ -2311,9 +2313,16 @@ fn mate_step(
                 ),
             };
         }
-        ConnectorKind::Ball { joint } | ConnectorKind::Hinge { joint } => {
+        ConnectorKind::Ball { joint }
+        | ConnectorKind::Hinge { joint }
+        | ConnectorKind::Peg { joint } => {
             if let Some(spec) = design.joints.get(joint) {
                 return crate::joint::assembly_step_text(spec, &who, &onto_name);
+            }
+        }
+        ConnectorKind::Lock { joint } => {
+            if let Some(spec) = design.joints.get(joint) {
+                return crate::joint::lock_step_text(spec, &who, &onto_name);
             }
         }
         ConnectorKind::Ride { ride, link } => {
