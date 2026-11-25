@@ -1661,7 +1661,14 @@ part, and pass the PLACED features: `joint(receiver_feature, mover_feature)` (or
 It provides a located interface on each (mate frame = the placed joint frame) and places the
 parts with their joint frames coincident (the NEUTRAL pose). A `Ball` joint removes the three
 translations and leaves the rotations INTENTIONALLY free; a `Hinge` leaves only the turn about
-`+X`. Both features must end up in two different members of the emitted assembly (`E0723`).
+`+X`. Both features must end up in two different members of ONE emitted deliverable
+(`E0723`). A program may `emit` several deliverables (a jointed assembly next to a loose pin,
+a calibration coupon): every joint is proven inside the deliverable that holds both of its
+parts — against that deliverable's own connector solve and geometry, exactly as if it were
+emitted alone — at `check`, before every write, in `verify` and in `assembly`'s proof table.
+A joint whose two parts are emitted as two SEPARATE deliverables joins nothing (`E0723`).
+(`datum assembly`'s positions, collisions and insertion order are those of the deliverable
+built last; its joint table covers every deliverable.)
 
 ```datum
 fn main() {

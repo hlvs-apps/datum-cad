@@ -223,10 +223,16 @@ fn run_semantic_phases(
         // worst-case tolerances, Lipschitz-certified) are geometry-free, so `check`
         // rejects a joint that can fall apart (E0725–E0733) and warns about a keyed
         // joint's conditional retention (W0720). The kernel parts run before writes.
+        // Each joint is proven inside the EMITTED deliverable that holds it (B4: a
+        // second `emit` made the inferred root — the last unconsumed shape — the only
+        // graph, and every joint of an earlier deliverable read unjoined).
         if !eval.design.joints.is_empty() {
+            let roots: Vec<crate::ir::ShapeId> =
+                result.emits.iter().filter_map(|e| e.shape).collect();
+            let graphs = crate::joint::deliverable_graphs(&eval.design, &roots);
             result
                 .diagnostics
-                .extend(crate::joint::analytic_diagnostics(&eval.design, &graph));
+                .extend(crate::joint::analytic_diagnostics(&eval.design, &graphs));
         }
     }
 

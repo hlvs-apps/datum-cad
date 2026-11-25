@@ -221,6 +221,7 @@ pub struct Exported {
 #[cfg(feature = "occt")]
 pub fn export_parts(
     design: &Design,
+    roots: &[ShapeId],
     source: &datum_core::diag::SourceMap,
     plan: &PartPlan,
     dir: &Path,
@@ -250,7 +251,15 @@ pub fn export_parts(
             }
         }
     }
-    let parts = write_part_files(&mut backend, design, source, &lowered, dir, deflection)?;
+    let parts = write_part_files(
+        &mut backend,
+        design,
+        roots,
+        source,
+        &lowered,
+        dir,
+        deflection,
+    )?;
     Ok(Exported { parts, warnings })
 }
 
@@ -258,6 +267,7 @@ pub fn export_parts(
 #[cfg(not(feature = "occt"))]
 pub fn export_parts(
     _design: &Design,
+    _roots: &[ShapeId],
     _source: &datum_core::diag::SourceMap,
     _plan: &PartPlan,
     _dir: &Path,
@@ -292,13 +302,14 @@ pub fn export_parts(
 fn write_part_files(
     backend: &mut impl datum_core::geom::GeometryBackend,
     design: &Design,
+    roots: &[ShapeId],
     source: &datum_core::diag::SourceMap,
     lowered: &[(&PlannedPart, datum_core::geom::Handle)],
     dir: &Path,
     deflection: f64,
 ) -> Result<Vec<WrittenPart>, ExportError> {
     // D13 — nothing may be written before the gate admits the design.
-    crate::pre_write_gate(design, source).map_err(|code| ExportError {
+    crate::pre_write_gate(design, roots, source).map_err(|code| ExportError {
         diags: Vec::new(),
         message: "error: the design was refused before writing — nothing was written".into(),
         code,

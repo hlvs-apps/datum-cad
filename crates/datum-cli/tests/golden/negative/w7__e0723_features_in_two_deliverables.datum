@@ -1,0 +1,15 @@
+// W7 (B4): the socket's part and the ball's part are emitted on their own, so no
+// deliverable holds both — the joint joins nothing (E0723).
+fn main() {
+    process fdm;
+    let j = ball_joint(14mm, 20deg, 90deg, snap, pla, 0.25N, 50N);
+    let s = move(j.socket, 30mm, 20mm, 8mm + j.receiver_bottom);
+    let plate = fuse(box(60mm, 40mm, 8mm), s);
+    plate.material = pla;
+    let ball = j.ball;
+    let k = fuse(move(box(30mm, 12mm, 5mm), -15mm, -6mm, j.mover_top), ball);
+    k.material = pla;
+    joint(s, ball);
+    emit plate;
+    emit k;
+}

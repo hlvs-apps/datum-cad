@@ -2126,6 +2126,27 @@ pub struct Design {
     /// RIDES (W6b): every `ride(...)`, in evaluation order. A
     /// [`ConnectorKind::Ride`] connector indexes into it. See [`crate::ride`].
     pub rides: Vec<RideSpec>,
+    /// The deliverable this design's single-root analyses are SCOPED to
+    /// ([`Design::scoped_to`]): the root [`crate::assembly::build_graph`], the inferred
+    /// lowering ([`crate::geom::lower_with_placements`]) and the insertion order read.
+    /// `None` — every compiled design — is the inferred root, the last unconsumed shape.
+    /// A design with several `emit`s analyses an EARLIER deliverable (its joints, B4)
+    /// through a copy scoped to that deliverable's shape. Not rendered by `Debug` while
+    /// `None`.
+    pub scope_root: Option<ShapeId>,
+}
+
+impl Design {
+    /// A copy of this design whose single-root analyses (the assembly graph, the
+    /// inferred lowering, the insertion order) are about the deliverable `root` — an
+    /// `emit`'s shape — instead of the last unconsumed shape. The IR is otherwise
+    /// identical.
+    pub fn scoped_to(&self, root: ShapeId) -> Design {
+        Design {
+            scope_root: Some(root),
+            ..self.clone()
+        }
+    }
 }
 
 impl std::fmt::Debug for Design {
@@ -2152,6 +2173,7 @@ impl std::fmt::Debug for Design {
             joints,
             fem_cases,
             rides,
+            scope_root,
         } = self;
         let mut d = f.debug_struct("Design");
         d.field("shapes", shapes)
@@ -2187,6 +2209,10 @@ impl std::fmt::Debug for Design {
         // Omitted while empty (W6b): every ride-free design's IR dump is unchanged.
         if !rides.is_empty() {
             d.field("rides", rides);
+        }
+        // Never set by the compiler (only on an analysis copy, `Design::scoped_to`).
+        if let Some(root) = scope_root {
+            d.field("scope_root", root);
         }
         d.finish()
     }

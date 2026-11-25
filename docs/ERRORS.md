@@ -888,8 +888,10 @@ sizing a lower `hold`, a higher `max_insert`, or name the fingers' material (`â€
 Fires for a wrong arity, a non-solid operand, a solid that is not a joint feature (e.g. the
 part the feature was fused into), features of two different builders, two features of the
 same side, a feature that is already joined, a placement whose frame cannot be derived, or
-(at `check`) features that are not fused into two different members of the emitted
-assembly.
+(at `check`) features that are not fused into two different members of ONE emitted
+deliverable. With several `emit`s each joint is proven in the deliverable that holds both its
+parts; features fused into two parts that are emitted SEPARATELY (`emit plate; emit k;`) join
+nothing â€” emit them together (`emit assembly(plate, k);`).
 ```
 let j = ball_joint(10mm, 20deg, 30deg, keyed);
 let cup = fuse(base, move(j.socket, 0mm, 0mm, 8mm));
