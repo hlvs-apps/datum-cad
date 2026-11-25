@@ -1,0 +1,7 @@
+// W7 (B7): a zero print orientation has no direction (E0710).
+fn main() {
+    process fdm;
+    let b = box(20mm, 10mm, 4mm);
+    b.print_up = (0, 0, 0);
+    emit b;
+}

@@ -1,0 +1,11 @@
+// W7 (B6): a struct field read names a field the struct does not declare (E0121).
+struct Seat { d: Length, depth: Length }
+
+fn width(s: Seat) -> Length {
+    return s.width;
+}
+
+fn main() {
+    process fdm;
+    emit box(width(Seat { d: 14mm, depth: 6mm }), 1mm, 1mm);
+}

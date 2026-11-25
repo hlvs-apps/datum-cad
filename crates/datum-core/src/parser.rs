@@ -628,6 +628,16 @@ fn stmt_parser() -> impl Parser<Token, Stmt, Error = PErr> + Clone {
 /// `recursive` so the element of a list type is itself a full type.
 fn type_parser() -> impl Parser<Token, TypeExpr, Error = PErr> + Clone {
     recursive(|ty| {
+        // `lib::Seat` — a `pub struct` of an imported module (tried before the bare
+        // name, which would stop at `lib`).
+        let path = ident()
+            .then_ignore(just(Token::ColonColon))
+            .then(ident())
+            .map_with_span(|(module, name), span: std::ops::Range<usize>| TypeExpr::Path {
+                module,
+                name,
+                span: span.into(),
+            });
         let named = ident().map(|s| TypeExpr::Named {
             name: s.node,
             span: s.span,
@@ -650,7 +660,7 @@ fn type_parser() -> impl Parser<Token, TypeExpr, Error = PErr> + Clone {
                 elems,
                 span: span.into(),
             });
-        choice((named, list, tuple))
+        choice((path, named, list, tuple))
     })
 }
 
@@ -750,15 +760,28 @@ fn expr_parser_cfg(struct_lit_ok: bool) -> impl Parser<Token, Expr, Error = PErr
             });
         // `struct_lit` is only added to the atom `choice` when `struct_lit_ok` (see
         // below); it is always *built* so its sub-parsers (struct fields) compile.
-        let struct_lit = ident()
-            .then(
-                struct_field
-                    .separated_by(just(Token::Comma))
-                    .allow_trailing()
-                    .delimited_by(just(Token::LBrace), just(Token::RBrace)),
-            )
+        let struct_body = struct_field
+            .separated_by(just(Token::Comma))
+            .allow_trailing()
+            .delimited_by(just(Token::LBrace), just(Token::RBrace));
+        let struct_lit = ident().then(struct_body.clone()).map_with_span(
+            |(name, fields), span: std::ops::Range<usize>| Expr::StructLit {
+                module: None,
+                name,
+                fields,
+                span: span.into(),
+            },
+        );
+        // A QUALIFIED struct literal `lib::Seat { d: 1mm }` (a `pub struct` of an
+        // imported module) — tried before the plain `module::name` path, which would
+        // stop before the `{`.
+        let qualified_struct_lit = ident()
+            .then_ignore(just(Token::ColonColon))
+            .then(ident())
+            .then(struct_body)
             .map_with_span(
-                |(name, fields), span: std::ops::Range<usize>| Expr::StructLit {
+                |((module, name), fields), span: std::ops::Range<usize>| Expr::StructLit {
+                    module: Some(module),
                     name,
                     fields,
                     span: span.into(),
@@ -874,9 +897,7 @@ fn expr_parser_cfg(struct_lit_ok: bool) -> impl Parser<Token, Expr, Error = PErr
         // bare struct-literal alternative is replaced by a parser that never
         // succeeds, so a trailing `{` can only open the loop/branch body. Struct
         // literals stay reachable through `inner` inside any delimiter.
-        let struct_lit_atom: BoxedParser<'static, Token, Expr, PErr> = if struct_lit_ok {
-            struct_lit.boxed()
-        } else {
+        let inert = || {
             // `empty()` consumes nothing and then `.try_map` always fails, so this
             // alternative is inert; `choice` falls through to `ident_expr`.
             empty()
@@ -885,11 +906,20 @@ fn expr_parser_cfg(struct_lit_ok: bool) -> impl Parser<Token, Expr, Error = PErr
                 })
                 .boxed()
         };
+        let (struct_lit_atom, qualified_struct_lit_atom): (
+            BoxedParser<'static, Token, Expr, PErr>,
+            BoxedParser<'static, Token, Expr, PErr>,
+        ) = if struct_lit_ok {
+            (struct_lit.boxed(), qualified_struct_lit.boxed())
+        } else {
+            (inert(), inert())
+        };
         let atom = choice((
             number,
             int,
             list_lit,
             paren_or_tuple,
+            qualified_struct_lit_atom,
             path,
             struct_lit_atom,
             ident_expr,
@@ -2204,6 +2234,58 @@ mod tests {
             Item::Fn(f) => {
                 assert!(matches!(f.params[0].ty, TypeExpr::Tuple { .. }));
             }
+            other => panic!("expected Fn, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parses_qualified_struct_types_and_literals() {
+        // W7 B5: `lib::Seat` in every type position and as a struct literal.
+        let prog = parse_ok(
+            "struct H { s: lib::Seat }\n\
+             fn f(s: lib::Seat, ss: [lib::Seat]) -> lib::Seat { return lib::Seat { d: 1mm, n: 2 }; }",
+        );
+        match &prog[0] {
+            Item::Struct(st) => assert!(matches!(
+                &st.fields[0].ty,
+                TypeExpr::Path { module, name, .. } if module.node == "lib" && name.node == "Seat"
+            )),
+            other => panic!("expected Struct, got {:?}", other),
+        }
+        match &prog[1] {
+            Item::Fn(f) => {
+                assert!(matches!(f.params[0].ty, TypeExpr::Path { .. }));
+                assert!(matches!(
+                    &f.params[1].ty,
+                    TypeExpr::List { elem, .. } if matches!(**elem, TypeExpr::Path { .. })
+                ));
+                assert!(matches!(f.ret, Some(TypeExpr::Path { .. })));
+                match &f.body.stmts[0] {
+                    Stmt::Return { value, .. } => assert!(matches!(
+                        value,
+                        Expr::StructLit { module: Some(m), name, fields, .. }
+                            if m.node == "lib" && name.node == "Seat" && fields.len() == 2
+                    )),
+                    other => panic!("expected Return, got {:?}", other),
+                }
+            }
+            other => panic!("expected Fn, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn a_qualified_path_before_a_body_brace_is_not_a_struct_literal() {
+        // In a `for` iterable / `if` condition a trailing `{` opens the BODY — also after
+        // a qualified path (`lib::xs`), exactly like after a bare name.
+        let prog = parse_ok("fn main() { for x in lib::xs { emit x; } }");
+        match &prog[0] {
+            Item::Fn(f) => match &f.body.stmts[0] {
+                Stmt::For { iter, body, .. } => {
+                    assert!(matches!(iter, ForIter::List(Expr::Path { .. })));
+                    assert_eq!(body.stmts.len(), 1);
+                }
+                other => panic!("expected For, got {:?}", other),
+            },
             other => panic!("expected Fn, got {:?}", other),
         }
     }

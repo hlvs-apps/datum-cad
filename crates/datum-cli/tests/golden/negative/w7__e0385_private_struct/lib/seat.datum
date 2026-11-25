@@ -1,0 +1,7 @@
+// W7 (B5): `Seat` is PRIVATE to `lib` (no `pub`) — naming it outside is E0385.
+struct Seat { d: Length, depth: Length, n: Count, body: Solid, steps: [Length] }
+
+pub fn seat(k: Count) -> Seat {
+    let d = 14mm;
+    return Seat { d: d, depth: 6mm + k * 1mm, n: k, body: cylinder(d + 4mm, 6mm, datum_z()), steps: [1mm, 2mm, 3mm] };
+}

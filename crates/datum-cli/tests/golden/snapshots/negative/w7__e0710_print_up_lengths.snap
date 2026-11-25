@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w7__e0710_print_up_lengths.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1459 bytes, sha256 b4e510c1821965995a004ddd1f60a606bd72078da5136ba7aa6bbbe24aca9e02
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0710] Error: `part.print_up` must be a direction `(x, y, z)` of three unit-less numbers (e.g. `(0, 0, -1)`), found `(Length, Length, Length)`
+   ╭─[ crates/datum-cli/tests/golden/negative/w7__e0710_print_up_lengths.datum:5:18 ]
+   │
+ 5 │     b.print_up = (0mm, 0mm, -1mm);
+   │                  ────────┬───────  
+   │                          ╰───────── `part.print_up` must be a direction `(x, y, z)` of three unit-less numbers (e.g. `(0, 0, -1)`), found `(Length, Length, Length)`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w7__e0710_print_up_lengths.datum` rejected with 1 error
+----- end -----

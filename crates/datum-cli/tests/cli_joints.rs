@@ -356,3 +356,74 @@ fn an_unjoined_joint_feature_is_indeterminate_and_writes_nothing() {
     assert_eq!(code, Some(3), "{stderr}");
     assert!(out.exists());
 }
+
+/// The B4 repro (W7 contract §9): a jointed assembly `c` (the ball part modelled at the
+/// origin, placed under the socket by its joint) plus `extra` deliverables.
+fn jointed_plus(extra_before: &str, extra_after: &str) -> String {
+    format!(
+        "fn main() {{ process fdm;
+            {extra_before}
+            let j = ball_joint(14mm, 20deg, 90deg, snap, pla, 0.25N, 50N);
+            let s = move(j.socket, 30mm, 20mm, 8mm + j.receiver_bottom);
+            let plate = fuse(box(60mm, 40mm, 8mm), s);
+            let ball = j.ball;
+            let k = fuse(move(box(30mm, 12mm, 5mm), -15mm, -6mm, j.mover_top), ball);
+            joint(s, ball);
+            let c = assembly(plate, k); c.material = pla;
+            emit c;
+            {extra_after}
+        }}"
+    )
+}
+
+#[test]
+fn a_second_emit_keeps_every_joint_proven_in_its_own_deliverable() {
+    // B4: any second `emit` made every joint of the jointed assembly `E0723` (the only
+    // graph was the design's LAST unconsumed shape). Each deliverable now proves its own
+    // joints — at `check`, before every write, in `verify` and in `assembly`'s table —
+    // exactly as the single-emit design does.
+    let dir = tmp("two_emits");
+    let single = write(&dir, "single.datum", &jointed_plus("", ""));
+    let (code, single_verify, stderr) = run(&["verify", &single], &[]);
+    assert_eq!(code, Some(0), "{single_verify}\n{stderr}");
+    for (name, before, after) in [
+        ("after.datum", "", "emit cylinder(10mm, 10mm, datum_z());"),
+        (
+            "around.datum",
+            "let pin = cylinder(10mm, 10mm, datum_z()); emit pin;",
+            "emit cylinder(12mm, 4mm, datum_z());",
+        ),
+    ] {
+        let src = write(&dir, name, &jointed_plus(before, after));
+        let (code, _, stderr) = run(&["check", &src], &[]);
+        assert_eq!(code, Some(0), "{name}: {stderr}");
+        assert!(!stderr.contains("E0723"), "{name}: {stderr}");
+        let (code, stdout, stderr) = run(&["verify", &src], &[]);
+        assert_eq!(code, Some(0), "{name}: {stdout}\n{stderr}");
+        assert!(
+            stdout.contains("joint proofs: 1 joint(s) — 1 passed, 0 failed, 0 indeterminate"),
+            "{name}: {stdout}"
+        );
+        // The proof table is the single-emit design's, line for line.
+        let table = |s: &str| -> String {
+            s.lines()
+                .skip_while(|l| !l.starts_with("Joint proofs"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        assert_eq!(table(&stdout), table(&single_verify), "{name}");
+        let (code, stdout, stderr) = run(&["assembly", &src], &[]);
+        assert_eq!(code, Some(0), "{name}: {stdout}\n{stderr}");
+        assert!(stdout.contains("assembly      PASS"), "{name}: {stdout}");
+        let parts = dir.join(format!("{name}-parts"));
+        let (code, stdout, stderr) = run(&["export", &src, "-o", parts.to_str().unwrap()], &[]);
+        assert_eq!(code, Some(0), "{name}: {stdout}\n{stderr}");
+        assert!(
+            stdout.contains("joint #0 ball snap Ø14mm `plate` ⟵ `k`: PASS"),
+            "{name}: {stdout}"
+        );
+        for part in ["plate", "k", "cylinder"] {
+            assert!(parts.join(format!("{part}.stl")).exists(), "{name}: {part}");
+        }
+    }
+}

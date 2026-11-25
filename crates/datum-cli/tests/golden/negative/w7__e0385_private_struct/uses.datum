@@ -1,0 +1,12 @@
+// W7 (B5): a private struct named across a module boundary (E0385), in a type and a literal.
+import "lib";
+
+fn depth(s: lib::Seat) -> Length {
+    return s.depth;
+}
+
+fn main() {
+    process fdm;
+    let s = lib::Seat { d: 1mm, depth: 1mm, n: 1, body: box(1mm, 1mm, 1mm), steps: [1mm] };
+    emit box(depth(s), 1mm, 1mm);
+}

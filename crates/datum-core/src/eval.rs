@@ -222,7 +222,7 @@ pub fn evaluate_for_configure(
 // Runtime values
 // ---------------------------------------------------------------------------
 
-/// The `.process` and `.material` writes to one part's geometry (see
+/// The `.process`, `.material` and `.print_up` writes to one part's geometry (see
 /// `Evaluator::part_writers`).
 #[derive(Clone, Debug, Default)]
 struct PartWriters {
@@ -230,6 +230,8 @@ struct PartWriters {
     process: Option<FieldWriters<(String, BTreeMap<String, Quantity>)>>,
     /// The material ident written by `.material`.
     material: Option<FieldWriters<&'static str>>,
+    /// The (normalized) print orientation written by `.print_up` (W7 B7).
+    print_up: Option<FieldWriters<[f64; 3]>>,
 }
 
 /// The writes of ONE manufacturing field of one part (W3a review). The rule (`E0707`):
@@ -366,8 +368,10 @@ enum Value {
     Interface(usize),
     /// A fit-class symbol (`H7`, `g6`).
     FitClass(FitSymbol),
-    /// An evaluated struct literal / interface signature.
-    Signature(Signature),
+    /// An evaluated struct literal: its interface signature (what `provide` records)
+    /// and EVERY field's value by name (what a field read `s.d` returns, W7 B6 — the
+    /// signature keeps only the numeric fields of a non-builtin struct).
+    Signature(Signature, BTreeMap<String, Value>),
     /// A process target (e.g. `fdm`) — a built-in process ident.
     Target(String),
     /// A process with explicit SETTINGS — a settings literal `fdm { infill: 1.0 }`
@@ -431,7 +435,7 @@ impl Value {
             Value::EdgeSet { .. } => "edge set",
             Value::Interface(_) => "interface",
             Value::FitClass(_) => "fit class",
-            Value::Signature(_) => "interface signature",
+            Value::Signature(..) => "interface signature",
             Value::Target(_) => "process",
             Value::ProcessSettings { .. } => "process settings",
             Value::Material(_) => "material",
@@ -1556,16 +1560,18 @@ impl<'a> Evaluator<'a> {
     ) -> EvalOut<()> {
         let Expr::Field { base, field, .. } = target else {
             self.fatal(
-                "the only assignable fields in v2 are a part's `process` and `material`",
+                "the only assignable fields in v2 are a part's `process`, `material` and \
+                 `print_up`",
                 span,
                 "E0372",
             );
             return Err(Abort);
         };
-        if field.node != "process" && field.node != "material" {
+        if field.node != "process" && field.node != "material" && field.node != "print_up" {
             self.fatal(
                 format!(
-                    "cannot assign field `{}` (only `process` and `material` are assignable)",
+                    "cannot assign field `{}` (only `process`, `material` and `print_up` are \
+                     assignable)",
                     field.node
                 ),
                 field.span,
@@ -1587,6 +1593,9 @@ impl<'a> Evaluator<'a> {
         };
         if field.node == "material" {
             return self.eval_assign_material(name, base.span(), value, scope);
+        }
+        if field.node == "print_up" {
+            return self.eval_assign_print_up(name, base.span(), value, scope);
         }
         // The value must be a process ident, or a process with settings.
         let val = self.eval_expr(value, scope)?;
@@ -1736,6 +1745,96 @@ impl<'a> Evaluator<'a> {
         Ok(())
     }
 
+    /// `part.print_up = (x, y, z);` (W7 B7): record the PRINT ORIENTATION of the part
+    /// bound to `name` — the direction, in its own modeling frame, that points up when
+    /// it is printed — into [`Design::manufacturing`], keyed by its geometry (like
+    /// `.material`; two bindings writing different orientations are `E0707`). The
+    /// value is a tuple of three unit-less numbers, normalized; a zero or non-finite
+    /// direction is `E0710`.
+    fn eval_assign_print_up(
+        &mut self,
+        name: &str,
+        base_span: Span,
+        value: &Expr,
+        scope: &mut Scope,
+    ) -> EvalOut<()> {
+        let val = self.eval_expr(value, scope)?;
+        let written = match &val {
+            Value::Tuple(xs) if xs.len() == 3 => {
+                let mut v = [0.0; 3];
+                let mut ok = true;
+                for (slot, x) in v.iter_mut().zip(xs) {
+                    match x {
+                        Value::Number(q) if q.dim.is_scalar_like() => *slot = q.value,
+                        _ => ok = false,
+                    }
+                }
+                ok.then_some(v)
+            }
+            _ => None,
+        };
+        let Some(written) = written else {
+            self.fatal(
+                format!(
+                    "`part.print_up` must be a direction `(x, y, z)` of three unit-less \
+                     numbers, found {}",
+                    val.kind_name()
+                ),
+                value.span(),
+                "E0710",
+            );
+            return Err(Abort);
+        };
+        let Some(up) = crate::process::normalize_up(written) else {
+            self.fatal(
+                "`part.print_up` must be a non-zero, finite direction (the part-local \
+                 direction that points up when printed, e.g. `(0, 0, -1)` to print it upside \
+                 down)",
+                value.span(),
+                "E0710",
+            );
+            return Err(Abort);
+        };
+        let Some(current) = scope.lookup(name).cloned() else {
+            self.fatal(format!("unbound name `{}`", name), base_span, "E0302");
+            return Err(Abort);
+        };
+        let shape = match current {
+            Value::Shape(shape) | Value::Part { shape, .. } => shape,
+            other => {
+                self.fatal(
+                    format!(
+                        "`.print_up` may only be assigned on a part, found {}",
+                        other.kind_name()
+                    ),
+                    base_span,
+                    "E0375",
+                );
+                return Err(Abort);
+            }
+        };
+        let serial = scope.lookup_serial(name).unwrap_or(0);
+        let writers = self.part_writers.entry(shape).or_default();
+        if let Some(fw) = &writers.print_up {
+            if let Some(other) = fw.conflict(serial, &up) {
+                let msg = format!(
+                    "this part is printed up {} here, but the same part ({}) was assigned \
+                     up {}; a part has one print orientation — build a separate part (call the \
+                     builder again) for each",
+                    crate::process::describe_up(up),
+                    other_binding(other, name),
+                    crate::process::describe_up(fw.value)
+                );
+                self.fatal(msg, value.span(), "E0707");
+                return Err(Abort);
+            }
+        }
+        FieldWriters::record(&mut writers.print_up, serial, name, up);
+        let spec = self.design.manufacturing.parts.entry(shape).or_default();
+        spec.print_up = Some(up);
+        Ok(())
+    }
+
     // -- expressions --------------------------------------------------------
 
     fn eval_expr(&mut self, expr: &Expr, scope: &mut Scope) -> EvalOut<Value> {
@@ -1771,8 +1870,25 @@ impl<'a> Evaluator<'a> {
             Expr::Binary { op, lhs, rhs, span } => self.eval_binary(*op, lhs, rhs, *span, scope),
             Expr::Call { callee, args, span } => self.eval_call(callee, args, *span, scope),
             Expr::Field { base, field, span } => self.eval_field(base, &field.node, *span, scope),
-            Expr::StructLit { name, fields, span } => {
-                self.eval_struct_lit(&name.node, fields, *span, scope)
+            Expr::StructLit {
+                module: None,
+                name,
+                fields,
+                span,
+            } => self.eval_struct_lit(&name.node, fields, *span, scope),
+            Expr::StructLit {
+                module: Some(module),
+                name,
+                span,
+                ..
+            } => {
+                // `lib::Seat { … }` the module loader did not resolve (see `Expr::Path`).
+                self.fatal(
+                    format!("unresolved module reference `{}::{}`", module.node, name.node),
+                    *span,
+                    "E0376",
+                );
+                Err(Abort)
             }
             Expr::List { elems, .. } => {
                 let mut out = Vec::with_capacity(elems.len());
@@ -2132,6 +2248,25 @@ impl<'a> Evaluator<'a> {
         if let Value::Joint(k) = &base_v {
             return self.eval_joint_field(*k, field, span);
         }
+        // W7 B6: a struct value's field. The base was copied (and charged) when it was
+        // read; the field is moved out of that copy.
+        if let Value::Signature(sig, mut fields) = base_v {
+            return match fields.remove(field) {
+                Some(v) => Ok(v),
+                None => {
+                    self.fatal(
+                        format!(
+                            "struct `{}` has no field `{}`",
+                            unmangle_name(sig.struct_name()),
+                            field
+                        ),
+                        span,
+                        "E0121",
+                    );
+                    Err(Abort)
+                }
+            };
+        }
         // W2: a material property (`petg.youngs_modulus`).
         if let Value::Material(m) = &base_v {
             let m = *m;
@@ -2435,7 +2570,8 @@ impl<'a> Evaluator<'a> {
             values.insert(fi.name.node.clone(), (v, fi.value.span()));
         }
         let sig = self.normalize_signature(name, &values, span)?;
-        Ok(Value::Signature(sig))
+        let fields = values.into_iter().map(|(k, (v, _))| (k, v)).collect();
+        Ok(Value::Signature(sig, fields))
     }
 
     fn normalize_signature(
@@ -4370,7 +4506,7 @@ impl<'a> Evaluator<'a> {
         };
         let sig_v = self.eval_expr(exprs[1], scope)?;
         let signature = match sig_v {
-            Value::Signature(s) => s,
+            Value::Signature(s, _) => s,
             other => {
                 self.fatal(
                     format!(
@@ -7484,19 +7620,30 @@ fn bound_element<'s>(scope: &'s Scope, name: &str, path: &[usize]) -> Option<&'s
 }
 
 /// The list/tuple CELLS a copy of `v` materializes: one per element, at every
-/// nesting level (a scalar, shape or other handle is 0 — it copies in O(1)).
+/// nesting level, through struct fields too (a scalar, shape or other handle is 0 — it
+/// copies in O(1)).
 /// Iterative, and it visits only nested containers, so it is O(cells) with no
 /// recursion.
 fn value_cells(v: &Value) -> u64 {
     let mut cells = 0u64;
     let mut stack: Vec<&Value> = vec![v];
     while let Some(v) = stack.pop() {
-        if let Value::List(xs) | Value::Tuple(xs) = v {
-            cells = cells.saturating_add(xs.len() as u64);
-            stack.extend(
-                xs.iter()
-                    .filter(|x| matches!(x, Value::List(_) | Value::Tuple(_))),
-            );
+        match v {
+            Value::List(xs) | Value::Tuple(xs) => {
+                cells = cells.saturating_add(xs.len() as u64);
+                stack.extend(xs.iter().filter(|x| {
+                    matches!(x, Value::List(_) | Value::Tuple(_) | Value::Signature(..))
+                }));
+            }
+            // A struct value's fields are copied with it (W7 B6): its own fields are a
+            // fixed, source-declared handful (O(1), like a scalar), but the lists they
+            // hold are paid for cell by cell.
+            Value::Signature(_, fields) => {
+                stack.extend(fields.values().filter(|x| {
+                    matches!(x, Value::List(_) | Value::Tuple(_) | Value::Signature(..))
+                }));
+            }
+            _ => {}
         }
     }
     cells
@@ -10301,6 +10448,50 @@ mod tests {
         );
         assert!(!ok.has_errors() && !has_code(&ok, "E0488"), "{:?}", ok.diagnostics);
     }
+
+    #[test]
+    fn a_struct_field_read_returns_the_field_and_its_lists_are_paid_for_on_copy() {
+        // W7 B6: every field, of any type, reads back as written.
+        let src = "struct Rec { d: Length, n: Count, body: Solid, xs: [Length] }\n\
+                   fn rec(d: Length) -> Rec { return Rec { d: d, n: 2, body: box(d, d, d), xs: [d, 3 * d] }; }\n\
+                   fn main() { process fdm; let r = rec(2mm); emit box(r.d * r.n, r.xs[1], 1mm); emit r.body; }";
+        let r = eval(src);
+        assert!(!r.has_errors(), "{:?}", r.diagnostics);
+        let dims: Vec<(f64, f64, f64)> = r
+            .design
+            .shapes
+            .iter()
+            .filter_map(|s| match s.kind {
+                ShapeKind::Box { dx, dy, dz } => Some((dx.value, dy.value, dz.value)),
+                _ => None,
+            })
+            .collect();
+        assert!(dims.contains(&(4.0, 6.0, 1.0)), "{dims:?}");
+        assert!(dims.contains(&(2.0, 2.0, 2.0)), "{dims:?}");
+        // Reading a bound struct COPIES it: its list field is charged per cell, so a
+        // struct of a long list read in a loop costs (much) more than one of a short.
+        let cost = |len: usize| -> u64 {
+            let s = format!(
+                "struct Rec {{ xs: [Length] }}\n\
+                 fn main() {{ process fdm; let r = Rec {{ xs: [i * 1mm for i in 0..{len}] }};\n\
+                 for k in 0..50 {{ let c = r; }} emit box(1mm, 1mm, 1mm); }}"
+            );
+            assert!(!eval(&s).has_errors());
+            let (mut lo, mut hi) = (1u64, DEFAULT_FUEL);
+            while lo < hi {
+                let mid = (lo + hi) / 2;
+                if eval_fuel(&s, mid).has_errors() {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            lo
+        };
+        let (short, long) = (cost(10), cost(110));
+        // 100 more cells: built once (≥ 100) and copied by each of the 50 reads.
+        assert!(long - short >= 100 * 50, "short {short}, long {long}");
+    }
 }
 
 /// W2 — process settings blocks, per-part settings and materials, end to end through
@@ -10492,7 +10683,8 @@ mod manufacturing_tests {
             crate::ir::PartManufacturing {
                 process: None,
                 fdm: None,
-                material: None
+                material: None,
+                print_up: crate::process::BUILD_AXIS,
             }
         );
     }
@@ -10863,5 +11055,75 @@ mod manufacturing_tests {
             format!("{:#?}", eval(src).design),
             format!("{:#?}", eval(src).design)
         );
+    }
+
+    #[test]
+    fn a_print_orientation_is_recorded_normalized_inherited_and_conflicts_are_e0707() {
+        // W7 B7: `part.print_up` belongs to the part's geometry, normalized; an
+        // assembly's is inherited by members that set none; default +Z.
+        let r = eval(
+            "fn main() { process fdm;
+                let a = box(1mm, 1mm, 1mm); a.print_up = (0, 0, -2);
+                let b = box(2mm, 2mm, 2mm);
+                let c = box(3mm, 3mm, 3mm); c.print_up = (1, 0, 0);
+                let s = assembly(a, b); s.print_up = (0, 1, 0);
+                emit s; emit c; emit box(4mm, 4mm, 4mm); }",
+        );
+        assert!(!r.has_errors(), "{:?}", r.diagnostics);
+        let d = &r.design;
+        let res = d.manufacturing_resolver();
+        let up = |dx: f64| {
+            let id = d
+                .shapes
+                .iter()
+                .find(|s| matches!(s.kind, ShapeKind::Box { dx: q, .. } if q.value == dx))
+                .unwrap()
+                .id;
+            res.part(id).print_up
+        };
+        assert_eq!(up(1.0), [0.0, 0.0, -1.0]); // its own, normalized
+        assert_eq!(up(2.0), [0.0, 1.0, 0.0]); // inherited from the assembly
+        assert_eq!(up(3.0), [1.0, 0.0, 0.0]);
+        assert_eq!(up(4.0), crate::process::BUILD_AXIS); // the default
+        // The record renders (and only then — see `PartSpec`'s `Debug`).
+        assert!(format!("{d:?}").contains("print_up"));
+        // Two bindings writing different orientations: E0707.
+        let r = eval(
+            "fn main() { process fdm; let a = box(1mm, 1mm, 1mm); let b = a;
+                a.print_up = (0, 0, -1); b.print_up = (1, 0, 0); emit a; }",
+        );
+        assert!(codes(&r).contains(&"E0707".to_string()), "{:?}", r.diagnostics);
+        // A part two assemblies print differently: E0707.
+        let r = eval(
+            "fn main() { process fdm; let a = box(1mm, 1mm, 1mm);
+                let s = assembly(a); s.print_up = (0, 0, -1);
+                let t = assembly(a); t.print_up = (1, 0, 0);
+                emit s; emit t; }",
+        );
+        assert!(codes(&r).contains(&"E0707".to_string()), "{:?}", r.diagnostics);
+        // A zero direction: E0710.
+        let r = eval("fn main() { process fdm; let a = box(1mm, 1mm, 1mm); a.print_up = (0, 0, 0); emit a; }");
+        assert!(codes(&r).contains(&"E0710".to_string()), "{:?}", r.diagnostics);
+        // Without any `print_up` the IR renders exactly as before.
+        let r = eval("fn main() { process fdm; let a = box(1mm, 1mm, 1mm); a.material = pla; emit a; }");
+        assert!(!format!("{:?}", r.design).contains("print_up"));
+        let a = r.design.shapes[0].id;
+        assert!(!format!("{:?}", r.design.part_manufacturing(a)).contains("print_up"));
+    }
+
+    #[test]
+    fn the_fem_build_axis_is_the_print_orientation() {
+        let r = eval(
+            "fn main() { process fdm; let a = box(1mm, 1mm, 1mm); a.material = pla;
+                a.print_up = (0, -1, 0); emit a; emit box(2mm, 2mm, 2mm); }",
+        );
+        assert!(!r.has_errors(), "{:?}", r.diagnostics);
+        let res = r.design.manufacturing_resolver();
+        let oriented = crate::fem_run::fem_print(&res.part(r.design.shapes[0].id));
+        assert_eq!(oriented.build_axis, [0.0, -1.0, 0.0]);
+        let plain = crate::fem_run::fem_print(&res.part(r.design.shapes[1].id));
+        assert_eq!(plain.build_axis, crate::process::BUILD_AXIS);
+        assert!(crate::fem_run::describe_print(&res.part(r.design.shapes[0].id))
+            .ends_with("printed up (0, -1, 0)"));
     }
 }

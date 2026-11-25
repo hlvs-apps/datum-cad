@@ -126,6 +126,11 @@ const MAX_EXPR_DEPTH: usize = crate::eval::MAX_EXPR_DEPTH;
 
 struct Checker {
     structs: BTreeMap<String, StructDef>,
+    /// Every struct NAME the program declares, registered before any field or
+    /// signature is resolved, so a type annotation may name a struct declared LATER in
+    /// the flat program — items are order-free, and the module loader places an
+    /// imported module's `pub struct` after the entry's items (W7 B5: `lib::Seat`).
+    struct_names: std::collections::BTreeSet<String>,
     fns: BTreeMap<String, FnSig>,
     /// Aliases of imported modules (`import "a/drivetrain"` -> `drivetrain`).
     /// A `module::name` path into a known alias is typed opaquely; an unknown
@@ -150,6 +155,7 @@ impl Checker {
     fn new() -> Self {
         Checker {
             structs: BTreeMap::new(),
+            struct_names: std::collections::BTreeSet::new(),
             fns: BTreeMap::new(),
             imports: BTreeSet::new(),
             module_solids: BTreeSet::new(),
@@ -184,6 +190,14 @@ impl Checker {
     // -- pass 1: collect top-level declarations ----------------------------
 
     fn collect_decls(&mut self, program: &Program) {
+        for item in program {
+            if let Item::Struct(st) = item {
+                let n = &st.name.node;
+                if Type::from_builtin_name(n).is_none() && !crate::process::is_process(n) {
+                    self.struct_names.insert(n.clone());
+                }
+            }
+        }
         for item in program {
             match item {
                 Item::Struct(s) => self.collect_struct(s),
@@ -309,7 +323,7 @@ impl Checker {
                 if let Some(t) = Type::from_builtin_name(name) {
                     return t;
                 }
-                if self.structs.contains_key(name) {
+                if self.structs.contains_key(name) || self.struct_names.contains(name) {
                     return Type::Struct(name.to_string());
                 }
                 self.error(format!("unknown type `{}`", name), *span);
@@ -318,6 +332,12 @@ impl Checker {
             TypeExpr::List { elem, .. } => Type::List(Box::new(self.resolve_type_expr(elem))),
             TypeExpr::Tuple { elems, .. } => {
                 Type::Tuple(elems.iter().map(|e| self.resolve_type_expr(e)).collect())
+            }
+            // `lib::Seat` survives only a compile WITHOUT the module loader (the library
+            // `compile(src)`): the loader rewrites it to the struct's flat symbol. Like a
+            // `module::name` path there, it is opaque when the module is imported.
+            TypeExpr::Path { module, name, span } => {
+                self.infer_path(&module.node, module.span, &name.node, *span)
             }
         }
     }
@@ -777,13 +797,40 @@ impl Checker {
                     );
                 }
             }
+            // W7 B7: the print orientation, a direction of three unit-less numbers.
+            Expr::Field { base, field, .. } if field.node == "print_up" => {
+                let base_ty = self.infer_expr(base, scope);
+                if !matches!(base_ty, Type::Solid | Type::Part | Type::Error) {
+                    self.error(
+                        format!(
+                            "`.print_up` may only be assigned on a part, found `{}`",
+                            base_ty.display()
+                        ),
+                        base.span(),
+                    );
+                }
+                let val_ty = self.infer_expr(value, scope);
+                let dir = Type::Tuple(vec![Type::dimensionless(); 3]);
+                if !matches!(val_ty, Type::Error) && !val_ty.assignable_to(&dir) {
+                    self.error_code(
+                        format!(
+                            "`part.print_up` must be a direction `(x, y, z)` of three \
+                             unit-less numbers (e.g. `(0, 0, -1)`), found `{}`",
+                            val_ty.display()
+                        ),
+                        value.span(),
+                        "E0710",
+                    );
+                }
+            }
             _ => {
                 // Type the operands so their internal errors still surface.
                 let _ = self.infer_expr(target, scope);
                 let _ = self.infer_expr(value, scope);
                 self.error(
-                    "the only assignable fields are a part's `process` and `material` \
-                     (`part.process = ...;`, `part.material = ...;`)",
+                    "the only assignable fields are a part's `process`, `material` and \
+                     `print_up` (`part.process = ...;`, `part.material = ...;`, \
+                     `part.print_up = (0, 0, -1);`)",
                     span,
                 );
             }
@@ -849,9 +896,25 @@ impl Checker {
             Expr::Field { base, field, .. } => {
                 self.infer_field(base, &field.node, field.span, scope)
             }
-            Expr::StructLit { name, fields, span } => {
-                self.infer_struct_lit(name.node.as_str(), name.span, fields, *span, scope)
+            Expr::StructLit {
+                module: Some(module),
+                name,
+                fields,
+                span,
+            } => {
+                // Unresolved by a loader (see `TypeExpr::Path`): type the field values,
+                // then treat it like a `module::name` path.
+                for fi in fields {
+                    self.infer_expr(&fi.value, scope);
+                }
+                self.infer_path(&module.node, module.span, &name.node, *span)
             }
+            Expr::StructLit {
+                module: None,
+                name,
+                fields,
+                span,
+            } => self.infer_struct_lit(name.node.as_str(), name.span, fields, *span, scope),
             Expr::List { elems, span } => self.infer_list_lit(elems, *span, scope),
             Expr::ListComp {
                 elem, var, iter, ..
@@ -1375,9 +1438,33 @@ impl Checker {
             // part as a `Length` (all norm dimensions are mm lengths). The
             // specific name is validated against the cited tables in the evaluator.
             Type::StandardPart => Type::length(),
-            // Accessing a struct field yields a Face-like opaque reference (struct
-            // field access on values is not used by the reference programs).
-            Type::Struct(_) => Type::Face,
+            // A struct value's field (W7 B6): its DECLARED type (`seat.d` is the
+            // `Length` of `struct Seat { d: Length }`); an undeclared field is `E0121`.
+            Type::Struct(name) => match self
+                .structs
+                .get(name)
+                .and_then(|d| d.fields.get(field_name))
+            {
+                Some((ty, _)) => ty.clone(),
+                None => {
+                    let fields = self
+                        .structs
+                        .get(name)
+                        .map(|d| d.order.join(", "))
+                        .unwrap_or_default();
+                    self.error_code(
+                        format!(
+                            "struct `{}` has no field `{}` (its fields: {})",
+                            crate::eval::unmangle_name(name),
+                            field_name,
+                            if fields.is_empty() { "none" } else { fields.as_str() }
+                        ),
+                        span,
+                        "E0121",
+                    );
+                    Type::Error
+                }
+            },
             other => {
                 self.error(
                     format!("cannot access a field of `{}`", other.display()),

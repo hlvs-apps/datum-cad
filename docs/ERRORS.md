@@ -129,7 +129,7 @@ Message varies by site. High-frequency cases you will hit, each verified to fire
 | a 65-factor `mm * mm * …` | `` dimension out of range for `*`: … `` | A dimension exponent is bounded at ±64. Real formulas never get close — restructure the expression. |
 | `emit datum_z()` (an `Axis`) | `` `emit` expects a deliverable (a Solid or Part), found `Axis` `` | `emit` only a `Solid`, `Part`, or `StandardPart`. |
 | `process laser;` | `` `laser` is not a built-in process (expected one of fdm, sla, cnc_mill, turning, casting) `` | Use one of the five processes (§ language ref). |
-| `p.color = red;` | `` the only assignable fields are a part's `process` and `material` … `` | Only `part.process = …;` and `part.material = …;` are assignable. |
+| `p.color = red;` | `` the only assignable fields are a part's `process`, `material` and `print_up` … `` | Only `part.process = …;`, `part.material = …;` and `part.print_up = (x, y, z);` are assignable. |
 | `emit nope;` (undeclared) | `` unknown name `nope` `` | Declare/bind the name, or call a real `fn`/builtin. |
 | `require()` | `` `require` takes 1 argument(s), found 0 `` | Give the exact arity (see contract table §lang). |
 | `cap_screw(M8)` | `` `cap_screw` takes 2 argument(s), found 1 `` | `cap_screw(size, length)` needs both. |
@@ -262,6 +262,15 @@ struct sla { w: Length }               // [E0120]
 ```
 **Fix:** rename the struct (`struct Footprint { w: Length, h: Length }`).
 
+### E0121 — a struct has no such field (typeck / eval)
+A field read `s.f` on a struct value whose struct does not declare `f`. Message:
+`` struct `Seat` has no field `width` (its fields: d, depth, n) ``.
+```
+struct Seat { d: Length }
+fn w(s: Seat) -> Length { return s.width; }   // [E0121]
+```
+**Fix:** read a declared field, or add it to the struct (and to every literal of it).
+
 ---
 
 ## 4. Phase: eval (`eval.rs`) — the `E03xx` band
@@ -294,7 +303,8 @@ An identifier resolves to no binding/process/fit class. You will almost always s
 **Fix:** declare the binding, import the module, or use a real builtin.
 
 #### E0376 — unresolved `module::name` at eval *(the module loader pre-empts → `E0381`/`E0384`–`E0386`)*
-A qualified reference or call `m::n` reached the evaluator without being resolved. Message:
+A qualified reference, call or struct literal (`m::n`, `m::Seat { … }`) reached the evaluator
+without being resolved. Message:
 `` unresolved module reference `m::n` `` or `` unresolved module call `m::n` (cross-module calls need
 the module loader) ``. Every CLI command loads its entry through the module loader (§5), which
 rewrites `m::n` to the imported item or rejects it first (`E0381` cannot load, `E0384` unknown alias,
@@ -631,7 +641,7 @@ its part along its own mate axis, which the planner does not model yet. **Fix:**
 | E0363 | override value is non-finite | give a finite value |
 | E0370 | `process <id>;` where `id` is not a built-in process *(typeck → `E0100`)* | use `fdm`/`sla`/`cnc_mill`/`turning`/`casting` |
 | E0371 | `emit <e>;` where `e` is not a Solid/Part/StandardPart *(typeck → `E0100`)* | emit only a deliverable |
-| E0372 | assignment target is not `part.process` / `part.material` *(typeck → `E0100`)* | the only assignable places are `part.process` and `part.material` |
+| E0372 | assignment target is not `part.process` / `part.material` / `part.print_up` *(typeck → `E0100`)* | the only assignable places are `part.process`, `part.material` and `part.print_up` |
 | E0373 | `part.process = …` / `part.material = …` LHS base isn't a bare name | name the part on the left |
 | E0374 | RHS of `part.process = …` isn't a process (`fdm`) or process settings (`fdm { … }`) | assign a built-in process ident, optionally with settings |
 | E0375 | `.process` / `.material` assigned on a non-part (e.g. a standard part) | assign them only on a made part |
@@ -782,9 +792,11 @@ a material has no property `E` (expected one of density, youngs_modulus, …) ``
 material `mild_steel` tabulates no `snap_strain_single` … ``. **Fix:** use a property
 from [`docs/MATERIALS.md`](MATERIALS.md); snap strains exist for `pla`, `petg`, `abs` only.
 
-#### E0707 — one part, two processes / settings / materials (eval)
-A part's process, settings and material belong to its GEOMETRY. Two names bound to the same
-geometry disagree:
+#### E0707 — one part, two processes / settings / materials / print orientations (eval)
+A part's process, settings, material and print orientation (`print_up`, W7) belong to its
+GEOMETRY. Two names bound to the same geometry disagree (for a print orientation: `` this part
+is printed up (1, 0, 0) here, but the same part (bound to `a`) was assigned up (0, 0, -1) … ``;
+through two assemblies the description names `printed up (…)`):
 - one name is emitted or assembled while the other was assigned a different process (a name
   that assigned nothing is made by the build default — which agrees with an assignment of
   that same process). Message: `` this part's process is the build default `fdm` here, but
@@ -843,6 +855,20 @@ fn main() { process fdm; let p = box(1mm, 1mm, 1mm); p.material = aluminium_6061
 Message: `` this part has no material: assign one first (`part.material = petg;`) ``.
 **Fix:** assign the material first, or read the material ident directly (`petg.…`).
 
+#### E0710 — not a print orientation (typeck / eval)
+`part.print_up = …;` (W7) takes a DIRECTION: three unit-less numbers `(x, y, z)` in the part's
+own frame — the way that points up when the part is printed. A value of another type
+(`(0mm, 0mm, 1mm)`, a single number) is rejected by typeck: `` `part.print_up` must be a
+direction `(x, y, z)` of three unit-less numbers (e.g. `(0, 0, -1)`), found `(Length, Length,
+Length)` ``; a zero or non-finite direction at eval: `` `part.print_up` must be a non-zero,
+finite direction … ``.
+```
+b.print_up = (0, 0, 0);          // [E0710] no direction
+b.print_up = (0mm, 0mm, -1mm);   // [E0710] lengths, not a direction
+```
+**Fix:** `b.print_up = (0, 0, -1);` to print it upside down, `(1, 0, 0)` standing on its `x = 0`
+end; omit it to print as modelled (`+Z` up).
+
 ## 4c. Retained joints — the `E072x`/`E073x` band (W5)
 
 `ball_joint(d, tilt, twist, style [, material [, hold]])` /
@@ -888,8 +914,10 @@ sizing a lower `hold`, a higher `max_insert`, or name the fingers' material (`�
 Fires for a wrong arity, a non-solid operand, a solid that is not a joint feature (e.g. the
 part the feature was fused into), features of two different builders, two features of the
 same side, a feature that is already joined, a placement whose frame cannot be derived, or
-(at `check`) features that are not fused into two different members of the emitted
-assembly.
+(at `check`) features that are not fused into two different members of ONE emitted
+deliverable. With several `emit`s each joint is proven in the deliverable that holds both its
+parts; features fused into two parts that are emitted SEPARATELY (`emit plate; emit k;`) join
+nothing — emit them together (`emit assembly(plate, k);`).
 ```
 let j = ball_joint(10mm, 20deg, 30deg, keyed);
 let cup = fuse(base, move(j.socket, 0mm, 0mm, 8mm));
@@ -1544,12 +1572,16 @@ fn main() { let x = nomod::thing(); emit x; }   // [E0384]
 
 ### E0385 — private cross-module item
 `m::n` where `n` exists but isn't `pub`. Message: `` `n` is private to module `m`; only `pub` items
-are visible across a module boundary ``. **Fix:** mark the item `pub` in its module, or stop
+are visible across a module boundary `` — for a qualified struct TYPE or struct LITERAL
+(`m::Seat`, `m::Seat { … }`): `` struct `Seat` is private to module `m`; only a `pub struct` is
+visible across a module boundary ``. **Fix:** mark the item `pub` in its module, or stop
 referencing it across the boundary.
 
 ### E0386 — no such cross-module item
-`m::n` where `n` doesn't exist in `m`. Message: `` module `m` has no item named `n` ``.
-**Fix:** reference an item that exists in that module.
+`m::n` where `n` doesn't exist in `m`. Message: `` module `m` has no item named `n` ``. A
+qualified struct type / literal names a struct: `` module `m` has no struct named `Seat` ``, or
+`` `m::seat` is not a struct: only a `pub struct` names a type or a struct literal `` (a `fn`).
+**Fix:** reference an item that exists in that module (a type: a `pub struct`).
 
 ### E0387 — cyclic import graph
 A back-edge in the import DFS. Message: `cyclic `import` graph: this import closes a module cycle (a

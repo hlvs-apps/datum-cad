@@ -795,6 +795,7 @@ impl Loader {
                 let base = bases[&(mi, fi)];
                 let parsed = crate::parser::parse_source(&text);
                 for item in &parsed.program {
+                    let is_struct = matches!(item, Item::Struct(_));
                     let (name, span, is_pub) = match item {
                         // A non-entry module's `fn main` is inert (dropped from the flat
                         // program), so it is not a symbol importers could name either.
@@ -838,6 +839,7 @@ impl Loader {
                         Symbol {
                             mangled,
                             is_pub,
+                            is_struct,
                             decl_span: Span::new(base + span.start, base + span.end),
                         },
                     );
@@ -956,6 +958,9 @@ struct Symbol {
     mangled: String,
     /// Whether it is `pub` (exported across module boundaries).
     is_pub: bool,
+    /// Whether it is a `struct` (the only items a qualified TYPE or struct literal,
+    /// `lib::Seat`, may name).
+    is_struct: bool,
     /// Where it is declared (for visibility-error labels).
     decl_span: Span,
 }
@@ -1353,6 +1358,17 @@ impl Rewriter<'_> {
                 elems: elems.into_iter().map(|e| self.rewrite_type(e)).collect(),
                 span: self.sp(span),
             },
+            // `lib::Seat` — a `pub struct` of an imported module, resolved to its flat
+            // symbol (an unresolvable one keeps its bare name: typeck then reports it
+            // unknown, after the loader's error rejected the program).
+            TypeExpr::Path { module, name, span } => {
+                let here = self.sp(span);
+                let resolved = self.resolve_struct(&module, &name);
+                TypeExpr::Named {
+                    name: resolved.unwrap_or(name.node),
+                    span: here,
+                }
+            }
         }
     }
 
@@ -1516,11 +1532,25 @@ impl Rewriter<'_> {
                 field: Spanned::new(field.node, self.sp(field.span)),
                 span: self.sp(span),
             },
-            Expr::StructLit { name, fields, span } => Expr::StructLit {
-                name: Spanned::new(self.mangle_local_ref(&name.node), self.sp(name.span)),
-                fields: fields.into_iter().map(|f| self.rewrite_field_init(f)).collect(),
-                span: self.sp(span),
-            },
+            Expr::StructLit {
+                module,
+                name,
+                fields,
+                span,
+            } => {
+                // `lib::Seat { … }` names a `pub struct` of an imported module; a bare
+                // `Seat { … }` one of this module's own (or a builtin process literal).
+                let symbol = match &module {
+                    Some(m) => self.resolve_struct(m, &name).unwrap_or(name.node.clone()),
+                    None => self.mangle_local_ref(&name.node),
+                };
+                Expr::StructLit {
+                    module: None,
+                    name: Spanned::new(symbol, self.sp(name.span)),
+                    fields: fields.into_iter().map(|f| self.rewrite_field_init(f)).collect(),
+                    span: self.sp(span),
+                }
+            }
             Expr::List { elems, span } => Expr::List {
                 elems: elems.into_iter().map(|e| self.rewrite_expr(e)).collect(),
                 span: self.sp(span),
@@ -1576,6 +1606,74 @@ impl Rewriter<'_> {
             name: Spanned::new(f.name.node, self.sp(f.name.span)),
             value: self.rewrite_expr(f.value),
             span: self.sp(f.span),
+        }
+    }
+
+    /// Resolve a QUALIFIED struct name `module::Name` (a type annotation or a struct
+    /// literal) to the imported struct's flat symbol, with the same checks as a path
+    /// ([`Self::resolve_path`]: `E0384` unknown alias, `E0385` private, `E0386` no such
+    /// item — here also an item that is not a struct). `None` after reporting.
+    fn resolve_struct(
+        &mut self,
+        module: &Spanned<String>,
+        name: &Spanned<String>,
+    ) -> Option<String> {
+        let Some(&target_idx) = self.module_aliases.get(&module.node) else {
+            self.err(
+                format!(
+                    "unknown module `{}` (did you forget to `import` it?)",
+                    module.node
+                ),
+                self.sp(module.span),
+                "E0384",
+            );
+            return None;
+        };
+        let target = &self.exports[target_idx];
+        match target.local.get(&name.node) {
+            Some(sym) if sym.is_struct && sym.is_pub => Some(sym.mangled.clone()),
+            Some(sym) if sym.is_struct => {
+                let decl = sym.decl_span;
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        format!(
+                            "struct `{}` is private to module `{}`; only a `pub struct` is \
+                             visible across a module boundary",
+                            name.node, module.node
+                        ),
+                        self.sp(name.span),
+                    )
+                    .with_code("E0385")
+                    .with_label(crate::diag::Label::new(
+                        decl,
+                        format!("`{}` is declared here without `pub`", name.node),
+                    )),
+                );
+                None
+            }
+            Some(_) => {
+                self.err(
+                    format!(
+                        "`{}::{}` is not a struct: only a `pub struct` names a type or a \
+                         struct literal",
+                        module.node, name.node
+                    ),
+                    self.sp(name.span),
+                    "E0386",
+                );
+                None
+            }
+            None => {
+                self.err(
+                    format!(
+                        "module `{}` has no struct named `{}`",
+                        module.node, name.node
+                    ),
+                    self.sp(name.span),
+                    "E0386",
+                );
+                None
+            }
         }
     }
 
@@ -2178,5 +2276,93 @@ mod tests {
         t.write("outside.datum", "pub fn f() -> Length { return 1.0mm; }\n");
         let loaded = load(&t.path("proj/app/esc.datum"));
         assert!(error_codes(&loaded).iter().any(|c| c == "E0389"), "{:?}", error_messages(&loaded));
+    }
+
+    /// W7 B5 / B6: a `lib/` module exporting a record struct, and an entry `main.datum`.
+    fn struct_tree(entry: &str) -> TempTree {
+        let t = TempTree::new();
+        t.write(
+            "proj/lib/seat.datum",
+            "pub struct Seat { d: Length, n: Count, body: Solid, xs: [Length] }\n\
+             struct Hidden { a: Length }\n\
+             pub fn seat(d: Length) -> Seat { return Seat { d: d, n: 3, body: box(d, d, d), xs: [d, 2 * d] }; }\n\
+             pub fn hidden() -> Length { let h = Hidden { a: 2mm }; return h.a; }\n",
+        );
+        t.write("proj/main.datum", entry);
+        t
+    }
+
+    #[test]
+    fn a_pub_struct_is_named_across_modules_in_types_and_literals_and_its_fields_read() {
+        let t = struct_tree(
+            "import \"lib\";\n\
+             struct Holder { s: lib::Seat, k: Length }\n\
+             fn width(s: lib::Seat) -> Length { return s.d * s.n + s.xs[1]; }\n\
+             fn first(ss: [lib::Seat]) -> lib::Seat { return ss[0]; }\n\
+             fn main() {\n\
+                 process fdm;\n\
+                 let a: lib::Seat = lib::Seat { d: 4mm, n: 2, body: box(4mm, 4mm, 4mm), xs: [1mm, 2mm] };\n\
+                 let b = lib::seat(5mm);\n\
+                 let h = Holder { s: b, k: 1mm };\n\
+                 let w = width(a) + first([b, a]).d + h.s.d + h.k + lib::seat(1mm).d + lib::hidden();\n\
+                 emit box(w, 10mm, b.xs[0]);\n\
+                 emit h.s.body;\n\
+             }\n",
+        );
+        let r = crate::pipeline::compile_path(&t.path("proj/main.datum"));
+        assert!(
+            !r.has_errors(),
+            "{:?}",
+            r.diagnostics.iter().map(|d| &d.message).collect::<Vec<_>>()
+        );
+        let d = r.design.as_ref().expect("evaluated");
+        // w = (4·2 + 2) + 5 + 5 + 1 + 1 + 2 = 24 mm; height = b.xs[0] = 5 mm.
+        let boxes: Vec<(f64, f64, f64)> = d
+            .shapes
+            .iter()
+            .filter_map(|s| match s.kind {
+                crate::ir::ShapeKind::Box { dx, dy, dz } => Some((dx.value, dy.value, dz.value)),
+                _ => None,
+            })
+            .collect();
+        assert!(boxes.contains(&(24.0, 10.0, 5.0)), "{boxes:?}");
+        // The `Solid` field is the very geometry built inside `lib::seat`.
+        assert_eq!(r.emits.len(), 2);
+    }
+
+    #[test]
+    fn qualified_struct_names_are_checked_like_paths() {
+        for (body, code) in [
+            ("let h = lib::Hidden { a: 1mm };", "E0385"),
+            ("let t: lib::Hidden = lib::seat(1mm);", "E0385"),
+            ("let t: lib::Nope = lib::seat(1mm);", "E0386"),
+            ("let t: lib::seat = lib::seat(1mm);", "E0386"),
+            ("let t = other::Seat { d: 1mm };", "E0384"),
+        ] {
+            let t = struct_tree(&format!(
+                "import \"lib\";\nfn main() {{ process fdm; {body} emit box(1mm, 1mm, 1mm); }}\n"
+            ));
+            let loaded = load(&t.path("proj/main.datum"));
+            assert!(
+                error_codes(&loaded).iter().any(|c| c == code),
+                "{body}: {:?}",
+                error_messages(&loaded)
+            );
+        }
+    }
+
+    #[test]
+    fn a_struct_field_read_is_typed_as_declared() {
+        for (body, code) in [
+            ("let a: Angle = lib::seat(1mm).d;", "E0100"),
+            ("let a = lib::seat(1mm).width;", "E0121"),
+        ] {
+            let t = struct_tree(&format!(
+                "import \"lib\";\nfn main() {{ process fdm; {body} emit box(1mm, 1mm, 1mm); }}\n"
+            ));
+            let r = crate::pipeline::compile_path(&t.path("proj/main.datum"));
+            let codes: Vec<String> = r.diagnostics.iter().filter_map(|d| d.code.clone()).collect();
+            assert!(codes.iter().any(|c| c == code), "{body}: {codes:?}");
+        }
     }
 }

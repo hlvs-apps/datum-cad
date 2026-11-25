@@ -285,7 +285,13 @@ pub(crate) fn construction_frame(
 /// A located interface's LOCATOR solid (`provide(face, sig, locator)`) counts as
 /// consumed: a frame marker built after the deliverable must never become the root.
 /// So does a panel mount's custom nut solid (`panel_mount(hole, part, nut)`).
+///
+/// A design SCOPED to one deliverable ([`Design::scoped_to`]) has that deliverable as
+/// its root.
 pub(crate) fn assembly_root(design: &Design) -> Option<ShapeId> {
+    if let Some(root) = design.scope_root.filter(|r| r.0 < design.shapes.len()) {
+        return Some(root);
+    }
     if design.shapes.is_empty() {
         return None;
     }

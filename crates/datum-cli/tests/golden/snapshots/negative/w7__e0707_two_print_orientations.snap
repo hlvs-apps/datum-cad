@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w7__e0707_two_print_orientations.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1407 bytes, sha256 fbc1ca34555c9436ba02cad6b42dacb8b35c53fb2261fdb9d70660afda1d6f33
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0707] Error: this part is printed up (1, 0, 0) here, but the same part (bound to `a`) was assigned up (0, 0, -1); a part has one print orientation — build a separate part (call the builder again) for each
+   ╭─[ crates/datum-cli/tests/golden/negative/w7__e0707_two_print_orientations.datum:7:18 ]
+   │
+ 7 │     b.print_up = (1, 0, 0);
+   │                  ────┬────  
+   │                      ╰────── this part is printed up (1, 0, 0) here, but the same part (bound to `a`) was assigned up (0, 0, -1); a part has one print orientation — build a separate part (call the builder again) for each
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w7__e0707_two_print_orientations.datum` rejected with 1 error
+----- end -----

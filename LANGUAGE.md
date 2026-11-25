@@ -49,7 +49,7 @@ Generating any of these is a compile error. They are called out here so you neve
   A spread is legal only in a call's argument list, into a variadic builtin. (The `..` of a range
   `lo..hi` in a `for` or a list comprehension is not a spread.)
 - **Assignment `=` is a statement, not an expression**, and the **only** assignable places are
-  `part.process` and `part.material` ([§7.4](#74-process-emit-and-the-per-part-process)).
+  `part.process`, `part.material` and `part.print_up` ([§7.4](#74-process-emit-and-the-per-part-process)).
   `xs[i] = v;` parses but is rejected.
 - **`let` requires an initializer.** No uninitialized or top-level `let`.
 - **A non-unit function must contain a `return`.** Bodies are flat (no implicit
@@ -165,6 +165,7 @@ Any byte matching no rule (e.g. `@`, `!`) is lex error `E0001`; the lexer never 
 
 ```ebnf
 type := Ident                              ; a named type
+      | Ident '::' Ident                   ; a `pub struct` of an imported module: lib::Seat
       | '[' type ']'                       ; homogeneous list, nestable: [Solid], [[Count]]
       | '(' type ( ',' type )+ ','? ')'    ; tuple, ARITY >= 2: (Solid, Solid)
 ```
@@ -197,7 +198,7 @@ type := Ident                              ; a named type
 | Profile | `Profile` | a `*_profile(...)` builtin (`rect_profile`, `circle_profile`, …) — an opaque closed 2D section |
 | Path | `Path` | a `*_path(...)` builtin (`arc_path`, `helix_path`, `point_path`, `closed_point_path`) — an opaque sweep path |
 | FitClass | `FitClass` | a fit symbol ident (`H7`, `g6`) |
-| Struct(Name) | the struct's name (e.g. `Bore`) | a struct literal |
+| Struct(Name) | the struct's name (e.g. `Bore`), or `alias::Name` for an imported module's `pub struct` | a struct literal |
 | Target | *(not writable as an annotation)* | a process ident (`fdm`, `cnc_mill`, …) |
 | ProcessSettings | *(not writable as an annotation)* | a process settings literal `fdm { infill: 1.0 }` ([§11.2](#112-process-settings-fdm)) — assignable to `part.process`, NOT an obligation target |
 | Material | `Material` | a material ident (`pla`, `petg`, `abs`, `aluminium_6061`, `mild_steel`), or `part.material` ([§11.3](#113-materials)) |
@@ -379,6 +380,24 @@ Fields are comma-separated with an optional trailing comma; the list may be empt
 the **only** user-defined type form. Structs are used both as plain records and as **interface
 signatures** passed to `provide(face, Signature { … })`.
 
+**Records.** A struct value's fields are READ with `s.field` — typed as declared
+(`seat.d` is a `Length` of `struct Seat { d: Length }`; any field type works, `Solid` and lists
+included); a field the struct does not declare is `E0121`. So shared configuration travels as a
+record instead of one `pub fn` per value:
+
+```datum
+pub struct Seat { d: Length, depth: Length, n: Count }
+pub fn seat(k: Count) -> Seat { return Seat { d: 14mm, depth: 6mm + k * 1mm, n: k }; }
+fn ring(s: Seat) -> Solid { return cylinder(s.d + 4mm, s.depth, datum_z()); }
+```
+
+**Across modules.** A `pub struct` is named `alias::Name` outside its module — in every type
+position (`fn f(s: lib::Seat)`, `let s: lib::Seat = …`, `[lib::Seat]`, a field
+`struct Holder { s: lib::Seat }`, a return type) and in struct literals
+(`lib::Seat { d: 14mm, depth: 6mm, n: 2 }`). A private struct is `E0385`, a name the module
+does not declare (or that is not a struct) `E0386`, an alias never imported `E0384`. A
+struct may be named before it is declared (items are order-free).
+
 ### 3.3 `fn`
 
 ```ebnf
@@ -556,7 +575,7 @@ left-to-right: `xs[i].field`, `f(xs)[0]`, `m[i][j]`, `body.inner`.
 | number | `2.0mm`, `20deg`, `3.14` | unit ∈ {``, `mm`, `deg`, `rad`} |
 | int | `17` | a `Count` literal |
 | ident | `bore`, `H7`, `fdm`, `petg` | variable / fn / fit class / process ident / material ident |
-| path | `drivetrain::gear` | qualified import reference |
+| path | `drivetrain::gear` | qualified import reference (`lib::Seat { … }` is a struct literal, §5.2) |
 | struct literal | `Bore { d: 8.0mm, fit: H7 }` | see §5.2 |
 | list literal | `[a, b, c]`, `[]` | see §6.1 |
 | list comprehension | `[i * 2.0mm for i in 0..n]`, `[d + 1mm for d in ds]` | see §6.1 |
@@ -565,13 +584,14 @@ left-to-right: `xs[i].field`, `f(xs)[0]`, `m[i][j]`, `body.inner`.
 ### 5.2 Struct literals
 
 ```ebnf
-struct_lit := Ident '{' ( field_init ( ',' field_init )* ','? )? '}'
+struct_lit := ( Ident '::' )? Ident '{' ( field_init ( ',' field_init )* ','? )? '}'
 field_init := Ident ':' expr
 ```
 
 ```datum
 Bore { d: bore, fit: H7 }
 GearMesh { module: module, pa: pa, teeth: teeth }
+lib::Seat { d: 14mm, depth: 6mm, n: 2 }     // a `pub struct` of the imported module `lib`
 ```
 
 Every declared field must be set exactly once with an assignable value; extra or mistyped fields
@@ -604,11 +624,14 @@ part.material     // the part's material (a Material; also assignable)
 fdm.running_clearance   // a resolved process setting (Length) — §11.2
 petg.youngs_modulus     // a material property (Stress) — §11.3
 screw.nominal     // a named nominal dimension (Length) on a StandardPart
+seat.d            // a struct value's field, typed as declared (§3.2)
 ```
 
 Field access on a `Solid`/`Part`/`Face` yields a `Face` (an opaque construction-history name —
 any name is accepted, resolved pre-kernel). Field access on a `StandardPart` yields a `Length`
-(a named nominal dimension; the name is validated at eval against the norm tables). `.process`
+(a named nominal dimension; the name is validated at eval against the norm tables). Field
+access on a **struct** value yields that field's declared type (unknown field → `E0121`);
+reading a bound struct copies it, its lists charged cell by cell like any list copy. `.process`
 is the soft-keyword field used for the per-part process; `.material` on a `Solid`/`Part` is
 the part's material (reading it before any `part.material = …;` is `E0709`). Field access on a
 **process** (`fdm.infill`, `(fdm { infill: 1.0 }).infill`) reads a resolved setting
@@ -860,11 +883,27 @@ expr_or_assign := expr ( '=' expr )? ';'
 - **Per-part material** `part.material = <material>;` (`pla`, `petg`, `abs`,
   `aluminium_6061`, `mild_steel` — [§11.3](#113-materials)). A part whose effective process
   is `fdm` must use a filament (`pla`/`petg`/`abs`), else `E0708`.
-- `part.process` and `part.material` are the **only** assignable forms; any other assignment
-  target → `E0100`. Assign them on a `let`-bound part before `emit`-ing it.
-- **A part's process, settings and material belong to its geometry.** Two names bound to the
-  same geometry (`let b = a;`) are one part: an assignment through either applies to both;
-  two BINDINGS that WRITE different processes, settings or materials are `E0707` — a binding
+- **Per-part print orientation** `part.print_up = (x, y, z);` — the direction, in the part's
+  OWN modeling frame, that points UP (away from the bed) when it is printed: its BUILD
+  direction (the layers are the planes normal to it). Default `+Z` (`(0, 0, 1)`): the part
+  prints as modelled. A part modelled upright for the assembly but printed upside down is
+  `(0, 0, -1)`; one printed standing on its `x = 0` end is `(1, 0, 0)`. Three unit-less
+  numbers, normalized (`(0, 0, -2)` is `(0, 0, -1)`); a zero or non-finite direction, or a
+  non-direction value (`(0mm, 0mm, 1mm)`), is `E0710`. Inherited from an enclosing assembly
+  like the material (each member in its own frame). It is the build axis of everything that
+  depends on the layers: the FEM print model (§9.2), the snap joints' across-layer strain
+  (§9.3) — and every exported STL is WRITTEN IN PRINT ORIENTATION: `datum export` (and
+  `build -o part.stl` of a single part) turns the part by the smallest rotation about its
+  origin that brings `print_up` to `+Z` (`(0, 0, -1)`: half a turn about `+X`), so the STL
+  needs no rotating in the slicer (which only drops it onto the bed). The STEP stays in the
+  modeling frame — it is the B-rep CAD deliverable (`build -o part.step` writes the same
+  file), not a print file.
+- `part.process`, `part.material` and `part.print_up` are the **only** assignable forms; any
+  other assignment target → `E0100`. Assign them on a `let`-bound part before `emit`-ing it.
+- **A part's process, settings, material and print orientation belong to its geometry.** Two
+  names bound to the same geometry (`let b = a;`) are one part: an assignment through either
+  applies to both; two BINDINGS that WRITE different processes, settings, materials or print
+  orientations are `E0707` — a binding
   is one `let` / parameter / loop-variable instance, so two calls of one function writing
   different values are `E0707` whatever their parameters are called; one binding may
   re-assign its own value only while no other binding has written that field — and so is a
@@ -1559,7 +1598,9 @@ fn main() {
   (a smaller mesh size or a wider region fixes it). `datum simulate` notes both areas.
 - **One frame.** The part, every region and every force vector are in the part's OWN modeling frame
   (the frame its function built it in, before any connector places it). The **build direction is
-  the part's `+Z`**: the layers are the XY planes.
+  the part's print orientation** `part.print_up` (§7.4; default its `+Z`, the layers the XY
+  planes): the interlayer check reads the stress on the planes normal to it, so printing a part
+  on its side can flip which strength (XY or across-layer Z) governs.
 - **Forces** are `Force` vectors — `(0N, 0N, -50N)`, `(2kN, 0N, 0N)`; at least one must be nonzero,
   and the forces on ONE region solid must not cancel (`E0802`; opposite forces on different regions
   are fine). At least one fixture is required (`E0801`). A force region overlapping a fixture is
@@ -1694,7 +1735,15 @@ part, and pass the PLACED features: `joint(receiver_feature, mover_feature)` (or
 It provides a located interface on each (mate frame = the placed joint frame) and places the
 parts with their joint frames coincident (the NEUTRAL pose). A `Ball` joint removes the three
 translations and leaves the rotations INTENTIONALLY free; a `Hinge` leaves only the turn about
-`+X`. Both features must end up in two different members of the emitted assembly (`E0723`).
+`+X`. Both features must end up in two different members of ONE emitted deliverable
+(`E0723`). A program may `emit` several deliverables (a jointed assembly next to a loose pin,
+a calibration coupon): every joint is proven inside the deliverable that holds both of its
+parts — against that deliverable's own connector solve and geometry, exactly as if it were
+emitted alone — at `check`, before every write, in `verify` and in `assembly`'s proof table.
+A joint whose two parts are emitted as two SEPARATE deliverables joins nothing (`E0723`). The
+located-frame checks (`E0364` / `E0365`) run in every deliverable too.
+(`datum assembly`'s positions, collisions and insertion order are those of the deliverable
+built last; its joint table covers every deliverable.)
 
 ```datum
 fn main() {
@@ -1716,7 +1765,7 @@ less accurately than the joint was sized for is caught):
 
 | proof | keyed | snap |
 |---|---|---|
-| assembleable | at the assembly pose the flats / ball / neck pass the slot (`E0727`) | finger strain ≤ the material's permissible RECOVERABLE snap strain — across layers (× Z knockdown) unless the joint axis lies in the receiver's layer plane (its `+Z` is the build direction) (`E0728`); insertion force ≤ 50 N (`E0729`) |
+| assembleable | at the assembly pose the flats / ball / neck pass the slot (`E0727`) | finger strain ≤ the material's permissible RECOVERABLE snap strain — across layers (× Z knockdown) unless the joint axis lies in the receiver's layer plane (normal to its build direction, the receiving part's `print_up` — default its `+Z`) (`E0728`); insertion force ≤ 50 N (`E0729`) |
 | retained | over the WHOLE operating set the width across the slot beats the opening by the margin — Lipschitz-certified sampling, so no dip hides between samples (`E0730`); an escape pose inside the range is `E0731` | the feature overhangs the opening by the margin (`E0730`); the proven pull-out force ≥ `hold` (`E0732`) |
 | free | no binding in the cavity / between the cheeks; the neck clears the opening over the tilt cone (`E0733`) | the same, plus clearance under the hooks |
 | kernel | both placed features survive INTACT in their parts (a later cut that removes more than a quarter of one extrusion voxel of them is `E0736`) and no other material of the parts enters the joint's keep-out space — finger flex room, cavity / bore, slot, insertion path (`E0739`); either voids the analytic verdicts; both features are ATTACHED — each jointed part is one piece of material (`E0740`) and each feature is fused to the rest of its part over at least `max((2 × shell)², 2 × max(max_insert, hold) / σ_z)` (capped at the builder's attachment face; `E0741`); the bodies never collide over the operating set (`E0734`; the mover's material above the receiver feature's analytic clear height — `2 × running_clearance` below `j.mover_top` — is checked against the receiving part's rest only); a pull along the opening axis at the operating poses and in 26 directions at the neutral pose is blocked — disagreement with the analytic proof is `E0735`; the joints' assembly motion is free (insertion order; `E0737` before a write) | same |
@@ -2051,7 +2100,8 @@ otherwise on each part's RESOLVED settings after `main` — so `p.process = fdm 
 `layer_height: 0.2mm`.
 
 A wrong type is `E0701` (`running_clearance: 0.3` needs `0.3mm`), an unknown setting `E0700`,
-a repeated one `E0703`. The build direction is the part's own **+Z**. Sources for every default:
+a repeated one `E0703`. The build direction is the part's print orientation — its own **+Z**
+unless `part.print_up` says otherwise (§7.4). Sources for every default:
 [`docs/MATERIALS.md`](docs/MATERIALS.md).
 
 ### 11.3 Materials
@@ -2129,6 +2179,8 @@ collection / control-flow band carries precise codes:
 | `E0117` | indexing a tuple (destructure instead) |
 | `E0118` | `len` / `concat` misuse / indexing a non-list |
 | `E0119` | bad spread (non-variadic target, non-list, or outside arg position) |
+| `E0120` | a struct named like a built-in type or process |
+| `E0121` | a struct field read names a field the struct does not declare (§3.2) |
 
 **Evaluator (`E03xx`)** — notable: `E0300` fuel exhausted, `E0301` arithmetic, `E0302` unbound
 name, `E0305` division by zero, `E0310` unknown function, `E0311`–`E0314` builder/accessor,
@@ -2234,6 +2286,9 @@ Subcommands (each accepts a `.datum` file or a module directory):
 
 - `datum check FILE` — compile + static checks (runs typeck and eval; no output written).
 - `datum build FILE -o out.stl|.step [--fem]` — compile, lower, export, discharge obligations.
+  (An `.stl` of a single part is written in its print orientation, §7.4.)
+- `datum export FILE -o DIR` — one `<part>.step` (modeling frame) + `<part>.stl` (IN PRINT
+  ORIENTATION: turned so the part's `print_up` points `+Z`, §7.4) per fabricated part.
 - `datum verify FILE [--fem]` — compile + measure obligations (no export). FEM obligations
   (§9.2) are measured only with `--fem`; without it they are INDETERMINATE (`W0800`, exit 3).
 - `datum simulate FILE --motion [--fem]` — the MOTION check of every `ride(...)` (§9.4): per ride
