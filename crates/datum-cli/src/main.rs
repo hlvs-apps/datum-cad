@@ -2052,6 +2052,10 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
             render_insertion_order(&order.order)
         );
     }
+    // (W6b) A ride's chain that cannot be assembled open: the localized E0763 / E0764.
+    if !design.rides.is_empty() && !order.is_ordered() {
+        ride_assembly_diagnostics(design, &graph, &solved, &source);
+    }
 
     // (BUILD 3) INSERTION-CHANNEL verification: for every `insertion_channel` node, the
     // carved channel is rebuilt (the SAME derivation the lowering uses) and VERIFIED to
@@ -3720,6 +3724,32 @@ fn insertion_order_with(
     use datum_occt::OcctBackend;
     let mut backend = OcctBackend::new();
     datum_core::insertion::solve_order_with(design, graph, solved, &mut backend, uncertified)
+}
+
+/// The localized diagnostics (`E0763` a blocked open-chain snap, `E0764` a blocked lay-in)
+/// of every ride's chain assembly ([`datum_core::ride_assembly`]).
+fn ride_assembly_diagnostics(
+    design: &datum_core::ir::Design,
+    graph: &datum_core::assembly::AssemblyGraph,
+    solved: &datum_core::assembly::SolveResult,
+    source: &SourceMap,
+) {
+    #[cfg(feature = "occt")]
+    let mut backend = datum_occt::OcctBackend::new();
+    #[cfg(not(feature = "occt"))]
+    let mut backend = datum_core::geom::StubBackend::new();
+    let Ok((_, placements)) = datum_core::geom::lower_with_placements(design, &mut backend) else {
+        return;
+    };
+    let names = datum_core::assembly::member_display_names(design, graph);
+    let diags: Vec<datum_core::Diagnostic> =
+        datum_core::ride_assembly::check(design, graph, solved, &placements, &mut backend)
+            .iter()
+            .flat_map(|c| c.diagnostics(design, &names))
+            .collect();
+    if !diags.is_empty() {
+        eprint!("{}", render_all_mapped(&diags, source));
+    }
 }
 
 /// Without OCCT there is no kernel to clear the insertion samples, so an order

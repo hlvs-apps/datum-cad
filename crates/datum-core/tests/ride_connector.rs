@@ -175,8 +175,8 @@ fn ride_argument_errors_are_e0740() {
             "[0, 1, 2, 3, 4, 5, 6, 7, 8], (1, 0, 0)",
             "[0, 1, 2, 30], (1, 0, 0)",
         ),
-        ("(1, 0, 0), -4mm, 4mm, post", "(0, 0, 0), -4mm, 4mm, post"),
-        ("(1, 0, 0), -4mm, 4mm, post", "(1, 0, 0), 4mm, -4mm, post"),
+        ("(1, 0, 0), -6mm, 4mm, post", "(0, 0, 0), -6mm, 4mm, post"),
+        ("(1, 0, 0), -6mm, 4mm, post", "(1, 0, 0), 4mm, -6mm, post"),
         ("0mm, slide)", "0deg, slide)"),
     ] {
         let src = STAND_IN.replace(from, to);
@@ -262,4 +262,179 @@ fn the_ride_report_is_deterministic() {
         )
     };
     assert_eq!(pick(&a), pick(&b));
+}
+
+#[test]
+fn wheel_errors_are_e0750_and_e0751() {
+    let with = |w: &str| STAND_IN.replace("0mm, slide);", &format!("0mm, slide, [{w}]);"));
+    for w in [
+        "wheel(post, (l / 2, 0mm, 0mm), (0, 0, 0), r)",
+        "wheel(post, (l / 2, 0mm, 0mm), (0, 0, 1), -2mm)",
+        "wheel(post, (1, 0, 0), (0, 0, 1), r)",
+        "wheel(a0, (l / 2, 0mm, 0mm), (0, 0, 1), r)",
+    ] {
+        let src = with(w);
+        assert!(
+            codes(&src).contains(&"E0750".to_string()),
+            "{w}: {}",
+            messages(&src)
+        );
+    }
+    // A pitch circle that does not meet the path (the wrap is R 25 mm about this centre).
+    let src = with("wheel(post, (l / 2, 0mm, 0mm), (0, 0, 1), 15mm)");
+    let m = messages(&src);
+    assert!(m.contains("[E0751]") && m.contains("pitch circle"), "{m}");
+    // The wheel's sense of turning follows the chain: counter-clockwise about +Z here.
+    let src = with("wheel(post, (l / 2, 0mm, 0mm), (0, 0, 1), r)");
+    let r = compile(&src);
+    assert!(r.accepted(), "{}", messages(&src));
+    let d = r.design.as_ref().unwrap();
+    let g = build_graph(d);
+    let s = datum_core::ride::setups(d, &g)[0].clone().unwrap();
+    assert_eq!(s.wheels.len(), 1);
+    assert_eq!(s.wheels[0].sign, 1.0);
+    let flipped = with("wheel(post, (l / 2, 0mm, 0mm), (0, 0, -1), r)");
+    let r = compile(&flipped);
+    let d = r.design.as_ref().unwrap();
+    let s = datum_core::ride::setups(d, &build_graph(d))[0]
+        .clone()
+        .unwrap();
+    assert_eq!(s.wheels[0].sign, -1.0);
+}
+
+#[test]
+fn a_rigid_connector_between_parts_that_move_differently_is_e0760() {
+    // Links 0 and 1 glued: the glue agrees at the build phase, but the joint between them
+    // must swing ~63° on the ends (review W6-2).
+    let src = STAND_IN.replace(
+        "    joint(a0f, b1r);\n",
+        "    joint(a0f, b1r);\n    provide(a0.tab, Seat { d: 1mm }, box(1mm, 1mm, 1mm));\n    \
+         provide(b1.tab, Seat { d: 1mm }, box(1mm, 1mm, 1mm));\n    glue(a0.tab, b1.tab);\n",
+    );
+    let m = messages(&src);
+    assert!(
+        m.contains("[E0760]") && m.contains("move differently"),
+        "{m}"
+    );
+    // A part (a paddle) glued to two links.
+    let src = STAND_IN.replace(
+        "    joint(a0f, b1r);\n",
+        "    joint(a0f, b1r);\n    let paddle = move(box(4mm, 4mm, 4mm), 20mm, -2mm, -30mm);\n    \
+         provide(paddle.p, Seat { d: 1mm }, box(1mm, 1mm, 1mm));\n    \
+         provide(paddle.q, Seat { d: 1mm }, move(box(1mm, 1mm, 1mm), 1mm, 0mm, 0mm));\n    \
+         provide(a0.tab, Seat { d: 1mm }, box(1mm, 1mm, 1mm));\n    \
+         provide(b1.tab, Seat { d: 1mm }, box(1mm, 1mm, 1mm));\n    \
+         glue(a0.tab, paddle.p);\n    glue(b1.tab, paddle.q);\n",
+    )
+    .replace("let chain = assembly(track, post,", "let chain = assembly(track, post, paddle,");
+    let m = messages(&src);
+    assert!(m.contains("[E0760]"), "{m}");
+}
+
+#[test]
+fn a_second_ride_is_e0761() {
+    let src = STAND_IN.replace(
+        "    let chain = assembly(",
+        "    ride(track, path, [a0, b1, a2, b3, a4, b5, a6, b7], 0mm, slide);\n    let chain = assembly(",
+    );
+    let m = messages(&src);
+    assert!(m.contains("[E0761]"), "{m}");
+}
+
+/// Review W6-4: a travel end BELOW the true maximum closing travel (found by dense
+/// sampling) must never PASS, whether or not the sweep's own samples land above it: a sample
+/// above it cannot close (FAIL), otherwise the certified envelope reaches past it
+/// (INDETERMINATE).
+#[test]
+fn a_tensioner_envelope_past_its_travel_never_passes() {
+    let r = compile(STAND_IN);
+    let design = r.design.as_ref().unwrap();
+    let graph = build_graph(design);
+    let setup = datum_core::ride::setups(design, &graph)[0].clone().unwrap();
+    let ride = setup
+        .ride(datum_core::route::LinkPattern::uniform("link"))
+        .unwrap();
+    let mut dense_max = f64::NEG_INFINITY;
+    for i in 0..4000 {
+        let phase = 54.7 * (i as f64 + 0.5) / 4000.0;
+        dense_max = dense_max.max(ride.pose(phase).unwrap().tension);
+    }
+    let hi = dense_max - 1e-7;
+    let src = STAND_IN.replace("-6mm, 4mm, post", &format!("-6mm, {hi:.12}mm, post"));
+    let r = compile(&src);
+    assert!(r.accepted(), "{}", messages(&src));
+    let design = r.design.as_ref().unwrap();
+    let graph = build_graph(design);
+    let mut backend = datum_core::geom::StubBackend::new();
+    let res = datum_core::ride_motion::check_rides(design, &graph, &mut backend);
+    let rm = res[0].as_ref().unwrap();
+    if let Ok(m) = &rm.motion {
+        assert_ne!(m.verdict(), Verdict::Pass, "hi {hi}: {:?}", m.tension);
+    }
+    assert_ne!(rm.status(), Status::Pass);
+}
+
+/// The chain is assembled open and closed by ONE snap at the tensioner's slack end: the
+/// slack there must give the closing joint's insertion stroke (lip top + ball radius).
+#[test]
+fn too_little_slack_for_the_closing_snap_is_e0762() {
+    let r = compile(STAND_IN);
+    assert!(r.accepted(), "{}", messages(STAND_IN));
+    let d = r.design.as_ref().unwrap();
+    let g = build_graph(d);
+    let s = datum_core::ride::setups(d, &g)[0].clone().unwrap();
+    let t = s.place_at(d.rides[0].phase).unwrap().pose.tension;
+    let c = datum_core::ride::closing_check(d, &s, &d.rides[0], t).unwrap();
+    assert_eq!(c.slack_t, -6.0);
+    assert!(c.slack >= c.stroke, "{c:?}");
+    let j = &d.joints[0];
+    assert!((c.stroke - (j.dims.lip_top + j.dims.d / 2.0)).abs() < 1e-12);
+    // A travel of only 4 mm toward the slack end leaves ~8 mm of slack: too little.
+    let src = STAND_IN.replace("-6mm, 4mm, post", "-4mm, 4mm, post");
+    let m = messages(&src);
+    assert!(
+        m.contains("[E0762]") && m.contains("insertion stroke"),
+        "{m}"
+    );
+}
+
+/// The ride's assembly argument (last, optional): `thread_from(entry [, direction])` /
+/// `drop_in(direction)` reach the IR; the default is the lay-in; bad ones are E0750.
+#[test]
+fn the_ride_assembly_argument_reaches_the_ir_and_bad_ones_are_e0750() {
+    use datum_core::ir::RideAssembly;
+    let assembly = |src: &str| {
+        let r = compile(src);
+        assert!(r.accepted(), "{}", messages(src));
+        r.design.unwrap().rides[0].assembly.clone()
+    };
+    assert_eq!(assembly(STAND_IN), RideAssembly::LayIn);
+    let with = |arg: &str| STAND_IN.replace("0mm, slide);", &format!("0mm, slide, {arg});"));
+    match assembly(&with("thread_from(200mm)")) {
+        RideAssembly::Thread {
+            entry, direction, ..
+        } => assert_eq!((entry, direction), (200.0, None)),
+        other => panic!("{other:?}"),
+    }
+    match assembly(&with("thread_from(20mm, (0, 0, -2))")) {
+        RideAssembly::Thread {
+            entry, direction, ..
+        } => assert_eq!((entry, direction), (20.0, Some([0.0, 0.0, -1.0]))),
+        other => panic!("{other:?}"),
+    }
+    match assembly(&with("drop_in((0, 0, -1))")) {
+        RideAssembly::DropIn { direction, .. } => assert_eq!(direction, [0.0, 0.0, -1.0]),
+        other => panic!("{other:?}"),
+    }
+    for bad in [
+        with("thread_from(5)"),
+        with("thread_from(5mm, (0, 0, 0))"),
+        with("drop_in((0, 0, 0))"),
+        with("drop_in(3mm)"),
+        with("thread_from(5mm), thread_from(6mm)"),
+        STAND_IN.replace("0mm, slide);", "0mm, thread_from(5mm), slide);"),
+    ] {
+        let c = codes(&bad);
+        assert!(c.contains(&"E0750".to_string()), "{}", messages(&bad));
+    }
 }

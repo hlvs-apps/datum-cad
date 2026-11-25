@@ -4,37 +4,37 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/w6__e0756_twist_out_of_range.datum
 exit: 1
 stdout: 0 bytes
-stderr: 5628 bytes, sha256 ce917c6e89d71e1b8e7f31b3768daa6f8348c9038a125c733fc223275330fd2b
+stderr: 5628 bytes, sha256 cbe75bd01c765f2fa3cb3ae70b85f96c8b7bf923380a8455cd0a1a439b9ca0f2
 ----- stdout (ANSI styling stripped) -----
 ----- stderr (ANSI styling stripped) -----
 [E0756] Error: at the build phase (0 mm) the joint between links 0 and 1 (a0 / b1) is at twist 62.685°, outside its operating range (twist ≤ 40°): the track bends the chain more than the joint allows — widen the joint's range, use a shorter pitch, or ease the track's bends
-    ╭─[ crates/datum-cli/tests/golden/negative/w6__e0756_twist_out_of_range.datum:67:5 ]
+    ╭─[ crates/datum-cli/tests/golden/negative/w6__e0756_twist_out_of_range.datum:69:5 ]
     │
- 67 │     joint(a0f, b1r);
+ 69 │     joint(a0f, b1r);
     │     ───────┬───────  
     │            ╰───────── at the build phase (0 mm) the joint between links 0 and 1 (a0 / b1) is at twist 62.685°, outside its operating range (twist ≤ 40°): the track bends the chain more than the joint allows — widen the joint's range, use a shorter pitch, or ease the track's bends
 ────╯
 
 [E0756] Error: at the build phase (0 mm) the joint between links 1 and 2 (b1 / a2) is at twist 61.387°, outside its operating range (twist ≤ 40°): the track bends the chain more than the joint allows — widen the joint's range, use a shorter pitch, or ease the track's bends
-    ╭─[ crates/datum-cli/tests/golden/negative/w6__e0756_twist_out_of_range.datum:68:5 ]
+    ╭─[ crates/datum-cli/tests/golden/negative/w6__e0756_twist_out_of_range.datum:70:5 ]
     │
- 68 │     joint(a2r, b1f);
+ 70 │     joint(a2r, b1f);
     │     ───────┬───────  
     │            ╰───────── at the build phase (0 mm) the joint between links 1 and 2 (b1 / a2) is at twist 61.387°, outside its operating range (twist ≤ 40°): the track bends the chain more than the joint allows — widen the joint's range, use a shorter pitch, or ease the track's bends
 ────╯
 
 [E0756] Error: at the build phase (0 mm) the joint between links 4 and 5 (a4 / b5) is at twist 62.671°, outside its operating range (twist ≤ 40°): the track bends the chain more than the joint allows — widen the joint's range, use a shorter pitch, or ease the track's bends
-    ╭─[ crates/datum-cli/tests/golden/negative/w6__e0756_twist_out_of_range.datum:71:5 ]
+    ╭─[ crates/datum-cli/tests/golden/negative/w6__e0756_twist_out_of_range.datum:73:5 ]
     │
- 71 │     joint(a4f, b5r);
+ 73 │     joint(a4f, b5r);
     │     ───────┬───────  
     │            ╰───────── at the build phase (0 mm) the joint between links 4 and 5 (a4 / b5) is at twist 62.671°, outside its operating range (twist ≤ 40°): the track bends the chain more than the joint allows — widen the joint's range, use a shorter pitch, or ease the track's bends
 ────╯
 
 [E0756] Error: at the build phase (0 mm) the joint between links 5 and 6 (b5 / a6) is at twist 61.58°, outside its operating range (twist ≤ 40°): the track bends the chain more than the joint allows — widen the joint's range, use a shorter pitch, or ease the track's bends
-    ╭─[ crates/datum-cli/tests/golden/negative/w6__e0756_twist_out_of_range.datum:72:5 ]
+    ╭─[ crates/datum-cli/tests/golden/negative/w6__e0756_twist_out_of_range.datum:74:5 ]
     │
- 72 │     joint(a6r, b5f);
+ 74 │     joint(a6r, b5f);
     │     ───────┬───────  
     │            ╰───────── at the build phase (0 mm) the joint between links 5 and 6 (b5 / a6) is at twist 61.58°, outside its operating range (twist ≤ 40°): the track bends the chain more than the joint allows — widen the joint's range, use a shorter pitch, or ease the track's bends
 ────╯
@@ -59,7 +59,7 @@ emits: [
                 139,
             ),
         ),
-        span: 3717..3728,
+        span: 3883..3894,
     },
 ]
 args of `chain`: Err(
@@ -267,7 +267,7 @@ assembly_solve: SolveResult {
                     ],
                 ],
                 trans: [
-                    14.771138191082999,
+                    14.771138191083002,
                     0.0,
                     -35.04010932874346,
                 ],
@@ -277,13 +277,13 @@ assembly_solve: SolveResult {
             Transform {
                 rot: [
                     [
-                        0.8541615902703756,
-                        -0.5200076708153283,
+                        0.8541615902703755,
+                        -0.5200076708153285,
                         0.0,
                     ],
                     [
-                        0.5200076708153283,
-                        0.8541615902703756,
+                        0.5200076708153285,
+                        0.8541615902703755,
                         0.0,
                     ],
                     [
@@ -293,7 +293,7 @@ assembly_solve: SolveResult {
                     ],
                 ],
                 trans: [
-                    14.771138191082999,
+                    14.771138191083002,
                     -25.0,
                     -30.540109328743462,
                 ],
@@ -303,13 +303,13 @@ assembly_solve: SolveResult {
             Transform {
                 rot: [
                     [
-                        -0.07006106323263142,
-                        -0.9975427045589141,
+                        -0.07006106323263193,
+                        -0.997542704558914,
                         0.0,
                     ],
                     [
-                        0.9975427045589141,
-                        -0.07006106323263142,
+                        0.997542704558914,
+                        -0.07006106323263193,
                         0.0,
                     ],
                     [
@@ -319,8 +319,8 @@ assembly_solve: SolveResult {
                     ],
                 ],
                 trans: [
-                    36.9793395381127,
-                    -11.479800558801504,
+                    36.97933953811271,
+                    -11.479800558801495,
                     0.0,
                 ],
             },
@@ -329,13 +329,13 @@ assembly_solve: SolveResult {
             Transform {
                 rot: [
                     [
-                        -0.9092705465845635,
-                        -0.41620556593324065,
+                        -0.9092705465845637,
+                        -0.41620556593324,
                         0.0,
                     ],
                     [
-                        0.41620556593324065,
-                        -0.9092705465845635,
+                        0.41620556593324,
+                        -0.9092705465845637,
                         0.0,
                     ],
                     [
@@ -346,7 +346,7 @@ assembly_solve: SolveResult {
                 ],
                 trans: [
                     35.15775189406428,
-                    14.456309759730221,
+                    14.456309759730235,
                     -30.540109328743462,
                 ],
             },
@@ -356,11 +356,11 @@ assembly_solve: SolveResult {
                 rot: [
                     [
                         -0.9999436923768755,
-                        0.01061188370180834,
+                        0.010611883701808477,
                         0.0,
                     ],
                     [
-                        -0.01061188370180834,
+                        -0.010611883701808477,
                         -0.9999436923768755,
                         0.0,
                     ],
@@ -371,7 +371,7 @@ assembly_solve: SolveResult {
                     ],
                 ],
                 trans: [
-                    11.51671768286563,
+                    11.51671768286562,
                     25.277654473994478,
                     0.0,
                 ],
@@ -381,13 +381,13 @@ assembly_solve: SolveResult {
             Transform {
                 rot: [
                     [
-                        -0.8544546065880212,
-                        0.5195260583267309,
+                        -0.8544546065880209,
+                        0.5195260583267316,
                         0.0,
                     ],
                     [
-                        -0.5195260583267309,
-                        -0.8544546065880212,
+                        -0.5195260583267316,
+                        -0.8544546065880209,
                         0.0,
                     ],
                     [
@@ -397,8 +397,8 @@ assembly_solve: SolveResult {
                     ],
                 ],
                 trans: [
-                    -14.481818318933131,
-                    25.00174549774746,
+                    -14.481818318933142,
+                    25.001745497747457,
                     -30.540109328743462,
                 ],
             },
@@ -407,13 +407,13 @@ assembly_solve: SolveResult {
             Transform {
                 rot: [
                     [
-                        0.0692645949656191,
+                        0.06926459496562018,
                         0.9975983239181232,
                         0.0,
                     ],
                     [
                         -0.9975983239181232,
-                        0.0692645949656191,
+                        0.06926459496562018,
                         0.0,
                     ],
                     [
@@ -423,8 +423,8 @@ assembly_solve: SolveResult {
                     ],
                 ],
                 trans: [
-                    -36.6976380902216,
-                    11.494067981252503,
+                    -36.697638090221616,
+                    11.494067981252478,
                     0.0,
                 ],
             },
@@ -433,13 +433,13 @@ assembly_solve: SolveResult {
             Transform {
                 rot: [
                     [
-                        0.9103345625530943,
-                        0.4138731499158488,
+                        0.9103345625530944,
+                        0.4138731499158477,
                         0.0,
                     ],
                     [
-                        -0.4138731499158488,
-                        0.9103345625530943,
+                        -0.4138731499158477,
+                        0.9103345625530944,
                         0.0,
                     ],
                     [
@@ -449,8 +449,8 @@ assembly_solve: SolveResult {
                     ],
                 ],
                 trans: [
-                    -34.89675862111551,
-                    -14.443488440618648,
+                    -34.896758621115495,
+                    -14.44348844061867,
                     -30.540109328743462,
                 ],
             },
@@ -460,11 +460,11 @@ assembly_solve: SolveResult {
                 rot: [
                     [
                         0.9999691609931846,
-                        -0.007853474555028725,
+                        -0.007853474555028734,
                         0.0,
                     ],
                     [
-                        0.007853474555028725,
+                        0.007853474555028734,
                         0.9999691609931846,
                         0.0,
                     ],
@@ -475,7 +475,7 @@ assembly_solve: SolveResult {
                     ],
                 ],
                 trans: [
-                    -11.228059994735073,
+                    -11.228059994735045,
                     -25.20419033843071,
                     0.0,
                 ],
@@ -506,7 +506,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [],
         },
         Shape {
@@ -514,7 +514,7 @@ design: Design {
                 1,
             ),
             kind: Axis,
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [],
         },
         Shape {
@@ -531,7 +531,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     1,
@@ -543,7 +543,7 @@ design: Design {
                 3,
             ),
             kind: Fuse,
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     0,
@@ -570,7 +570,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [],
         },
         Shape {
@@ -583,7 +583,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [],
         },
         Shape {
@@ -591,7 +591,7 @@ design: Design {
                 6,
             ),
             kind: Cut,
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     4,
@@ -619,7 +619,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [],
         },
         Shape {
@@ -640,7 +640,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     7,
@@ -665,7 +665,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [],
         },
         Shape {
@@ -686,7 +686,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     9,
@@ -698,7 +698,7 @@ design: Design {
                 11,
             ),
             kind: Fuse,
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     8,
@@ -726,7 +726,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [],
         },
         Shape {
@@ -747,7 +747,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     12,
@@ -772,7 +772,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [],
         },
         Shape {
@@ -793,7 +793,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     14,
@@ -805,7 +805,7 @@ design: Design {
                 16,
             ),
             kind: Fuse,
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     13,
@@ -837,7 +837,7 @@ design: Design {
                     dim: Angle,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     16,
@@ -862,7 +862,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [],
         },
         Shape {
@@ -883,7 +883,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     18,
@@ -908,7 +908,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [],
         },
         Shape {
@@ -929,7 +929,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     20,
@@ -941,7 +941,7 @@ design: Design {
                 22,
             ),
             kind: Fuse,
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     19,
@@ -973,7 +973,7 @@ design: Design {
                     dim: Angle,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     22,
@@ -998,7 +998,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [],
         },
         Shape {
@@ -1019,7 +1019,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     24,
@@ -1044,7 +1044,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [],
         },
         Shape {
@@ -1065,7 +1065,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     26,
@@ -1077,7 +1077,7 @@ design: Design {
                 28,
             ),
             kind: Fuse,
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     25,
@@ -1109,7 +1109,7 @@ design: Design {
                     dim: Angle,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     28,
@@ -1134,7 +1134,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [],
         },
         Shape {
@@ -1155,7 +1155,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     30,
@@ -1180,7 +1180,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [],
         },
         Shape {
@@ -1201,7 +1201,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     32,
@@ -1213,7 +1213,7 @@ design: Design {
                 34,
             ),
             kind: Fuse,
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     31,
@@ -1245,7 +1245,7 @@ design: Design {
                     dim: Angle,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     34,
@@ -1270,7 +1270,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [],
         },
         Shape {
@@ -1291,7 +1291,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     36,
@@ -1316,7 +1316,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [],
         },
         Shape {
@@ -1337,7 +1337,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     38,
@@ -1349,7 +1349,7 @@ design: Design {
                 40,
             ),
             kind: Fuse,
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     37,
@@ -1381,7 +1381,7 @@ design: Design {
                     dim: Angle,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     40,
@@ -1406,7 +1406,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [],
         },
         Shape {
@@ -1427,7 +1427,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     42,
@@ -1452,7 +1452,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [],
         },
         Shape {
@@ -1473,7 +1473,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     44,
@@ -1485,7 +1485,7 @@ design: Design {
                 46,
             ),
             kind: Fuse,
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     43,
@@ -1517,7 +1517,7 @@ design: Design {
                     dim: Angle,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     46,
@@ -1542,7 +1542,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [],
         },
         Shape {
@@ -1563,7 +1563,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     48,
@@ -1588,7 +1588,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [],
         },
         Shape {
@@ -1609,7 +1609,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     50,
@@ -1621,7 +1621,7 @@ design: Design {
                 52,
             ),
             kind: Fuse,
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     49,
@@ -1653,7 +1653,7 @@ design: Design {
                     dim: Angle,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     52,
@@ -1678,7 +1678,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [],
         },
         Shape {
@@ -1699,7 +1699,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     54,
@@ -1724,7 +1724,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [],
         },
         Shape {
@@ -1745,7 +1745,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     56,
@@ -1757,7 +1757,7 @@ design: Design {
                 58,
             ),
             kind: Fuse,
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     55,
@@ -1789,7 +1789,7 @@ design: Design {
                     dim: Angle,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     58,
@@ -1814,7 +1814,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [],
         },
         Shape {
@@ -1835,7 +1835,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     60,
@@ -1860,7 +1860,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [],
         },
         Shape {
@@ -1881,7 +1881,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     62,
@@ -1893,7 +1893,7 @@ design: Design {
                 64,
             ),
             kind: Fuse,
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     61,
@@ -1925,7 +1925,7 @@ design: Design {
                     dim: Angle,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     64,
@@ -1950,7 +1950,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [],
         },
         Shape {
@@ -1971,7 +1971,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     66,
@@ -1996,7 +1996,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [],
         },
         Shape {
@@ -2017,7 +2017,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     68,
@@ -2029,7 +2029,7 @@ design: Design {
                 70,
             ),
             kind: Fuse,
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     67,
@@ -2061,7 +2061,7 @@ design: Design {
                     dim: Angle,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     70,
@@ -2086,7 +2086,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [],
         },
         Shape {
@@ -2107,7 +2107,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     72,
@@ -2132,7 +2132,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [],
         },
         Shape {
@@ -2153,7 +2153,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     74,
@@ -2165,7 +2165,7 @@ design: Design {
                 76,
             ),
             kind: Fuse,
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     73,
@@ -2197,7 +2197,7 @@ design: Design {
                     dim: Angle,
                 },
             },
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     76,
@@ -2209,7 +2209,7 @@ design: Design {
                 78,
             ),
             kind: Fuse,
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     11,
@@ -2254,7 +2254,7 @@ design: Design {
                 79,
             ),
             kind: Cut,
-            span: 2714..2766,
+            span: 2880..2932,
             inputs: [
                 ShapeId(
                     6,
@@ -3488,7 +3488,7 @@ design: Design {
                 139,
             ),
             kind: Union,
-            span: 3632..3685,
+            span: 3798..3851,
             inputs: [
                 ShapeId(
                     133,
@@ -3927,7 +3927,7 @@ design: Design {
                 struct_name: "BallJoint",
                 fields: {},
             },
-            span: 3137..3152,
+            span: 3303..3318,
             frame: Some(
                 MateFrame {
                     rot: [
@@ -3971,7 +3971,7 @@ design: Design {
                 struct_name: "BallJoint",
                 fields: {},
             },
-            span: 3137..3152,
+            span: 3303..3318,
             frame: Some(
                 MateFrame {
                     rot: [
@@ -4015,7 +4015,7 @@ design: Design {
                 struct_name: "BallJoint",
                 fields: {},
             },
-            span: 3158..3173,
+            span: 3324..3339,
             frame: Some(
                 MateFrame {
                     rot: [
@@ -4059,7 +4059,7 @@ design: Design {
                 struct_name: "BallJoint",
                 fields: {},
             },
-            span: 3158..3173,
+            span: 3324..3339,
             frame: Some(
                 MateFrame {
                     rot: [
@@ -4103,7 +4103,7 @@ design: Design {
                 struct_name: "BallJoint",
                 fields: {},
             },
-            span: 3179..3194,
+            span: 3345..3360,
             frame: Some(
                 MateFrame {
                     rot: [
@@ -4147,7 +4147,7 @@ design: Design {
                 struct_name: "BallJoint",
                 fields: {},
             },
-            span: 3179..3194,
+            span: 3345..3360,
             frame: Some(
                 MateFrame {
                     rot: [
@@ -4191,7 +4191,7 @@ design: Design {
                 struct_name: "BallJoint",
                 fields: {},
             },
-            span: 3200..3215,
+            span: 3366..3381,
             frame: Some(
                 MateFrame {
                     rot: [
@@ -4235,7 +4235,7 @@ design: Design {
                 struct_name: "BallJoint",
                 fields: {},
             },
-            span: 3200..3215,
+            span: 3366..3381,
             frame: Some(
                 MateFrame {
                     rot: [
@@ -4279,7 +4279,7 @@ design: Design {
                 struct_name: "BallJoint",
                 fields: {},
             },
-            span: 3221..3236,
+            span: 3387..3402,
             frame: Some(
                 MateFrame {
                     rot: [
@@ -4323,7 +4323,7 @@ design: Design {
                 struct_name: "BallJoint",
                 fields: {},
             },
-            span: 3221..3236,
+            span: 3387..3402,
             frame: Some(
                 MateFrame {
                     rot: [
@@ -4367,7 +4367,7 @@ design: Design {
                 struct_name: "BallJoint",
                 fields: {},
             },
-            span: 3242..3257,
+            span: 3408..3423,
             frame: Some(
                 MateFrame {
                     rot: [
@@ -4411,7 +4411,7 @@ design: Design {
                 struct_name: "BallJoint",
                 fields: {},
             },
-            span: 3242..3257,
+            span: 3408..3423,
             frame: Some(
                 MateFrame {
                     rot: [
@@ -4455,7 +4455,7 @@ design: Design {
                 struct_name: "BallJoint",
                 fields: {},
             },
-            span: 3263..3278,
+            span: 3429..3444,
             frame: Some(
                 MateFrame {
                     rot: [
@@ -4499,7 +4499,7 @@ design: Design {
                 struct_name: "BallJoint",
                 fields: {},
             },
-            span: 3263..3278,
+            span: 3429..3444,
             frame: Some(
                 MateFrame {
                     rot: [
@@ -4543,7 +4543,7 @@ design: Design {
                 struct_name: "BallJoint",
                 fields: {},
             },
-            span: 3284..3299,
+            span: 3450..3465,
             frame: Some(
                 MateFrame {
                     rot: [
@@ -4587,7 +4587,7 @@ design: Design {
                 struct_name: "BallJoint",
                 fields: {},
             },
-            span: 3284..3299,
+            span: 3450..3465,
             frame: Some(
                 MateFrame {
                     rot: [
@@ -4729,7 +4729,7 @@ design: Design {
                 struct_name: "Ride",
                 fields: {},
             },
-            span: 3550..3613,
+            span: 3716..3779,
             frame: Some(
                 MateFrame {
                     rot: [
@@ -4769,7 +4769,7 @@ design: Design {
                 struct_name: "Ride",
                 fields: {},
             },
-            span: 3550..3613,
+            span: 3716..3779,
             frame: Some(
                 MateFrame {
                     rot: [
@@ -4809,7 +4809,7 @@ design: Design {
                 struct_name: "Ride",
                 fields: {},
             },
-            span: 3550..3613,
+            span: 3716..3779,
             frame: Some(
                 MateFrame {
                     rot: [
@@ -4849,7 +4849,7 @@ design: Design {
                 struct_name: "Ride",
                 fields: {},
             },
-            span: 3550..3613,
+            span: 3716..3779,
             frame: Some(
                 MateFrame {
                     rot: [
@@ -4889,7 +4889,7 @@ design: Design {
                 struct_name: "Ride",
                 fields: {},
             },
-            span: 3550..3613,
+            span: 3716..3779,
             frame: Some(
                 MateFrame {
                     rot: [
@@ -4929,7 +4929,7 @@ design: Design {
                 struct_name: "Ride",
                 fields: {},
             },
-            span: 3550..3613,
+            span: 3716..3779,
             frame: Some(
                 MateFrame {
                     rot: [
@@ -4969,7 +4969,7 @@ design: Design {
                 struct_name: "Ride",
                 fields: {},
             },
-            span: 3550..3613,
+            span: 3716..3779,
             frame: Some(
                 MateFrame {
                     rot: [
@@ -5009,7 +5009,7 @@ design: Design {
                 struct_name: "Ride",
                 fields: {},
             },
-            span: 3550..3613,
+            span: 3716..3779,
             frame: Some(
                 MateFrame {
                     rot: [
@@ -5049,7 +5049,7 @@ design: Design {
                 struct_name: "Ride",
                 fields: {},
             },
-            span: 3550..3613,
+            span: 3716..3779,
             frame: Some(
                 MateFrame {
                     rot: [
@@ -5092,7 +5092,7 @@ design: Design {
             },
             cd_override: None,
             panel_nut: None,
-            span: 3137..3152,
+            span: 3303..3318,
         },
         Connector {
             kind: Ball {
@@ -5105,7 +5105,7 @@ design: Design {
             },
             cd_override: None,
             panel_nut: None,
-            span: 3158..3173,
+            span: 3324..3339,
         },
         Connector {
             kind: Ball {
@@ -5118,7 +5118,7 @@ design: Design {
             },
             cd_override: None,
             panel_nut: None,
-            span: 3179..3194,
+            span: 3345..3360,
         },
         Connector {
             kind: Ball {
@@ -5131,7 +5131,7 @@ design: Design {
             },
             cd_override: None,
             panel_nut: None,
-            span: 3200..3215,
+            span: 3366..3381,
         },
         Connector {
             kind: Ball {
@@ -5144,7 +5144,7 @@ design: Design {
             },
             cd_override: None,
             panel_nut: None,
-            span: 3221..3236,
+            span: 3387..3402,
         },
         Connector {
             kind: Ball {
@@ -5157,7 +5157,7 @@ design: Design {
             },
             cd_override: None,
             panel_nut: None,
-            span: 3242..3257,
+            span: 3408..3423,
         },
         Connector {
             kind: Ball {
@@ -5170,7 +5170,7 @@ design: Design {
             },
             cd_override: None,
             panel_nut: None,
-            span: 3263..3278,
+            span: 3429..3444,
         },
         Connector {
             kind: Ball {
@@ -5183,7 +5183,7 @@ design: Design {
             },
             cd_override: None,
             panel_nut: None,
-            span: 3284..3299,
+            span: 3450..3465,
         },
         Connector {
             kind: Glued,
@@ -5194,7 +5194,7 @@ design: Design {
             },
             cd_override: None,
             panel_nut: None,
-            span: 3394..3427,
+            span: 3560..3593,
         },
         Connector {
             kind: Ride {
@@ -5208,7 +5208,7 @@ design: Design {
             },
             cd_override: None,
             panel_nut: None,
-            span: 3550..3613,
+            span: 3716..3779,
         },
         Connector {
             kind: Ride {
@@ -5222,7 +5222,7 @@ design: Design {
             },
             cd_override: None,
             panel_nut: None,
-            span: 3550..3613,
+            span: 3716..3779,
         },
         Connector {
             kind: Ride {
@@ -5236,7 +5236,7 @@ design: Design {
             },
             cd_override: None,
             panel_nut: None,
-            span: 3550..3613,
+            span: 3716..3779,
         },
         Connector {
             kind: Ride {
@@ -5250,7 +5250,7 @@ design: Design {
             },
             cd_override: None,
             panel_nut: None,
-            span: 3550..3613,
+            span: 3716..3779,
         },
         Connector {
             kind: Ride {
@@ -5264,7 +5264,7 @@ design: Design {
             },
             cd_override: None,
             panel_nut: None,
-            span: 3550..3613,
+            span: 3716..3779,
         },
         Connector {
             kind: Ride {
@@ -5278,7 +5278,7 @@ design: Design {
             },
             cd_override: None,
             panel_nut: None,
-            span: 3550..3613,
+            span: 3716..3779,
         },
         Connector {
             kind: Ride {
@@ -5292,7 +5292,7 @@ design: Design {
             },
             cd_override: None,
             panel_nut: None,
-            span: 3550..3613,
+            span: 3716..3779,
         },
         Connector {
             kind: Ride {
@@ -5306,7 +5306,7 @@ design: Design {
             },
             cd_override: None,
             panel_nut: None,
-            span: 3550..3613,
+            span: 3716..3779,
         },
     ],
     parts: [
@@ -5320,7 +5320,7 @@ design: Design {
                 ),
             ),
             process: None,
-            span: 3641..3646,
+            span: 3807..3812,
         },
         Part {
             id: PartId(
@@ -5332,7 +5332,7 @@ design: Design {
                 ),
             ),
             process: None,
-            span: 3648..3652,
+            span: 3814..3818,
         },
         Part {
             id: PartId(
@@ -5344,7 +5344,7 @@ design: Design {
                 ),
             ),
             process: None,
-            span: 3654..3656,
+            span: 3820..3822,
         },
         Part {
             id: PartId(
@@ -5356,7 +5356,7 @@ design: Design {
                 ),
             ),
             process: None,
-            span: 3658..3660,
+            span: 3824..3826,
         },
         Part {
             id: PartId(
@@ -5368,7 +5368,7 @@ design: Design {
                 ),
             ),
             process: None,
-            span: 3662..3664,
+            span: 3828..3830,
         },
         Part {
             id: PartId(
@@ -5380,7 +5380,7 @@ design: Design {
                 ),
             ),
             process: None,
-            span: 3666..3668,
+            span: 3832..3834,
         },
         Part {
             id: PartId(
@@ -5392,7 +5392,7 @@ design: Design {
                 ),
             ),
             process: None,
-            span: 3670..3672,
+            span: 3836..3838,
         },
         Part {
             id: PartId(
@@ -5404,7 +5404,7 @@ design: Design {
                 ),
             ),
             process: None,
-            span: 3674..3676,
+            span: 3840..3842,
         },
         Part {
             id: PartId(
@@ -5416,7 +5416,7 @@ design: Design {
                 ),
             ),
             process: None,
-            span: 3678..3680,
+            span: 3844..3846,
         },
         Part {
             id: PartId(
@@ -5428,7 +5428,7 @@ design: Design {
                 ),
             ),
             process: None,
-            span: 3682..3684,
+            span: 3848..3850,
         },
         Part {
             id: PartId(
@@ -5488,7 +5488,7 @@ design: Design {
                 ],
             },
             process: None,
-            span: 3632..3685,
+            span: 3798..3851,
         },
     ],
     requirements: [],
@@ -5645,7 +5645,7 @@ design: Design {
                     "pla",
                 ),
                 material_span: Some(
-                    3708..3711,
+                    3874..3877,
                 ),
             },
         },
@@ -5801,7 +5801,7 @@ design: Design {
             receiver: ShapeId(
                 79,
             ),
-            span: 2714..2766,
+            span: 2880..2932,
         },
     ],
     rides: [
@@ -5858,7 +5858,7 @@ design: Design {
                         0.0,
                     ],
                     travel: (
-                        -4.0,
+                        -6.0,
                         4.0,
                     ),
                     idler: Some(
@@ -5866,11 +5866,13 @@ design: Design {
                             137,
                         ),
                     ),
-                    span: 3478..3544,
+                    span: 3644..3710,
                 },
             ),
+            wheels: [],
+            assembly: LayIn,
             track_interface: 18,
-            span: 3550..3613,
+            span: 3716..3779,
         },
     ],
 }

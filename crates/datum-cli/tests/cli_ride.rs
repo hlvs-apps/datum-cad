@@ -98,6 +98,14 @@ fn the_stand_in_assembles_with_its_links_on_the_track() {
     );
     assert!(stdout.contains("0 colliding"), "{stdout}");
     assert!(stdout.contains("8 passed, 0 failed"), "{stdout}");
+    // Assembled OPEN one snap at a time (each within the 80 N press), laid in, and closed
+    // by one snap at the tensioner's slack end.
+    assert!(
+        stdout.contains("snapped together open one joint at a time (7 snaps, each clear)")
+            && stdout.contains("insertion ≤ 62.815N ≤ 80N")
+            && stdout.contains("slack 12.333 mm ≥ the closing stroke 9.378 mm"),
+        "{stdout}"
+    );
 }
 
 #[test]
@@ -163,4 +171,271 @@ fn plain_simulate_notes_the_unchecked_ride() {
     let (code, stdout, _) = run(&["simulate", p.to_str().unwrap()]);
     assert_eq!(code, Some(0), "{stdout}");
     assert!(stdout.contains("not checked for motion here"), "{stdout}");
+}
+
+/// The stand-in with a SPROCKET as its idler: the right-hand end wraps the chain at the
+/// sprocket's pitch radius (26 mm: six 26 mm pitches round it), and `teeth` radial teeth
+/// `step` apart sit between the cup links' sockets. The wheel turns one tooth angle per
+/// pitch of chain (`wheel(post, centre, axis, pitch_radius)`).
+fn sprocket(teeth: u32, step_deg: u32, pitch_radius: &str) -> String {
+    let mut s = source();
+    for (from, to) in [
+        (
+            "    let l = 29mm;\n".to_string(),
+            "    let l = 26mm;\n".to_string(),
+        ),
+        (
+            "    let r = 25mm;\n".to_string(),
+            "    let r = 26mm;\n".to_string(),
+        ),
+        (
+            "fn idler() -> Solid {\n    let body = cylinder(14mm, 25mm, datum_z());".to_string(),
+            // Teeth from just above the cup bars to 2 mm below the joint centres (the
+            // sprocket stands on the plate, 4.5 mm under the bars).
+            format!(
+                "fn idler(j: Joint) -> Solid {{\n    let hub = cylinder(14mm, j.receiver_bottom + \
+                 6.5mm, datum_z());\n    let tooth = move(box(15mm, 4mm, j.receiver_bottom - \
+                 3.5mm), 7mm, -2mm, 10mm);\n    let body = fuse(hub, ..[rotate(tooth, 0, 0, 1, i \
+                 * {step_deg}deg) for i in 0..{teeth}]);"
+            ),
+        ),
+        // The left-hand guide post thinned to Ø4 mm: the sprocket's teeth (tips at 22 mm)
+        // sweep a full circle 26 mm from it.
+        (
+            "    let post = move(cylinder(14mm, 25mm, datum_z()), -l / 2, 0mm, floor);".to_string(),
+            "    let post = move(cylinder(4mm, 25mm, datum_z()), -l / 2, 0mm, floor);".to_string(),
+        ),
+        (
+            "    let post = idler();".to_string(),
+            "    let post = idler(j);".to_string(),
+        ),
+        (
+            "0mm, slide);".to_string(),
+            format!("0mm, slide, [wheel(post, (l / 2, 0mm, 0mm), (0, 0, 1), {pitch_radius})]);"),
+        ),
+    ] {
+        assert_eq!(s.matches(&from).count(), 1, "{from}");
+        s = s.replace(&from, &to);
+    }
+    s
+}
+
+#[test]
+fn a_sprocket_that_meshes_the_chain_turns_with_it_and_clears() {
+    let f = write("sprocket6", &sprocket(6, 60, "r"));
+    let (code, stdout, stderr) = run(&["check", &f]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    let (code, stdout, stderr) = run(&["simulate", "--motion", &f]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains("wheel post: turns 60.000° per pitch")
+            && stdout.contains("symmetric under that turn: checked over the pattern period"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("0 colliding"), "{stdout}");
+}
+
+#[test]
+fn a_sprocket_with_the_wrong_tooth_count_hits_the_links() {
+    let f = write("sprocket5", &sprocket(5, 72, "r"));
+    let (code, stdout, stderr) = run(&["simulate", "--motion", &f]);
+    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert!(stdout.contains("NOT symmetric"), "{stdout}");
+    assert!(
+        stderr.contains("[E0759]") && stderr.contains("a wheel must MESH the chain"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_sprocket_with_the_wrong_pitch_radius_drifts_into_the_links() {
+    // 25.5 mm: close enough to meet the 26 mm wrap, but it turns 61.3° per pitch instead
+    // of 60°, so its teeth walk into the sockets as the chain runs.
+    let f = write("sprocket_r", &sprocket(6, 60, "25.5mm"));
+    let (code, stdout, stderr) = run(&["simulate", "--motion", &f]);
+    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert!(stdout.contains("turns 61.302° per pitch"), "{stdout}");
+    assert!(stderr.contains("[E0759]"), "{stderr}");
+    // Far off the wrap, the pitch circle does not meet the path at all: E0751 at check.
+    let f = write("sprocket_r22", &sprocket(6, 60, "22mm"));
+    let (code, stdout, stderr) = run(&["check", &f]);
+    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("[E0751]") && stderr.contains("pitch circle"),
+        "{stderr}"
+    );
+}
+
+/// Review W6-1: the idler slides with the tensioner on the part its seat connector joins it
+/// to; an END STOP in its way is hit only at the phases where the tensioner pushes it there
+/// (built at a phase where it is clear, `check` / `assembly` are green).
+#[test]
+fn an_idler_that_slides_into_an_end_stop_is_caught_by_simulate_motion() {
+    let src = source()
+        .replace(
+            "    let body = fuse(plate, post);",
+            "    let stop = move(box(2mm, 6mm, 3mm), l / 2 + 6.8mm, -3mm, floor);\n    \
+             let body = fuse(fuse(plate, post), stop);",
+        )
+        .replace("0mm, slide);", "38.985mm, slide);");
+    let f = write("endstop", &src);
+    let (code, stdout, stderr) = run(&["check", &f]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    let (code, stdout, stderr) = run(&["simulate", "--motion", &f]);
+    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains("designed contact post on track: RUNS INTO it"),
+        "{stdout}"
+    );
+    assert!(
+        stderr.contains("[E0759]") && stderr.contains("runs into"),
+        "{stderr}"
+    );
+}
+
+/// A part pressed into TWO snap joints at once (a plate with two balls dropped onto a base
+/// with two sockets — no ride): their insertion forces add up; at an 80 N hand-press limit
+/// the pair needs ~126 N, so no order (review W6-3, kept outside rides).
+#[test]
+fn a_simultaneous_double_snap_outside_a_ride_still_sums_its_forces() {
+    let src = "fn main() {
+        process fdm;
+        let j = ball_joint(10mm, 15deg, 80deg, snap, pla, 0.5N, 80N);
+        let s1 = move(j.socket, 10mm, 0mm, 4mm + j.receiver_bottom);
+        let s2 = move(j.socket, 40mm, 0mm, 4mm + j.receiver_bottom);
+        let base = fuse(move(box(50mm, 12mm, 4mm), 0mm, -6mm, 0mm), s1, s2);
+        base.material = pla;
+        let b1 = move(j.ball, 10mm, 0mm, 4mm + j.receiver_bottom);
+        let b2 = move(j.ball, 40mm, 0mm, 4mm + j.receiver_bottom);
+        let top = move(box(50mm, 12mm, 3mm), 0mm, -6mm, 4mm + j.receiver_bottom + j.mover_top);
+        let plate = fuse(top, b1, b2);
+        plate.material = pla;
+        joint(s1, b1);
+        joint(s2, b2);
+        emit assembly(base, plate);
+    }";
+    let f = write("press2", src);
+    let (code, stdout, stderr) = run(&["assembly", &f]);
+    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains("NO-ORDER")
+            && stdout.contains("through 2 snap joints at once, over the 80 N limit"),
+        "{stdout}"
+    );
+}
+
+/// The stand-in with a ROOF over its top run (glued to the base): an enclosed stretch of
+/// channel the links cannot be lowered into. `gap` is the roof's clearance over the
+/// ball links' bars; `assembly` the ride's assembly argument (`""` = the default lay-in).
+fn roofed(gap: &str, assembly: &str) -> String {
+    let src = source();
+    let roof = "
+/// A roof over the top run (its own frame: the origin on the plate top under the run's
+/// middle): a 3 mm slab `gap` above the chain's top, held by an outer wall.
+fn roof(top: Length, gap: Length, floor: Length) -> Solid {
+    let h = top + gap - floor;
+    let slab = move(box(16mm, 32mm, 3mm), -8mm, -12mm, h);
+    let wall = move(box(16mm, 4mm, h), -8mm, 16mm, 0mm);
+    let body = fuse(slab, wall);
+    provide(body.seat, Seat { d: 14mm }, box(1mm, 1mm, 1mm));
+    return body;
+}
+
+fn main() {";
+    let out = src
+        .replacen("\nfn main() {", roof, 1)
+        .replace(
+            "    provide(body.idler_seat, Seat { d: 14mm }, move(box(1mm, 1mm, 1mm), l / 2, 0mm, floor));",
+            "    provide(body.idler_seat, Seat { d: 14mm }, move(box(1mm, 1mm, 1mm), l / 2, 0mm, floor));
+    provide(body.roof_seat, Seat { d: 14mm }, move(box(1mm, 1mm, 1mm), 0mm, r, floor));",
+        )
+        .replace(
+            "    let track = base(l, r, -(4mm + j.receiver_bottom) - 4.5mm);",
+            &format!(
+                "    let floor = -(4mm + j.receiver_bottom) - 4.5mm;
+    let track = base(l, r, floor);
+    let cover = roof(j.mover_top + 4mm, {gap}, floor);
+    glue(track.roof_seat, cover.seat);"
+            ),
+        )
+        .replace("assembly(track, post, a0,", "assembly(track, post, cover, a0,")
+        .replace("0mm, slide);", &format!("0mm, slide{assembly});"));
+    assert!(
+        out.contains("cover.seat") && out.contains("roof_seat"),
+        "the stand-in moved"
+    );
+    out
+}
+
+/// B1: a chain in an ENCLOSED channel cannot be laid in from above (E0764, pointing at
+/// threading); `thread_from(entry)` feeds it in where the channel is open and pulls it along
+/// the path with the tensioner at its slack end — certified clear, every joint in range.
+#[test]
+fn an_enclosed_channel_is_threaded_from_its_entry() {
+    let laid = write("roof_laid", &roofed("3mm", ""));
+    let (code, stdout, stderr) = run(&["assembly", &laid]);
+    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("[E0764]")
+            && stderr.contains("cannot be laid into the track")
+            && stderr.contains("thread_from(entry)"),
+        "{stderr}"
+    );
+    let threaded = write("roof_thread", &roofed("3mm", ", thread_from(200mm)"));
+    let (code, stdout, stderr) = run(&["assembly", &threaded]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    for want in [
+        "snapped together open one joint at a time (7 snaps, each clear)",
+        "threaded in at the entry (s = 200 mm; 2 links (the head-most of each kind) clear there)",
+        "pulled along the path head first until the head is back at the entry",
+        "the tensioner held at its slack end (t = -6 mm)",
+        "certified clear of the structure",
+        "with every joint in range, closed by one snap at the tensioner's slack end",
+    ] {
+        assert!(stdout.contains(want), "missing `{want}`:\n{stdout}");
+    }
+}
+
+/// A roof that does not clear the chain: the threaded link runs into it along the path.
+#[test]
+fn a_channel_too_low_to_thread_through_is_e0765() {
+    let f = write("roof_low", &roofed("-0.5mm", ", thread_from(200mm)"));
+    let (code, stdout, stderr) = run(&["assembly", &f]);
+    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("[E0765]")
+            && stderr.contains("threaded along the path from the entry (s = 200 mm")
+            && stderr.contains("runs into cover"),
+        "{stderr}"
+    );
+}
+
+/// An entry under the roof: the links cannot go in there.
+#[test]
+fn a_threading_entry_where_the_channel_is_closed_is_e0764() {
+    let f = write("roof_entry", &roofed("3mm", ", thread_from(93mm)"));
+    let (code, stdout, stderr) = run(&["assembly", &f]);
+    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("[E0764]")
+            && stderr.contains("cannot be put into the track at the entry")
+            && stderr.contains("(s = 93 mm)"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("[E0765]"), "{stderr}");
+}
+
+/// `drop_in(direction)`: every link lowered along one declared direction.
+#[test]
+fn a_declared_drop_in_direction_lowers_every_link_along_it() {
+    let f = write(
+        "drop_in",
+        &source().replace("0mm, slide);", "0mm, slide, drop_in((0, 0, -1)));"),
+    );
+    let (code, stdout, stderr) = run(&["assembly", &f]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains("dropped into the track along the declared direction (8 links clear)"),
+        "{stdout}"
+    );
 }

@@ -24,11 +24,14 @@ link pair) — every existing joint coincides at neutral and is left untouched.
 
 - `examples/stand_in_chain.datum` — the W7 gate candidate: 8 links (4 cup links with a snap
   socket at each end, 4 ball links with a ball at each end; retained snap ball joints Ø10 mm,
-  PLA, pitch 26 mm, tilt ≤ 15°, twist ±80°, hold 0.5 N, pressed together with up to 80 N so the
-  sockets stay compact: 26.5 mm deep, Ø18.1 mm) riding a 215 mm stadium track (straights
+  PLA, pitch 26 mm, tilt ≤ 15°, twist ±80°, hold 0.5 N, ≤ 80 N per snap — 62.8 N; the chain is snapped together open and
+  closed by one snap at the tensioner's slack end, travel −6..4 mm: 12.3 mm of slack ≥ the 9.4 mm
+  closing stroke) riding a 215 mm stadium track (straights
   29 mm, ends R 25 mm), the right-hand end + its idler post sliding ±4 mm as the tensioner.
   Accepted with no diagnostics; the dump pins every link placement (on the path, joint centres
-  coincident), the solved tensioner travel (the idler's placement) and the `RideSpec`.
+  coincident), the solved tensioner travel (the idler's placement) and the `RideSpec` (its
+  `assembly: LayIn` — the default way the open chain gets into the track; every ride snapshot
+  carries that field).
 - `negative/w6__e0750_open_path` — a ride on an open `point_path` (`E0750`).
 - `negative/w6__e0750_two_links` — a ride of two links (`E0750`).
 - `negative/w6__e0752_missing_joint` — one neighbour pair not joined (`E0752`).
@@ -37,6 +40,8 @@ link pair) — every existing joint coincides at neutral and is left untouched.
   (`E0755`, with the best residual and "too LONG").
 - `negative/w6__e0756_twist_out_of_range` — a ±40° twist range on the stand-in's ~63° ends
   (`E0756`).
+- `negative/w6__e0762_no_slack_to_close` — only 4 mm of travel toward the slack end: ~8 mm of
+  slack < the 9.4 mm closing stroke (`E0762`).
 
 ## Outside the snapshot (tests)
 

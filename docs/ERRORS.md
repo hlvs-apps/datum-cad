@@ -1329,13 +1329,18 @@ moments report them:
   its operating range there.
 - **`datum simulate --motion`** (and `build` / `verify` with `--motion`): `E0757`–`E0759` over the
   whole circulation, `W0750` (exit 3) when a bound could not be certified.
+- **`datum assembly`** (and every write): the chain's open assembly — `E0763` a snap onto the
+  open chain blocked, `E0764` a link that cannot get into the track, `E0765` / `E0766` a threaded
+  chain colliding / over-bending along the path.
 
 #### E0750 — bad `ride` / `tensioner` argument (typeck / eval)
 Wrong arity or type, a path that is not a `closed_point_path` (`` a ride's chain is a closed loop,
 so its path must be CLOSED ``), fewer than 3 links, a link given twice or equal to the track, a
 non-finite phase, tensioner point indices that are not distinct non-negative whole numbers or lie
 past the path's last point, a zero direction, `lo > hi`, a tensioner that moves EVERY point, an
-idler that is not a solid.
+idler that is not a solid; for `wheel(part, center, axis, pitch_radius)`: a non-solid part, a
+centre that is not three lengths, a zero axis, a pitch radius that is not a positive length, a
+wheel that is a link or the track, the same part twice.
 ```
 ride(track, point_path(pts, (0, 0, 1)), links, 0mm);   // [E0750] the path must be closed
 ```
@@ -1345,7 +1350,10 @@ ride(track, point_path(pts, (0, 0, 1)), links, 0mm);   // [E0750] the path must 
 A link is not its own member of the emitted assembly (or is part of the track's member), two
 links are the same member, a link rides two tracks, the track solid's frame cannot be carried
 into its member (it is not in the member's construction), or the tensioner's idler is not a
-member / is the track, a link or the ground part.
+member / is the track, a link or the ground part; a WHEEL that is not its own member (or is the
+ground part), a pitch radius below half the chain pitch, or a pitch circle the path does not meet
+(`` the wheel's pitch circle (radius 22 mm about its axis) does not meet the ride's path: the
+nearest path point is 3.837 mm off the circle ``).
 **Fix:** `emit assembly(track, idler, ..links)` with every link its own member; pass the track
 part (or a feature it is built from) as the ride's first argument; the idler is its own part with
 a seat connector.
@@ -1404,15 +1412,88 @@ message names the phase and the best residual.
 #### E0759 — a body collides at some phase (`simulate --motion`)
 A moving body — a link, or a part a link or the idler carries — touches or overlaps the track /
 structure or another (non-neighbouring) link at a SAMPLED phase of the circulation, e.g. a paddle
-that passes a post only when its link reaches it. Message: `` a0 hits track at phase 160.4 mm of
-the circulation (distance 0 mm) ``.
-**Fix:** move the obstacle out of the swept path or reshape the part.
+that passes a post only when its link reaches it, or a WHEEL whose teeth hit the links (a wrong
+tooth count; a pitch radius that turns it at the wrong rate — the message then adds `` a wheel
+must MESH the chain: its pitch radius (…) is the radius the path wraps it at, and its teeth sit
+one tooth angle apart, 2·asin(pitch / 2R) = 60° ``). Message: `` a0 hits track at phase 160.4 mm
+of the circulation (distance 0 mm) ``.
+A DESIGNED CONTACT — the tensioner's idler (or a wheel) against the part its seat connector
+joins it to — is checked by its interference volume instead (they touch by design and slide /
+turn against each other): more than 1 mm³ of overlap at a sample is `E0759` (`` post runs into
+track at phase 12.3 mm … the part slides (tensioner) / turns (wheel) on its seat and meets the
+rest of its support there ``). Those samples are at most 0.05 mm of sliding (0.5 mm of turning)
+apart, like the insertion sweep — a feature thinner than that could slip between them.
+**Fix:** move the obstacle out of the swept path or reshape the part; give a sliding idler room
+for its whole travel.
 
-#### W0750 — a motion bound could not be certified (`simulate --motion`; INDETERMINATE)
+#### E0760 — a connector between parts that move differently along the ride (check)
+Two members joined by a connector (other than the ride's own and the joints between consecutive
+links) MOVE DIFFERENTLY as the chain runs — two links glued together, a paddle glued to two
+links, a link bolted to the track. The connector agrees at the build phase only; everywhere else
+it would stop the chain (review W6-2). Exempt: the SEAT connector of the tensioner's idler and of
+each wheel (their designed sliding / turning contact, checked along the motion — `E0759`).
+Message: `` a0 (moving with link 0) and b1 (moving with link 1) are joined by a adhesive bond
+connector, but they move differently as the chain runs ``.
+**Fix:** join neighbouring links only by their joints; fix a part to ONE link (or to the track).
+
+#### E0762 — not enough slack to close the chain (check)
+A ride's chain is snapped together open and shut by ONE snap (joint 0, between the last link
+and link 0) with the tensioner at the slack end of its travel. There the chain is longer than
+the loop by the SLACK; the closing joint's mover must be lifted out by its insertion stroke (lip
+top + ball / pin radius) — the slack must be at least that. Message: `` … there (t = -4 mm) the
+chain is only 8.33 mm longer than the loop — less than that joint's insertion stroke of 9.378 mm …
+extend the tensioner's travel toward the slack end (to about t = -4.6 mm) ``.
+**Fix:** a longer travel toward the slack end (or a ride without a closing snap problem: a
+smaller ball, a shallower socket).
+
+#### E0763 — a link cannot be snapped onto the open chain (`datum assembly`, before writes)
+In the straight open layout (every joint neutral), the new link's straight approach along its
+joint's axis onto the free end collides with the chain beyond the snap's certified
+interference region.
+**Fix:** give the links room around their joints (the neighbour's bar over the socket), or a
+different joint orientation.
+
+#### E0764 — a link cannot be laid / dropped / put into the track (`datum assembly`, before writes)
+By the ride's assembly argument: a link (with the parts it carries) lowered along its own `up`
+into its final place (the default), or along the declared `drop_in(direction)`, collides with
+the structure (a channel lip, a roof, a post, a wheel) on the way in — the default's message
+points at `thread_from(entry)` for an enclosed channel; or, THREADED (`thread_from(entry [,
+direction])`), the head-most link of a kind put in at the entry station (its rear joint there,
+along the declared direction or its `up`) collides: the channel is not open at the entry.
+**Fix:** open the channel from above / that side, thread an enclosed channel
+(`thread_from(entry)`), or put the entry where the channel is open.
+
+#### E0765 — a threaded link collides along the path (`datum assembly`, before writes)
+`thread_from(entry)`: the open chain is pulled along the path from the entry, head first, until
+the head is back at the entry, the tensioner held at its slack end; a link (the head-most of its
+kind — or every link when a wheel is not symmetric under one tooth) or a part it carries comes
+into contact with the structure (the track, a roof, the idler, a wheel turning with the chain)
+somewhere on the way — certified between samples like the motion check's clearance. Message:
+`` threaded along the path from the entry (s = 200 mm, tensioner at -6 mm), link 7's b7 runs
+into cover (joint 0 at phase 59.921 mm) … ``.
+**Fix:** give the links room in the channel (lower the links, raise the roof), or thread from
+another entry.
+
+#### E0766 — a joint out of its range while threaded (`datum assembly`, before writes)
+The open chain on the path with the tensioner at its slack end bends a joint (every joint but
+the chain's two free ends) past its operating range somewhere along the threading (certified,
+like `E0757`).
+**Fix:** a wider joint range, a shorter pitch, or an easier bend (a larger radius near the
+tensioner).
+
+#### E0761 — more than one ride (check)
+The motion check moves one chain at a time: a second `ride(...)` would see the first chain's
+links as fixed structure (and vice versa), so a design has at most one ride for now.
+**Fix:** one `ride(...)` per design (several chains on one structure are not supported yet).
+
+#### W0750 — a motion bound could not be certified (`simulate --motion` / a chain's assembly; INDETERMINATE)
 Every sample is inside its limits but the certified bound between samples is not (refinement
-capped), the tensioner's certified envelope reaches past its travel between samples, or a
+capped), the tensioner's certified closing-travel envelope reaches past an end of its travel
+between samples (the loop might not close there — the verdict is INDETERMINATE, exit 3; a sample
+past it would have been `E0758`), or a
 clearance could not be measured / certified (no kernel, a pair closer than the motion bounds
-resolve). Exit 3.
+resolve); or, at `datum assembly`, a step of a ride chain's assembly (a snap path, a lay-in /
+entry, a threaded clearance or joint range) could not be shown. Exit 3.
 **Fix:** usually more margin (a wider range, more clearance, more travel); with no kernel, run in
 an OCCT build.
 

@@ -151,6 +151,10 @@ const DEV_SAMPLES: usize = 16;
 /// How far a complete span's end tension may differ from its start (mm).
 const PERIOD_TOL: f64 = 1e-5;
 const UP_BOUND_MAX_DEPTH: u32 = 10;
+/// The absolute slack (mm / spine-parameter units) on a PROVEN-monotone quantity's
+/// endpoint difference: the two samples are closure solutions to within the solver's
+/// tolerances ([`CLOSURE_TOL`], [`PLACE_TOL`]), so their difference is known to about that.
+const MONOTONE_SLACK: f64 = 1e-6;
 /// Bootstrap rounds of the per-interval rate enclosure before the interval is split.
 const ENCLOSE_ROUNDS: usize = 8;
 
@@ -2218,6 +2222,13 @@ pub enum MotionSpan {
         /// The end phase (mm, > the start).
         end: f64,
     },
+    /// The THREADING of an open chain ([`Ride::threading`]): joint 0 from the start phase
+    /// to `end` — the whole motion the caller models, so complete by definition (the only
+    /// span an open chain takes).
+    Thread {
+        /// The end phase (mm, > the start).
+        end: f64,
+    },
 }
 
 /// A motion-check request for [`Ride::simulate`].
@@ -2404,12 +2415,15 @@ pub struct ChainPose {
     pub tension: f64,
     /// The remaining closure residual (mm).
     pub residual: f64,
-    /// The joint centres (joint `k` starts link `k`).
+    /// The joint centres (joint `k` starts link `k`; an OPEN chain being threaded,
+    /// [`Ride::threading`], has one more: the head's front end).
     pub joints: Vec<PlacedJoint>,
-    /// The links (link `k` runs from joint `k` to joint `k + 1`, the last back to joint 0).
+    /// The links (link `k` runs from joint `k` to joint `k + 1`, the last back to joint 0 —
+    /// on an open chain to the extra joint).
     pub links: Vec<LinkPose>,
     /// Joint `j`'s angles: link `j` relative to link `j - 1` (joint 0: link 0 relative to
-    /// the last link).
+    /// the last link — on an open chain that is between its free ends: no joint, never
+    /// checked).
     pub joint_angles: Vec<JointAngles>,
 }
 
@@ -2543,6 +2557,14 @@ impl MotionReport {
             )
             .max()
             .unwrap_or(Verdict::Pass);
+        // The tensioner must close the loop EVERYWHERE: a certified envelope that reaches
+        // past either end of the travel leaves the closure between samples undecided (a
+        // sample outside the travel would have been a closure error).
+        let v = if self.tension.slack_below < 0.0 || self.tension.slack_above < 0.0 {
+            v.max(Verdict::Indeterminate)
+        } else {
+            v
+        };
         if !self.complete && v == Verdict::Pass {
             Verdict::Indeterminate
         } else {
@@ -2623,6 +2645,9 @@ pub struct Ride<'a> {
     aw: Vec<f64>,
     /// Per span: `|d û / du|` bound of the `up` field.
     up_rate: Vec<f64>,
+    /// An OPEN chain at a FIXED tensioner travel ([`Ride::threading`]): `links + 1` joints
+    /// walked forward from joint 0, no closing link, no closure solve.
+    open: bool,
 }
 
 impl<'a> Ride<'a> {
@@ -2641,6 +2666,56 @@ impl<'a> Ride<'a> {
         }
         chain.validate(route.is_closed())?;
         let family = Family::new(route, tensioner)?;
+        Ok(Ride::assemble(route, family, chain, pattern, false))
+    }
+
+    /// The OPEN chain of `chain.links` links being THREADED along the closed `route` with
+    /// the tensioner held at travel `t` (W6b: an enclosed channel's chain is fed in from an
+    /// entry and pulled round before its closing snap). Joint 0 sits at the phase; joints
+    /// `1 … links` follow at chord distance `pitch` along the route tensioned at `t` — the
+    /// same chord walk as the closed chain's, but nothing closes it: no closing link, no
+    /// tensioner solve (the pose's `tension` is `t`). Every certified bound of the closed
+    /// ride holds with the tensioner's rate zero ([`Ride::motion_between`],
+    /// [`Ride::simulate`] over a [`MotionSpan::Thread`]); joint 0 (between the two FREE
+    /// ends) is no joint: its angles are never checked.
+    ///
+    /// Errors: [`RouteError::InvalidChain`] (a closed `chain`, a bad pitch / count, an open
+    /// route), [`RouteError::InvalidTensioner`] (as [`Ride::new`]; `t` not finite or outside
+    /// the travel).
+    pub fn threading(
+        route: &'a Route,
+        tensioner: &Tensioner,
+        t: f64,
+        chain: ChainSpec,
+        pattern: LinkPattern,
+    ) -> Result<Ride<'a>, RouteError> {
+        if chain.closed || !route.is_closed() {
+            return Err(RouteError::InvalidChain {
+                reason: "threading takes an open chain on a closed route".into(),
+            });
+        }
+        chain.validate(true)?;
+        let (lo, hi) = tensioner.travel;
+        if !t.is_finite() || t < lo - 1e-9 || t > hi + 1e-9 {
+            return Err(RouteError::InvalidTensioner {
+                reason: format!("the threading travel {t} is outside the travel {lo} .. {hi}"),
+            });
+        }
+        let held = Tensioner {
+            travel: (t, t),
+            ..tensioner.clone()
+        };
+        let family = Family::new(route, &held)?;
+        Ok(Ride::assemble(route, family, chain, pattern, true))
+    }
+
+    fn assemble(
+        route: &'a Route,
+        family: Family,
+        chain: ChainSpec,
+        pattern: LinkPattern,
+        open: bool,
+    ) -> Ride<'a> {
         let curve = &route.curve;
         let spans = curve.spans();
         let (mut v0, mut vw, mut w0, mut a0, mut aw) = (
@@ -2668,7 +2743,7 @@ impl<'a> Ride<'a> {
             );
         }
         let up_rate = route.up.rate_bounds(spans);
-        Ok(Ride {
+        Ride {
             route,
             family,
             chain,
@@ -2679,7 +2754,18 @@ impl<'a> Ride<'a> {
             a0,
             aw,
             up_rate,
-        })
+            open,
+        }
+    }
+
+    /// Whether this is an open chain being threaded ([`Ride::threading`]).
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// The number of joints: `links` on a closed chain, `links + 1` on an open one.
+    pub fn joint_count(&self) -> usize {
+        self.chain.links + usize::from(self.open)
     }
 
     /// The chain closed and posed at `phase` (base-route arc length of joint 0).
@@ -2695,13 +2781,32 @@ impl<'a> Ride<'a> {
         }
         let route = self.route;
         let n = self.chain.links;
+        let nj = self.joint_count();
         let u0 = route.param_at_arc(phase);
-        let (e, _) = solve_tension(&route.curve, &self.family, &self.chain, u0, phase, hint)?;
+        let e = if self.open {
+            // The open walk at the held travel: `n + 1` joints, nothing to close.
+            closure_eval(
+                &route.curve,
+                &self.family,
+                &self.chain,
+                u0,
+                self.family.travel.0,
+            )?
+        } else {
+            solve_tension(&route.curve, &self.family, &self.chain, u0, phase, hint)?.0
+        };
         let curve = &e.curve;
         let big_u = curve.period();
-        let param = |j: usize| if j == n { e.us[0] + big_u } else { e.us[j] };
-        let q: Vec<V3> = (0..n).map(|j| curve.point(e.us[j])).collect();
-        let point = |j: usize| q[j % n];
+        let open = self.open;
+        let param = |j: usize| {
+            if j == n && !open {
+                e.us[0] + big_u
+            } else {
+                e.us[j]
+            }
+        };
+        let q: Vec<V3> = (0..nj).map(|j| curve.point(e.us[j])).collect();
+        let point = |j: usize| q[j % nj];
         let mut links = Vec::with_capacity(n);
         let mut psi = Vec::with_capacity(n);
         for k in 0..n {
@@ -2743,7 +2848,7 @@ impl<'a> Ride<'a> {
                 }
             })
             .collect();
-        let joints = (0..n)
+        let joints = (0..nj)
             .map(|j| PlacedJoint {
                 param: e.us[j],
                 arc: route.arc_at_param(e.us[j]),
@@ -2759,10 +2864,10 @@ impl<'a> Ride<'a> {
                 links,
                 joint_angles,
             },
-            us: e.us[..n].to_vec(),
+            us: e.us[..nj].to_vec(),
             psi,
-            dp: e.us[..n].iter().map(|&u| curve.d1(u).1).collect(),
-            wv: e.us[..n]
+            dp: e.us[..nj].iter().map(|&u| curve.d1(u).1).collect(),
+            wv: e.us[..nj]
                 .iter()
                 .map(|&u| self.family.w_at(curve, u))
                 .collect(),
@@ -2794,7 +2899,7 @@ impl<'a> Ride<'a> {
     /// Otherwise `R` is enlarged and retried; after [`ENCLOSE_ROUNDS`] the interval is
     /// reported irregular (the sweep splits it).
     fn enclose(&self, a: &Sample, b: &Sample) -> Result<Enclosure, Irregular> {
-        let n = self.chain.links;
+        let n = self.joint_count();
         let h = b.pose.phase - a.pose.phase;
         let u0p = self.route.param_rate_max(a.us[0], b.us[0]);
         let travel = self.family.has_travel();
@@ -2813,7 +2918,8 @@ impl<'a> Ride<'a> {
             0.0
         };
         for _ in 0..ENCLOSE_ROUNDS {
-            let (rates, rate_t) = self.rate_bounds(a, &radius, radius_t, u0p)?;
+            let br = self.rate_bounds(a, &radius, radius_t, u0p)?;
+            let (rates, rate_t) = (&br.rates, br.rate_t);
             let fits = (1..n).all(|j| rates[j] * h <= radius[j]) && rate_t * h <= radius_t;
             if fits {
                 return Ok(Enclosure {
@@ -2821,6 +2927,11 @@ impl<'a> Ride<'a> {
                     dt: rate_t * h,
                     radius,
                     radius_t,
+                    monotone: br.monotone,
+                    monotone_t: br.monotone_t,
+                    sin_rear: br.sin_rear,
+                    sin_front: br.sin_front,
+                    dw: br.dw,
                 });
             }
             for j in 1..n {
@@ -2842,16 +2953,18 @@ impl<'a> Ride<'a> {
         radius: &[f64],
         radius_t: f64,
         u0p: f64,
-    ) -> Result<(Vec<f64>, f64), Irregular> {
+    ) -> Result<BoxRates, Irregular> {
+        // `n` links; `nj` joints (an open chain has one more and no closing link).
         let n = self.chain.links;
+        let nj = self.joint_count();
         let curve = &self.route.curve;
         let reach = a.pose.tension.abs() + radius_t;
-        let mut pos_r = Vec::with_capacity(n);
-        let mut speed = Vec::with_capacity(n);
-        let mut tangent = Vec::with_capacity(n);
-        let mut turn = Vec::with_capacity(n);
-        let mut weight = Vec::with_capacity(n);
-        for (j, &rj) in radius.iter().enumerate().take(n) {
+        let mut pos_r = Vec::with_capacity(nj);
+        let mut speed = Vec::with_capacity(nj);
+        let mut tangent = Vec::with_capacity(nj);
+        let mut turn = Vec::with_capacity(nj);
+        let mut weight = Vec::with_capacity(nj);
+        for (j, &rj) in radius.iter().enumerate().take(nj) {
             let (lo, hi) = (a.us[j] - rj, a.us[j] + rj);
             let v = curve.range_max_by(lo, hi, |i| self.v0[i] + reach * self.vw[i]);
             let w = curve.range_max(&self.w0, lo, hi);
@@ -2871,13 +2984,16 @@ impl<'a> Ride<'a> {
             turn.push((delta / s_a).asin());
             weight.push(Iv::new(a.wv[j] - wd * rj, a.wv[j] + wd * rj));
         }
-        let q = |j: usize| a.pose.joints[j % n].point;
+        let q = |j: usize| a.pose.joints[j % nj].point;
         let half_pi = std::f64::consts::FRAC_PI_2;
         let mut big_a = Iv::point(1.0);
         let mut big_b = Iv::point(0.0);
         let mut per_joint = Vec::with_capacity(n);
+        let mut sin_rear = vec![1.0; n];
+        let mut sin_front = vec![1.0; n];
+        let mut dw = vec![0.0; n];
         for k in 1..=n {
-            let (jp, jk) = (k - 1, k % n);
+            let (jp, jk) = (k - 1, k % nj);
             let m = sub(q(k), q(k - 1));
             let ml = norm(m);
             let r = pos_r[jp] + pos_r[jk];
@@ -2900,6 +3016,14 @@ impl<'a> Ride<'a> {
                 }
                 Ok(Iv::new((th + g).cos(), (th - g).max(0.0).cos()))
             };
+            // The chord–tangent angles' sine bounds (the same enclosure, below 90°).
+            let sine = |j: usize| {
+                let th = dot(c, tangent[j]).clamp(-1.0, 1.0).acos();
+                (th + gc + turn[j]).min(half_pi).sin()
+            };
+            sin_rear[jp] = sine(jp);
+            sin_front[jp] = sine(jk);
+            dw[jp] = weight[jk].sub(weight[jp]).mag();
             let num = speed[jp].mul(cosine(jp)?);
             let den = speed[jk].mul(cosine(jk)?);
             let alpha = num.div(den).ok_or(Irregular {
@@ -2917,7 +3041,7 @@ impl<'a> Ride<'a> {
                 })?;
             big_a = alpha.mul(big_a);
             big_b = alpha.mul(big_b).add(beta);
-            if k < n {
+            if k < nj {
                 per_joint.push((big_a, big_b));
             }
         }
@@ -2930,12 +3054,30 @@ impl<'a> Ride<'a> {
             Iv::point(0.0)
         };
         let inflate = 1.0 + 1e-9;
-        let mut rates = Vec::with_capacity(n);
+        // A rate interval that excludes zero (with a rounding margin) proves the quantity
+        // monotone over the box: `du_0/dφ > 0` always (the phase is joint 0's arc length).
+        let excludes_zero = |iv: Iv| {
+            let tol = 1e-9 * iv.mag() + 1e-15;
+            iv.lo > tol || iv.hi < -tol
+        };
+        let mut rates = Vec::with_capacity(nj);
+        let mut monotone = Vec::with_capacity(nj);
         rates.push(u0p * inflate);
+        monotone.push(true);
         for &(ak, bk) in &per_joint {
-            rates.push(ak.add(bk.mul(t_rate)).mag() * u0p * inflate);
+            let iv = ak.add(bk.mul(t_rate));
+            rates.push(iv.mag() * u0p * inflate);
+            monotone.push(excludes_zero(iv));
         }
-        Ok((rates, t_rate.mag() * u0p * inflate))
+        Ok(BoxRates {
+            rates,
+            rate_t: t_rate.mag() * u0p * inflate,
+            monotone,
+            monotone_t: self.family.has_travel() && excludes_zero(t_rate),
+            sin_rear,
+            sin_front,
+            dw,
+        })
     }
 
     /// The end phase of `span` starting at sample `first`, and whether the span is a
@@ -2944,7 +3086,25 @@ impl<'a> Ride<'a> {
     fn span_end(&self, span: MotionSpan, first: &Sample) -> Result<(f64, bool), RouteError> {
         let n = self.chain.links;
         let start = first.pose.phase;
+        let window = |end: f64| {
+            if !end.is_finite() || end <= start {
+                return Err(RouteError::InvalidMotion {
+                    reason: "a phase window needs end > start".into(),
+                });
+            }
+            Ok(end)
+        };
+        if self.open != matches!(span, MotionSpan::Thread { .. }) {
+            return Err(RouteError::InvalidMotion {
+                reason: if self.open {
+                    "an open chain's motion is its threading window (MotionSpan::Thread)".into()
+                } else {
+                    "a threading window needs an open chain (Ride::threading)".into()
+                },
+            });
+        }
         match span {
+            MotionSpan::Thread { end } => Ok((window(end)?, true)),
             MotionSpan::FullCirculation => Ok((start + self.route.length(), true)),
             MotionSpan::PatternPeriod => {
                 let m = self.pattern.period();
@@ -2963,14 +3123,7 @@ impl<'a> Ride<'a> {
                 };
                 Ok((self.route.arc_at_param(um), true))
             }
-            MotionSpan::Window { end } => {
-                if !end.is_finite() || end <= start {
-                    return Err(RouteError::InvalidMotion {
-                        reason: "a phase window needs end > start".into(),
-                    });
-                }
-                Ok((end, false))
-            }
+            MotionSpan::Window { end } => Ok((window(end)?, false)),
         }
     }
 
@@ -3073,9 +3226,10 @@ impl<'a> Ride<'a> {
                 ));
             }
         }
-        // The pairs that occur, in (prev, next) order.
+        // The pairs that occur, in (prev, next) order (an open chain's joint 0 is none).
+        let first_joint = usize::from(self.open);
         let mut pair_index: BTreeMap<(usize, usize), usize> = BTreeMap::new();
-        for j in 0..n {
+        for j in first_joint..n {
             pair_index.insert(
                 (
                     self.pattern.kind_of((j + n - 1) % n),
@@ -3089,6 +3243,9 @@ impl<'a> Ride<'a> {
         }
         let joint_pair: Vec<usize> = (0..n)
             .map(|j| {
+                if j < first_joint {
+                    return NO_PAIR;
+                }
                 pair_index[&(
                     self.pattern.kind_of((j + n - 1) % n),
                     self.pattern.kind_of(j),
@@ -3131,6 +3288,9 @@ impl<'a> Ride<'a> {
         }
         let joint_range: Vec<Option<usize>> = (0..n)
             .map(|j| {
+                if j < first_joint {
+                    return None;
+                }
                 let key = (
                     self.pattern.kind_of((j + n - 1) % n),
                     self.pattern.kind_of(j),
@@ -3369,6 +3529,9 @@ impl Acc {
             }
         }
         for (j, ja) in s.pose.joint_angles.iter().enumerate() {
+            if joint_pair[j] == NO_PAIR {
+                continue;
+            }
             let pr = &mut self.pairs[joint_pair[j]];
             for (d, slot) in pr.iter_mut().enumerate() {
                 let v = ja.angles[d];
@@ -3588,6 +3751,35 @@ struct Enclosure {
     du: Vec<f64>,
     /// `sup |dt/dφ| · h` — a bound on the tensioner's total variation.
     dt: f64,
+    /// Per joint: whether `u_j` is PROVEN monotone over the box (its rate interval excludes
+    /// 0) — then its total variation is exactly its endpoint difference.
+    monotone: Vec<bool>,
+    /// Whether the tensioner travel is proven monotone over the box.
+    monotone_t: bool,
+    /// Per link `k`: an upper bound of `sin` of the angle between its chord and the track
+    /// tangent at its REAR joint (`k`) over the box.
+    sin_rear: Vec<f64>,
+    /// … and at its FRONT joint (`k + 1`).
+    sin_front: Vec<f64>,
+    /// Per link `k`: a bound on `|W(u_(k+1)) − W(u_k)|` over the box (the tensioner weights).
+    dw: Vec<f64>,
+}
+
+/// What [`Ride::rate_bounds`] proves over one box.
+struct BoxRates {
+    /// `D_j ≥ |du_j/dφ|`.
+    rates: Vec<f64>,
+    /// `D_t ≥ |dt/dφ|`.
+    rate_t: f64,
+    /// Per joint: the rate interval excludes zero (monotone).
+    monotone: Vec<bool>,
+    /// The tensioner's rate interval excludes zero.
+    monotone_t: bool,
+    /// Per link: `sin` bounds of the chord–tangent angles at its rear / front joint.
+    sin_rear: Vec<f64>,
+    sin_front: Vec<f64>,
+    /// Per link: `|W_(k+1) − W_k|` bound.
+    dw: Vec<f64>,
 }
 
 /// The certified bounds of one interval.
@@ -3621,6 +3813,9 @@ struct Irregular {
     reason: &'static str,
 }
 
+/// The `joint_pair` entry of an open chain's joint 0 (between its free ends: no joint).
+const NO_PAIR: usize = usize::MAX;
+
 struct SweepCtx<'r, 'a> {
     ride: &'r Ride<'a>,
     limits: &'r [[(f64, f64); 3]],
@@ -3643,6 +3838,11 @@ impl SweepCtx<'_, '_> {
         let tension = (0.5 * (ta + tb - enc.dt), 0.5 * (ta + tb + enc.dt));
         let mut dof = Vec::with_capacity(n);
         for j in 0..n {
+            if self.ride.open && j == 0 {
+                // Between an open chain's free ends: no joint, nothing bounded or checked.
+                dof.push([(f64::NEG_INFINITY, f64::INFINITY); 3]);
+                continue;
+            }
             let big_omega = omega[(j + n - 1) % n] + omega[j];
             let (ta, tb) = (a.pose.joint_angles[j].angles, b.pose.joint_angles[j].angles);
             let rho = 0.5 * (ta[1].abs() + tb[1].abs() + big_omega);
@@ -3723,6 +3923,9 @@ impl SweepCtx<'_, '_> {
     /// Joint `j`'s range entry (index into the spec's joint ranges), if any.
     fn joint_range(&self, j: usize) -> Option<usize> {
         let n = self.ride.chain.links;
+        if self.ride.open && j == 0 {
+            return None;
+        }
         let p = &self.ride.pattern;
         let key = (p.kind_of((j + n - 1) % n), p.kind_of(j));
         self.spec
@@ -3737,12 +3940,20 @@ impl SweepCtx<'_, '_> {
         let ride = self.ride;
         let curve = &ride.route.curve;
         let n = ride.chain.links;
+        // Joints: `n` (closed; joint `n` is joint 0 a lap on) or `n + 1` (open).
+        let nj = ride.joint_count();
         let p = ride.chain.pitch;
         let big_u = curve.period();
         let enc = ride.enclose(a, b)?;
         let reach = a.pose.tension.abs() + enc.radius_t;
-        let param = |s: &Sample, j: usize| if j == n { s.us[0] + big_u } else { s.us[j] };
-        let rad = |j: usize| enc.radius[j % n];
+        let param = |s: &Sample, j: usize| {
+            if j == n && !ride.open {
+                s.us[0] + big_u
+            } else {
+                s.us[j]
+            }
+        };
+        let rad = |j: usize| enc.radius[j % nj];
         let speed =
             |lo: f64, hi: f64| curve.range_max_by(lo, hi, |i| ride.v0[i] + reach * ride.vw[i]);
         // Sanity: the travel bounds cover the endpoint differences.
@@ -3752,29 +3963,68 @@ impl SweepCtx<'_, '_> {
                 reason: "the tensioner moves farther than its proven rate allows",
             });
         }
-        // Joint path-length bounds τ_j (over the joint's box, any t in the tensioner box).
-        let mut tau = Vec::with_capacity(n);
-        for j in 0..n {
-            let (lo, hi) = (a.us[j] - rad(j), a.us[j] + rad(j));
+        // The total variations: a quantity PROVEN monotone over the box (its rate interval
+        // excludes zero, `BoxRates`) varies by exactly its endpoint difference; otherwise
+        // by at most its rate bound times `h`.
+        // (+ MONOTONE_SLACK: the samples are closure solutions to within the solver's
+        // tolerances, so their endpoint difference is known to about that much.)
+        let tv_t = if enc.monotone_t {
+            ((b.pose.tension - a.pose.tension).abs() + MONOTONE_SLACK).min(enc.dt)
+        } else {
+            enc.dt
+        };
+        let mut du = Vec::with_capacity(nj);
+        for j in 0..nj {
             if (b.us[j] - a.us[j]).abs() > enc.du[j] * (1.0 + 1e-9) + 1e-12 {
                 return Err(Irregular {
                     joint: j,
                     reason: "a joint moves farther than its proven rate allows",
                 });
             }
+            du.push(if enc.monotone[j] {
+                ((b.us[j] - a.us[j]).abs() + MONOTONE_SLACK).min(enc.du[j])
+            } else {
+                enc.du[j]
+            });
+        }
+        // Joint path-length bounds τ_j = τp_j (along the spine) + W·TV(t) (the tensioner
+        // sliding the spine), over the joint's box, any t in the tensioner box. Along the
+        // spine: |∂P_t/∂u| ≤ |P_0'| + |t||W'|, so a monotone joint travels at most the base
+        // arc length between its endpoints (proven arc-length bound) + |t|·|W'|·Δu.
+        let arc_err = 2.0 * ride.route.length_error_bound();
+        let mut tau = Vec::with_capacity(nj);
+        let mut tau_path = Vec::with_capacity(nj);
+        for (j, &duj) in du.iter().enumerate() {
+            let (lo, hi) = (a.us[j] - rad(j), a.us[j] + rad(j));
             let w = curve.range_max(&ride.w0, lo, hi);
-            tau.push(speed(lo, hi) * enc.du[j] + w * enc.dt);
+            let mut tp = speed(lo, hi) * duj;
+            if enc.monotone[j] {
+                let arc0 = (ride.route.arc_at_param(b.us[j]) - ride.route.arc_at_param(a.us[j]))
+                    .abs()
+                    + arc_err;
+                let wd = curve.range_max(&ride.vw, lo, hi);
+                tp = tp.min(arc0 + reach * wd * duj);
+            }
+            tau_path.push(tp);
+            tau.push(tp + w * tv_t);
         }
         // Link frame rotation (path length) bounds ω_k and deviation bounds.
         let mut omega = Vec::with_capacity(n);
         let mut dev = Vec::with_capacity(n);
         for k in 0..n {
-            let k1 = (k + 1) % n;
-            let alpha = (tau[k] + tau[k1]) / p;
+            let k1 = (k + 1) % nj;
+            // The chord x = (q_(k+1) − q_k) / p has constant length, so ẋ = ċ / p with ċ ⟂ x:
+            // only the joints' velocity components PERPENDICULAR to the chord turn it —
+            // |q̇_j^⊥| ≤ |∂P_t/∂u|·|u̇_j|·sin(chord, tangent) along the spine, and the
+            // tensioner slides both joints by (W_(k+1) − W_k)·d·ṫ relative to each other.
+            let alpha = (enc.sin_rear[k] * tau_path[k]
+                + enc.sin_front[k] * tau_path[k1]
+                + enc.dw[k] * tv_t)
+                / p;
             let ma = 0.5 * (param(a, k) + param(a, k + 1));
             let mr = 0.5 * (rad(k) + rad(k + 1));
             let mu = curve.range_max(&ride.up_rate, ma - mr, ma + mr);
-            let beta = mu * 0.5 * (enc.du[k] + enc.du[k1]);
+            let beta = mu * 0.5 * (du[k] + du[k1]);
             let psi_lb = 0.5 * (a.psi[k] + b.psi[k] - alpha - beta);
             if psi_lb.is_nan() || psi_lb < PSI_MIN || !beta.is_finite() {
                 return Err(Irregular {
@@ -3782,15 +4032,14 @@ impl SweepCtx<'_, '_> {
                     reason: "a link's frame comes too close to degenerate between samples",
                 });
             }
-            // |Ω| ≤ √(|ẋ|² + |ż|²) and |ż| ≤ c·|ẋ| + |û'|/sin ψ (c = 1 + cot ψ), so
-            // |Ω| ≤ √(1 + c²)·|ẋ| + |û'|/sin ψ pointwise; integrate.
-            let c = 1.0 + psi_lb.cos() / psi_lb.sin();
-            omega.push((1.0 + c * c).sqrt() * alpha + beta / psi_lb.sin());
+            // The frame (x, y, z) turns at |Ω|² = |ẋ|² + (ż·y)² (|ẋ|² = Ω_y² + Ω_z²), and
+            // ż·y = −(û'·y − cos ψ · ẋ·y) / sin ψ (z = (û − (û·x)x) / sin ψ), so
+            // |Ω| ≤ |ẋ| / sin ψ + |û'| / sin ψ pointwise; integrate.
+            omega.push((alpha + beta) / psi_lb.sin());
             // Deviation: chord points move ≤ max τ, their path points ≤ V·|Δũ| + W·|Δt|.
             let (lo, hi) = (param(a, k) - rad(k), param(a, k + 1) + rad(k + 1));
             let w = curve.range_max(&ride.w0, lo, hi);
-            let g_dev =
-                tau[k].max(tau[k1]) + speed(lo, hi) * enc.du[k].max(enc.du[k1]) + w * enc.dt;
+            let g_dev = tau[k].max(tau[k1]) + speed(lo, hi) * du[k].max(du[k1]) + w * tv_t;
             let (da, db) = (&a.pose.links[k].deviation, &b.pose.links[k].deviation);
             if da.sampled > db.bound + g_dev + 1e-12 || db.sampled > da.bound + g_dev + 1e-12 {
                 return Err(Irregular {
@@ -3800,6 +4049,8 @@ impl SweepCtx<'_, '_> {
             }
             dev.push(0.5 * (da.bound + db.bound + g_dev));
         }
+        let mut enc = enc;
+        enc.dt = tv_t;
         Ok(IntervalMotion {
             enc,
             tau,
@@ -3866,6 +4117,9 @@ impl SweepCtx<'_, '_> {
                     }
                 }
                 for (j, jb) in ib.dof.iter().enumerate() {
+                    if self.joint_pair[j] == NO_PAIR {
+                        continue;
+                    }
                     let pr = &mut acc.pairs[self.joint_pair[j]];
                     for (slot, &(lo, hi)) in pr.iter_mut().zip(jb) {
                         slot.2 = slot.2.max(hi);
@@ -3891,6 +4145,9 @@ impl SweepCtx<'_, '_> {
         let res = self.spec.angle_resolution;
         for (j, jb) in ib.dof.iter().enumerate() {
             let pi = self.joint_pair[j];
+            if pi == NO_PAIR {
+                continue;
+            }
             let pr = &acc.pairs[pi];
             for d in 0..3 {
                 let (lo, hi) = jb[d];
@@ -3940,6 +4197,16 @@ impl SweepCtx<'_, '_> {
                 if ub > slot.sample_bound + dres {
                     return true;
                 }
+            }
+        }
+        // Undecided against the travel's ends: the samples are inside, the bound is not.
+        if self.ride.family.has_travel() {
+            let (tlo, thi) = self.ride.family.travel;
+            let (ta, tb) = (a.pose.tension, b.pose.tension);
+            if (ib.tension.1 > thi && ta.max(tb) <= thi)
+                || (ib.tension.0 < tlo && ta.min(tb) >= tlo)
+            {
+                return true;
             }
         }
         let tres = self.spec.tension_resolution;
@@ -4253,5 +4520,106 @@ mod tests {
         };
         let rep = run(flat);
         assert_eq!(rep.ranges[0].measures[1].1.verdict, Verdict::Fail);
+    }
+
+    /// W6b threading: the open chain is the chord walk on the route tensioned at the held
+    /// travel — `links + 1` joints, every chord the pitch, nothing closed.
+    #[test]
+    fn a_threaded_open_chain_is_walked_on_the_held_route() {
+        let (route, tens, mut chain) = stretchy_ride_parts();
+        chain.closed = false;
+        let ride = Ride::threading(&route, &tens, -5.0, chain, LinkPattern::uniform("l")).unwrap();
+        assert!(ride.is_open() && ride.joint_count() == 13);
+        let s = ride.sample(3.0, None).unwrap();
+        assert_eq!((s.pose.joints.len(), s.pose.links.len()), (13, 12));
+        assert_eq!(s.pose.tension, -5.0);
+        let held = route.tensioned(&tens, -5.0).unwrap();
+        assert!(dist(s.pose.joints[0].point, held.point_at_param(s.us[0])) < 1e-9);
+        for k in 0..12 {
+            let c = dist(s.pose.joints[k].point, s.pose.joints[k + 1].point);
+            assert!((c - 20.0).abs() < 1e-6, "chord {k}: {c}");
+            assert!(dist(s.pose.links[k].origin, s.pose.joints[k].point) < 1e-12);
+        }
+        // The travel must be inside the tensioner's; a closed chain is no thread.
+        assert!(Ride::threading(&route, &tens, -11.0, chain, LinkPattern::uniform("l")).is_err());
+        chain.closed = true;
+        assert!(Ride::threading(&route, &tens, 0.0, chain, LinkPattern::uniform("l")).is_err());
+    }
+
+    /// The threading motion bounds are sound: every joint's travel and every link frame's
+    /// turn over an interval stay inside [`Ride::motion_between`]'s bounds (dense truth).
+    #[test]
+    fn a_threaded_chains_motion_bounds_hold_between_samples() {
+        let (route, tens, mut chain) = stretchy_ride_parts();
+        chain.closed = false;
+        let ride = Ride::threading(&route, &tens, 7.5, chain, LinkPattern::uniform("l")).unwrap();
+        for (pa, mut pb) in [(0.0, 1.5), (20.0, 21.0), (61.0, 63.5)] {
+            let a = ride.sample_at(pa, None).unwrap();
+            // Halve the interval until it encloses (as the sweeps' partitions do).
+            let m = loop {
+                let b = ride.sample_at(pb, None).unwrap();
+                if let Some(m) = ride.motion_between(&a, &b) {
+                    break m;
+                }
+                pb = pa + 0.5 * (pb - pa);
+                assert!(pb - pa > 1e-3, "[{pa}, {pb}] never encloses");
+            };
+            assert_eq!((m.travel.len(), m.turn.len(), m.tension), (13, 12, 0.0));
+            let mut path = [0.0; 13];
+            let mut prev = a.pose().clone();
+            for i in 1..=200 {
+                let s = ride
+                    .sample_at(pa + (pb - pa) * i as f64 / 200.0, None)
+                    .unwrap();
+                let p = s.pose();
+                for (j, pj) in path.iter_mut().enumerate() {
+                    *pj += dist(p.joints[j].point, prev.joints[j].point);
+                }
+                for k in 0..12 {
+                    let (la, lk) = (&a.pose().links[k], &p.links[k]);
+                    let c = (dot(la.x, lk.x) + dot(la.y, lk.y) + dot(la.z, lk.z) - 1.0) / 2.0;
+                    let angle = c.clamp(-1.0, 1.0).acos();
+                    assert!(
+                        angle <= m.turn[k] + 1e-9,
+                        "link {k}: {angle} > {}",
+                        m.turn[k]
+                    );
+                }
+                prev = p.clone();
+            }
+            for (j, pj) in path.iter().enumerate() {
+                assert!(
+                    *pj <= m.travel[j] + 1e-9,
+                    "joint {j}: {pj} > {}",
+                    m.travel[j]
+                );
+            }
+        }
+    }
+
+    /// The threading span: complete by definition, joint 0 (the free ends) never checked,
+    /// the tensioner pinned; the span and the chain kind must agree.
+    #[test]
+    fn a_threading_window_is_complete_and_skips_the_free_ends() {
+        let (route, tens, mut chain) = stretchy_ride_parts();
+        let closed = Ride::new(&route, &tens, chain, LinkPattern::uniform("l")).unwrap();
+        let thread = MotionSpec {
+            span: MotionSpan::Thread { end: 30.0 },
+            ..MotionSpec::full_circulation(0.0)
+        };
+        assert!(closed.simulate(&thread).is_err());
+        chain.closed = false;
+        let open = Ride::threading(&route, &tens, -2.0, chain, LinkPattern::uniform("l")).unwrap();
+        assert!(open.simulate(&MotionSpec::full_circulation(0.0)).is_err());
+        let rep = open.simulate(&thread).unwrap();
+        assert!(rep.complete);
+        assert_eq!((rep.tension.min, rep.tension.max), (-2.0, -2.0));
+        assert_eq!(rep.verdict(), Verdict::Pass);
+        // Every sampled joint extreme is at an inner joint (1 … 11).
+        for p in &rep.pairs {
+            for d in &p.dofs {
+                assert!(d.max.index >= 1 && d.min.index >= 1, "{:?}", d.max);
+            }
+        }
     }
 }

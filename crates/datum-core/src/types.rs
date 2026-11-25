@@ -108,6 +108,13 @@ pub enum Type {
     /// track-path points slide, along which direction, over which travel, and the idler
     /// part it moves. Annotatable as `Tensioner`; consumed by `ride(...)`.
     Tensioner,
+    /// A ride WHEEL (W6b): `wheel(part, center, axis, pitch_radius)` — a sprocket / roller
+    /// the chain turns. Annotatable as `Wheel`; consumed by `ride(...)`.
+    Wheel,
+    /// How a ride's open chain gets into its track (W6b): `drop_in(direction)` or
+    /// `thread_from(entry [, direction])`. Annotatable as `RideAssembly`; consumed by
+    /// `ride(...)` as its last argument.
+    RideAssembly,
     /// A homogeneous list `[T]`. An eval-time-only collection; never reaches IR.
     List(Box<Type>),
     /// A heterogeneous, fixed-arity tuple `(T1, T2, ...)`. Eval-time only;
@@ -178,6 +185,8 @@ impl Type {
             "LoadCase" => Some(Type::LoadCase),
             // A ride tensioner (W6b), annotatable so a helper can build one.
             "Tensioner" => Some(Type::Tensioner),
+            "Wheel" => Some(Type::Wheel),
+            "RideAssembly" => Some(Type::RideAssembly),
             _ => None,
         }
     }
@@ -253,6 +262,8 @@ impl Type {
             Type::ForceLoad => "ForceLoad".to_string(),
             Type::LoadCase => "LoadCase".to_string(),
             Type::Tensioner => "Tensioner".to_string(),
+            Type::Wheel => "Wheel".to_string(),
+            Type::RideAssembly => "RideAssembly".to_string(),
             Type::List(t) => format!("[{}]", t.display()),
             Type::Tuple(ts) => format!(
                 "({})",

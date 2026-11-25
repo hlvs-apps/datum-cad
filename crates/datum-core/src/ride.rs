@@ -93,6 +93,179 @@ pub struct RideSetup {
     /// The tensioner's unit slide direction in the track solid's frame (`[0; 3]` without
     /// a tensioner).
     pub slide: [f64; 3],
+    /// The wheels the chain turns, in `ride(...)` order.
+    pub wheels: Vec<WheelSetup>,
+}
+
+/// A ride's WHEEL, resolved (see [`crate::ir::RideWheel`]).
+///
+/// **The wheel's motion.** It turns by one TOOTH ANGLE `δ = 2·asin(p / 2R)` (the angle one
+/// pitch `p` subtends on its pitch circle of radius `R`) per pitch of chain passing its
+/// REFERENCE STATION `σ` — the point of the path nearest its pitch circle: with the chain's
+/// MATERIAL coordinate `μ(σ)` there (`k·p` at joint `k`, linear in arc length along each
+/// link), `θ(φ) = sign · δ · (μ(σ, φ_build) − μ(σ, φ)) / p`. For joint centres seated on the
+/// pitch circle (the path's wrap IS the pitch circle) this is exactly how a meshing sprocket
+/// turns — chordal action included — and it is a function of the chain's configuration, so
+/// after one link-pattern period the wheel has turned by exactly `m·δ`. `sign` is `+1` when
+/// the chain passes the wheel counter-clockwise about its `+axis`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WheelSetup {
+    /// Index into the ride's `wheels`.
+    pub wheel: usize,
+    /// The member that turns.
+    pub member: usize,
+    /// The axis point (track-solid frame, mm).
+    pub center: [f64; 3],
+    /// The unit axis (track-solid frame).
+    pub axis: [f64; 3],
+    /// The pitch radius (mm).
+    pub radius: f64,
+    /// `+1` / `-1`: the turning sense about `+axis`.
+    pub sign: f64,
+    /// The tooth angle `2·asin(p / 2R)` (rad).
+    pub tooth: f64,
+    /// The reference station: the base-route arc length nearest the pitch circle.
+    pub station: f64,
+}
+
+/// The chain's MATERIAL coordinate at base-route arc length `sigma` with the chain at
+/// `pose`: `k·p` at joint `k`, linear in arc length along each link, in `[0, n·p)`.
+pub fn material_at(pose: &ChainPose, pitch: f64, route_len: f64, sigma: f64) -> f64 {
+    let n = pose.joints.len();
+    if n == 0 || route_len.is_nan() || route_len <= 0.0 {
+        return 0.0;
+    }
+    let s0 = pose.joints[0].arc;
+    let sg = s0 + (sigma - s0).rem_euclid(route_len);
+    let arc = |j: usize| {
+        if j == n {
+            s0 + route_len
+        } else {
+            pose.joints[j].arc
+        }
+    };
+    for k in 0..n {
+        let (a, b) = (arc(k), arc(k + 1));
+        if sg >= a && sg < b {
+            return k as f64 * pitch + pitch * (sg - a) / (b - a).max(1e-12);
+        }
+    }
+    (n as f64 - 1.0) * pitch
+}
+
+/// Resolve the wheels of ride `spec` (E0751 for an unusable one).
+#[allow(clippy::too_many_arguments)]
+fn setup_wheels(
+    design: &Design,
+    graph: &AssemblyGraph,
+    names: &[String],
+    spec: &RideSpec,
+    route: &Route,
+    track_member: usize,
+    links: &[usize],
+    pitch: f64,
+) -> Result<Vec<WheelSetup>, Diagnostic> {
+    let mut out = Vec::new();
+    for (wi, w) in spec.wheels.iter().enumerate() {
+        let m = shape_member(design, graph, w.part).ok_or_else(|| {
+            err(
+                "E0751",
+                "the wheel is not part of the emitted assembly",
+                w.span,
+            )
+        })?;
+        if m == track_member || links.contains(&m) || m == 0 {
+            return Err(err(
+                "E0751",
+                format!(
+                    "a wheel ({}) must be its own part — not the track, a link or the ground \
+                     part (the wheel is what turns)",
+                    name_of(names, m)
+                ),
+                w.span,
+            ));
+        }
+        if out.iter().any(|x: &WheelSetup| x.member == m) {
+            return Err(err(
+                "E0751",
+                "two wheels of this ride are the same part",
+                w.span,
+            ));
+        }
+        let an = (w.axis[0].powi(2) + w.axis[1].powi(2) + w.axis[2].powi(2)).sqrt();
+        let axis = [w.axis[0] / an, w.axis[1] / an, w.axis[2] / an];
+        let r = w.pitch_radius;
+        if pitch >= 2.0 * r {
+            return Err(err(
+                "E0751",
+                format!(
+                    "the wheel's pitch radius {} mm is too small for the chain's {} mm pitch (a \
+                     pitch spans at most a diameter)",
+                    mm(r),
+                    mm(pitch)
+                ),
+                w.span,
+            ));
+        }
+        // The reference station: the path point nearest the pitch circle.
+        let len = route.length();
+        let stations = ((len / 0.25).ceil() as usize).clamp(512, 40_000);
+        let mut best: Option<(f64, f64, f64, f64)> = None; // (score, s, radial err, axial)
+        for i in 0..stations {
+            let sv = len * i as f64 / stations as f64;
+            let p = route.point_at(sv);
+            let d = [p[0] - w.center[0], p[1] - w.center[1], p[2] - w.center[2]];
+            let ax = d[0] * axis[0] + d[1] * axis[1] + d[2] * axis[2];
+            let rad = [
+                d[0] - ax * axis[0],
+                d[1] - ax * axis[1],
+                d[2] - ax * axis[2],
+            ];
+            let rho = (rad[0] * rad[0] + rad[1] * rad[1] + rad[2] * rad[2]).sqrt();
+            let score = (rho - r).abs() + ax.abs();
+            if best.is_none_or(|b| score < b.0) {
+                best = Some((score, sv, rho - r, ax));
+            }
+        }
+        let Some((_, station, rerr, axial)) = best else {
+            continue;
+        };
+        if rerr.abs() > (0.1 * r).max(1.0) || axial.abs() > (0.5 * r).max(2.0) {
+            return Err(err(
+                "E0751",
+                format!(
+                    "the wheel's pitch circle (radius {} mm about its axis) does not meet the \
+                     ride's path: the nearest path point is {} mm off the circle and {} mm off \
+                     its plane — the pitch radius must be the radius the path wraps the wheel \
+                     at",
+                    mm(r),
+                    mm(rerr),
+                    mm(axial)
+                ),
+                w.span,
+            ));
+        }
+        let p = route.point_at(station);
+        let tng = route.tangent_at(station);
+        let d = [p[0] - w.center[0], p[1] - w.center[1], p[2] - w.center[2]];
+        let c = [
+            d[1] * tng[2] - d[2] * tng[1],
+            d[2] * tng[0] - d[0] * tng[2],
+            d[0] * tng[1] - d[1] * tng[0],
+        ];
+        let turn = c[0] * axis[0] + c[1] * axis[1] + c[2] * axis[2];
+        out.push(WheelSetup {
+            wheel: wi,
+            member: m,
+            center: w.center,
+            axis,
+            radius: r,
+            sign: if turn < 0.0 { -1.0 } else { 1.0 },
+            tooth: 2.0 * (pitch / (2.0 * r)).asin(),
+            station,
+        });
+    }
+    Ok(out)
 }
 
 /// The chain placed at one phase.
@@ -558,6 +731,16 @@ fn setup_one(
             )
         }
     };
+    let wheels = setup_wheels(
+        design,
+        graph,
+        names,
+        spec,
+        &route,
+        track_member,
+        &links,
+        pitch0,
+    )?;
     Ok(RideSetup {
         ride: r,
         track_member,
@@ -574,6 +757,7 @@ fn setup_one(
         link_frames,
         joints,
         slide,
+        wheels,
     })
 }
 
@@ -647,6 +831,65 @@ pub fn joint_measures_at(
         .collect()
 }
 
+/// The closing snap of a ride's chain (see [`crate::ride_assembly`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClosingCheck {
+    /// The SLACK (mm): how much longer the chain is than the loop at the slack end.
+    pub slack: f64,
+    /// The tensioner travel of the slack end (mm).
+    pub slack_t: f64,
+    /// The closing joint's insertion stroke (mm): lip top + ball / pin radius.
+    pub stroke: f64,
+    /// A tensioner travel that would give the stroke (linear estimate), when one exists.
+    pub travel_needed: Option<f64>,
+}
+
+/// The closing check of `s` at its build phase (the tensioner closes the loop at
+/// `t_build` there): the chain's slack at the end of the travel where the loop is shortest,
+/// against the closing joint's (joint 0's) insertion stroke. `None` without a snap /
+/// keyed closing joint spec (nothing to check).
+pub fn closing_check(
+    design: &Design,
+    s: &RideSetup,
+    spec: &RideSpec,
+    t_build: f64,
+) -> Option<ClosingCheck> {
+    let joint = design.joints.get(s.joints.first()?.joint)?;
+    let stroke = joint.dims.lip_top + joint.dims.d / 2.0;
+    let residual = |t: f64| -> Option<f64> {
+        let tr = s.route.tensioned(&s.tensioner, t).ok()?;
+        let phase = tr.arc_at_param(s.route.param_at_arc(spec.phase));
+        tr.place_chain(&s.chain, phase)
+            .ok()?
+            .closure
+            .map(|c| c.residual)
+    };
+    let ends: Vec<f64> = match &spec.tensioner {
+        Some(t) => vec![t.travel.0, t.travel.1],
+        None => vec![t_build],
+    };
+    let mut best: Option<(f64, f64)> = None;
+    for t in ends {
+        if let Some(r) = residual(t) {
+            if best.is_none_or(|b| r > b.0) {
+                best = Some((r, t));
+            }
+        }
+    }
+    let (slack, slack_t) = best.unwrap_or((0.0, t_build));
+    let travel_needed = if slack > 0.0 && (slack_t - t_build).abs() > 1e-9 {
+        Some(t_build + (slack_t - t_build) * stroke / slack)
+    } else {
+        None
+    };
+    Some(ClosingCheck {
+        slack,
+        slack_t,
+        stroke,
+        travel_needed,
+    })
+}
+
 /// A short rendering of a measure's limit: `≤ 25°` / `-30°..90°`.
 pub fn limit_text(limit: (f64, f64)) -> String {
     if limit.0 == f64::NEG_INFINITY {
@@ -670,6 +913,24 @@ pub fn ride_diagnostics(design: &Design, graph: &AssemblyGraph) -> Vec<Diagnosti
         return out;
     }
     let names = crate::assembly::member_display_names(design, graph);
+    // One ride per assembly for now: a second chain's links would count as fixed
+    // structure in the first one's motion check (and vice versa) — never silently.
+    if design.rides.len() > 1 {
+        for spec in &design.rides[1..] {
+            out.push(err(
+                "E0761",
+                format!(
+                    "this design has {} rides; the motion check moves one chain at a time, so a \
+                     second chain's links would be treated as fixed structure — one `ride(...)` \
+                     per design is supported (several chains on one structure are not yet)",
+                    design.rides.len()
+                ),
+                spec.span,
+            ));
+        }
+        return out;
+    }
+    let walk = crate::assembly::solve_walk(design, graph).1;
     for (r, s) in setups(design, graph).into_iter().enumerate() {
         let spec = &design.rides[r];
         let s = match s {
@@ -679,6 +940,7 @@ pub fn ride_diagnostics(design: &Design, graph: &AssemblyGraph) -> Vec<Diagnosti
                 continue;
             }
         };
+        out.extend(cross_carrier_connectors(design, graph, &names, &walk, &s));
         let tspan = spec.tensioner.as_ref().map(|t| t.span).unwrap_or(spec.span);
         let placed = match s.place_at(spec.phase) {
             Ok(p) => p,
@@ -687,6 +949,33 @@ pub fn ride_diagnostics(design: &Design, graph: &AssemblyGraph) -> Vec<Diagnosti
                 continue;
             }
         };
+        // The closing snap: the slack at the tensioner's slack end vs the closing joint's
+        // insertion stroke (the chain is assembled open and closed by ONE snap there).
+        if let Some(c) = closing_check(design, &s, spec, placed.pose.tension) {
+            if c.slack.is_nan() || c.slack < c.stroke {
+                out.push(err(
+                    "E0762",
+                    format!(
+                        "the chain cannot be closed: it is assembled open, laid into the track \
+                         and shut by ONE snap (joint 0, {} / {}) with the tensioner at its slack \
+                         end, but there (t = {} mm) the chain is only {} mm longer than the \
+                         loop — less than that joint's insertion stroke of {} mm (lip top + ball \
+                         radius), so its ball cannot be lifted out to snap it shut — extend the \
+                         tensioner's travel toward the slack end{}",
+                        name_of(&names, s.links[s.links.len() - 1]),
+                        name_of(&names, s.links[0]),
+                        mm(c.slack_t),
+                        mm(c.slack.max(0.0)),
+                        mm(c.stroke),
+                        match c.travel_needed {
+                            Some(t) => format!(" (to about t = {} mm)", mm(t)),
+                            None => String::new(),
+                        }
+                    ),
+                    tspan,
+                ));
+            }
+        }
         let n = s.links.len();
         for j in 0..n {
             for (meas, v, (lo, hi)) in joint_measures_at(design, &s, &placed.pose, j) {
@@ -717,6 +1006,64 @@ pub fn ride_diagnostics(design: &Design, graph: &AssemblyGraph) -> Vec<Diagnosti
                 }
             }
         }
+    }
+    out
+}
+
+/// `E0760`: a connector between two members that MOVE DIFFERENTLY along the ride (two
+/// links, a link and the track, a part carried by one link and joined to another) — a
+/// rigid connector there would stop the chain, so its build-phase agreement proves nothing.
+/// Exempt: the ride's own connectors, the joints between consecutive links (articulated by
+/// design, checked against their ranges), and the SEAT connectors of the tensioner's idler
+/// and of the wheels (their designed sliding / turning contact — checked for interference
+/// along the motion by `simulate --motion`).
+fn cross_carrier_connectors(
+    design: &Design,
+    graph: &AssemblyGraph,
+    names: &[String],
+    parent: &[Option<usize>],
+    s: &RideSetup,
+) -> Vec<Diagnostic> {
+    use crate::ride_motion::Carrier;
+    let carriers = crate::ride_motion::carriers(graph, parent, s);
+    let joints: Vec<usize> = s.joints.iter().map(|j| j.connector).collect();
+    let seat = |m: usize| Some(m) == s.idler_member || s.wheels.iter().any(|w| w.member == m);
+    let what = |c: Carrier| match c {
+        Carrier::Static => "fixed with the track".to_string(),
+        Carrier::Link(k) => format!("moving with link {k}"),
+        Carrier::Idler => "sliding with the tensioner's idler".to_string(),
+        Carrier::Wheel(w) => format!("turning with wheel #{w}"),
+    };
+    let mut out = Vec::new();
+    for e in &graph.edges {
+        let Some(c) = design.connectors.get(e.connector) else {
+            continue;
+        };
+        if c.kind.ride().is_some() || joints.contains(&e.connector) {
+            continue;
+        }
+        let (ca, cb) = (
+            carriers.get(e.a).copied().unwrap_or(Carrier::Static),
+            carriers.get(e.b).copied().unwrap_or(Carrier::Static),
+        );
+        if ca == cb || seat(e.a) || seat(e.b) {
+            continue;
+        }
+        out.push(err(
+            "E0760",
+            format!(
+                "{} ({}) and {} ({}) are joined by a {} connector, but they move differently as \
+                 the chain runs: the connector only agrees at the build phase and would stop the \
+                 chain everywhere else — join neighbouring links only by their joints, and fix a \
+                 part (a paddle) to ONE link or to the track",
+                name_of(names, e.a),
+                what(ca),
+                name_of(names, e.b),
+                what(cb),
+                c.kind.name()
+            ),
+            c.span,
+        ));
     }
     out
 }
@@ -831,9 +1178,21 @@ pub fn build_phase_summary(design: &Design, graph: &AssemblyGraph) -> Vec<String
                 )
             })
             .collect();
+        let closing = closing_check(design, &s, spec, t)
+            .map(|c| {
+                format!(
+                    "; assembled open and closed by one snap at the slack end (t = {} mm: slack {} \
+                     mm {} the closing stroke {} mm)",
+                    mm(c.slack_t),
+                    mm(c.slack),
+                    if c.slack >= c.stroke { "≥" } else { "<" },
+                    mm(c.stroke)
+                )
+            })
+            .unwrap_or_default();
         out.push(format!(
             "RIDE #{r}: {} links, pitch {} mm, closed at the build phase {} mm with {}, residual \
-             {} mm; worst joint {} — the full circulation is `datum simulate --motion`",
+             {} mm; worst joint {}{closing} — the full circulation is `datum simulate --motion`",
             s.links.len(),
             mm(s.chain.pitch),
             mm(spec.phase),
