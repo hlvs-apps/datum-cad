@@ -243,8 +243,25 @@ pub fn discharge_with(
         std::collections::BTreeMap::new();
     let fem_names = crate::fem_run::fem_run_names(design, &[]);
     let resolver = design.manufacturing_resolver();
+    let mut volumes = VolumeMemo::new();
     let mut results = Vec::with_capacity(design.obligations.len());
     for obligation in &design.obligations {
+        // B14: a physical property is measured part by part, not on the placements.
+        let physical = obligation
+            .predicate
+            .as_ref()
+            .filter(|p| p.metric.is_physical());
+        if let Some(pred) = physical {
+            results.push(discharge_physical(
+                design,
+                obligation,
+                pred,
+                &resolver,
+                backend,
+                &mut volumes,
+            ));
+            continue;
+        }
         let fem_case = obligation
             .predicate
             .as_ref()
@@ -449,6 +466,9 @@ pub fn fem_op_is_sound(metric: Metric, op: CompareOp) -> bool {
         Metric::SafetyFactor(_) => matches!(op, CompareOp::Ge | CompareOp::Gt),
         Metric::MaxDeflection(_) => matches!(op, CompareOp::Le | CompareOp::Lt),
         Metric::Clearance | Metric::Interference => true,
+        // (Physical properties are judged per part at discharge: a sparse-infill FDM
+        // part's solid mass is only an upper bound — see `discharge_physical`.)
+        Metric::Volume | Metric::Mass | Metric::Weight => true,
     }
 }
 
@@ -760,8 +780,228 @@ fn measure(
         Metric::SafetyFactor(_) | Metric::MaxDeflection(_) => {
             return Err("a FEM metric is measured by its load case, not here".to_string())
         }
+        // Physical properties never reach here: `discharge_with` measures each leaf
+        // member on its own (`discharge_physical`). Defensive, never a number.
+        Metric::Volume | Metric::Mass | Metric::Weight => {
+            return Err("a physical property is measured per part, not here".to_string())
+        }
     };
     result.map_err(|e| e.message)
+}
+
+/// The RELATIVE determinism band of a physical-property measurement (B14): the exact
+/// kernel volume is reproducible to far better than one part in a million, and a mass
+/// in tonnes is far below the absolute [`NEAR_BOUNDARY_EPSILON`].
+pub const PHYSICAL_RELATIVE_EPSILON: f64 = 1e-6;
+
+/// The kernel volumes already measured in one discharge, by CANONICAL shape
+/// ([`crate::joint::Canon`]): structurally identical parts (80 identical chain links)
+/// are lowered and measured once. Deterministic (a `BTreeMap`).
+struct VolumeMemo {
+    canon: Option<crate::joint::Canon>,
+    by_canon: std::collections::BTreeMap<usize, Result<f64, String>>,
+}
+
+impl VolumeMemo {
+    fn new() -> Self {
+        VolumeMemo {
+            canon: None,
+            by_canon: std::collections::BTreeMap::new(),
+        }
+    }
+
+    /// The exact kernel volume (mm³) of `shape`, lowered on its own (a volume does not
+    /// depend on the placement).
+    fn volume(
+        &mut self,
+        design: &Design,
+        backend: &mut impl GeometryBackend,
+        shape: crate::ir::ShapeId,
+    ) -> Result<f64, String> {
+        let canon = self
+            .canon
+            .get_or_insert_with(|| crate::joint::Canon::new(design));
+        let key = canon.id(shape);
+        if let Some(hit) = key.and_then(|k| self.by_canon.get(&k)) {
+            return hit.clone();
+        }
+        let measured = match crate::geom::lower_shape_to(design, backend, shape) {
+            Ok((h, _)) => backend.volume(h).map_err(|e| e.message),
+            Err(diags) => Err(diags
+                .first()
+                .map(|d| d.message.clone())
+                .unwrap_or_else(|| "the part could not be built".to_string())),
+        };
+        let measured = match measured {
+            Ok(v) if v.is_finite() && v >= 0.0 => Ok(v),
+            Ok(v) => Err(format!("the kernel reported a volume of {v}")),
+            Err(e) => Err(e),
+        };
+        if let Some(k) = key {
+            self.by_canon.insert(k, measured.clone());
+        }
+        measured
+    }
+}
+
+/// Discharge a `volume` / `mass` / `weight` obligation (B14): every leaf member of the
+/// part (an assembly sums its members; a plain part is its own only member) is lowered
+/// on its own and measured with the kernel's exact volume; a mass multiplies each by its
+/// RESOLVED material's density, a weight by standard gravity too. A measurement the
+/// backend cannot make (the no-kernel stub) is INDETERMINATE, never a number.
+///
+/// The mass is the SOLID mass (density × volume): an UPPER bound for an FDM part printed
+/// with sparse infill, so on such a part only `<=` / `<` can be proven — a `>=`, `>` or
+/// `==` claim is INDETERMINATE (named), never a pass on an overstated value.
+fn discharge_physical(
+    design: &Design,
+    obligation: &Obligation,
+    pred: &ObligationPredicate,
+    resolver: &crate::ir::ManufacturingResolver<'_>,
+    backend: &mut impl GeometryBackend,
+    memo: &mut VolumeMemo,
+) -> ObligationResult {
+    let indeterminate = |detail: String| ObligationResult {
+        status: Status::Indeterminate,
+        description: obligation.description.clone(),
+        target: obligation.target.clone(),
+        measured: None,
+        threshold: Some(pred.threshold.value),
+        metric: Some(pred.metric),
+        detail,
+        span: pred.span,
+        code: None,
+    };
+    let mut volume = 0.0;
+    let mut mass = 0.0;
+    let mut sparse: Option<f64> = None;
+    for leaf in crate::assembly::leaf_members(design, pred.a) {
+        let v = match memo.volume(design, backend, leaf) {
+            Ok(v) => v,
+            Err(message) => {
+                return indeterminate(format!(
+                    "could not measure the {} (the part's volume): {message}; left \
+                     indeterminate, not silently passed",
+                    pred.metric.name()
+                ))
+            }
+        };
+        volume += v;
+        if pred.metric != Metric::Volume {
+            let pm = resolver.part(leaf);
+            let Some(material) = pm.material else {
+                // `check` rejects this (E0709); defensive, never an assumed density.
+                return indeterminate(format!(
+                    "a measured part has no material, and a {} is never computed from an \
+                     assumed one (E0709)",
+                    pred.metric.name()
+                ));
+            };
+            mass += material.density().value * v;
+            if let Some(fdm) = pm.fdm {
+                let infill = fdm.infill.value;
+                if infill < 1.0 {
+                    sparse = Some(sparse.map_or(infill, |s: f64| s.min(infill)));
+                }
+            }
+        }
+    }
+    let measured = match pred.metric {
+        Metric::Volume => volume,
+        Metric::Mass => mass,
+        _ => mass * crate::units::STANDARD_GRAVITY,
+    };
+    if let Some(infill) = sparse {
+        if !matches!(pred.op, CompareOp::Le | CompareOp::Lt) {
+            return ObligationResult {
+                measured: Some(measured),
+                ..indeterminate(format!(
+                    "the {} is of the SOLID part ({}{}); printed with {} % infill it is lower, \
+                     so only an upper bound (`<=` / `<`) can be proven — `{}` is left \
+                     indeterminate",
+                    pred.metric.name(),
+                    physical_display(pred.metric, measured),
+                    physical_unit(pred.metric),
+                    trim(infill * 100.0),
+                    pred.op.symbol()
+                ))
+            };
+        }
+    }
+    let status = evaluate_physical(measured, pred);
+    let m = physical_display(pred.metric, measured);
+    let t = physical_display(pred.metric, pred.threshold.value);
+    let unit = physical_unit(pred.metric);
+    let metric = pred.metric.name();
+    let op = pred.op.symbol();
+    let solid = if sparse.is_some() {
+        " (solid part: an upper bound of the printed one)"
+    } else {
+        ""
+    };
+    let detail = match status {
+        Status::Pass => {
+            format!("measured {metric} {m}{unit}{solid} satisfies required {op} {t}{unit}")
+        }
+        Status::Fail => {
+            format!("measured {metric} {m}{unit}{solid} violates required {op} {t}{unit}")
+        }
+        Status::Indeterminate => format!(
+            "measured {metric} {m}{unit} is within the determinism band of the required {op} \
+             {t}{unit} threshold; cannot confidently decide (indeterminate)"
+        ),
+    };
+    ObligationResult {
+        status,
+        description: obligation.description.clone(),
+        target: obligation.target.clone(),
+        measured: Some(measured),
+        threshold: Some(pred.threshold.value),
+        metric: Some(pred.metric),
+        detail,
+        span: pred.span,
+        code: None,
+    }
+}
+
+/// [`evaluate_predicate`] with the RELATIVE band of a physical property
+/// ([`PHYSICAL_RELATIVE_EPSILON`]).
+fn evaluate_physical(measured: f64, pred: &ObligationPredicate) -> Status {
+    let threshold = pred.threshold.value;
+    if !measured.is_finite() || !threshold.is_finite() {
+        return Status::Indeterminate;
+    }
+    let band = PHYSICAL_RELATIVE_EPSILON * measured.abs().max(threshold.abs());
+    let near = (measured - threshold).abs() <= band;
+    if pred.op == CompareOp::Eq {
+        return if near { Status::Pass } else { Status::Fail };
+    }
+    if near {
+        return Status::Indeterminate;
+    }
+    if predicate_holds(measured, threshold, pred.op) {
+        Status::Pass
+    } else {
+        Status::Fail
+    }
+}
+
+/// A physical-property value in its REPORT unit: a mass in grams (the canonical tonne
+/// reads badly), a volume in mm³, a weight in N — 6 significant figures (display only).
+fn physical_display(metric: Metric, v: f64) -> String {
+    match metric {
+        Metric::Mass => trim(v * 1e6),
+        _ => trim(v),
+    }
+}
+
+/// The report unit of [`physical_display`].
+fn physical_unit(metric: Metric) -> &'static str {
+    match metric {
+        Metric::Mass => "g",
+        Metric::Weight => "N",
+        _ => "mm³",
+    }
 }
 
 /// Decide a [`Status`] for a measured value against a structured predicate,
@@ -953,6 +1193,9 @@ mod tests {
         inner: StubBackend,
         distance: Option<f64>,
         common_volume: Option<f64>,
+        /// A scripted `volume` (B14) and how often it was asked.
+        volume: Option<f64>,
+        volume_calls: usize,
     }
 
     impl FakeBackend {
@@ -961,6 +1204,8 @@ mod tests {
                 inner: StubBackend::new(),
                 distance: Some(distance),
                 common_volume: None,
+                volume: None,
+                volume_calls: 0,
             }
         }
         fn with_common_volume(volume: f64) -> Self {
@@ -968,6 +1213,17 @@ mod tests {
                 inner: StubBackend::new(),
                 distance: None,
                 common_volume: Some(volume),
+                volume: None,
+                volume_calls: 0,
+            }
+        }
+        fn with_volume(volume: f64) -> Self {
+            FakeBackend {
+                inner: StubBackend::new(),
+                distance: None,
+                common_volume: None,
+                volume: Some(volume),
+                volume_calls: 0,
             }
         }
     }
@@ -1003,7 +1259,11 @@ mod tests {
                 .ok_or_else(|| GeometryError::new("fake backend: no scripted common_volume"))
         }
         fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
-            self.inner.volume(h)
+            self.volume_calls += 1;
+            match self.volume {
+                Some(v) => Ok(v),
+                None => self.inner.volume(h),
+            }
         }
         fn bounding_extent(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<f64> {
             self.inner.bounding_extent(h, dx, dy, dz)
@@ -1285,5 +1545,97 @@ mod tests {
         assert_eq!(evaluate_predicate(0.2 + 1.0, &pred), Status::Pass);
         // Comfortably below: fail.
         assert_eq!(evaluate_predicate(0.2 - 1.0, &pred), Status::Fail);
+    }
+
+    /// A 10 mm PLA cube `b` (solid infill) and a second identical PLA cube `c` in an
+    /// assembly `pair`, plus `obligations`.
+    fn mass_program(infill: &str, obligations: &str) -> String {
+        format!(
+            "fn main() {{
+                process fdm {{ infill: {infill} }};
+                let b = box(10mm, 10mm, 10mm);
+                b.material = pla;
+                let c = box(10mm, 10mm, 10mm);
+                c.material = pla;
+                let pair = assembly(b, c);
+                let hold = 1N;
+                {obligations}
+                emit b;
+            }}"
+        )
+    }
+
+    #[test]
+    fn physical_properties_are_indeterminate_without_the_kernel() {
+        // B14: the stub backend measures nothing — never a number, never a pass.
+        let d = design_of(&mass_program(
+            "1.0",
+            "obligation(volume(b) <= 2000 * 1mm * 1mm * 1mm, fdm);
+             obligation(mass(b) <= hold / standard_gravity(), fdm);
+             obligation(2 * weight(pair) <= hold, fdm);",
+        ));
+        let report = discharge(&d, &mut StubBackend::new());
+        assert_eq!(report.results.len(), 3);
+        for r in &report.results {
+            assert_eq!(r.status, Status::Indeterminate, "{r:?}");
+            assert!(r.measured.is_none());
+            assert!(r.detail.contains("could not measure"), "{}", r.detail);
+        }
+    }
+
+    #[test]
+    fn volume_mass_and_weight_come_from_the_kernel_volume_and_the_material() {
+        // A scripted kernel volume of 1000 mm³ per part; PLA is 1.24 g/cm³.
+        let d = design_of(&mass_program(
+            "1.0",
+            "obligation(volume(b) <= 1000.5 * 1mm * 1mm * 1mm, fdm);
+             obligation(mass(b) <= hold / standard_gravity(), fdm);
+             obligation(2 * weight(pair) <= hold, fdm);
+             obligation(weight(pair) >= 1N, fdm);",
+        ));
+        let mut b = FakeBackend::with_volume(1000.0);
+        let report = discharge(&d, &mut b);
+        let r = &report.results;
+        assert_eq!(r[0].status, Status::Pass, "{:?}", r[0]);
+        assert_eq!(r[0].measured, Some(1000.0));
+        // 1000 mm³ × 1.24e-9 t/mm³ = 1.24e-6 t = 1.24 g.
+        let m = r[1].measured.unwrap();
+        assert!((m - 1.24e-6).abs() < 1e-18, "{m}");
+        assert!(r[1].detail.contains("1.24g"), "{}", r[1].detail);
+        // The pair: 2.48 g × g₀ = 0.024320 N; `2 * weight <= 1N` is `weight <= 0.5N`.
+        let w = r[2].measured.unwrap();
+        assert!((w - 2.48e-6 * crate::units::STANDARD_GRAVITY).abs() < 1e-12, "{w}");
+        assert_eq!(r[2].threshold, Some(0.5));
+        assert_eq!(r[2].status, Status::Pass);
+        assert_eq!(r[3].status, Status::Fail);
+        assert!(r[3].detail.contains("violates required >= 1N"), "{}", r[3].detail);
+        // The two cubes are the same construction: measured ONCE for the whole run.
+        assert_eq!(b.volume_calls, 1);
+    }
+
+    #[test]
+    fn a_sparse_infill_solid_mass_proves_only_an_upper_bound() {
+        let d = design_of(&mass_program(
+            "0.2",
+            "obligation(mass(b) <= hold / standard_gravity(), fdm);
+             obligation(weight(b) >= 0.001N, fdm);",
+        ));
+        let report = discharge(&d, &mut FakeBackend::with_volume(1000.0));
+        let r = &report.results;
+        assert_eq!(r[0].status, Status::Pass);
+        assert!(r[0].detail.contains("upper bound of the printed one"), "{}", r[0].detail);
+        assert_eq!(r[1].status, Status::Indeterminate);
+        assert!(r[1].detail.contains("20 % infill"), "{}", r[1].detail);
+    }
+
+    #[test]
+    fn a_physical_measurement_on_its_threshold_is_indeterminate() {
+        // Within one part in a million of the threshold: the relative band.
+        let d = design_of(&mass_program(
+            "1.0",
+            "obligation(volume(b) <= 1000 * 1mm * 1mm * 1mm, fdm);",
+        ));
+        let report = discharge(&d, &mut FakeBackend::with_volume(1000.0004));
+        assert_eq!(report.results[0].status, Status::Indeterminate);
     }
 }

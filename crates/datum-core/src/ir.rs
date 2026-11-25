@@ -1861,6 +1861,17 @@ pub enum Metric {
     /// of `part` under the load case. A single-part predicate like
     /// [`Metric::SafetyFactor`].
     MaxDeflection(FemCaseId),
+    /// `volume(part)` (B14) — the exact kernel volume (mm³) of the part, or the SUM over
+    /// an assembly's leaf members ([`crate::geom::GeometryBackend::volume`], each member
+    /// lowered on its own). A single-part predicate: `a` and `b` are both the part.
+    Volume,
+    /// `mass(part)` (B14) — Σ density × volume (t) over the part's leaf members, each with
+    /// its RESOLVED material (none is `E0709`). The SOLID mass: an upper bound for an FDM
+    /// part printed with sparse infill. Single-part, like [`Metric::Volume`].
+    Mass,
+    /// `weight(part)` (B14) — the mass times standard gravity
+    /// ([`crate::units::STANDARD_GRAVITY`]), in N. Single-part, like [`Metric::Volume`].
+    Weight,
 }
 
 impl Metric {
@@ -1871,7 +1882,16 @@ impl Metric {
             Metric::Interference => "interference",
             Metric::SafetyFactor(_) => "safety factor",
             Metric::MaxDeflection(_) => "max deflection",
+            Metric::Volume => "volume",
+            Metric::Mass => "mass",
+            Metric::Weight => "weight",
         }
+    }
+
+    /// Whether this is a PHYSICAL-PROPERTY metric (`volume` / `mass` / `weight`, B14):
+    /// a single-part measurement of each leaf member lowered on its own.
+    pub fn is_physical(self) -> bool {
+        matches!(self, Metric::Volume | Metric::Mass | Metric::Weight)
     }
 
     /// The canonical unit of this metric's measured value (mm for a distance,
@@ -1879,8 +1899,10 @@ impl Metric {
     pub fn unit(self) -> &'static str {
         match self {
             Metric::Clearance | Metric::MaxDeflection(_) => "mm",
-            Metric::Interference => "mm³",
+            Metric::Interference | Metric::Volume => "mm³",
             Metric::SafetyFactor(_) => "",
+            Metric::Mass => "t",
+            Metric::Weight => "N",
         }
     }
 
@@ -1890,7 +1912,11 @@ impl Metric {
     pub fn fem_case(self) -> Option<FemCaseId> {
         match self {
             Metric::SafetyFactor(c) | Metric::MaxDeflection(c) => Some(c),
-            Metric::Clearance | Metric::Interference => None,
+            Metric::Clearance
+            | Metric::Interference
+            | Metric::Volume
+            | Metric::Mass
+            | Metric::Weight => None,
         }
     }
 }

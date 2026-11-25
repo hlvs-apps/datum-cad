@@ -73,3 +73,22 @@ while unset / the default `+Z`, so every existing dump is byte-identical.
 - `crates/datum-cli/tests/cli_simulate.rs` — B7 with gmsh + CalculiX: a holed PETG plate in
   tension governs by the XY strength printed flat and by the across-layer Z strength printed
   `(1, 0, 0)` (lower safety factor); turned over `(0, 0, -1)` it reads the same numbers.
+
+## B14 — physical properties (`volume` / `mass` / `weight`, `standard_gravity()`)
+
+Existing snapshots byte-identical (the metrics are new builtin names no existing program uses;
+`Metric` gains `Volume` / `Mass` / `Weight`, rendered only where an obligation uses them).
+
+Added: `positive/b14_mass_obligations` (a PLA and a PETG link assembled; `volume`, `mass`,
+scaled `2 * weight(chain)` and `2 * standard_gravity() * mass(chain)` obligations — the dump pins
+each normalized predicate: metric, op, the threshold divided by the scale),
+`negative/b14__e0709_mass_without_material` (`E0709` naming `link`),
+`negative/b14__e0313_weight_outside_obligation` (`E0313`).
+
+Outside the snapshot: `discharge.rs` (stub → INDETERMINATE; a scripted 1000 mm³ → PLA 1.24 g,
+the pair's weight, `2 · weight <= 1N` as `weight <= 0.5N`, identical members measured once; a
+sparse-infill `>=` is INDETERMINATE; the relative band), `eval.rs` (normalization incl. a
+negative scale; `E0313`; `E0709` naming the part / the assembly member; `standard_gravity()`),
+`datum-occt/tests/discharge.rs` (exact kernel volume of a box and of a bored block, PLA / PETG
+masses, the assembly's summed weight, deterministic).
+

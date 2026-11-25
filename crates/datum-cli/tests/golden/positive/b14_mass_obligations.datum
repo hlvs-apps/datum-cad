@@ -1,0 +1,21 @@
+// B14: the physical properties of a part, measured on the built geometry (the exact kernel
+// volume) — `volume` / `mass` / `weight` inside obligations, the mass from the part's
+// resolved material. A joint hold of at least twice the weight is PROVEN, not pasted.
+fn link() -> Solid {
+    return cut(box(30mm, 12mm, 8mm), move(cylinder(6mm, 8mm, datum_z()), 15mm, 6mm, 0mm));
+}
+
+fn main() {
+    process fdm { infill: 1.0 };
+    let a = link();
+    a.material = pla;
+    let b = link();
+    b.material = petg;
+    let chain = assembly(a, b);
+    let hold = 26N;
+    obligation(volume(a) <= 2880 * 1mm * 1mm * 1mm, fdm);
+    obligation(mass(chain) <= hold / standard_gravity(), fdm);
+    obligation(2 * weight(chain) <= hold, fdm);
+    obligation(hold >= 2 * standard_gravity() * mass(chain), fdm);
+    emit chain;
+}

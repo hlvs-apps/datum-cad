@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/b14__e0313_weight_outside_obligation.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1351 bytes, sha256 beab81982ee15674fffa6fb3ae03520b33753cf91008ef836991248de1e2ebe5
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0313] Error: weight(...) is measured on the built geometry (the exact kernel volume); it may only appear inside obligation(...), e.g. `obligation(2 * weight(chain) <= hold, fdm);`
+   ╭─[ crates/datum-cli/tests/golden/negative/b14__e0313_weight_outside_obligation.datum:6:13 ]
+   │
+ 6 │     let w = weight(link);
+   │             ──────┬─────  
+   │                   ╰─────── weight(...) is measured on the built geometry (the exact kernel volume); it may only appear inside obligation(...), e.g. `obligation(2 * weight(chain) <= hold, fdm);`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/b14__e0313_weight_outside_obligation.datum` rejected with 1 error
+----- end -----

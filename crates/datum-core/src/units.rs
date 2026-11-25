@@ -95,6 +95,14 @@ pub struct Dimension {
     count: bool,
 }
 
+/// STANDARD GRAVITY `g₀` (B14): exactly 9.80665 m/s² (CGPM 1901, ISO 80000-3), in the
+/// canonical units — 9806.65 mm/s², so `mass × g₀` is a `Force` in N (t·mm/s² = N).
+pub const STANDARD_GRAVITY: f64 = 9806.65;
+
+/// The dimension of an acceleration, `mm/s²` (a derived dimension: not writable as an
+/// annotation).
+pub const ACCELERATION: Dimension = Dimension::from_exponents(0, 1, -2, 0);
+
 /// One row of the named-dimension table: the dimension, its type name (also its
 /// source annotation) and its canonical unit spelling.
 struct Named {

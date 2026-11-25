@@ -3536,6 +3536,13 @@ fn builtin(name: &str) -> Option<Builtin> {
         "center_distance" => b(vec![Type::Solid, Type::Solid], Type::length()),
         "clearance" => b(vec![Type::Solid, Type::Solid], Type::length()),
         "interference" => b(vec![Type::Solid, Type::Solid], Type::count()),
+        // B14 physical properties (measured by the kernel — only inside `obligation`,
+        // like `clearance`; E0313 elsewhere): of a part, or summed over an assembly.
+        "volume" => b(vec![Type::Part], Type::Scalar(Dimension::Volume)),
+        "mass" => b(vec![Type::Part], Type::Scalar(Dimension::Mass)),
+        "weight" => b(vec![Type::Part], Type::Scalar(Dimension::Force)),
+        // Standard gravity g₀ = 9806.65 mm/s² (a constant; `mass × g₀` is a Force).
+        "standard_gravity" => b(vec![], Type::Scalar(crate::units::ACCELERATION)),
         _ => return None,
     })
 }

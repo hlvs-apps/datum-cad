@@ -1370,8 +1370,32 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
 | `center_distance(a, b)` | `(Solid, Solid)` | `Length` | `E0312` if no derivable pitch diameter |
 | `clearance(a, b)` | `(Solid, Solid)` | `Length` | **only inside `obligation(...)`** — direct use is `E0313` |
 | `interference(a, b)` | `(Solid, Solid)` | `Count` | same restriction as `clearance` (`E0313`) |
+| `volume(part)` | `(Part)` | `Volume` | the EXACT kernel volume (mm³); an assembly sums its leaf members — same restriction as `clearance` (`E0313`) |
+| `mass(part)` | `(Part)` | `Mass` | Σ density × volume over the leaf members, each with its RESOLVED material (none → `E0709`; datum never assumes one) — `E0313` outside an obligation |
+| `weight(part)` | `(Part)` | `Force` | `mass(part) × standard_gravity()`, in N — `E0313` outside an obligation |
+| `standard_gravity()` | `()` | `mm/s²` | the constant g₀ = 9.80665 m/s² (exact) = 9806.65 mm/s²; usable anywhere (`mass × g₀` is a `Force`) |
 
 `mesh`'s `Face` result is what `connect` consumes.
+
+**Physical properties (`volume` / `mass` / `weight`).** The evaluator has no geometry kernel, so,
+like `clearance`, they are MEASURED on the built geometry: write them in an obligation, which
+`build` / `verify` / `export` discharge against the exact kernel volume of every leaf member of
+the part (lowered on its own; structurally identical members are measured once). The predicate
+is ONE metric call — optionally scaled by a constant (`2 * weight(chain)`,
+`2 * standard_gravity() * mass(chain)`, `volume(a) / 2`) — compared with a constant:
+
+```datum
+let hold = 26N;                                     // the joint's required hold
+obligation(2 * weight(chain) <= hold, fdm);         // PROVEN: the hold carries twice the chain
+obligation(weight(link) <= 0.2N, fdm);              // a link of at most ≈ 20 g
+```
+
+A sum of separate parts is one `assembly(...)` / `union(...)` of them. Without the kernel (the
+dependency-free stub) every such obligation is INDETERMINATE (exit `3`), never a number. The
+determinism band is RELATIVE (one part in a million of the threshold). The mass is that of the
+SOLID part: an FDM part printed with sparse infill (`infill < 1`) weighs less, so on it only an
+upper bound (`<=` / `<`) can be proven — a `>=`, `>` or `==` claim is INDETERMINATE (named in
+the report), never a pass on an overstated value. Masses report in grams, weights in N.
 
 ### 8.3 Sub-shape tag catalog (Pillar 2)
 

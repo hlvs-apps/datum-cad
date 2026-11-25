@@ -714,6 +714,10 @@ impl<'a> Evaluator<'a> {
         if self.aborted {
             return;
         }
+        self.check_mass_obligations();
+        if self.aborted {
+            return;
+        }
         // An ENTRY `fn main` that emits NOTHING builds no deliverable: a hard error
         // for an entry compilation (never a silent "OK; 0 obligations").
         if self.require_entry_main && self.emits.is_empty() {
@@ -3849,6 +3853,25 @@ impl<'a> Evaluator<'a> {
                 );
                 Err(Abort)
             }
+            // B14: physical properties are MEASURED on the built geometry (the exact
+            // kernel volume) — the evaluator has no kernel, so they are obligation-only.
+            "volume" | "mass" | "weight" => {
+                self.fatal(
+                    format!(
+                        "{name}(...) is measured on the built geometry (the exact kernel \
+                         volume); it may only appear inside obligation(...), e.g. \
+                         `obligation(2 * weight(chain) <= hold, fdm);`"
+                    ),
+                    span,
+                    "E0313",
+                );
+                Err(Abort)
+            }
+            // Standard gravity g₀ = 9.80665 m/s² (exact), in mm/s².
+            "standard_gravity" => Ok(Some(Value::Number(Quantity::new(
+                crate::units::STANDARD_GRAVITY,
+                crate::units::ACCELERATION,
+            )))),
             "len" => {
                 // Read in place: copying the list just to count it is wasted work.
                 let (kind, vspan) = match argv.first() {
@@ -4319,6 +4342,13 @@ impl<'a> Evaluator<'a> {
             BinOp::Eq => CompareOp::Eq,
             BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => return None,
         };
+        let flip = |op: CompareOp| match op {
+            CompareOp::Ge => CompareOp::Le,
+            CompareOp::Le => CompareOp::Ge,
+            CompareOp::Gt => CompareOp::Lt,
+            CompareOp::Lt => CompareOp::Gt,
+            CompareOp::Eq => CompareOp::Eq,
+        };
         if let Some((metric, a, b)) = self.match_metric_call(lhs, scope) {
             let threshold = self.const_quantity(rhs, scope)?;
             return Some(ObligationPredicate {
@@ -4332,23 +4362,80 @@ impl<'a> Evaluator<'a> {
         }
         if let Some((metric, a, b)) = self.match_metric_call(rhs, scope) {
             let threshold = self.const_quantity(lhs, scope)?;
-            let flipped = match cmp {
-                CompareOp::Ge => CompareOp::Le,
-                CompareOp::Le => CompareOp::Ge,
-                CompareOp::Gt => CompareOp::Lt,
-                CompareOp::Lt => CompareOp::Gt,
-                CompareOp::Eq => CompareOp::Eq,
-            };
             return Some(ObligationPredicate {
                 metric,
                 a,
                 b,
-                op: flipped,
+                op: flip(cmp),
                 threshold,
                 span: *span,
             });
         }
+        // B14: a physical-property metric SCALED by a constant (`2 * weight(chain) <= hold`,
+        // `2 * standard_gravity() * mass(chain) <= hold`) — `k · m op T` is `m op T / k`
+        // (the comparison flips for a negative k; a zero k decides nothing).
+        for (side, other, op) in [(lhs, rhs, cmp), (rhs, lhs, flip(cmp))] {
+            if let Some((metric, a, k)) = self.match_scaled_physical(side, scope) {
+                let t = self.const_quantity(other, scope)?;
+                if k.value == 0.0 || !k.value.is_finite() {
+                    return None;
+                }
+                let threshold = t.checked_div(k).ok()?;
+                let expected = match metric {
+                    Metric::Volume => crate::units::Dimension::Volume,
+                    Metric::Mass => crate::units::Dimension::Mass,
+                    _ => crate::units::Dimension::Force,
+                };
+                if threshold.dim != expected {
+                    return None;
+                }
+                let op = if k.value < 0.0 { flip(op) } else { op };
+                return Some(ObligationPredicate {
+                    metric,
+                    a,
+                    b: a,
+                    op,
+                    threshold,
+                    span: *span,
+                });
+            }
+        }
         None
+    }
+
+    /// `k · metric(part)` / `metric(part) · k` / `metric(part) / k` (nested) for a
+    /// physical-property metric (B14) and a constant `k`: the metric, the part and the
+    /// accumulated factor. A bare metric call is factor 1 (handled by the caller).
+    fn match_scaled_physical(
+        &self,
+        expr: &Expr,
+        scope: &Scope,
+    ) -> Option<(Metric, ShapeId, Quantity)> {
+        if let Some((metric, a, _)) = self.match_metric_call(expr, scope) {
+            return metric
+                .is_physical()
+                .then_some((metric, a, Quantity::count(1.0)));
+        }
+        let Expr::Binary { op, lhs, rhs, .. } = expr else {
+            return None;
+        };
+        match op {
+            BinOp::Mul => {
+                if let Some((m, a, k)) = self.match_scaled_physical(rhs, scope) {
+                    let c = self.const_quantity(lhs, scope)?;
+                    return Some((m, a, c.checked_mul(k).ok()?));
+                }
+                let (m, a, k) = self.match_scaled_physical(lhs, scope)?;
+                let c = self.const_quantity(rhs, scope)?;
+                Some((m, a, k.checked_mul(c).ok()?))
+            }
+            BinOp::Div => {
+                let (m, a, k) = self.match_scaled_physical(lhs, scope)?;
+                let c = self.const_quantity(rhs, scope)?;
+                Some((m, a, k.checked_div(c).ok()?))
+            }
+            _ => None,
+        }
     }
 
     fn match_metric_call(&self, expr: &Expr, scope: &Scope) -> Option<(Metric, ShapeId, ShapeId)> {
@@ -4373,6 +4460,20 @@ impl<'a> Evaluator<'a> {
                     Metric::SafetyFactor(case)
                 } else {
                     Metric::MaxDeflection(case)
+                };
+                return Some((metric, part, part));
+            }
+            // B14: a SINGLE-PART physical property — `a` and `b` are both the part (an
+            // assembly sums its leaf members).
+            "volume" | "mass" | "weight" => {
+                if args.len() != 1 {
+                    return None;
+                }
+                let part = self.const_shape(&args[0].value, scope)?;
+                let metric = match name.as_str() {
+                    "volume" => Metric::Volume,
+                    "mass" => Metric::Mass,
+                    _ => Metric::Weight,
                 };
                 return Some((metric, part, part));
             }
@@ -4471,6 +4572,17 @@ impl<'a> Evaluator<'a> {
                     BinOp::Div => l.checked_div(r).ok(),
                     BinOp::Ge | BinOp::Gt | BinOp::Le | BinOp::Lt | BinOp::Eq => None,
                 }
+            }
+            // B14: the standard-gravity constant folds (`2 * standard_gravity() * mass(x)`).
+            Expr::Call { callee, args, .. }
+                if args.is_empty()
+                    && matches!(callee.as_ref(),
+                        Expr::Ident { name, .. } if name == "standard_gravity") =>
+            {
+                Some(Quantity::new(
+                    crate::units::STANDARD_GRAVITY,
+                    crate::units::ACCELERATION,
+                ))
             }
             _ => None,
         }
@@ -7642,6 +7754,80 @@ impl<'a> Evaluator<'a> {
             self.aborted = true;
         }
     }
+
+    /// After `main` (B14, the materials are final): a `mass` / `weight` obligation needs
+    /// every measured part's material — datum never assumes one (`E0709`, naming the
+    /// part). An assembly's leaf members are checked one by one.
+    fn check_mass_obligations(&mut self) {
+        let needs: Vec<(ShapeId, Span, Option<String>)> = self
+            .design
+            .obligations
+            .iter()
+            .filter_map(|o| o.predicate.as_ref().map(|p| (o, p)))
+            .filter(|(_, p)| matches!(p.metric, Metric::Mass | Metric::Weight))
+            .map(|(o, p)| (p.a, p.span, metric_argument(&o.description, p.metric.name())))
+            .collect();
+        if needs.is_empty() {
+            return;
+        }
+        let resolver = self.design.manufacturing_resolver();
+        let names: BTreeMap<ShapeId, &str> = self
+            .design
+            .member_names
+            .iter()
+            .map(|(id, n)| (*id, n.as_str()))
+            .collect();
+        let mut out = Vec::new();
+        for (part, span, arg) in needs {
+            for leaf in crate::assembly::leaf_members(&self.design, part) {
+                if resolver.part(leaf).material.is_none() {
+                    // The member's binding, else (the part itself) the call's argument.
+                    let who = names
+                        .get(&leaf)
+                        .map(|n| n.to_string())
+                        .or_else(|| arg.clone().filter(|_| leaf == part))
+                        .map(|n| format!("part `{n}`"))
+                        .unwrap_or_else(|| "a measured part".to_string());
+                    out.push(
+                        Diagnostic::error(
+                            format!(
+                                "{who} has no material, and a mass is never computed from an \
+                                 assumed one: give it (or the name it is emitted / assembled \
+                                 as) a material: `part.material = pla;`"
+                            ),
+                            span,
+                        )
+                        .with_code("E0709"),
+                    );
+                    break;
+                }
+            }
+        }
+        if !out.is_empty() {
+            self.diagnostics.extend(out);
+            self.aborted = true;
+        }
+    }
+}
+
+/// The argument text of the first `<metric>(…)` call in an obligation's source text
+/// (`mass(link) <= …` → `link`), for a diagnostic naming the measured part.
+fn metric_argument(description: &str, metric: &str) -> Option<String> {
+    let start = description.find(&format!("{metric}("))? + metric.len() + 1;
+    let mut depth = 1usize;
+    for (i, c) in description[start..].char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(description[start..start + i].trim().to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Whether an obligation predicate calls `safety_factor` / `max_deflection` anywhere.
@@ -7891,6 +8077,10 @@ fn is_builtin(name: &str) -> bool {
             | "center_distance"
             | "clearance"
             | "interference"
+            | "volume"
+            | "mass"
+            | "weight"
+            | "standard_gravity"
             | "len"
             | "concat"
     ) || crate::units::is_math_builtin(name)
@@ -10638,6 +10828,83 @@ mod tests {
         let (short, long) = (cost(10), cost(110));
         // 100 more cells: built once (≥ 100) and copied by each of the 50 reads.
         assert!(long - short >= 100 * 50, "short {short}, long {long}");
+    }
+
+    #[test]
+    fn physical_property_obligations_normalize_and_are_obligation_only() {
+        // B14: `k · metric op T` is recorded as `metric op T / k` (flipped for k < 0);
+        // `standard_gravity()` folds; the part is both `a` and `b`.
+        let r = eval(
+            "fn main() { process fdm; let b = box(10mm, 10mm, 10mm); b.material = pla;
+                let hold = 26N;
+                obligation(2 * weight(b) <= hold, fdm);
+                obligation(hold >= 2 * standard_gravity() * mass(b), fdm);
+                obligation(volume(b) / 2 > 1mm * 1mm * 1mm, fdm);
+                obligation(-1 * mass(b) >= -1N / standard_gravity(), fdm);
+                emit b; }",
+        );
+        assert!(!r.has_errors(), "{:?}", r.diagnostics);
+        let p: Vec<&ObligationPredicate> = r
+            .design
+            .obligations
+            .iter()
+            .map(|o| o.predicate.as_ref().expect("normalized"))
+            .collect();
+        assert_eq!((p[0].metric, p[0].op), (Metric::Weight, CompareOp::Le));
+        assert_eq!(p[0].threshold, Quantity::new(13.0, crate::units::Dimension::Force));
+        assert_eq!(p[0].a, p[0].b);
+        assert_eq!((p[1].metric, p[1].op), (Metric::Mass, CompareOp::Le));
+        assert_eq!(p[1].threshold.dim, crate::units::Dimension::Mass);
+        assert!((p[1].threshold.value - 13.0 / crate::units::STANDARD_GRAVITY).abs() < 1e-15);
+        assert_eq!((p[2].metric, p[2].op), (Metric::Volume, CompareOp::Gt));
+        assert_eq!(p[2].threshold, Quantity::new(2.0, crate::units::Dimension::Volume));
+        assert_eq!((p[3].metric, p[3].op), (Metric::Mass, CompareOp::Le));
+        // Outside an obligation: E0313 (no kernel in the evaluator).
+        for call in ["volume(b)", "mass(b)", "weight(b)"] {
+            let r = eval(&format!(
+                "fn main() {{ process fdm; let b = box(1mm, 1mm, 1mm); b.material = pla;
+                    let x = {call}; emit b; }}"
+            ));
+            assert!(has_code(&r, "E0313"), "{call}: {:?}", r.diagnostics);
+        }
+        // Standard gravity is the exact constant, in mm/s²: density × volume × g₀ is a
+        // Force (1000 mm³ of PLA weighs 1.24e-6 t × 9806.65 mm/s² = 0.012160 N).
+        let r = eval(
+            "fn main() { process fdm;
+                let w: Force = pla.density * 1000 * 1mm * 1mm * 1mm * standard_gravity();
+                require(w > 0.01216N); require(w < 0.012161N); emit box(1mm, 1mm, 1mm); }",
+        );
+        assert!(!r.has_errors(), "{:?}", r.diagnostics);
+        assert!(r.design.requirements.iter().all(|q| q.holds), "{:?}", r.design.requirements);
+    }
+
+    #[test]
+    fn a_mass_of_a_part_without_a_material_is_e0709_naming_it() {
+        let r = eval(
+            "fn main() { process fdm; let link = box(10mm, 10mm, 10mm);
+                obligation(weight(link) <= 1N, fdm); emit link; }",
+        );
+        let d = r
+            .diagnostics
+            .iter()
+            .find(|d| d.code.as_deref() == Some("E0709"))
+            .unwrap_or_else(|| panic!("{:?}", r.diagnostics));
+        assert!(d.message.contains("part `link` has no material"), "{}", d.message);
+        // An assembly names the member without one; a volume needs no material.
+        let r = eval(
+            "fn main() { process fdm; let a = box(1mm, 1mm, 1mm); a.material = pla;
+                let bare = box(2mm, 2mm, 2mm); let pair = assembly(a, bare);
+                obligation(mass(pair) <= 1N / standard_gravity(), fdm);
+                obligation(volume(bare) <= 9 * 1mm * 1mm * 1mm, fdm); emit pair; }",
+        );
+        let msgs: Vec<&str> = r
+            .diagnostics
+            .iter()
+            .filter(|d| d.code.as_deref() == Some("E0709"))
+            .map(|d| d.message.as_str())
+            .collect();
+        assert_eq!(msgs.len(), 1, "{:?}", r.diagnostics);
+        assert!(msgs[0].contains("part `bare`"), "{}", msgs[0]);
     }
 }
 

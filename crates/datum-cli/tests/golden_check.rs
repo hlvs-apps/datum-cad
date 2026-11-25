@@ -34,6 +34,8 @@
 //!     arguments, `E0752` a missing neighbour joint, `E0753` a pitch mismatch, `E0755` a loop
 //!     that cannot close inside the tensioner travel, `E0756` a joint out of range at the
 //!     build phase), each a variant of `examples/stand_in_chain.datum`.
+//!   * `b14__<case>` — negative cases for the physical-property metrics (`volume` /
+//!     `mass` / `weight`: `E0709` a mass without a material, `E0313` outside an obligation).
 //!   * `w7__<case>` — negative cases for the W7 language / CLI fixes (B4: joint features
 //!     in two separately emitted deliverables, `E0723`; B5/B6: qualified struct names and
 //!     struct field reads; B7: the per-part print orientation).

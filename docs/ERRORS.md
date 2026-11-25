@@ -382,10 +382,12 @@ Message: `center_distance(...): the parts have no derivable pitch diameter`. (In
 **Fix:** call `center_distance` only on parts that are gears (carry a `GearMesh`), or whose pitch is
 derivable.
 
-#### E0313 — a measurement (`clearance`/`interference`/`safety_factor`/`max_deflection`) used outside `obligation`, or empty `assembly` (genuinely fires)
-`clearance(...)`/`interference(...)` and the FEM metrics `safety_factor(...)`/`max_deflection(...)`
-are **measurement-only**: they may appear **only inside the
-predicate of `obligation(...)`**. Also covers `assembly()` with no members. Messages: `assembly(...)
+#### E0313 — a measurement (`clearance`/`interference`/`volume`/`mass`/`weight`/`safety_factor`/`max_deflection`) used outside `obligation`, or empty `assembly` (genuinely fires)
+`clearance(...)`/`interference(...)`, the physical properties `volume(...)`/`mass(...)`/`weight(...)`
+(B14: measured on the built geometry's exact kernel volume) and the FEM metrics
+`safety_factor(...)`/`max_deflection(...)` are **measurement-only**: they may appear **only inside
+the predicate of `obligation(...)`** (`` weight(...) is measured on the built geometry (the exact
+kernel volume); it may only appear inside obligation(...) … ``). Also covers `assembly()` with no members. Messages: `assembly(...)
 needs at least one part to compose` / `clearance(...) cannot be evaluated without geometry; it may
 only appear inside obligation(...)` / `interference(...) …` / `safety_factor(...) is a FEM
 measurement; it may only appear inside obligation(...) …`.
@@ -853,6 +855,10 @@ fn main() { process fdm; let p = box(1mm, 1mm, 1mm); p.material = aluminium_6061
 #### E0709 — reading the material of a part that has none (eval)
 `part.material` was read before any `part.material = …;` assignment on that part.
 Message: `` this part has no material: assign one first (`part.material = petg;`) ``.
+Also (B14, after `main`): a `mass(...)` / `weight(...)` obligation measures a part — or an
+assembly member — that resolves to no material: `` part `link` has no material, and a mass is
+never computed from an assumed one: give it (or the name it is emitted / assembled as) a
+material: `part.material = pla;` ``. (`volume(...)` needs none.)
 **Fix:** assign the material first, or read the material ident directly (`petg.…`).
 
 #### E0710 — not a print orientation (typeck / eval)
