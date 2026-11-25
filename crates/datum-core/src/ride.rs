@@ -101,7 +101,9 @@ pub struct RideSetup {
 ///
 /// **The wheel's motion.** It turns by one TOOTH ANGLE `δ = 2·asin(p / 2R)` (the angle one
 /// pitch `p` subtends on its pitch circle of radius `R`) per pitch of chain passing its
-/// REFERENCE STATION `σ` — the point of the path nearest its pitch circle: with the chain's
+/// REFERENCE STATION `σ` — the MIDDLE of its WRAP (the stretch of the path on its pitch
+/// circle, found geometrically, so it does not depend on where the path's points start):
+/// with the chain's
 /// MATERIAL coordinate `μ(σ)` there (`k·p` at joint `k`, linear in arc length along each
 /// link), `θ(φ) = sign · δ · (μ(σ, φ_build) − μ(σ, φ)) / p`. For joint centres seated on the
 /// pitch circle (the path's wrap IS the pitch circle) this is exactly how a meshing sprocket
@@ -124,8 +126,13 @@ pub struct WheelSetup {
     pub sign: f64,
     /// The tooth angle `2·asin(p / 2R)` (rad).
     pub tooth: f64,
-    /// The reference station: the base-route arc length nearest the pitch circle.
+    /// The reference station: the middle of the wrap (base-route arc length, in `[0, L)`).
     pub station: f64,
+    /// The WRAP: `(start, length)` — the base-route arc length where the path (in the
+    /// direction of travel) comes onto the pitch circle and how long it stays on it (within
+    /// `0.005·R`, at least 0.05 mm, of the nearest approach). A threaded chain's head
+    /// engages the wheel at the wrap's start ([`crate::ride_motion::check_threading`]).
+    pub wrap: (f64, f64),
 }
 
 /// The chain's MATERIAL coordinate at base-route arc length `sigma` with the chain at
@@ -207,10 +214,13 @@ fn setup_wheels(
                 w.span,
             ));
         }
-        // The reference station: the path point nearest the pitch circle.
+        // The WRAP: the stretch of path samples on the pitch circle (within a small
+        // tolerance of the nearest approach), the run containing the nearest sample; the
+        // reference station is its middle — geometric, independent of the path's start.
         let len = route.length();
         let stations = ((len / 0.25).ceil() as usize).clamp(512, 40_000);
-        let mut best: Option<(f64, f64, f64, f64)> = None; // (score, s, radial err, axial)
+        let mut scores = Vec::with_capacity(stations);
+        let mut best: Option<(usize, f64, f64, f64)> = None; // (sample, score, radial, axial)
         for i in 0..stations {
             let sv = len * i as f64 / stations as f64;
             let p = route.point_at(sv);
@@ -223,13 +233,29 @@ fn setup_wheels(
             ];
             let rho = (rad[0] * rad[0] + rad[1] * rad[1] + rad[2] * rad[2]).sqrt();
             let score = (rho - r).abs() + ax.abs();
-            if best.is_none_or(|b| score < b.0) {
-                best = Some((score, sv, rho - r, ax));
+            if best.is_none_or(|b| score < b.1) {
+                best = Some((i, score, rho - r, ax));
             }
+            scores.push(score);
         }
-        let Some((_, station, rerr, axial)) = best else {
+        let Some((ib, sbest, rerr, axial)) = best else {
             continue;
         };
+        let tol = sbest + (0.005 * r).max(0.05);
+        let on = |i: usize| scores[i % stations] <= tol;
+        let mut back = 0usize;
+        while back + 1 < stations && on(ib + stations - back - 1) {
+            back += 1;
+        }
+        let mut ahead = 0usize;
+        while back + ahead + 1 < stations && on(ib + ahead + 1) {
+            ahead += 1;
+        }
+        let step = len / stations as f64;
+        let wrap_start = (ib as f64 - back as f64) * step;
+        let wrap_start = wrap_start.rem_euclid(len);
+        let wrap_len = (back + ahead) as f64 * step;
+        let station = (wrap_start + 0.5 * wrap_len).rem_euclid(len);
         if rerr.abs() > (0.1 * r).max(1.0) || axial.abs() > (0.5 * r).max(2.0) {
             return Err(err(
                 "E0751",
@@ -263,6 +289,7 @@ fn setup_wheels(
             sign: if turn < 0.0 { -1.0 } else { 1.0 },
             tooth: 2.0 * (pitch / (2.0 * r)).asin(),
             station,
+            wrap: (wrap_start, wrap_len),
         });
     }
     Ok(out)
@@ -930,7 +957,6 @@ pub fn ride_diagnostics(design: &Design, graph: &AssemblyGraph) -> Vec<Diagnosti
         }
         return out;
     }
-    let walk = crate::assembly::solve_walk(design, graph).1;
     for (r, s) in setups(design, graph).into_iter().enumerate() {
         let spec = &design.rides[r];
         let s = match s {
@@ -940,7 +966,7 @@ pub fn ride_diagnostics(design: &Design, graph: &AssemblyGraph) -> Vec<Diagnosti
                 continue;
             }
         };
-        out.extend(cross_carrier_connectors(design, graph, &names, &walk, &s));
+        out.extend(cross_carrier_connectors(design, graph, &names, &s));
         let tspan = spec.tensioner.as_ref().map(|t| t.span).unwrap_or(spec.span);
         let placed = match s.place_at(spec.phase) {
             Ok(p) => p,
@@ -1014,28 +1040,93 @@ pub fn ride_diagnostics(design: &Design, graph: &AssemblyGraph) -> Vec<Diagnosti
 /// links, a link and the track, a part carried by one link and joined to another) — a
 /// rigid connector there would stop the chain, so its build-phase agreement proves nothing.
 /// Exempt: the ride's own connectors, the joints between consecutive links (articulated by
-/// design, checked against their ranges), and the SEAT connectors of the tensioner's idler
-/// and of the wheels (their designed sliding / turning contact — checked for interference
-/// along the motion by `simulate --motion`).
+/// design, checked against their ranges), each wheel's ONE BEARING and the idler's ONE
+/// SLIDE SEAT (their designed turning / sliding contact — checked for interference along
+/// the motion by `simulate --motion`; [`crate::ride_motion::RideGroups`]). A wheel or the
+/// idler held to what carries it by two connectors (locked: it would jam the chain) or by
+/// none is `E0760` too.
 fn cross_carrier_connectors(
     design: &Design,
     graph: &AssemblyGraph,
     names: &[String],
-    parent: &[Option<usize>],
     s: &RideSetup,
 ) -> Vec<Diagnostic> {
     use crate::ride_motion::Carrier;
-    let carriers = crate::ride_motion::carriers(graph, parent, s);
+    let groups = crate::ride_motion::ride_groups(design, graph, s);
+    let carriers = &groups.carriers;
     let joints: Vec<usize> = s.joints.iter().map(|j| j.connector).collect();
-    let seat = |m: usize| Some(m) == s.idler_member || s.wheels.iter().any(|w| w.member == m);
+    let mut locked_edges: Vec<usize> = Vec::new();
+    let mut out = Vec::new();
+    for (who, edges) in &groups.locked {
+        let (name, span, role, what) = match *who {
+            Carrier::Wheel(w) => {
+                let m = s.wheels[w].member;
+                let span = design
+                    .rides
+                    .get(s.ride)
+                    .and_then(|r| r.wheels.get(s.wheels[w].wheel))
+                    .map(|x| x.span);
+                (name_of(names, m), span, "wheel", "turns on exactly ONE connector to the structure (or to the tensioner's idler) — its BEARING")
+            }
+            Carrier::Idler => {
+                let span = design
+                    .rides
+                    .get(s.ride)
+                    .and_then(|r| r.tensioner.as_ref())
+                    .map(|t| t.span);
+                (
+                    name_of(names, s.idler_member.unwrap_or(0)),
+                    span,
+                    "tensioner's idler",
+                    "slides on exactly ONE connector to the structure — its SLIDE SEAT",
+                )
+            }
+            _ => continue,
+        };
+        locked_edges.extend(edges.iter().copied());
+        let list: Vec<String> = edges
+            .iter()
+            .filter_map(|&e| graph.edges.get(e))
+            .filter_map(|e| design.connectors.get(e.connector).map(|c| (e, c)))
+            .map(|(e, c)| {
+                format!(
+                    "{} between {} and {}",
+                    c.kind.name(),
+                    name_of(names, e.a),
+                    name_of(names, e.b)
+                )
+            })
+            .collect();
+        let at = edges
+            .get(1)
+            .and_then(|&e| graph.edges.get(e))
+            .and_then(|e| design.connectors.get(e.connector))
+            .map(|c| c.span)
+            .or(span)
+            .unwrap_or(design.rides[s.ride].span);
+        let msg = if edges.is_empty() {
+            format!(
+                "the {role} {name} has no connector to what carries it: a {role} {what}, and \
+                 the parts attached to it turn with it"
+            )
+        } else {
+            format!(
+                "the {role} {name} is held by {} connectors ({}): a {role} {what}; the others \
+                 LOCK it, and a locked {role} would jam the chain — keep one, and attach \
+                 everything else to the {role} itself or to the structure",
+                edges.len(),
+                list.join("; ")
+            )
+        };
+        out.push(err("E0760", msg, at));
+    }
     let what = |c: Carrier| match c {
         Carrier::Static => "fixed with the track".to_string(),
         Carrier::Link(k) => format!("moving with link {k}"),
         Carrier::Idler => "sliding with the tensioner's idler".to_string(),
         Carrier::Wheel(w) => format!("turning with wheel #{w}"),
     };
-    let mut out = Vec::new();
-    for e in &graph.edges {
+    for (ei, e) in graph.edges.iter().enumerate() {
         let Some(c) = design.connectors.get(e.connector) else {
             continue;
         };
@@ -1046,7 +1137,7 @@ fn cross_carrier_connectors(
             carriers.get(e.a).copied().unwrap_or(Carrier::Static),
             carriers.get(e.b).copied().unwrap_or(Carrier::Static),
         );
-        if ca == cb || seat(e.a) || seat(e.b) {
+        if ca == cb || groups.is_seat(ei) || locked_edges.contains(&ei) {
             continue;
         }
         out.push(err(

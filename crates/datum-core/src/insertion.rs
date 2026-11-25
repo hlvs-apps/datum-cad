@@ -303,6 +303,10 @@ pub struct InsertionOrder {
     pub blocked: Vec<usize>,
     /// A human-readable detail line.
     pub detail: String,
+    /// When a ride's chain decided the outcome (the rest of the assembly ordered): its
+    /// localized diagnostics (`E0763`–`E0767`, `W0750`), to report INSTEAD of a generic
+    /// "no order" — empty otherwise.
+    pub chain_diagnostics: Vec<crate::diag::Diagnostic>,
 }
 
 impl InsertionOrder {
@@ -392,6 +396,7 @@ pub fn solve_order_with_search(
             order: Vec::new(),
             blocked: Vec::new(),
             detail: "no assembly members to order".to_string(),
+            chain_diagnostics: Vec::new(),
         };
     }
 
@@ -422,6 +427,7 @@ pub fn solve_order_with_search(
                 order: Vec::new(),
                 blocked: (0..n).collect(),
                 detail,
+                chain_diagnostics: Vec::new(),
             };
         }
     };
@@ -450,6 +456,7 @@ pub fn solve_order_with_search(
                          straight +Z insertion axis is not sound; not silently reported as \
                          assemblable"
                     ),
+                    chain_diagnostics: Vec::new(),
                 };
             }
         }
@@ -474,6 +481,7 @@ pub fn solve_order_with_search(
                          bounding box), so the retracted start cannot be established safely; \
                          not silently reported as assemblable"
                     .to_string(),
+                chain_diagnostics: Vec::new(),
             };
         }
     };
@@ -531,6 +539,7 @@ pub fn solve_order_with_search(
                 order,
                 blocked: Vec::new(),
                 detail,
+                chain_diagnostics: Vec::new(),
             };
         }
 
@@ -596,6 +605,7 @@ pub fn solve_order_with_search(
             order,
             blocked: remaining,
             detail,
+            chain_diagnostics: Vec::new(),
         };
     }
 }
@@ -631,6 +641,7 @@ fn solve_order_located(
         order: Vec::new(),
         blocked: (0..n).collect(),
         detail,
+        chain_diagnostics: Vec::new(),
     };
     let placements = match lower_with_placements(design, backend) {
         Ok((_root, placements)) => placements,
@@ -859,11 +870,13 @@ fn solve_order_located(
             order.extend(removed_order.iter().rev().copied());
             let mut detail = order_detail(&order_excluding_ground(&order));
             let mut outcome = OrderOutcome::Ordered;
+            let mut chain_diagnostics = Vec::new();
             if !chain.is_empty() {
                 let names = crate::assembly::member_display_names(design, graph);
                 let mut lines = Vec::new();
                 for ca in crate::ride_assembly::check(design, graph, solved, &placements, backend) {
                     lines.push(ca.summary(&names));
+                    chain_diagnostics.extend(ca.diagnostics(design, &names));
                     match ca.status() {
                         Status::Fail => outcome = OrderOutcome::Blocked,
                         Status::Indeterminate if outcome == OrderOutcome::Ordered => {
@@ -890,6 +903,11 @@ fn solve_order_located(
                 outcome,
                 order,
                 detail,
+                chain_diagnostics: if outcome == OrderOutcome::Ordered {
+                    Vec::new()
+                } else {
+                    chain_diagnostics
+                },
             };
         }
         // The first clear LEAF in member order, else the first clear member.
@@ -961,6 +979,7 @@ fn solve_order_located(
             order,
             blocked: remaining,
             detail,
+            chain_diagnostics: Vec::new(),
         };
     }
 }

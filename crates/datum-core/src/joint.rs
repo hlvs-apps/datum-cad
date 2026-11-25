@@ -6803,7 +6803,25 @@ impl JointReport {
                 .iter()
                 .flatten()
                 .any(|m| order.blocked.contains(m));
+            // A ride's chain that cannot be put together is reported by its own code
+            // (E0763–E0767), not as a blocked joint motion.
+            let chain_code: Option<&'static str> = order
+                .chain_diagnostics
+                .iter()
+                .find(|d| d.severity == crate::Severity::Error)
+                .and_then(|d| d.code.as_deref())
+                .and_then(|c| {
+                    ["E0763", "E0764", "E0765", "E0766", "E0767"]
+                        .into_iter()
+                        .find(|x| *x == c)
+                });
             r.assembly = Some(match verdict {
+                Status::Fail if involved && chain_code.is_some() => ProofLine::fail(
+                    chain_code.unwrap_or("E0737"),
+                    None,
+                    format!("the ride's chain cannot be put together: {}", order.detail),
+                    "see the chain's assembly errors".to_string(),
+                ),
                 Status::Fail if involved => ProofLine::fail(
                     "E0737",
                     None,

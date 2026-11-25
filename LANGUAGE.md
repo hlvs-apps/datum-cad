@@ -1849,7 +1849,7 @@ orientation; the table prints a `lock` row and the locked hold):
 | lock | the parked collar clears the spreading fingers while the ball snaps in; the collar's band fits between the bumps and the ledges (it reaches its locked position); the detent holds ≥ 0.8 N; locking needs ≤ 0.5 × `max_insert`, parking ≤ `max_insert`; the pawls' strain ≤ the permissible snap strain and their flexed faces clear the ball and the seat; the ledges and the flange overlap the band by a line width (rigid stop, captive); the bore covers the finger tops at every rattle position (no axial unlock force); the collar clears the neck up to its tilt stop | `E0744` |
 | free (peg) | the key fins clear their slots (rigid: all rotations held) | `E0733` |
 | kernel | the collar is intact in its part (`E0736`) and its part one piece (`E0740`); its travel path — the ring it slides in, flange to top — holds no other material of either jointed part (`E0742`); the free motion is checked with the collar in place | `E0742` |
-| assembly | the collar withdraws only down to its parked position through its certified detent, and while it is locked neither jointed part can be withdrawn: the order is the socket, the ball, then the lock. In a ride's OPEN-chain assembly (§9.4) every collar is parked when its link joins the chain and locked right after its own joint's snap, before the next link (the chain is handled locked); the closing joint's collar stays parked through the lay-in and locks last, after the closing snap — each lock a checked step | `E0737` / `E0764` |
+| assembly | the collar withdraws only down to its parked position through its certified detent, and while it is locked neither jointed part can be withdrawn: the order is the socket, the ball, then the lock. In a ride's OPEN-chain assembly (§9.4) every collar is parked when its link joins the chain and locked right after its own joint's snap, before the next link (the chain is handled locked); the closing joint's collar stays parked through the lay-in and the closing snap (its `E0767` room sweep) and locks last, after it — each lock a checked step (the collar's slide through its detent) | `E0737` / `E0742` |
 
 ---
 
@@ -1890,11 +1890,50 @@ are never placed one by one, and never by a coordinate.
   frame, like the path) by one TOOTH ANGLE `2·asin(pitch / 2R)` per pitch of chain passing its
   pitch circle (radius `R` = `pitch_radius`) — exactly how a sprocket turns when the path's wrap
   is its pitch circle, chordal action included; the sense follows the chain. Model it at its
-  build-phase angle (teeth between the links there) with its own seat connector; a wheel that is
-  the tensioner's idler also slides with it. A pitch circle the path does not meet is `E0751`
+  build-phase angle (teeth between the links there). It turns on its BEARING: exactly ONE
+  connector of the wheel part to what carries it (the structure, or the tensioner's idler — a
+  wheel on the idler's carriage also slides with it); the parts that hang on the wheel (attached
+  to it and to nothing else: a crank arm, a knob) turn with it, whatever the connectors'
+  argument order; a part attached between the frame and the wheel is frame (the wheel turns on
+  its connector to it — to make such a part turn too, name IT in `wheel(...)`). A second
+  connector between the wheel's parts and the structure LOCKS it (it would jam the chain):
+  `E0760`, as is a wheel with none. The tensioner's idler likewise slides on exactly ONE seat
+  connector. A pitch circle the path does not meet is `E0751`
   (`R` must be the radius the path wraps the wheel at); bad arguments are `E0750`. The wheels go
   after the tensioner: `ride(track, path, links, phase, tensioner, [wheel(…)])` or, without a
   tensioner, `ride(track, path, links, phase, [wheel(…)])`.
+
+  **Modelling a hand crank (what turns with a wheel).** The DECLARED CONNECTOR GRAPH is the
+  truth, never the order the connectors are written in or their argument order: a part
+  connected to the frame IS frame; only the parts that hang SOLELY on the wheel (reach the rest
+  of the design through the wheel alone) turn with it; the part named in `wheel(...)` is the
+  explicit override — it turns, on its one connector to the frame, with everything hanging on
+  it.
+
+  ```datum
+  // (excerpts; `rl` a roller, `cr` a crank arm, the roller's axis at (-l / 2, 0, 0))
+  // 1. The crank TURNS with the roller: the roller sits on the frame (its bearing) and the
+  //    crank hangs on the roller alone. `glue(cr.seat, rl.arm_seat)` is the same thing.
+  glue(track.left_seat, rl.seat);     // the roller's bearing
+  glue(rl.arm_seat, cr.seat);         // the crank, on the roller only
+  ride(track, path, links, 0mm, slide, [wheel(rl, (-l / 2, 0mm, 0mm), (0, 0, 1), r)]);
+
+  // 2. The crank is FRAME: it is glued to the frame, and the roller turns on its glue to the
+  //    crank (a bracket / an axle) — the crank stays put.
+  glue(track.left_seat, cr.seat);
+  glue(cr.roller_seat, rl.seat);      // the roller's bearing
+  ride(track, path, links, 0mm, slide, [wheel(rl, (-l / 2, 0mm, 0mm), (0, 0, 1), r)]);
+
+  // 3. The same connectors as 2, but the crank should turn (a crank hub that carries the
+  //    roller): name the CRANK as the wheel — it turns on its glue to the frame, and the
+  //    roller, hanging on it alone, turns with it.
+  ride(track, path, links, 0mm, slide, [wheel(cr, (-l / 2, 0mm, 0mm), (0, 0, 1), r)]);
+  ```
+
+  A hand crank on a drive sprocket is case 1: `glue(frame.bearing, sprocket.axis)`,
+  `glue(sprocket.crank, arm.hub)`, `glue(arm.knob, knob.axle)` — sprocket, arm and knob turn
+  together; the frame part the sprocket's bearing sits in does not. Gluing the arm (or the
+  knob) to the frame as well would LOCK the wheel (`E0760`).
 - **The assembly** (last, optional) — how the open chain gets INTO the track (below): by
   default every link is laid in from above (along its `up`); `drop_in(direction)` lowers every
   link along ONE direction (three bare numbers, the track's frame: the way the links move IN)
@@ -1950,9 +1989,10 @@ overlap at some phase is `E0759`. A WHEEL turns with the chain in this check; ov
 pattern period it must be symmetric under the turn the period gives it (`m` tooth angles —
 checked with the kernel: the turned copy's common volume with the original equals its volume),
 else its pairs are checked over the complete circulation. A wheel whose teeth hit the links (a
-wrong tooth count, a pitch radius that makes it turn at the wrong rate) is `E0759`. The idler and
-the wheels against their own SEAT partners are DESIGNED CONTACTS (they slide / turn on their
-seat): checked by interference volume at samples ≤ 0.05 mm of sliding / 0.5 mm of turning apart
+wrong tooth count, a pitch radius that makes it turn at the wrong rate) is `E0759`. The idler on its
+slide seat and each wheel on its bearing are DESIGNED CONTACTS (they slide / turn on that one
+connector's partner): checked by interference volume (above the kernel's 0.001 mm³ round-off: the nominal geometry
+must not rub) at samples ≤ 0.05 mm of sliding / 0.5 mm of turning apart
 (an idler that runs into an end stop is `E0759`). Every other connector between two parts that
 move differently along the ride (two links glued, a paddle on two links, a link fixed to the
 track) is `E0760` at `datum check`; a second `ride(...)` is `E0761` (one chain per design for
@@ -1988,8 +2028,10 @@ slack end of its travel — and `datum assembly` (and every write) proves exactl
      along `direction` / its `up`) clear of the structure (`E0764`); every link, from when it is
      in the track, certified clear of the structure all the way (the motion check's certified
      clearance over the open chain's motion: kernel distances at samples, proven motion bounds
-     between them — `E0765`; the wheels turn meshed with the chain in the track, the idler sits
-     at the held travel); every joint between two links within its operating range all the way
+     between them — `E0765`; the idler sits at the held travel; a wheel engages where the
+     path comes onto its pitch circle — its WRAP, found geometrically, so the result does not
+     depend on where the path's points start — turns with the head along the wrap and then
+     with the chain on it; an entry on a wheel's wrap is not modelled, INDETERMINATE); every joint between two links within its operating range all the way
      (certified — `E0766`). Only the HEAD-MOST link of each kind is swept (it goes farthest; the
      links of a kind are congruent) unless a wheel is not symmetric under one tooth (checked
      with the kernel), then every link is. Link-against-link clearance is the circulation's
@@ -2001,7 +2043,12 @@ slack end of its travel — and `datum assembly` (and every write) proves exactl
 3. **Closing snap** — at the tensioner's SLACK end (the end of its travel where the loop is
    shortest) the chain is longer than the loop by the SLACK; closing the last joint lifts its
    mover out by the joint's insertion stroke (lip top + ball radius): the slack must give at
-   least that (`E0762` at `datum check`, with the travel it would take).
+   least that (`E0762` at `datum check`, with the travel it would take) — and there must be
+   ROOM for it: at the closing station (the threading entry, else the build phase), the chain
+   closed there and the idler at the slack end, the closing joint's mover is swept back along
+   the receiver's snap axis by the stroke, clear of the structure and the chain (the receiver
+   carved by the snap's certified region, the mover's other joint partner left out: that joint
+   tilts as the end is lifted) — blocked = `E0767`.
 
 The insertion-order search orders the rest of the assembly (the structure) and puts the
 chain in LAST. A part pressed into SEVERAL snap joints at once elsewhere (a plate with two
@@ -2311,7 +2358,7 @@ material, `E0727`–`E0729` not assembleable, `E0730`–`E0732` not retained / t
 free); the kernel proofs before any write (`E0734` collision in range, `E0735` the real geometry
 lets the feature out). `W0720`: keyed retention is conditional; `W0721`: indeterminate.
 
-**Rides (`E0750`–`E0766`, `W0750`, §9.4)** — `E0750` a bad `ride` / `tensioner` / `wheel` argument (eval /
+**Rides (`E0750`–`E0767`, `W0750`, §9.4)** — `E0750` a bad `ride` / `tensioner` / `wheel` argument (eval /
 typeck); at check: `E0751` a ride's members (track, links, idler) are not usable, `E0752`
 consecutive links not joined by exactly one retained joint, `E0753` a link's joint centres (pitch
 mismatch, coincident, along its `+Z`), `E0754` the track path / chain cannot be solved, `E0755` no
@@ -2319,7 +2366,7 @@ closure inside the tensioner travel at the build phase (with the best residual),
 outside its operating range at the build phase; from `datum simulate --motion` / `--motion`:
 `E0757` a joint outside its range at some phase of the circulation, `E0758` the loop cannot close
 somewhere in it, `E0759` a body collides at some phase; `W0750` a motion / clearance bound that
-could not be certified (exit 3); at check also `E0760` a connector between parts that move differently along the ride, `E0761` a second ride, `E0762` not enough slack for the closing snap; at `datum assembly` the chain's open assembly: `E0763` a snap onto the open chain blocked, `E0764` a link that cannot get into the track (laid in / dropped in / at the threading entry), `E0765` a threaded link colliding along the path, `E0766` a joint out of range while threaded.
+could not be certified (exit 3); at check also `E0760` a connector between parts that move differently along the ride, `E0761` a second ride, `E0762` not enough slack for the closing snap; at `datum assembly` the chain's open assembly: `E0763` a snap onto the open chain blocked, `E0764` a link that cannot get into the track (laid in / dropped in / at the threading entry), `E0765` a threaded link colliding along the path, `E0766` a joint out of range while threaded, `E0767` no room for the closing snap's stroke.
 
 **FEM load cases (`E08xx` / `W08xx`, §9.2)** — at check time: `E0800` a bad
 `fixture`/`force`/`load_case` argument, `E0801` no fixture, `E0802` no nonzero force, `E0803` an

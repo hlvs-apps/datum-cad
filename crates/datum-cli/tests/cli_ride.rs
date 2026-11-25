@@ -439,3 +439,231 @@ fn a_declared_drop_in_direction_lowers_every_link_along_it() {
         "{stdout}"
     );
 }
+
+/// The stand-in under a ROOF over the whole track, 1 mm above the chain (reaching 50 mm past
+/// the top run: a flat side slot), threaded in sideways (review probe `p1c_full_roof`).
+fn full_roof(gap: &str, assembly: &str) -> String {
+    let roof = "
+/// A ROOF over the whole track, `gap` above the chain's top, reaching 50 mm past the top run
+/// on the +Y side (a flat side slot), held by a wall beyond the bottom run. Origin: the
+/// plate top under the loop's centre.
+fn roof(top: Length, gap: Length, floor: Length) -> Solid {
+    let h = top + gap - floor;
+    let slab = move(box(100mm, 130mm, 3mm), -50mm, -50mm, h);
+    let wall = move(box(100mm, 4mm, h), -50mm, -55mm, 0mm);
+    let body = fuse(slab, wall);
+    provide(body.seat, Seat { d: 14mm }, box(1mm, 1mm, 1mm));
+    return body;
+}
+
+fn main() {";
+    let out = source()
+        .replace(
+            "    let post = move(cylinder(14mm, 25mm, datum_z()), -l / 2, 0mm, floor);",
+            "    let post = move(cylinder(14mm, 15mm, datum_z()), -l / 2, 0mm, floor);",
+        )
+        .replace(
+            "fn idler() -> Solid {\n    let body = cylinder(14mm, 25mm, datum_z());",
+            "fn idler() -> Solid {\n    let body = cylinder(14mm, 15mm, datum_z());",
+        )
+        .replacen("\nfn main() {", roof, 1)
+        .replace(
+            "    provide(body.idler_seat, Seat { d: 14mm }, move(box(1mm, 1mm, 1mm), l / 2, 0mm, floor));",
+            "    provide(body.idler_seat, Seat { d: 14mm }, move(box(1mm, 1mm, 1mm), l / 2, 0mm, floor));
+    provide(body.roof_seat, Seat { d: 14mm }, move(box(1mm, 1mm, 1mm), 0mm, 0mm, floor));",
+        )
+        .replace(
+            "    let track = base(l, r, -(4mm + j.receiver_bottom) - 4.5mm);",
+            &format!(
+                "    let floor = -(4mm + j.receiver_bottom) - 4.5mm;
+    let track = base(l, r, floor);
+    let cover = roof(j.mover_top + 4mm, {gap}, floor);
+    glue(track.roof_seat, cover.seat);"
+            ),
+        )
+        .replace("assembly(track, post, a0,", "assembly(track, post, cover, a0,")
+        .replace("0mm, slide);", &format!("0mm, slide{assembly});"));
+    assert!(
+        out.contains("cover.seat") && out.contains("15mm, datum_z()"),
+        "the stand-in moved"
+    );
+    out
+}
+
+/// Review W6b-closing (probe `p1c_full_roof`): the chain threads in through a side slot
+/// under a roof 1 mm above it, but the closing joint's mover needs its 9.378 mm insertion
+/// stroke of room along the snap axis — the slack alone does not make the closing snap
+/// possible: E0767, naming the roof.
+#[test]
+fn a_closing_snap_without_room_for_its_stroke_is_e0767() {
+    let f = write(
+        "full_roof",
+        &full_roof("1mm", ", thread_from(93mm, (0, -1, 0))"),
+    );
+    let (code, stdout, stderr) = run(&["assembly", &f]);
+    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("[E0767]")
+            && stderr.contains("cannot rise its 9.378 mm insertion stroke")
+            && stderr.contains("runs into cover"),
+        "{stderr}"
+    );
+    // The open stand-in closes with room to spare (and says where).
+    let (code, stdout, stderr) = run(&["assembly", stand_in().to_str().unwrap()]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains(
+            "closed by one snap at the tensioner's slack end (at s = 0 mm its mover rises the \
+             9.378 mm insertion stroke along the snap axis clear of the structure and the chain)"
+        ),
+        "{stdout}"
+    );
+}
+
+/// The sprocket stand-in with 2 mm teeth (review probes `spn_ctrl` / `spn_rot`).
+fn narrow_sprocket() -> String {
+    sprocket(6, 60, "r").replace(
+        "move(box(15mm, 4mm, j.receiver_bottom - 3.5mm), 7mm, -2mm, 10mm)",
+        "move(box(15mm, 2mm, j.receiver_bottom - 3.5mm), 7mm, -1mm, 10mm)",
+    )
+}
+
+/// The same track with its path points starting mid-way round the right-hand wrap (the
+/// tensioner's points, the build phase and the entry renumbered to match).
+fn rotated_path(s: &str) -> String {
+    let mut s = s.to_string();
+    for (from, to) in [
+        (
+            "    return closed_point_path(concat(right, left), (0, 0, 1));",
+            "    let ra = [(l / 2 + r * sin(i * 22.5deg), -r * cos(i * 22.5deg), 0mm) for i in 4..9];
+    let rb = [(l / 2 + r * sin(i * 22.5deg), -r * cos(i * 22.5deg), 0mm) for i in 0..4];
+    return closed_point_path(concat(concat(ra, left), rb), (0, 0, 1));",
+        ),
+        (
+            "tensioner([0, 1, 2, 3, 4, 5, 6, 7, 8], (1, 0, 0), -6mm, 4mm, post);",
+            "tensioner([0, 1, 2, 3, 4, 14, 15, 16, 17], (1, 0, 0), -6mm, 4mm, post);",
+        ),
+        (
+            "[a0, b1, a2, b3, a4, b5, a6, b7], 0mm, slide,",
+            "[a0, b1, a2, b3, a4, b5, a6, b7], 13.614mm, slide,",
+        ),
+    ] {
+        assert_eq!(s.matches(from).count(), 1, "{from}");
+        s = s.replace(from, to);
+    }
+    s
+}
+
+/// Review W6b-wheel (probes `spn_ctrl` / `spn_rot`): threading over a sprocket does not
+/// depend on where the path's points start — the wheel engages at its wrap (found
+/// geometrically) and turns with the head from there, so the same sprocket and entry pass
+/// both ways round (the rotated one used to park the wheel until mid-wrap: a false E0765).
+#[test]
+fn threading_over_a_sprocket_does_not_depend_on_the_paths_start() {
+    let base = narrow_sprocket();
+    let ctrl = base.replace("(0, 0, 1), r)]);", "(0, 0, 1), r)], thread_from(150mm));");
+    let rot = rotated_path(&base).replace(
+        "(0, 0, 1), r)]);",
+        "(0, 0, 1), r)], thread_from(109.16mm));",
+    );
+    for (stem, src) in [("spn_ctrl", ctrl), ("spn_rot", rot)] {
+        assert!(src.contains("thread_from("), "{stem}");
+        let f = write(stem, &src);
+        let (code, stdout, stderr) = run(&["assembly", &f]);
+        assert_eq!(code, Some(0), "{stem}:\n{stdout}\n{stderr}");
+        assert!(
+            stdout.contains("pulled along the path head first") && !stderr.contains("[E0765]"),
+            "{stem}:\n{stdout}\n{stderr}"
+        );
+    }
+}
+
+/// Review W6b-bearing (probe `crank_child`): a crank arm hanging on a roller wheel turns
+/// with it — and here it sweeps into the chain on the wrap: E0759 at some phase.
+#[test]
+fn a_crank_hanging_on_a_wheel_turns_with_it() {
+    let src = source()
+        .replace(
+            "    let post = move(cylinder(14mm, 25mm, datum_z()), -l / 2, 0mm, floor);\n    let body = fuse(plate, post);",
+            "    let body = plate;\n    provide(body.left_seat, Seat { d: 14mm }, move(box(1mm, 1mm, 1mm), -l / 2, 0mm, floor));",
+        )
+        .replacen(
+            "fn main() {",
+            "fn roller() -> Solid {
+    let body = cylinder(14mm, 25mm, datum_z());
+    provide(body.seat, Seat { d: 14mm }, box(1mm, 1mm, 1mm));
+    provide(body.arm_seat, Seat { d: 14mm }, box(1mm, 1mm, 1mm));
+    return body;
+}
+
+fn crank() -> Solid {
+    let body = move(box(12mm, 4mm, 2mm), 8mm, -2mm, 5mm);
+    provide(body.seat, Seat { d: 14mm }, box(1mm, 1mm, 1mm));
+    return body;
+}
+
+fn main() {",
+            1,
+        )
+        .replace(
+            "    let path = track_path(l, r);\n",
+            "    let rl = roller();\n    let cr = crank();\n    glue(track.left_seat, rl.seat);\n    glue(cr.seat, rl.arm_seat);\n    let path = track_path(l, r);\n",
+        )
+        .replace(
+            "0mm, slide);",
+            "0mm, slide, [wheel(rl, (-l / 2, 0mm, 0mm), (0, 0, 1), r)]);",
+        )
+        .replace("assembly(track, post, a0,", "assembly(track, post, rl, cr, a0,");
+    assert!(
+        src.contains("glue(cr.seat, rl.arm_seat)"),
+        "the stand-in moved"
+    );
+    let f = write("crank", &src);
+    let (code, stdout, stderr) = run(&["simulate", "--motion", &f]);
+    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("[E0759]") && stderr.contains("cr hits"),
+        "{stdout}\n{stderr}"
+    );
+    assert!(stdout.contains("designed contact rl on track"), "{stdout}");
+}
+
+/// Review W6b-contact: a designed contact may not RUB — an end stop the idler post presses
+/// ~0.1 mm into (≈ 0.7 mm³, which the old 1 mm³ press-fit allowance let pass) is E0759.
+#[test]
+fn an_idler_rubbing_its_end_stop_is_caught() {
+    let src = source()
+        .replace(
+            "    let body = fuse(plate, post);",
+            "    let stop = move(box(2mm, 6mm, 3mm), l / 2 + 7.2mm, -3mm, floor);\n    \
+             let body = fuse(fuse(plate, post), stop);",
+        )
+        .replace("0mm, slide);", "38.985mm, slide);");
+    let f = write("endstop_rub", &src);
+    let (code, stdout, stderr) = run(&["simulate", "--motion", &f]);
+    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains("designed contact post on track: RUNS INTO it"),
+        "{stdout}"
+    );
+}
+
+/// Review W6b-gate: `build -o` refuses a design whose ride chain cannot be put together by
+/// the chain's OWN code (here E0764: links under a roof cannot be laid in) — never the
+/// generic E0737 that blames a joint's snap motion — and writes nothing.
+#[test]
+fn build_reports_the_chains_own_code_and_writes_nothing() {
+    let f = write("roof_build", &roofed("3mm", ""));
+    let out = PathBuf::from(&f).with_extension("step");
+    let (code, stdout, stderr) = run(&["build", "-o", out.to_str().unwrap(), &f]);
+    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("[E0764]") && !stderr.contains("[E0737]"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("a ride's chain cannot be put together — nothing was written"),
+        "{stderr}"
+    );
+    assert!(!out.exists(), "nothing may be written");
+}

@@ -213,7 +213,7 @@ pub fn check_rides(
     if design.rides.is_empty() {
         return Vec::new();
     }
-    let (solved, parent) = crate::assembly::solve_walk(design, graph);
+    let (solved, _) = crate::assembly::solve_walk(design, graph);
     let setups = ride::setups(design, graph);
     // The geometry once, at the build pose (lazily: only if some ride gets that far).
     let mut lowered: Option<Result<crate::geom::Placements, String>> = None;
@@ -227,7 +227,8 @@ pub fn check_rides(
             }
         };
         let spec = &design.rides[r];
-        let carriers = carriers(graph, &parent, &setup);
+        let groups = ride_groups(design, graph, &setup);
+        let carriers = groups.carriers.clone();
         let canon = crate::joint::Canon::new(design);
         let (kinds, sequence) = link_kinds(design, graph, &solved, &setup, &carriers, &canon);
         let names: Vec<String> = kinds.iter().map(|k| k.name.clone()).collect();
@@ -287,19 +288,9 @@ pub fn check_rides(
                 Some(match placements {
                     Ok(p) => {
                         let p = p.clone();
-                        let wheel_idler = wheel_with_idler(graph, &parent, &setup);
                         clearance_sweep(
-                            design,
-                            graph,
-                            &solved,
-                            &setup,
-                            &ride_obj,
-                            &carriers,
-                            &wheel_idler,
-                            &p,
-                            span,
-                            spec.phase,
-                            backend,
+                            design, graph, &solved, &setup, &ride_obj, &groups, &p, span,
+                            spec.phase, backend,
                         )
                     }
                     Err(why) => ClearanceReport {
@@ -330,77 +321,182 @@ pub fn check_rides(
     out
 }
 
-/// Per wheel: whether it also slides with the tensioner — it IS the idler, or hangs on it
-/// (its walk-parent chain passes the idler before the track).
-pub fn wheel_with_idler(
-    graph: &AssemblyGraph,
-    parent: &[Option<usize>],
-    setup: &RideSetup,
-) -> Vec<bool> {
-    let n = graph.parts.len();
-    setup
-        .wheels
-        .iter()
-        .map(|w| {
-            let mut cur = w.member;
-            for _ in 0..=n {
-                if Some(cur) == setup.idler_member {
-                    return true;
-                }
-                if cur == setup.track_member {
-                    return false;
-                }
-                let Some(e) = parent
-                    .get(cur)
-                    .copied()
-                    .flatten()
-                    .and_then(|e| graph.edges.get(e))
-                else {
-                    return false;
-                };
-                cur = if e.a == cur { e.b } else { e.a };
-            }
-            false
-        })
-        .collect()
+/// The RIGID GROUPS of a ride (W6b): what moves with what, from the connector graph alone
+/// (never the placement walk's direction, never a connector's argument order).
+///
+/// The MOVERS are the links, the wheels and the tensioner's idler; the track is the
+/// structure. Leaving out the ride's own connectors and the joints between consecutive
+/// links, each connector of a mover `X` leads either to parts that reach nothing but `X`
+/// — they HANG on `X` and move with it (a paddle on a link, the crank arm on a sprocket) —
+/// or to a SUPPORT (the track or another mover). A wheel turns on exactly ONE connector to
+/// what carries it — the structure, or the idler for a wheel on the tensioner's carriage —
+/// its BEARING; the idler slides on exactly ONE connector to the structure, its SLIDE SEAT.
+/// Everything else on a support side is not part of the mover: a part glued between the
+/// frame and a wheel is FRAME (the wheel turns on its own connector to it) — to make such
+/// a part turn too, name IT as the wheel. A wheel / idler held by two connectors (or by
+/// none) is reported in `locked` (`E0760` at check); any other connector between two
+/// groups that move differently is `E0760` too.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RideGroups {
+    /// Per member: how it moves.
+    pub carriers: Vec<Carrier>,
+    /// Per wheel: its bearing (index into the graph's edges), when it has exactly one.
+    pub bearings: Vec<Option<usize>>,
+    /// Per wheel: whether it rides on the idler (its bearing leads to the idler).
+    pub wheel_idler: Vec<bool>,
+    /// The idler's slide seat (index into the graph's edges), when it has exactly one.
+    pub slide_seat: Option<usize>,
+    /// A wheel or the idler not held by exactly one connector: its support connectors
+    /// (graph edge indices; empty = none at all).
+    pub locked: Vec<(Carrier, Vec<usize>)>,
 }
 
-/// Per member: how it moves along the ride's circulation (by its walk-parent chain).
-pub fn carriers(
-    graph: &AssemblyGraph,
-    parent: &[Option<usize>],
-    setup: &RideSetup,
-) -> Vec<Carrier> {
+impl RideGroups {
+    /// Whether graph edge `e` is a wheel's bearing or the idler's slide seat — the DESIGNED
+    /// turning / sliding contacts.
+    pub fn is_seat(&self, e: usize) -> bool {
+        self.slide_seat == Some(e) || self.bearings.contains(&Some(e))
+    }
+}
+
+/// The ride's rigid groups (see [`RideGroups`]).
+pub fn ride_groups(design: &Design, graph: &AssemblyGraph, setup: &RideSetup) -> RideGroups {
     let n = graph.parts.len();
-    (0..n)
-        .map(|m| {
-            let mut cur = m;
-            for _ in 0..=n {
-                if let Some(k) = setup.links.iter().position(|&l| l == cur) {
-                    return Carrier::Link(k);
+    let chain_joints: Vec<usize> = setup.joints.iter().map(|j| j.connector).collect();
+    let mut adj: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
+    for (i, e) in graph.edges.iter().enumerate() {
+        let usable = design
+            .connectors
+            .get(e.connector)
+            .is_some_and(|c| c.kind.ride().is_none())
+            && !chain_joints.contains(&e.connector);
+        if usable && e.a < n && e.b < n && e.a != e.b {
+            adj[e.a].push((i, e.b));
+            adj[e.b].push((i, e.a));
+        }
+    }
+    let mut movers: Vec<(usize, Carrier)> = Vec::new();
+    for (k, &l) in setup.links.iter().enumerate() {
+        movers.push((l, Carrier::Link(k)));
+    }
+    for (w, ws) in setup.wheels.iter().enumerate() {
+        movers.push((ws.member, Carrier::Wheel(w)));
+    }
+    // The idler, unless it IS a wheel (a sprocket on the sliding end): then that wheel's
+    // one connector to the structure is both its bearing and the slide seat.
+    let idler_wheel = setup
+        .idler_member
+        .and_then(|i| setup.wheels.iter().position(|w| w.member == i));
+    if let (Some(i), None) = (setup.idler_member, idler_wheel) {
+        movers.push((i, Carrier::Idler));
+    }
+    let special = |m: usize| m == setup.track_member || movers.iter().any(|&(x, _)| x == m);
+    // From `y`, never entering `x`, stopping at every special member: the plain members
+    // reached and the special ones met (both sorted).
+    let explore = |x: usize, y: usize| -> (Vec<usize>, Vec<usize>) {
+        if special(y) {
+            return (Vec::new(), vec![y]);
+        }
+        let mut seen = vec![false; n];
+        seen[x] = true;
+        seen[y] = true;
+        let mut plain = vec![y];
+        let mut met = Vec::new();
+        let mut queue = std::collections::VecDeque::from([y]);
+        while let Some(m) = queue.pop_front() {
+            for &(_, z) in &adj[m] {
+                if seen[z] {
+                    continue;
                 }
-                if let Some(w) = setup.wheels.iter().position(|w| w.member == cur) {
-                    return Carrier::Wheel(w);
+                seen[z] = true;
+                if special(z) {
+                    met.push(z);
+                } else {
+                    plain.push(z);
+                    queue.push_back(z);
                 }
-                if Some(cur) == setup.idler_member {
-                    return Carrier::Idler;
-                }
-                if cur == setup.track_member {
-                    return Carrier::Static;
-                }
-                let Some(e) = parent
-                    .get(cur)
-                    .copied()
-                    .flatten()
-                    .and_then(|e| graph.edges.get(e))
-                else {
-                    return Carrier::Static;
-                };
-                cur = if e.a == cur { e.b } else { e.a };
             }
-            Carrier::Static
-        })
-        .collect()
+        }
+        plain.sort_unstable();
+        met.sort_unstable();
+        (plain, met)
+    };
+    let mut out = RideGroups {
+        carriers: vec![Carrier::Static; n],
+        bearings: vec![None; setup.wheels.len()],
+        wheel_idler: vec![false; setup.wheels.len()],
+        slide_seat: None,
+        locked: Vec::new(),
+    };
+    let is_wheel = |m: usize| setup.wheels.iter().any(|w| w.member == m);
+    for &(x, c) in &movers {
+        if x >= n {
+            continue;
+        }
+        out.carriers[x] = c;
+        let mut supports: Vec<(usize, Vec<usize>)> = Vec::new();
+        for &(e, y) in &adj[x] {
+            let (plain, met) = explore(x, y);
+            if met.is_empty() {
+                for v in plain {
+                    out.carriers[v] = c;
+                }
+            } else {
+                supports.push((e, met));
+            }
+        }
+        let carries = |met: &[usize], m: Option<usize>| m.is_some_and(|m| met.contains(&m));
+        match c {
+            Carrier::Wheel(w) => {
+                let seats: Vec<&(usize, Vec<usize>)> = supports
+                    .iter()
+                    .filter(|(_, met)| {
+                        met.contains(&setup.track_member) || carries(met, setup.idler_member)
+                    })
+                    .collect();
+                if let [(e, met)] = seats.as_slice() {
+                    out.bearings[w] = Some(*e);
+                    if idler_wheel == Some(w) {
+                        out.wheel_idler[w] = true;
+                        out.slide_seat = Some(*e);
+                    } else {
+                        out.wheel_idler[w] =
+                            carries(met, setup.idler_member) && !met.contains(&setup.track_member);
+                    }
+                } else {
+                    out.locked
+                        .push((c, seats.iter().map(|(e, _)| *e).collect()));
+                }
+            }
+            Carrier::Idler => {
+                // A connector to wheels only is THEIR bearing (a wheel on the carriage).
+                let seats: Vec<usize> = supports
+                    .iter()
+                    .filter(|(_, met)| !met.iter().all(|&m| is_wheel(m)))
+                    .filter(|(_, met)| met.contains(&setup.track_member))
+                    .map(|(e, _)| *e)
+                    .collect();
+                if let [e] = seats.as_slice() {
+                    out.slide_seat = Some(*e);
+                } else {
+                    out.locked.push((c, seats));
+                }
+            }
+            Carrier::Link(_) | Carrier::Static => {}
+        }
+    }
+    out
+}
+
+/// Per wheel: whether it also slides with the tensioner's idler (its bearing leads to the
+/// idler, [`ride_groups`]).
+pub fn wheel_with_idler(design: &Design, graph: &AssemblyGraph, setup: &RideSetup) -> Vec<bool> {
+    ride_groups(design, graph, setup).wheel_idler
+}
+
+/// Per member: how it moves along the ride's circulation ([`ride_groups`]).
+pub fn carriers(design: &Design, graph: &AssemblyGraph, setup: &RideSetup) -> Vec<Carrier> {
+    ride_groups(design, graph, setup).carriers
 }
 
 /// The link kinds (see the module docs) and the per-link kind sequence.
@@ -542,9 +638,11 @@ enum WheelMode {
     /// of the material coordinate at the wheel (modulo one lap of chain).
     Circulation,
     /// The open chain THREADED from `entry`: the turn is absolute,
-    /// `sign·δ·(μ_build − μ)/p`, with `μ` read off the chain already in the track
-    /// ([`material_in_track`]) — continuous: a wheel the head has not reached is parked at
-    /// the angle the head meets it at.
+    /// `sign·δ·(μ_build − μ)/p`, with `μ` the material coordinate the chain has at the
+    /// wheel's station ([`thread_material`]): read off the chain once it covers the station;
+    /// while the head is on the wrap short of the station, that of the chain continued
+    /// beyond the head along the pitch circle (the wheel turns with the head, rolling); and
+    /// before the head reaches the wrap, parked at the angle the head meets it at.
     Thread {
         /// The entry station (base-route arc length).
         entry: f64,
@@ -582,6 +680,35 @@ fn material_in_track(
     }
 }
 
+/// The material coordinate at wheel `ws`'s station of an open chain threaded from `entry`
+/// ([`WheelMode::Thread`]): continuous in the motion. With `σ_in ≤ σ_st` the wrap's start
+/// and the station on the lap from the entry and `h` the head's (joint `n`'s) arc:
+/// `h ≥ σ_st` — the chain covers the station ([`material_in_track`]); `σ_in ≤ h < σ_st` —
+/// `n·p + (σ_st − h)·p / (R·δ)` (on the pitch circle one pitch of chain spans `R·δ` of arc:
+/// the chain continued beyond the head, seated); `h < σ_in` — parked at its value for
+/// `h = σ_in`. (An entry ON the wrap is refused by the caller.)
+fn thread_material(
+    pose: &route::ChainPose,
+    pitch: f64,
+    route_len: f64,
+    entry: f64,
+    ws: &ride::WheelSetup,
+) -> f64 {
+    let nj = pose.joints.len();
+    if nj < 2 || route_len.is_nan() || route_len <= 0.0 {
+        return 0.0;
+    }
+    let lap = |x: f64| entry + (x - entry).rem_euclid(route_len);
+    let st = lap(ws.station);
+    let head = pose.joints[nj - 1].arc;
+    if head >= st {
+        return material_in_track(pose, pitch, route_len, entry, ws.station);
+    }
+    let win = lap(ws.wrap.0).min(st);
+    let per_arc = pitch / (ws.radius * ws.tooth).max(1e-12);
+    (nj - 1) as f64 * pitch + (st - head.max(win)) * per_arc
+}
+
 impl WheelMode {
     /// Wheel `w`'s `(μ, θ)` with the chain at `pose`, given its previous `(μ, θ)` (the
     /// circulation accumulates from it; `None` = the build pose, θ = 0).
@@ -610,7 +737,7 @@ impl WheelMode {
                 (mu, theta)
             }
             WheelMode::Thread { entry, mu_build } => {
-                let mu = material_in_track(pose, p, route_len, *entry, ws.station);
+                let mu = thread_material(pose, p, route_len, *entry, ws);
                 let mb = mu_build.get(w).copied().unwrap_or(mu);
                 (mu, ws.sign * ws.tooth * (mb - mu) / p)
             }
@@ -774,6 +901,81 @@ struct ClearCtx<'r, 'a, B: GeometryBackend> {
     kernel_calls: usize,
 }
 
+/// A wheel's axis (world): a point on it with the idler at `placed` and the direction.
+fn wheel_axis_of(
+    setup: &RideSetup,
+    track_world: &Transform,
+    w: usize,
+    placed: &ride::RidePlacement,
+    idler: bool,
+) -> ([f64; 3], [f64; 3]) {
+    let ws = &setup.wheels[w];
+    let mut c = setup.track_frame.apply(ws.center);
+    if idler {
+        for (ck, ok) in c.iter_mut().zip(placed.idler_offset) {
+            *ck += ok;
+        }
+    }
+    let dir = track_world.apply_dir(setup.track_frame.apply_dir(ws.axis));
+    (track_world.apply(c), dir)
+}
+
+/// The motion (world) of member `m`, carried by `carrier`, from the `build` placement to the
+/// chain `placed` with the wheels turned by `thetas` (`wheel_idler`: which wheels slide with
+/// the idler).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn member_motion(
+    setup: &RideSetup,
+    track_world: &Transform,
+    build: &ride::RidePlacement,
+    carrier: Carrier,
+    placed: &ride::RidePlacement,
+    thetas: &[f64],
+    wheel_idler: &[bool],
+) -> Transform {
+    match carrier {
+        Carrier::Wheel(w) => {
+            let idler = wheel_idler.get(w).copied().unwrap_or(false);
+            let (c0, dir) = wheel_axis_of(setup, track_world, w, build, idler);
+            let (c1, _) = wheel_axis_of(setup, track_world, w, placed, idler);
+            let theta = thetas.get(w).copied().unwrap_or(0.0);
+            let rot =
+                Transform::rotation(dir[0], dir[1], dir[2], theta).unwrap_or(Transform::IDENTITY);
+            Transform::translation(c1[0], c1[1], c1[2])
+                .compose(&rot)
+                .compose(&Transform::translation(-c0[0], -c0[1], -c0[2]))
+        }
+        Carrier::Static => Transform::IDENTITY,
+        Carrier::Link(k) => {
+            let now = track_world.compose(&placed.links[k]);
+            let then = track_world.compose(&build.links[k]);
+            now.compose(&then.inverse())
+        }
+        Carrier::Idler => {
+            let d0 = track_world.apply_dir(build.idler_offset);
+            let d1 = track_world.apply_dir(placed.idler_offset);
+            Transform::translation(d1[0] - d0[0], d1[1] - d0[1], d1[2] - d0[2])
+        }
+    }
+}
+
+/// The wheels' turns (rad, from the build pose) with the CLOSED chain at `pose` (the
+/// circulation coupling, [`ride::WheelSetup`]).
+pub(crate) fn circulation_turns(
+    setup: &RideSetup,
+    build: &route::ChainPose,
+    pose: &route::ChainPose,
+) -> Vec<f64> {
+    (0..setup.wheels.len())
+        .map(|w| {
+            let (mb, _) = WheelMode::Circulation.state(setup, w, build, None);
+            WheelMode::Circulation
+                .state(setup, w, pose, Some((mb, 0.0)))
+                .1
+        })
+        .collect()
+}
+
 impl<B: GeometryBackend> ClearCtx<'_, '_, B> {
     /// A wheel's axis (world): a point on it with the idler at `placed` and the direction.
     fn wheel_axis(
@@ -782,17 +984,7 @@ impl<B: GeometryBackend> ClearCtx<'_, '_, B> {
         placed: &ride::RidePlacement,
         idler: bool,
     ) -> ([f64; 3], [f64; 3]) {
-        let ws = &self.setup.wheels[w];
-        let mut c = self.setup.track_frame.apply(ws.center);
-        if idler {
-            for (ck, ok) in c.iter_mut().zip(placed.idler_offset) {
-                *ck += ok;
-            }
-        }
-        let dir = self
-            .track_world
-            .apply_dir(self.setup.track_frame.apply_dir(ws.axis));
-        (self.track_world.apply(c), dir)
+        wheel_axis_of(self.setup, &self.track_world, w, placed, idler)
     }
 
     /// The motion of member `m` from the build pose to sample `i` of `part` (world).
@@ -810,30 +1002,15 @@ impl<B: GeometryBackend> ClearCtx<'_, '_, B> {
         thetas: &[f64],
         wheel_idler: &[bool],
     ) -> Transform {
-        match self.carriers[m] {
-            Carrier::Wheel(w) => {
-                let idler = wheel_idler.get(w).copied().unwrap_or(false);
-                let (c0, dir) = self.wheel_axis(w, &self.build, idler);
-                let (c1, _) = self.wheel_axis(w, placed, idler);
-                let theta = thetas.get(w).copied().unwrap_or(0.0);
-                let rot = Transform::rotation(dir[0], dir[1], dir[2], theta)
-                    .unwrap_or(Transform::IDENTITY);
-                Transform::translation(c1[0], c1[1], c1[2])
-                    .compose(&rot)
-                    .compose(&Transform::translation(-c0[0], -c0[1], -c0[2]))
-            }
-            Carrier::Static => Transform::IDENTITY,
-            Carrier::Link(k) => {
-                let now = self.track_world.compose(&placed.links[k]);
-                let then = self.track_world.compose(&self.build.links[k]);
-                now.compose(&then.inverse())
-            }
-            Carrier::Idler => {
-                let d0 = self.track_world.apply_dir(self.build.idler_offset);
-                let d1 = self.track_world.apply_dir(placed.idler_offset);
-                Transform::translation(d1[0] - d0[0], d1[1] - d0[1], d1[2] - d0[2])
-            }
-        }
+        member_motion(
+            self.setup,
+            &self.track_world,
+            &self.build,
+            self.carriers[m],
+            placed,
+            thetas,
+            wheel_idler,
+        )
     }
 
     /// Whether body `m` (turned by a wheel) is unchanged by its motion to sample `i`: the
@@ -1170,9 +1347,20 @@ fn refine<B: GeometryBackend>(
 const CONTACT_STEP_SLIDE: f64 = 0.05;
 const CONTACT_STEP_TURN: f64 = 0.5;
 
+/// The common volume (mm³) a DESIGNED contact may show at a sample: the kernel's round-off
+/// for two bodies that only touch (as [`ClearCtx::symmetric_under`]'s), nothing more. The
+/// check is on the NOMINAL geometry, and a sliding / turning contact touches at a face (a
+/// common volume of exactly 0): any real overlap is the design running into its support.
+/// The print tolerance is NOT a licence for it — 1 mm³ (the press-fit allowance of the
+/// static checks) is a Ø14 post pressed 0.1 mm into an end stop, the very scale of an FDM
+/// print's tolerance, so a rub that size could print as a jam. (A feature thinner than the
+/// sampling step, ≤ 0.05 mm of sliding / 0.5 mm of turning, could still slip between
+/// samples, as in the insertion sweep.)
+pub const CONTACT_ALLOWANCE: f64 = 1e-3;
+
 /// A designed contact's check (see [`ClearancePair::contact`]): the common volume of the two
 /// bodies at partition samples no farther apart than the contact step (by the certified
-/// motion bound), FAIL above [`crate::assembly_collision::PRESS_FIT_ALLOWANCE`] — the
+/// motion bound), FAIL above [`CONTACT_ALLOWANCE`] — the
 /// idler running into an end stop, a wheel turning into its support. Sampled like the
 /// insertion sweep (a feature thinner than the step could slip between samples).
 fn contact_pair<B: GeometryBackend>(
@@ -1219,7 +1407,7 @@ fn contact_pair<B: GeometryBackend>(
                 if v > worst.0 {
                     worst = (v, part.samples[i].pose().phase);
                 }
-                if v > crate::assembly_collision::PRESS_FIT_ALLOWANCE {
+                if v > CONTACT_ALLOWANCE {
                     status = Status::Fail;
                     break;
                 }
@@ -1354,14 +1542,15 @@ fn clearance_sweep(
     solved: &SolveResult,
     setup: &RideSetup,
     ride_obj: &Ride<'_>,
-    carriers: &[Carrier],
-    wheel_idler: &[bool],
+    groups: &RideGroups,
     placements: &crate::geom::Placements,
     span: MotionSpan,
     start: f64,
     backend: &mut impl GeometryBackend,
 ) -> ClearanceReport {
     let n = graph.parts.len();
+    let carriers = &groups.carriers[..];
+    let wheel_idler = &groups.wheel_idler[..];
     let unavailable = |why: String| ClearanceReport {
         pairs: Vec::new(),
         samples: 0,
@@ -1410,8 +1599,13 @@ fn clearance_sweep(
                     .is_some_and(|c| c.kind.ride().is_none())
         })
     };
+    // The designed contacts: exactly the wheels' bearings and the idler's slide seat.
     let seat =
-        |m: usize| Some(m) == setup.idler_member || setup.wheels.iter().any(|w| w.member == m);
+        |a: usize, b: usize| {
+            graph.edges.iter().enumerate().any(|(i, e)| {
+                ((e.a == a && e.b == b) || (e.a == b && e.b == a)) && groups.is_seat(i)
+            })
+        };
     let mut pairs = Vec::new();
     let mut contacts = Vec::new();
     for a in 0..n {
@@ -1427,9 +1621,10 @@ fn clearance_sweep(
                 (a, b)
             };
             if mated(a, b) {
-                // The idler / a wheel on its seat: a designed sliding / turning contact
-                // (every other mated pair on different carriers is E0760 at check).
-                if seat(a) || seat(b) {
+                // A wheel on its bearing / the idler on its slide seat: a designed turning /
+                // sliding contact (every other mated pair on different carriers is E0760 at
+                // check).
+                if seat(a, b) {
                     contacts.push((x, y));
                 }
                 continue;
@@ -1589,13 +1784,27 @@ fn clearance_sweep(
 ///  - **Joint ranges** — every joint between two links (not the free ends) over the whole
 ///    window, certified ([`Ride::simulate`] over [`MotionSpan::Thread`]).
 ///
+/// **The wheels.** A wheel turns with the chain on it: its angle is the circulation's
+/// coupling `sign·δ·(μ_build − μ)/p` with `μ` the material coordinate at its station (the
+/// middle of its wrap) of the chain SEATED on its pitch circle — the real chain once it
+/// covers the station, the chain continued beyond the head along the pitch circle while the
+/// head is on the wrap short of it (the wheel turns with the head), and parked at the
+/// head's meshing angle before the head reaches the wrap ([`WheelMode::Thread`]). It does
+/// not depend on where the path's points start (the wrap is found geometrically). An entry
+/// on a wrap is not modelled (INDETERMINATE).
+///
 /// **Which links.** A link of kind `K` occupies, while threaded, the stations from the
 /// entry to its final one; the HEAD-MOST link of each kind (its highest chain position)
 /// goes farthest, so it covers every other link of that kind — the kinds are congruent
-/// (same geometry, same carried parts) — provided each wheel looks the same after one
-/// tooth (the links of a kind meet a wheel one tooth apart): checked with the kernel
-/// (common volume of the wheel's bodies and their copies turned by one tooth). If some
-/// wheel is not symmetric, EVERY link is checked.
+/// (same geometry, same carried parts). With the wheels: the wheel's angle is a function of
+/// the seated chain alone, which on the wrap is the same chord walk whoever leads (the
+/// virtual continuation beyond the head is exactly where real seated links would be), so a
+/// link of kind `K` at a station sees a wheel exactly as the head-most link of kind `K` saw
+/// it there, turned by a whole number of teeth (the links between them) — the same, provided
+/// each wheel looks the same after one tooth: checked with the kernel (common volume of the
+/// wheel's bodies and their copies turned by one tooth); if some wheel is not symmetric,
+/// EVERY link is checked. Only the very head sees a PARKED wheel (any other link reaches the
+/// wrap after the head did), and the head is always checked.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThreadCheck {
     /// The ride (index into [`Design::rides`]).
@@ -1750,10 +1959,7 @@ pub fn check_threading(
         }
         Some(if below { lo } else { hi })
     };
-    let wheel_idler = {
-        let (_, parent) = crate::assembly::solve_walk(design, graph);
-        wheel_with_idler(graph, &parent, setup)
-    };
+    let wheel_idler = wheel_with_idler(design, graph, setup);
     let (bodies, radius) = bodies_and_radii(
         graph,
         setup,
@@ -1797,6 +2003,27 @@ pub fn check_threading(
         out.every_link = true;
     }
     out.links = links.clone();
+    // An entry ON a wheel's wrap would feed the links onto its teeth: not modelled.
+    for ws in &setup.wheels {
+        let into = (entry - ws.wrap.0).rem_euclid(route_len);
+        if into > 1e-9 && into < ws.wrap.1 - 1e-9 {
+            let names = crate::assembly::member_display_names(design, graph);
+            return unavailable(
+                out,
+                format!(
+                    "the entry (s = {} mm) lies on the wrap of wheel {} (s = {} … {} mm): put \
+                     it where the chain runs free of the wheels",
+                    crate::joint::num(entry),
+                    names
+                        .get(ws.member)
+                        .cloned()
+                        .unwrap_or_else(|| format!("part #{}", ws.member)),
+                    crate::joint::num(ws.wrap.0),
+                    crate::joint::num((ws.wrap.0 + ws.wrap.1).rem_euclid(route_len))
+                ),
+            );
+        }
+    }
     let Some(&head_most) = links.last() else {
         return unavailable(out, "the chain has no links".into());
     };

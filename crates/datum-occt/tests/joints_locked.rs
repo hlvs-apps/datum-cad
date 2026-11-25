@@ -202,21 +202,26 @@ fn a_locked_closed_ride_snaps_open_then_locks_each_collar_at_50n() {
     let ca = datum_core::ride_assembly::check(&d, &graph, &solved, &placements, &mut backend);
     assert_eq!(ca.len(), 1);
     let c = &ca[0];
-    for s in &c.snaps {
+    for s in c.snaps.iter().chain(&c.closing).chain(&c.locks) {
         eprintln!(
             "link {} member {} {:?}: {}",
             s.link, s.member, s.status, s.detail
         );
     }
     assert_eq!(c.status(), Status::Pass, "{c:#?}");
-    let locks = c
-        .snaps
-        .iter()
-        .filter(|s| s.detail.starts_with("locks its joint's collar"))
-        .count();
-    // 7 open-chain snaps, each followed by its collar's lock, + the closing collar.
-    assert_eq!(locks, 8, "{c:#?}");
-    assert_eq!(c.snaps.len(), 15);
-    // The closing collar locks LAST.
-    assert_eq!(c.snaps.last().map(|s| s.link), Some(0));
+    // 7 open-chain snaps, each followed by its collar's lock; the closing snap (E0767's
+    // sweep, its collar still parked), then the closing collar's lock LAST.
+    assert_eq!(c.snaps.len(), 7, "{c:#?}");
+    assert_eq!(c.locks.len(), 8, "{c:#?}");
+    assert!(
+        c.closing.as_ref().is_some_and(|s| s.status == Status::Pass),
+        "{c:#?}"
+    );
+    let last = c.locks.last().expect("the closing lock");
+    assert_eq!(last.link, 0);
+    assert!(
+        last.detail.contains("after the closing snap"),
+        "{}",
+        last.detail
+    );
 }

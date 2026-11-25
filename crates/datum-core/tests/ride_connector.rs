@@ -438,3 +438,113 @@ fn the_ride_assembly_argument_reaches_the_ir_and_bad_ones_are_e0750() {
         assert!(c.contains(&"E0750".to_string()), "{}", messages(&bad));
     }
 }
+
+/// The stand-in with its left-hand guide post replaced by a ROLLER (a wheel) and a crank
+/// arm (review probes `crank_child` / `crank_parent2` / `wheel_locked`): `connect` is the
+/// connector block placing them.
+fn roller_variant(connect: &str, roller_extra: &str) -> String {
+    let mut s = STAND_IN.to_string();
+    for (from, to) in [
+        (
+            "    let post = move(cylinder(14mm, 25mm, datum_z()), -l / 2, 0mm, floor);\n    let body = fuse(plate, post);".to_string(),
+            "    let body = plate;\n    provide(body.left_seat, Seat { d: 14mm }, move(box(1mm, 1mm, 1mm), -l / 2, 0mm, floor));\n    provide(body.lock, Seat { d: 14mm }, move(box(1mm, 1mm, 1mm), -l / 2 + 5mm, 0mm, floor));".to_string(),
+        ),
+        (
+            "fn main() {".to_string(),
+            format!("/// The left roller (a wheel) — a plain Ø14 post that turns with the chain.
+fn roller() -> Solid {{
+    let body = cylinder(14mm, 25mm, datum_z());
+    provide(body.seat, Seat {{ d: 14mm }}, box(1mm, 1mm, 1mm));
+    provide(body.arm_seat, Seat {{ d: 14mm }}, box(1mm, 1mm, 1mm));
+    {roller_extra}
+    return body;
+}}
+
+/// A crank arm: along +X from r = 8 to 20 mm, at the cup bars' height.
+fn crank() -> Solid {{
+    let body = move(box(12mm, 4mm, 2mm), 8mm, -2mm, 5mm);
+    provide(body.seat, Seat {{ d: 14mm }}, box(1mm, 1mm, 1mm));
+    provide(body.roller_seat, Seat {{ d: 14mm }}, box(1mm, 1mm, 1mm));
+    return body;
+}}
+
+fn main() {{"),
+        ),
+        (
+            "    let path = track_path(l, r);\n".to_string(),
+            format!("    let rl = roller();\n    let cr = crank();\n{connect}    let path = track_path(l, r);\n"),
+        ),
+        (
+            "0mm, slide);".to_string(),
+            "0mm, slide, [wheel(rl, (-l / 2, 0mm, 0mm), (0, 0, 1), r)]);".to_string(),
+        ),
+        (
+            "assembly(track, post, a0,".to_string(),
+            "assembly(track, post, rl, cr, a0,".to_string(),
+        ),
+    ] {
+        assert_eq!(s.matches(&from).count(), 1, "{from}");
+        s = s.replacen(&from, &to, 1);
+    }
+    s
+}
+
+fn groups_of(src: &str) -> (datum_core::ride_motion::RideGroups, Vec<String>) {
+    let r = compile(src);
+    let design = r.design.as_ref().expect("a design");
+    let graph = build_graph(design);
+    let setup = datum_core::ride::setups(design, &graph)[0].clone().unwrap();
+    (
+        datum_core::ride_motion::ride_groups(design, &graph, &setup),
+        datum_core::assembly::member_display_names(design, &graph),
+    )
+}
+
+/// Review W6b-bearing: a wheel turns on exactly ONE connector to the structure — its
+/// bearing; what hangs on the wheel turns with it whatever the connectors' argument order;
+/// a second connector to the structure locks it (`wheel_locked`): E0760.
+#[test]
+fn a_wheel_turns_on_one_bearing_and_carries_what_hangs_on_it() {
+    use datum_core::ride_motion::Carrier;
+    let member = |names: &[String], n: &str| names.iter().position(|x| x == n).unwrap();
+    // The crank glued to the roller, in either argument order: it turns with the roller.
+    for connect in [
+        "    glue(track.left_seat, rl.seat);\n    glue(rl.arm_seat, cr.seat);\n",
+        "    glue(rl.seat, track.left_seat);\n    glue(cr.seat, rl.arm_seat);\n",
+    ] {
+        let src = roller_variant(connect, "");
+        assert!(codes(&src).is_empty(), "{}", messages(&src));
+        let (g, names) = groups_of(&src);
+        assert_eq!(g.carriers[member(&names, "rl")], Carrier::Wheel(0));
+        assert_eq!(
+            g.carriers[member(&names, "cr")],
+            Carrier::Wheel(0),
+            "{connect}"
+        );
+        assert!(g.bearings[0].is_some() && g.locked.is_empty(), "{g:?}");
+        assert!(!g.wheel_idler[0]);
+    }
+    // The roller glued to a crank that is glued to the frame: the crank is FRAME, the
+    // roller turns on its glue to it (its bearing).
+    let src = roller_variant(
+        "    glue(track.left_seat, cr.seat);\n    glue(cr.roller_seat, rl.seat);\n",
+        "",
+    );
+    assert!(codes(&src).is_empty(), "{}", messages(&src));
+    let (g, names) = groups_of(&src);
+    assert_eq!(g.carriers[member(&names, "cr")], Carrier::Static);
+    assert_eq!(g.carriers[member(&names, "rl")], Carrier::Wheel(0));
+    // A second glue between the roller and the track locks it.
+    let src = roller_variant(
+        "    glue(track.left_seat, rl.seat);\n    glue(track.lock, rl.lock);\n    glue(rl.arm_seat, cr.seat);\n",
+        "provide(body.lock, Seat { d: 14mm }, move(box(1mm, 1mm, 1mm), 5mm, 0mm, 0mm));",
+    );
+    let m = messages(&src);
+    assert!(
+        m.contains("[E0760]") && m.contains("the wheel rl is held by 2 connectors"),
+        "{m}"
+    );
+    // The idler on its one slide seat is fine (the stand-in), and its seat is its one.
+    let (g, _) = groups_of(STAND_IN);
+    assert!(g.slide_seat.is_some() && g.locked.is_empty(), "{g:?}");
+}

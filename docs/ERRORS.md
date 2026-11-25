@@ -1086,8 +1086,10 @@ turn to its assembly pose and push — is blocked by other geometry (a bridge ov
 a post in the turn's way), so `build -o` / `export` / `assembly -o` write nothing. The message
 carries the insertion-order detail (the trapped parts). The verdict is part of each affected
 joint's own verdict: its line in the gate (`joint #0 … : FAIL`) and the `assembly` line of the
-proof table never read PASS while the write is refused. **Fix:** clear the joint's assembly
-path, or reorder / split the parts.
+proof table never read PASS while the write is refused. A ride's chain that cannot be put
+together is reported by its OWN code instead (`E0763`–`E0767`, §4d), in the gate and on the
+joints' proof lines alike. **Fix:** clear the joint's assembly path, or reorder / split the
+parts.
 
 #### W0720 — keyed retention is conditional (warning)
 Every keyed joint that passes (or cannot decide) its proofs is retained only INSIDE its
@@ -1149,6 +1151,10 @@ the fingers). The message names the side and where the material sits.
 let cup = fuse(plate, sock, move(cylinder(30mm, 6mm), 0mm, 0mm, 4mm));   // a boss around the socket
 joint(sock, ball, lk);                                                     // [E0742]
 ```
+In a ride's OPEN-chain assembly (LANGUAGE.md §9.4) each collar is locked right after its own
+joint's snap and the closing joint's collar last, after the closing snap: a collar whose slide
+into its lock collides with the open chain (or, for the closing one, with the closed chain and
+the structure at the closing station) is `E0742` too, naming the link.
 **Fix:** keep the part's other material out of the ring around the socket (radius up to
 `j.receiver_width / 2` + the running clearance, from the flange to the collar's top).
 
@@ -1415,7 +1421,8 @@ moments report them:
 - **`datum simulate --motion`** (and `build` / `verify` with `--motion`): `E0757`–`E0759` over the
   whole circulation, `W0750` (exit 3) when a bound could not be certified.
 - **`datum assembly`** (and every write): the chain's open assembly — `E0763` a snap onto the
-  open chain blocked, `E0764` a link that cannot get into the track, `E0765` / `E0766` a threaded
+  open chain blocked, `E0764` a link that cannot get into the track, `E0767` no room for the
+  closing snap's stroke, `E0765` / `E0766` a threaded
   chain colliding / over-bending along the path.
 
 #### E0750 — bad `ride` / `tensioner` argument (typeck / eval)
@@ -1504,7 +1511,9 @@ one tooth angle apart, 2·asin(pitch / 2R) = 60° ``). Message: `` a0 hits track
 of the circulation (distance 0 mm) ``.
 A DESIGNED CONTACT — the tensioner's idler (or a wheel) against the part its seat connector
 joins it to — is checked by its interference volume instead (they touch by design and slide /
-turn against each other): more than 1 mm³ of overlap at a sample is `E0759` (`` post runs into
+turn against each other): more than 0.001 mm³ of overlap at a sample (the kernel's round-off for
+bodies that only touch — the check is on the nominal geometry, and the print tolerance is no
+licence for a rub: 1 mm³ is a Ø14 post pressed 0.1 mm into a stop) is `E0759` (`` post runs into
 track at phase 12.3 mm … the part slides (tensioner) / turns (wheel) on its seat and meets the
 rest of its support there ``). Those samples are at most 0.05 mm of sliding (0.5 mm of turning)
 apart, like the insertion sweep — a feature thinner than that could slip between them.
@@ -1515,11 +1524,19 @@ for its whole travel.
 Two members joined by a connector (other than the ride's own and the joints between consecutive
 links) MOVE DIFFERENTLY as the chain runs — two links glued together, a paddle glued to two
 links, a link bolted to the track. The connector agrees at the build phase only; everywhere else
-it would stop the chain (review W6-2). Exempt: the SEAT connector of the tensioner's idler and of
-each wheel (their designed sliding / turning contact, checked along the motion — `E0759`).
-Message: `` a0 (moving with link 0) and b1 (moving with link 1) are joined by a adhesive bond
-connector, but they move differently as the chain runs ``.
-**Fix:** join neighbouring links only by their joints; fix a part to ONE link (or to the track).
+it would stop the chain (review W6-2). Exempt: the ONE slide seat of the tensioner's idler and
+the ONE bearing of each wheel — the single connector each has to what carries it (their designed
+sliding / turning contact, checked along the motion — `E0759`); what hangs on a wheel (a crank
+arm) turns with it, whatever the connectors' argument order, and a part attached between the
+frame and a wheel is frame. A wheel or the idler held by TWO connectors to the structure is
+locked (it would jam the chain), one held by none floats: both `E0760` too. Messages: `` a0
+(moving with link 0) and b1 (moving with link 1) are joined by a adhesive bond connector, but
+they move differently as the chain runs `` / `` the wheel rl is held by 2 connectors (…): a
+wheel turns on exactly ONE connector to the structure (or to the tensioner's idler) — its
+BEARING; the others LOCK it … ``.
+**Fix:** join neighbouring links only by their joints; fix a part to ONE link (or to the track);
+give a wheel / the idler exactly one connector to the structure and attach everything else to
+the wheel itself or to the structure.
 
 #### E0762 — not enough slack to close the chain (check)
 A ride's chain is snapped together open and shut by ONE snap (joint 0, between the last link
@@ -1565,6 +1582,19 @@ the chain's two free ends) past its operating range somewhere along the threadin
 like `E0757`).
 **Fix:** a wider joint range, a shorter pitch, or an easier bend (a larger radius near the
 tensioner).
+
+#### E0767 — no room to close the chain (`datum assembly`, before writes)
+The chain is shut by ONE snap (joint 0) at the closing station — the threading entry when the
+chain is threaded, else the build phase — with the tensioner at its slack end. The slack gives
+the mover its insertion stroke (`E0762`); this is the ROOM for it: the chain closed there, the
+closing joint's mover (with the parts it carries) swept back along the receiver's snap axis by
+the stroke (lip top + ball / pin radius) collides with the structure (a roof, a lip) or with
+the chain (the receiver carved by the snap's certified region; the mover's other joint partner
+is left out — that joint tilts as the end is lifted). Message: `` closing the chain at s = 93 mm
+(the tensioner at its slack end), joint 0's mover (link 7) cannot rise its 9.378 mm insertion
+stroke along the snap axis: it runs into cover … ``.
+**Fix:** leave room above the closing station (an opening in the roof there), or close the chain
+where the channel is open (thread from such an entry).
 
 #### E0761 — more than one ride (check)
 The motion check moves one chain at a time: a second `ride(...)` would see the first chain's
