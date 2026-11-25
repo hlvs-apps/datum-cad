@@ -654,6 +654,7 @@ fn solve_order_located(
             )
         }
     };
+    let t_order = std::time::Instant::now();
     let parents = crate::assembly::parent_edges(graph);
     // Withdrawal axis per member (ground: none).
     let mut axes: Vec<[f64; 3]> = vec![[0.0, 0.0, 1.0]; n];
@@ -871,6 +872,7 @@ fn solve_order_located(
             let mut detail = order_detail(&order_excluding_ground(&order));
             let mut outcome = OrderOutcome::Ordered;
             let mut chain_diagnostics = Vec::new();
+            crate::ride_assembly::note("insertion order: the structure", t_order);
             if !chain.is_empty() {
                 let names = crate::assembly::member_display_names(design, graph);
                 let mut lines = Vec::new();
@@ -2640,7 +2642,7 @@ fn shifted_box(b: &BBox, axis: [f64; 3], t: f64) -> BBox {
 /// widened by one sample each way, so rounding can only ADD samples (which the exact
 /// per-sample test then decides) — never drop one. The cost is `O(1)`, independent of
 /// how far the retraction reaches.
-fn sweep_window(
+pub(crate) fn sweep_window(
     mbox: &BBox,
     sbox: &BBox,
     axis: [f64; 3],

@@ -2075,8 +2075,17 @@ slack end of its travel — and `datum assembly` (and every write) proves exactl
      depend on where the path's points start — turns with the head along the wrap and then
      with the chain on it; an entry on a wheel's wrap is not modelled, INDETERMINATE); every joint between two links within its operating range all the way
      (certified — `E0766`). Only the HEAD-MOST link of each kind is swept (it goes farthest; the
-     links of a kind are congruent) unless a wheel is not symmetric under one tooth (checked
-     with the kernel), then every link is. Link-against-link clearance is the circulation's
+     links of a kind are congruent), per chain position modulo the wheels' symmetry STEP: the
+     fewest teeth (up to the link pattern's period) each wheel part is symmetric under, checked
+     with the kernel — a drive with a lug every other pitch is a 2-tooth step; a part symmetric
+     only OUTSIDE a core about its axis (a cross-pin hole in its shaft) is checked outside it and
+     its core by the core's cylinder. A wheel part symmetric under no such step (a crank arm, a
+     knob) is set apart: every link's entry is checked against it at its real turn, and along
+     the path the representatives against its TURNING ENVELOPE (a stepped solid of revolution
+     holding every turn of it) — or every link against the real part when that envelope is not
+     clear. A blocked entry names the part in the way (a crank
+     knob turning over the entry with the chain on the drive is a real obstruction: put the
+     entry beyond its reach, or thread from the side). Link-against-link clearance is the circulation's
      (`datum simulate --motion`): on the path the threaded links sit as they do there.
      ```datum
      // an enclosed channel (a roof over the top run), threaded from the bottom run

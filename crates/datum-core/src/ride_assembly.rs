@@ -37,6 +37,14 @@
 //!     mover's other joint partner left out — that joint tilts as the end is lifted): a
 //!     collision is `E0767`.
 //!
+//! **Reuse (B9).** In the straight open layout a snap (or a collar's lock) sees the links in
+//! its reach as a product of the joints between them, so steps whose WINDOW — the links from
+//! the farthest one in reach up to the new one — has the same structural link kinds, with the
+//! same parts in reach in the same roles, are one configuration and share one verdict (the
+//! kinds are exact, construction-based; the bodies agree up to the rounding of the composed
+//! placements). `DATUM_ASSEMBLY_PROFILE=1` prints every phase's time (and the reuse) on
+//! stderr.
+//!
 //! **Locked joints (W5c).** A `snap_locked` joint's collar is PARKED on its socket (its
 //! pre-assembly) when its link joins the open chain, and LOCKED right after its own
 //! joint's snap, before the next link: the open chain is handled locked while it is built
@@ -54,6 +62,22 @@ use crate::geom::{BBox, GeometryBackend, Handle, Placements};
 use crate::ir::{Design, RideAssembly};
 use crate::ride::RideSetup;
 use crate::ride_motion::{Carrier, ThreadCheck};
+
+/// `DATUM_ASSEMBLY_PROFILE=1`: the chain assembly's phase timings on stderr (never the
+/// report).
+pub(crate) fn profiling() -> bool {
+    std::env::var("DATUM_ASSEMBLY_PROFILE").is_ok_and(|v| v == "1")
+}
+
+/// Print one profile line (`label`, seconds since `t0`) when profiling.
+pub(crate) fn note(label: &str, t0: std::time::Instant) {
+    if profiling() {
+        eprintln!(
+            "[assembly-profile] {label}: {:.3} s",
+            t0.elapsed().as_secs_f64()
+        );
+    }
+}
 
 /// One step of a chain's assembly.
 #[derive(Clone, Debug, PartialEq)]
@@ -282,6 +306,7 @@ fn thread_summary(t: &ThreadCheck, names: &[String]) -> String {
     let closest = t
         .pairs
         .iter()
+        .filter(|(_, p)| p.min_sampled.is_finite())
         .min_by(|a, b| a.1.min_sampled.total_cmp(&b.1.min_sampled))
         .map(|(_, p)| {
             format!(
@@ -299,10 +324,35 @@ fn thread_summary(t: &ThreadCheck, names: &[String]) -> String {
          in range",
         crate::joint::num(t.entry),
         t.links.len(),
-        if t.every_link {
-            "links (every link: a wheel is not symmetric under one tooth)"
-        } else {
-            "links (the head-most of each kind)"
+        {
+            let mut x = "links (the head-most of each kind".to_string();
+            if t.step > 1 {
+                x.push_str(&format!(" per {}-tooth phase of the wheels", t.step));
+            }
+            for &(m, r) in &t.cores {
+                x.push_str(&format!(
+                    "; {} outside a {} mm core",
+                    member_name(names, m),
+                    crate::joint::num(r)
+                ));
+            }
+            if !t.envelopes.is_empty() {
+                let who: Vec<String> = t.envelopes.iter().map(|&m| member_name(names, m)).collect();
+                if t.every_link {
+                    x.push_str(&format!(
+                        "; every link against {} at its real turn",
+                        who.join(", ")
+                    ));
+                } else {
+                    x.push_str(&format!(
+                        "; {} by {} turning envelope, every link's entry at its real turn",
+                        who.join(", "),
+                        if who.len() == 1 { "its" } else { "their" }
+                    ));
+                }
+            }
+            x.push(')');
+            x
         },
         crate::joint::num(t.travel),
         t.pairs.len()
@@ -591,7 +641,10 @@ pub fn check(
         let Ok(s) = s else { continue };
         let groups = crate::ride_motion::ride_groups(design, graph, &s);
         let (carriers, wheel_idler) = (groups.carriers, groups.wheel_idler);
+        let t0 = std::time::Instant::now();
         let mut ca = check_one(design, graph, solved, placements, backend, r, &s, &carriers);
+        note(&format!("ride #{r}: open chain + into the track"), t0);
+        let t0 = std::time::Instant::now();
         if ca.unavailable.is_none() {
             let station = match &ca.mode {
                 RideAssembly::Thread { entry, .. } => *entry,
@@ -616,6 +669,7 @@ pub fn check(
             ca.closing = closing;
             ca.locks.extend(lock);
         }
+        note(&format!("ride #{r}: closing snap + its lock"), t0);
         out.push(ca);
     }
     out
@@ -1061,6 +1115,38 @@ fn check_one(
     // closing snap.
     let collars = collars(design, graph, solved, s);
     let collar_of = |m: usize| collars.iter().find(|c| c.member == m);
+    // B9 — REUSE: in the straight layout a snap (and a lock) sees the links within its reach
+    // as a product of the joints between them, so two steps whose WINDOW — the links from the
+    // farthest one within reach up to the new one — has the same structural link kinds
+    // ([`crate::ride_motion::link_kinds`]: exact, construction-based), with the same parts
+    // in reach in the same roles, are the same configuration (congruent: the kernel sees the
+    // same bodies, up to the rounding of the composed placements) and share one verdict.
+    let canon = crate::joint::Canon::new(design);
+    let (_, kinds) = crate::ride_motion::link_kinds(design, graph, s, carriers, &canon);
+    let link_of = |m: usize| match carriers.get(m) {
+        Some(Carrier::Link(k)) => Some(*k),
+        _ => None,
+    };
+    let canon_of = |m: usize| graph.parts.get(m).and_then(|p| canon.id(p.shape));
+    let mut memo: std::collections::BTreeMap<String, Status> = Default::default();
+    let mut reused = (0usize, 0usize);
+    // A window key: the kinds of links `lo ..= k`, the reached parts as (k − link, canon,
+    // role), sorted; `None` when a reached part is not on the chain (never shared).
+    let window_key =
+        |what: &str, k: usize, reached: &[(usize, &'static str)], extra: &str| -> Option<String> {
+            let mut lo = k;
+            let mut rel = Vec::with_capacity(reached.len());
+            for &(m, role) in reached {
+                let l = link_of(m)?;
+                if l > k {
+                    return None;
+                }
+                lo = lo.min(l);
+                rel.push(format!("{}:{:?}:{role}", k - l, canon_of(m)?));
+            }
+            rel.sort();
+            Some(format!("{what}|{:?}|{extra}|{rel:?}", &kinds[lo..=k]))
+        };
     // The group of link k moved from the build pose to its layout pose, its collars
     // parked; plus each collar's LOCKED layout body (member → body).
     #[allow(clippy::type_complexity)]
@@ -1100,7 +1186,9 @@ fn check_one(
         }
         None => return unavailable("a chain part could not be placed in the kernel".into()),
     }
+    let t_open = std::time::Instant::now();
     for k in 1..n {
+        let t_snap = std::time::Instant::now();
         let rj = &s.joints[k];
         let member = s.links[k];
         let step = |status: Status, detail: String| ChainStep {
@@ -1167,6 +1255,69 @@ fn check_one(
             chain.extend(g);
             continue;
         };
+        // The parts in reach of this snap's sweep (by the sweep's own box gate), for REUSE.
+        let all_boxes: Vec<Option<BBox>> = g.iter().chain(&chain).map(|x| x.2).collect();
+        let mut reached: Vec<(usize, &'static str)> = Vec::new();
+        for &(m, _, b) in &chain {
+            let near = g.iter().any(|&(_, _, mb)| {
+                let r = retraction(&mb, &all_boxes, d);
+                match (mb, b) {
+                    (Some(mb), Some(b)) => crate::insertion::sweep_window(
+                        &mb,
+                        &b,
+                        d,
+                        r,
+                        crate::insertion::sample_count(r),
+                    )
+                    .is_some(),
+                    _ => true,
+                }
+            });
+            if near {
+                let role = if m == recv_member {
+                    "recv"
+                } else if collar_of(m).is_some_and(|c| c.joint != 0 && c.joint < k) {
+                    "locked"
+                } else if collar_of(m).is_some() {
+                    "parked"
+                } else {
+                    "part"
+                };
+                reached.push((m, role));
+            }
+        }
+        for &(m, _, _) in &g {
+            reached.push((m, if m == recv_member { "new-recv" } else { "new" }));
+        }
+        let key = window_key(
+            "snap",
+            k,
+            &reached,
+            &format!("{}|{}", rj.joint, rj.mover_next),
+        );
+        if let Some(st) = key.as_ref().and_then(|x| memo.get(x)).copied() {
+            reused.0 += 1;
+            snaps.push(step(st, snap_detail(st, k)));
+            chain.extend(g);
+            note(&format!("  snap {k} ({st:?}, reused)"), t_snap);
+            let t_lock = std::time::Instant::now();
+            lock_now(
+                backend,
+                design,
+                &collars,
+                k,
+                &recv_world,
+                &mut locked_body,
+                &mut chain,
+                &mut locks,
+                &mut memo,
+                &mut reused.1,
+                &window_key,
+                &link_of,
+            );
+            note(&format!("  lock {k}"), t_lock);
+            continue;
+        }
         // Carve the receiver: the previous link's member (on the chain) or the new link's.
         let mut moving: Vec<(Handle, Option<BBox>)> = Vec::new();
         let mut statics: Vec<(Handle, Option<BBox>)> = Vec::new();
@@ -1196,44 +1347,40 @@ fn check_one(
         } else {
             sweep(backend, &moving, &statics, d)
         };
-        let detail = match st {
-            Status::Pass => format!(
-                "snaps onto link {} along its joint's axis, clear of the open chain",
-                k - 1
-            ),
-            Status::Fail => format!(
-                "its straight approach along joint {k}'s axis onto link {} collides with the open \
-                 chain (in the straight layout, every joint at its neutral pose)",
-                k - 1
-            ),
-            Status::Indeterminate => "the snap path could not be measured".into(),
-        };
-        snaps.push(step(st, detail));
-        chain.extend(g);
-        // W5c: lock this joint's collar now (slid up from its parked position).
-        if let Some(c) = collars.iter().find(|c| c.joint == k) {
-            let at = locked_body.iter().find(|x| x.0 == c.member).copied();
-            let (st, detail) = match (at, design.joints.get(c.spec)) {
-                (Some((_, lh, lb)), Some(spec)) => {
-                    let st = lock_step(backend, spec, &recv_world, c, (lh, lb), &chain);
-                    if let Some(e) = chain.iter_mut().find(|x| x.0 == c.member) {
-                        *e = (c.member, lh, lb);
-                    }
-                    (st, lock_detail(st, c.travel, "the open chain"))
-                }
-                _ => (
-                    Status::Indeterminate,
-                    "its lock collar could not be placed in the kernel".to_string(),
-                ),
-            };
-            locks.push(ChainStep {
-                link: k,
-                member: c.member,
-                status: st,
-                detail,
-            });
+        if let Some(key) = key {
+            memo.insert(key, st);
         }
+        snaps.push(step(st, snap_detail(st, k)));
+        chain.extend(g);
+        note(&format!("  snap {k} ({st:?})"), t_snap);
+        let t_lock = std::time::Instant::now();
+        // W5c: lock this joint's collar now (slid up from its parked position).
+        lock_now(
+            backend,
+            design,
+            &collars,
+            k,
+            &recv_world,
+            &mut locked_body,
+            &mut chain,
+            &mut locks,
+            &mut memo,
+            &mut reused.1,
+            &window_key,
+            &link_of,
+        );
+        note(&format!("  lock {k}"), t_lock);
     }
+    if profiling() {
+        eprintln!(
+            "[assembly-profile] reused verdicts: {} of {} snaps, {} of {} locks",
+            reused.0,
+            n.saturating_sub(1),
+            reused.1,
+            locks.len()
+        );
+    }
+    note("open chain (every snap and lock)", t_open);
     let _ = backend.arena_truncate(mark);
     // The closing joint's collar (joint 0): parked through the lay-in; it locks after the
     // closing snap ([`closing_lock`]).
@@ -1243,9 +1390,12 @@ fn check_one(
         entry, direction, ..
     } = &mode
     {
+        let t_thread = std::time::Instant::now();
         let tc = crate::ride_motion::check_threading(
             design, graph, solved, s, carriers, placements, *entry, *direction, backend,
         );
+        note("threading (entry, along the path, joint ranges)", t_thread);
+        let names = crate::assembly::member_display_names(design, graph);
         let lay_in = tc
             .entries
             .iter()
@@ -1256,13 +1406,25 @@ fn check_one(
                 detail: match st {
                     Status::Pass => "goes in at the entry, clear of the structure".into(),
                     Status::Fail => format!(
-                        "put in at the entry (s = {} mm) {} it collides with the structure — \
-                         the channel must be open there",
+                        "put in at the entry (s = {} mm) {} it collides with {} — the channel \
+                         must be open there",
                         crate::joint::num(*entry),
                         if direction.is_some() {
                             "along the declared direction"
                         } else {
                             "along its up"
+                        },
+                        match tc.entry_hits.iter().find(|h| h.0 == k) {
+                            Some(&(_, m)) => format!(
+                                "{}{}",
+                                member_name(&names, m),
+                                if matches!(carriers.get(m), Some(Carrier::Wheel(_))) {
+                                    " (it turns with its wheel: there at that moment)"
+                                } else {
+                                    ""
+                                }
+                            ),
+                            None => "the structure".to_string(),
                         }
                     ),
                     Status::Indeterminate => "its way in at the entry could not be measured".into(),
@@ -1295,6 +1457,7 @@ fn check_one(
         }
     }
     let mut lay_in = Vec::new();
+    let t_lay = std::time::Instant::now();
     for k in 0..n {
         let member = s.links[k];
         let Some(pk) = place(member) else { continue };
@@ -1348,6 +1511,10 @@ fn check_one(
             },
         });
     }
+    note(
+        &format!("into the track ({} lay-in sweeps)", lay_in.len()),
+        t_lay,
+    );
     ChainAssembly {
         ride: r,
         snaps,
@@ -1358,6 +1525,114 @@ fn check_one(
         locks,
         unavailable: None,
     }
+}
+
+/// A snap step's words.
+fn snap_detail(st: Status, k: usize) -> String {
+    match st {
+        Status::Pass => format!(
+            "snaps onto link {} along its joint's axis, clear of the open chain",
+            k - 1
+        ),
+        Status::Fail => format!(
+            "its straight approach along joint {k}'s axis onto link {} collides with the open \
+             chain (in the straight layout, every joint at its neutral pose)",
+            k - 1
+        ),
+        Status::Indeterminate => "the snap path could not be measured".into(),
+    }
+}
+
+/// The reuse key of a step's window ([`check_one`]): what, the step, the reached parts and
+/// their roles, extra words.
+type WindowKey<'a> = dyn Fn(&str, usize, &[(usize, &'static str)], &str) -> Option<String> + 'a;
+
+/// Joint `k`'s collar locked right after its snap (W5c): its slide from parked up into its
+/// lock against the open chain — reused from an identical window ([`check_one`]) — and the
+/// chain then carries the LOCKED collar.
+#[allow(clippy::too_many_arguments)]
+fn lock_now(
+    backend: &mut impl GeometryBackend,
+    design: &Design,
+    collars: &[Collar],
+    k: usize,
+    recv_world: &Transform,
+    locked_body: &mut [(usize, Handle, Option<BBox>)],
+    chain: &mut [(usize, Handle, Option<BBox>)],
+    locks: &mut Vec<ChainStep>,
+    memo: &mut std::collections::BTreeMap<String, Status>,
+    reused: &mut usize,
+    window_key: &WindowKey<'_>,
+    link_of: &dyn Fn(usize) -> Option<usize>,
+) {
+    let Some(c) = collars.iter().find(|c| c.joint == k) else {
+        return;
+    };
+    let _ = link_of;
+    let at = locked_body.iter().find(|x| x.0 == c.member).copied();
+    let (st, detail) = match (at, design.joints.get(c.spec)) {
+        (Some((_, lh, lb)), Some(spec)) => {
+            // The parts in reach of the collar's slide (the lock step's own box gate).
+            let z = recv_world.z_axis();
+            let d = [-z[0], -z[1], -z[2]];
+            let samples = crate::insertion::sample_count(c.travel);
+            let mut reached: Vec<(usize, &'static str)> = vec![(c.member, "collar")];
+            for &(m, _, b) in chain.iter() {
+                if m == c.member {
+                    continue;
+                }
+                let near = match (lb, b) {
+                    (Some(lb), Some(b)) => {
+                        crate::insertion::sweep_window(&lb, &b, d, c.travel, samples).is_some()
+                    }
+                    _ => true,
+                };
+                if near {
+                    let role = if m == c.receiver {
+                        "recv"
+                    } else if collars
+                        .iter()
+                        .any(|x| x.member == m && x.joint != 0 && x.joint < k)
+                    {
+                        "locked"
+                    } else if collars.iter().any(|x| x.member == m) {
+                        "parked"
+                    } else {
+                        "part"
+                    };
+                    reached.push((m, role));
+                }
+            }
+            let key = window_key("lock", k, &reached, &format!("{}|{}", c.spec, c.travel));
+            let st = match key.as_ref().and_then(|x| memo.get(x)).copied() {
+                Some(st) => {
+                    *reused += 1;
+                    st
+                }
+                None => {
+                    let st = lock_step(backend, spec, recv_world, c, (lh, lb), chain);
+                    if let Some(key) = key {
+                        memo.insert(key, st);
+                    }
+                    st
+                }
+            };
+            if let Some(e) = chain.iter_mut().find(|x| x.0 == c.member) {
+                *e = (c.member, lh, lb);
+            }
+            (st, lock_detail(st, c.travel, "the open chain"))
+        }
+        _ => (
+            Status::Indeterminate,
+            "its lock collar could not be placed in the kernel".to_string(),
+        ),
+    };
+    locks.push(ChainStep {
+        link: k,
+        member: c.member,
+        status: st,
+        detail,
+    });
 }
 
 /// W5c — a ride joint's LOCK collar (see [`check_one`]).

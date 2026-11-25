@@ -591,7 +591,7 @@ fn group_relatives(
 }
 
 /// The link kinds (see the module docs) and the per-link kind sequence.
-fn link_kinds(
+pub(crate) fn link_kinds(
     design: &Design,
     graph: &AssemblyGraph,
     setup: &RideSetup,
@@ -2056,12 +2056,20 @@ fn clearance_sweep(
 /// (same geometry, same carried parts). With the wheels: the wheel's angle is a function of
 /// the seated chain alone, which on the wrap is the same chord walk whoever leads (the
 /// virtual continuation beyond the head is exactly where real seated links would be), so a
-/// link of kind `K` at a station sees a wheel exactly as the head-most link of kind `K` saw
-/// it there, turned by a whole number of teeth (the links between them) — the same, provided
-/// each wheel looks the same after one tooth: checked with the kernel (common volume of the
-/// wheel's bodies and their copies turned by one tooth); if some wheel is not symmetric,
-/// EVERY link is checked. Only the very head sees a PARKED wheel (any other link reaches the
-/// wrap after the head did), and the head is always checked.
+/// link of kind `K` at a station sees a wheel exactly as a link of kind `K` further on saw
+/// it there, turned by the whole number of teeth between them. Each wheel part is therefore
+/// checked for symmetry under a STEP of `t` teeth (`t = 1 …` the link pattern's period; the
+/// kernel: the common volume of the part and its turned copy equals its volume), the steps
+/// combined (`s = lcm`), and the head-most link is taken per kind AND per chain position
+/// modulo `s` — links of one class differ by multiples of `s` teeth, so they meet every
+/// wheel alike. A part symmetric only OUTSIDE a core about the axis (half the pitch radius:
+/// a cross-pin hole in a shaft) counts by its outside, its core checked by the core's
+/// cylinder. A wheel part symmetric under no such step (a crank arm, a knob) is set apart:
+/// every link's ENTRY is checked against it at its real turn (small parts, cheap), and along
+/// the path the representatives are checked against its TURNING ENVELOPE — a stepped solid
+/// of revolution about the axis holding every turn of it, the same whichever link meets it —
+/// or, when that is not clear, every link against the real part. Only the very head sees a PARKED wheel
+/// (any other link reaches the wrap after the head did), and the head is always checked.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThreadCheck {
     /// The ride (index into [`Design::rides`]).
@@ -2074,10 +2082,23 @@ pub struct ThreadCheck {
     pub window: (f64, f64),
     /// The links checked (chain positions).
     pub links: Vec<usize>,
-    /// Whether every link was checked (a wheel not symmetric under one tooth).
+    /// Whether every link was checked (a wheel not symmetric under any step of teeth up to the
+    /// link pattern's period, and not certified far from the chain).
     pub every_link: bool,
+    /// The wheels' symmetry step (teeth): the head-most link is taken per kind AND per chain
+    /// position modulo this step (1: one tooth).
+    pub step: usize,
+    /// Wheel parts that are not symmetric under that step but were certified clear by their
+    /// TURNING ENVELOPE (the solid of revolution containing every turn of them) — or, with
+    /// `every_link`, checked against every link at their real turn.
+    pub envelopes: Vec<usize>,
+    /// Wheel parts symmetric under the step only OUTSIDE a core about the axis (a pin hole in
+    /// a shaft): (part, core radius) — their core certified clear by its cylinder.
+    pub cores: Vec<(usize, f64)>,
     /// Per checked link: its entry check.
     pub entries: Vec<(usize, Status)>,
+    /// Per blocked entry: the part in the way (link, member).
+    pub entry_hits: Vec<(usize, usize)>,
     /// Per checked link: its bodies against the structure along the path.
     pub pairs: Vec<(usize, ClearancePair)>,
     /// The joint ranges along the threading (`None`: not reached).
@@ -2117,7 +2138,7 @@ impl ThreadCheck {
 /// Check the threading of ride `setup`'s open chain from `entry` (see [`ThreadCheck`]).
 /// `placements`: the members' placed handles at the build pose.
 #[allow(clippy::too_many_arguments)]
-pub fn check_threading(
+pub fn check_threading<B: GeometryBackend>(
     design: &Design,
     graph: &AssemblyGraph,
     solved: &SolveResult,
@@ -2126,7 +2147,7 @@ pub fn check_threading(
     placements: &crate::geom::Placements,
     entry: f64,
     direction: Option<[f64; 3]>,
-    backend: &mut impl GeometryBackend,
+    backend: &mut B,
 ) -> ThreadCheck {
     let spec = &design.rides[setup.ride];
     let n = setup.links.len();
@@ -2139,7 +2160,11 @@ pub fn check_threading(
         window: (entry, entry),
         links: Vec::new(),
         every_link: false,
+        step: 1,
+        envelopes: Vec::new(),
+        cores: Vec::new(),
         entries: Vec::new(),
+        entry_hits: Vec::new(),
         pairs: Vec::new(),
         ranges: None,
         samples: 0,
@@ -2174,6 +2199,7 @@ pub fn check_threading(
         pitch,
         closed: false,
     };
+    let t_threading = Instant::now();
     let ride_obj = match Ride::threading(&setup.route, &setup.tensioner, t, chain, pattern.clone())
     {
         Ok(r) => r,
@@ -2255,21 +2281,96 @@ pub fn check_threading(
         last_exact: false,
         prof: Default::default(),
     };
-    // The links checked: the head-most of each kind, or all when a wheel is not
-    // symmetric under one tooth.
-    let mut links: Vec<usize> = kinds
-        .iter()
-        .filter_map(|k| k.links.iter().copied().max())
-        .collect();
-    links.sort_unstable();
-    let symmetric = (0..nm).all(|m| match carriers[m] {
-        Carrier::Wheel(w) => ctx.turned_by_one_tooth_is_same(m, w, &wheel_idler),
-        _ => true,
-    });
-    if !symmetric {
-        links = (0..n).collect();
-        out.every_link = true;
+    // The links checked: the head-most of each kind per chain position modulo the wheels'
+    // SYMMETRY STEP — the fewest teeth (1 ..= the link pattern's period) each wheel part is
+    // symmetric under (kernel-checked), combined (lcm): two links of a kind whose positions
+    // differ by a multiple of it meet every wheel turned by whole steps, so identically. A
+    // wheel part symmetric under no such step (a crank arm) is checked by its TURNING
+    // ENVELOPE instead (rotation-invariant: whichever link meets it, it is the same); if a
+    // representative cannot be certified clear of an envelope, every link is checked against
+    // the real parts.
+    let period = pattern.period().max(1);
+    let mut step = 1usize;
+    let mut far: Vec<usize> = Vec::new();
+    // Parts symmetric only OUTSIDE a core about the axis (a pin hole in a sprocket's shaft):
+    // (member, its body without the core, the core's cylinder).
+    let mut split: Vec<(usize, usize, usize)> = Vec::new();
+    for (m, &c) in carriers.iter().enumerate().take(nm) {
+        let Carrier::Wheel(w) = c else {
+            continue;
+        };
+        let h = ctx.bodies[m].map(|b| b.0);
+        let found =
+            h.and_then(|h| (1..=period).find(|&t| ctx.turned_is_same(h, w, &wheel_idler, t)));
+        let mut how = format!("symmetric under {found:?} teeth (tried 1..={period})");
+        match found {
+            Some(t) => step = lcm(step, t),
+            None => {
+                // The part outside a core of half the pitch radius — the chain's side of it.
+                let rho = 0.5 * setup.wheels[w].radius;
+                let cut = ctx.wheel_core(m, w, &wheel_idler, rho);
+                let t = cut.and_then(|(nb, _)| {
+                    let h = ctx.bodies[nb]?.0;
+                    (1..=period).find(|&t| ctx.turned_is_same(h, w, &wheel_idler, t))
+                });
+                match (cut, t) {
+                    (Some((nb, core)), Some(t)) => {
+                        step = lcm(step, t);
+                        split.push((m, nb, core));
+                        how.push_str(&format!(
+                            "; outside a {} mm core: symmetric under {t} teeth",
+                            crate::joint::num(rho)
+                        ));
+                    }
+                    _ => far.push(m),
+                }
+            }
+        }
+        if crate::ride_assembly::profiling() {
+            eprintln!("[assembly-profile]   threading: wheel #{w} part {m}: {how}");
+        }
     }
+    let reps = |step: usize| -> Vec<usize> {
+        let mut best: std::collections::BTreeMap<(usize, usize), usize> = Default::default();
+        for k in 0..n {
+            let e = best.entry((pattern.kind_of(k), k % step)).or_insert(k);
+            *e = (*e).max(k);
+        }
+        let mut v: Vec<usize> = best.into_values().collect();
+        v.sort_unstable();
+        v
+    };
+    let links = reps(step);
+    // What a representative is checked against instead of a part: a split part's outside
+    // and its core's cylinder; an unsymmetric part's turning envelope.
+    let mut subst: Vec<Vec<usize>> = vec![Vec::new(); nm];
+    let mut envelope_bodies: Vec<usize> = Vec::new();
+    for &(m, nb, core) in &split {
+        subst[m] = vec![nb, core];
+        envelope_bodies.push(core);
+    }
+    let mut built = true;
+    for &m in &far {
+        match ctx.turning_envelope(m, &wheel_idler) {
+            Some(e) => {
+                subst[m] = vec![e];
+                envelope_bodies.push(e);
+            }
+            None => built = false,
+        }
+    }
+    out.step = step;
+    out.envelopes = far.clone();
+    out.cores = split
+        .iter()
+        .map(|&(m, _, _)| {
+            let r = match carriers[m] {
+                Carrier::Wheel(w) => 0.5 * setup.wheels[w].radius,
+                _ => 0.0,
+            };
+            (m, r)
+        })
+        .collect();
     out.links = links.clone();
     // An entry ON a wheel's wrap would feed the links onto its teeth: not modelled.
     for ws in &setup.wheels {
@@ -2326,6 +2427,10 @@ pub fn check_threading(
     };
     out.samples = part.samples.len();
     out.capped = part.capped;
+    crate::ride_assembly::note(
+        &format!("  threading: partition ({} samples)", part.samples.len()),
+        t_threading,
+    );
     let mated = |a: usize, b: usize| {
         graph.edges.iter().any(|e| {
             ((e.a == a && e.b == b) || (e.a == b && e.b == a))
@@ -2343,95 +2448,251 @@ pub fn check_threading(
             )
         })
         .collect();
-    for &r in &links {
-        let group: Vec<usize> = (0..nm)
-            .filter(|&m| carriers[m] == Carrier::Link(r))
-            .collect();
-        // ENTRY: link r with its rear joint at the entry, swept in along the entry
-        // direction against the structure (at the held travel, the wheels meshed).
-        let status = (|| -> Option<Status> {
-            let phi_in = solve(r, entry, true)?;
-            let s = ride_obj.sample_at(phi_in, None).ok()?;
-            let placed = setup.place(s.pose());
-            let thetas: Vec<f64> = (0..setup.wheels.len())
-                .map(|w| mode.state(setup, w, s.pose(), None).1)
+    // One pass: the entries and the pairs along the path of `links`, each wheel part `m`
+    // replaced by `subst[m]` (its turning envelope) where given.
+    #[allow(clippy::type_complexity)]
+    let pass = |ctx: &mut ClearCtx<'_, '_, B>,
+                links: &[usize],
+                targets: &[usize],
+                subst: &[Vec<usize>],
+                with: (bool, bool)|
+     -> (
+        Vec<(usize, Status)>,
+        Vec<(usize, ClearancePair, usize)>,
+        Vec<(usize, usize)>,
+    ) {
+        let mut entries = Vec::new();
+        let mut pairs_out = Vec::new();
+        let mut hits = Vec::new();
+        for &r in links {
+            let group: Vec<usize> = (0..nm)
+                .filter(|&m| carriers[m] == Carrier::Link(r))
                 .collect();
-            let withdraw = match direction {
-                Some(d) => {
-                    let w = track_world.apply_dir(setup.track_frame.apply_dir(d));
-                    [-w[0], -w[1], -w[2]]
+            if with.0 {
+                // ENTRY: link r with its rear joint at the entry, swept in along the entry
+                // direction against the structure (at the held travel, the wheels meshed).
+                let status = (|| -> Option<(Status, Option<usize>)> {
+                    let phi_in = solve(r, entry, true)?;
+                    let s = ride_obj.sample_at(phi_in, None).ok()?;
+                    let placed = setup.place(s.pose());
+                    let thetas: Vec<f64> = (0..setup.wheels.len())
+                        .map(|w| mode.state(setup, w, s.pose(), None).1)
+                        .collect();
+                    let withdraw = match direction {
+                        Some(d) => {
+                            let w = track_world.apply_dir(setup.track_frame.apply_dir(d));
+                            [-w[0], -w[1], -w[2]]
+                        }
+                        None => track_world
+                            .compose(&placed.links[r])
+                            .compose(&setup.link_frames[r])
+                            .z_axis(),
+                    };
+                    let has_body: Vec<bool> = ctx.bodies.iter().map(|b| b.is_some()).collect();
+                    let ctx = &mut *ctx;
+                    let mark = ctx.backend.arena_mark();
+                    let st = (|| -> Option<(Status, Option<usize>)> {
+                        let mut body_at = |m: usize| -> Option<(Handle, Option<BBox>)> {
+                            let (h, _) = ctx.bodies[m]?;
+                            let d = ctx.delta_at(m, &placed, &thetas, &wheel_idler);
+                            let moved = crate::joint::apply_transform(ctx.backend, h, &d).ok()?;
+                            let b = ctx
+                                .backend
+                                .measure_bbox(moved)
+                                .ok()
+                                .and_then(|b| crate::assembly_collision::trusted_box(&b));
+                            Some((moved, b))
+                        };
+                        let mut moving = Vec::new();
+                        for &m in &group {
+                            moving.push(body_at(m)?);
+                        }
+                        let mut statics = Vec::new();
+                        let mut who = Vec::new();
+                        for &m in targets {
+                            if group.iter().any(|&g| mated(g, m)) || !has_body[m] {
+                                continue;
+                            }
+                            let of: Vec<usize> = if subst[m].is_empty() {
+                                vec![m]
+                            } else {
+                                subst[m].clone()
+                            };
+                            for x in of {
+                                statics.push(body_at(x)?);
+                                who.push(m);
+                            }
+                        }
+                        let st =
+                            crate::ride_assembly::sweep(ctx.backend, &moving, &statics, withdraw);
+                        // A blocked entry names the part in the way.
+                        let mut hit = None;
+                        if st == Status::Fail {
+                            for (i, x) in statics.iter().enumerate() {
+                                let one = crate::ride_assembly::sweep(
+                                    ctx.backend,
+                                    &moving,
+                                    std::slice::from_ref(x),
+                                    withdraw,
+                                );
+                                if one == Status::Fail {
+                                    hit = Some(who[i]);
+                                    break;
+                                }
+                            }
+                        }
+                        Some((st, hit))
+                    })();
+                    let _ = ctx.backend.arena_truncate(mark);
+                    st
+                })()
+                .unwrap_or((Status::Indeterminate, None));
+                entries.push((r, status.0));
+                if let Some(m) = status.1 {
+                    hits.push((r, m));
                 }
-                None => track_world
-                    .compose(&placed.links[r])
-                    .compose(&setup.link_frames[r])
-                    .z_axis(),
-            };
-            let has_body: Vec<bool> = ctx.bodies.iter().map(|b| b.is_some()).collect();
-            let mark = ctx.backend.arena_mark();
-            let st = (|| -> Option<Status> {
-                let mut body_at = |m: usize| -> Option<(Handle, Option<BBox>)> {
-                    let (h, _) = ctx.bodies[m]?;
-                    let d = ctx.delta_at(m, &placed, &thetas, &wheel_idler);
-                    let moved = crate::joint::apply_transform(ctx.backend, h, &d).ok()?;
-                    let b = ctx
-                        .backend
-                        .measure_bbox(moved)
-                        .ok()
-                        .and_then(|b| crate::assembly_collision::trusted_box(&b));
-                    Some((moved, b))
-                };
-                let mut moving = Vec::new();
-                for &m in &group {
-                    moving.push(body_at(m)?);
-                }
-                let mut statics = Vec::new();
-                for &m in &structure {
-                    if group.iter().any(|&g| mated(g, m)) || !has_body[m] {
+            }
+            if !with.1 {
+                continue;
+            }
+            // ALONG THE PATH: from the last sample before its rear joint passes the entry.
+            let from = part
+                .samples
+                .iter()
+                .position(|s| s.pose().joints[r].arc > entry)
+                .map(|i| i.saturating_sub(1))
+                .unwrap_or(part.samples.len() - 1);
+            for &a in &group {
+                for &b in targets {
+                    if mated(a, b) {
                         continue;
                     }
-                    statics.push(body_at(m)?);
+                    let of: Vec<usize> = if subst[b].is_empty() {
+                        vec![b]
+                    } else {
+                        subst[b].clone()
+                    };
+                    for x in of {
+                        let res = certify_pair_from(ctx, &part, a, x, from);
+                        pairs_out.push((
+                            r,
+                            ClearancePair {
+                                a,
+                                b,
+                                min_sampled: res.min_sampled.0,
+                                phase: res.min_sampled.1,
+                                bound: res.bound.min(res.min_sampled.0),
+                                status: res.status,
+                                contact: None,
+                            },
+                            x,
+                        ));
+                    }
                 }
-                Some(crate::ride_assembly::sweep(
-                    ctx.backend,
-                    &moving,
-                    &statics,
-                    withdraw,
-                ))
-            })();
-            let _ = ctx.backend.arena_truncate(mark);
-            st
-        })()
-        .unwrap_or(Status::Indeterminate);
-        out.entries.push((r, status));
-        // ALONG THE PATH: from the last sample before its rear joint passes the entry.
-        let from = part
-            .samples
-            .iter()
-            .position(|s| s.pose().joints[r].arc > entry)
-            .map(|i| i.saturating_sub(1))
-            .unwrap_or(part.samples.len() - 1);
-        for &a in &group {
-            for &b in &structure {
-                if mated(a, b) {
-                    continue;
+            }
+        }
+        (entries, pairs_out, hits)
+    };
+    // The structure but the unsymmetric wheel parts: the representatives (split parts
+    // through their outside and their core's cylinder).
+    let none = vec![Vec::new(); nm];
+    let near: Vec<usize> = structure
+        .iter()
+        .copied()
+        .filter(|m| !far.contains(m))
+        .collect();
+    let (mut entries, pairs_a, mut hits) = pass(&mut ctx, &links, &near, &subst, (true, true));
+    let all: Vec<usize> = (0..n).collect();
+    let core_ok = pairs_a
+        .iter()
+        .filter(|x| envelope_bodies.contains(&x.2))
+        .all(|x| x.1.status == Status::Pass)
+        && entries.iter().all(|e| e.1 == Status::Pass);
+    let mut pairs_out: Vec<(usize, ClearancePair, usize)> = pairs_a;
+    let mut real: Vec<usize> = Vec::new();
+    if !core_ok && !split.is_empty() {
+        // A core was not certified clear: those parts against every link, real.
+        let ms: Vec<usize> = split.iter().map(|x| x.0).collect();
+        pairs_out.retain(|x| !ms.contains(&x.1.b));
+        let (e, p, h) = pass(&mut ctx, &all, &ms, &none, (true, true));
+        for (k, st) in e {
+            match entries.iter_mut().find(|x| x.0 == k) {
+                Some(x) => x.1 = crate::joint::worst(x.1, st),
+                None => entries.push((k, st)),
+            }
+        }
+        pairs_out.extend(p);
+        hits.extend(h);
+        real.extend(ms);
+    }
+    if !far.is_empty() {
+        // Their ENTRY: every link, against those parts at their real turn (small parts,
+        // mostly box-separated — cheap).
+        let (e_far, _, h_far) = pass(&mut ctx, &all, &far, &none, (true, false));
+        hits.extend(h_far);
+        for (k, st) in e_far {
+            match entries.iter_mut().find(|e| e.0 == k) {
+                Some(e) => e.1 = crate::joint::worst(e.1, st),
+                None => entries.push((k, st)),
+            }
+        }
+        // Along the path: the representatives against their turning envelopes, else every
+        // link against the real parts.
+        let env = if built {
+            let (_, p, _) = pass(&mut ctx, &links, &far, &subst, (false, true));
+            p.iter().all(|x| x.1.status == Status::Pass).then_some(p)
+        } else {
+            None
+        };
+        if crate::ride_assembly::profiling() {
+            eprintln!(
+                "[assembly-profile]   threading: turning envelopes of {far:?}: {}",
+                if !built {
+                    "not built"
+                } else if env.is_some() {
+                    "certified clear"
+                } else {
+                    "NOT clear: every link against the real parts"
                 }
-                let res = certify_pair_from(&mut ctx, &part, a, b, from);
-                out.pairs.push((
-                    r,
-                    ClearancePair {
-                        a,
-                        b,
-                        min_sampled: res.min_sampled.0,
-                        phase: res.min_sampled.1,
-                        bound: res.bound.min(res.min_sampled.0),
-                        status: res.status,
-                        contact: None,
-                    },
-                ));
+            );
+        }
+        match env {
+            Some(p) => pairs_out.extend(p),
+            None => {
+                let (_, p, _) = pass(&mut ctx, &all, &far, &none, (false, true));
+                pairs_out.extend(p);
+                real.extend(far.iter().copied());
             }
         }
     }
+    if !real.is_empty() {
+        out.every_link = true;
+        out.cores.retain(|c| !real.contains(&c.0));
+        for m in real {
+            if !out.envelopes.contains(&m) {
+                out.envelopes.push(m);
+            }
+        }
+        out.envelopes.sort_unstable();
+    }
+    let pairs_out: Vec<(usize, ClearancePair)> =
+        pairs_out.into_iter().map(|(k, p, _)| (k, p)).collect();
+    entries.sort_by_key(|e| e.0);
+    hits.sort_unstable();
+    out.entry_hits = hits;
+    out.entries = entries;
+    out.pairs = pairs_out;
     out.kernel_calls = ctx.kernel_calls;
+    crate::ride_assembly::note(
+        &format!(
+            "  threading: {} entries + {} pairs along the path ({} kernel calls, distance {:.1} s)",
+            out.entries.len(),
+            out.pairs.len(),
+            ctx.kernel_calls,
+            ctx.prof.1.as_secs_f64()
+        ),
+        t_threading,
+    );
     // JOINT RANGES over the whole window (every joint between two links).
     let mut joint_ranges: Vec<route::JointRangeLimit> = Vec::new();
     for j in 1..n {
@@ -2456,14 +2717,15 @@ impl<B: GeometryBackend> ClearCtx<'_, '_, B> {
     /// Whether wheel `w`'s body `m` is unchanged by one tooth's turn about its axis (at
     /// the build pose): its common volume with the turned copy equals its volume (as
     /// [`Self::symmetric_under`]).
-    fn turned_by_one_tooth_is_same(&mut self, m: usize, w: usize, wheel_idler: &[bool]) -> bool {
-        let Some((h, _)) = self.bodies[m] else {
-            return false;
-        };
+    fn turned_is_same(&mut self, h: Handle, w: usize, wheel_idler: &[bool], teeth: usize) -> bool {
         let idler = wheel_idler.get(w).copied().unwrap_or(false);
         let (c, dir) = self.wheel_axis(w, &self.build, idler);
-        let Some(rot) = Transform::rotation(dir[0], dir[1], dir[2], self.setup.wheels[w].tooth)
-        else {
+        let Some(rot) = Transform::rotation(
+            dir[0],
+            dir[1],
+            dir[2],
+            teeth as f64 * self.setup.wheels[w].tooth,
+        ) else {
             return false;
         };
         let d = Transform::translation(c[0], c[1], c[2])
@@ -2479,6 +2741,177 @@ impl<B: GeometryBackend> ClearCtx<'_, '_, B> {
         .unwrap_or(false);
         let _ = self.backend.arena_truncate(mark);
         ok
+    }
+
+    /// Wheel part `m` split at radius `rho` about its axis: (its body OUTSIDE that core —
+    /// moving with the wheel —, the core's cylinder spanning it along the axis — fixed like
+    /// the part's slide), both as bodies of the context.
+    fn wheel_core(
+        &mut self,
+        m: usize,
+        w: usize,
+        wheel_idler: &[bool],
+        rho: f64,
+    ) -> Option<(usize, usize)> {
+        let (h, b) = self.bodies[m]?;
+        let idler = wheel_idler.get(w).copied().unwrap_or(false);
+        let core = self.cylinder_about(w, idler, rho, &b)?;
+        let (ch, _) = self.bodies[core]?;
+        let outside = self.backend.cut(h, ch).ok()?;
+        let ob = self
+            .backend
+            .measure_bbox(outside)
+            .ok()
+            .and_then(|x| crate::assembly_collision::trusted_box(&x))?;
+        let i = self.bodies.len();
+        self.bodies.push(Some((outside, ob)));
+        self.radius.push(self.radius[m]);
+        self.parts.push(vec![(ob, None)]);
+        self.carriers.push(Carrier::Wheel(w));
+        Some((i, core))
+    }
+
+    /// The axial span `(lo, hi)` of box `b` along wheel `w`'s axis (from its axis point), and
+    /// the farthest distance of its corners from the axis line.
+    fn axial_span(&self, w: usize, idler: bool, b: &BBox) -> ((f64, f64), f64) {
+        let (c, dir) = self.wheel_axis(w, &self.build, idler);
+        let (mut lo, mut hi, mut r) = (f64::INFINITY, f64::NEG_INFINITY, 0.0_f64);
+        for &x in &[b.min[0], b.max[0]] {
+            for &y in &[b.min[1], b.max[1]] {
+                for &z in &[b.min[2], b.max[2]] {
+                    let v = [x - c[0], y - c[1], z - c[2]];
+                    let a = v[0] * dir[0] + v[1] * dir[1] + v[2] * dir[2];
+                    lo = lo.min(a);
+                    hi = hi.max(a);
+                    let q = [v[0] - a * dir[0], v[1] - a * dir[1], v[2] - a * dir[2]];
+                    r = r.max((q[0] * q[0] + q[1] * q[1] + q[2] * q[2]).sqrt());
+                }
+            }
+        }
+        ((lo, hi), r)
+    }
+
+    /// A cylinder (kernel handle) about wheel `w`'s axis of radius `r` from `lo` to `hi`
+    /// along it.
+    fn cylinder_span(&mut self, w: usize, idler: bool, r: f64, lo: f64, hi: f64) -> Option<Handle> {
+        if !(r.is_finite() && r > 0.0 && lo.is_finite() && hi > lo) {
+            return None;
+        }
+        let (c, dir) = self.wheel_axis(w, &self.build, idler);
+        let cyl = self.backend.cylinder(2.0 * r, hi - lo).ok()?;
+        // +Z onto the axis (about z × dir), then to the axis point at `lo` along it.
+        let ax = [-dir[1], dir[0], 0.0];
+        let sn = (ax[0] * ax[0] + ax[1] * ax[1]).sqrt();
+        let cosine = dir[2].clamp(-1.0, 1.0);
+        let rot = if sn < 1e-12 {
+            if cosine > 0.0 {
+                Transform::IDENTITY
+            } else {
+                Transform::rotation(1.0, 0.0, 0.0, std::f64::consts::PI)?
+            }
+        } else {
+            Transform::rotation(ax[0], ax[1], ax[2], sn.atan2(cosine))?
+        };
+        let o = [c[0] + lo * dir[0], c[1] + lo * dir[1], c[2] + lo * dir[2]];
+        let t = Transform::translation(o[0], o[1], o[2]).compose(&rot);
+        crate::joint::apply_transform(self.backend, cyl, &t).ok()
+    }
+
+    /// Push `h` as a fixed body of the context (fixed like the wheel's slide: the idler's for
+    /// a wheel on it): its index.
+    fn push_fixed(&mut self, h: Handle, idler: bool) -> Option<usize> {
+        let bb = self
+            .backend
+            .measure_bbox(h)
+            .ok()
+            .and_then(|x| crate::assembly_collision::trusted_box(&x))?;
+        let i = self.bodies.len();
+        self.bodies.push(Some((h, bb)));
+        self.radius.push(0.0);
+        self.parts.push(vec![(bb, None)]);
+        self.carriers.push(if idler {
+            Carrier::Idler
+        } else {
+            Carrier::Static
+        });
+        Some(i)
+    }
+
+    /// A cylinder about wheel `w`'s axis of radius `r`, spanning box `b` along the axis (±
+    /// 0.1 mm), as a body of the context fixed like the wheel's slide: its index.
+    fn cylinder_about(&mut self, w: usize, idler: bool, r: f64, b: &BBox) -> Option<usize> {
+        let ((lo, hi), _) = self.axial_span(w, idler, b);
+        let h = self.cylinder_span(w, idler, r, lo - 0.1, hi + 0.1)?;
+        self.push_fixed(h, idler)
+    }
+
+    /// Wheel part `m`'s TURNING ENVELOPE as a body of the context (its index): the cylinder
+    /// about the wheel's axis through its farthest box corner, spanning its box along the
+    /// axis — every turn of the part lies inside it, so it is the same whichever link meets
+    /// the wheel. It moves like the part's slide (the idler's, for a wheel on the idler).
+    fn turning_envelope(&mut self, m: usize, wheel_idler: &[bool]) -> Option<usize> {
+        let Carrier::Wheel(w) = *self.carriers.get(m)? else {
+            return None;
+        };
+        let (h, b) = self.bodies[m]?;
+        let idler = wheel_idler.get(w).copied().unwrap_or(false);
+        let ((lo, hi), r_all) = self.axial_span(w, idler, &b);
+        // STEPPED: per axial slice, a cylinder through the farthest corner of the part's
+        // piece in it (a shaft on the axis under an arm stays thin) — still a solid of
+        // revolution holding every turn of the part.
+        const SLICES: usize = 6;
+        let (lo, hi) = (lo - 0.1, hi + 0.1);
+        let dz = (hi - lo) / SLICES as f64;
+        let mut env: Option<Handle> = None;
+        for i in 0..SLICES {
+            let (a0, a1) = (lo + i as f64 * dz, lo + (i + 1) as f64 * dz);
+            let Some(slab) = self.cylinder_span(w, idler, r_all + 1.0, a0, a1) else {
+                return self.cylinder_about(w, idler, r_all + 0.1, &b);
+            };
+            let piece = match self.backend.intersect(h, slab) {
+                Ok(p) => p,
+                Err(_) => return self.cylinder_about(w, idler, r_all + 0.1, &b),
+            };
+            let Some(pb) = self
+                .backend
+                .measure_bbox(piece)
+                .ok()
+                .and_then(|x| crate::assembly_collision::trusted_box(&x))
+            else {
+                continue; // nothing of the part in this slice
+            };
+            let (_, ri) = self.axial_span(w, idler, &pb);
+            let Some(cyl) = self.cylinder_span(w, idler, ri + 0.1, a0 - 0.05, a1 + 0.05) else {
+                return self.cylinder_about(w, idler, r_all + 0.1, &b);
+            };
+            env = Some(match env {
+                None => cyl,
+                Some(e) => match self.backend.fuse(e, cyl) {
+                    Ok(f) => f,
+                    Err(_) => return self.cylinder_about(w, idler, r_all + 0.1, &b),
+                },
+            });
+        }
+        match env {
+            Some(e) => self.push_fixed(e, idler),
+            None => self.cylinder_about(w, idler, r_all + 0.1, &b),
+        }
+    }
+}
+
+/// The least common multiple.
+fn lcm(a: usize, b: usize) -> usize {
+    fn gcd(a: usize, b: usize) -> usize {
+        if b == 0 {
+            a
+        } else {
+            gcd(b, a % b)
+        }
+    }
+    if a == 0 || b == 0 {
+        a.max(b)
+    } else {
+        a / gcd(a, b) * b
     }
 }
 

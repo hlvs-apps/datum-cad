@@ -707,3 +707,76 @@ fn the_conveyor_chain_bend_simulates_green() {
         assert!(stdout.contains(want), "missing `{want}`:\n{stdout}");
     }
 }
+
+/// Conveyor sprocket item 1: a sprocket with a lug every OTHER pitch (3 lugs, symmetric
+/// under 2 tooth angles, not 1) carrying a crank arm above the chain (symmetric under no
+/// turn) — threading still checks only the head-most link of each kind (per 2-tooth phase),
+/// the crank by its turning envelope, never every link.
+#[test]
+fn threading_over_a_two_tooth_symmetric_sprocket_with_a_crank_checks_representatives() {
+    let src = sprocket(3, 120, "r")
+        .replace(
+            "    let body = fuse(hub, ..[rotate(tooth, 0, 0, 1, i * 120deg) for i in 0..3]);",
+            "    let body = fuse(hub, ..[rotate(tooth, 0, 0, 1, i * 120deg) for i in 0..3]);
+    provide(body.crank_seat, Seat { d: 14mm }, move(box(1mm, 1mm, 1mm), 0mm, 0mm, j.receiver_bottom + 6.5mm));",
+        )
+        .replacen(
+            "fn main() {",
+            "/// A crank: a shaft up from the sprocket's hub and an arm over the chain (6 mm clear).
+fn crank(j: Joint) -> Solid {
+    let h = j.mover_top + 12mm;
+    let body = fuse(cylinder(6mm, h, datum_z()), move(box(25mm, 4mm, 3mm), 0mm, -2mm, h));
+    provide(body.seat, Seat { d: 14mm }, box(1mm, 1mm, 1mm));
+    return body;
+}
+
+fn main() {",
+            1,
+        )
+        .replace(
+            "    let post = idler(j);",
+            "    let post = idler(j);\n    let arm = crank(j);\n    glue(post.crank_seat, arm.seat);",
+        )
+        .replace("assembly(track, post, a0,", "assembly(track, post, arm, a0,")
+        .replace("(0, 0, 1), r)]);", "(0, 0, 1), r)], thread_from(150mm));");
+    assert!(
+        src.contains("glue(post.crank_seat, arm.seat)") && src.contains("thread_from(150mm)"),
+        "the stand-in moved"
+    );
+    let f = write("two_tooth", &src);
+    let (code, stdout, stderr) = run(&["assembly", &f]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains("2 links (the head-most of each kind per 2-tooth phase of the wheels")
+            && stdout.contains("arm by its turning envelope, every link's entry at its real turn"),
+        "{stdout}"
+    );
+}
+
+/// Open-chain B9: in the straight layout identical windows of link kinds share one snap /
+/// lock verdict (the locked stand-in: 5 of its 7 snaps and 5 of its 7 locks reused), with
+/// the same result.
+#[test]
+fn the_open_chain_reuses_identical_snap_and_lock_windows() {
+    let p =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/stand_in_locked_chain.datum");
+    let out = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args(["assembly", p.to_str().unwrap()])
+        .env("NO_COLOR", "1")
+        .env("DATUM_ASSEMBLY_PROFILE", "1")
+        .output()
+        .expect("run datum");
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert_eq!(out.status.code(), Some(0), "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("reused verdicts: 5 of 7 snaps, 5 of 7 locks"),
+        "{stderr}"
+    );
+    assert!(
+        stdout.contains("snapped together open one joint at a time (7 snaps, each clear"),
+        "{stdout}"
+    );
+}
