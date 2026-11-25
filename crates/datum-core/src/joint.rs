@@ -2901,6 +2901,13 @@ fn prove_locked_analytic(
         mat,
         tol.m,
         reach.as_ref().map(|r| r.stop),
+        {
+            // Printed with its joint axis as its build direction (the DFM claim's case).
+            let up = site.receiver_mfg.print_up;
+            site.receiver_axis
+                .map(|z| (z[0] * up[0] + z[1] * up[1] + z[2] * up[2]).abs() >= 1.0 - 1e-6)
+                .unwrap_or(false)
+        },
         rname,
     );
     AnalyticProof {
@@ -3995,6 +4002,25 @@ pub fn proof_diagnostics(
             _ => {}
         }
     }
+    // W5c (review 4): a peg is held within its FIT PLAY — rigid kinematically, not zero.
+    if spec.ext.peg {
+        if let JointRange::Ball { tilt, twist } = spec.range {
+            out.push(
+                Diagnostic::warning(
+                    format!(
+                        "{head}: the peg is held within its fit play — up to {}° of tilt and ±{}° \
+                         of twist at worst-case tolerances (its key fins in their slots); every \
+                         proof covers that play (free motion, the collar), but the part is not \
+                         clamped: a paddle on it can rock by that much",
+                        deg(tilt),
+                        deg(twist)
+                    ),
+                    site.span,
+                )
+                .with_code("W0725"),
+            );
+        }
+    }
     // W5c: a locked joint joined WITHOUT its collar is only the elastic snap.
     if spec.lock().is_some() && proof.setup.is_none() && proof.lock.is_none() {
         let elastic = proof.snap.map(|s| s.pullout_force).unwrap_or(0.0);
@@ -4705,8 +4731,8 @@ fn prove_kernel_one(
             let fb = free_bodies(backend, spec, &w, s_h, m_h, f_s, f_m, None);
             // W5c: the locked collar rides with the receiver — the mover moves against its
             // part too. The collar feature against the mover's feature is the builder's own
-            // pair (the lock proof: the neck clears its bore up to the tilt stop, the ball
-            // sits inside the cavity), so — as for the socket — the mover's BODY is checked
+            // pair (the lock proof: the neck — a peg's key fins — clears its bore up to the
+            // tilt stop / over the fit play, the ball sits inside the cavity), so — as for the socket — the mover's BODY is checked
             // against the whole collar part (above the clear height, which tops the collar,
             // against its rest only) and the mover's feature against the collar part's rest.
             match lock {
@@ -4717,6 +4743,18 @@ fn prove_kernel_one(
                     String::new(),
                 ),
                 Some((l_h, Some(f_l), _, _)) => {
+                    // Over every REACHABLE pose (review W5c-1): a ball's tilt up to its neck's
+                    // physical stop (a peg's operating set is its fit play already).
+                    let mut reach_spec = spec.clone();
+                    if let (Some(r), JointRange::Ball { tilt, twist }) =
+                        (proof.reach.as_ref(), spec.range)
+                    {
+                        reach_spec.range = JointRange::Ball {
+                            tilt: r.stop.max(tilt),
+                            twist,
+                        };
+                    }
+                    let spec = &reach_spec;
                     // The mover's feature never reaches outside the collar below its top
                     // (the lock proof's bound): the collar part's rest there (a bridge to a
                     // second collar) is exempt from the FEATURE check.

@@ -5013,6 +5013,14 @@ impl<'a> Evaluator<'a> {
                 return Err(Abort);
             }
         };
+        // A peg's operating set is its key fins' FIT PLAY (review W5c-4): every proof covers it.
+        let range = match (peg, &lock_dims) {
+            (true, Some(l)) => JointRange::Ball {
+                tilt: l.play[0],
+                twist: l.play[1],
+            },
+            _ => range,
+        };
         let request = JointRequest { range, ..request };
         let (mover, receiver, ext) = match lock_dims {
             Some(ld) => {

@@ -85,10 +85,10 @@ fn the_locked_chain_joint_is_proven_and_locks_after_the_snap() {
 
 #[test]
 fn material_in_the_collars_path_is_e0742() {
-    // A boss fused round the socket base, inside the ring the collar slides in (but out of
+    // A boss fused round the socket base, inside the ring the collar slides in (but below
     // the fingers' own flex room): the collar can be neither parked nor locked.
-    let boss = ", move(cut(cylinder(26mm, 6mm, datum_z()), move(cylinder(23.6mm, 8mm, datum_z()), \
-                0mm, 0mm, -1mm)), 0mm, 0mm, 4mm)";
+    let boss = ", move(cut(cylinder(26mm, 3.5mm, datum_z()), move(cylinder(23.6mm, 5.5mm, \
+                datum_z()), 0mm, 0mm, -1mm)), 0mm, 0mm, 4mm)";
     let d = design(&locked(BALL, "joint(sock, ball, lk);", boss, ""));
     let r = report(&d);
     let row = &r.rows[0];
@@ -223,5 +223,125 @@ fn a_locked_closed_ride_snaps_open_then_locks_each_collar_at_50n() {
         last.detail.contains("after the closing snap"),
         "{}",
         last.detail
+    );
+}
+
+/// The placed handles of the design's members `names` (in that order), by part name.
+fn placed(
+    d: &datum_core::ir::Design,
+    backend: &mut OcctBackend,
+    n: usize,
+) -> Vec<datum_core::geom::Handle> {
+    let graph = build_graph(d);
+    let (_, placements) = datum_core::geom::lower_with_placements(d, backend).expect("lowered");
+    (0..n)
+        .map(|m| datum_core::geom::placement_of(&placements, graph.parts[m].shape).expect("placed"))
+        .collect()
+}
+
+/// `h` tilted by `tilt` about the horizontal axis at azimuth `az` through `(0, 0, zc)`.
+fn tilted(
+    backend: &mut OcctBackend,
+    h: datum_core::geom::Handle,
+    zc: f64,
+    az: f64,
+    tilt: f64,
+) -> datum_core::geom::Handle {
+    use datum_core::geom::GeometryBackend;
+    let h = backend.translate(h, 0.0, 0.0, -zc).expect("translate");
+    let h = backend
+        .rotate(h, az.cos(), az.sin(), 0.0, tilt)
+        .expect("rotate");
+    backend.translate(h, 0.0, 0.0, zc).expect("translate")
+}
+
+#[test]
+fn the_hanger_clears_the_collar_up_to_the_necks_stop_and_the_paddle_over_its_play() {
+    use datum_core::geom::GeometryBackend;
+    // Review W5c-1, the probe itself: the hanger tilted about the ball centre met the
+    // collar at 24.5° (0.025 mm³) and 25.5° (0.27 mm³), before the neck met the rim at
+    // 25.6°. Now the hanger clears it at every azimuth up to the neck's stop.
+    let d = design(&locked(BALL, "joint(sock, ball, lk);", "", ""));
+    let spec = &d.joints[0];
+    let zc = 4.0 + spec.dims.receiver_bottom;
+    let mut backend = OcctBackend::new();
+    let h = placed(&d, &mut backend, 3);
+    let (hanger, lk) = (h[1], h[2]);
+    for deg in [20.0f64, 23.5, 24.5, 25.5] {
+        for k in 0..8 {
+            let az = k as f64 * std::f64::consts::FRAC_PI_4;
+            let t = tilted(&mut backend, hanger, zc, az, deg.to_radians());
+            let v = backend.common_volume(t, lk).expect("common");
+            let gap = backend.distance(t, lk).expect("distance");
+            assert!(
+                v < 1e-6 && gap > 0.05,
+                "hanger at {deg}° (azimuth {k}×45°): {v} mm³ common, {gap} mm apart"
+            );
+        }
+    }
+    // Review W5c-4: the peg's paddle over its fit play (the probe: 0.067 mm at 3°, 3.2 mm³
+    // at 8°) — and the fins block a twist beyond the stated play.
+    let src = "fn main() {
+            process fdm;
+            let j = peg_joint(14mm, snap_locked, pla, 10N, 50N);
+            let sock = move(j.socket, 0mm, 0mm, 4mm + j.receiver_bottom);
+            let link = fuse(move(box(30mm, 30mm, 4mm), -15mm, -15mm, 0mm), sock);
+            link.material = pla;
+            let peg = move(j.peg, 0mm, 0mm, 4mm + j.receiver_bottom);
+            let paddle = fuse(move(box(20mm, 6mm, 30mm), -10mm, -3mm, 4mm + j.receiver_bottom + j.mover_top), peg);
+            paddle.material = pla;
+            let lk = move(j.lock, 0mm, 0mm, 4mm + j.receiver_bottom);
+            lk.material = pla;
+            joint(sock, peg, lk);
+            emit assembly(link, paddle, lk);
+        }";
+    let d = design(src);
+    let spec = &d.joints[0];
+    let zc = 4.0 + spec.dims.receiver_bottom;
+    let play = spec.lock().expect("lock").dims.play;
+    let h = placed(&d, &mut backend, 3);
+    let (link, paddle, lk) = (h[0], h[1], h[2]);
+    for tilt in [3f64.to_radians(), play[0]] {
+        for k in 0..8 {
+            let az = k as f64 * std::f64::consts::FRAC_PI_4;
+            let t = tilted(&mut backend, paddle, zc, az, tilt);
+            let v = backend.common_volume(t, lk).expect("common");
+            assert!(
+                v < 1e-6,
+                "paddle at {}° (azimuth {k}×45°): {v} mm³ into the collar",
+                tilt.to_degrees()
+            );
+        }
+    }
+    let twisted = backend
+        .rotate(paddle, 0.0, 0.0, 1.0, play[1] + 1f64.to_radians())
+        .expect("twist");
+    let v = backend.common_volume(twisted, link).expect("common");
+    assert!(
+        v > 1e-3,
+        "the fins do not block a twist past the stated ±{}° play ({v} mm³)",
+        play[1].to_degrees()
+    );
+}
+
+#[test]
+fn the_collar_is_the_same_part_either_way_up() {
+    use datum_core::geom::GeometryBackend;
+    // Review W5c-5, the probe: a FLIPPED collar clicked in but covered only z 0–4 mm, below
+    // the hook edge. The collar is now mirror-symmetric about its mid-height: flipped, it is
+    // the same solid (so every lock proof holds either way up).
+    let d = design(&locked(BALL, "joint(sock, ball, lk);", "", ""));
+    let ld = d.joints[0].lock().expect("lock").dims;
+    let mut backend = OcctBackend::new();
+    let lk = placed(&d, &mut backend, 3)[2];
+    let mid = 4.0 + d.joints[0].dims.receiver_bottom + (ld.z_collar_bottom + ld.z_collar[2]) / 2.0;
+    let m = backend.translate(lk, 0.0, 0.0, -mid).expect("translate");
+    let m = backend.mirror(m, 0.0, 0.0, 1.0).expect("mirror");
+    let flipped = backend.translate(m, 0.0, 0.0, mid).expect("translate");
+    let v = backend.volume(lk).expect("volume");
+    let common = backend.common_volume(lk, flipped).expect("common");
+    assert!(
+        v > 100.0 && (v - common) < 1e-4 * v,
+        "{v} vs {common} in common"
     );
 }

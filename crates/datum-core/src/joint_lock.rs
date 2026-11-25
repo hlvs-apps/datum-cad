@@ -77,16 +77,35 @@ use crate::span::Span;
 /// half of them bearing is the conservative reading.
 pub const LOCK_LOAD_SHARE: f64 = 0.5;
 
-/// The incidental axial load (N) the collar's detent must hold against [estimated: ≈ 200
-/// times the weight of a Ø14 joint's collar — a knock or a brushing finger; the collar is
-/// not a handle]. The fingers' own push on the locked collar is radial (no axial part), so
-/// nothing else acts on it.
-pub const LOCK_INCIDENTAL_N: f64 = 0.8;
+/// The incidental axial load (N) the collar's detent must hold against when the joint is
+/// unloaded [estimated: a part brushing past the collar — a ≈ 2.5 N side contact at the
+/// friction bound μ = 0.6 drags it ≈ 1.5 N along its axis; a deliberate push is how the
+/// collar is unlocked, and no detent resists it]. Under load the collar cannot be walked
+/// by friction at all (the walk bound in [`prove_lock`]). A larger hold is not reachable
+/// with an elastic detent: at ±0.2 mm tolerance the push that parks / locks the collar is
+/// ≈ 11–18 × the proven hold, and both are hand pushes.
+pub const LOCK_INCIDENTAL_N: f64 = 1.5;
+
+/// The design ALLOWABLE as a fraction of a material's tabulated (MEAN) strength [estimated:
+/// printed across-layer strength scatters by tens of percent between prints — a B-basis
+/// like value ≈ mean − 1.3 σ at a 20 % coefficient of variation]. Every locked-strength mode
+/// is checked against `LOCK_ALLOWABLE × strength`.
+pub const LOCK_ALLOWABLE: f64 = 0.7;
+
+/// The safety factor the LOCKED strength must prove over the required hold (at the proof,
+/// not only at sizing): capacity ≥ `LOCK_STRENGTH_SF × hold`.
+pub const LOCK_STRENGTH_SF: f64 = 1.25;
+
+/// The largest FLAT (horizontal) overhang the builder generates, in line widths
+/// [estimated: a ledge up to ≈ 1.5 extrusion lines prints unsupported — its outer perimeter
+/// rests half on the line below]. Only the stop ledges' bearing band is flat; every other
+/// downward-facing face is at most `max_overhang` (45°) from the build direction.
+pub const LOCK_FLAT_OVERHANG_LINES: f64 = 1.5;
 
 /// The largest push (as a fraction of the joint's `max_insert`) that sliding the collar
 /// into its locked position may need [estimated: the collar is pushed with the fingertips
-/// after the snap, about half a thumb press].
-pub const LOCK_PUSH_FRACTION: f64 = 0.5;
+/// after the snap, a bit over half a thumb press].
+pub const LOCK_PUSH_FRACTION: f64 = 0.6;
 
 /// The radial growth of the collar under the locked hold that the hook opening is sized
 /// for (mm); the hoop proof bounds the real growth against it.
@@ -97,10 +116,13 @@ pub const LOCK_HOOP_ALLOWANCE_MM: f64 = 0.05;
 pub const LOCK_LEAD_DEG: f64 = 30.0;
 
 /// The detent bump's top face (the HOLD face), from the joint axis.
-pub const LOCK_HOLD_DEG: f64 = 45.0;
+pub const LOCK_HOLD_DEG: f64 = 40.0;
 
 /// The collar overlaps the finger tips over this many shell depths.
 pub const LOCK_BAND_SHELLS: f64 = 2.0;
+
+/// The close sliding fit of a peg's key fin in its slot beyond the tolerance (mm per side).
+pub const PEG_FIT_MM: f64 = 0.05;
 
 /// The fewest finger positions of a locked socket (a third are pawls / key slots).
 pub const LOCK_POSITIONS_MIN: u32 = 12;
@@ -178,14 +200,28 @@ pub struct LockDims {
     pub pocket_half: f64,
     /// The collar's outer radius (= the flange's).
     pub r_outer: f64,
-    /// The collar (LOCKED): bottom, band top (= pockets' bottom), top.
+    /// The collar (LOCKED): its band's bottom, the band's top, the collar's top. The collar
+    /// is SYMMETRIC about its band (pockets above and below it), so it works either way up.
     pub z_collar: [f64; 3],
+    /// The collar's bottom (LOCKED): as far below the band as its top is above it.
+    pub z_collar_bottom: f64,
+    /// The finger roots' fillet radius (the slit ends and the inner root corners are
+    /// rounded by it): the stress-concentration factor of the locked strength reads it.
+    pub root_radius: f64,
+    /// The hook fingers' outer TIP (`z`): their wall (outside the hook) rises above the hook
+    /// top to here, where its outer corner bears on the collar. Its height over the hook
+    /// edge balances the finger's two bending terms (the hook edge's eccentric pull against
+    /// the collar's reaction couple), so the locked strength is the best it can be.
+    pub z_tip: f64,
     /// The flange top (`z`): the collar's parking floor.
     pub z_flange: f64,
     /// The collar's slide from its open (parked) position up to the locked one.
     pub travel: f64,
     /// Peg key fins: thickness, outer radius, bottom `z`. All 0 for a ball.
     pub fin: [f64; 3],
+    /// A peg's FIT PLAY (rad): the largest tilt and twist its key fins allow at worst-case
+    /// tolerances (the peg's operating set for every proof). `[0, 0]` for a ball.
+    pub play: [f64; 2],
 }
 
 impl LockDims {
@@ -199,7 +235,7 @@ impl LockDims {
     }
     /// The collar's height.
     pub fn collar_height(&self) -> f64 {
-        self.z_collar[2] - self.z_collar[0]
+        self.z_collar[2] - self.z_collar_bottom
     }
     /// Whether position `k` is a pawl.
     pub fn is_pawl(&self, k: u32, peg: bool) -> bool {
@@ -443,40 +479,95 @@ pub fn locked_numbers(
     } else {
         return zero;
     };
-    // Finger root.
+    // Finger root — the WORSE of two models (review W5c-2), each at every tolerance corner:
+    //  * FIXED: the collar takes the whole radial push at the finger tip, so below the hook
+    //    edge the finger carries the constant `F e − P Δz`;
+    //  * PROPPED (statically indeterminate): a cantilever of length ℓ = a + Δz propped at
+    //    the tip by the collar, loaded at a (the hook edge) by P (outward) and the eccentric
+    //    moment M0 = F e (opening). Compatibility gives the prop reaction
+    //    R = P a²(3ℓ−a)/(2ℓ³) + 3 M0 a(2ℓ−a)/(2ℓ³), the root moment M_A = P a + M0 − R ℓ and,
+    //    just below the hook edge, M_a = M0 − R Δz (the moment is linear in between).
+    // The gap closes at a small pull F_c (free cantilever); its moment is added as a
+    // constant. Bending stress carries the root's stress-concentration factor K_t (the
+    // builder rounds the slit ends and inner root corners by `root_radius`), checked at the
+    // root and at the hook's 45° transition (K_t of a taper as wide as the finger).
     let (i_min, c, a_min) = section_worst(dm, JointKind::Ball, t.tr, false);
+    let (i_max, _, _) = section_worst(dm, JointKind::Ball, t.tr, true);
     let e_max = (dm.finger_ri + (dm.finger_t + t.tr) / 2.0) - (dm.opening - t.tr) / 2.0;
     let e_min = ((dm.finger_ri + (dm.finger_t - t.tr) / 2.0) - (dm.opening + t.tr) / 2.0).max(0.0);
-    let dz = dm.lip_top - dm.hook_z;
+    let dz = ld.z_tip - dm.hook_z;
     let (dz_min, dz_max) = ((dz - t.tr).max(0.0), dz + t.tr);
-    let m = (per * e_max - per / tan_max * dz_min)
+    let (a_lo, a_hi) = ((dm.finger_len - t.tr).max(1e-6), dm.finger_len + t.tr);
+    let t_thin = (dm.finger_t - t.tr).max(1e-6);
+    let kt_root = stress_concentration(ld.root_radius, t_thin);
+    let kt_hook = stress_concentration(t_thin, t_thin);
+    let undercut = (dm.finger_ri - dm.opening / 2.0).max(0.0);
+    let fixed = (per * e_max - per / tan_max * dz_min)
         .max(per / tan_min * dz_max - per * e_min)
         .max(0.0);
-    let s_root = per / a_min.max(1e-12) + m * c / i_min.max(1e-12);
-    let root_allow = if mats.across {
-        mats.recv.sigma_z
+    let mut m_root = fixed;
+    let mut m_hook = fixed;
+    for p in [per / tan_max, per / tan_min] {
+        for m0 in [per * e_min, per * e_max] {
+            for dzz in [dz_min, dz_max] {
+                for a in [a_lo, a_hi] {
+                    let l = a + dzz;
+                    let r = p * a * a * (3.0 * l - a) / (2.0 * l.powi(3))
+                        + 3.0 * m0 * a * (2.0 * l - a) / (2.0 * l.powi(3));
+                    let ma_root = p * a + m0 - r * l;
+                    let ma_edge = m0 - r * dzz;
+                    // At the hook's transition (`undercut` below the edge).
+                    let x = ((a - undercut) / a).clamp(0.0, 1.0);
+                    let ma_tr = ma_root + (ma_edge - ma_root) * x;
+                    m_root = m_root.max(ma_root.abs());
+                    m_hook = m_hook.max(ma_tr.abs());
+                    let _ = ma_edge;
+                }
+            }
+        }
+    }
+    // The pull at which the loosest gap closes (stiffest finger: the largest F_c), and the
+    // free cantilever's root moment there.
+    let gap_max = gap;
+    let ei = mats.recv.e.max(1e-9) * i_max;
+    let l_free = a_hi + dz_max;
+    let defl_per_n = (per / tan_min) * a_hi * a_hi * (3.0 * l_free - a_hi) / (6.0 * ei)
+        + per * e_max * a_hi * (2.0 * l_free - a_hi) / (2.0 * ei);
+    let f_c = if defl_per_n > 0.0 {
+        gap_max / defl_per_n
     } else {
-        mats.recv.sigma_xy
+        0.0
     };
-    let root = root_allow / s_root;
+    let sigma_pre = f_c
+        * (per / a_min.max(1e-12)
+            + kt_root * per * (a_hi / tan_min + e_max) * c / i_min.max(1e-12));
+    let s_root = per / a_min.max(1e-12) + kt_root * m_root * c / i_min.max(1e-12);
+    let s_hook = per / a_min.max(1e-12) + kt_hook * m_hook * c / i_min.max(1e-12);
+    let root_allow = LOCK_ALLOWABLE
+        * if mats.across {
+            mats.recv.sigma_z
+        } else {
+            mats.recv.sigma_xy
+        };
+    let root = ((root_allow - sigma_pre) / s_root.max(s_hook)).max(0.0);
     // Hook ledge shear at the edge.
     let h_e = (dm.lip_top - dm.hook_z - t.tr).max(0.0);
     let w_e =
         (2.0 * rho_lo * std::f64::consts::PI / dm.fingers.max(1) as f64 - dm.slit - t.tr).max(0.0);
     let ledge = if h_e * w_e > 0.0 {
-        mats.recv.tau * h_e * w_e / per
+        LOCK_ALLOWABLE * mats.recv.tau * h_e * w_e / per
     } else {
         0.0
     };
     // Collar hoop.
     let hoop = if a_hoop > 0.0 {
-        hoop_allow * std::f64::consts::TAU * tan_min * a_hoop
+        LOCK_ALLOWABLE * hoop_allow * std::f64::consts::TAU * tan_min * a_hoop
     } else {
         0.0
     };
     // Neck tension (across layers: conservative for any print orientation).
     let neck_d = (dm.neck_d - t.tm).max(0.0);
-    let neck = mats.mover.sigma_z * std::f64::consts::PI * neck_d * neck_d / 4.0;
+    let neck = LOCK_ALLOWABLE * mats.mover.sigma_z * std::f64::consts::PI * neck_d * neck_d / 4.0;
     let modes = [
         (root, "the finger roots (bending + tension)"),
         (ledge, "the hook ledges (shear)"),
@@ -499,6 +590,15 @@ pub fn locked_numbers(
         overlap,
         growth,
     }
+}
+
+/// The stress-concentration factor of a finger root rounded by `radius` on a section
+/// `thickness` thick, in bending: `1 + 0.25 (r/t)^−0.65` — a conservative fit ABOVE
+/// Peterson's stepped-flat-bar bending curves (D/d = 2–3: K_t ≈ 1.8 / 1.5 / 1.36 at
+/// r/d = 0.1 / 0.2 / 0.3; the fit gives 2.12 / 1.71 / 1.55) [estimated].
+pub fn stress_concentration(radius: f64, thickness: f64) -> f64 {
+    let q = (radius / thickness.max(1e-9)).max(0.01);
+    1.0 + 0.25 * q.powf(-0.65)
 }
 
 /// The hook fingers' elastic snap numbers of a locked socket ([`snap_numbers_with`] with
@@ -647,10 +747,30 @@ fn lock_layout(
     let r_pocket = r_bump + rc;
     // The collar (LOCKED): its band overlaps the finger tips by LOCK_BAND_SHELLS shells,
     // its top covers the fingers' top corners at every rattle position.
-    let band_top = dm.lip_top - LOCK_BAND_SHELLS * sd;
+    // The finger tip over the hook edge that balances the fixed finger's two bending terms
+    // (`F e_max − P_min Δz_min = P_max Δz_max − F e_min`), at least the hook's own height.
+    let z_tip = {
+        let r_min = (dm.d - tol) / 2.0;
+        let r_max = (dm.d + tol) / 2.0;
+        let rho_hi = (dm.opening + tol) / 2.0 + rc + tol + LOCK_HOOP_ALLOWANCE_MM;
+        let rho_lo = (dm.opening - tol) / 2.0;
+        let tan_min = if r_min > rho_hi {
+            (r_min * r_min - rho_hi * rho_hi).sqrt() / rho_hi
+        } else {
+            1e-3
+        };
+        let tan_max = (r_max * r_max - rho_lo * rho_lo).max(0.0).sqrt() / rho_lo.max(1e-6);
+        let e_max = (dm.finger_ri + (dm.finger_t + tol) / 2.0) - (dm.opening - tol) / 2.0;
+        let e_min =
+            ((dm.finger_ri + (dm.finger_t - tol) / 2.0) - (dm.opening + tol) / 2.0).max(0.0);
+        let (u, v) = (1.0 / tan_max.max(1e-6), 1.0 / tan_min.max(1e-6));
+        let dz = (e_max + e_min + tol * (u - v)) / (u + v);
+        dm.hook_z + dz.max(dm.lip_top - dm.hook_z)
+    };
+    let band_top = z_tip - LOCK_BAND_SHELLS * sd;
     let t_band = 1.5 * sd;
     let band_bottom = band_top - t_band;
-    let top = dm.lip_top + 2.0 * tol + lw;
+    let top = z_tip + 2.0 * tol + lw;
     // The stop ledge just above the band, the detent bump just below it.
     let lead = 1.0 / LOCK_LEAD_DEG.to_radians().tan();
     let ledge_under = band_top + tol;
@@ -677,21 +797,40 @@ fn lock_layout(
     // Hoop tension per unit wall thickness at `hold` (N/mm): the wall must carry it at the
     // collar's in-plane strength and grow by at most the allowance the opening is sized for.
     let t_hoop = hold / (std::f64::consts::TAU * dm_probe_tan * (h_wall - tol).max(1e-3));
-    let t_strength = t_hoop / lock.sigma_xy.max(1e-9);
+    let t_strength = t_hoop / (LOCK_ALLOWABLE * lock.sigma_xy).max(1e-9);
     let t_growth = t_hoop * r_bore / (lock.e.max(1e-9) * LOCK_HOOP_ALLOWANCE_MM);
     let t_wall = sd.max(t_strength).max(t_growth) + tol;
     let r_outer = r_pocket + t_wall;
     // The pocket over a pawl: the pawl's angular half-width at its crest + the clearance.
     let half = std::f64::consts::PI / positions as f64 - (dm.slit / 2.0) / dm.finger_ri;
     let pocket_half = half + rc / r_bump;
-    let fin = if peg {
-        // A radial plate through the key slot: as thick as the slot is wide at the
-        // hook edge less a running fit each side, out to inside the finger ring.
-        let alpha = std::f64::consts::PI / positions as f64 + (dm.slit / 2.0) / dm.finger_ri;
-        let w = 2.0 * ((dm.opening - tol) / 2.0 * alpha.sin() - rc - tol);
-        [w, r_o - rc, cup_z + s.print_in_place_clearance.value + tol]
+    // A peg's key fin: a radial plate through its key slot, as thick as the slot is wide
+    // at the hook edge less a close sliding fit (the tolerance + a hair) each side — zero
+    // worst-case clearance, the least play a printed fit can promise — out to inside the
+    // finger ring.
+    let alpha = std::f64::consts::PI / positions as f64 + (dm.slit / 2.0) / dm.finger_ri;
+    let fit = tol + PEG_FIT_MM;
+    let (fin, play) = if peg {
+        let w = 2.0 * ((dm.opening - tol) / 2.0 * alpha.sin() - fit);
+        // The loosest slot (hook edges at +tol) at its innermost bearing radius: the twist
+        // that closes it there, and the tilt that closes it at the finger tops (three fins at
+        // 120°: in any tilt direction one fin's plane is within 30° of normal to it).
+        let rho = (dm.opening + tol) / 2.0;
+        let gap = rho * alpha.sin() + tol / 2.0 - (w - tol) / 2.0;
+        let z_eng = (z_tip - tol / 2.0).max(1e-6);
+        let twist = (gap / rho).atan();
+        let tilt = (gap / (z_eng * (std::f64::consts::PI / 6.0).cos())).atan();
+        // Out to where, tilted by its whole play, a fin's outer edge still clears the
+        // collar's bore (review W5c-1/4): the bore rattled over against the finger tips
+        // (its near edge at the fingers' outer face, −tol), its top as high as the band's
+        // slack lets it ride. A fin pressing the bore would drag the collar toward unlocking.
+        let fr = fin_reach(r_o, top, tol, tilt).min(r_o - rc);
+        (
+            [w, fr, cup_z + s.print_in_place_clearance.value + tol],
+            [tilt, twist],
+        )
     } else {
-        [0.0; 3]
+        ([0.0; 3], [0.0; 2])
     };
     let notch_r = dm.finger_ri - (r_bump - r_bore + tol) - tol - lw;
     LockDims {
@@ -711,10 +850,61 @@ fn lock_layout(
         pocket_half,
         r_outer,
         z_collar: [band_bottom, band_top, top],
+        // Symmetric about the band: works either way up (a flipped collar is the same).
+        z_collar_bottom: band_bottom - (top - band_top),
+        root_radius: (dm.slit / 2.0).min(s.print_in_place_clearance.value),
+        z_tip,
         z_flange: dm.finger_root,
         travel: 0.0,
         fin,
+        play,
     }
+}
+
+/// The physical TILT STOP of a ball in its socket (rad), worst case for "how far can it
+/// go": the neck at its thinnest, the opening at its widest, the lip at its lowest — the
+/// largest tilt at which the neck still clears the rim. `tol` is the parts' size tolerance.
+pub fn tilt_stop(dm: &JointDims, tol: f64) -> f64 {
+    let z = (dm.lip_top - tol / 2.0).max(0.0);
+    let n = (dm.neck_d - tol).max(0.0) / 2.0;
+    let hx = (dm.opening + tol) / 2.0;
+    let clears = |phi: f64| z * phi.tan() + n / phi.cos() <= hx;
+    let (mut lo, mut hi) = (0.0_f64, 1.55_f64);
+    if !clears(lo) {
+        return 0.0;
+    }
+    for _ in 0..60 {
+        let mid = (lo + hi) / 2.0;
+        if clears(mid) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
+/// The lowest attachment plane (`mover_top`) of a locked joint's mover body that clears the
+/// collar at EVERY reachable tilt `phi` (the neck's tilt stop for a ball, the fit play for a
+/// peg; review W5c-1): the collar's top outer corner — the collar as high as its slack lets
+/// it ride and rattled sideways by its clearance over the finger tips, every size at its
+/// worst — swept about the joint centre, plus twice the running clearance.
+pub fn locked_mover_top(ld: &LockDims, tol: f64, rc: f64, phi: f64) -> f64 {
+    let z = ld.z_collar[2] + 2.0 * tol + tol / 2.0;
+    let r = ld.r_outer + tol / 2.0 + (ld.gap + tol);
+    let th = phi.min(r.atan2(z));
+    z * th.cos() + r * th.sin() + tol / 2.0 + 2.0 * rc
+}
+
+/// The largest outer radius of a peg's key fin that, tilted by `phi` about the joint centre,
+/// stays inside the collar's bore (review W5c-4): the bore's near edge no closer than the
+/// fingers' outer face `r_o` (−tol/2; the collar rattles until it touches them), its top
+/// `top` riding up by its band's slack (2 tol) plus tol/2, the fin at +tol/2, less the close
+/// sliding fit [`PEG_FIT_MM`]. The fin's vertical outer edge, tilted, reaches out to
+/// `r / cos φ + z tan φ` at the collar's top `z`.
+pub fn fin_reach(r_o: f64, top: f64, tol: f64, phi: f64) -> f64 {
+    let z = top + 2.5 * tol;
+    (r_o - tol / 2.0 - PEG_FIT_MM) * phi.cos() - z * phi.sin() - tol / 2.0
 }
 
 /// The cup rim `z` of a snap socket (the rim must not touch the hooks' 45° underside —
@@ -770,6 +960,19 @@ pub fn size_locked(
             num(gap_worst),
             num(d / std::f64::consts::SQRT_2),
             num((2.0 * tol + m + 2.0 * gap_worst) / (1.0 - 1.0 / std::f64::consts::SQRT_2) + 0.5)
+        )));
+    }
+    // The stop ledges' bearing band (one line width over the tolerance) must stay a short,
+    // printable flat (review W5c-5).
+    if lw + tol > LOCK_FLAT_OVERHANG_LINES * lw + crate::joint::EXACT_EPS {
+        return Err(crate::joint::infeasible(format!(
+            "this process cannot print a locked socket's stop ledges: their flat bearing band \
+             (line width {}mm + tolerance {}mm) would be wider than {} line widths, an \
+             unsupported overhang; use a finer tolerance (≤ {}mm)",
+            num(lw),
+            num(tol),
+            num(LOCK_FLAT_OVERHANG_LINES),
+            num((LOCK_FLAT_OVERHANG_LINES - 1.0) * lw)
         )));
     }
     let ro_hook = opening / 2.0;
@@ -880,7 +1083,8 @@ pub fn size_locked(
         sized_strain: eps,
     };
     let eps_s = crate::joint::SIZING_STRAIN_MARGIN * eps;
-    let hold_s = crate::joint::SIZING_HOLD_MARGIN * hold;
+    // The locked strength must prove LOCK_STRENGTH_SF × hold at the proof; size to it.
+    let hold_s = LOCK_STRENGTH_SF * hold;
     let insert_s = crate::joint::SIZING_INSERT_MARGIN * max_insert;
     let push_s = crate::joint::SIZING_INSERT_MARGIN * LOCK_PUSH_FRACTION * max_insert;
     let incidental_s = crate::joint::SIZING_HOLD_MARGIN * LOCK_INCIDENTAL_N;
@@ -889,18 +1093,10 @@ pub fn size_locked(
     let layout = |dm: &JointDims, pawl_len: f64| -> LockDims {
         lock_layout(s, dm, n, pawls, keys, pawl_len, hold_s, props, peg)
     };
-    // 1. The thinnest hook fingers whose LOCKED strength holds 1.25 × hold.
-    let mut t = sd;
-    let mut best = 0.0_f64;
-    loop {
-        crate::joint::spend(fuel)?;
-        dims.finger_t = t;
+    // The geometry the fingers cannot change: the locked overhang and the neck.
+    {
         let ld = layout(&dims, 0.0);
         let ln = locked_numbers(&dims, &ld, tols, hold_s, &mats);
-        // The neck and the collar do not depend on the fingers: only the finger modes
-        // decide the thickness.
-        let fingers_cap = ln.root.min(ln.ledge);
-        best = best.max(ln.capacity);
         if ln.overlap < m - crate::joint::EXACT_EPS {
             return Err(crate::joint::infeasible(format!(
                 "a Ø{}mm {what} cannot be retained by its collar: the ball overhangs the locked \
@@ -912,35 +1108,25 @@ pub fn size_locked(
         }
         if ln.neck < hold_s {
             return Err(crate::joint::infeasible(format!(
-                "a Ø{}mm {what}'s Ø{}mm neck carries at most {}N across layers, less than the \
-                 {}N (1.25 × hold) the lock is sized for: reduce the tilt (a thicker neck), \
-                 use a larger ball, or lower the required hold",
+                "a Ø{}mm {what}'s Ø{}mm neck carries at most {}N across layers (at {}% of the \
+                 tabulated strength), less than the {}N ({} × hold) the lock must prove: reduce \
+                 the tilt (a thicker neck), use a larger ball, or lower the required hold",
                 num(d),
                 num(neck),
                 num(ln.neck),
-                num(hold_s)
-            )));
-        }
-        if fingers_cap >= hold_s {
-            break;
-        }
-        t = ((t + 0.01) * 100.0).round() / 100.0;
-        if t > t_cap {
-            return Err(crate::joint::infeasible(format!(
-                "a Ø{}mm {what}'s hooks cannot hold {}N by strength: with fingers up to {}mm \
-                 thick they break at {}N (proven, across layers); lower the required hold, use \
-                 a larger ball or a stronger material",
-                num(d),
-                num(hold),
-                num(t_cap),
-                num(best / crate::joint::SIZING_HOLD_MARGIN)
+                num(100.0 * LOCK_ALLOWABLE),
+                num(hold_s),
+                num(LOCK_STRENGTH_SF)
             )));
         }
     }
-    // 2. For that thickness (thickening while the pawls cannot work), the SHORTEST
-    //    fingers that press in within the strain and force limits, and pawls whose
-    //    detent holds the incidental load within theirs.
-    let t_strength = t;
+    // For each finger thickness from the thinnest up: the SHORTEST fingers that press in
+    // within the strain and force limits; accept the first thickness whose LOCKED strength
+    // (the propped / fixed finger depends on the length too) proves LOCK_STRENGTH_SF × hold
+    // and whose pawls hold the incidental load within their limits.
+    let mut t = sd;
+    let mut best = 0.0_f64;
+    let mut strength_ok = None::<f64>;
     loop {
         dims.finger_t = t;
         let mut len = 2.0 * sd + tol;
@@ -958,22 +1144,53 @@ pub fn size_locked(
             len *= 1.03;
         }
         let Some(len) = found else {
+            let why = if strength_ok.is_none() {
+                format!(
+                    "its hooks would need fingers over {}mm thick to hold {}N by strength (they \
+                     reach {}N)",
+                    num(t),
+                    num(hold),
+                    num(best / LOCK_STRENGTH_SF)
+                )
+            } else {
+                format!("its pawls would need fingers over {}mm thick", num(t))
+            };
             return Err(crate::joint::infeasible(format!(
                 "a Ø{}mm {what} cannot press in by hand within the {} permissible snap strain \
-                 and {}N ({}% of `max_insert` {}N kept as margin) with {}mm-thick fingers up to \
-                 {}mm long: raise `max_insert`, lower the hold (thinner fingers) or use a larger \
+                 and {}N ({}% of `max_insert` {}N kept as margin): {why}, and no such finger up \
+                 to {}mm long presses in; raise `max_insert`, lower the hold or use a larger \
                  ball",
                 num(d),
                 pct(eps),
                 num(insert_s),
                 num(100.0 * crate::joint::SIZING_INSERT_MARGIN),
                 num(max_insert),
-                num(t),
                 num(l_cap)
             )));
         };
         dims.finger_len = len;
         dims.finger_root = hook_z - len;
+        let ln = locked_numbers(&dims, &layout(&dims, 0.0), tols, hold_s, &mats);
+        best = best.max(ln.root.min(ln.ledge));
+        if ln.root.min(ln.ledge) < hold_s {
+            t = ((t + 0.01) * 100.0).round() / 100.0;
+            if t > t_cap {
+                return Err(crate::joint::infeasible(format!(
+                    "a Ø{}mm {what}'s hooks cannot hold {}N by strength: with fingers up to \
+                     {}mm thick they break at {}N (proven at {}% of the tabulated strength, K_t \
+                     included, across layers) — {} × the hold is required; lower the required \
+                     hold, use a larger ball or a stronger material",
+                    num(d),
+                    num(hold),
+                    num(t_cap),
+                    num(best),
+                    num(100.0 * LOCK_ALLOWABLE),
+                    num(LOCK_STRENGTH_SF)
+                )));
+            }
+            continue;
+        }
+        let t_strength = *strength_ok.get_or_insert(t);
         // The pawls: the LONGEST (softest) whose detent still holds 1.25 × incidental.
         let probe = layout(&dims, 0.0);
         let crest = probe.bump_crest();
@@ -1008,12 +1225,21 @@ pub fn size_locked(
             }
             let z_flange = (dims.finger_root + s_ok - h_c - open_gap).min(dims.finger_root);
             ld.z_flange = z_flange;
-            ld.travel = ld.z_collar[0] - (z_flange + open_gap);
+            // Parked, the collar's BOTTOM (below its band: it is symmetric) rests `open_gap`
+            // over the flange.
+            ld.travel = ld.z_collar_bottom - (z_flange + open_gap);
             let z_bb = z_flange - 2.0 * sd;
             dims.receiver_bottom = -z_bb;
             dims.receiver_width = 2.0 * ld.r_outer;
             dims.finger_half_angle = finger_half_angle(&dims);
-            dims.mover_top = ld.z_collar[2] * tilt.cos() + ld.r_outer * tilt.sin() + 2.0 * rc;
+            // The mover body clears the collar at every REACHABLE tilt: the neck's stop for a
+            // ball, the key fins' play for a peg (review W5c-1).
+            let reach = if peg {
+                ld.play[0]
+            } else {
+                tilt_stop(&dims, tol).max(tilt)
+            };
+            dims.mover_top = locked_mover_top(&ld, tol, rc, reach);
             return Ok((dims, ld));
         }
         t = ((t + 0.01) * 100.0).round() / 100.0;
@@ -1124,35 +1350,49 @@ pub fn build_locked(
         body = ir.cut(body, tool);
     }
     let mut parts = vec![body];
-    // Hook fingers: ring segments from the root (embedded in the base) to the hooks.
-    let finger = [
-        (r_i, root - eps),
-        (r_o, root - eps),
-        (r_o, z_top),
+    // Hook fingers: ring segments from the root (embedded in the base) to the hooks, the
+    // inner root corner rounded by `root_radius` (a quarter circle into the cup gap; the
+    // outer face runs straight on into the base core — no corner there).
+    let rf = ld.root_radius;
+    let mut finger = vec![(r_i - rf, root - eps), (r_o, root - eps)];
+    finger.extend([
+        (r_o, ld.z_tip.max(z_top)),
+        (r_i, ld.z_tip.max(z_top)),
+        (r_i, z_top),
         (ro_hook + ch, z_top),
         (ro_hook, z_top - ch),
         (ro_hook, z_h),
         (r_i, z_u),
-    ];
+    ]);
+    for i in 0..=FILLET_STEPS {
+        // From (r_i, root + rf) round to (r_i − rf, root), centre (r_i − rf, root + rf).
+        let th = -std::f64::consts::FRAC_PI_2 * i as f64 / FILLET_STEPS as f64;
+        finger.push((r_i - rf + rf * th.cos(), root + rf + rf * th.sin()));
+    }
+    let finger = clean(&finger);
     // Pawls: no hook; bonded to the cup up to `pawl_root`; detent bump + stop ledge.
     let rb = ld.r_bump;
     let [b0, b1, b2, bt] = ld.z_bump;
     let [l0, l1, lt] = ld.z_ledge;
-    let pawl = [
+    // The stop ledge's underside is flat only over its bearing band (outside the collar's
+    // bore); inside it a 45° support carries it — every other downward face is ≤ 45°.
+    let rbo = ld.r_bore;
+    let pawl = clean(&[
         (r_cup - eps, root - eps),
         (r_o, root - eps),
         (r_o, b0),
         (rb, b1),
         (rb, b2),
         (r_o, bt),
-        (r_o, l0),
+        (r_o, l0 - (rbo - r_o)),
+        (rbo, l0),
         (rb, l0),
         (rb, l1),
         (r_o, lt),
         (r_i, lt),
         (r_i, ld.pawl_root),
         (r_cup - eps, ld.pawl_root),
-    ];
+    ]);
     for k in 0..n {
         let solid = if ld.is_key(k, peg) {
             continue;
@@ -1163,28 +1403,62 @@ pub fn build_locked(
         };
         parts.push(place(&mut ir, solid, half, k));
     }
+    // The slit ends rounded by `root_radius` too: at each slit between two fingers, the
+    // corners between the finger sides and the floor are filled to a quarter circle (a
+    // sector as wide as the slit, `rf` tall, less a radial cylinder of radius `rf`).
+    for k in 0..n {
+        // Only between two fingers (a peg's key slot is a whole empty position).
+        if ld.is_key(k, peg) || ld.is_key((k + 1) % n, peg) {
+            continue;
+        }
+        let gap_half = std::f64::consts::PI / n as f64 - half;
+        if gap_half <= 0.0 || rf <= 0.0 {
+            continue;
+        }
+        let strip = ir.revolve_part(
+            &[
+                (r_i - rf, root - eps),
+                (r_o, root - eps),
+                (r_o, root + rf),
+                (r_i - rf, root + rf),
+            ],
+            2.0 * gap_half,
+        );
+        // The slit's centre ray (between position k and k + 1), the cylinder along it.
+        let c = ir.cyl(2.0 * rf, r_o + 1.0);
+        let c = ir.rot(c, [0.0, 1.0, 0.0], std::f64::consts::FRAC_PI_2);
+        let c = ir.mv(c, 0.0, 0.0, root + rf);
+        let c = ir.rot(c, [0.0, 0.0, 1.0], gap_half);
+        let fillets = ir.cut(strip, c);
+        let ang = position_angle(k, n) + std::f64::consts::PI / n as f64 - gap_half;
+        parts.push(ir.rot(fillets, [0.0, 0.0, 1.0], ang));
+    }
     let receiver = ir.fuse(&parts);
-    // Lock: a tube over the finger tips with a pocket over each pawl.
+    // Lock: a tube over the finger tips, SYMMETRIC about its band (works either way up),
+    // with a pocket over each pawl above AND below the band.
     let [zc0, zc1, zc2] = ld.z_collar;
+    let zcb = ld.z_collar_bottom;
     let tube = ir.revolve(&[
-        (ld.r_bore, zc0),
-        (ld.r_outer, zc0),
+        (ld.r_bore, zcb),
+        (ld.r_outer, zcb),
         (ld.r_outer, zc2),
         (ld.r_bore, zc2),
     ]);
     let mut pockets = Vec::new();
     for k in (0..n).filter(|&k| ld.is_pawl(k, peg)) {
         let a = ld.pocket_half;
-        let sector = ir.revolve_part(
-            &[
-                (ld.r_bore - eps, zc1),
-                (ld.r_pocket, zc1),
-                (ld.r_pocket, zc2 + 1.0),
-                (ld.r_bore - eps, zc2 + 1.0),
-            ],
-            2.0 * a,
-        );
-        pockets.push(place(&mut ir, sector, a, k));
+        for (lo, hi) in [(zc1, zc2 + 1.0), (zcb - 1.0, zc0)] {
+            let sector = ir.revolve_part(
+                &[
+                    (ld.r_bore - eps, lo),
+                    (ld.r_pocket, lo),
+                    (ld.r_pocket, hi),
+                    (ld.r_bore - eps, hi),
+                ],
+                2.0 * a,
+            );
+            pockets.push(place(&mut ir, sector, a, k));
+        }
     }
     let lock = if pockets.is_empty() {
         tube
@@ -1195,6 +1469,9 @@ pub fn build_locked(
     let _ = pitch;
     (mover, receiver, lock)
 }
+
+/// The segments of a builder fillet's quarter circle.
+const FILLET_STEPS: usize = 4;
 
 /// A polygon without repeated consecutive vertices (a zero-length edge is not a wire).
 fn clean(pts: &[(f64, f64)]) -> Vec<(f64, f64)> {
@@ -1236,6 +1513,15 @@ pub struct LockProofNumbers {
     pub elastic: f64,
     /// Whether the collar is joined (locked) in this design.
     pub engaged: bool,
+    /// How far friction can drag the collar along the axis under any load cycle (mm,
+    /// upper bound: the finger tips' axial travel).
+    pub walk: f64,
+    /// How far the collar must travel to leave its lock (mm, lower bound: its band's
+    /// lower slack plus the detent bump's ramp).
+    pub unlock: f64,
+    /// The moving body's clearance to the collar at its largest reachable tilt (mm,
+    /// worst case).
+    pub body_clear: f64,
 }
 
 /// THE LOCK PROOF of a locked joint (`None` lines when it is unlocked): returns the
@@ -1264,20 +1550,16 @@ pub fn prove_lock(
     recv_mat: &'static Material,
     margin: f64,
     stop_tilt: Option<f64>,
+    upright: bool,
     rname: &str,
 ) -> (ProofLine, ProofLine, LockProofNumbers) {
     let dm = &spec.dims;
     let lw_margin = margin / 2.0;
-    let locked = locked_numbers(dm, ld, t, spec.hold, mats);
+    let proof_load = LOCK_STRENGTH_SF * spec.hold;
+    let locked = locked_numbers(dm, ld, t, proof_load, mats);
     let e_recv = recv_mat.mechanical.youngs_modulus.value;
     let detent = detent_numbers(dm, ld, t.tr, t.tl, e_recv, e_recv);
     let elastic = hook_snap_numbers(dm, ld, t.tm, t.tr, e_recv).pullout;
-    let numbers = LockProofNumbers {
-        locked,
-        detent,
-        elastic,
-        engaged: true,
-    };
     let fail = |msg: String, fix: &str, margin: Option<f64>| -> ProofLine {
         ProofLine::fail(
             "E0744",
@@ -1296,12 +1578,63 @@ pub fn prove_lock(
     let slack = (ld.z_ledge[0] - bump_at_band) - (ld.z_collar[1] - ld.z_collar[0]) - (t.tr + t.tl);
     // (6) The bore covers the finger tops even with the collar sitting lowest.
     let low = (ld.z_collar[0] - bump_at_band) + (t.tr + t.tl) / 2.0;
-    let cover = (ld.z_collar[2] - t.tl / 2.0 - low) - (dm.lip_top + t.tr / 2.0);
+    let cover = (ld.z_collar[2] - t.tl / 2.0 - low) - (ld.z_tip + t.tr / 2.0);
     // (7) The collar vs the neck at the physical tilt stop.
+    // The collar rattles over the finger tips until its bore touches them: its near edge is
+    // never inside the fingers' outer face.
+    let r_o = dm.finger_ri + dm.finger_t;
+    let near_bore = r_o - t.tr / 2.0;
     let neck_clear = stop_tilt.map(|phi| {
+        let reach_at = |z: f64| z * phi.tan() + (dm.neck_d + t.tm) / (2.0 * phi.cos());
         let z = ld.z_collar[2] + t.tl / 2.0;
-        (ld.r_bore - t.tl / 2.0) - (z * phi.tan() + (dm.neck_d + t.tm) / (2.0 * phi.cos()))
+        // …and vs the fingers' raised tips (their inner face, above the hooks).
+        (near_bore - reach_at(z)).min((dm.finger_ri - t.tr / 2.0) - reach_at(ld.z_tip + t.tr / 2.0))
     });
+    // (8) The mover's BODY vs the collar at every reachable tilt (review W5c-1): the neck's
+    // stop for a ball, the fit play for a peg. The collar as high as its slack lets it ride,
+    // its top outer corner swept about the joint centre, against the mover's attachment
+    // plane at its lowest.
+    let reach = stop_tilt.unwrap_or(match spec.range {
+        JointRange::Ball { tilt, .. } => tilt,
+        JointRange::Hinge { .. } => 0.0,
+    });
+    let ride_up = (ld.z_ledge[0] - ld.z_collar[1]) + (t.tr + t.tl) / 2.0;
+    let body_clear = {
+        let z = ld.z_collar[2] + ride_up + t.tl / 2.0;
+        // (Rattled sideways by its clearance over the finger tips.)
+        let r = ld.r_outer + t.tl / 2.0 + ld.gap + (t.tl + t.tr) / 2.0;
+        let th = reach.min(r.atan2(z));
+        (dm.mover_top - t.tm / 2.0) - (z * th.cos() + r * th.sin())
+    };
+    // (8b) A peg's key fins vs the collar's bore over its fit play: a fin's vertical outer
+    // edge, tilted, reaches `r / cos φ + z tan φ` at the collar's top (review W5c-4).
+    let fins_clear = spec.ext.peg.then(|| {
+        let z = ld.z_collar[2] + ride_up + t.tl / 2.0;
+        let th = reach;
+        near_bore - ((ld.fin[1] + t.tm / 2.0) / th.cos() + z * th.tan())
+    });
+    // (9) No unlock WALK (review W5c-3): friction makes the collar follow the finger tips
+    // wherever they stick, so under any load cycle it can be dragged along the axis at most
+    // as far as the tips travel — the fingers' stretch at the locked capacity plus their top
+    // corners' swing as they tilt out against the bore — and each cycle drags it back. To
+    // leave its lock it must travel its band's lower slack plus the bump's whole ramp.
+    let walk = {
+        let per = 1.0 / (LOCK_LOAD_SHARE * ld.hook_fingers.max(1) as f64);
+        let (_, _, a_min) = section_worst(dm, JointKind::Ball, t.tr, false);
+        let e = mats.recv.e.max(1e-9) * crate::joint::SECANT_FACTOR;
+        let stretch = locked.capacity * per * (dm.finger_len + t.tr) / (e * a_min.max(1e-9));
+        let swing =
+            1.5 * locked.gap / (dm.finger_len - t.tr).max(1e-6) * (dm.finger_t + t.tr) / 2.0;
+        stretch + swing
+    };
+    let unlock_travel = ((ld.z_collar[0] - bump_at_band) - (t.tr + t.tl) / 2.0).max(0.0)
+        + detent.interference.0.max(0.0) / LOCK_HOLD_DEG.to_radians().tan();
+    // (10) DFM (review W5c-5): every downward face the builder makes is at most 45° from the
+    // build direction but the stop ledges' bearing band (flat, at most
+    // LOCK_FLAT_OVERHANG_LINES lines) and the collar band's short bridges over its pockets —
+    // for a socket printed upright and a collar printed with its axis vertical.
+    let lw_line = spec.sizing.line_width.value;
+    let flat = ld.r_bump - ld.r_bore;
     let push_limit = LOCK_PUSH_FRACTION * spec.max_insert;
     let permissible = recv_mat
         .snap_strain(false, mats.across)
@@ -1406,6 +1739,62 @@ pub fn prove_lock(
             "lower the parts' tolerances, or size the joint with the same settings",
             Some(cover),
         )
+    } else if body_clear.is_nan() || body_clear < -crate::joint::EXACT_EPS {
+        fail(
+            format!(
+                "the moving part's body reaches the collar at a reachable tilt ({}°: {}mm, worst \
+                 case) — it would load the collar down, toward unlocking",
+                deg(reach),
+                num(body_clear)
+            ),
+            "attach the moving part's body at or above `j.mover_top` (the builder sizes it to \
+             clear the collar up to the joint's tilt stop), or lower the parts' tolerances",
+            Some(body_clear),
+        )
+    } else if fins_clear.is_some_and(|c| c.is_nan() || c < -crate::joint::EXACT_EPS) {
+        fail(
+            format!(
+                "the peg's key fins reach the collar's bore within the peg's fit play ({}°: {}mm, \
+                 worst case) — they would press it and drag it toward unlocking",
+                deg(reach),
+                num(fins_clear.unwrap_or(0.0))
+            ),
+            "the parts are printed less accurately than the joint was sized for: lower their \
+             tolerances, or size the joint with the same settings",
+            fins_clear,
+        )
+    } else if walk >= unlock_travel {
+        fail(
+            format!(
+                "friction could walk the collar out of its lock: the finger tips travel up to {}mm \
+                 under load, not less than the {}mm its band must travel to cross the detent",
+                num(walk),
+                num(unlock_travel)
+            ),
+            "lower the parts' tolerances, or use a stiffer material",
+            Some(unlock_travel - walk),
+        )
+    } else if flat > LOCK_FLAT_OVERHANG_LINES * lw_line + crate::joint::EXACT_EPS {
+        fail(
+            format!(
+                "the stop ledges' flat bearing band is {}mm wide — more than {} line widths, an \
+                 unsupported flat overhang that sags into a ramp",
+                num(flat),
+                num(LOCK_FLAT_OVERHANG_LINES)
+            ),
+            "use a finer `line_width` / tolerance (the band is one line width + the tolerance)",
+            Some(LOCK_FLAT_OVERHANG_LINES * lw_line - flat),
+        )
+    } else if !upright || mats.lock_across {
+        ProofLine::indeterminate(
+            "the lock's printability (every downward face ≤ 45° from the build direction, the \
+             stop ledges' bearing flat ≤ 1.5 lines) holds for a socket printed with its joint \
+             axis up and a collar printed axis-vertical; this socket or collar is printed in \
+             another orientation"
+                .to_string(),
+            "print the socket with the joint axis as its `print_up` and the collar on its end"
+                .to_string(),
+        )
     } else if neck_clear.is_some_and(|c| c < -crate::joint::EXACT_EPS) {
         fail(
             format!(
@@ -1417,12 +1806,21 @@ pub fn prove_lock(
         )
     } else {
         ProofLine::pass(
-            Some(parked_clear.min(slack).min(cover)),
+            Some(
+                parked_clear
+                    .min(slack)
+                    .min(cover)
+                    .min(body_clear)
+                    .min(fins_clear.unwrap_or(f64::INFINITY)),
+            ),
             format!(
                 "collar parked clear of the snap ({}mm); slides {}mm into its lock with ≤ {}N \
                  (≤ {}N); detent holds ≥ {}N ≥ {}N incidental; pawls bend {} ≤ {}; parked with \
                  ≤ {}N; stop ledges flat + flange (captive, overlap {}mm ≥ {}mm); bore covers the \
-                 finger tops ({}mm: radial contact, no axial unlock force)",
+                 finger tops ({}mm: radial contact, no axial unlock force); the moving body \
+                 clears it up to {}° tilt ({}mm); no friction walk (tips travel ≤ {}mm < {}mm \
+                 to unlock); symmetric (works either way up); printable (≤ 45°, a {}mm \
+                 bearing flat)",
                 num(parked_clear),
                 num(ld.travel),
                 num(detent.engage),
@@ -1434,7 +1832,12 @@ pub fn prove_lock(
                 num(detent.park),
                 num(i_min),
                 num(lw_margin),
-                num(cover)
+                num(cover),
+                deg(reach),
+                num(body_clear),
+                num(walk),
+                num(unlock_travel),
+                num(flat)
             ),
         )
     };
@@ -1453,15 +1856,17 @@ pub fn prove_lock(
              parts' tolerances, or size the joint with the same settings"
                 .to_string(),
         )
-    } else if locked.capacity < spec.hold * (1.0 - 1e-9) {
+    } else if locked.capacity < proof_load * (1.0 - 1e-9) {
         ProofLine::fail(
             "E0743",
-            Some(locked.capacity - spec.hold),
+            Some(locked.capacity - proof_load),
             format!(
-                "LOCKED HOLD TOO WEAK: {} break at {}N (proven lower bound, by strength), less \
-                 than the required {}N{}",
+                "LOCKED HOLD TOO WEAK: {} break at {}N (proven lower bound, by strength at {}% \
+                 of the tabulated strength, K_t included), less than {} × the required {}N{}",
                 locked.mode,
                 num(locked.capacity),
+                num(100.0 * LOCK_ALLOWABLE),
+                num(LOCK_STRENGTH_SF),
                 num(spec.hold),
                 crate::joint::hold_note(spec)
             ),
@@ -1472,21 +1877,33 @@ pub fn prove_lock(
         )
     } else {
         ProofLine::pass(
-            Some(locked.capacity - spec.hold),
+            Some(locked.capacity - proof_load),
             format!(
                 "LOCKED: overhang {}mm ≥ {}mm with the fingers out to the collar ({}mm gap); \
-                 pull-out ≥ {}N by strength ({} first) ≥ {}N required{}; unlocked (elastic) ≥ \
-                 {}N",
+                 pull-out ≥ {}N by strength ({} first; {}% of the tabulated strength, the worse \
+                 of a fixed and a propped finger, K_t at the root) ≥ {} × {}N required{}; \
+                 unlocked (elastic) ≥ {}N",
                 num(locked.overlap),
                 num(margin),
                 num(locked.gap),
                 num(locked.capacity),
                 locked.mode,
+                num(100.0 * LOCK_ALLOWABLE),
+                num(LOCK_STRENGTH_SF),
                 num(spec.hold),
                 crate::joint::hold_note(spec),
                 num(elastic)
             ),
         )
+    };
+    let numbers = LockProofNumbers {
+        locked,
+        detent,
+        elastic,
+        engaged: true,
+        walk,
+        unlock: unlock_travel,
+        body_clear: body_clear.min(fins_clear.unwrap_or(f64::INFINITY)),
     };
     (lock_line, retained, numbers)
 }
@@ -1641,7 +2058,9 @@ mod tests {
         let sn = p.snap.expect("snap numbers");
         assert!(sn.insertion_force <= 50.0, "{sn:?}");
         let dm = d.joints[0].dims;
-        assert!(dm.receiver_bottom < 25.0, "{dm:?}");
+        // (Deeper than the elastic snap: the locked strength is proven at 70 % of the
+        // tabulated strength with K_t, the worse of a fixed and a propped finger, × 1.25.)
+        assert!(dm.receiver_bottom < 30.0, "{dm:?}");
         // The elastic hold alone is the weak one (why the lock exists).
         assert!(n.elastic < 2.0, "{n:?}");
         assert!(n.detent.hold >= LOCK_INCIDENTAL_N, "{n:?}");
@@ -1747,7 +2166,8 @@ mod tests {
         let capacity = p.locked.expect("locked").locked.capacity;
         // The same geometry asked to hold more than its hooks can by strength.
         let mut spec = d.joints[0].clone();
-        spec.hold = 1.2 * capacity;
+        // (The proof requires LOCK_STRENGTH_SF × hold.)
+        spec.hold = capacity;
         let graph = crate::assembly::build_graph(&d);
         let sites = joint_sites(&d, &graph);
         let q = prove_analytic(&spec, &sites[0]);
@@ -1845,12 +2265,29 @@ mod tests {
         );
         let r = compile(&s);
         assert!(r.accepted(), "{:?}", r.diagnostics);
-        assert!(codes(&r).is_empty(), "{:?}", r.diagnostics);
+        // Review W5c-4: the peg's fit play is reported (W0725), and is its operating set.
+        assert_eq!(codes(&r), vec!["W0725".to_string()], "{:?}", r.diagnostics);
         let (p, d) = proof(&s);
         assert_eq!(p.status(), Status::Pass, "{p:#?}");
         assert!(p.free.detail.contains("RIGID"), "{}", p.free.detail);
         let spec = &d.joints[0];
         assert!(spec.ext.peg);
+        let JointRange::Ball { tilt, twist } = spec.range else {
+            panic!("a peg is a ball joint")
+        };
+        let play = spec.lock().map(|l| l.dims.play).unwrap_or_default();
+        assert_eq!([tilt, twist], play);
+        // Tightened to a close fit: a few degrees, not the 7° of a running fit.
+        assert!(
+            tilt > 0.0 && tilt < 6f64.to_radians(),
+            "{}",
+            tilt.to_degrees()
+        );
+        assert!(
+            twist > 0.0 && twist < 5f64.to_radians(),
+            "{}",
+            twist.to_degrees()
+        );
         assert_eq!(spec.lock().map(|l| l.dims.key_slots), Some(3));
         assert!(spec.label().starts_with("peg snap_locked"));
         // A peg removes all six DOF: nothing is loose and nothing is "intended free".
@@ -1934,7 +2371,19 @@ mod tests {
         // its axis is its build direction.
         let n = |extra: &str| {
             let (p, _) = proof(&ball(CHAIN, extra, "joint(sock, m, lk);"));
-            assert_eq!(p.status(), Status::Pass, "{extra}: {p:#?}");
+            // Retained either way; the printability claim holds only upright (W0721).
+            assert_eq!(p.retained.status, Status::Pass, "{extra}: {p:#?}");
+            let upright = !extra.contains("(1, 0, 0)");
+            let lock = p.lock.as_ref().map(|l| l.status);
+            assert_eq!(
+                lock,
+                Some(if upright {
+                    Status::Pass
+                } else {
+                    Status::Indeterminate
+                }),
+                "{extra}: {p:#?}"
+            );
             p.locked.expect("locked").locked
         };
         let flat = n("");
@@ -1953,6 +2402,207 @@ mod tests {
         );
         // Upside down its axis is still its build direction: the hoop stays in-plane.
         assert_eq!(collar_upside_down.hoop, flat.hoop);
+    }
+
+    /// Review W5c-1 (the probe: tilting the hanger about the ball centre it met the collar
+    /// at 24.5°, before the neck met the rim at 25.6°): the moving body is sized to clear
+    /// the collar up to the neck's PHYSICAL stop (worst case), not only the declared tilt.
+    #[test]
+    fn the_moving_body_clears_the_collar_up_to_the_necks_tilt_stop() {
+        let (p, d) = proof(&ball(CHAIN, "", "joint(sock, m, lk);"));
+        let spec = &d.joints[0];
+        let stop = p.reach.as_ref().expect("reach").stop;
+        // The neck's stop lies beyond the declared 20° (the probe met it at 25.6° nominal).
+        assert!(stop.to_degrees() > 25.6, "{}", stop.to_degrees());
+        let n = p.locked.expect("locked");
+        assert!(n.body_clear > 0.0, "{n:?}");
+        let ld = spec.lock().expect("lock").dims;
+        let tol = crate::joint::size_tolerance(&spec.sizing);
+        let rc = spec.sizing.running_clearance.value;
+        assert!(spec.dims.mover_top >= locked_mover_top(&ld, tol, rc, stop) - 1e-9);
+        // The collar's top corner swept to the stop: a body attached at `mover_top` clears it.
+        let (z, r) = (ld.z_collar[2], ld.r_outer);
+        assert!(
+            spec.dims.mover_top > z * stop.cos() + r * stop.sin(),
+            "{ld:?}"
+        );
+        // A peg's reach is its fit play (W0725): its paddle clears the collar there too.
+        let (q, dq) = proof(&src(
+            "peg_joint(14mm, snap_locked, pla, 10N, 50N)",
+            "peg",
+            "",
+            "joint(sock, m, lk);",
+        ));
+        assert!(q.locked.expect("locked").body_clear > 0.0);
+        let JointRange::Ball { tilt, .. } = dq.joints[0].range else {
+            panic!("a peg is a ball joint")
+        };
+        let lq = dq.joints[0].lock().expect("lock").dims;
+        assert!(dq.joints[0].dims.mover_top >= locked_mover_top(&lq, tol, rc, tilt) - 1e-9);
+        // …and its key fins stop short of the collar's bore over that play (the kernel probe
+        // found them pressing it at 5.2°).
+        let r_o = dq.joints[0].dims.finger_ri + dq.joints[0].dims.finger_t;
+        assert!(
+            lq.fin[1] <= fin_reach(r_o, lq.z_collar[2], tol, tilt) + 1e-9,
+            "{lq:?}"
+        );
+    }
+
+    /// Review W5c-2 (the probe: the fixed-collar root moment `F e − P Δz` cancels, but a
+    /// finger propped at the collar still carries the root shear over its length — 1.7×
+    /// the modelled stress; no K_t at the slit end; the mean strength at factor 1.0).
+    #[test]
+    fn the_finger_roots_are_proven_propped_with_k_t_at_a_design_allowable() {
+        let (p, d) = proof(&ball(CHAIN, "", "joint(sock, m, lk);"));
+        let n = p.locked.expect("locked").locked;
+        let spec = &d.joints[0];
+        let dm = spec.dims;
+        let ld = spec.lock().expect("lock").dims;
+        // K_t lies above Peterson's stepped flat bar in bending (r/d 0.1 / 0.2 / 0.3), and
+        // the builder rounds the slit ends and inner root corners.
+        for (q, peterson) in [(0.1, 1.8), (0.2, 1.5), (0.3, 1.36)] {
+            assert!(stress_concentration(q, 1.0) >= peterson, "{q}");
+        }
+        assert!(
+            ld.root_radius
+                >= spec
+                    .sizing
+                    .print_in_place_clearance
+                    .value
+                    .min(dm.slit / 2.0)
+        );
+        let kt = stress_concentration(ld.root_radius, dm.finger_t);
+        assert!(kt > 1.3 && kt < 3.0, "{kt}");
+        // An INDEPENDENT nominal bound: the finger propped at its tip by the collar, its prop
+        // reaction from the unit-load method (numerical moment-area), per newton of pull.
+        let per = 1.0 / (LOCK_LOAD_SHARE * ld.hook_fingers as f64);
+        let (i, c, area) = crate::joint::section_worst(&dm, JointKind::Ball, 0.0, false);
+        let rho = dm.opening / 2.0 + ld.gap;
+        let r = dm.d / 2.0;
+        let radial = per * rho / (r * r - rho * rho).sqrt();
+        let m0 = per * (dm.finger_ri + dm.finger_t / 2.0 - dm.opening / 2.0);
+        let a = dm.finger_len;
+        let l = a + (ld.z_tip - dm.hook_z);
+        let steps = 4000;
+        let h = a / steps as f64;
+        let mut tip = 0.0;
+        for k in 0..=steps {
+            let x = k as f64 * h;
+            let w = match k {
+                0 => 1.0,
+                k if k == steps => 1.0,
+                k if k % 2 == 1 => 4.0,
+                _ => 2.0,
+            };
+            tip += w * (radial * (a - x) + m0) * (l - x);
+        }
+        tip *= h / 3.0;
+        let prop = tip / (l.powi(3) / 3.0);
+        let m_propped = (radial * a + m0 - prop * l).abs();
+        let m_fixed = (m0 - radial * (l - a)).abs();
+        let pla = crate::material::material_by_ident("pla").expect("pla");
+        let allow = LOCK_ALLOWABLE * StrengthProps::of(pla).sigma_z;
+        let capacity = |m: f64| allow / (per / area + kt * m * c / i);
+        // The proven (worst-case) root capacity is below BOTH nominal models.
+        assert!(
+            n.root <= capacity(m_propped) * (1.0 + 1e-9),
+            "{} > {}",
+            n.root,
+            capacity(m_propped)
+        );
+        assert!(
+            n.root <= capacity(m_fixed) * (1.0 + 1e-9),
+            "{} > {}",
+            n.root,
+            capacity(m_fixed)
+        );
+        // The proof requires LOCK_STRENGTH_SF × hold at PROOF: a hold the hooks carry, but
+        // without the factor, is E0743.
+        let mut weak = spec.clone();
+        weak.hold = n.capacity / (LOCK_STRENGTH_SF * 0.99);
+        let graph = crate::assembly::build_graph(&d);
+        let q = prove_analytic(&weak, &joint_sites(&d, &graph)[0]);
+        let qn = q.locked.expect("locked").locked;
+        assert!(qn.capacity > weak.hold, "{qn:?} {}", weak.hold);
+        assert_eq!(q.retained.code, "E0743", "{:#?}", q.retained);
+    }
+
+    /// Review W5c-3 (the probe: friction drags the collar with the finger tips, ~0.05 mm
+    /// per load cycle, against a 1 N detent): the tips' axial travel under any load cycle is
+    /// bounded below the travel the collar needs to leave its lock, and the detent holds the
+    /// incidental brushing load.
+    #[test]
+    fn friction_cannot_walk_the_collar_out_of_its_lock() {
+        let (p, d) = proof(&ball(CHAIN, "", "joint(sock, m, lk);"));
+        let n = p.locked.expect("locked");
+        assert!(n.walk > 0.0 && n.walk < n.unlock, "{n:?}");
+        assert!(n.detent.hold >= LOCK_INCIDENTAL_N, "{n:?}");
+        assert!(p
+            .lock
+            .as_ref()
+            .is_some_and(|l| l.detail.contains("no friction walk")));
+        // The same lock with fingers 50× as compliant: their tips travel past the detent.
+        let spec = &d.joints[0];
+        let ld = spec.lock().expect("lock").dims;
+        let tol = crate::joint::size_tolerance(&spec.sizing);
+        let pla = crate::material::material_by_ident("pla").expect("pla");
+        let props = StrengthProps::of(pla);
+        let mut mats = LockMats {
+            recv: props,
+            lock: props,
+            mover: props,
+            across: true,
+            lock_across: false,
+        };
+        let t = LockTol {
+            tm: tol,
+            tr: tol,
+            tl: tol,
+        };
+        let margin = crate::joint::retention_margin(&spec.sizing);
+        let stop = p.reach.as_ref().map(|r| r.stop);
+        let (base, _, _) = prove_lock(spec, &ld, t, &mats, pla, margin, stop, true, "a");
+        assert_eq!(base.status, Status::Pass, "{base:#?}");
+        mats.recv.e /= 50.0;
+        let (soft, _, sn) = prove_lock(spec, &ld, t, &mats, pla, margin, stop, true, "a");
+        assert!(sn.walk >= sn.unlock, "{sn:?}");
+        assert_eq!(soft.code, "E0744", "{soft:#?}");
+        assert!(soft.detail.contains("walk"), "{}", soft.detail);
+    }
+
+    /// Review W5c-5 (the probe: a 0.95 mm flat stop ledge sags into a ramp; a flipped collar
+    /// covered only z 0–4 mm, below the hook edge): the stop's bearing flat is at most
+    /// LOCK_FLAT_OVERHANG_LINES line widths (a coarser process is E0722), and the collar is
+    /// symmetric about its mid-height — flipped it is the same part.
+    #[test]
+    fn the_stop_ledges_print_and_the_collar_works_either_way_up() {
+        let (p, d) = proof(&ball(CHAIN, "", "joint(sock, m, lk);"));
+        let spec = &d.joints[0];
+        let ld = spec.lock().expect("lock").dims;
+        let lw = spec.sizing.line_width.value;
+        assert!(
+            ld.r_bump - ld.r_bore <= LOCK_FLAT_OVERHANG_LINES * lw + 1e-9,
+            "{ld:?}"
+        );
+        assert!(p
+            .lock
+            .as_ref()
+            .is_some_and(|l| l.detail.contains("printable")));
+        // Symmetric: the band sits mid-height, the same wall above and below it.
+        let below = ld.z_collar[0] - ld.z_collar_bottom;
+        let above = ld.z_collar[2] - ld.z_collar[1];
+        assert!((below - above).abs() < 1e-9, "{ld:?}");
+        // Either way up it covers the finger tips above the hook edge.
+        assert!(
+            ld.z_collar[2] > ld.z_tip && ld.z_collar[1] > spec.dims.hook_z,
+            "{ld:?}"
+        );
+        // Too coarse a tolerance for a short flat: no printable stop, E0722 at sizing.
+        let c = codes(&compile(&format!(
+            "fn main() {{ process fdm {{ xy_tolerance: 0.3mm }}; let j = ball_joint({CHAIN}); \
+             emit j.socket; }}"
+        )));
+        assert!(c.contains(&"E0722".to_string()), "{c:?}");
     }
 
     #[test]
