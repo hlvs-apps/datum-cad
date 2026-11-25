@@ -3,15 +3,23 @@
 //! Compiles the C++ shim (`src/shim.cpp`) together with the cxx bridge
 //! (`src/lib.rs`) and links against an installed OpenCascade.
 //!
-//! OCCT location resolution order:
-//!   1. `$DATUM_OCCT_PREFIX`            (explicit override)
-//!   2. `$OPENCASCADE_ROOT`             (common convention)
-//!   3. `brew --prefix opencascade`     (Homebrew, if available)
-//!   4. `/usr/local/opt/opencascade`    (Homebrew Intel default)
+//! OCCT prefix resolution order (the headers are `<prefix>/include/opencascade`):
+//!   1. `$DATUM_OCCT_PREFIX` (explicit override)
+//!   2. `$OPENCASCADE_ROOT` (common convention)
+//!   3. `brew --prefix opencascade` (Homebrew), if that prefix ships the headers —
+//!      Linuxbrew prints an opt path even when the formula is not installed
+//!   4. `/usr/local` (OCCT built from source, default CMake prefix), if it ships them
+//!   5. `/usr` (Debian / Ubuntu `libocct-*-dev`), if it ships them
+//!   6. `/usr/local/opt/opencascade` (Homebrew Intel default)
 //!
-//! The prefix must contain `include/opencascade` and `lib`.
+//! The library directory is `$DATUM_OCCT_LIBDIR` when set; otherwise the first of
+//! `<prefix>/lib`, `<prefix>/lib/<multiarch triplet>` (Debian/Ubuntu, e.g.
+//! `/usr/lib/x86_64-linux-gnu` — the triplet comes from the cargo target, then
+//! `dpkg-architecture -qDEB_HOST_MULTIARCH`) and `<prefix>/lib64` that holds
+//! `libTKernel`, falling back to `<prefix>/lib`.
 
 use std::env;
+use std::path::Path;
 use std::process::Command;
 
 /// OCCT 7.8+ "DE" (Data Exchange) modularization renamed the STEP/STL toolkits:
@@ -25,7 +33,7 @@ const TK_LIBS: &[&str] = &[
     "TKGeomAlgo",
     "TKBRep",
     "TKTopAlgo",
-    "TKHLR", // HLRBRep_Algo (exact hidden-line silhouette for the swept-channel cutter)
+    "TKHLR",     // HLRBRep_Algo (exact hidden-line silhouette for the swept-channel cutter)
     "TKV3d",     // V3d_Viewer / V3d_View / AIS_InteractiveContext (offscreen shaded render)
     "TKService", // Aspect_NeutralWindow / Aspect_DisplayConnection (the windowing service layer)
     "TKOpenGl",  // OpenGl_GraphicDriver (the GL renderer backing V3d_View::ToPixMap)
@@ -57,6 +65,11 @@ const TK_LIBS: &[&str] = &[
 /// both kinds of packaging without breaking the reference environment.
 const OPTIONAL_TK_LIBS: &[&str] = &["TKGProp", "TKVCAF"];
 
+/// Whether `prefix` ships the OCCT headers (`<prefix>/include/opencascade`).
+fn has_headers(prefix: &str) -> bool {
+    Path::new(prefix).join("include/opencascade").is_dir()
+}
+
 fn occt_prefix() -> String {
     if let Ok(p) = env::var("DATUM_OCCT_PREFIX") {
         return p;
@@ -64,15 +77,73 @@ fn occt_prefix() -> String {
     if let Ok(p) = env::var("OPENCASCADE_ROOT") {
         return p;
     }
-    if let Ok(out) = Command::new("brew").args(["--prefix", "opencascade"]).output() {
+    if let Ok(out) = Command::new("brew")
+        .args(["--prefix", "opencascade"])
+        .output()
+    {
         if out.status.success() {
             let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !p.is_empty() {
+            // `brew --prefix <formula>` prints the opt path whether or not the formula is
+            // installed (Linuxbrew on an apt host), so only a prefix with headers counts.
+            if !p.is_empty() && has_headers(&p) {
                 return p;
             }
         }
     }
+    for p in ["/usr/local", "/usr"] {
+        if has_headers(p) {
+            return p.to_string();
+        }
+    }
     "/usr/local/opt/opencascade".to_string()
+}
+
+/// The Debian/Ubuntu multiarch triplet for the cargo TARGET (`x86_64-linux-gnu`,
+/// `aarch64-linux-gnu`, `arm-linux-gnueabihf`, ...), or `None` off Linux / for an
+/// architecture without a known Debian name.
+fn target_multiarch() -> Option<String> {
+    if env::var("CARGO_CFG_TARGET_OS").ok()? != "linux" {
+        return None;
+    }
+    let arch = env::var("CARGO_CFG_TARGET_ARCH").ok()?;
+    let little = env::var("CARGO_CFG_TARGET_ENDIAN").as_deref() == Ok("little");
+    let arch = match arch.as_str() {
+        "x86" => "i386",
+        "powerpc64" if little => "powerpc64le",
+        "x86_64" | "aarch64" | "arm" | "riscv64" | "s390x" | "loongarch64" => arch.as_str(),
+        // Anything else: `dpkg_multiarch` (the host's own triplet) still covers it.
+        _ => return None,
+    };
+    let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+    let abi = env::var("CARGO_CFG_TARGET_ABI").unwrap_or_default();
+    Some(format!("{arch}-linux-{target_env}{abi}"))
+}
+
+/// The host's multiarch triplet as dpkg reports it (only on a Debian-family host).
+fn dpkg_multiarch() -> Option<String> {
+    let out = Command::new("dpkg-architecture")
+        .args(["-qDEB_HOST_MULTIARCH"])
+        .output()
+        .ok()?;
+    let t = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (out.status.success() && !t.is_empty()).then_some(t)
+}
+
+/// The OCCT library directory for `prefix` (see the module doc for the order).
+fn occt_libdir(prefix: &str) -> String {
+    if let Ok(d) = env::var("DATUM_OCCT_LIBDIR") {
+        return d;
+    }
+    let lib = format!("{prefix}/lib");
+    let mut candidates = vec![lib.clone()];
+    for triplet in [target_multiarch(), dpkg_multiarch()].into_iter().flatten() {
+        candidates.push(format!("{prefix}/lib/{triplet}"));
+    }
+    candidates.push(format!("{prefix}/lib64"));
+    candidates
+        .into_iter()
+        .find(|d| toolkit_present(d, "TKernel"))
+        .unwrap_or(lib)
 }
 
 /// Whether the OCCT lib directory ships a dylib/archive for toolkit `tk` (e.g.
@@ -80,11 +151,9 @@ fn occt_prefix() -> String {
 /// actually exists, so a packaging that folds its symbols into another toolkit
 /// (no separate file) does not trip a "library not found" link error.
 fn toolkit_present(libdir: &str, tk: &str) -> bool {
-    ["dylib", "so", "a"].iter().any(|ext| {
-        std::path::Path::new(libdir)
-            .join(format!("lib{tk}.{ext}"))
-            .exists()
-    })
+    ["dylib", "so", "a"]
+        .iter()
+        .any(|ext| Path::new(libdir).join(format!("lib{tk}.{ext}")).exists())
 }
 
 /// SHA-256 (hex) over the sources that decide FEM region selection, in a fixed
@@ -93,7 +162,7 @@ fn fem_source_hash(manifest: &str) -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     for name in ["src/shim.cpp", "src/shim.h", "src/fem.rs"] {
-        let path = std::path::Path::new(manifest).join(name);
+        let path = Path::new(manifest).join(name);
         let bytes = std::fs::read(&path)
             .unwrap_or_else(|e| panic!("datum-occt build: read {}: {e}", path.display()));
         hasher.update((name.len() as u64).to_le_bytes());
@@ -111,7 +180,7 @@ fn fem_source_hash(manifest: &str) -> String {
 fn main() {
     let prefix = occt_prefix();
     let include = format!("{prefix}/include/opencascade");
-    let libdir = format!("{prefix}/lib");
+    let libdir = occt_libdir(&prefix);
     let manifest = env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR");
 
     cxx_build::bridge("src/lib.rs")
@@ -162,4 +231,5 @@ fn main() {
     println!("cargo:rerun-if-changed=src/lib.rs");
     println!("cargo:rerun-if-env-changed=DATUM_OCCT_PREFIX");
     println!("cargo:rerun-if-env-changed=OPENCASCADE_ROOT");
+    println!("cargo:rerun-if-env-changed=DATUM_OCCT_LIBDIR");
 }
