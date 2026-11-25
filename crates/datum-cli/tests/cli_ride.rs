@@ -577,3 +577,53 @@ fn threading_over_a_sprocket_does_not_depend_on_the_paths_start() {
         );
     }
 }
+
+/// Review W6b-bearing (probe `crank_child`): a crank arm hanging on a roller wheel turns
+/// with it — and here it sweeps into the chain on the wrap: E0759 at some phase.
+#[test]
+fn a_crank_hanging_on_a_wheel_turns_with_it() {
+    let src = source()
+        .replace(
+            "    let post = move(cylinder(14mm, 25mm, datum_z()), -l / 2, 0mm, floor);\n    let body = fuse(plate, post);",
+            "    let body = plate;\n    provide(body.left_seat, Seat { d: 14mm }, move(box(1mm, 1mm, 1mm), -l / 2, 0mm, floor));",
+        )
+        .replacen(
+            "fn main() {",
+            "fn roller() -> Solid {
+    let body = cylinder(14mm, 25mm, datum_z());
+    provide(body.seat, Seat { d: 14mm }, box(1mm, 1mm, 1mm));
+    provide(body.arm_seat, Seat { d: 14mm }, box(1mm, 1mm, 1mm));
+    return body;
+}
+
+fn crank() -> Solid {
+    let body = move(box(12mm, 4mm, 2mm), 8mm, -2mm, 5mm);
+    provide(body.seat, Seat { d: 14mm }, box(1mm, 1mm, 1mm));
+    return body;
+}
+
+fn main() {",
+            1,
+        )
+        .replace(
+            "    let path = track_path(l, r);\n",
+            "    let rl = roller();\n    let cr = crank();\n    glue(track.left_seat, rl.seat);\n    glue(cr.seat, rl.arm_seat);\n    let path = track_path(l, r);\n",
+        )
+        .replace(
+            "0mm, slide);",
+            "0mm, slide, [wheel(rl, (-l / 2, 0mm, 0mm), (0, 0, 1), r)]);",
+        )
+        .replace("assembly(track, post, a0,", "assembly(track, post, rl, cr, a0,");
+    assert!(
+        src.contains("glue(cr.seat, rl.arm_seat)"),
+        "the stand-in moved"
+    );
+    let f = write("crank", &src);
+    let (code, stdout, stderr) = run(&["simulate", "--motion", &f]);
+    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("[E0759]") && stderr.contains("cr hits"),
+        "{stdout}\n{stderr}"
+    );
+    assert!(stdout.contains("designed contact rl on track"), "{stdout}");
+}

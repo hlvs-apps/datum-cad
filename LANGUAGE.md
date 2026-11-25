@@ -1833,8 +1833,15 @@ are never placed one by one, and never by a coordinate.
   frame, like the path) by one TOOTH ANGLE `2·asin(pitch / 2R)` per pitch of chain passing its
   pitch circle (radius `R` = `pitch_radius`) — exactly how a sprocket turns when the path's wrap
   is its pitch circle, chordal action included; the sense follows the chain. Model it at its
-  build-phase angle (teeth between the links there) with its own seat connector; a wheel that is
-  the tensioner's idler also slides with it. A pitch circle the path does not meet is `E0751`
+  build-phase angle (teeth between the links there). It turns on its BEARING: exactly ONE
+  connector of the wheel part to what carries it (the structure, or the tensioner's idler — a
+  wheel on the idler's carriage also slides with it); the parts that hang on the wheel (attached
+  to it and to nothing else: a crank arm, a knob) turn with it, whatever the connectors'
+  argument order; a part attached between the frame and the wheel is frame (the wheel turns on
+  its connector to it — to make such a part turn too, name IT in `wheel(...)`). A second
+  connector between the wheel's parts and the structure LOCKS it (it would jam the chain):
+  `E0760`, as is a wheel with none. The tensioner's idler likewise slides on exactly ONE seat
+  connector. A pitch circle the path does not meet is `E0751`
   (`R` must be the radius the path wraps the wheel at); bad arguments are `E0750`. The wheels go
   after the tensioner: `ride(track, path, links, phase, tensioner, [wheel(…)])` or, without a
   tensioner, `ride(track, path, links, phase, [wheel(…)])`.
@@ -1893,9 +1900,9 @@ overlap at some phase is `E0759`. A WHEEL turns with the chain in this check; ov
 pattern period it must be symmetric under the turn the period gives it (`m` tooth angles —
 checked with the kernel: the turned copy's common volume with the original equals its volume),
 else its pairs are checked over the complete circulation. A wheel whose teeth hit the links (a
-wrong tooth count, a pitch radius that makes it turn at the wrong rate) is `E0759`. The idler and
-the wheels against their own SEAT partners are DESIGNED CONTACTS (they slide / turn on their
-seat): checked by interference volume at samples ≤ 0.05 mm of sliding / 0.5 mm of turning apart
+wrong tooth count, a pitch radius that makes it turn at the wrong rate) is `E0759`. The idler on its
+slide seat and each wheel on its bearing are DESIGNED CONTACTS (they slide / turn on that one
+connector's partner): checked by interference volume at samples ≤ 0.05 mm of sliding / 0.5 mm of turning apart
 (an idler that runs into an end stop is `E0759`). Every other connector between two parts that
 move differently along the ride (two links glued, a paddle on two links, a link fixed to the
 track) is `E0760` at `datum check`; a second `ride(...)` is `E0761` (one chain per design for

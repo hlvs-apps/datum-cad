@@ -213,7 +213,7 @@ pub fn check_rides(
     if design.rides.is_empty() {
         return Vec::new();
     }
-    let (solved, parent) = crate::assembly::solve_walk(design, graph);
+    let (solved, _) = crate::assembly::solve_walk(design, graph);
     let setups = ride::setups(design, graph);
     // The geometry once, at the build pose (lazily: only if some ride gets that far).
     let mut lowered: Option<Result<crate::geom::Placements, String>> = None;
@@ -227,7 +227,8 @@ pub fn check_rides(
             }
         };
         let spec = &design.rides[r];
-        let carriers = carriers(graph, &parent, &setup);
+        let groups = ride_groups(design, graph, &setup);
+        let carriers = groups.carriers.clone();
         let canon = crate::joint::Canon::new(design);
         let (kinds, sequence) = link_kinds(design, graph, &solved, &setup, &carriers, &canon);
         let names: Vec<String> = kinds.iter().map(|k| k.name.clone()).collect();
@@ -287,19 +288,9 @@ pub fn check_rides(
                 Some(match placements {
                     Ok(p) => {
                         let p = p.clone();
-                        let wheel_idler = wheel_with_idler(graph, &parent, &setup);
                         clearance_sweep(
-                            design,
-                            graph,
-                            &solved,
-                            &setup,
-                            &ride_obj,
-                            &carriers,
-                            &wheel_idler,
-                            &p,
-                            span,
-                            spec.phase,
-                            backend,
+                            design, graph, &solved, &setup, &ride_obj, &groups, &p, span,
+                            spec.phase, backend,
                         )
                     }
                     Err(why) => ClearanceReport {
@@ -330,77 +321,172 @@ pub fn check_rides(
     out
 }
 
-/// Per wheel: whether it also slides with the tensioner — it IS the idler, or hangs on it
-/// (its walk-parent chain passes the idler before the track).
-pub fn wheel_with_idler(
-    graph: &AssemblyGraph,
-    parent: &[Option<usize>],
-    setup: &RideSetup,
-) -> Vec<bool> {
-    let n = graph.parts.len();
-    setup
-        .wheels
-        .iter()
-        .map(|w| {
-            let mut cur = w.member;
-            for _ in 0..=n {
-                if Some(cur) == setup.idler_member {
-                    return true;
-                }
-                if cur == setup.track_member {
-                    return false;
-                }
-                let Some(e) = parent
-                    .get(cur)
-                    .copied()
-                    .flatten()
-                    .and_then(|e| graph.edges.get(e))
-                else {
-                    return false;
-                };
-                cur = if e.a == cur { e.b } else { e.a };
-            }
-            false
-        })
-        .collect()
+/// The RIGID GROUPS of a ride (W6b): what moves with what, from the connector graph alone
+/// (never the placement walk's direction, never a connector's argument order).
+///
+/// The MOVERS are the links, the wheels and the tensioner's idler; the track is the
+/// structure. Leaving out the ride's own connectors and the joints between consecutive
+/// links, each connector of a mover `X` leads either to parts that reach nothing but `X`
+/// — they HANG on `X` and move with it (a paddle on a link, the crank arm on a sprocket) —
+/// or to a SUPPORT (the track or another mover). A wheel turns on exactly ONE connector to
+/// what carries it — the structure, or the idler for a wheel on the tensioner's carriage —
+/// its BEARING; the idler slides on exactly ONE connector to the structure, its SLIDE SEAT.
+/// Everything else on a support side is not part of the mover: a part glued between the
+/// frame and a wheel is FRAME (the wheel turns on its own connector to it) — to make such
+/// a part turn too, name IT as the wheel. A wheel / idler held by two connectors (or by
+/// none) is reported in `locked` (`E0760` at check); any other connector between two
+/// groups that move differently is `E0760` too.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RideGroups {
+    /// Per member: how it moves.
+    pub carriers: Vec<Carrier>,
+    /// Per wheel: its bearing (index into the graph's edges), when it has exactly one.
+    pub bearings: Vec<Option<usize>>,
+    /// Per wheel: whether it rides on the idler (its bearing leads to the idler).
+    pub wheel_idler: Vec<bool>,
+    /// The idler's slide seat (index into the graph's edges), when it has exactly one.
+    pub slide_seat: Option<usize>,
+    /// A wheel or the idler not held by exactly one connector: its support connectors
+    /// (graph edge indices; empty = none at all).
+    pub locked: Vec<(Carrier, Vec<usize>)>,
 }
 
-/// Per member: how it moves along the ride's circulation (by its walk-parent chain).
-pub fn carriers(
-    graph: &AssemblyGraph,
-    parent: &[Option<usize>],
-    setup: &RideSetup,
-) -> Vec<Carrier> {
+impl RideGroups {
+    /// Whether graph edge `e` is a wheel's bearing or the idler's slide seat — the DESIGNED
+    /// turning / sliding contacts.
+    pub fn is_seat(&self, e: usize) -> bool {
+        self.slide_seat == Some(e) || self.bearings.contains(&Some(e))
+    }
+}
+
+/// The ride's rigid groups (see [`RideGroups`]).
+pub fn ride_groups(design: &Design, graph: &AssemblyGraph, setup: &RideSetup) -> RideGroups {
     let n = graph.parts.len();
-    (0..n)
-        .map(|m| {
-            let mut cur = m;
-            for _ in 0..=n {
-                if let Some(k) = setup.links.iter().position(|&l| l == cur) {
-                    return Carrier::Link(k);
+    let chain_joints: Vec<usize> = setup.joints.iter().map(|j| j.connector).collect();
+    let mut adj: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
+    for (i, e) in graph.edges.iter().enumerate() {
+        let usable = design
+            .connectors
+            .get(e.connector)
+            .is_some_and(|c| c.kind.ride().is_none())
+            && !chain_joints.contains(&e.connector);
+        if usable && e.a < n && e.b < n && e.a != e.b {
+            adj[e.a].push((i, e.b));
+            adj[e.b].push((i, e.a));
+        }
+    }
+    let mut movers: Vec<(usize, Carrier)> = Vec::new();
+    for (k, &l) in setup.links.iter().enumerate() {
+        movers.push((l, Carrier::Link(k)));
+    }
+    for (w, ws) in setup.wheels.iter().enumerate() {
+        movers.push((ws.member, Carrier::Wheel(w)));
+    }
+    if let Some(i) = setup.idler_member {
+        movers.push((i, Carrier::Idler));
+    }
+    let special = |m: usize| m == setup.track_member || movers.iter().any(|&(x, _)| x == m);
+    // From `y`, never entering `x`, stopping at every special member: the plain members
+    // reached and the special ones met (both sorted).
+    let explore = |x: usize, y: usize| -> (Vec<usize>, Vec<usize>) {
+        if special(y) {
+            return (Vec::new(), vec![y]);
+        }
+        let mut seen = vec![false; n];
+        seen[x] = true;
+        seen[y] = true;
+        let mut plain = vec![y];
+        let mut met = Vec::new();
+        let mut queue = std::collections::VecDeque::from([y]);
+        while let Some(m) = queue.pop_front() {
+            for &(_, z) in &adj[m] {
+                if seen[z] {
+                    continue;
                 }
-                if let Some(w) = setup.wheels.iter().position(|w| w.member == cur) {
-                    return Carrier::Wheel(w);
+                seen[z] = true;
+                if special(z) {
+                    met.push(z);
+                } else {
+                    plain.push(z);
+                    queue.push_back(z);
                 }
-                if Some(cur) == setup.idler_member {
-                    return Carrier::Idler;
-                }
-                if cur == setup.track_member {
-                    return Carrier::Static;
-                }
-                let Some(e) = parent
-                    .get(cur)
-                    .copied()
-                    .flatten()
-                    .and_then(|e| graph.edges.get(e))
-                else {
-                    return Carrier::Static;
-                };
-                cur = if e.a == cur { e.b } else { e.a };
             }
-            Carrier::Static
-        })
-        .collect()
+        }
+        plain.sort_unstable();
+        met.sort_unstable();
+        (plain, met)
+    };
+    let mut out = RideGroups {
+        carriers: vec![Carrier::Static; n],
+        bearings: vec![None; setup.wheels.len()],
+        wheel_idler: vec![false; setup.wheels.len()],
+        slide_seat: None,
+        locked: Vec::new(),
+    };
+    let is_wheel = |m: usize| setup.wheels.iter().any(|w| w.member == m);
+    for &(x, c) in &movers {
+        if x >= n {
+            continue;
+        }
+        out.carriers[x] = c;
+        let mut supports: Vec<(usize, Vec<usize>)> = Vec::new();
+        for &(e, y) in &adj[x] {
+            let (plain, met) = explore(x, y);
+            if met.is_empty() {
+                for v in plain {
+                    out.carriers[v] = c;
+                }
+            } else {
+                supports.push((e, met));
+            }
+        }
+        let carries = |met: &[usize], m: Option<usize>| m.is_some_and(|m| met.contains(&m));
+        match c {
+            Carrier::Wheel(w) => {
+                let seats: Vec<&(usize, Vec<usize>)> = supports
+                    .iter()
+                    .filter(|(_, met)| {
+                        met.contains(&setup.track_member) || carries(met, setup.idler_member)
+                    })
+                    .collect();
+                if let [(e, met)] = seats.as_slice() {
+                    out.bearings[w] = Some(*e);
+                    out.wheel_idler[w] =
+                        carries(met, setup.idler_member) && !met.contains(&setup.track_member);
+                } else {
+                    out.locked
+                        .push((c, seats.iter().map(|(e, _)| *e).collect()));
+                }
+            }
+            Carrier::Idler => {
+                // A connector to wheels only is THEIR bearing (a wheel on the carriage).
+                let seats: Vec<usize> = supports
+                    .iter()
+                    .filter(|(_, met)| !met.iter().all(|&m| is_wheel(m)))
+                    .filter(|(_, met)| met.contains(&setup.track_member))
+                    .map(|(e, _)| *e)
+                    .collect();
+                if let [e] = seats.as_slice() {
+                    out.slide_seat = Some(*e);
+                } else {
+                    out.locked.push((c, seats));
+                }
+            }
+            Carrier::Link(_) | Carrier::Static => {}
+        }
+    }
+    out
+}
+
+/// Per wheel: whether it also slides with the tensioner's idler (its bearing leads to the
+/// idler, [`ride_groups`]).
+pub fn wheel_with_idler(design: &Design, graph: &AssemblyGraph, setup: &RideSetup) -> Vec<bool> {
+    ride_groups(design, graph, setup).wheel_idler
+}
+
+/// Per member: how it moves along the ride's circulation ([`ride_groups`]).
+pub fn carriers(design: &Design, graph: &AssemblyGraph, setup: &RideSetup) -> Vec<Carrier> {
+    ride_groups(design, graph, setup).carriers
 }
 
 /// The link kinds (see the module docs) and the per-link kind sequence.
@@ -1435,14 +1521,15 @@ fn clearance_sweep(
     solved: &SolveResult,
     setup: &RideSetup,
     ride_obj: &Ride<'_>,
-    carriers: &[Carrier],
-    wheel_idler: &[bool],
+    groups: &RideGroups,
     placements: &crate::geom::Placements,
     span: MotionSpan,
     start: f64,
     backend: &mut impl GeometryBackend,
 ) -> ClearanceReport {
     let n = graph.parts.len();
+    let carriers = &groups.carriers[..];
+    let wheel_idler = &groups.wheel_idler[..];
     let unavailable = |why: String| ClearanceReport {
         pairs: Vec::new(),
         samples: 0,
@@ -1491,8 +1578,13 @@ fn clearance_sweep(
                     .is_some_and(|c| c.kind.ride().is_none())
         })
     };
+    // The designed contacts: exactly the wheels' bearings and the idler's slide seat.
     let seat =
-        |m: usize| Some(m) == setup.idler_member || setup.wheels.iter().any(|w| w.member == m);
+        |a: usize, b: usize| {
+            graph.edges.iter().enumerate().any(|(i, e)| {
+                ((e.a == a && e.b == b) || (e.a == b && e.b == a)) && groups.is_seat(i)
+            })
+        };
     let mut pairs = Vec::new();
     let mut contacts = Vec::new();
     for a in 0..n {
@@ -1508,9 +1600,10 @@ fn clearance_sweep(
                 (a, b)
             };
             if mated(a, b) {
-                // The idler / a wheel on its seat: a designed sliding / turning contact
-                // (every other mated pair on different carriers is E0760 at check).
-                if seat(a) || seat(b) {
+                // A wheel on its bearing / the idler on its slide seat: a designed turning /
+                // sliding contact (every other mated pair on different carriers is E0760 at
+                // check).
+                if seat(a, b) {
                     contacts.push((x, y));
                 }
                 continue;
@@ -1845,10 +1938,7 @@ pub fn check_threading(
         }
         Some(if below { lo } else { hi })
     };
-    let wheel_idler = {
-        let (_, parent) = crate::assembly::solve_walk(design, graph);
-        wheel_with_idler(graph, &parent, setup)
-    };
+    let wheel_idler = wheel_with_idler(design, graph, setup);
     let (bodies, radius) = bodies_and_radii(
         graph,
         setup,

@@ -441,10 +441,9 @@ pub fn chain_members(design: &Design, graph: &AssemblyGraph) -> Vec<usize> {
     if design.rides.is_empty() {
         return Vec::new();
     }
-    let (_, parent) = crate::assembly::solve_walk(design, graph);
     let mut out = Vec::new();
     for s in crate::ride::setups(design, graph).into_iter().flatten() {
-        let carriers = crate::ride_motion::carriers(graph, &parent, &s);
+        let carriers = crate::ride_motion::carriers(design, graph, &s);
         for (k, &l) in s.links.iter().enumerate() {
             if l == 0 || out.contains(&l) {
                 continue;
@@ -553,12 +552,11 @@ pub fn check(
     if design.rides.is_empty() {
         return Vec::new();
     }
-    let (_, parent) = crate::assembly::solve_walk(design, graph);
     let mut out = Vec::new();
     for (r, s) in crate::ride::setups(design, graph).into_iter().enumerate() {
         let Ok(s) = s else { continue };
-        let carriers = crate::ride_motion::carriers(graph, &parent, &s);
-        let wheel_idler = crate::ride_motion::wheel_with_idler(graph, &parent, &s);
+        let groups = crate::ride_motion::ride_groups(design, graph, &s);
+        let (carriers, wheel_idler) = (groups.carriers, groups.wheel_idler);
         let mut ca = check_one(design, graph, solved, placements, backend, r, &s, &carriers);
         if ca.unavailable.is_none() {
             let station = match &ca.mode {

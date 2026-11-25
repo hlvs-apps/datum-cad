@@ -957,7 +957,6 @@ pub fn ride_diagnostics(design: &Design, graph: &AssemblyGraph) -> Vec<Diagnosti
         }
         return out;
     }
-    let walk = crate::assembly::solve_walk(design, graph).1;
     for (r, s) in setups(design, graph).into_iter().enumerate() {
         let spec = &design.rides[r];
         let s = match s {
@@ -967,7 +966,7 @@ pub fn ride_diagnostics(design: &Design, graph: &AssemblyGraph) -> Vec<Diagnosti
                 continue;
             }
         };
-        out.extend(cross_carrier_connectors(design, graph, &names, &walk, &s));
+        out.extend(cross_carrier_connectors(design, graph, &names, &s));
         let tspan = spec.tensioner.as_ref().map(|t| t.span).unwrap_or(spec.span);
         let placed = match s.place_at(spec.phase) {
             Ok(p) => p,
@@ -1041,28 +1040,93 @@ pub fn ride_diagnostics(design: &Design, graph: &AssemblyGraph) -> Vec<Diagnosti
 /// links, a link and the track, a part carried by one link and joined to another) — a
 /// rigid connector there would stop the chain, so its build-phase agreement proves nothing.
 /// Exempt: the ride's own connectors, the joints between consecutive links (articulated by
-/// design, checked against their ranges), and the SEAT connectors of the tensioner's idler
-/// and of the wheels (their designed sliding / turning contact — checked for interference
-/// along the motion by `simulate --motion`).
+/// design, checked against their ranges), each wheel's ONE BEARING and the idler's ONE
+/// SLIDE SEAT (their designed turning / sliding contact — checked for interference along
+/// the motion by `simulate --motion`; [`crate::ride_motion::RideGroups`]). A wheel or the
+/// idler held to what carries it by two connectors (locked: it would jam the chain) or by
+/// none is `E0760` too.
 fn cross_carrier_connectors(
     design: &Design,
     graph: &AssemblyGraph,
     names: &[String],
-    parent: &[Option<usize>],
     s: &RideSetup,
 ) -> Vec<Diagnostic> {
     use crate::ride_motion::Carrier;
-    let carriers = crate::ride_motion::carriers(graph, parent, s);
+    let groups = crate::ride_motion::ride_groups(design, graph, s);
+    let carriers = &groups.carriers;
     let joints: Vec<usize> = s.joints.iter().map(|j| j.connector).collect();
-    let seat = |m: usize| Some(m) == s.idler_member || s.wheels.iter().any(|w| w.member == m);
+    let mut locked_edges: Vec<usize> = Vec::new();
+    let mut out = Vec::new();
+    for (who, edges) in &groups.locked {
+        let (name, span, role, what) = match *who {
+            Carrier::Wheel(w) => {
+                let m = s.wheels[w].member;
+                let span = design
+                    .rides
+                    .get(s.ride)
+                    .and_then(|r| r.wheels.get(s.wheels[w].wheel))
+                    .map(|x| x.span);
+                (name_of(names, m), span, "wheel", "turns on exactly ONE connector to the structure (or to the tensioner's idler) — its BEARING")
+            }
+            Carrier::Idler => {
+                let span = design
+                    .rides
+                    .get(s.ride)
+                    .and_then(|r| r.tensioner.as_ref())
+                    .map(|t| t.span);
+                (
+                    name_of(names, s.idler_member.unwrap_or(0)),
+                    span,
+                    "tensioner's idler",
+                    "slides on exactly ONE connector to the structure — its SLIDE SEAT",
+                )
+            }
+            _ => continue,
+        };
+        locked_edges.extend(edges.iter().copied());
+        let list: Vec<String> = edges
+            .iter()
+            .filter_map(|&e| graph.edges.get(e))
+            .filter_map(|e| design.connectors.get(e.connector).map(|c| (e, c)))
+            .map(|(e, c)| {
+                format!(
+                    "{} between {} and {}",
+                    c.kind.name(),
+                    name_of(names, e.a),
+                    name_of(names, e.b)
+                )
+            })
+            .collect();
+        let at = edges
+            .get(1)
+            .and_then(|&e| graph.edges.get(e))
+            .and_then(|e| design.connectors.get(e.connector))
+            .map(|c| c.span)
+            .or(span)
+            .unwrap_or(design.rides[s.ride].span);
+        let msg = if edges.is_empty() {
+            format!(
+                "the {role} {name} has no connector to what carries it: a {role} {what}, and \
+                 the parts attached to it turn with it"
+            )
+        } else {
+            format!(
+                "the {role} {name} is held by {} connectors ({}): a {role} {what}; the others \
+                 LOCK it, and a locked {role} would jam the chain — keep one, and attach \
+                 everything else to the {role} itself or to the structure",
+                edges.len(),
+                list.join("; ")
+            )
+        };
+        out.push(err("E0760", msg, at));
+    }
     let what = |c: Carrier| match c {
         Carrier::Static => "fixed with the track".to_string(),
         Carrier::Link(k) => format!("moving with link {k}"),
         Carrier::Idler => "sliding with the tensioner's idler".to_string(),
         Carrier::Wheel(w) => format!("turning with wheel #{w}"),
     };
-    let mut out = Vec::new();
-    for e in &graph.edges {
+    for (ei, e) in graph.edges.iter().enumerate() {
         let Some(c) = design.connectors.get(e.connector) else {
             continue;
         };
@@ -1073,7 +1137,7 @@ fn cross_carrier_connectors(
             carriers.get(e.a).copied().unwrap_or(Carrier::Static),
             carriers.get(e.b).copied().unwrap_or(Carrier::Static),
         );
-        if ca == cb || seat(e.a) || seat(e.b) {
+        if ca == cb || groups.is_seat(ei) || locked_edges.contains(&ei) {
             continue;
         }
         out.push(err(

@@ -1459,11 +1459,19 @@ for its whole travel.
 Two members joined by a connector (other than the ride's own and the joints between consecutive
 links) MOVE DIFFERENTLY as the chain runs — two links glued together, a paddle glued to two
 links, a link bolted to the track. The connector agrees at the build phase only; everywhere else
-it would stop the chain (review W6-2). Exempt: the SEAT connector of the tensioner's idler and of
-each wheel (their designed sliding / turning contact, checked along the motion — `E0759`).
-Message: `` a0 (moving with link 0) and b1 (moving with link 1) are joined by a adhesive bond
-connector, but they move differently as the chain runs ``.
-**Fix:** join neighbouring links only by their joints; fix a part to ONE link (or to the track).
+it would stop the chain (review W6-2). Exempt: the ONE slide seat of the tensioner's idler and
+the ONE bearing of each wheel — the single connector each has to what carries it (their designed
+sliding / turning contact, checked along the motion — `E0759`); what hangs on a wheel (a crank
+arm) turns with it, whatever the connectors' argument order, and a part attached between the
+frame and a wheel is frame. A wheel or the idler held by TWO connectors to the structure is
+locked (it would jam the chain), one held by none floats: both `E0760` too. Messages: `` a0
+(moving with link 0) and b1 (moving with link 1) are joined by a adhesive bond connector, but
+they move differently as the chain runs `` / `` the wheel rl is held by 2 connectors (…): a
+wheel turns on exactly ONE connector to the structure (or to the tensioner's idler) — its
+BEARING; the others LOCK it … ``.
+**Fix:** join neighbouring links only by their joints; fix a part to ONE link (or to the track);
+give a wheel / the idler exactly one connector to the structure and attach everything else to
+the wheel itself or to the structure.
 
 #### E0762 — not enough slack to close the chain (check)
 A ride's chain is snapped together open and shut by ONE snap (joint 0, between the last link
