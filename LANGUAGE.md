@@ -337,6 +337,9 @@ absolute path, a `../..` that climbs out, or a symlink pointing outside — is r
 **Modules are directories.** All `.datum` files in one directory share a scope (sibling files
 see each other's top-level items with no import — the Go package model). The **entry module**
 is the one containing `fn main`. The CLI accepts a single `.datum` file or a directory.
+A local binding (`let`, a parameter, a loop or comprehension variable) shadows a top-level item
+of the same name inside its block — identically whether the module is the entry or imported; a
+call `ring(2mm)` always names the function.
 
 **A single file is a module too.** `import "common.datum";` loads just that file (alias
 `common`) — the way **several single-file deliverables share helpers**: in a folder of scripts

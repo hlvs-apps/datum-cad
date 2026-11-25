@@ -745,6 +745,7 @@ impl Loader {
                     dir: &dir,
                     root: root.as_deref(),
                     diagnostics: &mut self.diagnostics,
+                    locals: Vec::new(),
                 };
                 for item in parsed.program {
                     // An IMPORTED module's `fn main` is INERT: only the entry file's main
@@ -1191,6 +1192,13 @@ struct Rewriter<'a> {
     /// boundary `import` uses). `None` only for a not-yet-rooted loader.
     root: Option<&'a Path>,
     diagnostics: &'a mut Vec<Diagnostic>,
+    /// The LOCAL bindings in scope while a function body is rewritten (parameters,
+    /// `let` / tuple names, loop and comprehension variables; block-scoped like the
+    /// evaluator's). A value reference to one of them names the local, never a
+    /// same-named top-level item — so a local shadows a module function whether the
+    /// module is the entry (unmangled) or imported (mangled). A CALL's callee is always
+    /// a function (the evaluator never calls a local), so it is mangled regardless.
+    locals: Vec<String>,
 }
 
 impl Rewriter<'_> {
@@ -1319,21 +1327,30 @@ impl Rewriter<'_> {
     }
 
     fn rewrite_fn(&mut self, f: FnDecl) -> FnDecl {
+        let mark = self.locals.len();
+        let name = Spanned::new(mangle(self.prefix, &f.name.node), self.sp(f.name.span));
+        // A default sees the parameters declared BEFORE it (left-to-right binding).
+        let params = f.params.into_iter().map(|p| self.rewrite_param(p)).collect();
+        let ret = f.ret.map(|t| self.rewrite_type(t));
+        let body = self.rewrite_block(f.body);
+        self.locals.truncate(mark);
         FnDecl {
             vis: f.vis,
-            name: Spanned::new(mangle(self.prefix, &f.name.node), self.sp(f.name.span)),
-            params: f.params.into_iter().map(|p| self.rewrite_param(p)).collect(),
-            ret: f.ret.map(|t| self.rewrite_type(t)),
-            body: self.rewrite_block(f.body),
+            name,
+            params,
+            ret,
+            body,
             span: self.sp(f.span),
         }
     }
 
     fn rewrite_param(&mut self, p: FnParam) -> FnParam {
+        let default = p.default.map(|e| self.rewrite_expr(e));
+        self.locals.push(p.name.node.clone());
         FnParam {
             name: Spanned::new(p.name.node, self.sp(p.name.span)),
             ty: self.rewrite_type(p.ty),
-            default: p.default.map(|e| self.rewrite_expr(e)),
+            default,
             span: self.sp(p.span),
         }
     }
@@ -1383,8 +1400,13 @@ impl Rewriter<'_> {
     }
 
     fn rewrite_block(&mut self, b: Block) -> Block {
+        // Block-scoped bindings, like the evaluator's (`let`s inside an `if` / `for`
+        // body end with it).
+        let mark = self.locals.len();
+        let stmts = b.stmts.into_iter().map(|s| self.rewrite_stmt(s)).collect();
+        self.locals.truncate(mark);
         Block {
-            stmts: b.stmts.into_iter().map(|s| self.rewrite_stmt(s)).collect(),
+            stmts,
             span: self.sp(b.span),
         }
     }
@@ -1396,26 +1418,36 @@ impl Rewriter<'_> {
                 ty,
                 value,
                 span,
-            } => Stmt::Let {
-                name: Spanned::new(name.node, self.sp(name.span)),
-                ty: ty.map(|t| self.rewrite_type(t)),
-                value: self.rewrite_expr(value),
-                span: self.sp(span),
-            },
+            } => {
+                // The value is rewritten BEFORE the name binds (`let ring = ring(2mm);`
+                // calls the function).
+                let value = self.rewrite_expr(value);
+                self.locals.push(name.node.clone());
+                Stmt::Let {
+                    name: Spanned::new(name.node, self.sp(name.span)),
+                    ty: ty.map(|t| self.rewrite_type(t)),
+                    value,
+                    span: self.sp(span),
+                }
+            }
             Stmt::LetTuple {
                 names,
                 ty,
                 value,
                 span,
-            } => Stmt::LetTuple {
-                names: names
-                    .into_iter()
-                    .map(|n| Spanned::new(n.node, self.sp(n.span)))
-                    .collect(),
-                ty: ty.map(|t| self.rewrite_type(t)),
-                value: self.rewrite_expr(value),
-                span: self.sp(span),
-            },
+            } => {
+                let value = self.rewrite_expr(value);
+                self.locals.extend(names.iter().map(|n| n.node.clone()));
+                Stmt::LetTuple {
+                    names: names
+                        .into_iter()
+                        .map(|n| Spanned::new(n.node, self.sp(n.span)))
+                        .collect(),
+                    ty: ty.map(|t| self.rewrite_type(t)),
+                    value,
+                    span: self.sp(span),
+                }
+            }
             Stmt::Return { value, span } => Stmt::Return {
                 value: self.rewrite_expr(value),
                 span: self.sp(span),
@@ -1476,10 +1508,14 @@ impl Rewriter<'_> {
                     },
                     ForIter::List(list_e) => ForIter::List(self.rewrite_expr(list_e)),
                 };
+                let mark = self.locals.len();
+                self.locals.push(var.node.clone());
+                let body = self.rewrite_block(body);
+                self.locals.truncate(mark);
                 Stmt::For {
                     var: Spanned::new(var.node, self.sp(var.span)),
                     iter,
-                    body: self.rewrite_block(body),
+                    body,
                     span: self.sp(span),
                 }
             }
@@ -1499,10 +1535,17 @@ impl Rewriter<'_> {
             },
             Expr::Ident { name, span } => {
                 // A bare ident that names one of this module's own top-level items
-                // (a sibling-file or same-file fn/struct) is mangled to its symbol;
-                // otherwise it is a local/param/builtin and passes through.
+                // (a sibling-file or same-file fn/struct) is mangled to its symbol —
+                // unless a LOCAL binding of that name is in scope (it shadows the item,
+                // exactly as in an unmangled entry module); otherwise it is a
+                // local/param/builtin and passes through.
+                let name = if self.locals.contains(&name) {
+                    name
+                } else {
+                    self.mangle_local_ref(&name)
+                };
                 Expr::Ident {
-                    name: self.mangle_local_ref(&name),
+                    name,
                     span: self.sp(span),
                 }
             }
@@ -1522,11 +1565,22 @@ impl Rewriter<'_> {
                 operand: Box::new(self.rewrite_expr(*operand)),
                 span: self.sp(span),
             },
-            Expr::Call { callee, args, span } => Expr::Call {
-                callee: Box::new(self.rewrite_expr(*callee)),
-                args: args.into_iter().map(|a| self.rewrite_arg(a)).collect(),
-                span: self.sp(span),
-            },
+            Expr::Call { callee, args, span } => {
+                // A callee is always a function, never a local (the evaluator calls by
+                // name): mangle it even where a local of the same name is in scope.
+                let callee = match *callee {
+                    Expr::Ident { name, span } => Expr::Ident {
+                        name: self.mangle_local_ref(&name),
+                        span: self.sp(span),
+                    },
+                    other => self.rewrite_expr(other),
+                };
+                Expr::Call {
+                    callee: Box::new(callee),
+                    args: args.into_iter().map(|a| self.rewrite_arg(a)).collect(),
+                    span: self.sp(span),
+                }
+            }
             Expr::Field { base, field, span } => Expr::Field {
                 base: Box::new(self.rewrite_expr(*base)),
                 field: Spanned::new(field.node, self.sp(field.span)),
@@ -1570,8 +1624,13 @@ impl Rewriter<'_> {
                     },
                     ForIter::List(list_e) => ForIter::List(self.rewrite_expr(list_e)),
                 };
+                // The variable is visible in the element only.
+                let mark = self.locals.len();
+                self.locals.push(var.node.clone());
+                let elem = self.rewrite_expr(*elem);
+                self.locals.truncate(mark);
                 Expr::ListComp {
-                    elem: Box::new(self.rewrite_expr(*elem)),
+                    elem: Box::new(elem),
                     var: Spanned::new(var.node, self.sp(var.span)),
                     iter: Box::new(iter),
                     span: self.sp(span),
@@ -2364,5 +2423,59 @@ mod tests {
             let codes: Vec<String> = r.diagnostics.iter().filter_map(|d| d.code.clone()).collect();
             assert!(codes.iter().any(|c| c == code), "{body}: {codes:?}");
         }
+    }
+
+    #[test]
+    fn a_local_shadows_a_module_function_in_an_imported_module_too() {
+        // W7 bug 1 (the `ends` repro): `let ring = …` in an IMPORTED module that also
+        // declares `fn ring` was mangled to `lib#0·ring` (E0100 unknown name); it works
+        // when the module is the entry. Locals — `let`, parameters, loop and
+        // comprehension variables — shadow a module item in both; a CALL still names
+        // the function.
+        let lib = "pub fn part() -> Solid {\n\
+                       let ring = cylinder(10mm, 2mm, datum_z());\n\
+                       return move(ring, 0mm, 0mm, 1mm);\n\
+                   }\n\
+                   fn ring(d: Length) -> Solid { return cylinder(d, 1mm, datum_z()); }\n\
+                   pub fn by_param(ring: Length) -> Solid { return box(ring, ring, ring); }\n\
+                   pub fn by_loop() -> Solid {\n\
+                       let parts = [box(ring, 1mm, 1mm) for ring in [2mm, 3mm]];\n\
+                       for ring in [4mm] { require(ring > 1mm); }\n\
+                       let ring = ring(5mm);\n\
+                       return union(ring, parts[0], parts[1]);\n\
+                   }\n";
+        let t = TempTree::new();
+        t.write("proj/lib/lib.datum", lib);
+        t.write(
+            "proj/app/main.datum",
+            "import \"../lib\";\n\
+             fn main() { process fdm; emit lib::part(); emit lib::by_param(3mm); emit lib::by_loop(); }\n",
+        );
+        let imported = crate::pipeline::compile_path(&t.path("proj/app/main.datum"));
+        assert!(
+            !imported.has_errors(),
+            "{:?}",
+            imported.diagnostics.iter().map(|d| &d.message).collect::<Vec<_>>()
+        );
+        // The same module as the ENTRY builds the same geometry.
+        t.write(
+            "proj/solo/main.datum",
+            &format!(
+                "{}fn main() {{ process fdm; emit part(); emit by_param(3mm); emit by_loop(); }}\n",
+                lib.replace("pub fn", "fn")
+            ),
+        );
+        let entry = crate::pipeline::compile_path(&t.path("proj/solo/main.datum"));
+        assert!(!entry.has_errors(), "{:?}", entry.diagnostics);
+        let kinds = |r: &crate::pipeline::CompileResult| -> Vec<String> {
+            r.design
+                .as_ref()
+                .unwrap()
+                .shapes
+                .iter()
+                .map(|s| format!("{:?}", s.kind))
+                .collect()
+        };
+        assert_eq!(kinds(&imported), kinds(&entry));
     }
 }
