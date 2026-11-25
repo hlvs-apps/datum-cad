@@ -1107,7 +1107,7 @@ an unmeasurable geometry / a free motion that cannot be certified within its pos
 [, mesh_size])` and the obligation metrics `safety_factor(part, case)` /
 `max_deflection(part, case)` (LANGUAGE.md §9.2). Three moments report them:
 
-- **`datum check`** (no tools run): `E0800`–`E0805`, `E0812` — the source is rejected (exit 1).
+- **`datum check`** (no tools run): `E0800`–`E0805`, `E0812`–`E0814` — the source is rejected (exit 1).
 - **`datum simulate` / `--fem`**: a defective case is `E0806`–`E0810` (exit 1, at the region
   or `load_case` to fix — never a ~0 MPa pass); `E0806` / `E0807` are decided on the exact
   geometry before any tool runs, the others on the mesh. A case that cannot be measured is
@@ -1152,8 +1152,9 @@ let c = load_case(body, [fixture(root)], [force(tip, (0N, 0N, -500N)), force(tip
 **Fix:** give the region its net force vector (one `force` per region is usual).
 
 #### E0803 — FEM input out of range
-A number of the case is out of range: the mesh size `<= 0mm`, a material / print value outside
-its range, or (from the analysis) a part with no volume. Message: `` load case `c`: invalid FEM
+A number of the case is out of range: the mesh size `<= 0mm`, a `joint_tension` tension `<= 0N`
+(a chain only pulls), a material / print value outside its range, or (from the analysis) a part
+with no volume. Message: `` load case `c`: invalid FEM
 input: mesh size must be > 0 mm, got -1 ``. **Fix:** a positive mesh size (or omit it: automatic).
 
 #### E0804 — a loaded part without a material
@@ -1228,6 +1229,38 @@ fn main() { let b = beam(); b.material = petg; emit b; }   // beam() has a load 
 ```
 **Fix:** `process fdm;` (with its settings, `process fdm { infill: 0.2 };`) as the first statement
 of `fn main`, or `b.process = fdm;` on the part.
+
+#### E0813 — a `joint_tension` feature is not a placed joint feature of the part
+`joint_tension(part, a, b, tension)` derives its regions from two joint FEATURES of the part:
+each must be a builder feature (`j.ball` / `j.socket` / `j.pin` / `j.barrel`) placed with `move` /
+`rotate` only, and MATERIAL of the part in its own frame (fused in — a feature reached only
+through a later `move` / `rotate` of the part, or used as a cut's tool, does not count); the two
+must have different joint centres. Messages: `` `cup` is not a joint feature: pass the PLACED
+feature of a `ball_joint` / `hinge_joint` … `` / `` `br` is not material of the loaded part … `` /
+`` `cf` and `cf` share one joint centre … ``.
+```
+let rear = move(j.socket, 0mm, 0mm, zc);
+let link = fuse(fuse(bar, rear), front);
+let c = joint_tension(link, link, front, 40N);   // [E0813] pass the placed feature `rear`
+```
+**Fix:** bind each placed feature (`let rear = move(j.socket, …);`), fuse it into the part, and
+pass the bindings: `joint_tension(link, rear, front, 40N)`.
+
+#### E0814 — a `joint_tension` pulls a joint toward its opening
+A joint carries a chain tension only where its partner presses on the RIGID SEAT (a snap
+socket's cup, a snap clip's cradle, a keyed housing below its slot). A tension whose contact lies
+above the seat rim pulls the feature out through the OPENING: a snap joint's elastic hooks hold
+only the snap pull-out force (`hold`), a keyed joint's top is its slot — no bearing surface, so no
+honest load case. A hinge pulled along its axis is the same (its cheeks are no thrust bearing).
+Message: `` the tension pulls the socket `high` toward its joint's OPENING: the contact lies 90°
+above the rim of the ball seat … ``.
+```
+let low = move(j.socket, 0mm, 0mm, zc);
+let high = move(j.socket, 0mm, 0mm, zc + 60mm);             // stacked on the opening axis
+let up = joint_tension(column, low, high, 40N);              // [E0814] pulls `high` out
+```
+**Fix:** orient the joints so the chain pulls ACROSS their opening axes (a chain of hanging balls:
+openings up, the pull horizontal — `examples/stand_in_gate.datum`), or into the seat.
 
 #### E0811 — `datum simulate -o` output problem
 `-o` names an existing non-directory (exit 2, before anything runs), or a VTU file could not be

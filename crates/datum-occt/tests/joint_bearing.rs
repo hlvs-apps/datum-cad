@@ -83,7 +83,10 @@ fn every_bearing_region_touches_its_link_on_the_pressed_side() {
     let (a, bx) = overlap(&d, &mut b, 0, true);
     assert!(a > 0.0, "the held socket's patch is empty");
     assert!(bx.max[0] <= -rcav * cos45 + tol, "rear wall only: {bx:?}");
-    assert!(bx.max[2] <= zc + band + tol, "on the seat, below the rim: {bx:?}");
+    assert!(
+        bx.max[2] <= zc + band + tol,
+        "on the seat, below the rim: {bx:?}"
+    );
     assert!(
         (a - cap(rcav)).abs() <= strip(rcav) + 0.05 * cap(rcav),
         "area {a} vs the {} mm² half-cap",
@@ -91,15 +94,24 @@ fn every_bearing_region_touches_its_link_on_the_pressed_side() {
     );
     let (a, bx) = overlap(&d, &mut b, 0, false);
     assert!(a > 0.0, "the pulled socket's patch is empty");
-    assert!(bx.min[0] >= 26.0 + rcav * cos45 - tol, "front wall only: {bx:?}");
+    assert!(
+        bx.min[0] >= 26.0 + rcav * cos45 - tol,
+        "front wall only: {bx:?}"
+    );
     assert!(bx.max[2] <= zc + band + tol, "{bx:?}");
 
     // Ball link: held at the rear ball's FRONT side, pulled at the front ball's REAR side.
     let (a, bx) = overlap(&d, &mut b, 1, true);
     assert!(a > 0.0);
-    assert!(bx.min[0] >= rball * cos45 - tol, "the rear ball's near side: {bx:?}");
+    assert!(
+        bx.min[0] >= rball * cos45 - tol,
+        "the rear ball's near side: {bx:?}"
+    );
     assert!(bx.max[0] <= rball + band + tol, "{bx:?}");
-    assert!(bx.max[2] <= band + tol, "below the seat rim (the equator): {bx:?}");
+    assert!(
+        bx.max[2] <= band + tol,
+        "below the seat rim (the equator): {bx:?}"
+    );
     assert!(
         (a - cap(rball)).abs() <= strip(rball) + 0.05 * cap(rball),
         "area {a} vs the {} mm² half-cap",
@@ -107,6 +119,9 @@ fn every_bearing_region_touches_its_link_on_the_pressed_side() {
     );
     let (a, bx) = overlap(&d, &mut b, 1, false);
     assert!(a > 0.0);
-    assert!(bx.max[0] <= 26.0 - rball * cos45 + tol, "the front ball's near side: {bx:?}");
+    assert!(
+        bx.max[0] <= 26.0 - rball * cos45 + tol,
+        "the front ball's near side: {bx:?}"
+    );
     assert!(bx.min[0] >= 26.0 - rball - band - tol, "{bx:?}");
 }

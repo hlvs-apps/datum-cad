@@ -1699,10 +1699,11 @@ fn bearing(
             return Err(bad(
                 "E0814",
                 format!(
-                    "the tension pulls the hinge {feature} `{label}` {} along its axis: a \
-                     hinge bears a load across its pin, its cheeks are not a thrust bearing; \
-                     orient the hinges so the chain pulls across their axes (joint `+X` \
-                     perpendicular to the line between the joint centres)",
+                    "the tension pulls the hinge {feature} `{label}` along its axis ({}° out \
+                     of the plane across the pin): a hinge bears a load across its pin, its \
+                     cheeks are not a thrust bearing; orient the hinges so the chain pulls \
+                     across their axes (joint `+X` perpendicular to the line between the joint \
+                     centres)",
                     deg(w[0].abs().min(1.0).asin())
                 ),
             ));
@@ -1727,7 +1728,7 @@ fn bearing(
             "E0814",
             format!(
                 "the tension pulls the {feature} `{label}` toward its joint's OPENING: the \
-                 contact lies {} above the rim of the {} seat (joint frame `+Z` is the \
+                 contact lies {}° above the rim of the {} seat (joint frame `+Z` is the \
                  opening axis), so the load would go through {through}; orient the joint so \
                  the chain pulls ACROSS its opening axis (as a chain of hanging balls does: \
                  the opening up, the pull horizontal) or into its seat",

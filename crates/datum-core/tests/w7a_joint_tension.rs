@@ -54,7 +54,10 @@ fn accepted(src: &str) -> Design {
 }
 
 fn codes(r: &CompileResult) -> Vec<String> {
-    r.diagnostics.iter().filter_map(|d| d.code.clone()).collect()
+    r.diagnostics
+        .iter()
+        .filter_map(|d| d.code.clone())
+        .collect()
 }
 
 /// The error diagnostic with `code`, or a panic listing what was reported.
@@ -87,10 +90,17 @@ fn a_joint_tension_case_is_an_ordinary_load_case_named_after_its_joints() {
     assert_eq!(pull.fixtures[0].name, "cr");
     assert_eq!(pull.forces[0].name, "cf");
     // The tension runs joint centre a → joint centre b: +X here.
-    assert!(near(pull.forces[0].force, [40.0, 0.0, 0.0]), "{:?}", pull.forces[0].force);
+    assert!(
+        near(pull.forces[0].force, [40.0, 0.0, 0.0]),
+        "{:?}",
+        pull.forces[0].force
+    );
     assert_eq!(pull.mesh_size, None);
     let hang = &d.fem_cases[1];
-    assert_eq!((hang.name.as_str(), hang.part_label.as_str()), ("hang", "hanger"));
+    assert_eq!(
+        (hang.name.as_str(), hang.part_label.as_str()),
+        ("hang", "hanger")
+    );
     assert!(near(hang.forces[0].force, [25.0, 0.0, 0.0]));
     assert_eq!(hang.mesh_size, Some(1.2));
     // Same IR: the regions are plain solids (an intersect of a shell, a cap and the seat
@@ -117,8 +127,10 @@ fn bearings_of(d: &Design, case: usize) -> datum_core::joint::TensionBearings {
         .shapes
         .iter()
         .filter(|s| {
-            matches!(s.kind, ShapeKind::Translate { .. } | ShapeKind::Rotate { .. })
-                && datum_core::joint::trace_feature(d, s.id).is_some()
+            matches!(
+                s.kind,
+                ShapeKind::Translate { .. } | ShapeKind::Rotate { .. }
+            ) && datum_core::joint::trace_feature(d, s.id).is_some()
                 && datum_core::joint::part_contains(d, lc.part, s.id)
         })
         .map(|s| s.id)
@@ -162,15 +174,31 @@ fn a_socket_bears_on_its_far_wall_and_a_ball_on_its_near_side() {
     assert!(near(cup.direction, [1.0, 0.0, 0.0]));
     assert_eq!(cup.fixture.side, JointSide::Receiver);
     assert!(near(cup.fixture.centre, [0.0, 0.0, zc]));
-    assert!(near(cup.fixture.contact_part, [-1.0, 0.0, 0.0]), "{:?}", cup.fixture);
+    assert!(
+        near(cup.fixture.contact_part, [-1.0, 0.0, 0.0]),
+        "{:?}",
+        cup.fixture
+    );
     assert!(near(cup.force.centre, [26.0, 0.0, zc]));
-    assert!(near(cup.force.contact_part, [1.0, 0.0, 0.0]), "{:?}", cup.force);
+    assert!(
+        near(cup.force.contact_part, [1.0, 0.0, 0.0]),
+        "{:?}",
+        cup.force
+    );
     assert!((cup.fixture.radius - rcav).abs() < 1e-12);
     // Ball link (two movers): each socket pulls its ball by the ball's INNER side.
     let ball = bearings_of(&d, 1);
     assert_eq!(ball.force.side, JointSide::Mover);
-    assert!(near(ball.fixture.contact_part, [1.0, 0.0, 0.0]), "{:?}", ball.fixture);
-    assert!(near(ball.force.contact_part, [-1.0, 0.0, 0.0]), "{:?}", ball.force);
+    assert!(
+        near(ball.fixture.contact_part, [1.0, 0.0, 0.0]),
+        "{:?}",
+        ball.fixture
+    );
+    assert!(
+        near(ball.force.contact_part, [-1.0, 0.0, 0.0]),
+        "{:?}",
+        ball.force
+    );
     assert!((ball.force.radius - spec.dims.d / 2.0).abs() < 1e-12);
     assert!(near(ball.force_vector, [10.0, 0.0, 0.0]));
     // The half-angle is the documented 45°; the stand-in's seat rim is the equator.
@@ -226,7 +254,10 @@ fn a_tension_through_a_snap_opening_has_no_bearing_surface() {
     // The other way round the low socket is pulled DOWN into its seat — fine — but the
     // high one is now the held joint, pulled up at its hooks: still E0814, naming it.
     let msg = error_with(
-        &src.replace("joint_tension(column, low, high", "joint_tension(column, high, low"),
+        &src.replace(
+            "joint_tension(column, low, high",
+            "joint_tension(column, high, low",
+        ),
         "E0814",
     );
     assert!(msg.contains("`high`"), "{msg}");
@@ -265,8 +296,14 @@ fn main() {
     assert!(near(b.force.contact_part, [0.0, 1.0, 0.0]), "{:?}", b.force);
     // Barrels side by side along their own axis (X): the pull is along the pin.
     let along = hinge
-        .replace("move(j.barrel, 0mm, 30mm, zc)", "move(j.barrel, 30mm, 0mm, zc)")
-        .replace("box(14mm, 44mm, 4mm), -7mm, -7mm", "box(44mm, 14mm, 4mm), -7mm, -7mm");
+        .replace(
+            "move(j.barrel, 0mm, 30mm, zc)",
+            "move(j.barrel, 30mm, 0mm, zc)",
+        )
+        .replace(
+            "box(14mm, 44mm, 4mm), -7mm, -7mm",
+            "box(44mm, 14mm, 4mm), -7mm, -7mm",
+        );
     let msg = error_with(&along, "E0814");
     assert!(msg.contains("along its axis"), "{msg}");
 }
@@ -282,7 +319,10 @@ fn misused_features_are_e0813_naming_the_argument() {
         &links(SNAP, "let c = joint_tension(cup, br, cf, 40N);"),
         "E0813",
     );
-    assert!(msg.contains("`br` is not material of the loaded part"), "{msg}");
+    assert!(
+        msg.contains("`br` is not material of the loaded part"),
+        "{msg}"
+    );
     let msg = error_with(
         &links(SNAP, "let c = joint_tension(cup, cf, cf, 40N);"),
         "E0813",
@@ -334,7 +374,10 @@ fn a_joint_tension_case_feeds_the_fem_obligations() {
     assert_eq!(
         d.obligations
             .iter()
-            .filter(|o| o.predicate.as_ref().is_some_and(|p| p.metric.fem_case().is_some()))
+            .filter(|o| o
+                .predicate
+                .as_ref()
+                .is_some_and(|p| p.metric.fem_case().is_some()))
             .count(),
         2
     );

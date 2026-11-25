@@ -1007,6 +1007,16 @@ A region that misses the part is `E0806` (never a ~0 MPa pass); `safety_factor` 
 missing `W0801`, not converged `W0802` — fillet the corner it names, element cap / timeout
 `W0803`), never "passed".
 
+A part loaded THROUGH its joints (a chain link: held by the link behind, pulled by the link
+ahead) needs no hand-drawn regions: `joint_tension(link, rear, front, 42N)` takes the two PLACED
+joint features of the link (the bindings you fused in — `let rear = move(j.ball, …)`), holds it
+where the partner presses on `rear` and pulls it toward `front` where the partner presses on
+`front` — the builder knows those bearing patches (a socket's far wall, a ball's near side, on the
+rigid seat). Pull ACROSS the joints' opening axes (a snap joint's hooks hold only its `hold`:
+`E0814` otherwise). Fillet where a neck meets its bar (`fillet_in`), or the sharp corner is
+`W0802`; keep the fillet above `j.mover_top − 2 × running_clearance` so the joint proofs still
+decide the bar analytically. The whole chain: `examples/stand_in_gate.datum`.
+
 ### 6.11 A joint that must never fall apart — `ball_joint` + `joint`
 
 Two parts that move against each other (a chain link's ball, a lid's hinge) are joined ONLY
@@ -1260,7 +1270,8 @@ Post-build discharge (only `datum verify`/`build`): `D0001` obligation FAIL (exi
 FEM (§6.10, `docs/ERRORS.md` §4c): check time `E0800` bad `fixture`/`force`/`load_case` argument,
 `E0801` no fixture, `E0802` no nonzero force, `E0803` bad mesh size, `E0804` loaded part without
 a material, `E0805` malformed FEM obligation (incl. `safety_factor <=`/`==`, `max_deflection >=`/`==`),
-`E0812` loaded part without a process; `simulate`/`--fem` `E0806` empty region, `E0807` bad
+`E0812` loaded part without a process, `E0813` / `E0814` a bad `joint_tension` (not a placed joint
+feature of the part / pulling a joint toward its opening); `simulate`/`--fem` `E0806` empty region, `E0807` bad
 region, `E0808` force on a fixture, `E0809` unconstrained piece, `E0810` exclusion covers the part,
 `E0811` `simulate -o` output; INDETERMINATE `W0800` not run (no `--fem`), `W0801` tools missing,
 `W0802` not converged, `W0803` element cap / timeout, `W0804` pipeline failure, `W0805` FAIL on a

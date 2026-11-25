@@ -1526,6 +1526,7 @@ two-zone model reads the part's FDM settings and material) — and they gate the
 | `fixture(region)` | `Solid` | `Fixture` — the part's surface inside `region` is clamped (every DOF) |
 | `force(region, (Fx, Fy, Fz))` | `Solid`, `(Force, Force, Force)` | `ForceLoad` — the TOTAL force, spread evenly over the part's surface inside `region` |
 | `load_case(part, fixtures, forces)` / `load_case(part, fixtures, forces, mesh_size)` | `Part` (one solid), `[Fixture]`, `[ForceLoad]`, optional `Length` | `LoadCase`, recorded on the design |
+| `joint_tension(part, a, b, tension)` / `joint_tension(part, a, b, tension, mesh_size)` | `Part` (one solid), `Solid`, `Solid` (two placed joint features of the part, §9.3), `Force`, optional `Length` | `LoadCase` — a chain tension through the part's two joints (below) |
 | `safety_factor(part, case)` | `Part`, `LoadCase` | `Dimensionless` — **only inside `obligation(...)`** |
 | `max_deflection(part, case)` | `Part`, `LoadCase` | `Length` — **only inside `obligation(...)`** |
 
@@ -1595,6 +1596,38 @@ fn main() {
   zero response under a nonzero load is INDETERMINATE (`W0804`, never a pass), and
   a governing stress at a fixture's edge is flagged `governed at fixture edge (idealized clamp)`
   (an all-DOF clamp concentrates stress at its rim; read it as a conservative value).
+- **Joint-derived loads — `joint_tension(part, a, b, tension)`.** A chain link is loaded
+  THROUGH its joints: the link behind holds it at one joint, the link ahead pulls it at the
+  other. `a` and `b` are the PLACED joint features fused into `part` (`let rear =
+  move(j.socket, …)` — a `ball` / `socket` / `pin` / `barrel` moved or rotated into place, in
+  the part's own frame); the case holds the part at `a`'s BEARING PATCH (the fixture, named
+  after `a`) and pulls it with `tension` along the line from `a`'s joint centre to `b`'s at
+  `b`'s bearing patch (the force, named after `b`). It is an ordinary load case — the same IR
+  as `load_case(part, [fixture(ra)], [force(rb, T · u)])` — so names, obligations and every
+  check above apply. **The patches are derived from the joint builder, never drawn:** where
+  the partner presses — a socket / barrel on its cavity wall on the FAR side (the ball is
+  pulled outward against it), a ball / pin on its NEAR side (the partner's wall pulls it by
+  the side facing the other joint) — the contact surface (the cavity sphere / bore of the
+  builder's `cavity_d`, or the ball / pin of `d`) within **45°** of that direction (a uniform
+  patch with the resultant of the classic cosine bearing pressure, through the same point),
+  and only on the receiver's rigid SEAT: a snap socket's cup / a snap clip's cradle (up to
+  the height the builder cut it, the ball's equator for most joints), a keyed housing below
+  its slot. Above the seat a snap joint has elastic hooks that hold only the snap pull-out
+  force (`hold`) and a keyed one has its slot, so a tension that pulls a feature toward its
+  OPENING has no bearing surface: `E0814` (a hinge pulled along its axis too — cheeks are no
+  thrust bearing). Orient the joints so the chain pulls ACROSS their opening axes — a chain
+  of hanging balls (opening up, pull horizontal) does. A feature that is not a placed builder
+  feature, is not material of the part (reached only through a later `move` / `rotate`, or a
+  cut's tool), or shares its centre with the other: `E0813`. A tension `<= 0`: `E0803`.
+  `datum simulate` reports each patch's selected vs exact area (a 45° patch on a Ø14 mm ball:
+  ≈ 47 mm²) and the applied force vector. Worked example: `examples/stand_in_gate.datum`.
+
+  ```datum
+  // an EXCERPT of examples/stand_in_gate.datum (the full program compiles)
+  let (b1, b1r, b1f) = ball_link(j, pitch);          // the link + its two placed balls
+  let tension = joint_tension(b1, b1r, b1f, 42N);     // held at b1r, pulled toward b1f
+  obligation(safety_factor(b1, tension) >= 2, fdm);
+  ```
 - **Tools.** gmsh and CalculiX `ccx` must be installed (`apt install gmsh calculix-ccx`; or pin
   `DATUM_GMSH` / `DATUM_CCX`). A missing tool is INDETERMINATE `W0801` with the install hint, exit
   3. Results are cached by content (`DATUM_FEM_CACHE`, `off` disables; capped at
@@ -2100,7 +2133,9 @@ could not be certified (exit 3).
 `fixture`/`force`/`load_case` argument, `E0801` no fixture, `E0802` no nonzero force, `E0803` an
 out-of-range number (mesh size), `E0804` a loaded part without a material, `E0805` a malformed FEM
 obligation (one on another part than its case, or an unprovable direction), `E0812` a loaded part
-without a process. From `datum simulate` / `--fem`: `E0806` a
+without a process, `E0813` a `joint_tension` feature that is not a placed joint feature of the
+part, `E0814` a `joint_tension` pulling a joint toward its opening (or a hinge along its axis).
+From `datum simulate` / `--fem`: `E0806` a
 region that selects no surface, `E0807` a region that is not a usable solid, `E0808` a force on a
 fixture, `E0809` an unconstrained piece, `E0810` the fixture exclusion covering the part, `E0811` a
 `simulate -o` output problem; INDETERMINATE (exit 3): `W0800` FEM not run (no `--fem`), `W0801`
