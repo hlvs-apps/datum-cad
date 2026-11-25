@@ -1516,8 +1516,8 @@ pub struct LockProofNumbers {
     /// How far friction can drag the collar along the axis under any load cycle (mm,
     /// upper bound: the finger tips' axial travel).
     pub walk: f64,
-    /// How far the collar must travel to leave its lock (mm, lower bound: its band's
-    /// lower slack plus the detent bump's ramp).
+    /// How far the collar must travel to leave its lock (mm, lower bound: the detent
+    /// bump's ramp height, from its foot — the band's slack taken as spent).
     pub unlock: f64,
     /// The moving body's clearance to the collar at its largest reachable tilt (mm,
     /// worst case).
@@ -1537,10 +1537,14 @@ pub struct LockProofNumbers {
 /// the flange overlap the band by the margin (the stop is a flat face — rigid; the collar
 /// is captive); (6) the collar's bore covers the finger tops at every rattle position
 /// (the fingers' push is radial — no axial unlock force); (7) the collar clears the neck
-/// at every reachable tilt (the neck meets the socket rim first).
+/// at every reachable tilt (the neck meets the socket rim first); (8) the moving body —
+/// and a peg's key fins — clear the collar at every reachable tilt (the neck's stop, a
+/// peg's fit play); (9) no friction walk; (10) the stop ledges' flat is printable (and the
+/// claim is INDETERMINATE for another print orientation, `upright` false).
 ///
 /// RETAINED (locked): the ball overhangs the opening pushed out to the collar by the
-/// margin (`E0730`) and the locked capacity is at least the hold (`E0743`).
+/// margin (`E0730`) and the locked capacity is at least [`LOCK_STRENGTH_SF`] × the hold
+/// (`E0743`).
 #[allow(clippy::too_many_arguments)]
 pub fn prove_lock(
     spec: &JointSpec,
@@ -1613,11 +1617,15 @@ pub fn prove_lock(
         let th = reach;
         near_bore - ((ld.fin[1] + t.tm / 2.0) / th.cos() + z * th.tan())
     });
-    // (9) No unlock WALK (review W5c-3): friction makes the collar follow the finger tips
-    // wherever they stick, so under any load cycle it can be dragged along the axis at most
-    // as far as the tips travel — the fingers' stretch at the locked capacity plus their top
-    // corners' swing as they tilt out against the bore — and each cycle drags it back. To
-    // leave its lock it must travel its band's lower slack plus the bump's whole ramp.
+    // (9) No unlock WALK (review W5c-3). Under load the fingers press the bore and
+    // friction makes the collar follow their top corners wherever they move: down by at
+    // most their swing as they tilt out against the bore plus their stretch at the locked
+    // capacity. Unloading, the corners move back up and both friction and
+    // the detent's hold face — not self-locking (tan 40° > μ_max, checked) — push the
+    // collar back up with them, so no load cycle can RATCHET it down: its excursion from
+    // rest is at most one cycle's tip travel. Resting at the foot of the bump's ramp (the
+    // worst rest position: the band's slack already spent), it leaves the lock only over
+    // the ramp's whole height — which the tip travel must stay below.
     let walk = {
         let per = 1.0 / (LOCK_LOAD_SHARE * ld.hook_fingers.max(1) as f64);
         let (_, _, a_min) = section_worst(dm, JointKind::Ball, t.tr, false);
@@ -1627,8 +1635,8 @@ pub fn prove_lock(
             1.5 * locked.gap / (dm.finger_len - t.tr).max(1e-6) * (dm.finger_t + t.tr) / 2.0;
         stretch + swing
     };
-    let unlock_travel = ((ld.z_collar[0] - bump_at_band) - (t.tr + t.tl) / 2.0).max(0.0)
-        + detent.interference.0.max(0.0) / LOCK_HOLD_DEG.to_radians().tan();
+    let unlock_travel = detent.interference.0.max(0.0) / LOCK_HOLD_DEG.to_radians().tan();
+    let self_releasing = LOCK_HOLD_DEG.to_radians().tan() > MU_MAX;
     // (10) DFM (review W5c-5): every downward face the builder makes is at most 45° from the
     // build direction but the stop ledges' bearing band (flat, at most
     // LOCK_FLAT_OVERHANG_LINES lines) and the collar band's short bridges over its pockets —
@@ -1763,7 +1771,7 @@ pub fn prove_lock(
              tolerances, or size the joint with the same settings",
             fins_clear,
         )
-    } else if walk >= unlock_travel {
+    } else if !self_releasing || walk >= unlock_travel {
         fail(
             format!(
                 "friction could walk the collar out of its lock: the finger tips travel up to {}mm \
@@ -2536,6 +2544,10 @@ mod tests {
         let (p, d) = proof(&ball(CHAIN, "", "joint(sock, m, lk);"));
         let n = p.locked.expect("locked");
         assert!(n.walk > 0.0 && n.walk < n.unlock, "{n:?}");
+        // The hold face releases (not self-locking): no load cycle ratchets the collar down,
+        // so one cycle's excursion must stay inside the ramp alone (the slack taken as spent).
+        assert!(LOCK_HOLD_DEG.to_radians().tan() > MU_MAX);
+        assert!(n.unlock <= n.detent.interference.0 / LOCK_HOLD_DEG.to_radians().tan() + 1e-12);
         assert!(n.detent.hold >= LOCK_INCIDENTAL_N, "{n:?}");
         assert!(p
             .lock

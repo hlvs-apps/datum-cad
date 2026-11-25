@@ -1189,8 +1189,9 @@ reaches the collar at a reachable tilt (up to the neck's physical stop at the so
 peg: over its fit play), where it would load the collar toward unlocking; a peg's key fins
 reach the collar's bore over its fit play (they would press it and drag it down); friction could WALK
 the collar out of its lock (the finger tips' axial travel under load — their stretch at the
-locked capacity plus their top corners' swing — is not below the travel the collar's band
-needs to leave the lock); the stop ledges' flat bearing band is wider than 1.5 line widths (an
+locked capacity plus their top corners' swing — is not below the height of the detent bump's
+ramp: the hold face is not self-locking, so no load cycle ratchets the collar down, but one
+cycle's excursion must stay inside the ramp); the stop ledges' flat bearing band is wider than 1.5 line widths (an
 unsupported flat that would sag into a ramp); or the neck reaches the collar before the socket
 rim stops it. The message names which. A socket not printed with its joint axis as its
 `print_up`, or a collar not printed on its end, makes the line INDETERMINATE (`W0721`): the
