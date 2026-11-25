@@ -1802,17 +1802,32 @@ overlap at some phase is `E0759`. A WHEEL turns with the chain in this check; ov
 pattern period it must be symmetric under the turn the period gives it (`m` tooth angles —
 checked with the kernel: the turned copy's common volume with the original equals its volume),
 else its pairs are checked over the complete circulation. A wheel whose teeth hit the links (a
-wrong tooth count, a pitch radius that makes it turn at the wrong rate) is `E0759`. A loop that cannot close somewhere in the circulation is
+wrong tooth count, a pitch radius that makes it turn at the wrong rate) is `E0759`. The idler and
+the wheels against their own SEAT partners are DESIGNED CONTACTS (they slide / turn on their
+seat): checked by interference volume at samples ≤ 0.05 mm of sliding / 0.5 mm of turning apart
+(an idler that runs into an end stop is `E0759`). Every other connector between two parts that
+move differently along the ride (two links glued, a paddle on two links, a link fixed to the
+track) is `E0760` at `datum check`; a second `ride(...)` is `E0761` (one chain per design for
+now). The tensioner's certified envelope must stay inside its travel (else INDETERMINATE). A loop that cannot close somewhere in the circulation is
 `E0758`; a bound that stays undecided is INDETERMINATE (`W0750`, exit 3). `datum build` /
 `verify` take `--motion` to run the same check after their own work; without it they validate
 the ride at its build phase only (by `check`), like FEM obligations without `--fem` — but a
-ride carries no explicit obligation, so a plain build/verify does not exit 3 for it.
+ride carries no explicit obligation, so a plain build/verify does not exit 3 for it. Like `--fem`,
+`build -o … --motion` writes its file FIRST and runs the motion check after: a motion FAIL still
+exits 1, with the file written.
 
-**Limits.** Retention of the chain IN the track (a link lifting out of its channel) is not
-proven — check it with the clearance (a channel with a lip) or keep the links captive by
+**Limits.** A HINGE chain may bend off its pin axis by the pin's play
+(`atan((bore − pin − 2·tol) / length)`) in the motion check, but the hinge's own proofs (free
+motion, retention) cover the turn about its axis only, and neighbouring links are not
+clearance-checked against each other (the joint proofs' business) — keep hinge chains planar
+(their axes perpendicular to the track's plane). Retention of the chain IN the track (a link
+lifting out of its channel) is not proven — check it with the clearance (a channel with a lip) or keep the links captive by
 geometry. Insertion: a closed chain's closing link snaps through two joints at once; the
 insertion search passes every coaxial snap joint's certified region (a keyed closed chain has no
-single straight insertion). Rides of OPEN chains are not supported (`E0750`).
+single straight insertion). Its forces ADD UP: a part pressed through several snap joints at
+once needs the sum of their insertion forces within the smallest `max_insert` (else that order is
+blocked — `NO-ORDER` names the press); give a closed chain's joints a `max_insert` for the double
+press (the stand-in uses 200 N, a vise). Rides of OPEN chains are not supported (`E0750`).
 
 ---
 
@@ -2101,7 +2116,7 @@ material, `E0727`–`E0729` not assembleable, `E0730`–`E0732` not retained / t
 free); the kernel proofs before any write (`E0734` collision in range, `E0735` the real geometry
 lets the feature out). `W0720`: keyed retention is conditional; `W0721`: indeterminate.
 
-**Rides (`E0750`–`E0759`, `W0750`, §9.4)** — `E0750` a bad `ride` / `tensioner` argument (eval /
+**Rides (`E0750`–`E0761`, `W0750`, §9.4)** — `E0750` a bad `ride` / `tensioner` / `wheel` argument (eval /
 typeck); at check: `E0751` a ride's members (track, links, idler) are not usable, `E0752`
 consecutive links not joined by exactly one retained joint, `E0753` a link's joint centres (pitch
 mismatch, coincident, along its `+Z`), `E0754` the track path / chain cannot be solved, `E0755` no
@@ -2109,7 +2124,7 @@ closure inside the tensioner travel at the build phase (with the best residual),
 outside its operating range at the build phase; from `datum simulate --motion` / `--motion`:
 `E0757` a joint outside its range at some phase of the circulation, `E0758` the loop cannot close
 somewhere in it, `E0759` a body collides at some phase; `W0750` a motion / clearance bound that
-could not be certified (exit 3).
+could not be certified (exit 3); at check also `E0760` a connector between parts that move differently along the ride, `E0761` a second ride.
 
 **FEM load cases (`E08xx` / `W08xx`, §9.2)** — at check time: `E0800` a bad
 `fixture`/`force`/`load_case` argument, `E0801` no fixture, `E0802` no nonzero force, `E0803` an

@@ -101,6 +101,11 @@ pub struct ClearancePair {
     pub bound: f64,
     /// Pass (certified clear) / Fail (a sampled contact) / Indeterminate.
     pub status: Status,
+    /// A DESIGNED CONTACT: the idler or a wheel against the part its seat connector joins
+    /// it to — they touch by design and slide / turn against each other, so the pair is
+    /// checked by its INTERFERENCE volume along the motion (`max_overlap`, mm³) instead of a
+    /// distance; `min_sampled` / `bound` are then 0.
+    pub contact: Option<f64>,
 }
 
 /// The clearance sweep's result.
@@ -894,6 +899,96 @@ fn certify_pair<B: GeometryBackend>(
     res
 }
 
+/// The motion step (mm of the bodies' motion bound) between two interference samples of
+/// a designed contact: translations (the idler sliding) finely, rotations (a wheel turning
+/// on its seat) coarser.
+const CONTACT_STEP_SLIDE: f64 = 0.05;
+const CONTACT_STEP_TURN: f64 = 0.5;
+
+/// A designed contact's check (see [`ClearancePair::contact`]): the common volume of the two
+/// bodies at partition samples no farther apart than the contact step (by the certified
+/// motion bound), FAIL above [`crate::assembly_collision::PRESS_FIT_ALLOWANCE`] — the
+/// idler running into an end stop, a wheel turning into its support. Sampled like the
+/// insertion sweep (a feature thinner than the step could slip between samples).
+fn contact_pair<B: GeometryBackend>(
+    ctx: &mut ClearCtx<'_, B>,
+    part: &Partition,
+    a: usize,
+    b: usize,
+) -> ClearancePair {
+    let last = part.samples.len() - 1;
+    let (ca, cb) = (ctx.carriers[a], ctx.carriers[b]);
+    let (ra, rb) = (ctx.radius[a], ctx.radius[b]);
+    let turning = matches!(ca, Carrier::Wheel(_)) || matches!(cb, Carrier::Wheel(_));
+    let step = if turning {
+        CONTACT_STEP_TURN
+    } else {
+        CONTACT_STEP_SLIDE
+    };
+    let mut worst = (0.0_f64, part.samples[0].pose().phase);
+    let mut status = Status::Pass;
+    let mut kept = 0usize;
+    let mut i = 0usize;
+    loop {
+        let measured = (|| -> Option<f64> {
+            let (Some((ha, _)), Some((hb, _))) = (ctx.bodies[a], ctx.bodies[b]) else {
+                return None;
+            };
+            let (da, db) = (ctx.delta(a, part, i), ctx.delta(b, part, i));
+            let mark = ctx.backend.arena_mark();
+            let v = (|| {
+                let x = crate::joint::apply_transform(ctx.backend, ha, &da).ok()?;
+                let y = crate::joint::apply_transform(ctx.backend, hb, &db).ok()?;
+                ctx.kernel_calls += 1;
+                ctx.backend
+                    .common_volume(x, y)
+                    .ok()
+                    .filter(|v| v.is_finite())
+            })();
+            let _ = ctx.backend.arena_truncate(mark);
+            v
+        })();
+        kept += 1;
+        match measured {
+            Some(v) => {
+                if v > worst.0 {
+                    worst = (v, part.samples[i].pose().phase);
+                }
+                if v > crate::assembly_collision::PRESS_FIT_ALLOWANCE {
+                    status = Status::Fail;
+                    break;
+                }
+            }
+            None => status = crate::joint::worst(status, Status::Indeterminate),
+        }
+        if i >= last || kept > CLEARANCE_MAX_SAMPLES {
+            if i < last {
+                status = crate::joint::worst(status, Status::Indeterminate);
+            }
+            break;
+        }
+        // The next sample: the farthest one within the contact step of motion.
+        let mut j = i + 1;
+        while j < last {
+            let d = part.displacement(ca, ra, i, j + 1) + part.displacement(cb, rb, i, j + 1);
+            if d > step {
+                break;
+            }
+            j += 1;
+        }
+        i = j;
+    }
+    ClearancePair {
+        a,
+        b,
+        min_sampled: 0.0,
+        phase: worst.1,
+        bound: 0.0,
+        status,
+        contact: Some(worst.0),
+    }
+}
+
 /// The axis-aligned box of `b` moved rigidly by `t` (conservative: the moved corners'
 /// box).
 fn moved_box(b: &BBox, t: &Transform) -> BBox {
@@ -1023,11 +1118,14 @@ fn clearance_sweep(
                     .is_some_and(|c| c.kind.ride().is_none())
         })
     };
+    let seat =
+        |m: usize| Some(m) == setup.idler_member || setup.wheels.iter().any(|w| w.member == m);
     let mut pairs = Vec::new();
+    let mut contacts = Vec::new();
     for a in 0..n {
         for b in (a + 1)..n {
             let (ca, cb) = (carriers[a], carriers[b]);
-            if ca == cb || adjacent(a, b) || mated(a, b) {
+            if ca == cb || adjacent(a, b) {
                 continue;
             }
             // Order: the moving one first.
@@ -1036,11 +1134,20 @@ fn clearance_sweep(
             } else {
                 (a, b)
             };
+            if mated(a, b) {
+                // The idler / a wheel on its seat: a designed sliding / turning contact
+                // (every other mated pair on different carriers is E0760 at check).
+                if seat(a) || seat(b) {
+                    contacts.push((x, y));
+                }
+                continue;
+            }
             pairs.push((x, y));
         }
     }
     pairs.sort_unstable();
-    if pairs.is_empty() {
+    contacts.sort_unstable();
+    if pairs.is_empty() && contacts.is_empty() {
         return ClearanceReport {
             pairs: Vec::new(),
             samples: 0,
@@ -1110,7 +1217,7 @@ fn clearance_sweep(
         }
     };
     let on_full = |m: usize| matches!(carriers[m], Carrier::Wheel(w) if full_wheels.contains(&w));
-    let report_pairs = pairs
+    let mut report_pairs: Vec<ClearancePair> = pairs
         .iter()
         .map(|&(a, b)| {
             let which = match &full {
@@ -1125,9 +1232,18 @@ fn clearance_sweep(
                 phase: r.min_sampled.1,
                 bound: r.bound.min(r.min_sampled.0),
                 status: r.status,
+                contact: None,
             }
         })
         .collect();
+    for &(a, b) in &contacts {
+        let which = match &full {
+            Some(f) if on_full(a) || on_full(b) => f,
+            _ => &part,
+        };
+        report_pairs.push(contact_pair(&mut ctx, which, a, b));
+    }
+    report_pairs.sort_by_key(|p| (p.a, p.b));
     ClearanceReport {
         pairs: report_pairs,
         samples: part.samples.len() + full.as_ref().map(|f| f.samples.len()).unwrap_or(0),

@@ -190,8 +190,8 @@ fn ride_argument_errors_are_e0740() {
 fn a_joint_out_of_range_at_the_build_phase_is_e0746() {
     // The flat stand-in twists each joint ~63° on the ends: a ±40° twist range is too small.
     let src = STAND_IN.replace(
-        "ball_joint(10mm, 15deg, 80deg, snap, pla, 0.5N, 80N)",
-        "ball_joint(10mm, 15deg, 40deg, snap, pla, 0.5N, 80N)",
+        "ball_joint(10mm, 15deg, 80deg, snap, pla, 0.5N, 200N)",
+        "ball_joint(10mm, 15deg, 40deg, snap, pla, 0.5N, 200N)",
     );
     let m = messages(&src);
     assert!(m.contains("[E0756]") && m.contains("twist"), "{m}");
@@ -300,4 +300,76 @@ fn wheel_errors_are_e0750_and_e0751() {
         .clone()
         .unwrap();
     assert_eq!(s.wheels[0].sign, -1.0);
+}
+
+#[test]
+fn a_rigid_connector_between_parts_that_move_differently_is_e0760() {
+    // Links 0 and 1 glued: the glue agrees at the build phase, but the joint between them
+    // must swing ~63° on the ends (review W6-2).
+    let src = STAND_IN.replace(
+        "    joint(a0f, b1r);\n",
+        "    joint(a0f, b1r);\n    provide(a0.tab, Seat { d: 1mm }, box(1mm, 1mm, 1mm));\n    \
+         provide(b1.tab, Seat { d: 1mm }, box(1mm, 1mm, 1mm));\n    glue(a0.tab, b1.tab);\n",
+    );
+    let m = messages(&src);
+    assert!(
+        m.contains("[E0760]") && m.contains("move differently"),
+        "{m}"
+    );
+    // A part (a paddle) glued to two links.
+    let src = STAND_IN.replace(
+        "    joint(a0f, b1r);\n",
+        "    joint(a0f, b1r);\n    let paddle = move(box(4mm, 4mm, 4mm), 20mm, -2mm, -30mm);\n    \
+         provide(paddle.p, Seat { d: 1mm }, box(1mm, 1mm, 1mm));\n    \
+         provide(paddle.q, Seat { d: 1mm }, move(box(1mm, 1mm, 1mm), 1mm, 0mm, 0mm));\n    \
+         provide(a0.tab, Seat { d: 1mm }, box(1mm, 1mm, 1mm));\n    \
+         provide(b1.tab, Seat { d: 1mm }, box(1mm, 1mm, 1mm));\n    \
+         glue(a0.tab, paddle.p);\n    glue(b1.tab, paddle.q);\n",
+    )
+    .replace("let chain = assembly(track, post,", "let chain = assembly(track, post, paddle,");
+    let m = messages(&src);
+    assert!(m.contains("[E0760]"), "{m}");
+}
+
+#[test]
+fn a_second_ride_is_e0761() {
+    let src = STAND_IN.replace(
+        "    let chain = assembly(",
+        "    ride(track, path, [a0, b1, a2, b3, a4, b5, a6, b7], 0mm, slide);\n    let chain = assembly(",
+    );
+    let m = messages(&src);
+    assert!(m.contains("[E0761]"), "{m}");
+}
+
+/// Review W6-4: a travel end BELOW the true maximum closing travel (found by dense
+/// sampling) must never PASS, whether or not the sweep's own samples land above it: a sample
+/// above it cannot close (FAIL), otherwise the certified envelope reaches past it
+/// (INDETERMINATE).
+#[test]
+fn a_tensioner_envelope_past_its_travel_never_passes() {
+    let r = compile(STAND_IN);
+    let design = r.design.as_ref().unwrap();
+    let graph = build_graph(design);
+    let setup = datum_core::ride::setups(design, &graph)[0].clone().unwrap();
+    let ride = setup
+        .ride(datum_core::route::LinkPattern::uniform("link"))
+        .unwrap();
+    let mut dense_max = f64::NEG_INFINITY;
+    for i in 0..4000 {
+        let phase = 54.7 * (i as f64 + 0.5) / 4000.0;
+        dense_max = dense_max.max(ride.pose(phase).unwrap().tension);
+    }
+    let hi = dense_max - 1e-7;
+    let src = STAND_IN.replace("-4mm, 4mm, post", &format!("-4mm, {hi:.12}mm, post"));
+    let r = compile(&src);
+    assert!(r.accepted(), "{}", messages(&src));
+    let design = r.design.as_ref().unwrap();
+    let graph = build_graph(design);
+    let mut backend = datum_core::geom::StubBackend::new();
+    let res = datum_core::ride_motion::check_rides(design, &graph, &mut backend);
+    let rm = res[0].as_ref().unwrap();
+    if let Ok(m) = &rm.motion {
+        assert_ne!(m.verdict(), Verdict::Pass, "hi {hi}: {:?}", m.tension);
+    }
+    assert_ne!(rm.status(), Status::Pass);
 }

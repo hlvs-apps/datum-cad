@@ -182,11 +182,24 @@ fn sprocket(teeth: u32, step_deg: u32, pitch_radius: &str) -> String {
         ),
         (
             "fn idler() -> Solid {\n    let body = cylinder(14mm, 25mm, datum_z());".to_string(),
+            // Teeth from just above the cup bars to 2 mm below the joint centres (the
+            // sprocket stands on the plate, 4.5 mm under the bars).
             format!(
-                "fn idler() -> Solid {{\n    let hub = cylinder(14mm, 35mm, datum_z());\n    \
-                 let tooth = move(box(17mm, 4mm, 24mm), 7mm, -2mm, 11mm);\n    let body = \
-                 fuse(hub, ..[rotate(tooth, 0, 0, 1, i * {step_deg}deg) for i in 0..{teeth}]);"
+                "fn idler(j: Joint) -> Solid {{\n    let hub = cylinder(14mm, j.receiver_bottom + \
+                 6.5mm, datum_z());\n    let tooth = move(box(15mm, 4mm, j.receiver_bottom - \
+                 3.5mm), 7mm, -2mm, 10mm);\n    let body = fuse(hub, ..[rotate(tooth, 0, 0, 1, i \
+                 * {step_deg}deg) for i in 0..{teeth}]);"
             ),
+        ),
+        // The left-hand guide post thinned to Ø4 mm: the sprocket's teeth (tips at 22 mm)
+        // sweep a full circle 26 mm from it.
+        (
+            "    let post = move(cylinder(14mm, 25mm, datum_z()), -l / 2, 0mm, floor);".to_string(),
+            "    let post = move(cylinder(4mm, 25mm, datum_z()), -l / 2, 0mm, floor);".to_string(),
+        ),
+        (
+            "    let post = idler();".to_string(),
+            "    let post = idler(j);".to_string(),
         ),
         (
             "0mm, slide);".to_string(),
@@ -242,5 +255,47 @@ fn a_sprocket_with_the_wrong_pitch_radius_drifts_into_the_links() {
     assert!(
         stderr.contains("[E0751]") && stderr.contains("pitch circle"),
         "{stderr}"
+    );
+}
+
+/// Review W6-1: the idler slides with the tensioner on the part its seat connector joins it
+/// to; an END STOP in its way is hit only at the phases where the tensioner pushes it there
+/// (built at a phase where it is clear, `check` / `assembly` are green).
+#[test]
+fn an_idler_that_slides_into_an_end_stop_is_caught_by_simulate_motion() {
+    let src = source()
+        .replace(
+            "    let body = fuse(plate, post);",
+            "    let stop = move(box(2mm, 6mm, 3mm), l / 2 + 6.8mm, -3mm, floor);\n    \
+             let body = fuse(fuse(plate, post), stop);",
+        )
+        .replace("0mm, slide);", "38.985mm, slide);");
+    let f = write("endstop", &src);
+    let (code, stdout, stderr) = run(&["check", &f]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    let (code, stdout, stderr) = run(&["simulate", "--motion", &f]);
+    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains("designed contact post on track: RUNS INTO it"),
+        "{stdout}"
+    );
+    assert!(
+        stderr.contains("[E0759]") && stderr.contains("runs into"),
+        "{stderr}"
+    );
+}
+
+/// Review W6-3: a closed snap chain's ball link snaps into BOTH its cups at once; their
+/// insertion forces add up. At an 80 N hand-press limit the pair needs ~126 N: no order.
+#[test]
+fn a_simultaneous_double_snap_over_the_press_limit_has_no_insertion_order() {
+    let src = source().replace("snap, pla, 0.5N, 200N)", "snap, pla, 0.5N, 80N)");
+    let f = write("press80", &src);
+    let (code, stdout, stderr) = run(&["assembly", &f]);
+    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains("NO-ORDER")
+            && stdout.contains("through 2 snap joints at once, over the 80 N limit"),
+        "{stdout}"
     );
 }

@@ -381,23 +381,24 @@ fn clearance_lines(
         );
         return out;
     }
-    let (pass, fail, ind) = c
-        .pairs
-        .iter()
-        .fold((0, 0, 0), |(p, f, i), x| match x.status {
-            Status::Pass => (p + 1, f, i),
-            Status::Fail => (p, f + 1, i),
-            Status::Indeterminate => (p, f, i + 1),
-        });
+    let (pass, fail, ind) =
+        c.pairs
+            .iter()
+            .filter(|x| x.contact.is_none())
+            .fold((0, 0, 0), |(p, f, i), x| match x.status {
+                Status::Pass => (p + 1, f, i),
+                Status::Fail => (p, f + 1, i),
+                Status::Indeterminate => (p, f, i + 1),
+            });
     let closest = c
         .pairs
         .iter()
-        .filter(|p| p.status == Status::Pass)
+        .filter(|p| p.status == Status::Pass && p.contact.is_none())
         .min_by(|a, b| a.bound.total_cmp(&b.bound));
     out.push_str(&format!(
         "  clearance: {} pairs — {pass} proven clear{}, {fail} colliding, {ind} undecided; {} \
-         samples, {} kernel distance calls{}\n",
-        c.pairs.len(),
+         samples, {} kernel calls{}\n",
+        c.pairs.iter().filter(|x| x.contact.is_none()).count(),
         closest
             .map(|p| format!(
                 " (closest: {} / {}, certified ≥ {} mm, sampled {} mm at phase {} mm)",
@@ -412,6 +413,52 @@ fn clearance_lines(
         c.kernel_calls,
         if c.capped { " (refinement capped)" } else { "" }
     ));
+    for p in c.pairs.iter().filter(|p| p.contact.is_some()) {
+        let v = p.contact.unwrap_or(0.0);
+        let tag = match p.status {
+            Status::Pass => "no interference",
+            Status::Fail => "RUNS INTO it",
+            Status::Indeterminate => "not measured everywhere",
+        };
+        out.push_str(&format!(
+            "  designed contact {} on {}: {tag} along the motion (largest overlap {} mm³ at phase \
+             {} mm; sampled — the seat slides / turns)\n",
+            member_name(names, p.a),
+            member_name(names, p.b),
+            mm(v),
+            mm(p.phase)
+        ));
+        match p.status {
+            Status::Fail => diags.push(
+                Diagnostic::error(
+                    format!(
+                        "{} runs into {} at phase {} mm of the circulation ({} mm³ of overlap): \
+                         the part slides (tensioner) / turns (wheel) on its seat and meets the \
+                         rest of its support there — give the travel room (move the stop, \
+                         shorten the tensioner travel)",
+                        member_name(names, p.a),
+                        member_name(names, p.b),
+                        mm(p.phase),
+                        mm(v)
+                    ),
+                    spec.span,
+                )
+                .with_code("E0759"),
+            ),
+            Status::Indeterminate => diags.push(
+                Diagnostic::warning(
+                    format!(
+                        "the designed contact of {} on {} could not be measured along the motion",
+                        member_name(names, p.a),
+                        member_name(names, p.b)
+                    ),
+                    spec.span,
+                )
+                .with_code("W0750"),
+            ),
+            Status::Pass => {}
+        }
+    }
     for w in &c.wheels {
         out.push_str(&format!(
             "  wheel {}: turns {} per pitch ({} over the span, {}); {}\n",
@@ -440,7 +487,7 @@ fn clearance_lines(
             .find(|w| w.member == m)
             .map(|w| (w, spec.wheels.get(w.wheel)))
     };
-    for p in &c.pairs {
+    for p in c.pairs.iter().filter(|p| p.contact.is_none()) {
         match p.status {
             Status::Fail => {
                 out.push_str(&format!(

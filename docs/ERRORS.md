@@ -1381,11 +1381,35 @@ tooth count; a pitch radius that turns it at the wrong rate — the message then
 must MESH the chain: its pitch radius (…) is the radius the path wraps it at, and its teeth sit
 one tooth angle apart, 2·asin(pitch / 2R) = 60° ``). Message: `` a0 hits track at phase 160.4 mm
 of the circulation (distance 0 mm) ``.
-**Fix:** move the obstacle out of the swept path or reshape the part.
+A DESIGNED CONTACT — the tensioner's idler (or a wheel) against the part its seat connector
+joins it to — is checked by its interference volume instead (they touch by design and slide /
+turn against each other): more than 1 mm³ of overlap at a sample is `E0759` (`` post runs into
+track at phase 12.3 mm … the part slides (tensioner) / turns (wheel) on its seat and meets the
+rest of its support there ``). Those samples are at most 0.05 mm of sliding (0.5 mm of turning)
+apart, like the insertion sweep — a feature thinner than that could slip between them.
+**Fix:** move the obstacle out of the swept path or reshape the part; give a sliding idler room
+for its whole travel.
+
+#### E0760 — a connector between parts that move differently along the ride (check)
+Two members joined by a connector (other than the ride's own and the joints between consecutive
+links) MOVE DIFFERENTLY as the chain runs — two links glued together, a paddle glued to two
+links, a link bolted to the track. The connector agrees at the build phase only; everywhere else
+it would stop the chain (review W6-2). Exempt: the SEAT connector of the tensioner's idler and of
+each wheel (their designed sliding / turning contact, checked along the motion — `E0759`).
+Message: `` a0 (moving with link 0) and b1 (moving with link 1) are joined by a adhesive bond
+connector, but they move differently as the chain runs ``.
+**Fix:** join neighbouring links only by their joints; fix a part to ONE link (or to the track).
+
+#### E0761 — more than one ride (check)
+The motion check moves one chain at a time: a second `ride(...)` would see the first chain's
+links as fixed structure (and vice versa), so a design has at most one ride for now.
+**Fix:** one `ride(...)` per design (several chains on one structure are not supported yet).
 
 #### W0750 — a motion bound could not be certified (`simulate --motion`; INDETERMINATE)
 Every sample is inside its limits but the certified bound between samples is not (refinement
-capped), the tensioner's certified envelope reaches past its travel between samples, or a
+capped), the tensioner's certified closing-travel envelope reaches past an end of its travel
+between samples (the loop might not close there — the verdict is INDETERMINATE, exit 3; a sample
+past it would have been `E0758`), or a
 clearance could not be measured / certified (no kernel, a pair closer than the motion bounds
 resolve). Exit 3.
 **Fix:** usually more margin (a wider range, more clearance, more travel); with no kernel, run in

@@ -854,6 +854,24 @@ pub fn ride_diagnostics(design: &Design, graph: &AssemblyGraph) -> Vec<Diagnosti
         return out;
     }
     let names = crate::assembly::member_display_names(design, graph);
+    // One ride per assembly for now: a second chain's links would count as fixed
+    // structure in the first one's motion check (and vice versa) — never silently.
+    if design.rides.len() > 1 {
+        for spec in &design.rides[1..] {
+            out.push(err(
+                "E0761",
+                format!(
+                    "this design has {} rides; the motion check moves one chain at a time, so a \
+                     second chain's links would be treated as fixed structure — one `ride(...)` \
+                     per design is supported (several chains on one structure are not yet)",
+                    design.rides.len()
+                ),
+                spec.span,
+            ));
+        }
+        return out;
+    }
+    let walk = crate::assembly::solve_walk(design, graph).1;
     for (r, s) in setups(design, graph).into_iter().enumerate() {
         let spec = &design.rides[r];
         let s = match s {
@@ -863,6 +881,7 @@ pub fn ride_diagnostics(design: &Design, graph: &AssemblyGraph) -> Vec<Diagnosti
                 continue;
             }
         };
+        out.extend(cross_carrier_connectors(design, graph, &names, &walk, &s));
         let tspan = spec.tensioner.as_ref().map(|t| t.span).unwrap_or(spec.span);
         let placed = match s.place_at(spec.phase) {
             Ok(p) => p,
@@ -901,6 +920,64 @@ pub fn ride_diagnostics(design: &Design, graph: &AssemblyGraph) -> Vec<Diagnosti
                 }
             }
         }
+    }
+    out
+}
+
+/// `E0760`: a connector between two members that MOVE DIFFERENTLY along the ride (two
+/// links, a link and the track, a part carried by one link and joined to another) — a
+/// rigid connector there would stop the chain, so its build-phase agreement proves nothing.
+/// Exempt: the ride's own connectors, the joints between consecutive links (articulated by
+/// design, checked against their ranges), and the SEAT connectors of the tensioner's idler
+/// and of the wheels (their designed sliding / turning contact — checked for interference
+/// along the motion by `simulate --motion`).
+fn cross_carrier_connectors(
+    design: &Design,
+    graph: &AssemblyGraph,
+    names: &[String],
+    parent: &[Option<usize>],
+    s: &RideSetup,
+) -> Vec<Diagnostic> {
+    use crate::ride_motion::Carrier;
+    let carriers = crate::ride_motion::carriers(graph, parent, s);
+    let joints: Vec<usize> = s.joints.iter().map(|j| j.connector).collect();
+    let seat = |m: usize| Some(m) == s.idler_member || s.wheels.iter().any(|w| w.member == m);
+    let what = |c: Carrier| match c {
+        Carrier::Static => "fixed with the track".to_string(),
+        Carrier::Link(k) => format!("moving with link {k}"),
+        Carrier::Idler => "sliding with the tensioner's idler".to_string(),
+        Carrier::Wheel(w) => format!("turning with wheel #{w}"),
+    };
+    let mut out = Vec::new();
+    for e in &graph.edges {
+        let Some(c) = design.connectors.get(e.connector) else {
+            continue;
+        };
+        if c.kind.ride().is_some() || joints.contains(&e.connector) {
+            continue;
+        }
+        let (ca, cb) = (
+            carriers.get(e.a).copied().unwrap_or(Carrier::Static),
+            carriers.get(e.b).copied().unwrap_or(Carrier::Static),
+        );
+        if ca == cb || seat(e.a) || seat(e.b) {
+            continue;
+        }
+        out.push(err(
+            "E0760",
+            format!(
+                "{} ({}) and {} ({}) are joined by a {} connector, but they move differently as \
+                 the chain runs: the connector only agrees at the build phase and would stop the \
+                 chain everywhere else — join neighbouring links only by their joints, and fix a \
+                 part (a paddle) to ONE link or to the track",
+                name_of(names, e.a),
+                what(ca),
+                name_of(names, e.b),
+                what(cb),
+                c.kind.name()
+            ),
+            c.span,
+        ));
     }
     out
 }
