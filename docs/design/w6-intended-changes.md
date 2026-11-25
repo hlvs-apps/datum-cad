@@ -24,8 +24,8 @@ link pair) — every existing joint coincides at neutral and is left untouched.
 
 - `examples/stand_in_chain.datum` — the W7 gate candidate: 8 links (4 cup links with a snap
   socket at each end, 4 ball links with a ball at each end; retained snap ball joints Ø10 mm,
-  PLA, pitch 26 mm, tilt ≤ 15°, twist ±80°, hold 0.5 N, pressed together with up to 80 N so the
-  sockets stay compact: 26.5 mm deep, Ø18.1 mm) riding a 215 mm stadium track (straights
+  PLA, pitch 26 mm, tilt ≤ 15°, twist ±80°, hold 0.5 N; `max_insert` 200 N — a closed chain's ball link snaps
+  into both cups at once, 2 × 89.8 N = 179.6 N, a vise) riding a 215 mm stadium track (straights
   29 mm, ends R 25 mm), the right-hand end + its idler post sliding ±4 mm as the tensioner.
   Accepted with no diagnostics; the dump pins every link placement (on the path, joint centres
   coincident), the solved tensioner travel (the idler's placement) and the `RideSpec`.

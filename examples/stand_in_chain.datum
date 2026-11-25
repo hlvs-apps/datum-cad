@@ -67,9 +67,12 @@ fn main() {
     let r = 25mm;
     let pitch = 26mm;
     // Ø10 mm snap balls for PLA: tilt ≤ 15°, twist ±80° (the ends twist each joint ~63°),
-    // a 0.5 N hold (≈ 15 × a link's weight), and up to 80 N to press a ball link onto its two
-    // cups (both thumbs / a vise) — which keeps the sockets compact (26.5 mm deep, Ø18 mm).
-    let j = ball_joint(10mm, 15deg, 80deg, snap, pla, 0.5N, 80N);
+    // a 0.5 N hold (≈ 15 × a link's weight). A closed chain's ball link snaps into BOTH its
+    // cups at once (no order snaps them one at a time), so the press is the two joints'
+    // forces together: `max_insert` 200 N (a vise or a bench press) lets the fingers be
+    // sized by strain alone — ≤ 89.8 N per joint, 179.6 N per ball link — and keeps the
+    // sockets compact.
+    let j = ball_joint(10mm, 15deg, 80deg, snap, pla, 0.5N, 200N);
 
     let (a0, a0r, a0f) = cup_link(j, pitch);
     let (b1, b1r, b1f) = ball_link(j, pitch);

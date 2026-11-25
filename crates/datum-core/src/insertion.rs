@@ -830,12 +830,31 @@ fn solve_order_located(
                 ),
             )
         } else {
+            // Name the parts a simultaneous snap press keeps out (W6b closed chains).
+            let pressed: Vec<String> = remaining
+                .iter()
+                .filter_map(|&m| {
+                    geom.extra[m]
+                        .press_detail(&present)
+                        .map(|d| format!("#{m} {d}"))
+                })
+                .collect();
             (
                 OrderOutcome::Blocked,
                 format!(
                     "no insertion order: parts {} are trapped — none can be withdrawn along its \
-                     mate axis without colliding with the others",
-                    member_list(&remaining)
+                     mate axis without colliding with the others{}",
+                    member_list(&remaining),
+                    if pressed.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            " (pressing several snap joints at once needs more than the joints \
+                             allow: {}; raise `max_insert` or let the parts snap one joint at a \
+                             time)",
+                            pressed.join(", ")
+                        )
+                    }
                 ),
             )
         };
@@ -886,9 +905,63 @@ struct ExtraSnaps {
     carved_self: Option<Handle>,
     /// A qualifying joint whose region could not be built (never a bypass).
     unbuilt: bool,
+    /// Every snap joint this withdrawal passes (the parent's included): `(partner, its
+    /// insertion-force upper bound — None when no material is known —, its \`max_insert\`)`.
+    press: Vec<(usize, Option<f64>, f64)>,
 }
 
 impl ExtraSnaps {
+    /// The press with the members `present`: the snaps whose partner is there are pressed
+    /// TOGETHER, so their insertion forces add up against the smallest limit (a single
+    /// joint is the joint proof's). `Fail` over the limit (the member cannot be inserted
+    /// this way — a blocked withdrawal, like a collision), `Indeterminate` when a force of
+    /// a simultaneous press is unknown, else `Pass`.
+    /// `≤ F N through k snap joints at once, over the L N limit` when the press with
+    /// `present` is over its limit.
+    fn press_detail(&self, present: &[bool]) -> Option<String> {
+        if self.press_status(present) != Status::Fail {
+            return None;
+        }
+        let now: Vec<&(usize, Option<f64>, f64)> = self
+            .press
+            .iter()
+            .filter(|(p, _, _)| present.get(*p).copied().unwrap_or(false))
+            .collect();
+        let sum: f64 = now.iter().filter_map(|x| x.1).sum();
+        let lim = now.iter().map(|x| x.2).fold(f64::INFINITY, f64::min);
+        Some(format!(
+            "needs {} N through {} snap joints at once, over the {} N limit",
+            crate::joint::num(sum),
+            now.len(),
+            crate::joint::num(lim)
+        ))
+    }
+
+    fn press_status(&self, present: &[bool]) -> Status {
+        let now: Vec<&(usize, Option<f64>, f64)> = self
+            .press
+            .iter()
+            .filter(|(p, _, _)| present.get(*p).copied().unwrap_or(false))
+            .collect();
+        if now.len() < 2 {
+            return Status::Pass;
+        }
+        let mut sum = 0.0;
+        let mut lim = f64::INFINITY;
+        for (_, f, l) in now {
+            let Some(f) = f else {
+                return Status::Indeterminate;
+            };
+            sum += f;
+            lim = lim.min(*l);
+        }
+        if sum <= lim {
+            Status::Pass
+        } else {
+            Status::Fail
+        }
+    }
+
     /// The carved static (and its trusted box) standing in for partner `o`, if any.
     fn partner(&self, o: usize) -> Option<(Handle, Option<BBox>)> {
         self.partners
@@ -923,9 +996,48 @@ fn extra_snaps(
         return out;
     }
     let resolver = design.manufacturing_resolver();
+    // The insertion-force upper bound (N) of one snap joint at its parts' resolved
+    // tolerances (the receiver's material, else the one it was sized for); `None` when
+    // no material is known.
+    let force_of = |spec: &crate::joint::JointSpec, recv: usize, mover: usize| -> Option<f64> {
+        let tol = |member: usize| {
+            graph
+                .parts
+                .get(member)
+                .and_then(|p| resolver.part(p.shape).fdm)
+                .map(|s| crate::joint::size_tolerance(&s))
+                .unwrap_or_else(|| crate::joint::size_tolerance(&spec.sizing))
+        };
+        let mat = graph
+            .parts
+            .get(recv)
+            .and_then(|p| resolver.part(p.shape).material)
+            .or(spec.sized_for)?;
+        let e = mat.mechanical.youngs_modulus.value;
+        Some(
+            crate::joint::snap_numbers_with(&spec.dims, spec.kind, tol(mover), tol(recv), e)
+                .insertion,
+        )
+    };
     for (m, extra) in out.iter_mut().enumerate().skip(1) {
         let parent = parents.get(m).copied().flatten();
         let d = axes[m];
+        // The press: every snap joint this withdrawal passes (the parent's included).
+        if let Some(pe) = parent.and_then(|e| graph.edges.get(e)) {
+            let spec = design
+                .connectors
+                .get(pe.connector)
+                .and_then(|c| c.kind.joint())
+                .and_then(|k| design.joints.get(k));
+            if let Some(spec) = spec.filter(|s| s.style.is_snap()) {
+                if !uncertified.contains(&pe.connector) {
+                    let partner = if pe.a == m { pe.b } else { pe.a };
+                    extra
+                        .press
+                        .push((partner, force_of(spec, pe.a, pe.b), spec.max_insert));
+                }
+            }
+        }
         for (ei, edge) in graph.edges.iter().enumerate() {
             if Some(ei) == parent || (edge.a != m && edge.b != m) {
                 continue;
@@ -962,6 +1074,10 @@ fn extra_snaps(
                     .unwrap_or_else(|| crate::joint::size_tolerance(&spec.sizing))
             };
             let deflection = crate::joint::snap_deflection(spec, tol(mover), tol(recv));
+            let partner = if m == mover { recv } else { mover };
+            extra
+                .press
+                .push((partner, force_of(spec, recv, mover), spec.max_insert));
             let Some(region) = crate::joint::certified_region(spec, deflection, &w, backend) else {
                 extra.unbuilt = true;
                 continue;
@@ -2093,6 +2209,11 @@ impl LocatedGeom<'_> {
         if self.extra[m].unbuilt {
             pre = Status::Indeterminate;
         }
+        match self.extra[m].press_status(present) {
+            Status::Fail => return Status::Fail,
+            Status::Indeterminate => pre = Status::Indeterminate,
+            Status::Pass => {}
+        }
         match &self.motions[m] {
             JointMotion::Snap {
                 carved_self: Some(c),
@@ -2161,7 +2282,12 @@ impl LocatedGeom<'_> {
                 mv
             }
         };
-        let seed = if mv.taint {
+        // A simultaneous press over the hand-press limit blocks this withdrawal outright.
+        let press = self.extra[m].press_status(present);
+        if press == Status::Fail {
+            return Status::Fail;
+        }
+        let seed = if mv.taint || press == Status::Indeterminate {
             Status::Indeterminate
         } else {
             Status::Pass
