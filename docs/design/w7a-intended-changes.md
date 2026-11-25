@@ -25,7 +25,9 @@ every shape, is unchanged).
   (`examples/stand_in_chain.datum`: 8 links on the 215 mm stadium track, sliding idler as the
   tensioner) re-sized by FEM to carry a realistic chain tension — Ø14 mm snap balls, tilt ≤ 10°
   (Ø8.4 mm necks, 20.8 mm-deep sockets), each neck carried 1.6 mm into a deeper bar with a
-  1.5 mm fillet, links printed solid — plus ONE load case on ball link `b1`:
+  1.5 mm fillet, links printed solid, the idler's travel −6..+4 mm (the stand-in: ±4 mm — the
+  chain is assembled open and shut by one snap at the slack end, and a Ø14 mm ball's 11.95 mm
+  stroke needs more slack than −4 mm gives: `E0762`) — plus ONE load case on ball link `b1`:
   `joint_tension(b1, b1r, b1f, 42N)` with `safety_factor(b1, tension) >= 2`. Accepted; "1
   obligation deferred to post-build".
 - `positive/w7a_joint_tension` — one ball link with a `joint_tension` case and its obligation

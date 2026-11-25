@@ -5,7 +5,8 @@
 //! 1. `datum check` — exit 0: the joints size, the loop closes at the build phase.
 //! 2. `datum assembly -o` — exit 0 and the STEP written: every joint proven and RETAINED
 //!    unconditionally (snap), the ride closed by the tensioner, no loose parts, no
-//!    collisions, a collision-free insertion order.
+//!    collisions, a collision-free insertion order — the chain snapped together open ONE
+//!    joint at a time, laid in, and shut by one snap with enough tensioner slack.
 //! 3. `datum simulate --motion` — exit 0: a whole (proven-period) circulation, every joint
 //!    DOF in range, the loop closing, every body clear.
 //! 4. `datum simulate` — exit 0: the link's chain-tension case (`joint_tension`, 42 N: a
@@ -124,6 +125,12 @@ fn the_stand_in_chain_passes_the_gate_end_to_end() {
         "no loose parts",
         "0 colliding, 0 indeterminate",
         "ORDERED: a collision-free insertion order exists",
+        // One snap at a time (never a ball link pressed into two sockets at once): the chain
+        // is snapped together OPEN, laid into the track and shut by one closing snap with the
+        // tensioner at its slack end — with enough slack for that snap's stroke.
+        "snapped together open one joint at a time (7 snaps, each clear)",
+        "closed by one snap at the tensioner's slack end",
+        "assembled open and closed by one snap at the slack end",
     ] {
         assert!(out.contains(want), "missing `{want}`:\n{out}");
     }

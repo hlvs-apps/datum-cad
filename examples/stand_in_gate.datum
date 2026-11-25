@@ -6,8 +6,8 @@
 //   datum simulate --motion examples/stand_in_gate.datum  # a full circulation
 //   datum simulate examples/stand_in_gate.datum           # the link's FEM tension case
 //
-// The chain, the track and the tensioner are the stand-in's; what differs is what FEM asked
-// for. On the stand-in's Ø10 mm joints (tilt 15° → a Ø5.1 mm neck) a ball link under the
+// The chain and the track are the stand-in's; what differs is what FEM asked for (and a
+// longer tensioner travel for the closing snap, below). On the stand-in's Ø10 mm joints (tilt 15° → a Ø5.1 mm neck) a ball link under the
 // tension below bends its necks ACROSS the print layers: the junction of neck and bar is a
 // sharp corner (NOT CONVERGED, W0802) and the neck is far too thin (≈ 45 MPa there against
 // PLA's 37.6 MPa across layers). So here: Ø14 mm joints with a 10° tilt (all a flat track
@@ -120,7 +120,11 @@ fn main() {
     let post = idler();
     glue(track.idler_seat, post.seat);
     let path = track_path(l, r);
-    let slide = tensioner([0, 1, 2, 3, 4, 5, 6, 7, 8], (1, 0, 0), -4mm, 4mm, post);
+    // The idler slides −6..+4 mm (the stand-in: ±4 mm): the chain is assembled open, laid in
+    // and shut by ONE snap at the slack end, and a Ø14 mm ball needs an 11.95 mm stroke
+    // (lip top + ball radius) to come down onto its socket — at −4 mm the slack is only
+    // 8.4 mm (E0762), at −6 mm about 12.6 mm.
+    let slide = tensioner([0, 1, 2, 3, 4, 5, 6, 7, 8], (1, 0, 0), -6mm, 4mm, post);
     ride(track, path, [a0, b1, a2, b3, a4, b5, a6, b7], 0mm, slide);
 
     let chain = assembly(track, post, a0, b1, a2, b3, a4, b5, a6, b7);
