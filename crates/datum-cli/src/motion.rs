@@ -393,7 +393,7 @@ fn clearance_lines(
     let closest = c
         .pairs
         .iter()
-        .filter(|p| p.status == Status::Pass && p.contact.is_none())
+        .filter(|p| p.status == Status::Pass && p.contact.is_none() && p.min_sampled.is_finite())
         .min_by(|a, b| a.min_sampled.total_cmp(&b.min_sampled));
     out.push_str(&format!(
         "  clearance: {} pairs — {pass} proven clear{}, {fail} colliding, {ind} undecided; {} \

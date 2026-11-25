@@ -1,0 +1,253 @@
+// core/params.datum — the conveyor's shared values (CONTRACT.md §2). Every value is either
+// taken from the user's Python generator (hardware/cube-conveyor/conveyor/params.py, cited
+// `py:<line>`) or DERIVED here from other values; CONTRACT.md shows each derivation.
+//
+// Every shared value is a `pub fn`. Everything that depends on the chain joint takes the
+// `Joint` (built ONCE in `fn main` with `chain_joint()` after `process fdm`, because its sizes
+// come from the print process) and is COMPUTED from the builder's outputs (`j.receiver_bottom`,
+// `j.receiver_width`, `j.mover_top`) — no joint number is copied here, so a changed joint
+// builder or print process re-derives the whole machine by re-running `datum check`.
+// Callers import "../core" and write `core::pitch(j)`, `core::joint_n(j)`, …
+
+// ---------------------------------------------------------------------------------------
+// The chain joint (CONTRACT.md §3): a retained SNAP ball joint, sized and proven by datum.
+// ---------------------------------------------------------------------------------------
+
+/// The ONE chain joint: a LOCKED Ø16 mm PLA snap ball (`snap_locked`: the ball snaps in softly,
+/// then the joint's collar `j.lock` is slid up over the fingers and the hooks' STRENGTH holds
+/// it). Neck tilt ≤ 22° (the track needs 18.5°), twist ±90° (the sprocket wrap needs 60°),
+/// hold 26 N ≥ 2 × the whole chain's weight (decision Q3: lifted by any one link; CONTRACT.md
+/// §3.9), max_insert 50 N (proven ≤ 34.6 N per snap, one snap at a time). Call it once in
+/// `fn main` and pass the `Joint` down.
+pub fn chain_joint() -> Joint {
+    return ball_joint(16mm, chain_tilt(), 90deg, snap_locked, pla, chain_hold(), 50N);
+}
+
+/// The joint's operating tilt (an INPUT: ≥ `tilt_needed(j)` + 2°, checked by `datum check` in
+/// machine/main.datum; the neck thins as it grows).
+pub fn chain_tilt() -> Angle { return 22deg; }
+
+/// The joint's required hold (an INPUT: ≥ 2 × the whole chain's weight, decision Q3). datum has
+/// no volume query in source, so it is re-derived by measuring the parts (CONTRACT.md §3.9
+/// recipe) whenever the link or joint geometry changes.
+pub fn chain_hold() -> Force { return 26N; }
+
+/// The joint-line radius of both vertical bends (CONTRACT.md §4.3): (CLIMB − TOWER) / 2.
+pub fn bend_r() -> Length { return (climb() - tower()) / 2; }
+
+/// Target estimate of the gap between two neighbouring socket links' sockets on the inside of
+/// the bend over the top (the elastic chain_bend run measured 0.63 mm less than the estimate,
+/// so 2.6 mm here ≈ 2 mm real).
+pub fn conv_gap_min() -> Length { return 2.6mm; }
+
+/// The estimated socket-to-socket gap at pitch p over the top (CONTRACT.md §3.4).
+pub fn conv_gap(j: Joint, p: Length) -> Length {
+    let a = 2 * asin(p / (2 * bend_r()));
+    return p - j.receiver_width - 2 * j.receiver_bottom * sin(a);
+}
+
+/// The tilt every joint needs on the bends (the largest per-joint angle of the track).
+pub fn tilt_needed(j: Joint) -> Angle { return 2 * asin(pitch(j) / (2 * bend_r())); }
+
+/// Chain pitch: joint centre to joint centre on every link — the pitch whose socket gap over
+/// the top is exactly `conv_gap_min()` (CONTRACT.md §3.4): `conv_gap(j, p) = c` solved by three
+/// Newton steps from the small-angle estimate (closed form, cheap: it is read everywhere).
+pub fn pitch(j: Joint) -> Length {
+    let k = 2 * j.receiver_bottom / bend_r();
+    let p0 = (j.receiver_width + conv_gap_min()) / (1 - k);
+    let p1 = p0 - pitch_newton(j, p0);
+    let p2 = p1 - pitch_newton(j, p1);
+    return p2 - pitch_newton(j, p2);
+}
+
+/// One Newton correction f(p) / f'(p) for f(p) = conv_gap(j, p) − conv_gap_min(), with
+/// conv_gap = p − W − (2·RB/R)·p·√(1 − x²), x = p / 2R.
+fn pitch_newton(j: Joint, p: Length) -> Length {
+    let k = 2 * j.receiver_bottom / bend_r();
+    let x = p / (2 * bend_r());
+    let w = sqrt(1 - x * x);
+    let f = p - j.receiver_width - k * p * w - conv_gap_min();
+    let df = 1 - k * (w - x * x / w);
+    return f / df;
+}
+
+/// Links in the closed chain: the smallest multiple of `links_per_paddle()` covering the loop
+/// at the Python's exit length (its chord deficit taken off); `l_exit(j)` then lengthens the
+/// exit straight so exactly this many links close at idler travel ≈ 0 (CONTRACT.md §3.6).
+pub fn n_links(j: Joint) -> Count {
+    let need = loop_arc(j, l_exit0()) - chord_deficit(j);
+    let p = pitch(j);
+    for k in 1..100 {
+        if links_per_paddle() * k * p >= need {
+            return links_per_paddle() * k;
+        }
+    }
+    return 400;
+}
+
+/// The joint line's arc length for an exit straight `le`: both runs (the bends' offsets and the
+/// half-turns' inner / outer runs cancel to the floor line's length) + the two wraps.
+pub fn loop_arc(j: Joint, le: Length) -> Length {
+    return 2 * (s_fixed(j) + le) + 2 * 180deg / 1rad * sprocket_r(j);
+}
+
+/// How much shorter the chord walk is than the arc: Σ p²/(24 R²) per unit length on every
+/// curved stretch (wraps, half-turns of both runs, the four bends).
+pub fn chord_deficit(j: Joint) -> Length {
+    let p = pitch(j);
+    let rp = sprocket_r(j);
+    let r = r_curve();
+    let g = run_gap(j);
+    let arc = 180deg / 1rad * r - l_clothoid() / 2;
+    let wraps = 2 * 180deg / 1rad * p * p / (24 * rp);
+    let carry = 2 * arc * p * p / (24 * r * r);
+    let inner = arc * (r - g) / r * p * p / (24 * (r - g) * (r - g));
+    let outer = arc * (r + g) / r * p * p / (24 * (r + g) * (r + g));
+    let bends = 2 * 180deg / 1rad * bend_r() * p * p / (24 * bend_r() * bend_r());
+    return wraps + carry + inner + outer + bends;
+}
+
+/// A + paddle, B, A, B → one paddle every 4 links (py:56 LINKS_PER_PADDLE).
+pub fn links_per_paddle() -> Count { return 4; }
+
+// --- link bodies (link frame: rear joint centre at the origin, front at (pitch, 0, 0), +Z up)
+
+/// Socket link (A) base: a stadium plate under both sockets, this tall …
+pub fn base_h() -> Length { return 5mm; }
+/// … and this wide (= the boss / roller diameter the sprocket lugs drive).
+pub fn base_w() -> Length { return 14mm; }
+/// Ball link (B) bar on top of both necks: thickness …
+pub fn bar_t() -> Length { return 5mm; }
+/// … and width.
+pub fn bar_w() -> Length { return 12mm; }
+
+/// A link: the base's bottom face below the joint centre (z = -a_depth(j)).
+pub fn a_depth(j: Joint) -> Length { return j.receiver_bottom + base_h(); }
+/// B link: the bar's top face above the joint centre.
+pub fn b_height(j: Joint) -> Length { return j.mover_top + bar_t(); }
+/// Total chain height (A base bottom to B bar top).
+pub fn chain_h(j: Joint) -> Length { return a_depth(j) + b_height(j); }
+
+// --- paddle (py:51-56), hangs from the middle of an A link's base
+pub fn paddle_peg() -> Length { return 4mm; }        // py:48 PADDLE_PEG (square peg)
+pub fn peg_hole() -> Length { return 4.3mm; }        // py:49 PEG_HOLE
+pub fn stem_half_t() -> Length { return 1.5mm; }     // py:52 STEM_HALF_T
+pub fn paddle_t() -> Length { return 5mm; }          // py:53 PADDLE_X1 - PADDLE_X0
+pub fn paddle_half_w() -> Length { return 10mm; }    // py:54 PADDLE_HALF_W
+pub fn paddle_bottom() -> Length { return 3mm; }     // py:55 PADDLE_BOTTOM_V
+
+// ---------------------------------------------------------------------------------------
+// Cube channel and chain beam cross-section (track frame: l lateral, + = left of travel;
+// n along the floor normal, n = 0 on the cube floor). CONTRACT.md §5.
+// ---------------------------------------------------------------------------------------
+pub fn cube() -> Length { return 20mm; }             // py:21 CUBE
+pub fn cube_chamfer() -> Length { return 0.8mm; }    // py:22
+pub fn ch_half() -> Length { return 13mm; }          // py:25 CH_HALF (26 mm channel)
+pub fn floor_t() -> Length { return 4mm; }           // py:26 FLOOR_T
+pub fn rail_t() -> Length { return 3mm; }            // py:27 LIP_T (guard rail)
+pub fn rail_h() -> Length { return 12mm; }           // py:28 LIP_H
+pub fn lip_top() -> Length { return 30mm; }          // py:59 LIP_TOP (chain lips' top)
+pub fn lip_bot() -> Length { return 23mm; }          // py:61 LIP_BOT (cube + 3 mm)
+pub fn flare_top() -> Length { return 21mm; }        // py:62 FLARE_TOP_V
+pub fn slot_half() -> Length { return 3mm; }         // py:68 SLOT_HALF
+pub fn chan_wall() -> Length { return 2.5mm; }       // py:65 CHAN_WALL
+pub fn plinth_min() -> Length { return 8mm; }        // py:80 PLINTH_MIN
+pub fn keel() -> Length { return 8mm; }              // py:81 KEEL
+
+/// Vertical running gap between the lips and the A base at the joints: the chord sagitta of a
+/// link on the bend over the top (p²/8R) + 0.5 mm.
+pub fn lip_gap(j: Joint) -> Length { return pitch(j) * pitch(j) / (8 * bend_r()) + 0.5mm; }
+/// Vertical play above the B bar (py:66: 2 mm "lets rigid links pass tight bends"): the same
+/// sagitta (B bars on the inside of the bend up) + 0.5 mm.
+pub fn roof_play(j: Joint) -> Length { return pitch(j) * pitch(j) / (8 * bend_r()) + 0.5mm; }
+/// Lateral play each side of a socket (≈ py:64 CHAN_HALF − LINK_W/2 = 1.25 mm, rounded up).
+pub fn chan_play() -> Length { return 1.4mm; }
+
+/// The joint line (the ride path) above the cube floor.
+pub fn joint_n(j: Joint) -> Length { return lip_top() + lip_gap(j) + a_depth(j); }
+/// Chain channel inner half-width.
+pub fn chan_half(j: Joint) -> Length { return j.receiver_width / 2 + chan_play(); }
+/// Chain channel roof (underside) above the floor.
+pub fn roof_bot(j: Joint) -> Length { return joint_n(j) + b_height(j) + roof_play(j); }
+/// Beam top above the floor (roof 2.5 mm thick, py:67).
+pub fn beam_top(j: Joint) -> Length { return roof_bot(j) + 2.5mm; }
+
+// ---------------------------------------------------------------------------------------
+// Sprocket / turnarounds / crank (CONTRACT.md §6)
+// ---------------------------------------------------------------------------------------
+
+/// Chain vertices per sprocket revolution (the wrap turns each joint 60°); lugs sit in every
+/// SECOND gap (between two socket links), so this must be even.
+pub fn sprocket_n() -> Count { return 6; }
+/// Pitch radius: the joint centres on a wrapped sprocket (regular hexagon: = pitch).
+pub fn sprocket_r(j: Joint) -> Length { return pitch(j) / (2 * sin(180deg / sprocket_n())); }
+/// Lateral distance carry run → return run (= the sprocket's pitch diameter, py:72).
+pub fn run_gap(j: Joint) -> Length { return 2 * sprocket_r(j); }
+/// Central wall between the cube channel and the return paddles (py:69/73 formulas).
+pub fn wall_l0() -> Length { return ch_half(); }
+pub fn wall_l1(j: Joint) -> Length { return run_gap(j) - paddle_half_w() - 3mm; }
+
+// --- sprocket envelope limits (radius from the axis; CONTRACT.md §6.1), all derived
+/// Distance from the sprocket axis to a wrapped link's chord.
+pub fn spr_apothem(j: Joint) -> Length { return sprocket_r(j) * cos(180deg / sprocket_n()); }
+/// Lug seat radius round a socket link's Ø base_w boss (+ the moving clearance).
+pub fn spr_seat_r() -> Length { return base_w() / 2 + sweep_clear(); }
+/// In the A-base band (except the lugs): inside the A bases' inner edges.
+pub fn spr_band_r_max(j: Joint) -> Length { return spr_apothem(j) - base_w() / 2 - sweep_clear(); }
+/// The flange (n = lip_top − 2 … lip_top): inside the paddle stems.
+pub fn spr_flange_r_max(j: Joint) -> Length { return spr_apothem(j) - stem_half_t() - sweep_clear(); }
+/// Above the A-base band: inside the sockets / collars at the vertices.
+pub fn spr_upper_r_max(j: Joint) -> Length { return sprocket_r(j) - j.receiver_width / 2 - sweep_clear(); }
+/// Below the flare top (n < flare_top): inside the paddle pushers.
+pub fn spr_lower_r_max(j: Joint) -> Length { return spr_apothem(j) - paddle_half_w() - sweep_clear(); }
+/// The lug band (track n): from the flange top to just under the sockets.
+pub fn spr_band(j: Joint) -> (Length, Length) { return (lip_top(), joint_n(j) - j.receiver_bottom - 0.5mm); }
+
+/// The paddle keep-out on every socket link (link frame x range between its two sockets,
+/// |y| ≤ 6 mm, base underside to socket top), reserved for the paddle attachment (§9 B12).
+pub fn paddle_keepout(j: Joint) -> (Length, Length) {
+    return (j.receiver_width / 2 + 0.5mm, pitch(j) - j.receiver_width / 2 - 0.5mm);
+}
+
+pub fn shaft_d() -> Length { return 10mm; }          // py:117 SHAFT_D
+pub fn shaft_clear() -> Length { return 0.45mm; }    // py:118 SHAFT_CLEAR
+pub fn cross_pin_hole() -> Length { return 2.05mm; } // py:119 (1.75 mm filament pins)
+pub fn cap_t() -> Length { return 6mm; }             // py:120 CAP_T
+pub fn crank_arm() -> Length { return 55mm; }        // py:127 CRANK_ARM
+pub fn knob_d() -> Length { return 18mm; }           // py:128 KNOB_D
+pub fn knob_h() -> Length { return 28mm; }           // py:129 KNOB_H
+pub fn hub_h() -> Length { return 14mm; }            // py:126 HUB_H
+pub fn sweep_clear() -> Length { return 0.6mm; }     // py:132 SWEEP_CLEAR (moving vs fixed)
+
+/// Idler tensioner travel along the track's start tangent, OUTWARD positive (CONTRACT.md §6.4).
+pub fn idler_lo() -> Length { return -20mm; }
+pub fn idler_hi() -> Length { return 30mm; }
+/// Point-free straight left at both runs' idler ends so the sliding wrap never overruns them.
+pub fn idler_slack() -> Length { return 30mm; }
+
+// ---------------------------------------------------------------------------------------
+// The track centreline (CONTRACT.md §4; geometry in core/path.datum)
+// ---------------------------------------------------------------------------------------
+pub fn r_curve() -> Length { return 125mm; }         // py:99 R_CURVE (both S half-turns)
+pub fn l_load() -> Length { return 70mm; }           // py:100 L_LOAD
+pub fn l_clothoid() -> Length { return 40mm; }       // py:101 L_CLOTHOID
+pub fn l_exit0() -> Length { return 79mm; }          // py:102 L_EXIT (the Python's)
+/// The exit straight: L_EXIT lengthened so `n_links(j)` close at idler travel ≈ 0
+/// ("length also tunes the chain loop so the idler sits mid-travel", py:102).
+pub fn l_exit(j: Joint) -> Length {
+    return l_exit0() + (n_links(j) * pitch(j) - (loop_arc(j, l_exit0()) - chord_deficit(j))) / 2;
+}
+pub fn climb() -> Length { return 350mm; }           // py:104 CLIMB
+pub fn tower() -> Length { return 95mm; }            // README: "350 mm, of which 95 mm is straight up"
+pub fn z_floor0() -> Length { return floor_t() + plinth_min(); }   // py:83 Z_FLOOR0 = 12
+pub fn load_zone() -> Length { return 70mm; }        // py:110 LOAD_ZONE (no guard rail)
+pub fn drop_before_tangent() -> Length { return 30mm; }  // py:109
+
+/// Bend up (floor radius; the chain beam is on the INSIDE): its joint line runs at
+/// (climb − tower)/2 = 127.5 mm, the same as over the top.
+pub fn bend1_r(j: Joint) -> Length { return (climb() - tower()) / 2 + joint_n(j); }
+/// Bend over the top (floor radius; the floor is on the inside).
+pub fn bend2_r(j: Joint) -> Length { return (climb() - tower()) / 2 - joint_n(j); }
+
+pub fn seg_max_len() -> Length { return 380mm; }     // a segment's largest extent (bed 400, py:133)
+pub fn bed() -> Length { return 400mm; }             // py:133 BED

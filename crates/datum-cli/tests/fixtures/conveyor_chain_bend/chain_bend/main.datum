@@ -1,0 +1,98 @@
+// chain_bend/main.datum — PROOF of the pitch (CONTRACT.md §3.4): the real links (+ their lock
+// collars; the count derived from the pitch, 20 today) riding a loop in
+// a VERTICAL plane whose ends have the machine's joint-line bend radius (127.5 mm) with the
+// links' up pointing OUTWARD — so the socket links (A, below the joint line) are on the INSIDE
+// of the bend, as over the top of the machine's tower, where adjacent sockets converge.
+// The motion check proves the links clear each other (and the joints stay in range) over a
+// complete circulation.
+//
+//   datum check             hardware/cube-conveyor-datum/chain_bend
+//   datum simulate --motion hardware/cube-conveyor-datum/chain_bend
+import "../core";
+import "../chain";
+
+/// The loop's link count: the smallest EVEN count whose chord walk covers the two half-circles
+/// of the bend radius (chord deficit p²/24R² per unit length taken off).
+fn bend_links(j: Joint) -> Count {
+    let r = core::bend_r();
+    let p = core::pitch(j);
+    let need = 2 * 180deg / 1rad * r * (1 - p * p / (24 * r * r));
+    for k in 1..100 {
+        if 2 * k * p >= need {
+            return 2 * k;
+        }
+    }
+    return 200;
+}
+
+/// Link i of the loop (even: socket link A, odd: ball link B), as (link, rear, front).
+fn link(j: Joint, i: Count, na: Count) -> (Solid, Solid, Solid) {
+    for k in 0..na {
+        if 2 * k == i {
+            return chain::socket_link(j);
+        }
+    }
+    return chain::ball_link(j);
+}
+
+fn rear_of(t: (Solid, Solid)) -> Solid {
+    let (r, f) = t;
+    return r;
+}
+
+fn front_of(t: (Solid, Solid)) -> Solid {
+    let (r, f) = t;
+    return f;
+}
+
+fn body_of(t: (Solid, Solid, Solid)) -> Solid {
+    let (b, r, f) = t;
+    return b;
+}
+
+fn main() {
+    process fdm;
+    let j = core::chain_joint();
+    let r = core::bend_r();                            // the machine's joint-line bend radius
+    let nl = bend_links(j);
+    let na = nl / 2;
+    let p = core::pitch(j);
+    // straights: the chain's excess over the two half-circles (closed by the ±8 mm tensioner)
+    let l = (nl * p - 2 * 180deg / 1rad * r * (1 - p * p / (24 * r * r))) / 2;
+    let n = 24;
+    // XZ-plane stadium, clockwise seen from +Y (travel +X along the bottom straight); up = outward
+    let right = [(l / 2 + r * sin(i * 180deg / n), 0mm, 0mm - r * cos(i * 180deg / n)) for i in 0..n + 1];
+    let left = [(0mm - l / 2 - r * sin(i * 180deg / n), 0mm, r * cos(i * 180deg / n)) for i in 0..n + 1];
+    let ups_r = [(sin(i * 180deg / n), 0 * sin(i * 180deg / n), 0 - cos(i * 180deg / n)) for i in 0..n + 1];
+    let ups_l = [(0 - sin(i * 180deg / n), 0 * sin(i * 180deg / n), cos(i * 180deg / n)) for i in 0..n + 1];
+    let path = closed_point_path(concat(right, left), concat(ups_r, ups_l));
+    let hub = move(box(20mm, 20mm, 20mm), -10mm, -10mm, -10mm);
+
+    let lt = [link(j, i, na) for i in 0..nl];
+    let lk = [chain::socket_locks(j) for k in 0..na];
+    // joint 2k+1: A_2k front ⟷ B_2k+1 rear (A_2k's front collar); joint 2k+2: A_2k+2 rear ⟷
+    // B_2k+1 front (A_2k+2's rear collar); the last wraps to A_0's rear collar
+    for k in 0..na {
+        let (a, ar, af) = lt[2 * k];
+        let (b, br, bf) = lt[2 * k + 1];
+        let (lr, lf) = lk[k];
+        joint(af, br, lf);
+    }
+    for k in 0..na - 1 {
+        let (b, br, bf) = lt[2 * k + 1];
+        let (a, ar, af) = lt[2 * k + 2];
+        let (lr, lf) = lk[k + 1];
+        joint(ar, bf, lr);
+    }
+    let (z0, z0r, z0f) = lt[0];
+    let (zl, zlr, zlf) = lt[nl - 1];
+    let (l0r, l0f) = lk[0];
+    joint(z0r, zlf, l0r);
+    let links = [body_of(t) for t in lt];
+    let collars = concat([rear_of(t) for t in lk], [front_of(t) for t in lk]);
+    let slide = tensioner([i for i in 0..n + 1], (1, 0, 0), -8mm, 8mm);
+    ride(hub, path, links, 0mm, slide);
+    let c = assembly(hub, ..links, ..collars);
+    c.material = pla;
+    emit c;
+}

@@ -134,6 +134,18 @@ mod ffi {
             dz: f64,
         ) -> Result<usize>;
         fn rotate_z(self: Pin<&mut OcctCtx>, h: usize, angle: f64) -> Result<usize>;
+        #[allow(clippy::too_many_arguments)]
+        fn locate(
+            self: Pin<&mut OcctCtx>,
+            h: usize,
+            ax: f64,
+            ay: f64,
+            az: f64,
+            angle: f64,
+            dx: f64,
+            dy: f64,
+            dz: f64,
+        ) -> Result<usize>;
         fn rotate(
             self: Pin<&mut OcctCtx>,
             h: usize,
@@ -594,6 +606,22 @@ impl GeometryBackend for OcctBackend {
 
     fn rotate_z(&mut self, h: Handle, angle: f64) -> GeometryResult<Handle> {
         self.ctx.pin_mut().rotate_z(h.0, angle).map(Handle).map_err(err)
+    }
+
+    fn locate(
+        &mut self,
+        h: Handle,
+        axis: [f64; 3],
+        angle: f64,
+        trans: [f64; 3],
+    ) -> GeometryResult<Handle> {
+        self.ctx
+            .pin_mut()
+            .locate(
+                h.0, axis[0], axis[1], axis[2], angle, trans[0], trans[1], trans[2],
+            )
+            .map(Handle)
+            .map_err(err)
     }
 
     fn rotate(
@@ -1410,6 +1438,45 @@ mod tests {
             "cylinder volume should be ~{expected}, got {vol}"
         );
         assert!(vol > 0.0, "volume must be positive");
+    }
+
+    #[test]
+    fn locate_moves_like_rotate_then_translate_without_copying() {
+        // `locate` (a location on the shared shape) is the same rigid motion as `rotate`
+        // + `translate` (copies): same box, same distance to a third body.
+        let mut b = OcctBackend::new();
+        let blank = b.box3(10.0, 20.0, 30.0).expect("box");
+        let other = b.box3(5.0, 5.0, 5.0).expect("box");
+        let other = b.translate(other, 60.0, 0.0, 0.0).expect("translate");
+        let (axis, angle, t) = ([0.3, -0.5, 0.8], 0.7, [3.0, -4.0, 5.0]);
+        let copied = b
+            .rotate(blank, axis[0], axis[1], axis[2], angle)
+            .expect("rotate");
+        let copied = b.translate(copied, t[0], t[1], t[2]).expect("translate");
+        let located = b.locate(blank, axis, angle, t).expect("locate");
+        let (bc, bl) = (
+            b.measure_bbox(copied).unwrap(),
+            b.measure_bbox(located).unwrap(),
+        );
+        for k in 0..3 {
+            assert!((bc.min[k] - bl.min[k]).abs() < 1e-6 && (bc.max[k] - bl.max[k]).abs() < 1e-6);
+        }
+        let (dc, dl) = (
+            b.distance(copied, other).unwrap(),
+            b.distance(located, other).unwrap(),
+        );
+        assert!((dc - dl).abs() < 1e-9, "{dc} vs {dl}");
+        assert!((b.volume(located).unwrap() - 6000.0).abs() < 1e-6);
+        // A pure translation (angle 0) and bad arguments.
+        let shifted = b
+            .locate(blank, [0.0; 3], 0.0, [1.0, 2.0, 3.0])
+            .expect("translation");
+        let bs = b.measure_bbox(shifted).unwrap();
+        assert!((bs.min[0] - 1.0).abs() < 1e-6 && (bs.max[2] - 33.0).abs() < 1e-6);
+        assert!(b.locate(blank, [0.0; 3], 1.0, [0.0; 3]).is_err());
+        assert!(b
+            .locate(blank, [1.0, 0.0, 0.0], f64::NAN, [0.0; 3])
+            .is_err());
     }
 
     #[test]

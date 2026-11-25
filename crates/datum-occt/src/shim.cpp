@@ -898,6 +898,40 @@ std::size_t OcctCtx::translate(std::size_t h, double dx, double dy, double dz) {
   }
 }
 
+std::size_t OcctCtx::locate(std::size_t h, double ax, double ay, double az,
+                            double angle, double dx, double dy, double dz) {
+  try {
+    if (!std::isfinite(ax) || !std::isfinite(ay) || !std::isfinite(az) ||
+        !std::isfinite(angle) || !std::isfinite(dx) || !std::isfinite(dy) ||
+        !std::isfinite(dz)) {
+      throw std::runtime_error("locate: arguments must be finite");
+    }
+    gp_Trsf r;
+    if (angle != 0.0) {
+      double len = std::sqrt(ax * ax + ay * ay + az * az);
+      if (len < 1e-12) {
+        throw std::runtime_error("locate: the rotation axis must be non-zero");
+      }
+      r.SetRotation(gp_Ax1(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(ax, ay, az)), angle);
+    }
+    gp_Trsf t;
+    t.SetTranslation(gp_Vec(dx, dy, dz));
+    // First the rotation, then the translation: t * r.
+    gp_Trsf m = t.Multiplied(r);
+    TopoDS_Shape s = at(h).Moved(TopLoc_Location(m));
+    if (s.IsNull()) {
+      throw std::runtime_error("locate: the move produced a null shape");
+    }
+    return push(s);
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT locate: ") + e.GetMessageString());
+  } catch (const std::exception&) {
+    throw;
+  } catch (...) {
+    throw std::runtime_error("OCCT locate: unknown C++ exception");
+  }
+}
+
 std::size_t OcctCtx::rotate_z(std::size_t h, double angle) {
   try {
     if (!std::isfinite(angle)) {
