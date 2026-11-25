@@ -1024,6 +1024,29 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// `h` moved RIGIDLY: rotated by `angle` (rad) about `axis` through the origin, then
+    /// translated by `trans` — for QUERIES (distance, common volume), not for building:
+    /// the OCCT backend shares the geometry under a location (no copy, cheap). The default
+    /// copies through [`Self::rotate`] + [`Self::translate`] (the same rigid motion).
+    fn locate(
+        &mut self,
+        h: Handle,
+        axis: [f64; 3],
+        angle: f64,
+        trans: [f64; 3],
+    ) -> GeometryResult<Handle> {
+        let r = if angle == 0.0 {
+            h
+        } else {
+            self.rotate(h, axis[0], axis[1], axis[2], angle)?
+        };
+        if trans == [0.0; 3] {
+            Ok(r)
+        } else {
+            self.translate(r, trans[0], trans[1], trans[2])
+        }
+    }
+
     /// A copy of `h` REFLECTED across the plane through the origin with normal
     /// `(nx, ny, nz)` (need not be unit length; MUST be non-zero). The OCCT backend uses
     /// `gp_Trsf::SetMirror(gp_Ax2)` + `BRepBuilderAPI_Transform(copy)` and REQUIRES a

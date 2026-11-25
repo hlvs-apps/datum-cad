@@ -548,3 +548,45 @@ fn a_wheel_turns_on_one_bearing_and_carries_what_hangs_on_it() {
     let (g, _) = groups_of(STAND_IN);
     assert!(g.slide_seat.is_some() && g.locked.is_empty(), "{g:?}");
 }
+
+/// B2 (motion speed): link kinds are STRUCTURAL — two links are the same kind when their
+/// rigid groups (the link + its lock collars / paddle) are identical constructions placed
+/// identically along their connectors, though the collars are distinct parts — so the
+/// locked stand-in's cup links are ONE kind and its motion check takes the pattern period.
+/// And a chain joint's own lock collar is one of that joint's parts (the joint proofs'
+/// pair, left out of the clearance pairs).
+#[test]
+fn links_carrying_identical_collars_are_one_kind_and_a_collar_is_its_joints_part() {
+    const LOCKED: &str = include_str!("../../../examples/stand_in_locked_chain.datum");
+    let r = compile(LOCKED);
+    assert!(r.accepted(), "{}", messages(LOCKED));
+    let design = r.design.as_ref().unwrap();
+    let graph = build_graph(design);
+    let mut backend = datum_core::geom::StubBackend::new();
+    let res = datum_core::ride_motion::check_rides(design, &graph, &mut backend);
+    let rm = res[0].as_ref().expect("the ride resolves");
+    assert_eq!(rm.kinds.len(), 2, "{:?}", rm.kinds);
+    assert_eq!(rm.kinds[0].links, vec![0, 2, 4, 6]);
+    assert_eq!(rm.span, MotionSpan::PatternPeriod);
+    let setup = datum_core::ride::setups(design, &graph)[0].clone().unwrap();
+    let names = datum_core::assembly::member_display_names(design, &graph);
+    let parts = datum_core::ride_motion::joint_parts(design, &graph, &setup);
+    assert_eq!(parts.len(), 8);
+    for p in &parts {
+        assert_eq!(p.len(), 3, "two links and the collar: {p:?}");
+        assert!(names[p[2]].starts_with('c'), "{}", names[p[2]]);
+    }
+    // A collar of another construction on one cup link makes that link its own kind.
+    let odd = LOCKED.replacen(
+        "let c2 = collar(j, pitch);",
+        "let c2 = move(collar(j, pitch), 0mm, 0mm, 0mm);",
+        1,
+    );
+    let r = compile(&odd);
+    assert!(r.accepted(), "{}", messages(&odd));
+    let design = r.design.as_ref().unwrap();
+    let graph = build_graph(design);
+    let res = datum_core::ride_motion::check_rides(design, &graph, &mut backend);
+    let rm = res[0].as_ref().unwrap();
+    assert_eq!(rm.kinds.len(), 3, "{:?}", rm.kinds);
+}

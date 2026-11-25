@@ -667,3 +667,41 @@ fn build_reports_the_chains_own_code_and_writes_nothing() {
     );
     assert!(!out.exists(), "nothing may be written");
 }
+
+/// B2 (motion speed): the LOCKED stand-in (cup links carrying their own lock collars) — one
+/// kind for all cup links (their groups are identical constructions), so the pattern period;
+/// a joint's own collar left to the joint proofs; green.
+#[test]
+fn the_locked_stand_in_simulates_its_pattern_period_green() {
+    let p =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/stand_in_locked_chain.datum");
+    let (code, stdout, stderr) = run(&["simulate", "--motion", p.to_str().unwrap()]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    for want in [
+        "kinds K1: links 0, 2, 4, 6; K2: links 1, 3, 5, 7",
+        "span: the link pattern's period",
+        "0 colliding, 0 undecided",
+        "verdict: PASS",
+    ] {
+        assert!(stdout.contains(want), "missing `{want}`:\n{stdout}");
+    }
+}
+
+/// B2: the conveyor contract's `chain_bend` (20 real links + 20 lock collars on the
+/// machine's 127.5 mm bend, a copy under tests/fixtures): the pattern period, every pair
+/// certified clear (its ball links vs their own joints' collars are the joint proofs').
+#[test]
+fn the_conveyor_chain_bend_simulates_green() {
+    let p =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/conveyor_chain_bend/chain_bend");
+    let (code, stdout, stderr) = run(&["simulate", "--motion", p.to_str().unwrap()]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    for want in [
+        "MOTION: ride #0 — 20 links",
+        "span: the link pattern's period",
+        "0 colliding, 0 undecided",
+        "verdict: PASS",
+    ] {
+        assert!(stdout.contains(want), "missing `{want}`:\n{stdout}");
+    }
+}

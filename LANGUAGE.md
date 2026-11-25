@@ -1974,7 +1974,9 @@ The whole worked example (8 retained snap-ball links, a stadium track, a sliding
 **The motion check — `datum simulate --motion` (on demand, like FEM).** The chain is moved over
 a COMPLETE CIRCULATION — or over the link pattern's period when that is a proven period: the
 links fall into KINDS by their exact construction (geometry, link frame, joints, every part
-they carry), and when the kind sequence repeats with a period that divides the link count, one
+they carry — the lock collars, a paddle — with its placement composed along its connectors, so
+links carrying identical, distinct collar parts ARE one kind; never an approximate match), and
+when the kind sequence repeats with a period that divides the link count, one
 period visits every configuration (the same kinds at the same places, the tensioner at the same
 travel) — never a single pitch. It reports, per kind pair, each joint DOF's worst sampled angle
 and a CERTIFIED bound over the whole span (a Lipschitz bound between samples from proven rates
@@ -1982,10 +1984,13 @@ and a CERTIFIED bound over the whole span (a Lipschitz bound between samples fro
 pair, the DOF, the phase, the angle vs the range). It reports the tensioner's closing travel
 (certified envelope + the travel left), each kind's chord-vs-path deviation, and the
 CLEARANCE of every moving body (each link and every part it — or the idler — carries) against
-the track and the rest of the structure and against the other links (a link's joint partners
-are the joint proofs' business; directly mated parts touch by design): kernel distances at
-sample phases, certified between them by the bodies' proven motion bounds — a contact or
-overlap at some phase is `E0759`. A WHEEL turns with the chain in this check; over a
+the track and the rest of the structure and against the other links (a joint's own parts — its
+two links and its lock collar — are the joint proofs' business: the free-motion proof certifies
+them clear over the joint's whole operating range, which this check certifies the joint stays
+in; directly mated parts touch by design): distance lower bounds at sample phases, certified
+between them by the bodies' proven motion bounds — the bodies' boxes (axis-aligned and, in each
+part's own frame, oriented: a separating-axis gap) when they are at least 1 mm apart, the
+kernel distance when they come closer — a contact or overlap at some phase is `E0759`. A WHEEL turns with the chain in this check; over a
 pattern period it must be symmetric under the turn the period gives it (`m` tooth angles —
 checked with the kernel: the turned copy's common volume with the original equals its volume),
 else its pairs are checked over the complete circulation. A wheel whose teeth hit the links (a

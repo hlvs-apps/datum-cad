@@ -757,7 +757,7 @@ pub(crate) fn walk_subtree(
 /// dimension falls back to a coincident (identity) placement rather than an error,
 /// so the solver always produces a finite, deterministic frame; the collision /
 /// DOF checks then catch a genuinely bad assembly.
-fn relative_transform(
+pub(crate) fn relative_transform(
     design: &Design,
     graph: &AssemblyGraph,
     edge: &AssemblyEdge,

@@ -121,6 +121,12 @@ struct OcctCtx {
   // Err), never a crash.
   std::size_t rotate(std::size_t h, double ax, double ay, double az,
                      double angle);
+  // `h` moved RIGIDLY — rotated by `angle` about the axis (ax, ay, az) through the
+  // origin, then translated by (dx, dy, dz) — WITHOUT copying its geometry: a
+  // TopLoc_Location on the shared shape (cheap; every query honours locations).
+  // A zero axis with a zero angle is a pure translation; non-finite arguments throw.
+  std::size_t locate(std::size_t h, double ax, double ay, double az, double angle,
+                     double dx, double dy, double dz);
 
   // Modification.
   // Round ALL edges of solid `h` with a single uniform `radius` (mm). Adds every

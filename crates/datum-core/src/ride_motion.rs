@@ -16,17 +16,20 @@
 //!  - **Chord deviation** — per link kind, how far a link's chord strays from the path.
 //!  - **Clearance** — every MOVING body (each link, and every part placed through a link or
 //!    through the tensioner's idler) against every body it moves relative to (the track and
-//!    the rest of the structure, the idler, the other links — except a link's own
-//!    joint partners, whose bodies are the joint proofs' business, `E0734`, and two members
-//!    joined directly by another connector, which touch by design). The span is first
+//!    the rest of the structure, the idler, the other links — except a joint's own parts (its
+//!    two links and its lock collar: the free-motion proof certifies them clear over the
+//!    joint's whole operating range, `E0734`, and this check certifies the joint stays in it,
+//!    `E0757`), and two members joined directly by another connector, which touch by design). The span is first
 //!    PARTITIONED until every interval has certified motion bounds ([`Ride::motion_between`]:
 //!    closure solves only, no kernel); the bounds are prefix-summed (total variation adds),
 //!    so `D_ij` — how far the two bodies' points can move between partition samples `i` and
 //!    `j` (a point at radius `r` from its link's chord midpoint moves at most
 //!    `(travel_k + travel_(k+1)) / 2 + turn · r`; the idler at most the tensioner's
 //!    variation) — is a sum. Each pair is then certified greedily, `(c_i + c_j − D_ij) / 2 > 0`
-//!    (the Lipschitz split), with `c` the bounding-box gap when that alone suffices and the
-//!    kernel distance otherwise. A sampled contact or overlap is `E0759`; a pair that cannot
+//!    (the Lipschitz split), with `c` a distance LOWER bound: the bodies' boxes' gap —
+//!    axis-aligned, and oriented in each part's own frame (a separating-axis gap) — while it
+//!    is at least [`CHEAP_ACCEPT`], else the kernel distance (queried on the shared geometry
+//!    under a location, the relative pose only — never a copy). A sampled contact or overlap is `E0759`; a pair that cannot
 //!    be certified at the partition's resolution is INDETERMINATE (`W0750`).
 //!
 //! ## Link kinds and the pattern period
@@ -34,7 +37,9 @@
 //! Links are grouped into KINDS by an exact structural key: the link member's canonical
 //! geometry ([`crate::joint::Canon`] — the construction, never the arena ids), its derived
 //! link frame, both joints' specs + frames + sides, and every part it carries (canonical
-//! geometry + relative pose). The kind sequence's minimal period `m` is used as the span
+//! geometry + its placement relative to the link COMPOSED ALONG ITS CONNECTORS — the closed
+//! forms the solve places it by — so links carrying identical but distinct collar / paddle
+//! parts are one kind, bit-exactly, wherever they sit; never the rounded world placements). The kind sequence's minimal period `m` is used as the span
 //! ([`MotionSpan::PatternPeriod`]: joint 0 advances to where joint `m` was) only when it is
 //! a proper divisor of the link count — then every configuration of the span repeats (the
 //! same kinds at the same places, the tensioner at the same travel, the static structure
@@ -52,6 +57,16 @@ use crate::ride::{self, RideSetup};
 use crate::route::{
     self, LinkPattern, MotionReport, MotionSpan, MotionSpec, Ride, RideSample, RouteError, Verdict,
 };
+
+/// Whether `DATUM_MOTION_PROFILE=1`: per-pair costs on stderr (never the report).
+fn profiling() -> bool {
+    std::env::var("DATUM_MOTION_PROFILE").is_ok_and(|v| v == "1")
+}
+
+/// A box (cheap) distance lower bound at least this large (mm) is used by the clearance
+/// sweep's greedy steps as it is (steps then shrink to it, each one cheap); only a closer
+/// approach asks the kernel. Sound either way — every value used is a lower bound.
+pub const CHEAP_ACCEPT: f64 = 1.0;
 
 /// A sampled distance at or below this (mm) is a CONTACT (or overlap): a collision.
 pub const CONTACT_TOL: f64 = 1e-6;
@@ -230,7 +245,7 @@ pub fn check_rides(
         let groups = ride_groups(design, graph, &setup);
         let carriers = groups.carriers.clone();
         let canon = crate::joint::Canon::new(design);
-        let (kinds, sequence) = link_kinds(design, graph, &solved, &setup, &carriers, &canon);
+        let (kinds, sequence) = link_kinds(design, graph, &setup, &carriers, &canon);
         let names: Vec<String> = kinds.iter().map(|k| k.name.clone()).collect();
         let pattern = match LinkPattern::new(names, sequence) {
             Ok(p) => p,
@@ -488,6 +503,33 @@ pub fn ride_groups(design: &Design, graph: &AssemblyGraph, setup: &RideSetup) ->
     out
 }
 
+/// Per chain joint `j`: its own parts — the two link members and the member of its lock
+/// collar (a locked joint's third operand), if any.
+pub fn joint_parts(design: &Design, graph: &AssemblyGraph, setup: &RideSetup) -> Vec<Vec<usize>> {
+    let n = setup.links.len();
+    (0..n)
+        .map(|j| {
+            let rj = &setup.joints[j];
+            let mut v = vec![setup.links[(j + n - 1) % n], setup.links[j]];
+            if let Some(c) = design.connectors.get(rj.connector) {
+                for e in &graph.edges {
+                    let Some(l) = design.connectors.get(e.connector) else {
+                        continue;
+                    };
+                    if matches!(l.kind, crate::ir::ConnectorKind::Lock { .. }) && l.a == c.a {
+                        for m in [e.a, e.b] {
+                            if !v.contains(&m) {
+                                v.push(m);
+                            }
+                        }
+                    }
+                }
+            }
+            v
+        })
+        .collect()
+}
+
 /// Per wheel: whether it also slides with the tensioner's idler (its bearing leads to the
 /// idler, [`ride_groups`]).
 pub fn wheel_with_idler(design: &Design, graph: &AssemblyGraph, setup: &RideSetup) -> Vec<bool> {
@@ -499,11 +541,59 @@ pub fn carriers(design: &Design, graph: &AssemblyGraph, setup: &RideSetup) -> Ve
     ride_groups(design, graph, setup).carriers
 }
 
+/// The parts carried by link `k` (its rigid group), each with its placement relative to the
+/// link member composed along the group's connectors (a spanning tree in connector order,
+/// [`crate::assembly::relative_transform`] per connector).
+fn group_relatives(
+    design: &Design,
+    graph: &AssemblyGraph,
+    setup: &RideSetup,
+    carriers: &[Carrier],
+    k: usize,
+) -> Vec<(usize, Transform)> {
+    let n = graph.parts.len();
+    let root = setup.links[k];
+    let chain_joints: Vec<usize> = setup.joints.iter().map(|j| j.connector).collect();
+    let mut rel: Vec<Option<Transform>> = vec![None; n];
+    rel[root] = Some(Transform::IDENTITY);
+    let mut queue = std::collections::VecDeque::from([root]);
+    while let Some(cur) = queue.pop_front() {
+        let Some(tc) = rel[cur] else { continue };
+        for e in &graph.edges {
+            let other = if e.a == cur {
+                e.b
+            } else if e.b == cur {
+                e.a
+            } else {
+                continue;
+            };
+            if other >= n || rel[other].is_some() || carriers[other] != Carrier::Link(k) {
+                continue;
+            }
+            let usable = design
+                .connectors
+                .get(e.connector)
+                .is_some_and(|c| c.kind.ride().is_none())
+                && !chain_joints.contains(&e.connector);
+            if !usable {
+                continue;
+            }
+            rel[other] = Some(tc.compose(&crate::assembly::relative_transform(
+                design, graph, e, cur, other,
+            )));
+            queue.push_back(other);
+        }
+    }
+    rel.into_iter()
+        .enumerate()
+        .filter_map(|(m, t)| t.map(|t| (m, t)))
+        .collect()
+}
+
 /// The link kinds (see the module docs) and the per-link kind sequence.
 fn link_kinds(
     design: &Design,
     graph: &AssemblyGraph,
-    solved: &SolveResult,
     setup: &RideSetup,
     carriers: &[Carrier],
     canon: &crate::joint::Canon,
@@ -552,16 +642,18 @@ fn link_kinds(
         };
         let mut carried: Vec<String> = Vec::new();
         let mut ok = true;
+        // Each carried part's placement relative to the link, STRUCTURALLY: composed
+        // along its connectors from the link (the closed forms the solve places it by), so
+        // identical constructions give bit-identical keys wherever the links sit (never
+        // the rounded world placements).
+        let rels = group_relatives(design, graph, setup, carriers, k);
         for (o, c) in carriers.iter().enumerate() {
             if *c != Carrier::Link(k) || o == m {
                 continue;
             }
-            let rel = match (solved.placement(m), solved.placement(o)) {
-                (Some(pm), Some(po)) => pm.inverse().compose(&po),
-                _ => {
-                    ok = false;
-                    break;
-                }
+            let Some(rel) = rels.iter().find(|(x, _)| *x == o).map(|(_, t)| *t) else {
+                ok = false;
+                break;
             };
             match canon.id(graph.parts[o].shape) {
                 Some(id) => carried.push(format!("{id}@{:?}", bits(&rel))),
@@ -885,20 +977,29 @@ impl Partition {
     }
 }
 
+/// The clearance sweep's working set (per member).
 struct ClearCtx<'r, 'a, B: GeometryBackend> {
     ride: &'r Ride<'a>,
     setup: &'r RideSetup,
-    carriers: &'r [Carrier],
+    /// Per body: how it moves.
+    carriers: Vec<Carrier>,
     /// Per member: its placed handle at the build pose and its build-pose bbox.
     bodies: Vec<Option<(Handle, BBox)>>,
     /// Per member: the max distance of its points from its carrying link's chord midpoint.
     radius: Vec<f64>,
+    /// Per body: its parts' build-pose boxes and oriented boxes (one part for a member).
+    parts: Vec<Vec<(BBox, Option<Obb>)>>,
     /// The track member's world placement.
     track_world: Transform,
     /// The build-phase placement.
     build: ride::RidePlacement,
     backend: &'r mut B,
     kernel_calls: usize,
+    /// Whether the last [`Self::lower_at`] value was a kernel distance (a real sample) rather
+    /// than a box bound.
+    last_exact: bool,
+    /// Wall-clock spent moving bodies / in kernel distances (`DATUM_MOTION_PROFILE=1`).
+    prof: (std::time::Duration, std::time::Duration),
 }
 
 /// A wheel's axis (world): a point on it with the idler at `placed` and the direction.
@@ -1046,7 +1147,20 @@ impl<B: GeometryBackend> ClearCtx<'_, '_, B> {
         enough: f64,
     ) -> Option<f64> {
         let thetas: Vec<f64> = part.wheel_theta.iter().map(|t| t[i]).collect();
-        self.lower_at(a, b, &part.placed[i], &thetas, &part.wheel_idler, enough)
+        // The greedy sweep needs only a LOWER bound: a cheap (box) one of at least
+        // `CHEAP_ACCEPT` mm is good enough to step on — the kernel is asked only when the
+        // boxes come closer than that (or the caller wants more than they show).
+        // (Never a smaller cheap bound just because it suffices for one step: values that
+        // small would shrink every following step.)
+        let _ = enough;
+        self.lower_at(
+            a,
+            b,
+            &part.placed[i],
+            &thetas,
+            &part.wheel_idler,
+            CHEAP_ACCEPT,
+        )
     }
 
     /// [`Self::lower`] at an arbitrary posed chain (`placed`, wheel turns `thetas`).
@@ -1059,6 +1173,7 @@ impl<B: GeometryBackend> ClearCtx<'_, '_, B> {
         wheel_idler: &[bool],
         enough: f64,
     ) -> Option<f64> {
+        self.last_exact = false;
         let (Some((ha, ba)), Some((hb, bb))) = (self.bodies[a], self.bodies[b]) else {
             return None;
         };
@@ -1066,26 +1181,52 @@ impl<B: GeometryBackend> ClearCtx<'_, '_, B> {
             self.delta_at(a, placed, thetas, wheel_idler),
             self.delta_at(b, placed, thetas, wheel_idler),
         );
-        let gap = box_gap(&moved_box(&ba, &da), &moved_box(&bb, &db));
+        let mut gap = box_gap(&moved_box(&ba, &da), &moved_box(&bb, &db));
+        if gap >= enough {
+            return Some(gap);
+        }
+        // The parts' own boxes: the smallest over the part pairs of the better of the
+        // moved boxes' gap and the oriented boxes' separating-axis gap (both sound).
+        let mut parts_gap = f64::INFINITY;
+        for (pa, oa) in &self.parts[a] {
+            for (pb, ob) in &self.parts[b] {
+                let mut g = box_gap(&moved_box(pa, &da), &moved_box(pb, &db));
+                if let (Some(oa), Some(ob)) = (oa, ob) {
+                    g = g.max(obb_gap(oa, &da, ob, &db));
+                }
+                parts_gap = parts_gap.min(g);
+            }
+        }
+        if parts_gap.is_finite() {
+            gap = gap.max(parts_gap);
+        }
         if gap >= enough {
             return Some(gap);
         }
         let mark = self.backend.arena_mark();
-        let moved = |me: &mut Self, h: Handle, d: &Transform| -> Option<Handle> {
-            if d.rot_is_identity_within(0.0) && d.trans == [0.0; 3] {
-                Some(h)
-            } else {
-                crate::joint::apply_transform(me.backend, h, d).ok()
-            }
+        // Only the RELATIVE motion matters: `a` moved into `b`'s build-relative pose.
+        let rel = db.inverse().compose(&da);
+        let t0 = Instant::now();
+        let mx = if rel.rot_is_identity_within(0.0) && rel.trans == [0.0; 3] {
+            Some(ha)
+        } else {
+            locate_rigid(self.backend, ha, &rel)
         };
-        let out = match (moved(self, ha, &da), moved(self, hb, &db)) {
+        let my = Some(hb);
+        self.prof.0 += t0.elapsed();
+        let out = match (mx, my) {
             (Some(x), Some(y)) => {
                 self.kernel_calls += 1;
-                self.backend
+                let t1 = Instant::now();
+                let d = self
+                    .backend
                     .distance(x, y)
                     .ok()
                     .filter(|v| v.is_finite())
-                    .map(|d| d.max(gap))
+                    .map(|d| d.max(gap));
+                self.prof.1 += t1.elapsed();
+                self.last_exact = d.is_some();
+                d
             }
             _ => None,
         };
@@ -1141,7 +1282,7 @@ fn certify_pair_from<B: GeometryBackend>(
             return v;
         }
         let v = ctx.lower(a, b, part, i, enough);
-        if let Some(x) = v {
+        if let Some(x) = v.filter(|_| ctx.last_exact) {
             if x < res.min_sampled.0 {
                 res.min_sampled = (x, part.samples[i].pose().phase);
             }
@@ -1476,8 +1617,10 @@ fn box_gap(a: &BBox, b: &BBox) -> f64 {
 /// carries it: a link's members about the link's chord midpoint, a wheel's about its axis
 /// LINE (the farthest box corner); 0 otherwise.
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::type_complexity)]
 fn bodies_and_radii(
     graph: &AssemblyGraph,
+    solved: &SolveResult,
     setup: &RideSetup,
     carriers: &[Carrier],
     wheel_idler: &[bool],
@@ -1485,16 +1628,43 @@ fn bodies_and_radii(
     track_world: &Transform,
     build: &ride::RidePlacement,
     backend: &mut impl GeometryBackend,
-) -> (Vec<Option<(Handle, BBox)>>, Vec<f64>) {
+) -> (Vec<Option<(Handle, BBox)>>, Vec<f64>, Vec<Option<Obb>>) {
     let n = graph.parts.len();
     let mut bodies = Vec::with_capacity(n);
+    let finite = |b: &BBox| {
+        (0..3).all(|k| b.min[k].is_finite() && b.max[k].is_finite() && b.min[k] <= b.max[k])
+    };
     for p in &graph.parts {
         let h = crate::geom::placement_of(placements, p.shape);
         let b = h.and_then(|h| backend.measure_bbox(h).ok().map(|b| (h, b)));
-        bodies.push(b.filter(|(_, b)| {
-            (0..3).all(|k| b.min[k].is_finite() && b.max[k].is_finite() && b.min[k] <= b.max[k])
-        }));
+        bodies.push(b.filter(|(_, b)| finite(b)));
     }
+    // Each body's box in its own member's frame (tight for a turned link), as an oriented
+    // box at the build pose: a cheap, sound distance lower bound once moved.
+    let obbs: Vec<Option<Obb>> = (0..n)
+        .map(|m| {
+            let (h, _) = bodies[m]?;
+            let frame = solved.placement(m)?;
+            let mark = backend.arena_mark();
+            let local = locate_rigid(backend, h, &frame.inverse())
+                .and_then(|l| backend.measure_bbox(l).ok());
+            let _ = backend.arena_truncate(mark);
+            let b = local.filter(finite)?;
+            Some(Obb {
+                frame,
+                center: [
+                    0.5 * (b.min[0] + b.max[0]),
+                    0.5 * (b.min[1] + b.max[1]),
+                    0.5 * (b.min[2] + b.max[2]),
+                ],
+                half: [
+                    0.5 * (b.max[0] - b.min[0]),
+                    0.5 * (b.max[1] - b.min[1]),
+                    0.5 * (b.max[2] - b.min[2]),
+                ],
+            })
+        })
+        .collect();
     let radius: Vec<f64> = (0..n)
         .map(|m| match (carriers[m], bodies[m]) {
             (Carrier::Link(k), Some((_, b))) => {
@@ -1531,7 +1701,63 @@ fn bodies_and_radii(
             _ => 0.0,
         })
         .collect();
-    (bodies, radius)
+    (bodies, radius, obbs)
+}
+
+/// A body's ORIENTED box: `half` extents about `center`, both in the coordinates of
+/// `frame` (its member's world placement at the build pose).
+#[derive(Clone, Copy, Debug)]
+struct Obb {
+    frame: Transform,
+    center: [f64; 3],
+    half: [f64; 3],
+}
+
+/// `h` moved rigidly by `t` for a query (the backend's cheap [`GeometryBackend::locate`]).
+fn locate_rigid(backend: &mut impl GeometryBackend, h: Handle, t: &Transform) -> Option<Handle> {
+    let (axis, angle) = t.axis_angle()?;
+    let angle = if angle.abs() < 1e-15 { 0.0 } else { angle };
+    backend.locate(h, axis, angle, t.trans).ok()
+}
+
+/// A lower bound of the distance between two oriented boxes, each moved by its own `d`
+/// (from the build pose): the largest gap of their projections on the separating-axis
+/// candidates (the 3 + 3 face normals and their 9 cross products). Projection on a unit
+/// axis is 1-Lipschitz, so every gap is a lower bound; 0 when no axis separates them.
+fn obb_gap(a: &Obb, da: &Transform, b: &Obb, db: &Transform) -> f64 {
+    let fa = da.compose(&a.frame);
+    let fb = db.compose(&b.frame);
+    let ca = fa.apply(a.center);
+    let cb = fb.apply(b.center);
+    let col = |t: &Transform, i: usize| [t.rot[0][i], t.rot[1][i], t.rot[2][i]];
+    let ax: [[f64; 3]; 3] = [col(&fa, 0), col(&fa, 1), col(&fa, 2)];
+    let bx: [[f64; 3]; 3] = [col(&fb, 0), col(&fb, 1), col(&fb, 2)];
+    let dot = |u: [f64; 3], v: [f64; 3]| u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+    let d = [cb[0] - ca[0], cb[1] - ca[1], cb[2] - ca[2]];
+    let gap_on = |l: [f64; 3]| {
+        let m = dot(l, l).sqrt();
+        if m < 1e-9 {
+            return 0.0;
+        }
+        let l = [l[0] / m, l[1] / m, l[2] / m];
+        let ra: f64 = (0..3).map(|i| a.half[i] * dot(l, ax[i]).abs()).sum();
+        let rb: f64 = (0..3).map(|i| b.half[i] * dot(l, bx[i]).abs()).sum();
+        dot(l, d).abs() - ra - rb
+    };
+    let mut best: f64 = 0.0;
+    for i in 0..3 {
+        best = best.max(gap_on(ax[i])).max(gap_on(bx[i]));
+        for v in bx {
+            let u = ax[i];
+            best = best.max(gap_on([
+                u[1] * v[2] - u[2] * v[1],
+                u[2] * v[0] - u[0] * v[2],
+                u[0] * v[1] - u[1] * v[0],
+            ]));
+        }
+    }
+    // A rounding margin: the boxes are exact up to the kernel's box tolerance only.
+    (best - 1e-6).max(0.0)
 }
 
 /// The clearance sweep of one ride (see the module docs).
@@ -1566,8 +1792,9 @@ fn clearance_sweep(
         Ok(p) => p,
         Err(e) => return unavailable(format!("the build pose cannot be solved: {e}")),
     };
-    let (bodies, radius) = bodies_and_radii(
+    let (bodies, radius, obbs) = bodies_and_radii(
         graph,
+        solved,
         setup,
         carriers,
         wheel_idler,
@@ -1580,16 +1807,12 @@ fn clearance_sweep(
     // link against its own joint partners (the joint proofs' business) and two members
     // joined directly by a connector other than the ride (the idler on its seat, a paddle
     // on its link: they touch by design — the contact is the mate).
-    let nl = setup.links.len();
-    let adjacent = |a: usize, b: usize| {
-        let (Some(i), Some(j)) = (
-            setup.links.iter().position(|&l| l == a),
-            setup.links.iter().position(|&l| l == b),
-        ) else {
-            return false;
-        };
-        (i + 1) % nl == j || (j + 1) % nl == i
-    };
+    // A chain joint's own parts (its two links and its lock collar): their relative motion
+    // is the joint's, inside its certified operating range (E0757), and the joint proofs
+    // certify them clear over that whole range (the free-motion proof, the mover against
+    // the receiver and against the lock collar's part) — E0734.
+    let parts = joint_parts(design, graph, setup);
+    let adjacent = |a: usize, b: usize| parts.iter().any(|p| p.contains(&a) && p.contains(&b));
     let mated = |a: usize, b: usize| {
         graph.edges.iter().any(|e| {
             ((e.a == a && e.b == b) || (e.a == b && e.b == a))
@@ -1663,16 +1886,26 @@ fn clearance_sweep(
         Ok(p) => p,
         Err(e) => return unavailable(format!("the chain could not be posed: {e}")),
     };
+    let body_parts: Vec<Vec<(BBox, Option<Obb>)>> = (0..n)
+        .map(|m| {
+            bodies[m]
+                .map(|(_, b)| vec![(b, obbs[m])])
+                .unwrap_or_default()
+        })
+        .collect();
     let mut ctx = ClearCtx {
         ride: ride_obj,
         setup,
-        carriers,
+        carriers: carriers.to_vec(),
         bodies,
         radius,
+        parts: body_parts,
         track_world,
         build,
         backend,
         kernel_calls: 0,
+        last_exact: false,
+        prof: Default::default(),
     };
     // WHEELS over a pattern period: after it the wheel has turned by exactly m tooth
     // angles, so the period covers every configuration only if each body it turns is
@@ -1687,8 +1920,11 @@ fn clearance_sweep(
         let symmetric = if span == MotionSpan::FullCirculation {
             None
         } else {
-            let ok = (0..n)
-                .filter(|&m| ctx.carriers[m] == Carrier::Wheel(w))
+            let turned: Vec<usize> = (0..n)
+                .filter(|&m| carriers[m] == Carrier::Wheel(w))
+                .collect();
+            let ok = turned
+                .into_iter()
                 .all(|m| ctx.symmetric_under(m, &part, last));
             if !ok {
                 full_wheels.push(w);
@@ -1721,25 +1957,35 @@ fn clearance_sweep(
         }
     };
     let on_full = |m: usize| matches!(carriers[m], Carrier::Wheel(w) if full_wheels.contains(&w));
-    let mut report_pairs: Vec<ClearancePair> = pairs
-        .iter()
-        .map(|&(a, b)| {
-            let which = match &full {
-                Some(f) if on_full(a) || on_full(b) => f,
-                _ => &part,
-            };
-            let r = certify_pair(&mut ctx, which, a, b);
-            ClearancePair {
-                a,
-                b,
-                min_sampled: r.min_sampled.0,
-                phase: r.min_sampled.1,
-                bound: r.bound.min(r.min_sampled.0),
-                status: r.status,
-                contact: None,
-            }
-        })
-        .collect();
+    let mut report_pairs: Vec<ClearancePair> = Vec::with_capacity(pairs.len());
+    for &(a, b) in &pairs {
+        let which = match &full {
+            Some(f) if on_full(a) || on_full(b) => f,
+            _ => &part,
+        };
+        let (k0, t0) = (ctx.kernel_calls, Instant::now());
+        let r = certify_pair(&mut ctx, which, a, b);
+        if profiling() {
+            eprintln!(
+                "[motion-profile] pair {a}/{b} ({:?}/{:?}): {} kernel calls, {:.2} s, min {:.3} mm, {:?}",
+                carriers[a],
+                carriers[b],
+                ctx.kernel_calls - k0,
+                t0.elapsed().as_secs_f64(),
+                r.min_sampled.0,
+                r.status
+            );
+        }
+        report_pairs.push(ClearancePair {
+            a,
+            b,
+            min_sampled: r.min_sampled.0,
+            phase: r.min_sampled.1,
+            bound: r.bound.min(r.min_sampled.0),
+            status: r.status,
+            contact: None,
+        });
+    }
     for &(a, b) in &contacts {
         let which = match &full {
             Some(f) if on_full(a) || on_full(b) => f,
@@ -1748,6 +1994,17 @@ fn clearance_sweep(
         report_pairs.push(contact_pair(&mut ctx, which, a, b));
     }
     report_pairs.sort_by_key(|p| (p.a, p.b));
+    if profiling() {
+        eprintln!(
+            "[motion-profile] clearance: {} pairs, {} contacts, {} samples, {} kernel calls, moving {:.2} s, distance {:.2} s",
+            pairs.len(),
+            contacts.len(),
+            part.samples.len(),
+            ctx.kernel_calls,
+            ctx.prof.0.as_secs_f64(),
+            ctx.prof.1.as_secs_f64()
+        );
+    }
     ClearanceReport {
         pairs: report_pairs,
         samples: part.samples.len() + full.as_ref().map(|f| f.samples.len()).unwrap_or(0),
@@ -1907,7 +2164,7 @@ pub fn check_threading(
         .unwrap_or(t_build);
     out.travel = t;
     let canon = crate::joint::Canon::new(design);
-    let (kinds, sequence) = link_kinds(design, graph, solved, setup, carriers, &canon);
+    let (kinds, sequence) = link_kinds(design, graph, setup, carriers, &canon);
     let pattern = match LinkPattern::new(kinds.iter().map(|k| k.name.clone()).collect(), sequence) {
         Ok(p) => p,
         Err(e) => return unavailable(out, format!("the link kinds: {e}")),
@@ -1960,8 +2217,9 @@ pub fn check_threading(
         Some(if below { lo } else { hi })
     };
     let wheel_idler = wheel_with_idler(design, graph, setup);
-    let (bodies, radius) = bodies_and_radii(
+    let (bodies, radius, obbs) = bodies_and_radii(
         graph,
+        solved,
         setup,
         carriers,
         &wheel_idler,
@@ -1976,16 +2234,26 @@ pub fn check_threading(
         .map(|w| ride::material_at(&build.pose, pitch, route_len, w.station))
         .collect();
     let mode = WheelMode::Thread { entry, mu_build };
+    let parts_b: Vec<Vec<(BBox, Option<Obb>)>> = (0..nm)
+        .map(|m| {
+            bodies[m]
+                .map(|(_, b)| vec![(b, obbs[m])])
+                .unwrap_or_default()
+        })
+        .collect();
     let mut ctx = ClearCtx {
         ride: &ride_obj,
         setup,
-        carriers,
+        carriers: carriers.to_vec(),
         bodies,
         radius,
+        parts: parts_b,
         track_world,
         build,
         backend,
         kernel_calls: 0,
+        last_exact: false,
+        prof: Default::default(),
     };
     // The links checked: the head-most of each kind, or all when a wheel is not
     // symmetric under one tooth.
@@ -2211,5 +2479,78 @@ impl<B: GeometryBackend> ClearCtx<'_, '_, B> {
         .unwrap_or(false);
         let _ = self.backend.arena_truncate(mark);
         ok
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The oriented boxes' separating-axis gap never exceeds their real distance (dense
+    /// point sampling of both boxes gives an upper bound of it), for boxes turned and
+    /// moved every which way.
+    #[test]
+    fn the_oriented_box_gap_is_a_lower_bound_of_the_distance() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut rnd = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut tight = 0;
+        for _ in 0..300 {
+            let make = |rnd: &mut dyn FnMut() -> f64| {
+                let axis = [rnd() - 0.5, rnd() - 0.5, rnd() - 0.5];
+                let rot = Transform::rotation(axis[0], axis[1], axis[2], 6.0 * rnd())
+                    .unwrap_or(Transform::IDENTITY);
+                let t =
+                    Transform::translation(40.0 * rnd(), 40.0 * rnd(), 40.0 * rnd()).compose(&rot);
+                Obb {
+                    frame: t,
+                    center: [rnd() - 0.5, rnd() - 0.5, rnd() - 0.5],
+                    half: [1.0 + 6.0 * rnd(), 1.0 + 3.0 * rnd(), 0.5 + 2.0 * rnd()],
+                }
+            };
+            let a = make(&mut rnd);
+            let b = make(&mut rnd);
+            let da = Transform::rotation(0.0, 0.0, 1.0, rnd()).unwrap();
+            let db = Transform::translation(rnd(), rnd(), rnd());
+            let gap = obb_gap(&a, &da, &b, &db);
+            // Points on (and in) each box, placed.
+            let pts = |o: &Obb, d: &Transform| {
+                let f = d.compose(&o.frame);
+                let mut v = Vec::new();
+                let k = 9;
+                for i in 0..=k {
+                    for j in 0..=k {
+                        for l in 0..=k {
+                            let u = |q: usize, h: f64| -h + 2.0 * h * q as f64 / k as f64;
+                            v.push(f.apply([
+                                o.center[0] + u(i, o.half[0]),
+                                o.center[1] + u(j, o.half[1]),
+                                o.center[2] + u(l, o.half[2]),
+                            ]));
+                        }
+                    }
+                }
+                v
+            };
+            let (pa, pb) = (pts(&a, &da), pts(&b, &db));
+            let mut best = f64::INFINITY;
+            for p in &pa {
+                for q in &pb {
+                    let d = ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2))
+                        .sqrt();
+                    best = best.min(d);
+                }
+            }
+            assert!(gap <= best + 1e-9, "gap {gap} > sampled distance {best}");
+            if gap > 0.5 * best && best > 1.0 {
+                tight += 1;
+            }
+        }
+        // And it is a USEFUL bound, not a vacuous 0.
+        assert!(tight > 50, "only {tight} tight cases");
     }
 }
