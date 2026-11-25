@@ -1448,7 +1448,9 @@ one tooth angle apart, 2·asin(pitch / 2R) = 60° ``). Message: `` a0 hits track
 of the circulation (distance 0 mm) ``.
 A DESIGNED CONTACT — the tensioner's idler (or a wheel) against the part its seat connector
 joins it to — is checked by its interference volume instead (they touch by design and slide /
-turn against each other): more than 1 mm³ of overlap at a sample is `E0759` (`` post runs into
+turn against each other): more than 0.001 mm³ of overlap at a sample (the kernel's round-off for
+bodies that only touch — the check is on the nominal geometry, and the print tolerance is no
+licence for a rub: 1 mm³ is a Ø14 post pressed 0.1 mm into a stop) is `E0759` (`` post runs into
 track at phase 12.3 mm … the part slides (tensioner) / turns (wheel) on its seat and meets the
 rest of its support there ``). Those samples are at most 0.05 mm of sliding (0.5 mm of turning)
 apart, like the insertion sweep — a feature thinner than that could slip between them.

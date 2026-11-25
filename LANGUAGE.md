@@ -1902,7 +1902,8 @@ checked with the kernel: the turned copy's common volume with the original equal
 else its pairs are checked over the complete circulation. A wheel whose teeth hit the links (a
 wrong tooth count, a pitch radius that makes it turn at the wrong rate) is `E0759`. The idler on its
 slide seat and each wheel on its bearing are DESIGNED CONTACTS (they slide / turn on that one
-connector's partner): checked by interference volume at samples ≤ 0.05 mm of sliding / 0.5 mm of turning apart
+connector's partner): checked by interference volume (above the kernel's 0.001 mm³ round-off: the nominal geometry
+must not rub) at samples ≤ 0.05 mm of sliding / 0.5 mm of turning apart
 (an idler that runs into an end stop is `E0759`). Every other connector between two parts that
 move differently along the ride (two links glued, a paddle on two links, a link fixed to the
 track) is `E0760` at `datum check`; a second `ride(...)` is `E0761` (one chain per design for

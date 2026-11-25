@@ -627,3 +627,23 @@ fn main() {",
     );
     assert!(stdout.contains("designed contact rl on track"), "{stdout}");
 }
+
+/// Review W6b-contact: a designed contact may not RUB — an end stop the idler post presses
+/// ~0.1 mm into (≈ 0.7 mm³, which the old 1 mm³ press-fit allowance let pass) is E0759.
+#[test]
+fn an_idler_rubbing_its_end_stop_is_caught() {
+    let src = source()
+        .replace(
+            "    let body = fuse(plate, post);",
+            "    let stop = move(box(2mm, 6mm, 3mm), l / 2 + 7.2mm, -3mm, floor);\n    \
+             let body = fuse(fuse(plate, post), stop);",
+        )
+        .replace("0mm, slide);", "38.985mm, slide);");
+    let f = write("endstop_rub", &src);
+    let (code, stdout, stderr) = run(&["simulate", "--motion", &f]);
+    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains("designed contact post on track: RUNS INTO it"),
+        "{stdout}"
+    );
+}

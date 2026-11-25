@@ -1347,9 +1347,20 @@ fn refine<B: GeometryBackend>(
 const CONTACT_STEP_SLIDE: f64 = 0.05;
 const CONTACT_STEP_TURN: f64 = 0.5;
 
+/// The common volume (mm³) a DESIGNED contact may show at a sample: the kernel's round-off
+/// for two bodies that only touch (as [`ClearCtx::symmetric_under`]'s), nothing more. The
+/// check is on the NOMINAL geometry, and a sliding / turning contact touches at a face (a
+/// common volume of exactly 0): any real overlap is the design running into its support.
+/// The print tolerance is NOT a licence for it — 1 mm³ (the press-fit allowance of the
+/// static checks) is a Ø14 post pressed 0.1 mm into an end stop, the very scale of an FDM
+/// print's tolerance, so a rub that size could print as a jam. (A feature thinner than the
+/// sampling step, ≤ 0.05 mm of sliding / 0.5 mm of turning, could still slip between
+/// samples, as in the insertion sweep.)
+pub const CONTACT_ALLOWANCE: f64 = 1e-3;
+
 /// A designed contact's check (see [`ClearancePair::contact`]): the common volume of the two
 /// bodies at partition samples no farther apart than the contact step (by the certified
-/// motion bound), FAIL above [`crate::assembly_collision::PRESS_FIT_ALLOWANCE`] — the
+/// motion bound), FAIL above [`CONTACT_ALLOWANCE`] — the
 /// idler running into an end stop, a wheel turning into its support. Sampled like the
 /// insertion sweep (a feature thinner than the step could slip between samples).
 fn contact_pair<B: GeometryBackend>(
@@ -1396,7 +1407,7 @@ fn contact_pair<B: GeometryBackend>(
                 if v > worst.0 {
                     worst = (v, part.samples[i].pose().phase);
                 }
-                if v > crate::assembly_collision::PRESS_FIT_ALLOWANCE {
+                if v > CONTACT_ALLOWANCE {
                     status = Status::Fail;
                     break;
                 }
