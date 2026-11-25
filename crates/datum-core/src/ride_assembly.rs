@@ -26,10 +26,16 @@
 //!       head first, until the head is back at the entry — every link certified clear of
 //!       the structure along the way (`E0765`) and every joint within its range (`E0766`),
 //!       with the tensioner held at its slack end ([`crate::ride_motion::check_threading`]).
-//!  3. **Closing snap** (kernel-free, at `datum check`, [`crate::ride::closing_check`]) — at
-//!     the tensioner's slack end the loop is shorter than the chain by the SLACK; closing
-//!     the last joint lifts its mover out by the joint's insertion stroke (lip top + ball
-//!     radius): the slack must give at least that (`E0762`).
+//!  3. **Closing snap** — at the tensioner's slack end the loop is shorter than the chain by
+//!     the SLACK; closing the last joint (joint 0) lifts its mover out by the joint's
+//!     insertion stroke (lip top + ball radius): the slack must give at least that (`E0762`,
+//!     kernel-free at `datum check`, [`crate::ride::closing_check`]) AND there must be ROOM
+//!     for it: at the closing station (the threading entry, else the build phase), the
+//!     chain in its closed pose there and the idler at the slack end, the mover (with the
+//!     parts it carries) is swept back along the receiver's snap axis by the stroke against
+//!     the structure and the chain (the receiver carved by the snap's certified region, the
+//!     mover's other joint partner left out — that joint tilts as the end is lifted): a
+//!     collision is `E0767`.
 
 use crate::assembly::{AssemblyGraph, SolveResult, Transform};
 use crate::diag::Diagnostic;
@@ -65,6 +71,8 @@ pub struct ChainAssembly {
     pub lay_in: Vec<ChainStep>,
     /// The threading along the path (`thread_from`).
     pub thread: Option<ThreadCheck>,
+    /// The closing snap's path (joint 0's mover over its stroke at the closing station).
+    pub closing: Option<ChainStep>,
     /// Why the chain could not be checked at all, if so.
     pub unavailable: Option<String>,
 }
@@ -83,6 +91,7 @@ impl ChainAssembly {
         self.snaps
             .iter()
             .chain(&self.lay_in)
+            .chain(&self.closing)
             .map(|s| s.status)
             .fold(thread, crate::joint::worst)
     }
@@ -102,6 +111,7 @@ impl ChainAssembly {
             .snaps
             .iter()
             .chain(&self.lay_in)
+            .chain(&self.closing)
             .filter(|s| s.status != Status::Pass)
             .map(|s| format!("{} {}", name(s.member), s.detail))
             .collect();
@@ -120,9 +130,13 @@ impl ChainAssembly {
                     self.lay_in.len()
                 ),
             };
+            let closing = match &self.closing {
+                Some(c) => format!(" ({})", c.detail),
+                None => String::new(),
+            };
             format!(
                 "ride #{}'s chain: snapped together open one joint at a time ({} snaps, each \
-                 clear), {into}, closed by one snap at the tensioner's slack end",
+                 clear), {into}, closed by one snap at the tensioner's slack end{closing}",
                 self.ride,
                 self.snaps.len(),
             )
@@ -160,9 +174,11 @@ impl ChainAssembly {
                 .unwrap_or_else(|| format!("part #{m}"))
         };
         let mut out = Vec::new();
+        let closing: Vec<ChainStep> = self.closing.iter().cloned().collect();
         for (steps, code, what, at) in [
             (&self.snaps, "E0763", "snapped onto the open chain", span),
             (&self.lay_in, "E0764", into, mode_span),
+            (&closing, "E0767", "snapped shut (the closing joint)", span),
         ] {
             let span = at;
             for s in steps {
@@ -542,11 +558,219 @@ pub fn check(
     for (r, s) in crate::ride::setups(design, graph).into_iter().enumerate() {
         let Ok(s) = s else { continue };
         let carriers = crate::ride_motion::carriers(graph, &parent, &s);
-        out.push(check_one(
-            design, graph, solved, placements, backend, r, &s, &carriers,
-        ));
+        let wheel_idler = crate::ride_motion::wheel_with_idler(graph, &parent, &s);
+        let mut ca = check_one(design, graph, solved, placements, backend, r, &s, &carriers);
+        if ca.unavailable.is_none() {
+            let station = match &ca.mode {
+                RideAssembly::Thread { entry, .. } => *entry,
+                _ => design.rides[r].phase,
+            };
+            ca.closing = closing_step(
+                design,
+                graph,
+                solved,
+                placements,
+                backend,
+                &s,
+                &carriers,
+                &wheel_idler,
+                station,
+            );
+        }
+        out.push(ca);
     }
     out
+}
+
+/// The CLOSING SNAP's path (see the module docs, step 3): joint 0's mover, with the chain
+/// closed at `station` and the idler at the slack end, swept back along the receiver's snap
+/// axis by the joint's insertion stroke. `None` when there is no closing snap to check (no
+/// joint spec / no closing check).
+#[allow(clippy::too_many_arguments)]
+fn closing_step(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    placements: &Placements,
+    backend: &mut impl GeometryBackend,
+    s: &RideSetup,
+    carriers: &[Carrier],
+    wheel_idler: &[bool],
+    station: f64,
+) -> Option<ChainStep> {
+    let n = s.links.len();
+    let nm = graph.parts.len();
+    let spec = design.rides.get(s.ride)?;
+    let rj = s.joints.first()?;
+    let jspec = design.joints.get(rj.joint)?;
+    let names = crate::assembly::member_display_names(design, graph);
+    let name = |m: usize| {
+        names
+            .get(m)
+            .cloned()
+            .unwrap_or_else(|| format!("part #{m}"))
+    };
+    let (mover_k, recv_k, other_k) = if rj.mover_next {
+        (0, n - 1, 1 % n)
+    } else {
+        (n - 1, 0, (n + n - 2) % n)
+    };
+    let step = |status: Status, detail: String| ChainStep {
+        link: mover_k,
+        member: s.links[mover_k],
+        status,
+        detail,
+    };
+    if !jspec.style.is_snap() {
+        return Some(step(
+            Status::Indeterminate,
+            "a keyed closing joint's turn-and-push is not modelled (use a snap joint)".into(),
+        ));
+    }
+    let build = s.place_at(spec.phase).ok()?;
+    let check = crate::ride::closing_check(design, s, spec, build.pose.tension)?;
+    let stroke = check.stroke;
+    let unmeasured = |why: &str| {
+        Some(step(
+            Status::Indeterminate,
+            format!("its closing snap could not be measured: {why}"),
+        ))
+    };
+    let Some(track_world) = solved.placement(s.track_member) else {
+        return unmeasured("the track is not placed");
+    };
+    // The chain closed at the closing station, the idler at the slack end.
+    let mut placed = match s.place_at(station) {
+        Ok(p) => p,
+        Err(e) => return unmeasured(&format!("the chain does not close there ({e})")),
+    };
+    let d = s.track_frame.apply_dir(s.slide);
+    placed.idler_offset = [
+        check.slack_t * d[0],
+        check.slack_t * d[1],
+        check.slack_t * d[2],
+    ];
+    let thetas = crate::ride_motion::circulation_turns(s, &build.pose, &placed.pose);
+    let motion = |m: usize| {
+        crate::ride_motion::member_motion(
+            s,
+            &track_world,
+            &build,
+            carriers[m],
+            &placed,
+            &thetas,
+            wheel_idler,
+        )
+    };
+    let recv_world = if rj.mover_next {
+        track_world
+            .compose(&placed.links[recv_k])
+            .compose(&rj.prev_member_frame)
+    } else {
+        track_world
+            .compose(&placed.links[recv_k])
+            .compose(&rj.next_member_frame)
+    };
+    // The mover withdraws along the receiver's +Z (it enters from that side).
+    let withdraw = recv_world.z_axis();
+    let resolver = design.manufacturing_resolver();
+    let tol = |m: usize| {
+        graph
+            .parts
+            .get(m)
+            .and_then(|p| resolver.part(p.shape).fdm)
+            .map(|x| crate::joint::size_tolerance(&x))
+            .unwrap_or_else(|| crate::joint::size_tolerance(&jspec.sizing))
+    };
+    let deflection =
+        crate::joint::snap_deflection(jspec, tol(s.links[mover_k]), tol(s.links[recv_k]));
+    let mark = backend.arena_mark();
+    let result = (|| -> Result<Option<usize>, String> {
+        let region = crate::joint::certified_region(jspec, deflection, &recv_world, backend)
+            .ok_or("the snap's certified interference region could not be built")?;
+        let moved = |backend: &mut _, m: usize| -> Option<(Handle, Option<BBox>)> {
+            let h = crate::geom::placement_of(placements, graph.parts[m].shape)?;
+            self::moved(backend, h, &motion(m))
+        };
+        let mut moving = Vec::new();
+        for m in (0..nm).filter(|&m| carriers[m] == Carrier::Link(mover_k)) {
+            moving.push(moved(backend, m).ok_or("a mover body could not be placed")?);
+        }
+        let mut hit = None;
+        for (m, c) in carriers.iter().enumerate().take(nm) {
+            if matches!(c, Carrier::Link(k) if *k == mover_k || *k == other_k) {
+                continue;
+            }
+            let Some((h, b)) = moved(backend, m) else {
+                continue;
+            };
+            let (h, b) = if m == s.links[recv_k] {
+                let c = backend
+                    .cut(h, region)
+                    .map_err(|_| "the receiver could not be carved".to_string())?;
+                body(backend, c).ok_or("the receiver could not be measured")?
+            } else {
+                (h, b)
+            };
+            let mut st = Status::Pass;
+            for (mh, mb) in &moving {
+                let samples = crate::insertion::sample_count(stroke);
+                let r = crate::insertion::sweep_pair(
+                    backend,
+                    *mh,
+                    mb.as_ref(),
+                    withdraw,
+                    stroke,
+                    samples,
+                    h,
+                    b.as_ref(),
+                    false,
+                    crate::assembly_collision::PRESS_FIT_ALLOWANCE,
+                );
+                st = crate::joint::worst(st, r);
+            }
+            match st {
+                Status::Fail => {
+                    hit = Some(m);
+                    break;
+                }
+                Status::Indeterminate => {
+                    return Err(format!(
+                        "the sweep against {} could not be measured",
+                        name(m)
+                    ))
+                }
+                Status::Pass => {}
+            }
+        }
+        Ok(hit)
+    })();
+    let _ = backend.arena_truncate(mark);
+    let at = crate::joint::num(station);
+    let sk = crate::joint::num(stroke);
+    Some(match result {
+        Ok(None) => step(
+            Status::Pass,
+            format!(
+                "at s = {at} mm its mover rises the {sk} mm insertion stroke along the snap axis \
+                 clear of the structure and the chain"
+            ),
+        ),
+        Ok(Some(m)) => step(
+            Status::Fail,
+            format!(
+                "closing the chain at s = {at} mm (the tensioner at its slack end), joint 0's \
+                 mover (link {mover_k}) cannot rise its {sk} mm insertion stroke along the snap \
+                 axis: it runs into {} — give the closing station room above the joint (or \
+                 close the chain elsewhere: the threading entry / the build phase)",
+                name(m)
+            ),
+        ),
+        Err(why) => step(
+            Status::Indeterminate,
+            format!("its closing snap could not be measured: {why}"),
+        ),
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -573,6 +797,7 @@ fn check_one(
         mode: mode.clone(),
         lay_in: Vec::new(),
         thread: None,
+        closing: None,
         unavailable: Some(why),
     };
     // Each member's placed handle (build pose) and world placement.
@@ -775,6 +1000,7 @@ fn check_one(
             mode,
             lay_in,
             thread: Some(tc),
+            closing: None,
             unavailable: None,
         };
     }
@@ -841,6 +1067,7 @@ fn check_one(
         mode,
         lay_in,
         thread: None,
+        closing: None,
         unavailable: None,
     }
 }

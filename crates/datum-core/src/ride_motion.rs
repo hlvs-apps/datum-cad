@@ -774,6 +774,81 @@ struct ClearCtx<'r, 'a, B: GeometryBackend> {
     kernel_calls: usize,
 }
 
+/// A wheel's axis (world): a point on it with the idler at `placed` and the direction.
+fn wheel_axis_of(
+    setup: &RideSetup,
+    track_world: &Transform,
+    w: usize,
+    placed: &ride::RidePlacement,
+    idler: bool,
+) -> ([f64; 3], [f64; 3]) {
+    let ws = &setup.wheels[w];
+    let mut c = setup.track_frame.apply(ws.center);
+    if idler {
+        for (ck, ok) in c.iter_mut().zip(placed.idler_offset) {
+            *ck += ok;
+        }
+    }
+    let dir = track_world.apply_dir(setup.track_frame.apply_dir(ws.axis));
+    (track_world.apply(c), dir)
+}
+
+/// The motion (world) of member `m`, carried by `carrier`, from the `build` placement to the
+/// chain `placed` with the wheels turned by `thetas` (`wheel_idler`: which wheels slide with
+/// the idler).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn member_motion(
+    setup: &RideSetup,
+    track_world: &Transform,
+    build: &ride::RidePlacement,
+    carrier: Carrier,
+    placed: &ride::RidePlacement,
+    thetas: &[f64],
+    wheel_idler: &[bool],
+) -> Transform {
+    match carrier {
+        Carrier::Wheel(w) => {
+            let idler = wheel_idler.get(w).copied().unwrap_or(false);
+            let (c0, dir) = wheel_axis_of(setup, track_world, w, build, idler);
+            let (c1, _) = wheel_axis_of(setup, track_world, w, placed, idler);
+            let theta = thetas.get(w).copied().unwrap_or(0.0);
+            let rot =
+                Transform::rotation(dir[0], dir[1], dir[2], theta).unwrap_or(Transform::IDENTITY);
+            Transform::translation(c1[0], c1[1], c1[2])
+                .compose(&rot)
+                .compose(&Transform::translation(-c0[0], -c0[1], -c0[2]))
+        }
+        Carrier::Static => Transform::IDENTITY,
+        Carrier::Link(k) => {
+            let now = track_world.compose(&placed.links[k]);
+            let then = track_world.compose(&build.links[k]);
+            now.compose(&then.inverse())
+        }
+        Carrier::Idler => {
+            let d0 = track_world.apply_dir(build.idler_offset);
+            let d1 = track_world.apply_dir(placed.idler_offset);
+            Transform::translation(d1[0] - d0[0], d1[1] - d0[1], d1[2] - d0[2])
+        }
+    }
+}
+
+/// The wheels' turns (rad, from the build pose) with the CLOSED chain at `pose` (the
+/// circulation coupling, [`ride::WheelSetup`]).
+pub(crate) fn circulation_turns(
+    setup: &RideSetup,
+    build: &route::ChainPose,
+    pose: &route::ChainPose,
+) -> Vec<f64> {
+    (0..setup.wheels.len())
+        .map(|w| {
+            let (mb, _) = WheelMode::Circulation.state(setup, w, build, None);
+            WheelMode::Circulation
+                .state(setup, w, pose, Some((mb, 0.0)))
+                .1
+        })
+        .collect()
+}
+
 impl<B: GeometryBackend> ClearCtx<'_, '_, B> {
     /// A wheel's axis (world): a point on it with the idler at `placed` and the direction.
     fn wheel_axis(
@@ -782,17 +857,7 @@ impl<B: GeometryBackend> ClearCtx<'_, '_, B> {
         placed: &ride::RidePlacement,
         idler: bool,
     ) -> ([f64; 3], [f64; 3]) {
-        let ws = &self.setup.wheels[w];
-        let mut c = self.setup.track_frame.apply(ws.center);
-        if idler {
-            for (ck, ok) in c.iter_mut().zip(placed.idler_offset) {
-                *ck += ok;
-            }
-        }
-        let dir = self
-            .track_world
-            .apply_dir(self.setup.track_frame.apply_dir(ws.axis));
-        (self.track_world.apply(c), dir)
+        wheel_axis_of(self.setup, &self.track_world, w, placed, idler)
     }
 
     /// The motion of member `m` from the build pose to sample `i` of `part` (world).
@@ -810,30 +875,15 @@ impl<B: GeometryBackend> ClearCtx<'_, '_, B> {
         thetas: &[f64],
         wheel_idler: &[bool],
     ) -> Transform {
-        match self.carriers[m] {
-            Carrier::Wheel(w) => {
-                let idler = wheel_idler.get(w).copied().unwrap_or(false);
-                let (c0, dir) = self.wheel_axis(w, &self.build, idler);
-                let (c1, _) = self.wheel_axis(w, placed, idler);
-                let theta = thetas.get(w).copied().unwrap_or(0.0);
-                let rot = Transform::rotation(dir[0], dir[1], dir[2], theta)
-                    .unwrap_or(Transform::IDENTITY);
-                Transform::translation(c1[0], c1[1], c1[2])
-                    .compose(&rot)
-                    .compose(&Transform::translation(-c0[0], -c0[1], -c0[2]))
-            }
-            Carrier::Static => Transform::IDENTITY,
-            Carrier::Link(k) => {
-                let now = self.track_world.compose(&placed.links[k]);
-                let then = self.track_world.compose(&self.build.links[k]);
-                now.compose(&then.inverse())
-            }
-            Carrier::Idler => {
-                let d0 = self.track_world.apply_dir(self.build.idler_offset);
-                let d1 = self.track_world.apply_dir(placed.idler_offset);
-                Transform::translation(d1[0] - d0[0], d1[1] - d0[1], d1[2] - d0[2])
-            }
-        }
+        member_motion(
+            self.setup,
+            &self.track_world,
+            &self.build,
+            self.carriers[m],
+            placed,
+            thetas,
+            wheel_idler,
+        )
     }
 
     /// Whether body `m` (turned by a wheel) is unchanged by its motion to sample `i`: the

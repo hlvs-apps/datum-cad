@@ -1358,7 +1358,8 @@ moments report them:
 - **`datum simulate --motion`** (and `build` / `verify` with `--motion`): `E0757`–`E0759` over the
   whole circulation, `W0750` (exit 3) when a bound could not be certified.
 - **`datum assembly`** (and every write): the chain's open assembly — `E0763` a snap onto the
-  open chain blocked, `E0764` a link that cannot get into the track, `E0765` / `E0766` a threaded
+  open chain blocked, `E0764` a link that cannot get into the track, `E0767` no room for the
+  closing snap's stroke, `E0765` / `E0766` a threaded
   chain colliding / over-bending along the path.
 
 #### E0750 — bad `ride` / `tensioner` argument (typeck / eval)
@@ -1508,6 +1509,19 @@ the chain's two free ends) past its operating range somewhere along the threadin
 like `E0757`).
 **Fix:** a wider joint range, a shorter pitch, or an easier bend (a larger radius near the
 tensioner).
+
+#### E0767 — no room to close the chain (`datum assembly`, before writes)
+The chain is shut by ONE snap (joint 0) at the closing station — the threading entry when the
+chain is threaded, else the build phase — with the tensioner at its slack end. The slack gives
+the mover its insertion stroke (`E0762`); this is the ROOM for it: the chain closed there, the
+closing joint's mover (with the parts it carries) swept back along the receiver's snap axis by
+the stroke (lip top + ball / pin radius) collides with the structure (a roof, a lip) or with
+the chain (the receiver carved by the snap's certified region; the mover's other joint partner
+is left out — that joint tilts as the end is lifted). Message: `` closing the chain at s = 93 mm
+(the tensioner at its slack end), joint 0's mover (link 7) cannot rise its 9.378 mm insertion
+stroke along the snap axis: it runs into cover … ``.
+**Fix:** leave room above the closing station (an opening in the roof there), or close the chain
+where the channel is open (thread from such an entry).
 
 #### E0761 — more than one ride (check)
 The motion check moves one chain at a time: a second `ride(...)` would see the first chain's

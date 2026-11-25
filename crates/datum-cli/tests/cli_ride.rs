@@ -439,3 +439,83 @@ fn a_declared_drop_in_direction_lowers_every_link_along_it() {
         "{stdout}"
     );
 }
+
+/// The stand-in under a ROOF over the whole track, 1 mm above the chain (reaching 50 mm past
+/// the top run: a flat side slot), threaded in sideways (review probe `p1c_full_roof`).
+fn full_roof(gap: &str, assembly: &str) -> String {
+    let roof = "
+/// A ROOF over the whole track, `gap` above the chain's top, reaching 50 mm past the top run
+/// on the +Y side (a flat side slot), held by a wall beyond the bottom run. Origin: the
+/// plate top under the loop's centre.
+fn roof(top: Length, gap: Length, floor: Length) -> Solid {
+    let h = top + gap - floor;
+    let slab = move(box(100mm, 130mm, 3mm), -50mm, -50mm, h);
+    let wall = move(box(100mm, 4mm, h), -50mm, -55mm, 0mm);
+    let body = fuse(slab, wall);
+    provide(body.seat, Seat { d: 14mm }, box(1mm, 1mm, 1mm));
+    return body;
+}
+
+fn main() {";
+    let out = source()
+        .replace(
+            "    let post = move(cylinder(14mm, 25mm, datum_z()), -l / 2, 0mm, floor);",
+            "    let post = move(cylinder(14mm, 15mm, datum_z()), -l / 2, 0mm, floor);",
+        )
+        .replace(
+            "fn idler() -> Solid {\n    let body = cylinder(14mm, 25mm, datum_z());",
+            "fn idler() -> Solid {\n    let body = cylinder(14mm, 15mm, datum_z());",
+        )
+        .replacen("\nfn main() {", roof, 1)
+        .replace(
+            "    provide(body.idler_seat, Seat { d: 14mm }, move(box(1mm, 1mm, 1mm), l / 2, 0mm, floor));",
+            "    provide(body.idler_seat, Seat { d: 14mm }, move(box(1mm, 1mm, 1mm), l / 2, 0mm, floor));
+    provide(body.roof_seat, Seat { d: 14mm }, move(box(1mm, 1mm, 1mm), 0mm, 0mm, floor));",
+        )
+        .replace(
+            "    let track = base(l, r, -(4mm + j.receiver_bottom) - 4.5mm);",
+            &format!(
+                "    let floor = -(4mm + j.receiver_bottom) - 4.5mm;
+    let track = base(l, r, floor);
+    let cover = roof(j.mover_top + 4mm, {gap}, floor);
+    glue(track.roof_seat, cover.seat);"
+            ),
+        )
+        .replace("assembly(track, post, a0,", "assembly(track, post, cover, a0,")
+        .replace("0mm, slide);", &format!("0mm, slide{assembly});"));
+    assert!(
+        out.contains("cover.seat") && out.contains("15mm, datum_z()"),
+        "the stand-in moved"
+    );
+    out
+}
+
+/// Review W6b-closing (probe `p1c_full_roof`): the chain threads in through a side slot
+/// under a roof 1 mm above it, but the closing joint's mover needs its 9.378 mm insertion
+/// stroke of room along the snap axis — the slack alone does not make the closing snap
+/// possible: E0767, naming the roof.
+#[test]
+fn a_closing_snap_without_room_for_its_stroke_is_e0767() {
+    let f = write(
+        "full_roof",
+        &full_roof("1mm", ", thread_from(93mm, (0, -1, 0))"),
+    );
+    let (code, stdout, stderr) = run(&["assembly", &f]);
+    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("[E0767]")
+            && stderr.contains("cannot rise its 9.378 mm insertion stroke")
+            && stderr.contains("runs into cover"),
+        "{stderr}"
+    );
+    // The open stand-in closes with room to spare (and says where).
+    let (code, stdout, stderr) = run(&["assembly", stand_in().to_str().unwrap()]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains(
+            "closed by one snap at the tensioner's slack end (at s = 0 mm its mover rises the \
+             9.378 mm insertion stroke along the snap axis clear of the structure and the chain)"
+        ),
+        "{stdout}"
+    );
+}

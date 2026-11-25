@@ -1944,7 +1944,12 @@ slack end of its travel — and `datum assembly` (and every write) proves exactl
 3. **Closing snap** — at the tensioner's SLACK end (the end of its travel where the loop is
    shortest) the chain is longer than the loop by the SLACK; closing the last joint lifts its
    mover out by the joint's insertion stroke (lip top + ball radius): the slack must give at
-   least that (`E0762` at `datum check`, with the travel it would take).
+   least that (`E0762` at `datum check`, with the travel it would take) — and there must be
+   ROOM for it: at the closing station (the threading entry, else the build phase), the chain
+   closed there and the idler at the slack end, the closing joint's mover is swept back along
+   the receiver's snap axis by the stroke, clear of the structure and the chain (the receiver
+   carved by the snap's certified region, the mover's other joint partner left out: that joint
+   tilts as the end is lifted) — blocked = `E0767`.
 
 The insertion-order search orders the rest of the assembly (the structure) and puts the
 chain in LAST. A part pressed into SEVERAL snap joints at once elsewhere (a plate with two
@@ -2254,7 +2259,7 @@ material, `E0727`–`E0729` not assembleable, `E0730`–`E0732` not retained / t
 free); the kernel proofs before any write (`E0734` collision in range, `E0735` the real geometry
 lets the feature out). `W0720`: keyed retention is conditional; `W0721`: indeterminate.
 
-**Rides (`E0750`–`E0766`, `W0750`, §9.4)** — `E0750` a bad `ride` / `tensioner` / `wheel` argument (eval /
+**Rides (`E0750`–`E0767`, `W0750`, §9.4)** — `E0750` a bad `ride` / `tensioner` / `wheel` argument (eval /
 typeck); at check: `E0751` a ride's members (track, links, idler) are not usable, `E0752`
 consecutive links not joined by exactly one retained joint, `E0753` a link's joint centres (pitch
 mismatch, coincident, along its `+Z`), `E0754` the track path / chain cannot be solved, `E0755` no
@@ -2262,7 +2267,7 @@ closure inside the tensioner travel at the build phase (with the best residual),
 outside its operating range at the build phase; from `datum simulate --motion` / `--motion`:
 `E0757` a joint outside its range at some phase of the circulation, `E0758` the loop cannot close
 somewhere in it, `E0759` a body collides at some phase; `W0750` a motion / clearance bound that
-could not be certified (exit 3); at check also `E0760` a connector between parts that move differently along the ride, `E0761` a second ride, `E0762` not enough slack for the closing snap; at `datum assembly` the chain's open assembly: `E0763` a snap onto the open chain blocked, `E0764` a link that cannot get into the track (laid in / dropped in / at the threading entry), `E0765` a threaded link colliding along the path, `E0766` a joint out of range while threaded.
+could not be certified (exit 3); at check also `E0760` a connector between parts that move differently along the ride, `E0761` a second ride, `E0762` not enough slack for the closing snap; at `datum assembly` the chain's open assembly: `E0763` a snap onto the open chain blocked, `E0764` a link that cannot get into the track (laid in / dropped in / at the threading entry), `E0765` a threaded link colliding along the path, `E0766` a joint out of range while threaded, `E0767` no room for the closing snap's stroke.
 
 **FEM load cases (`E08xx` / `W08xx`, §9.2)** — at check time: `E0800` a bad
 `fixture`/`force`/`load_case` argument, `E0801` no fixture, `E0802` no nonzero force, `E0803` an
