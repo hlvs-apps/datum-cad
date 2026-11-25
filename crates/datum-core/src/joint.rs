@@ -6768,6 +6768,30 @@ impl JointReport {
         self.apply(order, Some(scope));
     }
 
+    /// The part of this report about ONE deliverable (`datum assembly` per emitted
+    /// assembly): the rows proven in the deliverable `root` (`None`: every row), and —
+    /// when `with_unjoined` — the unjoined builder features (design-wide; shown once).
+    /// [`Self::scopes`] is kept whole, so the rows' scope indices stay valid.
+    pub fn for_deliverable(&self, root: Option<ShapeId>, with_unjoined: bool) -> JointReport {
+        let rows = self
+            .rows
+            .iter()
+            .filter(|r| {
+                root.is_none() || self.scopes.get(r.site.scope).map(|s| s.root) == Some(root)
+            })
+            .cloned()
+            .collect();
+        JointReport {
+            rows,
+            unjoined: if with_unjoined {
+                self.unjoined.clone()
+            } else {
+                Vec::new()
+            },
+            scopes: self.scopes.clone(),
+        }
+    }
+
     /// The deliverables (indices into [`Self::scopes`]) that hold at least one joint
     /// whose two parts are members — the ones an insertion order is solved for.
     pub fn jointed_scopes(&self) -> Vec<usize> {

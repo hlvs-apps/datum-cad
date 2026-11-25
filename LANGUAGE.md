@@ -1770,8 +1770,7 @@ parts — against that deliverable's own connector solve and geometry, exactly a
 emitted alone — at `check`, before every write, in `verify` and in `assembly`'s proof table.
 A joint whose two parts are emitted as two SEPARATE deliverables joins nothing (`E0723`). The
 located-frame checks (`E0364` / `E0365`) run in every deliverable too.
-(`datum assembly`'s positions, collisions and insertion order are those of the deliverable
-built last; its joint table covers every deliverable.)
+(`datum assembly` analyses each emitted assembly on its own — §14.)
 
 ```datum
 fn main() {
@@ -2436,7 +2435,9 @@ Subcommands (each accepts a `.datum` file or a module directory):
   and LAST a `timings` block — the only non-deterministic lines (wall clock; whether the result
   came from the cache). Exit `1` on a defective case / failed FEM obligation, `3` when something
   could not be measured, else `0`.
-- `datum assembly FILE [-o out.step]` — solve the assembly: instructions, no-loose-parts (DOF +
+- `datum assembly FILE [-o out.step]` — solve the EMITTED assembly (with several `emit`s: each
+  emitted assembly in turn, under an `== assembly <name> ==` header; never a shape that is
+  built but not emitted; `-o` with several is a usage error, exit `2`): instructions, no-loose-parts (DOF +
   the `nest` retention proof), collision, fastener access, insertion order. With `-o` it also writes
   ONE **assembled STEP** (`.step`/`.stp`, else `E0501`, exit 2): every member at its solved pose as a
   separate named, coloured solid (product names from the `assembly(a, b, …)` bindings, nested as

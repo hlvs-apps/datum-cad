@@ -2783,3 +2783,80 @@ fn configure_regenerates_over_a_stale_wrapper_in_the_module_folder() {
     assert!(!stderr.contains("note:"), "saved beside the part: no sibling note:\n{stderr}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// W7 bug 2: two located-bolt plates `plates()` (fully constrained, clear) and a LOOSE
+/// two-box `rig()`; `main_body` decides what is emitted and what is only built.
+fn emitted_vs_built(main_body: &str) -> std::path::PathBuf {
+    let src = format!(
+        "struct Hole {{ d: Length }}
+        fn plates() -> Part {{
+            let axis: Axis = datum_z();
+            let base = box(60.0mm, 30.0mm, 6.0mm);
+            let h1 = move(cylinder(3.0mm, 1.0mm, axis), 10.0mm, 15.0mm, 6.0mm);
+            let h2 = move(cylinder(3.0mm, 1.0mm, axis), 50.0mm, 15.0mm, 6.0mm);
+            provide(base.h1, Hole {{ d: 3.0mm }}, h1);
+            provide(base.h2, Hole {{ d: 3.0mm }}, h2);
+            let lid = box(60.0mm, 30.0mm, 2.0mm);
+            let k1 = move(cylinder(3.0mm, 1.0mm, axis), 10.0mm, 15.0mm, 0.0mm);
+            let k2 = move(cylinder(3.0mm, 1.0mm, axis), 50.0mm, 15.0mm, 0.0mm);
+            provide(lid.h1, Hole {{ d: 3.0mm }}, k1);
+            provide(lid.h2, Hole {{ d: 3.0mm }}, k2);
+            bolt(base.h1, lid.h1, cap_screw(M3, 10));
+            bolt(base.h2, lid.h2, cap_screw(M3, 10));
+            return assembly(base, lid);
+        }}
+        fn rig() -> Part {{
+            let rig_a = box(10mm, 10mm, 10mm);
+            let rig_b = box(10mm, 10mm, 10mm);
+            return assembly(rig_a, rig_b);
+        }}
+        fn main() {{ process fdm; {main_body} }}"
+    );
+    let path = unique_tmp("datum_cli_emitted_assembly", "datum");
+    std::fs::write(&path, src).expect("write source");
+    path
+}
+
+#[test]
+fn assembly_analyses_the_emitted_assembly_never_a_later_built_one() {
+    // W7 bug 2: `datum assembly` solved the design's LAST-BUILT shape (here the loose
+    // `rig`, built after the emit) — and `-o` wrote it under the emitted name.
+    let src = emitted_vs_built("let exit_end = plates(); emit exit_end; let r = rig();");
+    let src = src.to_str().unwrap();
+    let (code, stdout, stderr) = run_full(&["assembly", src]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    assert!(stdout.contains("`base`") && stdout.contains("`lid`"), "{stdout}");
+    assert!(!stdout.contains("rig_a") && !stderr.contains("LOOSE"), "{stdout}\n{stderr}");
+    assert!(!stdout.contains("== assembly"), "one deliverable, no section headers");
+    let out = unique_tmp("datum_cli_emitted_assembly", "step");
+    let (code, stdout, stderr) =
+        run_full(&["assembly", src, "-o", out.to_str().unwrap()]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    let step = std::fs::read_to_string(&out).expect("the assembled STEP");
+    assert!(step.contains("PRODUCT('exit_end'"), "the top product is the emit's name");
+    assert!(step.contains("PRODUCT('base'") && step.contains("PRODUCT('lid'"));
+    assert!(!step.contains("rig_a") && !step.contains("rig_b"));
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn assembly_analyses_every_emitted_assembly_and_refuses_one_o_for_several() {
+    let src = emitted_vs_built(
+        "let exit_end = plates(); emit exit_end; let r = rig(); emit r; emit box(1mm, 1mm, 1mm);",
+    );
+    let src = src.to_str().unwrap();
+    let (code, stdout, stderr) = run_full(&["assembly", src]);
+    // Both assemblies are analysed in emit order; the loose rig decides the exit code.
+    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    let a = stdout.find("== assembly `exit_end` ==").expect(&stdout);
+    let b = stdout.find("== assembly `r` ==").expect(&stdout);
+    assert!(a < b, "{stdout}");
+    assert!(!stdout.contains("== assembly `box` =="), "a single solid is no assembly");
+    assert!(stdout[a..b].contains("OK: assembly is fully constrained"), "{stdout}");
+    assert!(stderr.contains("LOOSE"), "{stderr}");
+    let out = unique_tmp("datum_cli_emitted_assemblies", "step");
+    let (code, _, stderr) = run_full(&["assembly", src, "-o", out.to_str().unwrap()]);
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stderr.contains("is ambiguous"), "{stderr}");
+    assert!(!out.exists());
+}
