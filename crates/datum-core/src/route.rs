@@ -2547,6 +2547,14 @@ impl MotionReport {
             )
             .max()
             .unwrap_or(Verdict::Pass);
+        // The tensioner must close the loop EVERYWHERE: a certified envelope that reaches
+        // past either end of the travel leaves the closure between samples undecided (a
+        // sample outside the travel would have been a closure error).
+        let v = if self.tension.slack_below < 0.0 || self.tension.slack_above < 0.0 {
+            v.max(Verdict::Indeterminate)
+        } else {
+            v
+        };
         if !self.complete && v == Verdict::Pass {
             Verdict::Indeterminate
         } else {
@@ -4048,6 +4056,16 @@ impl SweepCtx<'_, '_> {
                 if ub > slot.sample_bound + dres {
                     return true;
                 }
+            }
+        }
+        // Undecided against the travel's ends: the samples are inside, the bound is not.
+        if self.ride.family.has_travel() {
+            let (tlo, thi) = self.ride.family.travel;
+            let (ta, tb) = (a.pose.tension, b.pose.tension);
+            if (ib.tension.1 > thi && ta.max(tb) <= thi)
+                || (ib.tension.0 < tlo && ta.min(tb) >= tlo)
+            {
+                return true;
             }
         }
         let tres = self.spec.tension_resolution;
