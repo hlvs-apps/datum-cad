@@ -1,0 +1,28 @@
+// glue_shim.datum — a withdrawal must never pass THROUGH material between two samples.
+//
+// A 0.5 mm shim glued on a 1 mm sheet, under a roof held by a post (all one ground). The
+// shim is trapped: up hits the roof, down passes through the sheet. Both are thin-body
+// cases a 2 mm sample step can miss: the sheet band (1.5 mm of travel) is caught by the
+// near-seat resampling of a both-ways withdrawal; a THICK roof (`roof_h: 10mm` at
+// `roof_z: 6mm`, the tests' text replacement) holds the shim wholly INSIDE it at every
+// sample that reaches it — caught only because the kernel SEPARATION of a nested pair is 0.
+//
+//   datum assembly crates/datum-occt/tests/fixtures/glue_shim.datum
+
+struct Spot { w: Length }
+
+pub fn shim_stack(roof_z: Length = 2.0mm, roof_h: Length = 2.0mm) -> Part {
+    let sheet = box(40.0mm, 40.0mm, 1.0mm);
+    let post = box(5.0mm, 40.0mm, roof_z + roof_h);
+    let roof = move(box(40.0mm, 40.0mm, roof_h), 0.0mm, 0.0mm, roof_z);
+    let ground = fuse(sheet, post, roof);
+    provide(ground.spot, Spot { w: 20.0mm }, move(box(20.0mm, 20.0mm, 1.0mm), 10.0mm, 10.0mm, 1.0mm));
+    let shim = box(20.0mm, 20.0mm, 0.5mm);
+    provide(shim.bottom, Spot { w: 20.0mm }, box(20.0mm, 20.0mm, 1.0mm));
+    glue(ground.spot, shim.bottom);
+    return assembly(ground, shim);
+}
+
+fn main() {
+    emit shim_stack();
+}

@@ -1,0 +1,38 @@
+// glue_frame.datum — the insertion order must not depend on a connector's OPERAND order.
+//
+// A base (ground), two posts glued on it and a beam glued across the posts' tops. The
+// frames coincide whichever interface `glue` names first, so the geometry is the same in
+// every operand order; so must the insertion verdict be (the beam lifts off, then the
+// posts). The tests swap the operands of the beam's / the posts' glue lines by text
+// replacement (`datum-occt/tests/assembly_located.rs`, `datum-cli/tests/cli_insertion_search.rs`).
+//
+//   datum assembly crates/datum-occt/tests/fixtures/glue_frame.datum
+
+struct Spot { w: Length }
+
+fn post() -> Solid {
+    let p = box(10.0mm, 10.0mm, 30.0mm);
+    provide(p.bottom, Spot { w: 10.0mm }, box(10.0mm, 10.0mm, 1.0mm));
+    provide(p.top, Spot { w: 10.0mm }, move(box(10.0mm, 10.0mm, 1.0mm), 0.0mm, 0.0mm, 30.0mm));
+    return p;
+}
+
+pub fn frame() -> Part {
+    let base = box(100.0mm, 40.0mm, 5.0mm);
+    provide(base.p1, Spot { w: 10.0mm }, move(box(10.0mm, 10.0mm, 1.0mm), 10.0mm, 15.0mm, 5.0mm));
+    provide(base.p2, Spot { w: 10.0mm }, move(box(10.0mm, 10.0mm, 1.0mm), 80.0mm, 15.0mm, 5.0mm));
+    let left = post();
+    let right = post();
+    let beam = box(80.0mm, 10.0mm, 5.0mm);
+    provide(beam.l, Spot { w: 10.0mm }, box(10.0mm, 10.0mm, 1.0mm));
+    provide(beam.r, Spot { w: 10.0mm }, move(box(10.0mm, 10.0mm, 1.0mm), 70.0mm, 0.0mm, 0.0mm));
+    glue(base.p1, left.bottom);
+    glue(base.p2, right.bottom);
+    glue(left.top, beam.l);
+    glue(right.top, beam.r);
+    return assembly(base, left, right, beam);
+}
+
+fn main() {
+    emit frame();
+}

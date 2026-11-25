@@ -1559,9 +1559,13 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   cannot be placed in the export is `E0507`. A standard nut is listed by `datum bom`.
 - **`glue`** has no glue-line gap argument (arity 2): an intentional standoff is expressed exactly by
   the locator position.
-- **Insertion order** — each located part inserts along its mate axis (not `+Z`); the search is a
-  disassembly greedy, so "seat the nested parts, then close the cover" is found whatever order the
-  members were written in. A located bolt's tool-access check uses its mate axis. `robot-plan` does
+- **Insertion order** — each located part inserts along a mate axis (not `+Z`). A part held only by
+  `glue` / `nest` / `bolt` / `panel_mount` (or a located face-mate / coaxial seat) may go in along
+  EITHER direction of ANY of its connectors' mate axes — whichever is clear of the parts already
+  there — so neither the order of a connector's arguments (`glue(a, b)` = `glue(b, a)`) nor which
+  connector is written first changes the verdict; a retained joint's partner moves the joint's way.
+  The search is a disassembly greedy, so "seat the nested parts, then close the cover" is found
+  whatever order the members were written in. A located bolt's tool-access check uses its mate axis. `robot-plan` does
   not yet plan located connectors (`E0367`).
 
 ```datum

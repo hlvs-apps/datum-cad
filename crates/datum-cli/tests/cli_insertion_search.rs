@@ -3,9 +3,13 @@
 //! exits with the same code under the pruned search (the default) and the exhaustive
 //! reference (`DATUM_INSERTION_EXHAUSTIVE=1`) — on every example, every W5 joint golden,
 //! the retained-joint probes (snap, keyed, altered E0736 / E0739, blocked E0737, a 4-link
-//! snap chain), and the glued link chain / stair fixtures at N = 4, 8, 16. The one documented
+//! snap chain), the glued link chain / stair fixtures at N = 4, 8, 16, and the glue frame /
+//! corner / shim fixtures in every operand and declaration order. The one documented
 //! difference (an unmeasurable sample on provably separated geometry is a proven clear
 //! one) does not arise on any of them, so the reports must be identical.
+//!
+//! The verdict and the order are the same whatever the operand order of a `glue` or which
+//! glue line comes first (a part leaves along any of its connectors' mate axes, both ways).
 //!
 //! And it SCALES: a 64-link chain and a 64-link stair assemble within a generous bound
 //! (the exhaustive search was O(N³·S) kernel booleans — ~7 minutes at N = 32 — so a
@@ -234,6 +238,74 @@ fn joint_fixtures(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// A committed `datum-occt` test fixture, `(from, to)`-replaced (each must occur), written
+/// to `dir/<name>.datum`.
+fn fixture_variant(dir: &Path, fixture: &str, name: &str, pairs: &[(&str, &str)]) -> PathBuf {
+    let mut src = std::fs::read_to_string(
+        workspace()
+            .join("crates/datum-occt/tests/fixtures")
+            .join(fixture),
+    )
+    .expect("read the fixture");
+    for (from, to) in pairs {
+        assert!(src.contains(from), "{fixture} no longer contains `{from}`");
+        src = src.replace(from, to);
+    }
+    let path = dir.join(format!("{name}.datum"));
+    std::fs::write(&path, src).expect("write the fixture");
+    path
+}
+
+const BEAM_SWAP: [(&str, &str); 2] = [
+    ("glue(left.top, beam.l);", "glue(beam.l, left.top);"),
+    ("glue(right.top, beam.r);", "glue(beam.r, right.top);"),
+];
+const POST_SWAP: [(&str, &str); 2] = [
+    ("glue(base.p1, left.bottom);", "glue(left.bottom, base.p1);"),
+    (
+        "glue(base.p2, right.bottom);",
+        "glue(right.bottom, base.p2);",
+    ),
+];
+const WALL_FIRST: (&str, &str) = (
+    "    glue(ground.floor_spot, bracket.bottom);\n    glue(ground.wall_spot, bracket.side);\n",
+    "    glue(ground.wall_spot, bracket.side);\n    glue(ground.floor_spot, bracket.bottom);\n",
+);
+
+/// The glue frame in every operand order (`frame_*`) and the glue corner in both
+/// declaration orders (`corner_*`).
+fn glue_order_fixtures(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let all: Vec<(&str, &str)> = BEAM_SWAP.iter().chain(POST_SWAP.iter()).copied().collect();
+    let frames = vec![
+        fixture_variant(dir, "glue_frame.datum", "frame_fwd", &[]),
+        fixture_variant(dir, "glue_frame.datum", "frame_beam_swapped", &BEAM_SWAP),
+        fixture_variant(dir, "glue_frame.datum", "frame_posts_swapped", &POST_SWAP),
+        fixture_variant(dir, "glue_frame.datum", "frame_all_swapped", &all),
+    ];
+    let corners = vec![
+        fixture_variant(dir, "glue_corner.datum", "corner_floor_first", &[]),
+        fixture_variant(dir, "glue_corner.datum", "corner_wall_first", &[WALL_FIRST]),
+    ];
+    (frames, corners)
+}
+
+/// The glue shim under a thin and a thick roof (trapped either way — the thick one is
+/// where a nested pose must not be taken for a clear one).
+fn shim_fixtures(dir: &Path) -> Vec<PathBuf> {
+    vec![
+        fixture_variant(dir, "glue_shim.datum", "shim_thin_roof", &[]),
+        fixture_variant(
+            dir,
+            "glue_shim.datum",
+            "shim_thick_roof",
+            &[(
+                "roof_z: Length = 2.0mm, roof_h: Length = 2.0mm",
+                "roof_z: Length = 6.0mm, roof_h: Length = 10.0mm",
+            )],
+        ),
+    ]
+}
+
 /// One `datum assembly` run: (exit code, stdout, stderr, wall time).
 fn assemble(path: &Path, exhaustive: bool) -> (Option<i32>, String, String, Duration) {
     let mut c = Command::new(env!("CARGO_BIN_EXE_datum"));
@@ -324,6 +396,10 @@ fn the_pruned_search_reports_exactly_what_the_exhaustive_search_reports() {
         cases.push(link_fixture(&dir, n, true));
     }
     cases.extend(joint_fixtures(&dir));
+    let (frames, corners) = glue_order_fixtures(&dir);
+    cases.extend(frames);
+    cases.extend(corners);
+    cases.extend(shim_fixtures(&dir));
     let failures = compare_all(&cases);
     let _ = std::fs::remove_dir_all(&dir);
     assert!(
@@ -331,6 +407,61 @@ fn the_pruned_search_reports_exactly_what_the_exhaustive_search_reports() {
         "the pruned search diverged from the exhaustive reference:\n{}",
         failures.join("\n")
     );
+}
+
+/// The verdict lines (`ORDERED:` / `NO-ORDER:` / `INDETERMINATE:` and `insertion order:`)
+/// of one `datum assembly` run, with its exit code.
+fn verdict(path: &Path) -> (Option<i32>, Vec<String>) {
+    let (code, out, _, _) = assemble(path, false);
+    let lines = out
+        .lines()
+        .filter(|l| {
+            [
+                "ORDERED: ",
+                "NO-ORDER: ",
+                "INDETERMINATE: ",
+                "insertion order: ",
+            ]
+            .iter()
+            .any(|p| l.starts_with(p))
+        })
+        .map(str::to_string)
+        .collect();
+    (code, lines)
+}
+
+#[test]
+fn the_verdict_does_not_depend_on_glue_operand_or_declaration_order() {
+    let dir = scratch();
+    let (frames, corners) = glue_order_fixtures(&dir);
+    for (group, want_order) in [
+        (
+            frames,
+            "insertion order: part #0 (ground) -> part #2 -> part #1 -> part #3",
+        ),
+        (corners, "insertion order: part #0 (ground) -> part #1"),
+    ] {
+        for path in &group {
+            let (code, lines) = verdict(path);
+            assert_eq!(code, Some(0), "{}: {lines:?}", path.display());
+            assert!(
+                lines.iter().any(|l| l.starts_with("ORDERED: "))
+                    && lines.iter().any(|l| l == want_order),
+                "{}: {lines:?}",
+                path.display()
+            );
+        }
+    }
+    for path in shim_fixtures(&dir) {
+        let (code, lines) = verdict(&path);
+        assert_eq!(code, Some(1), "{}: {lines:?}", path.display());
+        assert!(
+            lines.iter().any(|l| l.starts_with("NO-ORDER: ")),
+            "{}: the trapped shim was ordered: {lines:?}",
+            path.display()
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
