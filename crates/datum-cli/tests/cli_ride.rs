@@ -786,18 +786,7 @@ fn per_part_export_of_a_ride_builds_each_part_alone_in_print_orientation() {
     // the ball links' lightening holes, cut by one union tool) was solved as an assembly
     // of its own — a one-member graph the ride checks rejected (E0751) — so no ride design
     // could be exported.
-    let src = source()
-        .replace(
-            "    let bar = move(box(pitch + 12mm, 8mm, 4mm), -6mm, -4mm, j.mover_top);
-    return (fuse(fuse(bar, rear), front), rear, front);",
-            "    let holes = union(move(cylinder(3mm, 10mm, datum_z()), pitch / 2 - 4mm, 0mm, j.mover_top - 1mm),
-                      move(cylinder(3mm, 10mm, datum_z()), pitch / 2 + 4mm, 0mm, j.mover_top - 1mm));
-    let bar = cut(move(box(pitch + 12mm, 8mm, 4mm), -6mm, -4mm, j.mover_top), holes);
-    let body = fuse(fuse(bar, rear), front);
-    body.print_up = (0, 0, -1);
-    return (body, rear, front);",
-        );
-    assert!(src.contains("let holes = union("), "the stand-in's ball link changed");
+    let src = union_link_stand_in();
     let path = write("export_union_link", &src);
     let out = tmp("export_union_link_parts");
     let (code, stdout, stderr) = run(&["export", &path, "-o", out.to_str().unwrap()]);
@@ -814,3 +803,60 @@ fn per_part_export_of_a_ride_builds_each_part_alone_in_print_orientation() {
         .expect("the b1 line");
     assert!(b1.contains("STL in print orientation, part (0, 0, -1) up"), "{b1}");
 }
+
+/// The stand-in chain with its ball links' two lightening holes cut by ONE `union` tool (a
+/// union INSIDE a part, like the conveyor's filleted ball link) and printed upside down.
+fn union_link_stand_in() -> String {
+    let src = source().replace(
+        "    let bar = move(box(pitch + 12mm, 8mm, 4mm), -6mm, -4mm, j.mover_top);
+    return (fuse(fuse(bar, rear), front), rear, front);",
+        "    let holes = union(move(cylinder(3mm, 10mm, datum_z()), pitch / 2 - 4mm, 0mm, j.mover_top - 1mm),
+                      move(cylinder(3mm, 10mm, datum_z()), pitch / 2 + 4mm, 0mm, j.mover_top - 1mm));
+    let bar = cut(move(box(pitch + 12mm, 8mm, 4mm), -6mm, -4mm, j.mover_top), holes);
+    let body = fuse(fuse(bar, rear), front);
+    body.print_up = (0, 0, -1);
+    return (body, rear, front);",
+    );
+    assert!(src.contains("let holes = union("), "the stand-in's ball link changed");
+    src
+}
+
+#[test]
+fn a_load_case_on_a_ride_link_builds_the_link_alone() {
+    // B21: FEM analyses a part in its own frame, lowered on its own — a ride link with a
+    // union inside it could not be built ("link 0 of this ride is not its own member…",
+    // W0804, never measured). The case now measures.
+    let src = union_link_stand_in().replace(
+        "    let chain = assembly(",
+        "    let pull = joint_tension(b1, b1r, b1f, 20N);
+    obligation(safety_factor(b1, pull) >= 1, fdm);
+    let chain = assembly(",
+    );
+    assert!(src.contains("joint_tension(b1"));
+    let path = write("fem_union_link", &src);
+    let out = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args(["simulate", &path])
+        .env("NO_COLOR", "1")
+        .env("DATUM_FEM_CACHE", "off")
+        .output()
+        .expect("run datum");
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(!stdout.contains("W0804") && !stderr.contains("W0804"), "{stdout}\n{stderr}");
+    assert!(!stdout.contains("could not be built"), "{stdout}");
+    // The link was built, meshed and solved: a measured verdict (this bare stand-in link
+    // has a sharp ball-to-bar corner, so its stress may not converge — W0802 names the
+    // measured stresses at two mesh sizes; either is a real analysis of the part).
+    let line = stdout
+        .lines()
+        .find(|l| l.contains("safety_factor(b1, pull) >= 1"))
+        .unwrap_or_else(|| panic!("no verdict line\n{stdout}\n{stderr}"));
+    assert!(
+        line.starts_with("PASS") || line.contains("NOT CONVERGED"),
+        "gmsh + ccx are required (D10: FEM tests fail, never skip)\n{line}\n{stderr}"
+    );
+    assert!(line.contains(" at h = ") || line.starts_with("PASS"), "{line}");
+}
+
