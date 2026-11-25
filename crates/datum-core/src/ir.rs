@@ -1885,10 +1885,44 @@ pub struct RideSpec {
     /// The WHEELS the chain turns (sprockets, idler rollers): each rotates about its axis
     /// with the chain passing it (`wheel(part, center, axis, pitch_radius)`).
     pub wheels: Vec<RideWheel>,
+    /// How the open chain gets INTO the track before its closing snap
+    /// ([`crate::ride_assembly`]): laid in from above (the default), dropped in along a
+    /// declared direction, or threaded along the path from an entry.
+    pub assembly: RideAssembly,
     /// The track-side interface (index into [`Design::interfaces`]).
     pub track_interface: usize,
     /// The `ride(...)` call.
     pub span: Span,
+}
+
+/// How a ride's open chain gets into its track (W6b, [`crate::ride_assembly`]). Before
+/// that the chain is snapped together open one joint at a time; after it, one closing
+/// snap at the tensioner's slack end.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RideAssembly {
+    /// The default: every link lowered into the track along its own `up` (a track open
+    /// on its upper side).
+    LayIn,
+    /// `drop_in(direction)`: every link lowered along ONE declared direction (track frame;
+    /// unit-less, normalized here) — a track open on that side.
+    DropIn {
+        /// The direction the links move IN along (track frame, unit).
+        direction: [f64; 3],
+        /// The `drop_in(...)` call.
+        span: Span,
+    },
+    /// `thread_from(entry [, direction])`: an ENCLOSED channel — each link is put in at
+    /// the entry station (arc length along the path, like the phase) along `direction`
+    /// (track frame; `None` = the link's own `up`) and the open chain is pulled along the
+    /// path, head first, until the head is back at the entry.
+    Thread {
+        /// The entry station (mm of arc length from the path's first point).
+        entry: f64,
+        /// The direction a link enters along at the entry (track frame, unit), if declared.
+        direction: Option<[f64; 3]>,
+        /// The `thread_from(...)` call.
+        span: Span,
+    },
 }
 
 /// A ride's TENSIONER (`tensioner(points, direction, lo, hi [, idler])`, W6b): the

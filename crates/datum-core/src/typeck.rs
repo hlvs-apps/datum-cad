@@ -1548,6 +1548,10 @@ impl Checker {
         if name == "wheel" {
             return self.check_wheel(args, span, scope);
         }
+        // `drop_in(direction) -> RideAssembly`, `thread_from(entry [, direction])`.
+        if name == "drop_in" || name == "thread_from" {
+            return self.check_ride_assembly(&name, args, span, scope);
+        }
 
         // `shell(solid, open_faces, thickness) -> Solid` (Pillar 2 Phase 1). Its
         // second parameter is OVERLOADED — a single `FaceSet` (`b.face_top`) OR a
@@ -2236,14 +2240,15 @@ impl Checker {
                 }
             }
             "ride" => {
-                // `ride(track, path, links, phase [, tensioner] [, wheels])` (W6b): the
-                // semantic checks (a CLOSED point path, ≥ 3 distinct links, …) are eval's
-                // E0750. The 5th argument is the tensioner or the wheel list.
-                if !(4..=6).contains(&arg_types.len()) {
+                // `ride(track, path, links, phase [, tensioner] [, wheels] [, assembly])`
+                // (W6b): the semantic checks (a CLOSED point path, ≥ 3 distinct links, …)
+                // are eval's E0750. The optional arguments come in that order, each at
+                // most once.
+                if !(4..=7).contains(&arg_types.len()) {
                     self.error_code(
                         format!(
-                            "`ride` takes 4 to 6 arguments (track, path, links, phase[, \
-                             tensioner][, wheels]), found {}",
+                            "`ride` takes 4 to 7 arguments (track, path, links, phase[, \
+                             tensioner][, wheels][, assembly]), found {}",
                             arg_types.len()
                         ),
                         span,
@@ -2251,29 +2256,34 @@ impl Checker {
                     );
                 }
                 let wheels = Type::List(Box::new(Type::Wheel));
-                let fifth_is_wheels = arg_types.get(4).is_some_and(|(t, _)| *t == wheels);
+                let mut rank = 0;
                 for (i, (t, s)) in arg_types.iter().enumerate().skip(4) {
-                    let ok = if i == 4 {
-                        fifth_is_wheels || t.assignable_to(&Type::Tensioner)
+                    if matches!(t, Type::Error) {
+                        continue;
+                    }
+                    let r = if t.assignable_to(&Type::Tensioner) {
+                        1
+                    } else if *t == wheels {
+                        2
+                    } else if t.assignable_to(&Type::RideAssembly) {
+                        3
                     } else {
-                        !fifth_is_wheels && t.assignable_to(&wheels)
+                        0
                     };
-                    if !ok {
+                    if r == 0 || r <= rank {
                         self.error_code(
                             format!(
                                 "argument {} of `ride` expects {}, found `{}`",
                                 i + 1,
-                                if i == 4 {
-                                    "the `Tensioner` or the wheels `[Wheel]`"
-                                } else {
-                                    "the wheels `[Wheel]` (after the tensioner)"
-                                },
+                                "the `Tensioner`, the wheels `[Wheel]` or the `RideAssembly` \
+                                 (in that order, each at most once)",
                                 t.display()
                             ),
                             *s,
                             "E0750",
                         );
                     }
+                    rank = rank.max(r);
                 }
                 let expected: [(Type, &str); 4] = [
                     (Type::Solid, "the track solid (the path's frame)"),
@@ -2811,6 +2821,77 @@ impl Checker {
         }
         Type::Wheel
     }
+
+    /// `drop_in(direction: (n, n, n)) -> RideAssembly`, `thread_from(entry: Length [,
+    /// direction: (n, n, n)]) -> RideAssembly` (W6b). Shape errors are `E0750`.
+    fn check_ride_assembly(
+        &mut self,
+        name: &str,
+        args: &[Arg],
+        span: Span,
+        scope: &mut Scope,
+    ) -> Type {
+        let arg_types: Vec<(Type, Span)> = args
+            .iter()
+            .map(|a| (self.infer_expr(&a.value, scope), a.value.span()))
+            .collect();
+        if let Some(n) = args.iter().find_map(|a| a.name.as_ref()) {
+            self.error(format!("`{name}` does not take named arguments"), n.span);
+        }
+        let thread = name == "thread_from";
+        let arity_ok = if thread {
+            (1..=2).contains(&arg_types.len())
+        } else {
+            arg_types.len() == 1
+        };
+        if !arity_ok {
+            self.error_code(
+                if thread {
+                    format!(
+                        "`thread_from` takes 1 or 2 arguments (entry[, direction]), found {}",
+                        arg_types.len()
+                    )
+                } else {
+                    format!(
+                        "`drop_in` takes 1 argument (direction), found {}",
+                        arg_types.len()
+                    )
+                },
+                span,
+                "E0750",
+            );
+            return Type::RideAssembly;
+        }
+        let unitless = |t: &Type| {
+            matches!(t, Type::Error) || matches!(t, Type::Scalar(d) if d.is_scalar_like())
+        };
+        for (i, (t, s)) in arg_types.iter().enumerate() {
+            let (ok, want) = if thread && i == 0 {
+                (
+                    t.assignable_to(&Type::length()),
+                    "the entry station `Length` (an arc length along the path)",
+                )
+            } else {
+                (
+                    matches!(t, Type::Error)
+                        || matches!(t, Type::Tuple(xs) if xs.len() == 3 && xs.iter().all(unitless)),
+                    "the direction `(x, y, z)` (bare numbers)",
+                )
+            };
+            if !ok {
+                self.error_code(
+                    format!(
+                        "argument {} of `{name}` ({want}) has the wrong type: found `{}`",
+                        i + 1,
+                        t.display()
+                    ),
+                    *s,
+                    "E0750",
+                );
+            }
+        }
+        Type::RideAssembly
+    }
 }
 
 /// Whether `name` is one of the FEM load-case builtins handled by
@@ -2909,7 +2990,14 @@ fn shadows_builtin(name: &str) -> bool {
     builtin(name).is_some()
         || matches!(
             name,
-            "len" | "concat" | "shell" | "fillet_profile" | "tensioner" | "wheel"
+            "len"
+                | "concat"
+                | "shell"
+                | "fillet_profile"
+                | "tensioner"
+                | "wheel"
+                | "drop_in"
+                | "thread_from"
         )
         || is_fem_builtin(name)
         || is_reserved_callee(name)

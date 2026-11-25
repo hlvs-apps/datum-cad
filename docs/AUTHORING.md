@@ -1062,6 +1062,13 @@ Choose the joint range from the track: the twist on a bend of radius `R` is abou
 If `E0755` says the chain is too long / short, change the track length or the link count, or
 widen the tensioner travel.
 
+`datum assembly` assembles the chain OPEN and lays it in from above. A channel the links cannot
+be lowered into (a roof, lips over the links — `E0764`) is THREADED instead: add
+`thread_from(entry)` as the last `ride` argument, with `entry` an arc length along the path
+where the channel is open (each link goes in there) — the open chain is then pulled along the
+path and certified clear of the structure (`E0765`) with every joint in range (`E0766`). A
+track open on one side takes `drop_in((x, y, z))` (the direction the links move in).
+
 ## 7. The `..` spread
 
 `..list` is valid **only as a call argument**, and only into a **variadic** builtin

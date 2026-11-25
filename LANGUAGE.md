@@ -1754,8 +1754,17 @@ are never placed one by one, and never by a coordinate.
   build-phase angle (teeth between the links there) with its own seat connector; a wheel that is
   the tensioner's idler also slides with it. A pitch circle the path does not meet is `E0751`
   (`R` must be the radius the path wraps the wheel at); bad arguments are `E0750`. The wheels go
-  last: `ride(track, path, links, phase, tensioner, [wheel(…)])` or, without a tensioner,
-  `ride(track, path, links, phase, [wheel(…)])`.
+  after the tensioner: `ride(track, path, links, phase, tensioner, [wheel(…)])` or, without a
+  tensioner, `ride(track, path, links, phase, [wheel(…)])`.
+- **The assembly** (last, optional) — how the open chain gets INTO the track (below): by
+  default every link is laid in from above (along its `up`); `drop_in(direction)` lowers every
+  link along ONE direction (three bare numbers, the track's frame: the way the links move IN)
+  for a track open on that side; `thread_from(entry [, direction])` THREADS it through an
+  enclosed channel from the ENTRY station (an arc length along the path, like the phase), each
+  link put in there along `direction` (default: its own `up`, from above). The optional
+  arguments come in this order, each at most once:
+  `ride(track, path, links, phase[, tensioner][, [wheels]][, assembly])`; a wrong one is
+  `E0750`.
 
 **How the links are placed (derived, never stated).** Each link's LINK FRAME comes from its own
 two joints: origin = its rear joint centre, `+X` toward its front joint centre, `+Z` = the
@@ -1826,9 +1835,30 @@ slack end of its travel — and `datum assembly` (and every write) proves exactl
    the joint's axis and passes the receiver's certified interference region only, clear of the
    links already on the chain (blocked = `E0763`). Each snap's force is that joint's own (its
    proof: `≤ max_insert`) — no double press.
-2. **Laid in** — every link (with the parts it carries), at its final pose, lowered along its
-   own `up` into the track, clear of the structure (the track, idler, wheels, everything else;
-   blocked = `E0764`).
+2. **Into the track**, by the ride's assembly argument:
+   - *laid in* (the default) — every link (with the parts it carries), at its final pose,
+     lowered along its own `up` into the track, clear of the structure (the track, idler,
+     wheels, everything else; blocked = `E0764`, which points at `thread_from` for an enclosed
+     channel);
+   - *dropped in* (`drop_in(direction)`) — the same along one declared direction (`E0764`);
+   - *threaded* (`thread_from(entry [, direction])`, an ENCLOSED channel) — the tensioner held
+     at its slack end, the open chain is fed in at the entry head first (the head is the last
+     link's free front end) and PULLED ALONG THE PATH until the head is back at the entry. The
+     links on the path sit exactly as the chord walk puts them (the closed ride's walk, nothing
+     closing it). Checked: each link put in at the entry (its rear joint at the entry station,
+     along `direction` / its `up`) clear of the structure (`E0764`); every link, from when it is
+     in the track, certified clear of the structure all the way (the motion check's certified
+     clearance over the open chain's motion: kernel distances at samples, proven motion bounds
+     between them — `E0765`; the wheels turn meshed with the chain in the track, the idler sits
+     at the held travel); every joint between two links within its operating range all the way
+     (certified — `E0766`). Only the HEAD-MOST link of each kind is swept (it goes farthest; the
+     links of a kind are congruent) unless a wheel is not symmetric under one tooth (checked
+     with the kernel), then every link is. Link-against-link clearance is the circulation's
+     (`datum simulate --motion`): on the path the threaded links sit as they do there.
+     ```datum
+     // an enclosed channel (a roof over the top run), threaded from the bottom run
+     ride(track, path, links, 0mm, slide, thread_from(200mm));
+     ```
 3. **Closing snap** — at the tensioner's SLACK end (the end of its travel where the loop is
    shortest) the chain is longer than the loop by the SLACK; closing the last joint lifts its
    mover out by the joint's insertion stroke (lip top + ball radius): the slack must give at
@@ -1848,6 +1878,9 @@ lifting out of its channel) is not proven — check it with the clearance (a cha
 geometry. Insertion: a closed chain's closing link snaps through two joints at once; the
 insertion search passes every coaxial snap joint's certified region (a keyed closed chain has no
 single straight insertion) — a ride's chain is instead assembled open (above). Rides of OPEN chains are not supported (`E0750`).
+Threading pulls the chain in one piece (the tensioner held); the links OUTSIDE the track (the
+tail not yet fed in) are not modelled — the entry check is where they go in. The threaded
+links are checked against the structure, not against each other.
 
 ---
 
@@ -2136,7 +2169,7 @@ material, `E0727`–`E0729` not assembleable, `E0730`–`E0732` not retained / t
 free); the kernel proofs before any write (`E0734` collision in range, `E0735` the real geometry
 lets the feature out). `W0720`: keyed retention is conditional; `W0721`: indeterminate.
 
-**Rides (`E0750`–`E0761`, `W0750`, §9.4)** — `E0750` a bad `ride` / `tensioner` / `wheel` argument (eval /
+**Rides (`E0750`–`E0766`, `W0750`, §9.4)** — `E0750` a bad `ride` / `tensioner` / `wheel` argument (eval /
 typeck); at check: `E0751` a ride's members (track, links, idler) are not usable, `E0752`
 consecutive links not joined by exactly one retained joint, `E0753` a link's joint centres (pitch
 mismatch, coincident, along its `+Z`), `E0754` the track path / chain cannot be solved, `E0755` no
@@ -2144,7 +2177,7 @@ closure inside the tensioner travel at the build phase (with the best residual),
 outside its operating range at the build phase; from `datum simulate --motion` / `--motion`:
 `E0757` a joint outside its range at some phase of the circulation, `E0758` the loop cannot close
 somewhere in it, `E0759` a body collides at some phase; `W0750` a motion / clearance bound that
-could not be certified (exit 3); at check also `E0760` a connector between parts that move differently along the ride, `E0761` a second ride.
+could not be certified (exit 3); at check also `E0760` a connector between parts that move differently along the ride, `E0761` a second ride, `E0762` not enough slack for the closing snap; at `datum assembly` the chain's open assembly: `E0763` a snap onto the open chain blocked, `E0764` a link that cannot get into the track (laid in / dropped in / at the threading entry), `E0765` a threaded link colliding along the path, `E0766` a joint out of range while threaded.
 
 **FEM load cases (`E08xx` / `W08xx`, §9.2)** — at check time: `E0800` a bad
 `fixture`/`force`/`load_case` argument, `E0801` no fixture, `E0802` no nonzero force, `E0803` an

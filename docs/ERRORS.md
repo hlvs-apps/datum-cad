@@ -1296,6 +1296,9 @@ moments report them:
   its operating range there.
 - **`datum simulate --motion`** (and `build` / `verify` with `--motion`): `E0757`–`E0759` over the
   whole circulation, `W0750` (exit 3) when a bound could not be certified.
+- **`datum assembly`** (and every write): the chain's open assembly — `E0763` a snap onto the
+  open chain blocked, `E0764` a link that cannot get into the track, `E0765` / `E0766` a threaded
+  chain colliding / over-bending along the path.
 
 #### E0750 — bad `ride` / `tensioner` argument (typeck / eval)
 Wrong arity or type, a path that is not a `closed_point_path` (`` a ride's chain is a closed loop,
@@ -1417,23 +1420,47 @@ interference region.
 **Fix:** give the links room around their joints (the neighbour's bar over the socket), or a
 different joint orientation.
 
-#### E0764 — a link cannot be laid into the track (`datum assembly`, before writes)
-A link (with the parts it carries) lowered along its own `up` into its final place collides
-with the structure (a channel lip, a post, a wheel) on the way in.
-**Fix:** open the channel from above (or along the links' up), or move the obstacle.
+#### E0764 — a link cannot be laid / dropped / put into the track (`datum assembly`, before writes)
+By the ride's assembly argument: a link (with the parts it carries) lowered along its own `up`
+into its final place (the default), or along the declared `drop_in(direction)`, collides with
+the structure (a channel lip, a roof, a post, a wheel) on the way in — the default's message
+points at `thread_from(entry)` for an enclosed channel; or, THREADED (`thread_from(entry [,
+direction])`), the head-most link of a kind put in at the entry station (its rear joint there,
+along the declared direction or its `up`) collides: the channel is not open at the entry.
+**Fix:** open the channel from above / that side, thread an enclosed channel
+(`thread_from(entry)`), or put the entry where the channel is open.
+
+#### E0765 — a threaded link collides along the path (`datum assembly`, before writes)
+`thread_from(entry)`: the open chain is pulled along the path from the entry, head first, until
+the head is back at the entry, the tensioner held at its slack end; a link (the head-most of its
+kind — or every link when a wheel is not symmetric under one tooth) or a part it carries comes
+into contact with the structure (the track, a roof, the idler, a wheel turning with the chain)
+somewhere on the way — certified between samples like the motion check's clearance. Message:
+`` threaded along the path from the entry (s = 200 mm, tensioner at -6 mm), link 7's b7 runs
+into cover (joint 0 at phase 59.921 mm) … ``.
+**Fix:** give the links room in the channel (lower the links, raise the roof), or thread from
+another entry.
+
+#### E0766 — a joint out of its range while threaded (`datum assembly`, before writes)
+The open chain on the path with the tensioner at its slack end bends a joint (every joint but
+the chain's two free ends) past its operating range somewhere along the threading (certified,
+like `E0757`).
+**Fix:** a wider joint range, a shorter pitch, or an easier bend (a larger radius near the
+tensioner).
 
 #### E0761 — more than one ride (check)
 The motion check moves one chain at a time: a second `ride(...)` would see the first chain's
 links as fixed structure (and vice versa), so a design has at most one ride for now.
 **Fix:** one `ride(...)` per design (several chains on one structure are not supported yet).
 
-#### W0750 — a motion bound could not be certified (`simulate --motion`; INDETERMINATE)
+#### W0750 — a motion bound could not be certified (`simulate --motion` / a chain's assembly; INDETERMINATE)
 Every sample is inside its limits but the certified bound between samples is not (refinement
 capped), the tensioner's certified closing-travel envelope reaches past an end of its travel
 between samples (the loop might not close there — the verdict is INDETERMINATE, exit 3; a sample
 past it would have been `E0758`), or a
 clearance could not be measured / certified (no kernel, a pair closer than the motion bounds
-resolve). Exit 3.
+resolve); or, at `datum assembly`, a step of a ride chain's assembly (a snap path, a lay-in /
+entry, a threaded clearance or joint range) could not be shown. Exit 3.
 **Fix:** usually more margin (a wider range, more clearance, more travel); with no kernel, run in
 an OCCT build.
 

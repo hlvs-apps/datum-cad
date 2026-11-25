@@ -5555,6 +5555,7 @@ design: Design {
                 },
             ),
             wheels: [],
+            assembly: LayIn,
             track_interface: 16,
             span: 3657..3720,
         },

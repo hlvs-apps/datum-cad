@@ -397,3 +397,44 @@ fn too_little_slack_for_the_closing_snap_is_e0762() {
         "{m}"
     );
 }
+
+/// The ride's assembly argument (last, optional): `thread_from(entry [, direction])` /
+/// `drop_in(direction)` reach the IR; the default is the lay-in; bad ones are E0750.
+#[test]
+fn the_ride_assembly_argument_reaches_the_ir_and_bad_ones_are_e0750() {
+    use datum_core::ir::RideAssembly;
+    let assembly = |src: &str| {
+        let r = compile(src);
+        assert!(r.accepted(), "{}", messages(src));
+        r.design.unwrap().rides[0].assembly.clone()
+    };
+    assert_eq!(assembly(STAND_IN), RideAssembly::LayIn);
+    let with = |arg: &str| STAND_IN.replace("0mm, slide);", &format!("0mm, slide, {arg});"));
+    match assembly(&with("thread_from(200mm)")) {
+        RideAssembly::Thread {
+            entry, direction, ..
+        } => assert_eq!((entry, direction), (200.0, None)),
+        other => panic!("{other:?}"),
+    }
+    match assembly(&with("thread_from(20mm, (0, 0, -2))")) {
+        RideAssembly::Thread {
+            entry, direction, ..
+        } => assert_eq!((entry, direction), (20.0, Some([0.0, 0.0, -1.0]))),
+        other => panic!("{other:?}"),
+    }
+    match assembly(&with("drop_in((0, 0, -1))")) {
+        RideAssembly::DropIn { direction, .. } => assert_eq!(direction, [0.0, 0.0, -1.0]),
+        other => panic!("{other:?}"),
+    }
+    for bad in [
+        with("thread_from(5)"),
+        with("thread_from(5mm, (0, 0, 0))"),
+        with("drop_in((0, 0, 0))"),
+        with("drop_in(3mm)"),
+        with("thread_from(5mm), thread_from(6mm)"),
+        STAND_IN.replace("0mm, slide);", "0mm, thread_from(5mm), slide);"),
+    ] {
+        let c = codes(&bad);
+        assert!(c.contains(&"E0750".to_string()), "{}", messages(&bad));
+    }
+}

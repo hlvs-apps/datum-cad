@@ -29,7 +29,9 @@ link pair) — every existing joint coincides at neutral and is left untouched.
   closing stroke) riding a 215 mm stadium track (straights
   29 mm, ends R 25 mm), the right-hand end + its idler post sliding ±4 mm as the tensioner.
   Accepted with no diagnostics; the dump pins every link placement (on the path, joint centres
-  coincident), the solved tensioner travel (the idler's placement) and the `RideSpec`.
+  coincident), the solved tensioner travel (the idler's placement) and the `RideSpec` (its
+  `assembly: LayIn` — the default way the open chain gets into the track; every ride snapshot
+  carries that field).
 - `negative/w6__e0750_open_path` — a ride on an open `point_path` (`E0750`).
 - `negative/w6__e0750_two_links` — a ride of two links (`E0750`).
 - `negative/w6__e0752_missing_joint` — one neighbour pair not joined (`E0752`).

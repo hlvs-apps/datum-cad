@@ -404,6 +404,9 @@ enum Value {
     Tensioner(crate::ir::RideTensioner),
     /// A ride wheel `wheel(part, center, axis, pitch_radius)` (W6b), validated.
     Wheel(crate::ir::RideWheel),
+    /// How a ride's open chain gets into its track (W6b): `drop_in(direction)` /
+    /// `thread_from(entry [, direction])`, validated. Consumed by `ride(...)`.
+    RideAssembly(crate::ir::RideAssembly),
     /// A homogeneous, eval-time-only collection. NEVER reaches the IR.
     List(Vec<Value>),
     /// A fixed-arity heterogeneous tuple (multi-value return / destructuring).
@@ -439,6 +442,7 @@ impl Value {
             Value::LoadCase(_) => "load case",
             Value::Tensioner(_) => "tensioner",
             Value::Wheel(_) => "wheel",
+            Value::RideAssembly(_) => "ride assembly",
             Value::List(_) => "list",
             Value::Tuple(_) => "tuple",
             Value::Unit => "()",
@@ -2561,6 +2565,7 @@ impl<'a> Evaluator<'a> {
             "ride" => return self.eval_ride(args, span, scope),
             "tensioner" => return self.eval_tensioner(args, span, scope),
             "wheel" => return self.eval_wheel(args, span, scope),
+            "drop_in" | "thread_from" => return self.eval_ride_assembly(&name, args, span, scope),
             "ball_joint" | "hinge_joint" => return self.eval_joint_builder(&name, args, span, scope),
             "panel_mount" => {
                 return self.eval_frame_connector(
@@ -5204,12 +5209,12 @@ impl<'a> Evaluator<'a> {
             me.fatal(msg, at, "E0750");
             Err(Abort)
         };
-        if !(4..=6).contains(&argv.len()) {
+        if !(4..=7).contains(&argv.len()) {
             return bad(
                 self,
                 format!(
-                    "`ride` takes 4 to 6 arguments (track, path, links, phase[, tensioner][, \
-                     wheels]), found {}",
+                    "`ride` takes 4 to 7 arguments (track, path, links, phase[, tensioner][, \
+                     wheels][, assembly]), found {}",
                     argv.len()
                 ),
                 span,
@@ -5344,21 +5349,46 @@ impl<'a> Evaluator<'a> {
                 )
             }
         };
-        // The 5th argument: the tensioner, or (without one) the wheels; the 6th: the wheels.
-        let fifth_wheels = matches!(argv.get(4), Some((Value::List(_), _)));
-        let wheels_arg = if fifth_wheels {
-            argv.get(4)
-        } else {
-            argv.get(5)
-        };
-        if fifth_wheels && argv.len() == 6 {
-            return bad(
-                self,
-                "the wheels of `ride` come after the tensioner: `ride(track, path, links, \
-                 phase, tensioner, [wheels])`"
-                    .to_string(),
-                argv[5].1,
-            );
+        // The optional arguments, in this order, each at most once: the tensioner, the
+        // wheels `[wheel(...)]`, the assembly (`drop_in(...)` / `thread_from(...)`).
+        let mut tensioner_arg: Option<&(Value, Span)> = None;
+        let mut wheels_arg: Option<&(Value, Span)> = None;
+        let mut assembly = crate::ir::RideAssembly::LayIn;
+        let mut rank = 0;
+        for a in &argv[4..] {
+            let r = match &a.0 {
+                Value::Tensioner(_) => 1,
+                Value::List(_) => 2,
+                Value::RideAssembly(_) => 3,
+                _ => 0,
+            };
+            if r != 0 && r <= rank {
+                return bad(
+                    self,
+                    "the optional arguments of `ride` come in this order, each at most once: \
+                     `ride(track, path, links, phase[, tensioner][, [wheels]][, assembly])`"
+                        .to_string(),
+                    a.1,
+                );
+            }
+            match &a.0 {
+                Value::Tensioner(_) => tensioner_arg = Some(a),
+                Value::List(_) => wheels_arg = Some(a),
+                Value::RideAssembly(m) => assembly = m.clone(),
+                other => {
+                    return bad(
+                        self,
+                        format!(
+                            "an optional argument of `ride` is a `tensioner(...)`, the wheels \
+                             `[wheel(...)]` or the assembly (`drop_in(...)` / \
+                             `thread_from(...)`), found {}",
+                            other.kind_name()
+                        ),
+                        a.1,
+                    )
+                }
+            }
+            rank = r;
         }
         let mut wheels: Vec<crate::ir::RideWheel> = Vec::new();
         if let Some((v, at)) = wheels_arg {
@@ -5400,9 +5430,8 @@ impl<'a> Evaluator<'a> {
                 wheels.push(w.clone());
             }
         }
-        let tensioner = match argv.get(4) {
+        let tensioner = match tensioner_arg {
             None => None,
-            Some((Value::List(_), _)) => None,
             Some((Value::Tensioner(t), at)) => {
                 if let Some(&i) = t.points.iter().find(|&&i| i >= n_points) {
                     return bad(
@@ -5480,10 +5509,107 @@ impl<'a> Evaluator<'a> {
             phase,
             tensioner,
             wheels,
+            assembly,
             track_interface,
             span,
         });
         Ok(Value::Unit)
+    }
+
+    /// `drop_in(direction)` / `thread_from(entry [, direction])` (W6b): how a ride's open
+    /// chain gets into its track ([`crate::ir::RideAssembly`]). Bad values are `E0750`.
+    fn eval_ride_assembly(
+        &mut self,
+        name: &str,
+        args: &[Arg],
+        span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<Value> {
+        let argv = self.eval_positional_args(name, args, scope)?;
+        let bad = |me: &mut Self, msg: String, at: Span| -> EvalOut<Value> {
+            me.fatal(msg, at, "E0750");
+            Err(Abort)
+        };
+        let direction = |v: &Value| -> Option<[f64; 3]> {
+            let Value::Tuple(xs) = v else { return None };
+            if xs.len() != 3 {
+                return None;
+            }
+            let mut out = [0.0; 3];
+            for (k, x) in xs.iter().enumerate() {
+                match x {
+                    Value::Number(q) if q.value.is_finite() && q.dim.is_scalar_like() => {
+                        out[k] = q.value
+                    }
+                    _ => return None,
+                }
+            }
+            let m = (out[0] * out[0] + out[1] * out[1] + out[2] * out[2]).sqrt();
+            (m > 1e-12).then(|| [out[0] / m, out[1] / m, out[2] / m])
+        };
+        let dir_msg = |what: &str| {
+            format!(
+                "the {what} is a non-zero direction `(x, y, z)` (bare numbers, the track's \
+                 frame) the links move IN along"
+            )
+        };
+        if name == "drop_in" {
+            if argv.len() != 1 {
+                return bad(
+                    self,
+                    format!(
+                        "`drop_in` takes 1 argument (direction), found {}",
+                        argv.len()
+                    ),
+                    span,
+                );
+            }
+            let Some(d) = direction(&argv[0].0) else {
+                return bad(self, dir_msg("drop-in direction"), argv[0].1);
+            };
+            return Ok(Value::RideAssembly(crate::ir::RideAssembly::DropIn {
+                direction: d,
+                span,
+            }));
+        }
+        if !(1..=2).contains(&argv.len()) {
+            return bad(
+                self,
+                format!(
+                    "`thread_from` takes 1 or 2 arguments (entry[, direction]), found {}",
+                    argv.len()
+                ),
+                span,
+            );
+        }
+        let entry = match &argv[0].0 {
+            Value::Number(q) if q.dim == crate::units::Dimension::Length && q.value.is_finite() => {
+                q.value
+            }
+            other => {
+                return bad(
+                    self,
+                    format!(
+                        "the entry of `thread_from` is a station along the ride's path, a \
+                         finite arc length (like the build phase), found {}",
+                        other.kind_name()
+                    ),
+                    argv[0].1,
+                )
+            }
+        };
+        let direction = match argv.get(1) {
+            None => None,
+            Some((v, at)) => match direction(v) {
+                Some(d) => Some(d),
+                None => return bad(self, dir_msg("entry direction"), *at),
+            },
+        };
+        Ok(Value::RideAssembly(crate::ir::RideAssembly::Thread {
+            entry,
+            direction,
+            span,
+        }))
     }
 
     /// `wheel(part, center, axis, pitch_radius)` (W6b): a part the ride's chain TURNS (a
