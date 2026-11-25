@@ -62,6 +62,10 @@
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <gp_Pnt2d.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
+#include <BRepLProp_SLProps.hxx>
+#include <Geom_Surface.hxx>
+#include <ShapeAnalysis_Curve.hxx>
+#include <ShapeAnalysis_Surface.hxx>
 #include <BRepFilletAPI_MakeChamfer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <ChFiDS_ErrorStatus.hxx>
@@ -3324,6 +3328,146 @@ void OcctCtx::faces_in_region(std::size_t h, std::size_t region, rust::Vec<doubl
     throw std::runtime_error(std::string("faces_in_region: ") + untagged(e));
   } catch (...) {
     throw std::runtime_error("OCCT faces_in_region: unknown C++ exception");
+  }
+}
+
+// The curvature of solid `h`'s surface around the point `(x, y, z)` (a FEM stress peak that
+// grows under refinement, W0802 guidance). Looks at the faces and edges within `reach` mm of
+// the point (BRepExtrema_DistShapeShape to the point, after a bbox rejection) and appends
+// [radius, sharp]:
+//   radius — the smallest radius of curvature (1 / the largest |principal curvature|,
+//            BRepLProp_SLProps at the point's projection onto the face) of a CURVED face
+//            within reach; 0 when every face within reach is flat (or none is in reach);
+//   sharp  — 1 when a SHARP RE-ENTRANT edge lies within reach: two distinct adjacent faces
+//            whose outward normals at the edge point nearest to `(x, y, z)` are at least
+//            REGION_TANGENT_ANGLE apart (not tangent, as `edge_is_smooth`) and whose material
+//            angle exceeds 180° (the point a hair along n1 − n2 from the edge is IN the
+//            solid — outside for a convex edge); else 0.
+// An edge or face whose normals / curvature cannot be evaluated is skipped (this is advice,
+// not a proof). Faces and edges are visited in TopExp map order (deterministic). Throws for
+// a null or face-less shape, a non-finite point or a reach that is not finite and > 0.
+void OcctCtx::surface_curvature_near(std::size_t h, double x, double y, double z, double reach,
+                                     rust::Vec<double>& out) {
+  try {
+    const TopoDS_Shape& shape = at(h);
+    if (shape.IsNull()) {
+      throw std::runtime_error("the shape is null");
+    }
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) || !std::isfinite(reach) ||
+        !(reach > 0.0)) {
+      throw std::runtime_error("a non-finite point or a reach that is not > 0");
+    }
+    const gp_Pnt p(x, y, z);
+    const TopoDS_Vertex vp = BRepBuilderAPI_MakeVertex(p).Vertex();
+    // The nearest point of `s` to `p` when it lies within reach.
+    auto near_point = [&](const TopoDS_Shape& s, gp_Pnt& q) -> bool {
+      Bnd_Box box;
+      BRepBndLib::Add(s, box);
+      box.Enlarge(reach);
+      if (box.IsVoid() || box.IsOut(p)) {
+        return false;
+      }
+      BRepExtrema_DistShapeShape dss(vp, s);
+      if (!dss.IsDone() || dss.NbSolution() < 1 || !(dss.Value() <= reach)) {
+        return false;
+      }
+      q = dss.PointOnShape2(1);
+      return true;
+    };
+
+    TopTools_IndexedMapOfShape faces;
+    TopExp::MapShapes(shape, TopAbs_FACE, faces);
+    if (faces.Extent() == 0) {
+      throw std::runtime_error("the shape has no faces");
+    }
+    double radius = 0.0;
+    for (Standard_Integer i = 1; i <= faces.Extent(); ++i) {
+      const TopoDS_Face face = TopoDS::Face(faces(i));
+      BRepAdaptor_Surface surf(face, Standard_True);
+      if (surf.GetType() == GeomAbs_Plane) {
+        continue;
+      }
+      gp_Pnt q;
+      if (!near_point(face, q)) {
+        continue;
+      }
+      Handle(Geom_Surface) gs = BRep_Tool::Surface(face);
+      if (gs.IsNull()) {
+        continue;
+      }
+      ShapeAnalysis_Surface sas(gs);
+      const gp_Pnt2d uv = sas.ValueOfUV(q, Precision::Confusion());
+      BRepLProp_SLProps props(surf, uv.X(), uv.Y(), 2, Precision::Confusion());
+      if (!props.IsCurvatureDefined()) {
+        continue;
+      }
+      const double k = std::max(std::fabs(props.MinCurvature()), std::fabs(props.MaxCurvature()));
+      if (std::isfinite(k) && k > 1e-9) {
+        const double r = 1.0 / k;
+        if (radius == 0.0 || r < radius) {
+          radius = r;
+        }
+      }
+    }
+
+    bool sharp = false;
+    TopTools_IndexedDataMapOfShapeListOfShape edge_faces;
+    TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, edge_faces);
+    for (Standard_Integer i = 1; i <= edge_faces.Extent() && !sharp; ++i) {
+      const TopoDS_Edge edge = TopoDS::Edge(edge_faces.FindKey(i));
+      const TopTools_ListOfShape& adj = edge_faces.FindFromIndex(i);
+      if (BRep_Tool::Degenerated(edge) || adj.Extent() != 2) {
+        continue;
+      }
+      const TopoDS_Face f1 = TopoDS::Face(adj.First());
+      const TopoDS_Face f2 = TopoDS::Face(adj.Last());
+      if (f1.IsSame(f2)) {
+        continue;  // a seam
+      }
+      gp_Pnt q;
+      if (!near_point(edge, q)) {
+        continue;
+      }
+      Standard_Real first = 0.0, last = 0.0;
+      if (BRep_Tool::Curve(edge, first, last).IsNull()) {
+        continue;
+      }
+      BRepAdaptor_Curve curve(edge);
+      gp_Pnt on;
+      Standard_Real t = 0.0;
+      ShapeAnalysis_Curve().Project(curve, q, Precision::Confusion(), on, t);
+      if (!(last > first)) {
+        continue;
+      }
+      const double frac = std::min(1.0, std::max(0.0, (t - first) / (last - first)));
+      gp_Vec n1, n2;
+      if (!face_normal_on_edge(edge, f1, frac, n1) || !face_normal_on_edge(edge, f2, frac, n2)) {
+        continue;
+      }
+      if (n1.Angle(n2) < REGION_TANGENT_ANGLE) {
+        continue;  // tangent: no corner
+      }
+      gp_Vec d = n1 - n2;
+      if (!(d.Magnitude() > 1e-9)) {
+        continue;
+      }
+      d.Normalize();
+      const double eps = std::min(1e-2, 0.1 * reach);
+      const gp_Pnt probe = on.Translated(d * eps);
+      BRepClass3d_SolidClassifier cls(shape, probe, Precision::Confusion());
+      if (cls.State() == TopAbs_IN) {
+        sharp = true;
+      }
+    }
+    out.push_back(radius);
+    out.push_back(sharp ? 1.0 : 0.0);
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT surface_curvature_near: ") +
+                             e.GetMessageString());
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("surface_curvature_near: ") + untagged(e));
+  } catch (...) {
+    throw std::runtime_error("OCCT surface_curvature_near: unknown C++ exception");
   }
 }
 

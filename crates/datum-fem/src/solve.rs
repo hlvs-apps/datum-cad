@@ -53,7 +53,9 @@ use crate::material::{
     check as check_material, level_fraction, sub_tet_centroids, Material, PrintModel, Zone,
     SHELL_SAMPLES,
 };
-use crate::mesh::{mesh_geometry, BoundaryFacet, Geometry, LocalSize, MeshOptions, TetMesh};
+use crate::mesh::{
+    mesh_geometry, BoundaryFacet, CurvatureSizing, Geometry, LocalSize, MeshOptions, TetMesh,
+};
 use crate::tools::Toolchain;
 
 /// Default cap on tetrahedra per mesh (A4; the plan's estimated value).
@@ -471,8 +473,8 @@ impl Peaks {
     }
 }
 
-/// Solve `problem` once at mesh size `h` (refined to `local` in its boxes)
-/// inside `work_dir`; `classifier` answers the
+/// Solve `problem` once at mesh size `h` (refined to `local` in its boxes and
+/// on curved faces by `curvature`) inside `work_dir`; `classifier` answers the
 /// [`crate::FacetSelector::External`] selectors.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn solve_level(
@@ -480,6 +482,7 @@ pub(crate) fn solve_level(
     problem: &Problem<'_>,
     h: f64,
     local: &[LocalSize],
+    curvature: Option<CurvatureSizing>,
     exclusion_distance: f64,
     limits: &Limits,
     work_dir: &Path,
@@ -497,6 +500,7 @@ pub(crate) fn solve_level(
     let opts = MeshOptions {
         size: h,
         local: local.to_vec(),
+        curvature,
         element_cap: limits.element_cap,
         timeout: limits.timeout,
     };

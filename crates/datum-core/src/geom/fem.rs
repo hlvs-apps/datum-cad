@@ -716,6 +716,10 @@ pub enum FemIndeterminate {
         tolerance: f64,
         /// Where it grows (refined mesh), mm.
         location: [f64; 3],
+        /// The part's surface there (a stress only; `None` when the kernel could not
+        /// tell): a small curved face the mesh under-resolves gets mesh-size advice
+        /// instead of "fillet the corner" ([`FemIndeterminate::hint`]).
+        peak_surface: Option<FemPeakSurface>,
         /// The analysis that ran (mesh levels, timings, VTU for inspection).
         run: Box<FemRun>,
     },
@@ -768,6 +772,69 @@ pub enum FemIndeterminate {
     },
 }
 
+/// The part's surface around a stress peak that grows under mesh refinement (`W0802`
+/// guidance, measured on the exact geometry within one refined element of the peak): a
+/// small CURVED face (a fillet, hole or round finer than the mesh resolved) has a finite
+/// answer a finer mesh reaches; a SHARP re-entrant edge is a singularity only a fillet
+/// removes.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+pub struct FemPeakSurface {
+    /// The smallest radius of curvature of a curved face near the peak, mm; `None`: only
+    /// flat faces there.
+    pub radius: Option<f64>,
+    /// A sharp re-entrant (concave, non-tangent) edge lies near the peak.
+    pub sharp_reentrant_edge: bool,
+    /// The automatic curvature refinement at the base level: elements per full turn of a
+    /// curved face (`0` = off).
+    pub elements_per_turn: u32,
+    /// Its smallest element (the floor) at the base level, mm.
+    pub min_element: f64,
+}
+
+impl FemPeakSurface {
+    /// The mesh-size advice when the peak sits on a curved face SMALL against the base
+    /// mesh size `h` (radius below `4 h`) with no sharp re-entrant edge next to it; `None`
+    /// otherwise (the singularity hint applies). `at` is the formatted location.
+    fn mesh_advice(&self, h: f64, at: &str) -> Option<String> {
+        let r = self.radius?;
+        if self.sharp_reentrant_edge || !(r.is_finite() && r > 0.0 && r < 4.0 * h) {
+            return None;
+        }
+        let n = f64::from(self.elements_per_turn);
+        let curvature = if n > 0.0 {
+            std::f64::consts::TAU * r / n
+        } else {
+            f64::INFINITY
+        };
+        let floor = self.min_element;
+        if n > 0.0 && curvature < floor && floor > 0.0 {
+            // The floor (a fixed fraction of h) stopped the refinement: a smaller h lowers it.
+            let resolving = curvature * h / floor;
+            return Some(format!(
+                "the stress grows under mesh refinement near {at}, on a curved face of \
+                 radius {r:.3} mm that is too small for the automatic curvature refinement \
+                 at this mesh size (h = {h:.3} mm: its elements stop at {floor:.3} mm): give \
+                 the load case a mesh size of at most {resolving:.3} mm (the last argument of \
+                 `load_case` / `joint_tension`), or enlarge the radius"
+            ));
+        }
+        let reached = curvature.min(h);
+        let auto = if n > 0.0 && curvature < h {
+            " after the automatic curvature refinement"
+        } else {
+            ""
+        };
+        Some(format!(
+            "the stress grows under mesh refinement near {at}, on a curved face of radius \
+             {r:.3} mm the mesh did not resolve (elements of about {reached:.3} mm there{auto}, \
+             h = {h:.3} mm): give the load case a smaller mesh size (the last argument of \
+             `load_case` / `joint_tension`, e.g. {:.3} mm); if a sharp corner meets the face \
+             there, fillet it",
+            reached / 2.0
+        ))
+    }
+}
+
 impl FemIndeterminate {
     /// The actionable fix for the user, one line.
     pub fn hint(&self) -> String {
@@ -784,11 +851,22 @@ impl FemIndeterminate {
             } => "the deflection grows under mesh refinement: use a smaller mesh size or \
                   spread a point-like load over a larger region"
                 .to_string(),
-            FemIndeterminate::NonConverged { location, .. } => format!(
-                "the stress grows under mesh refinement near {} (a stress singularity): \
-                 fillet the sharp corner or spread the load there",
-                fmt_point(location)
-            ),
+            FemIndeterminate::NonConverged {
+                location,
+                peak_surface,
+                run,
+                ..
+            } => {
+                let at = fmt_point(location);
+                peak_surface
+                    .and_then(|s| s.mesh_advice(run.coarse.mesh_size, &at))
+                    .unwrap_or_else(|| {
+                        format!(
+                            "the stress grows under mesh refinement near {at} (a stress \
+                             singularity): fillet the sharp corner or spread the load there"
+                        )
+                    })
+            }
             FemIndeterminate::Timeout { .. } => {
                 "use a larger mesh size or raise the FEM timeout".to_string()
             }
@@ -923,6 +1001,7 @@ impl fmt::Display for FemIndeterminate {
                 tolerance,
                 location,
                 run,
+                ..
             } => write!(
                 f,
                 "NOT CONVERGED: the {} grows under mesh refinement ({coarse:.4} at h = {:.3} mm \
@@ -1136,5 +1215,54 @@ mod tests {
         };
         assert!(i.to_string().contains("OCCT"));
         assert!(i.hint().contains("occt"));
+    }
+
+    #[test]
+    fn a_peak_on_a_small_curved_face_gets_mesh_size_advice() {
+        let at = "(1.000, 2.000, 3.000) mm";
+        let surface = |radius: Option<f64>, sharp: bool| FemPeakSurface {
+            radius,
+            sharp_reentrant_edge: sharp,
+            elements_per_turn: 12,
+            min_element: 0.5,
+        };
+        // A 1.4 mm fillet at h = 2 mm: refined to 2π·1.4/12 = 0.733 mm (above the h / 4
+        // floor) and still growing — the refinement was not enough: a smaller mesh size.
+        let m = surface(Some(1.4), false).mesh_advice(2.0, at).unwrap();
+        assert!(
+            m.contains("radius 1.400 mm") && m.contains("about 0.733 mm"),
+            "{m}"
+        );
+        assert!(
+            m.contains("after the automatic curvature refinement"),
+            "{m}"
+        );
+        assert!(
+            m.contains("smaller mesh size") && m.contains("e.g. 0.367 mm"),
+            "{m}"
+        );
+        // A 0.4 mm round: 0.209 mm < the 0.5 mm floor — the mesh size that lets the
+        // refinement reach it: 2π·0.4/12 · 2 / 0.5 = 0.838 mm.
+        let m = surface(Some(0.4), false).mesh_advice(2.0, at).unwrap();
+        assert!(
+            m.contains("too small for the automatic curvature refinement"),
+            "{m}"
+        );
+        assert!(
+            m.contains("stop at 0.500 mm") && m.contains("at most 0.838 mm"),
+            "{m}"
+        );
+        // A sharp re-entrant edge next to it, a flat spot or a large radius: the
+        // singularity hint.
+        assert_eq!(surface(Some(1.4), true).mesh_advice(2.0, at), None);
+        assert_eq!(surface(None, false).mesh_advice(2.0, at), None);
+        assert_eq!(surface(Some(9.0), false).mesh_advice(2.0, at), None);
+        // A curved face the refinement does not act on (2π·5/12 = 2.6 mm > h): halve h.
+        let m = surface(Some(5.0), false).mesh_advice(2.0, at).unwrap();
+        assert!(!m.contains("automatic curvature"), "{m}");
+        assert!(
+            m.contains("about 2.000 mm") && m.contains("e.g. 1.000 mm"),
+            "{m}"
+        );
     }
 }

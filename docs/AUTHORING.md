@@ -1008,8 +1008,9 @@ fn beam() -> Solid {
 
 A region that misses the part is `E0806` (never a ~0 MPa pass); `safety_factor` outside an
 `obligation` is `E0313`. `INDETERMINATE` (exit 3) from `simulate` means "not measured" (tools
-missing `W0801`, not converged `W0802` — fillet the corner it names, element cap / timeout
-`W0803`), never "passed".
+missing `W0801`, not converged `W0802` — fillet the sharp corner it names, or, when its hint
+names a small curved face, give the case the smaller mesh size it suggests (small fillets are
+already refined automatically), element cap / timeout `W0803`), never "passed".
 
 A part loaded THROUGH its joints (a chain link: held by the link behind, pulled by the link
 ahead) needs no hand-drawn regions: `joint_tension(link, rear, front, 42N)` takes the two PLACED

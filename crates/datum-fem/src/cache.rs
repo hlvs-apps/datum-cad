@@ -84,6 +84,7 @@ struct KeyMaterial<'a> {
     print: &'a crate::material::PrintModel,
     mesh_size: u64,
     local_sizes: Vec<([u64; 3], [u64; 3], u64)>,
+    curvature: (u32, u64),
     element_cap: u64,
     convergence: &'a crate::analysis::ConvergencePolicy,
     exclusion: &'a crate::solve::FixtureExclusion,
@@ -164,6 +165,10 @@ pub fn cache_key(problem: &Problem<'_>, settings: &Settings, tools: &Toolchain) 
                 )
             })
             .collect(),
+        curvature: (
+            settings.curvature.elements_per_turn,
+            settings.curvature.min_size_fraction.to_bits(),
+        ),
         element_cap: settings.limits.element_cap,
         convergence: &settings.convergence,
         exclusion: &settings.exclusion,
@@ -374,6 +379,7 @@ mod tests {
             print: &crate::material::PrintModel::solid(),
             mesh_size: 1,
             local_sizes: Vec::new(),
+            curvature: (12, 0.25f64.to_bits()),
             element_cap: 1,
             convergence: &crate::analysis::ConvergencePolicy::default(),
             exclusion: &crate::solve::FixtureExclusion::MeshSize,

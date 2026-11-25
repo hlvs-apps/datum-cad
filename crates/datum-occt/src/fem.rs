@@ -33,6 +33,16 @@
 //! area by more than [`REGION_AREA_TOLERANCE`] on either level — is
 //! [`FemIndeterminate::RegionUnderResolved`], never INVALID (the region is real).
 //!
+//! ## NON-CONVERGED guidance
+//!
+//! When a STRESS grows under refinement ([`FemIndeterminate::NonConverged`]), the exact
+//! part is asked what lies within one refined element of the peak
+//! ([`OcctBackend::surface_curvature_near`]): the smallest radius of a curved face there
+//! and whether a sharp RE-ENTRANT edge is there. The answer ([`FemPeakSurface`], with the
+//! base level's curvature refinement) turns the hint from "fillet the sharp corner" into
+//! mesh-size advice when the peak sits on a small fillet / hole / round with no sharp corner
+//! next to it. Advice only: a query that fails leaves the singularity hint.
+//!
 //! ## Tools, cache, scratch
 //!
 //! gmsh / ccx are looked up ONCE per backend (`DATUM_GMSH` / `DATUM_CCX` / `PATH`,
@@ -50,14 +60,14 @@ use std::path::{Path, PathBuf};
 
 use datum_core::geom::{
     BBox, FemBound, FemCase, FemChanges, FemExtremum, FemFixtureReport, FemForceReport,
-    FemIndeterminate, FemInvalid, FemLayerPeak, FemLevel, FemOutcome, FemQuantity, FemRegionKind,
-    FemReport, FemRun, FemSafetyFactor, FemStage, FemStressMode, FemTimings, FemTool, FemVtu,
-    FemZone, GeometryBackend, GeometryError, GeometryResult, Handle, PointClass,
+    FemIndeterminate, FemInvalid, FemLayerPeak, FemLevel, FemOutcome, FemPeakSurface, FemQuantity,
+    FemRegionKind, FemReport, FemRun, FemSafetyFactor, FemStage, FemStressMode, FemTimings,
+    FemTool, FemVtu, FemZone, GeometryBackend, GeometryError, GeometryResult, Handle, PointClass,
 };
 use datum_fem::{
-    Analysis, Bound, Convergence, ConvergencePolicy, Engine, Extremum, FacetClassifier,
-    FacetGeometry, FacetSelector, FemError, FixtureExclusion, Geometry, LayerPeak, Limits,
-    LoadCase, LocalSize, Material, PrintModel, Problem, Quantity, RegionKind, ResultCache,
+    Analysis, Bound, Convergence, ConvergencePolicy, CurvatureRefinement, Engine, Extremum,
+    FacetClassifier, FacetGeometry, FacetSelector, FemError, FixtureExclusion, Geometry, LayerPeak,
+    Limits, LoadCase, LocalSize, Material, PrintModel, Problem, Quantity, RegionKind, ResultCache,
     SafetyFactor, Settings, Solution, Stage, StressDirection, ToolKind, Toolchain, Zone,
     DEFAULT_DEFLECTION_TOLERANCE, DEFAULT_STRESS_TOLERANCE, INSTALL_HINT,
 };
@@ -235,6 +245,29 @@ impl OcctBackend {
             max: [out[4], out[5], out[6]],
         });
         Ok((area, bbox))
+    }
+
+    /// The curvature of shape `h`'s surface within `reach` mm of `point` (FEM peak
+    /// guidance, `W0802`): the smallest radius of curvature of a curved face in reach
+    /// (`None` when every face there is flat), and whether a SHARP RE-ENTRANT edge (two
+    /// non-tangent faces meeting at more than 180° of material) is in reach.
+    pub fn surface_curvature_near(
+        &mut self,
+        h: Handle,
+        point: [f64; 3],
+        reach: f64,
+    ) -> GeometryResult<(Option<f64>, bool)> {
+        let mut out: Vec<f64> = Vec::new();
+        self.ctx
+            .pin_mut()
+            .surface_curvature_near(h.0, point[0], point[1], point[2], reach, &mut out)
+            .map_err(|e| GeometryError::new(e.what()))?;
+        match out[..] {
+            [r, sharp] if r.is_finite() && r >= 0.0 => Ok(((r > 0.0).then_some(r), sharp != 0.0)),
+            _ => Err(GeometryError::new(
+                "surface_curvature_near: malformed result buffer",
+            )),
+        }
     }
 
     /// The total face area (mm²) of shape `h` — exact (`BRepGProp`), no meshing.
@@ -524,6 +557,7 @@ pub(crate) fn structural(backend: &mut OcctBackend, case: &FemCase) -> GeometryR
     let settings = Settings {
         mesh_size,
         local_sizes,
+        curvature: CurvatureRefinement::default(),
         limits: Limits {
             element_cap: case.limits.element_cap,
             timeout: case.limits.timeout,
@@ -666,6 +700,23 @@ pub(crate) fn structural(backend: &mut OcctBackend, case: &FemCase) -> GeometryR
             run,
         })),
         Convergence::NonConverged(nc) => {
+            // Advice only: a kernel query that fails leaves the singularity hint.
+            let peak_surface = (nc.quantity != Quantity::MaxDeflection)
+                .then(|| {
+                    backend
+                        .surface_curvature_near(case.part, nc.location, analysis.refined.mesh_size)
+                        .ok()
+                })
+                .flatten()
+                .map(|(radius, sharp_reentrant_edge)| {
+                    let base = settings.curvature.at(mesh_size, 1.0);
+                    FemPeakSurface {
+                        radius,
+                        sharp_reentrant_edge,
+                        elements_per_turn: base.map_or(0, |c| c.elements_per_turn),
+                        min_element: base.map_or(0.0, |c| c.min_size),
+                    }
+                });
             FemOutcome::Indeterminate(Box::new(FemIndeterminate::NonConverged {
                 quantity: match nc.quantity {
                     Quantity::MaxVonMises => FemQuantity::MaxVonMises,
@@ -677,6 +728,7 @@ pub(crate) fn structural(backend: &mut OcctBackend, case: &FemCase) -> GeometryR
                 relative_change: nc.relative_change,
                 tolerance: nc.tolerance,
                 location: nc.location,
+                peak_surface,
                 run: Box::new(run),
             }))
         }

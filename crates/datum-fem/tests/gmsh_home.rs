@@ -18,6 +18,7 @@ fn mesh_in(dir: &Path) -> (TetMesh, String) {
     let opts = MeshOptions {
         size: 2.5,
         local: Vec::new(),
+        curvature: None,
         element_cap: 1_000_000,
         timeout: Duration::from_secs(120),
     };

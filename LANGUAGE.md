@@ -1648,6 +1648,15 @@ fn main() {
   `E0803`). Every case is solved at `h` and `0.6 h`; a quantity that GROWS under refinement (a sharp
   re-entrant corner, a point load) is NOT CONVERGED (INDETERMINATE `W0802`, the location named);
   one that shrinks is reported at its larger value, flagged as a **mesh-limited upper bound**.
+  **Small fillets are refined automatically:** a curved face of radius `R` (a fillet, a hole, a
+  round) gets elements of about `2πR / 12` (12 per full turn — three across a quarter-round
+  fillet), never larger than `h` and never smaller than `h / 4`; the refined solve uses 20 per
+  turn and `0.6 h / 4`, so every size shrinks by the same `0.6` and the convergence check still
+  tests the fillet. A 1.4 mm fillet at `h = 2 mm` is meshed at ≈ 0.73 mm, so normal printed parts
+  need no hand-tuned `mesh_size`. A face below the floor (`R` under about `0.48 h`) is meshed at
+  `h / 4` only; if its stress then grows, the `W0802` hint names the face's radius and the mesh
+  size that lets the refinement reach it. Sharp edges have no curvature to refine: a sharp
+  re-entrant corner stays NOT CONVERGED — fillet it.
 - **Names.** A load case is named by the first `let` that binds it (`let bend = load_case(…)` →
   `bend`; else `case-<n>`); a fixture / force by its region's binding (`fixture(root)` → `root`;
   else `fixture-<k>` / `force-<k>`). The names appear in every report.

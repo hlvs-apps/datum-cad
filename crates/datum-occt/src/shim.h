@@ -339,6 +339,14 @@ struct OcctCtx {
   // zmax] (the tight box of the overlap; zeros when the area is 0). Throws for a null /
   // face-less shape, an unusable region (as classify_points) or a failed boolean.
   void region_overlap(std::size_t h, std::size_t region, rust::Vec<double>& out);
+  // The CURVATURE of `h`'s surface around the point (x, y, z) — a FEM stress peak that grows
+  // under refinement (W0802 guidance) — over its faces / edges within `reach` mm: appends
+  // [radius, sharp]: the smallest radius of curvature of a CURVED face within reach (0 = every
+  // face within reach is flat), and 1 when a SHARP RE-ENTRANT edge (two distinct faces, not
+  // tangent, material angle > 180°) lies within reach, else 0. Throws for a null / face-less
+  // shape or a non-finite point / reach <= 0.
+  void surface_curvature_near(std::size_t h, double x, double y, double z, double reach,
+                              rust::Vec<double>& out);
 
   // SECTION solid `h` by the axis-aligned plane p[axis] = offset (`datum draw
   // --section`). Keeps the material at p[axis] >= offset when `keep_above`, else
