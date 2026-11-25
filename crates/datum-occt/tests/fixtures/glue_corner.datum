@@ -1,0 +1,31 @@
+// glue_corner.datum — the insertion order must not depend on which connector comes FIRST.
+//
+// A bracket glued into the corner of an L-shaped ground (floor + wall + an arm over the
+// bracket), to the floor AND to the wall. Lifting it off the floor hits the arm; sliding
+// it off the wall (along the wall glue's axis) is clear. A part may leave along any of
+// its connectors' mate axes, so the assembly orders whichever glue line is written first
+// (the tests swap them by text replacement).
+//
+//   datum assembly crates/datum-occt/tests/fixtures/glue_corner.datum
+
+struct Spot { w: Length }
+
+pub fn corner() -> Part {
+    let floor = box(60.0mm, 40.0mm, 5.0mm);
+    let wall = box(5.0mm, 40.0mm, 45.0mm);
+    let arm = move(box(30.0mm, 40.0mm, 5.0mm), 0.0mm, 0.0mm, 40.0mm);
+    let ground = fuse(floor, wall, arm);
+    provide(ground.floor_spot, Spot { w: 20.0mm }, move(box(20.0mm, 20.0mm, 1.0mm), 5.0mm, 10.0mm, 5.0mm));
+    // The wall's mate frame: on its inner face, +Z along +X (out of the wall).
+    provide(ground.wall_spot, Spot { w: 20.0mm }, move(rotate(box(1.0mm, 20.0mm, 20.0mm), 0, 1, 0, 90deg), 5.0mm, 10.0mm, 5.0mm));
+    let bracket = box(20.0mm, 20.0mm, 20.0mm);
+    provide(bracket.bottom, Spot { w: 20.0mm }, box(20.0mm, 20.0mm, 1.0mm));
+    provide(bracket.side, Spot { w: 20.0mm }, rotate(box(1.0mm, 20.0mm, 20.0mm), 0, 1, 0, 90deg));
+    glue(ground.floor_spot, bracket.bottom);
+    glue(ground.wall_spot, bracket.side);
+    return assembly(ground, bracket);
+}
+
+fn main() {
+    emit corner();
+}

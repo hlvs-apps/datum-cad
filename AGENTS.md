@@ -285,12 +285,19 @@ search"): `datum assembly`'s order search memoizes each (moving, other) pair's s
 verdict across passes, skips samples whose shifted bounding boxes are provably apart
 (the collision prefilter's test and margin; the candidate samples come from an analytic
 window, so the kernel work no longer grows with the assembly's extent), and stops each
-pass at the first clear preferred part. `DATUM_INSERTION_EXHAUSTIVE=1` (or `true` / `on`
+pass at the first clear preferred part. With located connectors a part held only by straight mates
+(`glue` / `nest` / `bolt` / `panel_mount`) is tried along both directions of every one of its
+connectors' mate axes (module docs "Located connectors: every mate axis, both ways"), so the
+verdict depends neither on a connector's operand order nor on which connector is declared first;
+each such candidate also sweeps its first step 8× finer (a thin pair cannot tunnel through a
+partner it touches). `DATUM_INSERTION_EXHAUSTIVE=1` (or `true` / `on`
 / `yes`) runs the original exhaustive search instead (`OrderSearch::Exhaustive`). The
 only allowed difference: an unmeasurable sample on provably separated geometry is a
 proven clear sample (the collision prefilter's rule). `datum-cli/tests/cli_insertion_search.rs`
 compares both modes' `datum assembly` output and exit code on every example, the W5
-goldens and the link chain/stair fixtures, and bounds a 64-link assembly at 60 s. The
+goldens, the link chain/stair fixtures and the glue frame/corner/shim fixtures (every operand and
+declaration order; `crates/datum-occt/tests/fixtures/glue_*.datum`), checks those orders agree, and
+bounds a 64-link assembly at 60 s. The
 accessibility fastener scan has the same bounding-box prefilter
 (`check_accessibility_with(.., PairFilter::Exhaustive)` is its reference).
 

@@ -419,6 +419,10 @@ struct OcctCtx {
   // Measurement (M2 detail checkers).
   // Minimal distance between two solids (0 when touching/overlapping).
   double distance(std::size_t a, std::size_t b);
+
+  // `distance`, but also 0 when one shape lies wholly INSIDE a solid of the other (also
+  // a solid inside a compound): a positive value proves the two share no volume.
+  double separation(std::size_t a, std::size_t b);
   // Volume of the boolean intersection (common part) of two solids.
   double common_volume(std::size_t a, std::size_t b);
   // Volume of a single solid (M5 mass objective). Finite and non-negative.

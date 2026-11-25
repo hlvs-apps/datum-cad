@@ -70,6 +70,29 @@
 //! The conservative direction is the SAFE one: we never claim an order exists
 //! without confidently clearing every step.
 //!
+//! ## Located connectors: every mate axis, both ways
+//!
+//! With LOCATED connectors (mate frames, `glue` / `nest` / `bolt` / `panel_mount` …) the
+//! search is a DISASSEMBLY greedy (`solve_order_located`) and each part leaves along a
+//! mate axis instead of `+Z`. The two frames of such a connector COINCIDE, so the operand
+//! order of `glue(a, b)` places nothing differently — and must not decide the verdict
+//! either. A part held only by such straight mates therefore gets a SET of candidate
+//! withdrawals: both directions of every one of its connectors' world mate axes
+//! (deduplicated; `both_ways_axes`). It is removable when ONE of them is certified clear
+//! (`better` of the candidates' verdicts); the sweep against every present part is what
+//! certifies it, so a direction pointing into a partner simply collides. The verdict does
+//! not depend on the operand order nor on which connector reached the part first: the set
+//! is the same, and since removal only frees space, the greedy's verdict is unique. The
+//! candidates are tried in a canonical order (away from the partners first, a heuristic
+//! that only orders the work).
+//!
+//! A direction INTO a body the part touches at its seat (the reverse of a glue line)
+//! collides from the first instant, but the next sample may be up to
+//! [`MAX_SAMPLE_STEP_MM`] away — a thin pair would tunnel through between them. So each
+//! candidate of such a part also sweeps its FIRST step eight times finer (`near_seat`).
+//! A retained joint's partner (its snap carve / keyed turn has one sense), a lock collar,
+//! a ride link and a bayonet keep their parent connector's single motion, unchanged.
+//!
 //! ## Determinism
 //!
 //! The ground is placed first; at each step the not-yet-placed parts are scanned in
@@ -86,12 +109,13 @@
 //! [`OrderSearch::Pruned`] search, which reaches the SAME choices by four
 //! verdict-preserving rules:
 //!
-//!  1. PER-PAIR MEMO. A part's sweep verdict is the WORST of its per-pair verdicts
-//!     (`Fail` > `Indeterminate` > `Pass`), and a pair's verdict depends only on the two
-//!     members — their geometry, the moving part's fixed axis, retraction, sample grid
-//!     and joint motion, and whether they are a coaxial seat — never on which OTHER
-//!     members are present. So each `(moving, other)` pair is swept once and reused by
-//!     every later pass.
+//!  1. PER-PAIR MEMO. A part's sweep verdict along one candidate withdrawal is the WORST
+//!     of its per-pair verdicts (`Fail` > `Indeterminate` > `Pass`), and a pair's verdict
+//!     depends only on the two members and the candidate — their geometry, the moving
+//!     part's axis, retraction, sample grid and joint motion, and whether they are a
+//!     coaxial seat — never on which OTHER members are present. So each `(moving,
+//!     candidate, other)` triple is swept once and reused by every later pass; the
+//!     candidates are tried in order and the first certified clear one decides.
 //!  2. BOUNDING-BOX GATING. A sample is skipped without a boolean when the moving part's
 //!     conservative box, shifted to that sample, is PROVABLY apart from the other part's
 //!     box (separated by more than
@@ -111,8 +135,8 @@
 //!     tries the preferred parts first and stops at the first clear one, so a pass costs
 //!     `O(candidates tried)`, not `O(remaining)`. Only a stalled pass (nothing clear)
 //!     scans everything — which it must, to tell `Blocked` from `Indeterminate`.
-//!  4. Constant per-member tables (handles, boxes, axes, retractions, the coaxial-seat
-//!     pairs, the dependency counts) are built once instead of once per pass.
+//!  4. Constant per-member tables (handles, boxes, candidate axes + retractions, the
+//!     coaxial-seat pairs, the dependency counts) are built once instead of once per pass.
 //!
 //! THE ONE DIFFERENCE from the exhaustive reference ([`OrderSearch::Exhaustive`], kept
 //! behind [`INSERTION_EXHAUSTIVE_ENV`]): a sample whose boolean would FAIL TO MEASURE (a
@@ -610,17 +634,23 @@ pub fn solve_order_with_search(
     }
 }
 
-/// The insertion-order search for an assembly with LOCATED connectors: every member
-/// placed by a located parent connector inserts along its mate axis (the reverse of
-/// [`crate::assembly::located_withdrawal_axis`]); a legacy-placed member keeps `+Z`
-/// and the pure-translation soundness guard (a rotated legacy placement — a gear
-/// phase, a bayonet twist — is `Indeterminate`, exactly as before).
+/// The insertion-order search for an assembly with LOCATED connectors: a member held only
+/// by straight located mates (`glue`, `nest`, `bolt`, `panel_mount`, a located face-mate /
+/// coaxial seat) may be withdrawn along EITHER direction of ANY of its connectors' mate
+/// axes ([`both_ways_axes`]) — removable when one of them is certified clear — so the
+/// verdict depends neither on a connector's operand order nor on which connector reached
+/// the member first; a retained joint's partner, a lock collar and a bayonet keep their
+/// parent connector's one motion (the reverse of
+/// [`crate::assembly::located_withdrawal_axis`]); a legacy-placed member keeps `+Z` and the
+/// pure-translation soundness guard (a rotated legacy placement — a gear phase, a bayonet
+/// twist — is `Indeterminate`, exactly as before).
 ///
 /// DISASSEMBLY greedy: starting from the fully assembled state, repeatedly REMOVE the
 /// first member (member order, preferring one no remaining member depends on) whose
 /// straight withdrawal is clear of every member still present; the reverse of that
-/// removal sequence is the insertion order. With fixed withdrawal directions removal
-/// only ever frees space, so the greedy is complete — "seat the coil, then close the
+/// removal sequence is the insertion order. With fixed withdrawal directions (a fixed SET
+/// per member) removal only ever frees space, so the greedy is complete and its verdict
+/// unique — "seat the coil, then close the
 /// cover" is found whatever order the members were written in (an insertion-greedy
 /// that places the cover first would strand the coil). Each step's sweep is checked
 /// against exactly the members present when that part is inserted, so a found order
@@ -830,26 +860,66 @@ fn solve_order_located(
             slid[sl.lock] = true;
         }
     }
+    // The candidate withdrawals: a member held only by straight mates (`glue`, `nest`,
+    // `bolt`, …) may leave along EITHER direction of ANY of its connectors' mate axes
+    // ([`both_ways_axes`]) — so neither a connector's operand order nor which connector
+    // reached it first decides its axis; every other member keeps its one parent axis
+    // (a retained joint's motion, a lock collar's slide, a legacy `+Z` drop).
+    let mut both_ways = vec![false; n];
+    let cands: Vec<Vec<Candidate>> = (0..n)
+        .map(|m| {
+            let dirs = (m > 0 && !skip[m] && !slid[m])
+                .then(|| both_ways_axes(design, graph, solved, &boxes, m))
+                .flatten();
+            match dirs {
+                Some(dirs) => {
+                    both_ways[m] = true;
+                    dirs.into_iter()
+                        .map(|axis| {
+                            let (lo, _) = project(&boxes[m], axis);
+                            let far = boxes
+                                .iter()
+                                .map(|b| project(b, axis).1)
+                                .fold(f64::NEG_INFINITY, f64::max);
+                            Candidate {
+                                axis,
+                                retraction: (far - lo).max(0.0) + RETRACTION_MARGIN_MM,
+                            }
+                        })
+                        .collect()
+                }
+                None => vec![Candidate {
+                    axis: axes[m],
+                    retraction: retractions[m],
+                }],
+            }
+        })
+        .collect();
     let geom = LocatedGeom {
         design,
         graph,
         sboxes: boxes.iter().map(trusted_box).collect(),
         handles,
         boxes,
-        axes,
+        cands,
+        both_ways,
         motions,
         extra,
-        retractions,
         coax: CoaxialPairs::new(design, graph),
     };
     crate::ride_assembly::note(
         &format!("insertion order: setup ({n} members, joint motions, collar slides)"),
         t_order,
     );
-    // The pruned search's memo and lazily-built per-member movers.
+    // The pruned search's memos (one per candidate slot) and lazily-built per-member
+    // movers.
+    let slots = geom.cands.iter().map(Vec::len).max().unwrap_or(1);
     let mut pruned = match search {
         OrderSearch::Exhaustive => None,
-        OrderSearch::Pruned => Some((PairMemo::new(n), vec![None; n])),
+        OrderSearch::Pruned => Some((
+            (0..slots).map(|_| PairMemo::new(n)).collect::<Vec<_>>(),
+            vec![None; n],
+        )),
     };
     // How many PRESENT members depend on each member (their BFS parent edge touches it):
     // a member with none is a leaf, preferred for removal so the reversed order lists a
@@ -944,7 +1014,9 @@ fn solve_order_located(
                 let t_c = std::time::Instant::now();
                 let st = match pruned.as_mut() {
                     None => geom.status_exhaustive(backend, m, &present),
-                    Some((memo, movers)) => geom.status_pruned(backend, memo, movers, m, &present),
+                    Some((memos, movers)) => {
+                        geom.status_pruned(backend, memos, movers, m, &present)
+                    }
                 };
                 if t_c.elapsed().as_secs_f64() > 2.0 {
                     crate::ride_assembly::note(&format!("    candidate #{m} ({:?})", st), t_c);
@@ -1002,7 +1074,7 @@ fn solve_order_located(
             (
                 OrderOutcome::Blocked,
                 format!(
-                    "no insertion order: parts {} are trapped — none can be withdrawn along its \
+                    "no insertion order: parts {} are trapped — none can be withdrawn along a \
                      mate axis without colliding with the others{}",
                     member_list(&remaining),
                     if pressed.is_empty() {
@@ -2329,15 +2401,130 @@ struct LocatedGeom<'a> {
     boxes: Vec<BBox>,
     /// The same boxes where they can be trusted as enclosures (`None` gates nothing).
     sboxes: Vec<Option<BBox>>,
-    /// Each member's withdrawal axis.
-    axes: Vec<[f64; 3]>,
+    /// Each member's candidate withdrawals (axis + retraction, constant for the whole
+    /// search), in their canonical order: one for a member with a single parent axis,
+    /// every direction of [`both_ways_axes`] otherwise.
+    cands: Vec<Vec<Candidate>>,
+    /// Whether the member's candidates are [`both_ways_axes`] (each candidate's sweep then
+    /// adds the [`near_seat`] sweep: a direction may point INTO a body it touches).
+    both_ways: Vec<bool>,
     /// Each member's joint motion.
     motions: Vec<JointMotion>,
     /// Each member's OTHER coaxial snap joints (W6b closed chains, [`extra_snaps`]).
     extra: Vec<ExtraSnaps>,
-    /// Each member's retraction (constant for the whole search).
-    retractions: Vec<f64>,
     coax: CoaxialPairs,
+}
+
+/// One straight withdrawal a member may take: the unit `axis` it leaves along and how far
+/// (`retraction`, mm — the whole assembly's extent along the axis + the margin, or a lock
+/// collar's slide travel).
+#[derive(Clone, Copy, Debug)]
+struct Candidate {
+    axis: [f64; 3],
+    retraction: f64,
+}
+
+/// The samples of the [`near_seat`] sweep: the first step of a withdrawal resampled eight
+/// times finer.
+const NEAR_SEAT_SAMPLES: usize = 9;
+
+/// The NEAR-SEAT sweep of a both-ways withdrawal of `retraction` mm: `(travel, samples)` —
+/// the main sweep's FIRST step (seat → first retracted sample) at [`NEAR_SEAT_SAMPLES`].
+/// A direction pointing INTO a body the member touches at its seat (the reverse of a glue
+/// line) collides from the first instant; the main sweep's next sample is up to
+/// [`MAX_SAMPLE_STEP_MM`] away, which a thin pair (combined thickness under the step) would
+/// tunnel through. The refinement catches it down to an eighth of the step.
+fn near_seat(retraction: f64) -> (f64, usize) {
+    let samples = sample_count(retraction);
+    (retraction / (samples.max(2) - 1) as f64, NEAR_SEAT_SAMPLES)
+}
+
+/// The connector kinds a member may be withdrawn along in EITHER direction: straight mates
+/// with no assembly motion of their own (the frames coincide; which operand is written
+/// first does not move either part). A retained joint (its partner's carved snap / keyed
+/// turn has one direction), a lock collar, a ride link, a bayonet (its twist is not swept)
+/// and a gear mesh (never located) are not.
+fn both_ways_kind(kind: ConnectorKind) -> bool {
+    matches!(
+        kind,
+        ConnectorKind::Coaxial
+            | ConnectorKind::FaceMate
+            | ConnectorKind::Bolted { .. }
+            | ConnectorKind::Glued
+            | ConnectorKind::Nested
+            | ConnectorKind::PanelMount
+    )
+}
+
+/// The straight withdrawal directions of member `m` when EVERY connector it takes part in
+/// is a located [`both_ways_kind`]: `±` the world mate axis of each (deduplicated), in a
+/// CANONICAL order — the direction pointing furthest away from its connector partners
+/// first (box centres; a heuristic that only orders the work, every direction is swept),
+/// ties by the axis components. Independent of the connectors' operand order (the two
+/// frames coincide, so both sides see one axis) and of their declaration order (every
+/// connector contributes; a near-duplicate axis keeps its lexicographically larger form).
+/// `None` keeps `m` on its one parent axis: no connector, a connector of another kind, an
+/// un-located one, or a frame that cannot be derived (`E0364`).
+fn both_ways_axes(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    boxes: &[BBox],
+    m: usize,
+) -> Option<Vec<[f64; 3]>> {
+    let centre = |b: &BBox| -> [f64; 3] { std::array::from_fn(|k| 0.5 * (b.min[k] + b.max[k])) };
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let lex = |a: &[f64; 3], b: &[f64; 3]| {
+        a[0].total_cmp(&b[0])
+            .then(a[1].total_cmp(&b[1]))
+            .then(a[2].total_cmp(&b[2]))
+    };
+    let mc = centre(boxes.get(m)?);
+    // (direction, away score)
+    let mut dirs: Vec<([f64; 3], f64)> = Vec::new();
+    for e in graph.edges.iter().filter(|e| e.a == m || e.b == m) {
+        let conn = design.connectors.get(e.connector)?;
+        if !(both_ways_kind(conn.kind) && crate::assembly::connector_is_located(design, conn)) {
+            return None;
+        }
+        let (iface, partner) = if e.b == m {
+            (conn.b, e.a)
+        } else {
+            (conn.a, e.b)
+        };
+        let z = crate::assembly::world_interface_frame(design, graph, solved, iface, m)?.z_axis();
+        if !z.iter().all(|x| x.is_finite()) {
+            return None;
+        }
+        let pc = centre(boxes.get(partner)?);
+        for d in [z, [-z[0], -z[1], -z[2]]] {
+            let score = dot(mc, d) - dot(pc, d);
+            match dirs.iter_mut().find(|(x, _)| dot(*x, d) >= 1.0 - 1e-9) {
+                Some((x, s)) => {
+                    if lex(&d, x).is_gt() {
+                        *x = d;
+                    }
+                    *s = s.max(score);
+                }
+                None => dirs.push((d, score)),
+            }
+        }
+    }
+    if dirs.is_empty() {
+        return None;
+    }
+    dirs.sort_by(|(a, sa), (b, sb)| sb.total_cmp(sa).then_with(|| lex(b, a)));
+    Some(dirs.into_iter().map(|(d, _)| d).collect())
+}
+
+/// The BEST of several candidate verdicts (`Pass` < `Indeterminate` < `Fail`): a member is
+/// removable when ANY of its withdrawals is certified clear.
+fn better(a: Status, b: Status) -> Status {
+    match (a, b) {
+        (Status::Pass, _) | (_, Status::Pass) => Status::Pass,
+        (Status::Indeterminate, _) | (_, Status::Indeterminate) => Status::Indeterminate,
+        _ => Status::Fail,
+    }
 }
 
 /// How the pruned located search moves member `m` (built once per member, lazily): the
@@ -2364,16 +2551,38 @@ struct Twist {
 
 impl LocatedGeom<'_> {
     /// Member `m`'s withdrawal verdict against every present member — the EXHAUSTIVE
-    /// reference (the original per-pass computation: the keyed turn against all present
-    /// statics, then one sweep against all of them).
+    /// reference: the [`better`] of its candidates' verdicts (the first certified clear
+    /// one decides), each the original per-pass computation.
     fn status_exhaustive(
         &self,
         backend: &mut impl GeometryBackend,
         m: usize,
         present: &[bool],
     ) -> Status {
-        let d = self.axes[m];
-        let retraction = self.retractions[m];
+        let mut best = Status::Fail;
+        for k in 0..self.cands[m].len() {
+            best = better(best, self.status_exhaustive_along(backend, m, k, present));
+            if best == Status::Pass {
+                break;
+            }
+        }
+        best
+    }
+
+    /// Member `m`'s verdict along its candidate `k` — the original per-pass computation:
+    /// the keyed turn against all present statics, then one sweep against all of them (and
+    /// a both-ways member's [`near_seat`] sweep).
+    fn status_exhaustive_along(
+        &self,
+        backend: &mut impl GeometryBackend,
+        m: usize,
+        k: usize,
+        present: &[bool],
+    ) -> Status {
+        let Candidate {
+            axis: d,
+            retraction,
+        } = self.cands[m][k];
         let mut statics = Vec::new();
         let mut excused = Vec::new();
         let mut moving = self.handles[m];
@@ -2437,7 +2646,7 @@ impl LocatedGeom<'_> {
         if pre == Status::Fail {
             return Status::Fail;
         }
-        let swept = sweep_overlap_status(
+        let mut swept = sweep_overlap_status(
             backend,
             moving,
             d,
@@ -2448,6 +2657,23 @@ impl LocatedGeom<'_> {
             false,
             PRESS_FIT_ALLOWANCE,
         );
+        if self.both_ways[m] && swept != Status::Fail {
+            let (travel, samples) = near_seat(retraction);
+            swept = worst(
+                swept,
+                sweep_overlap_status(
+                    backend,
+                    moving,
+                    d,
+                    travel,
+                    samples,
+                    &statics,
+                    &excused,
+                    false,
+                    PRESS_FIT_ALLOWANCE,
+                ),
+            );
+        }
         match (pre, swept) {
             (_, Status::Fail) => Status::Fail,
             (Status::Indeterminate, _) | (_, Status::Indeterminate) => Status::Indeterminate,
@@ -2461,7 +2687,7 @@ impl LocatedGeom<'_> {
     fn status_pruned(
         &self,
         backend: &mut impl GeometryBackend,
-        memo: &mut PairMemo,
+        memos: &mut [PairMemo],
         movers: &mut [Option<Mover>],
         m: usize,
         present: &[bool],
@@ -2484,9 +2710,21 @@ impl LocatedGeom<'_> {
         } else {
             Status::Pass
         };
-        member_from_pairs(memo, m, present, seed, |o| {
-            self.pair_pruned(backend, &mv, m, o)
-        })
+        // The [`better`] of the candidates' verdicts, each memoized in its own slot; the
+        // first certified clear candidate decides.
+        let mut best = Status::Fail;
+        for (k, memo) in memos.iter_mut().enumerate().take(self.cands[m].len()) {
+            best = better(
+                best,
+                member_from_pairs(memo, m, present, seed, |o| {
+                    self.pair_pruned(backend, &mv, m, k, o)
+                }),
+            );
+            if best == Status::Pass {
+                break;
+            }
+        }
+        best
     }
 
     /// How member `m` moves (see [`Mover`]) — the same case split as
@@ -2559,6 +2797,7 @@ impl LocatedGeom<'_> {
         backend: &mut impl GeometryBackend,
         mv: &Mover,
         m: usize,
+        k: usize,
         o: usize,
     ) -> Status {
         let (stat, sbox) = match mv.carved_partner {
@@ -2581,13 +2820,16 @@ impl LocatedGeom<'_> {
                 return Status::Fail;
             }
         }
-        let r = self.retractions[m];
+        let Candidate {
+            axis,
+            retraction: r,
+        } = self.cands[m][k];
         let t_pair = std::time::Instant::now();
-        let st = sweep_pair(
+        let mut st = sweep_pair(
             backend,
             mv.moving,
             mv.bbox.as_ref(),
-            self.axes[m],
+            axis,
             r,
             sample_count(r),
             stat,
@@ -2595,6 +2837,24 @@ impl LocatedGeom<'_> {
             self.coax.contains(m, o),
             PRESS_FIT_ALLOWANCE,
         );
+        if self.both_ways[m] && st != Status::Fail {
+            let (travel, samples) = near_seat(r);
+            st = worst(
+                st,
+                sweep_pair(
+                    backend,
+                    mv.moving,
+                    mv.bbox.as_ref(),
+                    axis,
+                    travel,
+                    samples,
+                    stat,
+                    sbox.as_ref(),
+                    self.coax.contains(m, o),
+                    PRESS_FIT_ALLOWANCE,
+                ),
+            );
+        }
         if t_pair.elapsed().as_secs_f64() > 1.0 {
             let vol = |x: &Option<BBox>| {
                 x.map(|x| {
@@ -2607,7 +2867,7 @@ impl LocatedGeom<'_> {
             crate::ride_assembly::note(
                 &format!(
                     "      pair #{m} vs #{o} ({st:?}, retraction {r:.1} mm along {:?}, box volumes {:.0} / {:.0} cm³)",
-                    self.axes[m],
+                    axis,
                     vol(&mv.bbox) / 1000.0,
                     vol(&sbox) / 1000.0
                 ),
@@ -2762,7 +3022,8 @@ pub(crate) fn sweep_pair(
     // Offsets certified clear by a measured DISTANCE: a translation by Δ along the unit axis
     // moves every point by exactly |Δ|, so a sample `d` apart from the other body proves every
     // offset within `d` of it disjoint (no common volume at all) — those samples need no
-    // boolean. (The kernel's distance is 0 for touching, overlapping or nested solids.)
+    // boolean. (The kernel's SEPARATION is 0 for touching, overlapping or nested solids —
+    // not its boundary distance, which reads a body wholly inside a compound as apart.)
     let mut clear: Option<(f64, f64)> = None;
     let st = (|| {
         for s in window {
@@ -2790,7 +3051,7 @@ pub(crate) fn sweep_pair(
                     continue;
                 }
             };
-            if let Ok(d) = backend.distance(moved, stat) {
+            if let Ok(d) = backend.separation(moved, stat) {
                 let d = d.min(clip_margin);
                 if d.is_finite() && d > SWEEP_CLEAR_EPS {
                     clear = Some((offset - d, offset + d));

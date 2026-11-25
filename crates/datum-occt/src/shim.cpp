@@ -4565,6 +4565,49 @@ std::size_t OcctCtx::compound(rust::Slice<const std::size_t> parts) {
   }
 }
 
+// Whether a SOLID of `outer` holds a piece of `inner` whose boundary is apart from it —
+// i.e. that piece lies wholly INSIDE the solid. Called only once the two boundaries are
+// known to be apart (a positive boundary distance), so each solid of `inner` is either
+// wholly inside one solid of `outer` or wholly outside all of them, and ONE vertex per
+// solid decides it (a shape with no solid: its first vertex). A vertex outside `outer`'s
+// box (BRepBndLib boxes never undersize a shape) is outside without a classifier.
+static bool holds_inside(const TopoDS_Shape& outer, const TopoDS_Shape& inner) {
+  std::vector<gp_Pnt> probes;
+  for (TopExp_Explorer si(inner, TopAbs_SOLID); si.More(); si.Next()) {
+    TopExp_Explorer vx(si.Current(), TopAbs_VERTEX);
+    if (vx.More()) {
+      probes.push_back(BRep_Tool::Pnt(TopoDS::Vertex(vx.Current())));
+    }
+  }
+  if (probes.empty()) {
+    TopExp_Explorer vx(inner, TopAbs_VERTEX);
+    if (vx.More()) {
+      probes.push_back(BRep_Tool::Pnt(TopoDS::Vertex(vx.Current())));
+    }
+  }
+  Bnd_Box ob;
+  BRepBndLib::Add(outer, ob);
+  std::vector<gp_Pnt> near;
+  for (const gp_Pnt& p : probes) {
+    if (!ob.IsOut(p)) {
+      near.push_back(p);
+    }
+  }
+  if (near.empty()) {
+    return false;
+  }
+  for (TopExp_Explorer so(outer, TopAbs_SOLID); so.More(); so.Next()) {
+    BRepClass3d_SolidClassifier cls(so.Current());
+    for (const gp_Pnt& p : near) {
+      cls.Perform(p, 1.0e-7);
+      if (cls.State() == TopAbs_IN || cls.State() == TopAbs_ON) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 double OcctCtx::distance(std::size_t a, std::size_t b) {
   try {
     // BRepExtrema_DistShapeShape computes the minimal distance between two
@@ -4587,6 +4630,28 @@ double OcctCtx::distance(std::size_t a, std::size_t b) {
     throw;  // already a clear std::runtime_error (e.g. a stale arena handle)
   } catch (...) {
     throw std::runtime_error("OCCT distance: unknown C++ exception");
+  }
+}
+
+double OcctCtx::separation(std::size_t a, std::size_t b) {
+  try {
+    // `distance` is the gap between the BOUNDARIES. Its "inner solution" (a shape inside a
+    // solid is at distance 0) applies only when a shape IS a solid: a solid in a COMPOUND
+    // (every boolean result, a clipped body) holding the other shape wholly inside reports
+    // the positive boundary gap. A separation is 0 for NESTED solids too — the proof that
+    // two bodies share no volume.
+    const double v = distance(a, b);
+    if (v > 1.0e-7 && (holds_inside(at(a), at(b)) || holds_inside(at(b), at(a)))) {
+      return 0.0;
+    }
+    return v;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT separation: ") +
+                             e.GetMessageString());
+  } catch (const std::exception&) {
+    throw;  // already a clear std::runtime_error (e.g. a stale arena handle)
+  } catch (...) {
+    throw std::runtime_error("OCCT separation: unknown C++ exception");
   }
 }
 

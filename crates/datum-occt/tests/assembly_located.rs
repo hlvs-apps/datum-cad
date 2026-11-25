@@ -1,6 +1,7 @@
 //! LOCATED connectors against the REAL OCCT kernel: frame-mated placement, the
 //! `nest` retention proof (lift + spin), `glue` / `panel_mount`, the generalized
-//! insertion order and located-bolt accessibility.
+//! insertion order (independent of a connector's operand order and of which connector is
+//! declared first) and located-bolt accessibility.
 //!
 //! Measured values are asserted with tolerance bands (OCCT geometry is not promised
 //! bit-reproducible across platforms).
@@ -9,7 +10,10 @@ use datum_core::accessibility::check_accessibility;
 use datum_core::assembly::{build_graph, loose_parts, solve, ClaimKind, LooseReason};
 use datum_core::assembly_collision::check_collisions;
 use datum_core::discharge::Status;
-use datum_core::insertion::{solve_order, OrderOutcome};
+use datum_core::geom::GeometryBackend;
+use datum_core::insertion::{
+    solve_order, solve_order_with_search, InsertionOrder, OrderOutcome, OrderSearch,
+};
 use datum_core::ir::Design;
 use datum_core::pipeline::{compile, compile_path};
 use datum_core::retention::{apply_retention, prove_retention, retention_diagnostics};
@@ -323,4 +327,219 @@ fn a_long_beam_under_a_post_arm_goes_in_before_the_post() {
         assert_eq!(order.outcome, OrderOutcome::Ordered, "{}", order.detail);
         assert_eq!(order.order, want, "arm at y {arm_y}: {}", order.detail);
     }
+}
+
+/// A committed fixture under `tests/fixtures/`.
+fn fixture(name: &str) -> String {
+    let path = PathBuf::from(format!(
+        "{}/tests/fixtures/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    ));
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+/// `src` with every `(from, to)` replaced — each must occur (a fixture edit that drops one
+/// would silently test the unswapped design).
+fn swapped(src: &str, pairs: &[(&str, &str)]) -> String {
+    let mut out = src.to_string();
+    for (from, to) in pairs {
+        assert!(
+            out.contains(from),
+            "the fixture no longer contains `{from}`"
+        );
+        out = out.replace(from, to);
+    }
+    out
+}
+
+/// The insertion order of `src` under the pruned search, asserted equal to the exhaustive
+/// reference's.
+fn order_both_searches(src: &str) -> InsertionOrder {
+    let d = design_of(src);
+    let g = build_graph(&d);
+    let s = solve(&d, &g);
+    let pruned = solve_order_with_search(
+        &d,
+        &g,
+        &s,
+        &mut OcctBackend::new(),
+        &[],
+        OrderSearch::Pruned,
+    );
+    let exhaustive = solve_order_with_search(
+        &d,
+        &g,
+        &s,
+        &mut OcctBackend::new(),
+        &[],
+        OrderSearch::Exhaustive,
+    );
+    assert_eq!(
+        pruned, exhaustive,
+        "the pruned search diverged from the reference"
+    );
+    pruned
+}
+
+const BEAM_SWAP: &[(&str, &str)] = &[
+    ("glue(left.top, beam.l);", "glue(beam.l, left.top);"),
+    ("glue(right.top, beam.r);", "glue(beam.r, right.top);"),
+];
+const POST_SWAP: &[(&str, &str)] = &[
+    ("glue(base.p1, left.bottom);", "glue(left.bottom, base.p1);"),
+    (
+        "glue(base.p2, right.bottom);",
+        "glue(right.bottom, base.p2);",
+    ),
+];
+
+/// A user's frame: `glue(post.top, beam.l)` and `glue(beam.l, post.top)` place the beam
+/// identically, so they must order identically. Before, each part withdrew along its
+/// first connector's axis with the SIGN taken from the operand order: with the beam
+/// written first it "withdrew" down into the posts and the frame was reported trapped.
+#[test]
+fn glue_operand_order_never_changes_the_insertion_verdict_or_order() {
+    let fwd = fixture("glue_frame.datum");
+    let variants = [
+        ("as written", fwd.clone()),
+        ("beam glue swapped", swapped(&fwd, BEAM_SWAP)),
+        ("post glue swapped", swapped(&fwd, POST_SWAP)),
+        (
+            "every glue swapped",
+            swapped(&swapped(&fwd, BEAM_SWAP), POST_SWAP),
+        ),
+    ];
+    for (what, src) in &variants {
+        let order = order_both_searches(src);
+        assert_eq!(
+            order.outcome,
+            OrderOutcome::Ordered,
+            "{what}: {}",
+            order.detail
+        );
+        // The beam lifts off first, then the posts: it goes in last.
+        assert_eq!(order.order, vec![0, 2, 1, 3], "{what}: {}", order.detail);
+    }
+}
+
+const FLOOR_FIRST: &str =
+    "    glue(ground.floor_spot, bracket.bottom);\n    glue(ground.wall_spot, bracket.side);\n";
+const WALL_FIRST: &str =
+    "    glue(ground.wall_spot, bracket.side);\n    glue(ground.floor_spot, bracket.bottom);\n";
+
+/// A bracket glued to a floor (lifting off hits the arm above it) AND to a wall (sliding
+/// off it is clear): it leaves along whichever connector's axis is clear, so the order
+/// does not depend on which glue line is written first (before: floor first = trapped).
+#[test]
+fn a_part_leaves_along_whichever_of_its_connectors_axes_is_clear() {
+    let src = fixture("glue_corner.datum");
+    let variants = [
+        ("floor glue first", src.clone()),
+        (
+            "wall glue first",
+            swapped(&src, &[(FLOOR_FIRST, WALL_FIRST)]),
+        ),
+        (
+            "wall glue first, operands swapped",
+            swapped(
+                &src,
+                &[
+                    (FLOOR_FIRST, WALL_FIRST),
+                    (
+                        "glue(ground.wall_spot, bracket.side);",
+                        "glue(bracket.side, ground.wall_spot);",
+                    ),
+                ],
+            ),
+        ),
+    ];
+    for (what, src) in &variants {
+        let order = order_both_searches(src);
+        assert_eq!(
+            order.outcome,
+            OrderOutcome::Ordered,
+            "{what}: {}",
+            order.detail
+        );
+        assert_eq!(order.order, vec![0, 1], "{what}");
+    }
+}
+
+/// Trying every direction never invents a path: with a second wall closing the corner the
+/// bracket collides along both directions of both of its mate axes — still trapped.
+#[test]
+fn a_part_blocked_both_ways_along_every_mate_axis_is_still_trapped() {
+    let src = swapped(
+        &fixture("glue_corner.datum"),
+        &[(
+            "let ground = fuse(floor, wall, arm);",
+            "let ground = fuse(floor, wall, arm, move(box(5.0mm, 40.0mm, 45.0mm), 25.0mm, 0.0mm, 0.0mm));",
+        )],
+    );
+    let order = order_both_searches(&src);
+    assert_eq!(order.outcome, OrderOutcome::Blocked, "{}", order.detail);
+    assert_eq!(order.blocked, vec![1]);
+}
+
+/// A 0.5 mm shim glued on a 1 mm sheet, under a roof: trapped. Down passes THROUGH the
+/// sheet within 1.5 mm of travel — under the 2 mm sample step, caught by the near-seat
+/// resampling. Under a THICK roof every sample that reaches it holds the shim wholly
+/// INSIDE the roof — caught by the boolean because the kernel separation of a nested pair is
+/// 0 (before, the pruned search took the positive BOUNDARY distance as proof of clearance
+/// and ordered the trapped shim; the exhaustive reference did not).
+#[test]
+fn a_thin_part_never_passes_through_material_between_two_samples() {
+    let src = fixture("glue_shim.datum");
+    let thick = swapped(
+        &src,
+        &[(
+            "roof_z: Length = 2.0mm, roof_h: Length = 2.0mm",
+            "roof_z: Length = 6.0mm, roof_h: Length = 10.0mm",
+        )],
+    );
+    for (what, src) in [("thin roof", src), ("thick roof", thick)] {
+        let order = order_both_searches(&src);
+        assert_eq!(
+            order.outcome,
+            OrderOutcome::Blocked,
+            "{what}: {}",
+            order.detail
+        );
+    }
+}
+
+/// The kernel SEPARATION is `0` for touching, overlapping AND nested solids — also when
+/// the container is a COMPOUND (a boolean result), where OCCT's boundary distance (and its
+/// own "inner solution") reads the nested body as apart; a body in a VOID of a hollow solid
+/// is apart.
+#[test]
+fn the_kernel_separation_of_a_solid_nested_in_a_boolean_result_is_zero() {
+    let mut b = OcctBackend::new();
+    let slab = b.box3(40.0, 40.0, 10.0).unwrap();
+    let post = b.box3(5.0, 40.0, 30.0).unwrap();
+    let holder = b.fuse(slab, post).unwrap();
+    let chip = b.box3(10.0, 10.0, 0.5).unwrap();
+    let inside = b.translate(chip, 15.0, 15.0, 4.0).unwrap();
+    assert_eq!(
+        b.separation(inside, holder).unwrap(),
+        0.0,
+        "nested in the fused slab"
+    );
+    assert_eq!(
+        b.separation(holder, inside).unwrap(),
+        0.0,
+        "either argument order"
+    );
+    let above = b.translate(chip, 15.0, 15.0, 12.0).unwrap();
+    let d = b.separation(above, holder).unwrap();
+    assert!((d - 2.0).abs() < 1e-6, "2 mm above the slab: {d}");
+    // A hollow block (an inner void) with the chip inside the void: apart, no overlap.
+    let block = b.box3(30.0, 30.0, 30.0).unwrap();
+    let void = b.box3(20.0, 20.0, 20.0).unwrap();
+    let void = b.translate(void, 5.0, 5.0, 5.0).unwrap();
+    let hollow = b.cut(block, void).unwrap();
+    let in_void = b.translate(chip, 10.0, 10.0, 10.0).unwrap();
+    let d = b.separation(in_void, hollow).unwrap();
+    assert!((d - 5.0).abs() < 1e-6, "5 mm from the void's floor: {d}");
+    assert!(b.common_volume(in_void, hollow).unwrap().abs() < 1e-6);
 }
