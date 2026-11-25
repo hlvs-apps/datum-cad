@@ -115,3 +115,84 @@ fn the_seated_hooks_hold_the_hole_and_the_ceilings_stop_the_tongue() {
         "nothing stops the tongue"
     );
 }
+
+/// The tongue snap's rounds are EXACT quarter cylinders, not 4-segment polylines: the
+/// hole's two top corners in the tongue and each arm's outer root in the seat are ONE
+/// cylindrical face of the analytic area, and the tongue holds exactly its plate less the
+/// rounded hole.
+#[test]
+fn the_tongue_snaps_rounds_are_exact_cylinders_of_the_analytic_size() {
+    use datum_core::geom::lower_shape_to;
+    use datum_occt::SurfaceType;
+    use std::f64::consts::PI;
+    let d = design(
+        "fn main() { process fdm; let j = tongue_joint(5mm, 5mm, snap_locked, pla, 26N, 50N); \
+         emit union(j.seat, j.tongue); }",
+    );
+    let spec = &d.joints[0];
+    let td = spec.tongue().expect("tongue").dims;
+    let mut b = OcctBackend::new();
+    let (seat, _) = lower_shape_to(&d, &mut b, spec.receiver).expect("seat lowers");
+    let (tongue, _) = lower_shape_to(&d, &mut b, spec.mover).expect("tongue lowers");
+    let close = |got: f64, want: f64, what: &str| {
+        assert!(
+            (got - want).abs() <= 1e-6 * want,
+            "{what}: got {got}, want {want}"
+        );
+    };
+    // The faces of `h` wholly inside the box `[x] × [y] × [z]`: (kind, area) each.
+    let faces_in = |b: &mut OcctBackend, h, x: (f64, f64), y: (f64, f64), z: (f64, f64)| {
+        let kinds = b.face_surface_types(h).expect("kinds");
+        let bx = b.box3(x.1 - x.0, y.1 - y.0, z.1 - z.0).expect("box");
+        let region = b.translate(bx, x.0, y.0, z.0).expect("region");
+        b.faces_in_region(h, region)
+            .expect("faces")
+            .into_iter()
+            .map(|f| (kinds[f.index], f.area))
+            .collect::<Vec<_>>()
+    };
+    let g = 0.01;
+    // The joint frame is the builder's turned half a turn about x: height u is z = −u.
+    // Each arm's outer root (the +x arm; the −x one is its half-turn copy), centred
+    // (arm_out + r, plate + r).
+    let (xo, r) = (td.arm_out(), td.root_r);
+    for side in [1.0, -1.0] {
+        let x = if side > 0.0 {
+            (xo - g, xo + r + g)
+        } else {
+            (-xo - r - g, -xo + g)
+        };
+        let root = faces_in(
+            &mut b,
+            seat,
+            x,
+            (-td.arm_w / 2.0 - g, td.arm_w / 2.0 + g),
+            (-td.plate - r - g, -td.plate + g),
+        );
+        assert_eq!(root.len(), 1, "{root:?}");
+        assert_eq!(root[0].0, SurfaceType::Cylinder, "{root:?}");
+        close(root[0].1, PI / 2.0 * r * td.arm_w, "arm root area");
+    }
+    // The hole's top corners, centred (±(hole_w/2 − hole_r), hole_hi − hole_r).
+    let (hw2, hr) = (td.hole_w / 2.0, td.hole_r);
+    for y in [(hw2 - hr - g, hw2 + g), (-hw2 - g, -hw2 + hr + g)] {
+        let corner = faces_in(
+            &mut b,
+            tongue,
+            (-td.t / 2.0 - g, td.t / 2.0 + g),
+            y,
+            (-td.hole_hi - g, -(td.hole_hi - hr) + g),
+        );
+        assert_eq!(corner.len(), 1, "{corner:?}");
+        assert_eq!(corner[0].0, SurfaceType::Cylinder, "{corner:?}");
+        close(corner[0].1, PI / 2.0 * hr * td.t, "hole corner area");
+    }
+    // The tongue: its plate less the hole (each top corner short of its square by
+    // (1 − π/4)·r²).
+    let hole = td.hole_w * (td.hole_hi - td.hole_lo) - 2.0 * (1.0 - PI / 4.0) * hr * hr;
+    close(
+        b.volume(tongue).expect("volume"),
+        td.t * (td.width * td.tongue_top - hole),
+        "tongue volume",
+    );
+}

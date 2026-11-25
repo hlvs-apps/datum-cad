@@ -498,6 +498,20 @@ fn profile_atoms(design: &Design, id: ProfileId, k: &mut Vec<Atom>, depth: usize
                 quantities(k, &[x, y]);
             }
         }
+        Profile::Outline { vertices } => {
+            k.push(Atom::Tag("p.outline"));
+            k.push(Atom::Int(vertices.len() as u64));
+            for v in vertices {
+                quantities(k, &[&v.at.0, &v.at.1]);
+                match &v.arc_through {
+                    None => k.push(Atom::Tag("line")),
+                    Some((x, y)) => {
+                        k.push(Atom::Tag("arc"));
+                        quantities(k, &[x, y]);
+                    }
+                }
+            }
+        }
         Profile::Offset { base, distance } => {
             k.push(Atom::Tag("p.offset"));
             profile_atoms(design, *base, k, depth + 1)?;

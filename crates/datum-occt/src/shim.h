@@ -152,6 +152,21 @@ struct OcctCtx {
   // a fixed polygon) is done in datum-core; this only builds the face.
   std::size_t profile(rust::Slice<const double> pts);
 
+  // Build a planar FACE from a closed builder OUTLINE of straight segments and EXACT
+  // circular arcs — interleaved [x, y, arc, tx, ty] per vertex in the z = 0 plane, CCW,
+  // the first vertex NOT repeated: the edge leaving a vertex is a straight segment to the
+  // next one (arc = 0) or the circular arc from it through (tx, ty) to the next one
+  // (arc = 1, one GC_MakeArcOfCircle edge — a true circle, so a revolve of it is a true
+  // torus / sphere and an extrude a true cylinder). Adjacent edges share their vertex.
+  // REQUIRES a closed wire, a valid planar face and a positive area, else it throws.
+  std::size_t profile_outline(rust::Slice<const double> pts);
+
+  // The surface type of every face of `h` in its canonical face map
+  // (TopExp::MapShapes(FACE) order — the index of `faces_in_region`): the
+  // GeomAbs_SurfaceType value (0 plane, 1 cylinder, 2 cone, 3 sphere, 4 torus, 5 Bezier,
+  // 6 B-spline, 7 revolution, 8 extrusion, 9 offset, 10 other).
+  void face_surface_types(std::size_t h, rust::Vec<std::uint8_t>& out);
+
   // Offset the planar profile FACE `h` by `distance` mm in its plane (outward for a
   // positive distance, with ROUND joins — BRepOffsetAPI_MakeOffset/GeomAbs_Arc).
   // REQUIRES exactly one closed result wire, a valid +Z face and a positive area: a

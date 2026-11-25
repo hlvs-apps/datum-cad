@@ -46,6 +46,8 @@
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
+#include <BRepBuilderAPI_MakeVertex.hxx>
+#include <Precision.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_MakeSolid.hxx>
@@ -1123,6 +1125,102 @@ std::size_t OcctCtx::profile(rust::Slice<const double> pts) {
     throw std::runtime_error(std::string("profile: ") + e.what());
   } catch (...) {
     throw std::runtime_error("OCCT profile: unknown C++ exception");
+  }
+}
+
+std::size_t OcctCtx::profile_outline(rust::Slice<const double> pts) {
+  try {
+    if (pts.size() < 10 || (pts.size() % 5) != 0) {
+      throw std::runtime_error("an outline needs at least 2 (x, y, arc, tx, ty) vertices");
+    }
+    const std::size_t n = pts.size() / 5;
+    for (std::size_t i = 0; i < pts.size(); ++i) {
+      if (!std::isfinite(pts[i])) {
+        throw std::runtime_error("non-finite outline value");
+      }
+    }
+    std::vector<TopoDS_Vertex> verts;
+    verts.reserve(n);
+    for (std::size_t i = 0; i < n; ++i) {
+      verts.push_back(BRepBuilderAPI_MakeVertex(gp_Pnt(pts[5 * i], pts[5 * i + 1], 0.0)));
+    }
+    BRepBuilderAPI_MakeWire wire;
+    for (std::size_t i = 0; i < n; ++i) {
+      const std::size_t j = (i + 1) % n;
+      const gp_Pnt p(pts[5 * i], pts[5 * i + 1], 0.0);
+      const gp_Pnt q(pts[5 * j], pts[5 * j + 1], 0.0);
+      if (p.Distance(q) <= Precision::Confusion()) {
+        throw std::runtime_error("two consecutive outline vertices coincide");
+      }
+      TopoDS_Edge edge;
+      if (pts[5 * i + 2] != 0.0) {
+        const gp_Pnt t(pts[5 * i + 3], pts[5 * i + 4], 0.0);
+        GC_MakeArcOfCircle arc(p, t, q);
+        if (!arc.IsDone()) {
+          throw std::runtime_error("an outline arc is degenerate (its three points are collinear)");
+        }
+        BRepBuilderAPI_MakeEdge mk(arc.Value(), verts[i], verts[j]);
+        if (!mk.IsDone()) {
+          throw std::runtime_error("could not build an outline arc edge");
+        }
+        edge = mk.Edge();
+      } else {
+        BRepBuilderAPI_MakeEdge mk(verts[i], verts[j]);
+        if (!mk.IsDone()) {
+          throw std::runtime_error("could not build an outline line edge");
+        }
+        edge = mk.Edge();
+      }
+      wire.Add(edge);
+      if (!wire.IsDone()) {
+        throw std::runtime_error("the outline edges do not chain into one wire");
+      }
+    }
+    const TopoDS_Wire w = wire.Wire();
+    if (!BRep_Tool::IsClosed(w)) {
+      throw std::runtime_error("the outline wire is not closed");
+    }
+    BRepBuilderAPI_MakeFace face(w, /*OnlyPlane=*/true);
+    if (!face.IsDone()) {
+      throw std::runtime_error("could not build the outline face");
+    }
+    const TopoDS_Face f = face.Face();
+    if (f.IsNull() || !BRepCheck_Analyzer(f).IsValid()) {
+      throw std::runtime_error("the outline face is not valid");
+    }
+    GProp_GProps props;
+    BRepGProp::SurfaceProperties(f, props);
+    if (!(props.Mass() > 0.0)) {
+      throw std::runtime_error("the outline face has no area");
+    }
+    return push(f);
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT profile_outline: ") + e.GetMessageString());
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("profile_outline: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT profile_outline: unknown C++ exception");
+  }
+}
+
+void OcctCtx::face_surface_types(std::size_t h, rust::Vec<std::uint8_t>& out) {
+  try {
+    const TopoDS_Shape& shape = at(h);
+    if (shape.IsNull()) {
+      throw std::runtime_error("the shape is null");
+    }
+    TopTools_IndexedMapOfShape faces;
+    TopExp::MapShapes(shape, TopAbs_FACE, faces);
+    for (Standard_Integer i = 1; i <= faces.Extent(); ++i) {
+      const BRepAdaptor_Surface surf(TopoDS::Face(faces(i)));
+      out.push_back(static_cast<std::uint8_t>(surf.GetType()));
+    }
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT face_surface_types: ") + e.GetMessageString());
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("face_surface_types: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT face_surface_types: unknown C++ exception");
   }
 }
 

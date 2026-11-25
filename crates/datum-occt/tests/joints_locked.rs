@@ -378,3 +378,113 @@ fn a_filleted_neck_root_is_certified_free_against_the_collar() {
     assert_eq!(row.kernel.free_bodies.status, Status::Pass, "{table}");
     assert_eq!(row.status(), Status::Pass, "{table}");
 }
+
+/// A ring `[r0, r1] × [z0, z1]` about `+Z` (a region / probe solid).
+fn ring(b: &mut OcctBackend, r: (f64, f64), z: (f64, f64)) -> datum_core::geom::Handle {
+    use datum_core::geom::{GeometryBackend, ProfileAxis};
+    let f = b
+        .profile(&[(r.0, z.0), (r.1, z.0), (r.1, z.1), (r.0, z.1)])
+        .expect("ring section");
+    b.revolve_profile(f, ProfileAxis::Y, std::f64::consts::TAU)
+        .expect("ring")
+}
+
+/// The locked socket's rounds are EXACT (the socket link's FEM met a +13% coarse-to-fine
+/// growth on the foot: a 64-gon torus left 0.14 mm cone bands, badly shaped tets at the
+/// coarse mesh). The foot and the flange fillet are each ONE toroidal face of the Pappus
+/// area of a quarter circle, every hook finger's root round one toroidal sector, and the
+/// flange + foot ring holds exactly the analytic volume of its outline.
+#[test]
+fn the_locked_sockets_rounds_are_exact_toroidal_faces_of_the_analytic_size() {
+    use datum_core::geom::{lower_shape_to, GeometryBackend};
+    use datum_occt::SurfaceType;
+    use std::f64::consts::PI;
+    let d = design(
+        "fn main() { process fdm; let j = ball_joint(18mm, 25deg, 75deg, snap_locked, pla, \
+         20N, 65N); emit j.socket; }",
+    );
+    let spec = &d.joints[0];
+    let (dm, ld) = (spec.dims, spec.lock().expect("locked").dims);
+    let eps = 0.1 * datum_core::joint::shell(&spec.sizing);
+    let mut b = OcctBackend::new();
+    let (sock, _) = lower_shape_to(&d, &mut b, spec.receiver).expect("socket lowers");
+    let kinds = b.face_surface_types(sock).expect("kinds");
+    let z_bb = -dm.receiver_bottom;
+    let r_o = dm.finger_ri + dm.finger_t;
+    let r_flange = ld.r_outer - ld.foot;
+    // The faces wholly inside a ring: (kind, area) each.
+    let faces_in = |b: &mut OcctBackend, r: (f64, f64), z: (f64, f64)| {
+        let region = ring(b, r, z);
+        b.faces_in_region(sock, region)
+            .expect("faces")
+            .into_iter()
+            .map(|f| (kinds[f.index], f.area))
+            .collect::<Vec<_>>()
+    };
+    // A concave quarter round of radius f centred `rc` off the axis, from the horizontal
+    // face to the vertical one: 2π·f·(rc·π/2 − f).
+    let quarter = |rc: f64, f: f64| 2.0 * PI * f * (rc * PI / 2.0 - f);
+    let close = |got: f64, want: f64, what: &str| {
+        assert!(
+            (got - want).abs() <= 1e-6 * want,
+            "{what}: got {got}, want {want}"
+        );
+    };
+    // The foot: tangent to the plate (z_bb) and the base disc's side (r_flange).
+    let foot = faces_in(
+        &mut b,
+        (r_flange - 0.02, ld.r_outer + 0.02),
+        (z_bb - eps / 2.0, z_bb + ld.foot + 0.02),
+    );
+    assert_eq!(foot.len(), 1, "{foot:?}");
+    assert_eq!(foot[0].0, SurfaceType::Torus, "{foot:?}");
+    close(foot[0].1, quarter(ld.r_outer, ld.foot), "foot area");
+    // The flange's corner with the core.
+    let f = ld.fillet;
+    let fillet = faces_in(
+        &mut b,
+        (r_o - 0.02, r_o + f + 0.02),
+        (ld.z_flange - 0.02, ld.z_flange + f + 0.02),
+    );
+    assert_eq!(fillet.len(), 1, "{fillet:?}");
+    assert_eq!(fillet[0].0, SurfaceType::Torus, "{fillet:?}");
+    close(fillet[0].1, quarter(r_o + f, f), "flange fillet area");
+    // Each hook finger's inner root round: a toroidal sector (2·half of a turn) from the
+    // finger's face (r_i) round to the floor, centred (r_i − rf, root + rf).
+    let (r_i, rf, root) = (dm.finger_ri, ld.root_radius, dm.finger_root);
+    let roots = faces_in(
+        &mut b,
+        (r_i - rf - 0.02, r_i + 0.02),
+        (root - 0.02, root + rf + 0.02),
+    );
+    let tori: Vec<f64> = roots
+        .iter()
+        .filter(|(k, _)| *k == SurfaceType::Torus)
+        .map(|&(_, a)| a)
+        .collect();
+    assert!(
+        roots.iter().all(|(k, _)| *k != SurfaceType::Cone),
+        "a faceted root round: {roots:?}"
+    );
+    assert_eq!(tori.len(), ld.hook_fingers as usize, "{roots:?}");
+    let sector = 2.0 * dm.finger_half_angle * rf * ((r_i - rf) * PI / 2.0 + rf);
+    for a in tori {
+        close(a, sector, "finger root round area");
+    }
+    // The flange + foot ring (outside the core's fillet, below the finger roots): its
+    // outline's volume by Pappus — the flange, the foot's `eps` step into the plate and
+    // the foot (its square less the quarter disc, ∫r dA = rc·πf²/4 − f³/3).
+    let ra = r_o + f + 0.1;
+    let probe = ring(
+        &mut b,
+        (ra, ld.r_outer + 1.0),
+        (z_bb - 1.0, (ld.z_flange + root) / 2.0),
+    );
+    let v = b.common_volume(sock, probe).expect("common");
+    let (ro, ft) = (ld.r_outer, ld.foot);
+    let moment = (r_flange * r_flange - ra * ra) / 2.0 * (ld.z_flange - z_bb)
+        + (ro * ro - (r_flange - eps).powi(2)) / 2.0 * eps
+        + (ro * ro - r_flange * r_flange) / 2.0 * ft
+        - (ro * PI * ft * ft / 4.0 - ft.powi(3) / 3.0);
+    close(v, 2.0 * PI * moment, "flange + foot volume");
+}

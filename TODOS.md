@@ -782,3 +782,24 @@ fails for TURNING wheel bodies — fix that first.
 **Effort:** M
 **Priority:** P2
 **Depends on:** W6b (`ride_motion.rs`, `gate_cache.rs`, `motion.rs`)
+
+### The socket link's FEM at a 2 mm mesh (the foot under-resolved)
+
+**What:** Make `a_locked_socket_links_joint_tension_fem_is_measured` (`cli_simulate`,
+`#[ignore]`d) converge: the Ø18 locked socket link under `joint_tension(…, 40N, 2mm)`.
+
+**Why:** It is `W0802`: max von Mises 20.78 MPa at h = 2.0 mm → 23.41 MPa at h = 1.2 mm
+(+10.7 % > the 10 % gate) at (37.267, 0.281, −23.936) mm — the 1.4 mm FOOT fillet, near its
+tangent line with the plate. The fillets are exact tori now (it was +13.3 % on the old 64-gon
+torus, the refined peak ≈ 26 MPa); what is left is a 1.4 mm fillet meshed at h = 2 mm (see the
+`datum-fem` mesh docs). Measured: the same link at `1.5mm` SETTLES (25.49 MPa at h 1.5 / 0.9 mm,
+234 260 tets, safety factor 1.51 layer-shear, ≈ 10 min wall clock).
+
+**Context:** Options, the gate unchanged: run the test at `1.5mm` (≈ 2× its runtime); or
+refine the mesh locally on small fillets (a gmsh size field on faces whose radius is below h,
+scaled with h so the `h → h × r` step still refines them — plain `MeshSizeFromCurvature` does
+not scale with h).
+
+**Effort:** S (test) / M (size field)
+**Priority:** P3
+**Depends on:** W5c (`joint_lock.rs`), W7a (`joint_tension`)
