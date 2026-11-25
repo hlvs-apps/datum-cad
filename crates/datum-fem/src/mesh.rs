@@ -4,7 +4,22 @@
 //! The gmsh run is fully pinned (determinism invariant): one thread, fixed
 //! 2D/3D algorithms, fixed random seed, second-order tetrahedra with
 //! straight-sided (linear-placed) mid-edge nodes, ASCII msh 4.1, and only the
-//! tetrahedra of a single physical volume are written.
+//! tetrahedra of a single physical volume are written. EVERY option that
+//! shapes the mesh is written explicitly, defaults included
+//! (`PINNED_IMPORT_OPTIONS`, `PINNED_MESH_OPTIONS`), so a changed gmsh
+//! default can never change a mesh silently, and gmsh runs with
+//! `GMSH_HOME` set to the work dir, so a user's `~/.gmshrc` /
+//! `~/.gmsh-options` (saved GUI options) cannot inject any either.
+//!
+//! Pinned options make the run deterministic per gmsh build, not identical
+//! across builds: gmsh 4.12.1 and 4.14.0 have the same defaults for every
+//! pinned option and write byte-identical 1D meshes of the same STEP, but
+//! their 2D Frontal-Delaunay places nodes differently on a few curved faces,
+//! and the 3D Delaunay carries that through the volume (tet counts differ by
+//! ≈ 0.1 %). A resolved stress does not notice; a peak at a feature smaller
+//! than h is mesh noise (a 1.4 mm fillet meshed at h = 2 mm: ±10 % between
+//! builds or random seeds), which the convergence gate rightly refuses. The
+//! gmsh version is part of the result-cache key, and every analysis reports it.
 //!
 //! Why straight-sided `Mesh.SecondOrderLinear = 1`: curved mid-edge nodes on
 //! a coarse mesh of a curved surface can invert an element (non-positive
@@ -283,8 +298,109 @@ impl TetMesh {
     }
 }
 
-/// The gmsh driver script (geometry load, size + order options, cap
-/// pre-check, mesh, save).
+/// Options the driver pins BEFORE the geometry is loaded: threads, verbosity
+/// and the OpenCASCADE STEP import (unit, scale, no healing).
+///
+/// Every value is written explicitly, even where it equals the gmsh default,
+/// so a gmsh upgrade that changes a default cannot silently change datum's
+/// meshes (the result-cache key covers this source through
+/// [`crate::cache::SOURCE_HASH`]). The values are the defaults of both gmsh
+/// 4.12.1 and 4.14.0 (`gmsh -help_options`) except where datum needs another
+/// (one thread, millimetres, Tet10 with straight mid-edge nodes, msh 4.1 of
+/// the physical volume). Each name exists in both versions — gmsh 4.14 renamed
+/// e.g. `Mesh.MinimumCircleNodes` to `Mesh.MinCircleNodes` but keeps the old
+/// name, which 4.12 needs. A future gmsh that drops a pinned option prints
+/// `Error : Unknown number option`, which [`mesh_geometry`] reports as
+/// [`FemError::MeshFailed`]: a removed option fails loudly, it never drifts.
+const PINNED_IMPORT_OPTIONS: &[(&str, &str)] = &[
+    ("General.Terminal", "1"),
+    ("General.Verbosity", "4"),
+    ("General.NumThreads", "1"),
+    ("Mesh.MaxNumThreads1D", "1"),
+    ("Mesh.MaxNumThreads2D", "1"),
+    ("Mesh.MaxNumThreads3D", "1"),
+    ("Geometry.OCCTargetUnit", "\"MM\""),
+    ("Geometry.OCCScaling", "1"),
+    // datum's STEP is already a valid solid: no import-time healing (it would
+    // change the geometry the analysis sees, and differently per OCC version).
+    ("Geometry.OCCFixDegenerated", "0"),
+    ("Geometry.OCCFixSmallEdges", "0"),
+    ("Geometry.OCCFixSmallFaces", "0"),
+    ("Geometry.OCCSewFaces", "0"),
+    ("Geometry.OCCMakeSolids", "0"),
+    ("Geometry.OCCImportLabels", "1"),
+    ("Geometry.OCCAutoFix", "1"),
+    ("Geometry.OCCAutoEmbed", "1"),
+    ("Geometry.OCCParallel", "0"),
+    ("Geometry.OCCBoundsUseStl", "0"),
+    ("Geometry.OCCUseGenericClosestPoint", "0"),
+    ("Geometry.Tolerance", "1e-08"),
+    ("Geometry.ToleranceBoolean", "0"),
+];
+
+/// Mesh options the driver pins before `Mesh 3` (after the size options,
+/// which depend on h). Same policy as [`PINNED_IMPORT_OPTIONS`].
+///
+/// * Sizes come only from `Mesh.MeshSizeMax` = h and the local-size fields:
+///   no curvature sizing (it would not scale with h, so the convergence
+///   gate's `h → h × r` step would leave curved regions unrefined), no
+///   size factor, the default minimum node counts on curves.
+/// * 2D Frontal-Delaunay, 3D Delaunay, fixed seed, gmsh's own tet optimizer
+///   (Netgen is not part of every gmsh build — Debian's 4.14 has none).
+/// * Complete second-order tetrahedra with straight (linear-placed) mid-edge
+///   nodes (see the module docs), no recombination / subdivision (only Tet10
+///   is accepted by [`parse_msh`]), unscaled ASCII msh 4.1 of the physical
+///   volume only.
+const PINNED_MESH_OPTIONS: &[(&str, &str)] = &[
+    ("Mesh.MeshSizeMin", "0"),
+    ("Mesh.MeshSizeFactor", "1"),
+    ("Mesh.MeshSizeFromPoints", "1"),
+    ("Mesh.MeshSizeFromParametricPoints", "0"),
+    ("Mesh.MeshSizeFromCurvature", "0"),
+    ("Mesh.MeshSizeExtendFromBoundary", "1"),
+    ("Mesh.MinimumCircleNodes", "7"),
+    ("Mesh.MinimumCurveNodes", "3"),
+    ("Mesh.MinimumLineNodes", "2"),
+    ("Mesh.LcIntegrationPrecision", "1e-09"),
+    ("Mesh.ToleranceEdgeLength", "0"),
+    ("Mesh.Algorithm", "6"),
+    ("Mesh.Algorithm3D", "1"),
+    ("Mesh.AlgorithmSwitchOnFailure", "1"),
+    ("Mesh.MaxRetries", "10"),
+    ("Mesh.RandomSeed", "1"),
+    ("Mesh.AllowSwapAngle", "10"),
+    ("Mesh.ToleranceInitialDelaunay", "1e-12"),
+    ("Mesh.MaxIterDelaunay3D", "0"),
+    ("Mesh.AngleToleranceFacetOverlap", "0.1"),
+    ("Mesh.RecombineAll", "0"),
+    ("Mesh.Recombine3DAll", "0"),
+    ("Mesh.SubdivisionAlgorithm", "0"),
+    ("Mesh.Smoothing", "1"),
+    ("Mesh.Optimize", "1"),
+    ("Mesh.OptimizeThreshold", "0.3"),
+    ("Mesh.OptimizeNetgen", "0"),
+    ("Mesh.ElementOrder", "2"),
+    ("Mesh.SecondOrderLinear", "1"),
+    ("Mesh.SecondOrderIncomplete", "0"),
+    ("Mesh.HighOrderOptimize", "0"),
+    ("Mesh.Renumber", "1"),
+    ("Mesh.ScalingFactor", "1"),
+    ("Mesh.SaveAll", "0"),
+    ("Mesh.SaveParametric", "0"),
+    ("Mesh.MshFileVersion", "4.1"),
+    ("Mesh.Binary", "0"),
+];
+
+/// `Name = value;` lines of a pinned option list.
+fn option_lines(options: &[(&str, &str)]) -> String {
+    options
+        .iter()
+        .map(|(name, value)| format!("{name} = {value};\n"))
+        .collect()
+}
+
+/// The gmsh driver script (pinned options, geometry load, cap pre-check,
+/// size options, mesh, save).
 fn driver_script(geometry: &Geometry, opts: &MeshOptions) -> String {
     let load = match geometry {
         Geometry::Step(_) => "Merge \"model.step\";".to_string(),
@@ -317,14 +433,7 @@ fn driver_script(geometry: &Geometry, opts: &MeshOptions) -> String {
     }
     format!(
         r#"// datum-fem gmsh driver (generated; options pinned for determinism)
-General.Terminal = 1;
-General.Verbosity = 4;
-General.NumThreads = 1;
-Mesh.MaxNumThreads1D = 1;
-Mesh.MaxNumThreads2D = 1;
-Mesh.MaxNumThreads3D = 1;
-Geometry.OCCTargetUnit = "MM";
-SetFactory("OpenCASCADE");
+{import}SetFactory("OpenCASCADE");
 {load}
 datum_vols() = Volume "*";
 If (#datum_vols() == 0)
@@ -344,25 +453,12 @@ If (datum_estimate > {cap})
 EndIf
 Physical Volume(1) = {{datum_vols()}};
 Mesh.MeshSizeMax = {h:e};
-{fields}Mesh.MeshSizeMin = 0;
-Mesh.MeshSizeFromCurvature = 0;
-Mesh.MeshSizeExtendFromBoundary = 1;
-Mesh.Algorithm = 6;
-Mesh.Algorithm3D = 1;
-Mesh.RandomSeed = 1;
-Mesh.Optimize = 1;
-Mesh.OptimizeNetgen = 0;
-Mesh.ElementOrder = 2;
-Mesh.SecondOrderLinear = 1;
-Mesh.HighOrderOptimize = 0;
-Mesh.SaveAll = 0;
-Mesh.SaveParametric = 0;
-Mesh.MshFileVersion = 4.1;
-Mesh.Binary = 0;
-Mesh 3;
+{fields}{mesh}Mesh 3;
 Save "mesh.msh";
 Printf("DATUM_SAVED");
 "#,
+        import = option_lines(PINNED_IMPORT_OPTIONS),
+        mesh = option_lines(PINNED_MESH_OPTIONS),
         k = TETS_PER_CUBIC_SIZE,
         cap = opts.element_cap,
     )
@@ -418,6 +514,11 @@ pub fn mesh_geometry(
 
     let mut cmd = Command::new(&tools.gmsh.path);
     cmd.arg("driver.geo").arg("-nt").arg("1").arg("-");
+    // gmsh reads `$GMSH_HOME` (else `$HOME`) `/.gmshrc` and, when the user ever
+    // ticked "save options", `/.gmsh-options` at startup — even in batch runs.
+    // Point it at the fresh work dir (`run_bounded` runs gmsh there), which
+    // holds neither: a user's saved GUI options never reach datum's meshes.
+    cmd.env("GMSH_HOME", ".");
     let out = run_bounded(cmd, work_dir, "gmsh", Stage::Mesh, opts.timeout)?;
     let log = format!("{}\n{}", out.stdout, out.stderr);
 
@@ -800,6 +901,58 @@ mod tests {
         assert!(matches!(parse_msh(&bin, 10), Err(FemError::Parse { .. })));
         let lin = one_tet_msh(false).replace("3 1 11 1", "3 1 4 1");
         assert!(parse_msh(&lin, 10).is_err());
+    }
+
+    #[test]
+    fn driver_pins_every_option_once_in_place() {
+        let opts = MeshOptions {
+            size: 2.0,
+            local: vec![LocalSize {
+                min: [0.0; 3],
+                max: [1.0; 3],
+                size: 0.5,
+            }],
+            element_cap: 1000,
+            timeout: Duration::from_secs(60),
+        };
+        let script = driver_script(&Geometry::Step(Vec::new()), &opts);
+        let line_of = |needle: &str| {
+            let hits: Vec<usize> = script
+                .lines()
+                .enumerate()
+                .filter(|(_, l)| l.trim() == needle)
+                .map(|(i, _)| i)
+                .collect();
+            assert_eq!(hits.len(), 1, "`{needle}` must appear once:\n{script}");
+            hits[0]
+        };
+        let load = line_of("Merge \"model.step\";");
+        let mesh = line_of("Mesh 3;");
+        let fields = line_of("Background Field = 2;");
+        let mut names = std::collections::BTreeSet::new();
+        for (list, before) in [(PINNED_IMPORT_OPTIONS, load), (PINNED_MESH_OPTIONS, mesh)] {
+            for (name, value) in list {
+                assert!(names.insert(*name), "{name} pinned twice");
+                // Every assignment of the option is this one line.
+                let set = script
+                    .lines()
+                    .filter(|l| l.trim_start().starts_with(&format!("{name} =")))
+                    .count();
+                assert_eq!(set, 1, "{name} assigned {set} times");
+                let at = line_of(&format!("{name} = {value};"));
+                assert!(at < before, "{name} must be set before line {before}");
+            }
+        }
+        // The h-dependent sizes and the refinement fields come before meshing too.
+        assert!(line_of("Mesh.MeshSizeMax = 2e0;") < mesh && fields < mesh);
+        // Names gmsh 4.12 does not know (4.14-only spellings) would fail there.
+        for name in [
+            "Mesh.MinCircleNodes",
+            "Mesh.MinCurveNodes",
+            "Mesh.MinLineNodes",
+        ] {
+            assert!(!names.contains(name), "{name} is unknown to gmsh 4.12");
+        }
     }
 
     #[test]
