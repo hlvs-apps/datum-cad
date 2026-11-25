@@ -4549,32 +4549,124 @@ double OcctCtx::distance(std::size_t a, std::size_t b) {
   }
 }
 
+// The volume of a boolean COMMON of `a` and `b` (with OCCT's fuzzy value `fuzzy`; 0 =
+// exact), and the result shape. A failed boolean throws; an empty result is 0.
+static double common_of(const TopoDS_Shape& a, const TopoDS_Shape& b, double fuzzy,
+                        TopoDS_Shape& result) {
+  BRepAlgoAPI_Common common;
+  TopTools_ListOfShape args, tools;
+  args.Append(a);
+  tools.Append(b);
+  common.SetArguments(args);
+  common.SetTools(tools);
+  if (fuzzy > 0.0) {
+    common.SetFuzzyValue(fuzzy);
+  }
+  common.Build();
+  if (!common.IsDone()) {
+    throw std::runtime_error("common (intersection) boolean failed");
+  }
+  result = common.Shape();
+  if (result.IsNull()) {
+    return 0.0;
+  }
+  GProp_GProps props;
+  BRepGProp::VolumeProperties(result, props);
+  const double vol = props.Mass();
+  // A non-finite measurement (NaN/Inf) must NOT clamp to "zero overlap": `NaN > 0.0`
+  // is false, so the clamp below would report NO interference — a caller (the channel
+  // verifier, the discharge engine) would read that as a clean clear. Surface it as an
+  // error so it becomes Indeterminate, never a silent false pass.
+  if (!std::isfinite(vol)) {
+    throw std::runtime_error("common_volume: non-finite intersection measurement");
+  }
+  // Volume can come back marginally negative on a degenerate/empty result due to
+  // orientation; clamp to zero so callers see a clean non-negative measure.
+  return vol > 0.0 ? vol : 0.0;
+}
+
+// Whether a boolean COMMON `result` is consistent with the point classifier (B16): every
+// sampled interior point of the result must lie IN or ON both operands. OCCT's exact
+// boolean can classify a whole operand as inside the other when their B-spline faces
+// meet in a hard configuration (a support post's pegs entering a swept track: the whole
+// post came back as the common, while every one of its points classifies OUTSIDE the
+// track). A deterministic grid of each result solid's box is classified against that
+// solid; up to 8 interior points per solid are then classified against `a` and `b`. A
+// result too thin to hold a grid point cannot be refuted (consistent).
+static bool common_is_consistent(const TopoDS_Shape& result, const TopoDS_Shape& a,
+                                 const TopoDS_Shape& b) {
+  const double tol = 1e-4;
+  const int n = 5;
+  BRepClass3d_SolidClassifier in_a(a);
+  BRepClass3d_SolidClassifier in_b(b);
+  for (TopExp_Explorer ex(result, TopAbs_SOLID); ex.More(); ex.Next()) {
+    const TopoDS_Shape& solid = ex.Current();
+    Bnd_Box box;
+    BRepBndLib::Add(solid, box);
+    if (box.IsVoid()) {
+      continue;
+    }
+    double x0, y0, z0, x1, y1, z1;
+    box.Get(x0, y0, z0, x1, y1, z1);
+    BRepClass3d_SolidClassifier in_r(solid);
+    int checked = 0;
+    for (int i = 1; i <= n && checked < 8; ++i) {
+      for (int j = 1; j <= n && checked < 8; ++j) {
+        for (int k = 1; k <= n && checked < 8; ++k) {
+          const gp_Pnt p(x0 + (x1 - x0) * i / (n + 1.0), y0 + (y1 - y0) * j / (n + 1.0),
+                         z0 + (z1 - z0) * k / (n + 1.0));
+          in_r.Perform(p, tol);
+          if (in_r.State() != TopAbs_IN) {
+            continue;
+          }
+          ++checked;
+          in_a.Perform(p, tol);
+          in_b.Perform(p, tol);
+          if (in_a.State() == TopAbs_OUT || in_b.State() == TopAbs_OUT) {
+            return false;
+          }
+        }
+      }
+    }
+  }
+  return true;
+}
+
 double OcctCtx::common_volume(std::size_t a, std::size_t b) {
   try {
     // Boolean intersection (common part), then measure its volume. A failed or
     // empty intersection has zero volume (no interference).
-    BRepAlgoAPI_Common common(at(a), at(b));
-    common.Build();
-    if (!common.IsDone()) {
-      throw std::runtime_error("common (intersection) boolean failed");
+    const TopoDS_Shape& sa = at(a);
+    const TopoDS_Shape& sb = at(b);
+    TopoDS_Shape result;
+    const double vol = common_of(sa, sb, 0.0, result);
+    if (!(vol > 1e-6)) {
+      return vol;
     }
-    const TopoDS_Shape& result = common.Shape();
-    if (result.IsNull()) {
-      return 0.0;
+    // B16: a common holding at least half of the smaller operand — the whole-operand
+    // misclassification an exact boolean can produce on touching B-spline faces — is
+    // VERIFIED against the point classifier before it is believed. An inconsistent
+    // result is recomputed with a small fuzzy value (1e-5, then 1e-4 mm: far below any
+    // engineering interference) and verified again; still inconsistent is an error
+    // (INDETERMINATE upstream), never a confident collision or clear. Every consistent
+    // result is returned exactly as before.
+    GProp_GProps pa, pb;
+    BRepGProp::VolumeProperties(sa, pa);
+    BRepGProp::VolumeProperties(sb, pb);
+    const double smaller = std::min(std::fabs(pa.Mass()), std::fabs(pb.Mass()));
+    if (!(vol >= 0.5 * smaller) || common_is_consistent(result, sa, sb)) {
+      return vol;
     }
-    GProp_GProps props;
-    BRepGProp::VolumeProperties(result, props);
-    double vol = props.Mass();
-    // A non-finite measurement (NaN/Inf) must NOT clamp to "zero overlap": `NaN > 0.0`
-    // is false, so the clamp below would report NO interference — a caller (the channel
-    // verifier, the discharge engine) would read that as a clean clear. Surface it as an
-    // error so it becomes Indeterminate, never a silent false pass.
-    if (!std::isfinite(vol)) {
-      throw std::runtime_error("common_volume: non-finite intersection measurement");
+    for (double fuzzy : {1e-5, 1e-4}) {
+      TopoDS_Shape retry;
+      const double v = common_of(sa, sb, fuzzy, retry);
+      if (!(v > 1e-6) || common_is_consistent(retry, sa, sb)) {
+        return v;
+      }
     }
-    // Volume can come back marginally negative on a degenerate/empty result due
-    // to orientation; clamp to zero so callers see a clean non-negative measure.
-    return vol > 0.0 ? vol : 0.0;
+    throw std::runtime_error(
+        "common_volume: the boolean intersection is inconsistent with the point classifier "
+        "(its interior lies outside an operand) even with a fuzzy tolerance");
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT common_volume: ") +
                              e.GetMessageString());

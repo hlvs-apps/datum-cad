@@ -296,6 +296,15 @@ docker run --rm --network host --init \
     rc=$?; chown -R 1000:1000 /datum /target; exit $rc'
 ```
 
+**Interference volumes (`common_volume`, B16).** Every collision / interference /
+insertion check measures OCCT's boolean common. A common holding at least half of the
+smaller operand is VERIFIED against the point classifier (interior points of the result
+must lie in both operands): OCCT's exact boolean can return a whole operand as "inside"
+when B-spline faces meet in a hard configuration (a post's pegs entering a swept track).
+An inconsistent common is recomputed with a fuzzy value of 1e-5 / 1e-4 mm and verified
+again; still inconsistent is an error (INDETERMINATE), never a confident collision.
+Regression: `datum-occt/tests/boolean_consistency.rs`.
+
 `--network host` is the configuration known to work on the dev box;
 `--entrypoint bash` replaces the base image's `datum` entrypoint; the trailing
 `chown` hands the root-owned build files back to the host user (use your uid).
