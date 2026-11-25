@@ -2447,7 +2447,7 @@ Subcommands (each accepts a `.datum` file or a module directory):
   checks. Refusals: `E0503` an unplaced member, `E0504` an unplaceable fastener, `E0502` a writer
   failure.
 - `datum draw FILE -o out.{svg|pdf|png}` — compile a part (the same path as `build`), select the
-  single emitted deliverable, and write a **deterministic 2D engineering drawing** (M11). The
+  single emitted deliverable (an assembly drawn as BUILT: every member at its solved pose), and write a **deterministic 2D engineering drawing** (M11). The
   emitted solid is HLR-projected from the OCCT B-rep into the **four** standard views —
   **front, top, right, iso** — and laid out in a fixed 2×2 grid on a 297×210 (A4) sheet, with
   view labels and a **title block** (part name, measured overall W×D×H mm, scale, units, the

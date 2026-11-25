@@ -2860,3 +2860,33 @@ fn assembly_analyses_every_emitted_assembly_and_refuses_one_o_for_several() {
     assert!(stderr.contains("is ambiguous"), "{stderr}");
     assert!(!out.exists());
 }
+
+#[test]
+fn draw_and_build_place_the_emitted_assembly_even_when_another_shape_is_built_last() {
+    // W7 bug 3: lowering an emitted assembly placed its members by the graph of the
+    // design's LAST-BUILT shape — with a rig built after the emit, the lid was drawn
+    // (and exported) unplaced on the base: 60 × 30 × 6 mm instead of 8 mm.
+    let alone = emitted_vs_built("let exit_end = plates(); emit exit_end;");
+    let with_rig = emitted_vs_built("let exit_end = plates(); emit exit_end; let r = rig();");
+    let mut svgs = Vec::new();
+    let mut steps = Vec::new();
+    // One output path for both runs (the STEP header names its file).
+    let step = unique_tmp("datum_cli_placed_build", "step");
+    for (i, src) in [&alone, &with_rig].into_iter().enumerate() {
+        let src = src.to_str().unwrap();
+        let svg = unique_tmp(&format!("datum_cli_placed_draw_{i}"), "svg");
+        let (code, stdout, stderr) = run_full(&["draw", src, "-o", svg.to_str().unwrap()]);
+        assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+        let text = std::fs::read_to_string(&svg).expect("the drawing");
+        assert!(text.contains("60 × 30 × 8 mm"), "the lid sits ON the base: {src}");
+        svgs.push(text);
+        let (code, stdout, stderr) = run_full(&["build", src, "-o", step.to_str().unwrap()]);
+        assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+        steps.push(std::fs::read(&step).expect("the STEP"));
+        let _ = std::fs::remove_file(&svg);
+        let _ = std::fs::remove_file(&step);
+    }
+    // The trailing rig changes nothing about the emitted deliverable.
+    assert_eq!(svgs[0], svgs[1]);
+    assert_eq!(steps[0], steps[1]);
+}
