@@ -1183,6 +1183,9 @@ impl Ir<'_> {
     fn cut(&mut self, a: ShapeId, b: ShapeId) -> ShapeId {
         crate::geom_stub::cut(self.design, a, b, self.span)
     }
+    fn intersect(&mut self, a: ShapeId, b: ShapeId) -> ShapeId {
+        crate::geom_stub::intersect(self.design, a, b, self.span)
+    }
     fn fuse(&mut self, parts: &[ShapeId]) -> ShapeId {
         if parts.len() == 1 {
             return parts[0];
@@ -1296,7 +1299,7 @@ pub fn build_features(
             let z_u = z_h - (r_i - ro_hook);
             let root = dims.finger_root;
             let z_bb = -dims.receiver_bottom;
-            let z_cup = (z_h + ro_hook - r_cup - std::f64::consts::SQRT_2 * gpi - 1e-3).min(0.0);
+            let z_cup = seat_top(r.style, dims, s);
             let body = ir.revolve(&[
                 (0.0, z_bb),
                 (r_o, z_bb),
@@ -1397,7 +1400,7 @@ pub fn build_features(
                 let z_u = z_h - (y_ji - ro_hook);
                 let root = dims.finger_root;
                 let z_bb = -dims.receiver_bottom;
-                let z_cr = (z_h + ro_hook - y_c - std::f64::consts::SQRT_2 * gpi - 1e-3).min(0.0);
+                let z_cr = seat_top(style, dims, s);
                 let section = [
                     (-y_jo, z_bb),
                     (y_jo, z_bb),
@@ -1463,6 +1466,428 @@ pub fn trace_feature(design: &Design, shape: ShapeId) -> Option<(usize, JointSid
         }
     }
     None
+}
+
+// ---------------------------------------------------------------------------
+// Bearing regions — joint-derived FEM loads (W7a, `joint_tension`)
+// ---------------------------------------------------------------------------
+//
+// A chain link is loaded THROUGH its joints: the neighbour behind it holds it at one
+// joint, the neighbour ahead pulls it at the other. `joint_tension(link, a, b, T)`
+// turns that into an ordinary FEM load case (the same IR as `load_case`): a fixture on
+// joint `a`'s BEARING PATCH and the force `T · (centre_b − centre_a)/|…|` on joint `b`'s.
+//
+// Where the partner presses (derived from the builder's geometry, never stated): the
+// force ON the part at a joint is `f` (`−u` at `a`, `+u` at `b`, `u` = a → b). A
+// RECEIVER (socket / barrel) is pushed by the partner's ball / pin on its cavity wall in
+// the direction `f` from the joint centre; a MOVER (ball / pin) is pushed by the
+// partner's cavity wall on its own surface on the side OPPOSITE to `f`. The contact
+// direction `w` (joint frame) is therefore `f` for a receiver and `−f` for a mover, and
+// the patch is the contact surface (cavity sphere / bore of `cavity_d`, or the ball /
+// pin of `d`) within [`BEARING_HALF_ANGLE_DEG`] of `w` — and only where the receiver's
+// RIGID SEAT is ([`seat_top`]): a snap joint's hooks are elastic fingers that hold only
+// the proven pull-out force, a keyed joint's top is its slot, so a load that pulls the
+// feature out through the opening has no bearing surface (`E0814`).
+
+/// The half-angle of a joint's BEARING PATCH: the contact surface within this angle of
+/// the contact direction carries the load, spread evenly. A ball or pin seated with a
+/// running clearance first touches its cavity at one point; under load the contact
+/// spreads over the conforming surfaces — a cosine pressure over the loaded half is the
+/// classic pin-bearing model, a uniform patch of ±45° carries the same resultant through
+/// the same point with a somewhat higher local pressure (conservative for the bearing
+/// itself, and the load's line of action — what bends the necks and bars — is the same).
+pub const BEARING_HALF_ANGLE_DEG: f64 = 45.0;
+
+/// The bearing region's radial half-thickness, as a fraction of the sizing
+/// `running_clearance`: the region is a shell `r ± band` around the contact surface, so
+/// it selects that surface only (the clearance gap is the nearest other geometry).
+pub const BEARING_BAND_CLEARANCE: f64 = 0.5;
+
+/// The smallest bearing band (mm), for a near-zero running clearance.
+pub const BEARING_BAND_MIN_MM: f64 = 0.02;
+
+/// The top `z` of a receiver's RIGID SEAT in the joint frame (mm): a snap socket's cup /
+/// a snap clip's cradle ends there (above it are the elastic fingers and their hooks),
+/// a keyed housing / barrel at `z = 0` (above it is the slot). The SAME expression the
+/// geometry builder ([`build_features`]) cuts the seat with.
+pub fn seat_top(style: JointStyle, dims: &JointDims, s: &FdmSettings) -> f64 {
+    match style {
+        JointStyle::Keyed => 0.0,
+        JointStyle::Snap { .. } => {
+            let r_seat = dims.cavity_d / 2.0 + shell(s);
+            (dims.hook_z + dims.opening / 2.0
+                - r_seat
+                - std::f64::consts::SQRT_2 * s.print_in_place_clearance.value
+                - 1e-3)
+                .min(0.0)
+        }
+    }
+}
+
+/// One joint feature's BEARING PATCH in a joint-derived load case.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bearing {
+    /// The joint ([`Design::joints`] index).
+    pub joint: usize,
+    /// Which feature of the joint the part carries.
+    pub side: JointSide,
+    /// The joint centre, in the part's modelling frame (mm).
+    pub centre: [f64; 3],
+    /// The contact direction from the joint centre, in the JOINT frame (unit).
+    pub contact: [f64; 3],
+    /// The same direction in the part's modelling frame (unit).
+    pub contact_part: [f64; 3],
+    /// The contact surface's radius (mm): the ball / pin (`d / 2`) on a mover, the
+    /// cavity / bore (`cavity_d / 2`) on a receiver.
+    pub radius: f64,
+    /// The region solid selecting the patch, in the part's modelling frame.
+    pub region: ShapeId,
+}
+
+/// A chain-tension load case derived from two joints of one part.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TensionBearings {
+    /// The held joint (`a`): its patch is the fixture.
+    pub fixture: Bearing,
+    /// The pulled joint (`b`): its patch carries the force.
+    pub force: Bearing,
+    /// The tension direction `u` (part frame, unit): joint centre `a` → joint centre `b`.
+    pub direction: [f64; 3],
+    /// The force on `b`'s patch: `tension · u` (N, part frame).
+    pub force_vector: [f64; 3],
+}
+
+/// Which argument of `joint_tension(part, a, b, tension)` a [`TensionError`] is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TensionArg {
+    /// The held feature `a`.
+    A,
+    /// The pulled feature `b`.
+    B,
+    /// The tension.
+    Tension,
+}
+
+/// Why a joint-derived load case cannot be built (`E0803` / `E0813` / `E0814`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TensionError {
+    /// The E-code.
+    pub code: &'static str,
+    /// The message (names the feature and the fix).
+    pub message: String,
+    /// The argument it is about.
+    pub at: TensionArg,
+}
+
+/// Whether `feature` is MATERIAL of `part` in the part's own frame: reachable from
+/// `part` through booleans (every operand of a `fuse` / `union` / `intersect`, the base
+/// of a `cut`) and local modifiers (fillets, chamfers, shells — their base) only. A
+/// feature reached through a `move` / `rotate` / `mirror` / pattern is in another frame
+/// (and a cut's TOOL is not material), so it does not count.
+pub fn part_contains(design: &Design, part: ShapeId, feature: ShapeId) -> bool {
+    use crate::ir::ShapeKind as K;
+    let mut seen = vec![false; design.shapes.len()];
+    let mut stack = vec![part];
+    while let Some(id) = stack.pop() {
+        if id == feature {
+            return true;
+        }
+        let Some(s) = design.shapes.get(id.0) else {
+            continue;
+        };
+        if std::mem::replace(&mut seen[id.0], true) {
+            continue;
+        }
+        match s.kind {
+            K::Union | K::Fuse | K::Intersect => stack.extend(s.inputs.iter().copied()),
+            K::Cut
+            | K::CutOpt
+            | K::Fillet { .. }
+            | K::Chamfer { .. }
+            | K::FilletIn { .. }
+            | K::ChamferIn { .. }
+            | K::FilletEdges { .. }
+            | K::ChamferEdges { .. }
+            | K::Shell { .. } => stack.extend(s.inputs.first().copied()),
+            _ => {}
+        }
+    }
+    false
+}
+
+/// The `move` / `rotate` steps that placed `placed` from the builder feature `base`, in
+/// application order (`None` when `placed` is not `base` placed by those only).
+fn placement_chain(
+    design: &Design,
+    base: ShapeId,
+    placed: ShapeId,
+) -> Option<Vec<crate::ir::ShapeKind>> {
+    let mut chain = Vec::new();
+    let mut cur = placed;
+    for _ in 0..=design.shapes.len() {
+        if cur == base {
+            chain.reverse();
+            return Some(chain);
+        }
+        let s = design.shapes.get(cur.0)?;
+        match s.kind {
+            crate::ir::ShapeKind::Translate { .. } | crate::ir::ShapeKind::Rotate { .. } => {
+                chain.push(s.kind.clone());
+                cur = *s.inputs.first()?;
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn unit(v: [f64; 3]) -> Option<[f64; 3]> {
+    let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    (n.is_finite() && n > 1e-12).then(|| [v[0] / n, v[1] / n, v[2] / n])
+}
+
+/// The bearing patch of the placed feature `placed` (joint `k`, `side`) loaded by the
+/// force direction `f` (part frame, unit) — the region solid in the part's frame.
+fn bearing(
+    design: &mut Design,
+    k: usize,
+    side: JointSide,
+    placed: ShapeId,
+    f: [f64; 3],
+    (label, at): (&str, TensionArg),
+    span: Span,
+) -> Result<Bearing, TensionError> {
+    let bad = |code: &'static str, message: String| TensionError { code, message, at };
+    let spec = design.joints[k].clone();
+    let base = match side {
+        JointSide::Mover => spec.mover,
+        JointSide::Receiver => spec.receiver,
+    };
+    let frame = placed_joint_frame(design, base, placed).map_err(|e| {
+        bad(
+            "E0813",
+            format!("the joint frame of `{label}` cannot be derived: {e}"),
+        )
+    })?;
+    let chain = placement_chain(design, base, placed).ok_or_else(|| {
+        bad(
+            "E0813",
+            format!("`{label}` is not a joint feature placed by `move` / `rotate` only"),
+        )
+    })?;
+    // f in the joint frame: Rᵀ f (the frame maps joint vectors into the part frame).
+    let r = frame.rot;
+    let fj = [
+        r[0][0] * f[0] + r[1][0] * f[1] + r[2][0] * f[2],
+        r[0][1] * f[0] + r[1][1] * f[1] + r[2][1] * f[2],
+        r[0][2] * f[0] + r[1][2] * f[1] + r[2][2] * f[2],
+    ];
+    let sign = if side == JointSide::Receiver {
+        1.0
+    } else {
+        -1.0
+    };
+    let mut w = [sign * fj[0], sign * fj[1], sign * fj[2]];
+    let (mover_name, receiver_name) = spec.kind.feature_names();
+    let feature = if side == JointSide::Mover {
+        mover_name
+    } else {
+        receiver_name
+    };
+    if spec.kind == JointKind::Hinge {
+        if w[0].abs() > 1e-6 {
+            return Err(bad(
+                "E0814",
+                format!(
+                    "the tension pulls the hinge {feature} `{label}` {} along its axis: a \
+                     hinge bears a load across its pin, its cheeks are not a thrust bearing; \
+                     orient the hinges so the chain pulls across their axes (joint `+X` \
+                     perpendicular to the line between the joint centres)",
+                    deg(w[0].abs().min(1.0).asin())
+                ),
+            ));
+        }
+        w = unit([0.0, w[1], w[2]]).unwrap_or([0.0, 0.0, -1.0]);
+    }
+    let dm = spec.dims;
+    let s = spec.sizing;
+    let rcav = dm.cavity_d / 2.0;
+    let seat = seat_top(spec.style, &dm, &s);
+    if w[2] * rcav > seat + 1e-9 {
+        let above = w[2].clamp(-1.0, 1.0).asin() - (seat / rcav).clamp(-1.0, 1.0).asin();
+        let through = match spec.style {
+            JointStyle::Keyed => "its slot, which bears nothing".to_string(),
+            JointStyle::Snap { .. } => format!(
+                "its elastic hooks, which hold only the snap pull-out force (the `hold` of \
+                 {}N), not a chain tension",
+                num(spec.hold)
+            ),
+        };
+        return Err(bad(
+            "E0814",
+            format!(
+                "the tension pulls the {feature} `{label}` toward its joint's OPENING: the \
+                 contact lies {} above the rim of the {} seat (joint frame `+Z` is the \
+                 opening axis), so the load would go through {through}; orient the joint so \
+                 the chain pulls ACROSS its opening axis (as a chain of hanging balls does: \
+                 the opening up, the pull horizontal) or into its seat",
+                deg(above),
+                spec.kind.name()
+            ),
+        ));
+    }
+    let radius = if side == JointSide::Receiver {
+        rcav
+    } else {
+        dm.d / 2.0
+    };
+    let band = (BEARING_BAND_CLEARANCE * s.running_clearance.value).max(BEARING_BAND_MIN_MM);
+    let phi = BEARING_HALF_ANGLE_DEG.to_radians();
+    let mut ir = Ir {
+        design,
+        span,
+        axis: None,
+    };
+    let e = radius + band + 1.0;
+    let shell = match spec.kind {
+        JointKind::Ball => {
+            let outer = ir.sphere(2.0 * (radius + band));
+            let inner = ir.sphere(2.0 * (radius - band));
+            ir.cut(outer, inner)
+        }
+        JointKind::Hinge => {
+            let half = dm.length / 2.0;
+            let outer = ir.cyl_x(2.0 * (radius + band), -half, half);
+            let inner = ir.cyl_x(2.0 * (radius - band), -half - 1.0, half + 1.0);
+            ir.cut(outer, inner)
+        }
+    };
+    // The cap {p · w ≥ radius·cos φ}: a slab built about +Z, turned onto w.
+    let slab = ir.boxed((-e, e), (-e, e), (radius * phi.cos(), e));
+    let axis = [-w[1], w[0], 0.0];
+    let cap = if axis[0].hypot(axis[1]) > 1e-12 {
+        ir.rot(slab, axis, w[2].clamp(-1.0, 1.0).acos())
+    } else if w[2] > 0.0 {
+        slab
+    } else {
+        ir.rot(slab, [1.0, 0.0, 0.0], std::f64::consts::PI)
+    };
+    let below = ir.boxed((-e, e), (-e, e), (-e, seat + band));
+    let patch = ir.intersect(shell, cap);
+    let mut region = ir.intersect(patch, below);
+    for kind in chain {
+        region = design.add_shape(kind, span, vec![region]);
+    }
+    let contact_part = [
+        r[0][0] * w[0] + r[0][1] * w[1] + r[0][2] * w[2],
+        r[1][0] * w[0] + r[1][1] * w[1] + r[1][2] * w[2],
+        r[2][0] * w[0] + r[2][1] * w[1] + r[2][2] * w[2],
+    ];
+    Ok(Bearing {
+        joint: k,
+        side,
+        centre: frame.trans,
+        contact: w,
+        contact_part,
+        radius,
+        region,
+    })
+}
+
+/// Derive a chain-tension load case on `part` from its two joint features (W7a): `a`
+/// (held: the fixture) and `b` (pulled with `tension` N toward `b`, away from `a`). Both
+/// must be placed builder features (`move` / `rotate` of a `j.socket` / `j.ball` /
+/// `j.barrel` / `j.pin`) fused into `part`. `labels` are the arguments' names for the
+/// messages. Adds the two region solids to the design (pure IR; nothing runs).
+pub fn tension_bearings(
+    design: &mut Design,
+    part: ShapeId,
+    a: ShapeId,
+    b: ShapeId,
+    tension: f64,
+    labels: (&str, &str),
+    span: Span,
+) -> Result<TensionBearings, TensionError> {
+    if !(tension.is_finite() && tension > 0.0) {
+        return Err(TensionError {
+            code: "E0803",
+            message: format!(
+                "the chain tension must be a positive force, got {}N (a chain only pulls; \
+                 model a push with `load_case`)",
+                num(tension)
+            ),
+            at: TensionArg::Tension,
+        });
+    }
+    let traced = |x: ShapeId, label: &str, at: TensionArg| {
+        trace_feature(design, x).ok_or_else(|| TensionError {
+            code: "E0813",
+            message: format!(
+                "`{label}` is not a joint feature: pass the PLACED feature of a \
+                 `ball_joint` / `hinge_joint` (e.g. `let rear = move(j.socket, …);`, fused \
+                 into the part), not the part or another solid"
+            ),
+            at,
+        })
+    };
+    let (ka, sa) = traced(a, labels.0, TensionArg::A)?;
+    let (kb, sb) = traced(b, labels.1, TensionArg::B)?;
+    for (x, label, at) in [(a, labels.0, TensionArg::A), (b, labels.1, TensionArg::B)] {
+        if !part_contains(design, part, x) {
+            return Err(TensionError {
+                code: "E0813",
+                message: format!(
+                    "`{label}` is not material of the loaded part: fuse the placed feature \
+                     into it in the part's own frame (a feature reached only through a later \
+                     `move` / `rotate`, or a cut's tool, does not count)"
+                ),
+                at,
+            });
+        }
+    }
+    let frame_of = |x: ShapeId, k: usize, side: JointSide, label: &str, at: TensionArg| {
+        let spec = &design.joints[k];
+        let base = if side == JointSide::Mover {
+            spec.mover
+        } else {
+            spec.receiver
+        };
+        placed_joint_frame(design, base, x).map_err(|e| TensionError {
+            code: "E0813",
+            message: format!("the joint frame of `{label}` cannot be derived: {e}"),
+            at,
+        })
+    };
+    let ca = frame_of(a, ka, sa, labels.0, TensionArg::A)?.trans;
+    let cb = frame_of(b, kb, sb, labels.1, TensionArg::B)?.trans;
+    let gap = [cb[0] - ca[0], cb[1] - ca[1], cb[2] - ca[2]];
+    let u = unit(gap)
+        .filter(|_| (gap[0] * gap[0] + gap[1] * gap[1] + gap[2] * gap[2]).sqrt() > 1e-6)
+        .ok_or_else(|| TensionError {
+            code: "E0813",
+            message: format!(
+                "`{}` and `{}` share one joint centre: a tension runs between the part's TWO \
+                 joints (the one it is held by and the one it is pulled by)",
+                labels.0, labels.1
+            ),
+            at: TensionArg::B,
+        })?;
+    let fixture = bearing(
+        design,
+        ka,
+        sa,
+        a,
+        [-u[0], -u[1], -u[2]],
+        (labels.0, TensionArg::A),
+        span,
+    )?;
+    let force = bearing(design, kb, sb, b, u, (labels.1, TensionArg::B), span)?;
+    Ok(TensionBearings {
+        fixture,
+        force,
+        direction: u,
+        force_vector: [tension * u[0], tension * u[1], tension * u[2]],
+    })
 }
 
 /// Build a diagnostic with `code` at `span` (error severity).

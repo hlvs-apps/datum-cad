@@ -2572,6 +2572,8 @@ impl Checker {
     /// - `force(region: Solid, (Fx, Fy, Fz): (Force, Force, Force)) -> ForceLoad`
     /// - `load_case(part: Part, fixtures: [Fixture], forces: [ForceLoad]
     ///   [, mesh_size: Length]) -> LoadCase`
+    /// - `joint_tension(part: Part, a: Solid, b: Solid, tension: Force
+    ///   [, mesh_size: Length]) -> LoadCase` (W7a: a chain tension through two joints)
     /// - `safety_factor(part: Part, case: LoadCase) -> Dimensionless` and
     ///   `max_deflection(part: Part, case: LoadCase) -> Length` — obligation metrics,
     ///   legal only inside `obligation(...)` (the evaluator's `E0313`, like `clearance`).
@@ -2610,6 +2612,17 @@ impl Checker {
                     (Type::Part, "the part"),
                     (list(Type::Fixture), "the fixtures `[fixture(…), …]`"),
                     (list(Type::ForceLoad), "the forces `[force(…), …]`"),
+                    (Type::length(), "the mesh size"),
+                ],
+                1,
+                Type::LoadCase,
+            ),
+            "joint_tension" => (
+                vec![
+                    (Type::Part, "the part"),
+                    (Type::Solid, "the held joint feature"),
+                    (Type::Solid, "the pulled joint feature"),
+                    (Type::Scalar(Dimension::Force), "the chain tension"),
                     (Type::length(), "the mesh size"),
                 ],
                 1,
@@ -2729,7 +2742,7 @@ impl Checker {
 pub(crate) fn is_fem_builtin(name: &str) -> bool {
     matches!(
         name,
-        "fixture" | "force" | "load_case" | "safety_factor" | "max_deflection"
+        "fixture" | "force" | "load_case" | "joint_tension" | "safety_factor" | "max_deflection"
     )
 }
 

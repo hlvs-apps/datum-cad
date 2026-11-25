@@ -6570,9 +6570,180 @@ impl<'a> Evaluator<'a> {
                     span,
                 })
             }
+            "joint_tension" => self.eval_joint_tension(args, &argv, first_name, span),
             // `load_case`
             _ => self.eval_load_case(&argv, first_name, span),
         }
+    }
+
+    /// The analysed part of a FEM load case (`load_case` / `joint_tension`): ONE solid,
+    /// never an assembly (`E0800`).
+    fn fem_part(
+        &mut self,
+        arg: Option<&(Value, Span)>,
+        builtin: &str,
+        span: Span,
+    ) -> EvalOut<ShapeId> {
+        match arg {
+            Some((Value::Part { part: Some(_), .. }, at)) => self.fem_bad(
+                format!(
+                    "FEM analyses ONE solid part, but this is an assembly; give each member \
+                     its own `{builtin}(member, …)`"
+                ),
+                *at,
+            ),
+            Some((v, at)) => match v.as_shape() {
+                Some(id) if self.design.manufacturing.assemblies.contains(&id) => self.fem_bad(
+                    format!(
+                        "FEM analyses ONE solid part, but this is an assembly; give each \
+                         member its own `{builtin}(member, …)`"
+                    ),
+                    *at,
+                ),
+                Some(id) => Ok(id),
+                None => self.fem_bad(
+                    format!(
+                        "the 1st argument of `{builtin}` is the part (a solid), found {}",
+                        v.kind_name()
+                    ),
+                    *at,
+                ),
+            },
+            None => self.fem_bad(format!("`{builtin}` is missing its part"), span),
+        }
+    }
+
+    /// `joint_tension(part, a, b, tension [, mesh_size])` (W7a) — a CHAIN-TENSION load
+    /// case derived from the part's two joints: the part is held at joint feature `a`'s
+    /// bearing patch (the fixture) and pulled with `tension` from `a`'s centre toward
+    /// `b`'s at `b`'s bearing patch (the force), both patches derived from the joint
+    /// builder's geometry ([`crate::joint::tension_bearings`]). Lowers to the SAME
+    /// [`crate::ir::FemLoadCase`] as the equivalent `load_case(part, [fixture(ra)],
+    /// [force(rb, T·u)])`; the fixture / force are named after `a` / `b`.
+    fn eval_joint_tension(
+        &mut self,
+        args: &[Arg],
+        argv: &[(Value, Span)],
+        part_name: Option<String>,
+        span: Span,
+    ) -> EvalOut<Value> {
+        if argv.len() != 4 && argv.len() != 5 {
+            return self.fem_bad(
+                format!(
+                    "`joint_tension` takes 4 or 5 arguments (part, held joint feature, pulled \
+                     joint feature, tension[, mesh_size]), found {}",
+                    argv.len()
+                ),
+                span,
+            );
+        }
+        let part = self.fem_part(argv.first(), "joint_tension", span)?;
+        let feature = |me: &mut Self, i: usize| -> EvalOut<(ShapeId, Span)> {
+            match &argv[i] {
+                (Value::Shape(id), at)
+                | (
+                    Value::Part {
+                        shape: id,
+                        part: None,
+                        ..
+                    },
+                    at,
+                ) => Ok((*id, *at)),
+                (other, at) => me.fem_bad(
+                    format!(
+                        "argument {} of `joint_tension` is a placed joint feature (a solid, \
+                         e.g. `move(j.socket, …)`), found {}",
+                        i + 1,
+                        other.kind_name()
+                    ),
+                    *at,
+                ),
+            }
+        };
+        let (a, a_at) = feature(self, 1)?;
+        let (b, b_at) = feature(self, 2)?;
+        let (tension, t_at) = match &argv[3] {
+            (Value::Number(q), at) if q.dim == crate::units::Dimension::Force => (q.value, *at),
+            (other, at) => {
+                return self.fem_bad(
+                    format!(
+                        "the 4th argument of `joint_tension` is the chain tension (a Force, \
+                         e.g. `40N`), found {}",
+                        other.kind_name()
+                    ),
+                    *at,
+                )
+            }
+        };
+        let mesh_size = match argv.get(4) {
+            None => None,
+            Some((Value::Number(q), _)) if q.dim == crate::units::Dimension::Length => {
+                Some(q.value)
+            }
+            Some((other, at)) => {
+                return self.fem_bad(
+                    format!(
+                        "the 5th argument of `joint_tension` is the mesh size (a Length), \
+                         found {}",
+                        other.kind_name()
+                    ),
+                    *at,
+                )
+            }
+        };
+        let name_of = |i: usize, fallback: &str| {
+            args.get(i)
+                .and_then(|a| match &a.value {
+                    Expr::Ident { name, .. } => Some(name.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| fallback.to_string())
+        };
+        let (a_name, mut b_name) = (name_of(1, "joint-a"), name_of(2, "joint-b"));
+        if b_name == a_name {
+            b_name = format!("{b_name}-2");
+        }
+        let derived = crate::joint::tension_bearings(
+            &mut self.design,
+            part,
+            a,
+            b,
+            tension,
+            (&a_name, &b_name),
+            span,
+        );
+        let tb = match derived {
+            Ok(tb) => tb,
+            Err(e) => {
+                let at = match e.at {
+                    crate::joint::TensionArg::A => a_at,
+                    crate::joint::TensionArg::B => b_at,
+                    crate::joint::TensionArg::Tension => t_at,
+                };
+                self.fatal(e.message, at, e.code);
+                return Err(Abort);
+            }
+        };
+        let id = crate::ir::FemCaseId(self.design.fem_cases.len());
+        self.design.fem_cases.push(crate::ir::FemLoadCase {
+            name: String::new(),
+            part,
+            part_label: part_name.unwrap_or_else(|| format!("part-{}", part.0)),
+            fixtures: vec![crate::ir::FemRegionRef {
+                name: a_name,
+                region: tb.fixture.region,
+                span: a_at,
+            }],
+            forces: vec![crate::ir::FemForceRef {
+                name: b_name,
+                region: tb.force.region,
+                force: tb.force_vector,
+                span: b_at,
+            }],
+            mesh_size,
+            span,
+        });
+        Ok(Value::LoadCase(id))
     }
 
     /// `load_case(part, fixtures, forces [, mesh_size])` → a recorded
@@ -6583,37 +6754,7 @@ impl<'a> Evaluator<'a> {
         part_name: Option<String>,
         span: Span,
     ) -> EvalOut<Value> {
-        let part = match argv.first() {
-            Some((Value::Part { part: Some(_), .. }, at)) => {
-                return self.fem_bad(
-                    "FEM analyses ONE solid part, but this is an assembly; give each member \
-                     its own `load_case(member, …)`"
-                        .to_string(),
-                    *at,
-                )
-            }
-            Some((v, at)) => match v.as_shape() {
-                Some(id) if self.design.manufacturing.assemblies.contains(&id) => {
-                    return self.fem_bad(
-                        "FEM analyses ONE solid part, but this is an assembly; give each \
-                         member its own `load_case(member, …)`"
-                            .to_string(),
-                        *at,
-                    )
-                }
-                Some(id) => id,
-                None => {
-                    return self.fem_bad(
-                        format!(
-                            "the 1st argument of `load_case` is the part (a solid), found {}",
-                            v.kind_name()
-                        ),
-                        *at,
-                    )
-                }
-            },
-            None => return self.fem_bad("`load_case` is missing its part".to_string(), span),
-        };
+        let part = self.fem_part(argv.first(), "load_case", span)?;
         let list = |me: &mut Self, i: usize, what: &str| -> EvalOut<Vec<Value>> {
             match argv.get(i) {
                 Some((Value::List(xs), _)) => Ok(xs.clone()),
