@@ -1931,7 +1931,7 @@ design: Design {
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 24.137442649855863,
+                    value: 24.588999481508537,
                     dim: Length,
                 },
             },
@@ -2017,7 +2017,7 @@ design: Design {
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 24.137442649855863,
+                    value: 24.588999481508537,
                     dim: Length,
                 },
             },
@@ -2063,7 +2063,7 @@ design: Design {
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 35.139491531041145,
+                    value: 35.59104836269382,
                     dim: Length,
                 },
             },
@@ -2103,7 +2103,7 @@ design: Design {
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 24.137442649855863,
+                    value: 24.588999481508537,
                     dim: Length,
                 },
             },
@@ -2142,7 +2142,7 @@ design: Design {
                         dim: Length,
                     },
                     Quantity {
-                        value: -20.137442649855863,
+                        value: -20.588999481508537,
                         dim: Length,
                     },
                 ),
@@ -2152,7 +2152,7 @@ design: Design {
                         dim: Length,
                     },
                     Quantity {
-                        value: -20.137442649855863,
+                        value: -20.588999481508537,
                         dim: Length,
                     },
                 ),
@@ -2162,7 +2162,7 @@ design: Design {
                         dim: Length,
                     },
                     Quantity {
-                        value: -18.337442649855863,
+                        value: -18.788999481508537,
                         dim: Length,
                     },
                 ),
@@ -2172,7 +2172,7 @@ design: Design {
                         dim: Length,
                     },
                     Quantity {
-                        value: -18.337442649855863,
+                        value: -18.788999481508537,
                         dim: Length,
                     },
                 ),
@@ -4520,7 +4520,7 @@ design: Design {
                     origin: [
                         0.0,
                         0.0,
-                        24.137442649855863,
+                        24.588999481508537,
                     ],
                 },
             ),
@@ -4564,7 +4564,7 @@ design: Design {
                     origin: [
                         0.0,
                         0.0,
-                        24.137442649855863,
+                        24.588999481508537,
                     ],
                 },
             ),
@@ -4608,7 +4608,7 @@ design: Design {
                     origin: [
                         0.0,
                         0.0,
-                        24.137442649855863,
+                        24.588999481508537,
                     ],
                 },
             ),
@@ -4983,7 +4983,7 @@ design: Design {
                 lip_top: 5.7828320518603,
                 hook_z: 4.4328320518603,
                 mover_top: 11.002048881185281,
-                receiver_bottom: 20.137442649855863,
+                receiver_bottom: 20.588999481508537,
                 receiver_width: 24.38,
                 cheek_gap: 0.0,
                 fingers: 18,
@@ -5036,8 +5036,8 @@ design: Design {
                                 3.9828320518603,
                                 6.632832051860301,
                             ],
-                            z_flange: -18.337442649855863,
-                            travel: 20.770274701716165,
+                            z_flange: -18.788999481508537,
+                            travel: 21.22183153336884,
                             fin: [
                                 0.0,
                                 0.0,

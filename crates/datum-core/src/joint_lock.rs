@@ -997,7 +997,8 @@ pub fn size_locked(
             // 3. The parked collar: low enough that the spreading hook fingers clear it.
             let h_c = ld.collar_height();
             let open_gap = tol;
-            let clear = rc - tol;
+            // (Sized with the strain margin's head-room, like every other bound.)
+            let clear = crate::joint::SIZING_STRAIN_MARGIN * (rc - tol);
             let mut s_ok = 0.0;
             let step = (len / 400.0).max(0.01);
             while s_ok < len

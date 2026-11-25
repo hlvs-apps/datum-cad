@@ -1753,7 +1753,7 @@ fingers: the ball is retained by the hooks' STRENGTH, not their stiffness.
   the permissible strain, ≤ 0.8 × `max_insert`; only the hook fingers bear), the pawls from
   the detent (hold ≥ 1.25 × the 0.8 N incidental load), the collar wall from its hoop, the
   parked position low enough that the spreading fingers clear it. A Ø14 mm PLA ball sizes for
-  `hold` 23.8 N at `max_insert` 50 N with a 20.1 mm deep, 24.4 mm wide socket (insertion ≤
+  `hold` 23.8 N at `max_insert` 50 N with a 20.6 mm deep, 24.4 mm wide socket (insertion ≤
   36.2 N per snap, locked pull-out ≥ 38.5 N proven, elastic ≥ 0.23 N). Infeasible: `E0722`.
   `snap_locked` on a hinge, or a peg without it, is `E0721`.
 
