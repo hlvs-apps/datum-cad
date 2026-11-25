@@ -82,3 +82,53 @@ fn the_locked_chain_joint_is_proven_and_locks_after_the_snap() {
     let pos = |m: usize| o.order.iter().position(|&x| x == m).expect("ordered");
     assert!(pos(1) < pos(2), "{:?}", o.order);
 }
+
+#[test]
+fn material_in_the_collars_path_is_e0742() {
+    // A boss fused round the socket base, inside the ring the collar slides in (but out of
+    // the fingers' own flex room): the collar can be neither parked nor locked.
+    let boss = ", move(cut(cylinder(26mm, 6mm, datum_z()), move(cylinder(23.6mm, 8mm, datum_z()), \
+                0mm, 0mm, -1mm)), 0mm, 0mm, 4mm)";
+    let d = design(&locked(BALL, "joint(sock, ball, lk);", boss, ""));
+    let r = report(&d);
+    let row = &r.rows[0];
+    assert_eq!(row.kernel.intact.status, Status::Fail, "{:#?}", row.kernel);
+    assert_eq!(row.kernel.intact.code, "E0742", "{:#?}", row.kernel.intact);
+    assert!(
+        row.kernel.intact.detail.contains("LOCK BLOCKED"),
+        "{}",
+        row.kernel.intact.detail
+    );
+}
+
+#[test]
+fn a_rigid_snap_peg_proves_assembles_and_holds_every_dof() {
+    let src = "fn main() {
+            process fdm;
+            let j = peg_joint(14mm, snap_locked, pla, 10N, 50N);
+            let sock = move(j.socket, 0mm, 0mm, 4mm + j.receiver_bottom);
+            let link = fuse(move(box(30mm, 30mm, 4mm), -15mm, -15mm, 0mm), sock);
+            link.material = pla;
+            let peg = move(j.peg, 0mm, 0mm, 4mm + j.receiver_bottom);
+            let paddle = fuse(move(box(20mm, 6mm, 30mm), -10mm, -3mm, 4mm + j.receiver_bottom + j.mover_top), peg);
+            paddle.material = pla;
+            let lk = move(j.lock, 0mm, 0mm, 4mm + j.receiver_bottom);
+            lk.material = pla;
+            joint(sock, peg, lk);
+            emit assembly(link, paddle, lk);
+        }";
+    let d = design(src);
+    let graph = build_graph(&d);
+    let solved = solve(&d, &graph);
+    assert!(!loose_parts(&d, &graph, &solved).has_loose());
+    let r = report(&d);
+    let table = r.render_table();
+    eprintln!("{table}");
+    let row = &r.rows[0];
+    assert_eq!(row.status(), Status::Pass, "{table}");
+    assert!(table.contains("RIGID"), "{table}");
+    let o = order(&d);
+    assert_eq!(o.outcome, OrderOutcome::Ordered, "{}", o.detail);
+    let pos = |m: usize| o.order.iter().position(|&x| x == m).expect("ordered");
+    assert!(pos(1) < pos(2), "{:?}", o.order);
+}

@@ -1307,18 +1307,7 @@ pub fn prove_lock(
         .map(|q| q.value)
         .unwrap_or(0.0);
     let (i_min, _) = detent.interference;
-    let lock_line = if parked_clear.is_nan() || parked_clear < -crate::joint::EXACT_EPS {
-        fail(
-            format!(
-                "the parked collar touches the hook fingers of `{rname}` while the ball snaps in \
-                 ({}mm clearance at its top, worst case): the snap would be braced",
-                num(parked_clear)
-            ),
-            "the parts are printed less accurately than the joint was sized for: lower their \
-             tolerances, or size the joint with the same settings",
-            Some(parked_clear),
-        )
-    } else if slack.is_nan() || slack < -crate::joint::EXACT_EPS {
+    let lock_line = if slack.is_nan() || slack < -crate::joint::EXACT_EPS {
         fail(
             format!(
                 "the collar's band does not fit between the pawls' detent bumps and stop ledges \
@@ -1328,6 +1317,17 @@ pub fn prove_lock(
             "the collar or the socket is printed less accurately than the joint was sized for: \
              lower their tolerances (or size the joint with the same settings)",
             Some(slack),
+        )
+    } else if parked_clear.is_nan() || parked_clear < -crate::joint::EXACT_EPS {
+        fail(
+            format!(
+                "the parked collar touches the hook fingers of `{rname}` while the ball snaps in \
+                 ({}mm clearance at its top, worst case): the snap would be braced",
+                num(parked_clear)
+            ),
+            "the parts are printed less accurately than the joint was sized for: lower their \
+             tolerances, or size the joint with the same settings",
+            Some(parked_clear),
         )
     } else if i_min < lw_margin - crate::joint::EXACT_EPS {
         fail(
@@ -1497,7 +1497,11 @@ pub fn prove_peg_keys(dm: &JointDims, ld: &LockDims, t: LockTol) -> ProofLine {
     let alpha = std::f64::consts::PI / dm.fingers as f64 + (dm.slit / 2.0) / dm.finger_ri;
     let rho = (dm.opening - t.tr) / 2.0;
     let side = rho * alpha.sin() - t.tr / 2.0 - (w + t.tm) / 2.0;
-    let play = ((fr * alpha.sin() + t.tr / 2.0) - (w - t.tm) / 2.0).max(0.0) / fr.max(1e-6);
+    // The rotation that closes the loosest slot at its innermost bearing radius (the
+    // fins and the slots' walls first meet there).
+    let rho_hi = (dm.opening + t.tr) / 2.0;
+    let play = ((rho_hi * alpha.sin() + t.tr / 2.0) - (w - t.tm) / 2.0).max(0.0) / rho_hi.max(1e-6);
+    let _ = fr;
     if side < -crate::joint::EXACT_EPS {
         ProofLine::fail(
             "E0733",
@@ -1568,4 +1572,320 @@ pub fn detent_region(
     let inner = backend.translate(inner, 0.0, 0.0, -1.0).ok()?;
     let ring = backend.cut(outer, inner).ok()?;
     backend.translate(ring, 0.0, 0.0, z0).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::joint::{joint_sites, prove_analytic, AnalyticProof};
+    use crate::pipeline::compile;
+
+    fn codes(r: &crate::pipeline::CompileResult) -> Vec<String> {
+        r.diagnostics
+            .iter()
+            .filter_map(|d| d.code.clone())
+            .collect()
+    }
+
+    /// A locked joint between a socket part `a` (a plate with the socket on top), a ball /
+    /// peg part `b` (a plate above it) and the collar `lk` (its own part): `builder` is the
+    /// builder call, `mover` its mover field (`ball` / `peg`), `join` the `joint(...)`.
+    fn src(builder: &str, mover: &str, extra: &str, join: &str) -> String {
+        format!(
+            "fn main() {{
+                process fdm;
+                let j = {builder};
+                let sock = move(j.socket, 0mm, 0mm, j.receiver_bottom);
+                let a = fuse(move(box(40mm, 40mm, 4mm), -20mm, -20mm, -4mm), sock);
+                a.material = pla;
+                let m = move(j.{mover}, 0mm, 0mm, j.receiver_bottom);
+                let b = fuse(move(box(40mm, 40mm, 4mm), -20mm, -20mm, j.receiver_bottom + j.mover_top), m);
+                b.material = pla;
+                let lk = move(j.lock, 0mm, 0mm, j.receiver_bottom);
+                lk.material = pla;
+                {extra}
+                {join}
+                emit assembly(a, b, lk);
+            }}"
+        )
+    }
+
+    fn ball(args: &str, extra: &str, join: &str) -> String {
+        src(&format!("ball_joint({args})"), "ball", extra, join)
+    }
+
+    const CHAIN: &str = "14mm, 20deg, 90deg, snap_locked, pla, 23.8N, 50N";
+
+    fn proof(src: &str) -> (AnalyticProof, crate::ir::Design) {
+        let r = compile(src);
+        let d = r.design.clone().expect("design");
+        let graph = crate::assembly::build_graph(&d);
+        let sites = joint_sites(&d, &graph);
+        assert_eq!(sites.len(), 1, "{:?}", r.diagnostics);
+        (prove_analytic(&d.joints[0], &sites[0]), d)
+    }
+
+    #[test]
+    fn the_chain_joint_holds_the_handling_load_locked_and_presses_in_softly() {
+        let s = ball(CHAIN, "", "joint(sock, m, lk);");
+        let r = compile(&s);
+        assert!(r.accepted(), "{:?}", r.diagnostics);
+        assert!(codes(&r).is_empty(), "{:?}", r.diagnostics);
+        let (p, d) = proof(&s);
+        assert_eq!(p.status(), Status::Pass, "{p:#?}");
+        let n = p.locked.expect("locked numbers");
+        // The user's requirement: lifting the 1.2 kg chain by one link (23.8 N per joint).
+        assert!(n.locked.capacity >= 23.8, "{n:?}");
+        // …while one snap presses in by hand (≤ 50 N), the socket a sensible depth.
+        let sn = p.snap.expect("snap numbers");
+        assert!(sn.insertion_force <= 50.0, "{sn:?}");
+        let dm = d.joints[0].dims;
+        assert!(dm.receiver_bottom < 25.0, "{dm:?}");
+        // The elastic hold alone is the weak one (why the lock exists).
+        assert!(n.elastic < 2.0, "{n:?}");
+        assert!(n.detent.hold >= LOCK_INCIDENTAL_N, "{n:?}");
+        // Free with the collar in place, and the collar's own proof.
+        assert_eq!(p.free.status, Status::Pass);
+        assert_eq!(p.lock.as_ref().map(|l| l.status), Some(Status::Pass));
+        // Fully accounted for: the joint's rotations are intended, the collar is held.
+        let graph = crate::assembly::build_graph(&d);
+        let solved = crate::assembly::solve(&d, &graph);
+        assert!(!crate::assembly::loose_parts(&d, &graph, &solved).has_loose());
+    }
+
+    /// The Pareto points the conveyor chooses from (Ø14 PLA): locked hold vs the
+    /// per-snap insertion vs the socket depth. Every one is proven; printed for the
+    /// report (`cargo test … pareto -- --nocapture`).
+    #[test]
+    fn pareto_points_of_the_chain_joint_all_prove() {
+        let mut rows = Vec::new();
+        for (hold, max_insert) in [
+            (23.8, 50.0),
+            (23.8, 40.0),
+            (30.0, 50.0),
+            (50.0, 50.0),
+            (23.8, 30.0),
+        ] {
+            let s = ball(
+                &format!("14mm, 20deg, 90deg, snap_locked, pla, {hold}N, {max_insert}N"),
+                "",
+                "joint(sock, m, lk);",
+            );
+            let (p, d) = proof(&s);
+            assert_eq!(p.status(), Status::Pass, "{hold} {max_insert}: {p:#?}");
+            let dm = d.joints[0].dims;
+            let n = p.locked.expect("locked");
+            let sn = p.snap.expect("snap");
+            assert!(n.locked.capacity >= hold && sn.insertion_force <= max_insert);
+            rows.push(format!(
+                "hold {hold}N / max_insert {max_insert}N: locked ≥ {:.1}N, insertion ≤ {:.1}N, \
+                 elastic ≥ {:.2}N, socket depth {:.2} / width {:.2} / mover_top {:.2} mm, \
+                 travel {:.1} mm, detent ≥ {:.2}N, lock push ≤ {:.1}N, park ≤ {:.1}N",
+                n.locked.capacity,
+                sn.insertion_force,
+                n.elastic,
+                dm.receiver_bottom,
+                dm.receiver_width,
+                dm.mover_top,
+                d.joints[0].lock().map_or(0.0, |l| l.dims.travel),
+                n.detent.hold,
+                n.detent.engage,
+                n.detent.park
+            ));
+        }
+        for r in rows {
+            eprintln!("{r}");
+        }
+    }
+
+    #[test]
+    fn an_unlocked_collar_reports_the_elastic_hold_only() {
+        // Joined WITHOUT the collar: the elastic snap must hold 23.8 N on its own — it
+        // cannot (E0732), and the joint says it is unlocked (W0724).
+        let s = ball(CHAIN, "", "joint(sock, m);");
+        let r = compile(&s);
+        let c = codes(&r);
+        assert!(c.contains(&"W0724".to_string()), "{c:?}");
+        assert!(c.contains(&"E0732".to_string()), "{c:?}");
+        let (p, _) = proof(&s);
+        assert!(p.lock.is_none());
+        assert_eq!(p.retained.code, "E0732");
+        // With a hold the elastic snap does reach, the unlocked joint passes — as an
+        // elastic snap, with the W0724 note.
+        let s = ball(
+            "14mm, 20deg, 90deg, snap_locked, pla, 0.1N, 50N",
+            "",
+            "joint(sock, m);",
+        );
+        let r = compile(&s);
+        assert!(r.accepted(), "{:?}", r.diagnostics);
+        assert!(codes(&r).contains(&"W0724".to_string()));
+    }
+
+    #[test]
+    fn a_collar_printed_too_coarse_cannot_reach_its_lock_e0744() {
+        // The collar's band no longer fits between the bumps and the ledges.
+        let s = ball(
+            CHAIN,
+            "lk.process = fdm { xy_tolerance: 0.35mm };",
+            "joint(sock, m, lk);",
+        );
+        let (p, _) = proof(&s);
+        let l = p.lock.expect("lock line");
+        assert_eq!(l.code, "E0744", "{l:#?}");
+        assert!(
+            l.detail.contains("cannot reach its locked position"),
+            "{}",
+            l.detail
+        );
+    }
+
+    #[test]
+    fn a_hook_too_weak_for_the_hold_is_e0743() {
+        let (p, d) = proof(&ball(CHAIN, "", "joint(sock, m, lk);"));
+        let capacity = p.locked.expect("locked").locked.capacity;
+        // The same geometry asked to hold more than its hooks can by strength.
+        let mut spec = d.joints[0].clone();
+        spec.hold = 1.2 * capacity;
+        let graph = crate::assembly::build_graph(&d);
+        let sites = joint_sites(&d, &graph);
+        let q = prove_analytic(&spec, &sites[0]);
+        assert_eq!(q.retained.code, "E0743", "{:#?}", q.retained);
+        assert!(
+            q.retained.detail.contains("by strength"),
+            "{}",
+            q.retained.detail
+        );
+        // And in a design: sized for PLA at 30 N, the socket printed in weaker ABS.
+        let s = ball(
+            "14mm, 20deg, 90deg, snap_locked, pla, 30N, 50N",
+            "a.material = abs;",
+            "joint(sock, m, lk);",
+        );
+        let c = codes(&compile(&s));
+        assert!(c.contains(&"E0743".to_string()), "{c:?}");
+    }
+
+    #[test]
+    fn sizing_failures_are_e0722_and_a_hinge_cannot_be_locked() {
+        // Too small for a locked socket at the default process.
+        let c = codes(&compile(&ball(
+            "5mm, 20deg, 90deg, snap_locked, pla, 23.8N, 50N",
+            "",
+            "joint(sock, m, lk);",
+        )));
+        assert!(c.contains(&"E0722".to_string()), "{c:?}");
+        // A hold no hook reaches by strength.
+        let c = codes(&compile(&ball(
+            "14mm, 20deg, 90deg, snap_locked, pla, 2000N, 50N",
+            "",
+            "joint(sock, m, lk);",
+        )));
+        assert!(c.contains(&"E0722".to_string()), "{c:?}");
+        // `snap_locked` is for balls and pegs.
+        let r = compile(
+            "fn main() { process fdm; let j = hinge_joint(10mm, 12mm, -30deg, 30deg, snap_locked, \
+             pla); emit j.barrel; }",
+        );
+        assert!(
+            codes(&r).contains(&"E0721".to_string()),
+            "{:?}",
+            r.diagnostics
+        );
+        // A peg is always locked.
+        let r =
+            compile("fn main() { process fdm; let j = peg_joint(14mm, snap, pla); emit j.peg; }");
+        assert!(
+            codes(&r).contains(&"E0721".to_string()),
+            "{:?}",
+            r.diagnostics
+        );
+    }
+
+    #[test]
+    fn joint_lock_operand_errors_are_e0723() {
+        // The collar of another builder.
+        let s = ball(
+            CHAIN,
+            "let j2 = ball_joint(14mm, 20deg, 90deg, snap_locked, pla, 23.8N, 50N); \
+             let other = move(j2.lock, 0mm, 0mm, j.receiver_bottom);",
+            "joint(sock, m, other);",
+        );
+        assert!(codes(&compile(&s)).contains(&"E0723".to_string()));
+        // A third operand that is not a collar.
+        let s = ball(CHAIN, "", "joint(sock, m, sock);");
+        assert!(codes(&compile(&s)).contains(&"E0723".to_string()));
+        // The collar fused into the socket's part (not its own member).
+        let s = format!(
+            "fn main() {{
+                process fdm;
+                let j = ball_joint({CHAIN});
+                let sock = move(j.socket, 0mm, 0mm, j.receiver_bottom);
+                let lk = move(j.lock, 0mm, 0mm, j.receiver_bottom);
+                let a = fuse(move(box(40mm, 40mm, 4mm), -20mm, -20mm, -4mm), sock, lk);
+                a.material = pla;
+                let m = move(j.ball, 0mm, 0mm, j.receiver_bottom);
+                let b = fuse(move(box(40mm, 40mm, 4mm), -20mm, -20mm, j.receiver_bottom + j.mover_top), m);
+                b.material = pla;
+                joint(sock, m, lk);
+                emit assembly(a, b);
+            }}"
+        );
+        assert!(codes(&compile(&s)).contains(&"E0723".to_string()));
+    }
+
+    #[test]
+    fn a_rigid_peg_proves_and_removes_every_dof() {
+        let s = src(
+            "peg_joint(14mm, snap_locked, pla, 10N, 50N)",
+            "peg",
+            "",
+            "joint(sock, m, lk);",
+        );
+        let r = compile(&s);
+        assert!(r.accepted(), "{:?}", r.diagnostics);
+        assert!(codes(&r).is_empty(), "{:?}", r.diagnostics);
+        let (p, d) = proof(&s);
+        assert_eq!(p.status(), Status::Pass, "{p:#?}");
+        assert!(p.free.detail.contains("RIGID"), "{}", p.free.detail);
+        let spec = &d.joints[0];
+        assert!(spec.ext.peg);
+        assert_eq!(spec.lock().map(|l| l.dims.key_slots), Some(3));
+        assert!(spec.label().starts_with("peg snap_locked"));
+        // A peg removes all six DOF: nothing is loose and nothing is "intended free".
+        let graph = crate::assembly::build_graph(&d);
+        let solved = crate::assembly::solve(&d, &graph);
+        assert!(!crate::assembly::loose_parts(&d, &graph, &solved).has_loose());
+        assert!(d
+            .connectors
+            .iter()
+            .any(|c| matches!(c.kind, crate::ir::ConnectorKind::Peg { .. })));
+    }
+
+    #[test]
+    fn a_peg_whose_fins_bind_is_e0733() {
+        // The peg printed far less accurately than the joint was sized for: its key fins
+        // jam in their slots (and the ball no longer clears its cavity).
+        let s = src(
+            "peg_joint(14mm, snap_locked, pla, 10N, 50N)",
+            "peg",
+            "b.process = fdm { xy_tolerance: 0.8mm };",
+            "joint(sock, m, lk);",
+        );
+        let (p, _) = proof(&s);
+        assert_eq!(p.free.code, "E0733", "{:#?}", p.free);
+    }
+
+    #[test]
+    fn the_spec_extension_is_absent_from_an_elastic_joints_dump() {
+        let r = compile(
+            "fn main() { process fdm; let j = ball_joint(10mm, 20deg, 30deg, keyed); emit j.ball; }",
+        );
+        let d = r.design.expect("design");
+        let dump = format!("{:?}", d.joints[0]);
+        assert!(!dump.contains("ext"), "{dump}");
+        let r = compile(&ball(CHAIN, "", "joint(sock, m, lk);"));
+        let dump = format!("{:?}", r.design.expect("design").joints[0]);
+        assert!(dump.contains("ext") && dump.contains("LockDims"), "{dump}");
+    }
 }
