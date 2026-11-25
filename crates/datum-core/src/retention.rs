@@ -292,10 +292,8 @@ pub fn apply_retention(loose: &mut LooseReport, report: &RetentionReport) {
             lp.detail = Some(fail.detail.clone());
             return true;
         }
-        if mine.iter().all(|r| r.status == Status::Pass) {
-            return false;
-        }
-        true
+        // Every claim passed: constrained, drop it; else it stays pending.
+        !mine.iter().all(|r| r.status == Status::Pass)
     });
 }
 

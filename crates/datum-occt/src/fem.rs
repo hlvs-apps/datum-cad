@@ -313,7 +313,9 @@ impl FacetClassifier for RegionClassifier<'_> {
         }
         let inside = |c: &PointClass| *c != PointClass::Outside;
         Ok(classes
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|c| inside(&c[0]) || c[1..].iter().all(inside))
             .collect())
     }

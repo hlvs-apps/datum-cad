@@ -373,7 +373,7 @@ fn check_panel_nuts(
             Ok(h) if boxes.iter().any(Option::is_some) => member_box(backend, *h),
             _ => None,
         };
-        for member in 0..graph.parts.len() {
+        for (member, part) in graph.parts.iter().enumerate() {
             if member == site.part {
                 continue;
             }
@@ -396,7 +396,7 @@ fn check_panel_nuts(
                     continue;
                 }
             };
-            let Some(hm) = placement_of(placements, graph.parts[member].shape) else {
+            let Some(hm) = placement_of(placements, part.shape) else {
                 out.push(row(
                     None,
                     Status::Indeterminate,

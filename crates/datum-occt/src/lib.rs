@@ -748,7 +748,9 @@ impl GeometryBackend for OcctBackend {
             return Err(GeometryError::new("project_hlr: malformed segment buffer"));
         }
         let segs: Vec<Segment2D> = flat
-            .chunks_exact(5)
+            .as_chunks::<5>()
+            .0
+            .iter()
             .map(|c| Segment2D {
                 a: (c[0], c[1]),
                 b: (c[2], c[3]),
@@ -909,7 +911,7 @@ impl GeometryBackend for OcctBackend {
         // in increasing index order, so a face index change starts the next group.
         let mut faces: Vec<Vec<[[f64; 3]; 2]>> = Vec::new();
         let mut current: Option<f64> = None;
-        for c in flat.chunks_exact(7) {
+        for c in flat.as_chunks::<7>().0 {
             if current != Some(c[0]) {
                 faces.push(Vec::new());
                 current = Some(c[0]);
@@ -994,7 +996,9 @@ impl GeometryBackend for OcctBackend {
             .sample_point_path_spine(&flat, path.closed, params)
             .map_err(err)?;
         Ok(raw
-            .chunks_exact(6)
+            .as_chunks::<6>()
+            .0
+            .iter()
             .map(|c| SpineSample {
                 point: [c[0], c[1], c[2]],
                 derivative: [c[3], c[4], c[5]],
@@ -1044,7 +1048,9 @@ impl GeometryBackend for OcctBackend {
             return Err(GeometryError::new("faces_in_region: malformed face buffer"));
         }
         Ok(flat
-            .chunks_exact(5)
+            .as_chunks::<5>()
+            .0
+            .iter()
             .map(|c| RegionFace {
                 index: c[0] as usize,
                 centroid: [c[1], c[2], c[3]],
@@ -1272,12 +1278,9 @@ impl GeometryBackend for OcctBackend {
             )));
         }
         let vertex_count = positions.len() / 3;
-        let mesh_positions: Vec<[f64; 3]> = positions
-            .chunks_exact(3)
-            .map(|c| [c[0], c[1], c[2]])
-            .collect();
+        let mesh_positions: Vec<[f64; 3]> = positions.as_chunks::<3>().0.to_vec();
         let mut tris: Vec<[u32; 3]> = Vec::with_capacity(indices.len() / 3);
-        for c in indices.chunks_exact(3) {
+        for c in indices.as_chunks::<3>().0 {
             // Every index must address a real vertex — an out-of-range index is a bug
             // (a malformed mesh), surfaced as a clean Err rather than an out-of-bounds
             // read in the consumer.
@@ -1288,7 +1291,7 @@ impl GeometryBackend for OcctBackend {
                     )));
                 }
             }
-            tris.push([c[0], c[1], c[2]]);
+            tris.push(*c);
         }
         Ok(TriMesh {
             positions: mesh_positions,

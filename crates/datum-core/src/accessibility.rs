@@ -498,7 +498,6 @@ fn scan_tool_volume(
     // Scan every OTHER member (not the two the joint clamps) in member order; the
     // FIRST positive overlap (lowest member index) names the blocker. Determinism:
     // a plain ascending member loop, never a HashMap.
-    let n = graph.parts.len();
     let mut indeterminate_detail: Option<String> = None;
     // The tool's box, only when some member box is known (else nothing can be skipped).
     let tool_box = if boxes.iter().any(Option::is_some) {
@@ -506,11 +505,11 @@ fn scan_tool_volume(
     } else {
         None
     };
-    for other in 0..n {
+    for (other, member) in graph.parts.iter().enumerate() {
         if other == joined.0 || other == joined.1 {
             continue;
         }
-        let shape = graph.parts[other].shape;
+        let shape = member.shape;
         let Some(other_handle) = member_handle(placements, shape) else {
             // This member did not lower to a measurable handle: we cannot rule it
             // out as a blocker, so record an indeterminate note (never a silent
