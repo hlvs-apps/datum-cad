@@ -181,10 +181,14 @@ pub fn probe(kind: ToolKind, path: &Path) -> Result<Tool, FemError> {
     }
 }
 
+/// A version token: dotted digits (`4.12.1`, `2.21`), optionally followed by a
+/// packaging suffix after `-` / `+` / `~` — Debian/Ubuntu's gmsh prints `4.14.0-git`.
+/// The whole token (suffix included) is the reported version.
 fn looks_like_version(t: &str) -> bool {
-    t.contains('.')
-        && t.chars().next().is_some_and(|c| c.is_ascii_digit())
-        && t.chars().all(|c| c.is_ascii_digit() || c == '.')
+    let core = t.split(['-', '+', '~']).next().unwrap_or_default();
+    core.contains('.')
+        && core.chars().next().is_some_and(|c| c.is_ascii_digit())
+        && core.chars().all(|c| c.is_ascii_digit() || c == '.')
 }
 
 #[cfg(test)]
@@ -195,8 +199,14 @@ mod tests {
     fn version_shapes() {
         assert!(looks_like_version("4.12.1"));
         assert!(looks_like_version("2.21"));
+        // Ubuntu 26.04's gmsh 4.14 (`gmsh --version` → `4.14.0-git`).
+        assert!(looks_like_version("4.14.0-git"));
+        assert!(looks_like_version("4.14.0+ds1"));
         assert!(!looks_like_version("Info"));
         assert!(!looks_like_version("4"));
+        assert!(!looks_like_version("4-git"));
+        assert!(!looks_like_version("-git"));
+        assert!(!looks_like_version("v4.14"));
     }
 
     #[test]

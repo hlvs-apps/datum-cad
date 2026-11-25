@@ -768,6 +768,9 @@ fn the_open_chain_reuses_identical_snap_and_lock_windows() {
         .args(["assembly", p.to_str().unwrap()])
         .env("NO_COLOR", "1")
         .env("DATUM_ASSEMBLY_PROFILE", "1")
+        // The reuse line is printed by the proofs themselves: a warm gate-verdict cache
+        // (`~/.cache/datum/gate`, persistent outside a throwaway container) skips them.
+        .env("DATUM_GATE_CACHE", "off")
         .output()
         .expect("run datum");
     let (stdout, stderr) = (
