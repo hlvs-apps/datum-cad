@@ -1,0 +1,493 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check examples/indeterminate_obligation.datum
+exit: 0
+stdout: 227 bytes, sha256 6cf0519eb822c63a9f006eeea3c4547ee664925f41f9d5e15d19fa846be54204
+stderr: 2036 bytes, sha256 ea2faa13bad6bfffeb191923b94ce7fbdd89616a53ef6fc046a483337b492c99
+----- stdout (ANSI styling stripped) -----
+OK: spaced [fdm] {assembly: 2 parts joined by 1 connector(s); positions derived — see `datum assembly`} compiled; 1 obligation deferred to post-build; default process fdm
+DFM: manufacturability checks passed for spaced (fdm)
+----- stderr (ANSI styling stripped) -----
+[N0001] Advice: 1 obligation deferred to post-build
+    ╭─[ examples/indeterminate_obligation.datum:44:5 ]
+    │
+ 44 │     obligation(clearance(g1, g2) >= clearance(g1, g2), fdm);
+    │     ───────────────────────────┬───────────────────────────  
+    │                                ╰───────────────────────────── 1 obligation deferred to post-build
+────╯
+
+----- evaluated values (in-process compile_path, {:#?}) -----
+default_process: Some("fdm")
+deferred_obligations: 1
+emits: [
+    EmittedDeliverable {
+        name: "spaced",
+        process: Some(
+            "fdm",
+        ),
+        part: Some(
+            PartId(
+                2,
+            ),
+        ),
+        shape: Some(
+            ShapeId(
+                2,
+            ),
+        ),
+        span: 1083..1137,
+    },
+]
+args of `spaced`: Ok(
+    ArgModel {
+        fn_name: "spaced",
+        callee: "spaced",
+        import: None,
+        ret: Some(
+            "Part",
+        ),
+        rows: [
+            ArgRow {
+                name: "module",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 2.0,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+            },
+            ArgRow {
+                name: "z1",
+                dim: Count,
+                default: Some(
+                    Quantity {
+                        value: 17.0,
+                        dim: Count,
+                    },
+                ),
+                derived: false,
+                formula: None,
+            },
+            ArgRow {
+                name: "z2",
+                dim: Count,
+                default: Some(
+                    Quantity {
+                        value: 31.0,
+                        dim: Count,
+                    },
+                ),
+                derived: false,
+                formula: None,
+            },
+            ArgRow {
+                name: "pa",
+                dim: Angle,
+                default: Some(
+                    Quantity {
+                        value: 0.3490658503988659,
+                        dim: Angle,
+                    },
+                ),
+                derived: false,
+                formula: None,
+            },
+        ],
+    },
+)
+assembly_graph: AssemblyGraph {
+    parts: [
+        SubPart {
+            shape: ShapeId(
+                0,
+            ),
+            index: 0,
+        },
+        SubPart {
+            shape: ShapeId(
+                1,
+            ),
+            index: 1,
+        },
+    ],
+    edges: [
+        AssemblyEdge {
+            a: 0,
+            b: 1,
+            connector: 0,
+        },
+    ],
+    dangling: [],
+}
+assembly_solve: SolveResult {
+    placements: [
+        Some(
+            Transform {
+                rot: [
+                    [
+                        1.0,
+                        0.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        1.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        0.0,
+                        1.0,
+                    ],
+                ],
+                trans: [
+                    0.0,
+                    0.0,
+                    0.0,
+                ],
+            },
+        ),
+        Some(
+            Transform {
+                rot: [
+                    [
+                        1.0,
+                        0.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        1.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        0.0,
+                        1.0,
+                    ],
+                ],
+                trans: [
+                    56.0,
+                    0.0,
+                    0.0,
+                ],
+            },
+        ),
+    ],
+    disconnected: [],
+    redundant_connectors: [],
+}
+design: Design {
+    shapes: [
+        Shape {
+            id: ShapeId(
+                0,
+            ),
+            kind: Gear {
+                module: Quantity {
+                    value: 2.0,
+                    dim: Length,
+                },
+                teeth: Quantity {
+                    value: 17.0,
+                    dim: Count,
+                },
+                pressure_angle: Quantity {
+                    value: 0.3490658503988659,
+                    dim: Angle,
+                },
+                width: Quantity {
+                    value: 6.0,
+                    dim: Length,
+                },
+                helix_angle: Quantity {
+                    value: 0.0,
+                    dim: Angle,
+                },
+            },
+            span: 1303..1338,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                1,
+            ),
+            kind: Gear {
+                module: Quantity {
+                    value: 2.0,
+                    dim: Length,
+                },
+                teeth: Quantity {
+                    value: 31.0,
+                    dim: Count,
+                },
+                pressure_angle: Quantity {
+                    value: 0.3490658503988659,
+                    dim: Angle,
+                },
+                width: Quantity {
+                    value: 6.0,
+                    dim: Length,
+                },
+                helix_angle: Quantity {
+                    value: 0.0,
+                    dim: Angle,
+                },
+            },
+            span: 1303..1338,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                2,
+            ),
+            kind: Union,
+            span: 2070..2086,
+            inputs: [
+                ShapeId(
+                    0,
+                ),
+                ShapeId(
+                    1,
+                ),
+            ],
+        },
+    ],
+    profiles: [],
+    paths: [],
+    imported_assets: [],
+    interfaces: [
+        Interface {
+            face: FaceRef {
+                shape: ShapeId(
+                    0,
+                ),
+                name: "axis",
+            },
+            signature: GearMesh {
+                module: Quantity {
+                    value: 2.0,
+                    dim: Length,
+                },
+                pa: Quantity {
+                    value: 0.3490658503988659,
+                    dim: Angle,
+                },
+                teeth: Quantity {
+                    value: 17.0,
+                    dim: Count,
+                },
+            },
+            span: 1344..1414,
+            frame: None,
+            locator: None,
+        },
+        Interface {
+            face: FaceRef {
+                shape: ShapeId(
+                    1,
+                ),
+                name: "axis",
+            },
+            signature: GearMesh {
+                module: Quantity {
+                    value: 2.0,
+                    dim: Length,
+                },
+                pa: Quantity {
+                    value: 0.3490658503988659,
+                    dim: Angle,
+                },
+                teeth: Quantity {
+                    value: 31.0,
+                    dim: Count,
+                },
+            },
+            span: 1344..1414,
+            frame: None,
+            locator: None,
+        },
+    ],
+    connections: [
+        Connection {
+            lhs: 0,
+            rhs: 1,
+            span: 1711..1746,
+        },
+    ],
+    connectors: [
+        Connector {
+            kind: GearMesh,
+            a: 0,
+            b: 1,
+            intended_free: DofSet {
+                bits: 32,
+            },
+            cd_override: Some(
+                56.0,
+            ),
+            panel_nut: None,
+            span: 1711..1746,
+        },
+    ],
+    parts: [
+        Part {
+            id: PartId(
+                0,
+            ),
+            kind: Solid(
+                ShapeId(
+                    0,
+                ),
+            ),
+            process: None,
+            span: 2079..2081,
+        },
+        Part {
+            id: PartId(
+                1,
+            ),
+            kind: Solid(
+                ShapeId(
+                    1,
+                ),
+            ),
+            process: None,
+            span: 2083..2085,
+        },
+        Part {
+            id: PartId(
+                2,
+            ),
+            kind: Assembly {
+                children: [
+                    PartId(
+                        0,
+                    ),
+                    PartId(
+                        1,
+                    ),
+                ],
+                connectors: [
+                    0,
+                ],
+            },
+            process: None,
+            span: 2070..2086,
+        },
+    ],
+    requirements: [
+        Requirement {
+            holds: true,
+            description: "teeth >= 8",
+            span: 1274..1284,
+        },
+        Requirement {
+            holds: true,
+            description: "teeth >= 8",
+            span: 1274..1284,
+        },
+    ],
+    ensures: [],
+    obligations: [
+        Obligation {
+            description: "clearance(g1, g2) >= clearance(g1, g2)",
+            target: "fdm",
+            predicate: None,
+            span: 2002..2057,
+        },
+    ],
+    standard_parts: [],
+    targets: {
+        "casting": TargetInfo {
+            kind: "CASTING",
+            fields: {
+                "draft": Quantity {
+                    value: 0.03490658503988659,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 3.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "cnc_mill": TargetInfo {
+            kind: "CNC_MILL",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 1.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "fdm": TargetInfo {
+            kind: "FDM",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.7853981633974483,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 1.2,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "sla": TargetInfo {
+            kind: "SLA",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.5235987755982988,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 0.6,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "turning": TargetInfo {
+            kind: "TURNING",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 0.4,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+    },
+    dim_provenance: [],
+    member_names: [
+        (
+            ShapeId(
+                0,
+            ),
+            "g1",
+        ),
+        (
+            ShapeId(
+                1,
+            ),
+            "g2",
+        ),
+    ],
+}
+----- end -----

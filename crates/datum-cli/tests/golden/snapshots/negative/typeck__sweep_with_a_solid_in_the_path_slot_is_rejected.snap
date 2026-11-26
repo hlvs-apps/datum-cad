@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__sweep_with_a_solid_in_the_path_slot_is_rejected.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1701 bytes, sha256 95eaf32fa810c7013b54bc2e9070dd6a15413679f4b77a5f831121a372f25f90
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: argument 2 of `sweep` expects `Path`, found `Solid`
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__sweep_with_a_solid_in_the_path_slot_is_rejected.datum:4:53 ]
+   │
+ 4 │                 return sweep(circle_profile(5.0mm), block);
+   │                                                     ──┬──  
+   │                                                       ╰──── argument 2 of `sweep` expects `Path`, found `Solid`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__sweep_with_a_solid_in_the_path_slot_is_rejected.datum` rejected with 1 error
+----- end -----

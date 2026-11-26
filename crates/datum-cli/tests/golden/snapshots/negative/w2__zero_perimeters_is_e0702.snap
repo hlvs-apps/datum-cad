@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w2__zero_perimeters_is_e0702.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1755 bytes, sha256 c037bf3829d07fb00478cf16f7be9b588047ef507b3f7b66fe75f0cc23b78f5a
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0702] Error: setting `perimeters` of `fdm` must be a whole number >= 1, got 0
+   ╭─[ crates/datum-cli/tests/golden/negative/w2__zero_perimeters_is_e0702.datum:1:39 ]
+   │
+ 1 │ fn main() { process fdm { perimeters: 0 }; emit box(1mm, 1mm, 1mm); }
+   │                                       ┬  
+   │                                       ╰── setting `perimeters` of `fdm` must be a whole number >= 1, got 0
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w2__zero_perimeters_is_e0702.datum` rejected with 1 error
+----- end -----

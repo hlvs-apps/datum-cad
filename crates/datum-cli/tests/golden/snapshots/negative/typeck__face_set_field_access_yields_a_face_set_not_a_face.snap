@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__face_set_field_access_yields_a_face_set_not_a_face.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1772 bytes, sha256 62245b8205630877d172dd621d0f097f49d0c91f618b5b335284307ab7411747
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: argument 2 of `shell` must be a face set (a `.face_*`) or a list of them, found `Face`
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__face_set_field_access_yields_a_face_set_not_a_face.datum:4:37 ]
+   │
+ 4 │                 return shell(block, block.inner, 2.0mm);
+   │                                     ─────┬─────  
+   │                                          ╰─────── argument 2 of `shell` must be a face set (a `.face_*`) or a list of them, found `Face`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__face_set_field_access_yields_a_face_set_not_a_face.datum` rejected with 1 error
+----- end -----

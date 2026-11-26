@@ -26,6 +26,7 @@ Pick your section:
 | [`docs/AUTHORING.md`](docs/AUTHORING.md) | **Author entry doc** — how to write datum in a generate → check → repair loop: idioms, hard limits, patterns that compile. |
 | [`LANGUAGE.md`](LANGUAGE.md) | Full surface-language reference: grammar, types, every builtin signature. |
 | [`docs/ERRORS.md`](docs/ERRORS.md) | **Diagnostic catalog** — every `E0xxx` / `W0xxx` / `D000x` code, the condition that fires it, and the fix. |
+| [`docs/MATERIALS.md`](docs/MATERIALS.md) | Material properties (`part.material = petg;`, `petg.youngs_modulus`) and FDM process-setting defaults (`process fdm { … }`), each with its source. |
 | [`CHANGELOG.md`](CHANGELOG.md) | Release history. |
 | [`TODOS.md`](TODOS.md) | Known issues and planned work. |
 
@@ -90,14 +91,17 @@ against `datum --help`.
 | Command | What it does |
 | --- | --- |
 | `datum check <PATH>` | Parse, type-check, compose-check. On success prints an `OK:` line. Exit `0` accepted, `1` rejected. |
-| `datum build <PATH> [-o <out>]` | Full pipeline: compile + OCCT build + obligation discharge. Exports only with `-o` (`.stl` / `.step` / `.stp`); with no `-o` it behaves like `check`. A single `emit` exports the emitted shape; multiple `emit`s with one `-o` is a usage error (exit `2`). |
-| `datum verify <PATH>` | Compile and discharge obligations against built geometry (no export). |
-| `datum assembly <PATH> [-o <out.step>]` | Solve the connector graph: assembly instructions, no-loose-parts (DOF, incl. the geometric retention proof of every `nest` — `E0366`), collision, fastener tool-accessibility, collision-free insertion order. `-o` also writes ONE assembled STEP (every member at its solved pose + bolted fastener envelopes + `panel_mount` nuts as named, coloured solids; byte-deterministic; a non-`.step` path is `E0501`, exit `2`). |
+| `datum build <PATH> [-o <out>]` | Full pipeline: compile + OCCT build + obligation discharge. Exports only with `-o` (`.stl` / `.step` / `.stp`); with no `-o` it behaves like `check`. A single `emit` exports the emitted shape; multiple `emit`s with one `-o` is a usage error (exit `2`). A design with retained joints (`joint(...)`) runs every joint proof BEFORE writing: a FAIL writes nothing (exit `1`), an INDETERMINATE writes nothing (exit `3`) unless `--allow-indeterminate` (same for `export` and `assembly -o`). A builder feature built into a part but never joined (`W0723`) counts as INDETERMINATE. With several `emit`s every joint is proven inside the deliverable that holds both its parts (`Design::scoped_to` / `joint::report_for`). |
+| `datum verify <PATH> [--fem]` | Compile and discharge obligations against built geometry (no export). FEM obligations (`safety_factor` / `max_deflection`) are measured only with `--fem` (also on `build` / `export`); without it a design that has any exits `3`: `FEM obligations not run (datum simulate or --fem)` (`W0800`). `build -o … --fem` / `export … --fem` write their files FIRST, then run the FEM obligations (like the geometric ones): a FEM FAIL is exit `1` with the files already written. |
+| `datum simulate <PATH> [-o <dir>]` | Run every FEM LOAD CASE (`load_case(part, [fixture(r)], [force(r, (Fx, Fy, Fz))])`, or a chain tension through two joints `joint_tension(part, a, b, T)`, LANGUAGE.md §9.2) with gmsh + CalculiX and discharge the FEM obligations: a deterministic table (part, case, material, max von Mises, max interlayer stress + mode, safety factor + check, max deflection, mesh h base/refined + tets, status: `settled` / mesh-limited `upper bound (…)` / `rim` = governed at a fixture edge), per-case notes, `PASS`/`FAIL`/`INDETERMINATE` lines, then LAST a `timings` block (the only non-deterministic lines: wall clock, cache hit). `-o` writes `<part>-<case>.vtu` per case into the directory (an existing non-directory is `E0811`, exit `2`). Exit `1` on a defective case (`E0806`–`E0810`) or a FAILED FEM obligation, `3` when something could not be measured (`W0801` tools missing, `W0802` not converged, `W0803` cap/timeout, `W0804` failure, `W0805` FAIL on a mesh-limited upper bound, `W0806` a region the mesh cannot resolve), else `0`. The notes show each region's selected vs exact overlap area; a result the cache (`DATUM_FEM_CACHE`, capped at `DATUM_FEM_CACHE_MAX_MB` MiB, default 256) could not store is a `note:` on stderr, never a failure. |
+| `datum simulate <PATH> --motion [--fem]` | The MOTION check of every `ride(...)` (LANGUAGE.md §9.4) — FEM cases only with `--fem` too. Per ride: the link kinds and the span (a complete circulation, or the kind pattern's period where it is a proven period), a per-kind-pair per-DOF table of each joint's tilt / twist (turn / off-axis) in its own frame vs its operating range (worst sampled + joint + phase, CERTIFIED bound between samples, verdict), the tensioner's closing-travel envelope + slack, the chord deviation per kind and the kernel clearance of every moving body vs the track / structure / other links (certified between samples). Then `E0757` (joint out of range at a phase), `E0758` (no closure mid-circulation), `E0759` (collision at a phase), `W0750` (undecided, exit 3), and LAST the timings. `build` / `verify` take `--motion` too (the verdict folds into their exit code; like `--fem`, `build -o … --motion` writes the file FIRST, a motion FAIL still exits 1); plain `build` / `verify` / `simulate` validate a ride only at its build phase (`check`: `E0751`–`E0756`, `E0760` a connector between parts that move differently, `E0761` a second ride). Wheels (`wheel(part, center, axis, pitch_radius)`) turn with the chain; the idler / wheel seats are designed contacts (interference-checked). `datum assembly` assembles a ride's chain OPEN (one snap per joint in the straight layout, `E0763`), gets it into the track by the ride's assembly argument — laid in along each link's up (default) / `drop_in(direction)` (`E0764`), or `thread_from(entry [, direction])`: put in at the entry (`E0764`) and pulled along the path with the tensioner at its slack end, certified clear of the structure (`E0765`) with every joint in range (`E0766`) — and closes it with ONE snap at the tensioner's slack end (slack ≥ the closing stroke, `E0762` at check; room for the stroke at the closing station, `E0767`); the insertion order puts the chain last. |
+| `datum export <PATH> -o <dir> [--deflection <mm>] [--no-check-obligations]` | PER-PART export: write every fabricated part as its own `<part>.step` (the B-rep solid) + `<part>.stl` (for printing) into the `-o` DIRECTORY (created if missing). A part is each single-part deliverable (named by its `emit`) and each leaf member of an assembly deliverable (named by its `assembly(a, b, …)` binding; nested `br/a` → `br_a`; an unbound member is `part-<i>` — the same names as the assembled STEP's products), plus each custom nut SOLID of a `panel_mount(hole, part, nut)` (`<part> nut`), lowered in its OWN modeling frame (the assembled pose is `datum assembly -o`); every STL is written IN PRINT ORIENTATION — turned so the part's `print_up` (`part.print_up = (0, 0, -1);`, default `+Z`) points `+Z` (the STEP stays in the modeling frame; `build -o part.stl` of a single part does the same). Names keep only `[A-Za-z0-9_-]` and are de-duplicated case-insensitively in part order (`-2`, `-3`, …) — deterministic. Files are byte-deterministic (a part's STEP equals `datum build -o <part>.step`). A purchased deliverable is skipped with a note. Every part is built before anything is written; files are staged in a unique temporary directory and moved into place only when all are written (an existing `<part>.*` is replaced, nothing else in the directory is touched); a failure keeps nothing from the export and never loses the directory's previous files. Then discharges obligations like `build` (`0`/`1`/`3`). `-o` an existing non-directory or a `.stl`/`.step`/`.stp` path is `E0508` (exit `2`); nothing to fabricate is `E0509` (exit `2`); a failed write is `E0510` (exit `1`). |
+| `datum assembly <PATH> [-o <out.step>]` | Analyses the EMITTED assembly — with several `emit`s each emitted assembly in turn (an `== assembly <name> ==` header per section, exit = the worst), never a shape built but not emitted; `-o` with several emitted assemblies is a usage error (exit `2`). Solve the connector graph: assembly instructions, no-loose-parts (DOF, incl. the geometric retention proof of every `nest` — `E0366`), collision, fastener tool-accessibility, collision-free insertion order (a keyed joint turns to its assembly pose, a snap joint passes its hooks through the certified interference only), and a per-joint PROOF TABLE for retained joints (assembleable / retained / free / intact / attached — each jointed part one piece, each feature fused over a real interface / kernel cross-check / free bodies / assembly — the insertion verdict, keyed retention CONDITIONAL). `-o` also writes ONE assembled STEP (every member at its solved pose + bolted fastener envelopes + `panel_mount` nuts as named, coloured solids; byte-deterministic; a non-`.step` path is `E0501`, exit `2`). |
 | `datum optimize <PATH> ...` | Choose a design parameter (`--var <p> --range <lo>..<hi> --minimize\|--maximize <param\|mass>`) or a material (`--material <grams>`) from declared constraints. |
 | `datum bom <PATH>` | Emit a deterministic BILL OF MATERIALS of the design's purchasable standard parts — identical parts grouped into counted, sorted line items (`Qty \| Norm \| Designation \| Kind`) with a total. A design with no standard parts prints an empty-BOM line (still exit `0`). |
-| `datum draw <PATH> -o <out>` | Export an engineering drawing of the emitted deliverable: HLR-projected third-angle four-view sheet (FRONT seen from −Y, TOP from above, RIGHT from +X, ISO from front-right-above) to `.svg` / `.pdf` / `.png` (format by extension), with the tight measured overall W×D×H + title block; occluded features show as dashed hidden lines. `--color` renders shaded OCCT views (real holes/shading, per-part colors). `--section <axis>=<offset>` (repeatable, e.g. `--section x=0 --section z=12.5mm`) adds hatched SECTION views below the four views — the way to SEE internal slots/pockets/channels; a plane exactly on a face is cut 0.01 mm past it (labelled `CUT AT …`, plus a `note:`); a plane outside the part or cutting nothing is `E0484`. The default line drawing is byte-deterministic (with or without sections); `--color` is a per-machine GPU render. A non-`.svg/.pdf/.png` extension is a usage error (exit `2`). |
+| `datum draw <PATH> -o <out>` | Export an engineering drawing of the emitted deliverable (an assembly drawn SOLVED — every member at its connector-derived pose, as `datum assembly -o` writes it — also when another shape is built after the `emit`): HLR-projected third-angle four-view sheet (FRONT seen from −Y, TOP from above, RIGHT from +X, ISO from front-right-above) to `.svg` / `.pdf` / `.png` (format by extension), with the tight measured overall W×D×H + title block; occluded features show as dashed hidden lines. `--color` renders shaded OCCT views (real holes/shading, per-part colors). `--section <axis>=<offset>` (repeatable, e.g. `--section x=0 --section z=12.5mm`) adds hatched SECTION views below the four views — the way to SEE internal slots/pockets/channels; a plane exactly on a face is cut 0.01 mm past it (labelled `CUT AT …`, plus a `note:`); a plane outside the part or cutting nothing is `E0484`. The default line drawing is byte-deterministic (with or without sections); `--color` is a per-machine GPU render. A non-`.svg/.pdf/.png` extension is a usage error (exit `2`). |
 | `datum robot-plan <PATH> -o <dir>` | Plan a ROBOT assembly: solve the connector graph, then write a plan FOLDER — `plan.json` (a deterministic per-part manifest: pick pose, seat pose, measured grasp, pick→seat motion incl. a bayonet `Twist`) plus one shaded four-view sheet per part rendered IN ITS OWN FEEDER FRAME with the grip point + jaw-close direction drawn on. `-o` is a directory (created if missing). `plan.json` is byte-deterministic; the sheets are per-machine GPU renders. Needs the `occt` feature to MEASURE grasps — without it every grasp is INDETERMINATE and the command exits `3`. An ungraspable / disconnected part is a localized `E060x` (exit `1`). |
-| `datum configure <PATH> -o <out.gen.datum>` | Open the parametric GUI to tune a part function's named arguments: a 3D orbit view, 2D feature plans whose dimensions are labeled with the **source argument name** (a `Direct`, single-arg dimension is editable; a `Derived` one is read-only), and a side table of every argument. Save writes a **Go-style private-sibling** `fn <part>_configured()` pinning the values (no `pub` / `fn main`; no `import` unless the part lives in an imported module — then exactly the one `import` its `alias::part` call needs), so other files in the module folder call it. Configure loads the entry through the same module loader as `build`, so a part that calls into (or lives in) an imported module works. `--headless` skips the window and generates the wrapper from defaults + `--set name=value` (CI / no-display). `--fn <name>` / `--fn <alias>::<name>` (a `pub fn` of an imported module) picks the function (else the FIRST `emit` in `fn main` — local or `alias::name` — or `E0473`); every parameter must be `Length`/`Angle`/`Count` (else `E0475`). A parameter is **free** (a literal default — seeded/pinned, written to the wrapper), **derived** (a default that references an earlier param — shown live/read-only, recomputed off its drivers, OMITTED from the wrapper until you pin it with `--set`), or **required** (no default — you must supply a value or it is `E0478`). The wrapper writes exactly the pinned set, so editing a driver keeps its dependents following. |
+| `datum configure <PATH> -o <out.gen.datum>` | Open the parametric GUI to tune a part function's named arguments: a 3D orbit view, 2D feature plans whose dimensions are labeled with the **source argument name** (a `Direct`, single-arg dimension is editable; a `Derived` one is read-only), and a side table of every argument. Save writes a **Go-style private-sibling** `fn <part>_configured()` pinning the values (no `pub` / `fn main`; no `import` unless the part lives in an imported module — then exactly the one `import` its `alias::part` call needs), so other files in the module folder call it. Configure loads the entry through the same module loader as `build`, so a part that calls into (or lives in) an imported module works. `--headless` skips the window and generates the wrapper from defaults + `--set name=value` (CI / no-display). `--fn <name>` / `--fn <alias>::<name>` (a `pub fn` of an imported module) picks the function (else the FIRST `emit` in `fn main` — local or `alias::name` — or `E0473`); every parameter must be a number of a **named dimension** — `Length`, `Angle`, `Count`, `Dimensionless`, `Area`, `Volume`, `Mass`, `Time`, `Force`, `Stress`, `Torque`, `Stiffness`, `Density` (else `E0475`: geometry, lists, tuples, structs). `--set` takes a unit of the argument's dimension (`w=62.5mm`, `a=90deg`, `n=4`, `r=0.35`, `f=20N`/`2.5kN`, `s=30MPa`, `ar=12mm²`, `tq=1.5N·m`, `k=5N/mm`, `m=2kg`, `t=250ms`, `rho=1.24g/cm³`; a wrong one is `E0477`), the GUI table edits each in its unit, and the wrapper writes an exact source spelling (`20N`, `30MPa`, `12mm * 1mm`, `0.002 * (9806.65N / standard_gravity())`). A parameter is **free** (a constant default — a literal or a name-free constant expression such as `6mm * 1mm` — seeded/pinned, written to the wrapper), **derived** (a default that references an earlier param — shown live/read-only, recomputed off its drivers, OMITTED from the wrapper until you pin it with `--set`), or **required** (no default — you must supply a value or it is `E0478`). The wrapper writes exactly the pinned set, so editing a driver keeps its dependents following. |
 | `datum lex <PATH>` | Print the token stream (front-end debugging). |
 
 ### Exit codes
@@ -106,11 +110,11 @@ against `datum --help`.
 | --- | --- |
 | `0` | Accepted — and, where obligations are discharged, every one was MEASURED and passed. |
 | `1` | Rejected (any Error-severity diagnostic), a measured hard-FAIL obligation (`D0001`), or a loose / colliding / obstructed assembly / geometry build failure. **This is a source target — fix the design.** |
-| `2` | Usage / I/O error in the invocation itself: a **missing entry file** (uniform across `check`/`build`/`verify`/`assembly`/`bom`/`lex`), ambiguous `-o` over multiple emits, optimizer arg errors. **Fix the command, not the file.** (Note: a *bad output extension* — e.g. `.xyz` — prints "geometry build failed" and is exit `1`, not 2.) |
-| `3` | INDETERMINATE — a check could not be MEASURED (geometry build failed to measure, or this `datum` was built without OCCT). The design was never verified, so CI never green-lights it. **Not a source bug — do not rewrite source in response to exit 3.** |
+| `2` | Usage / I/O error in the invocation itself: a **missing entry file** (uniform across `check`/`build`/`verify`/`assembly`/`export`/`bom`/`lex`), ambiguous `-o` over multiple emits (use `datum export -o <dir>` to write every part), an `export -o` that is not a directory (`E0508`) or a design with nothing to fabricate (`E0509`), optimizer arg errors. **Fix the command, not the file.** (Note: a *bad output extension* — e.g. `.xyz` — prints "geometry build failed" and is exit `1`, not 2.) |
+| `3` | INDETERMINATE — a check could not be MEASURED (geometry build failed to measure, or this `datum` was built without OCCT), or FEM obligations were not run (`build`/`verify` without `--fem`, `W0800`). The design was never verified, so CI never green-lights it. **Not a source bug — do not rewrite source in response to exit 3.** |
 
 (Note: a missing _entry_ file is caught uniformly by `missing_file_guard` → exit
-`2` for `check`/`build`/`verify`/`assembly`/`bom` (and `read_source` for `lex`),
+`2` for `check`/`build`/`verify`/`assembly`/`export`/`bom` (and `read_source` for `lex`),
 BEFORE the loader. The compile diagnostic `E0380` → exit `1` is reserved for a
 broken `import` / vanished member reached _from inside_ a loadable design. See
 `docs/ERRORS.md` §8 for the full per-command table.)
@@ -123,7 +127,8 @@ unsupported form — avoid it up front. From `docs/AUTHORING.md` / `LANGUAGE.md`
 - **No if-expression.** `if` is a *statement*, not an expression — there is no
   `let x = if … { … } else { … };`. (`for` is likewise a statement.)
 - **No `while`, no `loop`, no `break`/`continue`, no `match`.** The only loop is
-  the bounded `for` (over an integer range `lo..hi` or a list).
+  the bounded `for` (over an integer range `lo..hi` or a list), plus its expression
+  twin, the fuel-metered list comprehension `[e for i in lo..hi]`.
 - **No `else if` keyword** — nest `else { if … { … } else { … } }`.
 - **A non-unit `fn` needs a top-level `return`.** A `return` only inside an
   `if`/`for` block does not count — use early-return-then-fallthrough.
@@ -136,7 +141,9 @@ unsupported form — avoid it up front. From `docs/AUTHORING.md` / `LANGUAGE.md`
 - **No boolean operators** (`&& || !`), no `!=`, no `%`, no exponent, no bitwise,
   no ternary. The operator set is exactly `+ - * / >= > <= < == =`. Booleans come
   only from comparisons — there are no `true`/`false` literals.
-- **No user types beyond `struct`** (interface signatures). No enums, type
+- **No user types beyond `struct`** (interface signatures and records: fields read as
+  `s.field`, typed as declared, `E0121` for an undeclared one; an imported module's
+  `pub struct` is `alias::Name` in types and literals). No enums, type
   aliases, generics, optionals.
 - **No general strings** — the only string literal is an `import "path";` path.
 - **No absolute coordinates** — part positions derive from connectors
@@ -162,17 +169,27 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
   src/
     token.rs lexer.rs        logos lexer → tokens
     ast.rs parser.rs         chumsky parser → AST
-    units.rs types.rs        dimensions (f64 + Dimension enum) and the type lattice
+    units.rs types.rs        dimensions (f64 + exponent-vector Dimension, unit suffixes) and the type lattice
     typeck.rs                dimensioned type checker
     ir.rs eval.rs            fuel-limited evaluator → normalized design IR
     gear.rs                  involute gear geometry helpers
     module.rs                Go-style module loader (import, pub visibility)
     geom.rs geom_stub.rs     geometry backend trait + OCCT-free stub
+    geom/fem.rs              FEM contract: FemCase → GeometryBackend::structural → FemOutcome
+    geom/memo.rs             backend geometry memo (P2): structural key → one kernel build, private copies
     assembly.rs              connector-pair graph solver
     assembly_collision.rs    collision detection
-    insertion.rs             insertion-order solver
+    insertion.rs             insertion-order solver (keyed-joint turn + snap certified interference)
+    joint.rs                 retained joints: ball_joint/hinge_joint sizing, proofs, kernel cross-check, attachment
+    joint_lock.rs            W5c locked snaps (snap_locked) + rigid snap pegs (peg_joint): collar/pawl sizing, strength + lock proofs
+    joint_tongue.rs          W5d tongue snaps (tongue_joint): a rigid attachment locked by its own geometry — sizing, seat/tongue geometry, strength + play proofs, kernel keep-out
+    route.rs                 W6 kinematics math: kernel-exact point-path spine, proven arc length, chain closure + tensioner, certified motion sweep (+ joint ranges in each joint's frame)
+    ride.rs                  W6b `ride(...)`: chain resolved against the graph (link frames from the joints), closed at the build phase, link + idler placement (assembly::solve_walk), E0751–E0756
+    ride_motion.rs           W6b `simulate --motion`: link kinds + proven pattern period, the joint-range/tensioner/deviation sweep, certified kernel clearance (E0757–E0759, W0750)
+    ride_assembly.rs         W6b how a ride's chain is assembled: open chain one snap per joint (E0763), laid / dropped in (E0764) or threaded from an entry (ride_motion::check_threading: E0764 entry, E0765 along the path, E0766 joint range; route::Ride::threading = the open chain's certified motion); the closing-slack check is ride.rs (E0762)
     accessibility.rs         tool-accessibility checker
-    discharge.rs             obligation discharge (Pass/Fail/Indeterminate)
+    discharge.rs             obligation discharge (Pass/Fail/Indeterminate; FEM obligations via fem_run.rs)
+    fem_run.rs               FEM load case (IR) → FemCase → GeometryBackend::structural (simulate + --fem)
     optimize.rs              parameter + material optimizer
     standard.rs norms.rs     ISO/DIN norm parts
     material.rs fit.rs       material library + fit-class arithmetic
@@ -181,10 +198,12 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     pipeline.rs process.rs   end-to-end driver + process annotations
     span.rs lib.rs           source spans + crate root
   tests/integration.rs       end-to-end integration tests
-crates/datum-cli/     binary `datum`: CLI driver
+crates/datum-cli/     binary `datum`: CLI driver (src/simulate.rs: `datum simulate`; src/motion.rs: `--motion`)
   tests/cli_build.rs         CLI pipeline tests
 crates/datum-occt/    OpenCASCADE FFI (C++ shim + Rust bindings)
-  tests/                     discharge, export, optimize, assembly tests
+  src/fem.rs                 structural(): part/region STEP + facet-centroid region classification → datum-fem
+  tests/                     discharge, export, optimize, assembly, structural (FEM) tests
+crates/datum-fem/     approximate print-aware FEM: gmsh + CalculiX as subprocesses (no datum-core dependency)
 examples/             example programs (single-file + directory modules)
 artifacts/            built STL + STEP outputs committed for reference
 ```
@@ -193,11 +212,98 @@ artifacts/            built STL + STEP outputs committed for reference
 
 `datum-core` builds with **zero OCCT** — the geometry kernel stays behind a
 trait. The `datum-occt` crate (and therefore the full workspace test suite)
-requires **OpenCASCADE 7.9+** installed.
+requires **OpenCASCADE 7.9+** installed. The FEM tests additionally require
+**gmsh** and **CalculiX `ccx`** on `PATH`: without them they **FAIL with an
+install hint — they never skip** (decision D10), so a green gate proves the FEM
+code actually ran. The shaded-render tests need an X display.
+
+Everything builds and tests **natively** — no container:
+
+- **Ubuntu 26.04** (the dev box; OCCT 7.9.2 from apt):
+  `sudo apt install 'libocct-*-dev' gmsh calculix-ccx xvfb`. `build.rs` finds the
+  headers in `/usr/include/opencascade` and the libraries in the multiarch dir
+  (`/usr/lib/x86_64-linux-gnu`) on its own.
+- **macOS**: `brew install opencascade` (found via `brew --prefix opencascade`).
+- **Anything else**: `DATUM_OCCT_PREFIX=<prefix>` (holds `include/opencascade`;
+  `OPENCASCADE_ROOT` works too) and, when the libraries are not in `<prefix>/lib`,
+  `<prefix>/lib/<multiarch>` or `<prefix>/lib64`, `DATUM_OCCT_LIBDIR=<dir>`. A lib
+  dir outside the loader's search path also needs `LD_LIBRARY_PATH=<dir>` at run
+  time (the rpath reaches only `datum-occt`'s own test binaries). Lookup order:
+  `crates/datum-occt/build.rs` module docs.
+
+FEM runtime knobs (read by the OCCT backend's `structural`, never by the
+evaluator): `DATUM_GMSH` / `DATUM_CCX` pin the tool executables (looked up once
+per backend; a set override that does not resolve is INDETERMINATE with the
+install hint, never a silent `PATH` fallback); `DATUM_FEM_CACHE` is the result
+cache directory (`off` disables it; default `$XDG_CACHE_HOME/datum/fem` or
+`~/.cache/datum/fem` — never the source tree), capped at `DATUM_FEM_CACHE_MAX_MB`
+MiB (default 256, least recently used entries evicted). Entries hold the reported
+numbers only (per-node fields only when a VTU is requested); a cache that cannot be
+written is a warning on the result, never a lost result.
+
+Gate-verdict cache (read by the CLI only): the D13 pre-write gate's verdict — every
+retained joint's kernel proofs and each jointed deliverable's insertion order, the slow part
+of `datum assembly` / `verify` / `build -o` / `export` on a jointed design — is cached in
+`DATUM_GATE_CACHE` (`off` / empty disables it; default `$XDG_CACHE_HOME/datum/gate` or
+`~/.cache/datum/gate`), capped at `DATUM_GATE_CACHE_MAX_MB` MiB (default 256, least recently
+used evicted), so a command on an UNCHANGED design (an export after an assembly, a re-run)
+reuses it and says so on stderr: `note: gate verdict reused from cache (key …)`. The trust
+model is the FEM cache's — the key is the exact IR (+ its manufacturing record), the
+deliverable roots, the imported assets' contents, every proof switch (`DATUM_JOINT_KERNEL`,
+`DATUM_JOINT_MEMO`, `DATUM_INSERTION_EXHAUSTIVE`, `DATUM_GEOM_MEMO`), a build-time SHA-256
+of the compiler sources (`datum-core/src`, the `datum-occt` shim, `datum-cli/src` —
+`crates/datum-cli/build.rs`), the OpenCascade version and the datum version; anything else
+is a miss. FAIL and INDETERMINATE verdicts are cached too (`--allow-indeterminate` only
+changes the write decision). The analytic proofs always re-run; a corrupt or foreign entry
+is a miss; a failed store is a `note:`. Code: `crates/datum-cli/src/gate_cache.rs`, tests
+`crates/datum-cli/tests/cli_gate_cache.rs`.
+
+Export knob (read by the CLI only): `DATUM_EXPORT_PROFILE=1` prints, on stderr, how long
+`datum export` spent compiling, lowering each part, in the pre-write gate (the joint proofs +
+insertion order — run ONCE per export, and the bulk of the time on a jointed design), and
+writing each STEP / STL. `datum export` lowers each structurally IDENTICAL construction once
+(`joint::Canon`) and writes every copy from that solid — the files are byte-identical to
+separate builds. (`DATUM_JOINT_PROFILE=1` times the joint proofs' phases.)
+
+Retained-joint knob (read by the CLI only): `DATUM_JOINT_KERNEL=off` runs the joint proofs'
+kernel half on the stub backend — those proofs read INDETERMINATE (exit 3 before any write,
+unless `--allow-indeterminate`), never a pass. Used by the D13 enforcement tests.
+
+Geometry memo (P2, `crates/datum-core/src/geom/memo.rs`): the lowering builds each
+STRUCTURALLY identical unplaced subtree (same builder kind, bit-identical parameters,
+same profiles/paths, same inputs' structure; a closed subtree of pure-geometry kinds —
+never `union` / `fuse` / `cut_opt` / imports) ONCE per backend and hands every other
+instance a private deep copy kept OUTSIDE the truncatable shape arena. The IR, shape
+ids, assembly membership, connectors and placements are untouched — 128 identical links
+stay 128 members. On by default for the OCCT backend; `DATUM_GEOM_MEMO=off` (or `0` /
+`false` / `no`) turns it off. Results are identical either way (the
+`datum-occt/tests/geom_memo.rs` + `datum-cli/tests/cli_geom_memo.rs` gates compare
+both modes on every example, byte for byte), only the kernel time differs.
+
+Insertion-order search (`crates/datum-core/src/insertion.rs`, module docs "The pruned
+search"): `datum assembly`'s order search memoizes each (moving, other) pair's sweep
+verdict across passes, skips samples whose shifted bounding boxes are provably apart
+(the collision prefilter's test and margin; the candidate samples come from an analytic
+window, so the kernel work no longer grows with the assembly's extent), and stops each
+pass at the first clear preferred part. With located connectors a part held only by straight mates
+(`glue` / `nest` / `bolt` / `panel_mount`) is tried along both directions of every one of its
+connectors' mate axes (module docs "Located connectors: every mate axis, both ways"), so the
+verdict depends neither on a connector's operand order nor on which connector is declared first;
+each such candidate also sweeps its first step 8× finer (a thin pair cannot tunnel through a
+partner it touches). `DATUM_INSERTION_EXHAUSTIVE=1` (or `true` / `on`
+/ `yes`) runs the original exhaustive search instead (`OrderSearch::Exhaustive`). The
+only allowed difference: an unmeasurable sample on provably separated geometry is a
+proven clear sample (the collision prefilter's rule). `datum-cli/tests/cli_insertion_search.rs`
+compares both modes' `datum assembly` output and exit code on every example, the W5
+goldens, the link chain/stair fixtures and the glue frame/corner/shim fixtures (every operand and
+declaration order; `crates/datum-occt/tests/fixtures/glue_*.datum`), checks those orders agree, and
+bounds a 64-link assembly at 60 s. The
+accessibility fastener scan has the same bounding-box prefilter
+(`check_accessibility_with(.., PairFilter::Exhaustive)` is its reference).
 
 ```sh
 cargo build --workspace
-cargo test --workspace               # 528 tests (per README; needs OCCT for datum-occt)
+cargo test --workspace               # needs OCCT (datum-occt) + gmsh/ccx (FEM)
 # The shaded-render tests (`draw_color_*`, `cli_robot_plan`, `render_shaded_*`) need an X
 # display; on a headless box run the gate under a virtual one:
 xvfb-run -a -s "-screen 0 1280x1024x24" cargo test --workspace
@@ -205,7 +311,94 @@ cargo clippy --all-targets -- -D warnings
 ```
 
 Both `cargo test --workspace` and `cargo clippy --all-targets -- -D warnings`
-are gates — they must pass before you land a change.
+are gates — they must pass before you land a change. Use the default `./target`
+dir; the full suite runs ~20 min on the 24-thread dev box. The gate-verdict and FEM
+caches (`~/.cache/datum/{gate,fem}`) persist between runs on the host, so a test
+that asserts what a proof or a solve PRINTS must set `DATUM_GATE_CACHE=off` /
+`DATUM_FEM_CACHE=off` (or its own directory) — a warm cache skips that output.
+
+**Formatting.** The tree predates rustfmt: `cargo fmt --all` rewrites ~1000
+hunks across every crate and conflicts with every other branch — do not run it.
+Format only the files you touch: `rustfmt --edition 2021 <files>` (`--check`
+to verify).
+
+**Interference volumes (`common_volume`, B16).** Every collision / interference /
+insertion check measures OCCT's boolean common. A common holding at least half of the
+smaller operand is VERIFIED against the point classifier (interior points of the result
+must lie in both operands): OCCT's exact boolean can return a whole operand as "inside"
+when B-spline faces meet in a hard configuration (a post's pegs entering a swept track).
+An inconsistent common is recomputed with a fuzzy value of 1e-5 / 1e-4 mm and verified
+again; still inconsistent is an error (INDETERMINATE), never a confident collision.
+Regression: `datum-occt/tests/boolean_consistency.rs`.
+
+**Kernel threads.** `cargo test` runs a binary's tests on parallel threads, each with
+its own `OcctBackend`, so every OCCT entry point that touches process-global kernel
+state is serialized in the shim (`exchange_mutex` STEP/XCAF, `hlr_mutex` HLR,
+`blend_mutex` fillets/chamfers, `render_mutex` GL) and the kernel's lazily-created
+globals are built once in `new_ctx()`. A new shim op on such a path takes the SAME
+lock — never a fresh function-local mutex, which only serializes the op against
+itself.
+
+#### Optional: the containerised gate (`datum-tight-fem`, CI only)
+
+[`docker/datum-tight-fem.Dockerfile`](docker/datum-tight-fem.Dockerfile) packages the
+same gates for a CI runner without the native packages: Ubuntu 24.04, OCCT 7.9.3
+built from source into `/usr/local`, Rust + clippy + rustfmt, `xvfb-run`, gmsh,
+CalculiX `ccx`. It derives from the local `datum-tight-xvfb` image (`datum-tight` +
+xvfb/Mesa), whose recipe is not in this repository. Not needed for local work.
+
+```sh
+docker build -t datum-tight-fem -f docker/datum-tight-fem.Dockerfile docker
+docker run --rm --entrypoint bash datum-tight-fem -c 'gmsh --version; ccx -v'   # ccx -v exits non-zero by design
+
+# The gates: checkout at /datum, target dir on a roomy disk (never under / or $HOME).
+docker run --rm --network host --init \
+  -v "$PWD":/datum -w /datum \
+  -v /srv/ci/<your-target-dir>:/target -e CARGO_TARGET_DIR=/target \
+  --entrypoint bash datum-tight-fem -c '
+    xvfb-run -a -s "-screen 0 1280x1024x24" cargo test --workspace &&
+    cargo clippy --all-targets -- -D warnings;
+    rc=$?; chown -R 1000:1000 /datum /target; exit $rc'
+```
+
+`--entrypoint bash` replaces the base image's `datum` entrypoint; the trailing
+`chown` hands the root-owned build files back to the host user (use your uid). Do
+not bind-mount the host's `~/.cargo/registry`: the container extracts crates into it
+as root, and a crate whose tarball has `0640` files (e.g. `fnv`) then breaks the
+native build with "permission denied". Under `--network host` every container
+shares ONE abstract X socket namespace, while `xvfb-run -a` only looks at the
+container's own `/tmp` and always picks `:99`: when two gates run at once, the
+second Xvfb cannot start (or a client reaches the OTHER container's server and dies
+with it). Give concurrent containerised gates distinct displays — `xvfb-run -n
+<unique number>` instead of `-a`.
+
+#### Regression contracts (they fail loudly — read the message)
+
+- **`datum check` golden snapshot** —
+  `crates/datum-cli/tests/golden_check.rs` pins `datum check`'s exit code,
+  stdout and stderr for every example under `examples/` (each file, and each
+  sub-directory as a module) and for every negative units/typeck fixture in
+  `crates/datum-cli/tests/golden/negative/`, plus small accepted VALUE
+  fixtures in `crates/datum-cli/tests/golden/positive/` (every unit suffix,
+  Count/ratio arithmetic, derived defaults), one insta snapshot per case in
+  `crates/datum-cli/tests/golden/snapshots/`. Byte-exact (each stream's raw
+  length + SHA-256) with an ANSI-stripped copy for readable per-case diffs.
+  Because a successful `datum check` prints only a headline, every case that
+  EVALUATES also snapshots its computed VALUES: each emit's parameter values,
+  the full IR `Design` and the kernel-free assembly solve, rendered with
+  `{:#?}` (exact round-trip `f64`), so a change that shifts any number fails
+  even when no message changes. A new example fails until its snapshot is
+  blessed. After an INTENDED change:
+
+  ```sh
+  INSTA_UPDATE=always cargo test -p datum-cli --test golden_check   # bless (also deletes stale snapshots)
+  git diff crates/datum-cli/tests/golden/                             # review EVERY changed case
+  ```
+
+  Never bless blindly: this is the regression contract for the units-algebra
+  rewrite — it must stay byte-identical except a reviewed intended-change list.
+- **`docs/ERRORS.md` sync** — `cargo test -p datum-core errors_doc_sync` (see
+  the *Every emitted code is documented* invariant below).
 
 ### Rust API docs (rustdoc)
 
@@ -227,10 +420,22 @@ These hold across the codebase; preserve them in any change:
   output or IR.
 - **Total, fuel-limited evaluator.** There is no I/O, no randomness, no unbounded
   loop. The evaluator is bounded by fuel; a runaway is the compile error `E0300`,
-  never a hang. This is the untrusted-AI sandbox property — keep it total.
+  never a hang. This is the untrusted-AI sandbox property — keep it total. Work AND
+  memory are bounded by fuel: whatever is super-linear or materializes data is charged
+  BEFORE it happens — every list cell built (a step per literal / comprehension
+  element) or COPIED (`charge_copy` on every read of a bound list; `xs[i]` / `len(xs)`
+  read in place), and every point a builtin stores in the IR.
 - **No silent failures.** Every error is a localized E-code with a source span,
   never a panic / `unwrap` on a production path. Add a new E-code (see
   `diag.rs` / `docs/ERRORS.md`) rather than failing silently.
+- **Every emitted code is documented.** A new `E`/`W`/`D`/`N` code needs an entry in
+  `docs/ERRORS.md` (the condition that fires it and the fix) in the same change.
+  `cargo test -p datum-core errors_doc_sync` enforces it: it scans every string
+  literal of the production sources (`crates/*/src`, comments / doc comments /
+  `#[cfg(test)]` items excluded) and fails when an emitted code is undocumented, is
+  listed in the §9 unused-codes table, or when a documented code is never emitted
+  (retire a code by moving it into that table). A production string that only
+  *mentions* a code goes in the test's `MENTIONED_NOT_EMITTED` allow-list.
 - **Same IR.** Surface-language / front-end features lower to the **same** IR.
   Adding language sugar must not change `ir.rs`, assembly, discharge, optimize,
   geom, or the OCCT backend — a new front-end form should emit existing IR.

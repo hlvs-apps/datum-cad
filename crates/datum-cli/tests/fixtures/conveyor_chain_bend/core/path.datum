@@ -1,0 +1,287 @@
+// core/path.datum — the track centreline in CLOSED FORM (CONTRACT.md §4).
+//
+// The floor centreline (cube channel centre, n = 0) is a function of its 3-D arc length s:
+//
+//   load straight → clothoid in → left half-turn (R 125) → MIDDLE STROKE (bend up, a circle of
+//   radius bend1_r; the 95 mm vertical tower; bend over the top, radius bend2_r) → right
+//   half-turn (R 125) → clothoid out → exit straight.
+//
+// The plan S of the Python generator, with its two half-turns kept FLAT and the climb moved
+// onto a straight middle stroke between them (CONTRACT.md §4.2: on a curved plan the return run,
+// 64 mm inside the left half-turn, is compressed 0.49× and the tall retained chain would need
+// > 30° of joint tilt there). Track frame at s: T tangent, L horizontal left normal, N = T × L
+// the floor normal ("up"). The ride path is the JOINT LINE: P + joint_n·N (carrying run) and
+// P + run_gap·L + joint_n·N (return run), closed by two half-circles of radius sprocket_r
+// round the sprocket axes. Everything here is plain math (no geometry) and cheap to call.
+
+/// The piece boundaries (arc length s of the floor centreline): ends of load straight,
+/// clothoid in, left half-turn, bend up, tower, bend over, right half-turn, clothoid out, exit.
+pub fn marks(j: Joint) -> (Length, Length, Length, Length, Length, Length, Length, Length, Length) {
+    let (s1, s2, s3, s4, s5, s6, s7, s8) = marks8(j);
+    return (s1, s2, s3, s4, s5, s6, s7, s8, s8 + l_exit(j));
+}
+
+/// The piece boundaries up to the end of the clothoid out (cheap: no exit length).
+pub fn marks8(j: Joint) -> (Length, Length, Length, Length, Length, Length, Length, Length) {
+    return marks_n(joint_n(j));
+}
+
+/// `marks8` for a known joint height `nj` (the bends' radii are bend_r ± nj).
+fn marks_n(nj: Length) -> (Length, Length, Length, Length, Length, Length, Length, Length) {
+    let arc = 180deg / 1rad * r_curve() - l_clothoid() / 2;
+    let s1 = l_load();
+    let s2 = s1 + l_clothoid();
+    let s3 = s2 + arc;
+    let s4 = s3 + 90deg / 1rad * (bend_r() + nj);
+    let s5 = s4 + tower();
+    let s6 = s5 + 90deg / 1rad * (bend_r() - nj);
+    let s7 = s6 + arc;
+    let s8 = s7 + l_clothoid();
+    return (s1, s2, s3, s4, s5, s6, s7, s8);
+}
+
+/// The floor centreline's length WITHOUT the exit straight (closed form, no `l_exit`).
+pub fn s_fixed(j: Joint) -> Length {
+    let arc = 180deg / 1rad * r_curve() - l_clothoid() / 2;
+    return l_load() + 2 * l_clothoid() + 2 * arc + 90deg / 1rad * (bend1_r(j) + bend2_r(j)) + tower();
+}
+
+/// Total length of the floor centreline.
+pub fn s_total(j: Joint) -> Length {
+    let (s1, s2, s3, s4, s5, s6, s7, s8, s9) = marks(j);
+    return s9;
+}
+
+/// Fresnel integrals of the clothoid (curvature k·t/lc): (∫cos(a u²), ∫sin(a u²)) over [0, t],
+/// a = 1/(2·R·lc). Series to the 6th term; the clothoid ends at a·lc² = 0.16 rad, so the
+/// truncation error is below 1e-9 mm.
+fn fres(t: Length) -> (Length, Length) {
+    let a = 1 / (2 * r_curve() * l_clothoid());
+    let q = a * t * t;
+    let x = t * (1 - q * q / 10 + q * q * q * q / 216 - q * q * q * q * q * q / 9360);
+    let y = t * (q / 3 - q * q * q / 42 + q * q * q * q * q / 1320);
+    return (x, y);
+}
+
+/// Plan + elevation at s: (x, y, z, heading psi, inclination theta).
+pub fn piece(j: Joint, s: Length) -> (Length, Length, Length, Angle, Angle) {
+    return piece_n(joint_n(j), s);
+}
+
+/// `piece` for a known joint height `nj` (the hot path: the ride path's 530 points call this).
+fn piece_n(nj: Length, s: Length) -> (Length, Length, Length, Angle, Angle) {
+    let (s1, s2, s3, s4, s5, s6, s7, s8) = marks_n(nj);
+    let r = r_curve();
+    let lc = l_clothoid();
+    let a = 1 / (2 * r * lc);
+    let z0 = z_floor0();
+    let b1 = bend_r() + nj;
+    let b2 = bend_r() - nj;
+    if s <= s1 {
+        return (s, 0mm, z0, 0deg, 0deg);
+    }
+    if s <= s2 {
+        let (fx, fy) = fres(s - s1);
+        return (s1 + fx, fy, z0, a * (s - s1) * (s - s1) * 1rad, 0deg);
+    }
+    // the left half-turn: centre c1, from heading psi1 = lc/(2R) to 180°
+    let (ex, ey) = fres(lc);
+    let psi1 = lc / (2 * r) * 1rad;
+    let c1x = s1 + ex - r * sin(psi1);
+    let c1y = ey + r * cos(psi1);
+    if s <= s3 {
+        let ps = psi1 + (s - s2) / r * 1rad;
+        return (c1x + r * sin(ps), c1y - r * cos(ps), z0, ps, 0deg);
+    }
+    // the middle stroke, heading 180° (−X) from pm = c1 + (0, R)
+    let pmx = c1x;
+    let pmy = c1y + r;
+    if s <= s4 {
+        let ph = (s - s3) / b1 * 1rad;
+        return (pmx - b1 * sin(ph), pmy, z0 + b1 * (1 - cos(ph)), 180deg, ph);
+    }
+    if s <= s5 {
+        return (pmx - b1, pmy, z0 + b1 + (s - s4), 180deg, 90deg);
+    }
+    let zt = z0 + b1 + tower();
+    if s <= s6 {
+        let ph = (s - s5) / b2 * 1rad;
+        return (pmx - b1 - b2 * (1 - cos(ph)), pmy, zt + b2 * sin(ph), 180deg, 90deg - ph);
+    }
+    let z1 = zt + b2;
+    // the right half-turn: centre c2 = qr + (0, R), heading 180° → psi1
+    let c2x = pmx - b1 - b2;
+    let c2y = pmy + r;
+    if s <= s7 {
+        let ps = 180deg - (s - s6) / r * 1rad;
+        return (c2x - r * sin(ps), c2y + r * cos(ps), z1, ps, 0deg);
+    }
+    // clothoid out, mirrored from its end pe (heading 0): P = pe − fres(s8 − s)
+    let p3x = c2x - r * sin(psi1);
+    let p3y = c2y + r * cos(psi1);
+    let pex = p3x + ex;
+    let pey = p3y + ey;
+    if s <= s8 {
+        let (fx, fy) = fres(s8 - s);
+        return (pex - fx, pey - fy, z1, a * (s8 - s) * (s8 - s) * 1rad, 0deg);
+    }
+    return (pex + (s - s8), pey, z1, 0deg, 0deg);
+}
+
+/// The track frame at s: (P, T, L, N) — P the floor centreline point, T the tangent, L the
+/// horizontal left normal, N = T × L the floor normal (unit, unit-less components).
+pub fn frame(j: Joint, s: Length) -> ((Length, Length, Length), (Dimensionless, Dimensionless, Dimensionless), (Dimensionless, Dimensionless, Dimensionless), (Dimensionless, Dimensionless, Dimensionless)) {
+    return frame_n(joint_n(j), s);
+}
+
+/// `frame` for a known joint height `nj`.
+fn frame_n(nj: Length, s: Length) -> ((Length, Length, Length), (Dimensionless, Dimensionless, Dimensionless), (Dimensionless, Dimensionless, Dimensionless), (Dimensionless, Dimensionless, Dimensionless)) {
+    let (x, y, z, ps, th) = piece_n(nj, s);
+    let t = (cos(th) * cos(ps), cos(th) * sin(ps), sin(th));
+    let l = (0 - sin(ps), cos(ps), 0 * cos(ps));
+    let n = (0 - sin(th) * cos(ps), 0 - sin(th) * sin(ps), cos(th));
+    return ((x, y, z), t, l, n);
+}
+
+/// The point at track coordinates (s, l, n): P + l·L + n·N.
+pub fn track_point(j: Joint, s: Length, l: Length, n: Length) -> (Length, Length, Length) {
+    return track_point_n(joint_n(j), s, l, n);
+}
+
+/// `track_point` for a known joint height `nj`.
+fn track_point_n(nj: Length, s: Length, l: Length, n: Length) -> (Length, Length, Length) {
+    let (p, t, lv, nv) = frame_n(nj, s);
+    let (px, py, pz) = p;
+    let (lx, ly, lz) = lv;
+    let (nx, ny, nz) = nv;
+    return (px + l * lx + n * nx, py + l * ly + n * ny, pz + l * lz + n * nz);
+}
+
+/// The floor normal N at s (the `up` of every sweep / of the ride path).
+pub fn up_at(j: Joint, s: Length) -> (Dimensionless, Dimensionless, Dimensionless) {
+    let (p, t, lv, nv) = frame(j, s);
+    return nv;
+}
+
+/// `n` stations from s0 to s1 inclusive (n ≥ 2), evenly spaced.
+pub fn stations(s0: Length, s1: Length, n: Count) -> [Length] {
+    return [s0 + (s1 - s0) * i / (n - 1) for i in 0..n];
+}
+
+/// Points at track coordinates (·, l, n) for the given stations — the spine of a sweep
+/// (l = n = 0: the floor centreline) or a run's joint line.
+pub fn run_points(j: Joint, ss: [Length], l: Length, n: Length) -> [(Length, Length, Length)] {
+    let nj = joint_n(j);
+    return [track_point_n(nj, s, l, n) for s in ss];
+}
+
+/// The floor normals at the given stations (the per-point `up` of a sweep along them).
+pub fn run_ups(j: Joint, ss: [Length]) -> [(Dimensionless, Dimensionless, Dimensionless)] {
+    let nj = joint_n(j);
+    return [up_n(nj, s) for s in ss];
+}
+
+fn up_n(nj: Length, s: Length) -> (Dimensionless, Dimensionless, Dimensionless) {
+    let (p, t, lv, nv) = frame_n(nj, s);
+    return nv;
+}
+
+/// The CARRYING run's stations (start → end of the track), ≈ 6 mm apart, starting
+/// `idler_slack()` after s = 0 (the idler wrap's sliding points must never overrun them).
+pub fn carry_stations(j: Joint) -> [Length] {
+    let (s1, s2, s3, s4, s5, s6, s7, s8, s9) = marks(j);
+    return concat(
+        [idler_slack() + (s1 - idler_slack()) * i / 7 for i in 0..7],
+        [s1 + (s2 - s1) * i / 7 for i in 0..7],
+        [s2 + (s3 - s2) * i / 62 for i in 0..62],
+        [s3 + (s4 - s3) * i / 48 for i in 0..48],
+        [s4 + (s5 - s4) * i / 16 for i in 0..16],
+        [s5 + (s6 - s5) * i / 19 for i in 0..19],
+        [s6 + (s7 - s6) * i / 62 for i in 0..62],
+        [s7 + (s8 - s7) * i / 7 for i in 0..7],
+        [s8 + (s9 - s8) * i / 18 for i in 0..19]);
+}
+
+/// Points on a sprocket wrap: the half-circle of radius sprocket_r round the axis at
+/// (s_end, l = sprocket_r, n = joint_n), from the run at l = l_from to the other run,
+/// bulging `out` (+1: along +T, the drive end; −1: along −T, the idler end); `k0..k1` of
+/// `nw` steps (k = 0 / nw are the tangent points on the runs).
+fn wrap_points(j: Joint, s_end: Length, out: Count, from_carry: Count, nw: Count, k0: Count, k1: Count) -> [(Length, Length, Length)] {
+    let rp = sprocket_r(j);
+    let (p, t, lv, nv) = frame(j, s_end);
+    let (cx, cy, cz) = track_point(j, s_end, rp, joint_n(j));
+    let (tx, ty, tz) = t;
+    let (lx, ly, lz) = lv;
+    return [(cx - from_carry * rp * cos(180deg * k / nw) * lx + out * rp * sin(180deg * k / nw) * tx,
+             cy - from_carry * rp * cos(180deg * k / nw) * ly + out * rp * sin(180deg * k / nw) * ty,
+             cz - from_carry * rp * cos(180deg * k / nw) * lz + out * rp * sin(180deg * k / nw) * tz)
+            for k in k0..k1];
+}
+
+/// Steps of a sprocket wrap's half-circle in the ride path.
+pub fn wrap_steps() -> Count { return 18; }
+
+/// The chain's JOINT LINE as one closed loop, in travel order: carrying run (idler → drive),
+/// drive wrap, return run (drive → idler), idler wrap. Returns (points, ups); the idler
+/// wrap's `wrap_steps() + 1` points are LAST (see `idler_points`).
+pub fn joint_line(j: Joint) -> ([(Length, Length, Length)], [(Dimensionless, Dimensionless, Dimensionless)]) {
+    let cs = carry_stations(j);
+    let rs = [cs[len(cs) - 1 - i] for i in 0..len(cs)];
+    let nw = wrap_steps();
+    let nj = joint_n(j);
+    let carry = run_points(j, cs, 0mm, nj);
+    let drive = wrap_points(j, s_total(j), 1, 1, nw, 1, nw);
+    let ret = run_points(j, rs, run_gap(j), nj);
+    let idler = wrap_points(j, 0mm, -1, -1, nw, 0, nw + 1);
+    let up_d = up_at(j, s_total(j));
+    let up_i = up_at(j, 0mm);
+    let ups = concat(run_ups(j, cs), [up_d for k in 1..nw], run_ups(j, rs), [up_i for k in 0..nw + 1]);
+    return (concat(carry, drive, ret, idler), ups);
+}
+
+/// The indices of the idler wrap's points in `joint_line` (the tensioner's sliding points).
+pub fn idler_points(j: Joint) -> [Count] {
+    let n = 2 * len(carry_stations(j)) + wrap_steps() - 1;
+    return [n + k for k in 0..wrap_steps() + 1];
+}
+
+/// The ride path (a closed point path through the joint line).
+pub fn ride_path(j: Joint) -> Path {
+    let (pts, ups) = joint_line(j);
+    return closed_point_path(pts, ups);
+}
+
+/// The track's segment cuts (arc length s; segment k spans cuts[k] .. cuts[k+1]) — the
+/// PROPOSED split of CONTRACT.md §5.2 (flat bottom turn, 3 standing pieces up the bend + half
+/// the tower, the rest of the tower + 3 standing pieces over the top, the flat top turn in two
+/// quarter turns + exit). The track builder may move a cut (keep both sides on one station).
+pub fn segment_cuts(j: Joint) -> [Length] {
+    let (s1, s2, s3, s4, s5, s6, s7, s8, s9) = marks(j);
+    let l1 = s4 - s3;
+    let l2 = s6 - s5;
+    return [0mm, s3, s3 + l1 / 3, s3 + 2 * l1 / 3, s4 + (s5 - s4) / 2, s5 + l2 / 3, s5 + 2 * l2 / 3,
+            s6 + (s7 - s6) / 2, s9];
+}
+
+/// The number of track segments (len(segment_cuts) − 1).
+pub fn n_segments() -> Count { return 8; }
+
+/// The ride's BUILD PHASE: link 0's rear joint at the drive wrap's entry tangent point. The
+/// carrying run's joint line is exactly as long as its floor line from s = idler_slack to the end
+/// (the bend up shortens it by joint_n·π/2, the bend over lengthens it by as much), so at the
+/// build phase the drive sprocket's joints sit at 0°, 60°, 120° … from its entry radius and its
+/// lugs (under the ball links' chords) at 90°, 210°, 330° (CONTRACT.md §6.1).
+pub fn build_phase(j: Joint) -> Length { return s_total(j) - idler_slack(); }
+
+/// The THREADING ENTRY (`ride(…, thread_from(thread_entry(j)))`): 10 mm along the joint line
+/// from its first point = the carrying run at s = 40, in the load straight right after the idler
+/// pocket. Segment 0 leaves the channel roof OPEN over s = 30 … 95 (the threading window: a link
+/// is put in from above there, and the closing snap lifts its ball 14.1 mm there, E0764 / E0767).
+pub fn thread_entry(j: Joint) -> Length { return 10mm; }
+
+/// The threading window in segment 0's roof (floor-line s range): the entry link with its
+/// collars + the moving clearance (CONTRACT.md §5.2).
+pub fn thread_window(j: Joint) -> (Length, Length) {
+    let s = idler_slack() + thread_entry(j);
+    return (s - j.receiver_width / 2 - sweep_clear(), s + pitch(j) + j.receiver_width / 2 + sweep_clear());
+}

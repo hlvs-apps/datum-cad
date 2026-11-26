@@ -29,8 +29,37 @@ struct BBoxResult;
 struct CentroidResult;
 
 struct OcctCtx {
-  // The shape arena. A handle is an index into this vector.
+  // The shape arena. A handle is `(generation << 32) | slot`: `slot` indexes `shapes`,
+  // and `generation` must equal `gens[slot]` (see `push` / `at` / `arena_truncate`).
+  // Before the first truncate every generation is 0, so a handle IS the slot index.
   std::vector<TopoDS_Shape> shapes;
+  // Per-slot generation: the `epoch` current when the slot was filled.
+  std::vector<std::uint32_t> gens;
+  // Advances once per (non-empty) `arena_truncate`; new slots are stamped with it.
+  std::uint32_t epoch = 0;
+
+  // Append `s` to the arena and return its (generation-tagged) handle.
+  std::size_t push(const TopoDS_Shape& s);
+
+  // Arena mark / truncate (P3 — bounded memory in long sampling loops). A MARK is the
+  // pair (`arena_len()`, `arena_epoch()`). `arena_truncate(len, epoch)` releases every
+  // shape created after that mark (their B-rep memory is freed) and advances the epoch,
+  // so every handle to a released shape is STALE: `at` refuses it with an error, even
+  // after its slot is reused. Handles created before the mark stay valid. A stale mark
+  // (an earlier truncate already released part of the prefix it names) throws.
+  std::size_t arena_len() const;
+  std::uint64_t arena_epoch() const;
+  void arena_truncate(std::size_t len, std::uint64_t epoch);
+
+  // Geometry memo (P2 — reuse structurally identical unplaced geometry). Kept shapes live
+  // in `memo_shapes`, OUTSIDE the truncatable arena: `arena_truncate` never releases one,
+  // so a memo slot can never go stale. `memo_keep(h)` stores a PRISTINE deep copy of
+  // `at(h)` (geometry copied, no mesh) and returns its slot; `memo_instance(slot)` pushes
+  // a FRESH deep copy of the kept shape into the arena and returns its handle, so two
+  // instances never share kernel topology (exactly like two independent builds).
+  std::vector<TopoDS_Shape> memo_shapes;
+  std::size_t memo_keep(std::size_t h);
+  std::size_t memo_instance(std::size_t slot);
 
   // Primitives.
   std::size_t cylinder(double diameter, double height);
@@ -48,6 +77,21 @@ struct OcctCtx {
   // Z). A full 2*pi revolution is a solid disc/cylinder of radius `width` and
   // height `height` (volume pi*width^2*height); a partial angle is a wedge of it.
   std::size_t revolve(double width, double height, double angle);
+  // A solid SPHERE of `diameter` centred on the origin (BRepPrimAPI_MakeSphere). A
+  // non-positive / non-finite diameter throws.
+  std::size_t sphere(double diameter);
+  // GENERAL revolve: revolve the planar z = 0 profile FACE `h` about the in-plane axis
+  // through (ax, ay) along (dx, dy) by `angle` radians in (0, 2*pi]. The result is
+  // RE-SEATED so that axis is the global +Z axis: the axis point maps to the origin, the
+  // axis direction to +Z, its right-hand perpendicular (dy, -dx) to +X (radial), so the
+  // profile sits in the X-Z half-plane exactly like `revolve`'s rectangle (a profile on the
+  // far side of its axis is first turned half a revolution about it, into +X) and the
+  // partial revolution starts there, turning counter-clockwise about +Z. Throws for: a non-face /
+  // non-planar / off-z=0 profile; a zero or non-finite axis; an angle outside (0, 2*pi];
+  // a profile that CROSSES the axis (reaches > 1e-6 mm to both sides — touching it is
+  // fine); a kernel failure or an invalid / empty result.
+  std::size_t revolve_profile(std::size_t h, double ax, double ay, double dx, double dy,
+                              double angle);
   // A gear (or any prismatic solid): extrude a closed 2D profile polygon (given as
   // flat [x0,y0,x1,y1,...] in the z=0 plane) by `height` along +Z. A non-zero
   // `twist` (radians, total over the height) produces a HELICAL solid by lofting
@@ -77,6 +121,12 @@ struct OcctCtx {
   // Err), never a crash.
   std::size_t rotate(std::size_t h, double ax, double ay, double az,
                      double angle);
+  // `h` moved RIGIDLY — rotated by `angle` about the axis (ax, ay, az) through the
+  // origin, then translated by (dx, dy, dz) — WITHOUT copying its geometry: a
+  // TopLoc_Location on the shared shape (cheap; every query honours locations).
+  // A zero axis with a zero angle is a pure translation; non-finite arguments throw.
+  std::size_t locate(std::size_t h, double ax, double ay, double az, double angle,
+                     double dx, double dy, double dz);
 
   // Modification.
   // Round ALL edges of solid `h` with a single uniform `radius` (mm). Adds every
@@ -101,6 +151,21 @@ struct OcctCtx {
   // success (IsDone) before returning. The DETERMINISTIC discretization (a circle ->
   // a fixed polygon) is done in datum-core; this only builds the face.
   std::size_t profile(rust::Slice<const double> pts);
+
+  // Build a planar FACE from a closed builder OUTLINE of straight segments and EXACT
+  // circular arcs — interleaved [x, y, arc, tx, ty] per vertex in the z = 0 plane, CCW,
+  // the first vertex NOT repeated: the edge leaving a vertex is a straight segment to the
+  // next one (arc = 0) or the circular arc from it through (tx, ty) to the next one
+  // (arc = 1, one GC_MakeArcOfCircle edge — a true circle, so a revolve of it is a true
+  // torus / sphere and an extrude a true cylinder). Adjacent edges share their vertex.
+  // REQUIRES a closed wire, a valid planar face and a positive area, else it throws.
+  std::size_t profile_outline(rust::Slice<const double> pts);
+
+  // The surface type of every face of `h` in its canonical face map
+  // (TopExp::MapShapes(FACE) order — the index of `faces_in_region`): the
+  // GeomAbs_SurfaceType value (0 plane, 1 cylinder, 2 cone, 3 sphere, 4 torus, 5 Bezier,
+  // 6 B-spline, 7 revolution, 8 extrusion, 9 offset, 10 other).
+  void face_surface_types(std::size_t h, rust::Vec<std::uint8_t>& out);
 
   // Offset the planar profile FACE `h` by `distance` mm in its plane (outward for a
   // positive distance, with ROUND joins — BRepOffsetAPI_MakeOffset/GeomAbs_Arc).
@@ -250,6 +315,39 @@ struct OcctCtx {
   // a measurement for tests / diagnostics. Throws on a null shape or an empty region.
   std::size_t edges_in_region(std::size_t h, std::size_t region);
 
+  // FEM REGION QUERIES (on the same BRepClass3d region classifier as round_in).
+  // Classify each point of `pts` (interleaved [x,y,z, …] mm) against the region solid(s)
+  // `region` at tolerance `tol` (> 0, mm): 2 = IN, 1 = ON (within `tol` of the boundary),
+  // 0 = OUT; over several region solids IN wins over ON over OUT. Throws for: a region
+  // with no solid / a solid without positive volume, a non-finite point or tolerance, a
+  // point the classifier cannot decide.
+  rust::Vec<std::uint8_t> classify_points(std::size_t region, rust::Slice<const double> pts,
+                                          double tol);
+  // The FACES of `h` lying inside-or-on ONE solid of `region` by a SAMPLED test (boundary
+  // edges by the fillet_in edge rule, exact at region-boundary crossings + a 9x9 interior
+  // (u, v) grid — a region hole the face's interior passes over between grid samples is
+  // missed; facet-level selection should use classify_points), tolerance 1e-4 mm, appended to
+  // `out` as [index, cx, cy, cz, area] per face (5 doubles), `index` the face's 0-based
+  // position in TopExp::MapShapes(h, FACE) order, (cx, cy, cz) its area centroid, ascending
+  // index. An empty selection is NOT an error (the caller decides). Throws for a null
+  // shape, a shape without faces, or an unusable region (as classify_points).
+  void faces_in_region(std::size_t h, std::size_t region, rust::Vec<double>& out);
+  // The EXACT overlap of shape `h`'s surface with the region solid(s) `region` (FEM
+  // region emptiness, W4b): the part's faces COMMON each region solid (BRepAlgoAPI_Common
+  // of the face compound with the solid; a face lying ON the region boundary counts),
+  // summed over the region's solids. Appends [area_mm2, xmin, ymin, zmin, xmax, ymax,
+  // zmax] (the tight box of the overlap; zeros when the area is 0). Throws for a null /
+  // face-less shape, an unusable region (as classify_points) or a failed boolean.
+  void region_overlap(std::size_t h, std::size_t region, rust::Vec<double>& out);
+  // The CURVATURE of `h`'s surface around the point (x, y, z) — a FEM stress peak that grows
+  // under refinement (W0802 guidance) — over its faces / edges within `reach` mm: appends
+  // [radius, sharp]: the smallest radius of curvature of a CURVED face within reach (0 = every
+  // face within reach is flat), and 1 when a SHARP RE-ENTRANT edge (two distinct faces, not
+  // tangent, material angle > 180°) lies within reach, else 0. Throws for a null / face-less
+  // shape or a non-finite point / reach <= 0.
+  void surface_curvature_near(std::size_t h, double x, double y, double z, double reach,
+                              rust::Vec<double>& out);
+
   // SECTION solid `h` by the axis-aligned plane p[axis] = offset (`datum draw
   // --section`). Keeps the material at p[axis] >= offset when `keep_above`, else
   // <= offset: each SOLID of `h` is classified by its tight bbox (kept whole / dropped /
@@ -285,6 +383,36 @@ struct OcctCtx {
   std::size_t sweep(std::size_t h, std::size_t kind, double radius, double angle,
                     rust::Slice<const double> path_pts);
 
+  // POINT-PATH sweep (W3): drag the planar z = 0 profile FACE `h` (one outline, no holes)
+  // along a smooth spine through `path_pts` (interleaved [x0,y0,z0, …] mm, the first
+  // point NOT repeated for a loop): a C2 cubic interpolation through every point at its
+  // chord-length parameter (GeomAPI_Interpolate; periodic when `closed`). `up_dirs` is ONE
+  // direction [x,y,z] or ONE PER POINT (blended between points by a C1 Catmull-Rom on the
+  // same parameters). Frame: the profile's local +Z runs along the TRUE tangent and its
+  // local +Y along `up` with the tangential part removed, at every station (an auxiliary
+  // spine in normal-plane mode — never Frenet), so every section stays perpendicular to
+  // the path and never twists or flips. Unless it is short (turning <= 1.5 rad over <= 64
+  // spine spans) — and always for a loop — it is built from stretches (each within both
+  // limits, seated at both ends with the same station frames) sewn into one solid, plus
+  // planar end caps for an open path: OCCT's guide law cannot sweep a closed spine or many
+  // turns in one pipe, and one surface over a long straight plus a tight bend is inaccurate.
+  // Throws for: too few points (open < 2, closed < 3),
+  // a non-finite point, consecutive (or last/first) points closer than 1e-4 mm, collinear
+  // loop points, a zero/non-finite `up`, a wrong `up` count, consecutive per-point `up`s
+  // more than 90 deg apart, a path running within 1 deg of `up`, a bend tighter than the
+  // profile's reach toward it (a local FOLD), a sweep that passes through itself
+  // (non-adjacent pieces of the solid touch), a bad profile, or a kernel failure / invalid
+  // result.
+  std::size_t sweep_point_path(std::size_t h, rust::Slice<const double> path_pts,
+                               bool closed, rust::Slice<const double> up_dirs);
+
+  // SAMPLE the spine sweep_point_path fits for these points (W6 cross-check of the pure-Rust
+  // route): [x, y, z, dx/du, dy/du, dz/du] at each spine parameter in `params` (chord length,
+  // 0..U). Read-only. Throws for a malformed point list, a parameter outside the spine, or a
+  // failed fit.
+  rust::Vec<double> sample_point_path_spine(rust::Slice<const double> path_pts, bool closed,
+                                            rust::Slice<const double> params) const;
+
   // Blend between the ordered profile-face sections `sections` (handles, each already
   // PLACED at its height by datum-core) into a lofted solid. Runs
   // BRepOffsetAPI_ThruSections (isSolid) over the section wires, REQUIRING IsDone()
@@ -314,10 +442,26 @@ struct OcctCtx {
   // Measurement (M2 detail checkers).
   // Minimal distance between two solids (0 when touching/overlapping).
   double distance(std::size_t a, std::size_t b);
+
+  // `distance`, but also 0 when one shape lies wholly INSIDE a solid of the other (also
+  // a solid inside a compound): a positive value proves the two share no volume.
+  double separation(std::size_t a, std::size_t b);
   // Volume of the boolean intersection (common part) of two solids.
   double common_volume(std::size_t a, std::size_t b);
   // Volume of a single solid (M5 mass objective). Finite and non-negative.
   double volume(std::size_t h);
+  // Total face area of shape `h` (mm^2; BRepGProp::SurfaceProperties on the exact
+  // geometry — no triangulation, so the shape is not touched). Finite and
+  // non-negative; the FEM automatic mesh size uses volume / area (W4b).
+  double surface_area(std::size_t h);
+  // The number of separate PIECES of material in shape `h` (the retained-joint
+  // attachment proof): its solids are first fused together (one multi-argument
+  // BRepAlgoAPI_Fuse — solids that overlap or share a face become one), then every
+  // resulting SOLID counts once per OUTER shell (a further shell lying inside the outer
+  // one is a void, not a piece), and every shell / face outside any solid counts as a
+  // piece of its own. Solids touching only along an edge or at a point stay separate.
+  // A null shape or a failed fuse throws (-> a Rust Err).
+  std::size_t connected_pieces(std::size_t h);
   // The extent (mm) of solid `h` along the unit direction `(dx, dy, dz)` — the sweep
   // length L for the swept-channel cutter. Builds the axis-aligned bounding box
   // (Bnd_Box + BRepBndLib::Add), projects its 8 corners onto the direction, and
@@ -358,7 +502,8 @@ struct OcctCtx {
                    rust::Vec<double>& out_positions,
                    rust::Vec<std::uint32_t>& out_indices);
 
-  // Bounds-checked arena access (throws std::runtime_error if out of range).
+  // Bounds- and generation-checked arena access (throws std::runtime_error if the
+  // handle is out of range or stale).
   const TopoDS_Shape& at(std::size_t h) const;
 
   // Validate a profile-op result face (one wire, planar in z = 0, valid, positive
@@ -367,6 +512,7 @@ struct OcctCtx {
 };
 
 std::unique_ptr<OcctCtx> new_ctx();
+rust::String occt_version();
 
 // Import readers (Pillar 5) — FREE functions (see the note in `OcctCtx`). Read a
 // foreign B-rep from `path` into `ctx`'s arena, returning {handle, content_hash}:

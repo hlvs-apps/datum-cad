@@ -16,6 +16,11 @@
 //! - `datum verify <FILE>` — compile and discharge obligations only (no export):
 //!   build the geometry, MEASURE it, report per-obligation, exit nonzero on a hard
 //!   FAIL.
+//! - `datum export <FILE> -o <DIR>` — PER-PART export: every fabricated part (each
+//!   single-part deliverable, each leaf member of an assembly deliverable, each custom
+//!   panel-mount nut solid) as its own
+//!   `<part>.step` + `<part>.stl` in `<DIR>` (see [`part_export`]), then the same
+//!   obligation discharge as `build`.
 //! - `datum bom <FILE>` — emit a deterministic BILL OF MATERIALS of the design's
 //!   purchasable standard parts (grouped, counted, sorted). Exit 0 on success (an
 //!   empty BOM is still success); 1 if rejected at compile time; 2 on a missing file.
@@ -40,12 +45,17 @@ use datum_core::pipeline::{compile_path, CompileResult};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod gate_cache;
+mod motion;
+mod part_export;
+mod simulate;
+
 /// Exit code `3` — INDETERMINATE: an obligation could not be MEASURED (the
 /// geometry build failed, or the kernel-free path cannot measure), so the design
 /// was never verified. Distinct from `1` (a measured hard FAIL / rejected) so CI
 /// can tell an unmeasured design apart from a violated one and never green-light
 /// either. Used by `datum verify` / `datum build`.
-const EXIT_INDETERMINATE: u8 = 3;
+pub(crate) const EXIT_INDETERMINATE: u8 = 3;
 
 /// datum cad — a compiler-style CAD DSL (Milestone 0: zero-OCCT front end).
 #[derive(Parser, Debug)]
@@ -99,6 +109,66 @@ enum Command {
         /// discharges obligations against the built geometry.
         #[arg(long)]
         no_check_obligations: bool,
+
+        /// Also run the FEM obligations (`safety_factor` / `max_deflection`): gmsh +
+        /// CalculiX, seconds to minutes per load case. Without it a design with FEM
+        /// obligations exits 3 ("FEM obligations not run").
+        #[arg(long)]
+        fem: bool,
+
+        /// Write the file even when a retained joint's proof is INDETERMINATE (e.g. no
+        /// kernel to cross-check it). A FAILING proof still writes nothing (exit 1).
+        #[arg(long)]
+        allow_indeterminate: bool,
+
+        /// Also run the MOTION check of every `ride(...)` (as `datum simulate --motion`):
+        /// a full circulation — joint ranges, tensioner, clearance. Runs after the build;
+        /// a FAIL is exit 1, an undecided bound exit 3. Without it only the build phase
+        /// is validated (by `check`).
+        #[arg(long)]
+        motion: bool,
+    },
+
+    /// Export EVERY part as its own STL (for printing) + STEP (the B-rep solid).
+    ///
+    /// Compiles the source (same checks as `check`), then writes one `<part>.step` and
+    /// one `<part>.stl` per fabricated part into the `-o` DIRECTORY (created if missing):
+    /// each single-part deliverable (named by its `emit`), and each leaf member of an
+    /// assembly deliverable (named like the assembled STEP's products: its
+    /// `assembly(a, b, …)` binding, nested `br/a` → `br_a`, else `part-<i>`), plus each
+    /// custom `panel_mount` nut solid (`<part> nut`), lowered in its OWN modeling frame —
+    /// not its assembled pose (that is `datum assembly -o`). Names are file-system safe and de-duplicated
+    /// deterministically (`-2`, `-3`, … case-insensitively). A purchased (standard-part)
+    /// deliverable is skipped with a note. Every part is built before anything is
+    /// written; files are staged and moved into place only when all are written, and a
+    /// failure keeps nothing from the export and never loses a previous file. Files are
+    /// byte-deterministic (a part's STEP equals `datum build -o <part>.step`). Like
+    /// `build`, it then discharges the obligations (exit 1 on a FAIL, 3 if unmeasured).
+    Export {
+        /// The .datum source file (or module directory) to export.
+        file: PathBuf,
+
+        /// Output DIRECTORY (REQUIRED; created if missing). Receives `<part>.step` +
+        /// `<part>.stl` per part. An existing non-directory is refused (E0508).
+        #[arg(short, long)]
+        output: PathBuf,
+
+        /// STL meshing linear deflection in mm (smaller = finer; positive). Ignored for STEP.
+        #[arg(long, default_value_t = 0.1, value_parser = parse_deflection)]
+        deflection: f64,
+
+        /// Skip post-export obligation discharge (export only), as for `build`.
+        #[arg(long)]
+        no_check_obligations: bool,
+
+        /// Also run the FEM obligations, as for `build --fem`.
+        #[arg(long)]
+        fem: bool,
+
+        /// Write the file even when a retained joint's proof is INDETERMINATE (e.g. no
+        /// kernel to cross-check it). A FAILING proof still writes nothing (exit 1).
+        #[arg(long)]
+        allow_indeterminate: bool,
     },
 
     /// Compile and discharge obligations against built geometry (no export).
@@ -114,6 +184,51 @@ enum Command {
         /// Process target to verify against (e.g. `fdm`).
         #[arg(long)]
         target: Option<String>,
+
+        /// Also run the FEM obligations (`safety_factor` / `max_deflection`): gmsh +
+        /// CalculiX. Without it a design with FEM obligations exits 3 ("FEM
+        /// obligations not run").
+        #[arg(long)]
+        fem: bool,
+
+        /// Also run the MOTION check of every `ride(...)` (as `datum simulate --motion`).
+        #[arg(long)]
+        motion: bool,
+    },
+
+    /// Run every FEM load case (`load_case(...)`) and discharge the FEM obligations.
+    ///
+    /// Meshes each loaded part with gmsh and solves it with CalculiX at two mesh sizes
+    /// (the convergence gate), then prints a deterministic table — part, case, material,
+    /// max von Mises, max interlayer stress, safety factor, max deflection, mesh,
+    /// status (settled / mesh-limited upper bound / fixture-rim) — plus notes, the FEM
+    /// obligations' PASS / FAIL / INDETERMINATE, and (last, non-deterministic) the
+    /// timings. `-o DIR` writes one VTU file per case (ParaView). Exits 1 on a defective
+    /// load case or a failed FEM obligation, 3 when something could not be measured
+    /// (gmsh / ccx missing, not converged, timeout), else 0.
+    ///
+    /// `--motion` runs the MOTION check of every `ride(...)` instead (add `--fem` for
+    /// both): the chain over a complete circulation (or its proven pattern period) — each
+    /// joint's tilt / twist (turn / off-axis) against its operating range, certified
+    /// between samples; the tensioner's closing travel; the chord deviation; and the
+    /// clearance of every moving body against the track / structure, kernel-measured and
+    /// certified between samples. Exit 1 on a violation (E0757–E0759), 3 on an undecided
+    /// bound (W0750).
+    Simulate {
+        /// The .datum source file (or module directory) to simulate.
+        file: PathBuf,
+
+        /// Write `<part>-<case>.vtu` per load case into this DIRECTORY (created).
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+
+        /// Run the motion check of every ride (not the FEM cases, unless `--fem` too).
+        #[arg(long)]
+        motion: bool,
+
+        /// With `--motion`: run the FEM load cases too.
+        #[arg(long)]
+        fem: bool,
     },
 
     /// Solve the assembly and report its instructions, loose/collision verdicts,
@@ -141,6 +256,11 @@ enum Command {
         /// Write the assembled multi-body STEP here (`.step` / `.stp`).
         #[arg(short, long)]
         output: Option<PathBuf>,
+
+        /// Write the file even when a retained joint's proof is INDETERMINATE (e.g. no
+        /// kernel to cross-check it). A FAILING proof still writes nothing (exit 1).
+        #[arg(long)]
+        allow_indeterminate: bool,
     },
 
     /// Choose a design PARAM or a MATERIAL from declared constraints (Milestone 5).
@@ -268,8 +388,9 @@ enum Command {
 
     /// Generate a configured wrapper for a part function's arguments.
     ///
-    /// Discovers the tunable (Length/Angle/Count) arguments of a part function,
-    /// pins each to a value (its default, overridden by `--set name=value`), and
+    /// Discovers the tunable arguments of a part function (a number of any named
+    /// dimension: Length, Angle, Count, Force, Stress, Area, Mass, …), pins each to
+    /// a value (its default, overridden by `--set name=value`), and
     /// writes a Go-style private-sibling wrapper `fn <part>_configured()` to `-o`
     /// — no `pub`, no `import`, no `fn main`, so other files in the same module
     /// folder call it directly. The generated file is compile-checked; a function
@@ -289,8 +410,9 @@ enum Command {
         #[arg(short, long)]
         output: PathBuf,
 
-        /// Pin an argument: `--set name=value` (e.g. `--set plate_len=62.5mm`).
-        /// Repeatable; overrides the argument's default.
+        /// Pin an argument: `--set name=value` (e.g. `--set plate_len=62.5mm`,
+        /// `--set load=20N`, `--set s=30MPa`). Repeatable; overrides the argument's
+        /// default. The unit must match the argument's dimension.
         #[arg(long = "set")]
         set: Vec<String>,
 
@@ -313,6 +435,21 @@ enum Command {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    if let Command::Build {
+        allow_indeterminate: true,
+        ..
+    }
+    | Command::Export {
+        allow_indeterminate: true,
+        ..
+    }
+    | Command::Assembly {
+        allow_indeterminate: true,
+        ..
+    } = &cli.command
+    {
+        ALLOW_INDETERMINATE.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     match cli.command {
         Command::Check { file, target: _ } => run_compile(&file),
         Command::Build {
@@ -321,9 +458,41 @@ fn main() -> ExitCode {
             deflection,
             target: _,
             no_check_obligations,
-        } => run_build(&file, output.as_deref(), deflection, !no_check_obligations),
-        Command::Verify { file, target: _ } => run_verify(&file),
-        Command::Assembly { file, output } => run_assembly(&file, output.as_deref()),
+            fem,
+            allow_indeterminate: _,
+            motion,
+        } => with_motion(
+            run_build(
+                &file,
+                output.as_deref(),
+                deflection,
+                !no_check_obligations,
+                fem,
+            ),
+            &file,
+            motion,
+        ),
+        Command::Verify {
+            file,
+            target: _,
+            fem,
+            motion,
+        } => with_motion(run_verify(&file, fem), &file, motion),
+        Command::Simulate {
+            file,
+            output,
+            motion,
+            fem,
+        } => run_simulate(&file, output.as_deref(), motion, fem),
+        Command::Export {
+            file,
+            output,
+            deflection,
+            no_check_obligations,
+            fem,
+            ..
+        } => run_export(&file, &output, deflection, !no_check_obligations, fem),
+        Command::Assembly { file, output, .. } => run_assembly(&file, output.as_deref()),
         Command::Optimize {
             file,
             var,
@@ -387,9 +556,32 @@ fn read_source(file: &Path) -> Result<String, ExitCode> {
 /// pipeline, returning the [`CompileResult`]. The result carries the COMBINED
 /// source the module loader produced; every diagnostic span indexes into it, so the
 /// caller renders against `result.source` (NOT a re-read of the entry file).
+///
+/// The pipeline runs on its own thread with a [`COMPILE_STACK_BYTES`] stack: its passes
+/// recurse over the AST, and the main thread's default stack (8 MiB) is the wrong place
+/// to find out how deep a hostile source nests. The parser additionally refuses input
+/// nested beyond `parser::MAX_PARSE_NESTING` (`E0005`), so the depth every pass sees is
+/// bounded; the big stack keeps that bound far from any overflow.
 fn compile_input(file: &Path) -> CompileResult {
-    compile_path(file)
+    let spawned = std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("datum-compile".into())
+            .stack_size(COMPILE_STACK_BYTES)
+            .spawn_scoped(scope, || compile_path(file))
+            .map(|handle| handle.join())
+    });
+    match spawned {
+        Ok(Ok(result)) => result,
+        // A panic inside the pipeline is re-raised here unchanged.
+        Ok(Err(panic)) => std::panic::resume_unwind(panic),
+        // The thread could not be spawned: compile on this thread instead.
+        Err(_) => compile_path(file),
+    }
 }
+
+/// The stack reserved for the compile thread (virtual memory — pages are committed only
+/// as they are touched).
+const COMPILE_STACK_BYTES: usize = 256 * 1024 * 1024;
 
 /// Guard the documented "missing file = exit 2" convention BEFORE compiling.
 ///
@@ -514,7 +706,10 @@ fn run_compile(file: &Path) -> ExitCode {
                 .iter()
                 .map(|(name, process)| format!("{name} ({process})"))
                 .collect();
-            println!("DFM: manufacturability checks passed for {}", parts.join(", "));
+            println!(
+                "DFM: manufacturability checks passed for {}",
+                parts.join(", ")
+            );
         }
         ExitCode::SUCCESS
     } else {
@@ -541,9 +736,10 @@ fn run_compile(file: &Path) -> ExitCode {
 /// so a part that calls into — or lives in — an imported module evaluates) →
 /// resolve the part function (`--fn name` / `--fn alias::name`, or the `fn main`
 /// emit target — local or qualified — else E0473) → discover its tunable args
-/// (E0475 on a non-dimensional parameter) → pin each to its default overridden by
-/// `--set` (E0477 on a bad spec) → render the wrapper → COMPILE-CHECK it as a sibling
-/// of the entry module (E0476 if it cannot resolve the part) → write `-o`.
+/// (E0475 on a parameter that is not a number of a named dimension) → pin each to its
+/// default overridden by `--set` (E0477 on a bad spec) → render the wrapper →
+/// COMPILE-CHECK it as a sibling of the entry module (E0476 if it cannot resolve the
+/// part) → write `-o`.
 fn run_configure(
     file: &Path,
     fn_name: Option<&str>,
@@ -761,11 +957,23 @@ fn run_configure(
     let module_dir = if file.is_dir() {
         Some(file.to_path_buf())
     } else {
-        file.parent().map(|p| if p.as_os_str().is_empty() { Path::new(".") } else { p }.to_path_buf())
+        file.parent().map(|p| {
+            if p.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                p
+            }
+            .to_path_buf()
+        })
     };
-    let out_dir = output
-        .parent()
-        .map(|p| if p.as_os_str().is_empty() { Path::new(".") } else { p }.to_path_buf());
+    let out_dir = output.parent().map(|p| {
+        if p.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            p
+        }
+        .to_path_buf()
+    });
     if let (Some(m), Some(o)) = (module_dir, out_dir) {
         if !same_file(&m, &o) {
             eprintln!(
@@ -865,13 +1073,12 @@ fn run_configure_render(
 }
 
 /// Parse one `--set name=value` override against the discovered model. The value's
-/// unit must match the argument's dimension (Length→mm, Angle→deg/rad, Count→bare).
+/// unit must be a unit of the argument's dimension (`configure::parse_value`:
+/// `62.5mm`, `90deg`, `4`, `20N`, `2.5kN`, `30MPa`, `12mm²`, `2kg`, `5N/mm`, …).
 fn parse_set(
     spec: &str,
     model: &datum_core::configure::ArgModel,
 ) -> Result<(String, datum_core::units::Quantity), String> {
-    use datum_core::units::{Dimension, Quantity};
-
     let (name, valstr) = spec
         .split_once('=')
         .ok_or_else(|| format!("`--set {spec}` must be `name=value`"))?;
@@ -880,36 +1087,7 @@ fn parse_set(
         .iter()
         .find(|r| r.name == name)
         .ok_or_else(|| format!("`{name}` is not a tunable argument of `{}`", model.fn_name))?;
-    let (num, unit) = datum_core::units::split_unit(valstr);
-    let value: f64 = num
-        .parse()
-        .map_err(|_| format!("`{valstr}` is not a number"))?;
-    // A non-finite pin (`NaN`, `inf`, `-inf`) must not enter the pinned map: it would
-    // render into the wrapper as literal `NaNmm`/`infmm` (an identifier, not a number)
-    // and surface later as a misleading compile error instead of a localized usage
-    // rejection. Reject it here so `--set` fails loudly with E0477.
-    if !value.is_finite() {
-        return Err(format!("`{valstr}` is not a finite number"));
-    }
-    let q = match row.dim {
-        Dimension::Length => {
-            if !unit.is_empty() && unit != "mm" {
-                return Err(format!("`{name}` is a Length — use mm (got `{unit}`)"));
-            }
-            Quantity::mm(value)
-        }
-        Dimension::Angle => match unit {
-            "deg" => Quantity::rad(value * std::f64::consts::PI / 180.0),
-            "rad" => Quantity::rad(value),
-            _ => return Err(format!("`{name}` is an Angle — use deg or rad")),
-        },
-        Dimension::Count | Dimension::Dimensionless => {
-            if !unit.is_empty() {
-                return Err(format!("`{name}` is a Count — use a bare number"));
-            }
-            Quantity::count(value)
-        }
-    };
+    let q = datum_core::configure::parse_value(name, valstr, row.dim)?;
     Ok((name.to_string(), q))
 }
 
@@ -923,6 +1101,7 @@ fn run_build(
     output: Option<&Path>,
     deflection: f64,
     check_obligations: bool,
+    fem: bool,
 ) -> ExitCode {
     let Some(output) = output else {
         return run_compile(file);
@@ -944,7 +1123,10 @@ fn run_build(
             .filter(|d| d.severity == datum_core::Severity::Error)
             .count();
         let plural = if errors == 1 { "" } else { "s" };
-        eprintln!("error: `{}` rejected with {} error{}", filename, errors, plural);
+        eprintln!(
+            "error: `{}` rejected with {} error{}",
+            filename, errors, plural
+        );
         return ExitCode::FAILURE;
     }
     // Surface any non-error notes (e.g. the obligation-deferred note) with carets.
@@ -982,6 +1164,10 @@ fn run_build(
     // defect).
     emit_layout_warnings(design, &source);
 
+    // D13: the shared pre-write gate runs BEFORE the file is written.
+    if let Err(code) = pre_write_gate(design, &emit_roots(&result), &source) {
+        return code;
+    }
     match export(design, emitted, output, deflection) {
         Ok((message, warnings)) => {
             render_warnings(&warnings, &source);
@@ -991,7 +1177,7 @@ fn run_build(
             // export already reported the build warnings, so discharge must not
             // repeat them.
             if check_obligations {
-                discharge_obligations(design, &source, false)
+                joint_exit(discharge_obligations(design, &source, false, fem))
             } else {
                 let n = result.deferred_obligations;
                 let plural = if n == 1 { "" } else { "s" };
@@ -999,7 +1185,7 @@ fn run_build(
                     "note: {} obligation{} not discharged (--no-check-obligations)",
                     n, plural
                 );
-                ExitCode::SUCCESS
+                joint_exit(ExitCode::SUCCESS)
             }
         }
         Err(diags) => {
@@ -1032,9 +1218,7 @@ fn select_export_target(
     match result.emits.as_slice() {
         [one] => Ok(one.shape),
         [] => {
-            eprintln!(
-                "error: nothing to export: the program declared no `emit <deliverable>;`"
-            );
+            eprintln!("error: nothing to export: the program declared no `emit <deliverable>;`");
             Err(ExitCode::from(2))
         }
         many => {
@@ -1047,7 +1231,8 @@ fn select_export_target(
                 "error: `-o {}` is ambiguous: the program has {} `emit`s ({}), and one output \
                  path cannot name which deliverable to write. Build one deliverable per file \
                  (e.g. emit a single deliverable, or run `datum build` once per part) so `-o` \
-                 names exactly one artifact.",
+                 names exactly one artifact — or write every part at once with \
+                 `datum export <PATH> -o <DIR>`.",
                 output.display(),
                 many.len(),
                 names
@@ -1057,9 +1242,541 @@ fn select_export_target(
     }
 }
 
+/// THE SINGLE PRE-WRITE HOOK (D13 / record R11). Every command that writes a geometry
+/// artifact calls this after the design compiled and BEFORE its first byte reaches the
+/// disk: `build -o` (before [`export`]), `assembly -o` (before [`assembly_step`]) and
+/// `export -o` (inside [`part_export`]'s one writer, before the output directory is even
+/// created). `Err(code)` refuses the write: the caller exits with `code` and NOTHING is
+/// written.
+///
+/// Today it admits every design. W5 (retained joints) inserts the joint proofs HERE, so
+/// they cover every write path at once: when the design's assembly has a hinge/ball
+/// joint, run the assembleable / retained / free proofs; a FAIL renders its E-codes
+/// against `source` and returns exit `1`; an INDETERMINATE returns exit `3` unless
+/// `--allow-indeterminate` (a flag the callers will thread through) admits it. (`verify`
+/// writes nothing, so D13's verify enforcement is a direct call of the same proofs, not
+/// this hook; `draw` / `robot-plan` / `configure` write drawings, plans and source, not
+/// printable geometry, and are deliberately not routed through it.)
+///
+/// `roots` are the emitted deliverables' shapes ([`emit_roots`]): every joint is proven
+/// inside the deliverable that holds it (B4).
+fn pre_write_gate(
+    design: &datum_core::ir::Design,
+    roots: &[datum_core::ir::ShapeId],
+    source: &SourceMap,
+) -> Result<(), ExitCode> {
+    if design.joints.is_empty() {
+        return Ok(());
+    }
+    // Review 2: a joint that cannot be PUT TOGETHER (the snap path or the keyed turn is
+    // blocked by another feature) must not be written either — and its line says so.
+    let (report, orders) = gate_verdict(design, roots);
+    joint_gate(&report, &orders, source, false)
+}
+
+/// The kernel that computes the gate's verdicts (part of the gate-verdict cache key).
+fn kernel_version() -> String {
+    if std::env::var("DATUM_JOINT_KERNEL").is_ok_and(|v| v == "off") {
+        return "stub".to_string();
+    }
+    #[cfg(feature = "occt")]
+    return format!("occt {}", datum_occt::occt_version());
+    #[cfg(not(feature = "occt"))]
+    return "stub".to_string();
+}
+
+/// THE GATE'S VERDICT over `design`'s deliverables `roots`: the joint report (every row's
+/// insertion verdict folded in) and each jointed deliverable's insertion order. Reused
+/// from the gate-verdict cache ([`gate_cache`], `DATUM_GATE_CACHE`) when an entry with an
+/// equal key exists — `note: gate verdict reused from cache (key …)` on stderr — else
+/// computed and stored (best effort). The analytic proofs always re-run; the cache
+/// replaces the kernel proofs and the insertion search only.
+fn gate_verdict(
+    design: &datum_core::ir::Design,
+    roots: &[datum_core::ir::ShapeId],
+) -> (
+    datum_core::joint::JointReport,
+    Vec<(usize, datum_core::insertion::InsertionOrder)>,
+) {
+    if design.joints.is_empty() {
+        return (datum_core::joint::JointReport::default(), Vec::new());
+    }
+    let cache = gate_cache::GateCache::from_env();
+    let key = cache
+        .as_ref()
+        .map(|_| gate_cache::cache_key(design, roots, &kernel_version()));
+    if let (Some(c), Some(k)) = (&cache, &key) {
+        if let Some(v) = c.load(k) {
+            let mut report = joint_report_with(design, roots, Some(v.kernel.clone()));
+            // Used only when the stored kernel proofs are this design's, row for row.
+            if report.kernel_proofs() == v.kernel {
+                for (scope, order) in &v.orders {
+                    report.apply_insertion_in(order, *scope);
+                }
+                eprintln!("note: gate verdict reused from cache (key {})", k.hex);
+                return (report, v.orders);
+            }
+        }
+    }
+    let mut report = joint_report(design, roots);
+    let orders = joint_orders(design, &mut report, None);
+    if let (Some(c), Some(k)) = (&cache, &key) {
+        let verdict = gate_cache::Verdict {
+            kernel: report.kernel_proofs(),
+            orders: orders.clone(),
+        };
+        if let Err(e) = c.store(k, &verdict) {
+            eprintln!("note: the gate verdict could not be cached: {e}");
+        }
+    }
+    (report, orders)
+}
+
+/// The shapes of the program's `emit`s, in emit order (a purchased deliverable has none)
+/// — the deliverables the joint proofs are scoped to.
+fn emit_roots(result: &CompileResult) -> Vec<datum_core::ir::ShapeId> {
+    result.emits.iter().filter_map(|e| e.shape).collect()
+}
+
+/// The collision-free insertion order of every DELIVERABLE with retained joints (the
+/// assembly motion their `assembleable` proofs assume: a keyed joint's turn, a snap
+/// joint's push through its certified interference), each solved over that
+/// deliverable's own graph ([`datum_core::joint::JointReport::scopes`]) and folded into
+/// its rows. `known` is an order already solved over a graph (`datum assembly`'s), reused
+/// for the deliverable with that graph. Empty when no joint joins two parts.
+fn joint_orders(
+    design: &datum_core::ir::Design,
+    report: &mut datum_core::joint::JointReport,
+    known: Option<(
+        &datum_core::assembly::AssemblyGraph,
+        &datum_core::insertion::InsertionOrder,
+    )>,
+) -> Vec<(usize, datum_core::insertion::InsertionOrder)> {
+    let uncertified = uncertified_joints(report);
+    let mut out = Vec::new();
+    for scope in report.jointed_scopes() {
+        let Some(js) = report.scopes.get(scope) else {
+            continue;
+        };
+        let graph = &js.graph;
+        let order = match known {
+            Some((g, o)) if g == graph => o.clone(),
+            _ => {
+                // The deliverable's own lowering: the design scoped to it.
+                let design = datum_core::joint::scoped_design(design, js.root);
+                let solved = datum_core::assembly::solve(&design, graph);
+                if std::env::var("DATUM_JOINT_KERNEL").is_ok_and(|v| v == "off") {
+                    let mut backend = datum_core::geom::StubBackend::new();
+                    datum_core::insertion::solve_order_with(
+                        &design,
+                        graph,
+                        &solved,
+                        &mut backend,
+                        &uncertified,
+                    )
+                } else {
+                    insertion_order_with(&design, graph, &solved, &uncertified)
+                }
+            }
+        };
+        out.push((scope, order));
+    }
+    for (scope, order) in &out {
+        report.apply_insertion_in(order, *scope);
+    }
+    out
+}
+
+/// The joint connectors whose features were ALTERED in their parts (`intact` FAIL):
+/// review 9 — no certified insertion interference stands on such geometry.
+fn uncertified_joints(report: &datum_core::joint::JointReport) -> Vec<usize> {
+    report
+        .rows
+        .iter()
+        .filter(|r| r.altered())
+        .map(|r| r.site.connector)
+        .collect()
+}
+
+/// The verdict of a jointed design's insertion order on the proof lattice, with its
+/// diagnostic: no order → `E0737` (FAIL), unmeasured → `W0721` (INDETERMINATE).
+///
+/// Over every jointed deliverable's order ([`joint_orders`]): the worst verdict, one
+/// diagnostic per deliverable that is not a pass (at its first joint).
+fn insertion_verdict(
+    report: &datum_core::joint::JointReport,
+    orders: &[(usize, datum_core::insertion::InsertionOrder)],
+) -> (datum_core::discharge::Status, Vec<datum_core::Diagnostic>) {
+    let mut status = datum_core::discharge::Status::Pass;
+    let mut diags = Vec::new();
+    for (scope, o) in orders {
+        let Some(first) = report.rows.iter().find(|r| r.site.scope == *scope) else {
+            continue;
+        };
+        let (s, d) = order_verdict(first, o);
+        status = datum_core::joint::worst(status, s);
+        diags.extend(d);
+    }
+    (status, diags)
+}
+
+/// One deliverable's insertion verdict (see [`insertion_verdict`]), located at `first`.
+fn order_verdict(
+    first: &datum_core::joint::JointRow,
+    o: &datum_core::insertion::InsertionOrder,
+) -> (datum_core::discharge::Status, Vec<datum_core::Diagnostic>) {
+    use datum_core::discharge::Status;
+    // (W6b) A ride's chain decided it: its own localized codes (E0763–E0767 / W0750), not
+    // a generic blocked-joint E0737.
+    if (o.has_no_order() || o.is_indeterminate()) && !o.chain_diagnostics.is_empty() {
+        let status = if o.has_no_order() {
+            Status::Fail
+        } else {
+            Status::Indeterminate
+        };
+        return (status, o.chain_diagnostics.clone());
+    }
+    if o.has_no_order() {
+        let d = datum_core::Diagnostic::error(
+            format!(
+                "the jointed assembly cannot be put together: {} — a joint's assembly motion \
+                 (the snap push / the keyed turn and push) is blocked, so its `assembleable` \
+                 proof does not hold in this design",
+                o.detail
+            ),
+            first.site.span,
+        )
+        .with_code("E0737");
+        (Status::Fail, vec![d])
+    } else if o.is_indeterminate() {
+        let d = datum_core::Diagnostic::warning(
+            format!(
+                "the jointed assembly's insertion order is INDETERMINATE: {}",
+                o.detail
+            ),
+            first.site.span,
+        )
+        .with_code("W0721");
+        (Status::Indeterminate, vec![d])
+    } else {
+        (Status::Pass, Vec::new())
+    }
+}
+
+/// `--allow-indeterminate` on `build` / `export` / `assembly` (set once in `main`).
+static ALLOW_INDETERMINATE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Set when the gate admitted a write despite an INDETERMINATE joint proof
+/// (`--allow-indeterminate`): the command still exits 3 (review 8) — the file exists,
+/// the design was not verified.
+static JOINT_INDETERMINATE_WRITTEN: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// A command's final exit code after a joint-gated write: a would-be success becomes
+/// exit 3 when an indeterminate joint proof was waved through.
+fn joint_exit(code: ExitCode) -> ExitCode {
+    if code == ExitCode::SUCCESS
+        && JOINT_INDETERMINATE_WRITTEN.load(std::sync::atomic::Ordering::Relaxed)
+    {
+        eprintln!(
+            "error: written with --allow-indeterminate, but a retained joint's proof is \
+             INDETERMINATE — not verified, exit {EXIT_INDETERMINATE}"
+        );
+        return ExitCode::from(EXIT_INDETERMINATE);
+    }
+    code
+}
+
+/// Every retained joint's proofs (analytic + kernel) against the best available
+/// backend: OCCT under the `occt` feature, else the stub (kernel proofs INDETERMINATE —
+/// never a silent pass).
+///
+/// `DATUM_JOINT_KERNEL=off` forces the stub for the kernel half (a diagnostic knob: the
+/// kernel proofs then read INDETERMINATE — exit 3 before a write — never a pass).
+///
+/// `DATUM_JOINT_MEMO=off` proves every joint on its own instead of reusing the verdict of
+/// a structurally identical joint (the verdicts are identical; a debugging knob).
+///
+/// `roots` are the emitted deliverables ([`emit_roots`]): each joint is proven inside the
+/// deliverable that holds it.
+fn joint_report(
+    design: &datum_core::ir::Design,
+    roots: &[datum_core::ir::ShapeId],
+) -> datum_core::joint::JointReport {
+    joint_report_with(design, roots, None)
+}
+
+/// [`joint_report`] with the kernel proofs `precomputed` (the gate-verdict cache) — see
+/// [`datum_core::joint::report_for_with`].
+fn joint_report_with(
+    design: &datum_core::ir::Design,
+    roots: &[datum_core::ir::ShapeId],
+    precomputed: Option<Vec<datum_core::joint::KernelProof>>,
+) -> datum_core::joint::JointReport {
+    let options = datum_core::joint::KernelOptions {
+        memo: !std::env::var("DATUM_JOINT_MEMO").is_ok_and(|v| v == "off"),
+    };
+    if std::env::var("DATUM_JOINT_KERNEL").is_ok_and(|v| v == "off") {
+        let mut backend = datum_core::geom::StubBackend::new();
+        return datum_core::joint::report_for_with(
+            design,
+            roots,
+            &mut backend,
+            options,
+            precomputed,
+        );
+    }
+    #[cfg(feature = "occt")]
+    let mut backend = datum_occt::OcctBackend::new();
+    #[cfg(not(feature = "occt"))]
+    let mut backend = datum_core::geom::StubBackend::new();
+    datum_core::joint::report_for_with(design, roots, &mut backend, options, precomputed)
+}
+
+/// D13 enforcement of a computed joint report: render the kernel diagnostics (the
+/// analytic ones were reported by the compile), print one verdict line per joint
+/// (unless `table_printed`), and decide: any FAIL → exit 1; any INDETERMINATE → exit 3
+/// unless `--allow-indeterminate`; else admit the write.
+fn joint_gate(
+    report: &datum_core::joint::JointReport,
+    orders: &[(usize, datum_core::insertion::InsertionOrder)],
+    source: &SourceMap,
+    table_printed: bool,
+) -> Result<(), ExitCode> {
+    use datum_core::discharge::Status;
+    if report.is_empty() {
+        return Ok(());
+    }
+    let mut diags = report.kernel_diagnostics();
+    let (order_status, order_diag) = insertion_verdict(report, orders);
+    diags.extend(order_diag);
+    if !diags.is_empty() {
+        eprint!("{}", render_all_mapped(&diags, source));
+    }
+    if !table_printed {
+        for (i, r) in report.rows.iter().enumerate() {
+            println!(
+                "joint #{i} {} `{}` ⟵ `{}`: {}",
+                r.label,
+                r.site.names.0,
+                r.site.names.1,
+                r.status().tag()
+            );
+        }
+        // An unjoined builder feature (W0723, reported by the compile) is INDETERMINATE.
+        for line in report.unjoined_lines() {
+            println!("{line}");
+        }
+    }
+    let joined = datum_core::joint::worst(report.status(), order_status);
+    match joined {
+        Status::Pass => Ok(()),
+        Status::Fail => {
+            if orders.iter().any(|(_, o)| !o.chain_diagnostics.is_empty()) {
+                eprintln!(
+                    "error: a ride's chain cannot be put together — nothing was written (see \
+                     the errors above)"
+                );
+            } else {
+                eprintln!(
+                    "error: a retained joint failed its proofs — nothing was written (fix the \
+                     joint, see the errors above)"
+                );
+            }
+            Err(ExitCode::FAILURE)
+        }
+        Status::Indeterminate => {
+            if ALLOW_INDETERMINATE.load(std::sync::atomic::Ordering::Relaxed) {
+                JOINT_INDETERMINATE_WRITTEN.store(true, std::sync::atomic::Ordering::Relaxed);
+                eprintln!(
+                    "warning: a retained joint's proof is INDETERMINATE; writing anyway \
+                     (--allow-indeterminate)"
+                );
+                Ok(())
+            } else {
+                eprintln!(
+                    "error: a retained joint's proof could not be decided (indeterminate) — \
+                     nothing was written; exit {EXIT_INDETERMINATE} (pass --allow-indeterminate \
+                     to write anyway)"
+                );
+                Err(ExitCode::from(EXIT_INDETERMINATE))
+            }
+        }
+    }
+}
+
+/// `--deflection` for `export`: a positive, finite mesh deflection in mm (a usage error
+/// otherwise — the STL mesher would refuse it only after the STEP files were written).
+fn parse_deflection(s: &str) -> Result<f64, String> {
+    match s.trim().parse::<f64>() {
+        Ok(v) if v.is_finite() && v > 0.0 => Ok(v),
+        Ok(_) => Err("the mesh deflection must be a positive, finite number of mm".to_string()),
+        Err(e) => Err(format!("not a number: {e}")),
+    }
+}
+
+/// `datum export <PATH> -o <DIR>`: compile, then write every fabricated part as its own
+/// `<part>.step` + `<part>.stl` into `output` (see [`part_export`]), then discharge the
+/// obligations exactly like `build -o`. Exits:
+///   - `2` on a usage / I/O problem: a missing entry path, an `-o` that exists but is not
+///     a directory or cannot be created (`E0508`), or a design with nothing to fabricate
+///     (`E0509`);
+///   - `1` if the program is rejected, a part does not build (nothing is written), a
+///     write / move fails (`E0510`; nothing from this export is kept, previous files are
+///     untouched or restored), or an obligation FAILs;
+///   - `3` if an obligation could not be measured; `0` otherwise.
+fn run_export(
+    file: &Path,
+    output: &Path,
+    deflection: f64,
+    check_obligations: bool,
+    fem: bool,
+) -> ExitCode {
+    if let Some(code) = missing_file_guard(file) {
+        return code;
+    }
+    // The output must be a DIRECTORY: refuse to clobber an existing file (the source
+    // itself, a previous single-file export, …) before any compile work — and refuse a
+    // single-file path (`-o part.stl`), which would otherwise become a DIRECTORY named
+    // like a file (that is `datum build -o`).
+    let ext = output
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if output.exists() && !output.is_dir() {
+        eprintln!(
+            "[E0508] Error: `datum export -o` writes a DIRECTORY of per-part files; `{}` \
+             exists and is not a directory — refusing to overwrite it",
+            output.display()
+        );
+        return ExitCode::from(2);
+    }
+    if !output.is_dir() && matches!(ext.as_str(), "stl" | "step" | "stp") {
+        eprintln!(
+            "[E0508] Error: `datum export -o` writes a DIRECTORY of per-part files; `{}` \
+             names a single `.{ext}` file — pass a directory (or use `datum build -o` for \
+             one file)",
+            output.display()
+        );
+        return ExitCode::from(2);
+    }
+    let filename = file.display().to_string();
+    let t_compile = std::time::Instant::now();
+    let result = compile_input(file);
+    part_export::export_profile("compile (check)", t_compile);
+    let source = result.source_map(&filename);
+
+    if !result.accepted() {
+        eprint!("{}", render_all_mapped(&result.diagnostics, &source));
+        let errors = result
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == datum_core::Severity::Error)
+            .count();
+        let plural = if errors == 1 { "" } else { "s" };
+        eprintln!(
+            "error: `{}` rejected with {} error{}",
+            filename, errors, plural
+        );
+        return ExitCode::FAILURE;
+    }
+    if !result.diagnostics.is_empty() {
+        eprint!("{}", render_all_mapped(&result.diagnostics, &source));
+    }
+    let Some(design) = result.design.as_ref() else {
+        eprintln!("error: internal: compile succeeded but produced no IR to export");
+        return ExitCode::from(2);
+    };
+    println!(
+        "{}{}",
+        describe_deliverables(&result, &filename),
+        describe_default_process(&result)
+    );
+
+    let t_plan = std::time::Instant::now();
+    let plan = part_export::plan_parts(design, &result.emits);
+    part_export::export_profile("plan parts", t_plan);
+    for name in &plan.purchased {
+        println!(
+            "note: `{name}` is a purchased (standard) part — not fabricated, so not exported \
+             (order it: `datum bom`; `datum build -o` writes its envelope)"
+        );
+    }
+    if plan.parts.is_empty() {
+        eprintln!(
+            "[E0509] Error: nothing to export: the design has no fabricated part (every \
+             emitted deliverable is a purchased standard part)"
+        );
+        return ExitCode::from(2);
+    }
+    emit_layout_warnings(design, &source);
+
+    match part_export::export_parts(
+        design,
+        &emit_roots(&result),
+        &source,
+        &plan,
+        output,
+        deflection,
+    ) {
+        Ok(exported) => {
+            render_warnings(&exported.warnings, &source);
+            for p in &exported.parts {
+                // A re-oriented part says so (W7 B7); every other line is unchanged.
+                let oriented = p
+                    .print_up
+                    .map(|up| {
+                        format!(
+                            "; STL in print orientation, part {} up",
+                            datum_core::process::describe_up(up)
+                        )
+                    })
+                    .unwrap_or_default();
+                println!(
+                    "part `{}` (deliverable `{}`): {} + {} ({} triangles{oriented})",
+                    p.name,
+                    p.deliverable,
+                    p.step.display(),
+                    p.stl.display(),
+                    p.triangles
+                );
+            }
+            let n = exported.parts.len();
+            println!(
+                "OK: wrote {n} part{} to {} ({n} STEP + {n} STL)",
+                if n == 1 { "" } else { "s" },
+                output.display()
+            );
+            let t_dis = std::time::Instant::now();
+            let code = if check_obligations {
+                joint_exit(discharge_obligations(design, &source, false, fem))
+            } else {
+                let n = result.deferred_obligations;
+                let plural = if n == 1 { "" } else { "s" };
+                println!(
+                    "note: {} obligation{} not discharged (--no-check-obligations)",
+                    n, plural
+                );
+                joint_exit(ExitCode::SUCCESS)
+            };
+            part_export::export_profile("discharge obligations", t_dis);
+            code
+        }
+        Err(err) => {
+            if !err.diags.is_empty() {
+                eprint!("{}", render_all_mapped(&err.diags, &source));
+            }
+            eprintln!("{}", err.message);
+            err.code
+        }
+    }
+}
+
 /// Compile, build geometry, and discharge obligations only (no export). Exits
 /// nonzero on a rejected program or a hard-FAILing obligation.
-fn run_verify(file: &Path) -> ExitCode {
+fn run_verify(file: &Path, fem: bool) -> ExitCode {
     // A missing path is a usage / I/O error (exit 2), not a compile rejection (exit 1).
     if let Some(code) = missing_file_guard(file) {
         return code;
@@ -1076,7 +1793,10 @@ fn run_verify(file: &Path) -> ExitCode {
             .filter(|d| d.severity == datum_core::Severity::Error)
             .count();
         let plural = if errors == 1 { "" } else { "s" };
-        eprintln!("error: `{}` rejected with {} error{}", filename, errors, plural);
+        eprintln!(
+            "error: `{}` rejected with {} error{}",
+            filename, errors, plural
+        );
         return ExitCode::FAILURE;
     }
     if !result.diagnostics.is_empty() {
@@ -1097,7 +1817,160 @@ fn run_verify(file: &Path) -> ExitCode {
     // A tilted gear chain still discharges (meshes are interference-free), so warn
     // about the off-axis layout here rather than let `verify` pass it silently.
     emit_layout_warnings(design, &source);
-    discharge_obligations(design, &source, true)
+    // D13: `verify` writes nothing, so it runs the retained-joint proofs directly.
+    let (joints, orders) = gate_verdict(design, &emit_roots(&result));
+    let joint_verdict = if joints.is_empty() {
+        None
+    } else {
+        print!("{}", joints.render_table());
+        let mut diags = joints.kernel_diagnostics();
+        let (order_status, order_diag) = insertion_verdict(&joints, &orders);
+        diags.extend(order_diag);
+        if !diags.is_empty() {
+            eprint!("{}", render_all_mapped(&diags, &source));
+        }
+        Some(datum_core::joint::worst(joints.status(), order_status))
+    };
+    let discharged = discharge_obligations(design, &source, true, fem);
+    match joint_verdict {
+        Some(datum_core::discharge::Status::Fail) => {
+            eprintln!("error: a retained joint failed its proofs");
+            ExitCode::FAILURE
+        }
+        Some(datum_core::discharge::Status::Indeterminate) if discharged == ExitCode::SUCCESS => {
+            eprintln!(
+                "error: a retained joint's proof could not be decided (indeterminate) — exit \
+                 {EXIT_INDETERMINATE}"
+            );
+            ExitCode::from(EXIT_INDETERMINATE)
+        }
+        _ => discharged,
+    }
+}
+
+/// `datum simulate <PATH> [-o DIR]`: compile, then run every FEM load case and discharge
+/// the FEM obligations (see [`simulate`]). A rejected program is exit `1`; an `-o` that
+/// exists and is not a directory is `E0811` (exit `2`, before anything runs).
+fn run_simulate(file: &Path, output: Option<&Path>, motion: bool, fem: bool) -> ExitCode {
+    if let Some(code) = missing_file_guard(file) {
+        return code;
+    }
+    if let Some(out) = output {
+        if out.exists() && !out.is_dir() {
+            eprintln!(
+                "[E0811] Error: `datum simulate -o` writes a DIRECTORY of VTU files; `{}` exists \
+                 and is not a directory",
+                out.display()
+            );
+            return ExitCode::from(2);
+        }
+    }
+    let filename = file.display().to_string();
+    let result = compile_input(file);
+    let source = result.source_map(&filename);
+    if !result.accepted() {
+        eprint!("{}", render_all_mapped(&result.diagnostics, &source));
+        let errors = result
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == datum_core::Severity::Error)
+            .count();
+        let plural = if errors == 1 { "" } else { "s" };
+        eprintln!(
+            "error: `{}` rejected with {} error{}",
+            filename, errors, plural
+        );
+        return ExitCode::FAILURE;
+    }
+    if !result.diagnostics.is_empty() {
+        eprint!("{}", render_all_mapped(&result.diagnostics, &source));
+    }
+    let Some(design) = result.design.as_ref() else {
+        eprintln!("error: internal: compile succeeded but produced no IR to simulate");
+        return ExitCode::from(2);
+    };
+    #[cfg(feature = "occt")]
+    let mut backend = datum_occt::OcctBackend::new();
+    #[cfg(not(feature = "occt"))]
+    let mut backend = datum_core::geom::StubBackend::new();
+    if !motion {
+        let code = simulate::simulate(design, &result.emits, &source, output, &mut backend);
+        if !design.rides.is_empty() {
+            println!(
+                "note: {} ride(s) not checked for motion here (`datum simulate --motion`)",
+                design.rides.len()
+            );
+        }
+        return code;
+    }
+    let fem_code = if fem {
+        Some(simulate::simulate(
+            design,
+            &result.emits,
+            &source,
+            output,
+            &mut backend,
+        ))
+    } else {
+        None
+    };
+    let graph = datum_core::assembly::build_graph(design);
+    let status = motion::run_motion(design, &graph, &source, &mut backend);
+    combine_exit(fem_code.unwrap_or(ExitCode::SUCCESS), status_exit(status))
+}
+
+/// The exit code of a motion verdict (`0` / `1` / `3`).
+fn status_exit(status: datum_core::discharge::Status) -> ExitCode {
+    match status {
+        datum_core::discharge::Status::Pass => ExitCode::SUCCESS,
+        datum_core::discharge::Status::Fail => ExitCode::FAILURE,
+        datum_core::discharge::Status::Indeterminate => ExitCode::from(EXIT_INDETERMINATE),
+    }
+}
+
+/// The worse of two exit codes: `2` (usage) and `1` (failure) beat `3` (indeterminate),
+/// which beats `0`.
+fn combine_exit(a: ExitCode, b: ExitCode) -> ExitCode {
+    let rank = |c: &ExitCode| {
+        if *c == ExitCode::SUCCESS {
+            0
+        } else if *c == ExitCode::from(EXIT_INDETERMINATE) {
+            1
+        } else if *c == ExitCode::FAILURE {
+            2
+        } else {
+            3
+        }
+    };
+    if rank(&b) > rank(&a) {
+        b
+    } else {
+        a
+    }
+}
+
+/// `--motion` on `build` / `verify`: after the command, the motion check of every ride
+/// (as `datum simulate --motion`), its verdict folded into the exit code. A program the
+/// command already rejected is not re-reported.
+fn with_motion(code: ExitCode, file: &Path, motion: bool) -> ExitCode {
+    if !motion {
+        return code;
+    }
+    let result = compile_input(file);
+    if !result.accepted() {
+        return code;
+    }
+    let Some(design) = result.design.as_ref() else {
+        return code;
+    };
+    let source = result.source_map(&file.display().to_string());
+    #[cfg(feature = "occt")]
+    let mut backend = datum_occt::OcctBackend::new();
+    #[cfg(not(feature = "occt"))]
+    let mut backend = datum_core::geom::StubBackend::new();
+    let graph = datum_core::assembly::build_graph(design);
+    let status = motion::run_motion(design, &graph, &source, &mut backend);
+    combine_exit(code, status_exit(status))
 }
 
 /// Compile, derive the connector-based assembly, and report it (Milestone 4):
@@ -1114,8 +1987,6 @@ fn run_verify(file: &Path) -> ExitCode {
 ///     obligation discharge (which also exits `3` on indeterminate);
 ///   - `0` otherwise (genuinely all-clear: every result measured, none failing).
 fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
-    use datum_core::assembly::{build_graph, instructions, loose_parts, solve};
-
     // A missing path is a usage / I/O error (exit 2), not a compile rejection (exit 1).
     if let Some(code) = missing_file_guard(file) {
         return code;
@@ -1149,7 +2020,10 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
             .filter(|d| d.severity == datum_core::Severity::Error)
             .count();
         let plural = if errors == 1 { "" } else { "s" };
-        eprintln!("error: `{}` rejected with {} error{}", filename, errors, plural);
+        eprintln!(
+            "error: `{}` rejected with {} error{}",
+            filename, errors, plural
+        );
         return ExitCode::FAILURE;
     }
     if !result.diagnostics.is_empty() {
@@ -1168,6 +2042,128 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
         return ExitCode::from(2);
     };
 
+    // WHICH assembly: the EMITTED deliverable(s), never a non-emitted last-built shape
+    // (each analysed on the design scoped to it, `Design::scoped_to`).
+    let targets = assembly_targets(&result, design);
+    if let (Some(out), true) = (output, targets.len() > 1) {
+        let names: Vec<&str> = targets.iter().map(|t| t.name.as_str()).collect();
+        eprintln!(
+            "error: `-o {}` is ambiguous: the program emits {} assemblies ({}), and one \
+             assembled STEP names one of them. Emit one assembly per file (or run `datum \
+             assembly` without `-o` to check them all).",
+            out.display(),
+            names.len(),
+            names.join(", ")
+        );
+        return ExitCode::from(2);
+    }
+    // The joint proofs run once for every deliverable; each section shows its own rows.
+    // The gate's verdict (every deliverable's joint proofs + jointed insertion orders),
+    // computed once — or reused from the gate-verdict cache.
+    let t_phase = std::time::Instant::now();
+    let (all_joints, all_orders) = gate_verdict(design, &emit_roots(&result));
+    datum_core::ride_assembly::note("assembly: the gate verdict (joint proofs, jointed orders)", t_phase);
+    let fallback = result
+        .part_name()
+        .map(str::to_string)
+        .or_else(|| {
+            file.file_stem()
+                .and_then(|s| s.to_str())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| "assembly".to_string());
+    let several = targets.len() > 1;
+    let mut code = ExitCode::SUCCESS;
+    for (i, t) in targets.iter().enumerate() {
+        if several {
+            println!("== assembly `{}` ==", t.name);
+        }
+        let scoped = datum_core::joint::scoped_design(design, t.root);
+        let joints = all_joints.for_deliverable(t.root, i == 0);
+        let top = t
+            .root
+            .map(|_| t.name.clone())
+            .unwrap_or_else(|| fallback.clone());
+        let c = assemble_deliverable(
+            &scoped,
+            &source,
+            output,
+            &top,
+            joints,
+            (&all_joints.scopes, &all_orders),
+            i == 0,
+        );
+        code = combine_exit(code, c);
+    }
+    code
+}
+
+/// One assembly `datum assembly` analyses: an emitted deliverable's name and shape
+/// (`root: None` — a program whose only deliverable is a purchased part — analyses the
+/// design's inferred root, as before).
+struct AssemblyTarget {
+    name: String,
+    root: Option<datum_core::ir::ShapeId>,
+}
+
+/// The assemblies `datum assembly` analyses (W7 bug 2): exactly the emitted deliverable
+/// when there is one; with several `emit`s each one that is an ASSEMBLY (more than one
+/// leaf member), in emit order (a shape emitted twice once) — or the first deliverable
+/// when none is. Never a non-emitted shape built last.
+fn assembly_targets(
+    result: &CompileResult,
+    design: &datum_core::ir::Design,
+) -> Vec<AssemblyTarget> {
+    let mut seen = std::collections::BTreeSet::new();
+    let emitted: Vec<AssemblyTarget> = result
+        .emits
+        .iter()
+        .filter_map(|e| e.shape.map(|r| (e, r)))
+        .filter(|(_, r)| seen.insert(*r))
+        .map(|(e, r)| AssemblyTarget {
+            name: e.name.clone(),
+            root: Some(r),
+        })
+        .collect();
+    if emitted.len() <= 1 {
+        return if emitted.is_empty() {
+            vec![AssemblyTarget {
+                name: result.part_name().unwrap_or("assembly").to_string(),
+                root: None,
+            }]
+        } else {
+            emitted
+        };
+    }
+    let is_assembly = |t: &AssemblyTarget| {
+        t.root
+            .is_some_and(|r| datum_core::assembly::leaf_members(design, r).len() > 1)
+    };
+    if emitted.iter().any(is_assembly) {
+        emitted.into_iter().filter(is_assembly).collect()
+    } else {
+        emitted.into_iter().take(1).collect()
+    }
+}
+
+/// `datum assembly` for ONE deliverable: `design` is scoped to it (its root graph,
+/// lowering and insertion order are the deliverable's), `joints` its joint rows; `top`
+/// names the assembled STEP's top product. `first` runs the design-wide insertion-channel
+/// check (once per run).
+fn assemble_deliverable(
+    design: &datum_core::ir::Design,
+    source: &SourceMap,
+    output: Option<&Path>,
+    top: &str,
+    joints: datum_core::joint::JointReport,
+    (scopes, gate_orders): (
+        &[datum_core::joint::JointScope],
+        &[(usize, datum_core::insertion::InsertionOrder)],
+    ),
+    first: bool,
+) -> ExitCode {
+    use datum_core::assembly::{build_graph, instructions, loose_parts, solve};
+
     // Derive the part graph and SOLVE positions from the connector graph.
     let graph = build_graph(design);
 
@@ -1177,7 +2173,7 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
     // localized diagnostic and exit nonzero instead. A single gear pair is fine.
     let train_diags = datum_core::assembly::gear_train_diagnostics(design, &graph);
     if !train_diags.is_empty() {
-        eprint!("{}", render_all_mapped(&train_diags, &source));
+        eprint!("{}", render_all_mapped(&train_diags, source));
         eprintln!(
             "error: the assembly has a gear train that cannot be placed (needs an explicit \
              mesh bearing angle, not yet modeled)"
@@ -1201,19 +2197,32 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
     // connector path). These do not re-position anything — the first derivation is
     // kept — but they still contribute to the DOF tally (a second bolt pins spin),
     // so this is an informational note, never an error or a loop.
-    if !solved.redundant_connectors.is_empty() {
-        let n = solved.redundant_connectors.len();
+    // (W6b) The joints between consecutive links of a ride are articulated by the ride,
+    // not redundant positioning; the rides' build-phase closure is reported here.
+    let ride_joints = datum_core::ride::ride_resolved_joints(design, &graph);
+    let redundant = solved
+        .redundant_connectors
+        .iter()
+        .filter(|c| !ride_joints.contains(c))
+        .count();
+    if redundant > 0 {
+        let n = redundant;
         let plural = if n == 1 { "" } else { "s" };
         println!(
             "note: {n} redundant positioning connector{plural} (a part reached by more than one \
              connector path); the first derivation is kept for placement"
         );
     }
+    for line in datum_core::ride::build_phase_summary(design, &graph) {
+        println!("{line}");
+    }
 
     // (2) No-loose-parts (DOF) check, then the geometric RETENTION proof for every
     // form-fit `nest` (lift out / spin) the DOF tally could not settle by itself.
     let mut loose = loose_parts(design, &graph, &solved);
+    let t_phase = std::time::Instant::now();
     let retention = retention_report(design, &graph, &solved, &loose);
+    datum_core::ride_assembly::note("assembly: retention", t_phase);
     for r in &retention.results {
         let what = match r.claim.kind {
             datum_core::assembly::ClaimKind::Lift => "lift-out",
@@ -1229,7 +2238,7 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
     datum_core::retention::apply_retention(&mut loose, &retention);
     let retention_diags = datum_core::retention::retention_diagnostics(design, &retention);
     if !retention_diags.is_empty() {
-        eprint!("{}", render_all_mapped(&retention_diags, &source));
+        eprint!("{}", render_all_mapped(&retention_diags, source));
     }
     if loose.has_loose() {
         for l in &loose.loose {
@@ -1254,7 +2263,9 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
     }
 
     // (3) Assembly collision in the solved positions.
+    let t_phase = std::time::Instant::now();
     let collision = collision_report(design, &graph);
+    datum_core::ride_assembly::note("assembly: collision", t_phase);
     for p in &collision.pairs {
         println!(
             "{}: parts #{} / #{} — {}",
@@ -1284,7 +2295,9 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
     // (BUILD 1) Fastener / tool ACCESSIBILITY in the solved positions: per bolted
     // fastener, can a tool reach the head along the fastener axis from outside
     // without hitting another part? REACHABLE / OBSTRUCTED-by-part / indeterminate.
+    let t_phase = std::time::Instant::now();
     let access = accessibility_report(design, &graph, &solved);
+    datum_core::ride_assembly::note("assembly: accessibility", t_phase);
     if access.fasteners.is_empty() {
         println!("accessibility: no bolted fasteners to check");
     } else {
@@ -1311,13 +2324,29 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
     // one by one, each slid into its seat along its insertion axis (+Z) without
     // colliding with the already-placed parts? Report the found order, or the
     // blocked parts.
-    let order = insertion_order(design, &graph, &solved);
+    // (W5) The retained-joint proofs run first: an ALTERED joint (review 9) gets no
+    // certified insertion interference below.
+    // The gate already solved (or the cache recalled) the order of every JOINTED
+    // deliverable and folded it into the joint rows; this deliverable's is reused.
+    let gate_order = gate_orders
+        .iter()
+        .find(|(scope, _)| scopes.get(*scope).is_some_and(|s| s.graph == graph))
+        .map(|(_, o)| o.clone());
+    let t_phase = std::time::Instant::now();
+    let order = match gate_order {
+        Some(o) => o,
+        None => insertion_order_with(design, &graph, &solved, &uncertified_joints(&joints)),
+    };
+    datum_core::ride_assembly::note("assembly: insertion order", t_phase);
+    let joint_orders = gate_orders.to_vec();
     println!("{}: {}", order.outcome.label(), order.detail);
     if order.is_ordered() {
-        println!(
-            "insertion order: {}",
-            render_insertion_order(&order.order)
-        );
+        println!("insertion order: {}", render_insertion_order(&order.order));
+    }
+    // (W6b) A ride's chain that cannot be assembled: its localized E0763–E0767 (with `-o`
+    // the pre-write gate reports them, below).
+    if output.is_none() && !order.chain_diagnostics.is_empty() {
+        eprint!("{}", render_all_mapped(&order.chain_diagnostics, source));
     }
 
     // (BUILD 3) INSERTION-CHANNEL verification: for every `insertion_channel` node, the
@@ -1327,7 +2356,18 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
     // hoped" gate: a kernel offset/copy-fusion quirk or a mis-seated insert is caught
     // here. (The insert is a CARVING REFERENCE, not an assembled part, so it is correctly
     // absent from the loose-parts / insertion-order checks above.)
-    let channels = channel_report(design);
+    // (W5) RETAINED JOINTS: every joint's analytic + kernel proofs, as a table.
+    if !joints.is_empty() {
+        print!("{}", joints.render_table());
+    }
+
+    // (Insertion channels are design-wide nodes: verified once, with the first
+    // deliverable.)
+    let channels = if first {
+        channel_report(design)
+    } else {
+        Default::default()
+    };
     if !channels.channels.is_empty() {
         for c in &channels.channels {
             println!("{}: insertion channel — {}", c.status.tag(), c.detail);
@@ -1344,16 +2384,16 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
     // failed (it is a faithful picture of the solve); a refusal (unplaced member,
     // unplaceable fastener, writer failure) is its own hard error.
     if let Some(out) = output {
-        let top = result
-            .part_name()
-            .map(str::to_string)
-            .or_else(|| file.file_stem().and_then(|s| s.to_str()).map(str::to_string))
-            .unwrap_or_else(|| "assembly".to_string());
-        match assembly_step(design, &graph, &solved, &top, out) {
+        // D13: the shared pre-write gate runs BEFORE the assembled STEP is written
+        // (the joint proofs were just computed for the table — the same verdict).
+        if let Err(code) = joint_gate(&joints, &joint_orders, source, true) {
+            return code;
+        }
+        match assembly_step(design, &graph, &solved, top, out) {
             Ok(summary) => println!("{summary}"),
             Err(diags) => {
                 if !diags.is_empty() {
-                    eprint!("{}", render_all_mapped(&diags, &source));
+                    eprint!("{}", render_all_mapped(&diags, source));
                 }
                 eprintln!("error: the assembled STEP was not written");
                 return if diags.is_empty() {
@@ -1373,8 +2413,17 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
     // `OK:` line and exit 0 — we never print "all clear" while a result is unmeasured
     // (that would be self-contradictory and could green-light CI on an un-checked
     // collision/order/channel).
+    if output.is_none() && !joints.is_empty() {
+        let diags = joints.kernel_diagnostics();
+        if !diags.is_empty() {
+            eprint!("{}", render_all_mapped(&diags, source));
+        }
+    }
     if loose.has_definite_loose() {
         eprintln!("error: the assembly has loose (under-constrained) part(s)");
+        ExitCode::FAILURE
+    } else if joints.status() == datum_core::discharge::Status::Fail {
+        eprintln!("error: a retained joint failed its proofs");
         ExitCode::FAILURE
     } else if collision.has_collision() {
         eprintln!("error: the assembly has colliding part(s)");
@@ -1396,7 +2445,8 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
             || access.indeterminate() > 0
             || order.is_indeterminate()
             || channels.indeterminate() > 0
-            || loose.has_pending();
+            || loose.has_pending()
+            || joints.status() == datum_core::discharge::Status::Indeterminate;
         if indeterminate {
             if loose.has_pending() {
                 eprintln!(
@@ -1421,6 +2471,9 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
                 eprintln!(
                     "warning: the insertion order could not be confidently decided (indeterminate)"
                 );
+            }
+            if joints.status() == datum_core::discharge::Status::Indeterminate {
+                eprintln!("warning: a retained joint's proof could not be decided (indeterminate)");
             }
             if channels.indeterminate() > 0 {
                 eprintln!(
@@ -1476,7 +2529,10 @@ fn run_bom(file: &Path) -> ExitCode {
             .filter(|d| d.severity == datum_core::Severity::Error)
             .count();
         let plural = if errors == 1 { "" } else { "s" };
-        eprintln!("error: `{}` rejected with {} error{}", filename, errors, plural);
+        eprintln!(
+            "error: `{}` rejected with {} error{}",
+            filename, errors, plural
+        );
         return ExitCode::FAILURE;
     }
     // Surface non-fatal diagnostics (warnings) to stderr, leaving stdout for the BOM.
@@ -1562,7 +2618,10 @@ fn run_draw(file: &Path, output: &Path, color: bool, section_args: &[String]) ->
             .filter(|d| d.severity == datum_core::Severity::Error)
             .count();
         let plural = if errors == 1 { "" } else { "s" };
-        eprintln!("error: `{}` rejected with {} error{}", filename, errors, plural);
+        eprintln!(
+            "error: `{}` rejected with {} error{}",
+            filename, errors, plural
+        );
         return ExitCode::FAILURE;
     }
     // Surface any non-error notes (e.g. the obligation-deferred note) with carets.
@@ -1797,7 +2856,10 @@ fn run_robot_plan(file: &Path, output: &Path, infer: bool) -> ExitCode {
             .filter(|d| d.severity == datum_core::Severity::Error)
             .count();
         let plural = if errors == 1 { "" } else { "s" };
-        eprintln!("error: `{}` rejected with {} error{}", filename, errors, plural);
+        eprintln!(
+            "error: `{}` rejected with {} error{}",
+            filename, errors, plural
+        );
         return ExitCode::FAILURE;
     }
     // Surface any non-error notes (e.g. the obligation-deferred note) with carets.
@@ -1903,12 +2965,14 @@ fn robot_plan(
     let mut backend = OcctBackend::new();
     // The manifest measures each part's OWN-FRAME grasp box via the backend; an ungraspable
     // / disconnected / non-finite part is a localized E06xx diagnostic (exit 1).
-    let manifest =
-        build_manifest(design, &graph, &solved, &mut backend).map_err(|d| vec![d])?;
+    let manifest = build_manifest(design, &graph, &solved, &mut backend).map_err(|d| vec![d])?;
 
     // The output DIRECTORY (created if missing) receives plan.json + the per-part sheets.
     std::fs::create_dir_all(output).map_err(|e| {
-        io_err(format!("could not create output directory {}: {e}", output.display()))
+        io_err(format!(
+            "could not create output directory {}: {e}",
+            output.display()
+        ))
     })?;
 
     // The project's canonical version (the workspace VERSION file), embedded at compile time.
@@ -1993,13 +3057,20 @@ fn robot_plan(
     let mut trans: Vec<[f64; 3]> = Vec::with_capacity(manifest.parts.len());
     let mut twist: Vec<f64> = Vec::with_capacity(manifest.parts.len());
     for (i, plan) in manifest.parts.iter().enumerate() {
-        trans.push(if i == 0 { plan.seat.translation } else { plan.start_pose.translation });
+        trans.push(if i == 0 {
+            plan.seat.translation
+        } else {
+            plan.start_pose.translation
+        });
         twist.push(0.0);
     }
 
     // The datum-reference marker: the world origin plus short +X/+Y/+Z axis stubs, drawn on
     // every assembly-state image in its own colour.
-    let ref_marker = ReferenceMarker { position: [0.0, 0.0, 0.0], axis_len_mm: 12.0 };
+    let ref_marker = ReferenceMarker {
+        position: [0.0, 0.0, 0.0],
+        axis_len_mm: 12.0,
+    };
 
     // Render the assembly at the CURRENT pose set: place each member (rotate_z twist, then
     // translate), compound, shaded-project, mark the datum origin, and write `filename`.
@@ -2120,7 +3191,9 @@ fn robot_plan_infer(
 ) -> Result<String, InferError> {
     use datum_core::assembly::{AssemblyGraph, SolveResult, SubPart, Transform};
     use datum_core::geom::{explode_imported_assembly, GeometryBackend, Handle};
-    use datum_core::motion_infer::{infer_pair_motion, reduce_axis_to_z, MateTol, MatingAxis, PairMotion};
+    use datum_core::motion_infer::{
+        infer_pair_motion, reduce_axis_to_z, MateTol, MatingAxis, PairMotion,
+    };
     use datum_core::robot_plan::{
         build_manifest_with_paths, MotionStep, DEFAULT_JAW_MAX_MM, START_STANDOFF_MM,
     };
@@ -2182,7 +3255,8 @@ fn robot_plan_infer(
                 ExitCode::FAILURE
             },
             diags: vec![d],
-            message: "error: robot-plan --infer could not explode the imported assembly".to_string(),
+            message: "error: robot-plan --infer could not explode the imported assembly"
+                .to_string(),
         }
     })?;
 
@@ -2209,11 +3283,9 @@ fn robot_plan_infer(
     // moving). An honest give-up (Indeterminate/Impossible) is exit 3 with the localized E-code.
     let indet3 = |code: &'static str, reason: String| InferError {
         code: ExitCode::from(3),
-        diags: vec![Diagnostic::error(
-            format!("assembly-motion inference: {reason}"),
-            span,
-        )
-        .with_code(code)],
+        diags: vec![
+            Diagnostic::error(format!("assembly-motion inference: {reason}"), span).with_code(code),
+        ],
         message: "error: robot-plan --infer is indeterminate".to_string(),
     };
     let (axis, moving_steps): (MatingAxis, Vec<MotionStep>) =
@@ -2264,7 +3336,8 @@ fn robot_plan_infer(
     let hard = |e: datum_core::geom::GeometryError| InferError {
         code: ExitCode::FAILURE,
         diags: vec![e.into_diagnostic(span)],
-        message: "error: robot-plan --infer failed to build the canonical-frame geometry".to_string(),
+        message: "error: robot-plan --infer failed to build the canonical-frame geometry"
+            .to_string(),
     };
     // T = Rotate(axis→+Z) ∘ Translate(−loc): translate the axis point to the origin, then rotate
     // by the INVERSE of align_z_to (−angle about the same axis) so the axis direction lands on +Z.
@@ -2274,15 +3347,22 @@ fn robot_plan_infer(
             .map_err(hard)?;
         backend.rotate(t, rax, ray, raz, -rangle).map_err(hard)
     };
-    let base_handles: Vec<Handle> = vec![to_z(&mut backend, static_h)?, to_z(&mut backend, moving_h)?];
+    let base_handles: Vec<Handle> =
+        vec![to_z(&mut backend, static_h)?, to_z(&mut backend, moving_h)?];
 
     // A synthetic 2-member graph + solve: both seated at the identity (the members already carry
     // their canonical-frame world poses), no connectors. The shape id is the import leaf for both
     // (used only for the naming/span, never re-lowered — the paths + grasp boxes are injected).
     let graph = AssemblyGraph {
         parts: vec![
-            SubPart { shape: deliverable, index: 0 },
-            SubPart { shape: deliverable, index: 1 },
+            SubPart {
+                shape: deliverable,
+                index: 0,
+            },
+            SubPart {
+                shape: deliverable,
+                index: 1,
+            },
         ],
         edges: Vec::new(),
         dangling: Vec::new(),
@@ -2330,13 +3410,7 @@ fn robot_plan_infer(
 
     // Render the sheets + build-sequence images + plan.json exactly as the declared path does,
     // driving the CANONICAL-FRAME member handles (which already carry their world poses).
-    write_infer_plan(
-        &mut backend,
-        &manifest,
-        &base_handles,
-        output,
-        span,
-    )
+    write_infer_plan(&mut backend, &manifest, &base_handles, output, span)
 }
 
 /// A canonical `+Z` seating insert (−Z travel by the standoff) — the SAME `MotionStep::Insert`
@@ -2385,8 +3459,12 @@ fn write_infer_plan(
     };
     let io_err = |msg: String| render_fail(vec![Diagnostic::error(msg, span)]);
 
-    std::fs::create_dir_all(output)
-        .map_err(|e| io_err(format!("could not create output directory {}: {e}", output.display())))?;
+    std::fs::create_dir_all(output).map_err(|e| {
+        io_err(format!(
+            "could not create output directory {}: {e}",
+            output.display()
+        ))
+    })?;
 
     let version = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../VERSION"))
         .trim()
@@ -2462,7 +3540,10 @@ fn write_infer_plan(
             .sum();
         twist.push(-pre_twist);
     }
-    let ref_marker = ReferenceMarker { position: [0.0, 0.0, 0.0], axis_len_mm: 12.0 };
+    let ref_marker = ReferenceMarker {
+        position: [0.0, 0.0, 0.0],
+        axis_len_mm: 12.0,
+    };
 
     let render_state = |backend: &mut datum_occt::OcctBackend,
                         trans: &[[f64; 3]],
@@ -2712,7 +3793,11 @@ fn report_optimize_outcome(
             ExitCode::SUCCESS
         }
         OptimizeOutcome::NoFeasible(reason) => {
-            eprintln!("error: no feasible value for `{}` — {}", config.variable, reason.describe());
+            eprintln!(
+                "error: no feasible value for `{}` — {}",
+                config.variable,
+                reason.describe()
+            );
             ExitCode::FAILURE
         }
     }
@@ -2749,11 +3834,7 @@ fn run_material_selection(
                 choice.material.source,
             );
             if let Some(mass) = choice.mass_grams {
-                println!(
-                    "mass = {} g (<= {} g budget)",
-                    fmt(mass),
-                    fmt(budget_grams)
-                );
+                println!("mass = {} g (<= {} g budget)", fmt(mass), fmt(budget_grams));
             }
             if let Some(cost) = choice.relative_cost {
                 println!("relative cost = {} (minimized)", fmt(cost));
@@ -2951,30 +4032,33 @@ fn accessibility_report(
 /// Search for a collision-free INSERTION ORDER against the best available backend:
 /// the real OCCT kernel under the `occt` feature, else the dependency-free stub
 /// (the order indeterminate once a second part must be cleared — never a silent
-/// "assemblable").
+/// "assemblable"). `uncertified`: the joint connectors whose snap interference is not
+/// certified (see [`uncertified_joints`]).
 #[cfg(feature = "occt")]
-fn insertion_order(
+fn insertion_order_with(
     design: &datum_core::ir::Design,
     graph: &datum_core::assembly::AssemblyGraph,
     solved: &datum_core::assembly::SolveResult,
+    uncertified: &[usize],
 ) -> datum_core::insertion::InsertionOrder {
     use datum_occt::OcctBackend;
     let mut backend = OcctBackend::new();
-    datum_core::insertion::solve_order(design, graph, solved, &mut backend)
+    datum_core::insertion::solve_order_with(design, graph, solved, &mut backend, uncertified)
 }
 
 /// Without OCCT there is no kernel to clear the insertion samples, so an order
 /// involving a second part is indeterminate (a soft fail), never a silent
 /// "assemblable". A single-part design is trivially ordered.
 #[cfg(not(feature = "occt"))]
-fn insertion_order(
+fn insertion_order_with(
     design: &datum_core::ir::Design,
     graph: &datum_core::assembly::AssemblyGraph,
     solved: &datum_core::assembly::SolveResult,
+    uncertified: &[usize],
 ) -> datum_core::insertion::InsertionOrder {
     use datum_core::geom::StubBackend;
     let mut backend = StubBackend::new();
-    datum_core::insertion::solve_order(design, graph, solved, &mut backend)
+    datum_core::insertion::solve_order_with(design, graph, solved, &mut backend, uncertified)
 }
 
 /// VERIFY every `insertion_channel` node against the best available backend: the real
@@ -2982,9 +4066,7 @@ fn insertion_order(
 /// rebuilt (the same derivation the lowering uses) and the carved channel is checked to
 /// CLEAR its insert (a path sweep) with a ~0 seat overlap.
 #[cfg(feature = "occt")]
-fn channel_report(
-    design: &datum_core::ir::Design,
-) -> datum_core::channel::ChannelReport {
+fn channel_report(design: &datum_core::ir::Design) -> datum_core::channel::ChannelReport {
     use datum_occt::OcctBackend;
     let mut backend = OcctBackend::new();
     datum_core::channel::check_channels(design, &mut backend)
@@ -2994,9 +4076,7 @@ fn channel_report(
 /// `insertion_channel` is indeterminate (a soft fail), never a silent pass on an
 /// un-built carve.
 #[cfg(not(feature = "occt"))]
-fn channel_report(
-    design: &datum_core::ir::Design,
-) -> datum_core::channel::ChannelReport {
+fn channel_report(design: &datum_core::ir::Design) -> datum_core::channel::ChannelReport {
     use datum_core::geom::StubBackend;
     let mut backend = StubBackend::new();
     datum_core::channel::check_channels(design, &mut backend)
@@ -3043,8 +4123,7 @@ fn export(
         }
     };
 
-    let to_diag =
-        |e: GeometryError| vec![e.into_diagnostic(datum_core::Span::new(0, 0))];
+    let to_diag = |e: GeometryError| vec![e.into_diagnostic(datum_core::Span::new(0, 0))];
     let ext = output
         .extension()
         .and_then(|e| e.to_str())
@@ -3053,9 +4132,30 @@ fn export(
 
     match ext.as_str() {
         "stl" => {
-            let tris = backend.write_stl(handle, output, deflection).map_err(to_diag)?;
+            // The STL is a print file: a SINGLE part is written in its print orientation
+            // (W7 B7, like `datum export`); an assembly's STL is the assembled picture.
+            let up = emitted
+                .filter(|&root| datum_core::assembly::leaf_members(design, root) == [root])
+                .map(|root| design.manufacturing_resolver().part(root).print_up);
+            let rotation = up.and_then(datum_core::process::print_rotation);
+            let mesh = match rotation {
+                Some((axis, angle)) => backend
+                    .rotate(handle, axis[0], axis[1], axis[2], angle)
+                    .map_err(to_diag)?,
+                None => handle,
+            };
+            let tris = backend
+                .write_stl(mesh, output, deflection)
+                .map_err(to_diag)?;
+            let oriented = match (rotation, up) {
+                (Some(_), Some(up)) => format!(
+                    ", in print orientation: part {} up",
+                    datum_core::process::describe_up(up)
+                ),
+                _ => String::new(),
+            };
             let message = format!(
-                "OK: wrote {} ({} triangles, {})",
+                "OK: wrote {} ({} triangles, {}{oriented})",
                 output.display(),
                 tris,
                 file_size(output)
@@ -3064,13 +4164,15 @@ fn export(
         }
         "step" | "stp" => {
             backend.write_step(handle, output).map_err(to_diag)?;
-            let message = format!("OK: wrote {} (STEP, {})", output.display(), file_size(output));
+            let message = format!(
+                "OK: wrote {} (STEP, {})",
+                output.display(),
+                file_size(output)
+            );
             Ok((message, warnings))
         }
         other => {
-            eprintln!(
-                "error: unsupported output extension `.{other}` (use .stl, .step, or .stp)"
-            );
+            eprintln!("error: unsupported output extension `.{other}` (use .stl, .step, or .stp)");
             Err(vec![])
         }
     }
@@ -3134,6 +4236,7 @@ fn discharge_obligations(
     design: &datum_core::ir::Design,
     source: &SourceMap,
     print_build_warnings: bool,
+    fem: bool,
 ) -> ExitCode {
     use datum_occt::OcctBackend;
 
@@ -3143,7 +4246,16 @@ fn discharge_obligations(
     }
 
     let mut backend = OcctBackend::new();
-    let report = datum_core::discharge::discharge(design, &mut backend);
+    // FEM obligations run only with `--fem` (decision D5); otherwise each is
+    // INDETERMINATE "FEM obligations not run (datum simulate or --fem)".
+    let opts = datum_core::discharge::DischargeOptions {
+        fem: fem.then(datum_core::fem_run::FemRunOptions::default),
+    };
+    let report = datum_core::discharge::discharge_with(design, &mut backend, &opts);
+    // A FEM result that could not be cached still stands (best effort).
+    for note in &report.notes {
+        eprintln!("note: {note}");
+    }
     // `verify` builds the geometry ONLY here, so its build warnings (W0491) surface
     // here; `build -o` already printed them from the export.
     if print_build_warnings {
@@ -3174,6 +4286,25 @@ fn discharge_obligations(
         report.indeterminate()
     );
 
+    let not_run = report
+        .results
+        .iter()
+        .filter(|r| r.code == Some("W0800"))
+        .count();
+    if not_run > 0 {
+        eprintln!(
+            "error: {not_run} {}",
+            datum_core::discharge::FEM_NOT_RUN.replacen(
+                "FEM obligations",
+                if not_run == 1 {
+                    "FEM obligation"
+                } else {
+                    "FEM obligations"
+                },
+                1
+            )
+        );
+    }
     if report.has_hard_failure() {
         eprintln!("error: one or more obligations FAILED against the built geometry");
         ExitCode::FAILURE
@@ -3203,18 +4334,25 @@ fn obligation_diagnostics(
     use datum_core::discharge::Status;
     use datum_core::Diagnostic;
 
-    report
-        .results
-        .iter()
-        .map(|r| {
-            let msg = r.detail.clone();
-            match r.status {
-                Status::Fail => Diagnostic::error(msg, r.span).with_code("D0001"),
-                Status::Indeterminate => Diagnostic::warning(msg, r.span).with_code("D0002"),
-                Status::Pass => Diagnostic::note(msg, r.span).with_code("D0003"),
+    let mut out: Vec<Diagnostic> = Vec::new();
+    for r in &report.results {
+        let msg = r.detail.clone();
+        // A FEM result carries its own code (W4b): `E08xx` for a defective load case,
+        // `W08xx` for an unmeasured one.
+        let d = match r.status {
+            Status::Fail => Diagnostic::error(msg, r.span).with_code(r.code.unwrap_or("D0001")),
+            Status::Indeterminate => {
+                Diagnostic::warning(msg, r.span).with_code(r.code.unwrap_or("D0002"))
             }
-        })
-        .collect()
+            Status::Pass => Diagnostic::note(msg, r.span).with_code("D0003"),
+        };
+        // Several obligations on one defective / unmeasured load case: report it once.
+        if r.code.is_some() && out.contains(&d) {
+            continue;
+        }
+        out.push(d);
+    }
+    out
 }
 
 /// Without the `occt` feature there is no kernel to measure geometry, so the
@@ -3227,6 +4365,7 @@ fn discharge_obligations(
     design: &datum_core::ir::Design,
     _source: &SourceMap,
     _print_build_warnings: bool,
+    _fem: bool,
 ) -> ExitCode {
     let n = design.obligations.len();
     if n == 0 {

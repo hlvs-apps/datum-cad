@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w4b__e0118_concat_of_a_non_list.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1150 bytes, sha256 60b1141fd4429425f5cd20bf0b0c9aa554bee92c6e164016fc030e92352335d8
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0118] Error: argument 2 of `concat` must be a list, found `Length`
+   ╭─[ crates/datum-cli/tests/golden/negative/w4b__e0118_concat_of_a_non_list.datum:2:28 ]
+   │
+ 2 │     let xs = concat([1mm], 2mm);
+   │                            ─┬─  
+   │                             ╰─── argument 2 of `concat` must be a list, found `Length`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w4b__e0118_concat_of_a_non_list.datum` rejected with 1 error
+----- end -----

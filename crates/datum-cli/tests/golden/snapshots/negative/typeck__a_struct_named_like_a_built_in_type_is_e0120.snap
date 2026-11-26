@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__a_struct_named_like_a_built_in_type_is_e0120.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1348 bytes, sha256 0e292ffda3a06787a8eac5ebe9a361f68301ba1fc2f1e8fce735bb55d9abe454
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0120] Error: struct `Area` has the name of a built-in type; rename the struct (every `: Area` annotation means the built-in type)
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__a_struct_named_like_a_built_in_type_is_e0120.datum:1:8 ]
+   │
+ 1 │ struct Area { w: Length, h: Length }
+   │        ──┬─  
+   │          ╰─── struct `Area` has the name of a built-in type; rename the struct (every `: Area` annotation means the built-in type)
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__a_struct_named_like_a_built_in_type_is_e0120.datum` rejected with 1 error
+----- end -----

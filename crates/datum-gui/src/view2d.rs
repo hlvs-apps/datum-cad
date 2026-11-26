@@ -82,8 +82,8 @@ pub fn paint_plan(
     // Edges.
     for s in &vr.edges {
         let stroke = match s.kind {
-            EdgeKind::Visible => Stroke::new(1.4, Color32::from_gray(40)),
-            EdgeKind::Hidden => Stroke::new(0.8, Color32::from_gray(175)),
+            EdgeKind::Visible => Stroke::new(1.4_f32, Color32::from_gray(40)),
+            EdgeKind::Hidden => Stroke::new(0.8_f32, Color32::from_gray(175)),
         };
         painter.line_segment([fit.map(s.a), fit.map(s.b)], stroke);
     }
@@ -91,18 +91,18 @@ pub fn paint_plan(
     // Laddered dimensions: witness lines, the dimension line + arrowheads, and the value
     // label — either ON the line (two-segment gap) or decluttered into the leader column
     // (full line + a thin leader). Each editable label is a drag-to-scrub control.
-    let witness = Stroke::new(0.7, Color32::from_gray(165));
-    let leader_stroke = Stroke::new(0.7, Color32::from_gray(150));
+    let witness = Stroke::new(0.7_f32, Color32::from_gray(165));
+    let leader_stroke = Stroke::new(0.7_f32, Color32::from_gray(150));
     let mut scrub: Option<(String, f32)> = None;
     for (i, d) in placed.iter().enumerate() {
         let (line, text_col) = if d.editable {
             (
-                Stroke::new(1.6, Color32::from_rgb(0, 110, 190)),
+                Stroke::new(1.6_f32, Color32::from_rgb(0, 110, 190)),
                 Color32::from_rgb(0, 80, 150),
             )
         } else {
             (
-                Stroke::new(1.0, Color32::from_gray(120)),
+                Stroke::new(1.0_f32, Color32::from_gray(120)),
                 Color32::from_gray(110),
             )
         };
@@ -115,7 +115,13 @@ pub fn paint_plan(
         let lc = fit.map(d.label);
         if d.is_note {
             // A note row: just the `name = value` text, left-anchored, no geometry.
-            painter.text(lc, Align2::LEFT_CENTER, &label_text, FontId::proportional(12.0), text_col);
+            painter.text(
+                lc,
+                Align2::LEFT_CENTER,
+                &label_text,
+                FontId::proportional(12.0),
+                text_col,
+            );
         } else {
             painter.line_segment([fit.map(d.fa), fit.map(d.la)], witness);
             painter.line_segment([fit.map(d.fb), fit.map(d.lb)], witness);
@@ -126,7 +132,8 @@ pub fn paint_plan(
                     // edge out to the line midpoint, keeping the moved-off value tied.
                     painter.line_segment([la, lb], line);
                     let edge_x = lc.x + (d.half_w * fit.scale) as f32 + 3.0;
-                    painter.line_segment([egui::pos2(edge_x, lc.y), fit.map(anchor)], leader_stroke);
+                    painter
+                        .line_segment([egui::pos2(edge_x, lc.y), fit.map(anchor)], leader_stroke);
                 }
                 None => {
                     // On-line: two segments leaving a gap for the centered label.
@@ -137,7 +144,13 @@ pub fn paint_plan(
             }
             arrow(&painter, la, lb, 7.0, line);
             arrow(&painter, lb, la, 7.0, line);
-            painter.text(lc, Align2::CENTER_CENTER, &label_text, FontId::proportional(12.0), text_col);
+            painter.text(
+                lc,
+                Align2::CENTER_CENTER,
+                &label_text,
+                FontId::proportional(12.0),
+                text_col,
+            );
         }
 
         // Scrub-to-edit: an interactive area over an editable label. Dragging it left/
@@ -163,7 +176,7 @@ pub fn paint_plan(
                     painter.rect_stroke(
                         hit,
                         2.0,
-                        Stroke::new(1.0, Color32::from_rgb(0, 140, 220)),
+                        Stroke::new(1.0_f32, Color32::from_rgb(0, 140, 220)),
                     );
                 }
                 if resp.dragged() {

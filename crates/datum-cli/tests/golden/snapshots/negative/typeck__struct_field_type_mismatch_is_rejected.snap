@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__struct_field_type_mismatch_is_rejected.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1769 bytes, sha256 ba9e9fa061004875f37ef1ce2f3fc0e066948fa8f71f252d67d2ed4051ce9073
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: field `d` of `Bore` expects `Length`, found `Angle`
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__struct_field_type_mismatch_is_rejected.datum:6:48 ]
+   │
+ 6 │                 provide(blank.inner, Bore { d: 20deg, fit: H7 });
+   │                                                ──┬──  
+   │                                                  ╰──── field `d` of `Bore` expects `Length`, found `Angle`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__struct_field_type_mismatch_is_rejected.datum` rejected with 1 error
+----- end -----

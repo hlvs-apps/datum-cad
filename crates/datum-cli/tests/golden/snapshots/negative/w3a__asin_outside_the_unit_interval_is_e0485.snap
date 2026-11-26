@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w3a__asin_outside_the_unit_interval_is_e0485.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1537 bytes, sha256 31bf1c133a7a638cce73a501a4673181df63e458c7a82385aa90579993720244
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0485] Error: asin(1.5) is undefined: the argument must be a ratio between -1 and 1
+   ╭─[ crates/datum-cli/tests/golden/negative/w3a__asin_outside_the_unit_interval_is_e0485.datum:4:27 ]
+   │
+ 4 │     emit box(10.0mm * sin(asin(1.5)), 1mm, 1mm);
+   │                           ────┬────  
+   │                               ╰────── asin(1.5) is undefined: the argument must be a ratio between -1 and 1
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w3a__asin_outside_the_unit_interval_is_e0485.datum` rejected with 1 error
+----- end -----

@@ -4,6 +4,70 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.12.0.0] - 2026-11-25
+
+### Added
+
+- **Joints that cannot fall apart.** `ball_joint(...)` and `hinge_joint(...)` build both mating
+  features from one spec, size the fit from your print settings, and prove before any file is
+  written that the joint assembles, stays retained over its whole reachable motion and moves
+  freely, at worst-case print tolerance. Styles: `keyed` (reported as conditional, naming the
+  pose where it comes apart), `snap`, `snap_repeated` and `snap_locked` (a printed collar locks
+  the fingers after the snap, so retention comes from the hooks' strength). Plus `peg_joint`
+  (rigid, locked) and `tongue_joint` (a compact locked tongue snap). Datum also checks that every
+  joint feature survives intact and attached in its finished part and that nothing intrudes
+  into its flex room. `datum assembly` prints a per-joint proof table.
+- **FEM for printed parts.** `load_case(part, [fixture(region)], [force(region, (Fx, Fy, Fz))])`,
+  `joint_tension(part, a, b, T)`, and the obligations `safety_factor(part, case) >= x` and
+  `max_deflection(part, case) <= y`. `datum simulate` meshes with gmsh and solves with CalculiX
+  using a print-aware material (solid perimeters, infill-scaled interior, weaker bonding and
+  shear between layers). It refuses a number where the stress does not settle (a sharp corner),
+  refines small fillets on its own and writes VTU files. `build`, `verify` and `export` take
+  `--fem`; without it FEM obligations report "not run".
+- **Chain motion.** `ride(track, path, links, phase, tensioner(...), wheel(...))` puts a chain
+  on a closed track, closes the loop through the tensioner and turns sprockets with the chain.
+  `datum simulate --motion` checks joint ranges, tensioner travel and clearance over a full
+  circulation with certified bounds. Ride chains are proven to assemble open (one snap per
+  joint), to thread into an enclosed channel (`thread_from`, `drop_in`) and to close with one
+  snap at slack.
+- **Forces and stresses in the language.** `N`, `kN`, `MPa`, `GPa`, and derived types such as
+  `Force`, `Stress`, `Area`, `Volume`, `Torque`, `Stiffness`, `Mass` and `Density`; `N/mm²` is
+  `MPa`. `datum configure` and `--set` tune every named unit type.
+- **Print settings and materials.** `process fdm { infill: 0.2, perimeters: 3, running_clearance: 0.3mm };`,
+  per-part `part.process = fdm { ... }`, `part.material = petg;` and `part.print_up = (0, 0, -1);`.
+  PLA, PETG and ABS carry stiffness, XY and Z strength, interlayer shear and a recoverable snap
+  strain (see `docs/MATERIALS.md`). New `volume`, `mass` and `weight` obligations and
+  `standard_gravity()`.
+- **Modeling.** `sphere(d)`, `revolve(profile, angle[, axis_offset])`, `point_path` and
+  `closed_point_path` sweeps that keep the profile upright along an `up` direction, list
+  comprehensions, `concat`, `asin`, `acos`, `hypot`, `min`, `max`, struct names across modules
+  and struct field reads.
+- **`datum export -o <dir>`** writes every part as a STEP solid plus an STL already turned into
+  its print orientation.
+
+### Changed
+
+- Files are only written for proven designs: `build -o`, `export` and `assembly -o` write
+  nothing when a joint proof fails (exit 1) or cannot be decided (exit 3, unless
+  `--allow-indeterminate`).
+- `datum assembly` analyses exactly the assemblies you emit, and its insertion order no longer
+  depends on the order of a glue's arguments.
+- Big assemblies are much faster. Identical geometry is built once, the insertion search reuses
+  pair results and skips parts that are far apart, and proof verdicts are cached between
+  `assembly` and `export`.
+- Builds natively on Ubuntu 26.04 against the packaged OpenCASCADE 7.9 (`libocct-*-dev`), gmsh
+  and CalculiX. The Docker image is now only needed for CI.
+
+### Fixed
+
+- A solid sitting entirely inside another is no longer reported as clear by the collision,
+  clearance and joint checks.
+- OpenCASCADE crashes when hidden-line removal or fillets ran on several threads, and a fault
+  handler that could hang the process. Ctrl-C stops a build again.
+- Parts carved around a curved insert export to STEP again.
+- Deeply nested expressions give the error `E0005` instead of a stack overflow.
+- A failed `datum export` never deletes files that were already in the output folder.
+
 ## [0.11.0.0] - 2026-11-15
 
 ### Added

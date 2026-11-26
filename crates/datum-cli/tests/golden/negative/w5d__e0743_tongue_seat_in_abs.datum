@@ -1,0 +1,18 @@
+// Sized for PLA at 26 N, the seat's link printed in weaker ABS: the locked hold falls below
+// 1.25 × 26 N by strength (E0743).
+fn main() {
+    process fdm;
+    let j = tongue_joint(5mm, 5mm, snap_locked, pla, 26N, 50N);
+    let base = move(box(40mm, 14mm, 5mm), -20mm, -7mm, 0mm);
+    let seat = j.seat;
+    let link = fuse(cut(base, j.slot), seat);
+    link.material = abs;
+    let t = j.tongue;
+    let stem = move(box(5mm, 3mm, 4mm), -2.5mm, -1.5mm, -4mm);
+    let pusher = move(box(5mm, 20mm, 16mm), -2.5mm, -10mm, -20mm);
+    let paddle = fuse(pusher, stem, t);
+    paddle.material = pla;
+    paddle.print_up = (1, 0, 0);
+    joint(seat, t);
+    emit assembly(link, paddle);
+}

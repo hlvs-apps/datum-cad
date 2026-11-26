@@ -107,6 +107,10 @@ pub mod placement;
 pub mod dfm;
 pub mod geom;
 pub mod geom_stub;
+// W3 modeling vocabulary: the evaluator/lowerer glue for `sphere`, the general
+// `revolve(profile, …)` and the point-path sweep — geometry-free validation and the
+// kernel-failure -> E-code mapping (E0492–E0496).
+pub mod modeling;
 pub mod typeck;
 
 // Milestone 8: involute gear tooth-profile generation. Pure f64 math (no kernel) —
@@ -117,6 +121,10 @@ pub mod gear;
 // Milestone 2: the obligation discharge engine (detail checkers). Kernel-agnostic
 // — generic over a `geom::GeometryBackend` — so it builds and tests with no OCCT.
 pub mod discharge;
+
+// W4b (T8): FEM load cases → `GeometryBackend::structural` runs, shared by
+// `datum simulate` and the `--fem` obligation discharge.
+pub mod fem_run;
 
 // Milestone 4: the connector-derived ASSEMBLY layer. `assembly` is kernel-agnostic
 // (the positioning solver, the no-loose-parts DOF check, and the deterministic
@@ -147,6 +155,14 @@ pub mod insertion;
 // part cannot lift out of — or spin in — its pocket, discharging the
 // `PendingRetention` claims the kernel-free DOF check leaves (E0366).
 pub mod retention;
+// RETAINED JOINTS (W5): `ball_joint` / `hinge_joint` builders with process-derived
+// fits, and the assembleable / retained / free proofs (analytic, Lipschitz-sound) plus
+// the kernel cross-check that keep a jointed pair from ever falling apart.
+pub mod joint;
+// LOCKED SNAP JOINTS (W5c): `ball_joint(…, snap_locked, …)` / `peg_joint(…)` — a soft
+// snap locked by a captive collar, retained by the hooks' strength.
+pub mod joint_lock;
+pub mod joint_tongue;
 // `channel` is the build-time INSERTION-CHANNEL verification check: for every
 // `insertion_channel` node it rebuilds the carved body + seated insert via the SAME
 // `geom::build_channel` derivation the lowering uses, then VERIFIES (not hopes) the
@@ -176,6 +192,28 @@ pub mod motion_infer;
 // `build_manifest` convenience measures that box via the `geom::GeometryBackend`
 // (`measure_bbox`). Rendering the plan is the CLI's job, not this module's.
 pub mod robot_plan;
+
+// W6 KINEMATICS: the pure path / pose math of the `ride` connector (a chain of rigid links
+// riding a track loop). `route` reproduces the kernel's point-path SPINE (same curve family
+// and parameterization as `GeometryBackend::sweep_point_path`) with arc length under a
+// proven error bound and upright frames; places chain joints (first crossing at chord
+// pitch); closes the loop with a tensioner (bracketing root find, typed no-closure error);
+// and checks the motion over a complete circulation (or the derived pattern period) with a
+// certified Lipschitz-split bound between samples. No kernel, no I/O; the assembly walk
+// owns placements and calls in here.
+pub mod route;
+
+// W6b RIDES: the `ride(track, path, links, phase [, tensioner])` connector in the assembly
+// walk — resolve the chain against the graph (link frames derived from the joints, one
+// pitch), close the loop with the tensioner at the build phase, place every link and the
+// idler, and report (E0751–E0756) — plus `ride_motion`, the on-demand full-circulation
+// motion check (joint ranges in each joint's own frame, tensioner envelope, chord
+// deviation, kernel clearance against the track / structure) run by `datum simulate
+// --motion` and `--motion` on build / verify — and `ride_assembly`, how the chain is put
+// together: snapped OPEN one joint at a time, laid in, closed by one snap at slack.
+pub mod ride;
+pub mod ride_assembly;
+pub mod ride_motion;
 
 // Milestone 5: the OPTIMIZERS. `material` is the cited density/cost table (pure
 // data, no kernel). `optimize` is the constraint-driven optimizer engine: it uses

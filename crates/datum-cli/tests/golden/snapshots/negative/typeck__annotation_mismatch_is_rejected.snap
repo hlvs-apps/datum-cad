@@ -1,0 +1,27 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__annotation_mismatch_is_rejected.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2241 bytes, sha256 de0e788894e7d174cbdba88ba936f63aa9ef3a6c7ca28f4d496507ace9c2fef9
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: type mismatch in let binding: expected `Length`, found `Angle`
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__annotation_mismatch_is_rejected.datum:3:33 ]
+   │
+ 3 │                 let a: Length = 20deg;
+   │                                 ──┬──  
+   │                                   ╰──── type mismatch in let binding: expected `Length`, found `Angle`
+───╯
+
+[E0100] Error: type mismatch in return value: expected `Angle`, found `Length`
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__annotation_mismatch_is_rejected.datum:4:24 ]
+   │
+ 4 │                 return a;
+   │                        ┬  
+   │                        ╰── type mismatch in return value: expected `Angle`, found `Length`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__annotation_mismatch_is_rejected.datum` rejected with 2 errors
+----- end -----

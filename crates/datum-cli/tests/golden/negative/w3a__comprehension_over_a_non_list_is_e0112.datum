@@ -1,0 +1,6 @@
+// W3a: a comprehension iterates a list or a range.
+fn main() {
+    process fdm;
+    let xs = [x for x in 3.0mm];
+    emit box(1mm, 1mm, 1mm);
+}

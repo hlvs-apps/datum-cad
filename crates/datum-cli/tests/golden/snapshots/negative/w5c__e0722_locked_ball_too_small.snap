@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w5c__e0722_locked_ball_too_small.datum
+exit: 1
+stdout: 0 bytes
+stderr: 3606 bytes, sha256 570aebdae3a70d610dcdf8f0e4680550008f1e1fe4aa371543c29b2b1bac7fd9
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0722] Error: a Ø5mm locked snap ball is too small for this process: its locked hook opening would be Ø2.6mm (Ø − 2 × tolerance − margin − 2 × the collar's worst-case gap 0.55mm), narrower than the validated edge contact (> Ø/√2 = 3.536mm); use a larger ball (from about Ø8.694mm) or a finer process
+   ╭─[ crates/datum-cli/tests/golden/negative/w5c__e0722_locked_ball_too_small.datum:1:34 ]
+   │
+ 1 │ fn main() { process fdm; let j = ball_joint(5mm, 20deg, 90deg, snap_locked, pla, 23.8N, 50N); emit j.socket; }
+   │                                  ─────────────────────────────┬─────────────────────────────  
+   │                                                               ╰─────────────────────────────── a Ø5mm locked snap ball is too small for this process: its locked hook opening would be Ø2.6mm (Ø − 2 × tolerance − margin − 2 × the collar's worst-case gap 0.55mm), narrower than the validated edge contact (> Ø/√2 = 3.536mm); use a larger ball (from about Ø8.694mm) or a finer process
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w5c__e0722_locked_ball_too_small.datum` rejected with 1 error
+----- end -----

@@ -1,0 +1,5 @@
+
+            fn plate() -> Solid { let axis: Axis = datum_z(); return cylinder(20.0mm, 6.0mm, axis); }
+            fn stack() -> Solid { let a = plate(); let b = plate(); return assembly(a, b); }
+            fn main() { process fdm; emit stack(); }
+        

@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w5__e0723_joint_of_a_fused_part.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1670 bytes, sha256 b51aadef5034dee58314bc3d7c8d06dfdf815ea488461e2fd0834d46498f1d3b
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0723] Error: `joint` operands must be the features of a `ball_joint` / `hinge_joint` (`j.socket`, `j.ball`, `j.barrel`, `j.pin`), placed with `move` / `rotate` only — pass the placed feature, not the part it is fused into
+   ╭─[ crates/datum-cli/tests/golden/negative/w5__e0723_joint_of_a_fused_part.datum:5:11 ]
+   │
+ 5 │     joint(cup, move(j.ball, 10mm, 10mm, 12mm));
+   │           ─┬─  
+   │            ╰─── `joint` operands must be the features of a `ball_joint` / `hinge_joint` (`j.socket`, `j.ball`, `j.barrel`, `j.pin`), placed with `move` / `rotate` only — pass the placed feature, not the part it is fused into
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w5__e0723_joint_of_a_fused_part.datum` rejected with 1 error
+----- end -----

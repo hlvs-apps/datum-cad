@@ -1,0 +1,11 @@
+
+            fn build() -> Solid {
+                let axis: Axis = datum_z();
+                let n: Count = 3;
+                for x in n {
+                    require(true);
+                }
+                return cylinder(2.0mm, 1.0mm, axis);
+            }
+            fn main() { process fdm; emit build(); }
+        

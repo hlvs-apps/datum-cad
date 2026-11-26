@@ -1,0 +1,1030 @@
+//! [`GeometryBackend::structural`] for the OCCT backend (wave W4b, T8): the kernel
+//! half of datum's FEM.
+//!
+//! ```text
+//! FemCase ─ precheck ─ regions usable? ─ exact overlap (part surface ∩ region) > 0?
+//!   → tools (discovered once per backend)
+//!   → part → STEP bytes (the byte-deterministic part writer)
+//!   → each region → STEP bytes → SHA-256 → selector key (cache identity)
+//!   → datum-fem Problem (FacetSelector::External per region, local mesh size boxes
+//!     for regions narrower than ~3 base elements)
+//!   → Engine::analyze_with(RegionClassifier) ─ gmsh h, gmsh h·r, ccx, convergence gate
+//!        RegionClassifier: every boundary facet's centroid + 3 corners classified
+//!        against the region solid in ONE classify_points batch
+//!   → selected area vs exact overlap (both levels)
+//!   → FemOutcome (Measured / Indeterminate / Invalid) + optional VTU
+//! ```
+//!
+//! ## Region rule
+//!
+//! EMPTINESS is geometric: the exact area of the part's surface inside-or-on the region
+//! ([`OcctBackend::region_overlap`], a boolean common; a part face ON the region's
+//! boundary counts). Zero is [`FemInvalid::EmptyRegion`] (A8), before any tool runs.
+//!
+//! SELECTION on a mesh: a boundary facet belongs to the region iff its CENTROID, or ALL
+//! THREE CORNER nodes, classify INSIDE or ON the region solid
+//! ([`GeometryBackend::classify_points`], the `fillet_in` `BRepClass3d` classifier) at
+//! [`FEM_REGION_TOLERANCE`]. The corners lie exactly on the CAD surface: a region flush
+//! with a CURVED face (sleeve on a shaft, pin in a bore) selects it although the chord
+//! centroids sit ~h²/8r inside the part; the centroid keeps partial-overlap regions
+//! unbiased. A region whose overlap box is narrower than [`REGION_ELEMENTS_ACROSS`]
+//! base elements gets a local mesh size (width / that many) over its overlap box.
+//! A selection the mesh cannot make — nothing selected, or a selected area off the exact
+//! area by more than [`REGION_AREA_TOLERANCE`] on either level — is
+//! [`FemIndeterminate::RegionUnderResolved`], never INVALID (the region is real).
+//!
+//! ## NON-CONVERGED guidance
+//!
+//! When a STRESS grows under refinement ([`FemIndeterminate::NonConverged`]), the exact
+//! part is asked what lies within one refined element of the peak
+//! ([`OcctBackend::surface_curvature_near`]): the smallest radius of a curved face there
+//! and whether a sharp RE-ENTRANT edge is there. The answer ([`FemPeakSurface`], with the
+//! base level's curvature refinement) turns the hint from "fillet the sharp corner" into
+//! mesh-size advice when the peak sits on a small fillet / hole / round with no sharp corner
+//! next to it. Advice only: a query that fails leaves the singularity hint.
+//!
+//! ## Tools, cache, scratch
+//!
+//! gmsh / ccx are looked up ONCE per backend (`DATUM_GMSH` / `DATUM_CCX` / `PATH`,
+//! version-probed) and the answer — found or not — is kept until
+//! [`OcctBackend::set_fem_config`]. Results are cached by content (part and region
+//! STEP bytes, case, material, print model, settings, tool versions, datum-fem source
+//! hash) in [`FemConfig::cache_dir`]: by default `DATUM_FEM_CACHE` when set (`off`
+//! disables it), else the user cache directory (`$XDG_CACHE_HOME/datum/fem` or
+//! `~/.cache/datum/fem`) — never the source tree. Scratch files (STEP, mesh, solver
+//! decks) live in a fresh temporary directory, removed afterwards.
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use datum_core::geom::{
+    BBox, FemBound, FemCase, FemChanges, FemExtremum, FemFixtureReport, FemForceReport,
+    FemIndeterminate, FemInvalid, FemLayerPeak, FemLevel, FemOutcome, FemPeakSurface, FemQuantity,
+    FemRegionKind, FemReport, FemRun, FemSafetyFactor, FemStage, FemStressMode, FemTimings,
+    FemTool, FemVtu, FemZone, GeometryBackend, GeometryError, GeometryResult, Handle, PointClass,
+};
+use datum_fem::{
+    Analysis, Bound, Convergence, ConvergencePolicy, CurvatureRefinement, Engine, Extremum,
+    FacetClassifier, FacetGeometry, FacetSelector, FemError, FixtureExclusion, Geometry, LayerPeak,
+    Limits, LoadCase, LocalSize, Material, PrintModel, Problem, Quantity, RegionKind, ResultCache,
+    SafetyFactor, Settings, Solution, Stage, StressDirection, ToolKind, Toolchain, Zone,
+    DEFAULT_DEFLECTION_TOLERANCE, DEFAULT_STRESS_TOLERANCE, INSTALL_HINT,
+};
+use sha2::{Digest, Sha256};
+
+use crate::OcctBackend;
+
+/// The IN/ON tolerance (mm) of the region classification of facet centroids. Small
+/// against any load region, large against the STEP round trip and gmsh's node
+/// placement on a flat face (a centroid on a region's flush face is ON, so selected).
+pub const FEM_REGION_TOLERANCE: f64 = 1e-3;
+
+/// Tetrahedra per `h³` of solid volume assumed when the automatic mesh size is
+/// raised to keep the REFINED mesh within half the element cap (gmsh 4.12 measured
+/// about 5.1 for boxes; 6 keeps the estimate on the high side).
+pub const AUTO_TETS_PER_CUBIC_SIZE: f64 = 6.0;
+
+/// The identity of the region rule in every region's cache key. The build-time hash
+/// of the region code (shim classifier + overlap, this file) is part of the key too
+/// ([`FEM_SOURCE_HASH`]), so a code change invalidates cached results by itself.
+const REGION_RULE: &str = "occt-facet-centroid-or-all-corners-in-or-on-v2";
+
+/// SHA-256 of the sources that decide FEM region selection (`src/shim.cpp`,
+/// `src/shim.h`, `src/fem.rs`), computed by the build script.
+pub const FEM_SOURCE_HASH: &str = env!("DATUM_OCCT_FEM_SOURCE_HASH");
+
+/// A region overlapping less than this exact area (mm²) of the part's surface is
+/// EMPTY ([`FemInvalid::EmptyRegion`]).
+pub const EMPTY_OVERLAP_AREA: f64 = 1e-6;
+
+/// A region is resolved by about this many elements across its width: when its
+/// overlap box's width (second-largest extent) / this is below the base mesh size,
+/// that is its local mesh size.
+pub const REGION_ELEMENTS_ACROSS: f64 = 3.0;
+
+/// The largest relative difference between a region's selected facet area and its
+/// exact overlap area (on either mesh level) before the case is
+/// [`FemIndeterminate::RegionUnderResolved`].
+pub const REGION_AREA_TOLERANCE: f64 = 0.5;
+
+/// Where the FEM pipeline looks for tools and keeps its cache and scratch files.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct FemConfig {
+    /// Variables layered OVER the process environment for the tool lookup
+    /// (`DATUM_GMSH`, `DATUM_CCX`, `PATH`). Lets a caller (or a test) pin or break a
+    /// tool without touching the process environment.
+    pub tool_env: BTreeMap<String, OsString>,
+    /// The result-cache directory; `None` disables the cache.
+    pub cache_dir: Option<PathBuf>,
+    /// The scratch root (one fresh `datum-fem-*` directory per analysis); `None` =
+    /// the system temporary directory.
+    pub work_root: Option<PathBuf>,
+    /// Keep the scratch directories (gmsh / ccx inputs and logs) for debugging.
+    pub keep_work_dirs: bool,
+    /// The cache directory's size cap in bytes (least recently used entries are
+    /// evicted); `None` = `datum_fem::DEFAULT_CACHE_MAX_BYTES` (256 MiB).
+    pub cache_max_bytes: Option<u64>,
+}
+
+impl FemConfig {
+    /// The default configuration from the process environment: the cache in
+    /// `DATUM_FEM_CACHE` when set (`off` / empty disables it), else the user cache
+    /// directory (`$XDG_CACHE_HOME/datum/fem`, `~/.cache/datum/fem`; none when neither
+    /// variable is set), capped at `DATUM_FEM_CACHE_MAX_MB` MiB (default 256; an
+    /// unparsable value keeps the default); scratch in the system temporary directory.
+    pub fn from_env() -> FemConfig {
+        let cache_dir = match std::env::var_os("DATUM_FEM_CACHE") {
+            Some(v) if v.is_empty() || v == "off" => None,
+            Some(v) => Some(PathBuf::from(v)),
+            None => ResultCache::default_dir(),
+        };
+        let cache_max_bytes = std::env::var("DATUM_FEM_CACHE_MAX_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map(|mb| mb.saturating_mul(1024 * 1024));
+        FemConfig {
+            tool_env: BTreeMap::new(),
+            cache_dir,
+            work_root: None,
+            keep_work_dirs: false,
+            cache_max_bytes,
+        }
+    }
+
+    /// Builder: set one tool-lookup variable (e.g. `DATUM_GMSH`).
+    pub fn with_tool_env(mut self, var: &str, value: impl Into<OsString>) -> FemConfig {
+        self.tool_env.insert(var.to_string(), value.into());
+        self
+    }
+
+    /// Builder: the result-cache directory (`None` disables the cache).
+    pub fn with_cache_dir(mut self, dir: Option<PathBuf>) -> FemConfig {
+        self.cache_dir = dir;
+        self
+    }
+
+    /// Builder: the scratch root.
+    pub fn with_work_root(mut self, dir: impl Into<PathBuf>) -> FemConfig {
+        self.work_root = Some(dir.into());
+        self
+    }
+
+    /// Builder: the cache size cap in bytes.
+    pub fn with_cache_max_bytes(mut self, max_bytes: u64) -> FemConfig {
+        self.cache_max_bytes = Some(max_bytes);
+        self
+    }
+}
+
+/// Per-backend FEM state: the configuration and the once-per-backend tool lookup.
+#[derive(Debug, Default)]
+pub(crate) struct FemState {
+    config: Option<FemConfig>,
+    tools: Option<Result<Toolchain, FemError>>,
+}
+
+impl FemState {
+    pub(crate) fn config(&mut self) -> &FemConfig {
+        self.config.get_or_insert_with(FemConfig::from_env)
+    }
+
+    pub(crate) fn set_config(&mut self, config: FemConfig) {
+        self.config = Some(config);
+        self.tools = None;
+    }
+
+    /// The toolchain, discovered on first use and remembered (found or not).
+    fn tools(&mut self) -> Result<Toolchain, FemError> {
+        let env = self.config().tool_env.clone();
+        self.tools
+            .get_or_insert_with(|| {
+                Toolchain::discover_with(|name| {
+                    env.get(name).cloned().or_else(|| std::env::var_os(name))
+                })
+            })
+            .clone()
+    }
+}
+
+impl OcctBackend {
+    /// Replace the FEM configuration (tool lookup overrides, cache, scratch); the
+    /// remembered tool lookup is discarded, so the next analysis looks the tools up
+    /// again.
+    pub fn set_fem_config(&mut self, config: FemConfig) {
+        self.fem.set_config(config);
+    }
+
+    /// The FEM configuration in use ([`FemConfig::from_env`] until set).
+    pub fn fem_config(&mut self) -> FemConfig {
+        self.fem.config().clone()
+    }
+
+    /// The EXACT overlap of shape `h`'s surface with the region solid(s) `region`:
+    /// the area (mm²) of the part's faces inside-or-on the region and the tight box of
+    /// that overlap (`None` when the area is 0). A boolean common of the part's faces
+    /// with each region solid; a face lying ON the region's boundary counts.
+    pub fn region_overlap(
+        &mut self,
+        h: Handle,
+        region: Handle,
+    ) -> GeometryResult<(f64, Option<BBox>)> {
+        let mut out: Vec<f64> = Vec::new();
+        self.ctx
+            .pin_mut()
+            .region_overlap(h.0, region.0, &mut out)
+            .map_err(|e| GeometryError::new(e.what()))?;
+        if out.len() != 7 || !out.iter().all(|v| v.is_finite()) {
+            return Err(GeometryError::new(
+                "region_overlap: malformed result buffer",
+            ));
+        }
+        let area = out[0];
+        let bbox = (area > 0.0).then(|| BBox {
+            min: [out[1], out[2], out[3]],
+            max: [out[4], out[5], out[6]],
+        });
+        Ok((area, bbox))
+    }
+
+    /// The curvature of shape `h`'s surface within `reach` mm of `point` (FEM peak
+    /// guidance, `W0802`): the smallest radius of curvature of a curved face in reach
+    /// (`None` when every face there is flat), and whether a SHARP RE-ENTRANT edge (two
+    /// non-tangent faces meeting at more than 180° of material) is in reach.
+    pub fn surface_curvature_near(
+        &mut self,
+        h: Handle,
+        point: [f64; 3],
+        reach: f64,
+    ) -> GeometryResult<(Option<f64>, bool)> {
+        let mut out: Vec<f64> = Vec::new();
+        self.ctx
+            .pin_mut()
+            .surface_curvature_near(h.0, point[0], point[1], point[2], reach, &mut out)
+            .map_err(|e| GeometryError::new(e.what()))?;
+        match out[..] {
+            [r, sharp] if r.is_finite() && r >= 0.0 => Ok(((r > 0.0).then_some(r), sharp != 0.0)),
+            _ => Err(GeometryError::new(
+                "surface_curvature_near: malformed result buffer",
+            )),
+        }
+    }
+
+    /// The total face area (mm²) of shape `h` — exact (`BRepGProp`), no meshing.
+    pub fn surface_area(&mut self, h: Handle) -> GeometryResult<f64> {
+        self.ctx
+            .pin_mut()
+            .surface_area(h.0)
+            .map_err(|e| GeometryError::new(e.what()))
+    }
+}
+
+/// The automatic base mesh size for `part` (see [`datum_core::geom::FemMeshSpec`]):
+/// `V / A`, raised so the refined mesh (`× refinement`) stays within half the element
+/// cap, rounded to 3 significant digits (deterministic).
+pub fn auto_mesh_size(
+    backend: &mut OcctBackend,
+    part: Handle,
+    refinement: f64,
+    element_cap: u64,
+) -> GeometryResult<f64> {
+    let volume = backend.volume(part)?;
+    let area = backend.surface_area(part)?;
+    if !(volume > 0.0 && area > 0.0) {
+        return Err(GeometryError::new(format!(
+            "structural: cannot size the mesh of a part without volume / area \
+             (V = {volume} mm^3, A = {area} mm^2)"
+        )));
+    }
+    let wall = volume / area;
+    let budget = element_cap as f64 * 0.5 * refinement.powi(3);
+    let floor = (AUTO_TETS_PER_CUBIC_SIZE * volume / budget.max(1.0)).cbrt();
+    Ok(round_sig(wall.max(floor), 3))
+}
+
+/// `x` rounded to `digits` significant digits (`x > 0`, finite).
+fn round_sig(x: f64, digits: i32) -> f64 {
+    if !(x.is_finite() && x > 0.0) {
+        return x;
+    }
+    let scale = 10f64.powi(digits - 1 - x.log10().floor() as i32);
+    (x * scale).round() / scale
+}
+
+/// The region selectors' classifier: one `classify_points` batch per selector and
+/// mesh level over every boundary facet's centroid and three corners; a facet is
+/// selected iff its centroid, or all three corners, are IN or ON.
+struct RegionClassifier<'a> {
+    backend: &'a mut OcctBackend,
+    /// `(selector key, region handle)`, in case order.
+    regions: &'a [(String, Handle)],
+}
+
+impl FacetClassifier for RegionClassifier<'_> {
+    fn classify(&mut self, key: &str, facets: &[FacetGeometry]) -> Result<Vec<bool>, String> {
+        let region = self
+            .regions
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, h)| *h)
+            .ok_or_else(|| format!("unknown region key `{key}`"))?;
+        // Per facet: centroid, then the three corners (exactly on the CAD surface).
+        let points: Vec<[f64; 3]> = facets
+            .iter()
+            .flat_map(|f| [f.centroid, f.corners[0], f.corners[1], f.corners[2]])
+            .collect();
+        let classes = self
+            .backend
+            .classify_points(region, &points, FEM_REGION_TOLERANCE)
+            .map_err(|e| e.message)?;
+        if classes.len() != points.len() {
+            return Err(format!(
+                "{} classifications for {} points",
+                classes.len(),
+                points.len()
+            ));
+        }
+        let inside = |c: &PointClass| *c != PointClass::Outside;
+        Ok(classes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| inside(&c[0]) || c[1..].iter().all(inside))
+            .collect())
+    }
+}
+
+/// A fresh scratch directory under the configured root.
+fn scratch(config: &FemConfig) -> GeometryResult<tempfile::TempDir> {
+    let root = config.work_root.clone().unwrap_or_else(std::env::temp_dir);
+    std::fs::create_dir_all(&root).map_err(|e| {
+        GeometryError::new(format!(
+            "structural: cannot create the scratch root {}: {e}",
+            root.display()
+        ))
+    })?;
+    tempfile::Builder::new()
+        .prefix("datum-fem-step-")
+        .tempdir_in(&root)
+        .map_err(|e| {
+            GeometryError::new(format!(
+                "structural: cannot create a scratch directory in {}: {e}",
+                root.display()
+            ))
+        })
+}
+
+/// `h` as STEP bytes, written under a FIXED file name (the part writer names the
+/// header and product after the file, so the bytes depend only on the shape).
+fn step_bytes(
+    backend: &mut OcctBackend,
+    h: Handle,
+    dir: &Path,
+    name: &str,
+) -> GeometryResult<Vec<u8>> {
+    let path = dir.join(name);
+    backend.write_step(h, &path).map_err(|e| {
+        GeometryError::new(format!("structural: STEP export failed: {}", e.message))
+    })?;
+    let bytes = std::fs::read(&path).map_err(|e| {
+        GeometryError::new(format!(
+            "structural: cannot read back {}: {e}",
+            path.display()
+        ))
+    })?;
+    let _ = std::fs::remove_file(&path);
+    Ok(bytes)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Run `case` on the OCCT backend (the body of [`GeometryBackend::structural`]).
+pub(crate) fn structural(backend: &mut OcctBackend, case: &FemCase) -> GeometryResult<FemOutcome> {
+    if let Err(invalid) = case.precheck() {
+        return Ok(FemOutcome::Invalid(invalid));
+    }
+
+    // The part: a stale handle is a backend failure; a shape without volume is a
+    // defective case (there is nothing to mesh).
+    let part_volume = backend.volume(case.part)?;
+    if part_volume <= 0.0 {
+        return Ok(FemOutcome::Invalid(FemInvalid::InvalidInput {
+            what: "the part has no volume (it is not a solid): FEM needs one closed solid"
+                .to_string(),
+        }));
+    }
+
+    // Every region must be a usable solid (open / inverted / a face ⇒ a defective case,
+    // reported before any tool runs). `volume` first, so a stale handle stays an Err.
+    let regions: Vec<(FemRegionKind, &str, Handle)> = case
+        .fixtures
+        .iter()
+        .map(|f| (FemRegionKind::Fixture, f.name.as_str(), f.region))
+        .chain(
+            case.forces
+                .iter()
+                .map(|f| (FemRegionKind::Force, f.name.as_str(), f.region)),
+        )
+        .collect();
+    for &(kind, name, region) in &regions {
+        backend.volume(region)?;
+        if let Err(e) = backend.classify_points(region, &[[0.0; 3]], FEM_REGION_TOLERANCE) {
+            return Ok(FemOutcome::Invalid(FemInvalid::BadRegion {
+                kind,
+                name: name.to_string(),
+                detail: e.message,
+            }));
+        }
+    }
+
+    // Emptiness on the exact geometry (A8), never on a mesh: the area of the part's
+    // surface inside-or-on each region. Zero ⇒ INVALID, before any tool runs.
+    let mut overlaps: Vec<(Handle, f64, Option<BBox>)> = Vec::new();
+    for &(kind, name, region) in &regions {
+        let (area, bbox) = match overlaps.iter().find(|(h, _, _)| *h == region) {
+            Some(&(_, a, b)) => (a, b),
+            None => {
+                let (a, b) = backend.region_overlap(case.part, region).map_err(|e| {
+                    GeometryError::new(format!(
+                        "structural: {} region `{name}`: {}",
+                        kind.label(),
+                        e.message
+                    ))
+                })?;
+                overlaps.push((region, a, b));
+                (a, b)
+            }
+        };
+        if area <= EMPTY_OVERLAP_AREA || bbox.is_none() {
+            return Ok(FemOutcome::Invalid(FemInvalid::EmptyRegion {
+                kind,
+                name: name.to_string(),
+            }));
+        }
+    }
+    let exact_area = |h: Handle| {
+        overlaps
+            .iter()
+            .find(|(r, _, _)| *r == h)
+            .map(|&(_, a, _)| a)
+            .unwrap_or(0.0)
+    };
+
+    let tools = match backend.fem.tools() {
+        Ok(t) => t,
+        Err(e) => return Ok(map_error(e)),
+    };
+    let config = backend.fem.config().clone();
+
+    // Geometry identities: the part's and every region's STEP bytes.
+    let dir = scratch(&config)?;
+    let part_step = step_bytes(backend, case.part, dir.path(), "part.step")?;
+    let mut keys: Vec<(String, Handle)> = Vec::new();
+    for &(_, _, region) in &regions {
+        if keys.iter().any(|(_, h)| *h == region) {
+            continue;
+        }
+        let bytes = step_bytes(backend, region, dir.path(), "region.step")?;
+        let key = format!(
+            "{REGION_RULE};code={FEM_SOURCE_HASH};tol={FEM_REGION_TOLERANCE:e};sha256={}",
+            hex(&Sha256::digest(&bytes))
+        );
+        keys.push((key, region));
+    }
+    drop(dir);
+    let key_of = |h: Handle| {
+        keys.iter()
+            .find(|(_, r)| *r == h)
+            .map(|(k, _)| k.clone())
+            .unwrap_or_default()
+    };
+
+    let mut load = LoadCase::new(case.name.clone());
+    for f in &case.fixtures {
+        load = load.fix(f.name.clone(), FacetSelector::external(key_of(f.region)));
+    }
+    for f in &case.forces {
+        load = load.force(
+            f.name.clone(),
+            FacetSelector::external(key_of(f.region)),
+            f.force,
+        );
+    }
+    let material = Material {
+        name: case.material.name.clone(),
+        youngs_modulus: case.material.youngs_modulus,
+        poisson_ratio: case.material.poisson_ratio,
+        tensile_strength_xy: case.material.tensile_strength_xy,
+        tensile_strength_z: case.material.tensile_strength_z,
+    };
+    let print = PrintModel {
+        perimeters: case.print.perimeters,
+        line_width: case.print.line_width,
+        infill: case.print.infill,
+        infill_exponent: case.print.infill_exponent,
+        build_axis: case.print.build_axis,
+    };
+    let (mesh_size, auto) = match case.mesh.size {
+        Some(h) => (h, false),
+        None => (
+            auto_mesh_size(
+                backend,
+                case.part,
+                case.mesh.refinement,
+                case.limits.element_cap,
+            )?,
+            true,
+        ),
+    };
+    // Regions narrower than ~REGION_ELEMENTS_ACROSS base elements get a local size
+    // over their overlap box (grown by that size so straddling facets are small too).
+    let local_sizes: Vec<LocalSize> = overlaps
+        .iter()
+        .filter_map(|&(_, _, bbox)| {
+            let b = bbox?;
+            let mut ext = [0usize, 1, 2].map(|k| b.max[k] - b.min[k]);
+            ext.sort_by(|a, b| b.total_cmp(a));
+            let size = round_sig(ext[1] / REGION_ELEMENTS_ACROSS, 3);
+            (size > 0.0 && size < mesh_size).then(|| LocalSize {
+                min: [0usize, 1, 2].map(|k| b.min[k] - size),
+                max: [0usize, 1, 2].map(|k| b.max[k] + size),
+                size,
+            })
+        })
+        .collect();
+    let settings = Settings {
+        mesh_size,
+        local_sizes,
+        curvature: CurvatureRefinement::default(),
+        limits: Limits {
+            element_cap: case.limits.element_cap,
+            timeout: case.limits.timeout,
+        },
+        convergence: ConvergencePolicy {
+            refinement: case.mesh.refinement,
+            stress_tolerance: DEFAULT_STRESS_TOLERANCE,
+            deflection_tolerance: DEFAULT_DEFLECTION_TOLERANCE,
+        },
+        exclusion: FixtureExclusion::MeshSize,
+    };
+    let geometry = Geometry::Step(part_step);
+    let problem = Problem {
+        geometry: &geometry,
+        case: &load,
+        material: &material,
+        print: &print,
+    };
+
+    let mut engine = Engine::new(tools)
+        .keep_work_dirs(config.keep_work_dirs)
+        .cache_fields(case.vtu.is_some());
+    if let Some(root) = &config.work_root {
+        engine = engine.with_work_root(root.clone());
+    }
+    // Storing is best effort in datum-fem: an unwritable cache (a read-only home, a
+    // full disk) never turns a finished analysis INDETERMINATE; it is reported as
+    // FemRun::cache_warning.
+    if let Some(dir) = &config.cache_dir {
+        let mut cache = ResultCache::new(dir.clone());
+        if let Some(max) = config.cache_max_bytes {
+            cache = cache.with_max_bytes(max);
+        }
+        engine = engine.with_cache(cache);
+    }
+    let mut classifier = RegionClassifier {
+        backend,
+        regions: &keys,
+    };
+    let analysis = match engine.analyze_with(&problem, &settings, &mut classifier) {
+        Ok(a) => a,
+        // A region with a positive exact overlap that no facet resolves is a mesh
+        // limitation (INDETERMINATE), never INVALID.
+        Err(FemError::EmptySelection { kind, name }) => {
+            let region = match kind {
+                RegionKind::Fixture => case
+                    .fixtures
+                    .iter()
+                    .find(|f| f.name == name)
+                    .map(|f| f.region),
+                RegionKind::Force => case
+                    .forces
+                    .iter()
+                    .find(|f| f.name == name)
+                    .map(|f| f.region),
+            };
+            return Ok(FemOutcome::Indeterminate(Box::new(
+                FemIndeterminate::RegionUnderResolved {
+                    kind: region_kind(kind),
+                    name,
+                    exact_area: region.map(exact_area).unwrap_or(0.0),
+                    selected_area: None,
+                    mesh_size,
+                },
+            )));
+        }
+        Err(e) => return Ok(map_error(e)),
+    };
+
+    // The selected facets must approximate the exact overlap on BOTH levels (the
+    // envelope uses both): a load spread over the wrong area is not a measurement.
+    let named = |kind: FemRegionKind, name: &str| match kind {
+        FemRegionKind::Fixture => case
+            .fixtures
+            .iter()
+            .find(|f| f.name == name)
+            .map(|f| exact_area(f.region)),
+        FemRegionKind::Force => case
+            .forces
+            .iter()
+            .find(|f| f.name == name)
+            .map(|f| exact_area(f.region)),
+    };
+    for level in [&analysis.coarse, &analysis.refined] {
+        let selected = level
+            .fixtures
+            .iter()
+            .map(|f| (FemRegionKind::Fixture, &f.name, f.area))
+            .chain(
+                level
+                    .forces
+                    .iter()
+                    .map(|f| (FemRegionKind::Force, &f.name, f.area)),
+            );
+        for (kind, name, area) in selected {
+            let exact = named(kind, name).unwrap_or(0.0);
+            if exact > 0.0 && ((area - exact) / exact).abs() > REGION_AREA_TOLERANCE {
+                return Ok(FemOutcome::Indeterminate(Box::new(
+                    FemIndeterminate::RegionUnderResolved {
+                        kind,
+                        name: name.clone(),
+                        exact_area: exact,
+                        selected_area: Some(area),
+                        mesh_size: level.mesh_size,
+                    },
+                )));
+            }
+        }
+    }
+
+    let vtu = case.vtu.as_ref().map(|path| write_vtu(&analysis, path));
+    let run = run_of(&analysis, auto, vtu, &named);
+    Ok(match &analysis.convergence {
+        Convergence::Converged(r) => FemOutcome::Measured(Box::new(FemReport {
+            case: analysis.case.clone(),
+            max_von_mises: extremum(&r.max_von_mises),
+            max_interlayer: layer_peak(&r.max_interlayer),
+            max_layer_normal: extremum(&r.max_layer_normal),
+            max_layer_shear: extremum(&r.max_layer_shear),
+            safety_factor: safety_factor(&r.safety_factor),
+            max_deflection: extremum(&r.max_deflection),
+            bound: match r.bound {
+                Bound::Settled => FemBound::Settled,
+                Bound::MeshLimitedUpperBound {
+                    von_mises,
+                    interlayer,
+                    deflection,
+                } => FemBound::MeshLimitedUpperBound {
+                    von_mises,
+                    interlayer,
+                    deflection,
+                },
+            },
+            changes: FemChanges {
+                von_mises: r.changes.von_mises,
+                interlayer: r.changes.interlayer,
+                deflection: r.changes.deflection,
+            },
+            fixture_rim_governs: r.fixture_rim_governs,
+            run,
+        })),
+        Convergence::NonConverged(nc) => {
+            // Advice only: a kernel query that fails leaves the singularity hint.
+            let peak_surface = (nc.quantity != Quantity::MaxDeflection)
+                .then(|| {
+                    backend
+                        .surface_curvature_near(case.part, nc.location, analysis.refined.mesh_size)
+                        .ok()
+                })
+                .flatten()
+                .map(|(radius, sharp_reentrant_edge)| {
+                    let base = settings.curvature.at(mesh_size, 1.0);
+                    FemPeakSurface {
+                        radius,
+                        sharp_reentrant_edge,
+                        elements_per_turn: base.map_or(0, |c| c.elements_per_turn),
+                        min_element: base.map_or(0.0, |c| c.min_size),
+                    }
+                });
+            FemOutcome::Indeterminate(Box::new(FemIndeterminate::NonConverged {
+                quantity: match nc.quantity {
+                    Quantity::MaxVonMises => FemQuantity::MaxVonMises,
+                    Quantity::MaxInterlayer => FemQuantity::MaxInterlayer,
+                    Quantity::MaxDeflection => FemQuantity::MaxDeflection,
+                },
+                coarse: nc.coarse,
+                refined: nc.refined,
+                relative_change: nc.relative_change,
+                tolerance: nc.tolerance,
+                location: nc.location,
+                peak_surface,
+                run: Box::new(run),
+            }))
+        }
+    })
+}
+
+/// Write the refined level's fields to `path` (parent directories created).
+fn write_vtu(analysis: &Analysis, path: &Path) -> FemVtu {
+    let mut error = None;
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        if let Err(e) = std::fs::create_dir_all(parent) {
+            error = Some(format!("cannot create {}: {e}", parent.display()));
+        }
+    }
+    if error.is_none() && !analysis.refined.has_field() {
+        error = Some("the result came from the cache without its fields".to_string());
+    }
+    if error.is_none() {
+        if let Err(e) = datum_fem::write_vtu(&analysis.refined, path) {
+            error = Some(e.to_string());
+        }
+    }
+    FemVtu {
+        path: path.to_path_buf(),
+        error,
+    }
+}
+
+fn zone(z: Zone) -> FemZone {
+    match z {
+        Zone::Shell => FemZone::Shell,
+        Zone::Infill => FemZone::Infill,
+    }
+}
+
+fn mode(d: StressDirection) -> FemStressMode {
+    match d {
+        StressDirection::InPlane => FemStressMode::InPlane,
+        StressDirection::LayerNormal => FemStressMode::LayerNormal,
+        StressDirection::LayerShear => FemStressMode::LayerShear,
+    }
+}
+
+fn extremum(e: &Extremum) -> FemExtremum {
+    FemExtremum {
+        value: e.value,
+        location: e.location,
+        zone: e.zone.map(zone),
+    }
+}
+
+fn layer_peak(p: &LayerPeak) -> FemLayerPeak {
+    FemLayerPeak {
+        value: p.value,
+        normal: p.normal,
+        shear: p.shear,
+        location: p.location,
+        zone: zone(p.zone),
+        mode: mode(p.mode()),
+    }
+}
+
+fn safety_factor(s: &SafetyFactor) -> FemSafetyFactor {
+    FemSafetyFactor {
+        value: s.value,
+        location: s.location,
+        zone: zone(s.zone),
+        mode: mode(s.direction),
+        stress: s.stress,
+        strength: s.strength,
+        at_fixture_rim: s.at_fixture_rim,
+    }
+}
+
+fn level(s: &Solution) -> FemLevel {
+    FemLevel {
+        mesh_size: s.mesh_size,
+        nodes: s.nodes,
+        elements: s.elements,
+        shell_elements: s.shell_elements,
+        infill_elements: s.infill_elements,
+        mixed_elements: s.mixed_elements,
+        excluded_nodes: s.excluded_nodes,
+        timings: FemTimings {
+            mesh: s.timings.mesh,
+            setup: s.timings.setup,
+            solve: s.timings.solve,
+            post: s.timings.post,
+        },
+    }
+}
+
+fn run_of(
+    a: &Analysis,
+    auto_mesh_size: bool,
+    vtu: Option<FemVtu>,
+    exact: &dyn Fn(FemRegionKind, &str) -> Option<f64>,
+) -> FemRun {
+    FemRun {
+        coarse: level(&a.coarse),
+        refined: level(&a.refined),
+        auto_mesh_size,
+        exclusion_distance: a.refined.exclusion_distance,
+        fixtures: a
+            .refined
+            .fixtures
+            .iter()
+            .map(|f| FemFixtureReport {
+                name: f.name.clone(),
+                facets: f.facets,
+                nodes: f.nodes,
+                area: f.area,
+                exact_area: exact(FemRegionKind::Fixture, &f.name).unwrap_or(0.0),
+            })
+            .collect(),
+        forces: a
+            .refined
+            .forces
+            .iter()
+            .map(|f| FemForceReport {
+                name: f.name.clone(),
+                facets: f.facets,
+                area: f.area,
+                exact_area: exact(FemRegionKind::Force, &f.name).unwrap_or(0.0),
+                requested: f.requested,
+                applied: f.applied,
+                fixture_share: f.fixture_share,
+            })
+            .collect(),
+        gmsh_version: a.gmsh_version.clone(),
+        ccx_version: a.ccx_version.clone(),
+        elapsed: a.elapsed,
+        from_cache: a.from_cache,
+        vtu,
+        cache_warning: a.cache_warning.clone(),
+    }
+}
+
+fn region_kind(k: RegionKind) -> FemRegionKind {
+    match k {
+        RegionKind::Fixture => FemRegionKind::Fixture,
+        RegionKind::Force => FemRegionKind::Force,
+    }
+}
+
+fn tool(t: ToolKind) -> FemTool {
+    match t {
+        ToolKind::Gmsh => FemTool::Gmsh,
+        ToolKind::Ccx => FemTool::Ccx,
+    }
+}
+
+/// Map every `datum-fem` failure to the outcome lattice: "could not measure" ⇒
+/// INDETERMINATE, a defect of the supplied case ⇒ INVALID (exhaustive: a new
+/// `FemError` variant must be classified here).
+pub(crate) fn map_error(e: FemError) -> FemOutcome {
+    let message = e.to_string();
+    let indeterminate = |i: FemIndeterminate| FemOutcome::Indeterminate(Box::new(i));
+    match e {
+        FemError::ToolNotFound {
+            tool: t,
+            searched,
+            hint,
+        } => indeterminate(FemIndeterminate::ToolMissing {
+            tool: tool(t),
+            searched,
+            hint: hint.to_string(),
+        }),
+        FemError::ToolUnusable {
+            tool: t,
+            path,
+            detail,
+        } => indeterminate(FemIndeterminate::ToolUnusable {
+            tool: tool(t),
+            path,
+            detail,
+            hint: INSTALL_HINT.to_string(),
+        }),
+        FemError::Timeout { stage, limit } => indeterminate(FemIndeterminate::Timeout {
+            stage: match stage {
+                Stage::VersionProbe => FemStage::VersionProbe,
+                Stage::Mesh => FemStage::Mesh,
+                Stage::Solve => FemStage::Solve,
+            },
+            limit,
+        }),
+        FemError::ElementCapExceeded {
+            count,
+            cap,
+            estimated,
+        } => indeterminate(FemIndeterminate::ElementCap {
+            count,
+            cap,
+            estimated,
+        }),
+        FemError::MeshFailed { detail } => indeterminate(FemIndeterminate::MeshFailed { detail }),
+        FemError::SolverFailed { detail } => {
+            indeterminate(FemIndeterminate::SolverFailed { detail })
+        }
+        FemError::Parse { .. }
+        | FemError::Io { .. }
+        | FemError::Cache { .. }
+        | FemError::Export { .. }
+        | FemError::SelectorFailed { .. } => {
+            indeterminate(FemIndeterminate::Failed { detail: message })
+        }
+        FemError::InvalidInput { what } => FemOutcome::Invalid(FemInvalid::InvalidInput { what }),
+        FemError::EmptySelection { kind, name } => FemOutcome::Invalid(FemInvalid::EmptyRegion {
+            kind: region_kind(kind),
+            name,
+        }),
+        FemError::NoFixture => FemOutcome::Invalid(FemInvalid::NoFixture),
+        FemError::NoLoad => FemOutcome::Invalid(FemInvalid::NoLoad),
+        FemError::LoadAbsorbedByFixture {
+            name,
+            applied_fraction,
+        } => FemOutcome::Invalid(FemInvalid::LoadAbsorbedByFixture {
+            name,
+            applied_fraction,
+        }),
+        FemError::Unconstrained {
+            component,
+            elements,
+            location,
+        } => FemOutcome::Invalid(FemInvalid::Unconstrained {
+            component,
+            elements,
+            location,
+        }),
+        FemError::ExclusionCoversModel { distance } => {
+            FemOutcome::Invalid(FemInvalid::ExclusionCoversModel { distance })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn core_defaults_mirror_datum_fem() {
+        use datum_core::geom::fem::*;
+        assert_eq!(FEM_DEFAULT_REFINEMENT, datum_fem::DEFAULT_REFINEMENT);
+        assert_eq!(FEM_DEFAULT_ELEMENT_CAP, datum_fem::DEFAULT_ELEMENT_CAP);
+        assert_eq!(FEM_DEFAULT_TIMEOUT, datum_fem::DEFAULT_TIMEOUT);
+        assert_eq!(
+            FEM_DEFAULT_INFILL_EXPONENT,
+            datum_fem::DEFAULT_INFILL_STIFFNESS_EXPONENT
+        );
+    }
+
+    #[test]
+    fn the_region_code_hash_is_a_sha256() {
+        assert_eq!(FEM_SOURCE_HASH.len(), 64);
+        assert!(FEM_SOURCE_HASH.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn round_sig_is_three_significant_digits() {
+        assert_eq!(round_sig(2.380952, 3), 2.38);
+        assert_eq!(round_sig(0.0123456, 3), 0.0123);
+        assert_eq!(round_sig(1234.5, 3), 1230.0);
+    }
+
+    #[test]
+    fn every_fem_error_maps_to_the_lattice() {
+        let ind = |e: FemError| matches!(map_error(e), FemOutcome::Indeterminate(_));
+        let inv = |e: FemError| matches!(map_error(e), FemOutcome::Invalid(_));
+        assert!(ind(FemError::ToolNotFound {
+            tool: ToolKind::Gmsh,
+            searched: "PATH".into(),
+            hint: INSTALL_HINT,
+        }));
+        assert!(ind(FemError::Timeout {
+            stage: Stage::Solve,
+            limit: std::time::Duration::from_secs(1),
+        }));
+        assert!(ind(FemError::SelectorFailed {
+            kind: RegionKind::Force,
+            name: "tip".into(),
+            detail: "x".into(),
+        }));
+        assert!(inv(FemError::NoFixture));
+        assert!(inv(FemError::EmptySelection {
+            kind: RegionKind::Fixture,
+            name: "root".into(),
+        }));
+        assert!(inv(FemError::InvalidInput { what: "x".into() }));
+        // The datum-fem split and ours agree.
+        for e in [
+            FemError::MeshFailed { detail: "x".into() },
+            FemError::NoLoad,
+            FemError::ExclusionCoversModel { distance: 1.0 },
+            FemError::Cache { detail: "x".into() },
+        ] {
+            assert_eq!(e.is_indeterminate(), ind(e.clone()), "{e:?}");
+        }
+    }
+}

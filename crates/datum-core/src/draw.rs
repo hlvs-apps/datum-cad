@@ -1011,8 +1011,7 @@ fn hatch_face(boundary: &[FaceSegment]) -> Vec<LineP> {
             crossings.push(x - y);
         }
         crossings.sort_by(f64::total_cmp);
-        for pair in crossings.chunks_exact(2) {
-            let (u0, u1) = (pair[0], pair[1]);
+        for &[u0, u1] in crossings.as_chunks::<2>().0 {
             if u1 - u0 < 1e-6 {
                 continue;
             }
@@ -1321,8 +1320,8 @@ fn base64_encode(data: &[u8]) -> String {
     const ALPHABET: &[u8; 64] =
         b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    let mut chunks = data.chunks_exact(3);
-    for c in &mut chunks {
+    let (chunks, rem) = data.as_chunks::<3>();
+    for c in chunks {
         let n = ((c[0] as u32) << 16) | ((c[1] as u32) << 8) | (c[2] as u32);
         out.push(ALPHABET[((n >> 18) & 0x3F) as usize] as char);
         out.push(ALPHABET[((n >> 12) & 0x3F) as usize] as char);
@@ -1330,7 +1329,6 @@ fn base64_encode(data: &[u8]) -> String {
         out.push(ALPHABET[(n & 0x3F) as usize] as char);
     }
     // The final 1 or 2 leftover bytes pad with `=`.
-    let rem = chunks.remainder();
     match rem.len() {
         1 => {
             let n = (rem[0] as u32) << 16;

@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__a_missing_required_arg_is_rejected.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1506 bytes, sha256 c46ec7550931248e6f9de798144f6bfec7c688702ca7db42a2d0f855e4501124
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: `gear` is missing argument(s): teeth
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__a_missing_required_arg_is_rejected.datum:7:24 ]
+   │
+ 7 │                 return gear(module: 2.0mm);
+   │                        ─────────┬─────────  
+   │                                 ╰─────────── `gear` is missing argument(s): teeth
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__a_missing_required_arg_is_rejected.datum` rejected with 1 error
+----- end -----

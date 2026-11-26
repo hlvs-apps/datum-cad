@@ -1,0 +1,5 @@
+
+            fn f() -> Solid {
+                let axis: Axis = datum_z();
+            }
+        

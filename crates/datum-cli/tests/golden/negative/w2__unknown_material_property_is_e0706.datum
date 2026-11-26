@@ -1,0 +1,1 @@
+fn main() { process fdm; emit box(petg.E / 1MPa * 1mm, 1mm, 1mm); }

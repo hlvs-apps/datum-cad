@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w3a__nested_comprehensions_outrun_the_fuel_is_e0300.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1585 bytes, sha256 f78b1c886705c6a7d3f9315433cc8d6fca5ad0f705d2aac6ce0e2cd44e2b3a98
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0300] Error: evaluation budget exceeded: the design did not reduce within the step limit
+   ╭─[ crates/datum-cli/tests/golden/negative/w3a__nested_comprehensions_outrun_the_fuel_is_e0300.datum:4:16 ]
+   │
+ 4 │     let xs = [[j for j in 0..100000] for i in 0..100000];
+   │                ┬  
+   │                ╰── evaluation budget exceeded: the design did not reduce within the step limit
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w3a__nested_comprehensions_outrun_the_fuel_is_e0300.datum` rejected with 1 error
+----- end -----

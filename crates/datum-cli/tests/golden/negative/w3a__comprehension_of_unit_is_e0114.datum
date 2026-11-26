@@ -1,0 +1,6 @@
+// W3a: a comprehension element must be a value.
+fn main() {
+    process fdm;
+    let xs = [require(i >= 0) for i in 0..2];
+    emit box(1mm, 1mm, 1mm);
+}

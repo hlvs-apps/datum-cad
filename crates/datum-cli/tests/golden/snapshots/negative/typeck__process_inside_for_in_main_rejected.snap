@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__process_inside_for_in_main_rejected.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1275 bytes, sha256 ab4a0d44813d00976411358fe8c1126fd9ca66fa5f64aa7d1b7870f535d1eeb6
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: `process` may only set the build default inside `fn main`
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__process_inside_for_in_main_rejected.datum:4:21 ]
+   │
+ 4 │                     process fdm;
+   │                     ──────┬─────  
+   │                           ╰─────── `process` may only set the build default inside `fn main`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__process_inside_for_in_main_rejected.datum` rejected with 1 error
+----- end -----

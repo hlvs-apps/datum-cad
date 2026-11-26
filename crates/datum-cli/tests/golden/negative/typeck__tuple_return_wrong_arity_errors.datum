@@ -1,0 +1,7 @@
+
+            fn pair() -> (Solid, Solid) {
+                let axis: Axis = datum_z();
+                let a = cylinder(2.0mm, 1.0mm, axis);
+                return (a);
+            }
+        

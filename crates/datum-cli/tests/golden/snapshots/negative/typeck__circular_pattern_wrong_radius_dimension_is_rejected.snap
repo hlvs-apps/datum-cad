@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__circular_pattern_wrong_radius_dimension_is_rejected.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1777 bytes, sha256 74c78a9cdb036a8cbf9d977c741cd4cc8928064e1fe659085762512ef54f8c91
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: argument 3 of `circular_pattern` expects `Length`, found `Angle`
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__circular_pattern_wrong_radius_dimension_is_rejected.datum:5:50 ]
+   │
+ 5 │                 return circular_pattern(boss, 6, 25deg, axis);
+   │                                                  ──┬──  
+   │                                                    ╰──── argument 3 of `circular_pattern` expects `Length`, found `Angle`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__circular_pattern_wrong_radius_dimension_is_rejected.datum` rejected with 1 error
+----- end -----

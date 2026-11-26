@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w3a__closed_point_path_repeating_its_first_point_is_e0494.datum
+exit: 1
+stdout: 0 bytes
+stderr: 5028 bytes, sha256 c26482e31a0c54a86bb6b50bc02da6804960043c641b1e96398dc4f34e136b3f
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0494] Error: invalid closed_point_path: point path points 3 and 0 coincide (closer than 0.0001 mm) — remove the repeated point (a closed loop does NOT repeat its first point at the end)
+   ╭─[ crates/datum-cli/tests/golden/negative/w3a__closed_point_path_repeating_its_first_point_is_e0494.datum:4:39 ]
+   │
+ 4 │     emit sweep(circle_profile(1.0mm), closed_point_path([(0.0mm, 0.0mm, 0.0mm), (9.0mm, 0.0mm, 0.0mm), (9.0mm, 9.0mm, 0.0mm), (0.0mm, 0.0mm, 0.0mm)], (0, 0, 1)));
+   │                                       ─────────────────────────────────────────────────────────────┬────────────────────────────────────────────────────────────  
+   │                                                                                                    ╰────────────────────────────────────────────────────────────── invalid closed_point_path: point path points 3 and 0 coincide (closer than 0.0001 mm) — remove the repeated point (a closed loop does NOT repeat its first point at the end)
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w3a__closed_point_path_repeating_its_first_point_is_e0494.datum` rejected with 1 error
+----- end -----

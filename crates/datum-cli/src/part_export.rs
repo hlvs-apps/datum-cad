@@ -1,0 +1,822 @@
+//! PER-PART EXPORT — `datum export <PATH> -o <DIR>` (plan W3, task T6).
+//!
+//! Writes EVERY fabricated part of the design as its own pair of files in `<DIR>`:
+//! `<stem>.step` (the B-rep solid — the CAD deliverable) and `<stem>.stl` (the mesh, for
+//! printing). What counts as a part:
+//!
+//! - a **single-part deliverable** (an `emit` of a solid / leaf part) is one part, named
+//!   by the deliverable (`machined_housing`);
+//! - an **assembly deliverable** (`assembly(...)` / `union(...)`) contributes each of its
+//!   LEAF members — a nested sub-assembly is flattened exactly the way the connector
+//!   graph flattens it (`assembly::leaf_members`) — named exactly like the assembled
+//!   STEP's products (`assembly::member_display_names`: the source binding `base` /
+//!   `br/a`, else `part-<i>`), plus every custom nut SOLID of a
+//!   `panel_mount(hole, part, nut)` (named `<part> nut`, like the assembled STEP);
+//! - a **purchased deliverable** (a bare standard part) is not fabricated: it is SKIPPED
+//!   with a note (order it — `datum bom`; `datum build -o` writes its envelope). A design
+//!   with nothing to fabricate is `E0509`.
+//!
+//! Each part is lowered in its OWN modeling frame — never its assembled pose — which is
+//! the frame it was designed in; `datum assembly -o` is the assembled picture.
+//!
+//! **Print orientation (W7 B7).** Every STL is written ALREADY IN PRINT ORIENTATION: a
+//! part whose resolved `print_up` (`part.print_up = (0, 0, -1);`, or inherited from an
+//! enclosing assembly) is not its `+Z` is turned by the smallest rotation about its
+//! origin that brings that direction to `+Z` ([`datum_core::process::print_rotation`]) —
+//! the slicer only drops it onto the bed. The STEP stays in the modeling frame (the B-rep
+//! CAD deliverable, byte-identical to `datum build -o <stem>.step`). A part printed in its
+//! own `+Z` is written exactly as before.
+//!
+//! **File names** ([`file_stems`]): the part name with every character outside
+//! `[A-Za-z0-9_-]` replaced by `_` (`br/a` → `br_a`), capped at [`MAX_STEM`] bytes, a
+//! Windows device name (`con`, `nul`, `com1`, …) suffixed with `_`, then de-duplicated
+//! CASE-INSENSITIVELY (so the set is collision-free on every file system) in part order by
+//! appending `-2`, `-3`, … — deterministic for a given source.
+//!
+//! **Determinism.** The STEP writer pins its header and names the product after the file
+//! stem, so a part's STEP is byte-identical to `datum build -o <stem>.step` of the same
+//! solid; STL meshing is deterministic for a fixed deflection. Every STEP is written
+//! BEFORE any STL, so each is taken from the unmeshed solid, exactly as `build -o` does.
+//!
+//! **Nothing half-written, nothing lost.** Every part is lowered BEFORE anything touches
+//! the disk (a build failure writes nothing); every file is then written by
+//! [`write_part_files`], the one writer, which first passes the shared pre-write gate
+//! ([`crate::pre_write_gate`] — where the D13 joint proofs will run), stages all files in
+//! a uniquely named temporary directory and only then moves them into place
+//! ([`commit_staged`]: preflight, move replaced files aside, roll back on failure). A
+//! failure (`E0510`) keeps nothing from the export and leaves the user's previous files
+//! as they were.
+
+use datum_core::assembly::{build_graph_for, member_display_names};
+use datum_core::assembly_export::{panel_nut_name, panel_nut_sites};
+use datum_core::eval::EmittedDeliverable;
+use datum_core::ir::{Design, NutRef, ShapeId};
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+/// The longest file stem (bytes, ASCII after sanitizing) — far below every file system's
+/// name limit even with a `-<n>` de-duplication suffix and the extension.
+pub const MAX_STEM: usize = 96;
+
+/// One part the export will write.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlannedPart {
+    /// The part's name (the deliverable's, a member's display name, or `<part> nut`).
+    pub name: String,
+    /// The `emit` deliverable the part belongs to.
+    pub deliverable: String,
+    /// The part's geometry, lowered on its own (its modeling frame).
+    pub shape: ShapeId,
+    /// The collision-free file stem (`<stem>.step` / `<stem>.stl`).
+    pub stem: String,
+    /// The part's resolved print orientation (its build direction, part-local): the
+    /// STL is turned so it points `+Z` (see the module docs).
+    pub print_up: [f64; 3],
+}
+
+/// Everything the export writes, plus the purchased deliverables it skips.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PartPlan {
+    /// The parts, in emit order, then member order.
+    pub parts: Vec<PlannedPart>,
+    /// The names of PURCHASED deliverables (bare standard parts) — not fabricated, so not
+    /// exported.
+    pub purchased: Vec<String>,
+}
+
+/// Enumerate the parts of `emits` (see the module docs), with their file stems.
+///
+/// Each emitted shape gets its own connector graph ([`build_graph_for`]) — the very
+/// graph the assembled STEP is planned from — so the members, their names
+/// ([`member_display_names`]: the binding, else `part-<i>`) and the panel nuts are
+/// exactly the assembled STEP's. A shape reached twice (two emits, a nut shared by two
+/// mounts) is exported once, under its first name.
+pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
+    let mut plan = PartPlan::default();
+    let mut named: Vec<(String, String, ShapeId)> = Vec::new();
+    let mut seen: BTreeSet<ShapeId> = BTreeSet::new();
+    for emit in emits {
+        let Some(root) = emit.shape else {
+            plan.purchased.push(emit.name.clone());
+            continue;
+        };
+        let graph = build_graph_for(design, root);
+        let members: Vec<ShapeId> = graph.parts.iter().map(|p| p.shape).collect();
+        if members == [root] {
+            // A single-part deliverable is named by its `emit`.
+            if seen.insert(root) {
+                named.push((emit.name.clone(), emit.name.clone(), root));
+            }
+            continue;
+        }
+        let names = member_display_names(design, &graph);
+        for (shape, name) in members.into_iter().zip(names) {
+            if seen.insert(shape) {
+                named.push((name, emit.name.clone(), shape));
+            }
+        }
+        // A custom nut SOLID of a `panel_mount(hole, part, nut)` is fabricated too (the
+        // assembled STEP's `<part> nut`); a norm nut is purchased.
+        for site in panel_nut_sites(design, &graph) {
+            if let NutRef::Solid(nut) = site.nut.nut {
+                if seen.insert(nut) {
+                    let name = panel_nut_name(design, &graph, &site);
+                    named.push((name, emit.name.clone(), nut));
+                }
+            }
+        }
+    }
+    let names: Vec<String> = named.iter().map(|(n, _, _)| n.clone()).collect();
+    let resolver = design.manufacturing_resolver();
+    for ((name, deliverable, shape), stem) in named.into_iter().zip(file_stems(&names)) {
+        plan.parts.push(PlannedPart {
+            name,
+            deliverable,
+            shape,
+            stem,
+            print_up: resolver.part(shape).print_up,
+        });
+    }
+    plan
+}
+
+/// Collision-free, file-system-safe stems for `names`, in order (see the module docs).
+pub fn file_stems(names: &[String]) -> Vec<String> {
+    let mut used: BTreeSet<String> = BTreeSet::new();
+    let mut out = Vec::with_capacity(names.len());
+    for name in names {
+        let base = sanitize(name);
+        let mut stem = base.clone();
+        let mut k = 2;
+        while used.contains(&stem.to_ascii_lowercase()) {
+            stem = format!("{base}-{k}");
+            k += 1;
+        }
+        used.insert(stem.to_ascii_lowercase());
+        out.push(stem);
+    }
+    out
+}
+
+/// One name as a portable file stem: `[A-Za-z0-9_-]` only, at most [`MAX_STEM`] bytes,
+/// never empty, never a Windows device name.
+fn sanitize(name: &str) -> String {
+    let mut s: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(MAX_STEM)
+        .collect();
+    if s.is_empty() {
+        s.push_str("part");
+    }
+    const DEVICES: [&str; 22] = [
+        "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
+        "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+    ];
+    if DEVICES.contains(&s.to_ascii_lowercase().as_str()) {
+        s.push('_');
+    }
+    s
+}
+
+/// The paths of one part's two files in `dir`.
+#[cfg_attr(not(feature = "occt"), allow(dead_code))]
+pub fn part_paths(dir: &Path, stem: &str) -> (PathBuf, PathBuf) {
+    (
+        dir.join(format!("{stem}.step")),
+        dir.join(format!("{stem}.stl")),
+    )
+}
+
+/// A refused / failed export: what to print and the exit code.
+pub struct ExportError {
+    /// Localized diagnostics to render (may be empty).
+    pub diags: Vec<datum_core::Diagnostic>,
+    /// The closing `error: …` / `[E05xx] Error: …` line.
+    pub message: String,
+    /// The process exit code.
+    pub code: std::process::ExitCode,
+}
+
+/// One written part.
+#[cfg_attr(not(feature = "occt"), allow(dead_code))]
+pub struct WrittenPart {
+    /// The part's name.
+    pub name: String,
+    /// Its deliverable.
+    pub deliverable: String,
+    /// The STEP file.
+    pub step: PathBuf,
+    /// The STL file.
+    pub stl: PathBuf,
+    /// The STL's triangle count.
+    pub triangles: usize,
+    /// The print orientation the STL was turned to (`None`: printed in its own `+Z`,
+    /// written as modelled).
+    pub print_up: Option<[f64; 3]>,
+}
+
+/// A successful export: the written parts and the lowering's non-fatal warnings.
+#[cfg_attr(not(feature = "occt"), allow(dead_code))]
+pub struct Exported {
+    /// Every written part, in plan order.
+    pub parts: Vec<WrittenPart>,
+    /// Non-fatal lowering warnings (`W0491`), rendered by the caller.
+    pub warnings: Vec<datum_core::Diagnostic>,
+}
+
+/// Lower every planned part (nothing is written if one fails), then write them all
+/// through [`write_part_files`].
+#[cfg(feature = "occt")]
+pub fn export_parts(
+    design: &Design,
+    roots: &[ShapeId],
+    source: &datum_core::diag::SourceMap,
+    plan: &PartPlan,
+    dir: &Path,
+    deflection: f64,
+) -> Result<Exported, ExportError> {
+    use datum_core::geom::lower_shape_to_with_warnings;
+    use datum_occt::OcctBackend;
+
+    let mut backend = OcctBackend::new();
+    let mut lowered = Vec::with_capacity(plan.parts.len());
+    let mut warnings = Vec::new();
+    // Structurally IDENTICAL parts (the same construction — `joint::Canon`: same kinds,
+    // parameters, profiles and inputs; 34 identical chain links) are lowered ONCE and every
+    // copy is written from that solid: a part is lowered in its own frame, so identical
+    // constructions are identical solids and their files are byte-identical to separate
+    // builds (each STEP still names its own product). Warnings repeat per part, as before.
+    let canon = datum_core::joint::Canon::new(design);
+    let mut built_once: std::collections::BTreeMap<
+        usize,
+        (datum_core::geom::Handle, Vec<datum_core::Diagnostic>),
+    > = std::collections::BTreeMap::new();
+    for part in &plan.parts {
+        let key = canon.id(part.shape);
+        if let Some((h, w)) = key.and_then(|k| built_once.get(&k)) {
+            warnings.extend(w.iter().cloned());
+            lowered.push((part, *h));
+            continue;
+        }
+        let t0 = std::time::Instant::now();
+        let built = lower_shape_to_with_warnings(design, &mut backend, part.shape);
+        export_profile(&format!("lower part `{}`", part.name), t0);
+        match built {
+            Ok(l) => {
+                if let Some(k) = key {
+                    built_once.insert(k, (l.handle, l.warnings.clone()));
+                }
+                warnings.extend(l.warnings);
+                lowered.push((part, l.handle));
+            }
+            Err(diags) => {
+                return Err(ExportError {
+                    diags,
+                    message: format!(
+                        "error: geometry build failed for part `{}` — nothing was written",
+                        part.name
+                    ),
+                    code: std::process::ExitCode::FAILURE,
+                })
+            }
+        }
+    }
+    let parts = write_part_files(
+        &mut backend,
+        design,
+        roots,
+        source,
+        &lowered,
+        dir,
+        deflection,
+    )?;
+    Ok(Exported { parts, warnings })
+}
+
+/// `DATUM_EXPORT_PROFILE=1`: print how long each export step took (stderr; a diagnostic
+/// knob, never part of the deterministic output).
+pub fn export_profile(what: &str, t0: std::time::Instant) {
+    if std::env::var("DATUM_EXPORT_PROFILE").is_ok_and(|v| v == "1") {
+        eprintln!(
+            "[export-profile] {what}: {:.3}s",
+            t0.elapsed().as_secs_f64()
+        );
+    }
+}
+
+/// Without the `occt` feature there is no kernel to build with (mirrors `build -o`).
+#[cfg(not(feature = "occt"))]
+pub fn export_parts(
+    _design: &Design,
+    _roots: &[ShapeId],
+    _source: &datum_core::diag::SourceMap,
+    _plan: &PartPlan,
+    _dir: &Path,
+    _deflection: f64,
+) -> Result<Exported, ExportError> {
+    Err(ExportError {
+        diags: Vec::new(),
+        message: "error: this `datum` was built without OCCT (--no-default-features); \
+                  `export` needs the `occt` feature — nothing was written"
+            .to_string(),
+        code: std::process::ExitCode::FAILURE,
+    })
+}
+
+/// THE writer of the per-part export: every file `datum export` produces is written
+/// here and nowhere else.
+///
+/// 1. The shared PRE-WRITE GATE ([`crate::pre_write_gate`]) — the single place the D13
+///    joint proofs will refuse a design — runs before anything touches the disk.
+/// 2. `dir` is created if missing (`E0508` if it cannot be).
+/// 3. Every part's STEP, then STL, is written into a fresh, uniquely named staging
+///    directory inside `dir` (`tempfile`; same file system), under its FINAL file name —
+///    so the STEP header / product name is exactly what `build -o <stem>.step` writes.
+/// 4. [`commit_staged`] moves them into place: every target is preflighted first (absent
+///    or a plain file), a file it replaces is first moved aside into the staging
+///    directory, and on any failure everything is rolled back.
+///
+/// A failure is `E0510`, exit 1: nothing from this export is kept, the user's previous
+/// files in `dir` are left (or put back) exactly as they were, and a `dir` this call
+/// created is removed again when left empty.
+#[cfg(feature = "occt")]
+fn write_part_files(
+    backend: &mut impl datum_core::geom::GeometryBackend,
+    design: &Design,
+    roots: &[ShapeId],
+    source: &datum_core::diag::SourceMap,
+    lowered: &[(&PlannedPart, datum_core::geom::Handle)],
+    dir: &Path,
+    deflection: f64,
+) -> Result<Vec<WrittenPart>, ExportError> {
+    // D13 — nothing may be written before the gate admits the design.
+    let t0 = std::time::Instant::now();
+    let gate = crate::pre_write_gate(design, roots, source);
+    export_profile("pre-write gate (joint proofs + insertion)", t0);
+    gate.map_err(|code| ExportError {
+        diags: Vec::new(),
+        message: "error: the design was refused before writing — nothing was written".into(),
+        code,
+    })?;
+    let created = !dir.exists();
+    std::fs::create_dir_all(dir).map_err(|e| ExportError {
+        diags: Vec::new(),
+        message: format!(
+            "[E0508] Error: cannot create the export directory `{}`: {e}",
+            dir.display()
+        ),
+        code: std::process::ExitCode::from(2),
+    })?;
+    let e0510 = |what: String| ExportError {
+        diags: Vec::new(),
+        message: format!("[E0510] Error: {what}"),
+        code: std::process::ExitCode::FAILURE,
+    };
+    let result = stage_and_commit(backend, lowered, dir, deflection).map_err(e0510);
+    if result.is_err() && created {
+        // Only succeeds when the directory is empty again — never removes user files.
+        let _ = std::fs::remove_dir(dir);
+    }
+    result
+}
+
+/// Stage every file in a fresh staging directory, then [`commit_staged`] them. `Err`
+/// carries the E0510 reason. The staging directory is removed on return (the `TempDir`
+/// drop), unless a rollback could not put a user's file back — then it is kept and named.
+#[cfg(feature = "occt")]
+fn stage_and_commit(
+    backend: &mut impl datum_core::geom::GeometryBackend,
+    lowered: &[(&PlannedPart, datum_core::geom::Handle)],
+    dir: &Path,
+    deflection: f64,
+) -> Result<Vec<WrittenPart>, String> {
+    let staging = tempfile::Builder::new()
+        .prefix(".datum-export-")
+        .tempdir_in(dir)
+        .map_err(|e| {
+            format!(
+                "could not create a staging directory in `{}`: {e}",
+                dir.display()
+            )
+        })?;
+    let new_dir = staging.path().join("new");
+    let old_dir = staging.path().join("old");
+    for d in [&new_dir, &old_dir] {
+        std::fs::create_dir(d).map_err(|e| format!("could not create `{}`: {e}", d.display()))?;
+    }
+    let untouched = || format!("nothing was written to `{}`", dir.display());
+    // ALL STEPs first, from the still-unmeshed solids (meshing for an STL adds a
+    // triangulation to the shape in place, and two parts may share kernel geometry).
+    for (part, handle) in lowered {
+        let (step, _) = part_paths(&new_dir, &part.stem);
+        let t0 = std::time::Instant::now();
+        let written = backend.write_step(*handle, &step);
+        export_profile(&format!("STEP `{}`", part.name), t0);
+        written.map_err(|e| {
+            format!(
+                "could not write the STEP of part `{}`: {} — {}",
+                part.name,
+                e.message,
+                untouched()
+            )
+        })?;
+    }
+    let mut parts = Vec::with_capacity(lowered.len());
+    for (part, handle) in lowered {
+        let (_, stl) = part_paths(&new_dir, &part.stem);
+        // The STL is the PRINT file: turned into the part's print orientation.
+        let rotation = datum_core::process::print_rotation(part.print_up);
+        let mesh = match rotation {
+            Some((axis, angle)) => backend
+                .rotate(*handle, axis[0], axis[1], axis[2], angle)
+                .map_err(|e| {
+                    format!(
+                        "could not turn part `{}` into its print orientation: {} — {}",
+                        part.name,
+                        e.message,
+                        untouched()
+                    )
+                })?,
+            None => *handle,
+        };
+        let t0 = std::time::Instant::now();
+        let triangles = backend.write_stl(mesh, &stl, deflection);
+        export_profile(&format!("STL `{}`", part.name), t0);
+        let triangles = triangles.map_err(|e| {
+            format!(
+                "could not write the STL of part `{}`: {} — {}",
+                part.name,
+                e.message,
+                untouched()
+            )
+        })?;
+        let (step, stl) = part_paths(dir, &part.stem);
+        parts.push(WrittenPart {
+            name: part.name.clone(),
+            deliverable: part.deliverable.clone(),
+            step,
+            stl,
+            triangles,
+            print_up: rotation.map(|_| part.print_up),
+        });
+    }
+    let targets: Vec<PathBuf> = parts
+        .iter()
+        .flat_map(|p| [p.step.clone(), p.stl.clone()])
+        .collect();
+    match commit_staged(&new_dir, &old_dir, &targets) {
+        Ok(()) => Ok(parts),
+        Err(CommitError::Refused(why)) => Err(format!("{why} — {}", untouched())),
+        Err(CommitError::RolledBack(why)) => Err(format!(
+            "{why} — rolled back: nothing from this export was kept and the previous files in \
+             `{}` are unchanged",
+            dir.display()
+        )),
+        Err(CommitError::RestoreFailed(why)) => {
+            // Keep the staging directory: it holds the user's original files.
+            let kept = staging.keep();
+            Err(format!(
+                "{why} — and some of the previous files could not be put back; they are kept \
+                 in `{}`",
+                kept.join("old").display()
+            ))
+        }
+    }
+}
+
+/// Why [`commit_staged`] did not complete.
+#[derive(Debug, PartialEq)]
+#[cfg_attr(not(feature = "occt"), allow(dead_code))]
+enum CommitError {
+    /// The preflight refused a target: nothing was touched.
+    Refused(String),
+    /// A move failed and everything was rolled back.
+    RolledBack(String),
+    /// A move failed AND a replaced file could not be put back (it stays in `old_dir`).
+    RestoreFailed(String),
+}
+
+/// Move the staged files (`new_dir/<name>`, one per target) onto their `targets`.
+///
+/// Preflight first: every target must be absent or a plain file / symlink — anything
+/// else (a directory in the way) refuses BEFORE anything is touched. Then every
+/// existing target is moved aside into `old_dir`, and the staged files are renamed into
+/// place. If any move fails, the files already placed are removed and every moved-aside
+/// file is renamed back, so the user's previous files are never lost.
+#[cfg_attr(not(feature = "occt"), allow(dead_code))]
+fn commit_staged(new_dir: &Path, old_dir: &Path, targets: &[PathBuf]) -> Result<(), CommitError> {
+    for target in targets {
+        match std::fs::symlink_metadata(target) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(m) if m.is_file() || m.file_type().is_symlink() => {}
+            Ok(_) => {
+                return Err(CommitError::Refused(format!(
+                    "`{}` exists and is not a plain file",
+                    target.display()
+                )))
+            }
+            Err(e) => {
+                return Err(CommitError::Refused(format!(
+                    "cannot inspect `{}`: {e}",
+                    target.display()
+                )))
+            }
+        }
+    }
+    let name_of = |t: &Path| t.file_name().map(PathBuf::from).unwrap_or_default();
+    let mut aside: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut placed: Vec<PathBuf> = Vec::new();
+    let mut failure: Option<String> = None;
+    for target in targets {
+        if std::fs::symlink_metadata(target).is_ok() {
+            let backup = old_dir.join(name_of(target));
+            if let Err(e) = std::fs::rename(target, &backup) {
+                failure = Some(format!("could not move `{}` aside: {e}", target.display()));
+                break;
+            }
+            aside.push((target.clone(), backup));
+        }
+    }
+    if failure.is_none() {
+        for target in targets {
+            if let Err(e) = std::fs::rename(new_dir.join(name_of(target)), target) {
+                failure = Some(format!(
+                    "could not move `{}` into place: {e}",
+                    target.display()
+                ));
+                break;
+            }
+            placed.push(target.clone());
+        }
+    }
+    let Some(why) = failure else {
+        return Ok(());
+    };
+    for path in &placed {
+        let _ = std::fs::remove_file(path);
+    }
+    let mut restored = true;
+    for (target, backup) in &aside {
+        if std::fs::rename(backup, target).is_err() {
+            restored = false;
+        }
+    }
+    Err(if restored {
+        CommitError::RolledBack(why)
+    } else {
+        CommitError::RestoreFailed(why)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn stems_are_sanitized_and_portable() {
+        assert_eq!(
+            file_stems(&names(&[
+                "base",
+                "br/a",
+                "lid cover",
+                "x.y",
+                "Ünï",
+                "",
+                "con"
+            ])),
+            ["base", "br_a", "lid_cover", "x_y", "_n_", "part", "con_"]
+        );
+        let long = "a".repeat(300);
+        assert_eq!(file_stems(&[long])[0].len(), MAX_STEM);
+    }
+
+    #[test]
+    fn collisions_resolve_deterministically_and_case_insensitively() {
+        // Exact duplicates, a sanitized clash (`br/a` vs `br_a`), a case clash (`Link` vs
+        // `link`) and a suffix that would itself clash (`plate-2` already taken).
+        let input = names(&[
+            "plate", "plate", "plate-2", "br/a", "br_a", "Link", "link", "LINK",
+        ]);
+        let stems = file_stems(&input);
+        assert_eq!(
+            stems,
+            [
+                "plate",
+                "plate-2",
+                "plate-2-2",
+                "br_a",
+                "br_a-2",
+                "Link",
+                "link-2",
+                "LINK-3"
+            ]
+        );
+        // Collision-free on a case-insensitive file system.
+        let lower: BTreeSet<String> = stems.iter().map(|s| s.to_ascii_lowercase()).collect();
+        assert_eq!(lower.len(), stems.len());
+        // Stable: the same input always yields the same stems.
+        assert_eq!(file_stems(&input), stems);
+    }
+
+    fn plan_of(src: &str) -> PartPlan {
+        let r = datum_core::pipeline::compile(src);
+        assert!(r.accepted(), "{:?}", r.diagnostics);
+        plan_parts(r.design.as_ref().expect("ir"), &r.emits)
+    }
+
+    #[test]
+    fn an_assembly_contributes_its_flattened_leaf_members() {
+        let plan = plan_of(
+            r#"
+            fn plate() -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(40.0mm, 6.0mm, axis);
+            }
+            fn inner() -> Part {
+                let a = plate();
+                let b = plate();
+                return assembly(a, b);
+            }
+            fn outer() -> Part {
+                let br = inner();
+                let lid = plate();
+                return assembly(br, lid);
+            }
+            fn main() { emit outer(); }
+        "#,
+        );
+        let got: Vec<(&str, &str, &str)> = plan
+            .parts
+            .iter()
+            .map(|p| (p.name.as_str(), p.deliverable.as_str(), p.stem.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("br/a", "outer", "br_a"),
+                ("br/b", "outer", "br_b"),
+                ("lid", "outer", "lid")
+            ]
+        );
+        assert!(plan.purchased.is_empty());
+    }
+
+    #[test]
+    fn single_parts_are_named_by_their_deliverable_and_purchased_ones_are_skipped() {
+        let plan = plan_of(
+            r#"
+            fn main() {
+                let axis: Axis = datum_z();
+                let housing = cylinder(40.0mm, 20.0mm, axis);
+                emit housing;
+                emit cap_screw(M8, 40);
+            }
+        "#,
+        );
+        assert_eq!(plan.parts.len(), 1);
+        assert_eq!(plan.parts[0].name, "housing");
+        assert_eq!(plan.parts[0].stem, "housing");
+        assert_eq!(plan.purchased.len(), 1);
+    }
+
+    #[test]
+    fn unnamed_members_are_named_exactly_like_the_assembled_step() {
+        // An unbound member's fallback is the assembled STEP's `part-<i>` (one shared
+        // naming function), not an export-only variant.
+        let src = r#"
+            fn main() {
+                let axis: Axis = datum_z();
+                emit union(cylinder(10.0mm, 5.0mm, axis), cylinder(12.0mm, 5.0mm, axis));
+            }
+        "#;
+        let plan = plan_of(src);
+        let names: Vec<&str> = plan.parts.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["part-0", "part-1"]);
+        let r = datum_core::pipeline::compile(src);
+        let d = r.design.expect("ir");
+        let step_names =
+            datum_core::assembly::member_display_names(&d, &datum_core::assembly::build_graph(&d));
+        assert_eq!(names, step_names);
+    }
+
+    #[test]
+    fn a_custom_panel_nut_solid_is_a_part_and_a_shared_one_is_exported_once() {
+        // `panel_mount(hole, part, nut)` with a custom nut SOLID: the nut is fabricated, so
+        // it is a part (`<part> nut`, as in the assembled STEP); two mounts sharing ONE nut
+        // shape export it once. A norm `hex_nut(M8)` is purchased and is not a part.
+        let plan = plan_of(
+            r#"
+            struct Panel { d: Length, t: Length }
+            fn stud() -> Solid {
+                let z: Axis = datum_z();
+                let s = fuse(cylinder(14.0mm, 1.5mm, z), move(cylinder(8.0mm, 15.0mm, z), 0.0mm, 0.0mm, -15.0mm));
+                provide(s.flange, Panel { d: 8.4mm, t: 2.0mm }, cylinder(14.0mm, 1.5mm, z));
+                return s;
+            }
+            fn rig() -> Part {
+                let z: Axis = datum_z();
+                let one = cut(box(80.0mm, 40.0mm, 2.0mm), move(cylinder(8.4mm, 4.0mm, z), 20.0mm, 20.0mm, -1.0mm));
+                let plate = cut(one, move(cylinder(8.4mm, 4.0mm, z), 60.0mm, 20.0mm, -1.0mm));
+                provide(plate.hole, Panel { d: 8.4mm, t: 2.0mm }, move(cylinder(8.4mm, 1.0mm, z), 20.0mm, 20.0mm, 2.0mm));
+                provide(plate.hole2, Panel { d: 8.4mm, t: 2.0mm }, move(cylinder(8.4mm, 1.0mm, z), 60.0mm, 20.0mm, 2.0mm));
+                let left = stud();
+                let right = stud();
+                let nut = cylinder(14.0mm, 5.0mm, z);
+                panel_mount(plate.hole, left.flange, nut);
+                panel_mount(plate.hole2, right.flange, nut);
+                return assembly(plate, left, right);
+            }
+            fn main() { emit rig(); }
+        "#,
+        );
+        let names: Vec<&str> = plan.parts.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["plate", "left", "right", "left nut"]);
+        let stems: Vec<&str> = plan.parts.iter().map(|p| p.stem.as_str()).collect();
+        assert_eq!(stems, ["plate", "left", "right", "left_nut"]);
+        let shapes: BTreeSet<ShapeId> = plan.parts.iter().map(|p| p.shape).collect();
+        assert_eq!(shapes.len(), plan.parts.len(), "no shape exported twice");
+    }
+
+    /// A scratch directory holding `files` (name, content); `dirs` are sub-directories.
+    fn scratch(files: &[(&str, &str)], dirs: &[&str]) -> tempfile::TempDir {
+        let t = tempfile::tempdir().expect("tempdir");
+        for (name, body) in files {
+            std::fs::write(t.path().join(name), body).expect("write");
+        }
+        for d in dirs {
+            std::fs::create_dir_all(t.path().join(d)).expect("mkdir");
+        }
+        t
+    }
+
+    fn read(p: &Path) -> String {
+        std::fs::read_to_string(p).unwrap_or_else(|e| format!("<{e}>"))
+    }
+
+    #[test]
+    fn commit_replaces_existing_files_and_places_new_ones() {
+        let dir = scratch(&[("a.step", "OLD")], &[]);
+        let stage = scratch(&[("a.step", "NEW-A"), ("b.stl", "NEW-B")], &["old"]);
+        let targets = [dir.path().join("a.step"), dir.path().join("b.stl")];
+        assert_eq!(
+            commit_staged(stage.path(), &stage.path().join("old"), &targets),
+            Ok(())
+        );
+        assert_eq!(read(&targets[0]), "NEW-A");
+        assert_eq!(read(&targets[1]), "NEW-B");
+    }
+
+    #[test]
+    fn a_directory_in_the_way_is_refused_before_anything_is_touched() {
+        // The review repro: earlier-run files + a DIRECTORY named like a target.
+        let dir = scratch(
+            &[("base.step", "OLD-STEP"), ("disc.stl", "OLD-STL")],
+            &["pad.stl"],
+        );
+        let stage = scratch(
+            &[("base.step", "N"), ("disc.stl", "N"), ("pad.stl", "N")],
+            &["old"],
+        );
+        let targets = [
+            dir.path().join("base.step"),
+            dir.path().join("disc.stl"),
+            dir.path().join("pad.stl"),
+        ];
+        let r = commit_staged(stage.path(), &stage.path().join("old"), &targets);
+        assert!(matches!(r, Err(CommitError::Refused(_))), "{r:?}");
+        assert_eq!(read(&targets[0]), "OLD-STEP");
+        assert_eq!(read(&targets[1]), "OLD-STL");
+        assert!(targets[2].is_dir());
+    }
+
+    #[test]
+    fn a_failed_move_rolls_back_and_restores_the_previous_files() {
+        // The preflight passes, then the second move fails (its staged file is missing):
+        // the first placed file is removed and the moved-aside original put back.
+        let dir = scratch(&[("a.step", "OLD-A"), ("b.stl", "OLD-B")], &[]);
+        let stage = scratch(&[("a.step", "NEW-A")], &["old"]);
+        let targets = [dir.path().join("a.step"), dir.path().join("b.stl")];
+        let r = commit_staged(stage.path(), &stage.path().join("old"), &targets);
+        assert!(matches!(r, Err(CommitError::RolledBack(_))), "{r:?}");
+        assert_eq!(read(&targets[0]), "OLD-A");
+        assert_eq!(read(&targets[1]), "OLD-B");
+        // A target that did not exist before is not left behind.
+        let fresh = scratch(&[], &[]);
+        let stage = scratch(&[("a.step", "NEW-A")], &["old"]);
+        let targets = [fresh.path().join("a.step"), fresh.path().join("b.stl")];
+        let r = commit_staged(stage.path(), &stage.path().join("old"), &targets);
+        assert!(matches!(r, Err(CommitError::RolledBack(_))), "{r:?}");
+        assert!(!targets[0].exists() && !targets[1].exists());
+    }
+}

@@ -1,0 +1,8 @@
+// B14: `weight` is measured on the built geometry — only inside obligation(...) (E0313).
+fn main() {
+    process fdm;
+    let link = box(30mm, 12mm, 8mm);
+    link.material = pla;
+    let w = weight(link);
+    emit link;
+}

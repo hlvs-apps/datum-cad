@@ -1,0 +1,6 @@
+// W3a: every element spends fuel: a runaway is E0300, never a hang.
+fn main() {
+    process fdm;
+    let xs = [[j for j in 0..100000] for i in 0..100000];
+    emit box(1mm, 1mm, 1mm);
+}

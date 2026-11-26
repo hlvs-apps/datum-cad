@@ -1,0 +1,438 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check examples/bad_module.datum
+exit: 1
+stdout: 0 bytes
+stderr: 4411 bytes, sha256 0e89be7e4ee529884350f196988041eff64bed2b31e77a5a8b884aadfce68ce6
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0405] Error: gear meshes do not unify: module `2mm` ≠ `3mm`
+    ╭─[ examples/bad_module.datum:28:5 ]
+    │
+ 20 │     provide(blank.axis, GearMesh { module: module, pa: pa, teeth: teeth });
+    │     ───────────────────────────────────┬──────────────────────────────────  
+    │                                        ╰──────────────────────────────────── second mesh declared here
+    │ 
+ 28 │     connect(mesh(g1), mesh(g2));                        // REJECT: modules do not unify
+    │     ─────────────┬─────────────  
+    │                  ╰─────────────── gear meshes do not unify: module `2mm` ≠ `3mm`
+────╯
+
+error: `examples/bad_module.datum` rejected with 1 error
+----- evaluated values (in-process compile_path, {:#?}) -----
+default_process: None
+deferred_obligations: 0
+emits: [
+    EmittedDeliverable {
+        name: "gear_pair",
+        process: None,
+        part: Some(
+            PartId(
+                2,
+            ),
+        ),
+        shape: Some(
+            ShapeId(
+                4,
+            ),
+        ),
+        span: 516..533,
+    },
+]
+args of `gear_pair`: Ok(
+    ArgModel {
+        fn_name: "gear_pair",
+        callee: "gear_pair",
+        import: None,
+        ret: Some(
+            "Part",
+        ),
+        rows: [
+            ArgRow {
+                name: "pa",
+                dim: Angle,
+                default: Some(
+                    Quantity {
+                        value: 0.3490658503988659,
+                        dim: Angle,
+                    },
+                ),
+                derived: false,
+                formula: None,
+            },
+        ],
+    },
+)
+assembly_graph: AssemblyGraph {
+    parts: [
+        SubPart {
+            shape: ShapeId(
+                1,
+            ),
+            index: 0,
+        },
+        SubPart {
+            shape: ShapeId(
+                3,
+            ),
+            index: 1,
+        },
+    ],
+    edges: [
+        AssemblyEdge {
+            a: 0,
+            b: 1,
+            connector: 0,
+        },
+    ],
+    dangling: [],
+}
+assembly_solve: SolveResult {
+    placements: [
+        Some(
+            Transform {
+                rot: [
+                    [
+                        1.0,
+                        0.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        1.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        0.0,
+                        1.0,
+                    ],
+                ],
+                trans: [
+                    0.0,
+                    0.0,
+                    0.0,
+                ],
+            },
+        ),
+        Some(
+            Transform {
+                rot: [
+                    [
+                        1.0,
+                        0.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        1.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        0.0,
+                        1.0,
+                    ],
+                ],
+                trans: [
+                    63.5,
+                    0.0,
+                    0.0,
+                ],
+            },
+        ),
+    ],
+    disconnected: [],
+    redundant_connectors: [],
+}
+design: Design {
+    shapes: [
+        Shape {
+            id: ShapeId(
+                0,
+            ),
+            kind: Axis,
+            span: 679..688,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                1,
+            ),
+            kind: Cylinder {
+                diameter: Quantity {
+                    value: 34.0,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 6.0,
+                    dim: Length,
+                },
+            },
+            span: 706..743,
+            inputs: [
+                ShapeId(
+                    0,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                2,
+            ),
+            kind: Axis,
+            span: 679..688,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                3,
+            ),
+            kind: Cylinder {
+                diameter: Quantity {
+                    value: 93.0,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 6.0,
+                    dim: Length,
+                },
+            },
+            span: 706..743,
+            inputs: [
+                ShapeId(
+                    2,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                4,
+            ),
+            kind: Union,
+            span: 1095..1111,
+            inputs: [
+                ShapeId(
+                    1,
+                ),
+                ShapeId(
+                    3,
+                ),
+            ],
+        },
+    ],
+    profiles: [],
+    paths: [],
+    imported_assets: [],
+    interfaces: [
+        Interface {
+            face: FaceRef {
+                shape: ShapeId(
+                    1,
+                ),
+                name: "axis",
+            },
+            signature: GearMesh {
+                module: Quantity {
+                    value: 2.0,
+                    dim: Length,
+                },
+                pa: Quantity {
+                    value: 0.3490658503988659,
+                    dim: Angle,
+                },
+                teeth: Quantity {
+                    value: 17.0,
+                    dim: Count,
+                },
+            },
+            span: 749..819,
+            frame: None,
+            locator: None,
+        },
+        Interface {
+            face: FaceRef {
+                shape: ShapeId(
+                    3,
+                ),
+                name: "axis",
+            },
+            signature: GearMesh {
+                module: Quantity {
+                    value: 3.0,
+                    dim: Length,
+                },
+                pa: Quantity {
+                    value: 0.3490658503988659,
+                    dim: Angle,
+                },
+                teeth: Quantity {
+                    value: 31.0,
+                    dim: Count,
+                },
+            },
+            span: 749..819,
+            frame: None,
+            locator: None,
+        },
+    ],
+    connections: [
+        Connection {
+            lhs: 0,
+            rhs: 1,
+            span: 1000..1027,
+        },
+    ],
+    connectors: [
+        Connector {
+            kind: GearMesh,
+            a: 0,
+            b: 1,
+            intended_free: DofSet {
+                bits: 32,
+            },
+            cd_override: None,
+            panel_nut: None,
+            span: 1000..1027,
+        },
+    ],
+    parts: [
+        Part {
+            id: PartId(
+                0,
+            ),
+            kind: Solid(
+                ShapeId(
+                    1,
+                ),
+            ),
+            process: None,
+            span: 1104..1106,
+        },
+        Part {
+            id: PartId(
+                1,
+            ),
+            kind: Solid(
+                ShapeId(
+                    3,
+                ),
+            ),
+            process: None,
+            span: 1108..1110,
+        },
+        Part {
+            id: PartId(
+                2,
+            ),
+            kind: Assembly {
+                children: [
+                    PartId(
+                        0,
+                    ),
+                    PartId(
+                        1,
+                    ),
+                ],
+                connectors: [
+                    0,
+                ],
+            },
+            process: None,
+            span: 1095..1111,
+        },
+    ],
+    requirements: [],
+    ensures: [],
+    obligations: [],
+    standard_parts: [],
+    targets: {
+        "casting": TargetInfo {
+            kind: "CASTING",
+            fields: {
+                "draft": Quantity {
+                    value: 0.03490658503988659,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 3.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "cnc_mill": TargetInfo {
+            kind: "CNC_MILL",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 1.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "fdm": TargetInfo {
+            kind: "FDM",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.7853981633974483,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 1.2,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "sla": TargetInfo {
+            kind: "SLA",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.5235987755982988,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 0.6,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "turning": TargetInfo {
+            kind: "TURNING",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 0.4,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+    },
+    dim_provenance: [],
+    member_names: [
+        (
+            ShapeId(
+                1,
+            ),
+            "g1",
+        ),
+        (
+            ShapeId(
+                3,
+            ),
+            "g2",
+        ),
+    ],
+}
+----- end -----

@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__fillet_edges_with_a_face_set_is_rejected.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1786 bytes, sha256 ce32da78208382014f2b0b6da9dcabf1cb76c9c0b2b7222efab48c22fbe8cf6b
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: argument 1 of `fillet_edges` expects `EdgeSet`, found `FaceSet`
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__fillet_edges_with_a_face_set_is_rejected.datum:4:37 ]
+   │
+ 4 │                 return fillet_edges(block.face_top, 4.0mm);
+   │                                     ───────┬──────  
+   │                                            ╰──────── argument 1 of `fillet_edges` expects `EdgeSet`, found `FaceSet`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__fillet_edges_with_a_face_set_is_rejected.datum` rejected with 1 error
+----- end -----

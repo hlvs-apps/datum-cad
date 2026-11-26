@@ -1,0 +1,2 @@
+fn f() { let x = mirror(box(1.0mm, 1.0mm, 1.0mm), 1.0, 0.0); }
+fn main() { process fdm; emit box(1.0mm, 1.0mm, 1.0mm); }

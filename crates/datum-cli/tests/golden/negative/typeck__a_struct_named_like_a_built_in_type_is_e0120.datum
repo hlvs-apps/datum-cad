@@ -1,0 +1,2 @@
+struct Area { w: Length, h: Length }
+fn main() { emit box(1mm, 1mm, 1mm); }

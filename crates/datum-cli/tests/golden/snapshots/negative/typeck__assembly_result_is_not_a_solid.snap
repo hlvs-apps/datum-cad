@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__assembly_result_is_not_a_solid.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2368 bytes, sha256 2286d486ec8ebddb9c9810b2fccdcbeac33cd971d74f9cb9204b5e810691810c
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: type mismatch in return value: expected `Solid`, found `Part`
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__assembly_result_is_not_a_solid.datum:3:76 ]
+   │
+ 3 │             fn stack() -> Solid { let a = plate(); let b = plate(); return assembly(a, b); }
+   │                                                                            ───────┬──────  
+   │                                                                                   ╰──────── type mismatch in return value: expected `Solid`, found `Part`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__assembly_result_is_not_a_solid.datum` rejected with 1 error
+----- end -----

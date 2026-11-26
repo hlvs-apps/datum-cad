@@ -241,6 +241,12 @@ pub fn polygon_profile(design: &mut Design, points: Vec<(Quantity, Quantity)>) -
     design.add_profile(Profile::Polygon { points })
 }
 
+/// A builder outline of straight segments and exact circular arcs (no builtin makes it —
+/// see [`Profile::Outline`]).
+pub fn outline_profile(design: &mut Design, vertices: Vec<crate::ir::OutlineVertex>) -> ProfileId {
+    design.add_profile(Profile::Outline { vertices })
+}
+
 /// `offset_profile(base, distance)` — `base` offset outward (`distance > 0`) or inward.
 pub fn offset_profile(design: &mut Design, base: ProfileId, distance: Quantity) -> ProfileId {
     design.add_profile(Profile::Offset { base, distance })
@@ -753,6 +759,9 @@ pub fn pitch_diameter(design: &Design, shape: ShapeId) -> Option<Quantity> {
             // center-distance read.
             | ShapeKind::Cone { .. }
             | ShapeKind::Revolve { .. }
+            // A sphere / general revolve (W3) is likewise not a meshing primitive.
+            | ShapeKind::Sphere { .. }
+            | ShapeKind::RevolveProfile { .. }
             | ShapeKind::Extrude { .. }
             | ShapeKind::Sweep { .. }
             | ShapeKind::Loft { .. }

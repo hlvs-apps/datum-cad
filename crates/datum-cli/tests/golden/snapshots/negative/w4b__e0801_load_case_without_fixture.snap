@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w4b__e0801_load_case_without_fixture.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2992 bytes, sha256 0f3833f73bcbc1959e50639db90144dfd621f6fdf46fd87604baa7a29db06e86
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0801] Error: load case `c`: the load case has no fixture: an unsupported part moves as a rigid body
+   ╭─[ crates/datum-cli/tests/golden/negative/w4b__e0801_load_case_without_fixture.datum:7:13 ]
+   │
+ 7 │     let c = load_case(body, [fixture(root) for i in 0..0], [force(tip, (0N, 0N, -5N))]);
+   │             ─────────────────────────────────────┬─────────────────────────────────────  
+   │                                                  ╰─────────────────────────────────────── load case `c`: the load case has no fixture: an unsupported part moves as a rigid body
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w4b__e0801_load_case_without_fixture.datum` rejected with 1 error
+----- end -----

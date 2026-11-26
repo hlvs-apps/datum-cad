@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w3a__comprehension_range_bound_not_a_count_is_e0111.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1263 bytes, sha256 cf3cd781d47101b5dc76d800943aefa99808e078dfb60ce9a9ff6194c706ad4b
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0111] Error: range bound must be an integer Count, found `Length`
+   ╭─[ crates/datum-cli/tests/golden/negative/w3a__comprehension_range_bound_not_a_count_is_e0111.datum:4:29 ]
+   │
+ 4 │     let xs = [i for i in 0..2.5mm];
+   │                             ──┬──  
+   │                               ╰──── range bound must be an integer Count, found `Length`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w3a__comprehension_range_bound_not_a_count_is_e0111.datum` rejected with 1 error
+----- end -----

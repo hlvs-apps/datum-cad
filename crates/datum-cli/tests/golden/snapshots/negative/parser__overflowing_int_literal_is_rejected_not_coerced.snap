@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/parser__overflowing_int_literal_is_rejected_not_coerced.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1982 bytes, sha256 c1d5d3d2d3b85103ee2e838cbb321e1ec664cd3a3128ca82242a53b0d6858ca1
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0004] Error: integer literal `9999999999999999999999999999999` is out of range
+   ╭─[ crates/datum-cli/tests/golden/negative/parser__overflowing_int_literal_is_rejected_not_coerced.datum:1:25 ]
+   │
+ 1 │ fn f() { let n: Count = 9999999999999999999999999999999; }
+   │                         ───────────────┬───────────────  
+   │                                        ╰───────────────── integer literal `9999999999999999999999999999999` is out of range
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/parser__overflowing_int_literal_is_rejected_not_coerced.datum` rejected with 1 error
+----- end -----

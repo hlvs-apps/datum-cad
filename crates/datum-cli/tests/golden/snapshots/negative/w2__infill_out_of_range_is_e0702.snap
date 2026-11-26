@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w2__infill_out_of_range_is_e0702.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1744 bytes, sha256 3240a6f479efe84fe84d52ec5e8a8b928a2a625a12258fe76d8c26f45bea7df2
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0702] Error: setting `infill` of `fdm` must be in (0, 1] (1 = solid), got 2
+   ╭─[ crates/datum-cli/tests/golden/negative/w2__infill_out_of_range_is_e0702.datum:1:35 ]
+   │
+ 1 │ fn main() { process fdm { infill: 2.0 }; emit box(1mm, 1mm, 1mm); }
+   │                                   ─┬─  
+   │                                    ╰─── setting `infill` of `fdm` must be in (0, 1] (1 = solid), got 2
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w2__infill_out_of_range_is_e0702.datum` rejected with 1 error
+----- end -----

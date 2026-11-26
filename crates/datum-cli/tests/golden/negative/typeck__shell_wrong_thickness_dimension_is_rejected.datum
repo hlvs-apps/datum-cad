@@ -1,0 +1,7 @@
+
+            fn cup() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return shell(block, block.face_top, 20deg);
+            }
+            fn main() { process fdm; emit cup(); }
+        

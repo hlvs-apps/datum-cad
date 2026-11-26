@@ -1,0 +1,86 @@
+// chain/chain.datum — the conveyor chain: socket links (A), ball links (B) and the paddle
+// (CONTRACT.md §3). PROVEN: see tests chain_open/ and chain_loop/ (datum check + assembly).
+//
+// Topology: A and B alternate. Every joint is ONE retained LOCKED snap ball joint
+// (core::chain_joint; each socket carries its own lock collar, chain::socket_locks):
+// the A link's socket opens UP (+Z, the track's floor normal), the B link's ball hangs DOWN
+// into it on a vertical neck. So
+//   * chain tension runs ACROSS the opening axis (the ball bears on the rigid cup), never
+//     along it — the snap only resists lifting;
+//   * a sprocket wrap or a plan curve is a TWIST about the neck (±90° range; 60° needed),
+//   * a vertical bend is a TILT of the neck (≤ 22°; 18.5° needed).
+//
+// Link frame (what `ride` reads): rear joint centre at the origin, front joint at
+// (pitch, 0, 0), +Z up; every link modelled upright. The A link's paddle seat is a located
+// interface at the middle of its base underside.
+
+import "../core";
+
+/// The paddle seat's interface signature (glue: A link ⟷ paddle).
+pub struct PaddleSeat { peg: Length }
+
+/// The signature both sides of a paddle seat provide.
+pub fn paddle_seat_sig() -> PaddleSeat { return PaddleSeat { peg: core::paddle_peg() }; }
+
+/// A SOCKET link (A): two snap sockets (opening up) on a stadium base plate; the base has the
+/// paddle's square peg hole in its middle and provides `paddle_seat` (located, +Z pointing
+/// DOWN out of the base — the receiving side's convention).
+/// Returns (link, rear socket, front socket) — the PLACED features for `joint(...)`.
+pub fn socket_link(j: Joint) -> (Solid, Solid, Solid) {
+    let p = core::pitch(j);
+    let w = core::base_w();
+    let zb = 0mm - core::a_depth(j);
+    let rear = move(j.socket, 0mm, 0mm, 0mm);
+    let front = move(j.socket, p, 0mm, 0mm);
+    let plate = move(extrude(rounded_rect_profile(p + w, w, w / 2), core::base_h(), datum_z()), p / 2, 0mm, zb);
+    let h = core::peg_hole() / 2;
+    let base = cut(plate, move(box(2 * h, 2 * h, core::base_h() + 2mm), p / 2 - h, 0mm - h, zb - 1mm));
+    let body = fuse(fuse(base, rear), front);
+    provide(body.paddle_seat, paddle_seat_sig(), move(rotate(box(1mm, 1mm, 1mm), 1, 0, 0, 180deg), p / 2, 0mm, zb));
+    return (body, rear, front);
+}
+
+/// The two LOCK COLLARS of a socket link (each its own printed part, flat, `j.lock` placed with
+/// the same move as its socket = the LOCKED position): (rear collar, front collar). Park each
+/// collar down over its socket's finger tips onto the flange BEFORE the ball goes in, slide it
+/// up (it clicks) right after the snap; join with `joint(socket, ball, collar)`.
+pub fn socket_locks(j: Joint) -> (Solid, Solid) {
+    return (move(j.lock, 0mm, 0mm, 0mm), move(j.lock, core::pitch(j), 0mm, 0mm));
+}
+
+/// A BALL link (B): a stadium bar on top, a ball hanging below each end on its neck.
+/// Returns (link, rear ball, front ball).
+pub fn ball_link(j: Joint) -> (Solid, Solid, Solid) {
+    let p = core::pitch(j);
+    let w = core::bar_w();
+    let rear = move(j.ball, 0mm, 0mm, 0mm);
+    let front = move(j.ball, p, 0mm, 0mm);
+    let bar = move(extrude(rounded_rect_profile(p + w, w, w / 2), core::bar_t(), datum_z()), p / 2, 0mm, j.mover_top);
+    let body = fuse(fuse(bar, rear), front);
+    body.print_up = (0, 0, -1);     // printed upside down: bar on the bed, balls up
+    return (body, rear, front);
+}
+
+/// The PADDLE, modelled in its PRINT frame (lying flat: the pusher plate's face on the bed,
+/// +Z = along the chain). Section in (v lateral, w down from the A base underside): a 3 mm
+/// stem through the 6 mm slot between the lips, a 45° flare below `flare_top`, a 20 mm wide
+/// pusher reaching down to `paddle_bottom` above the cube floor, and a 4 mm square peg up
+/// into the A base. Provides `seat` (located: origin on the stem top, +Z down into the paddle).
+pub fn paddle(j: Joint) -> Solid {
+    let n_contact = core::lip_top() + core::lip_gap(j);        // A base underside above the floor
+    let w_f = n_contact - core::flare_top();                     // stem → flare
+    let hs = core::stem_half_t();
+    let hw = core::paddle_half_w();
+    let w_full = w_f + (hw - hs);                                // 45° flare
+    let w_tip = n_contact - core::paddle_bottom();
+    let t = core::paddle_t();
+    let section = polygon_profile([(0mm - hs, 0mm), (hs, 0mm), (hs, w_f), (hw, w_full), (hw, w_tip),
+                                   (0mm - hw, w_tip), (0mm - hw, w_full), (0mm - hs, w_f)]);
+    let plate = extrude(section, t, datum_z());
+    let q = core::paddle_peg() / 2;
+    let peg = move(box(2 * q, core::base_h() - 0.3mm, 2 * q), 0mm - q, 0.3mm - core::base_h(), t / 2 - q);
+    let body = fuse(plate, peg);
+    // seat frame: X = along the chain (+Z here), Y = lateral (+X here), Z = down (+Y here)
+    provide(body.seat, paddle_seat_sig(), move(rotate(box(1mm, 1mm, 1mm), 1, 1, 1, 240deg), 0mm, 0mm, t / 2));
+    return body;
+}

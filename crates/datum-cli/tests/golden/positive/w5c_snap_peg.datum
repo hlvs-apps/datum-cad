@@ -1,0 +1,16 @@
+// W5c: a paddle on a link through a RIGID snap peg — a locked snap ball with three key fins
+// (every rotation held), its collar locked after the snap.
+fn main() {
+    process fdm;
+    let j = peg_joint(14mm, snap_locked, pla, 10N, 50N);
+    let sock = move(j.socket, 0mm, 0mm, 4mm + j.receiver_bottom);
+    let link = fuse(move(box(30mm, 30mm, 4mm), -15mm, -15mm, 0mm), sock);
+    link.material = pla;
+    let peg = move(j.peg, 0mm, 0mm, 4mm + j.receiver_bottom);
+    let paddle = fuse(move(box(20mm, 6mm, 30mm), -10mm, -3mm, 4mm + j.receiver_bottom + j.mover_top), peg);
+    paddle.material = pla;
+    let lock = move(j.lock, 0mm, 0mm, 4mm + j.receiver_bottom);
+    lock.material = pla;
+    joint(sock, peg, lock);
+    emit assembly(link, paddle, lock);
+}

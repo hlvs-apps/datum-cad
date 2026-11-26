@@ -2078,6 +2078,123 @@ fn configure_set_non_finite_value_is_e0477() {
     }
 }
 
+/// The clamp part of the Force/Stress configure tests: its `fn main` emits it with
+/// `main_args`, and it `ensure`s the force and stress it is EVALUATED with — so a
+/// wrapper that writes a wrong value fails `datum check` at eval time.
+fn clamp_part(main_emit: &str) -> String {
+    format!(
+        "fn main() {{ process fdm; emit {main_emit}; }}\n\
+         fn clamp(f: Force = 20N, s: Stress = 30MPa, k: Stiffness = 5N / 1mm) -> Solid {{\n\
+         \x20   ensure(f == 2500N);\n\
+         \x20   ensure(s == 45MPa);\n\
+         \x20   return box(f / k, 10mm, 10mm);\n\
+         }}\n"
+    )
+}
+
+#[test]
+fn configure_set_force_and_stress_params_round_trip_through_the_wrapper() {
+    // `--set f=2.5kN --set s=45MPa` on a part taking a `Force` and a `Stress` (once
+    // E0475): the wrapper writes each with a suffix of its dimension, type-checks as
+    // a Go-style sibling, and — when `fn main` emits the WRAPPER — evaluates to the
+    // same values (the part's `ensure`s hold).
+    let dir = unique_tmp("datum_cli_cfg_force_stress", "d");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let part = dir.join("part.datum");
+    std::fs::write(&part, clamp_part("clamp(f: 2500N, s: 45MPa)")).unwrap();
+    let out = dir.join("tuned.gen.datum");
+
+    let (code, stdout, stderr) = run_full(&[
+        "configure",
+        "--headless",
+        part.to_str().unwrap(),
+        "-o",
+        out.to_str().unwrap(),
+        "--set",
+        "f=2.5kN",
+        "--set",
+        "s=45MPa",
+    ]);
+    assert_eq!(code, Some(0), "configure must exit 0:\n{stdout}\n{stderr}");
+    let text = std::fs::read_to_string(&out).expect("wrapper written");
+    assert!(
+        text.contains("        f: 2500N,\n"),
+        "the Force is pinned in N:\n{text}"
+    );
+    assert!(
+        text.contains("        s: 45MPa,\n"),
+        "the Stress is pinned in MPa:\n{text}"
+    );
+    // The constant `Stiffness` default (no literal suffix exists) is a FREE row,
+    // pinned in an exact source spelling.
+    assert!(
+        text.contains("        k: 5N / 1mm,\n"),
+        "the Stiffness is pinned:\n{text}"
+    );
+
+    // Now let `fn main` emit the wrapper itself: the module type-checks and the
+    // part's `ensure(f == 2500N)` / `ensure(s == 45MPa)` hold at eval.
+    std::fs::write(&part, clamp_part("clamp_configured()")).unwrap();
+    let (code, stdout, stderr) = run_full(&["check", dir.to_str().unwrap()]);
+    assert_eq!(
+        code,
+        Some(0),
+        "the module emitting the wrapper must check clean:\n{stdout}\n{stderr}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn configure_set_wrong_unit_for_a_force_is_e0477() {
+    // `--set f=20mm` for a `Force` argument is the localized usage error E0477 naming
+    // the dimension and its units — never a wrapper that fails to compile later.
+    let dir = unique_tmp("datum_cli_cfg_wrong_unit", "d");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let part = dir.join("part.datum");
+    std::fs::write(&part, clamp_part("clamp(f: 2500N, s: 45MPa)")).unwrap();
+    let out = dir.join("tuned.gen.datum");
+    for bad in ["f=20mm", "s=20N", "k=5"] {
+        let (code, _stdout, stderr) = run_full(&[
+            "configure",
+            "--headless",
+            part.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+            "--set",
+            bad,
+        ]);
+        assert_eq!(
+            code,
+            Some(2),
+            "`--set {bad}` must be a usage error (exit 2)"
+        );
+        assert!(
+            stderr.contains("[E0477]"),
+            "`--set {bad}` carries E0477:\n{stderr}"
+        );
+        assert!(
+            !out.exists(),
+            "no wrapper is written when `--set {bad}` is rejected"
+        );
+    }
+    let (_, _, stderr) = run_full(&[
+        "configure",
+        "--headless",
+        part.to_str().unwrap(),
+        "-o",
+        out.to_str().unwrap(),
+        "--set",
+        "f=20mm",
+    ]);
+    assert!(
+        stderr.contains("`f` is a Force — use N or kN (got `mm`)"),
+        "the message names the dimension and its units:\n{stderr}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn configure_headless_refuses_to_overwrite_the_source_file() {
     // `configure part.datum --headless -o part.datum` must NOT clobber the source with
@@ -2782,4 +2899,111 @@ fn configure_regenerates_over_a_stale_wrapper_in_the_module_folder() {
     assert!(text.contains("        w: 7mm,\n") && !text.contains("gone.datum"), "{text}");
     assert!(!stderr.contains("note:"), "saved beside the part: no sibling note:\n{stderr}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// W7 bug 2: two located-bolt plates `plates()` (fully constrained, clear) and a LOOSE
+/// two-box `rig()`; `main_body` decides what is emitted and what is only built.
+fn emitted_vs_built(main_body: &str) -> std::path::PathBuf {
+    let src = format!(
+        "struct Hole {{ d: Length }}
+        fn plates() -> Part {{
+            let axis: Axis = datum_z();
+            let base = box(60.0mm, 30.0mm, 6.0mm);
+            let h1 = move(cylinder(3.0mm, 1.0mm, axis), 10.0mm, 15.0mm, 6.0mm);
+            let h2 = move(cylinder(3.0mm, 1.0mm, axis), 50.0mm, 15.0mm, 6.0mm);
+            provide(base.h1, Hole {{ d: 3.0mm }}, h1);
+            provide(base.h2, Hole {{ d: 3.0mm }}, h2);
+            let lid = box(60.0mm, 30.0mm, 2.0mm);
+            let k1 = move(cylinder(3.0mm, 1.0mm, axis), 10.0mm, 15.0mm, 0.0mm);
+            let k2 = move(cylinder(3.0mm, 1.0mm, axis), 50.0mm, 15.0mm, 0.0mm);
+            provide(lid.h1, Hole {{ d: 3.0mm }}, k1);
+            provide(lid.h2, Hole {{ d: 3.0mm }}, k2);
+            bolt(base.h1, lid.h1, cap_screw(M3, 10));
+            bolt(base.h2, lid.h2, cap_screw(M3, 10));
+            return assembly(base, lid);
+        }}
+        fn rig() -> Part {{
+            let rig_a = box(10mm, 10mm, 10mm);
+            let rig_b = box(10mm, 10mm, 10mm);
+            return assembly(rig_a, rig_b);
+        }}
+        fn main() {{ process fdm; {main_body} }}"
+    );
+    let path = unique_tmp("datum_cli_emitted_assembly", "datum");
+    std::fs::write(&path, src).expect("write source");
+    path
+}
+
+#[test]
+fn assembly_analyses_the_emitted_assembly_never_a_later_built_one() {
+    // W7 bug 2: `datum assembly` solved the design's LAST-BUILT shape (here the loose
+    // `rig`, built after the emit) — and `-o` wrote it under the emitted name.
+    let src = emitted_vs_built("let exit_end = plates(); emit exit_end; let r = rig();");
+    let src = src.to_str().unwrap();
+    let (code, stdout, stderr) = run_full(&["assembly", src]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    assert!(stdout.contains("`base`") && stdout.contains("`lid`"), "{stdout}");
+    assert!(!stdout.contains("rig_a") && !stderr.contains("LOOSE"), "{stdout}\n{stderr}");
+    assert!(!stdout.contains("== assembly"), "one deliverable, no section headers");
+    let out = unique_tmp("datum_cli_emitted_assembly", "step");
+    let (code, stdout, stderr) =
+        run_full(&["assembly", src, "-o", out.to_str().unwrap()]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    let step = std::fs::read_to_string(&out).expect("the assembled STEP");
+    assert!(step.contains("PRODUCT('exit_end'"), "the top product is the emit's name");
+    assert!(step.contains("PRODUCT('base'") && step.contains("PRODUCT('lid'"));
+    assert!(!step.contains("rig_a") && !step.contains("rig_b"));
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn assembly_analyses_every_emitted_assembly_and_refuses_one_o_for_several() {
+    let src = emitted_vs_built(
+        "let exit_end = plates(); emit exit_end; let r = rig(); emit r; emit box(1mm, 1mm, 1mm);",
+    );
+    let src = src.to_str().unwrap();
+    let (code, stdout, stderr) = run_full(&["assembly", src]);
+    // Both assemblies are analysed in emit order; the loose rig decides the exit code.
+    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    let a = stdout.find("== assembly `exit_end` ==").expect(&stdout);
+    let b = stdout.find("== assembly `r` ==").expect(&stdout);
+    assert!(a < b, "{stdout}");
+    assert!(!stdout.contains("== assembly `box` =="), "a single solid is no assembly");
+    assert!(stdout[a..b].contains("OK: assembly is fully constrained"), "{stdout}");
+    assert!(stderr.contains("LOOSE"), "{stderr}");
+    let out = unique_tmp("datum_cli_emitted_assemblies", "step");
+    let (code, _, stderr) = run_full(&["assembly", src, "-o", out.to_str().unwrap()]);
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stderr.contains("is ambiguous"), "{stderr}");
+    assert!(!out.exists());
+}
+
+#[test]
+fn draw_and_build_place_the_emitted_assembly_even_when_another_shape_is_built_last() {
+    // W7 bug 3: lowering an emitted assembly placed its members by the graph of the
+    // design's LAST-BUILT shape — with a rig built after the emit, the lid was drawn
+    // (and exported) unplaced on the base: 60 × 30 × 6 mm instead of 8 mm.
+    let alone = emitted_vs_built("let exit_end = plates(); emit exit_end;");
+    let with_rig = emitted_vs_built("let exit_end = plates(); emit exit_end; let r = rig();");
+    let mut svgs = Vec::new();
+    let mut steps = Vec::new();
+    // One output path for both runs (the STEP header names its file).
+    let step = unique_tmp("datum_cli_placed_build", "step");
+    for (i, src) in [&alone, &with_rig].into_iter().enumerate() {
+        let src = src.to_str().unwrap();
+        let svg = unique_tmp(&format!("datum_cli_placed_draw_{i}"), "svg");
+        let (code, stdout, stderr) = run_full(&["draw", src, "-o", svg.to_str().unwrap()]);
+        assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+        let text = std::fs::read_to_string(&svg).expect("the drawing");
+        assert!(text.contains("60 × 30 × 8 mm"), "the lid sits ON the base: {src}");
+        svgs.push(text);
+        let (code, stdout, stderr) = run_full(&["build", src, "-o", step.to_str().unwrap()]);
+        assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+        steps.push(std::fs::read(&step).expect("the STEP"));
+        let _ = std::fs::remove_file(&svg);
+        let _ = std::fs::remove_file(&step);
+    }
+    // The trailing rig changes nothing about the emitted deliverable.
+    assert_eq!(svgs[0], svgs[1]);
+    assert_eq!(steps[0], steps[1]);
 }

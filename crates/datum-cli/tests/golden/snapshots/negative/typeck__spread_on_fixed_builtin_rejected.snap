@@ -1,0 +1,35 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__spread_on_fixed_builtin_rejected.datum
+exit: 1
+stdout: 0 bytes
+stderr: 3850 bytes, sha256 0c01eb5c375cb23ec453ed3d755901ff6b539a7cc608eb20d9c6e9cc22556cfd
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: `cylinder` takes 3 argument(s), found 2
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__spread_on_fixed_builtin_rejected.datum:5:24 ]
+   │
+ 5 │                 return cylinder(..xs, a);
+   │                        ────────┬────────  
+   │                                ╰────────── `cylinder` takes 3 argument(s), found 2
+───╯
+
+[E0119] Error: `..` spread is only valid for a variadic builtin
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__spread_on_fixed_builtin_rejected.datum:5:33 ]
+   │
+ 5 │                 return cylinder(..xs, a);
+   │                                 ──┬─  
+   │                                   ╰─── `..` spread is only valid for a variadic builtin
+───╯
+
+[E0100] Error: argument 2 of `cylinder` expects `Length`, found `Axis`
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__spread_on_fixed_builtin_rejected.datum:5:39 ]
+   │
+ 5 │                 return cylinder(..xs, a);
+   │                                       ┬  
+   │                                       ╰── argument 2 of `cylinder` expects `Length`, found `Axis`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__spread_on_fixed_builtin_rejected.datum` rejected with 3 errors
+----- end -----

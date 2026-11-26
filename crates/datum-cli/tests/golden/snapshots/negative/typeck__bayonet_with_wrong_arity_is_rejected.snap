@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__bayonet_with_wrong_arity_is_rejected.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1568 bytes, sha256 c9bc8db1cc2bf1a7212c0b425a58ae5f573f00171a02b5fa82363496a72f5730
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: `bayonet` takes 3 argument(s), found 2
+    ╭─[ crates/datum-cli/tests/golden/negative/typeck__bayonet_with_wrong_arity_is_rejected.datum:12:17 ]
+    │
+ 12 │                 bayonet(a.inner, b.inner);
+    │                 ────────────┬────────────  
+    │                             ╰────────────── `bayonet` takes 3 argument(s), found 2
+────╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__bayonet_with_wrong_arity_is_rejected.datum` rejected with 1 error
+----- end -----

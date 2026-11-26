@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__mirror_intersect_and_cut_opt_type_check__2.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2098 bytes, sha256 024c7c04a54ea24d903e0ef01b6af5b08cda0f2d24104da7523ada524a24875d
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: `mirror` takes 4 argument(s), found 3
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__mirror_intersect_and_cut_opt_type_check__2.datum:1:18 ]
+   │
+ 1 │ fn f() { let x = mirror(box(1.0mm, 1.0mm, 1.0mm), 1.0, 0.0); }
+   │                  ─────────────────────┬────────────────────  
+   │                                       ╰────────────────────── `mirror` takes 4 argument(s), found 3
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__mirror_intersect_and_cut_opt_type_check__2.datum` rejected with 1 error
+----- end -----

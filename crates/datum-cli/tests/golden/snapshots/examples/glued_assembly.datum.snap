@@ -1,0 +1,2383 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check examples/glued_assembly.datum
+exit: 0
+stdout: 244 bytes, sha256 50929e81a30f41c895fdbcce4571e9050b52bd1f430db2d3e1208ca5b8d86ddd
+stderr: 0 bytes
+----- stdout (ANSI styling stripped) -----
+OK: glued_assembly [fdm] {assembly: 5 parts joined by 6 connector(s); positions derived — see `datum assembly`} compiled; 0 obligations deferred to post-build; default process fdm
+DFM: manufacturability checks passed for glued_assembly (fdm)
+----- stderr (ANSI styling stripped) -----
+----- evaluated values (in-process compile_path, {:#?}) -----
+default_process: Some("fdm")
+deferred_obligations: 0
+emits: [
+    EmittedDeliverable {
+        name: "glued_assembly",
+        process: Some(
+            "fdm",
+        ),
+        part: Some(
+            PartId(
+                5,
+            ),
+        ),
+        shape: Some(
+            ShapeId(
+                52,
+            ),
+        ),
+        span: 1766..1788,
+    },
+]
+args of `glued_assembly`: Ok(
+    ArgModel {
+        fn_name: "glued_assembly",
+        callee: "glued_assembly",
+        import: None,
+        ret: Some(
+            "Part",
+        ),
+        rows: [],
+    },
+)
+assembly_graph: AssemblyGraph {
+    parts: [
+        SubPart {
+            shape: ShapeId(
+                16,
+            ),
+            index: 0,
+        },
+        SubPart {
+            shape: ShapeId(
+                49,
+            ),
+            index: 1,
+        },
+        SubPart {
+            shape: ShapeId(
+                50,
+            ),
+            index: 2,
+        },
+        SubPart {
+            shape: ShapeId(
+                36,
+            ),
+            index: 3,
+        },
+        SubPart {
+            shape: ShapeId(
+                51,
+            ),
+            index: 4,
+        },
+    ],
+    edges: [
+        AssemblyEdge {
+            a: 0,
+            b: 1,
+            connector: 0,
+        },
+        AssemblyEdge {
+            a: 0,
+            b: 2,
+            connector: 1,
+        },
+        AssemblyEdge {
+            a: 0,
+            b: 3,
+            connector: 2,
+        },
+        AssemblyEdge {
+            a: 0,
+            b: 3,
+            connector: 3,
+        },
+        AssemblyEdge {
+            a: 0,
+            b: 3,
+            connector: 4,
+        },
+        AssemblyEdge {
+            a: 3,
+            b: 4,
+            connector: 5,
+        },
+    ],
+    dangling: [],
+}
+assembly_solve: SolveResult {
+    placements: [
+        Some(
+            Transform {
+                rot: [
+                    [
+                        1.0,
+                        0.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        1.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        0.0,
+                        1.0,
+                    ],
+                ],
+                trans: [
+                    0.0,
+                    0.0,
+                    0.0,
+                ],
+            },
+        ),
+        Some(
+            Transform {
+                rot: [
+                    [
+                        1.0,
+                        0.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        1.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        0.0,
+                        1.0,
+                    ],
+                ],
+                trans: [
+                    18.0,
+                    20.0,
+                    9.0,
+                ],
+            },
+        ),
+        Some(
+            Transform {
+                rot: [
+                    [
+                        1.0,
+                        0.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        1.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        0.0,
+                        1.0,
+                    ],
+                ],
+                trans: [
+                    36.0,
+                    13.8,
+                    10.0,
+                ],
+            },
+        ),
+        Some(
+            Transform {
+                rot: [
+                    [
+                        1.0,
+                        0.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        1.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        0.0,
+                        1.0,
+                    ],
+                ],
+                trans: [
+                    0.0,
+                    0.0,
+                    12.0,
+                ],
+            },
+        ),
+        Some(
+            Transform {
+                rot: [
+                    [
+                        1.0,
+                        0.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        1.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        0.0,
+                        1.0,
+                    ],
+                ],
+                trans: [
+                    40.0,
+                    26.0,
+                    14.0,
+                ],
+            },
+        ),
+    ],
+    disconnected: [],
+    redundant_connectors: [
+        3,
+        4,
+    ],
+}
+design: Design {
+    shapes: [
+        Shape {
+            id: ShapeId(
+                0,
+            ),
+            kind: Axis,
+            span: 2144..2153,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                1,
+            ),
+            kind: Cylinder {
+                diameter: Quantity {
+                    value: 20.4,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 5.0,
+                    dim: Length,
+                },
+            },
+            span: 2271..2300,
+            inputs: [
+                ShapeId(
+                    0,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                2,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 18.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 20.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 9.0,
+                    dim: Length,
+                },
+            },
+            span: 2266..2332,
+            inputs: [
+                ShapeId(
+                    1,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                3,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 12.4,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 12.4,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 5.0,
+                    dim: Length,
+                },
+            },
+            span: 2362..2388,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                4,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 36.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 13.8,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 10.0,
+                    dim: Length,
+                },
+            },
+            span: 2357..2420,
+            inputs: [
+                ShapeId(
+                    3,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                5,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 60.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 40.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 12.0,
+                    dim: Length,
+                },
+            },
+            span: 2439..2465,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                6,
+            ),
+            kind: Cut,
+            span: 2435..2479,
+            inputs: [
+                ShapeId(
+                    5,
+                ),
+                ShapeId(
+                    2,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                7,
+            ),
+            kind: Cut,
+            span: 2494..2515,
+            inputs: [
+                ShapeId(
+                    6,
+                ),
+                ShapeId(
+                    4,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                8,
+            ),
+            kind: Cylinder {
+                diameter: Quantity {
+                    value: 1.6,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 8.0,
+                    dim: Length,
+                },
+            },
+            span: 2585..2613,
+            inputs: [
+                ShapeId(
+                    0,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                9,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 5.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 5.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 4.5,
+                    dim: Length,
+                },
+            },
+            span: 2580..2643,
+            inputs: [
+                ShapeId(
+                    8,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                10,
+            ),
+            kind: Cut,
+            span: 2572..2644,
+            inputs: [
+                ShapeId(
+                    7,
+                ),
+                ShapeId(
+                    9,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                11,
+            ),
+            kind: Cylinder {
+                diameter: Quantity {
+                    value: 1.6,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 8.0,
+                    dim: Length,
+                },
+            },
+            span: 2672..2700,
+            inputs: [
+                ShapeId(
+                    0,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                12,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 55.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 5.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 4.5,
+                    dim: Length,
+                },
+            },
+            span: 2667..2731,
+            inputs: [
+                ShapeId(
+                    11,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                13,
+            ),
+            kind: Cut,
+            span: 2659..2732,
+            inputs: [
+                ShapeId(
+                    10,
+                ),
+                ShapeId(
+                    12,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                14,
+            ),
+            kind: Cylinder {
+                diameter: Quantity {
+                    value: 1.6,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 8.0,
+                    dim: Length,
+                },
+            },
+            span: 2762..2790,
+            inputs: [
+                ShapeId(
+                    0,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                15,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 30.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 35.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 4.5,
+                    dim: Length,
+                },
+            },
+            span: 2757..2822,
+            inputs: [
+                ShapeId(
+                    14,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                16,
+            ),
+            kind: Cut,
+            span: 2749..2823,
+            inputs: [
+                ShapeId(
+                    13,
+                ),
+                ShapeId(
+                    15,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                17,
+            ),
+            kind: Axis,
+            span: 2055..2064,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                18,
+            ),
+            kind: Cylinder {
+                diameter: Quantity {
+                    value: 2.0,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 1.0,
+                    dim: Length,
+                },
+            },
+            span: 2032..2065,
+            inputs: [
+                ShapeId(
+                    17,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                19,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 5.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 5.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 12.0,
+                    dim: Length,
+                },
+            },
+            span: 2027..2075,
+            inputs: [
+                ShapeId(
+                    18,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                20,
+            ),
+            kind: Axis,
+            span: 2055..2064,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                21,
+            ),
+            kind: Cylinder {
+                diameter: Quantity {
+                    value: 2.0,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 1.0,
+                    dim: Length,
+                },
+            },
+            span: 2032..2065,
+            inputs: [
+                ShapeId(
+                    20,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                22,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 55.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 5.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 12.0,
+                    dim: Length,
+                },
+            },
+            span: 2027..2075,
+            inputs: [
+                ShapeId(
+                    21,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                23,
+            ),
+            kind: Axis,
+            span: 2055..2064,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                24,
+            ),
+            kind: Cylinder {
+                diameter: Quantity {
+                    value: 2.0,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 1.0,
+                    dim: Length,
+                },
+            },
+            span: 2032..2065,
+            inputs: [
+                ShapeId(
+                    23,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                25,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 30.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 35.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 12.0,
+                    dim: Length,
+                },
+            },
+            span: 2027..2075,
+            inputs: [
+                ShapeId(
+                    24,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                26,
+            ),
+            kind: Axis,
+            span: 3248..3257,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                27,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 60.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 40.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 2.0,
+                    dim: Length,
+                },
+            },
+            span: 3276..3298,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                28,
+            ),
+            kind: Cylinder {
+                diameter: Quantity {
+                    value: 2.4,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 4.0,
+                    dim: Length,
+                },
+            },
+            span: 3305..3333,
+            inputs: [
+                ShapeId(
+                    26,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                29,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 5.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 5.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: -1.0,
+                    dim: Length,
+                },
+            },
+            span: 3300..3356,
+            inputs: [
+                ShapeId(
+                    28,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                30,
+            ),
+            kind: Cut,
+            span: 3272..3357,
+            inputs: [
+                ShapeId(
+                    27,
+                ),
+                ShapeId(
+                    29,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                31,
+            ),
+            kind: Cylinder {
+                diameter: Quantity {
+                    value: 2.4,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 4.0,
+                    dim: Length,
+                },
+            },
+            span: 3385..3413,
+            inputs: [
+                ShapeId(
+                    26,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                32,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 55.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 5.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: -1.0,
+                    dim: Length,
+                },
+            },
+            span: 3380..3437,
+            inputs: [
+                ShapeId(
+                    31,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                33,
+            ),
+            kind: Cut,
+            span: 3372..3438,
+            inputs: [
+                ShapeId(
+                    30,
+                ),
+                ShapeId(
+                    32,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                34,
+            ),
+            kind: Cylinder {
+                diameter: Quantity {
+                    value: 2.4,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 4.0,
+                    dim: Length,
+                },
+            },
+            span: 3468..3496,
+            inputs: [
+                ShapeId(
+                    26,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                35,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 30.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 35.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: -1.0,
+                    dim: Length,
+                },
+            },
+            span: 3463..3521,
+            inputs: [
+                ShapeId(
+                    34,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                36,
+            ),
+            kind: Cut,
+            span: 3455..3522,
+            inputs: [
+                ShapeId(
+                    33,
+                ),
+                ShapeId(
+                    35,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                37,
+            ),
+            kind: Axis,
+            span: 2055..2064,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                38,
+            ),
+            kind: Cylinder {
+                diameter: Quantity {
+                    value: 2.0,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 1.0,
+                    dim: Length,
+                },
+            },
+            span: 2032..2065,
+            inputs: [
+                ShapeId(
+                    37,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                39,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 5.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 5.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 2027..2075,
+            inputs: [
+                ShapeId(
+                    38,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                40,
+            ),
+            kind: Axis,
+            span: 2055..2064,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                41,
+            ),
+            kind: Cylinder {
+                diameter: Quantity {
+                    value: 2.0,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 1.0,
+                    dim: Length,
+                },
+            },
+            span: 2032..2065,
+            inputs: [
+                ShapeId(
+                    40,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                42,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 55.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 5.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 2027..2075,
+            inputs: [
+                ShapeId(
+                    41,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                43,
+            ),
+            kind: Axis,
+            span: 2055..2064,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                44,
+            ),
+            kind: Cylinder {
+                diameter: Quantity {
+                    value: 2.0,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 1.0,
+                    dim: Length,
+                },
+            },
+            span: 2032..2065,
+            inputs: [
+                ShapeId(
+                    43,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                45,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 30.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 35.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 2027..2075,
+            inputs: [
+                ShapeId(
+                    44,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                46,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 10.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 10.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 1.0,
+                    dim: Length,
+                },
+            },
+            span: 3940..3966,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                47,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 40.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 26.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 2.0,
+                    dim: Length,
+                },
+            },
+            span: 3935..3986,
+            inputs: [
+                ShapeId(
+                    46,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                48,
+            ),
+            kind: Axis,
+            span: 4214..4223,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                49,
+            ),
+            kind: Cylinder {
+                diameter: Quantity {
+                    value: 20.0,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 2.5,
+                    dim: Length,
+                },
+            },
+            span: 4190..4224,
+            inputs: [
+                ShapeId(
+                    48,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                50,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 12.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 12.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 1.6,
+                    dim: Length,
+                },
+            },
+            span: 4242..4268,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                51,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 10.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 10.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 2.0,
+                    dim: Length,
+                },
+            },
+            span: 4286..4312,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                52,
+            ),
+            kind: Union,
+            span: 4842..4881,
+            inputs: [
+                ShapeId(
+                    16,
+                ),
+                ShapeId(
+                    49,
+                ),
+                ShapeId(
+                    50,
+                ),
+                ShapeId(
+                    36,
+                ),
+                ShapeId(
+                    51,
+                ),
+            ],
+        },
+    ],
+    profiles: [],
+    paths: [],
+    imported_assets: [],
+    interfaces: [
+        Interface {
+            face: FaceRef {
+                shape: ShapeId(
+                    16,
+                ),
+                name: "disc_seat",
+            },
+            signature: Generic {
+                struct_name: "Disc",
+                fields: {
+                    "d": Quantity {
+                        value: 20.0,
+                        dim: Length,
+                    },
+                },
+            },
+            span: 2829..2887,
+            frame: Some(
+                MateFrame {
+                    rot: [
+                        [
+                            1.0,
+                            0.0,
+                            0.0,
+                        ],
+                        [
+                            0.0,
+                            1.0,
+                            0.0,
+                        ],
+                        [
+                            0.0,
+                            0.0,
+                            1.0,
+                        ],
+                    ],
+                    origin: [
+                        18.0,
+                        20.0,
+                        9.0,
+                    ],
+                },
+            ),
+            locator: Some(
+                ShapeId(
+                    2,
+                ),
+            ),
+        },
+        Interface {
+            face: FaceRef {
+                shape: ShapeId(
+                    16,
+                ),
+                name: "board_seat",
+            },
+            signature: Generic {
+                struct_name: "Board",
+                fields: {
+                    "w": Quantity {
+                        value: 12.0,
+                        dim: Length,
+                    },
+                },
+            },
+            span: 2893..2952,
+            frame: Some(
+                MateFrame {
+                    rot: [
+                        [
+                            1.0,
+                            0.0,
+                            0.0,
+                        ],
+                        [
+                            0.0,
+                            1.0,
+                            0.0,
+                        ],
+                        [
+                            0.0,
+                            0.0,
+                            1.0,
+                        ],
+                    ],
+                    origin: [
+                        36.0,
+                        13.8,
+                        10.0,
+                    ],
+                },
+            ),
+            locator: Some(
+                ShapeId(
+                    4,
+                ),
+            ),
+        },
+        Interface {
+            face: FaceRef {
+                shape: ShapeId(
+                    16,
+                ),
+                name: "h1",
+            },
+            signature: Generic {
+                struct_name: "Hole",
+                fields: {
+                    "d": Quantity {
+                        value: 2.0,
+                        dim: Length,
+                    },
+                },
+            },
+            span: 2958..3023,
+            frame: Some(
+                MateFrame {
+                    rot: [
+                        [
+                            1.0,
+                            0.0,
+                            0.0,
+                        ],
+                        [
+                            0.0,
+                            1.0,
+                            0.0,
+                        ],
+                        [
+                            0.0,
+                            0.0,
+                            1.0,
+                        ],
+                    ],
+                    origin: [
+                        5.0,
+                        5.0,
+                        12.0,
+                    ],
+                },
+            ),
+            locator: Some(
+                ShapeId(
+                    19,
+                ),
+            ),
+        },
+        Interface {
+            face: FaceRef {
+                shape: ShapeId(
+                    16,
+                ),
+                name: "h2",
+            },
+            signature: Generic {
+                struct_name: "Hole",
+                fields: {
+                    "d": Quantity {
+                        value: 2.0,
+                        dim: Length,
+                    },
+                },
+            },
+            span: 3029..3095,
+            frame: Some(
+                MateFrame {
+                    rot: [
+                        [
+                            1.0,
+                            0.0,
+                            0.0,
+                        ],
+                        [
+                            0.0,
+                            1.0,
+                            0.0,
+                        ],
+                        [
+                            0.0,
+                            0.0,
+                            1.0,
+                        ],
+                    ],
+                    origin: [
+                        55.0,
+                        5.0,
+                        12.0,
+                    ],
+                },
+            ),
+            locator: Some(
+                ShapeId(
+                    22,
+                ),
+            ),
+        },
+        Interface {
+            face: FaceRef {
+                shape: ShapeId(
+                    16,
+                ),
+                name: "h3",
+            },
+            signature: Generic {
+                struct_name: "Hole",
+                fields: {
+                    "d": Quantity {
+                        value: 2.0,
+                        dim: Length,
+                    },
+                },
+            },
+            span: 3101..3168,
+            frame: Some(
+                MateFrame {
+                    rot: [
+                        [
+                            1.0,
+                            0.0,
+                            0.0,
+                        ],
+                        [
+                            0.0,
+                            1.0,
+                            0.0,
+                        ],
+                        [
+                            0.0,
+                            0.0,
+                            1.0,
+                        ],
+                    ],
+                    origin: [
+                        30.0,
+                        35.0,
+                        12.0,
+                    ],
+                },
+            ),
+            locator: Some(
+                ShapeId(
+                    25,
+                ),
+            ),
+        },
+        Interface {
+            face: FaceRef {
+                shape: ShapeId(
+                    36,
+                ),
+                name: "h1",
+            },
+            signature: Generic {
+                struct_name: "Hole",
+                fields: {
+                    "d": Quantity {
+                        value: 2.0,
+                        dim: Length,
+                    },
+                },
+            },
+            span: 3613..3678,
+            frame: Some(
+                MateFrame {
+                    rot: [
+                        [
+                            1.0,
+                            0.0,
+                            0.0,
+                        ],
+                        [
+                            0.0,
+                            1.0,
+                            0.0,
+                        ],
+                        [
+                            0.0,
+                            0.0,
+                            1.0,
+                        ],
+                    ],
+                    origin: [
+                        5.0,
+                        5.0,
+                        0.0,
+                    ],
+                },
+            ),
+            locator: Some(
+                ShapeId(
+                    39,
+                ),
+            ),
+        },
+        Interface {
+            face: FaceRef {
+                shape: ShapeId(
+                    36,
+                ),
+                name: "h2",
+            },
+            signature: Generic {
+                struct_name: "Hole",
+                fields: {
+                    "d": Quantity {
+                        value: 2.0,
+                        dim: Length,
+                    },
+                },
+            },
+            span: 3684..3750,
+            frame: Some(
+                MateFrame {
+                    rot: [
+                        [
+                            1.0,
+                            0.0,
+                            0.0,
+                        ],
+                        [
+                            0.0,
+                            1.0,
+                            0.0,
+                        ],
+                        [
+                            0.0,
+                            0.0,
+                            1.0,
+                        ],
+                    ],
+                    origin: [
+                        55.0,
+                        5.0,
+                        0.0,
+                    ],
+                },
+            ),
+            locator: Some(
+                ShapeId(
+                    42,
+                ),
+            ),
+        },
+        Interface {
+            face: FaceRef {
+                shape: ShapeId(
+                    36,
+                ),
+                name: "h3",
+            },
+            signature: Generic {
+                struct_name: "Hole",
+                fields: {
+                    "d": Quantity {
+                        value: 2.0,
+                        dim: Length,
+                    },
+                },
+            },
+            span: 3756..3823,
+            frame: Some(
+                MateFrame {
+                    rot: [
+                        [
+                            1.0,
+                            0.0,
+                            0.0,
+                        ],
+                        [
+                            0.0,
+                            1.0,
+                            0.0,
+                        ],
+                        [
+                            0.0,
+                            0.0,
+                            1.0,
+                        ],
+                    ],
+                    origin: [
+                        30.0,
+                        35.0,
+                        0.0,
+                    ],
+                },
+            ),
+            locator: Some(
+                ShapeId(
+                    45,
+                ),
+            ),
+        },
+        Interface {
+            face: FaceRef {
+                shape: ShapeId(
+                    36,
+                ),
+                name: "pad_spot",
+            },
+            signature: Generic {
+                struct_name: "Pad",
+                fields: {
+                    "w": Quantity {
+                        value: 10.0,
+                        dim: Length,
+                    },
+                },
+            },
+            span: 3893..3987,
+            frame: Some(
+                MateFrame {
+                    rot: [
+                        [
+                            1.0,
+                            0.0,
+                            0.0,
+                        ],
+                        [
+                            0.0,
+                            1.0,
+                            0.0,
+                        ],
+                        [
+                            0.0,
+                            0.0,
+                            1.0,
+                        ],
+                    ],
+                    origin: [
+                        40.0,
+                        26.0,
+                        2.0,
+                    ],
+                },
+            ),
+            locator: Some(
+                ShapeId(
+                    47,
+                ),
+            ),
+        },
+        Interface {
+            face: FaceRef {
+                shape: ShapeId(
+                    49,
+                ),
+                name: "seat",
+            },
+            signature: Generic {
+                struct_name: "Disc",
+                fields: {
+                    "d": Quantity {
+                        value: 20.0,
+                        dim: Length,
+                    },
+                },
+            },
+            span: 4318..4365,
+            frame: Some(
+                MateFrame {
+                    rot: [
+                        [
+                            1.0,
+                            0.0,
+                            0.0,
+                        ],
+                        [
+                            0.0,
+                            1.0,
+                            0.0,
+                        ],
+                        [
+                            0.0,
+                            0.0,
+                            1.0,
+                        ],
+                    ],
+                    origin: [
+                        0.0,
+                        0.0,
+                        0.0,
+                    ],
+                },
+            ),
+            locator: Some(
+                ShapeId(
+                    49,
+                ),
+            ),
+        },
+        Interface {
+            face: FaceRef {
+                shape: ShapeId(
+                    50,
+                ),
+                name: "seat",
+            },
+            signature: Generic {
+                struct_name: "Board",
+                fields: {
+                    "w": Quantity {
+                        value: 12.0,
+                        dim: Length,
+                    },
+                },
+            },
+            span: 4371..4419,
+            frame: Some(
+                MateFrame {
+                    rot: [
+                        [
+                            1.0,
+                            0.0,
+                            0.0,
+                        ],
+                        [
+                            0.0,
+                            1.0,
+                            0.0,
+                        ],
+                        [
+                            0.0,
+                            0.0,
+                            1.0,
+                        ],
+                    ],
+                    origin: [
+                        0.0,
+                        0.0,
+                        0.0,
+                    ],
+                },
+            ),
+            locator: Some(
+                ShapeId(
+                    50,
+                ),
+            ),
+        },
+        Interface {
+            face: FaceRef {
+                shape: ShapeId(
+                    51,
+                ),
+                name: "bottom",
+            },
+            signature: Generic {
+                struct_name: "Pad",
+                fields: {
+                    "w": Quantity {
+                        value: 10.0,
+                        dim: Length,
+                    },
+                },
+            },
+            span: 4425..4471,
+            frame: Some(
+                MateFrame {
+                    rot: [
+                        [
+                            1.0,
+                            0.0,
+                            0.0,
+                        ],
+                        [
+                            0.0,
+                            1.0,
+                            0.0,
+                        ],
+                        [
+                            0.0,
+                            0.0,
+                            1.0,
+                        ],
+                    ],
+                    origin: [
+                        0.0,
+                        0.0,
+                        0.0,
+                    ],
+                },
+            ),
+            locator: Some(
+                ShapeId(
+                    51,
+                ),
+            ),
+        },
+    ],
+    connections: [],
+    connectors: [
+        Connector {
+            kind: Nested,
+            a: 0,
+            b: 9,
+            intended_free: DofSet {
+                bits: 0,
+            },
+            cd_override: None,
+            panel_nut: None,
+            span: 4478..4509,
+        },
+        Connector {
+            kind: Nested,
+            a: 1,
+            b: 10,
+            intended_free: DofSet {
+                bits: 0,
+            },
+            cd_override: None,
+            panel_nut: None,
+            span: 4555..4588,
+        },
+        Connector {
+            kind: Bolted {
+                fastener: 0,
+            },
+            a: 2,
+            b: 5,
+            intended_free: DofSet {
+                bits: 0,
+            },
+            cd_override: None,
+            panel_nut: None,
+            span: 4632..4673,
+        },
+        Connector {
+            kind: Bolted {
+                fastener: 1,
+            },
+            a: 3,
+            b: 6,
+            intended_free: DofSet {
+                bits: 0,
+            },
+            cd_override: None,
+            panel_nut: None,
+            span: 4679..4720,
+        },
+        Connector {
+            kind: Bolted {
+                fastener: 2,
+            },
+            a: 4,
+            b: 7,
+            intended_free: DofSet {
+                bits: 0,
+            },
+            cd_override: None,
+            panel_nut: None,
+            span: 4726..4767,
+        },
+        Connector {
+            kind: Glued,
+            a: 8,
+            b: 11,
+            intended_free: DofSet {
+                bits: 0,
+            },
+            cd_override: None,
+            panel_nut: None,
+            span: 4773..4805,
+        },
+    ],
+    parts: [
+        Part {
+            id: PartId(
+                0,
+            ),
+            kind: Solid(
+                ShapeId(
+                    16,
+                ),
+            ),
+            process: None,
+            span: 4851..4855,
+        },
+        Part {
+            id: PartId(
+                1,
+            ),
+            kind: Solid(
+                ShapeId(
+                    49,
+                ),
+            ),
+            process: None,
+            span: 4857..4861,
+        },
+        Part {
+            id: PartId(
+                2,
+            ),
+            kind: Solid(
+                ShapeId(
+                    50,
+                ),
+            ),
+            process: None,
+            span: 4863..4868,
+        },
+        Part {
+            id: PartId(
+                3,
+            ),
+            kind: Solid(
+                ShapeId(
+                    36,
+                ),
+            ),
+            process: None,
+            span: 4870..4875,
+        },
+        Part {
+            id: PartId(
+                4,
+            ),
+            kind: Solid(
+                ShapeId(
+                    51,
+                ),
+            ),
+            process: None,
+            span: 4877..4880,
+        },
+        Part {
+            id: PartId(
+                5,
+            ),
+            kind: Assembly {
+                children: [
+                    PartId(
+                        0,
+                    ),
+                    PartId(
+                        1,
+                    ),
+                    PartId(
+                        2,
+                    ),
+                    PartId(
+                        3,
+                    ),
+                    PartId(
+                        4,
+                    ),
+                ],
+                connectors: [
+                    0,
+                    1,
+                    2,
+                    3,
+                    4,
+                    5,
+                ],
+            },
+            process: None,
+            span: 4842..4881,
+        },
+    ],
+    requirements: [],
+    ensures: [],
+    obligations: [],
+    standard_parts: [
+        StandardPart {
+            designation: "M2x6",
+            kind: CapScrew,
+            process: Purchased {
+                norm: "ISO 4762",
+            },
+            dimensions: {
+                "head_diameter": Quantity {
+                    value: 3.8,
+                    dim: Length,
+                },
+                "head_height": Quantity {
+                    value: 2.0,
+                    dim: Length,
+                },
+                "key_size": Quantity {
+                    value: 1.5,
+                    dim: Length,
+                },
+                "length": Quantity {
+                    value: 6.0,
+                    dim: Length,
+                },
+                "nominal": Quantity {
+                    value: 2.0,
+                    dim: Length,
+                },
+                "pitch": Quantity {
+                    value: 0.4,
+                    dim: Length,
+                },
+            },
+            mounting: [
+                MountingInterface {
+                    role: Provides,
+                    label: "clamp",
+                    signature: Generic {
+                        struct_name: "Clamp",
+                        fields: {},
+                    },
+                },
+                MountingInterface {
+                    role: Requires,
+                    label: "clearance_hole",
+                    signature: Bore {
+                        d: Quantity {
+                            value: 2.0,
+                            dim: Length,
+                        },
+                        fit: FitSymbol(
+                            "H12",
+                        ),
+                    },
+                },
+            ],
+            envelope: StackedCylinders {
+                segments: [
+                    (
+                        Quantity {
+                            value: 2.0,
+                            dim: Length,
+                        },
+                        Quantity {
+                            value: 6.0,
+                            dim: Length,
+                        },
+                    ),
+                    (
+                        Quantity {
+                            value: 3.8,
+                            dim: Length,
+                        },
+                        Quantity {
+                            value: 2.0,
+                            dim: Length,
+                        },
+                    ),
+                ],
+            },
+            span: 4656..4672,
+        },
+        StandardPart {
+            designation: "M2x6",
+            kind: CapScrew,
+            process: Purchased {
+                norm: "ISO 4762",
+            },
+            dimensions: {
+                "head_diameter": Quantity {
+                    value: 3.8,
+                    dim: Length,
+                },
+                "head_height": Quantity {
+                    value: 2.0,
+                    dim: Length,
+                },
+                "key_size": Quantity {
+                    value: 1.5,
+                    dim: Length,
+                },
+                "length": Quantity {
+                    value: 6.0,
+                    dim: Length,
+                },
+                "nominal": Quantity {
+                    value: 2.0,
+                    dim: Length,
+                },
+                "pitch": Quantity {
+                    value: 0.4,
+                    dim: Length,
+                },
+            },
+            mounting: [
+                MountingInterface {
+                    role: Provides,
+                    label: "clamp",
+                    signature: Generic {
+                        struct_name: "Clamp",
+                        fields: {},
+                    },
+                },
+                MountingInterface {
+                    role: Requires,
+                    label: "clearance_hole",
+                    signature: Bore {
+                        d: Quantity {
+                            value: 2.0,
+                            dim: Length,
+                        },
+                        fit: FitSymbol(
+                            "H12",
+                        ),
+                    },
+                },
+            ],
+            envelope: StackedCylinders {
+                segments: [
+                    (
+                        Quantity {
+                            value: 2.0,
+                            dim: Length,
+                        },
+                        Quantity {
+                            value: 6.0,
+                            dim: Length,
+                        },
+                    ),
+                    (
+                        Quantity {
+                            value: 3.8,
+                            dim: Length,
+                        },
+                        Quantity {
+                            value: 2.0,
+                            dim: Length,
+                        },
+                    ),
+                ],
+            },
+            span: 4703..4719,
+        },
+        StandardPart {
+            designation: "M2x6",
+            kind: CapScrew,
+            process: Purchased {
+                norm: "ISO 4762",
+            },
+            dimensions: {
+                "head_diameter": Quantity {
+                    value: 3.8,
+                    dim: Length,
+                },
+                "head_height": Quantity {
+                    value: 2.0,
+                    dim: Length,
+                },
+                "key_size": Quantity {
+                    value: 1.5,
+                    dim: Length,
+                },
+                "length": Quantity {
+                    value: 6.0,
+                    dim: Length,
+                },
+                "nominal": Quantity {
+                    value: 2.0,
+                    dim: Length,
+                },
+                "pitch": Quantity {
+                    value: 0.4,
+                    dim: Length,
+                },
+            },
+            mounting: [
+                MountingInterface {
+                    role: Provides,
+                    label: "clamp",
+                    signature: Generic {
+                        struct_name: "Clamp",
+                        fields: {},
+                    },
+                },
+                MountingInterface {
+                    role: Requires,
+                    label: "clearance_hole",
+                    signature: Bore {
+                        d: Quantity {
+                            value: 2.0,
+                            dim: Length,
+                        },
+                        fit: FitSymbol(
+                            "H12",
+                        ),
+                    },
+                },
+            ],
+            envelope: StackedCylinders {
+                segments: [
+                    (
+                        Quantity {
+                            value: 2.0,
+                            dim: Length,
+                        },
+                        Quantity {
+                            value: 6.0,
+                            dim: Length,
+                        },
+                    ),
+                    (
+                        Quantity {
+                            value: 3.8,
+                            dim: Length,
+                        },
+                        Quantity {
+                            value: 2.0,
+                            dim: Length,
+                        },
+                    ),
+                ],
+            },
+            span: 4750..4766,
+        },
+    ],
+    targets: {
+        "casting": TargetInfo {
+            kind: "CASTING",
+            fields: {
+                "draft": Quantity {
+                    value: 0.03490658503988659,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 3.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "cnc_mill": TargetInfo {
+            kind: "CNC_MILL",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 1.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "fdm": TargetInfo {
+            kind: "FDM",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.7853981633974483,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 1.2,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "sla": TargetInfo {
+            kind: "SLA",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.5235987755982988,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 0.6,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "turning": TargetInfo {
+            kind: "TURNING",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 0.4,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+    },
+    dim_provenance: [],
+    member_names: [
+        (
+            ShapeId(
+                16,
+            ),
+            "base",
+        ),
+        (
+            ShapeId(
+                49,
+            ),
+            "disc",
+        ),
+        (
+            ShapeId(
+                50,
+            ),
+            "board",
+        ),
+        (
+            ShapeId(
+                36,
+            ),
+            "cover",
+        ),
+        (
+            ShapeId(
+                51,
+            ),
+            "pad",
+        ),
+    ],
+}
+----- end -----

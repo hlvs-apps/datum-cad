@@ -1,0 +1,12 @@
+// W2 review: a part reused in two assemblies that make it differently is E0707.
+fn main() {
+    let a = box(1mm, 1mm, 1mm);
+    let b = box(2mm, 2mm, 2mm);
+    b.material = aluminium_6061;
+    let s1 = assembly(a, b);
+    s1.process = cnc_mill;
+    let s2 = assembly(b);
+    s2.process = fdm;
+    emit s1;
+    emit s2;
+}

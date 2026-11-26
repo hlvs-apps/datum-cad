@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/eval__index_with_non_count_is_e0396.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1181 bytes, sha256 4a5965134775ff75323c7544674cab01cc5b46a2c43ff7b7b8861823a805a1e8
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0396] Error: list index must be a non-negative whole Count
+   ╭─[ crates/datum-cli/tests/golden/negative/eval__index_with_non_count_is_e0396.datum:5:27 ]
+   │
+ 5 │                 return xs[1 / 2];
+   │                           ──┬──  
+   │                             ╰──── list index must be a non-negative whole Count
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/eval__index_with_non_count_is_e0396.datum` rejected with 1 error
+----- end -----

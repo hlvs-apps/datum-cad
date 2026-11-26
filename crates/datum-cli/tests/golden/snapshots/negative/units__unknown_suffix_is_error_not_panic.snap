@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/units__unknown_suffix_is_error_not_panic.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1178 bytes, sha256 19f32456baa3e1314743788358bbb3806d38bd103843c0b0f39137eb6495dcd9
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0002] Error: expected `(` or `*` or `+` or `-` or `.` or `/` or `;` or `<=` or `<` or `==` or `>=` or `>` or `[`, found identifier
+   ╭─[ crates/datum-cli/tests/golden/negative/units__unknown_suffix_is_error_not_panic.datum:9:16 ]
+   │
+ 9 │     let x = 1.0furlong;
+   │                ───┬───  
+   │                   ╰───── expected `(` or `*` or `+` or `-` or `.` or `/` or `;` or `<=` or `<` or `==` or `>=` or `>` or `[`, found identifier
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/units__unknown_suffix_is_error_not_panic.datum` rejected with 1 error
+----- end -----

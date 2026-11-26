@@ -1,0 +1,12 @@
+// Golden mirror of units.rs `tests::trig_domain_errors_are_domain_not_values` (`tan(90deg)`).
+// That test drives the Quantity API directly; this is its source-level equivalent
+// through `datum check`.
+fn main() {
+    emit part();
+}
+
+fn part() -> Solid {
+    let r = tan(90deg);
+    let x = 2.0mm + 1.0mm * r;
+    return box(x, x, x);
+}

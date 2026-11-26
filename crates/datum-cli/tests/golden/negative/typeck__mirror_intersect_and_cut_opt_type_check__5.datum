@@ -1,0 +1,2 @@
+fn f() { let x = cut_opt(box(1.0mm, 1.0mm, 1.0mm), 2.0mm); }
+fn main() { process fdm; emit box(1.0mm, 1.0mm, 1.0mm); }

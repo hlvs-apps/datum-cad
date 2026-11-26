@@ -12,9 +12,23 @@
 use std::path::Path;
 
 use datum_core::geom::{
-    canonicalize_segments, BBox, EdgeKey, EdgeKind, FaceKey, GeometryBackend, GeometryError,
-    GeometryResult, Handle, MateMeasurement, PathSpec, PathSpecKind, SectionCut, Segment2D,
-    TriMesh,
+    canonicalize_segments, validate_point_path, validate_revolve_profile, ArenaMark, BBox, EdgeKey,
+    EdgeKind, FaceKey, FemCase, FemOutcome, GeomMemo, GeometryBackend, GeometryError,
+    GeometryResult, Handle, MateMeasurement, MemoSlot, MemoStats, PathSpec, PathSpecKind, PathUp,
+    PointClass, PointPathSpec, ProfileAxis, RegionFace, SectionCut, Segment2D, SpineSample, TriMesh,
+};
+
+mod fem;
+
+/// The linked OpenCascade's version (`OCC_VERSION_COMPLETE`, e.g. `7.9.1`) — part of
+/// every cache key whose verdicts the kernel computes (the CLI's gate-verdict cache).
+pub fn occt_version() -> String {
+    ffi::occt_version()
+}
+
+pub use fem::{
+    auto_mesh_size, FemConfig, AUTO_TETS_PER_CUBIC_SIZE, EMPTY_OVERLAP_AREA, FEM_REGION_TOLERANCE,
+    FEM_SOURCE_HASH, REGION_AREA_TOLERANCE, REGION_ELEMENTS_ACROSS,
 };
 
 // `project_hlr` / `render_shaded` each take a handle + a view dir + a page-up (8+ args
@@ -84,6 +98,9 @@ mod ffi {
 
         fn new_ctx() -> UniquePtr<OcctCtx>;
 
+        /// The linked OpenCascade's version (`OCC_VERSION_COMPLETE`, e.g. `7.9.1`).
+        fn occt_version() -> String;
+
         fn cylinder(self: Pin<&mut OcctCtx>, diameter: f64, height: f64) -> Result<usize>;
         fn cone(
             self: Pin<&mut OcctCtx>,
@@ -96,6 +113,16 @@ mod ffi {
             self: Pin<&mut OcctCtx>,
             width: f64,
             height: f64,
+            angle: f64,
+        ) -> Result<usize>;
+        fn sphere(self: Pin<&mut OcctCtx>, diameter: f64) -> Result<usize>;
+        fn revolve_profile(
+            self: Pin<&mut OcctCtx>,
+            h: usize,
+            ax: f64,
+            ay: f64,
+            dx: f64,
+            dy: f64,
             angle: f64,
         ) -> Result<usize>;
         fn gear_prism(
@@ -116,6 +143,18 @@ mod ffi {
             dz: f64,
         ) -> Result<usize>;
         fn rotate_z(self: Pin<&mut OcctCtx>, h: usize, angle: f64) -> Result<usize>;
+        #[allow(clippy::too_many_arguments)]
+        fn locate(
+            self: Pin<&mut OcctCtx>,
+            h: usize,
+            ax: f64,
+            ay: f64,
+            az: f64,
+            angle: f64,
+            dx: f64,
+            dy: f64,
+            dz: f64,
+        ) -> Result<usize>;
         fn rotate(
             self: Pin<&mut OcctCtx>,
             h: usize,
@@ -127,6 +166,8 @@ mod ffi {
         fn fillet(self: Pin<&mut OcctCtx>, h: usize, radius: f64) -> Result<usize>;
         fn chamfer(self: Pin<&mut OcctCtx>, h: usize, distance: f64) -> Result<usize>;
         fn profile(self: Pin<&mut OcctCtx>, pts: &[f64]) -> Result<usize>;
+        fn profile_outline(self: Pin<&mut OcctCtx>, pts: &[f64]) -> Result<usize>;
+        fn face_surface_types(self: Pin<&mut OcctCtx>, h: usize, out: &mut Vec<u8>) -> Result<()>;
         fn offset_profile(self: Pin<&mut OcctCtx>, h: usize, distance: f64) -> Result<usize>;
         fn fillet_profile(
             self: Pin<&mut OcctCtx>,
@@ -244,11 +285,66 @@ mod ffi {
             angle: f64,
             path_pts: &[f64],
         ) -> Result<usize>;
+        fn sweep_point_path(
+            self: Pin<&mut OcctCtx>,
+            h: usize,
+            path_pts: &[f64],
+            closed: bool,
+            up_dirs: &[f64],
+        ) -> Result<usize>;
+        // The spine sweep_point_path fits (W6 cross-check): [x, y, z, dx, dy, dz] per param.
+        fn sample_point_path_spine(
+            self: &OcctCtx,
+            path_pts: &[f64],
+            closed: bool,
+            params: &[f64],
+        ) -> Result<Vec<f64>>;
         fn loft(self: Pin<&mut OcctCtx>, sections: &[usize]) -> Result<usize>;
+        // FEM region queries: 0 = OUT, 1 = ON, 2 = IN per point; and the faces of `h`
+        // inside `region` as flat [index, cx, cy, cz, area] records.
+        fn classify_points(
+            self: Pin<&mut OcctCtx>,
+            region: usize,
+            pts: &[f64],
+            tol: f64,
+        ) -> Result<Vec<u8>>;
+        fn faces_in_region(
+            self: Pin<&mut OcctCtx>,
+            h: usize,
+            region: usize,
+            out: &mut Vec<f64>,
+        ) -> Result<()>;
+        fn region_overlap(
+            self: Pin<&mut OcctCtx>,
+            h: usize,
+            region: usize,
+            out: &mut Vec<f64>,
+        ) -> Result<()>;
+        // FEM peak guidance: [smallest curved-face radius (0 = flat), sharp re-entrant edge
+        // (0 / 1)] within `reach` of the point.
+        fn surface_curvature_near(
+            self: Pin<&mut OcctCtx>,
+            h: usize,
+            x: f64,
+            y: f64,
+            z: f64,
+            reach: f64,
+            out: &mut Vec<f64>,
+        ) -> Result<()>;
+        // Arena mark / truncate (P3): a mark is (arena_len, arena_epoch).
+        fn arena_len(self: &OcctCtx) -> usize;
+        fn arena_epoch(self: &OcctCtx) -> u64;
+        fn arena_truncate(self: Pin<&mut OcctCtx>, len: usize, epoch: u64) -> Result<()>;
+        // Geometry memo (P2): kept shapes live OUTSIDE the truncatable arena.
+        fn memo_keep(self: Pin<&mut OcctCtx>, h: usize) -> Result<usize>;
+        fn memo_instance(self: Pin<&mut OcctCtx>, slot: usize) -> Result<usize>;
         fn compound(self: Pin<&mut OcctCtx>, parts: &[usize]) -> Result<usize>;
         fn distance(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
+        fn separation(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
         fn common_volume(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
         fn volume(self: Pin<&mut OcctCtx>, h: usize) -> Result<f64>;
+        fn surface_area(self: Pin<&mut OcctCtx>, h: usize) -> Result<f64>;
+        fn connected_pieces(self: Pin<&mut OcctCtx>, h: usize) -> Result<usize>;
         fn bounding_extent(
             self: Pin<&mut OcctCtx>,
             h: usize,
@@ -324,14 +420,35 @@ mod ffi {
 /// A real OpenCascade geometry backend.
 pub struct OcctBackend {
     ctx: cxx::UniquePtr<ffi::OcctCtx>,
+    /// FEM configuration + the once-per-backend gmsh / ccx lookup (W4b).
+    fem: fem::FemState,
+    /// The P2 geometry memo (`datum_core::geom::memo`): ON unless `DATUM_GEOM_MEMO=off`
+    /// when the backend is created; the kept shapes themselves live in the shim, outside
+    /// the truncatable arena.
+    memo: GeomMemo,
 }
 
 impl OcctBackend {
-    /// Create a fresh backend with an empty shape arena.
+    /// Create a fresh backend with an empty shape arena. The geometry memo is on unless
+    /// `DATUM_GEOM_MEMO` is `off` / `0` / `false` / `no` ([`GeomMemo::from_env`]).
     pub fn new() -> Self {
         OcctBackend {
             ctx: ffi::new_ctx(),
+            fem: fem::FemState::default(),
+            memo: GeomMemo::from_env(),
         }
+    }
+
+    /// Switch the P2 geometry memo on or off for later lowerings (overrides the
+    /// `DATUM_GEOM_MEMO` environment default). Results are identical either way; only
+    /// the kernel work differs.
+    pub fn set_geom_memo(&mut self, enabled: bool) {
+        self.memo.set_enabled(enabled);
+    }
+
+    /// The geometry memo's counters so far (hits, kept shapes, fallbacks).
+    pub fn geom_memo_stats(&self) -> MemoStats {
+        self.memo.stats()
     }
 }
 
@@ -397,6 +514,53 @@ impl OcctBackend {
     pub fn edges_in_region(&mut self, h: Handle, region: Handle) -> GeometryResult<usize> {
         self.ctx.pin_mut().edges_in_region(h.0, region.0).map_err(err)
     }
+
+    /// The surface type of every face of `h`, in its canonical face map order (the
+    /// [`datum_core::geom::RegionFace::index`] of [`GeometryBackend::faces_in_region`]) — a
+    /// measurement for tests and diagnostics (an EXACT fillet is one toroidal / cylindrical
+    /// face, a polygon-approximated one many conical / planar facets).
+    pub fn face_surface_types(&mut self, h: Handle) -> GeometryResult<Vec<SurfaceType>> {
+        let mut raw = Vec::new();
+        self.ctx
+            .pin_mut()
+            .face_surface_types(h.0, &mut raw)
+            .map_err(err)?;
+        Ok(raw.into_iter().map(SurfaceType::from_geomabs).collect())
+    }
+}
+
+/// The kind of a face's underlying surface (OCCT `GeomAbs_SurfaceType`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SurfaceType {
+    Plane,
+    Cylinder,
+    Cone,
+    Sphere,
+    Torus,
+    Bezier,
+    BSpline,
+    Revolution,
+    Extrusion,
+    Offset,
+    Other,
+}
+
+impl SurfaceType {
+    fn from_geomabs(v: u8) -> SurfaceType {
+        match v {
+            0 => SurfaceType::Plane,
+            1 => SurfaceType::Cylinder,
+            2 => SurfaceType::Cone,
+            3 => SurfaceType::Sphere,
+            4 => SurfaceType::Torus,
+            5 => SurfaceType::Bezier,
+            6 => SurfaceType::BSpline,
+            7 => SurfaceType::Revolution,
+            8 => SurfaceType::Extrusion,
+            9 => SurfaceType::Offset,
+            _ => SurfaceType::Other,
+        }
+    }
 }
 
 /// A `Path` must be valid UTF-8 to cross the cxx boundary as `&str`.
@@ -437,6 +601,29 @@ impl GeometryBackend for OcctBackend {
         self.ctx
             .pin_mut()
             .revolve(width, height, angle)
+            .map(Handle)
+            .map_err(err)
+    }
+
+    fn sphere(&mut self, diameter: f64) -> GeometryResult<Handle> {
+        self.ctx.pin_mut().sphere(diameter).map(Handle).map_err(err)
+    }
+
+    fn revolve_profile(
+        &mut self,
+        profile: Handle,
+        axis: ProfileAxis,
+        angle: f64,
+    ) -> GeometryResult<Handle> {
+        // The geometry-free rules first (the same text the stub reports); the shim
+        // re-guards them and adds the geometric axis-crossing check.
+        validate_revolve_profile(axis, angle)
+            .map_err(|d| GeometryError::new(format!("revolve_profile: {d}")))?;
+        let (ax, ay) = axis.point;
+        let (dx, dy) = axis.dir;
+        self.ctx
+            .pin_mut()
+            .revolve_profile(profile.0, ax, ay, dx, dy, angle)
             .map(Handle)
             .map_err(err)
     }
@@ -491,6 +678,22 @@ impl GeometryBackend for OcctBackend {
         self.ctx.pin_mut().rotate_z(h.0, angle).map(Handle).map_err(err)
     }
 
+    fn locate(
+        &mut self,
+        h: Handle,
+        axis: [f64; 3],
+        angle: f64,
+        trans: [f64; 3],
+    ) -> GeometryResult<Handle> {
+        self.ctx
+            .pin_mut()
+            .locate(
+                h.0, axis[0], axis[1], axis[2], angle, trans[0], trans[1], trans[2],
+            )
+            .map(Handle)
+            .map_err(err)
+    }
+
     fn rotate(
         &mut self,
         h: Handle,
@@ -524,6 +727,23 @@ impl GeometryBackend for OcctBackend {
             flat.push(*y);
         }
         self.ctx.pin_mut().profile(&flat).map(Handle).map_err(err)
+    }
+
+    fn profile_outline(
+        &mut self,
+        outline: &[datum_core::geom::OutlinePoint],
+    ) -> GeometryResult<Handle> {
+        // Interleaved [x, y, arc, tx, ty] per vertex (arc = 1: the edge to the next vertex
+        // is the exact circular arc through (tx, ty)); the shim builds true circle edges.
+        let mut flat = Vec::with_capacity(outline.len() * 5);
+        for v in outline {
+            let (arc, t) = match v.arc_through {
+                Some(t) => (1.0, t),
+                None => (0.0, (0.0, 0.0)),
+            };
+            flat.extend_from_slice(&[v.at.0, v.at.1, arc, t.0, t.1]);
+        }
+        self.ctx.pin_mut().profile_outline(&flat).map(Handle).map_err(err)
     }
 
     fn offset_profile(&mut self, face: Handle, distance: f64) -> GeometryResult<Handle> {
@@ -606,7 +826,9 @@ impl GeometryBackend for OcctBackend {
             return Err(GeometryError::new("project_hlr: malformed segment buffer"));
         }
         let segs: Vec<Segment2D> = flat
-            .chunks_exact(5)
+            .as_chunks::<5>()
+            .0
+            .iter()
             .map(|c| Segment2D {
                 a: (c[0], c[1]),
                 b: (c[2], c[3]),
@@ -767,7 +989,7 @@ impl GeometryBackend for OcctBackend {
         // in increasing index order, so a face index change starts the next group.
         let mut faces: Vec<Vec<[[f64; 3]; 2]>> = Vec::new();
         let mut current: Option<f64> = None;
-        for c in flat.chunks_exact(7) {
+        for c in flat.as_chunks::<7>().0 {
             if current != Some(c[0]) {
                 faces.push(Vec::new());
                 current = Some(c[0]);
@@ -812,6 +1034,147 @@ impl GeometryBackend for OcctBackend {
             .map_err(err)
     }
 
+    fn sweep_point_path(
+        &mut self,
+        profile: Handle,
+        path: &PointPathSpec,
+    ) -> GeometryResult<Handle> {
+        validate_point_path(path)
+            .map_err(|d| GeometryError::new(format!("sweep_point_path: {d}")))?;
+        let mut flat = Vec::with_capacity(path.points.len() * 3);
+        for (x, y, z) in &path.points {
+            flat.extend_from_slice(&[*x, *y, *z]);
+        }
+        // One direction (fixed) or one per point — the shim tells them apart by length.
+        let ups: Vec<f64> = match &path.up {
+            PathUp::Fixed((x, y, z)) => vec![*x, *y, *z],
+            PathUp::PerPoint(v) => v.iter().flat_map(|(x, y, z)| [*x, *y, *z]).collect(),
+        };
+        self.ctx
+            .pin_mut()
+            .sweep_point_path(profile.0, &flat, path.closed, &ups)
+            .map(Handle)
+            .map_err(err)
+    }
+
+    fn sample_point_path_spine(
+        &mut self,
+        path: &PointPathSpec,
+        params: &[f64],
+    ) -> GeometryResult<Vec<SpineSample>> {
+        validate_point_path(path)
+            .map_err(|d| GeometryError::new(format!("sample_point_path_spine: {d}")))?;
+        let flat: Vec<f64> = path
+            .points
+            .iter()
+            .flat_map(|&(x, y, z)| [x, y, z])
+            .collect();
+        let raw = self
+            .ctx
+            .sample_point_path_spine(&flat, path.closed, params)
+            .map_err(err)?;
+        Ok(raw
+            .as_chunks::<6>()
+            .0
+            .iter()
+            .map(|c| SpineSample {
+                point: [c[0], c[1], c[2]],
+                derivative: [c[3], c[4], c[5]],
+            })
+            .collect())
+    }
+
+    fn classify_points(
+        &mut self,
+        region: Handle,
+        points: &[[f64; 3]],
+        tolerance: f64,
+    ) -> GeometryResult<Vec<PointClass>> {
+        let flat: Vec<f64> = points.iter().flatten().copied().collect();
+        let codes = self
+            .ctx
+            .pin_mut()
+            .classify_points(region.0, &flat, tolerance)
+            .map_err(err)?;
+        if codes.len() != points.len() {
+            return Err(GeometryError::new(format!(
+                "classify_points: {} classifications for {} points",
+                codes.len(),
+                points.len()
+            )));
+        }
+        codes
+            .into_iter()
+            .map(|c| match c {
+                0 => Ok(PointClass::Outside),
+                1 => Ok(PointClass::OnBoundary),
+                2 => Ok(PointClass::Inside),
+                other => Err(GeometryError::new(format!(
+                    "classify_points: unknown classification code {other}"
+                ))),
+            })
+            .collect()
+    }
+
+    fn faces_in_region(&mut self, h: Handle, region: Handle) -> GeometryResult<Vec<RegionFace>> {
+        let mut flat: Vec<f64> = Vec::new();
+        self.ctx
+            .pin_mut()
+            .faces_in_region(h.0, region.0, &mut flat)
+            .map_err(err)?;
+        if !flat.len().is_multiple_of(5) {
+            return Err(GeometryError::new("faces_in_region: malformed face buffer"));
+        }
+        Ok(flat
+            .as_chunks::<5>()
+            .0
+            .iter()
+            .map(|c| RegionFace {
+                index: c[0] as usize,
+                centroid: [c[1], c[2], c[3]],
+                area: c[4],
+            })
+            .collect())
+    }
+
+    fn structural(&mut self, case: &FemCase) -> GeometryResult<FemOutcome> {
+        fem::structural(self, case)
+    }
+
+    fn arena_mark(&self) -> ArenaMark {
+        ArenaMark {
+            len: self.ctx.arena_len(),
+            epoch: self.ctx.arena_epoch(),
+        }
+    }
+
+    fn arena_truncate(&mut self, mark: ArenaMark) -> GeometryResult<()> {
+        self.ctx
+            .pin_mut()
+            .arena_truncate(mark.len, mark.epoch)
+            .map_err(err)
+    }
+
+    fn arena_len(&self) -> Option<usize> {
+        Some(self.ctx.arena_len())
+    }
+
+    fn geom_memo(&mut self) -> Option<&mut GeomMemo> {
+        Some(&mut self.memo)
+    }
+
+    fn memo_keep(&mut self, h: Handle) -> GeometryResult<MemoSlot> {
+        self.ctx.pin_mut().memo_keep(h.0).map(MemoSlot).map_err(err)
+    }
+
+    fn memo_instance(&mut self, slot: MemoSlot) -> GeometryResult<Handle> {
+        self.ctx
+            .pin_mut()
+            .memo_instance(slot.0)
+            .map(Handle)
+            .map_err(err)
+    }
+
     fn loft(&mut self, sections: &[Handle]) -> GeometryResult<Handle> {
         // The sections are already PLACED at their heights by datum-core; the shim
         // only blends them. Pass the section handles through.
@@ -828,12 +1191,24 @@ impl GeometryBackend for OcctBackend {
         self.ctx.pin_mut().distance(a.0, b.0).map_err(err)
     }
 
+    fn separation(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+        self.ctx.pin_mut().separation(a.0, b.0).map_err(err)
+    }
+
     fn common_volume(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
         self.ctx.pin_mut().common_volume(a.0, b.0).map_err(err)
     }
 
     fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
         self.ctx.pin_mut().volume(h.0).map_err(err)
+    }
+
+    fn surface_area(&mut self, h: Handle) -> GeometryResult<f64> {
+        self.ctx.pin_mut().surface_area(h.0).map_err(err)
+    }
+
+    fn connected_pieces(&mut self, h: Handle) -> GeometryResult<usize> {
+        self.ctx.pin_mut().connected_pieces(h.0).map_err(err)
     }
 
     fn bounding_extent(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<f64> {
@@ -985,12 +1360,9 @@ impl GeometryBackend for OcctBackend {
             )));
         }
         let vertex_count = positions.len() / 3;
-        let mesh_positions: Vec<[f64; 3]> = positions
-            .chunks_exact(3)
-            .map(|c| [c[0], c[1], c[2]])
-            .collect();
+        let mesh_positions: Vec<[f64; 3]> = positions.as_chunks::<3>().0.to_vec();
         let mut tris: Vec<[u32; 3]> = Vec::with_capacity(indices.len() / 3);
-        for c in indices.chunks_exact(3) {
+        for c in indices.as_chunks::<3>().0 {
             // Every index must address a real vertex — an out-of-range index is a bug
             // (a malformed mesh), surfaced as a clean Err rather than an out-of-bounds
             // read in the consumer.
@@ -1001,7 +1373,7 @@ impl GeometryBackend for OcctBackend {
                     )));
                 }
             }
-            tris.push([c[0], c[1], c[2]]);
+            tris.push(*c);
         }
         Ok(TriMesh {
             positions: mesh_positions,
@@ -1160,6 +1532,45 @@ mod tests {
             "cylinder volume should be ~{expected}, got {vol}"
         );
         assert!(vol > 0.0, "volume must be positive");
+    }
+
+    #[test]
+    fn locate_moves_like_rotate_then_translate_without_copying() {
+        // `locate` (a location on the shared shape) is the same rigid motion as `rotate`
+        // + `translate` (copies): same box, same distance to a third body.
+        let mut b = OcctBackend::new();
+        let blank = b.box3(10.0, 20.0, 30.0).expect("box");
+        let other = b.box3(5.0, 5.0, 5.0).expect("box");
+        let other = b.translate(other, 60.0, 0.0, 0.0).expect("translate");
+        let (axis, angle, t) = ([0.3, -0.5, 0.8], 0.7, [3.0, -4.0, 5.0]);
+        let copied = b
+            .rotate(blank, axis[0], axis[1], axis[2], angle)
+            .expect("rotate");
+        let copied = b.translate(copied, t[0], t[1], t[2]).expect("translate");
+        let located = b.locate(blank, axis, angle, t).expect("locate");
+        let (bc, bl) = (
+            b.measure_bbox(copied).unwrap(),
+            b.measure_bbox(located).unwrap(),
+        );
+        for k in 0..3 {
+            assert!((bc.min[k] - bl.min[k]).abs() < 1e-6 && (bc.max[k] - bl.max[k]).abs() < 1e-6);
+        }
+        let (dc, dl) = (
+            b.distance(copied, other).unwrap(),
+            b.distance(located, other).unwrap(),
+        );
+        assert!((dc - dl).abs() < 1e-9, "{dc} vs {dl}");
+        assert!((b.volume(located).unwrap() - 6000.0).abs() < 1e-6);
+        // A pure translation (angle 0) and bad arguments.
+        let shifted = b
+            .locate(blank, [0.0; 3], 0.0, [1.0, 2.0, 3.0])
+            .expect("translation");
+        let bs = b.measure_bbox(shifted).unwrap();
+        assert!((bs.min[0] - 1.0).abs() < 1e-6 && (bs.max[2] - 33.0).abs() < 1e-6);
+        assert!(b.locate(blank, [0.0; 3], 1.0, [0.0; 3]).is_err());
+        assert!(b
+            .locate(blank, [1.0, 0.0, 0.0], f64::NAN, [0.0; 3])
+            .is_err());
     }
 
     #[test]
@@ -1522,6 +1933,108 @@ mod tests {
         for t in threads {
             t.join().expect("a STEP thread panicked");
         }
+    }
+
+    // ---- kernel signal dispositions: tests that need a FRESH process ------------------
+    //
+    // What the kernel does to the process's signal handling can only be observed in a
+    // process of its own, so each regression below runs an `#[ignore]`d CHILD test in a
+    // fresh copy of this binary (`current_exe() --ignored --exact <child>`) and asserts
+    // how that child ended.
+
+    /// Run the ignored test `child` alone in a fresh process; return how it ended. A
+    /// child still running after two minutes is killed and reported as hung.
+    fn run_child_test(child: &str) -> std::process::Output {
+        use std::process::{Command, Stdio};
+        let exe = std::env::current_exe().expect("the test binary's path");
+        let mut proc = Command::new(exe)
+            .args([
+                "--ignored",
+                "--exact",
+                child,
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn the child test process");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        while proc.try_wait().expect("poll the child").is_none() {
+            if std::time::Instant::now() > deadline {
+                let _ = proc.kill();
+                let out = proc.wait_with_output().expect("reap the killed child");
+                panic!(
+                    "{child} HUNG (killed after 120 s):\n{}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        proc.wait_with_output().expect("collect the child's output")
+    }
+
+    #[test]
+    #[ignore = "child process of a_fault_outside_the_kernel_ends_the_process_with_that_signal"]
+    fn fault_outside_the_kernel_child() {
+        let mut b = OcctBackend::new();
+        b.box3(1.0, 2.0, 3.0).expect("box");
+        // A real memory fault in code no OCCT handler frame covers (address 0x10 is never
+        // mapped).
+        let v = unsafe { std::ptr::read_volatile(std::ptr::without_provenance::<u8>(0x10)) };
+        println!("unreachable: read {v}");
+    }
+
+    #[test]
+    fn a_fault_outside_the_kernel_ends_the_process_with_that_signal() {
+        // Regression for the SIGSEGV cascade / hung test binary: OCCT's signal handler
+        // used to catch EVERY fault and, finding no OCCT handler frame on the faulting
+        // thread, print "*** Abort ***" and call exit(1) from inside the handler while
+        // other threads were still in the kernel (exit then destroyed the kernel's
+        // statics under them). A fault outside OCCT's guarded regions must now end the
+        // process at once, with the signal itself.
+        use std::os::unix::process::ExitStatusExt;
+        let out = run_child_test("tests::fault_outside_the_kernel_child");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            out.status.signal(),
+            Some(libc::SIGSEGV),
+            "the faulting child must die of SIGSEGV, not {:?}:\n{stderr}",
+            out.status
+        );
+        assert!(
+            !stderr.contains("*** Abort ***"),
+            "OCCT's handler must not turn the fault into exit():\n{stderr}"
+        );
+    }
+
+    #[test]
+    #[ignore = "child process of creating_a_backend_leaves_ctrl_c_working"]
+    fn ctrl_c_after_a_backend_child() {
+        // Start from an interactive process's SIGINT disposition (the default action) — a
+        // test run launched as a background job inherits SIGINT as IGNORED.
+        unsafe { libc::signal(libc::SIGINT, libc::SIG_DFL) };
+        let mut b = OcctBackend::new();
+        b.box3(1.0, 2.0, 3.0).expect("box");
+        // Interrupt this process the way Ctrl-C does. Reaching the end means the kernel
+        // swallowed it.
+        unsafe { libc::raise(libc::SIGINT) };
+        std::thread::sleep(std::time::Duration::from_secs(5));
+    }
+
+    #[test]
+    fn creating_a_backend_leaves_ctrl_c_working() {
+        // `OSD::SetSignal` installs a SIGINT handler that only arms a flag, so once the
+        // first backend existed, Ctrl-C no longer stopped `datum` (or a test run). The
+        // backend must leave SIGINT's disposition alone.
+        use std::os::unix::process::ExitStatusExt;
+        let out = run_child_test("tests::ctrl_c_after_a_backend_child");
+        assert_eq!(
+            out.status.signal(),
+            Some(libc::SIGINT),
+            "SIGINT must still terminate the process, got {:?}",
+            out.status
+        );
     }
 
     #[test]

@@ -255,6 +255,8 @@ pub(crate) fn construction_frame(
             | ShapeKind::Cone { .. }
             | ShapeKind::Box { .. }
             | ShapeKind::Revolve { .. }
+            | ShapeKind::Sphere { .. }
+            | ShapeKind::RevolveProfile { .. }
             | ShapeKind::Extrude { .. }
             | ShapeKind::Sweep { .. }
             | ShapeKind::Loft { .. }
@@ -283,7 +285,13 @@ pub(crate) fn construction_frame(
 /// A located interface's LOCATOR solid (`provide(face, sig, locator)`) counts as
 /// consumed: a frame marker built after the deliverable must never become the root.
 /// So does a panel mount's custom nut solid (`panel_mount(hole, part, nut)`).
+///
+/// A design SCOPED to one deliverable ([`Design::scoped_to`]) has that deliverable as
+/// its root.
 pub(crate) fn assembly_root(design: &Design) -> Option<ShapeId> {
+    if let Some(root) = design.scope_root.filter(|r| r.0 < design.shapes.len()) {
+        return Some(root);
+    }
     if design.shapes.is_empty() {
         return None;
     }
@@ -309,6 +317,15 @@ pub(crate) fn assembly_root(design: &Design) -> Option<ShapeId> {
             ..
         }) = conn.panel_nut
         {
+            if let Some(slot) = consumed.get_mut(id.0) {
+                *slot = true;
+            }
+        }
+    }
+    // A retained joint's two builder features are templates the author places with
+    // `move`/`rotate` (an unused one must never become the root).
+    for j in &design.joints {
+        for id in [j.mover, j.receiver] {
             if let Some(slot) = consumed.get_mut(id.0) {
                 *slot = true;
             }

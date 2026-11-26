@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w4b__e0805_fem_obligation_not_a_plain_comparison.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2454 bytes, sha256 afe55ce2fff2251be3769ae60c1ebbf7b2e90902e37f510d00b240b0b0d80107
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0805] Error: a FEM obligation must compare ONE `safety_factor(part, case)` or `max_deflection(part, case)` call against a constant, with the part and the load case bound to names (`let bend = load_case(body, …);` then `obligation(safety_factor(body, bend) >= 2.0, fdm);`)
+   ╭─[ crates/datum-cli/tests/golden/negative/w4b__e0805_fem_obligation_not_a_plain_comparison.datum:7:16 ]
+   │
+ 7 │     obligation(2.0 * safety_factor(body, bend) >= 4.0, fdm);
+   │                ───────────────────┬──────────────────  
+   │                                   ╰──────────────────── a FEM obligation must compare ONE `safety_factor(part, case)` or `max_deflection(part, case)` call against a constant, with the part and the load case bound to names (`let bend = load_case(body, …);` then `obligation(safety_factor(body, bend) >= 2.0, fdm);`)
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w4b__e0805_fem_obligation_not_a_plain_comparison.datum` rejected with 1 error
+----- end -----

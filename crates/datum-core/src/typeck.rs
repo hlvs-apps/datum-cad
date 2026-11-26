@@ -33,8 +33,9 @@ use crate::ast::{
     UnOp,
 };
 use crate::diag::{Diagnostic, Label, Severity};
-use crate::process::is_process;
-use crate::span::Span;
+use crate::material::{is_material, material_idents, property_dimension, MATERIAL_PROPERTIES};
+use crate::process::{is_process, BuiltinProcess, SettingKind};
+use crate::span::{Span, Spanned};
 use crate::types::Type;
 use crate::units::{dimension_of_suffix, Dimension};
 
@@ -106,6 +107,10 @@ struct Builtin {
     /// If `Some(n)`, the last declared parameter type repeats to accept `>= n`
     /// arguments total (variadic, e.g. `union`).
     variadic_min: Option<usize>,
+    /// If `Some(n)`, only the first `n` parameters are required and the rest are
+    /// OPTIONAL trailing ones (`revolve(profile, angle[, axis_offset])`): any count in
+    /// `n..=params.len()` is accepted. `None` = every parameter is required.
+    required: Option<usize>,
 }
 
 // ---------------------------------------------------------------------------
@@ -121,6 +126,11 @@ const MAX_EXPR_DEPTH: usize = crate::eval::MAX_EXPR_DEPTH;
 
 struct Checker {
     structs: BTreeMap<String, StructDef>,
+    /// Every struct NAME the program declares, registered before any field or
+    /// signature is resolved, so a type annotation may name a struct declared LATER in
+    /// the flat program — items are order-free, and the module loader places an
+    /// imported module's `pub struct` after the entry's items (W7 B5: `lib::Seat`).
+    struct_names: std::collections::BTreeSet<String>,
     fns: BTreeMap<String, FnSig>,
     /// Aliases of imported modules (`import "a/drivetrain"` -> `drivetrain`).
     /// A `module::name` path into a known alias is typed opaquely; an unknown
@@ -145,6 +155,7 @@ impl Checker {
     fn new() -> Self {
         Checker {
             structs: BTreeMap::new(),
+            struct_names: std::collections::BTreeSet::new(),
             fns: BTreeMap::new(),
             imports: BTreeSet::new(),
             module_solids: BTreeSet::new(),
@@ -180,6 +191,14 @@ impl Checker {
 
     fn collect_decls(&mut self, program: &Program) {
         for item in program {
+            if let Item::Struct(st) = item {
+                let n = &st.name.node;
+                if Type::from_builtin_name(n).is_none() && !crate::process::is_process(n) {
+                    self.struct_names.insert(n.clone());
+                }
+            }
+        }
+        for item in program {
             match item {
                 Item::Struct(s) => self.collect_struct(s),
                 Item::Fn(f) => self.collect_fn(f),
@@ -203,6 +222,38 @@ impl Checker {
     }
 
     fn collect_struct(&mut self, s: &StructDecl) {
+        // A struct may not take the name of a BUILT-IN type (`Length`, `Time`,
+        // `Area`, `Solid`, …): annotations resolve built-ins first, so the struct
+        // would be silently unreachable (`struct Time { … }` compiled while every
+        // `: Time` meant the dimension; `struct Area { … }` gave a baffling
+        // "expected `Area`, found `Area`"). Reject the declaration, naming the clash.
+        if Type::from_builtin_name(&s.name.node).is_some() {
+            self.error_code(
+                format!(
+                    "struct `{}` has the name of a built-in type; rename the struct \
+                     (every `: {}` annotation means the built-in type)",
+                    s.name.node, s.name.node
+                ),
+                s.name.span,
+                "E0120",
+            );
+            return;
+        }
+        // Nor the name of a built-in PROCESS (`fdm`, `sla`, …): `sla { w: 2mm }` reads
+        // as a process SETTINGS literal, so the struct literal could never be written
+        // (W2 review: it surfaced as a baffling E0700 naming `fdm`).
+        if crate::process::is_process(&s.name.node) {
+            self.error_code(
+                format!(
+                    "struct `{}` has the name of a built-in process; rename the struct \
+                     (`{} {{ … }}` is a process settings literal)",
+                    s.name.node, s.name.node
+                ),
+                s.name.span,
+                "E0120",
+            );
+            return;
+        }
         if self.structs.contains_key(&s.name.node) {
             self.error(
                 format!("struct `{}` is already declared", s.name.node),
@@ -272,7 +323,7 @@ impl Checker {
                 if let Some(t) = Type::from_builtin_name(name) {
                     return t;
                 }
-                if self.structs.contains_key(name) {
+                if self.structs.contains_key(name) || self.struct_names.contains(name) {
                     return Type::Struct(name.to_string());
                 }
                 self.error(format!("unknown type `{}`", name), *span);
@@ -281,6 +332,12 @@ impl Checker {
             TypeExpr::List { elem, .. } => Type::List(Box::new(self.resolve_type_expr(elem))),
             TypeExpr::Tuple { elems, .. } => {
                 Type::Tuple(elems.iter().map(|e| self.resolve_type_expr(e)).collect())
+            }
+            // `lib::Seat` survives only a compile WITHOUT the module loader (the library
+            // `compile(src)`): the loader rewrites it to the struct's flat symbol. Like a
+            // `module::name` path there, it is opaque when the module is imported.
+            TypeExpr::Path { module, name, span } => {
+                self.infer_path(&module.node, module.span, &name.node, *span)
             }
         }
     }
@@ -374,8 +431,90 @@ impl Checker {
     }
 
     fn check_block(&mut self, block: &Block, scope: &mut Scope, ret: &Type, is_main: bool) {
+        if is_main {
+            self.check_process_settings_position(block);
+        }
         for stmt in &block.stmts {
             self.check_stmt(stmt, scope, ret, is_main);
+        }
+    }
+
+    /// W2: a `process` statement WITH a settings block (`process fdm { … };`) must be
+    /// the FIRST statement of `fn main` and the only `process` statement there, so
+    /// every part built and every setting read (`fdm.running_clearance`) during
+    /// evaluation sees the declared settings — never the defaults first and the
+    /// block later (`E0704`).
+    fn check_process_settings_position(&mut self, block: &Block) {
+        let with_settings = block
+            .stmts
+            .iter()
+            .position(|s| matches!(s, Stmt::Process { settings, .. } if !settings.is_empty()));
+        let Some(idx) = with_settings else {
+            return;
+        };
+        if idx != 0 {
+            self.error_code(
+                "a `process` statement with a settings block must be the first statement \
+                 of `fn main` (parts built before it would not see its settings); move it \
+                 to the top",
+                block.stmts[idx].span(),
+                "E0704",
+            );
+        }
+        for (i, stmt) in block.stmts.iter().enumerate() {
+            if i != idx && matches!(stmt, Stmt::Process { .. }) {
+                self.error_code(
+                    "`fn main` declares a `process` settings block, so it may contain no \
+                     other `process` statement (it would replace the settings)",
+                    stmt.span(),
+                    "E0704",
+                );
+            }
+        }
+    }
+
+    /// Type-check the fields of a process SETTINGS block — `process fdm { … };` or
+    /// the settings literal `fdm { … }` (W2). Each field must be a setting of that
+    /// process (`E0700`), given once (`E0703`), with the right type (`E0701`). The
+    /// value RANGE (`infill` in (0, 1], …) is checked at evaluation (`E0702`).
+    fn check_settings(&mut self, process: &str, fields: &[FieldInit], scope: &mut Scope) {
+        let builtin = BuiltinProcess::from_ident(process);
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        for fi in fields {
+            let t = self.infer_expr(&fi.value, scope);
+            if !seen.insert(fi.name.node.as_str()) {
+                self.error_code(
+                    format!("setting `{}` is given more than once", fi.name.node),
+                    fi.name.span,
+                    "E0703",
+                );
+                continue;
+            }
+            // An unknown process ident is reported by the caller.
+            let Some(p) = builtin else { continue };
+            let Some(spec) = p.setting(&fi.name.node) else {
+                self.error_code(
+                    unknown_setting_message(p, &fi.name.node),
+                    fi.name.span,
+                    "E0700",
+                );
+                continue;
+            };
+            match &t {
+                Type::Error => {}
+                Type::Scalar(d) if spec.kind.accepts(*d) => {}
+                other => self.error_code(
+                    format!(
+                        "setting `{}` of `{}` expects {}, found `{}`",
+                        fi.name.node,
+                        process,
+                        setting_type_phrase(spec.kind),
+                        other.display()
+                    ),
+                    fi.value.span(),
+                    "E0701",
+                ),
+            }
         }
     }
 
@@ -415,9 +554,14 @@ impl Checker {
                     self.check_assignable(&got, ret, value.span(), "return value");
                 }
             }
-            Stmt::Process { process, span } => {
-                // `process <ident>;` sets the build default — only meaningful in
-                // `fn main`, and the ident must name a built-in process.
+            Stmt::Process {
+                process,
+                settings,
+                span,
+            } => {
+                // `process <ident> [{ settings }];` sets the build default — only
+                // meaningful in `fn main`, and the ident must name a built-in process.
+                self.check_settings(&process.node, settings, scope);
                 if !is_main {
                     self.error(
                         "`process` may only set the build default inside `fn main`",
@@ -495,39 +639,7 @@ impl Checker {
             Stmt::For {
                 var, iter, body, ..
             } => {
-                let elem = match iter {
-                    ForIter::Range { start, end } => {
-                        for e in [start, end] {
-                            let t = self.infer_expr(e, scope);
-                            if !t.assignable_to(&Type::count()) && !matches!(t, Type::Error) {
-                                self.error_code(
-                                    format!(
-                                        "range bound must be an integer Count, found `{}`",
-                                        t.display()
-                                    ),
-                                    e.span(),
-                                    "E0111",
-                                );
-                            }
-                        }
-                        Type::count()
-                    }
-                    ForIter::List(list_e) => match self.infer_expr(list_e, scope) {
-                        Type::List(t) => *t,
-                        Type::Error => Type::Error,
-                        other => {
-                            self.error_code(
-                                format!(
-                                    "`for` can only iterate a list or an integer range, found `{}`",
-                                    other.display()
-                                ),
-                                list_e.span(),
-                                "E0112",
-                            );
-                            Type::Error
-                        }
-                    },
-                };
+                let elem = self.infer_for_iter(iter, scope);
                 let mark = scope.bindings.len();
                 scope.bind(var.node.clone(), elem); // loop var visible in body only
                 // is_main DEMOTED to false: no `emit`/`process` inside a loop body,
@@ -618,6 +730,51 @@ impl Checker {
     /// a built-in process ident.
     fn check_assign(&mut self, target: &Expr, value: &Expr, span: Span, scope: &mut Scope) {
         match target {
+            Expr::Field { base, field, .. } if field.node == "material" => {
+                let base_ty = self.infer_expr(base, scope);
+                if !matches!(base_ty, Type::Solid | Type::Part | Type::Error) {
+                    self.error(
+                        format!(
+                            "`.material` may only be assigned on a part, found `{}`",
+                            base_ty.display()
+                        ),
+                        base.span(),
+                    );
+                }
+                // An unbound bare name on the right is most likely a material typo
+                // (`nylon`): name the valid idents instead of a bare "unknown name".
+                if let Expr::Ident { name, span: vspan } = value {
+                    if scope.lookup(name).is_none()
+                        && !is_material(name)
+                        && !is_process(name)
+                        && !self.module_solids.contains(name)
+                        && !self.module_parts.contains(name)
+                    {
+                        self.error_code(
+                            format!(
+                                "unknown material `{}` (expected one of {})",
+                                name,
+                                material_idents()
+                            ),
+                            *vspan,
+                            "E0705",
+                        );
+                        return;
+                    }
+                }
+                let val_ty = self.infer_expr(value, scope);
+                if !matches!(val_ty, Type::Material | Type::Error) {
+                    self.error_code(
+                        format!(
+                            "`part.material` must be a material ({}), found `{}`",
+                            material_idents(),
+                            val_ty.display()
+                        ),
+                        value.span(),
+                        "E0705",
+                    );
+                }
+            }
             Expr::Field { base, field, .. } if field.node == "process" => {
                 let base_ty = self.infer_expr(base, scope);
                 if !matches!(base_ty, Type::Solid | Type::Part | Type::Error) {
@@ -630,7 +787,7 @@ impl Checker {
                     );
                 }
                 let val_ty = self.infer_expr(value, scope);
-                if !matches!(val_ty, Type::Target | Type::Error) {
+                if !matches!(val_ty, Type::Target | Type::ProcessSettings | Type::Error) {
                     self.error(
                         format!(
                             "`part.process` must be a built-in process, found `{}`",
@@ -640,12 +797,40 @@ impl Checker {
                     );
                 }
             }
+            // W7 B7: the print orientation, a direction of three unit-less numbers.
+            Expr::Field { base, field, .. } if field.node == "print_up" => {
+                let base_ty = self.infer_expr(base, scope);
+                if !matches!(base_ty, Type::Solid | Type::Part | Type::Error) {
+                    self.error(
+                        format!(
+                            "`.print_up` may only be assigned on a part, found `{}`",
+                            base_ty.display()
+                        ),
+                        base.span(),
+                    );
+                }
+                let val_ty = self.infer_expr(value, scope);
+                let dir = Type::Tuple(vec![Type::dimensionless(); 3]);
+                if !matches!(val_ty, Type::Error) && !val_ty.assignable_to(&dir) {
+                    self.error_code(
+                        format!(
+                            "`part.print_up` must be a direction `(x, y, z)` of three \
+                             unit-less numbers (e.g. `(0, 0, -1)`), found `{}`",
+                            val_ty.display()
+                        ),
+                        value.span(),
+                        "E0710",
+                    );
+                }
+            }
             _ => {
                 // Type the operands so their internal errors still surface.
                 let _ = self.infer_expr(target, scope);
                 let _ = self.infer_expr(value, scope);
                 self.error(
-                    "the only assignable field in v2 is a part's `process` (`part.process = ...;`)",
+                    "the only assignable fields are a part's `process`, `material` and \
+                     `print_up` (`part.process = ...;`, `part.material = ...;`, \
+                     `part.print_up = (0, 0, -1);`)",
                     span,
                 );
             }
@@ -711,10 +896,29 @@ impl Checker {
             Expr::Field { base, field, .. } => {
                 self.infer_field(base, &field.node, field.span, scope)
             }
-            Expr::StructLit { name, fields, span } => {
-                self.infer_struct_lit(name.node.as_str(), name.span, fields, *span, scope)
+            Expr::StructLit {
+                module: Some(module),
+                name,
+                fields,
+                span,
+            } => {
+                // Unresolved by a loader (see `TypeExpr::Path`): type the field values,
+                // then treat it like a `module::name` path.
+                for fi in fields {
+                    self.infer_expr(&fi.value, scope);
+                }
+                self.infer_path(&module.node, module.span, &name.node, *span)
             }
+            Expr::StructLit {
+                module: None,
+                name,
+                fields,
+                span,
+            } => self.infer_struct_lit(name.node.as_str(), name.span, fields, *span, scope),
             Expr::List { elems, span } => self.infer_list_lit(elems, *span, scope),
+            Expr::ListComp {
+                elem, var, iter, ..
+            } => self.infer_list_comp(elem, var, iter, scope),
             Expr::Index { base, index, span } => self.infer_index(base, index, *span, scope),
             Expr::Tuple { elems, span } => self.infer_tuple_lit(elems, *span, scope),
             Expr::Spread { span, .. } => {
@@ -813,6 +1017,72 @@ impl Checker {
         Type::List(Box::new(elem_ty))
     }
 
+    /// Infer a list comprehension `[elem for var in iter]` -> `[T]` (`T` = `elem`'s
+    /// type). The iterable follows the `for` statement's rules (an integer `Count`
+    /// range, E0111; or a list, E0112); `var` is bound for `elem` only; a `Unit`
+    /// element is E0114 (like a list literal's).
+    fn infer_list_comp(
+        &mut self,
+        elem: &Expr,
+        var: &Spanned<String>,
+        iter: &ForIter,
+        scope: &mut Scope,
+    ) -> Type {
+        let var_ty = self.infer_for_iter(iter, scope);
+        let mark = scope.bindings.len();
+        scope.bind(var.node.clone(), var_ty);
+        let mut t = self.infer_expr(elem, scope);
+        scope.bindings.truncate(mark);
+        if matches!(t, Type::Unit) {
+            self.error_code(
+                "a list element must be a value, found `()`",
+                elem.span(),
+                "E0114",
+            );
+            t = Type::Error;
+        }
+        Type::List(Box::new(t))
+    }
+
+    /// The loop-variable type of a `for` / comprehension iterable: `Count` for an
+    /// integer range (each bound must be a `Count`, E0111), the element type for a list
+    /// (anything else is E0112).
+    fn infer_for_iter(&mut self, iter: &ForIter, scope: &mut Scope) -> Type {
+        match iter {
+            ForIter::Range { start, end } => {
+                for e in [start, end] {
+                    let t = self.infer_expr(e, scope);
+                    if !t.assignable_to(&Type::count()) && !matches!(t, Type::Error) {
+                        self.error_code(
+                            format!(
+                                "range bound must be an integer Count, found `{}`",
+                                t.display()
+                            ),
+                            e.span(),
+                            "E0111",
+                        );
+                    }
+                }
+                Type::count()
+            }
+            ForIter::List(list_e) => match self.infer_expr(list_e, scope) {
+                Type::List(t) => *t,
+                Type::Error => Type::Error,
+                other => {
+                    self.error_code(
+                        format!(
+                            "`for` can only iterate a list or an integer range, found `{}`",
+                            other.display()
+                        ),
+                        list_e.span(),
+                        "E0112",
+                    );
+                    Type::Error
+                }
+            },
+        }
+    }
+
     /// Infer an index expression `base[index]`. The index must be a `Count`; the
     /// base must be a list. A tuple is heterogeneous and has no static element type
     /// for a runtime index, so indexing one is E0117 (destructure instead); any
@@ -868,6 +1138,10 @@ impl Checker {
         // target — the v2 replacement for v1's `target` decls.
         if is_process(name) {
             return Type::Target;
+        }
+        // A tabulated material ident (`petg`) — W2.
+        if is_material(name) {
+            return Type::Material;
         }
         if crate::units::is_fit_class(name) {
             return Type::FitClass;
@@ -958,17 +1232,20 @@ impl Checker {
                     Type::Error
                 }
             },
+            // `*` / `/` combine exponent vectors (`Length * Length -> Area`,
+            // `Force / Area -> Stress`); the only failure left is an exponent beyond
+            // `units::MAX_EXPONENT`.
             BinOp::Mul => match ld.combine_mul(rd) {
                 Some(d) => Type::Scalar(d),
                 None => {
-                    self.dimension_mismatch(op, lhs, rhs, ld, rd, span);
+                    self.exponent_out_of_range(op, lhs, rhs, ld, rd, span);
                     Type::Error
                 }
             },
             BinOp::Div => match ld.combine_div(rd) {
                 Some(d) => Type::Scalar(d),
                 None => {
-                    self.dimension_mismatch(op, lhs, rhs, ld, rd, span);
+                    self.exponent_out_of_range(op, lhs, rhs, ld, rd, span);
                     Type::Error
                 }
             },
@@ -999,6 +1276,35 @@ impl Checker {
             op.symbol(),
             ld.type_name(),
             rd.type_name()
+        );
+        self.error_with_label(
+            message,
+            span,
+            Label::new(
+                lhs.span().merge(rhs.span()),
+                format!("`{}` here, `{}` there", ld.type_name(), rd.type_name()),
+            ),
+        );
+    }
+
+    /// Emit the localized error for a `*` / `/` whose result dimension would have
+    /// an exponent beyond [`crate::units::MAX_EXPONENT`] (a pathological
+    /// `mm * mm * …` chain) — the only way those operators fail dimensionally.
+    fn exponent_out_of_range(
+        &mut self,
+        op: BinOp,
+        lhs: &Expr,
+        rhs: &Expr,
+        ld: Dimension,
+        rd: Dimension,
+        span: Span,
+    ) {
+        let message = format!(
+            "dimension out of range for `{}`: `{}` and `{}`: {}",
+            op.symbol(),
+            ld.type_name(),
+            rd.type_name(),
+            crate::units::exponent_range_reason()
         );
         self.error_with_label(
             message,
@@ -1048,8 +1354,86 @@ impl Checker {
         {
             return Type::FaceSet;
         }
+        // W2: a part's material (`link.material`).
+        if matches!(&base_ty, Type::Solid | Type::Part) && field_name == "material" {
+            return Type::Material;
+        }
         match &base_ty {
             Type::Error => Type::Error,
+            // A material property (`petg.youngs_modulus` is a `Stress`).
+            Type::Material => match property_dimension(field_name) {
+                Some(dim) => Type::Scalar(dim),
+                None => {
+                    self.error_code(
+                        format!(
+                            "a material has no property `{}` (expected one of {})",
+                            field_name,
+                            MATERIAL_PROPERTIES
+                                .iter()
+                                .map(|(n, _)| *n)
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                        span,
+                        "E0706",
+                    );
+                    Type::Error
+                }
+            },
+            // A process setting (`fdm.running_clearance`, `(fdm { infill: 1.0 }).infill`):
+            // the RESOLVED value. A bare process ident or settings literal names its
+            // process; any other process-typed base is checked against FDM's settings
+            // (the only process with settings) and re-checked at eval.
+            Type::Target | Type::ProcessSettings => {
+                let process = match base {
+                    Expr::Ident { name, .. } if scope.lookup(name).is_none() => {
+                        BuiltinProcess::from_ident(name)
+                    }
+                    Expr::StructLit { name, .. } => BuiltinProcess::from_ident(&name.node),
+                    _ => None,
+                }
+                .unwrap_or(BuiltinProcess::Fdm);
+                match process.setting(field_name) {
+                    Some(spec) => match spec.kind {
+                        SettingKind::NonNegativeLength | SettingKind::PositiveLength => {
+                            Type::length()
+                        }
+                        SettingKind::WholeCount { .. } => Type::count(),
+                        SettingKind::UnitInterval | SettingKind::StiffnessExponent => {
+                            Type::dimensionless()
+                        }
+                    },
+                    None => {
+                        self.error_code(
+                            unknown_setting_message(process, field_name),
+                            span,
+                            "E0700",
+                        );
+                        Type::Error
+                    }
+                }
+            }
+            // A retained joint's features and attachment dimensions (W5).
+            Type::Joint => match field_name {
+                "ball" | "socket" | "pin" | "barrel" | "peg" | "lock" | "tongue" | "seat"
+                | "slot" => Type::Solid,
+                "mover_top" | "receiver_bottom" | "receiver_width" | "receiver_length" => {
+                    Type::length()
+                }
+                _ => {
+                    self.error_code(
+                        format!(
+                            "a joint has no field `{field_name}` (a ball joint has `ball` and \
+                             `socket`, a hinge `pin` and `barrel`, a tongue `tongue`, `seat` and \
+                             `slot`; all have `mover_top`, `receiver_bottom` and \
+                             `receiver_width`)"
+                        ),
+                        span,
+                        "E0724",
+                    );
+                    Type::Error
+                }
+            },
             // A symbolic named face/axis on a solid/part (`body.inner`,
             // `body.axis`). These are construction-history names resolved
             // pre-kernel; any name is accepted here and typed as an opaque Face.
@@ -1058,9 +1442,33 @@ impl Checker {
             // part as a `Length` (all norm dimensions are mm lengths). The
             // specific name is validated against the cited tables in the evaluator.
             Type::StandardPart => Type::length(),
-            // Accessing a struct field yields a Face-like opaque reference (struct
-            // field access on values is not used by the reference programs).
-            Type::Struct(_) => Type::Face,
+            // A struct value's field (W7 B6): its DECLARED type (`seat.d` is the
+            // `Length` of `struct Seat { d: Length }`); an undeclared field is `E0121`.
+            Type::Struct(name) => match self
+                .structs
+                .get(name)
+                .and_then(|d| d.fields.get(field_name))
+            {
+                Some((ty, _)) => ty.clone(),
+                None => {
+                    let fields = self
+                        .structs
+                        .get(name)
+                        .map(|d| d.order.join(", "))
+                        .unwrap_or_default();
+                    self.error_code(
+                        format!(
+                            "struct `{}` has no field `{}` (its fields: {})",
+                            crate::eval::unmangle_name(name),
+                            field_name,
+                            if fields.is_empty() { "none" } else { fields.as_str() }
+                        ),
+                        span,
+                        "E0121",
+                    );
+                    Type::Error
+                }
+            },
             other => {
                 self.error(
                     format!("cannot access a field of `{}`", other.display()),
@@ -1079,6 +1487,12 @@ impl Checker {
         _span: Span,
         scope: &mut Scope,
     ) -> Type {
+        // W2: `fdm { infill: 1.0 }` — a process SETTINGS literal (a built-in process
+        // ident is never a struct name), the value of `part.process = …`.
+        if is_process(name) {
+            self.check_settings(name, fields, scope);
+            return Type::ProcessSettings;
+        }
         // Type each provided field value first (always, so internal errors in a
         // field expression are reported even if the struct is unknown).
         let mut provided: BTreeMap<String, (Type, Span)> = BTreeMap::new();
@@ -1204,6 +1618,32 @@ impl Checker {
             return Type::count();
         }
 
+        // `concat(xs, ys, …) -> [T]` (W4b): list concatenation. Like `len` its
+        // parameters are `[T]` for any `T`, which the fixed table cannot express, so it
+        // is checked inline (and wins over a user `fn concat`).
+        if name == "concat" {
+            return self.check_concat(args, span, scope);
+        }
+
+        // FEM load cases (W4b): `fixture` / `force` / `load_case` and the obligation
+        // metrics `safety_factor` / `max_deflection` (see `check_fem_builtin`).
+        if is_fem_builtin(&name) {
+            return self.check_fem_builtin(&name, args, span, scope);
+        }
+
+        // Rides (W6b): `tensioner(points, direction, lo, hi [, idler]) -> Tensioner`,
+        // `wheel(part, center, axis, pitch_radius) -> Wheel`.
+        if name == "tensioner" {
+            return self.check_tensioner(args, span, scope);
+        }
+        if name == "wheel" {
+            return self.check_wheel(args, span, scope);
+        }
+        // `drop_in(direction) -> RideAssembly`, `thread_from(entry [, direction])`.
+        if name == "drop_in" || name == "thread_from" {
+            return self.check_ride_assembly(&name, args, span, scope);
+        }
+
         // `shell(solid, open_faces, thickness) -> Solid` (Pillar 2 Phase 1). Its
         // second parameter is OVERLOADED — a single `FaceSet` (`b.face_top`) OR a
         // `[FaceSet]` (`[b.face_top, b.face_xmin]`), the single form being sugar for a
@@ -1233,6 +1673,11 @@ impl Checker {
             return self.check_standard_builder(&name, args, span, scope);
         }
 
+        // Retained-joint builders take a bare STYLE ident (`keyed` / `snap` / …).
+        if is_joint_builder(&name) {
+            return self.check_joint_builder(&name, args, span, scope);
+        }
+
         // User function?
         if let Some(sig) = self.fns.get(&name).cloned() {
             self.check_call_args(&name, &sig.params, args, span, scope);
@@ -1241,7 +1686,23 @@ impl Checker {
 
         // Built-in library function?
         if let Some(b) = builtin(&name) {
-            self.check_builtin_args(&name, &b, args, span, scope);
+            // Infer every argument ONCE, then let an OVERLOADED / dimension-polymorphic
+            // builtin pick its signature from the inferred types (`revolve`'s profile
+            // form, `point_path`'s fixed vs per-point `up`, `min`/`max`/`hypot`'s shared
+            // dimension) before the shared arity / per-argument checks run.
+            let inferred = self.infer_builtin_arg_types(args, scope);
+            let b = resolve_overload(&name, &inferred, b);
+            let arg_types = self.check_builtin_args(&name, &b, args, inferred, span, scope);
+            // `sqrt` is dimension-polymorphic (`sqrt(Area) -> Length`): its result
+            // halves the argument's exponents. Any other arity/argument shape keeps
+            // the table's `Dimensionless` (the argument error already fired).
+            if name == "sqrt" {
+                if let [Type::Scalar(d)] = arg_types.as_slice() {
+                    if let Some(root) = d.sqrt() {
+                        return Type::Scalar(root);
+                    }
+                }
+            }
             return b.ret;
         }
 
@@ -1495,20 +1956,15 @@ impl Checker {
     /// Check a call against a BUILTIN's fixed (optionally variadic) positional
     /// signature. Builtins take positional args only; a named argument to a
     /// builtin is an error.
-    fn check_builtin_args(
-        &mut self,
-        name: &str,
-        b: &Builtin,
-        args: &[Arg],
-        span: Span,
-        scope: &mut Scope,
-    ) {
-        let arg_types: Vec<(Type, Span)> = args
-            .iter()
+    /// Returns the inferred argument types (a spread argument as `Type::Error`).
+    /// Infer a builtin call's argument types (each argument exactly once), for
+    /// [`Self::check_builtin_args`]. A spread argument is NOT typed here — see below.
+    fn infer_builtin_arg_types(&mut self, args: &[Arg], scope: &mut Scope) -> Vec<(Type, Span)> {
+        args.iter()
             .map(|a| match &a.value {
-                // A spread is typed by the dedicated loop below, NOT here. Mapping it
-                // to `Type::Error` keeps the generic per-index loop silent
-                // (`Error.assignable_to` is always true) AND avoids the defensive
+                // A spread is typed by the dedicated loop in `check_builtin_args`, NOT
+                // here. Mapping it to `Type::Error` keeps the generic per-index loop
+                // silent (`Error.assignable_to` is always true) AND avoids the defensive
                 // `Expr::Spread` arm in `infer_expr` firing a second E0119 for a
                 // legitimate in-arg spread. WITHOUT this, the per-index loop would
                 // compute `List(Solid).assignable_to(Solid)` → false → a spurious
@@ -1516,8 +1972,18 @@ impl Checker {
                 Expr::Spread { span, .. } => (Type::Error, *span),
                 _ => (self.infer_expr(&a.value, scope), a.value.span()),
             })
-            .collect();
+            .collect()
+    }
 
+    fn check_builtin_args(
+        &mut self,
+        name: &str,
+        b: &Builtin,
+        args: &[Arg],
+        arg_types: Vec<(Type, Span)>,
+        span: Span,
+        scope: &mut Scope,
+    ) -> Vec<Type> {
         for a in args {
             if let Some(n) = &a.name {
                 self.error(
@@ -1567,14 +2033,16 @@ impl Checker {
             }
         }
 
-        let arity_ok = match b.variadic_min {
-            Some(min) => args.len() >= min,
-            None => args.len() == b.params.len(),
+        let arity_ok = match (b.variadic_min, b.required) {
+            (Some(min), _) => args.len() >= min,
+            (None, Some(req)) => (req..=b.params.len()).contains(&args.len()),
+            (None, None) => args.len() == b.params.len(),
         };
         if !arity_ok {
-            let want = match b.variadic_min {
-                Some(min) => format!("at least {}", min),
-                None => b.params.len().to_string(),
+            let want = match (b.variadic_min, b.required) {
+                (Some(min), _) => format!("at least {}", min),
+                (None, Some(req)) => format!("{} or {}", req, b.params.len()),
+                (None, None) => b.params.len().to_string(),
             };
             self.error(
                 format!(
@@ -1598,6 +2066,44 @@ impl Checker {
             } else {
                 continue;
             };
+            // `hypot`/`min`/`max` take two numbers of ANY one dimension: a
+            // non-number names that (the shared-dimension rule is the resolved
+            // signature's ordinary per-argument check).
+            if matches!(name, "hypot" | "min" | "max")
+                && !matches!(at, Type::Scalar(_) | Type::Error)
+            {
+                self.error(
+                    format!(
+                        "argument {} of `{}` expects a number (both arguments share one \
+                         dimension), found `{}`",
+                        i + 1,
+                        name,
+                        at.display()
+                    ),
+                    *aspan,
+                );
+                continue;
+            }
+            // `sqrt` accepts ANY dimension with a square root (`Area`, `mm⁴`, a
+            // scalar), not just the table's `Dimensionless`.
+            if name == "sqrt" {
+                let ok = match at {
+                    Type::Scalar(d) => d.sqrt().is_some(),
+                    other => other.assignable_to(expected),
+                };
+                if !ok {
+                    self.error(
+                        format!(
+                            "argument {} of `sqrt` expects `Dimensionless` or a dimension with \
+                             a square root (e.g. `Area`), found `{}`",
+                            i + 1,
+                            at.display()
+                        ),
+                        *aspan,
+                    );
+                }
+                continue;
+            }
             if !at.assignable_to(expected) {
                 self.error(
                     format!(
@@ -1611,6 +2117,7 @@ impl Checker {
                 );
             }
         }
+        arg_types.into_iter().map(|(t, _)| t).collect()
     }
 
     /// Handle the reserved contract forms: `require`, `ensure`, `obligation`,
@@ -1823,6 +2330,116 @@ impl Checker {
                     }
                 }
             }
+            "ride" => {
+                // `ride(track, path, links, phase [, tensioner] [, wheels] [, assembly])`
+                // (W6b): the semantic checks (a CLOSED point path, ≥ 3 distinct links, …)
+                // are eval's E0750. The optional arguments come in that order, each at
+                // most once.
+                if !(4..=7).contains(&arg_types.len()) {
+                    self.error_code(
+                        format!(
+                            "`ride` takes 4 to 7 arguments (track, path, links, phase[, \
+                             tensioner][, wheels][, assembly]), found {}",
+                            arg_types.len()
+                        ),
+                        span,
+                        "E0750",
+                    );
+                }
+                let wheels = Type::List(Box::new(Type::Wheel));
+                let mut rank = 0;
+                for (i, (t, s)) in arg_types.iter().enumerate().skip(4) {
+                    if matches!(t, Type::Error) {
+                        continue;
+                    }
+                    let r = if t.assignable_to(&Type::Tensioner) {
+                        1
+                    } else if *t == wheels {
+                        2
+                    } else if t.assignable_to(&Type::RideAssembly) {
+                        3
+                    } else {
+                        0
+                    };
+                    if r == 0 || r <= rank {
+                        self.error_code(
+                            format!(
+                                "argument {} of `ride` expects {}, found `{}`",
+                                i + 1,
+                                "the `Tensioner`, the wheels `[Wheel]` or the `RideAssembly` \
+                                 (in that order, each at most once)",
+                                t.display()
+                            ),
+                            *s,
+                            "E0750",
+                        );
+                    }
+                    rank = rank.max(r);
+                }
+                let expected: [(Type, &str); 4] = [
+                    (Type::Solid, "the track solid (the path's frame)"),
+                    (Type::Path, "the closed point path the joint centres ride"),
+                    (
+                        Type::List(Box::new(Type::Solid)),
+                        "the links `[Solid]` in chain order",
+                    ),
+                    (Type::length(), "the build phase (an arc length)"),
+                ];
+                for (i, ((t, s), (want, what))) in arg_types.iter().zip(&expected).enumerate() {
+                    let ok = match want {
+                        Type::Solid => matches!(t, Type::Solid | Type::Part | Type::Error),
+                        Type::List(_) => {
+                            matches!(
+                                t,
+                                Type::List(e) if matches!(**e, Type::Solid | Type::Part | Type::Error)
+                            ) || matches!(t, Type::Error)
+                        }
+                        other => t.assignable_to(other),
+                    };
+                    if !ok {
+                        self.error_code(
+                            format!(
+                                "argument {} of `ride` ({what}) expects `{}`, found `{}`",
+                                i + 1,
+                                want.display(),
+                                t.display()
+                            ),
+                            *s,
+                            "E0750",
+                        );
+                    }
+                }
+            }
+            "joint" => {
+                // `joint(receiver_feature, mover_feature [, lock])` — the PLACED features
+                // of one `ball_joint`/`hinge_joint`/`peg_joint` (W5c: the third is a locked
+                // joint's collar; traced and validated at eval, E0723).
+                if arg_types.len() != 2 && arg_types.len() != 3 {
+                    self.error_code(
+                        format!(
+                            "`joint` takes 2 arguments (the placed receiver feature, then the \
+                             placed mover feature) — or 3 with a locked joint's placed lock \
+                             collar — found {}",
+                            arg_types.len()
+                        ),
+                        span,
+                        "E0723",
+                    );
+                }
+                for (t, s) in arg_types.iter().take(3) {
+                    if !matches!(t, Type::Solid | Type::Part | Type::Error) {
+                        self.error_code(
+                            format!(
+                                "`joint` operands are the placed joint FEATURES (solids such as \
+                                 `move(j.socket, …)`), found `{}`",
+                                t.display()
+                            ),
+                            *s,
+                            "E0723",
+                        );
+                    }
+                }
+            }
             "bayonet" => {
                 self.expect_arity(name, 3, &arg_types, span);
                 // The two operands are provided interfaces (like `connect`/`bolt`).
@@ -1858,6 +2475,91 @@ impl Checker {
             _ => unreachable!("is_reserved_callee gate is exhaustive"),
         }
         Type::Unit
+    }
+
+    /// Type-check a retained-joint builder (W5):
+    /// `ball_joint(d, tilt, twist, style [, material [, hold]])` and
+    /// `hinge_joint(d, width, lo, hi, style [, material [, hold]])`. The `style` slot
+    /// is a BARE ident (`keyed` / `snap` / `snap_repeated`, `E0721`); every other
+    /// argument is an ordinary typed expression. Range checks are the evaluator's
+    /// (`E0720` / `E0722`). Positional only.
+    fn check_joint_builder(
+        &mut self,
+        name: &str,
+        args: &[Arg],
+        span: Span,
+        scope: &mut Scope,
+    ) -> Type {
+        let (dims, style_at): (&[Type], usize) = if name == "ball_joint" {
+            (&[Type::length(), Type::angle(), Type::angle()], 3)
+        } else if name == "peg_joint" {
+            (&[Type::length()], 1)
+        } else if name == "tongue_joint" {
+            (&[Type::length(), Type::length()], 2)
+        } else {
+            (&[Type::length(), Type::length(), Type::angle(), Type::angle()], 4)
+        };
+        let usage = if name == "ball_joint" {
+            "ball_joint(diameter, tilt, twist, style [, material [, hold [, max_insert]]])"
+        } else if name == "peg_joint" {
+            "peg_joint(diameter, snap_locked [, material [, hold [, max_insert]]])"
+        } else if name == "tongue_joint" {
+            "tongue_joint(thickness, plate, snap_locked [, material [, hold [, max_insert]]])"
+        } else {
+            "hinge_joint(diameter, width, lo, hi, style [, material [, hold [, max_insert]]])"
+        };
+        if args.iter().any(|a| a.is_named()) {
+            self.error_code(format!("`{name}` takes positional arguments only: {usage}"), span, "E0720");
+        }
+        if args.len() < style_at + 1 || args.len() > style_at + 4 {
+            self.error_code(
+                format!("`{name}` takes {} to {} arguments: {usage}", style_at + 1, style_at + 4),
+                span,
+                "E0720",
+            );
+        }
+        for (i, a) in args.iter().enumerate() {
+            if i == style_at {
+                // W5c: `snap_locked` (ball joints and pegs; the evaluator rejects it on a
+                // hinge and anything else on a peg, E0721).
+                let ok = matches!(&a.value, Expr::Ident { name: n, .. }
+                    if scope.lookup(n).is_none()
+                        && (crate::joint::JointStyle::from_ident(n).is_some() || n == "snap_locked"));
+                if !ok {
+                    self.error_code(
+                        format!(
+                            "the joint style must be one of {} (a bare word), found `{}`",
+                            crate::joint::STYLE_IDENTS.join(", "),
+                            describe_style_arg(&a.value)
+                        ),
+                        a.value.span(),
+                        "E0721",
+                    );
+                }
+                continue;
+            }
+            let t = self.infer_expr(&a.value, scope);
+            let want = if i < style_at {
+                dims[i].clone()
+            } else if i == style_at + 1 {
+                Type::Material
+            } else {
+                Type::Scalar(crate::units::Dimension::Force)
+            };
+            if !t.assignable_to(&want) {
+                self.error_code(
+                    format!(
+                        "argument {} of `{name}` must be a `{}`, found `{}` ({usage})",
+                        i + 1,
+                        want.display(),
+                        t.display()
+                    ),
+                    a.value.span(),
+                    "E0720",
+                );
+            }
+        }
+        Type::Joint
     }
 
     /// Type-check a standard-part builder call (`cap_screw` / `hex_nut` /
@@ -1934,6 +2636,391 @@ impl Checker {
 }
 
 // ---------------------------------------------------------------------------
+// W4b: list concatenation and FEM load cases
+// ---------------------------------------------------------------------------
+
+impl Checker {
+    /// `concat(xs, ys, …) -> [T]`: two or more positional LIST arguments whose element
+    /// types join (the list-literal rule, so `concat([Solid], [Part])` is `[Part]`). A
+    /// non-list argument or a wrong arity is `E0118` (the `len` band), elements that do
+    /// not join `E0114` (the list-literal band). The evaluator meters fuel per element
+    /// and caps the length (`E0497`).
+    fn check_concat(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> Type {
+        let arg_types: Vec<(Type, Span)> = args
+            .iter()
+            .map(|a| (self.infer_expr(&a.value, scope), a.value.span()))
+            .collect();
+        if args.iter().any(|a| a.is_named()) {
+            self.error_code("`concat` does not take named arguments", span, "E0118");
+        }
+        if args.len() < 2 {
+            self.error_code(
+                format!(
+                    "`concat` joins two or more lists (`concat(xs, ys)`), found {} argument{}",
+                    args.len(),
+                    if args.len() == 1 { "" } else { "s" }
+                ),
+                span,
+                "E0118",
+            );
+        }
+        let mut elem: Option<Type> = None;
+        for (i, (t, s)) in arg_types.iter().enumerate() {
+            let inner = match t {
+                Type::List(inner) => inner.as_ref().clone(),
+                Type::Error => Type::Error,
+                other => {
+                    self.error_code(
+                        format!(
+                            "argument {} of `concat` must be a list, found `{}`",
+                            i + 1,
+                            other.display()
+                        ),
+                        *s,
+                        "E0118",
+                    );
+                    Type::Error
+                }
+            };
+            elem = match elem {
+                None => Some(inner),
+                Some(prev) => match join(&prev, &inner) {
+                    Some(j) => Some(j),
+                    None => {
+                        self.error_code(
+                            format!(
+                                "`concat` joins lists of one element type: argument {} is \
+                                 `[{}]`, but the lists before it are `[{}]`",
+                                i + 1,
+                                inner.display(),
+                                prev.display()
+                            ),
+                            *s,
+                            "E0114",
+                        );
+                        Some(Type::Error)
+                    }
+                },
+            };
+        }
+        match elem {
+            Some(Type::Error) | None => Type::Error,
+            Some(t) => Type::List(Box::new(t)),
+        }
+    }
+
+    /// The FEM load-case builtins (positional arguments only; see LANGUAGE.md §9.2):
+    ///
+    /// - `fixture(region: Solid) -> Fixture`
+    /// - `force(region: Solid, (Fx, Fy, Fz): (Force, Force, Force)) -> ForceLoad`
+    /// - `load_case(part: Part, fixtures: [Fixture], forces: [ForceLoad]
+    ///   [, mesh_size: Length]) -> LoadCase`
+    /// - `joint_tension(part: Part, a: Solid, b: Solid, tension: Force
+    ///   [, mesh_size: Length]) -> LoadCase` (W7a: a chain tension through two joints)
+    /// - `safety_factor(part: Part, case: LoadCase) -> Dimensionless` and
+    ///   `max_deflection(part: Part, case: LoadCase) -> Length` — obligation metrics,
+    ///   legal only inside `obligation(...)` (the evaluator's `E0313`, like `clearance`).
+    ///
+    /// Shape errors are `E0100` like every other builtin; the semantic checks (an
+    /// assembly as the part, a missing material, no fixture / load, a mismatched part)
+    /// are the evaluator's `E08xx`.
+    fn check_fem_builtin(
+        &mut self,
+        name: &str,
+        args: &[Arg],
+        span: Span,
+        scope: &mut Scope,
+    ) -> Type {
+        let arg_types: Vec<(Type, Span)> = args
+            .iter()
+            .map(|a| (self.infer_expr(&a.value, scope), a.value.span()))
+            .collect();
+        if let Some(n) = args.iter().find_map(|a| a.name.as_ref()) {
+            self.error(format!("`{name}` does not take named arguments"), n.span);
+        }
+        let force3 = Type::Tuple(vec![Type::Scalar(Dimension::Force); 3]);
+        let list = |t: Type| Type::List(Box::new(t));
+        let (params, optional, ret): (Vec<(Type, &str)>, usize, Type) = match name {
+            "fixture" => (vec![(Type::Solid, "the region solid")], 0, Type::Fixture),
+            "force" => (
+                vec![
+                    (Type::Solid, "the region solid"),
+                    (force3, "the force vector `(Fx, Fy, Fz)`"),
+                ],
+                0,
+                Type::ForceLoad,
+            ),
+            "load_case" => (
+                vec![
+                    (Type::Part, "the part"),
+                    (list(Type::Fixture), "the fixtures `[fixture(…), …]`"),
+                    (list(Type::ForceLoad), "the forces `[force(…), …]`"),
+                    (Type::length(), "the mesh size"),
+                ],
+                1,
+                Type::LoadCase,
+            ),
+            "joint_tension" => (
+                vec![
+                    (Type::Part, "the part"),
+                    (Type::Solid, "the held joint feature"),
+                    (Type::Solid, "the pulled joint feature"),
+                    (Type::Scalar(Dimension::Force), "the chain tension"),
+                    (Type::length(), "the mesh size"),
+                ],
+                1,
+                Type::LoadCase,
+            ),
+            "safety_factor" => (
+                vec![(Type::Part, "the part"), (Type::LoadCase, "the load case")],
+                0,
+                Type::dimensionless(),
+            ),
+            // `max_deflection`
+            _ => (
+                vec![(Type::Part, "the part"), (Type::LoadCase, "the load case")],
+                0,
+                Type::length(),
+            ),
+        };
+        let max = params.len();
+        let min = max - optional;
+        if arg_types.len() < min || arg_types.len() > max {
+            let want = if optional == 0 {
+                format!("{max}")
+            } else {
+                format!("{min} or {max}")
+            };
+            self.error(
+                format!(
+                    "`{name}` takes {want} arguments, but {} were given",
+                    arg_types.len()
+                ),
+                span,
+            );
+            return ret;
+        }
+        for (i, ((t, s), (expected, what))) in arg_types.iter().zip(&params).enumerate() {
+            if !t.assignable_to(expected) {
+                self.error(
+                    format!(
+                        "argument {} of `{name}` ({what}) expects `{}`, found `{}`",
+                        i + 1,
+                        expected.display(),
+                        t.display()
+                    ),
+                    *s,
+                );
+            }
+        }
+        ret
+    }
+}
+
+impl Checker {
+    /// `tensioner(points: [Count], direction: (n, n, n), lo: Length, hi: Length
+    /// [, idler: Solid]) -> Tensioner` (W6b). Shape errors are `E0750`; the value checks
+    /// (point indices, a zero direction, `lo > hi`) are the evaluator's.
+    fn check_tensioner(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> Type {
+        let arg_types: Vec<(Type, Span)> = args
+            .iter()
+            .map(|a| (self.infer_expr(&a.value, scope), a.value.span()))
+            .collect();
+        if let Some(n) = args.iter().find_map(|a| a.name.as_ref()) {
+            self.error(
+                "`tensioner` does not take named arguments".to_string(),
+                n.span,
+            );
+        }
+        if arg_types.len() != 4 && arg_types.len() != 5 {
+            self.error_code(
+                format!(
+                    "`tensioner` takes 4 or 5 arguments (points, direction, lo, hi[, idler]), \
+                     found {}",
+                    arg_types.len()
+                ),
+                span,
+                "E0750",
+            );
+            return Type::Tensioner;
+        }
+        let unitless = |t: &Type| {
+            matches!(t, Type::Error) || matches!(t, Type::Scalar(d) if d.is_scalar_like())
+        };
+        for (i, (t, s)) in arg_types.iter().enumerate() {
+            let (ok, want) = match i {
+                0 => (
+                    matches!(t, Type::Error) || matches!(t, Type::List(e) if unitless(e)),
+                    "the moving path point indices `[Count]`",
+                ),
+                1 => (
+                    matches!(t, Type::Error)
+                        || matches!(t, Type::Tuple(xs) if xs.len() == 3 && xs.iter().all(unitless)),
+                    "the slide direction `(x, y, z)` (bare numbers)",
+                ),
+                2 | 3 => (t.assignable_to(&Type::length()), "a travel limit `Length`"),
+                _ => (
+                    matches!(t, Type::Solid | Type::Part | Type::Error),
+                    "the idler part `Solid`",
+                ),
+            };
+            if !ok {
+                self.error_code(
+                    format!(
+                        "argument {} of `tensioner` ({want}) has the wrong type: found `{}`",
+                        i + 1,
+                        t.display()
+                    ),
+                    *s,
+                    "E0750",
+                );
+            }
+        }
+        Type::Tensioner
+    }
+
+    /// `wheel(part: Solid, center: (Length, Length, Length), axis: (n, n, n),
+    /// pitch_radius: Length) -> Wheel` (W6b). Shape errors are `E0750`.
+    fn check_wheel(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> Type {
+        let arg_types: Vec<(Type, Span)> = args
+            .iter()
+            .map(|a| (self.infer_expr(&a.value, scope), a.value.span()))
+            .collect();
+        if let Some(n) = args.iter().find_map(|a| a.name.as_ref()) {
+            self.error("`wheel` does not take named arguments".to_string(), n.span);
+        }
+        if arg_types.len() != 4 {
+            self.error_code(
+                format!(
+                    "`wheel` takes 4 arguments (part, center, axis, pitch_radius), found {}",
+                    arg_types.len()
+                ),
+                span,
+                "E0750",
+            );
+            return Type::Wheel;
+        }
+        let unitless = |t: &Type| {
+            matches!(t, Type::Error) || matches!(t, Type::Scalar(d) if d.is_scalar_like())
+        };
+        let length3 = Type::Tuple(vec![Type::length(); 3]);
+        for (i, (t, s)) in arg_types.iter().enumerate() {
+            let (ok, want) = match i {
+                0 => (
+                    matches!(t, Type::Solid | Type::Part | Type::Error),
+                    "the part that turns `Solid`",
+                ),
+                1 => (
+                    t.assignable_to(&length3),
+                    "the axis point `(x, y, z)` (lengths)",
+                ),
+                2 => (
+                    matches!(t, Type::Error)
+                        || matches!(t, Type::Tuple(xs) if xs.len() == 3 && xs.iter().all(unitless)),
+                    "the axis direction `(x, y, z)` (bare numbers)",
+                ),
+                _ => (
+                    t.assignable_to(&Type::length()),
+                    "the pitch radius `Length`",
+                ),
+            };
+            if !ok {
+                self.error_code(
+                    format!(
+                        "argument {} of `wheel` ({want}) has the wrong type: found `{}`",
+                        i + 1,
+                        t.display()
+                    ),
+                    *s,
+                    "E0750",
+                );
+            }
+        }
+        Type::Wheel
+    }
+
+    /// `drop_in(direction: (n, n, n)) -> RideAssembly`, `thread_from(entry: Length [,
+    /// direction: (n, n, n)]) -> RideAssembly` (W6b). Shape errors are `E0750`.
+    fn check_ride_assembly(
+        &mut self,
+        name: &str,
+        args: &[Arg],
+        span: Span,
+        scope: &mut Scope,
+    ) -> Type {
+        let arg_types: Vec<(Type, Span)> = args
+            .iter()
+            .map(|a| (self.infer_expr(&a.value, scope), a.value.span()))
+            .collect();
+        if let Some(n) = args.iter().find_map(|a| a.name.as_ref()) {
+            self.error(format!("`{name}` does not take named arguments"), n.span);
+        }
+        let thread = name == "thread_from";
+        let arity_ok = if thread {
+            (1..=2).contains(&arg_types.len())
+        } else {
+            arg_types.len() == 1
+        };
+        if !arity_ok {
+            self.error_code(
+                if thread {
+                    format!(
+                        "`thread_from` takes 1 or 2 arguments (entry[, direction]), found {}",
+                        arg_types.len()
+                    )
+                } else {
+                    format!(
+                        "`drop_in` takes 1 argument (direction), found {}",
+                        arg_types.len()
+                    )
+                },
+                span,
+                "E0750",
+            );
+            return Type::RideAssembly;
+        }
+        let unitless = |t: &Type| {
+            matches!(t, Type::Error) || matches!(t, Type::Scalar(d) if d.is_scalar_like())
+        };
+        for (i, (t, s)) in arg_types.iter().enumerate() {
+            let (ok, want) = if thread && i == 0 {
+                (
+                    t.assignable_to(&Type::length()),
+                    "the entry station `Length` (an arc length along the path)",
+                )
+            } else {
+                (
+                    matches!(t, Type::Error)
+                        || matches!(t, Type::Tuple(xs) if xs.len() == 3 && xs.iter().all(unitless)),
+                    "the direction `(x, y, z)` (bare numbers)",
+                )
+            };
+            if !ok {
+                self.error_code(
+                    format!(
+                        "argument {} of `{name}` ({want}) has the wrong type: found `{}`",
+                        i + 1,
+                        t.display()
+                    ),
+                    *s,
+                    "E0750",
+                );
+            }
+        }
+        Type::RideAssembly
+    }
+}
+
+/// Whether `name` is one of the FEM load-case builtins handled by
+/// [`Checker::check_fem_builtin`] (and the evaluator's `eval_fem_builtin`).
+pub(crate) fn is_fem_builtin(name: &str) -> bool {
+    matches!(
+        name,
+        "fixture" | "force" | "load_case" | "joint_tension" | "safety_factor" | "max_deflection"
+    )
+}
+
+// ---------------------------------------------------------------------------
 // Lexical scope
 // ---------------------------------------------------------------------------
 
@@ -1982,6 +3069,8 @@ fn is_reserved_callee(name: &str) -> bool {
             | "glue"
             | "nest"
             | "panel_mount"
+            | "joint"
+            | "ride"
     )
 }
 
@@ -2016,9 +3105,30 @@ fn join(a: &Type, b: &Type) -> Option<Type> {
 /// then every builtin) — the call-site resolution the declaration can never win.
 fn shadows_builtin(name: &str) -> bool {
     builtin(name).is_some()
-        || matches!(name, "len" | "shell" | "fillet_profile")
+        || matches!(
+            name,
+            "len"
+                | "concat"
+                | "shell"
+                | "fillet_profile"
+                | "tensioner"
+                | "wheel"
+                | "drop_in"
+                | "thread_from"
+        )
+        || is_fem_builtin(name)
         || is_reserved_callee(name)
         || is_standard_builder(name)
+        || is_joint_builder(name)
+}
+
+/// Whether `name` is a retained-joint builder handled by
+/// [`Checker::check_joint_builder`].
+fn is_joint_builder(name: &str) -> bool {
+    matches!(
+        name,
+        "ball_joint" | "hinge_joint" | "peg_joint" | "tongue_joint"
+    )
 }
 
 /// Whether `name` is a standard-part builder handled by
@@ -2039,6 +3149,14 @@ fn is_designation_arg(expr: &Expr) -> bool {
     }
 }
 
+/// The source rendering of a joint style argument, for `E0721`.
+fn describe_style_arg(expr: &Expr) -> String {
+    match expr {
+        Expr::Ident { name, .. } => name.clone(),
+        other => describe_arg_shape(other).to_string(),
+    }
+}
+
 /// A short description of an argument's shape, for the designation-token error.
 fn describe_arg_shape(expr: &Expr) -> &'static str {
     match expr {
@@ -2050,6 +3168,7 @@ fn describe_arg_shape(expr: &Expr) -> &'static str {
         Expr::StructLit { .. } => "a struct literal",
         Expr::Path { .. } => "a path",
         Expr::List { .. } => "a list literal",
+        Expr::ListComp { .. } => "a list comprehension",
         Expr::Index { .. } => "an index expression",
         Expr::Tuple { .. } => "a tuple",
         Expr::Spread { .. } => "a spread",
@@ -2064,6 +3183,7 @@ fn builtin(name: &str) -> Option<Builtin> {
         params,
         ret,
         variadic_min: None,
+        required: None,
     };
     Some(match name {
         // Datum / axis construction.
@@ -2258,6 +3378,7 @@ fn builtin(name: &str) -> Option<Builtin> {
             params: vec![Type::Solid],
             ret: Type::Solid,
             variadic_min: Some(1),
+            required: None,
         },
         // `fuse(a, b, ...)` -> a Solid: the boolean UNION of its operands WELDED into
         // ONE solid (a single connected body), distinct from `union` which keeps its
@@ -2269,6 +3390,7 @@ fn builtin(name: &str) -> Option<Builtin> {
             params: vec![Type::Solid],
             ret: Type::Solid,
             variadic_min: Some(2),
+            required: None,
         },
         // `cut(base, tool)` -> the Solid `base` with the Solid `tool` removed
         // (general boolean DIFFERENCE). Unlike `bore_hole` (coaxial round hole),
@@ -2307,6 +3429,7 @@ fn builtin(name: &str) -> Option<Builtin> {
             params: vec![Type::Part],
             ret: Type::Part,
             variadic_min: Some(1),
+            required: None,
         },
         // --- Pillar 5 Phase 3: pocket-to-fit + insertion bevel ------------------
         // `pocket_to_fit(base, mate, fit)` -> a Solid: size a coaxial pocket in `base`
@@ -2388,20 +3511,162 @@ fn builtin(name: &str) -> Option<Builtin> {
         ),
         // --- Pure math (the shared `units::MATH_BUILTINS` table) -----------------
         // `sin/cos/tan(Angle) -> Dimensionless` so `w * sin(7deg)` is a Length;
-        // `atan2(y: Length, x: Length) -> Angle`; `sqrt(Dimensionless) ->
-        // Dimensionless` (Length² is not a datum dimension, so there is no sqrt of a
-        // Length). A pole of `tan`, `sqrt` of a negative and `atan2(0, 0)` are the
-        // evaluator's E0485.
+        // `atan2(y: Length, x: Length) -> Angle`; `sqrt` is dimension-polymorphic
+        // (`sqrt(Dimensionless) -> Dimensionless`, `sqrt(Area) -> Length`; odd
+        // exponents like a `Length` have no root) — checked inline in
+        // `check_builtin_args` / `infer_call`; this row gives its arity and its
+        // fallback type. A pole of `tan`, `sqrt` of a negative and `atan2(0, 0)`
+        // are the evaluator's E0485.
         "sin" | "cos" | "tan" => b(vec![Type::angle()], Type::dimensionless()),
+        // `asin`/`acos(ratio) -> Angle`; an argument outside [-1, 1] is E0485.
+        "asin" | "acos" => b(vec![Type::dimensionless()], Type::angle()),
         "atan2" => b(vec![Type::length(), Type::length()], Type::angle()),
         "sqrt" => b(vec![Type::dimensionless()], Type::dimensionless()),
+        // `hypot`/`min`/`max(X, X) -> X` are dimension-POLYMORPHIC: both arguments
+        // share one dimension (the `+` rule) and the result keeps it — the real
+        // signature is picked from the first argument by `resolve_overload`; this row
+        // is the arity + the fallback.
+        "hypot" | "min" | "max" => b(
+            vec![Type::dimensionless(), Type::dimensionless()],
+            Type::dimensionless(),
+        ),
+        // --- W3 modeling vocabulary ------------------------------------------------
+        // `sphere(diameter) -> Solid`, centred on the origin. A non-positive diameter
+        // is the evaluator's E0492.
+        "sphere" => b(vec![Type::length()], Type::Solid),
+        // `point_path(points, up)` / `closed_point_path(points, up)` -> a `Path`
+        // through `[(x, y, z)]` Length points, kept upright by `up`: ONE direction
+        // `(x, y, z)` (unit-less, like `rotate`'s axis) — this row — or one PER POINT
+        // `[(x, y, z)]` (picked by `resolve_overload`). Degenerate inputs are the
+        // evaluator's E0494.
+        "point_path" | "closed_point_path" => {
+            b(vec![point_list_type(), direction_type()], Type::Path)
+        }
         // Measurement / interface accessors read the parametric IR.
         "mesh" => b(vec![Type::Solid], Type::Face),
         "center_distance" => b(vec![Type::Solid, Type::Solid], Type::length()),
         "clearance" => b(vec![Type::Solid, Type::Solid], Type::length()),
         "interference" => b(vec![Type::Solid, Type::Solid], Type::count()),
+        // B14 physical properties (measured by the kernel — only inside `obligation`,
+        // like `clearance`; E0313 elsewhere): of a part, or summed over an assembly.
+        "volume" => b(vec![Type::Part], Type::Scalar(Dimension::Volume)),
+        "mass" => b(vec![Type::Part], Type::Scalar(Dimension::Mass)),
+        "weight" => b(vec![Type::Part], Type::Scalar(Dimension::Force)),
+        // Standard gravity g₀ = 9806.65 mm/s² (a constant; `mass × g₀` is a Force).
+        "standard_gravity" => b(vec![], Type::Scalar(crate::units::ACCELERATION)),
         _ => return None,
     })
+}
+
+/// `[(Length, Length, Length)]` — a point path's spine points.
+fn point_list_type() -> Type {
+    Type::List(Box::new(Type::Tuple(vec![
+        Type::length(),
+        Type::length(),
+        Type::length(),
+    ])))
+}
+
+/// `(Dimensionless, Dimensionless, Dimensionless)` — a unit-less direction (a point
+/// path's `up`), like `rotate`'s axis. Bare numbers (`(0, 0, 1)`, `Count`s) fit.
+fn direction_type() -> Type {
+    Type::Tuple(vec![
+        Type::dimensionless(),
+        Type::dimensionless(),
+        Type::dimensionless(),
+    ])
+}
+
+/// Pick the signature of an OVERLOADED or dimension-POLYMORPHIC builtin from its
+/// already-inferred argument types; every other builtin keeps its `table` row.
+///
+/// - `revolve(profile, angle[, axis_offset])` — a `Profile` first argument selects the
+///   GENERAL revolve (an optional `Length` axis offset); anything else keeps the
+///   rectangular `revolve(width, height, angle, axis)` row, so its diagnostics are
+///   unchanged.
+/// - `point_path` / `closed_point_path` — a LIST second argument is one `up` direction
+///   per point (`[(x, y, z)]`); anything else is the single fixed direction.
+/// - `hypot` / `min` / `max` — a scalar first argument fixes the dimension both
+///   arguments must share and the result keeps (joined with the second like `+`, so a
+///   `Count` and a ratio give `Count`).
+fn resolve_overload(name: &str, args: &[(Type, Span)], table: Builtin) -> Builtin {
+    let fixed = |params: Vec<Type>, ret: Type, required: Option<usize>| Builtin {
+        params,
+        ret,
+        variadic_min: None,
+        required,
+    };
+    match name {
+        "revolve" if matches!(args.first(), Some((Type::Profile, _))) => fixed(
+            vec![Type::Profile, Type::angle(), Type::length()],
+            Type::Solid,
+            Some(2),
+        ),
+        "point_path" | "closed_point_path" if matches!(args.get(1), Some((Type::List(_), _))) => {
+            fixed(
+                vec![point_list_type(), Type::List(Box::new(direction_type()))],
+                Type::Path,
+                None,
+            )
+        }
+        "hypot" | "min" | "max" => {
+            // The dimension comes from the first NUMBER argument (so a non-number in
+            // slot 1 is reported there, without cascading into the caller).
+            let scalar = |i: usize| match args.get(i) {
+                Some((Type::Scalar(d), _)) => Some(*d),
+                _ => None,
+            };
+            match scalar(0).or(scalar(1)) {
+                Some(d) => {
+                    let ret = match (scalar(0), scalar(1)) {
+                        (Some(a), Some(b)) => a.add_sub(b).unwrap_or(d),
+                        _ => d,
+                    };
+                    fixed(
+                        vec![Type::Scalar(d), Type::Scalar(d)],
+                        Type::Scalar(ret),
+                        None,
+                    )
+                }
+                None => Builtin {
+                    ret: Type::Error,
+                    ..table
+                },
+            }
+        }
+        _ => table,
+    }
+}
+
+/// The `E0700` message for a field that is not a setting of `process`.
+fn unknown_setting_message(process: BuiltinProcess, field: &str) -> String {
+    let names: Vec<&str> = process.settings().iter().map(|s| s.name).collect();
+    if names.is_empty() {
+        format!(
+            "process `{}` takes no settings (only `fdm` has settings in this version), \
+             found `{}`",
+            process.ident(),
+            field
+        )
+    } else {
+        format!(
+            "`{}` is not a setting of `{}` (expected one of {})",
+            field,
+            process.ident(),
+            names.join(", ")
+        )
+    }
+}
+
+/// How a setting's expected type reads in `E0701`.
+fn setting_type_phrase(kind: SettingKind) -> &'static str {
+    match kind {
+        SettingKind::NonNegativeLength | SettingKind::PositiveLength => "a `Length` (e.g. `0.3mm`)",
+        SettingKind::WholeCount { .. } => "a whole `Count` (e.g. `3`)",
+        SettingKind::UnitInterval | SettingKind::StiffnessExponent => {
+            "a unit-less number (e.g. `0.2`)"
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2439,6 +3704,141 @@ mod tests {
             .filter(|d| d.severity == Severity::Error)
             .filter_map(|d| d.code.clone())
             .collect()
+    }
+
+    #[test]
+    fn process_settings_and_materials_type_check() {
+        // W2: the accepted surface.
+        let ok = r#"
+            fn link(m: Material = petg) -> Part {
+                let l = box(20mm + 2 * fdm.running_clearance, 10mm, 5mm);
+                l.process = fdm { infill: 1.0, perimeters: 4, line_width: 0.5mm };
+                l.material = m;
+                let e: Stress = l.material.youngs_modulus;
+                let k: Dimensionless = petg.z_knockdown;
+                let n: Count = fdm.perimeters;
+                let rho: Density = pla.density;
+                require(e > 1GPa);
+                return l;
+            }
+            fn main() {
+                process fdm { infill: 0.2, perimeters: 3, running_clearance: 0.3mm };
+                let a = link();
+                a.process = fdm;
+                emit a;
+            }
+        "#;
+        let r = typeck(ok);
+        assert!(error_codes(&r).is_empty(), "{:?}", error_messages(&r));
+    }
+
+    #[test]
+    fn process_settings_errors_are_localized_codes() {
+        let cases = [
+            ("process fdm { infil: 0.2 };", "E0700"),
+            ("process cnc_mill { infill: 0.2 };", "E0700"),
+            ("process fdm { running_clearance: 0.3 };", "E0701"),
+            ("process fdm { perimeters: 0.3mm };", "E0701"),
+            ("process fdm { infill: 20deg };", "E0701"),
+            ("process fdm { infill: 0.2, infill: 0.3 };", "E0703"),
+        ];
+        for (stmt, code) in cases {
+            let src = format!("fn main() {{ {stmt} emit box(1mm, 1mm, 1mm); }}");
+            let r = typeck(&src);
+            assert_eq!(
+                error_codes(&r),
+                vec![code.to_string()],
+                "{stmt}: {:?}",
+                error_messages(&r)
+            );
+        }
+        // A per-part literal is checked the same way.
+        let r = typeck(
+            "fn main() { let p = box(1mm, 1mm, 1mm); p.process = fdm { walls: 3 }; emit p; }",
+        );
+        assert_eq!(error_codes(&r), vec!["E0700".to_string()]);
+        // A read of an unknown setting.
+        let r = typeck("fn main() { emit box(fdm.clearance, 1mm, 1mm); }");
+        assert_eq!(error_codes(&r), vec!["E0700".to_string()]);
+        // Range checks are eval's job (the value may be computed).
+        let r = typeck("fn main() { process fdm { infill: 2.0 }; emit box(1mm, 1mm, 1mm); }");
+        assert!(error_codes(&r).is_empty());
+    }
+
+    #[test]
+    fn a_settings_block_must_open_main_and_be_its_only_process_statement() {
+        let late = "fn main() { let p = box(1mm, 1mm, 1mm); process fdm { infill: 0.3 }; emit p; }";
+        assert_eq!(error_codes(&typeck(late)), vec!["E0704".to_string()]);
+        let twice =
+            "fn main() { process fdm { infill: 0.3 }; process sla; emit box(1mm, 1mm, 1mm); }";
+        assert_eq!(error_codes(&typeck(twice)), vec!["E0704".to_string()]);
+        // Bare process statements keep their old freedom (position, repetition).
+        let bare = "fn main() { let p = box(1mm, 1mm, 1mm); process fdm; process sla; emit p; }";
+        assert!(error_codes(&typeck(bare)).is_empty());
+    }
+
+    #[test]
+    fn material_errors_are_localized_codes() {
+        let r = typeck("fn main() { let p = box(1mm, 1mm, 1mm); p.material = nylon; emit p; }");
+        assert_eq!(error_codes(&r), vec!["E0705".to_string()]);
+        assert!(error_messages(&r)[0].contains("pla, petg"));
+        let r = typeck("fn main() { let p = box(1mm, 1mm, 1mm); p.material = fdm; emit p; }");
+        assert_eq!(error_codes(&r), vec!["E0705".to_string()]);
+        let r = typeck("fn main() { emit box(petg.E * 1mm / 1MPa, 1mm, 1mm); }");
+        assert_eq!(error_codes(&r), vec!["E0706".to_string()]);
+        // A material is not a length: the usual dimension rule applies.
+        let r = typeck("fn main() { emit box(petg.youngs_modulus, 1mm, 1mm); }");
+        assert_eq!(error_codes(&r), vec!["E0100".to_string()]);
+        // Process settings are not an obligation target (that names a bare process).
+        let r = typeck(
+            "fn main() { let p = box(1mm, 1mm, 1mm); obligation(clearance(p, p) >= 0.1mm, fdm { infill: 1.0 }); emit p; }",
+        );
+        assert!(
+            error_codes(&r).contains(&"E0100".to_string()),
+            "{:?}",
+            error_messages(&r)
+        );
+        // `.material` on a non-part.
+        let r = typeck("fn main() { let x = 1mm; x.material = petg; emit box(1mm, 1mm, 1mm); }");
+        assert_eq!(error_codes(&r), vec!["E0100".to_string()]);
+    }
+
+    #[test]
+    fn a_struct_named_like_a_process_is_e0120() {
+        // W2 review: `struct sla { … }` + `sla { w: 2mm }` gave an E0700 naming `fdm`.
+        for name in ["fdm", "sla", "cnc_mill", "turning", "casting"] {
+            let src =
+                format!("struct {name} {{ w: Length }}\nfn f() {{ let s = {name} {{ w: 2mm }}; }}");
+            let r = typeck(&src);
+            assert_eq!(
+                error_codes(&r).first().map(String::as_str),
+                Some("E0120"),
+                "struct {name}: {:?}",
+                error_messages(&r)
+            );
+            assert!(error_messages(&r)[0].contains("built-in process"));
+        }
+    }
+
+    #[test]
+    fn a_struct_named_like_a_built_in_type_is_e0120() {
+        // W1 review: a built-in type name silently shadowed a user struct.
+        for name in [
+            "Time", "Area", "Length", "Solid", "Force", "Density", "Material",
+        ] {
+            let src = format!("struct {name} {{ a: Length }}\nfn f() {{ }}");
+            let r = typeck(&src);
+            assert_eq!(
+                error_codes(&r),
+                vec!["E0120".to_string()],
+                "struct {name}: {:?}",
+                error_messages(&r)
+            );
+            assert!(error_messages(&r)[0].contains(&format!("struct `{name}`")));
+        }
+        // An ordinary struct name is still fine.
+        let r = typeck("struct Bore { d: Length }\nfn f() { }");
+        assert!(error_codes(&r).is_empty(), "{:?}", error_messages(&r));
     }
 
     #[test]
@@ -4110,7 +5510,9 @@ mod tests {
     #[test]
     fn deeply_nested_expression_is_rejected_not_a_stack_overflow() {
         let mut deep = String::from("fn f() -> Count { return 1");
-        for _ in 0..5000 {
+        // 400 terms: past this guard's 256-deep limit, inside the parser's E0005 nesting
+        // limit (parser::MAX_PARSE_NESTING), which refuses ~5000 terms before an AST exists.
+        for _ in 0..400 {
             deep.push_str(" + 1");
         }
         deep.push_str("; }");

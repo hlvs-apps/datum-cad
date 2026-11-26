@@ -1,0 +1,21 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w4b__e0100_safety_factor_threshold_with_a_unit.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2273 bytes, sha256 cdaa581ff1dc7660e3df710c3442acb060584ebc2443af8631b8cc3af3cc9e95
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: incompatible dimensions for `>=`: `Dimensionless` and `Length`
+   ╭─[ crates/datum-cli/tests/golden/negative/w4b__e0100_safety_factor_threshold_with_a_unit.datum:7:16 ]
+   │
+ 7 │     obligation(safety_factor(body, bend) >= 2mm, fdm);
+   │                ────────────────┬───────────────  
+   │                                ╰───────────────── incompatible dimensions for `>=`: `Dimensionless` and `Length`
+   │                                │                 
+   │                                ╰───────────────── `Dimensionless` here, `Length` there
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w4b__e0100_safety_factor_threshold_with_a_unit.datum` rejected with 1 error
+----- end -----

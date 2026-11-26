@@ -1,0 +1,281 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check examples/shell_box.datum
+exit: 0
+stdout: 133 bytes, sha256 98c5b9cff58e64ef5e01a2dffa7c61b17547d01f20c06aa7cab6e6db53380c2f
+stderr: 0 bytes
+----- stdout (ANSI styling stripped) -----
+OK: cup [fdm] compiled; 0 obligations deferred to post-build; default process fdm
+DFM: manufacturability checks passed for cup (fdm)
+----- stderr (ANSI styling stripped) -----
+----- evaluated values (in-process compile_path, {:#?}) -----
+default_process: Some("fdm")
+deferred_obligations: 0
+emits: [
+    EmittedDeliverable {
+        name: "cup",
+        process: Some(
+            "fdm",
+        ),
+        part: None,
+        shape: Some(
+            ShapeId(
+                1,
+            ),
+        ),
+        span: 1454..1522,
+    },
+]
+args of `cup`: Ok(
+    ArgModel {
+        fn_name: "cup",
+        callee: "cup",
+        import: None,
+        ret: Some(
+            "Solid",
+        ),
+        rows: [
+            ArgRow {
+                name: "width",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 50.0,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+            },
+            ArgRow {
+                name: "depth",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 30.0,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+            },
+            ArgRow {
+                name: "height",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 20.0,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+            },
+            ArgRow {
+                name: "wall",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 2.0,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+            },
+        ],
+    },
+)
+assembly_graph: AssemblyGraph {
+    parts: [
+        SubPart {
+            shape: ShapeId(
+                1,
+            ),
+            index: 0,
+        },
+    ],
+    edges: [],
+    dangling: [],
+}
+assembly_solve: SolveResult {
+    placements: [
+        Some(
+            Transform {
+                rot: [
+                    [
+                        1.0,
+                        0.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        1.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        0.0,
+                        1.0,
+                    ],
+                ],
+                trans: [
+                    0.0,
+                    0.0,
+                    0.0,
+                ],
+            },
+        ),
+    ],
+    disconnected: [],
+    redundant_connectors: [],
+}
+design: Design {
+    shapes: [
+        Shape {
+            id: ShapeId(
+                0,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 50.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 30.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 20.0,
+                    dim: Length,
+                },
+            },
+            span: 1828..1853,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                1,
+            ),
+            kind: Shell {
+                open: [
+                    SubShapeRef {
+                        shape: ShapeId(
+                            0,
+                        ),
+                        kind: Face,
+                        tag: "top",
+                    },
+                ],
+                thickness: Quantity {
+                    value: 2.0,
+                    dim: Length,
+                },
+            },
+            span: 1866..1900,
+            inputs: [
+                ShapeId(
+                    0,
+                ),
+            ],
+        },
+    ],
+    profiles: [],
+    paths: [],
+    imported_assets: [],
+    interfaces: [],
+    connections: [],
+    connectors: [],
+    parts: [],
+    requirements: [
+        Requirement {
+            holds: true,
+            description: "wall > 0mm",
+            span: 1670..1682,
+        },
+        Requirement {
+            holds: true,
+            description: "wall * 2 < height",
+            span: 1739..1758,
+        },
+    ],
+    ensures: [],
+    obligations: [],
+    standard_parts: [],
+    targets: {
+        "casting": TargetInfo {
+            kind: "CASTING",
+            fields: {
+                "draft": Quantity {
+                    value: 0.03490658503988659,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 3.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "cnc_mill": TargetInfo {
+            kind: "CNC_MILL",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 1.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "fdm": TargetInfo {
+            kind: "FDM",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.7853981633974483,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 1.2,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "sla": TargetInfo {
+            kind: "SLA",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.5235987755982988,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 0.6,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "turning": TargetInfo {
+            kind: "TURNING",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 0.4,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+    },
+    dim_provenance: [],
+    member_names: [],
+}
+----- end -----

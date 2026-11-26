@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check examples/drivetrain/gears.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1987 bytes, sha256 1fdaeffb7ba879ee8f8dd04a04eacb633fb9d2f295db4ecab033ffdb10b02667
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0390] Error: entry module declares no `fn main`: a `.datum` entry (a file or a module directory given to the CLI) must declare `fn main` and `emit` at least one deliverable
+   ╭─[ examples/drivetrain/gears.datum:1:1 ]
+   │
+ 1 │ // drivetrain/ — a reusable LIBRARY module (no `fn main`), imported by `gearbox/`.
+   │ │ 
+   │ ╰─ entry module declares no `fn main`: a `.datum` entry (a file or a module directory given to the CLI) must declare `fn main` and `emit` at least one deliverable
+───╯
+
+error: `examples/drivetrain/gears.datum` rejected with 1 error
+----- end -----

@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w2__a_union_does_not_hide_an_assembly_material_is_e0708.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1634 bytes, sha256 6267a2c37251e602208f383ff3d7db955fe94073625e17f35501b14742386cf7
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0708] Error: material `aluminium_6061` cannot be printed by `fdm` (an FDM part needs a filament: pla, petg or abs); give the part an FDM material or a process that can make it (`cnc_mill`, `turning`, `casting`)
+   ╭─[ crates/datum-cli/tests/golden/negative/w2__a_union_does_not_hide_an_assembly_material_is_e0708.datum:8:20 ]
+   │
+ 8 │     asm.material = aluminium_6061;
+   │                    ───────┬──────  
+   │                           ╰──────── material `aluminium_6061` cannot be printed by `fdm` (an FDM part needs a filament: pla, petg or abs); give the part an FDM material or a process that can make it (`cnc_mill`, `turning`, `casting`)
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w2__a_union_does_not_hide_an_assembly_material_is_e0708.datum` rejected with 1 error
+----- end -----

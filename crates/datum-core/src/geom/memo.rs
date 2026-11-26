@@ -1,0 +1,595 @@
+//! P2 — BACKEND-level geometry memoization (plan W3 perf bullet P2, Outside Voice OV7).
+//!
+//! A conveyor builds ~128 chain links with the same function and the same arguments.
+//! The IR keeps them as 128 DISTINCT shapes — each its own [`ShapeId`], its own assembly
+//! member, its own connectors, its own connector-derived placement. That must stay so
+//! (OV7: interning identical IR would merge physical instances: assembly membership
+//! deduplicates by `ShapeId`, and a shared node belongs to the first member found). But
+//! lowering each of them re-runs the identical fillets and booleans 128 times. This
+//! module lets the LOWERING (IR → kernel) reuse kernel geometry instead, leaving the IR,
+//! the `ShapeId`s, membership, connectors and per-instance placement untouched.
+//!
+//! ## The structural key
+//!
+//! Every ELIGIBLE IR shape gets a [`StructId`]: the interned canonical key of its
+//! UNPLACED geometry subtree — the [`ShapeKind`] variant, every parameter (an `f64` by
+//! its BIT PATTERN plus its [`Dimension`]), the referenced 2D profiles / sweep paths
+//! inline, and its inputs' `StructId`s in input order (a construction axis is the
+//! constant atom `axis`). Interning is a `BTreeMap` (deterministic; no hash order can
+//! leak anywhere), so equal `StructId`s ⇔ equal keys ⇔ structurally identical subtrees.
+//! The intern table lives in the backend ([`GeomMemo`]) and persists across lowerings,
+//! so the per-part export (one lowering per part) and the many check passes that each
+//! lower the design share one table.
+//!
+//! ## Eligibility — what may be shared without changing ANY result
+//!
+//! A shape is eligible when lowering it is a pure function of its own subtree AND reusing
+//! a copy cannot change what any other lowering step observes:
+//!
+//!  - **Kind.** Pure geometry kinds only (primitives, profile solids, rigid transforms,
+//!    rounds, shells, `cut`, `intersect`, `bore_hole`, patterns, gears). NOT `union` /
+//!    `fuse` (they place members by the design-wide connector solve and record
+//!    [`super::Placements`]), NOT `cut_opt` (its `W0491` warning carries the instance's
+//!    span), NOT imports or anything measuring one (`import_geometry`,
+//!    `import_assembly`, `pocket_to_fit`, `insertion_bevel`, `insertion_channel`: the
+//!    asset is re-read and re-hashed every build), NOT `opaque`, and no kind added later
+//!    until someone opts it in here.
+//!  - **Closed subtree.** Every non-axis node strictly below it is referenced exactly
+//!    ONCE in the whole design (by its parent inside the subtree). Then no kernel shape of
+//!    the subtree is shared with anything outside it, so handing a later instance a
+//!    private copy is indistinguishable from building it again.
+//!
+//! ## Storage and the arena (P3 `arena_mark` / `arena_truncate`)
+//!
+//! When an eligible shape whose `StructId` occurs at least twice in the design is built
+//! for the first time, the backend KEEPS a pristine deep copy of it
+//! ([`super::GeometryBackend::memo_keep`]) — taken immediately, before any consumer (a
+//! destructive boolean may adjust an input's tolerances in place) sees the shape. Kept
+//! shapes live OUTSIDE the truncatable shape arena, so `arena_truncate` can never release
+//! one and no memo entry can go stale. Every later instance gets its OWN fresh deep copy
+//! pushed into the arena ([`super::GeometryBackend::memo_instance`]): instances never
+//! share kernel topology, exactly like independent builds, and the handle handed out is
+//! always a fresh, live arena handle.
+//!
+//! ## The switch
+//!
+//! `DATUM_GEOM_MEMO=off` (also `0` / `false` / `no`) turns the memo off for a backend
+//! built afterwards ([`GeomMemo::from_env`]); a backend can also be switched with
+//! [`GeomMemo::set_enabled`]. The OCCT backend memoizes by default; the dependency-free
+//! stub does not (its recorded call sequence is what many tests pin), unless a test opts
+//! in. Results are identical either way — the equivalence tests compare both modes.
+
+use std::collections::BTreeMap;
+
+use crate::ir::{
+    Design, FilletRadii, Path, PathId, PointPathUp, Profile, ProfileId, Quantity, Shape, ShapeId,
+    ShapeKind, SubShapeKind, SubShapeRef,
+};
+use crate::units::Dimension;
+
+/// The environment switch: `DATUM_GEOM_MEMO=off` (or `0` / `false` / `no`) disables the
+/// geometry memo of every backend created afterwards.
+pub const GEOM_MEMO_ENV: &str = "DATUM_GEOM_MEMO";
+
+/// The most kept (pristine) shapes one backend holds. Beyond it new structures are simply
+/// built every time (correct, only slower) — a bound on the memo's kernel memory.
+pub const MAX_KEPT_SHAPES: usize = 4096;
+
+/// The most distinct structures one backend interns. Beyond it a new structure gets no
+/// `StructId` (it is built normally) — a bound on the intern table's memory.
+pub const MAX_INTERNED_STRUCTURES: usize = 1 << 20;
+
+/// The deepest `offset_profile` / `fillet_profile` chain keyed; deeper is not memoized.
+const MAX_PROFILE_DEPTH: usize = 64;
+
+/// The interned identity of one structural geometry subtree (see the module docs).
+/// Equal ids ⇔ structurally identical unplaced subtrees. Only meaningful to the
+/// [`GeomMemo`] that issued it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct StructId(pub u32);
+
+/// A backend-defined index of one KEPT shape (outside the shape arena), returned by
+/// [`super::GeometryBackend::memo_keep`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct MemoSlot(pub usize);
+
+/// Counters of one backend's memo, for tests and timing reports.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MemoStats {
+    /// Instances served as a copy of a kept shape instead of being rebuilt.
+    pub hits: u64,
+    /// Pristine shapes kept (one per distinct shared structure).
+    pub kept: u64,
+    /// Memo operations the backend refused; the shape was built normally instead.
+    pub fallbacks: u64,
+}
+
+/// One atom of a canonical structural key. Ordered (`Ord`) so keys index a `BTreeMap`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Atom {
+    /// A variant / sub-structure name.
+    Tag(&'static str),
+    /// An `f64` by its exact bit pattern.
+    Bits(u64),
+    /// A quantity's dimension.
+    Dim(Dimension),
+    /// A length prefix, an input position, a flag.
+    Int(u64),
+    /// A sub-shape tag string.
+    Text(String),
+    /// An input's (or referenced shape's) structural id.
+    Child(StructId),
+}
+
+/// The backend-owned memo state: the structural intern table, the kept-shape index and
+/// the counters. A backend that memoizes owns one and returns it from
+/// [`super::GeometryBackend::geom_memo`]; the lowering does the rest.
+#[derive(Debug, Default)]
+pub struct GeomMemo {
+    enabled: bool,
+    intern: BTreeMap<Vec<Atom>, StructId>,
+    kept: BTreeMap<StructId, MemoSlot>,
+    stats: MemoStats,
+}
+
+impl GeomMemo {
+    /// A memo, on or off.
+    pub fn new(enabled: bool) -> Self {
+        GeomMemo {
+            enabled,
+            ..GeomMemo::default()
+        }
+    }
+
+    /// A memo that is ON unless [`GEOM_MEMO_ENV`] says `off` / `0` / `false` / `no`
+    /// (case-insensitive). Read once, when the backend is created — never by the
+    /// evaluator.
+    pub fn from_env() -> Self {
+        GeomMemo::new(env_enables(std::env::var(GEOM_MEMO_ENV).ok().as_deref()))
+    }
+
+    /// Whether the lowering consults this memo.
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// Switch the memo on or off. Shapes kept so far stay kept (and are reused again once
+    /// it is switched back on).
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+    }
+
+    /// The counters so far.
+    pub fn stats(&self) -> MemoStats {
+        self.stats
+    }
+
+    /// How many distinct structures have a kept shape.
+    pub fn kept_len(&self) -> usize {
+        self.kept.len()
+    }
+
+    /// Plan one lowering of `design`: the eligible shapes' [`StructId`]s and how often
+    /// each occurs (see the module docs). Interns new structures into this memo.
+    pub(crate) fn plan(&mut self, design: &Design) -> MemoPlan {
+        let n = design.shapes.len();
+        // How often each shape is an INPUT anywhere in the design (axis datums included;
+        // they are exempt from the closed-subtree rule because they carry no geometry).
+        let mut refs = vec![0u32; n];
+        for shape in &design.shapes {
+            for input in &shape.inputs {
+                if let Some(r) = refs.get_mut(input.0) {
+                    *r = r.saturating_add(1);
+                }
+            }
+        }
+        let mut struct_of: Vec<Option<StructId>> = vec![None; n];
+        let mut mult: BTreeMap<StructId, u32> = BTreeMap::new();
+        // One forward pass: a shape's inputs are created before it, so they are keyed
+        // already; an input that is not (a forward reference) leaves the shape ineligible.
+        for (i, shape) in design.shapes.iter().enumerate() {
+            if shape.id.0 != i {
+                continue;
+            }
+            let Some(key) = node_key(design, shape, &struct_of, &refs) else {
+                continue;
+            };
+            let sid = match self.intern.get(&key) {
+                Some(&sid) => sid,
+                None => {
+                    if self.intern.len() >= MAX_INTERNED_STRUCTURES {
+                        continue;
+                    }
+                    let Ok(next) = u32::try_from(self.intern.len()) else {
+                        continue;
+                    };
+                    let sid = StructId(next);
+                    self.intern.insert(key, sid);
+                    sid
+                }
+            };
+            struct_of[i] = Some(sid);
+            let m = mult.entry(sid).or_insert(0);
+            *m = m.saturating_add(1);
+        }
+        MemoPlan { struct_of, mult }
+    }
+
+    /// The kept shape of `sid`, if one is kept.
+    pub(crate) fn kept(&self, sid: StructId) -> Option<MemoSlot> {
+        self.kept.get(&sid).copied()
+    }
+
+    /// Whether another shape may be kept (the [`MAX_KEPT_SHAPES`] bound).
+    pub(crate) fn has_room(&self) -> bool {
+        self.kept.len() < MAX_KEPT_SHAPES
+    }
+
+    /// Record that `sid`'s pristine shape is kept at `slot`.
+    pub(crate) fn record_kept(&mut self, sid: StructId, slot: MemoSlot) {
+        self.kept.insert(sid, slot);
+        self.stats.kept += 1;
+    }
+
+    /// Count one instance served from a kept shape.
+    pub(crate) fn note_hit(&mut self) {
+        self.stats.hits += 1;
+    }
+
+    /// Count one refused memo operation; a refused instance also forgets the entry so the
+    /// shape is rebuilt (and re-kept) from then on.
+    pub(crate) fn note_fallback(&mut self, forget: Option<StructId>) {
+        self.stats.fallbacks += 1;
+        if let Some(sid) = forget {
+            self.kept.remove(&sid);
+        }
+    }
+}
+
+/// Whether an environment value leaves the memo on (anything but an explicit off).
+fn env_enables(value: Option<&str>) -> bool {
+    !matches!(
+        value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("off" | "0" | "false" | "no")
+    )
+}
+
+/// One lowering's memo plan: each eligible shape's [`StructId`] and how many shapes of
+/// the design share it.
+#[derive(Debug)]
+pub(crate) struct MemoPlan {
+    struct_of: Vec<Option<StructId>>,
+    mult: BTreeMap<StructId, u32>,
+}
+
+impl MemoPlan {
+    /// The structural id of shape `id`, when it is eligible.
+    pub(crate) fn struct_of(&self, id: ShapeId) -> Option<StructId> {
+        self.struct_of.get(id.0).copied().flatten()
+    }
+
+    /// Whether `sid` occurs more than once in the design — worth keeping a copy of.
+    pub(crate) fn shared(&self, sid: StructId) -> bool {
+        self.mult.get(&sid).is_some_and(|&m| m >= 2)
+    }
+}
+
+/// The canonical key of `shape`, or `None` when it is not eligible (see the module docs).
+fn node_key(
+    design: &Design,
+    shape: &Shape,
+    struct_of: &[Option<StructId>],
+    refs: &[u32],
+) -> Option<Vec<Atom>> {
+    let mut k: Vec<Atom> = Vec::new();
+    match &shape.kind {
+        ShapeKind::Cylinder { diameter, height } => {
+            k.push(Atom::Tag("cylinder"));
+            quantities(&mut k, &[diameter, height]);
+        }
+        ShapeKind::Cone {
+            base_diameter,
+            top_diameter,
+            height,
+        } => {
+            k.push(Atom::Tag("cone"));
+            quantities(&mut k, &[base_diameter, top_diameter, height]);
+        }
+        ShapeKind::Box { dx, dy, dz } => {
+            k.push(Atom::Tag("box"));
+            quantities(&mut k, &[dx, dy, dz]);
+        }
+        ShapeKind::Revolve {
+            width,
+            height,
+            angle,
+        } => {
+            k.push(Atom::Tag("revolve"));
+            quantities(&mut k, &[width, height, angle]);
+        }
+        ShapeKind::Sphere { diameter } => {
+            k.push(Atom::Tag("sphere"));
+            quantities(&mut k, &[diameter]);
+        }
+        ShapeKind::RevolveProfile {
+            profile,
+            angle,
+            axis_offset,
+        } => {
+            k.push(Atom::Tag("revolve_profile"));
+            profile_atoms(design, *profile, &mut k, 0)?;
+            quantities(&mut k, &[angle, axis_offset]);
+        }
+        ShapeKind::BoreHole { bore } => {
+            k.push(Atom::Tag("bore_hole"));
+            quantities(&mut k, &[bore]);
+        }
+        ShapeKind::Fillet { radius } => {
+            k.push(Atom::Tag("fillet"));
+            quantities(&mut k, &[radius]);
+        }
+        ShapeKind::Chamfer { distance } => {
+            k.push(Atom::Tag("chamfer"));
+            quantities(&mut k, &[distance]);
+        }
+        ShapeKind::FilletIn { radius } => {
+            k.push(Atom::Tag("fillet_in"));
+            quantities(&mut k, &[radius]);
+        }
+        ShapeKind::ChamferIn { distance } => {
+            k.push(Atom::Tag("chamfer_in"));
+            quantities(&mut k, &[distance]);
+        }
+        ShapeKind::Translate { dx, dy, dz } => {
+            k.push(Atom::Tag("move"));
+            quantities(&mut k, &[dx, dy, dz]);
+        }
+        ShapeKind::Rotate { ax, ay, az, angle } => {
+            k.push(Atom::Tag("rotate"));
+            quantities(&mut k, &[ax, ay, az, angle]);
+        }
+        ShapeKind::Mirror { nx, ny, nz } => {
+            k.push(Atom::Tag("mirror"));
+            quantities(&mut k, &[nx, ny, nz]);
+        }
+        ShapeKind::Extrude { profile, height } => {
+            k.push(Atom::Tag("extrude"));
+            profile_atoms(design, *profile, &mut k, 0)?;
+            quantities(&mut k, &[height]);
+        }
+        ShapeKind::Shell { open, thickness } => {
+            k.push(Atom::Tag("shell"));
+            k.push(Atom::Int(open.len() as u64));
+            for r in open {
+                sub_shape_atoms(shape, r, struct_of, &mut k)?;
+            }
+            quantities(&mut k, &[thickness]);
+        }
+        ShapeKind::FilletEdges { edges, radius } => {
+            k.push(Atom::Tag("fillet_edges"));
+            sub_shape_atoms(shape, edges, struct_of, &mut k)?;
+            quantities(&mut k, &[radius]);
+        }
+        ShapeKind::ChamferEdges { edges, distance } => {
+            k.push(Atom::Tag("chamfer_edges"));
+            sub_shape_atoms(shape, edges, struct_of, &mut k)?;
+            quantities(&mut k, &[distance]);
+        }
+        ShapeKind::Sweep { profile, path } => {
+            k.push(Atom::Tag("sweep"));
+            profile_atoms(design, *profile, &mut k, 0)?;
+            path_atoms(design, *path, &mut k)?;
+        }
+        ShapeKind::Loft { profiles, height } => {
+            k.push(Atom::Tag("loft"));
+            k.push(Atom::Int(profiles.len() as u64));
+            for p in profiles {
+                profile_atoms(design, *p, &mut k, 0)?;
+            }
+            quantities(&mut k, &[height]);
+        }
+        ShapeKind::Gear {
+            module,
+            teeth,
+            pressure_angle,
+            width,
+            helix_angle,
+        } => {
+            k.push(Atom::Tag("gear"));
+            quantities(&mut k, &[module, teeth, pressure_angle, width, helix_angle]);
+        }
+        ShapeKind::Cut => k.push(Atom::Tag("cut")),
+        ShapeKind::Intersect => k.push(Atom::Tag("intersect")),
+        ShapeKind::LinearPattern { count, spacing } => {
+            k.push(Atom::Tag("linear_pattern"));
+            quantities(&mut k, &[count, spacing]);
+        }
+        ShapeKind::CircularPattern { count, radius } => {
+            k.push(Atom::Tag("circular_pattern"));
+            quantities(&mut k, &[count, radius]);
+        }
+        // NEVER shared (module docs): `axis` (a datum, no geometry — it enters a parent's
+        // key as the constant atom `axis` instead), `union` / `fuse` (design-wide
+        // connector placement + recorded placements), `cut_opt` (an instance-spanned
+        // warning), imports and the fit / channel features that read them (I/O + the
+        // per-build hash guard), `opaque` (an error) — and any kind added later.
+        _ => return None,
+    }
+    // The inputs, in order: a construction axis is a constant atom; every other input
+    // must be keyed AND referenced only here (the closed-subtree rule).
+    k.push(Atom::Int(shape.inputs.len() as u64));
+    for input in &shape.inputs {
+        let child = design.shapes.get(input.0)?;
+        if matches!(child.kind, ShapeKind::Axis) {
+            k.push(Atom::Tag("axis"));
+            continue;
+        }
+        if refs.get(input.0).copied() != Some(1) {
+            return None;
+        }
+        k.push(Atom::Child(struct_of.get(input.0).copied().flatten()?));
+    }
+    Some(k)
+}
+
+/// Push each quantity as its exact bit pattern + dimension.
+fn quantities(k: &mut Vec<Atom>, qs: &[&Quantity]) {
+    for q in qs {
+        k.push(Atom::Bits(q.value.to_bits()));
+        k.push(Atom::Dim(q.dim));
+    }
+}
+
+/// A sub-shape reference: its kind, tag and the shape it names — by INPUT POSITION when
+/// it names one of `shape`'s inputs (the usual case: a tag on the base), else by that
+/// shape's structural id.
+fn sub_shape_atoms(
+    shape: &Shape,
+    r: &SubShapeRef,
+    struct_of: &[Option<StructId>],
+    k: &mut Vec<Atom>,
+) -> Option<()> {
+    let SubShapeRef {
+        shape: target,
+        kind,
+        tag,
+    } = r;
+    k.push(Atom::Tag(match kind {
+        SubShapeKind::Edge => "edge",
+        SubShapeKind::Face => "face",
+    }));
+    k.push(Atom::Text(tag.clone()));
+    match shape.inputs.iter().position(|i| i == target) {
+        Some(pos) => {
+            k.push(Atom::Tag("input"));
+            k.push(Atom::Int(pos as u64));
+        }
+        None => k.push(Atom::Child(struct_of.get(target.0).copied().flatten()?)),
+    }
+    Some(())
+}
+
+/// A 2D profile, inline (an offset / fillet chain recursively, bounded).
+fn profile_atoms(design: &Design, id: ProfileId, k: &mut Vec<Atom>, depth: usize) -> Option<()> {
+    if depth > MAX_PROFILE_DEPTH {
+        return None;
+    }
+    match design.profiles.get(id.0)? {
+        Profile::Rect { w, h } => {
+            k.push(Atom::Tag("p.rect"));
+            quantities(k, &[w, h]);
+        }
+        Profile::Circle { d } => {
+            k.push(Atom::Tag("p.circle"));
+            quantities(k, &[d]);
+        }
+        Profile::Regular { n, across_flats } => {
+            k.push(Atom::Tag("p.regular"));
+            quantities(k, &[n, across_flats]);
+        }
+        Profile::RoundedRect { w, h, r } => {
+            k.push(Atom::Tag("p.rounded_rect"));
+            quantities(k, &[w, h, r]);
+        }
+        Profile::Polygon { points } => {
+            k.push(Atom::Tag("p.polygon"));
+            k.push(Atom::Int(points.len() as u64));
+            for (x, y) in points {
+                quantities(k, &[x, y]);
+            }
+        }
+        Profile::Outline { vertices } => {
+            k.push(Atom::Tag("p.outline"));
+            k.push(Atom::Int(vertices.len() as u64));
+            for v in vertices {
+                quantities(k, &[&v.at.0, &v.at.1]);
+                match &v.arc_through {
+                    None => k.push(Atom::Tag("line")),
+                    Some((x, y)) => {
+                        k.push(Atom::Tag("arc"));
+                        quantities(k, &[x, y]);
+                    }
+                }
+            }
+        }
+        Profile::Offset { base, distance } => {
+            k.push(Atom::Tag("p.offset"));
+            profile_atoms(design, *base, k, depth + 1)?;
+            quantities(k, &[distance]);
+        }
+        Profile::Fillet { base, radii } => {
+            k.push(Atom::Tag("p.fillet"));
+            profile_atoms(design, *base, k, depth + 1)?;
+            match radii {
+                FilletRadii::Uniform(r) => {
+                    k.push(Atom::Tag("uniform"));
+                    quantities(k, &[r]);
+                }
+                FilletRadii::PerCorner(rs) => {
+                    k.push(Atom::Tag("per_corner"));
+                    k.push(Atom::Int(rs.len() as u64));
+                    for r in rs {
+                        quantities(k, &[r]);
+                    }
+                }
+            }
+        }
+    }
+    Some(())
+}
+
+/// A sweep path, inline.
+fn path_atoms(design: &Design, id: PathId, k: &mut Vec<Atom>) -> Option<()> {
+    match design.paths.get(id.0)? {
+        Path::Arc { radius, angle } => {
+            k.push(Atom::Tag("path.arc"));
+            quantities(k, &[radius, angle]);
+        }
+        Path::Helix {
+            radius,
+            pitch,
+            turns,
+        } => {
+            k.push(Atom::Tag("path.helix"));
+            quantities(k, &[radius, pitch, turns]);
+        }
+        Path::Points { points, closed, up } => {
+            k.push(Atom::Tag("path.points"));
+            k.push(Atom::Int(points.len() as u64));
+            for (x, y, z) in points {
+                quantities(k, &[x, y, z]);
+            }
+            k.push(Atom::Int(u64::from(*closed)));
+            match up {
+                PointPathUp::Fixed((x, y, z)) => {
+                    k.push(Atom::Tag("up.fixed"));
+                    quantities(k, &[x, y, z]);
+                }
+                PointPathUp::PerPoint(ups) => {
+                    k.push(Atom::Tag("up.per_point"));
+                    k.push(Atom::Int(ups.len() as u64));
+                    for (x, y, z) in ups {
+                        quantities(k, &[x, y, z]);
+                    }
+                }
+            }
+        }
+    }
+    Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_env_switch_only_turns_off_on_an_explicit_off() {
+        assert!(env_enables(None));
+        assert!(env_enables(Some("")));
+        assert!(env_enables(Some("on")));
+        assert!(env_enables(Some("1")));
+        for off in ["off", "OFF", " Off ", "0", "false", "no"] {
+            assert!(!env_enables(Some(off)), "{off:?} disables the memo");
+        }
+    }
+}

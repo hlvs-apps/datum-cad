@@ -1,0 +1,5 @@
+import "helpers/lib.datum";
+fn main() {
+    process fdm;
+    emit lib::plate(1.0mm);
+}

@@ -1,0 +1,5 @@
+// W3a: asin/acos take a ratio in [-1, 1].
+fn main() {
+    process fdm;
+    emit box(10.0mm * sin(asin(1.5)), 1mm, 1mm);
+}

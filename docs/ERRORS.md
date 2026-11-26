@@ -56,7 +56,8 @@ exact). Booleans come only from comparisons. Rewrite the predicate using `== > >
 equal" you must restructure the logic (e.g. assert the equality you want with `ensure(a == b)`).
 
 ### E0004 — numeric literal out of range
-A `Number` magnitude overflows `f64`, or an integer literal overflows `i64`.
+A `Number` magnitude overflows `f64` — or its conversion to the canonical unit does (`kN` and
+`GPa` scale by 1000, so a ~307-digit `kN` literal) — or an integer literal overflows `i64`.
 Message: `` numeric literal `X` is out of range `` / `` integer literal `X` is out of range ``.
 **Fix:** use a representable magnitude. Real-world CAD dimensions never approach this; if you hit
 it, a value was generated with far too many digits.
@@ -94,12 +95,23 @@ fn main() { let (a) = foo(); emit a; }
   > >= < <=` only.
 - `let (a) = …` needs ≥ 2 names; for one binding write `let a = …`.
 
+### E0005 — source nested too deeply
+The source nests deeper than the parser accepts (`parser::MAX_PARSE_NESTING` = 1024, four times
+the type checker's expression-depth limit), measured conservatively on the token stream: the
+token counts of a run between `,` / `;` and of every bracket level enclosing it are summed.
+Thousands of nested terms (`1mm + 1mm + …`, `-(-(-…))`, `((((…))))`, deeply nested `if` blocks)
+are refused here, before any AST is built — a clean rejection (exit 1), never a stack overflow.
+Message: `` source nested too deeply: about N levels of nesting here (the limit is 1024) … ``.
+**Fix:** split the expression or block into `let` bindings / helper functions. (Anything nested
+past 256 levels is already rejected by the type checker — `E0100 expression nested too deeply` —
+so no program that could compile is affected.)
+
 ---
 
 ## 3. Phase: typeck (`typeck.rs`)
 
-The type checker has one **generic catch-all, `E0100`**, plus a precise band `E0110`–`E0119` for
-control-flow and collections. `E0100` covers: dimension mismatch, annotation mismatch, unknown
+The type checker has one **generic catch-all, `E0100`**, plus a precise band `E0110`–`E0120` for
+control-flow, collections and declarations. `E0100` covers: dimension mismatch, annotation mismatch, unknown
 name/type, unknown function, struct/field errors, argument arity/type/name mismatches for user fns
 and builtins, named-arg-to-positional-callee, illegal assignment target, `emit`/`process` outside
 `fn main`, bad `process` ident, non-deliverable `emit`, field access on a non-shape, and "expression
@@ -111,8 +123,13 @@ Message varies by site. High-frequency cases you will hit, each verified to fire
 | Generated mistake | Message (verbatim) | Fix |
 |---|---|---|
 | `1mm + 20deg` | `... incompatible dimensions` | `Length` and `Angle` never mix. Keep dimensions consistent. |
+| `20N + 2mm`, `30MPa == 30N` | `` incompatible dimensions for `+`: `Force` and `Length` `` | Only equal dimensions add/compare. A stress check compares `Stress` to `Stress` (`f / (w * t) <= 30MPa`). |
+| `let l: Length = 2mm * 3mm;` | `` type mismatch in let binding: expected `Length`, found `Area` `` | `mm * mm` is an `Area` (general unit algebra). Divide back by a `Length`, take `sqrt(area)`, or annotate `Area`. A derived dimension without a type name shows as its unit (`` found `N·mm/rad` ``, `` found `1/mm` ``). |
+| `sqrt(4mm)`, `sqrt(20N)` | `` argument 1 of `sqrt` expects `Dimensionless` or a dimension with a square root (e.g. `Area`), found `Length` `` | `sqrt` halves exponents, so its argument needs even ones: `sqrt(w * w)` is a `Length`. |
+| a 65-factor `mm * mm * …` | `` dimension out of range for `*`: … `` | A dimension exponent is bounded at ±64. Real formulas never get close — restructure the expression. |
 | `emit datum_z()` (an `Axis`) | `` `emit` expects a deliverable (a Solid or Part), found `Axis` `` | `emit` only a `Solid`, `Part`, or `StandardPart`. |
 | `process laser;` | `` `laser` is not a built-in process (expected one of fdm, sla, cnc_mill, turning, casting) `` | Use one of the five processes (§ language ref). |
+| `p.color = red;` | `` the only assignable fields are a part's `process`, `material` and `print_up` … `` | Only `part.process = …;`, `part.material = …;` and `part.print_up = (x, y, z);` are assignable. |
 | `emit nope;` (undeclared) | `` unknown name `nope` `` | Declare/bind the name, or call a real `fn`/builtin. |
 | `require()` | `` `require` takes 1 argument(s), found 0 `` | Give the exact arity (see contract table §lang). |
 | `cap_screw(M8)` | `` `cap_screw` takes 2 argument(s), found 1 `` | `cap_screw(size, length)` needs both. |
@@ -127,8 +144,9 @@ Example (dimension mismatch):
 fn main() { let x = 1mm + 20deg; emit datum_z(); }   // [E0100] incompatible dimensions
 ```
 **General fix strategy:** the message names the offending value, type, and expectation. Make the
-value's type match the expectation per the assignability rules: scalars only combine within one
-dimension group; `Length`↔`Angle` never mix; `Count`↔`Dimensionless` are interchangeable;
+value's type match the expectation per the assignability rules: scalars only add/compare within one
+dimension (`*` and `/` derive a new one: `Force / Area` is a `Stress`); `Length`↔`Angle` never mix;
+`Count`↔`Dimensionless` are interchangeable;
 `Solid`→`Part` and `StandardPart`→`Part` auto-cast but **not** the reverse (so an `assembly(...)`
 `Part` cannot be returned from a `-> Solid` fn).
 
@@ -179,6 +197,10 @@ elements disagree: `A` vs `B` ``.
 fn main() { let xs = [1mm, 20deg]; emit datum_z(); }   // [E0114] elements disagree
 fn main() { let xs = []; emit datum_z(); }             // [E0114] empty list, no element type
 ```
+The same code fires when `concat(xs, ys, …)` joins lists whose element types do not join:
+`` `concat` joins lists of one element type: argument 2 is `[Angle]`, but the lists before it
+are `[Length]` ``.
+
 **Fix:** lists are homogeneous — all elements must join to one type (`[Solid, Part]` joins to
 `[Part]` by covariance; `[Length, Angle]` does not join). A tuple needs ≥ 2 elements and no
 `()`-typed element (so never put a `provide(...)`/`connect(...)` call, which returns `()`, in a
@@ -201,15 +223,18 @@ fn main() { let t = pair(); let x = t[0]; emit cylinder(1.0mm, 2.0mm, datum_z())
 ```
 **Fix:** destructure: `let (a, b) = pair();` then use `a`/`b`.
 
-### E0118 — indexing a non-list, or `len` misuse
-Indexing a non-list base, OR calling `len` other than with exactly one positional list argument.
+### E0118 — indexing a non-list, or `len` / `concat` misuse
+Indexing a non-list base, OR calling `len` other than with exactly one positional list argument,
+OR calling `concat` with fewer than two arguments, a named argument or a non-list argument.
 Messages: `` cannot index a value of type `T` `` / `` `len` takes exactly one positional list
-argument `` / `` `len` expects a list, found `T` ``.
+argument `` / `` `len` expects a list, found `T` `` / `` `concat` joins two or more lists
+(`concat(xs, ys)`), found 1 argument `` / `` argument 2 of `concat` must be a list, found `Length` ``.
 ```
 fn main() { let x = len(5); emit cylinder(1.0mm, 2.0mm, datum_z()); }   // [E0118]
+fn main() { let xs = concat([1mm], 2mm); emit box(1mm, 1mm, 1mm); }     // [E0118]
 ```
-**Fix:** `len(xs)` where `xs` is a list; index only lists. `len` is a builtin and wins over any
-user `fn len`.
+**Fix:** `len(xs)` / `concat(xs, ys)` where `xs`, `ys` are lists (wrap a single value: `[2mm]`);
+index only lists. `len` and `concat` are builtins and win over any user `fn len` / `fn concat`.
 
 ### E0119 — bad `..` spread
 A spread used wrongly. Messages: `` `..` spread is only valid for a variadic builtin `` / `` spread
@@ -223,6 +248,29 @@ fn main() { let x = cylinder(..[1.0mm], 2.0mm, datum_z()); emit x; }   // [E0119
 (`[Solid]` for `union`, `[Part]` for `assembly`). Spreading into a fixed-arity builtin (`cylinder`,
 `bore_hole`, etc.) is illegal.
 
+### E0120 — a struct named like a built-in type or process
+A `struct` declaration takes the name of a built-in type (`Length`, `Angle`, `Count`,
+`Dimensionless`, `Area`, `Volume`, `Mass`, `Time`, `Force`, `Stress`, `Torque`, `Stiffness`,
+`Density`, `Bool`, `Solid`, `Part`, `Axis`, `Profile`, `Path`, `FitClass`, `StandardPart`,
+`Material`) or of a built-in process (`fdm`, `sla`, `cnc_mill`, `turning`, `casting`).
+Annotations resolve built-ins first, and `sla { … }` is a process settings literal, so such a
+struct could never be named. Message: `` struct `Time` has the name of a built-in type; rename
+the struct … `` / `` struct `sla` has the name of a built-in process; rename the struct … ``.
+```
+struct Area { w: Length, h: Length }   // [E0120]
+struct sla { w: Length }               // [E0120]
+```
+**Fix:** rename the struct (`struct Footprint { w: Length, h: Length }`).
+
+### E0121 — a struct has no such field (typeck / eval)
+A field read `s.f` on a struct value whose struct does not declare `f`. Message:
+`` struct `Seat` has no field `width` (its fields: d, depth, n) ``.
+```
+struct Seat { d: Length }
+fn w(s: Seat) -> Length { return s.width; }   // [E0121]
+```
+**Fix:** read a declared field, or add it to the struct (and to every literal of it).
+
 ---
 
 ## 4. Phase: eval (`eval.rs`) — the `E03xx` band
@@ -234,21 +282,36 @@ are the runtime-semantic ones typeck cannot see.
 ### Budget / arithmetic / names
 
 #### E0300 — evaluation budget exceeded (genuinely fires)
-Fuel ran out (per-step + per-`for`-iteration). Even a huge `for` range terminates here rather than
-hanging. Message: `evaluation budget exceeded: the design did not reduce within the step limit`.
+Fuel ran out (per-step + per-`for`-iteration + one step per list element COPIED — reading a list
+binding or passing it to a function copies it; `xs[i]` / `len(xs)` read in place). Even a huge
+`for` range terminates here rather than hanging, and repeatedly copying a big list stops here
+rather than exhausting memory. Message: `evaluation budget exceeded: the design did not reduce within the step limit`.
 ```
 fn main() { for i in 0..1000000000 { } emit cylinder(2.0mm, 3.0mm, datum_z()); }   // [E0300]
 ```
 **Fix:** shrink the loop bound / nesting. A design should not need billions of iterations; if you
-generated a giant range, reduce it to the count you actually need.
+generated a giant range, reduce it to the count you actually need. Index a big list (`xs[i]`)
+instead of copying it per element.
 
 #### E0301 — bad numeric literal at eval
 `quantity_from_literal` failed (e.g. an impossible unit conversion). Message comes from the units
-layer. **Fix:** use a valid unit suffix (`mm`, `deg`, `rad`) or a bare number.
+layer. **Fix:** use a valid unit suffix (`mm`, `deg`, `rad`, `N`, `kN`, `MPa`, `GPa`) or a bare
+number.
 
 #### E0302 — unbound name *(typeck pre-empts → `E0100 unknown name`)*
 An identifier resolves to no binding/process/fit class. You will almost always see `E0100`.
 **Fix:** declare the binding, import the module, or use a real builtin.
+
+#### E0376 — unresolved `module::name` at eval *(the module loader pre-empts → `E0381`/`E0384`–`E0386`)*
+A qualified reference, call or struct literal (`m::n`, `m::Seat { … }`) reached the evaluator
+without being resolved. Message:
+`` unresolved module reference `m::n` `` or `` unresolved module call `m::n` (cross-module calls need
+the module loader) ``. Every CLI command loads its entry through the module loader (§5), which
+rewrites `m::n` to the imported item or rejects it first (`E0381` cannot load, `E0384` unknown alias,
+`E0385` private, `E0386` no such item) — so you see `E0376` only when a single source STRING with an
+`import` is compiled without the loader (the library `compile(src)` entry, e.g. an embedding tool).
+**Fix:** compile the file or module directory (`datum check <path>`) so the `import` resolves; then
+fix whatever loader error it reports.
 
 #### E0303 — cannot negate a non-number
 Unary `-` on a non-scalar. Message: `cannot negate a T`. **Fix:** only negate scalars.
@@ -257,8 +320,10 @@ Unary `-` on a non-scalar. Message: `cannot negate a T`. **Fix:** only negate sc
 `a OP b` where a side isn't a Number. **Fix:** operate on scalars.
 
 #### E0305 — arithmetic dimension error / division by zero (genuinely fires)
-`checked_add/sub/mul/div` failed: incompatible dimensions, overflow to non-finite, or division by
-zero. Message from the units layer (e.g. `division by zero`, `Length + Angle`).
+`checked_add/sub/mul/div` failed: incompatible dimensions (`+`/`-`), a dimension exponent beyond
+±64 (`*`/`/`), overflow to non-finite, or division by zero. Message from the units layer (e.g.
+`division by zero`, `cannot add Length and Angle: incompatible dimensions`). Typeck reports the
+dimension cases first (`E0100`).
 ```
 fn main() { let x = 1.0mm / 0.0; emit cylinder(x, 3.0mm, datum_z()); }   // [E0305] division by zero
 ```
@@ -317,11 +382,15 @@ Message: `center_distance(...): the parts have no derivable pitch diameter`. (In
 **Fix:** call `center_distance` only on parts that are gears (carry a `GearMesh`), or whose pitch is
 derivable.
 
-#### E0313 — `clearance`/`interference` used outside `obligation`, or empty `assembly` (genuinely fires)
-`clearance(...)`/`interference(...)` are **measurement-only**: they may appear **only inside the
-predicate of `obligation(...)`**. Also covers `assembly()` with no members. Messages: `assembly(...)
+#### E0313 — a measurement (`clearance`/`interference`/`volume`/`mass`/`weight`/`safety_factor`/`max_deflection`) used outside `obligation`, or empty `assembly` (genuinely fires)
+`clearance(...)`/`interference(...)`, the physical properties `volume(...)`/`mass(...)`/`weight(...)`
+(B14: measured on the built geometry's exact kernel volume) and the FEM metrics
+`safety_factor(...)`/`max_deflection(...)` are **measurement-only**: they may appear **only inside
+the predicate of `obligation(...)`** (`` weight(...) is measured on the built geometry (the exact
+kernel volume); it may only appear inside obligation(...) … ``). Also covers `assembly()` with no members. Messages: `assembly(...)
 needs at least one part to compose` / `clearance(...) cannot be evaluated without geometry; it may
-only appear inside obligation(...)` / `interference(...) …`.
+only appear inside obligation(...)` / `interference(...) …` / `safety_factor(...) is a FEM
+measurement; it may only appear inside obligation(...) …`.
 ```
 fn main() { let g = cylinder(2.0mm, 3.0mm, datum_z()); let c = clearance(g, g); emit g; }   // [E0313]
 ```
@@ -574,10 +643,10 @@ its part along its own mate axis, which the planner does not model yet. **Fix:**
 | E0363 | override value is non-finite | give a finite value |
 | E0370 | `process <id>;` where `id` is not a built-in process *(typeck → `E0100`)* | use `fdm`/`sla`/`cnc_mill`/`turning`/`casting` |
 | E0371 | `emit <e>;` where `e` is not a Solid/Part/StandardPart *(typeck → `E0100`)* | emit only a deliverable |
-| E0372 | assignment target is not `part.process` *(typeck → `E0100`)* | the only assignable place is `part.process` |
-| E0373 | `part.process = …` LHS base isn't a bare name | name the part on the left |
-| E0374 | RHS of `part.process = …` isn't a process | assign a built-in process ident |
-| E0375 | `.process` assigned on a non-part | assign `.process` only on a part |
+| E0372 | assignment target is not `part.process` / `part.material` / `part.print_up` *(typeck → `E0100`)* | the only assignable places are `part.process`, `part.material` and `part.print_up` |
+| E0373 | `part.process = …` / `part.material = …` LHS base isn't a bare name | name the part on the left |
+| E0374 | RHS of `part.process = …` isn't a process (`fdm`) or process settings (`fdm { … }`) | assign a built-in process ident, optionally with settings |
+| E0375 | `.process` / `.material` assigned on a non-part (e.g. a standard part) | assign them only on a made part |
 | E0377 | reading `.process` of a non-shape/part | only parts have `.process` |
 | E0378 | a named arg passed to a positional callee *(typeck → `E0100`)* | builtins/contracts are positional only |
 
@@ -610,8 +679,8 @@ Spread of a non-list, or a stray spread. **Fix:** spread only a list into a vari
 #### E0396 — non-`Count` list index at eval *(usually typeck `E0116` first)*
 **Fix:** index with a non-negative whole `Count`.
 
-#### E0397 — index/`len` on a non-list at eval *(usually typeck `E0118` first)*
-**Fix:** index/`len` only lists.
+#### E0397 — index/`len`/`concat` on a non-list at eval *(usually typeck `E0118` first)*
+**Fix:** index/`len`/`concat` only lists.
 
 #### E0398 — list index out of bounds (genuinely fires — runtime-only)
 `list[i]` with `i >= len`. Typeck cannot know the index value, so this is a genuine runtime error.
@@ -625,7 +694,1013 @@ indexing.
 #### E0399 — tuple destructuring/arity at eval *(usually typeck `E0113`/`E0114` first)*
 **Fix:** destructure tuples with the matching arity.
 
+#### E0497 — list comprehension too long (genuinely fires — runtime-only)
+A list comprehension `[elem for i in lo..hi]` / `[elem for x in xs]` would produce more than
+**100000** elements. Checked BEFORE any element is built (a `0..10^12` range never allocates);
+like a `for` loop every element also spends fuel, so nested comprehensions that outrun the
+budget are `E0300`. The iterable follows the `for` rules: a range bound that is not a whole
+`Count` is `E0111` (typeck) / `E0394` (eval); a non-list, non-range iterable is `E0112` /
+`E0393`; a `()` element is `E0114`. Message: `` a list comprehension may produce at most 100000
+elements, but this one would produce … ``. The same cap applies to `concat(xs, ys, …)` (checked
+before anything is copied; every element spends fuel): `` a list may hold at most 100000 elements,
+but this `concat` would produce … ``.
+```
+let xs = [i * 1.0mm for i in 0..1000000];   // [E0497]
+```
+**Fix:** sample more coarsely (a point path takes at most 10000 points anyway), or build the
+list in parts.
+
 ---
+
+## 4b. Process settings and materials — the `E07xx` band (W2)
+
+`process fdm { … };` (the design's settings block, first statement of `fn main`),
+`part.process = fdm { … };` (per-part settings), `part.material = petg;`, and the reads
+`fdm.<setting>` / `petg.<property>` / `part.material`. Typeck reports the static cases;
+evaluation reports value ranges and the part-level checks. Settings, their defaults and
+the material table: [`docs/MATERIALS.md`](MATERIALS.md).
+
+#### E0700 — unknown process setting
+A settings block names a field the process does not have, or gives settings to a process
+that has none (only `fdm` has settings). Also a read of an unknown setting
+(`fdm.infil`). Messages: `` `infil` is not a setting of `fdm` (expected one of
+running_clearance, print_in_place_clearance, xy_tolerance, z_tolerance, line_width,
+layer_height, perimeters, top_layers, bottom_layers, infill, infill_stiffness_exponent) `` /
+`` process `cnc_mill` takes no settings (only `fdm` has settings in this version), found `infill` ``.
+```
+fn main() { process fdm { infil: 0.2 }; emit box(1mm, 1mm, 1mm); }   // [E0700]
+```
+**Fix:** spell the setting as listed; write settings only on `fdm`.
+
+#### E0701 — process setting has the wrong type
+Clearances, tolerances, `line_width` and `layer_height` are `Length`s; `perimeters`,
+`top_layers`, `bottom_layers` are whole `Count`s; `infill` and
+`infill_stiffness_exponent` are unit-less numbers. Message: `` setting `perimeters` of
+`fdm` expects a whole `Count` (e.g. `3`), found `Length` ``.
+```
+fn main() { process fdm { running_clearance: 0.3 }; emit box(1mm, 1mm, 1mm); }   // [E0701] needs 0.3mm
+```
+**Fix:** give the value its unit (`0.3mm`) or drop it (`perimeters: 3`, `infill: 0.2`).
+
+#### E0702 — process setting out of range (eval)
+`infill` must be in `(0, 1]` (a fraction, `1` = solid — not a percentage); `perimeters` a
+whole number `>= 1`; `top_layers` / `bottom_layers` whole `>= 0`; clearances and
+tolerances in `[0mm, 5mm]`; `line_width` / `layer_height` in `(0mm, 5mm]`;
+`infill_stiffness_exponent` in `[1, 4]`. Message: `` setting `infill` of `fdm` must be in
+(0, 1] (1 = solid), got 2 ``. The cross-field rule `layer_height <= line_width` is checked
+where it is FINAL: on the declared `process fdm { … };` block (over the defaults) and on a
+literal that writes both fields itself — `` `layer_height` (0.5mm) must not exceed `line_width`
+(0.45mm) … `` at the field — and otherwise on each part's RESOLVED settings (defaults ← the
+declared block ← its assemblies' ← its own), reported after `main` at the part: `` this part's
+resolved FDM settings (the declared block, its assemblies' and its own) are unprintable: … ``.
+(A part literal writing one of the two fields is not judged alone: an enclosing assembly may
+supply the other.)
+```
+fn main() { process fdm { infill: 20 }; emit box(1mm, 1mm, 1mm); }   // [E0702] 20 % is 0.2
+fn main() { process fdm { layer_height: 0.5mm }; emit box(1mm, 1mm, 1mm); }   // [E0702] > line_width
+```
+**Fix:** write the value in range (`infill: 0.2`, `perimeters: 3`, `running_clearance: 0.3mm`).
+
+#### E0703 — process setting given twice
+One block names the same setting twice. Message: `` setting `perimeters` is given more
+than once ``. **Fix:** keep one.
+
+#### E0704 — misplaced `process` settings block
+A `process … { … };` statement with settings must be the FIRST statement of `fn main`,
+and `fn main` may then contain no other `process` statement — every part built and every
+`fdm.<setting>` read during evaluation must see the declared settings. Messages: `` a
+`process` statement with a settings block must be the first statement of `fn main` … `` /
+`` `fn main` declares a `process` settings block, so it may contain no other `process`
+statement … ``.
+```
+fn main() { let p = box(1mm, 1mm, 1mm); process fdm { infill: 0.3 }; emit p; }   // [E0704]
+```
+**Fix:** move the `process` statement to the top of `fn main` (its values may not depend
+on `main`'s locals — write them as literals or compute them in a helper `fn`).
+
+#### E0705 — not a material
+`part.material = …` names something that is not a tabulated material. Messages: ``
+unknown material `nylon` (expected one of abs, pla, petg, aluminium_6061, mild_steel) `` /
+`` `part.material` must be a material (…), found `Target` ``.
+```
+fn main() { process fdm; let p = box(1mm, 1mm, 1mm); p.material = nylon; emit p; }   // [E0705]
+```
+**Fix:** use one of `pla`, `petg`, `abs`, `aluminium_6061`, `mild_steel`.
+
+#### E0706 — unknown or untabulated material property
+`petg.<name>` names no material property (typeck), or a property the material does not
+tabulate — no permissible snap strain is published for the metals (eval). Messages: ``
+a material has no property `E` (expected one of density, youngs_modulus, …) `` / ``
+material `mild_steel` tabulates no `snap_strain_single` … ``. **Fix:** use a property
+from [`docs/MATERIALS.md`](MATERIALS.md); snap strains exist for `pla`, `petg`, `abs` only.
+
+#### E0707 — one part, two processes / settings / materials / print orientations (eval)
+A part's process, settings, material and print orientation (`print_up`, W7) belong to its
+GEOMETRY. Two names bound to the same geometry disagree (for a print orientation: `` this part
+is printed up (1, 0, 0) here, but the same part (bound to `a`) was assigned up (0, 0, -1) … ``;
+through two assemblies the description names `printed up (…)`):
+- one name is emitted or assembled while the other was assigned a different process (a name
+  that assigned nothing is made by the build default — which agrees with an assignment of
+  that same process). Message: `` this part's process is the build default `fdm` here, but
+  the same part (another name bound to the same geometry) was assigned `cnc_mill` … ``;
+- two BINDINGS WRITE different values: another process or other settings
+  (`` this part's process is `fdm { infill: 0.1 }` here, but the same part (bound to `a`) was
+  assigned `fdm { infill: 1.0 }` … ``), or another material
+  (`` this part's material is `pla` here, but the same part (bound to `a`) was assigned
+  `petg` … ``). A binding is one `let`, parameter or loop variable INSTANCE, not a name: two
+  calls of one function (or two loop iterations) are two bindings even when they use the same
+  name (`` … (through another binding also named `p`) … ``). Every binding that writes a field
+  must write the same value — once a second binding wrote it, any differing write is the
+  error, whichever binding makes it. Re-assigning through the SAME binding is a plain update
+  only while no other binding has written that field.
+```
+fn main() { process fdm; let a = box(1mm, 1mm, 1mm); let b = a; b.process = cnc_mill; emit a; }   // [E0707]
+fn main() { let a = box(1mm, 1mm, 1mm); let b = a; a.material = petg; b.material = pla; emit a; }   // [E0707]
+fn main() { let a = box(1mm, 1mm, 1mm); let b = a; a.material = petg; b.material = petg;
+            b.material = pla; emit a; }                                    // [E0707] `a` said petg
+```
+**Fix:** build a separate part (call the builder again) for each process.
+
+The same code fires when ONE part is reached through two `assembly(...)`s (directly, or
+through a shared sub-assembly) that make it differently — another process, other FDM settings,
+or another material — so it would otherwise silently follow whichever assembly came first.
+What counts is what the PART resolves to: a sub-assembly placed in two differently-assigned
+assemblies is fine when its parts' own assignments win in both. Message: `` this assembly
+makes a member part [fdm, aluminium_6061], but another assembly containing the same part makes
+it [cnc_mill, aluminium_6061] … `` — at the assembly whose own assignment differs (else the
+outermost assembly that way came down from), with the other one labelled; one clash shared by
+the parts of a sub-assembly is reported once. A `union(...)` passes on what it assigns or
+inherits (its members are the parts, as in `datum export`); a bare preview union that assigns
+nothing and sits in no assembly passes nothing — so a union that gives one of an assembly's
+parts another material is this clash too.
+```
+fn main() { let b = box(2mm, 2mm, 2mm); b.material = aluminium_6061;
+            let s1 = assembly(b); s1.process = cnc_mill;
+            let s2 = assembly(b); s2.process = fdm;            // [E0707]
+            emit s1; emit s2; }
+```
+**Fix:** assign the process/material on the part itself (it then wins in every assembly), make
+both assemblies agree, or build a separate part for each assembly.
+
+#### E0708 — an FDM part with a non-filament material (eval)
+A part whose effective process is `fdm` (its own, an enclosing assembly's, or the build
+default) has a material that is not an FDM filament (`aluminium_6061`, `mild_steel`).
+Message: `` material `aluminium_6061` cannot be printed by `fdm` … ``.
+```
+fn main() { process fdm; let p = box(1mm, 1mm, 1mm); p.material = aluminium_6061; emit p; }   // [E0708]
+```
+**Fix:** use `pla`/`petg`/`abs`, or give the part a process that makes metal
+(`p.process = cnc_mill;`).
+
+#### E0709 — reading the material of a part that has none (eval)
+`part.material` was read before any `part.material = …;` assignment on that part.
+Message: `` this part has no material: assign one first (`part.material = petg;`) ``.
+Also (B14, after `main`): a `mass(...)` / `weight(...)` obligation measures a part — or an
+assembly member — that resolves to no material: `` part `link` has no material, and a mass is
+never computed from an assumed one: give it (or the name it is emitted / assembled as) a
+material: `part.material = pla;` ``. (`volume(...)` needs none.)
+**Fix:** assign the material first, or read the material ident directly (`petg.…`).
+
+#### E0710 — not a print orientation (typeck / eval)
+`part.print_up = …;` (W7) takes a DIRECTION: three unit-less numbers `(x, y, z)` in the part's
+own frame — the way that points up when the part is printed. A value of another type
+(`(0mm, 0mm, 1mm)`, a single number) is rejected by typeck: `` `part.print_up` must be a
+direction `(x, y, z)` of three unit-less numbers (e.g. `(0, 0, -1)`), found `(Length, Length,
+Length)` ``; a zero or non-finite direction at eval: `` `part.print_up` must be a non-zero,
+finite direction … ``.
+```
+b.print_up = (0, 0, 0);          // [E0710] no direction
+b.print_up = (0mm, 0mm, -1mm);   // [E0710] lengths, not a direction
+```
+**Fix:** `b.print_up = (0, 0, -1);` to print it upside down, `(1, 0, 0)` standing on its `x = 0`
+end; omit it to print as modelled (`+Z` up).
+
+## 4c. Retained joints — the `E072x`/`E073x` band (W5)
+
+`ball_joint(d, tilt, twist, style [, material [, hold]])` /
+`hinge_joint(d, width, lo, hi, style [, material [, hold]])` build BOTH mating features of a
+joint, sized from the print process; `joint(receiver_feature, mover_feature)` joins the two
+parts they are fused into. See LANGUAGE.md §9.3. The builder and connector codes fire at
+eval (`datum check`).
+
+#### E0720 — a joint builder argument is wrong (eval / typeck)
+An argument of `ball_joint` / `hinge_joint` has the wrong type, arity or range: a
+non-positive diameter or hinge width, a tilt outside `[0°, 90°)`, a twist outside
+`[0°, 360°]`, a hinge range with `lo >= hi` or wider than 360°, a non-positive hold force, a
+sizing material that is not an FDM filament, or a material / hold given to a `keyed` joint
+(keyed joints are sized by geometry alone). Message names the value, e.g.
+`` the ball tilt must be in [0°, 90°), found 95° ``.
+```
+fn main() { process fdm; let j = ball_joint(10mm, 95deg, 30deg, snap); emit j.socket; }   // [E0720]
+```
+**Fix:** pass the documented argument kinds in order; drop `material`/`hold` for `keyed`.
+
+#### E0721 — unknown joint style (typeck / eval)
+The style slot is a bare word: `keyed`, `snap` (assembled once) or `snap_repeated`
+(assembled repeatedly). Message: `` the joint style must be one of keyed, snap,
+snap_repeated (a bare word), found `clip` ``.
+**Fix:** write one of the three style words (not a string, not a variable).
+`snap_locked` is a fourth (W5c/W5d): for `ball_joint` and `peg_joint`, and the ONLY style of a
+`peg_joint` / `tongue_joint` — any other style there is `E0721` too (`a tongue snap is LOCKED
+by its own geometry: its style is snap_locked`), as is `snap_locked` on a hinge.
+
+#### E0722 — no printable joint geometry for this request (eval)
+The joint cannot be sized for the process: the retaining opening would be thinner than two
+extrusion lines (the ball / pin is too small for the tolerance + margin), a keyed pin keeps
+too little across its flats, or a ball's tilt leaves no neck of at least
+`max(0.3 × d, 2 × shell depth)`, or no snap finger (up to 6 × d + 10 mm long, 6 shells thick)
+keeps the sizing margins — strain ≤ 0.8 × permissible, pull-out ≥ 1.25 × `hold`, insertion
+≤ 0.8 × `max_insert` (with no named material: holding with the softest filament, pressing in
+with the stiffest). The message names the limiting value and the largest tilt / smallest size
+that works, e.g. `` a tilt of 70° leaves a Ø10mm ball only a Ø1.2mm neck (needs at least Ø3mm):
+reduce the tilt to at most 41.3° or use a larger ball ``.
+**Fix:** as the message says — a smaller tilt, a larger ball / pin, a finer process; for snap
+sizing a lower `hold`, a higher `max_insert`, or name the fingers' material (`…, snap, pla)`).
+
+#### E0723 — `joint(...)` operands are not one joint's placed features (eval)
+`joint(receiver, mover)` takes the two features of ONE `ball_joint` / `hinge_joint`
+(`j.socket` + `j.ball`, or `j.barrel` + `j.pin`), each placed with `move` / `rotate` only.
+Fires for a wrong arity, a non-solid operand, a solid that is not a joint feature (e.g. the
+part the feature was fused into), features of two different builders, two features of the
+same side, a feature that is already joined, a placement whose frame cannot be derived, or
+(at `check`) features that are not fused into two different members of ONE emitted
+deliverable. With several `emit`s each joint is proven in the deliverable that holds both its
+parts; features fused into two parts that are emitted SEPARATELY (`emit plate; emit k;`) join
+nothing — emit them together (`emit assembly(plate, k);`).
+```
+let j = ball_joint(10mm, 20deg, 30deg, keyed);
+let cup = fuse(base, move(j.socket, 0mm, 0mm, 8mm));
+joint(cup, move(j.ball, 0mm, 0mm, 8mm));   // [E0723] pass the placed FEATURE, not `cup`
+```
+**Fix:** bind each placed feature (`let sock = move(j.socket, …);`), fuse it into its part,
+and pass the bound features: `joint(sock, ball);`.
+
+#### E0724 — a joint has no such field (typeck / eval)
+A ball joint has `ball` and `socket`; a hinge has `pin` and `barrel`; all have the
+attachment dimensions `mover_top`, `receiver_bottom` and `receiver_width` (`Length`s). A
+locked joint adds `lock`, a peg has `peg` / `socket` / `lock`, and a tongue snap (W5d) has
+`tongue`, `seat`, `slot` and `receiver_length` (no `lock`: it has no lock part).
+**Fix:** use one of the listed fields.
+
+### The joint proofs (`check` — analytic; `build`/`export`/`assembly`/`verify` — kernel)
+
+Every `joint(...)` is PROVEN with every size at its worst within each part's resolved
+`xy_tolerance` / `z_tolerance` (the larger, ± on a size): ASSEMBLEABLE, RETAINED (the
+retaining width beats the opening by 2 × `line_width` over the whole operating set —
+Lipschitz-certified sampling, so no thin dip hides between samples) and FREE. The analytic
+proofs run in `datum check`; each message names the part, the margin (actual vs required)
+and a fix.
+
+#### E0725 — a jointed part has no FDM process (check)
+A joint's fits come from the FDM settings; one of the two parts resolves no `fdm` process.
+**Fix:** `process fdm;` (optionally with settings) as the first statement of `fn main`, or
+`part.process = fdm;`.
+
+#### E0726 — a snap joint's finger part has no material (check)
+The snap fingers are on the RECEIVING part (socket / clip); their recoverable strain and
+forces depend on its material, and datum never assumes one.
+**Fix:** `part.material = petg;` (or `pla` / `abs`) on that part.
+
+#### E0727 — a keyed joint cannot be assembled (check)
+At the assembly pose (a ball twisted 90° about its neck, a pin turned 90° from its range's
+middle) the flats / ball / neck do not pass the slot at worst-case tolerances — the parts
+are printed less accurately than the joint was sized for.
+**Fix:** lower the parts' tolerances, or size the joint with the same settings.
+
+#### E0728 — snap fingers over-strained (check)
+While the ball / pin passes, the fingers (ring segments) / jaws (rectangles) bend more than
+the material's permissible RECOVERABLE snap strain (single or repeated assembly; scaled by
+the Z knockdown when the finger axis crosses layers — the receiver part's `+Z` is its build
+direction). Message: `` the 12 ring-segment fingers of `cup` bend 0.9% … more than the
+0.652% permissible recoverable strain of petg (across layers, assembled once) ``.
+**Fix:** print that part with the joint axis in the layer plane, size the joint for the
+material (`ball_joint(…, snap, petg)`), a larger joint, `snap` instead of `snap_repeated`,
+or `keyed`.
+
+#### E0729 — snap joint too stiff to press together by hand (check)
+The worst-case insertion force (fingers' tip force × friction / lead-in factor) exceeds the
+joint's `max_insert` (default 50 N). The builder sizes to at most 0.8 × `max_insert`, so this
+fires when a part is printed stiffer or less accurately than the joint was sized for.
+**Fix:** a softer material, a larger joint (longer fingers), or `keyed`.
+
+#### E0730 — a joint is not retained (check)
+Somewhere in the operating set the retaining width does not beat the opening by the margin
+(keyed: the flatted ball / pin turns its narrow side across the slot; snap: the printed
+feature is too small for its opening). The message names the pose and the numbers, e.g.
+`` at tilt 0° toward 0°, twist 51.5° the ball's width across the slot is 9.1mm, only
+0.2mm over the 8.9mm opening — needs ≥ 0.9mm ``.
+**Fix:** as the message says — a smaller range, tighter tolerances, or `snap`.
+
+#### E0731 — a keyed joint's escape pose is inside its operating range (check)
+A keyed joint passes its slot at one pose (twist 90°, or a pin turned 90°); an operating
+range that reaches it (a ball twist of ±90° or more, e.g. `360deg`; a hinge range of 180° or
+more) lets the joint fall apart in normal use.
+**Fix:** use `snap` (or a retaining part) for a joint that must turn that far, or limit the
+range.
+
+#### E0732 — snap joint holds too weakly (check)
+The proven lower bound of the pull-out force (secant stiffness, frictionless edge contact)
+is below the required hold force (the builder's last argument; default 10 N).
+**Fix:** a larger joint, a stiffer material, or a lower required hold.
+
+#### E0733 — a joint is not free (check)
+At worst-case tolerances the ball / pin binds in its cavity, the hinge cheeks bind on the
+barrel, the seated feature touches its hooks, or the neck hits the opening within the tilt
+range. **Fix:** raise `running_clearance`, lower the parts' tolerances, or reduce the tilt.
+
+#### E0734 — the parts collide inside the joint's operating range (kernel)
+`build -o` / `export` / `assembly` / `verify`: with the real geometry, the moving part's
+body (or its joint feature) overlaps the other part at some pose of the operating set
+(certified over the WHOLE set: a swept-envelope test, else Lipschitz-bounded kernel
+distances — one certification per piece of the body, searched best-first so a collision is
+found within the pose budget rather than after everything before it). The builder's own
+mating pair is decided analytically: the moving part's material above the receiver feature's
+clear height (`j.mover_top` sits `2 × running_clearance` above it — the designed clearance
+between the mover's body and the socket rim / barrel) cannot meet the receiver feature at any
+pose, so it is checked against the rest of the receiving part only. Message names the pose, e.g. `` at tilt 20° toward 0°, twist 0° the moving
+part's body collides with the other part (3.2mm³ overlap) inside the operating range ``.
+**Fix:** move the bodies further from the joint centre (attach the mover's body at or
+above `j.mover_top`, the receiver's at or below `-j.receiver_bottom`), or reduce the range.
+
+#### E0735 — the kernel cross-check disagrees with the retention proof (kernel)
+The analytic proof says retained, but with the real geometry the moving feature pulls
+straight out — along the opening axis at an operating pose, or in one of 26 directions
+(faces, edges, corners of a cube) at the neutral pose — something in the built part (a
+later `cut`, a fused body over the socket) opened the joint. Neither side is trusted
+silently. **Fix:** do not cut or fuse over the placed joint features; keep the builder's
+socket / barrel intact around its opening.
+
+#### E0736 — a joint feature is not intact in its part (kernel)
+A placed joint feature (ball, socket — its fingers and lips —, pin, barrel) lost material in
+its final part: a later `cut` or trim removed part of it, so the analytic proofs (which read
+the builder's geometry) no longer describe the part. The message names the feature, the
+missing volume and where it was lost (a boolean difference, measured — never a comparison
+of volumes). The allowance is ABSOLUTE and comes from the part's process: a quarter of one
+extrusion voxel (`layer_height × line_width²`, 0.01 mm³ with the defaults) — so a slice one
+layer thick through even one line width of a finger or a hook is caught at ANY joint size
+(an allowance relative to the feature's volume grew with `d³` and hid such a slice from
+`d ≈ 60 mm` on). An altered feature VOIDS the joint's analytic verdicts (`assembleable`,
+`retained`, `free` report FAIL with this code, the `hold` line says NOT PROVEN) and its snap
+push gets no certified interference. **Fix:** keep cuts and trims clear of the placed joint
+features.
+
+#### E0739 — material added into a joint's keep-out space (kernel)
+The other direction of `E0736`: nothing of the feature was removed, but OTHER material of a
+jointed part lies in the space the joint needs — the snap fingers' flex room (out to their
+worst-case deflection), their slits, the cavity / bore, the slot, or the insertion path
+above the opening on the receiver; the receiver's hull (with the flex room) on the mover. A
+tongue snap's (W5d) receiving plate left in the tongue's passage — the plate not cut with
+`j.slot` before the seat was fused (`fuse(cut(plate, j.slot), j.seat)`) — is `E0739` too, as is
+material in its arms' outward flex room, or the moving part's body above the mounting face.
+A collar fused around the fingers braces them; a post in the cavity blocks the ball. The
+beam model, the retention proofs and the certified insertion interference no longer describe
+the part, so — as for `E0736` — the analytic verdicts are voided and the push gets no
+certified interference. The message names the side and where the material sits. **Fix:**
+keep the part's other material out of the joint's space (do not fuse collars, posts or
+bodies into the socket / barrel or the room its fingers flex into).
+
+#### E0740 — a jointed part is not one piece (kernel)
+`build -o` / `export` / `assembly` / `verify`: a part that carries a joint feature is two or
+more separate pieces of material — typically the socket / ball placed so it does not meet
+the part's body (`move(j.socket, …, 5mm + j.receiver_bottom)` over a 4 mm plate leaves a
+1 mm gap). Every other proof can pass (the feature pair itself is retained), yet printed the
+feature and whatever hangs on it come off the part with zero force. Pieces that overlap or
+share a face count as one; pieces touching only along an edge or at a point do not. The
+message names the part and how many pieces it is.
+```
+let sock = move(j.socket, 10mm, 0mm, 5mm + j.receiver_bottom);   // base 1 mm above the plate
+let cup = fuse(move(box(20mm, 12mm, 4mm), 0mm, -6mm, 0mm), sock);  // [E0740] 2 pieces
+```
+**Fix:** place the feature so its attachment face meets the body — the socket's base at
+`z = −j.receiver_bottom` below the joint centre on (or into) the body, the ball's neck top at
+`z = j.mover_top` above it — or remove the stray piece.
+
+#### E0741 — a joint feature is barely attached to its part (kernel)
+The part is one piece, but a joint feature shares only a hairline interface with the rest of
+it (a thin stem, a sliver of overlap). The contact area is measured exactly —
+`(A(feature) + A(rest) − A(part)) / 2` from the kernel's face areas — and must reach the
+larger of two floors, capped at the builder's own attachment face (a feature fused over its
+whole designed face is attached as well as the joint can be):
+- **print**: `(2 × shell)²` (`shell = perimeters × line_width`, 3.24 mm² with the defaults) —
+  a section narrower than two shells each way is perimeter lines with no solid core;
+- **load**: `2 × max(max_insert, hold) / σ_z` — the joint's design hand force (50 N by
+  default) at half the part material's ACROSS-LAYER tensile strength (the interface is often
+  a layer boundary; the weakest filament, abs at 25.4 MPa, when the part has no material:
+  3.94 mm²).
+
+The floor rules out hairline / edge / point contact; it is not a strength proof of the part
+(model that with a `load_case`, LANGUAGE.md §9.2). The message names the feature, the
+measured contact and the floor.
+**Fix:** fuse the feature onto the part's body over its attachment face (or embed it
+deeper).
+
+#### E0737 — a jointed assembly cannot be put together (before a write)
+The joints' assembly motion — a snap joint's straight push through its hooks, a keyed joint's
+turn to its assembly pose and push — is blocked by other geometry (a bridge over the socket,
+a post in the turn's way), so `build -o` / `export` / `assembly -o` write nothing. The message
+carries the insertion-order detail (the trapped parts). The verdict is part of each affected
+joint's own verdict: its line in the gate (`joint #0 … : FAIL`) and the `assembly` line of the
+proof table never read PASS while the write is refused. A ride's chain that cannot be put
+together is reported by its OWN code instead (`E0763`–`E0767`, §4d), in the gate and on the
+joints' proof lines alike. **Fix:** clear the joint's assembly path, or reorder / split the
+parts.
+
+#### W0720 — keyed retention is conditional (warning)
+Every keyed joint that passes (or cannot decide) its proofs is retained only INSIDE its
+operating range; the warning names the escape pose and how far it lies beyond the range
+(decision D14). A ball's retention is also checked at every REACHABLE tilt up to the physical
+stop (the neck meets the rim); a reachable pose where it comes apart is a second `W0720`
+(`… nothing stops the neck before that pose`):
+`` retention is CONDITIONAL — it comes apart if twisted 90° about the neck (retention is
+lost beyond ±51.5° twist, 21.5° past the … operating range) ``. Only a `snap` joint (or a
+proven retaining part) is unconditional. Not an error.
+
+#### W0722 — a hanging snap joint relies on the default hold (warning)
+A snap joint whose pull-out axis is within 30° of the vertical in the solved assembly (it
+is pulled apart along gravity — a hanging chain) and whose required hold is the bare
+default `0.5N` (not derived from any load). **Fix:** pass `hold` (the builder's 6th
+argument) from the real load — the weight hanging below the joint, with a safety factor.
+
+#### W0723 — a joint feature is built in but never joined (warning; exit 3 before a write)
+A `j.ball` / `j.socket` / `j.pin` / `j.barrel` is fused (or cut) into a part but never passed
+to `joint(...)`, so the joint is not proven in this design (a chain link emitted on its own:
+its socket and ball are never joined). `check` warns; for the exit code and the pre-write gate
+it counts as an INDETERMINATE proof: `build -o` / `export` / `assembly -o` write nothing and
+exit `3` unless `--allow-indeterminate` (then they write and still exit `3`), `verify` exits
+`3`; the gate and the proof table print `unjoined `socket` of a ball snap Ø10mm:
+INDETERMINATE`. **Fix:** join it (emit the parts it joins together), or drop the feature.
+
+#### E0738 — a joint's mating pair is built in but never joined (check)
+Both the moving and the receiving feature of one builder are built into parts without
+`joint(...)` — a mating pair that is never proven and could fall apart. **Fix:**
+`joint(receiver_feature, mover_feature);` with the placed features.
+
+#### W0721 — a joint proof is indeterminate (warning; exit 3 before a write)
+A proof could not be decided: a material with no tabulated permissible snap strain (a
+metal), the Lipschitz certifier's budget, a locked socket / collar printed in an orientation
+its lock's printability claim does not cover (`E0744`'s note), or (kernel) no OCCT /
+`DATUM_JOINT_KERNEL=off` / an unmeasurable geometry / a free motion that cannot be certified
+within its pose budget.
+`build -o` / `export` / `assembly -o` then write nothing and exit `3` unless
+`--allow-indeterminate`.
+**Fix:** the remedy named in the message (a filament material, a slightly smaller range, the
+locked socket printed with its joint axis up).
+
+### Locked snaps and pegs (W5c) — `snap_locked`, `peg_joint`
+
+A `snap_locked` ball joint / a `peg_joint` (LANGUAGE.md §9.3) is proven like a snap joint
+(its hook fingers' `assembleable`, the `free` proof, every kernel proof) plus a LOCK proof and
+a LOCKED retention by strength. Sizing failures are `E0722` (no locked socket for this ball:
+too small for the process, the neck too weak, the hooks unable to hold `hold` by strength, no
+detent that both holds and stays within the strain), a wrong style is `E0721` (`snap_locked`
+on a hinge; a peg without it), and a bad collar operand of `joint(sock, ball, lock)` is
+`E0723` (not a placed `j.lock`, the collar of another builder, or a collar that is not its
+own member of the emitted assembly). A collar part without a process / material is `E0725` /
+`E0726`.
+
+#### E0742 — the lock collar's travel path is blocked (kernel)
+Other material of a jointed part (not its joint feature) lies in the ring the collar slides
+in — from its parked position on the socket's flange up to its locked position over the finger
+tips, out to the collar's outer radius plus the running clearance: a rib, a wall or a body
+around the socket. The collar could not be parked or locked (and material there would brace
+the fingers). The message names the side and where the material sits.
+```
+let cup = fuse(plate, sock, move(cylinder(30mm, 6mm), 0mm, 0mm, 4mm));   // a boss around the socket
+joint(sock, ball, lk);                                                     // [E0742]
+```
+In a ride's OPEN-chain assembly (LANGUAGE.md §9.4) each collar is locked right after its own
+joint's snap and the closing joint's collar last, after the closing snap: a collar whose slide
+into its lock collides with the open chain (or, for the closing one, with the closed chain and
+the structure at the closing station) is `E0742` too, naming the link.
+**Fix:** keep the part's other material out of the ring around the socket (radius up to
+`j.receiver_width / 2` + the running clearance, from the flange to the collar's top).
+
+#### E0743 — a locked joint holds too weakly by strength (check)
+With the collar locked the ball is retained by the hooks' STRENGTH; the proven lower bound
+— the smallest of the finger roots (tension + bending, across layers when the joint axis is
+the receiver's build direction, the pull shared by half the hook fingers; the worse of a
+finger fixed at the collar and one PROPPED by it, with the stress-concentration factor `K_t`
+of the rounded root and of the hook's transition), the hook ledges' interlayer shear, the
+collar's hoop and the neck, each at the design allowable (70 % of the tabulated mean
+strength) — is below 1.25 × the required `hold` (the safety factor is applied at the proof,
+not only at sizing). The message names the first mode to break, e.g. `` LOCKED HOLD TOO
+WEAK: the finger roots (bending + tension) break at 19.2N (proven lower bound, by strength at
+70% of the tabulated strength, K_t included), less than 1.25 × the required 23.8N ``.
+Typically the socket's part is printed in a weaker material than the joint was sized for.
+**Fix:** a stronger material, a larger joint, a lower `hold`, or print the socket with its
+joint axis in the layer plane.
+
+#### E0744 — the lock collar is not proven (check)
+One of the lock's own proofs fails (worst case, the parts' resolved tolerances): the PARKED
+collar touches the spreading hook fingers while the ball snaps in; the collar's band does not
+fit between the pawls' detent bumps and stop ledges (it cannot reach its locked position);
+the bumps / ledges overlap the band by less than a line width; the flange (narrowed by the
+socket's foot fillet) overlaps the parked collar's bore by less than a line width; the detent
+holds less than the
+1.5 N incidental load (a part brushing past the collar); the pawls bend beyond the permissible
+snap strain; locking needs more than 0.6 × `max_insert` (or parking more than `max_insert`); a
+flexed pawl reaches the ball or the seat; the bore no longer covers the finger tops at every
+rattle position (the fingers' push could then slide the collar off); the moving part's BODY
+reaches the collar at a reachable tilt (up to the neck's physical stop at the socket rim — a
+peg: over its fit play), where it would load the collar toward unlocking; a peg's key fins
+reach the collar's bore over its fit play (they would press it and drag it down); friction could WALK
+the collar out of its lock (the finger tips' axial travel under load — their stretch at the
+locked capacity plus their top corners' swing — is not below the height of the detent bump's
+ramp: the hold face is not self-locking, so no load cycle ratchets the collar down, but one
+cycle's excursion must stay inside the ramp); the stop ledges' flat bearing band is wider than 1.5 line widths (an
+unsupported flat that would sag into a ramp); or the neck reaches the collar before the socket
+rim stops it. The message names which. A socket not printed with its joint axis as its
+`print_up`, or a collar not printed on its end, makes the line INDETERMINATE (`W0721`): the
+printability claim covers those orientations only.
+**Fix:** as the message says — usually the parts are printed less accurately than the joint
+was sized for (lower their tolerances, or size the joint with the same settings), or a softer /
+stiffer socket material.
+
+#### W0724 — a locked joint is joined without its collar (warning)
+`joint(sock, ball)` on a `snap_locked` / peg joint: the collar is not joined, so the joint is
+only the elastic snap — its retention is the elastic pull-out (which must then reach `hold`,
+`E0732` otherwise), not the locked hold. The proof table says `UNLOCKED`.
+**Fix:** place the collar (`let lock = move(j.lock, …);`, the same placement as the socket,
+with a material) and pass it as the third operand: `joint(sock, ball, lock);`.
+
+#### W0725 — a peg is held within its fit play (warning)
+A `peg_joint` removes all six DOF, but its key fins sit in their slots with a close sliding
+fit, not a clamp: at worst-case tolerances the peg can tilt and twist by a few degrees (the
+message gives both, e.g. `` up to 4.1° of tilt and ±3.3° of twist ``). That play is the
+peg's operating set — the free motion, the collar's clearance and the moving body's
+clearance are all checked over it — so nothing collides; the warning says a paddle on the peg
+can rock by that much.
+**Fix:** nothing to fix when that rocking is acceptable; for less, print the socket and the peg
+more accurately (a smaller tolerance tightens the fins), or use a fused joint.
+A `tongue_joint` (W5d) says the same of its tongue — its slot and grooves, the hooks and the
+ceilings stop it within a few degrees of tilt and twist and about a millimetre along its axis
+(`` up to 2.003° of tilt, ±6.04° of twist and 1.05mm along its axis ``).
+
+### Tongue snaps (W5d) — `tongue_joint`
+
+A `tongue_joint(t, plate, snap_locked, …)` (LANGUAGE.md §9.3) is a rigid attachment LOCKED by
+its own geometry (the arms carry a pull in compression and bend INTO the tongue's hole). Its
+proofs reuse the joint codes, with these meanings:
+
+- `E0722` — no seat sizes: the tongue too thin for its two hooks, the plate thinner than a
+  shell, or no arm (up to 14 shells wide, 6 thick, 80 mm long) that both passes the insertion
+  strain / push and proves `1.25 × hold` by strength (the message names the limit);
+- `E0721` — any style but `snap_locked`; `E0724` — a field it has not (it has `tongue`, `seat`,
+  `slot`, `receiver_length`, and the attachment dimensions);
+- `E0728` / `E0729` — the arms bend past the permissible strain / the snap push exceeds
+  `max_insert` (a stiffer or less accurate seat than it was sized for);
+- `E0730` — the deeper hook overlaps the hole's top by less than a line width (worst case);
+- `E0743` — `LOCKED HOLD TOO WEAK`: the arms (compression + the hooks' inboard bending,
+  propped by the tongue only as far as the worst-case gap closes), the hooks (interlayer
+  shear, bending), the tongue's bar over the hole and side bars, or the bearing break below
+  `1.25 × hold` — one hook bearing, 70 % of the tabulated strength, `K_t` included;
+- `E0733` — the hooks reach the hole's sides within the fit play, or their tips meet inside it;
+- `E0744` — the ceilings stop the tongue before the hooks can click in, or an upward push to
+  the ceilings brings the hole's edge onto the hooks' lead-ins;
+- `W0721` — the printability claim (lead-ins 60°, ceilings 45° from the bed, no flat overhang)
+  needs the seat printed `+z` up and the tongue lying flat; another orientation is
+  INDETERMINATE;
+- `W0725` — the fit play (above); `E0739` — the plate not cut with `j.slot`, or material in the
+  arms' flex room / the moving body above the mounting face;
+- `E0813` — `joint_tension` on a tongue's feature (it is no chain joint).
+
+---
+
+## 4c. FEM load cases and obligations — the `E08xx` / `W08xx` band (W4b)
+
+`fixture(region)`, `force(region, (Fx, Fy, Fz))`, `load_case(part, fixtures, forces
+[, mesh_size])` and the obligation metrics `safety_factor(part, case)` /
+`max_deflection(part, case)` (LANGUAGE.md §9.2). Three moments report them:
+
+- **`datum check`** (no tools run): `E0800`–`E0805`, `E0812`–`E0814` — the source is rejected (exit 1).
+- **`datum simulate` / `--fem`**: a defective case is `E0806`–`E0810` (exit 1, at the region
+  or `load_case` to fix — never a ~0 MPa pass); `E0806` / `E0807` are decided on the exact
+  geometry before any tool runs, the others on the mesh. A case that cannot be measured is
+  `W0801`–`W0806` (exit 3, INDETERMINATE).
+- **plain `build` / `verify` / `export`**: every FEM obligation is `W0800` (exit 3) — FEM runs
+  only in `datum simulate` and with `--fem` (decision D5).
+
+`W08xx` are INDETERMINATE results, not defects of the design: exit 3 means "not measured".
+Only `W0802` / `W0803` / `W0805` / `W0806` suggest a source change (a fillet, a coarser or finer
+mesh, a larger region).
+
+#### E0800 — bad `fixture` / `force` / `load_case` argument (eval)
+The part of a `load_case` is an assembly (FEM analyses ONE solid), a region is not a solid, the
+force vector is not three forces, a list holds the wrong kind of value, or the mesh size is not
+a `Length` (most shape errors are pre-empted by typeck `E0100`). Messages: `` FEM analyses ONE
+solid part, but this is an assembly; give each member its own `load_case(member, …)` `` / `` the
+force vector of `force` takes three forces `(Fx, Fy, Fz)` like `(0N, 0N, -50N)`; component 3 is a
+Length ``.
+```
+let c = load_case(assembly(a, b), [fixture(r)], [force(t, (0N, 0N, -5N))]);   // [E0800]
+```
+**Fix:** one load case per solid part; regions are solids (`move(box(…), …)`); forces are
+`(Fx, Fy, Fz)` with `N` / `kN` units.
+
+#### E0801 — load case without a fixture
+The fixtures list is empty (e.g. an empty comprehension): an unsupported part moves as a rigid
+body. Also reported by the analysis. Message: `` load case `bend`: the load case has no fixture:
+an unsupported part moves as a rigid body ``. **Fix:** add `fixture(region)` on the supported face.
+
+#### E0802 — load case without a net load
+No force, every force is `(0N, 0N, 0N)`, or the forces on ONE region solid cancel (their net is
+zero within a relative `1e-9`): the part would be unloaded and the stress trivially zero (a
+false pass, A8). Opposite forces on DIFFERENT regions are legal (a self-equilibrated squeeze).
+Messages: `` load case `bend`: the load case has no nonzero force: the stress would be trivially
+zero `` / `` load case `bend`: the forces `tip` + `tip-2` act on ONE region and cancel (net zero)
+… ``. (Cancelling loads on two coincident but different region solids are caught after the
+analysis instead: `W0804`, never a pass.)
+```
+let c = load_case(body, [fixture(root)], [force(tip, (0N, 0N, 0N))]);   // [E0802]
+let c = load_case(body, [fixture(root)], [force(tip, (0N, 0N, -500N)), force(tip, (0N, 0N, 500N))]);   // [E0802]
+```
+**Fix:** give the region its net force vector (one `force` per region is usual).
+
+#### E0803 — FEM input out of range
+A number of the case is out of range: the mesh size `<= 0mm`, a `joint_tension` tension `<= 0N`
+(a chain only pulls), a material / print value outside its range, or (from the analysis) a part
+with no volume. Message: `` load case `c`: invalid FEM
+input: mesh size must be > 0 mm, got -1 ``. **Fix:** a positive mesh size (or omit it: automatic).
+
+#### E0804 — a loaded part without a material
+The part of a load case resolves to no material (its own `part.material`, nor an enclosing
+assembly's). FEM never assumes one. Message: `` load case `bend`: part `body` has no material,
+and FEM never assumes one; give the part (or the name it is emitted / assembled as) a material:
+`part.material = petg;` ``.
+```
+fn main() { process fdm; let b = beam(); emit b; }   // beam() has a load case → [E0804]
+```
+**Fix:** `b.material = petg;` (or `pla`, `abs`, `aluminium_6061`, `mild_steel`) on the part.
+
+#### E0805 — malformed FEM obligation
+A FEM obligation must compare ONE `safety_factor(part, case)` / `max_deflection(part, case)` with a
+constant, the part and the case bound to names; `part` must be the part the case was defined on;
+and the comparison must point the PROVABLE way: `safety_factor(…) >= x` (or `>`) and
+`max_deflection(…) <= y` (or `<`), either way round (`2.0 <= safety_factor(…)` is fine). FEM
+reports safe-side envelopes — a stress upper bound, so a safety-factor LOWER bound, and a
+deflection UPPER bound — which can prove only those directions: `max_deflection >= 4.1mm` could
+PASS on a 4.22 mm bound whose true (refined) value is 3.97 mm, and `==` is never provable.
+Messages: `` a FEM obligation must compare ONE `safety_factor(part, case)` or
+`max_deflection(part, case)` call against a constant … `` / `` this obligation measures another part
+than its load case: load case `bend` is defined on part `body` … `` / `` `max_deflection(…) >= …`
+cannot be proven by FEM: the analysis reports an UPPER bound of the deflection, so only
+`max_deflection(part, case) <= y` (or `<`) can be proven … ``.
+```
+obligation(safety_factor(other, bend) >= 2.0, fdm);       // [E0805] bend is on `body`
+obligation(2.0 * safety_factor(body, bend) >= 4.0, fdm);  // [E0805] not a plain comparison
+obligation(max_deflection(body, bend) >= 4.1mm, fdm);     // [E0805] unprovable direction
+obligation(safety_factor(body, bend) == 2.5, fdm);        // [E0805] unprovable direction
+```
+**Fix:** `let bend = load_case(body, …); obligation(safety_factor(body, bend) >= 2.0, fdm);` — a
+minimum safety factor, a maximum deflection.
+
+#### E0806 — a region does not touch the part's surface (`simulate` / `--fem`)
+The exact area of the part's surface inside-or-on a fixture or force region solid is zero — a
+load on nothing would read as a false ~0 MPa pass (A8). Decided on the exact geometry (a
+boolean common; a part face lying ON the region's boundary counts, so a region flush with a face
+touches it) BEFORE any tool runs — never on a mesh. Message: `` force region `tip` does not touch
+the part's surface (a load case on nothing would report a false ~0 MPa); move the region solid
+onto the face it should load ``. A region that DOES touch the part but that the mesh cannot
+resolve is `W0806`, not this.
+**Fix:** move / enlarge the region solid so it overlaps the face (in the part's OWN frame).
+
+#### E0807 — a region is not a usable solid (`simulate` / `--fem`)
+The region solid is open, inverted or has no volume. **Fix:** build the region from a closed
+primitive (`box`, `cylinder`, `sphere`) and `move` it.
+
+#### E0808 — a force region sits on a fixture (`simulate` / `--fem`)
+More than 5 % of a force's load lands on clamped nodes. Message: `` force region `tip` overlaps a
+fixture: 40.0 % of its load would sit on clamped nodes … ``. **Fix:** separate the force region
+from every fixture region.
+
+#### E0809 — an unconstrained piece (`simulate` / `--fem`)
+A connected piece of the mesh has no fixture (e.g. a `union` of disjoint solids, one of them
+unsupported): it would move as a rigid body. **Fix:** fix every piece, or analyse each solid
+separately.
+
+#### E0810 — the fixture exclusion zone covers the whole part (`simulate` / `--fem`)
+The stress extrema skip nodes within one mesh size of a fixture; the mesh is so coarse that this
+covers every node. **Fix:** give `load_case` a smaller mesh size.
+
+#### E0812 — a loaded part without a process
+The part of a load case resolves to NO process (no `process …;` in `fn main`, no
+`part.process = …` on it or an enclosing assembly). FEM never assumes one: a silent "fully solid"
+model would overstate a sparse-infill print (the review probe: SF 1.32 instead of 0.87). A
+resolved non-FDM process (`cnc_mill`, `casting`, …) is fine and analysed as fully solid. Message:
+`` load case `bend`: part `body` has no process, and FEM never assumes one …; declare the build's
+process in `fn main` (`process fdm;`) or give the part one (`part.process = fdm;`) ``.
+```
+fn main() { let b = beam(); b.material = petg; emit b; }   // beam() has a load case → [E0812]
+```
+**Fix:** `process fdm;` (with its settings, `process fdm { infill: 0.2 };`) as the first statement
+of `fn main`, or `b.process = fdm;` on the part.
+
+#### E0813 — a `joint_tension` feature is not a placed joint feature of the part
+`joint_tension(part, a, b, tension)` derives its regions from two joint FEATURES of the part:
+each must be a builder feature (`j.ball` / `j.socket` / `j.pin` / `j.barrel`) placed with `move` /
+`rotate` only, and MATERIAL of the part in its own frame (fused in — a feature reached only
+through a later `move` / `rotate` of the part, or used as a cut's tool, does not count); the two
+must have different joint centres. Messages: `` `cup` is not a joint feature: pass the PLACED
+feature of a `ball_joint` / `hinge_joint` … `` / `` `br` is not material of the loaded part … `` /
+`` `cf` and `cf` share one joint centre … ``.
+```
+let rear = move(j.socket, 0mm, 0mm, zc);
+let link = fuse(fuse(bar, rear), front);
+let c = joint_tension(link, link, front, 40N);   // [E0813] pass the placed feature `rear`
+```
+**Fix:** bind each placed feature (`let rear = move(j.socket, …);`), fuse it into the part, and
+pass the bindings: `joint_tension(link, rear, front, 40N)`.
+
+#### E0814 — a `joint_tension` pulls a joint toward its opening
+A joint carries a chain tension only where its partner presses on the RIGID SEAT (a snap
+socket's cup, a snap clip's cradle, a keyed housing below its slot). A tension whose contact lies
+above the seat rim pulls the feature out through the OPENING: a snap joint's elastic hooks hold
+only the snap pull-out force (`hold`), a keyed joint's top is its slot — no bearing surface, so no
+honest load case. A hinge pulled along its axis is the same (its cheeks are no thrust bearing).
+Message: `` the tension pulls the socket `high` toward its joint's OPENING: the contact lies 90°
+above the rim of the ball seat … ``.
+```
+let low = move(j.socket, 0mm, 0mm, zc);
+let high = move(j.socket, 0mm, 0mm, zc + 60mm);             // stacked on the opening axis
+let up = joint_tension(column, low, high, 40N);              // [E0814] pulls `high` out
+```
+**Fix:** orient the joints so the chain pulls ACROSS their opening axes (a chain of hanging balls:
+openings up, the pull horizontal — `examples/stand_in_gate.datum`), or into the seat.
+
+#### E0811 — `datum simulate -o` output problem
+`-o` names an existing non-directory (exit 2, before anything runs), or a VTU file could not be
+written (exit 1; the analysis and the obligations still stand). **Fix:** pass a writable
+directory.
+
+#### W0800 — FEM obligations not run (plain `build` / `verify` / `export`)
+The design has FEM obligations and the command ran without `--fem`. Each is INDETERMINATE with
+`FEM obligations not run (datum simulate or --fem)`; exit 3 — never a pass. **Fix (the command,
+not the source):** `datum simulate <PATH>`, or add `--fem`.
+
+#### W0801 — FEM cannot run here (tools / kernel)
+gmsh or `ccx` was not found or failed its version probe (the message names the tool, where it
+looked — `DATUM_GMSH=…` / `DATUM_CCX=…` / `PATH` — and the install hint `apt install gmsh
+calculix-ccx`), or this `datum` has no geometry kernel (built without OCCT). Exit 3. **Fix (the
+machine, not the source):** install the tools or fix `DATUM_GMSH` / `DATUM_CCX`.
+
+#### W0802 — FEM not converged (a stress singularity or an unresolved small face)
+A quantity GREW under mesh refinement beyond its tolerance (a sharp re-entrant corner, a point-like
+load, or a concentration the mesh does not resolve): no number is reported. The message names the
+quantity, both values and the location. Small curved faces are already refined automatically
+(about 12 elements per turn, never below `h / 4`; LANGUAGE.md §9.2), and the hint reads the exact
+geometry within one refined element of the peak:
+- a sharp re-entrant edge there, or only flat faces: `` … (a stress singularity): fillet the sharp
+  corner or spread the load there `` — **Fix:** fillet the corner, or spread the load over a larger
+  region;
+- a curved face of radius `R` below `4 h` and no sharp corner: `` … on a curved face of radius
+  1.400 mm the mesh did not resolve (elements of about 0.733 mm there after the automatic curvature
+  refinement, h = 2.000 mm): give the load case a smaller mesh size (… e.g. 0.367 mm) … `` — **Fix:**
+  pass a smaller mesh size as the last argument of `load_case` / `joint_tension`; when the face is
+  below the refinement's floor the hint says so and gives the largest mesh size that reaches it
+  (`` … too small for the automatic curvature refinement at this mesh size (h = 2.000 mm: its
+  elements stop at 0.500 mm): give the load case a mesh size of at most 0.838 mm … ``), or enlarge
+  the radius.
+
+Exit 3.
+
+#### W0803 — FEM resource limit (element cap / timeout)
+The mesh would exceed the element cap (1,000,000 tetrahedra) or a tool run exceeded its
+wall-clock limit (600 s) and was killed (A4). Exit 3. **Fix:** give `load_case` a larger mesh size.
+
+#### W0804 — FEM pipeline failure (or a numerically zero response)
+gmsh could not mesh the part, CalculiX failed, a part / region did not build, or another pipeline
+step failed. Also a MEASURED case whose stresses are numerically zero (below a millionth of the
+largest applied traction `|F| / area`) under a nonzero load — loads that cancel each other in a
+way `E0802` cannot see, e.g. opposite forces on two coincident region solids: `` … the stress is
+numerically zero … the loads cancel each other … never a measurement ``. Exit 3, never a pass.
+**Fix:** check the part is ONE valid closed solid; try another mesh size; for a zero response,
+give each region its net force; if it persists, report the case.
+
+#### W0806 — a region the mesh cannot resolve
+The region overlaps the part (positive exact area), but on a mesh level no surface facet was
+selected in it, or the selected area is off the exact overlap by more than 50 % — the mesh is too
+coarse for the region (a region narrower than about three elements already gets a local mesh
+size; this is what remains). Facets are selected when their centroid or all three corners lie
+inside-or-on the region. Exit 3, at the region's `fixture(...)` / `force(...)`. Message: `` force
+region `tip`: the mesh (h = 2.500 mm) selects 20.000 mm² for an exact overlap of 100.000 mm² (off
+by more than 50 %) `` / `` … covers 4.000 mm² of the part but the mesh (h = …) has no surface
+facet in it `` + the fix. **Fix:** give `load_case` a mesh size below about a third of the
+region's width, or enlarge the region.
+
+#### W0805 — a FAIL on a mesh-limited bound
+The measured value violates the threshold, but it is a mesh-limited bound: a quantity shrank
+under refinement, so the larger base-mesh value was reported — for `max_deflection` an UPPER
+bound, for `safety_factor` (computed from an upper-bound stress) a LOWER bound. Safe for a PASS,
+not proof of a FAIL. Message: `` measured safety factor 1.8 is a mesh-limited LOWER bound (its
+stress shrank under mesh refinement, so the larger base-mesh value was used) that violates the
+required >= 2 … ``. Exit 3. **Fix:** give `load_case` a smaller mesh size so the value settles.
+
+---
+
+## 4d. Rides — the `E075x` / `W0750` band (W6b)
+
+`tensioner(points, direction, lo, hi [, idler])` and `ride(track, path, links, phase
+[, tensioner])` put a CLOSED chain of links on a closed track path (LANGUAGE.md §9.4). Three
+moments report them:
+
+- **eval / typeck** (`datum check`): `E0750` — a bad argument.
+- **check** (`datum check`, and every lowering): `E0751`–`E0756` — the ride cannot be resolved,
+  its loop does not close inside the tensioner travel at the BUILD phase, or a joint is out of
+  its operating range there.
+- **`datum simulate --motion`** (and `build` / `verify` with `--motion`): `E0757`–`E0759` over the
+  whole circulation, `W0750` (exit 3) when a bound could not be certified.
+- **`datum assembly`** (and every write): the chain's open assembly — `E0763` a snap onto the
+  open chain blocked, `E0764` a link that cannot get into the track, `E0767` no room for the
+  closing snap's stroke, `E0765` / `E0766` a threaded
+  chain colliding / over-bending along the path.
+
+#### E0750 — bad `ride` / `tensioner` argument (typeck / eval)
+Wrong arity or type, a path that is not a `closed_point_path` (`` a ride's chain is a closed loop,
+so its path must be CLOSED ``), fewer than 3 links, a link given twice or equal to the track, a
+non-finite phase, tensioner point indices that are not distinct non-negative whole numbers or lie
+past the path's last point, a zero direction, `lo > hi`, a tensioner that moves EVERY point, an
+idler that is not a solid; for `wheel(part, center, axis, pitch_radius)`: a non-solid part, a
+centre that is not three lengths, a zero axis, a pitch radius that is not a positive length, a
+wheel that is a link or the track, the same part twice.
+```
+ride(track, point_path(pts, (0, 0, 1)), links, 0mm);   // [E0750] the path must be closed
+```
+**Fix:** `closed_point_path(...)`, ≥ 3 distinct link solids, `tensioner([i, …], (x, y, z), lo, hi)`.
+
+#### E0751 — a ride's members are not usable (check)
+A link is not its own member of the emitted assembly (or is part of the track's member), two
+links are the same member, a link rides two tracks, the track solid's frame cannot be carried
+into its member (it is not in the member's construction), or the tensioner's idler is not a
+member / is the track, a link or the ground part; a WHEEL that is not its own member (or is the
+ground part), a pitch radius below half the chain pitch, or a pitch circle the path does not meet
+(`` the wheel's pitch circle (radius 22 mm about its axis) does not meet the ride's path: the
+nearest path point is 3.837 mm off the circle ``).
+**Fix:** `emit assembly(track, idler, ..links)` with every link its own member; pass the track
+part (or a feature it is built from) as the ride's first argument; the idler is its own part with
+a seat connector.
+
+#### E0752 — consecutive links are not joined by exactly one retained joint (check)
+Every consecutive pair of the ride's links — and the last link back to the first — must share
+exactly ONE `joint(...)` (§9.3). Also fires for a joint between two links of the ride that are
+not consecutive in the list (the list is not in chain order). Message: `` links 3 and 4 (b3 / a4)
+are consecutive in this ride but not joined ``.
+**Fix:** list the links in chain order and join each neighbour pair once (`joint(socket, ball)`).
+
+#### E0753 — a link's joint centres do not make a link (check)
+A link's two joint centres (its rear and front joints) coincide, lie along the link's own `+Z`
+(no up: the link is not modelled upright), or are a different distance apart than link 0's —
+every link of a ride has the same PITCH. Message: `` link 5 (b5) has its joint centres 25.5 mm
+apart but link 0 has 26 mm ``.
+**Fix:** place both joint features of every link one pitch apart, side by side, on a link
+modelled upright on its `+Z`.
+
+#### E0754 — the ride's path or chain cannot be solved (check)
+The track path is degenerate for a chain (a cusp, the path running along `up`, an `up` blend that
+collapses, too complex), the pitch exceeds the loop, or placing a joint does not converge.
+**Fix:** as the message says — smooth the path, give per-point `up`s on a climb, shorten the
+pitch.
+
+#### E0755 — the loop cannot close inside the tensioner travel (check; plan OV5)
+At the build phase no tensioner travel `t ∈ [lo, hi]` makes the last link's front joint land on
+link 0's rear joint. The message gives the best residual and its `t`, and the residual at both
+ends of the travel (`> 0`: the chain is too LONG for the track, `< 0`: too SHORT), e.g. `` the
+chain loop cannot close inside the tensioner travel at the build phase (-4 mm..4 mm): best
+residual 21.6 mm at t = 4 mm … the chain is too LONG for the track even at the tensioner's
+extreme ``.
+**Fix:** remove / add a link, lengthen / shorten the track, or extend the tensioner travel.
+
+#### E0756 — a joint is outside its operating range at the build phase (check)
+With the chain closed at the build phase, the relative rotation of a joint between consecutive
+links — measured in the JOINT's own frame: a ball's tilt / twist, a hinge's turn / off-axis bend
+(a hinge only allows its pin's play off its axis) — lies outside the joint's operating range.
+Message names the link pair, the DOF, the angle and the range.
+**Fix:** widen the joint's range (if its proofs still hold), shorten the pitch, or ease the bend.
+
+#### E0757 — a joint leaves its operating range during the circulation (`simulate --motion`)
+Over the complete circulation (or the proven pattern period) a SAMPLED joint angle lies outside
+its range — e.g. only when a joint passes a tight bend or a bump that the build phase straddles.
+Message: `` the joint between links 3 and 4 (b3 / a4) reaches tilt 21.4° at phase 93.1 mm of the
+circulation, outside its operating range (tilt ≤ 15°) ``.
+**Fix:** as for `E0756` — at the place the phase names.
+
+#### E0758 — the loop cannot close somewhere in the circulation (`simulate --motion`)
+At some phase of the circulation no tensioner travel closes the loop (the polygon effect needs
+more travel than `[lo, hi]`), the closure jumps (a joint switching branches), the motion is
+irregular (a link at 90° to the track — the chain would jam) or the span is not a period. The
+message names the phase and the best residual.
+**Fix:** extend the tensioner travel, ease the track, or change the pitch.
+
+#### E0759 — a body collides at some phase (`simulate --motion`)
+A moving body — a link, or a part a link or the idler carries — touches or overlaps the track /
+structure or another (non-neighbouring) link at a SAMPLED phase of the circulation, e.g. a paddle
+that passes a post only when its link reaches it, or a WHEEL whose teeth hit the links (a wrong
+tooth count; a pitch radius that turns it at the wrong rate — the message then adds `` a wheel
+must MESH the chain: its pitch radius (…) is the radius the path wraps it at, and its teeth sit
+one tooth angle apart, 2·asin(pitch / 2R) = 60° ``). Message: `` a0 hits track at phase 160.4 mm
+of the circulation (distance 0 mm) ``.
+A DESIGNED CONTACT — the tensioner's idler (or a wheel) against the part its seat connector
+joins it to — is checked by its interference volume instead (they touch by design and slide /
+turn against each other): more than 0.001 mm³ of overlap at a sample (the kernel's round-off for
+bodies that only touch — the check is on the nominal geometry, and the print tolerance is no
+licence for a rub: 1 mm³ is a Ø14 post pressed 0.1 mm into a stop) is `E0759` (`` post runs into
+track at phase 12.3 mm … the part slides (tensioner) / turns (wheel) on its seat and meets the
+rest of its support there ``). Those samples are at most 0.05 mm of sliding (0.5 mm of turning)
+apart, like the insertion sweep — a feature thinner than that could slip between them.
+**Fix:** move the obstacle out of the swept path or reshape the part; give a sliding idler room
+for its whole travel.
+
+#### E0760 — a connector between parts that move differently along the ride (check)
+Two members joined by a connector (other than the ride's own and the joints between consecutive
+links) MOVE DIFFERENTLY as the chain runs — two links glued together, a paddle glued to two
+links, a link bolted to the track. The connector agrees at the build phase only; everywhere else
+it would stop the chain (review W6-2). Exempt: the ONE slide seat of the tensioner's idler and
+the ONE bearing of each wheel — the single connector each has to what carries it (their designed
+sliding / turning contact, checked along the motion — `E0759`); what hangs on a wheel (a crank
+arm) turns with it, whatever the connectors' argument order, and a part attached between the
+frame and a wheel is frame. A wheel or the idler held by TWO connectors to the structure is
+locked (it would jam the chain), one held by none floats: both `E0760` too. Messages: `` a0
+(moving with link 0) and b1 (moving with link 1) are joined by a adhesive bond connector, but
+they move differently as the chain runs `` / `` the wheel rl is held by 2 connectors (…): a
+wheel turns on exactly ONE connector to the structure (or to the tensioner's idler) — its
+BEARING; the others LOCK it … ``.
+**Fix:** join neighbouring links only by their joints; fix a part to ONE link (or to the track);
+give a wheel / the idler exactly one connector to the structure and attach everything else to
+the wheel itself or to the structure.
+
+#### E0762 — not enough slack to close the chain (check)
+A ride's chain is snapped together open and shut by ONE snap (joint 0, between the last link
+and link 0) with the tensioner at the slack end of its travel. There the chain is longer than
+the loop by the SLACK; the closing joint's mover must be lifted out by its insertion stroke (lip
+top + ball / pin radius) — the slack must be at least that. Message: `` … there (t = -4 mm) the
+chain is only 8.33 mm longer than the loop — less than that joint's insertion stroke of 9.378 mm …
+extend the tensioner's travel toward the slack end (to about t = -4.6 mm) ``.
+**Fix:** a longer travel toward the slack end (or a ride without a closing snap problem: a
+smaller ball, a shallower socket).
+
+#### E0763 — a link cannot be snapped onto the open chain (`datum assembly`, before writes)
+In the straight open layout (every joint neutral), the new link's straight approach along its
+joint's axis onto the free end collides with the chain beyond the snap's certified
+interference region.
+**Fix:** give the links room around their joints (the neighbour's bar over the socket), or a
+different joint orientation.
+
+#### E0764 — a link cannot be laid / dropped / put into the track (`datum assembly`, before writes)
+By the ride's assembly argument: a link (with the parts it carries) lowered along its own `up`
+into its final place (the default), or along the declared `drop_in(direction)`, collides with
+the structure (a channel lip, a roof, a post, a wheel) on the way in — the default's message
+points at `thread_from(entry)` for an enclosed channel; or, THREADED (`thread_from(entry [,
+direction])`), the head-most link of a kind put in at the entry station (its rear joint there,
+along the declared direction or its `up`) collides: the channel is not open at the entry.
+**Fix:** open the channel from above / that side, thread an enclosed channel
+(`thread_from(entry)`), or put the entry where the channel is open.
+
+#### E0765 — a threaded link collides along the path (`datum assembly`, before writes)
+`thread_from(entry)`: the open chain is pulled along the path from the entry, head first, until
+the head is back at the entry, the tensioner held at its slack end; a link (the head-most of its
+kind — or every link when a wheel is not symmetric under one tooth) or a part it carries comes
+into contact with the structure (the track, a roof, the idler, a wheel turning with the chain)
+somewhere on the way — certified between samples like the motion check's clearance (run once
+every entry is clear: a blocked entry is `E0764` first). Message:
+`` threaded along the path from the entry (s = 200 mm, tensioner at -6 mm), link 7's b7 runs
+into cover (joint 0 at phase 59.921 mm) … ``.
+**Fix:** give the links room in the channel (lower the links, raise the roof), or thread from
+another entry.
+
+#### E0766 — a joint out of its range while threaded (`datum assembly`, before writes)
+The open chain on the path with the tensioner at its slack end bends a joint (every joint but
+the chain's two free ends) past its operating range somewhere along the threading (certified,
+like `E0757`).
+**Fix:** a wider joint range, a shorter pitch, or an easier bend (a larger radius near the
+tensioner).
+
+#### E0767 — no room to close the chain (`datum assembly`, before writes)
+The chain is shut by ONE snap (joint 0) at the closing station — the threading entry when the
+chain is threaded, else the build phase — with the tensioner at its slack end. The slack gives
+the mover its insertion stroke (`E0762`); this is the ROOM for it: the chain closed there, the
+closing joint's mover (with the parts it carries) swept back along the receiver's snap axis by
+the stroke (lip top + ball / pin radius) collides with the structure (a roof, a lip) or with
+the chain (the receiver carved by the snap's certified region; the mover's other joint partner
+is left out — that joint tilts as the end is lifted). Message: `` closing the chain at s = 93 mm
+(the tensioner at its slack end), joint 0's mover (link 7) cannot rise its 9.378 mm insertion
+stroke along the snap axis: it runs into cover … ``.
+**Fix:** leave room above the closing station (an opening in the roof there), or close the chain
+where the channel is open (thread from such an entry).
+
+#### E0761 — more than one ride (check)
+The motion check moves one chain at a time: a second `ride(...)` would see the first chain's
+links as fixed structure (and vice versa), so a design has at most one ride for now.
+**Fix:** one `ride(...)` per design (several chains on one structure are not supported yet).
+
+#### W0750 — a motion bound could not be certified (`simulate --motion` / a chain's assembly; INDETERMINATE)
+Every sample is inside its limits but the certified bound between samples is not (refinement
+capped), the tensioner's certified closing-travel envelope reaches past an end of its travel
+between samples (the loop might not close there — the verdict is INDETERMINATE, exit 3; a sample
+past it would have been `E0758`), or a
+clearance could not be measured / certified (no kernel, a pair closer than the motion bounds
+resolve); or, at `datum assembly`, a step of a ride chain's assembly (a snap path, a lay-in /
+entry, a threaded clearance or joint range) could not be shown. Exit 3.
+**Fix:** usually more margin (a wider range, more clearance, more travel); with no kernel, run in
+an OCCT build.
 
 ## 5. Phase: module loader (`module.rs`) — imports & the sandbox
 
@@ -674,12 +1749,16 @@ fn main() { let x = nomod::thing(); emit x; }   // [E0384]
 
 ### E0385 — private cross-module item
 `m::n` where `n` exists but isn't `pub`. Message: `` `n` is private to module `m`; only `pub` items
-are visible across a module boundary ``. **Fix:** mark the item `pub` in its module, or stop
+are visible across a module boundary `` — for a qualified struct TYPE or struct LITERAL
+(`m::Seat`, `m::Seat { … }`): `` struct `Seat` is private to module `m`; only a `pub struct` is
+visible across a module boundary ``. **Fix:** mark the item `pub` in its module, or stop
 referencing it across the boundary.
 
 ### E0386 — no such cross-module item
-`m::n` where `n` doesn't exist in `m`. Message: `` module `m` has no item named `n` ``.
-**Fix:** reference an item that exists in that module.
+`m::n` where `n` doesn't exist in `m`. Message: `` module `m` has no item named `n` ``. A
+qualified struct type / literal names a struct: `` module `m` has no struct named `Seat` ``, or
+`` `m::seat` is not a struct: only a `pub struct` names a type or a struct literal `` (a `fn`).
+**Fix:** reference an item that exists in that module (a type: a `pub struct`).
 
 ### E0387 — cyclic import graph
 A back-edge in the import DFS. Message: `cyclic `import` graph: this import closes a module cycle (a
@@ -740,7 +1819,7 @@ disambiguation.
 | E0425 | — | `a circular_pattern needs a count of at least 1` |
 | E0426 | — | `a circular_pattern's radius must be positive` |
 | E0427 | — | `a revolve's width and height must both be positive` |
-| E0428 | — | `a revolve's angle must be greater than 0 and at most 2π (a full turn)` |
+| E0428 | — | `a revolve's angle must be greater than 0 and at most 2π (a full turn)`; for the profile form `revolve(profile, angle[, axis_offset])` the evaluator reports it at the call: `invalid revolve: the revolve angle must be greater than 0 and at most 2π (got … rad)` |
 | E0429 | — | `a fillet's radius must be positive` / `fillet_in's radius must be positive` |
 | E0430 | — | `could not fillet all edges at radius … — the radius is likely too large for the smallest edge` / `could not fillet the region-selected edges at radius …` (`fillet_in`; the kernel message names the selected-edge count) |
 | E0431 | — | `a linear_pattern's / circular_pattern's count (…) exceeds the maximum of 10000 copies` |
@@ -755,7 +1834,7 @@ disambiguation.
 | E0440 | — | `a path's … must be positive` / `an arc_path's angle must be greater than 0 and at most 2π` / `a helix_path's segment count exceeds the maximum` (a degenerate or runaway sweep path) |
 | E0441 | — | `an extrude's height must be positive` / `a loft's height must be positive` |
 | E0442 | — | `a loft needs at least 2 profiles to blend between` / `a loft's section count … exceeds the maximum of 256` |
-| E0443 | — | `could not build the extrude profile face` / `could not extrude the profile to a solid` / `could not sweep the profile along the path` / `could not loft the sections into a solid` |
+| E0443 | — | `could not build the extrude profile face` / `could not extrude the profile to a solid` / `could not sweep the profile along the path` / `could not loft the sections into a solid` / `could not revolve the profile to a solid` / `could not sweep the profile along the point path` (any kernel failure not covered by `E0493`/`E0495`/`E0496`) |
 | E0444 | — | `edge_between(.face_…, .face_…) does not name exactly one edge` (two faces share zero or >1 edge, or are on different solids) |
 | E0445 | — | `cannot read imported geometry … : the asset file is missing or unreadable at build time` (an `import_geometry` whose resolved, sandbox-OK path has no readable file) |
 | E0446 | — | `could not read imported geometry … : the file is malformed or contains no solid` (the reader fails the IsDone/TransferRoots gate, or yields no/null solid) |
@@ -779,12 +1858,18 @@ disambiguation.
 | E0468 | — | `cut removed no material` — an operand is a **compound** (a `union` of disjoint solids, or a pattern) OCCT cannot boolean, or the tool **misses** the base (a no-op cut, measured with the real kernel) |
 | E0483 | — | a `fillet_in`/`chamfer_in` **region is unusable**: it selects **no** edge of the solid (no sharp edge lies entirely inside-or-on one region solid), or the round would **propagate** along a tangent chain to edges outside it, or the region is not a valid closed solid |
 | E0484 | — | (draw) a `datum draw --section <axis>=<offset>` plane is **unusable**: it lies **outside** (or on the boundary of) the part's extent along its axis, **cuts no material** (passes through a gap between bodies), or lies **on a planar face** and neither 0.01 mm nudge sections it — never a blank section view |
-| E0485 | — | (eval) a **math-function domain error**: `tan(θ)` at a pole (`θ = 90° + k·180°`), `sqrt(x)` of a negative `x`, or `atan2(0mm, 0mm)` (a zero vector has no direction) — never a silent `inf`/`NaN` |
+| E0485 | — | (eval) a **math-function domain error**: `tan(θ)` at a pole (`θ = 90° + k·180°`), `sqrt(x)` of a negative `x`, `atan2(0mm, 0mm)` (a zero vector has no direction), or `asin(x)`/`acos(x)` with `x` outside `[-1, 1]` — never a silent `inf`/`NaN` |
 | E0486 | — | (eval) an **invalid `polygon_profile`**: fewer than 3 / more than 1024 points, two consecutive points coincide (incl. repeating the first point at the end), zero area (collinear points), or the outline **self-intersects** (edges cross/touch, or a zero-width fold-back spike) — the message names the point/edge indices |
 | E0487 | — | `offset_profile by <d>mm failed`: an **inward offset collapses** the outline (deeper than its narrowest half-width) or **splits** it into several loops, or the kernel offset failed |
 | E0488 | — | a **`fillet_profile` radius is unusable**: non-positive (negative per-corner), all `0mm`, a per-corner list whose length ≠ the corner count, a positive radius on a straight-through vertex, a radius that **does not fit** its edges, an already-round base (`circle_profile`/`rounded_rect_profile`), a per-corner list on an offset/fillet result, no sharp corner left, or the kernel fillet failed |
 | E0489 | — | a **`mirror` plane normal is zero** — `(0, 0, 0)` names no mirror plane |
 | E0490 | — | `intersect is empty`: the two solids **do not overlap** (disjoint, or only touching), so no material is inside both |
+| E0492 | — | (eval / geom) `a sphere's diameter must be positive (got …)` — a `sphere(d)` with `d <= 0` (or a kernel sphere failure) |
+| E0493 | — | (geom) `cannot revolve the profile: the profile crosses the revolve axis …` — a `revolve(profile, angle[, axis_offset])` whose profile reaches **both sides** of its axis (it would sweep through itself); also a non-finite `axis_offset` |
+| E0494 | — | (eval) `invalid point_path: …` / `invalid closed_point_path: …` — a **degenerate point path**: too few points (open 2, closed 3) or more than 10000, two consecutive points coincide (incl. a loop repeating its first point), a closed loop whose points are all collinear, a zero/non-finite `up`, a per-point `up` list whose length ≠ the point count, or two consecutive `up`s more than 90° apart |
+| E0495 | — | (geom) `cannot sweep the profile along the point path: the path runs parallel to `up` near (x, y, z) …` / `… the `up` directions turn too fast near …` — the sweep frame degenerates where the path runs along `up` |
+| E0496 | — | (geom) `cannot sweep the profile along the point path: the sweep folds on itself near …` / `… the swept solid intersects itself near …` / `… the spine has a cusp …` — the swept solid would self-intersect |
+| E0497 | — | (eval) `a list comprehension may produce at most 100000 elements …` — see §4 *Collections at eval* |
 | W0491 | — | (**warning**) `cut_opt removed no material`: the tool does not reach the base, so the base is used **unchanged** — the build still succeeds (exit code unaffected). Printed by `build -o`, `draw` and `verify` |
 | E0469 | — | **degenerate `cone`** — its `height` is non-positive, a diameter is negative, both diameters are zero (no volume), or the two diameters are **equal** (an equal-Ø cone is a cylinder — use `cylinder`) |
 
@@ -824,8 +1909,9 @@ disambiguation.
   than the solid's footprint so the copies do not overlap).
 - **`E0427` (geom): degenerate revolve section.** A `revolve(width, height, angle, axis)` with a zero or
   negative `width` or `height` (a zero-area, no-volume section). **Fix:** give both a positive length.
-- **`E0428` (geom): degenerate revolve angle.** A `revolve(...)` with an `angle` of zero or less, or
-  greater than `2π` (a full turn, where the section would self-overlap). **Fix:** give an angle in
+- **`E0428` (geom / eval): degenerate revolve angle.** A `revolve(...)` with an `angle` of zero or less,
+  or greater than `2π` (a full turn, where the section would self-overlap). The profile form
+  `revolve(profile, angle[, axis_offset])` is checked at the call, so `datum check` reports it. **Fix:** give an angle in
   `(0, 2π]` — e.g. `360deg` for a full disc, `90deg` for a quarter wedge.
 - **`E0429` (geom): degenerate fillet radius.** A `fillet(solid, radius)` with a zero or negative
   `radius` (rounds nothing / inverts). **Fix:** give a positive radius length.
@@ -1074,13 +2160,18 @@ disambiguation.
   are CLI-side invocation errors (like the `draw` extension guard), reported before any window opens — the
   evaluator never sees a malformed `configure` call. **`E0473`**: the part function could not be
   determined — pass `--fn <name>` (`--fn <alias>::<name>` for a `pub fn` of an imported module; a private or unknown one is `E0473` too), or ensure the **first** `emit` in `fn main` names a user function (local or `alias::name`). **`E0475`**:
-  the chosen function has a parameter that is not `Length`/`Angle`/`Count` (a `Solid`/`Profile`/`Axis` arg the
-  GUI cannot tune) — `configure` pins **every** argument to a value, so a geometry-typed parameter makes the
-  function non-configurable. **`E0476`**: the generated wrapper does not compile against the original — the
+  the chosen function has a parameter that is not a number of a **named dimension** (`Length`, `Angle`,
+  `Count`, `Dimensionless`, `Area`, `Volume`, `Mass`, `Time`, `Force`, `Stress`, `Torque`, `Stiffness`,
+  `Density` are all tunable) — a `Solid`/`Profile`/`Axis`/`Bool` arg, a list, a tuple or a struct the GUI
+  cannot tune. `configure` pins **every** argument to a value, so such a parameter makes the function
+  non-configurable. **`E0476`**: the generated wrapper does not compile against the original — the
   Go-style private sibling needs the part to live in a clean **single-module directory** so sibling
   visibility resolves it; move the part into its own folder. **`E0477`**: a malformed `--set name=value`
   override (unknown argument, a value whose unit does not match the argument's dimension, or a
-  **non-finite** value such as `inf`/`nan`). **`E0478`**: a
+  **non-finite** value such as `inf`/`nan`). The units of each dimension: `mm` (or a bare number) for a
+  `Length`, `deg`/`rad`, a bare number for a `Count`/ratio, `N`/`kN`, `MPa`/`GPa`, `mm²`, `mm³`,
+  `N·mm`/`N·m`, `N/mm`, `kg`/`g`/`t`, `s`/`ms`, `g/cm³`/`kg/m³`/`t/mm³` (`²`/`³`/`·` also as `2`/`3`/`*`);
+  e.g. `--set f=20mm` for a `Force` reports ``error: [E0477] `f` is a Force — use N or kN (got `mm`)``. **`E0478`**: a
   **required** parameter (one with **no default** at all — not a derived default, which computes itself) has no
   value at generate time, so the wrapper would have nothing to write for it (the old silent-`0mm` hole).
   **Fix:** pass `--set <name>=<value>` or set it in the GUI. For example, a part `fn tiny(w: Length) -> Solid`
@@ -1151,10 +2242,12 @@ disambiguation.
 - **`E0485` (eval): a math function was called outside its domain.** Fired by the evaluator (so plain
   `datum check` reports it, at the call) for `tan(θ)` with `|cos θ| < 1e-12` (a pole: `tan(90deg)`,
   `tan(-270deg)` — in f64 `cos(π/2)` is `6e-17`, so an exact-zero test would silently return `1.6e16`),
-  `sqrt(x)` with `x < 0`, and `atan2(0mm, 0mm)`. **Fix:** the angle/argument is usually a derived value
+  `sqrt(x)` with `x < 0`, `atan2(0mm, 0mm)`, and `asin(x)`/`acos(x)` with `x` outside `[-1, 1]`
+  (a computed ratio within 1e-12 of ±1 is read as exactly ±1). **Fix:** the angle/argument is usually a derived value
   that crossed a limit — guard it with a `require(...)` on the driver (`require(draft < 89deg);`) or
   restate the geometry (`atan2(rise, run)` instead of `tan` when the run can be zero). A wrong argument
-  *dimension* (`sin(1.0mm)`, `sqrt(4.0mm)`) is typeck `E0100`, not `E0485`.
+  *dimension* (`sin(1.0mm)`, `sqrt(4.0mm)` — `sqrt` needs even exponents, e.g. an `Area`) is typeck
+  `E0100`, not `E0485`.
 - **`E0486` (eval): an invalid `polygon_profile`.** Fired at the call (plain `datum check` reports it) by
   the same pure validator lowering re-runs (`geom::polygon_points`). The message names the 0-based point or
   edge indices (`edges 0–1 and 2–3 … cross or touch`). **Fix:** list each corner ONCE (do not close the loop
@@ -1178,6 +2271,41 @@ disambiguation.
 - **`E0490` (geom): an `intersect` is empty.** The two operands are disjoint or only share a face/edge,
   so their common volume is zero — never returned as an empty solid. **Fix:** move the operands so they
   overlap (check the `move` offsets — a common slip is offsetting by the full size instead of half).
+- **`E0492` (eval / geom): a sphere with a non-positive diameter.** `sphere(d)` builds a ball of
+  DIAMETER `d` centred on the origin; `d <= 0` has no volume. Reported at the call (plain `datum check`
+  catches it); a kernel failure building the sphere carries the same code. **Fix:** give a positive
+  diameter (`sphere(12.0mm)`; note it is a diameter, not a radius).
+- **`E0493` (geom): a revolved profile crosses its axis.** `revolve(profile, angle[, axis_offset])` spins
+  the profile about the line parallel to its local `+Y` axis at `x = -axis_offset` (the profile's own
+  `+Y` axis when the offset is omitted). A profile reaching more than 1e-6 mm to BOTH sides of that axis
+  would sweep through itself; the message gives how far it reaches on each side. The kernel decides
+  this, so it fires at `build`/`verify`/`export`, not `check`. `rect_profile`/`circle_profile`/… are
+  centred on their origin, so they always cross the default axis. **Fix:** pass an `axis_offset` of at
+  least the profile's half-width (`revolve(circle_profile(4.0mm), 360deg, 20.0mm)` — a torus of major
+  radius 20 mm), or draw the section with `polygon_profile` at `x >= 0` (`x` = radius, `y` = height).
+  A non-finite `axis_offset` (only reachable through an overflowed computation) is also `E0493`.
+- **`E0494` (eval): a degenerate point path.** Fired at the call (plain `datum check` reports it) by
+  `point_path(points, up)` / `closed_point_path(points, up)` for: fewer than 2 points (a closed path
+  needs 3) or more than **10000**; two consecutive points closer than 1e-4 mm (a repeated point — for a
+  `closed_point_path` this includes repeating the first point at the end: a loop closes by itself); a
+  closed path whose points all lie on one line; an `up` that is zero (`(0, 0, 0)`); a per-point `up`
+  list whose length differs from the point count; or two consecutive per-point `up`s more than 90° apart
+  (a loop's last and first included). The message names the point/direction indices and the fix.
+  **Fix:** as the message says — drop the duplicate, add an off-line point, give one `up` per point,
+  or insert intermediate points where `up` turns.
+- **`E0495` (geom): the point-path sweep frame degenerates.** The profile's local `+Y` follows `up` with
+  its along-path part removed, so the path must never run (within 1°) along the `up` in force there:
+  `the path runs parallel to `up` near (x, y, z)`. A single fixed `(0, 0, 1)` therefore cannot frame a
+  path that climbs VERTICALLY (a tower); `the `up` directions turn too fast near …` is a per-point blend
+  that collapses between two points. Fires at `build`/`verify`/`export`. **Fix:** give `up` one direction
+  PER POINT that turns with the path — e.g. on a climb at angle φ in the X-Z plane use
+  `(-sin(φ), 0, cos(φ))`, so `up` stays perpendicular to the travel — and add points where it turns.
+- **`E0496` (geom): the point-path sweep would self-intersect.** `the sweep folds on itself near
+  (x, y, z): the path bends at radius R mm there but the profile reaches E mm toward the bend` (a bend
+  tighter than the section), `the swept solid intersects itself near …` (two non-adjacent stretches of
+  the sweep touch or overlap — a figure-eight, a coil whose turns are closer than the section), or `the
+  spine has a cusp …` (the points double back). Fires at `build`/`verify`/`export`. **Fix:** widen the
+  bend (spread the points, a larger radius), shrink the profile, or route the stretches farther apart.
 - **`W0491` (geom, warning): a `cut_opt` removed nothing.** `cut_opt(base, tool)` is the optional cut:
   when the tool's measured overlap with the base is zero it returns the base unchanged and warns
   instead of failing. **Fix:** nothing, if the miss is intended (that is what `cut_opt` is for);
@@ -1231,6 +2359,27 @@ program (or a shape the rule cannot unambiguously measure) is never falsely reje
 **Fix (E0503):** connect every member (see `LOOSE: … no path to ground`). **Fix (E0501):** name the
 output `*.step`. The STEP is still written when a CHECK fails (it pictures the solved assembly); the
 exit code reports the checks.
+
+### The per-part export band (`datum export <path> -o <dir>`)
+
+`datum export` writes every fabricated part — each single-part deliverable, each leaf member of an
+assembly deliverable — as its own `<part>.step` + `<part>.stl` in the `-o` directory. Every part is
+built BEFORE anything is written (a part that does not build prints its own `E04xx` diagnostics and
+"geometry build failed for part … — nothing was written", exit **1**), so a refused export never leaves
+a partial directory.
+
+| code | meaning | exit |
+|---|---|---|
+| E0508 | `-o` exists and is NOT a directory (e.g. the source file itself, or a previous single-file export) — refused before compiling, the file is untouched; `-o` names a single `.stl` / `.step` / `.stp` file (that is `datum build -o`); or the directory cannot be created | 2 |
+| E0509 | nothing to export: every emitted deliverable is a purchased standard part (each one is also named in a `note:`) — nothing is written | 2 |
+| E0510 | writing a part's STEP / STL into the export's uniquely named staging directory failed (file-system or kernel writer error), a target is in the way (e.g. a directory named `<part>.stl` — refused before anything is moved), or moving the staged files into place failed (rolled back). Nothing from this export is kept, the directory's PREVIOUS files are left — or put back — unchanged, and a directory the export created is removed again if left empty | 1 |
+
+**Fix (E0508):** pass a directory path (it is created if missing). **Fix (E0509):** a purchased part
+is ordered, not fabricated — see `datum bom`; `datum build -o x.step` still writes its envelope.
+**Fix (E0510):** make the directory writable / remove what blocks `<part>.step`/`<part>.stl`, then
+re-run. A bad `--deflection` (not a positive, finite mm value) is a usage error (exit 2) before
+anything runs. Obligations are discharged after the export exactly as for `build` (D0001 → 1, D0002 →
+3); like `build -o`, the parts stay written when an obligation fails.
 
 ---
 
@@ -1309,8 +2458,15 @@ After geometry is built, the CLI measures each `obligation(...)` and attaches a 
 - **D0001** (error) — the obligation **FAILED** against built geometry. Message is the obligation
   detail, e.g. `measured clearance 0mm violates required >= 0.2mm`. Drives exit **1**.
 - **D0002** (warning) — the obligation was **INDETERMINATE** (could not be measured). Drives exit
-  **3**.
+  **3**. An "unsupported obligation predicate" is one that is not ONE measurement call compared
+  with a number (its constant side may be any expression that evaluates to one — a call, a
+  module-qualified call, arithmetic): e.g. a sum of two measurements, or a measurement on both
+  sides.
 - **D0003** (note) — the obligation **PASSED**.
+
+A FEM obligation (`safety_factor` / `max_deflection`) that is defective or unmeasured carries its
+specific code instead (§4c): `E0801`–`E0810` for a FAIL caused by a defective load case,
+`W0800`–`W0806` for an INDETERMINATE one.
 
 **Fix for D0001:** the design genuinely violates the obligation as built. Change the design so the
 measured predicate holds (e.g. increase the gap so `clearance >= 0.2mm`). A `D0001` is a real,
@@ -1324,7 +2480,7 @@ measured failure — not a false alarm.
 |---|---|---|
 | **0** | `ExitCode::SUCCESS` | Accepted / verified: compiled, and (for verify/build/assembly) every obligation/check was **measured and PASSED**. |
 | **1** | `ExitCode::FAILURE` | Rejected (**any** compile diagnostic of severity Error), OR a measured **hard FAIL**: a failed obligation discharge (D0001), a loose part / collision / obstructed fastener / no insertion order, OR a geometry build failure (including an unsupported `-o` extension). |
-| **2** | `ExitCode::from(2)` | Usage / I/O error in the **invocation itself**: a **missing entry `<PATH>`** (caught uniformly by `missing_file_guard` for `check`/`build`/`verify`/`assembly`/`bom`, and by `read_source` for `lex`, BEFORE the loader); the internal "no IR" guard; multiple `emit`s with a single `-o` (cannot disambiguate which deliverable to write); optimizer argument-parsing errors. (clap argument errors also exit 2.) |
+| **2** | `ExitCode::from(2)` | Usage / I/O error in the **invocation itself**: a **missing entry `<PATH>`** (caught uniformly by `missing_file_guard` for `check`/`build`/`verify`/`assembly`/`export`/`bom`, and by `read_source` for `lex`, BEFORE the loader); the internal "no IR" guard; multiple `emit`s with a single `-o` (cannot disambiguate which deliverable to write — `datum export -o <dir>` writes them all; for `datum assembly -o`: several emitted assemblies); `export -o` not a directory (`E0508`) or nothing to fabricate (`E0509`); optimizer argument-parsing errors. (clap argument errors also exit 2.) |
 | **3** | `EXIT_INDETERMINATE` | **INDETERMINATE — unmeasured**: no hard fail, but one or more obligations/checks could not be confidently measured (geometry build failed to measure, a kernel-free build, or a near-boundary result). Distinct from 1 so CI never green-lights an unmeasured design. |
 
 ### Per-command behavior (verified)
@@ -1349,9 +2505,30 @@ measured failure — not a false alarm.
   - After a successful export it discharges obligations (unless `--no-check-obligations`): **0** all
     pass, **1** any hard fail (D0001), **3** any indeterminate (D0002). Without the `occt` feature, a
     design **with** obligations cannot be measured → **3**; with none → **0**.
+- **`datum export FILE -o DIR`** — compile + lower every fabricated part + write `<part>.step` +
+  `<part>.stl` per part into `DIR` + discharge (as `build`).
+  - Missing entry → **2**. `-o` an existing non-directory → **2** (`E0508`, checked before
+    compiling). Bad `--deflection` → **2** (clap). Rejected program → **1** (nothing written).
+  - Only purchased deliverables → **2** (`E0509`). A part that does not build → **1**, nothing
+    written. A failed write / move → **1** (`E0510`; nothing from the export is kept, previous files are untouched or restored).
+  - After a successful export: **0** all obligations pass (or none), **1** a hard fail (D0001; files
+    kept), **3** indeterminate (D0002).
 - **`datum verify FILE`** — compile + measure obligations, no export. Rejected → **1**; then
   discharge → **0** all-pass, **1** any hard fail, **3** any indeterminate. A design with **no**
   obligations verifies at **0**.
+- **FEM obligations** (`safety_factor` / `max_deflection`) are measured only by `datum simulate`
+  and by `build` / `verify` / `export` **with `--fem`**. Without `--fem` each is `W0800` and the
+  command exits **3** ("FEM obligations not run (datum simulate or --fem)") — never a pass.
+- **`datum simulate FILE [-o DIR]`** — compile, run every FEM load case (gmsh + CalculiX), print
+  the table, discharge the FEM obligations, write one VTU per case into `DIR`. **1** rejected, a
+  defective load case (`E0806`–`E0810`) or a FAILED FEM obligation (or a VTU write failure,
+  `E0811`); **3** a case / obligation not measured (`W0801`–`W0806`); **0** otherwise (also with
+  no load case). `-o` an existing non-directory → **2** (`E0811`). A result that could not be
+  stored in the result cache is a `note:` on stderr, never a failure.
+- **`datum export … --fem` / `build -o … --fem`** write their files FIRST and then run the FEM
+  obligations, exactly as the geometric obligations are discharged after the write: a FEM FAIL
+  exits 1 with the files already written (the exit code, not the absence of files, is the
+  verdict).
 - **`datum assembly FILE`** — solve the assembly. **1** if rejected, or any loose part / collision /
   obstructed fastener / no insertion order; **3** if none hard-fail but collision/accessibility/order
   is indeterminate; **0** only when fully measured and all-clear.
@@ -1382,12 +2559,26 @@ change the design so the obligation's measured predicate holds.
 
 ## 9. Non-codes and gaps (do NOT document these as emittable)
 
-- **`E0007`** is **not** a real code — it appears only in a doc-comment example in `diag.rs`.
-- **`E0115`** does not exist (gap in the E011x band).
-- **`E0361`**, **`E0333`–`E0339`**, **`E0348`/`E0349`**, **`E0355`–`E0359`**, **`E0379`** are unused
-  gaps. (`E0352`–`E0354` are the `bayonet` connector codes.)
-- `discharge.rs` emits no `E`-codes; it produces a `Status` (Pass/Fail/Indeterminate) that the CLI
-  renders as `D0001`/`D0002`/`D0003`.
+The compiler never emits the codes in this table. `cargo test -p datum-core errors_doc_sync`
+keeps this file in sync with the compiler: it fails if a code listed here is emitted, if an emitted
+code has no entry elsewhere in this file, or if a code documented elsewhere is never emitted and not
+listed here (retire a code by moving it into this table). Only the FIRST column is read; a range
+`Ennnn`–`Emmmm` there means every code in it.
+
+| unused code(s) | why |
+|---|---|
+| `E0007` | not a real code — it appears only in a doc-comment example in `diag.rs` |
+| `E0115` | gap in the `E011x` typeck band |
+| `E0333`–`E0339` | gap in the contract-forms band |
+| `E0348`, `E0349` | gap in the standard-part band |
+| `E0355`, `E0359` | gaps around the connector codes (the `bayonet` codes and the located-interface codes sit between them) |
+| `E0361` | gap in the override band |
+| `E0379` | gap |
+| `E0415` | retired — was the old `project_faces()` painter's-fill stub (see §6) |
+| `W0421` | retired — a no-op cut is now the hard error `E0468` (see §7) |
+
+`discharge.rs` produces a `Status` (Pass/Fail/Indeterminate) that the CLI renders as the
+discharge results of §7; the only codes it attaches are the FEM ones of §4c.
 
 ---
 
@@ -1422,6 +2613,12 @@ change the design so the obligation's measured predicate holds.
 | 2nd bolt of a located lid "do not line up" | E0365 | move the hole (or its locator) so the mates coincide |
 | `datum assembly`: "not retained in its nest" | E0366 | close a constrained cover over it, or `glue` it |
 | `datum assembly -o x.stl` | E0501 | the assembled export is `.step` / `.stp` |
+| `datum export f.datum -o f.datum` / `-o part.stl` | E0508 | `export -o` names a DIRECTORY (created if missing) |
+| `process fdm { infill: 20 };` | E0702 | `infill` is a fraction in (0, 1]: `infill: 0.2` |
+| `process fdm { running_clearance: 0.3 };` | E0701 | clearances are lengths: `0.3mm` |
+| `process fdm { … };` after other statements | E0704 | make it the first statement of `fn main` |
+| `p.material = nylon;` | E0705 | `pla`, `petg`, `abs`, `aluminium_6061`, `mild_steel` |
+| `p.material = aluminium_6061;` on an `fdm` part | E0708 | a printed part needs `pla`/`petg`/`abs`, or `p.process = cnc_mill;` |
 | no `fn main` | E0390 | add `fn main() { … emit …; }` |
 | `fn main` with no `emit` | E0391 | add at least one `emit <deliverable>;` |
 | `import "../x"` / absolute path | E0389 | import only inside the project tree |
@@ -1430,3 +2627,13 @@ change the design so the obligation's measured predicate holds.
 | connect mismatched interfaces | E0404 (check) | connect matching interface kinds/params |
 | `H7/H7` fit pair | E0408 (check) | pair one hole (UPPER) with one shaft (lower) |
 | measured `clearance 0mm` vs `>= 0.2mm` | D0001 / exit 1 | widen the gap so the obligation holds |
+| `let s = safety_factor(b, c);` | E0313 | only inside `obligation(safety_factor(b, c) >= 2.0, fdm);` |
+| a load case on a part with no material | E0804 | `part.material = petg;` |
+| `obligation(safety_factor(other, c) >= 2, fdm)` | E0805 | name the case's own part |
+| `max_deflection(b, c) >= 1mm` / `safety_factor(b, c) == 2` | E0805 | only `safety_factor >=` and `max_deflection <=` are provable |
+| a load case on a part with no `process` | E0812 | `process fdm;` in `fn main` (or `part.process = fdm;`) |
+| `[force(tip, (0N,0N,-5N)), force(tip, (0N,0N,5N))]` | E0802 | one net force per region |
+| `force(region, …)` region off the part | E0806 | move the region solid onto the face it loads (part frame) |
+| a thin region the mesh misses | W0806 | `load_case(…, smaller_mesh_size)` or a wider region |
+| `datum build` exits 3, "FEM obligations not run" | W0800 | `datum simulate` or `--fem` (not a source bug) |
+| `concat(xs, 2mm)` | E0118 | `concat(xs, [2mm])` |

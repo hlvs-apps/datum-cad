@@ -1,0 +1,22 @@
+// W7 (B7): per-part PRINT ORIENTATION — the part-local direction that points up when the
+// part is printed (its build direction). `datum export` writes each STL turned so it
+// points +Z; FEM and the joints' across-layer strain use it as the build axis.
+fn link_b() -> Solid {
+    let b = fuse(box(20mm, 10mm, 4mm), move(cylinder(6mm, 10mm, datum_z()), 10mm, 5mm, 4mm));
+    b.print_up = (0, 0, -1);    // modelled upright for the assembly, printed upside down
+    return b;
+}
+
+fn main() {
+    process fdm;
+    let a = link_b();
+    a.material = pla;
+    let side = box(30mm, 10mm, 5mm);
+    side.print_up = (2, 0, 0);  // normalized: printed standing on its x = 0 end
+    side.material = petg;
+    let pair = assembly(box(5mm, 5mm, 5mm), box(6mm, 6mm, 6mm));
+    pair.print_up = (0, 1, 0);  // inherited by both members
+    emit a;
+    emit side;
+    emit pair;
+}

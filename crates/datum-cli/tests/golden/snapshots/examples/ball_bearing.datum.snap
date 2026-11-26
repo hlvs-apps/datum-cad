@@ -1,0 +1,207 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check examples/ball_bearing.datum
+exit: 0
+stdout: 71 bytes, sha256 3abebf51205f0dfb49221eaa92b9a1e17fc8d994a0ed156cefccc9a4f373fb66
+stderr: 0 bytes
+----- stdout (ANSI styling stripped) -----
+OK: bearing [purchased] compiled; 0 obligations deferred to post-build
+----- stderr (ANSI styling stripped) -----
+----- evaluated values (in-process compile_path, {:#?}) -----
+default_process: None
+deferred_obligations: 0
+emits: [
+    EmittedDeliverable {
+        name: "bearing",
+        process: Some(
+            "purchased",
+        ),
+        part: None,
+        shape: None,
+        span: 967..982,
+    },
+]
+args of `bearing`: Ok(
+    ArgModel {
+        fn_name: "bearing",
+        callee: "bearing",
+        import: None,
+        ret: Some(
+            "StandardPart",
+        ),
+        rows: [],
+    },
+)
+assembly_graph: AssemblyGraph {
+    parts: [],
+    edges: [],
+    dangling: [],
+}
+assembly_solve: SolveResult {
+    placements: [],
+    disconnected: [],
+    redundant_connectors: [],
+}
+design: Design {
+    shapes: [],
+    profiles: [],
+    paths: [],
+    imported_assets: [],
+    interfaces: [],
+    connections: [],
+    connectors: [],
+    parts: [],
+    requirements: [],
+    ensures: [],
+    obligations: [],
+    standard_parts: [
+        StandardPart {
+            designation: "608",
+            kind: BallBearing,
+            process: Purchased {
+                norm: "ISO 15 / DIN 625",
+            },
+            dimensions: {
+                "bore": Quantity {
+                    value: 8.0,
+                    dim: Length,
+                },
+                "outer_diameter": Quantity {
+                    value: 22.0,
+                    dim: Length,
+                },
+                "width": Quantity {
+                    value: 7.0,
+                    dim: Length,
+                },
+            },
+            mounting: [
+                MountingInterface {
+                    role: Provides,
+                    label: "rotation",
+                    signature: Generic {
+                        struct_name: "Rotation",
+                        fields: {},
+                    },
+                },
+                MountingInterface {
+                    role: Requires,
+                    label: "shaft_seat",
+                    signature: Shaft {
+                        d: Quantity {
+                            value: 8.0,
+                            dim: Length,
+                        },
+                        fit: FitSymbol(
+                            "k6",
+                        ),
+                    },
+                },
+                MountingInterface {
+                    role: Requires,
+                    label: "housing_bore",
+                    signature: Bore {
+                        d: Quantity {
+                            value: 22.0,
+                            dim: Length,
+                        },
+                        fit: FitSymbol(
+                            "H7",
+                        ),
+                    },
+                },
+            ],
+            envelope: AnnularRing {
+                outer_diameter: Quantity {
+                    value: 22.0,
+                    dim: Length,
+                },
+                bore: Quantity {
+                    value: 8.0,
+                    dim: Length,
+                },
+                width: Quantity {
+                    value: 7.0,
+                    dim: Length,
+                },
+            },
+            span: 1232..1249,
+        },
+    ],
+    targets: {
+        "casting": TargetInfo {
+            kind: "CASTING",
+            fields: {
+                "draft": Quantity {
+                    value: 0.03490658503988659,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 3.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "cnc_mill": TargetInfo {
+            kind: "CNC_MILL",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 1.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "fdm": TargetInfo {
+            kind: "FDM",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.7853981633974483,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 1.2,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "sla": TargetInfo {
+            kind: "SLA",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.5235987755982988,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 0.6,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "turning": TargetInfo {
+            kind: "TURNING",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 0.4,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+    },
+    dim_provenance: [],
+    member_names: [],
+}
+----- end -----

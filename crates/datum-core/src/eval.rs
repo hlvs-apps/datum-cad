@@ -37,12 +37,18 @@ use crate::ir::{
     NutRef, PanelNut, ProfileId, ShapeId, ShapeKind, Signature, StandardPartKind, SubShapeKind,
     SubShapeRef,
 };
-use crate::process::{is_process, seed_targets};
+use crate::process::{is_process, seed_targets, BuiltinProcess, FdmSettings, SettingError};
 use crate::span::{Span, Spanned};
 use crate::units::Quantity;
 
 /// The default step budget for evaluation.
 pub const DEFAULT_FUEL: u64 = 1_000_000;
+
+/// The most elements one list comprehension may produce (`E0497` past it, checked
+/// BEFORE any element is built — a `[x for i in 0..10^12]` never allocates). Well
+/// below the fuel budget (each element costs at least one step), and 10× a point
+/// path's [`crate::geom::MAX_POINT_PATH_POINTS`].
+pub const MAX_COMPREHENSION_LEN: u64 = 100_000;
 
 /// The maximum function-call recursion depth.
 pub const MAX_CALL_DEPTH: usize = 256;
@@ -216,6 +222,101 @@ pub fn evaluate_for_configure(
 // Runtime values
 // ---------------------------------------------------------------------------
 
+/// The `.process`, `.material` and `.print_up` writes to one part's geometry (see
+/// `Evaluator::part_writers`).
+#[derive(Clone, Debug, Default)]
+struct PartWriters {
+    /// `(process ident, settings)` as written by `.process`.
+    process: Option<FieldWriters<(String, BTreeMap<String, Quantity>)>>,
+    /// The material ident written by `.material`.
+    material: Option<FieldWriters<&'static str>>,
+    /// The (normalized) print orientation written by `.print_up` (W7 B7).
+    print_up: Option<FieldWriters<[f64; 3]>>,
+}
+
+/// The writes of ONE manufacturing field of one part (W3a review). The rule (`E0707`):
+/// every BINDING that writes the field must write the same value. A binding is one
+/// `let` / parameter / loop variable instance ([`Scope::lookup_serial`]) — not a name:
+/// two calls of one function, two loop iterations, or two names are two bindings,
+/// whatever they are called. Re-writing through the SAME binding is a plain update
+/// while no other binding has written the field.
+///
+/// Every check keeps the invariant that all bindings that wrote agree on [`Self::value`]
+/// (or only one binding wrote), so remembering the value and the two most recent
+/// distinct writers is enough — O(1) per write, never a scan of the history.
+#[derive(Clone, Debug)]
+struct FieldWriters<V> {
+    /// The value every writer agrees on (the last write).
+    value: V,
+    /// The two most recent DISTINCT bindings that wrote it, oldest first:
+    /// `(binding serial, binding name)`.
+    writers: Vec<(u64, String)>,
+}
+
+impl<V: PartialEq> FieldWriters<V> {
+    /// A binding other than `serial` that wrote this field with a value other than
+    /// `value` — the `E0707` conflict, by that binding's name — if there is one.
+    fn conflict(&self, serial: u64, value: &V) -> Option<&str> {
+        if self.value == *value {
+            return None;
+        }
+        self.writers
+            .iter()
+            .rev()
+            .find(|(s, _)| *s != serial)
+            .map(|(_, n)| n.as_str())
+    }
+
+    /// Record an (agreeing) write of `value` through binding `serial` named `name`.
+    fn record(slot: &mut Option<Self>, serial: u64, name: &str, value: V) {
+        match slot.as_mut() {
+            Some(fw) => fw.value = value,
+            None => {
+                *slot = Some(FieldWriters {
+                    value,
+                    writers: Vec::new(),
+                })
+            }
+        }
+        let Some(fw) = slot.as_mut() else {
+            return;
+        };
+        if let Some(pos) = fw.writers.iter().position(|(s, _)| *s == serial) {
+            let w = fw.writers.remove(pos);
+            fw.writers.push(w);
+        } else {
+            fw.writers.push((serial, name.to_string()));
+            if fw.writers.len() > 2 {
+                fw.writers.remove(0);
+            }
+        }
+    }
+}
+
+/// `the same part (bound to `a`)` — the other writer of an `E0707`, named so that a
+/// same-named binding (another call of the function, another loop iteration) reads
+/// as what it is.
+fn other_binding(other: &str, name: &str) -> String {
+    if other == name {
+        format!("through another binding also named `{other}`")
+    } else {
+        format!("bound to `{other}`")
+    }
+}
+
+/// `fdm` / `fdm { infill: 1.0 }` — a process assignment as written, for E0707.
+fn describe_process(ident: &str, settings: &BTreeMap<String, Quantity>) -> String {
+    if settings.is_empty() {
+        format!("`{ident}`")
+    } else {
+        let fields: Vec<String> = settings
+            .iter()
+            .map(|(k, v)| format!("{k}: {}", crate::ir::format_quantity(v)))
+            .collect();
+        format!("`{ident} {{ {} }}`", fields.join(", "))
+    }
+}
+
 /// A fully-evaluated value. The evaluator is total: every expression reduces to
 /// one of these (or to a diagnostic).
 #[derive(Clone, Debug)]
@@ -267,13 +368,49 @@ enum Value {
     Interface(usize),
     /// A fit-class symbol (`H7`, `g6`).
     FitClass(FitSymbol),
-    /// An evaluated struct literal / interface signature.
-    Signature(Signature),
+    /// An evaluated struct literal: its interface signature (what `provide` records)
+    /// and EVERY field's value by name (what a field read `s.d` returns, W7 B6 — the
+    /// signature keeps only the numeric fields of a non-builtin struct).
+    Signature(Signature, BTreeMap<String, Value>),
     /// A process target (e.g. `fdm`) — a built-in process ident.
     Target(String),
+    /// A process with explicit SETTINGS — a settings literal `fdm { infill: 1.0 }`
+    /// (W2): the process ident and its validated, canonical overrides.
+    ProcessSettings {
+        process: String,
+        settings: BTreeMap<String, Quantity>,
+    },
+    /// A tabulated material (`petg`) — W2.
+    Material(&'static crate::material::Material),
+    /// A retained-joint spec (W5), by index into [`Design::joints`].
+    Joint(usize),
     /// A norm-referenced, PURCHASED standard part, by index into
     /// [`Design::standard_parts`].
     StandardPart(usize),
+    /// A FEM fixture `fixture(region)` (W4b): its name (the region argument's binding,
+    /// when it was one) and region solid. Consumed by `load_case(...)`.
+    FemFixture {
+        name: Option<String>,
+        region: ShapeId,
+        span: Span,
+    },
+    /// A FEM force `force(region, (Fx, Fy, Fz))` (W4b), the vector in N.
+    FemForce {
+        name: Option<String>,
+        region: ShapeId,
+        force: [f64; 3],
+        span: Span,
+    },
+    /// A FEM load case (W4b), by id into [`Design::fem_cases`].
+    LoadCase(crate::ir::FemCaseId),
+    /// A ride tensioner `tensioner(points, direction, lo, hi [, idler])` (W6b), validated.
+    /// Consumed by `ride(...)`.
+    Tensioner(crate::ir::RideTensioner),
+    /// A ride wheel `wheel(part, center, axis, pitch_radius)` (W6b), validated.
+    Wheel(crate::ir::RideWheel),
+    /// How a ride's open chain gets into its track (W6b): `drop_in(direction)` /
+    /// `thread_from(entry [, direction])`, validated. Consumed by `ride(...)`.
+    RideAssembly(crate::ir::RideAssembly),
     /// A homogeneous, eval-time-only collection. NEVER reaches the IR.
     List(Vec<Value>),
     /// A fixed-arity heterogeneous tuple (multi-value return / destructuring).
@@ -298,9 +435,18 @@ impl Value {
             Value::EdgeSet { .. } => "edge set",
             Value::Interface(_) => "interface",
             Value::FitClass(_) => "fit class",
-            Value::Signature(_) => "interface signature",
+            Value::Signature(..) => "interface signature",
             Value::Target(_) => "process",
+            Value::ProcessSettings { .. } => "process settings",
+            Value::Material(_) => "material",
+            Value::Joint(_) => "joint",
             Value::StandardPart(_) => "standard part",
+            Value::FemFixture { .. } => "fixture",
+            Value::FemForce { .. } => "force load",
+            Value::LoadCase(_) => "load case",
+            Value::Tensioner(_) => "tensioner",
+            Value::Wheel(_) => "wheel",
+            Value::RideAssembly(_) => "ride assembly",
             Value::List(_) => "list",
             Value::Tuple(_) => "tuple",
             Value::Unit => "()",
@@ -345,6 +491,11 @@ struct Evaluator<'a> {
     emits: Vec<EmittedDeliverable>,
     /// The build default process (from `process <ident>;` in `main`).
     default_process: Option<String>,
+    /// The `part.process` / `part.material` writes to each part's geometry, per
+    /// BINDING (W2 + W3a review): a write through another binding of the same geometry
+    /// that disagrees is `E0707`, never a silent last-wins — whatever the bindings are
+    /// named ([`FieldWriters`]). Re-writes through one binding are plain updates.
+    part_writers: BTreeMap<ShapeId, PartWriters>,
     /// Which override names actually matched a `main` argument. After the run,
     /// any unmatched override is reported (a typo'd variable is a clean error).
     overrides_applied: std::collections::BTreeSet<String>,
@@ -425,6 +576,7 @@ impl<'a> Evaluator<'a> {
             diagnostics: Vec::new(),
             emits: Vec::new(),
             default_process: None,
+            part_writers: BTreeMap::new(),
             overrides_applied: std::collections::BTreeSet::new(),
             fuel,
             depth: 0,
@@ -554,6 +706,18 @@ impl<'a> Evaluator<'a> {
         if self.aborted {
             return;
         }
+        self.check_material_process_compatibility();
+        if self.aborted {
+            return;
+        }
+        self.check_fem_cases();
+        if self.aborted {
+            return;
+        }
+        self.check_mass_obligations();
+        if self.aborted {
+            return;
+        }
         // An ENTRY `fn main` that emits NOTHING builds no deliverable: a hard error
         // for an entry compilation (never a silent "OK; 0 obligations").
         if self.require_entry_main && self.emits.is_empty() {
@@ -620,6 +784,39 @@ impl<'a> Evaluator<'a> {
         Ok(())
     }
 
+    /// Charge the COPY of `v` before it is made: one unit of fuel per list/tuple cell
+    /// it materializes ([`value_cells`]; a scalar or handle copies for free). W3a
+    /// review: an uncharged copy on every read let `[xs for x in xs]` hold n² values
+    /// at < 5 % of the budget. With every cell paid for — built by a literal or a
+    /// comprehension (one step per element) or copied here — the live list memory of
+    /// an evaluation is bounded by its fuel, and a runaway is E0300 at `span`, never
+    /// an OOM. The hot reads that need no copy — `xs[i]` and `len(xs)` on a bound list —
+    /// read in place ([`Self::eval_index`], [`Self::eval_call`]).
+    fn charge_copy(&mut self, v: &Value, span: Span) -> EvalOut<()> {
+        match value_cells(v) {
+            0 => Ok(()),
+            cells => self.spend_n(cells, span),
+        }
+    }
+
+    /// `eval_expr`'s per-node prologue (one step of fuel + the nesting-depth guard)
+    /// for a node evaluated in place by [`Self::eval_index_place`]; the caller
+    /// decrements `expr_depth` when the node is done.
+    fn enter_expr_in_place(&mut self, span: Span) -> EvalOut<()> {
+        self.spend(span)?;
+        self.expr_depth += 1;
+        if self.expr_depth > MAX_EXPR_DEPTH {
+            self.fatal(
+                "expression nested too deeply: the nesting depth limit was exceeded",
+                span,
+                "E0330",
+            );
+            self.expr_depth -= 1;
+            return Err(Abort);
+        }
+        Ok(())
+    }
+
     fn fatal(&mut self, message: impl Into<String>, span: Span, code: &str) {
         self.diagnostics
             .push(Diagnostic::error(message, span).with_code(code));
@@ -640,9 +837,11 @@ impl<'a> Evaluator<'a> {
                         // the value with its provenance tag so later uses propagate it.
                         let prov = self.classify_prov(value, scope);
                         let v = self.eval_expr(value, scope)?;
+                        self.name_load_case(&name.node, &v);
                         scope.bind_prov(name.node.clone(), v, prov);
                     } else {
                         let v = self.eval_expr(value, scope)?;
+                        self.name_load_case(&name.node, &v);
                         scope.bind(name.node.clone(), v);
                     }
                 }
@@ -690,8 +889,12 @@ impl<'a> Evaluator<'a> {
                 Stmt::Return { value, .. } => {
                     return Ok(BlockOutcome::Returned(self.eval_expr(value, scope)?));
                 }
-                Stmt::Process { process, span } => {
-                    self.eval_process_stmt(&process.node, process.span, *span)?;
+                Stmt::Process {
+                    process,
+                    settings,
+                    span,
+                } => {
+                    self.eval_process_stmt(&process.node, process.span, settings, *span, scope)?;
                 }
                 Stmt::Emit { value, span } => {
                     self.eval_emit_stmt(value, *span, scope)?;
@@ -838,6 +1041,100 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// Evaluate a list comprehension `[elem for var in iter]` (W3). Like a `for` loop
+    /// it is a COUNTED loop over a range (the range is never materialized) that spends
+    /// fuel FIRST for every element, before the element is built — a runaway is E0300,
+    /// never a hang or an allocation the budget did not pay for. On top, the element
+    /// count is capped at [`MAX_COMPREHENSION_LEN`] and checked BEFORE the first element
+    /// is built (`E0497`). Iterating a list reads it through [`Self::eval_expr`], whose
+    /// copy of a bound list is itself charged per cell ([`Self::charge_copy`]). `var` is
+    /// bound for `elem` only. A call inside counts as nested (not override-eligible),
+    /// exactly like one in a loop body.
+    fn eval_list_comp(
+        &mut self,
+        elem: &Expr,
+        var: &Spanned<String>,
+        iter: &ForIter,
+        span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<Value> {
+        let too_long = |me: &mut Self, n: u64| {
+            me.fatal(
+                format!(
+                    "a list comprehension may produce at most {MAX_COMPREHENSION_LEN} \
+                     elements, but this one would produce {n}; sample more coarsely or split \
+                     the list"
+                ),
+                span,
+                "E0497",
+            );
+            Err(Abort)
+        };
+        let mut out = Vec::new();
+        match iter {
+            ForIter::Range { start, end } => {
+                let lo = self.eval_count(start, scope)?;
+                let hi = self.eval_count(end, scope)?;
+                let n = u64::try_from(hi.saturating_sub(lo)).unwrap_or(0);
+                if n > MAX_COMPREHENSION_LEN {
+                    return too_long(self, n);
+                }
+                // Never reserve more than the remaining fuel can pay for.
+                out.reserve(n.min(self.fuel) as usize);
+                let mut i = lo;
+                while i < hi {
+                    self.spend(span)?; // <-- MANDATORY per-element fuel, FIRST
+                    let item = Value::Number(Quantity::count(i as f64));
+                    out.push(self.eval_comp_elem(elem, var, item, scope)?);
+                    i += 1;
+                }
+            }
+            ForIter::List(list_e) => {
+                let items = match self.eval_expr(list_e, scope)? {
+                    Value::List(items) => items,
+                    other => {
+                        self.fatal(
+                            format!(
+                                "a list comprehension can only iterate a list or a range, \
+                                 found {}",
+                                other.kind_name()
+                            ),
+                            list_e.span(),
+                            "E0393",
+                        );
+                        return Err(Abort);
+                    }
+                };
+                if items.len() as u64 > MAX_COMPREHENSION_LEN {
+                    return too_long(self, items.len() as u64);
+                }
+                out.reserve(items.len());
+                for item in items {
+                    self.spend(span)?; // <-- MANDATORY per-element fuel, FIRST
+                    out.push(self.eval_comp_elem(elem, var, item, scope)?);
+                }
+            }
+        }
+        Ok(Value::List(out))
+    }
+
+    /// One comprehension element: `elem` with `var` bound to `item` (for `elem` only).
+    fn eval_comp_elem(
+        &mut self,
+        elem: &Expr,
+        var: &Spanned<String>,
+        item: Value,
+        scope: &mut Scope,
+    ) -> EvalOut<Value> {
+        let mark = scope.bindings.len();
+        scope.bind(var.node.clone(), item);
+        self.block_nesting += 1; // override gate: nested => ineligible
+        let v = self.eval_expr(elem, scope);
+        self.block_nesting -= 1; // restore BEFORE `?` propagates an abort
+        scope.bindings.truncate(mark);
+        v
+    }
+
     /// Evaluate an expr that must be a non-negative whole Count, returning `i64`.
     /// Takes the LIVE scope so a range bound like `for i in 0..n` can resolve a
     /// local binding `n`. A bound above 2^53 cannot round-trip through f64 (the
@@ -880,9 +1177,18 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    /// `process <ident>;` — set the build DEFAULT process. Honored only inside
-    /// `fn main`; elsewhere it is a no-op (the type checker already rejects it).
-    fn eval_process_stmt(&mut self, ident: &str, ident_span: Span, _span: Span) -> EvalOut<()> {
+    /// `process <ident> [{ settings }];` — set the build DEFAULT process and, with a
+    /// block, the design's process SETTINGS (W2). Honored only inside `fn main`;
+    /// elsewhere it is a no-op (the type checker already rejects it). Recorded into
+    /// [`Design::manufacturing`] so later builders (and `fdm.<setting>` reads) see it.
+    fn eval_process_stmt(
+        &mut self,
+        ident: &str,
+        ident_span: Span,
+        settings: &[FieldInit],
+        _span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<()> {
         if !is_process(ident) {
             self.fatal(
                 format!("`{}` is not a built-in process", ident),
@@ -891,10 +1197,303 @@ impl<'a> Evaluator<'a> {
             );
             return Err(Abort);
         }
+        let fields = settings;
+        let settings = self.eval_settings(ident, fields, scope)?;
+        self.check_settings_consistent(ident, &settings, fields, ident_span)?;
         if self.in_main {
             self.default_process = Some(ident.to_string());
+            self.design.manufacturing.default_process = Some(ident.to_string());
+            self.design.manufacturing.default_settings = settings;
         }
         Ok(())
+    }
+
+    /// Evaluate and validate the fields of a process SETTINGS block / literal (W2)
+    /// into canonical `name -> value` overrides: an unknown setting is `E0700`, a
+    /// wrong type `E0701`, a value out of range `E0702`, a repeated field `E0703`.
+    fn eval_settings(
+        &mut self,
+        process: &str,
+        fields: &[FieldInit],
+        scope: &mut Scope,
+    ) -> EvalOut<BTreeMap<String, Quantity>> {
+        let mut out = BTreeMap::new();
+        let Some(builtin) = BuiltinProcess::from_ident(process) else {
+            return Ok(out);
+        };
+        for fi in fields {
+            let name = fi.name.node.as_str();
+            let v = self.eval_expr(&fi.value, scope)?;
+            if out.contains_key(name) {
+                self.fatal(
+                    format!("setting `{}` is given more than once", name),
+                    fi.name.span,
+                    "E0703",
+                );
+                return Err(Abort);
+            }
+            let Some(spec) = builtin.setting(name) else {
+                let known: Vec<&str> = builtin.settings().iter().map(|s| s.name).collect();
+                let msg = if known.is_empty() {
+                    format!("process `{}` takes no settings, found `{}`", process, name)
+                } else {
+                    format!(
+                        "`{}` is not a setting of `{}` (expected one of {})",
+                        name,
+                        process,
+                        known.join(", ")
+                    )
+                };
+                self.fatal(msg, fi.name.span, "E0700");
+                return Err(Abort);
+            };
+            let q = match v {
+                Value::Number(q) => q,
+                other => {
+                    self.fatal(
+                        format!(
+                            "setting `{}` of `{}` expects {}, found {}",
+                            name,
+                            process,
+                            spec.kind.type_name(),
+                            other.kind_name()
+                        ),
+                        fi.value.span(),
+                        "E0701",
+                    );
+                    return Err(Abort);
+                }
+            };
+            match spec.kind.check(q) {
+                Ok(canonical) => {
+                    out.insert(name.to_string(), canonical);
+                }
+                Err(SettingError::WrongType { expected, found }) => {
+                    self.fatal(
+                        format!(
+                            "setting `{}` of `{}` expects {}, found `{}`",
+                            name,
+                            process,
+                            expected,
+                            found.type_name()
+                        ),
+                        fi.value.span(),
+                        "E0701",
+                    );
+                    return Err(Abort);
+                }
+                Err(SettingError::OutOfRange { rule }) => {
+                    self.fatal(
+                        format!(
+                            "setting `{}` of `{}` {}, got {}",
+                            name,
+                            process,
+                            rule,
+                            crate::ir::format_quantity(&q)
+                        ),
+                        fi.value.span(),
+                        "E0702",
+                    );
+                    return Err(Abort);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The cross-field rule of a settings block / literal (`layer_height <=
+    /// line_width`, [`FdmSettings::consistency_error`]) on its layered resolution
+    /// (built-in defaults ← the declared block ← these fields): `E0702` at the first
+    /// of the two fields written, else at `span`. Run on the declared block, and on a
+    /// literal only when it writes BOTH fields (nothing can override them); every other
+    /// clash is caught on each part's resolved settings after `main`.
+    fn check_settings_consistent(
+        &mut self,
+        process: &str,
+        settings: &BTreeMap<String, Quantity>,
+        fields: &[FieldInit],
+        span: Span,
+    ) -> EvalOut<()> {
+        let Some(builtin) = BuiltinProcess::from_ident(process) else {
+            return Ok(());
+        };
+        if builtin.settings().is_empty() {
+            return Ok(());
+        }
+        if let Some(msg) = self
+            .resolved_settings(builtin, settings)
+            .consistency_error()
+        {
+            let at = fields
+                .iter()
+                .find(|f| f.name.node == "layer_height" || f.name.node == "line_width")
+                .map(|f| f.value.span())
+                .unwrap_or(span);
+            self.fatal(msg, at, "E0702");
+            return Err(Abort);
+        }
+        Ok(())
+    }
+
+    /// The RESOLVED FDM-style settings a `fdm.<setting>` read sees at this point of
+    /// evaluation: the built-in defaults ← the declared `process … { … }` block (when
+    /// it names `process`) ← `overrides` (a settings literal's own fields).
+    fn resolved_settings(
+        &self,
+        process: BuiltinProcess,
+        overrides: &BTreeMap<String, Quantity>,
+    ) -> FdmSettings {
+        let mut s = FdmSettings::defaults();
+        let m = &self.design.manufacturing;
+        if m.default_process.as_deref() == Some(process.ident()) {
+            s.apply(&m.default_settings);
+        }
+        s.apply(overrides);
+        s
+    }
+
+    /// A part value consumed (emitted / joined into an assembly) must agree with the
+    /// manufacturing record of its geometry: two names bound to ONE part that were
+    /// given different processes cannot both hold (`E0707`) — the record is keyed by
+    /// the geometry, so it would silently follow the last assignment.
+    fn check_part_process_consistent(
+        &mut self,
+        shape: ShapeId,
+        own: Option<&str>,
+        span: Span,
+    ) -> EvalOut<()> {
+        let recorded = self
+            .design
+            .manufacturing
+            .parts
+            .get(&shape)
+            .and_then(|p| p.process.clone());
+        if let Some(recorded) = recorded {
+            // A name that assigned nothing makes the part by the BUILD DEFAULT — which
+            // agrees with a recorded assignment of that very process (W2 review: `process
+            // fdm; let b = a; b.process = fdm; emit a;` is one fdm part, not a conflict).
+            let effective = own.or(self.default_process.as_deref());
+            if effective != Some(recorded.as_str()) {
+                let here = match (own, &self.default_process) {
+                    (Some(p), _) => format!("`{p}`"),
+                    (None, Some(d)) => format!("the build default `{d}`"),
+                    (None, None) => "unassigned (no build default)".to_string(),
+                };
+                self.fatal(
+                    format!(
+                        "this part's process is {} here, but the same part (another name \
+                         bound to the same geometry) was assigned `{}`; a part has one \
+                         process — build a separate part for each process",
+                        here, recorded
+                    ),
+                    span,
+                    "E0707",
+                );
+                return Err(Abort);
+            }
+        }
+        Ok(())
+    }
+
+    /// After `main`, over ONE linear [`crate::ir::ManufacturingResolver`] pass (W2
+    /// review: a per-leaf re-walk was quadratic outside the fuel budget):
+    ///  - a part (or sub-assembly) that two `assembly(...)`s make DIFFERENTLY — another
+    ///    process, other settings, another material — is `E0707` (a part has one
+    ///    process and material; a reused part does not silently follow whichever
+    ///    assembly came first);
+    ///  - every part that resolves to the `fdm` process must use an FDM filament
+    ///    (`E0708`) — FEM and joint sizing would otherwise apply print settings to,
+    ///    say, aluminium. Reported once per offending material assignment.
+    fn check_material_process_compatibility(&mut self) {
+        let resolver = self.design.manufacturing_resolver();
+        let mut out: Vec<Diagnostic> = Vec::new();
+        for c in resolver.conflicts() {
+            let span_of = |id: ShapeId| self.design.shapes.get(id.0).map(|s| s.span);
+            let (Some(here), Some(there)) = (span_of(c.second), span_of(c.first)) else {
+                continue;
+            };
+            out.push(
+                Diagnostic::error(
+                    format!(
+                        "this assembly makes a member part [{}], but another assembly \
+                         containing the same part makes it [{}]; a part has one process and \
+                         material — assign them on the part itself, or build a separate \
+                         part for each assembly",
+                        c.second_makes, c.first_makes
+                    ),
+                    here,
+                )
+                .with_code("E0707")
+                .with_label(crate::diag::Label::new(
+                    there,
+                    format!("this assembly makes it [{}]", c.first_makes),
+                )),
+            );
+        }
+        let m = &self.design.manufacturing;
+        let mut has_parent = vec![false; self.design.shapes.len()];
+        for a in &m.assemblies {
+            if let Some(s) = self.design.shapes.get(a.0) {
+                for input in &s.inputs {
+                    if let Some(f) = has_parent.get_mut(input.0) {
+                        *f = true;
+                    }
+                }
+            }
+        }
+        let mut reported: std::collections::BTreeSet<Span> = std::collections::BTreeSet::new();
+        for (i, member) in has_parent.iter().enumerate() {
+            let id = ShapeId(i);
+            if !(*member || m.parts.contains_key(&id)) || m.assemblies.contains(&id) {
+                continue;
+            }
+            let pm = resolver.part(id);
+            // A part whose settings only clash once the declared block, its assemblies'
+            // and its own `fdm { … }` fields layer (each literal alone was consistent).
+            if let Some(msg) = pm.fdm.as_ref().and_then(|f| f.consistency_error()) {
+                if let Some(shape) = self.design.shapes.get(i) {
+                    if reported.insert(shape.span) {
+                        out.push(
+                            Diagnostic::error(
+                                format!(
+                                    "this part's resolved FDM settings (the declared block, \
+                                     its assemblies' and its own) are unprintable: {msg}"
+                                ),
+                                shape.span,
+                            )
+                            .with_code("E0702"),
+                        );
+                    }
+                }
+            }
+            let (Some(BuiltinProcess::Fdm), Some(mat)) = (pm.process, pm.material) else {
+                continue;
+            };
+            if mat.fdm_filament() {
+                continue;
+            }
+            let Some((ident, Some(span))) = resolver.material_source(id) else {
+                continue;
+            };
+            if reported.insert(span) {
+                out.push(
+                    Diagnostic::error(
+                        format!(
+                            "material `{}` cannot be printed by `fdm` (an FDM part needs a \
+                             filament: pla, petg or abs); give the part an FDM material or \
+                             a process that can make it (`cnc_mill`, `turning`, `casting`)",
+                            ident
+                        ),
+                        span,
+                    )
+                    .with_code("E0708"),
+                );
+            }
+        }
+        if !out.is_empty() {
+            self.diagnostics.extend(out);
+            self.aborted = true;
+        }
     }
 
     /// `emit <expr>;` — declare a deliverable. Evaluating the expression is what
@@ -909,6 +1508,14 @@ impl<'a> Evaluator<'a> {
         // emitted geometry's `ShapeId` (`None` for a pure purchased part, which has
         // no made solid) so `build -o` exports EXACTLY this deliverable, not the
         // design's last unconsumed shape.
+        match &v {
+            Value::Part { process, shape, .. } => {
+                let own = process.clone();
+                self.check_part_process_consistent(*shape, own.as_deref(), value.span())?;
+            }
+            Value::Shape(id) => self.check_part_process_consistent(*id, None, value.span())?,
+            _ => {}
+        }
         let (process, part, shape) = match &v {
             Value::Part { process, part, shape } => (
                 process.clone().or_else(|| self.default_process.clone()),
@@ -941,11 +1548,13 @@ impl<'a> Evaluator<'a> {
         Ok(())
     }
 
-    /// `target.field = value;` — a field assignment. The only assignable field in
-    /// v2 is a part's `process` (`part.process = cnc_mill;`): the target must be a
-    /// `<place>.process` field access where `<place>` is a `let`-bound solid/part,
-    /// and the value must be a built-in process ident. We mutate the binding in
-    /// place (the solid is promoted to a part carrying the process).
+    /// `target.field = value;` — a field assignment. The assignable fields in v2 are
+    /// a part's `process` (`part.process = cnc_mill;` / `= fdm { infill: 1.0 };`) and
+    /// `material` (`part.material = petg;`, W2): the target must be a
+    /// `<place>.<field>` access where `<place>` is a `let`-bound solid/part. A process
+    /// assignment mutates the binding in place (the solid is promoted to a part
+    /// carrying the process); both record into [`Design::manufacturing`], keyed by
+    /// the part's geometry.
     fn eval_assign_stmt(
         &mut self,
         target: &Expr,
@@ -955,15 +1564,20 @@ impl<'a> Evaluator<'a> {
     ) -> EvalOut<()> {
         let Expr::Field { base, field, .. } = target else {
             self.fatal(
-                "the only assignable field in v2 is a part's `process`",
+                "the only assignable fields in v2 are a part's `process`, `material` and \
+                 `print_up`",
                 span,
                 "E0372",
             );
             return Err(Abort);
         };
-        if field.node != "process" {
+        if field.node != "process" && field.node != "material" && field.node != "print_up" {
             self.fatal(
-                format!("cannot assign field `{}` (only `process` is assignable)", field.node),
+                format!(
+                    "cannot assign field `{}` (only `process`, `material` and `print_up` are \
+                     assignable)",
+                    field.node
+                ),
                 field.span,
                 "E0372",
             );
@@ -972,16 +1586,26 @@ impl<'a> Evaluator<'a> {
         // The base must be a bare `let`-bound name we can mutate.
         let Expr::Ident { name, .. } = base.as_ref() else {
             self.fatal(
-                "`part.process = ...` requires a named part on the left",
+                format!(
+                    "`part.{} = ...` requires a named part on the left",
+                    field.node
+                ),
                 base.span(),
                 "E0373",
             );
             return Err(Abort);
         };
-        // The value must be a process ident.
+        if field.node == "material" {
+            return self.eval_assign_material(name, base.span(), value, scope);
+        }
+        if field.node == "print_up" {
+            return self.eval_assign_print_up(name, base.span(), value, scope);
+        }
+        // The value must be a process ident, or a process with settings.
         let val = self.eval_expr(value, scope)?;
-        let process = match val {
-            Value::Target(p) => p,
+        let (process, settings) = match val {
+            Value::Target(p) => (p, BTreeMap::new()),
+            Value::ProcessSettings { process, settings } => (process, settings),
             other => {
                 self.fatal(
                     format!(
@@ -999,6 +1623,29 @@ impl<'a> Evaluator<'a> {
             self.fatal(format!("unbound name `{}`", name), base.span(), "E0302");
             return Err(Abort);
         };
+        if let Some(shape) = current.as_shape() {
+            let serial = scope.lookup_serial(name).unwrap_or(0);
+            let written = (process.clone(), settings.clone());
+            let writers = self.part_writers.entry(shape).or_default();
+            if let Some(fw) = &writers.process {
+                if let Some(other) = fw.conflict(serial, &written) {
+                    let msg = format!(
+                        "this part's process is {} here, but the same part ({}) was assigned \
+                         {}; a part has one process and one set of settings — build a \
+                         separate part (call the builder again) for each",
+                        describe_process(&process, &settings),
+                        other_binding(other, name),
+                        describe_process(&fw.value.0, &fw.value.1)
+                    );
+                    self.fatal(msg, value.span(), "E0707");
+                    return Err(Abort);
+                }
+            }
+            FieldWriters::record(&mut writers.process, serial, name, written);
+            let spec = self.design.manufacturing.parts.entry(shape).or_default();
+            spec.process = Some(process.clone());
+            spec.settings = settings;
+        }
         let new_value = match current {
             Value::Shape(shape) => Value::Part {
                 shape,
@@ -1032,6 +1679,163 @@ impl<'a> Evaluator<'a> {
             }
         };
         scope.rebind(name, new_value);
+        Ok(())
+    }
+
+    /// `part.material = <material>;` (W2): record the material of the part bound to
+    /// `name` into [`Design::manufacturing`], keyed by its geometry. The binding
+    /// itself is unchanged (the material belongs to the geometry).
+    fn eval_assign_material(
+        &mut self,
+        name: &str,
+        base_span: Span,
+        value: &Expr,
+        scope: &mut Scope,
+    ) -> EvalOut<()> {
+        let val = self.eval_expr(value, scope)?;
+        let material = match val {
+            Value::Material(m) => m,
+            other => {
+                self.fatal(
+                    format!(
+                        "`part.material` must be a material ({}), found {}",
+                        crate::material::material_idents(),
+                        other.kind_name()
+                    ),
+                    value.span(),
+                    "E0705",
+                );
+                return Err(Abort);
+            }
+        };
+        let Some(current) = scope.lookup(name).cloned() else {
+            self.fatal(format!("unbound name `{}`", name), base_span, "E0302");
+            return Err(Abort);
+        };
+        let shape = match current {
+            Value::Shape(shape) | Value::Part { shape, .. } => shape,
+            other => {
+                self.fatal(
+                    format!(
+                        "`.material` may only be assigned on a part, found {}",
+                        other.kind_name()
+                    ),
+                    base_span,
+                    "E0375",
+                );
+                return Err(Abort);
+            }
+        };
+        let serial = scope.lookup_serial(name).unwrap_or(0);
+        let writers = self.part_writers.entry(shape).or_default();
+        if let Some(fw) = &writers.material {
+            if let Some(other) = fw.conflict(serial, &material.ident) {
+                let msg = format!(
+                    "this part's material is `{}` here, but the same part ({}) was assigned \
+                     `{}`; a part has one material — build a separate part (call the builder \
+                     again) for each",
+                    material.ident,
+                    other_binding(other, name),
+                    fw.value
+                );
+                self.fatal(msg, value.span(), "E0707");
+                return Err(Abort);
+            }
+        }
+        FieldWriters::record(&mut writers.material, serial, name, material.ident);
+        let spec = self.design.manufacturing.parts.entry(shape).or_default();
+        spec.material = Some(material.ident.to_string());
+        spec.material_span = Some(value.span());
+        Ok(())
+    }
+
+    /// `part.print_up = (x, y, z);` (W7 B7): record the PRINT ORIENTATION of the part
+    /// bound to `name` — the direction, in its own modeling frame, that points up when
+    /// it is printed — into [`Design::manufacturing`], keyed by its geometry (like
+    /// `.material`; two bindings writing different orientations are `E0707`). The
+    /// value is a tuple of three unit-less numbers, normalized; a zero or non-finite
+    /// direction is `E0710`.
+    fn eval_assign_print_up(
+        &mut self,
+        name: &str,
+        base_span: Span,
+        value: &Expr,
+        scope: &mut Scope,
+    ) -> EvalOut<()> {
+        let val = self.eval_expr(value, scope)?;
+        let written = match &val {
+            Value::Tuple(xs) if xs.len() == 3 => {
+                let mut v = [0.0; 3];
+                let mut ok = true;
+                for (slot, x) in v.iter_mut().zip(xs) {
+                    match x {
+                        Value::Number(q) if q.dim.is_scalar_like() => *slot = q.value,
+                        _ => ok = false,
+                    }
+                }
+                ok.then_some(v)
+            }
+            _ => None,
+        };
+        let Some(written) = written else {
+            self.fatal(
+                format!(
+                    "`part.print_up` must be a direction `(x, y, z)` of three unit-less \
+                     numbers, found {}",
+                    val.kind_name()
+                ),
+                value.span(),
+                "E0710",
+            );
+            return Err(Abort);
+        };
+        let Some(up) = crate::process::normalize_up(written) else {
+            self.fatal(
+                "`part.print_up` must be a non-zero, finite direction (the part-local \
+                 direction that points up when printed, e.g. `(0, 0, -1)` to print it upside \
+                 down)",
+                value.span(),
+                "E0710",
+            );
+            return Err(Abort);
+        };
+        let Some(current) = scope.lookup(name).cloned() else {
+            self.fatal(format!("unbound name `{}`", name), base_span, "E0302");
+            return Err(Abort);
+        };
+        let shape = match current {
+            Value::Shape(shape) | Value::Part { shape, .. } => shape,
+            other => {
+                self.fatal(
+                    format!(
+                        "`.print_up` may only be assigned on a part, found {}",
+                        other.kind_name()
+                    ),
+                    base_span,
+                    "E0375",
+                );
+                return Err(Abort);
+            }
+        };
+        let serial = scope.lookup_serial(name).unwrap_or(0);
+        let writers = self.part_writers.entry(shape).or_default();
+        if let Some(fw) = &writers.print_up {
+            if let Some(other) = fw.conflict(serial, &up) {
+                let msg = format!(
+                    "this part is printed up {} here, but the same part ({}) was assigned \
+                     up {}; a part has one print orientation — build a separate part (call the \
+                     builder again) for each",
+                    crate::process::describe_up(up),
+                    other_binding(other, name),
+                    crate::process::describe_up(fw.value)
+                );
+                self.fatal(msg, value.span(), "E0707");
+                return Err(Abort);
+            }
+        }
+        FieldWriters::record(&mut writers.print_up, serial, name, up);
+        let spec = self.design.manufacturing.parts.entry(shape).or_default();
+        spec.print_up = Some(up);
         Ok(())
     }
 
@@ -1070,8 +1874,25 @@ impl<'a> Evaluator<'a> {
             Expr::Binary { op, lhs, rhs, span } => self.eval_binary(*op, lhs, rhs, *span, scope),
             Expr::Call { callee, args, span } => self.eval_call(callee, args, *span, scope),
             Expr::Field { base, field, span } => self.eval_field(base, &field.node, *span, scope),
-            Expr::StructLit { name, fields, span } => {
-                self.eval_struct_lit(&name.node, fields, *span, scope)
+            Expr::StructLit {
+                module: None,
+                name,
+                fields,
+                span,
+            } => self.eval_struct_lit(&name.node, fields, *span, scope),
+            Expr::StructLit {
+                module: Some(module),
+                name,
+                span,
+                ..
+            } => {
+                // `lib::Seat { … }` the module loader did not resolve (see `Expr::Path`).
+                self.fatal(
+                    format!("unresolved module reference `{}::{}`", module.node, name.node),
+                    *span,
+                    "E0376",
+                );
+                Err(Abort)
             }
             Expr::List { elems, .. } => {
                 let mut out = Vec::with_capacity(elems.len());
@@ -1080,6 +1901,12 @@ impl<'a> Evaluator<'a> {
                 }
                 Ok(Value::List(out))
             }
+            Expr::ListComp {
+                elem,
+                var,
+                iter,
+                span,
+            } => self.eval_list_comp(elem, var, iter, *span, scope),
             Expr::Tuple { elems, span } => {
                 // typeck normally rejects a `< 2`-elem tuple with E0114; this is
                 // a defensive eval guard honoring the "a 0/1-tuple never reaches
@@ -1122,7 +1949,11 @@ impl<'a> Evaluator<'a> {
     }
 
     /// Evaluate `base[index]`. Bounds-checked via `Vec::get` (NEVER a panic): an
-    /// out-of-bounds (or empty-list) index is a clean `E0398`.
+    /// out-of-bounds (or empty-list) index is a clean `E0398`. An index chain into a
+    /// BOUND list (`xs[i]`, `grid[i][j]`) is read in place: only the selected element
+    /// is copied (and charged, [`Self::charge_copy`]) — never the whole list, so `xs[i]`
+    /// in a loop stays linear. Fuel, evaluation order and diagnostics are exactly those
+    /// of evaluating the base first.
     fn eval_index(
         &mut self,
         base: &Expr,
@@ -1130,18 +1961,69 @@ impl<'a> Evaluator<'a> {
         span: Span,
         scope: &mut Scope,
     ) -> EvalOut<Value> {
-        let base_v = self.eval_expr(base, scope)?;
-        let items = match &base_v {
-            Value::List(xs) => xs,
-            other => {
-                self.fatal(
-                    format!("cannot index a {}", other.kind_name()),
-                    base.span(),
-                    "E0397",
-                );
-                return Err(Abort);
+        match self.eval_index_place(base, index, span, scope)? {
+            IndexPlace::Owned(v) => Ok(v),
+            IndexPlace::Bound { name, path } => {
+                let Some(v) = bound_element(scope, name, &path) else {
+                    // Unreachable: the place was checked just now and an expression
+                    // cannot rebind a name. Defensive, never a panic.
+                    self.fatal("cannot index this list here", span, "E0397");
+                    return Err(Abort);
+                };
+                self.charge_copy(v, span)?;
+                Ok(v.clone())
             }
+        }
+    }
+
+    /// `base[index]` as a PLACE: the bound list + element path it selects, or (when the
+    /// base is not a bound list) the selected element itself.
+    fn eval_index_place<'e>(
+        &mut self,
+        base: &'e Expr,
+        index: &Expr,
+        span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<IndexPlace<'e>> {
+        // 1. The base — in place when it is a bound list or an index chain into one.
+        let place = match base {
+            Expr::Ident { name, span: at }
+                if matches!(scope.lookup(name), Some(Value::List(_))) =>
+            {
+                self.enter_expr_in_place(*at)?;
+                self.expr_depth -= 1;
+                IndexPlace::Bound {
+                    name: name.as_str(),
+                    path: Vec::new(),
+                }
+            }
+            Expr::Index {
+                base: inner,
+                index: inner_index,
+                span: at,
+            } => {
+                self.enter_expr_in_place(*at)?;
+                let place = self.eval_index_place(inner, inner_index, *at, scope);
+                self.expr_depth -= 1;
+                place?
+            }
+            _ => IndexPlace::Owned(self.eval_expr(base, scope)?),
         };
+        // 2. It must be a list (checked BEFORE the index is evaluated).
+        let not_a_list = match &place {
+            IndexPlace::Owned(Value::List(_)) => None,
+            IndexPlace::Owned(other) => Some(other.kind_name()),
+            IndexPlace::Bound { name, path } => match bound_element(scope, name, path) {
+                Some(Value::List(_)) => None,
+                Some(other) => Some(other.kind_name()),
+                None => Some("list element"),
+            },
+        };
+        if let Some(kind) = not_a_list {
+            self.fatal(format!("cannot index a {}", kind), base.span(), "E0397");
+            return Err(Abort);
+        }
+        // 3. The index.
         let idx_v = self.eval_expr(index, scope)?;
         let i = match idx_v {
             Value::Number(q)
@@ -1158,21 +2040,37 @@ impl<'a> Evaluator<'a> {
                 return Err(Abort);
             }
         };
-        match items.get(i) {
-            Some(v) => Ok(v.clone()),
-            None => {
-                self.fatal(
-                    format!("index {} out of bounds (length {})", i, items.len()),
-                    span,
-                    "E0398",
-                );
-                Err(Abort)
-            }
+        // 4. Bounds, then select.
+        let len = match &place {
+            IndexPlace::Owned(Value::List(xs)) => xs.len(),
+            IndexPlace::Bound { name, path } => match bound_element(scope, name, path) {
+                Some(Value::List(xs)) => xs.len(),
+                _ => 0,
+            },
+            IndexPlace::Owned(_) => 0,
+        };
+        if i >= len {
+            self.fatal(
+                format!("index {} out of bounds (length {})", i, len),
+                span,
+                "E0398",
+            );
+            return Err(Abort);
         }
+        Ok(match place {
+            IndexPlace::Bound { name, mut path } => {
+                path.push(i);
+                IndexPlace::Bound { name, path }
+            }
+            IndexPlace::Owned(Value::List(mut xs)) => IndexPlace::Owned(xs.swap_remove(i)),
+            IndexPlace::Owned(other) => IndexPlace::Owned(other),
+        })
     }
 
     fn eval_ident(&mut self, name: &str, span: Span, scope: &Scope) -> EvalOut<Value> {
         if let Some(v) = scope.lookup(name) {
+            // Reading a binding COPIES its value: a bound list is paid for per cell.
+            self.charge_copy(v, span)?;
             return Ok(v.clone());
         }
         // A module-scoped `import_geometry` binding is an immutable `Solid`
@@ -1184,6 +2082,10 @@ impl<'a> Evaluator<'a> {
         // A built-in process ident is a process target (the v1 `target` repl.).
         if is_process(name) {
             return Ok(Value::Target(name.to_string()));
+        }
+        // A tabulated material ident (`petg`) — W2.
+        if let Some(m) = crate::material::material_by_ident(name) {
+            return Ok(Value::Material(m));
         }
         if crate::units::is_fit_class(name) {
             return Ok(Value::FitClass(FitSymbol::new(name)));
@@ -1284,7 +2186,7 @@ impl<'a> Evaluator<'a> {
             BinOp::Gt => a.value > b.value,
             BinOp::Le => a.value <= b.value,
             BinOp::Lt => a.value < b.value,
-            BinOp::Eq => crate::units::approx_eq(a.value, b.value, crate::units::DEFAULT_EPSILON),
+            BinOp::Eq => crate::units::quantity_approx_eq(a, b),
             _ => unreachable!("eval_comparison only handles comparisons"),
         };
         Ok(Value::Bool(r))
@@ -1319,6 +2221,105 @@ impl<'a> Evaluator<'a> {
                     Err(Abort)
                 }
             };
+        }
+        // W2: `part.material` reads the part's OWN material (an enclosing assembly's
+        // is only known once it is assembled — see `Design::part_manufacturing`).
+        if field == "material" {
+            if let Some(shape) = base_v.as_shape() {
+                let ident = self
+                    .design
+                    .manufacturing
+                    .parts
+                    .get(&shape)
+                    .and_then(|p| p.material.clone());
+                return match ident
+                    .as_deref()
+                    .and_then(crate::material::material_by_ident)
+                {
+                    Some(m) => Ok(Value::Material(m)),
+                    None => {
+                        self.fatal(
+                            "this part has no material: assign one first (`part.material = petg;`)",
+                            span,
+                            "E0709",
+                        );
+                        Err(Abort)
+                    }
+                };
+            }
+        }
+        // W5: a joint's features and attachment dimensions.
+        if let Value::Joint(k) = &base_v {
+            return self.eval_joint_field(*k, field, span);
+        }
+        // W7 B6: a struct value's field. The base was copied (and charged) when it was
+        // read; the field is moved out of that copy.
+        if let Value::Signature(sig, mut fields) = base_v {
+            return match fields.remove(field) {
+                Some(v) => Ok(v),
+                None => {
+                    self.fatal(
+                        format!(
+                            "struct `{}` has no field `{}`",
+                            unmangle_name(sig.struct_name()),
+                            field
+                        ),
+                        span,
+                        "E0121",
+                    );
+                    Err(Abort)
+                }
+            };
+        }
+        // W2: a material property (`petg.youngs_modulus`).
+        if let Value::Material(m) = &base_v {
+            let m = *m;
+            return match m.property(field) {
+                crate::material::PropertyValue::Known(q) => Ok(Value::Number(q)),
+                crate::material::PropertyValue::NotTabulated => {
+                    self.fatal(
+                        format!(
+                            "material `{}` tabulates no `{}` (no permissible snap strain is \
+                             published for it)",
+                            m.ident, field
+                        ),
+                        span,
+                        "E0706",
+                    );
+                    Err(Abort)
+                }
+                crate::material::PropertyValue::NoSuchProperty => {
+                    self.fatal(
+                        format!("a material has no property `{}`", field),
+                        span,
+                        "E0706",
+                    );
+                    Err(Abort)
+                }
+            };
+        }
+        // W2: a process setting (`fdm.running_clearance`, `(fdm { infill: 1.0 }).infill`)
+        // reads the RESOLVED value: defaults ← declared block ← the literal's fields.
+        let process_read = match &base_v {
+            Value::Target(p) => Some((p.clone(), BTreeMap::new())),
+            Value::ProcessSettings { process, settings } => {
+                Some((process.clone(), settings.clone()))
+            }
+            _ => None,
+        };
+        if let Some((ident, overrides)) = process_read {
+            let process = BuiltinProcess::from_ident(&ident);
+            if let Some(p) = process.filter(|p| p.setting(field).is_some()) {
+                if let Some(q) = self.resolved_settings(p, &overrides).get(field) {
+                    return Ok(Value::Number(q));
+                }
+            }
+            self.fatal(
+                format!("`{}` is not a setting of `{}`", field, ident),
+                span,
+                "E0700",
+            );
+            return Err(Abort);
         }
         // A COMPOSITE assembly (built by `assembly(...)`) EXPOSES its members'
         // still-open (not-yet-connected) interfaces by name, so an OUTER assembly can
@@ -1551,13 +2552,30 @@ impl<'a> Evaluator<'a> {
         span: Span,
         scope: &mut Scope,
     ) -> EvalOut<Value> {
+        // W2: `fdm { infill: 1.0 }` — a process SETTINGS literal.
+        if is_process(name) {
+            let settings = self.eval_settings(name, fields, scope)?;
+            // A LITERAL is layered when a part resolves (over the declared block, under
+            // its enclosing assemblies' settings, under the part's own), so only a clash
+            // between its OWN two fields is final here; any other is checked on every
+            // part's RESOLVED settings after `main` (W3a review: checking the literal
+            // over the declared block flagged a part an assembly's layer made printable).
+            if settings.contains_key("layer_height") && settings.contains_key("line_width") {
+                self.check_settings_consistent(name, &settings, fields, span)?;
+            }
+            return Ok(Value::ProcessSettings {
+                process: name.to_string(),
+                settings,
+            });
+        }
         let mut values: BTreeMap<String, (Value, Span)> = BTreeMap::new();
         for fi in fields {
             let v = self.eval_expr(&fi.value, scope)?;
             values.insert(fi.name.node.clone(), (v, fi.value.span()));
         }
         let sig = self.normalize_signature(name, &values, span)?;
-        Ok(Value::Signature(sig))
+        let fields = values.into_iter().map(|(k, (v, _))| (k, v)).collect();
+        Ok(Value::Signature(sig, fields))
     }
 
     fn normalize_signature(
@@ -1683,6 +2701,15 @@ impl<'a> Evaluator<'a> {
             "bayonet" => return self.eval_bayonet(args, span, scope),
             "glue" => return self.eval_frame_connector("glue", ConnectorKind::Glued, args, span, scope),
             "nest" => return self.eval_frame_connector("nest", ConnectorKind::Nested, args, span, scope),
+            "joint" => return self.eval_joint_connector(args, span, scope),
+            "ride" => return self.eval_ride(args, span, scope),
+            "tensioner" => return self.eval_tensioner(args, span, scope),
+            "wheel" => return self.eval_wheel(args, span, scope),
+            "drop_in" | "thread_from" => return self.eval_ride_assembly(&name, args, span, scope),
+            "ball_joint" | "hinge_joint" | "peg_joint" => {
+                return self.eval_joint_builder(&name, args, span, scope)
+            }
+            "tongue_joint" => return self.eval_tongue_builder(args, span, scope),
             "panel_mount" => {
                 return self.eval_frame_connector(
                     "panel_mount",
@@ -1696,7 +2723,33 @@ impl<'a> Evaluator<'a> {
             "cap_screw" | "hex_nut" | "ball_bearing" => {
                 return self.eval_standard_builder(&name, args, span)
             }
+            // FEM load cases (W4b) read their region arguments' NAMES too.
+            _ if crate::typeck::is_fem_builtin(&name) => {
+                return self.eval_fem_builtin(&name, args, span, scope)
+            }
             _ => {}
+        }
+
+        // `len(xs)` of a BOUND list reads its length in place: evaluating `xs` would
+        // copy it (charged per cell), making `len(xs)` in a loop quadratic.
+        if name == "len" {
+            if let [Arg {
+                name: None,
+                value:
+                    Expr::Ident {
+                        name: list,
+                        span: at,
+                    },
+                ..
+            }] = args
+            {
+                if let Some(Value::List(xs)) = scope.lookup(list) {
+                    let n = xs.len();
+                    self.enter_expr_in_place(*at)?;
+                    self.expr_depth -= 1;
+                    return Ok(Value::Number(Quantity::count(n as f64)));
+                }
+            }
         }
 
         // Built-in library builders / accessors win over a same-named user fn (as
@@ -1929,12 +2982,13 @@ impl<'a> Evaluator<'a> {
                 let id = geom_stub::datum_z(&mut self.design, span);
                 Ok(Some(Value::Shape(id)))
             }
-            // `sin`/`cos`/`tan`/`atan2`/`sqrt` — PURE math over already-evaluated
-            // numbers, via the single shared `units::math_builtin` table (the const
-            // folders use the same table, so a derived default folds identically). A
-            // domain error (a pole of `tan`, `sqrt` of a negative, `atan2(0, 0)`) is
+            // `sin`/`cos`/`tan`/`asin`/`acos`/`atan2`/`sqrt`/`hypot`/`min`/`max` — PURE
+            // math over already-evaluated numbers, via the single shared
+            // `units::math_builtin` table (the const folders use the same table, so a
+            // derived default folds identically). A domain error (a pole of `tan`,
+            // `sqrt` of a negative, `atan2(0, 0)`, `asin`/`acos` outside [-1, 1]) is
             // E0485; a wrong dimension/arity (pre-empted by typeck E0100) is E0305.
-            "sin" | "cos" | "tan" | "atan2" | "sqrt" => {
+            _ if crate::units::is_math_builtin(name) => {
                 let mut qs = Vec::with_capacity(argv.len());
                 for i in 0..argv.len() {
                     qs.push(self.arg_number(name, argv, i, span)?);
@@ -1989,6 +3043,49 @@ impl<'a> Evaluator<'a> {
             // sketch grammar). A single IR node like `box`/`cylinder`. Degenerate
             // width/height (E0427) or an out-of-range angle (E0428) is rejected at
             // lowering.
+            // `revolve(profile, angle[, axis_offset])` — the GENERAL revolve (W3): a
+            // `Profile` first argument. The angle range (E0428) is checked HERE so
+            // `datum check` reports it; a profile crossing its axis needs the kernel
+            // (E0493 at lowering).
+            "revolve" if matches!(argv.first(), Some((Value::Profile(_), _))) => {
+                let profile = self.arg_profile(name, argv, 0, span)?;
+                let angle = self.arg_number(name, argv, 1, span)?;
+                let axis_offset = if argv.len() > 2 {
+                    self.arg_number(name, argv, 2, span)?
+                } else {
+                    Quantity::mm(0.0)
+                };
+                if let Err(d) = crate::modeling::check_revolve(angle.value, axis_offset.value, span)
+                {
+                    self.diagnostics.push(d);
+                    self.aborted = true;
+                    return Err(Abort);
+                }
+                let id = self.design.add_shape(
+                    ShapeKind::RevolveProfile {
+                        profile,
+                        angle,
+                        axis_offset,
+                    },
+                    span,
+                    Vec::new(),
+                );
+                Ok(Some(Value::Shape(id)))
+            }
+            // `sphere(diameter)` (W3) — a solid sphere centred on the origin. A
+            // non-positive diameter is E0492 at the call.
+            "sphere" => {
+                let diameter = self.arg_number(name, argv, 0, span)?;
+                if let Err(d) = crate::modeling::check_sphere(diameter.value, span) {
+                    self.diagnostics.push(d);
+                    self.aborted = true;
+                    return Err(Abort);
+                }
+                let id = self
+                    .design
+                    .add_shape(ShapeKind::Sphere { diameter }, span, Vec::new());
+                Ok(Some(Value::Shape(id)))
+            }
             "revolve" => {
                 let width = self.arg_number(name, argv, 0, span)?;
                 let height = self.arg_number(name, argv, 1, span)?;
@@ -2190,6 +3287,36 @@ impl<'a> Evaluator<'a> {
                 let pitch = self.arg_number(name, argv, 1, span)?;
                 let turns = self.arg_number(name, argv, 2, span)?;
                 let id = geom_stub::helix_path(&mut self.design, radius, pitch, turns);
+                Ok(Some(Value::Path(id)))
+            }
+            // `point_path(points, up)` / `closed_point_path(points, up)` (W3) — a smooth
+            // spine through FEATURE-LOCAL `(x, y, z)` points, kept upright by `up` (one
+            // direction, or one per point). Validated HERE by the shared
+            // `geom::validate_point_path` (E0494 at the call, so `datum check` reports
+            // it). Every point (and per-point `up`) the IR will STORE is charged one unit
+            // of fuel up front — which also pays the linear validation — so the IR the
+            // paths keep is bounded by the fuel, however the point list was obtained
+            // (W3a review: 1400 calls on a 10000-point list kept ~670 MB within fuel).
+            // Kernel failures (the path along `up`, a fold, a self-intersection) are
+            // E0495/E0496 at lowering.
+            "point_path" | "closed_point_path" => {
+                let closed = name == "closed_point_path";
+                let points = self.arg_point3_list(name, argv, 0, span)?;
+                let up = self.arg_path_up(name, argv, 1, span)?;
+                let ups = match &up {
+                    crate::ir::PointPathUp::Fixed(_) => 1,
+                    crate::ir::PointPathUp::PerPoint(v) => v.len() as u64,
+                };
+                self.spend_n(1 + points.len() as u64 + ups, span)?;
+                let spec = crate::modeling::point_path_spec(&points, closed, &up);
+                if let Err(d) = crate::modeling::check_point_path(name, &spec, span) {
+                    self.diagnostics.push(d);
+                    self.aborted = true;
+                    return Err(Abort);
+                }
+                let id = self
+                    .design
+                    .add_path(crate::ir::Path::Points { points, closed, up });
                 Ok(Some(Value::Path(id)))
             }
             // `sweep(profile, path)` drags the 2D `profile` along `path`, producing a
@@ -2579,6 +3706,16 @@ impl<'a> Evaluator<'a> {
                     }
                 }
                 self.design.member_names.extend(new_names);
+                for (v, vspan) in argv.iter() {
+                    match v {
+                        Value::Part { process, shape, .. } => {
+                            let own = process.clone();
+                            self.check_part_process_consistent(*shape, own.as_deref(), *vspan)?;
+                        }
+                        Value::Shape(s) => self.check_part_process_consistent(*s, None, *vspan)?,
+                        _ => {}
+                    }
+                }
                 for (i, (v, vspan)) in argv.iter().enumerate() {
                     let (sid, child) = match v {
                         // A composite-Part member: a NESTED assembly. Its union shape
@@ -2641,6 +3778,10 @@ impl<'a> Evaluator<'a> {
                 // positioned by the connector solver on export, emitted as a
                 // compound — never a boolean fuse).
                 let shape = geom_stub::union(&mut self.design, &ids, span);
+                // An ASSEMBLY's compound always passes its process / settings /
+                // material on to its members (a plain `union(...)` only what it
+                // assigns or inherits — see `ManufacturingResolver`).
+                self.design.manufacturing.assemblies.insert(shape);
                 // Attribute the connectors joining THIS assembly's members by
                 // MEMBERSHIP, not creation order: a connector belongs here iff BOTH
                 // of its interface endpoints sit on a shape inside some member's
@@ -2713,20 +3854,42 @@ impl<'a> Evaluator<'a> {
                 );
                 Err(Abort)
             }
-            "len" => {
-                let (v, vspan) = argv.first().cloned().unwrap_or((Value::Unit, span));
-                match v {
-                    Value::List(xs) => Ok(Some(Value::Number(Quantity::count(xs.len() as f64)))),
-                    other => {
-                        self.fatal(
-                            format!("`len` expects a list, found {}", other.kind_name()),
-                            vspan,
-                            "E0397",
-                        );
-                        Err(Abort)
-                    }
-                }
+            // B14: physical properties are MEASURED on the built geometry (the exact
+            // kernel volume) — the evaluator has no kernel, so they are obligation-only.
+            "volume" | "mass" | "weight" => {
+                self.fatal(
+                    format!(
+                        "{name}(...) is measured on the built geometry (the exact kernel \
+                         volume); it may only appear inside obligation(...), e.g. \
+                         `obligation(2 * weight(chain) <= hold, fdm);`"
+                    ),
+                    span,
+                    "E0313",
+                );
+                Err(Abort)
             }
+            // Standard gravity g₀ = 9.80665 m/s² (exact), in mm/s².
+            "standard_gravity" => Ok(Some(Value::Number(Quantity::new(
+                crate::units::STANDARD_GRAVITY,
+                crate::units::ACCELERATION,
+            )))),
+            "len" => {
+                // Read in place: copying the list just to count it is wasted work.
+                let (kind, vspan) = match argv.first() {
+                    Some((Value::List(xs), _)) => {
+                        return Ok(Some(Value::Number(Quantity::count(xs.len() as f64))))
+                    }
+                    Some((other, vspan)) => (other.kind_name(), *vspan),
+                    None => (Value::Unit.kind_name(), span),
+                };
+                self.fatal(
+                    format!("`len` expects a list, found {}", kind),
+                    vspan,
+                    "E0397",
+                );
+                Err(Abort)
+            }
+            "concat" => self.eval_concat(argv, span).map(Some),
             _ => Ok(None),
         }
     }
@@ -3138,7 +4301,8 @@ impl<'a> Evaluator<'a> {
             return Err(Abort);
         }
         let description = describe_expr(exprs[0]);
-        let predicate = self.normalize_obligation_predicate(exprs[0], scope);
+        let predicate = self.normalize_obligation_predicate(exprs[0], scope)?;
+        self.check_fem_obligation(exprs[0], predicate.as_ref())?;
         let target_v = self.eval_expr(exprs[1], scope)?;
         let target = match target_v {
             Value::Target(name) => name,
@@ -3164,12 +4328,12 @@ impl<'a> Evaluator<'a> {
     }
 
     fn normalize_obligation_predicate(
-        &self,
+        &mut self,
         pred: &Expr,
-        scope: &Scope,
-    ) -> Option<ObligationPredicate> {
+        scope: &mut Scope,
+    ) -> EvalOut<Option<ObligationPredicate>> {
         let Expr::Binary { op, lhs, rhs, span } = pred else {
-            return None;
+            return Ok(None);
         };
         let cmp = match op {
             BinOp::Ge => CompareOp::Ge,
@@ -3177,38 +4341,125 @@ impl<'a> Evaluator<'a> {
             BinOp::Le => CompareOp::Le,
             BinOp::Lt => CompareOp::Lt,
             BinOp::Eq => CompareOp::Eq,
-            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => return None,
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => return Ok(None),
         };
-        if let Some((metric, a, b)) = self.match_metric_call(lhs, scope) {
-            let threshold = self.const_quantity(rhs, scope)?;
-            return Some(ObligationPredicate {
-                metric,
-                a,
-                b,
-                op: cmp,
-                threshold,
-                span: *span,
-            });
+        let flip = |op: CompareOp| match op {
+            CompareOp::Ge => CompareOp::Le,
+            CompareOp::Le => CompareOp::Ge,
+            CompareOp::Gt => CompareOp::Lt,
+            CompareOp::Lt => CompareOp::Gt,
+            CompareOp::Eq => CompareOp::Eq,
+        };
+        for (side, other, op) in [(lhs, rhs, cmp), (rhs, lhs, flip(cmp))] {
+            if let Some((metric, a, b)) = self.match_metric_call(side, scope) {
+                let Some(threshold) = self.obligation_constant(other, scope)? else {
+                    return Ok(None);
+                };
+                return Ok(Some(ObligationPredicate {
+                    metric,
+                    a,
+                    b,
+                    op,
+                    threshold,
+                    span: *span,
+                }));
+            }
         }
-        if let Some((metric, a, b)) = self.match_metric_call(rhs, scope) {
-            let threshold = self.const_quantity(lhs, scope)?;
-            let flipped = match cmp {
-                CompareOp::Ge => CompareOp::Le,
-                CompareOp::Le => CompareOp::Ge,
-                CompareOp::Gt => CompareOp::Lt,
-                CompareOp::Lt => CompareOp::Gt,
-                CompareOp::Eq => CompareOp::Eq,
-            };
-            return Some(ObligationPredicate {
-                metric,
-                a,
-                b,
-                op: flipped,
-                threshold,
-                span: *span,
-            });
+        // B14: a physical-property metric SCALED by a constant (`2 * weight(chain) <= hold`,
+        // `2 * standard_gravity() * mass(chain) <= hold`) — `k · m op T` is `m op T / k`
+        // (the comparison flips for a negative k; a zero k decides nothing).
+        for (side, other, op) in [(lhs, rhs, cmp), (rhs, lhs, flip(cmp))] {
+            if let Some((metric, a, k)) = self.match_scaled_physical(side, scope)? {
+                let Some(t) = self.obligation_constant(other, scope)? else {
+                    return Ok(None);
+                };
+                if k.value == 0.0 || !k.value.is_finite() {
+                    return Ok(None);
+                }
+                let Ok(threshold) = t.checked_div(k) else {
+                    return Ok(None);
+                };
+                let expected = match metric {
+                    Metric::Volume => crate::units::Dimension::Volume,
+                    Metric::Mass => crate::units::Dimension::Mass,
+                    _ => crate::units::Dimension::Force,
+                };
+                if threshold.dim != expected {
+                    return Ok(None);
+                }
+                let op = if k.value < 0.0 { flip(op) } else { op };
+                return Ok(Some(ObligationPredicate {
+                    metric,
+                    a,
+                    b: a,
+                    op,
+                    threshold,
+                    span: *span,
+                }));
+            }
         }
-        None
+        Ok(None)
+    }
+
+    /// The CONSTANT side of a measured obligation (its threshold, or a factor scaling a
+    /// physical metric) — B15: ANY expression that evaluates to a number, exactly as if
+    /// it were bound first (`let hold = core::chain_hold();`): a literal / bound name /
+    /// arithmetic is folded purely (as before); anything else (a call of a function, a
+    /// module-qualified call, a material property) runs through the fueled evaluator.
+    /// A side that itself measures (`clearance(…)` on both sides) is not a constant
+    /// (`None`: the obligation is then an unsupported predicate, as before).
+    fn obligation_constant(
+        &mut self,
+        expr: &Expr,
+        scope: &mut Scope,
+    ) -> EvalOut<Option<Quantity>> {
+        if let Some(q) = self.const_quantity(expr, scope) {
+            return Ok(Some(q));
+        }
+        if mentions_measurement(expr) {
+            return Ok(None);
+        }
+        Ok(match self.eval_expr(expr, scope)? {
+            Value::Number(q) => Some(q),
+            _ => None,
+        })
+    }
+
+    /// `k · metric(part)` / `metric(part) · k` / `metric(part) / k` (nested) for a
+    /// physical-property metric (B14) and a constant `k` ([`Self::obligation_constant`]):
+    /// the metric, the part and the accumulated factor. A bare metric call is factor 1.
+    /// A constant is evaluated only once its other operand is known to hold the metric.
+    fn match_scaled_physical(
+        &mut self,
+        expr: &Expr,
+        scope: &mut Scope,
+    ) -> EvalOut<Option<(Metric, ShapeId, Quantity)>> {
+        if let Some((metric, a, _)) = self.match_metric_call(expr, scope) {
+            return Ok(metric
+                .is_physical()
+                .then_some((metric, a, Quantity::count(1.0))));
+        }
+        let Expr::Binary { op, lhs, rhs, .. } = expr else {
+            return Ok(None);
+        };
+        let (metric_side, factor, divide) = match op {
+            BinOp::Mul if mentions_measurement(rhs) => (rhs, lhs, false),
+            BinOp::Mul => (lhs, rhs, false),
+            BinOp::Div => (lhs, rhs, true),
+            _ => return Ok(None),
+        };
+        let Some((m, a, k)) = self.match_scaled_physical(metric_side, scope)? else {
+            return Ok(None);
+        };
+        let Some(c) = self.obligation_constant(factor, scope)? else {
+            return Ok(None);
+        };
+        let scaled = if divide {
+            k.checked_div(c)
+        } else {
+            k.checked_mul(c)
+        };
+        Ok(scaled.ok().map(|k| (m, a, k)))
     }
 
     fn match_metric_call(&self, expr: &Expr, scope: &Scope) -> Option<(Metric, ShapeId, ShapeId)> {
@@ -3221,6 +4472,35 @@ impl<'a> Evaluator<'a> {
         let metric = match name.as_str() {
             "clearance" => Metric::Clearance,
             "interference" => Metric::Interference,
+            // W4b: a SINGLE-PART FEM metric `safety_factor(part, case)` /
+            // `max_deflection(part, case)` — `a` and `b` are both the part.
+            "safety_factor" | "max_deflection" => {
+                if args.len() != 2 {
+                    return None;
+                }
+                let part = self.const_shape(&args[0].value, scope)?;
+                let case = self.const_load_case(&args[1].value, scope)?;
+                let metric = if name == "safety_factor" {
+                    Metric::SafetyFactor(case)
+                } else {
+                    Metric::MaxDeflection(case)
+                };
+                return Some((metric, part, part));
+            }
+            // B14: a SINGLE-PART physical property — `a` and `b` are both the part (an
+            // assembly sums its leaf members).
+            "volume" | "mass" | "weight" => {
+                if args.len() != 1 {
+                    return None;
+                }
+                let part = self.const_shape(&args[0].value, scope)?;
+                let metric = match name.as_str() {
+                    "volume" => Metric::Volume,
+                    "mass" => Metric::Mass,
+                    _ => Metric::Weight,
+                };
+                return Some((metric, part, part));
+            }
             _ => return None,
         };
         if args.len() != 2 {
@@ -3317,6 +4597,17 @@ impl<'a> Evaluator<'a> {
                     BinOp::Ge | BinOp::Gt | BinOp::Le | BinOp::Lt | BinOp::Eq => None,
                 }
             }
+            // B14: the standard-gravity constant folds (`2 * standard_gravity() * mass(x)`).
+            Expr::Call { callee, args, .. }
+                if args.is_empty()
+                    && matches!(callee.as_ref(),
+                        Expr::Ident { name, .. } if name == "standard_gravity") =>
+            {
+                Some(Quantity::new(
+                    crate::units::STANDARD_GRAVITY,
+                    crate::units::ACCELERATION,
+                ))
+            }
             _ => None,
         }
     }
@@ -3353,7 +4644,7 @@ impl<'a> Evaluator<'a> {
         };
         let sig_v = self.eval_expr(exprs[1], scope)?;
         let signature = match sig_v {
-            Value::Signature(s) => s,
+            Value::Signature(s, _) => s,
             other => {
                 self.fatal(
                     format!(
@@ -3623,6 +4914,1435 @@ impl<'a> Evaluator<'a> {
         self.design
             .add_connector(Connector::new(ConnectorKind::Bayonet { lock_angle }, a, b, span));
         Ok(Value::Unit)
+    }
+
+    /// `ball_joint(d, tilt, twist, style [, material [, hold]])` /
+    /// `hinge_joint(d, width, lo, hi, style [, material [, hold]])` (W5): validate the
+    /// request (`E0720`/`E0721`), SIZE it from the design-level FDM settings
+    /// (`E0722` when infeasible), build both features as IR shapes in the joint frame
+    /// and record the [`crate::joint::JointSpec`]. Returns a `Value::Joint`.
+    fn eval_joint_builder(
+        &mut self,
+        name: &str,
+        args: &[Arg],
+        span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<Value> {
+        use crate::joint::{JointKind, JointRange, JointRequest, JointStyle};
+        let exprs = self.positional_exprs(name, args)?;
+        let peg = name == "peg_joint";
+        let kind = if name == "hinge_joint" {
+            JointKind::Hinge
+        } else {
+            JointKind::Ball
+        };
+        let style_at = if peg {
+            1
+        } else if kind == JointKind::Ball {
+            3
+        } else {
+            4
+        };
+        if exprs.len() < style_at + 1 || exprs.len() > style_at + 4 {
+            self.fatal(
+                format!(
+                    "`{name}` takes {} to {} arguments, found {}",
+                    style_at + 1,
+                    style_at + 4,
+                    exprs.len()
+                ),
+                span,
+                "E0720",
+            );
+            return Err(Abort);
+        }
+        self.spend_n(64, span)?;
+        let mut nums: Vec<f64> = Vec::new();
+        for (i, e) in exprs.iter().enumerate().take(style_at) {
+            let want = if kind == JointKind::Hinge && i == 1 || i == 0 {
+                crate::units::Dimension::Length
+            } else {
+                crate::units::Dimension::Angle
+            };
+            match self.eval_expr(e, scope)? {
+                Value::Number(q) if q.dim == want => nums.push(q.value),
+                other => {
+                    self.fatal(
+                        format!(
+                            "argument {} of `{name}` must be a {}, found {}",
+                            i + 1,
+                            want.type_name(),
+                            other.kind_name()
+                        ),
+                        e.span(),
+                        "E0720",
+                    );
+                    return Err(Abort);
+                }
+            }
+        }
+        // W5c: `snap_locked` — a snap whose fingers a lock collar blocks after the snap
+        // (ball joints and pegs; a peg is always locked).
+        let mut locked = false;
+        let style = match exprs[style_at] {
+            Expr::Ident { name: n, .. } if scope.lookup(n).is_none() => {
+                if n == "snap_locked" {
+                    locked = true;
+                    Some(JointStyle::Snap { repeated: false })
+                } else {
+                    JointStyle::from_ident(n)
+                }
+            }
+            _ => None,
+        };
+        if (peg && !locked) || (locked && kind == JointKind::Hinge) {
+            self.fatal(
+                if peg {
+                    "a peg is a LOCKED snap: its style is `snap_locked` (`peg_joint(d, \
+                     snap_locked [, material [, hold [, max_insert]]])`)"
+                        .to_string()
+                } else {
+                    "`snap_locked` is built for ball joints (and pegs); a hinge is `keyed`, `snap` \
+                     or `snap_repeated`"
+                        .to_string()
+                },
+                exprs[style_at].span(),
+                "E0721",
+            );
+            return Err(Abort);
+        }
+        let Some(style) = style else {
+            self.fatal(
+                format!(
+                    "the joint style must be one of {} (a bare word)",
+                    crate::joint::STYLE_IDENTS.join(", ")
+                ),
+                exprs[style_at].span(),
+                "E0721",
+            );
+            return Err(Abort);
+        };
+        let material = match exprs.get(style_at + 1) {
+            None => None,
+            Some(e) => match self.eval_expr(e, scope)? {
+                Value::Material(m) => Some(m),
+                other => {
+                    self.fatal(
+                        format!(
+                            "argument {} of `{name}` (the material a snap joint is sized for) \
+                             must be a material (`pla`, `petg`, `abs`), found {}",
+                            style_at + 2,
+                            other.kind_name()
+                        ),
+                        e.span(),
+                        "E0720",
+                    );
+                    return Err(Abort);
+                }
+            },
+        };
+        let hold = match exprs.get(style_at + 2) {
+            None => None,
+            Some(e) => match self.eval_expr(e, scope)? {
+                Value::Number(q) if q.dim == crate::units::Dimension::Force => Some(q.value),
+                other => {
+                    self.fatal(
+                        format!(
+                            "argument {} of `{name}` (the required hold force) must be a force \
+                             (`10N`), found {}",
+                            style_at + 3,
+                            other.kind_name()
+                        ),
+                        e.span(),
+                        "E0720",
+                    );
+                    return Err(Abort);
+                }
+            },
+        };
+        let max_insert = match exprs.get(style_at + 3) {
+            None => None,
+            Some(e) => match self.eval_expr(e, scope)? {
+                Value::Number(q) if q.dim == crate::units::Dimension::Force => Some(q.value),
+                other => {
+                    self.fatal(
+                        format!(
+                            "argument {} of `{name}` (the largest hand insertion force) must be a \
+                             force (`80N`), found {}",
+                            style_at + 4,
+                            other.kind_name()
+                        ),
+                        e.span(),
+                        "E0720",
+                    );
+                    return Err(Abort);
+                }
+            },
+        };
+        let (d, width, range) = match kind {
+            // A peg has no operating range: its key fins hold every rotation.
+            JointKind::Ball if peg => (
+                nums[0],
+                0.0,
+                JointRange::Ball {
+                    tilt: 0.0,
+                    twist: 0.0,
+                },
+            ),
+            JointKind::Ball => (
+                nums[0],
+                0.0,
+                JointRange::Ball {
+                    tilt: nums[1],
+                    twist: nums[2].min(std::f64::consts::PI),
+                },
+            ),
+            // (`tongue_joint` has its own builder; `kind` comes from the name.)
+            JointKind::Hinge | JointKind::Tongue => (
+                nums[0],
+                nums[1],
+                JointRange::Hinge {
+                    lo: nums[2],
+                    hi: nums[3],
+                },
+            ),
+        };
+        // A ball twist above a half turn is "unlimited" — validate the raw value.
+        let raw_range = match kind {
+            JointKind::Ball if peg => range,
+            JointKind::Ball => JointRange::Ball {
+                tilt: nums[1],
+                twist: nums[2],
+            },
+            JointKind::Hinge | JointKind::Tongue => range,
+        };
+        let request = JointRequest {
+            kind,
+            d,
+            width,
+            range: raw_range,
+            style,
+            material,
+            hold,
+            max_insert,
+        };
+        // The DESIGN-level FDM settings (`process fdm { … }`, else the defaults): the
+        // proofs re-check each part with its own resolved settings.
+        let sizing = self
+            .design
+            .default_manufacturing()
+            .fdm
+            .unwrap_or_else(crate::process::FdmSettings::defaults);
+        // Sizing is a bounded search; every step is charged to the evaluation budget, so
+        // a runaway is E0300 like any other.
+        let mut fuel = self.fuel;
+        let sized = if locked {
+            crate::joint_lock::size_locked(&request, &sizing, peg, &mut fuel)
+                .map(|(d, l)| (d, Some(l)))
+        } else {
+            crate::joint::size_joint(&request, &sizing, &mut fuel).map(|d| (d, None))
+        };
+        self.fuel = fuel;
+        let (dims, lock_dims) = match sized {
+            Ok(d) => d,
+            Err(e) => {
+                self.fatal(e.message, span, e.code);
+                return Err(Abort);
+            }
+        };
+        // A peg's operating set is its key fins' FIT PLAY (review W5c-4): every proof covers it.
+        let range = match (peg, &lock_dims) {
+            (true, Some(l)) => JointRange::Ball {
+                tilt: l.play[0],
+                twist: l.play[1],
+            },
+            _ => range,
+        };
+        let request = JointRequest { range, ..request };
+        let (mover, receiver, ext) = match lock_dims {
+            Some(ld) => {
+                let (m, r, l) = crate::joint_lock::build_locked(
+                    &mut self.design,
+                    &sizing,
+                    &dims,
+                    &ld,
+                    peg,
+                    span,
+                );
+                (
+                    m,
+                    r,
+                    crate::joint_lock::JointExt {
+                        lock: Some(crate::joint_lock::LockSpec { dims: ld, shape: l }),
+                        peg,
+                        tongue: None,
+                    },
+                )
+            }
+            None => {
+                let (m, r) =
+                    crate::joint::build_features(&mut self.design, &request, &sizing, &dims, span);
+                (m, r, crate::joint_lock::JointExt::default())
+            }
+        };
+        let k = self.design.joints.len();
+        self.design.joints.push(crate::joint::JointSpec {
+            kind,
+            style,
+            range,
+            hold: hold.unwrap_or(crate::joint::DEFAULT_HOLD_N),
+            hold_set: hold.is_some(),
+            max_insert: max_insert.unwrap_or(crate::joint::MAX_INSERTION_FORCE_N),
+            sized_for: material,
+            sizing,
+            dims,
+            mover,
+            receiver,
+            span,
+            ext,
+        });
+        Ok(Value::Joint(k))
+    }
+
+    /// `tongue_joint(t, plate, snap_locked [, material [, hold [, max_insert]]])` (W5d,
+    /// [`crate::joint_tongue`]): validate (`E0720` / `E0721`), SIZE from the design-level
+    /// FDM settings (`E0722`), build the tongue, the seat and the slot cutter and record
+    /// the [`crate::joint::JointSpec`] (its range = the fit play). Returns a `Value::Joint`.
+    fn eval_tongue_builder(
+        &mut self,
+        args: &[Arg],
+        span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<Value> {
+        let name = "tongue_joint";
+        let exprs = self.positional_exprs(name, args)?;
+        let style_at = 2;
+        if exprs.len() < style_at + 1 || exprs.len() > style_at + 4 {
+            self.fatal(
+                format!(
+                    "`{name}` takes 3 to 6 arguments (thickness, plate, snap_locked [, material [, \
+                     hold [, max_insert]]]), found {}",
+                    exprs.len()
+                ),
+                span,
+                "E0720",
+            );
+            return Err(Abort);
+        }
+        self.spend_n(64, span)?;
+        let mut nums: Vec<f64> = Vec::new();
+        for (i, e) in exprs.iter().enumerate().take(style_at) {
+            match self.eval_expr(e, scope)? {
+                Value::Number(q) if q.dim == crate::units::Dimension::Length => nums.push(q.value),
+                other => {
+                    self.fatal(
+                        format!(
+                            "argument {} of `{name}` (the {}) must be a length, found {}",
+                            i + 1,
+                            if i == 0 {
+                                "tongue's thickness"
+                            } else {
+                                "receiving plate's thickness"
+                            },
+                            other.kind_name()
+                        ),
+                        e.span(),
+                        "E0720",
+                    );
+                    return Err(Abort);
+                }
+            }
+        }
+        let locked = matches!(exprs[style_at], Expr::Ident { name: n, .. }
+            if scope.lookup(n).is_none() && n == "snap_locked");
+        if !locked {
+            self.fatal(
+                "a tongue snap is LOCKED by its own geometry: its style is `snap_locked` \
+                 (`tongue_joint(thickness, plate, snap_locked [, material [, hold [, \
+                 max_insert]]])`)"
+                    .to_string(),
+                exprs[style_at].span(),
+                "E0721",
+            );
+            return Err(Abort);
+        }
+        let material = match exprs.get(style_at + 1) {
+            None => None,
+            Some(e) => match self.eval_expr(e, scope)? {
+                Value::Material(m) => Some(m),
+                other => {
+                    self.fatal(
+                        format!(
+                            "argument 4 of `{name}` (the material it is sized for) must be a \
+                             material (`pla`, `petg`, `abs`), found {}",
+                            other.kind_name()
+                        ),
+                        e.span(),
+                        "E0720",
+                    );
+                    return Err(Abort);
+                }
+            },
+        };
+        let mut forces = [None, None];
+        for (slot, idx) in [(0usize, style_at + 2), (1, style_at + 3)] {
+            if let Some(e) = exprs.get(idx) {
+                match self.eval_expr(e, scope)? {
+                    Value::Number(q) if q.dim == crate::units::Dimension::Force => {
+                        forces[slot] = Some(q.value)
+                    }
+                    other => {
+                        self.fatal(
+                            format!(
+                                "argument {} of `{name}` ({}) must be a force (`26N`), found {}",
+                                idx + 1,
+                                if slot == 0 {
+                                    "the required hold"
+                                } else {
+                                    "the largest hand insertion force"
+                                },
+                                other.kind_name()
+                            ),
+                            e.span(),
+                            "E0720",
+                        );
+                        return Err(Abort);
+                    }
+                }
+            }
+        }
+        let [hold, max_insert] = forces;
+        let request = crate::joint_tongue::TongueRequest {
+            t: nums[0],
+            plate: nums[1],
+            material,
+            hold,
+            max_insert,
+        };
+        let sizing = self
+            .design
+            .default_manufacturing()
+            .fdm
+            .unwrap_or_else(crate::process::FdmSettings::defaults);
+        let mut fuel = self.fuel;
+        let sized = crate::joint_tongue::size_tongue(&request, &sizing, &mut fuel);
+        self.fuel = fuel;
+        let (dims, td) = match sized {
+            Ok(d) => d,
+            Err(e) => {
+                self.fatal(e.message, span, e.code);
+                return Err(Abort);
+            }
+        };
+        let (mover, receiver, slot) =
+            crate::joint_tongue::build_tongue(&mut self.design, &sizing, &td, span);
+        // The features the author sees are the builder frame (`+z` up into the seat): the
+        // joint frame turned half a turn about `x`.
+        let view = |design: &mut Design, s: ShapeId| {
+            crate::geom_stub::rotate_shape(
+                design,
+                s,
+                Quantity::ratio(1.0),
+                Quantity::ratio(0.0),
+                Quantity::ratio(0.0),
+                Quantity::rad(std::f64::consts::PI),
+                span,
+            )
+        };
+        let views = [
+            view(&mut self.design, mover),
+            view(&mut self.design, receiver),
+            view(&mut self.design, slot),
+        ];
+        let k = self.design.joints.len();
+        self.design.joints.push(crate::joint::JointSpec {
+            kind: crate::joint::JointKind::Tongue,
+            style: crate::joint::JointStyle::Snap { repeated: false },
+            range: crate::joint_tongue::play_range(&td),
+            hold: hold.unwrap_or(crate::joint::DEFAULT_HOLD_N),
+            hold_set: hold.is_some(),
+            max_insert: max_insert.unwrap_or(crate::joint::MAX_INSERTION_FORCE_N),
+            sized_for: material,
+            sizing,
+            dims,
+            mover,
+            receiver,
+            span,
+            ext: crate::joint_lock::JointExt {
+                lock: None,
+                peg: false,
+                tongue: Some(crate::joint_tongue::TongueSpec { dims: td, views }),
+            },
+        });
+        Ok(Value::Joint(k))
+    }
+
+    /// `j.<field>` on a joint: the two features (`ball`/`socket`, `pin`/`barrel`) and
+    /// the attachment dimensions. A feature of the other kind is `E0724`.
+    fn eval_joint_field(&mut self, k: usize, field: &str, span: Span) -> EvalOut<Value> {
+        let Some(spec) = self.design.joints.get(k) else {
+            self.fatal("internal: a joint value without its spec", span, "E0724");
+            return Err(Abort);
+        };
+        let (m, r) = spec.feature_names();
+        let lock = spec.lock().map(|l| l.shape);
+        // W5d: a tongue's features are exposed in its builder frame (see `tongue_joint`).
+        let views = spec.tongue().map(|t| t.views);
+        let v = match field {
+            f if f == m => Value::Shape(views.map_or(spec.mover, |v| v[0])),
+            f if f == r => Value::Shape(views.map_or(spec.receiver, |v| v[1])),
+            "slot" if views.is_some() => Value::Shape(views.map_or(spec.receiver, |v| v[2])),
+            "receiver_length" if views.is_some() => Value::Number(Quantity::mm(spec.dims.length)),
+            "lock" if lock.is_some() => Value::Shape(lock.unwrap_or(spec.receiver)),
+            "mover_top" => Value::Number(Quantity::mm(spec.dims.mover_top)),
+            "receiver_bottom" => Value::Number(Quantity::mm(spec.dims.receiver_bottom)),
+            "receiver_width" => Value::Number(Quantity::mm(spec.dims.receiver_width)),
+            _ if views.is_some() => {
+                self.fatal(
+                    format!(
+                        "a tongue joint has no field `{field}`: its features are `tongue` (the \
+                         moving part's), `seat` (the receiving part's) and `slot` (cut it from \
+                         the receiving plate first); its dimensions `mover_top`, \
+                         `receiver_bottom` (the seat's height above the mounting face), \
+                         `receiver_width` and `receiver_length`"
+                    ),
+                    span,
+                    "E0724",
+                );
+                return Err(Abort);
+            }
+            _ => {
+                let kind = if spec.ext.peg {
+                    "peg"
+                } else {
+                    spec.kind.name()
+                };
+                let lock = if lock.is_some() {
+                    " and `lock` (the lock collar, its own part)"
+                } else {
+                    ""
+                };
+                self.fatal(
+                    format!(
+                        "a {kind} joint has no field `{field}`: its features are `{m}` (the \
+                         moving part's) and `{r}` (the receiving part's){lock}; its dimensions \
+                         `mover_top`, `receiver_bottom`, `receiver_width`"
+                    ),
+                    span,
+                    "E0724",
+                );
+                return Err(Abort);
+            }
+        };
+        Ok(v)
+    }
+
+    /// `joint(receiver_feature, mover_feature)` (W5): the two operands are the PLACED
+    /// features of one `ball_joint` / `hinge_joint` (the builder's `j.socket` / `j.ball`
+    /// after `move` / `rotate`s), each fused into its part. Provides a LOCATED interface
+    /// on each (mate frame = the placed joint frame) and records the
+    /// [`ConnectorKind::Ball`] / [`ConnectorKind::Hinge`] connector, receiver first.
+    /// Any other operand is `E0723`.
+    fn eval_joint_connector(
+        &mut self,
+        args: &[Arg],
+        span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<Value> {
+        use crate::joint::JointSide;
+        let exprs = self.positional_exprs("joint", args)?;
+        if exprs.len() != 2 && exprs.len() != 3 {
+            self.fatal(
+                format!(
+                    "`joint` takes 2 arguments (the placed receiver feature, then the placed \
+                     mover feature) — or 3 with a locked joint's placed lock collar — found {}",
+                    exprs.len()
+                ),
+                span,
+                "E0723",
+            );
+            return Err(Abort);
+        }
+        let mut traced = Vec::new();
+        for e in &exprs {
+            let v = self.eval_expr(e, scope)?;
+            let shape = match v {
+                Value::Shape(id) | Value::Part { shape: id, part: None, .. } => id,
+                other => {
+                    self.fatal(
+                        format!(
+                            "`joint` operands are placed joint features (solids), found {}",
+                            other.kind_name()
+                        ),
+                        e.span(),
+                        "E0723",
+                    );
+                    return Err(Abort);
+                }
+            };
+            match crate::joint::trace_feature(&self.design, shape) {
+                Some((k, side)) => traced.push((shape, k, side, e.span())),
+                None => {
+                    self.fatal(
+                        "`joint` operands must be the features of a `ball_joint` / \
+                         `hinge_joint` (`j.socket`, `j.ball`, `j.barrel`, `j.pin`), placed with \
+                         `move` / `rotate` only — pass the placed feature, not the part it is \
+                         fused into",
+                        e.span(),
+                        "E0723",
+                    );
+                    return Err(Abort);
+                }
+            }
+        }
+        // W5c: a third operand is the joint's LOCK collar (`j.lock`, placed).
+        let lock_op = if traced.len() == 3 {
+            let pos = traced.iter().position(|t| t.2 == JointSide::Lock);
+            let Some(pos) = pos else {
+                self.fatal(
+                    "`joint`'s third operand is a locked joint's placed lock collar (`move(j.lock, \
+                     …)`); none of the three operands is one",
+                    span,
+                    "E0723",
+                );
+                return Err(Abort);
+            };
+            Some(traced.remove(pos))
+        } else {
+            None
+        };
+        if let Some(t) = traced.iter().find(|t| t.2 == JointSide::Lock) {
+            self.fatal(
+                "a lock collar is `joint`'s THIRD operand, after the receiver and mover features: \
+                 `joint(sock, ball, lock);`",
+                t.3,
+                "E0723",
+            );
+            return Err(Abort);
+        }
+        let (a, b) = (traced[0], traced[1]);
+        if let Some(l) = lock_op {
+            if l.1 != a.1 {
+                self.fatal(
+                    "the lock collar comes from a different joint builder than the joined \
+                     features; pass the collar of the SAME `ball_joint` / `peg_joint`",
+                    l.3,
+                    "E0723",
+                );
+                return Err(Abort);
+            }
+        }
+        if a.1 != b.1 {
+            self.fatal(
+                "the two `joint` operands come from different joint builders; both must be \
+                 the features of ONE `ball_joint` / `hinge_joint`",
+                span,
+                "E0723",
+            );
+            return Err(Abort);
+        }
+        if a.2 == b.2 {
+            let (m, r) = self.design.joints[a.1].feature_names();
+            self.fatal(
+                format!(
+                    "`joint` needs one receiving feature (`{r}`) and one moving feature (`{m}`); \
+                     both operands are `{}`",
+                    if a.2 == JointSide::Mover { m } else { r }
+                ),
+                span,
+                "E0723",
+            );
+            return Err(Abort);
+        }
+        // Receiver first (the connector's first operand), like `nest(pocket, part)`.
+        let (recv, mov) = if a.2 == JointSide::Receiver { (a, b) } else { (b, a) };
+        let k = recv.1;
+        let spec_kind = self.design.joints[k].kind;
+        let is_peg = self.design.joints[k].ext.peg;
+        let (m_name, r_name) = self.design.joints[k].feature_names();
+        let mut ifaces = [0usize; 3];
+        let ops: Vec<(ShapeId, usize, JointSide, Span)> = [Some(recv), Some(mov), lock_op]
+            .into_iter()
+            .flatten()
+            .collect();
+        for (slot, (shape, _, side, sp)) in ops.into_iter().enumerate() {
+            let base = match crate::joint::side_shape(&self.design.joints[k], side) {
+                Some(b) => b,
+                None => {
+                    self.fatal(
+                        "internal: a joint feature without its builder shape",
+                        sp,
+                        "E0723",
+                    );
+                    return Err(Abort);
+                }
+            };
+            let frame = match crate::joint::placed_joint_frame(&self.design, base, shape) {
+                Ok(t) => t.to_frame(),
+                Err(why) => {
+                    self.fatal(
+                        format!("cannot derive this joint feature's frame: {why}"),
+                        sp,
+                        "E0723",
+                    );
+                    return Err(Abort);
+                }
+            };
+            let name = format!(
+                "joint{}_{}",
+                k,
+                match side {
+                    JointSide::Mover => m_name,
+                    JointSide::Receiver => r_name,
+                    JointSide::Lock => "lock",
+                }
+            );
+            let face = FaceRef { shape, name };
+            if self.design.interfaces.iter().any(|i| i.face.shape == shape && i.locator == Some(shape)) {
+                self.fatal(
+                    "this placed joint feature is already joined; place the feature once per \
+                     joint (`move(j.ball, …)` again for the next one)",
+                    sp,
+                    "E0723",
+                );
+                return Err(Abort);
+            }
+            self.design.interfaces.push(Interface {
+                face,
+                signature: Signature::Generic {
+                    struct_name: format!("{}Joint", if spec_kind == crate::joint::JointKind::Ball { "Ball" } else { "Hinge" }),
+                    fields: BTreeMap::new(),
+                },
+                span,
+                frame: Some(frame),
+                locator: Some(shape),
+            });
+            ifaces[slot] = self.design.interfaces.len() - 1;
+        }
+        let kind = match spec_kind {
+            crate::joint::JointKind::Ball if is_peg => ConnectorKind::Peg { joint: k },
+            crate::joint::JointKind::Ball => ConnectorKind::Ball { joint: k },
+            crate::joint::JointKind::Hinge => ConnectorKind::Hinge { joint: k },
+            // W5d: a tongue snap is rigid (its fit play aside): every DOF removed.
+            crate::joint::JointKind::Tongue => ConnectorKind::Peg { joint: k },
+        };
+        self.design
+            .add_connector(Connector::new(kind, ifaces[0], ifaces[1], span));
+        // W5c: the collar is located on the socket (its frame = the joint frame, LOCKED).
+        if lock_op.is_some() {
+            self.design.add_connector(Connector::new(
+                ConnectorKind::Lock { joint: k },
+                ifaces[0],
+                ifaces[2],
+                span,
+            ));
+        }
+        Ok(Value::Unit)
+    }
+
+    /// `tensioner(points, direction, lo, hi [, idler])` (W6b): the path points (0-based
+    /// indices, distinct, non-negative integers) that slide by `t · direction` for a travel
+    /// `t ∈ [lo, hi]`, and the optional idler part moved with them. The indices are
+    /// checked against the path in `ride(...)`. Bad values are `E0750`.
+    fn eval_tensioner(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
+        let argv = self.eval_positional_args("tensioner", args, scope)?;
+        let bad = |me: &mut Self, msg: String, at: Span| -> EvalOut<Value> {
+            me.fatal(msg, at, "E0750");
+            Err(Abort)
+        };
+        if argv.len() != 4 && argv.len() != 5 {
+            return bad(
+                self,
+                format!(
+                    "`tensioner` takes 4 or 5 arguments (points, direction, lo, hi[, idler]), \
+                     found {}",
+                    argv.len()
+                ),
+                span,
+            );
+        }
+        let (pts_v, pts_at) = &argv[0];
+        let mut points = Vec::new();
+        match pts_v {
+            Value::List(items) if !items.is_empty() => {
+                for it in items {
+                    let ok = match it {
+                        Value::Number(q)
+                            if q.dim.is_scalar_like()
+                                && q.value.is_finite()
+                                && q.value >= 0.0
+                                && q.value.fract() == 0.0
+                                && q.value < 1e9 =>
+                        {
+                            Some(q.value as usize)
+                        }
+                        _ => None,
+                    };
+                    match ok {
+                        Some(i) if !points.contains(&i) => points.push(i),
+                        Some(i) => {
+                            return bad(
+                                self,
+                                format!("the tensioner lists path point {i} twice"),
+                                *pts_at,
+                            )
+                        }
+                        None => {
+                            return bad(
+                                self,
+                                "the tensioner's moving points are path point INDICES: \
+                                 non-negative whole numbers like `[0, 1, 2]`"
+                                    .to_string(),
+                                *pts_at,
+                            )
+                        }
+                    }
+                }
+            }
+            _ => {
+                return bad(
+                    self,
+                    format!(
+                        "the first argument of `tensioner` lists the moving path point indices \
+                         (a non-empty `[Count]`), found {}",
+                        pts_v.kind_name()
+                    ),
+                    *pts_at,
+                )
+            }
+        }
+        let (dir_v, dir_at) = &argv[1];
+        let mut direction = [0.0; 3];
+        match dir_v {
+            Value::Tuple(xs) if xs.len() == 3 => {
+                for (k, x) in xs.iter().enumerate() {
+                    match x {
+                        Value::Number(q) if q.dim.is_scalar_like() && q.value.is_finite() => {
+                            direction[k] = q.value
+                        }
+                        _ => {
+                            return bad(
+                                self,
+                                "the tensioner direction is three bare numbers `(x, y, z)`"
+                                    .to_string(),
+                                *dir_at,
+                            )
+                        }
+                    }
+                }
+            }
+            _ => {
+                return bad(
+                    self,
+                    "the tensioner direction is three bare numbers `(x, y, z)`".to_string(),
+                    *dir_at,
+                )
+            }
+        }
+        let norm = (direction[0].powi(2) + direction[1].powi(2) + direction[2].powi(2)).sqrt();
+        if norm.is_nan() || norm <= 1e-12 {
+            return bad(
+                self,
+                "the tensioner direction must not be zero".to_string(),
+                *dir_at,
+            );
+        }
+        let mut travel = [0.0; 2];
+        for (k, slot) in travel.iter_mut().enumerate() {
+            let (v, at) = &argv[2 + k];
+            match v {
+                Value::Number(q)
+                    if q.dim == crate::units::Dimension::Length && q.value.is_finite() =>
+                {
+                    *slot = q.value
+                }
+                other => {
+                    return bad(
+                        self,
+                        format!(
+                            "the tensioner travel limits are finite lengths, found {}",
+                            other.kind_name()
+                        ),
+                        *at,
+                    )
+                }
+            }
+        }
+        if travel[0] > travel[1] {
+            return bad(
+                self,
+                format!(
+                    "the tensioner travel needs lo ≤ hi, found {} mm > {} mm",
+                    crate::ir::format_value(travel[0]),
+                    crate::ir::format_value(travel[1])
+                ),
+                argv[2].1,
+            );
+        }
+        if travel[1] - travel[0] > 1e5 {
+            return bad(
+                self,
+                "the tensioner travel is longer than 100 m".to_string(),
+                argv[3].1,
+            );
+        }
+        let idler = match argv.get(4) {
+            None => None,
+            Some((Value::Shape(id), _))
+            | Some((
+                Value::Part {
+                    shape: id,
+                    part: None,
+                    ..
+                },
+                _,
+            )) => Some(*id),
+            Some((other, at)) => {
+                return bad(
+                    self,
+                    format!(
+                        "the tensioner's idler is the part it moves (a solid), found {}",
+                        other.kind_name()
+                    ),
+                    *at,
+                )
+            }
+        };
+        Ok(Value::Tensioner(crate::ir::RideTensioner {
+            points,
+            direction,
+            travel: (travel[0], travel[1]),
+            idler,
+            span,
+        }))
+    }
+
+    /// `ride(track, path, links, phase [, tensioner])` (W6b): a CLOSED chain of `links`
+    /// (in chain order) whose joint centres ride the closed point path `path`, drawn in
+    /// `track`'s modelling frame, link 0's rear joint at arc length `phase`; the loop is
+    /// closed by `tensioner` (else it must close on the bare path). Records the
+    /// [`crate::ir::RideSpec`], one interface on the track and one per link (identity
+    /// frames: the members' own modelling frames) and one [`ConnectorKind::Ride`] per
+    /// link. The poses are solved in the assembly walk ([`crate::ride`]). Bad operands
+    /// are `E0750`.
+    fn eval_ride(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
+        let argv = self.eval_positional_args("ride", args, scope)?;
+        let bad = |me: &mut Self, msg: String, at: Span| -> EvalOut<Value> {
+            me.fatal(msg, at, "E0750");
+            Err(Abort)
+        };
+        if !(4..=7).contains(&argv.len()) {
+            return bad(
+                self,
+                format!(
+                    "`ride` takes 4 to 7 arguments (track, path, links, phase[, tensioner][, \
+                     wheels][, assembly]), found {}",
+                    argv.len()
+                ),
+                span,
+            );
+        }
+        let solid = |v: &Value| match v {
+            Value::Shape(id)
+            | Value::Part {
+                shape: id,
+                part: None,
+                ..
+            } => Some(*id),
+            _ => None,
+        };
+        let Some(track) = solid(&argv[0].0) else {
+            return bad(
+                self,
+                format!(
+                    "the first argument of `ride` is the track solid the path is drawn in, \
+                     found {}",
+                    argv[0].0.kind_name()
+                ),
+                argv[0].1,
+            );
+        };
+        let path = match &argv[1].0 {
+            Value::Path(id) => *id,
+            other => {
+                return bad(
+                    self,
+                    format!(
+                        "the second argument of `ride` is the closed point path the joint \
+                         centres ride (`closed_point_path(...)`), found {}",
+                        other.kind_name()
+                    ),
+                    argv[1].1,
+                )
+            }
+        };
+        let n_points = match self.design.paths.get(path.0) {
+            Some(crate::ir::Path::Points {
+                points,
+                closed: true,
+                ..
+            }) => points.len(),
+            Some(crate::ir::Path::Points { closed: false, .. }) => {
+                return bad(
+                    self,
+                    "a ride's chain is a closed loop, so its path must be CLOSED: use \
+                     `closed_point_path(...)` (an open `point_path` has ends the chain would \
+                     run off)"
+                        .to_string(),
+                    argv[1].1,
+                )
+            }
+            _ => {
+                return bad(
+                    self,
+                    "a ride's path must be a `closed_point_path(...)` (an arc / helix path \
+                     cannot carry a closed chain)"
+                        .to_string(),
+                    argv[1].1,
+                )
+            }
+        };
+        let links: Vec<ShapeId> = match &argv[2].0 {
+            Value::List(items) => {
+                let mut out = Vec::with_capacity(items.len());
+                for it in items {
+                    let Some(id) = solid(it) else {
+                        return bad(
+                            self,
+                            format!("every ride link must be a solid, found {}", it.kind_name()),
+                            argv[2].1,
+                        );
+                    };
+                    if out.contains(&id) || id == track {
+                        return bad(
+                            self,
+                            "a ride's links must be distinct solids, none of them the track \
+                             (build each link with its own call)"
+                                .to_string(),
+                            argv[2].1,
+                        );
+                    }
+                    out.push(id);
+                }
+                out
+            }
+            other => {
+                return bad(
+                    self,
+                    format!(
+                        "the third argument of `ride` lists the links `[Solid]` in chain order, \
+                         found {}",
+                        other.kind_name()
+                    ),
+                    argv[2].1,
+                )
+            }
+        };
+        if links.len() < 3 {
+            return bad(
+                self,
+                format!(
+                    "a ride's closed chain needs at least 3 links, found {}",
+                    links.len()
+                ),
+                argv[2].1,
+            );
+        }
+        if links.len() > 100_000 {
+            return bad(
+                self,
+                format!("a ride has at most 100000 links, found {}", links.len()),
+                argv[2].1,
+            );
+        }
+        let phase = match &argv[3].0 {
+            Value::Number(q) if q.dim == crate::units::Dimension::Length && q.value.is_finite() => {
+                q.value
+            }
+            other => {
+                return bad(
+                    self,
+                    format!(
+                        "the fourth argument of `ride` is the build phase, a finite arc length \
+                         (`0mm`), found {}",
+                        other.kind_name()
+                    ),
+                    argv[3].1,
+                )
+            }
+        };
+        // The optional arguments, in this order, each at most once: the tensioner, the
+        // wheels `[wheel(...)]`, the assembly (`drop_in(...)` / `thread_from(...)`).
+        let mut tensioner_arg: Option<&(Value, Span)> = None;
+        let mut wheels_arg: Option<&(Value, Span)> = None;
+        let mut assembly = crate::ir::RideAssembly::LayIn;
+        let mut rank = 0;
+        for a in &argv[4..] {
+            let r = match &a.0 {
+                Value::Tensioner(_) => 1,
+                Value::List(_) => 2,
+                Value::RideAssembly(_) => 3,
+                _ => 0,
+            };
+            if r != 0 && r <= rank {
+                return bad(
+                    self,
+                    "the optional arguments of `ride` come in this order, each at most once: \
+                     `ride(track, path, links, phase[, tensioner][, [wheels]][, assembly])`"
+                        .to_string(),
+                    a.1,
+                );
+            }
+            match &a.0 {
+                Value::Tensioner(_) => tensioner_arg = Some(a),
+                Value::List(_) => wheels_arg = Some(a),
+                Value::RideAssembly(m) => assembly = m.clone(),
+                other => {
+                    return bad(
+                        self,
+                        format!(
+                            "an optional argument of `ride` is a `tensioner(...)`, the wheels \
+                             `[wheel(...)]` or the assembly (`drop_in(...)` / \
+                             `thread_from(...)`), found {}",
+                            other.kind_name()
+                        ),
+                        a.1,
+                    )
+                }
+            }
+            rank = r;
+        }
+        let mut wheels: Vec<crate::ir::RideWheel> = Vec::new();
+        if let Some((v, at)) = wheels_arg {
+            let Value::List(items) = v else {
+                return bad(
+                    self,
+                    format!(
+                        "the wheels of `ride` are a list `[wheel(...), …]`, found {}",
+                        v.kind_name()
+                    ),
+                    *at,
+                );
+            };
+            for it in items {
+                let Value::Wheel(w) = it else {
+                    return bad(
+                        self,
+                        format!(
+                            "every wheel of `ride` is a `wheel(...)`, found {}",
+                            it.kind_name()
+                        ),
+                        *at,
+                    );
+                };
+                if links.contains(&w.part) || w.part == track {
+                    return bad(
+                        self,
+                        "a wheel is its own part, not the track or a link".to_string(),
+                        w.span,
+                    );
+                }
+                if wheels.iter().any(|x| x.part == w.part) {
+                    return bad(
+                        self,
+                        "the same part is given as two wheels".to_string(),
+                        w.span,
+                    );
+                }
+                wheels.push(w.clone());
+            }
+        }
+        let tensioner = match tensioner_arg {
+            None => None,
+            Some((Value::Tensioner(t), at)) => {
+                if let Some(&i) = t.points.iter().find(|&&i| i >= n_points) {
+                    return bad(
+                        self,
+                        format!(
+                            "the tensioner moves path point {i}, but the ride's path has only \
+                             {n_points} points (indices 0..{})",
+                            n_points - 1
+                        ),
+                        *at,
+                    );
+                }
+                if t.points.len() == n_points {
+                    return bad(
+                        self,
+                        "the tensioner moves EVERY path point: that slides the whole track and \
+                         closes nothing; list only the idler's points"
+                            .to_string(),
+                        *at,
+                    );
+                }
+                Some(t.clone())
+            }
+            Some((other, at)) => {
+                return bad(
+                    self,
+                    format!(
+                        "the fifth argument of `ride` is a `tensioner(...)`, found {}",
+                        other.kind_name()
+                    ),
+                    *at,
+                )
+            }
+        };
+        let r = self.design.rides.len();
+        let identity = crate::assembly::Transform::IDENTITY.to_frame();
+        let signature = Signature::Generic {
+            struct_name: "Ride".to_string(),
+            fields: BTreeMap::new(),
+        };
+        self.design.interfaces.push(Interface {
+            face: FaceRef {
+                shape: track,
+                name: format!("ride{r}_track"),
+            },
+            signature: signature.clone(),
+            span,
+            frame: Some(identity),
+            locator: None,
+        });
+        let track_interface = self.design.interfaces.len() - 1;
+        for (k, &link) in links.iter().enumerate() {
+            self.design.interfaces.push(Interface {
+                face: FaceRef {
+                    shape: link,
+                    name: format!("ride{r}_link{k}"),
+                },
+                signature: signature.clone(),
+                span,
+                frame: Some(identity),
+                locator: None,
+            });
+            let li = self.design.interfaces.len() - 1;
+            self.design.add_connector(Connector::new(
+                ConnectorKind::Ride { ride: r, link: k },
+                track_interface,
+                li,
+                span,
+            ));
+        }
+        self.design.rides.push(crate::ir::RideSpec {
+            track,
+            path,
+            links,
+            phase,
+            tensioner,
+            wheels,
+            assembly,
+            track_interface,
+            span,
+        });
+        Ok(Value::Unit)
+    }
+
+    /// `drop_in(direction)` / `thread_from(entry [, direction])` (W6b): how a ride's open
+    /// chain gets into its track ([`crate::ir::RideAssembly`]). Bad values are `E0750`.
+    fn eval_ride_assembly(
+        &mut self,
+        name: &str,
+        args: &[Arg],
+        span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<Value> {
+        let argv = self.eval_positional_args(name, args, scope)?;
+        let bad = |me: &mut Self, msg: String, at: Span| -> EvalOut<Value> {
+            me.fatal(msg, at, "E0750");
+            Err(Abort)
+        };
+        let direction = |v: &Value| -> Option<[f64; 3]> {
+            let Value::Tuple(xs) = v else { return None };
+            if xs.len() != 3 {
+                return None;
+            }
+            let mut out = [0.0; 3];
+            for (k, x) in xs.iter().enumerate() {
+                match x {
+                    Value::Number(q) if q.value.is_finite() && q.dim.is_scalar_like() => {
+                        out[k] = q.value
+                    }
+                    _ => return None,
+                }
+            }
+            let m = (out[0] * out[0] + out[1] * out[1] + out[2] * out[2]).sqrt();
+            (m > 1e-12).then(|| [out[0] / m, out[1] / m, out[2] / m])
+        };
+        let dir_msg = |what: &str| {
+            format!(
+                "the {what} is a non-zero direction `(x, y, z)` (bare numbers, the track's \
+                 frame) the links move IN along"
+            )
+        };
+        if name == "drop_in" {
+            if argv.len() != 1 {
+                return bad(
+                    self,
+                    format!(
+                        "`drop_in` takes 1 argument (direction), found {}",
+                        argv.len()
+                    ),
+                    span,
+                );
+            }
+            let Some(d) = direction(&argv[0].0) else {
+                return bad(self, dir_msg("drop-in direction"), argv[0].1);
+            };
+            return Ok(Value::RideAssembly(crate::ir::RideAssembly::DropIn {
+                direction: d,
+                span,
+            }));
+        }
+        if !(1..=2).contains(&argv.len()) {
+            return bad(
+                self,
+                format!(
+                    "`thread_from` takes 1 or 2 arguments (entry[, direction]), found {}",
+                    argv.len()
+                ),
+                span,
+            );
+        }
+        let entry = match &argv[0].0 {
+            Value::Number(q) if q.dim == crate::units::Dimension::Length && q.value.is_finite() => {
+                q.value
+            }
+            other => {
+                return bad(
+                    self,
+                    format!(
+                        "the entry of `thread_from` is a station along the ride's path, a \
+                         finite arc length (like the build phase), found {}",
+                        other.kind_name()
+                    ),
+                    argv[0].1,
+                )
+            }
+        };
+        let direction = match argv.get(1) {
+            None => None,
+            Some((v, at)) => match direction(v) {
+                Some(d) => Some(d),
+                None => return bad(self, dir_msg("entry direction"), *at),
+            },
+        };
+        Ok(Value::RideAssembly(crate::ir::RideAssembly::Thread {
+            entry,
+            direction,
+            span,
+        }))
+    }
+
+    /// `wheel(part, center, axis, pitch_radius)` (W6b): a part the ride's chain TURNS (a
+    /// sprocket, an idler roller) — it rotates about the axis through `center` (track
+    /// frame) as the chain passes its pitch circle of radius `pitch_radius`. Bad values
+    /// are `E0750`.
+    fn eval_wheel(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
+        let argv = self.eval_positional_args("wheel", args, scope)?;
+        let bad = |me: &mut Self, msg: String, at: Span| -> EvalOut<Value> {
+            me.fatal(msg, at, "E0750");
+            Err(Abort)
+        };
+        if argv.len() != 4 {
+            return bad(
+                self,
+                format!(
+                    "`wheel` takes 4 arguments (part, center, axis, pitch_radius), found {}",
+                    argv.len()
+                ),
+                span,
+            );
+        }
+        let part = match &argv[0].0 {
+            Value::Shape(id)
+            | Value::Part {
+                shape: id,
+                part: None,
+                ..
+            } => *id,
+            other => {
+                return bad(
+                    self,
+                    format!(
+                        "a wheel is the part that turns (a solid), found {}",
+                        other.kind_name()
+                    ),
+                    argv[0].1,
+                )
+            }
+        };
+        let triple = |v: &Value, length: bool| -> Option<[f64; 3]> {
+            let Value::Tuple(xs) = v else { return None };
+            if xs.len() != 3 {
+                return None;
+            }
+            let mut out = [0.0; 3];
+            for (k, x) in xs.iter().enumerate() {
+                match x {
+                    Value::Number(q)
+                        if q.value.is_finite()
+                            && if length {
+                                q.dim == crate::units::Dimension::Length
+                            } else {
+                                q.dim.is_scalar_like()
+                            } =>
+                    {
+                        out[k] = q.value
+                    }
+                    _ => return None,
+                }
+            }
+            Some(out)
+        };
+        let Some(center) = triple(&argv[1].0, true) else {
+            return bad(
+                self,
+                "the wheel's centre is a point `(x, y, z)` of finite lengths in the track's frame"
+                    .to_string(),
+                argv[1].1,
+            );
+        };
+        let axis = match triple(&argv[2].0, false) {
+            Some(a) if (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt() > 1e-12 => a,
+            _ => {
+                return bad(
+                    self,
+                    "the wheel's axis is a non-zero direction `(x, y, z)` (bare numbers)"
+                        .to_string(),
+                    argv[2].1,
+                )
+            }
+        };
+        let pitch_radius = match &argv[3].0 {
+            Value::Number(q)
+                if q.dim == crate::units::Dimension::Length
+                    && q.value.is_finite()
+                    && q.value > 0.0 =>
+            {
+                q.value
+            }
+            other => {
+                return bad(
+                    self,
+                    format!(
+                        "the wheel's pitch radius is a positive length, found {}",
+                        match other {
+                            Value::Number(q) => crate::ir::format_value(q.value),
+                            v => v.kind_name().to_string(),
+                        }
+                    ),
+                    argv[3].1,
+                )
+            }
+        };
+        Ok(Value::Wheel(crate::ir::RideWheel {
+            part,
+            center,
+            axis,
+            pitch_radius,
+            span,
+        }))
     }
 
     /// `glue(a, b)` / `nest(pocket, part)` / `panel_mount(hole, part)` — the
@@ -4222,6 +6942,101 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// Fetch argument `i` as a list of `(Length, Length, Length)` points — a point
+    /// path's spine. The runtime safety net for the typeck-checked slot (E0329).
+    fn arg_point3_list(
+        &mut self,
+        fname: &str,
+        argv: &[(Value, Span)],
+        i: usize,
+        span: Span,
+    ) -> EvalOut<Vec<(Quantity, Quantity, Quantity)>> {
+        let want = "a list of (Length, Length, Length) points";
+        match argv.get(i) {
+            Some((Value::List(items), aspan)) => {
+                let mut out = Vec::with_capacity(items.len());
+                for v in items {
+                    match triple(v) {
+                        Some((x, y, z))
+                            if [x, y, z]
+                                .iter()
+                                .all(|q| q.dim == crate::units::Dimension::Length) =>
+                        {
+                            out.push((x, y, z))
+                        }
+                        _ => return self.bad_arg(fname, i, want, "another element", *aspan),
+                    }
+                }
+                Ok(out)
+            }
+            Some((other, aspan)) => {
+                let found = other.kind_name();
+                self.bad_arg(fname, i, want, found, *aspan)
+            }
+            None => self.bad_arg(fname, i, want, "nothing", span),
+        }
+    }
+
+    /// Fetch argument `i` as a point path's `up`: ONE unit-less direction `(x, y, z)`
+    /// ([`PointPathUp::Fixed`]) or a list of them, one per point
+    /// ([`PointPathUp::PerPoint`]). The runtime safety net for the typeck-checked slot.
+    fn arg_path_up(
+        &mut self,
+        fname: &str,
+        argv: &[(Value, Span)],
+        i: usize,
+        span: Span,
+    ) -> EvalOut<crate::ir::PointPathUp> {
+        let want = "a unit-less direction (x, y, z) or a list of them";
+        let dir = |v: &Value| {
+            triple(v).filter(|(x, y, z)| [x, y, z].iter().all(|q| q.dim.is_scalar_like()))
+        };
+        match argv.get(i) {
+            Some((Value::List(items), aspan)) => {
+                let mut out = Vec::with_capacity(items.len());
+                for v in items {
+                    match dir(v) {
+                        Some(d) => out.push(d),
+                        None => return self.bad_arg(fname, i, want, "another element", *aspan),
+                    }
+                }
+                Ok(crate::ir::PointPathUp::PerPoint(out))
+            }
+            Some((v, aspan)) => match dir(v) {
+                Some(d) => Ok(crate::ir::PointPathUp::Fixed(d)),
+                None => {
+                    let found = v.kind_name();
+                    self.bad_arg(fname, i, want, found, *aspan)
+                }
+            },
+            None => self.bad_arg(fname, i, want, "nothing", span),
+        }
+    }
+
+    /// The E0329 "argument `i` of `fname` must be `want`" abort (`found` names what
+    /// was there; `at` is the argument's span — the call's when it is missing).
+    fn bad_arg<T>(
+        &mut self,
+        fname: &str,
+        i: usize,
+        want: &str,
+        found: &str,
+        at: Span,
+    ) -> EvalOut<T> {
+        self.fatal(
+            format!(
+                "argument {} of `{}` must be {}, found {}",
+                i + 1,
+                fname,
+                want,
+                found
+            ),
+            at,
+            "E0329",
+        );
+        Err(Abort)
+    }
+
     /// Fetch argument `i` of `fillet_profile` as its radius spec: a single `Length`
     /// (every sharp corner) or a `[Length]` (one per corner). Runtime safety net for
     /// the overloaded typeck slot.
@@ -4498,12 +7313,808 @@ impl<'a> Evaluator<'a> {
 }
 
 // ---------------------------------------------------------------------------
+// W4b: list concatenation and FEM load cases
+// ---------------------------------------------------------------------------
+
+impl<'a> Evaluator<'a> {
+    /// A bad FEM builtin argument (`E0800`).
+    fn fem_bad<T>(&mut self, msg: String, at: Span) -> EvalOut<T> {
+        self.fatal(msg, at, "E0800");
+        Err(Abort)
+    }
+
+    /// `concat(xs, ys, …)`: the lists' elements in argument order. Length-capped like a
+    /// comprehension ([`MAX_COMPREHENSION_LEN`], `E0497`, checked before anything is
+    /// copied) and fuel-metered per element (a runaway is `E0300`).
+    fn eval_concat(&mut self, argv: &[(Value, Span)], span: Span) -> EvalOut<Value> {
+        let mut total: u64 = 0;
+        for (v, vspan) in argv {
+            match v {
+                Value::List(xs) => total = total.saturating_add(xs.len() as u64),
+                other => {
+                    self.fatal(
+                        format!("`concat` joins lists, found {}", other.kind_name()),
+                        *vspan,
+                        "E0397",
+                    );
+                    return Err(Abort);
+                }
+            }
+        }
+        if total > MAX_COMPREHENSION_LEN {
+            self.fatal(
+                format!(
+                    "a list may hold at most {MAX_COMPREHENSION_LEN} elements, but this \
+                     `concat` would produce {total}; sample more coarsely or split the list"
+                ),
+                span,
+                "E0497",
+            );
+            return Err(Abort);
+        }
+        // The result COPIES every element, nested lists included: charge every cell it
+        // materializes, at every nesting level (`value_cells`), like any list copy — so
+        // repeatedly doubling a list of lists is E0300, never an out-of-memory.
+        let cells = argv
+            .iter()
+            .fold(0u64, |n, (v, _)| n.saturating_add(value_cells(v)));
+        self.spend_n(cells.max(1), span)?;
+        let mut out = Vec::with_capacity(total as usize);
+        for (v, _) in argv {
+            if let Value::List(xs) = v {
+                out.extend(xs.iter().cloned());
+            }
+        }
+        Ok(Value::List(out))
+    }
+
+    /// The FEM builtins (W4b, LANGUAGE.md §9.2): `fixture(region)`,
+    /// `force(region, (Fx, Fy, Fz))`, `load_case(part, fixtures, forces [, mesh_size])`;
+    /// `safety_factor` / `max_deflection` are obligation metrics (`E0313` anywhere
+    /// else, like `clearance`). Pure: a load case is RECORDED in the IR
+    /// ([`Design::fem_cases`]); nothing runs until `datum simulate` / `--fem`.
+    fn eval_fem_builtin(
+        &mut self,
+        name: &str,
+        args: &[Arg],
+        span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<Value> {
+        if matches!(name, "safety_factor" | "max_deflection") {
+            self.fatal(
+                format!(
+                    "{name}(...) is a FEM measurement; it may only appear inside \
+                     obligation(...) (e.g. `obligation({name}(part, case) {} , fdm);`)",
+                    if name == "safety_factor" {
+                        ">= 2.0"
+                    } else {
+                        "<= 0.5mm"
+                    }
+                ),
+                span,
+                "E0313",
+            );
+            return Err(Abort);
+        }
+        // The binding name of the first argument (the region / the part), if any.
+        let first_name = args.first().and_then(|a| match &a.value {
+            Expr::Ident { name, .. } => Some(name.clone()),
+            Expr::Call { callee, .. } => match callee.as_ref() {
+                Expr::Ident { name, .. } => Some(name.clone()),
+                _ => None,
+            },
+            _ => None,
+        });
+        // A region's name: the region argument's binding (`fixture(root)` → `root`).
+        let region_name = args.first().and_then(|a| match &a.value {
+            Expr::Ident { name, .. } => Some(name.clone()),
+            _ => None,
+        });
+        let argv = self.eval_positional_args(name, args, scope)?;
+        let region = |me: &mut Self, i: usize| -> EvalOut<ShapeId> {
+            match argv.get(i) {
+                Some((Value::Shape(id), _))
+                | Some((
+                    Value::Part {
+                        shape: id,
+                        part: None,
+                        ..
+                    },
+                    _,
+                )) => Ok(*id),
+                Some((other, at)) => me.fem_bad(
+                    format!(
+                        "the region of `{name}` must be a solid (e.g. `move(box(…), …)` \
+                         around the face to select), found {}",
+                        other.kind_name()
+                    ),
+                    *at,
+                ),
+                None => me.fem_bad(format!("`{name}` is missing its region solid"), span),
+            }
+        };
+        match name {
+            "fixture" => {
+                let region = region(self, 0)?;
+                Ok(Value::FemFixture {
+                    name: region_name.clone(),
+                    region,
+                    span,
+                })
+            }
+            "force" => {
+                let region = region(self, 0)?;
+                let force = match argv.get(1) {
+                    Some((Value::Tuple(xs), at)) if xs.len() == 3 => {
+                        let mut f = [0.0; 3];
+                        for (k, x) in xs.iter().enumerate() {
+                            match x {
+                                Value::Number(q) if q.dim == crate::units::Dimension::Force => {
+                                    f[k] = q.value
+                                }
+                                other => {
+                                    return self.fem_bad(
+                                        format!(
+                                            "the force vector of `force` takes three forces \
+                                             `(Fx, Fy, Fz)` like `(0N, 0N, -50N)`; component {} \
+                                             is a {}",
+                                            k + 1,
+                                            match other {
+                                                Value::Number(q) => q.dim.type_name().to_string(),
+                                                v => v.kind_name().to_string(),
+                                            }
+                                        ),
+                                        *at,
+                                    )
+                                }
+                            }
+                        }
+                        f
+                    }
+                    Some((_, at)) => {
+                        return self.fem_bad(
+                            "the 2nd argument of `force` is the force vector `(Fx, Fy, Fz)`, \
+                             e.g. `(0N, 0N, -50N)`"
+                                .to_string(),
+                            *at,
+                        )
+                    }
+                    None => {
+                        return self
+                            .fem_bad("`force` is missing its force vector".to_string(), span)
+                    }
+                };
+                Ok(Value::FemForce {
+                    name: region_name.clone(),
+                    region,
+                    force,
+                    span,
+                })
+            }
+            "joint_tension" => self.eval_joint_tension(args, &argv, first_name, span),
+            // `load_case`
+            _ => self.eval_load_case(&argv, first_name, span),
+        }
+    }
+
+    /// The analysed part of a FEM load case (`load_case` / `joint_tension`): ONE solid,
+    /// never an assembly (`E0800`).
+    fn fem_part(
+        &mut self,
+        arg: Option<&(Value, Span)>,
+        builtin: &str,
+        span: Span,
+    ) -> EvalOut<ShapeId> {
+        match arg {
+            Some((Value::Part { part: Some(_), .. }, at)) => self.fem_bad(
+                format!(
+                    "FEM analyses ONE solid part, but this is an assembly; give each member \
+                     its own `{builtin}(member, …)`"
+                ),
+                *at,
+            ),
+            Some((v, at)) => match v.as_shape() {
+                Some(id) if self.design.manufacturing.assemblies.contains(&id) => self.fem_bad(
+                    format!(
+                        "FEM analyses ONE solid part, but this is an assembly; give each \
+                         member its own `{builtin}(member, …)`"
+                    ),
+                    *at,
+                ),
+                Some(id) => Ok(id),
+                None => self.fem_bad(
+                    format!(
+                        "the 1st argument of `{builtin}` is the part (a solid), found {}",
+                        v.kind_name()
+                    ),
+                    *at,
+                ),
+            },
+            None => self.fem_bad(format!("`{builtin}` is missing its part"), span),
+        }
+    }
+
+    /// `joint_tension(part, a, b, tension [, mesh_size])` (W7a) — a CHAIN-TENSION load
+    /// case derived from the part's two joints: the part is held at joint feature `a`'s
+    /// bearing patch (the fixture) and pulled with `tension` from `a`'s centre toward
+    /// `b`'s at `b`'s bearing patch (the force), both patches derived from the joint
+    /// builder's geometry ([`crate::joint::tension_bearings`]). Lowers to the SAME
+    /// [`crate::ir::FemLoadCase`] as the equivalent `load_case(part, [fixture(ra)],
+    /// [force(rb, T·u)])`; the fixture / force are named after `a` / `b`.
+    fn eval_joint_tension(
+        &mut self,
+        args: &[Arg],
+        argv: &[(Value, Span)],
+        part_name: Option<String>,
+        span: Span,
+    ) -> EvalOut<Value> {
+        if argv.len() != 4 && argv.len() != 5 {
+            return self.fem_bad(
+                format!(
+                    "`joint_tension` takes 4 or 5 arguments (part, held joint feature, pulled \
+                     joint feature, tension[, mesh_size]), found {}",
+                    argv.len()
+                ),
+                span,
+            );
+        }
+        let part = self.fem_part(argv.first(), "joint_tension", span)?;
+        let feature = |me: &mut Self, i: usize| -> EvalOut<(ShapeId, Span)> {
+            match &argv[i] {
+                (Value::Shape(id), at)
+                | (
+                    Value::Part {
+                        shape: id,
+                        part: None,
+                        ..
+                    },
+                    at,
+                ) => Ok((*id, *at)),
+                (other, at) => me.fem_bad(
+                    format!(
+                        "argument {} of `joint_tension` is a placed joint feature (a solid, \
+                         e.g. `move(j.socket, …)`), found {}",
+                        i + 1,
+                        other.kind_name()
+                    ),
+                    *at,
+                ),
+            }
+        };
+        let (a, a_at) = feature(self, 1)?;
+        let (b, b_at) = feature(self, 2)?;
+        let (tension, t_at) = match &argv[3] {
+            (Value::Number(q), at) if q.dim == crate::units::Dimension::Force => (q.value, *at),
+            (other, at) => {
+                return self.fem_bad(
+                    format!(
+                        "the 4th argument of `joint_tension` is the chain tension (a Force, \
+                         e.g. `40N`), found {}",
+                        other.kind_name()
+                    ),
+                    *at,
+                )
+            }
+        };
+        let mesh_size = match argv.get(4) {
+            None => None,
+            Some((Value::Number(q), _)) if q.dim == crate::units::Dimension::Length => {
+                Some(q.value)
+            }
+            Some((other, at)) => {
+                return self.fem_bad(
+                    format!(
+                        "the 5th argument of `joint_tension` is the mesh size (a Length), \
+                         found {}",
+                        other.kind_name()
+                    ),
+                    *at,
+                )
+            }
+        };
+        let name_of = |i: usize, fallback: &str| {
+            args.get(i)
+                .and_then(|a| match &a.value {
+                    Expr::Ident { name, .. } => Some(name.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| fallback.to_string())
+        };
+        let (a_name, mut b_name) = (name_of(1, "joint-a"), name_of(2, "joint-b"));
+        if b_name == a_name {
+            b_name = format!("{b_name}-2");
+        }
+        let derived = crate::joint::tension_bearings(
+            &mut self.design,
+            part,
+            a,
+            b,
+            tension,
+            (&a_name, &b_name),
+            span,
+        );
+        let tb = match derived {
+            Ok(tb) => tb,
+            Err(e) => {
+                let at = match e.at {
+                    crate::joint::TensionArg::A => a_at,
+                    crate::joint::TensionArg::B => b_at,
+                    crate::joint::TensionArg::Tension => t_at,
+                };
+                self.fatal(e.message, at, e.code);
+                return Err(Abort);
+            }
+        };
+        let id = crate::ir::FemCaseId(self.design.fem_cases.len());
+        self.design.fem_cases.push(crate::ir::FemLoadCase {
+            name: String::new(),
+            part,
+            part_label: part_name.unwrap_or_else(|| format!("part-{}", part.0)),
+            fixtures: vec![crate::ir::FemRegionRef {
+                name: a_name,
+                region: tb.fixture.region,
+                span: a_at,
+            }],
+            forces: vec![crate::ir::FemForceRef {
+                name: b_name,
+                region: tb.force.region,
+                force: tb.force_vector,
+                span: b_at,
+            }],
+            mesh_size,
+            span,
+        });
+        Ok(Value::LoadCase(id))
+    }
+
+    /// `load_case(part, fixtures, forces [, mesh_size])` → a recorded
+    /// [`crate::ir::FemLoadCase`].
+    fn eval_load_case(
+        &mut self,
+        argv: &[(Value, Span)],
+        part_name: Option<String>,
+        span: Span,
+    ) -> EvalOut<Value> {
+        let part = self.fem_part(argv.first(), "load_case", span)?;
+        let list = |me: &mut Self, i: usize, what: &str| -> EvalOut<Vec<Value>> {
+            match argv.get(i) {
+                Some((Value::List(xs), _)) => Ok(xs.clone()),
+                Some((other, at)) => me.fem_bad(
+                    format!(
+                        "argument {} of `load_case` is the list of {what}, found {}",
+                        i + 1,
+                        other.kind_name()
+                    ),
+                    *at,
+                ),
+                None => me.fem_bad(format!("`load_case` is missing its {what}"), span),
+            }
+        };
+        let mut fixtures = Vec::new();
+        for (k, v) in list(self, 1, "fixtures")?.into_iter().enumerate() {
+            match v {
+                Value::FemFixture { name, region, span } => {
+                    fixtures.push(crate::ir::FemRegionRef {
+                        name: name.unwrap_or_else(|| format!("fixture-{}", k + 1)),
+                        region,
+                        span,
+                    })
+                }
+                other => {
+                    let at = argv.get(1).map_or(span, |(_, s)| *s);
+                    return self.fem_bad(
+                        format!(
+                            "the fixtures list holds a {}, not a `fixture(…)`",
+                            other.kind_name()
+                        ),
+                        at,
+                    );
+                }
+            }
+        }
+        let mut forces = Vec::new();
+        for (k, v) in list(self, 2, "forces")?.into_iter().enumerate() {
+            match v {
+                Value::FemForce {
+                    name,
+                    region,
+                    force,
+                    span,
+                } => forces.push(crate::ir::FemForceRef {
+                    name: name.unwrap_or_else(|| format!("force-{}", k + 1)),
+                    region,
+                    force,
+                    span,
+                }),
+                other => {
+                    let at = argv.get(2).map_or(span, |(_, s)| *s);
+                    return self.fem_bad(
+                        format!(
+                            "the forces list holds a {}, not a `force(…)`",
+                            other.kind_name()
+                        ),
+                        at,
+                    );
+                }
+            }
+        }
+        let mesh_size = match argv.get(3) {
+            None => None,
+            Some((Value::Number(q), _)) if q.dim == crate::units::Dimension::Length => {
+                Some(q.value)
+            }
+            Some((other, at)) => {
+                return self.fem_bad(
+                    format!(
+                        "the 4th argument of `load_case` is the mesh size (a Length), found {}",
+                        other.kind_name()
+                    ),
+                    *at,
+                )
+            }
+        };
+        if argv.len() > 4 {
+            return self.fem_bad(
+                format!("`load_case` takes 3 or 4 arguments, found {}", argv.len()),
+                span,
+            );
+        }
+        // Names are unique within a case (reports and errors name regions by them):
+        // a repeated one gets `-2`, `-3`, … in source order, fixtures first.
+        let mut taken: Vec<String> = Vec::new();
+        let mut unique = |name: &mut String| {
+            let base = name.clone();
+            let mut k = 2;
+            while taken.contains(name) {
+                *name = format!("{base}-{k}");
+                k += 1;
+            }
+            taken.push(name.clone());
+        };
+        for f in &mut fixtures {
+            unique(&mut f.name);
+        }
+        for f in &mut forces {
+            unique(&mut f.name);
+        }
+        let id = crate::ir::FemCaseId(self.design.fem_cases.len());
+        self.design.fem_cases.push(crate::ir::FemLoadCase {
+            name: String::new(),
+            part,
+            part_label: part_name.unwrap_or_else(|| format!("part-{}", part.0)),
+            fixtures,
+            forces,
+            mesh_size,
+            span,
+        });
+        Ok(Value::LoadCase(id))
+    }
+
+    /// Name a load case after the FIRST `let` that binds it (`let bend = load_case(…)`
+    /// → `bend`); later aliases keep that name.
+    fn name_load_case(&mut self, binding: &str, v: &Value) {
+        if let Value::LoadCase(id) = v {
+            if let Some(lc) = self.design.fem_cases.get_mut(id.0) {
+                if lc.name.is_empty() {
+                    lc.name = binding.to_string();
+                }
+            }
+        }
+    }
+
+    /// Resolve a FEM metric's case argument to a constant load case (a `let`-bound
+    /// `LoadCase`, or an element of a constant list of them). Pure, fuel-free.
+    fn const_load_case(&self, expr: &Expr, scope: &Scope) -> Option<crate::ir::FemCaseId> {
+        match expr {
+            Expr::Ident { name, .. } => match scope.lookup(name) {
+                Some(Value::LoadCase(id)) => Some(*id),
+                _ => None,
+            },
+            Expr::Index { base, index, .. } => {
+                let items = self.const_list(base, scope)?;
+                let i = self.const_index(index, scope)?;
+                match items.get(i)? {
+                    Value::LoadCase(id) => Some(*id),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// A FEM obligation must normalize (`safety_factor(part, case) >= x` with a bound
+    /// part, a bound case and a constant threshold) and name the case's OWN part —
+    /// else `E0805`, never a silently unsupported (indeterminate) predicate.
+    fn check_fem_obligation(
+        &mut self,
+        pred_expr: &Expr,
+        pred: Option<&ObligationPredicate>,
+    ) -> EvalOut<()> {
+        match pred.and_then(|p| p.metric.fem_case().map(|c| (p, c))) {
+            Some((p, case)) => {
+                if !crate::discharge::fem_op_is_sound(p.metric, p.op) {
+                    let (metric, sound) = if matches!(p.metric, Metric::SafetyFactor(_)) {
+                        (
+                            "safety_factor",
+                            "a LOWER bound of the safety factor (its stresses are upper \
+                             bounds), so only `safety_factor(part, case) >= x` (or `>`) can \
+                             be proven",
+                        )
+                    } else {
+                        (
+                            "max_deflection",
+                            "an UPPER bound of the deflection, so only \
+                             `max_deflection(part, case) <= y` (or `<`) can be proven",
+                        )
+                    };
+                    self.fatal(
+                        format!(
+                            "`{metric}(…) {} …` cannot be proven by FEM: the analysis reports \
+                             {sound} — a value the mesh overstates on the safe side could \
+                             otherwise PASS a predicate the true value fails",
+                            p.op.symbol()
+                        ),
+                        p.span,
+                        "E0805",
+                    );
+                    return Err(Abort);
+                }
+                let Some(lc) = self.design.fem_cases.get(case.0) else {
+                    return Ok(());
+                };
+                if lc.part != p.a {
+                    let (case_name, label) = (lc.name.clone(), lc.part_label.clone());
+                    let case_span = lc.span;
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            format!(
+                                "this obligation measures another part than its load case: \
+                                 load case `{}` is defined on part `{label}`; write \
+                                 `{}({label}, {})` (or define a load case on this part)",
+                                if case_name.is_empty() {
+                                    "<unnamed>"
+                                } else {
+                                    &case_name
+                                },
+                                if matches!(p.metric, Metric::SafetyFactor(_)) {
+                                    "safety_factor"
+                                } else {
+                                    "max_deflection"
+                                },
+                                if case_name.is_empty() {
+                                    "case"
+                                } else {
+                                    &case_name
+                                },
+                            ),
+                            p.span,
+                        )
+                        .with_code("E0805")
+                        .with_label(crate::diag::Label::new(
+                            case_span,
+                            format!("load case defined on `{label}` here"),
+                        )),
+                    );
+                    self.aborted = true;
+                    return Err(Abort);
+                }
+                Ok(())
+            }
+            None if mentions_fem_metric(pred_expr) => {
+                self.fatal(
+                    "a FEM obligation must compare ONE `safety_factor(part, case)` or \
+                     `max_deflection(part, case)` call against a constant, with the part and \
+                     the load case bound to names (`let bend = load_case(body, …);` then \
+                     `obligation(safety_factor(body, bend) >= 2.0, fdm);`)",
+                    pred_expr.span(),
+                    "E0805",
+                );
+                Err(Abort)
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// After `main` (check time, no geometry): name every unnamed load case
+    /// (`case-<n>`), require the part's material (`E0804`, the fix names it — FEM never
+    /// assumes a material) and run [`crate::geom::FemCase::precheck`] on the case data
+    /// (`E0801` no fixture, `E0802` no nonzero force, `E0803` an out-of-range number).
+    fn check_fem_cases(&mut self) {
+        if self.design.fem_cases.is_empty() {
+            return;
+        }
+        for (i, lc) in self.design.fem_cases.iter_mut().enumerate() {
+            if lc.name.is_empty() {
+                lc.name = format!("case-{}", i + 1);
+            }
+        }
+        let resolver = self.design.manufacturing_resolver();
+        let mut out = Vec::new();
+        for (i, lc) in self.design.fem_cases.iter().enumerate() {
+            for e in crate::fem_run::precheck_case(&self.design, &resolver, crate::ir::FemCaseId(i))
+            {
+                let (msg, code) = match e {
+                    crate::fem_run::FemPrecheckError::NoMaterial => (
+                        format!(
+                            "load case `{}`: part `{}` has no material, and FEM never assumes \
+                             one; give the part (or the name it is emitted / assembled as) a \
+                             material: `part.material = petg;`",
+                            lc.name, lc.part_label
+                        ),
+                        "E0804",
+                    ),
+                    crate::fem_run::FemPrecheckError::NoProcess => (
+                        format!(
+                            "load case `{}`: part `{}` has no process, and FEM never assumes \
+                             one (a 100 % solid default would overstate a sparse-infill \
+                             print); declare the build's process in `fn main` (`process \
+                             fdm;`) or give the part one (`part.process = fdm;`)",
+                            lc.name, lc.part_label
+                        ),
+                        "E0812",
+                    ),
+                    crate::fem_run::FemPrecheckError::CancellingForces { names } => (
+                        format!(
+                            "load case `{}`: the forces {} act on ONE region and cancel (net \
+                             zero): the part would be unloaded and report a false ~0 MPa; \
+                             give the region its net force, or put opposite forces on \
+                             different regions",
+                            lc.name,
+                            names
+                                .iter()
+                                .map(|n| format!("`{n}`"))
+                                .collect::<Vec<_>>()
+                                .join(" + ")
+                        ),
+                        "E0802",
+                    ),
+                    crate::fem_run::FemPrecheckError::Invalid(inv) => (
+                        format!("load case `{}`: {inv}", lc.name),
+                        crate::discharge::fem_invalid_code(&inv),
+                    ),
+                };
+                out.push(Diagnostic::error(msg, lc.span).with_code(code));
+            }
+        }
+        if !out.is_empty() {
+            self.diagnostics.extend(out);
+            self.aborted = true;
+        }
+    }
+
+    /// After `main` (B14, the materials are final): a `mass` / `weight` obligation needs
+    /// every measured part's material — datum never assumes one (`E0709`, naming the
+    /// part). An assembly's leaf members are checked one by one.
+    fn check_mass_obligations(&mut self) {
+        let needs: Vec<(ShapeId, Span, Option<String>)> = self
+            .design
+            .obligations
+            .iter()
+            .filter_map(|o| o.predicate.as_ref().map(|p| (o, p)))
+            .filter(|(_, p)| matches!(p.metric, Metric::Mass | Metric::Weight))
+            .map(|(o, p)| (p.a, p.span, metric_argument(&o.description, p.metric.name())))
+            .collect();
+        if needs.is_empty() {
+            return;
+        }
+        let resolver = self.design.manufacturing_resolver();
+        let names: BTreeMap<ShapeId, &str> = self
+            .design
+            .member_names
+            .iter()
+            .map(|(id, n)| (*id, n.as_str()))
+            .collect();
+        let mut out = Vec::new();
+        for (part, span, arg) in needs {
+            for leaf in crate::assembly::leaf_members(&self.design, part) {
+                if resolver.part(leaf).material.is_none() {
+                    // The member's binding, else (the part itself) the call's argument.
+                    let who = names
+                        .get(&leaf)
+                        .map(|n| n.to_string())
+                        .or_else(|| arg.clone().filter(|_| leaf == part))
+                        .map(|n| format!("part `{n}`"))
+                        .unwrap_or_else(|| "a measured part".to_string());
+                    out.push(
+                        Diagnostic::error(
+                            format!(
+                                "{who} has no material, and a mass is never computed from an \
+                                 assumed one: give it (or the name it is emitted / assembled \
+                                 as) a material: `part.material = pla;`"
+                            ),
+                            span,
+                        )
+                        .with_code("E0709"),
+                    );
+                    break;
+                }
+            }
+        }
+        if !out.is_empty() {
+            self.diagnostics.extend(out);
+            self.aborted = true;
+        }
+    }
+}
+
+/// The argument text of the first `<metric>(…)` call in an obligation's source text
+/// (`mass(link) <= …` → `link`), for a diagnostic naming the measured part.
+fn metric_argument(description: &str, metric: &str) -> Option<String> {
+    let start = description.find(&format!("{metric}("))? + metric.len() + 1;
+    let mut depth = 1usize;
+    for (i, c) in description[start..].char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(description[start..start + i].trim().to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The measurement calls an obligation predicate may contain (they never evaluate).
+const MEASUREMENTS: [&str; 7] = [
+    "clearance",
+    "interference",
+    "volume",
+    "mass",
+    "weight",
+    "safety_factor",
+    "max_deflection",
+];
+
+/// Whether `e` calls a measurement ([`MEASUREMENTS`]) anywhere — such a side is never
+/// evaluated as an obligation constant.
+fn mentions_measurement(e: &Expr) -> bool {
+    match e {
+        Expr::Call { callee, args, .. } => {
+            matches!(callee.as_ref(), Expr::Ident { name, .. } if MEASUREMENTS.contains(&name.as_str()))
+                || args.iter().any(|a| mentions_measurement(&a.value))
+        }
+        Expr::Binary { lhs, rhs, .. } => mentions_measurement(lhs) || mentions_measurement(rhs),
+        Expr::Unary { operand, .. } => mentions_measurement(operand),
+        Expr::Field { base, .. } => mentions_measurement(base),
+        Expr::Index { base, index, .. } => mentions_measurement(base) || mentions_measurement(index),
+        Expr::Tuple { elems, .. } | Expr::List { elems, .. } => {
+            elems.iter().any(mentions_measurement)
+        }
+        _ => false,
+    }
+}
+
+/// Whether an obligation predicate calls `safety_factor` / `max_deflection` anywhere.
+fn mentions_fem_metric(e: &Expr) -> bool {
+    match e {
+        Expr::Call { callee, args, .. } => {
+            matches!(callee.as_ref(), Expr::Ident { name, .. }
+                if name == "safety_factor" || name == "max_deflection")
+                || args.iter().any(|a| mentions_fem_metric(&a.value))
+        }
+        Expr::Binary { lhs, rhs, .. } => mentions_fem_metric(lhs) || mentions_fem_metric(rhs),
+        Expr::Unary { operand, .. } => mentions_fem_metric(operand),
+        _ => false,
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Scope
 // ---------------------------------------------------------------------------
 
 /// A flat local scope: a `Vec` of bindings searched most-recent-first.
 struct Scope {
     bindings: Vec<(String, Value)>,
+    /// Each binding's SERIAL, index-aligned with the live prefix of [`Self::bindings`]
+    /// (the identity of one `let` / parameter / loop-variable instance — two calls or
+    /// iterations binding the same name are two serials). Callers shrink `bindings`
+    /// with `truncate`; `bind` re-aligns this before it pushes, so entries
+    /// `0..bindings.len()` are always the live bindings'. Used only for equality
+    /// ([`FieldWriters`]); never observable.
+    serials: Vec<u64>,
     /// Parallel argument-provenance tags, keyed by binding name. Populated ONLY in
     /// `datum configure` mode (otherwise stays empty). A name with no tag here is
     /// treated as [`crate::ir::Provenance::None`].
@@ -4514,18 +8125,36 @@ impl Scope {
     fn new() -> Self {
         Scope {
             bindings: Vec::new(),
+            serials: Vec::new(),
             prov: Vec::new(),
         }
     }
 
     fn bind(&mut self, name: String, value: Value) {
+        self.push_serial();
         self.bindings.push((name, value));
     }
 
     /// Bind a value AND its argument-provenance tag (configure mode).
     fn bind_prov(&mut self, name: String, value: Value, prov: crate::ir::Provenance) {
         self.prov.push((name.clone(), prov));
+        self.push_serial();
         self.bindings.push((name, value));
+    }
+
+    /// Re-align [`Self::serials`] with the (possibly truncated) bindings and push a
+    /// fresh serial for the binding about to be pushed.
+    fn push_serial(&mut self) {
+        static NEXT_SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        self.serials.truncate(self.bindings.len());
+        self.serials
+            .push(NEXT_SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    }
+
+    /// The serial of the binding `name` resolves to (the most recent), if bound.
+    fn lookup_serial(&self, name: &str) -> Option<u64> {
+        let i = self.bindings.iter().rposition(|(n, _)| n == name)?;
+        self.serials.get(i).copied()
     }
 
     /// The most-recent provenance tag for `name`, if any was recorded.
@@ -4559,6 +8188,57 @@ impl Scope {
 // Free helpers
 // ---------------------------------------------------------------------------
 
+/// Where an index chain's base lives (see [`Evaluator::eval_index_place`]).
+enum IndexPlace<'e> {
+    /// A list BOUND in scope as `name`, and the element path selected below it.
+    Bound { name: &'e str, path: Vec<usize> },
+    /// An evaluated (owned) value.
+    Owned(Value),
+}
+
+/// The element at `path` below the binding `name`, if every step is a list index in
+/// bounds.
+fn bound_element<'s>(scope: &'s Scope, name: &str, path: &[usize]) -> Option<&'s Value> {
+    let mut v = scope.lookup(name)?;
+    for &i in path {
+        match v {
+            Value::List(xs) => v = xs.get(i)?,
+            _ => return None,
+        }
+    }
+    Some(v)
+}
+
+/// The list/tuple CELLS a copy of `v` materializes: one per element, at every
+/// nesting level, through struct fields too (a scalar, shape or other handle is 0 — it
+/// copies in O(1)).
+/// Iterative, and it visits only nested containers, so it is O(cells) with no
+/// recursion.
+fn value_cells(v: &Value) -> u64 {
+    let mut cells = 0u64;
+    let mut stack: Vec<&Value> = vec![v];
+    while let Some(v) = stack.pop() {
+        match v {
+            Value::List(xs) | Value::Tuple(xs) => {
+                cells = cells.saturating_add(xs.len() as u64);
+                stack.extend(xs.iter().filter(|x| {
+                    matches!(x, Value::List(_) | Value::Tuple(_) | Value::Signature(..))
+                }));
+            }
+            // A struct value's fields are copied with it (W7 B6): its own fields are a
+            // fixed, source-declared handful (O(1), like a scalar), but the lists they
+            // hold are paid for cell by cell.
+            Value::Signature(_, fields) => {
+                stack.extend(fields.values().filter(|x| {
+                    matches!(x, Value::List(_) | Value::Tuple(_) | Value::Signature(..))
+                }));
+            }
+            _ => {}
+        }
+    }
+    cells
+}
+
 /// The sorted-unique top-level argument names a provenance reads.
 fn prov_reads(p: &crate::ir::Provenance) -> Vec<String> {
     use crate::ir::Provenance;
@@ -4583,6 +8263,17 @@ fn prov_join(a: crate::ir::Provenance, b: crate::ir::Provenance) -> crate::ir::P
         Provenance::None
     } else {
         Provenance::Derived { reads }
+    }
+}
+
+/// A `(number, number, number)` tuple value's three quantities, else `None`.
+fn triple(v: &Value) -> Option<(Quantity, Quantity, Quantity)> {
+    match v {
+        Value::Tuple(xs) => match xs.as_slice() {
+            [Value::Number(x), Value::Number(y), Value::Number(z)] => Some((*x, *y, *z)),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -4618,6 +8309,9 @@ fn is_builtin(name: &str) -> bool {
             | "extrude"
             | "arc_path"
             | "helix_path"
+            | "point_path"
+            | "closed_point_path"
+            | "sphere"
             | "sweep"
             | "loft"
             | "shell"
@@ -4640,7 +8334,12 @@ fn is_builtin(name: &str) -> bool {
             | "center_distance"
             | "clearance"
             | "interference"
+            | "volume"
+            | "mass"
+            | "weight"
+            | "standard_gravity"
             | "len"
+            | "concat"
     ) || crate::units::is_math_builtin(name)
 }
 
@@ -4648,15 +8347,14 @@ fn is_builtin(name: &str) -> bool {
 /// or `None` for a non-dimensional (geometry / list / tuple) type. Used to recover
 /// an override's reference dimension when the default is a DERIVED (non-const)
 /// expression (V14).
+///
+/// Every NAMED dimension of the unit algebra resolves (`Length`, `Angle`, `Count`,
+/// `Dimensionless`, `Force`, `Stress`, `Torque`, …) through the ONE table
+/// [`crate::units::Dimension::from_type_name`], so a derived-default parameter of any
+/// dimensioned type keeps its `E0362` override check.
 fn dimension_of_type(ty: &crate::ast::TypeExpr) -> Option<crate::units::Dimension> {
-    use crate::units::Dimension;
     match ty {
-        crate::ast::TypeExpr::Named { name, .. } => match name.as_str() {
-            "Length" => Some(Dimension::Length),
-            "Angle" => Some(Dimension::Angle),
-            "Count" => Some(Dimension::Count),
-            _ => None,
-        },
+        crate::ast::TypeExpr::Named { name, .. } => crate::units::Dimension::from_type_name(name),
         _ => None,
     }
 }
@@ -5234,7 +8932,9 @@ mod tests {
         // a path `main` actually walks. We compute it in `main` directly. Give it
         // ample fuel so the DEPTH guard (not fuel) is what fires.
         let mut deep = String::from("fn main() { let x: Count = 1");
-        for _ in 0..5000 {
+        // 400 terms: past this guard's 256-deep limit, inside the parser's E0005 nesting
+        // limit (parser::MAX_PARSE_NESTING), which refuses ~5000 terms before an AST exists.
+        for _ in 0..400 {
             deep.push_str(" + 1");
         }
         deep.push_str("; }");
@@ -6349,6 +10049,52 @@ mod tests {
     }
 
     #[test]
+    fn a_wrong_dimension_override_of_a_derived_force_default_fires_e0362() {
+        // W1 review: the declared-type fallback knew only Length/Angle/Count, so a
+        // derived-default `Force` (or `Stress`, `Dimensionless`, …) parameter skipped
+        // the E0362 check and a Length override was silently accepted.
+        let src = r#"
+            fn beam(w: Length = 10.0mm, f: Force = w * 2MPa * 1.0mm) -> Solid {
+                let k: Stiffness = 100N / 1.0mm;
+                return box(f / k, w, w);
+            }
+            fn main() { emit beam(); }
+        "#;
+        let mut overrides = BTreeMap::new();
+        overrides.insert("f".to_string(), Quantity::mm(5.0)); // Length into a Force param
+        let r = eval_overrides(src, &overrides);
+        assert!(
+            has_code(&r, "E0362"),
+            "expected E0362 for a Length override of a Force param, got: {:?}",
+            r.diagnostics
+        );
+        // A same-dimension override of the derived Force default is still accepted.
+        let mut ok = BTreeMap::new();
+        ok.insert("f".to_string(), Quantity::newton(300.0));
+        let r = eval_overrides(src, &ok);
+        assert!(
+            !r.has_errors(),
+            "a Force override must be accepted: {:?}",
+            r.diagnostics
+        );
+        // And a derived `Dimensionless` default is checked too.
+        let ratio_src = r#"
+            fn plate(w: Length = 10.0mm, r: Dimensionless = w / 5.0mm) -> Solid {
+                return box(w * r, w, w);
+            }
+            fn main() { emit plate(); }
+        "#;
+        let mut bad = BTreeMap::new();
+        bad.insert("r".to_string(), Quantity::mm(2.0));
+        let r = eval_overrides(ratio_src, &bad);
+        assert!(
+            has_code(&r, "E0362"),
+            "Length into a Dimensionless param: {:?}",
+            r.diagnostics
+        );
+    }
+
+    #[test]
     fn a_non_finite_override_is_rejected_not_a_panic() {
         let mut overrides = BTreeMap::new();
         overrides.insert("outer_d".to_string(), Quantity::mm(f64::INFINITY));
@@ -7295,5 +11041,853 @@ mod tests {
              }",
         );
         assert!(!ok.has_errors() && !has_code(&ok, "E0488"), "{:?}", ok.diagnostics);
+    }
+
+    #[test]
+    fn a_struct_field_read_returns_the_field_and_its_lists_are_paid_for_on_copy() {
+        // W7 B6: every field, of any type, reads back as written.
+        let src = "struct Rec { d: Length, n: Count, body: Solid, xs: [Length] }\n\
+                   fn rec(d: Length) -> Rec { return Rec { d: d, n: 2, body: box(d, d, d), xs: [d, 3 * d] }; }\n\
+                   fn main() { process fdm; let r = rec(2mm); emit box(r.d * r.n, r.xs[1], 1mm); emit r.body; }";
+        let r = eval(src);
+        assert!(!r.has_errors(), "{:?}", r.diagnostics);
+        let dims: Vec<(f64, f64, f64)> = r
+            .design
+            .shapes
+            .iter()
+            .filter_map(|s| match s.kind {
+                ShapeKind::Box { dx, dy, dz } => Some((dx.value, dy.value, dz.value)),
+                _ => None,
+            })
+            .collect();
+        assert!(dims.contains(&(4.0, 6.0, 1.0)), "{dims:?}");
+        assert!(dims.contains(&(2.0, 2.0, 2.0)), "{dims:?}");
+        // Reading a bound struct COPIES it: its list field is charged per cell, so a
+        // struct of a long list read in a loop costs (much) more than one of a short.
+        let cost = |len: usize| -> u64 {
+            let s = format!(
+                "struct Rec {{ xs: [Length] }}\n\
+                 fn main() {{ process fdm; let r = Rec {{ xs: [i * 1mm for i in 0..{len}] }};\n\
+                 for k in 0..50 {{ let c = r; }} emit box(1mm, 1mm, 1mm); }}"
+            );
+            assert!(!eval(&s).has_errors());
+            let (mut lo, mut hi) = (1u64, DEFAULT_FUEL);
+            while lo < hi {
+                let mid = (lo + hi) / 2;
+                if eval_fuel(&s, mid).has_errors() {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            lo
+        };
+        let (short, long) = (cost(10), cost(110));
+        // 100 more cells: built once (≥ 100) and copied by each of the 50 reads.
+        assert!(long - short >= 100 * 50, "short {short}, long {long}");
+    }
+
+    #[test]
+    fn physical_property_obligations_normalize_and_are_obligation_only() {
+        // B14: `k · metric op T` is recorded as `metric op T / k` (flipped for k < 0);
+        // `standard_gravity()` folds; the part is both `a` and `b`.
+        let r = eval(
+            "fn main() { process fdm; let b = box(10mm, 10mm, 10mm); b.material = pla;
+                let hold = 26N;
+                obligation(2 * weight(b) <= hold, fdm);
+                obligation(hold >= 2 * standard_gravity() * mass(b), fdm);
+                obligation(volume(b) / 2 > 1mm * 1mm * 1mm, fdm);
+                obligation(-1 * mass(b) >= -1N / standard_gravity(), fdm);
+                emit b; }",
+        );
+        assert!(!r.has_errors(), "{:?}", r.diagnostics);
+        let p: Vec<&ObligationPredicate> = r
+            .design
+            .obligations
+            .iter()
+            .map(|o| o.predicate.as_ref().expect("normalized"))
+            .collect();
+        assert_eq!((p[0].metric, p[0].op), (Metric::Weight, CompareOp::Le));
+        assert_eq!(p[0].threshold, Quantity::new(13.0, crate::units::Dimension::Force));
+        assert_eq!(p[0].a, p[0].b);
+        assert_eq!((p[1].metric, p[1].op), (Metric::Mass, CompareOp::Le));
+        assert_eq!(p[1].threshold.dim, crate::units::Dimension::Mass);
+        assert!((p[1].threshold.value - 13.0 / crate::units::STANDARD_GRAVITY).abs() < 1e-15);
+        assert_eq!((p[2].metric, p[2].op), (Metric::Volume, CompareOp::Gt));
+        assert_eq!(p[2].threshold, Quantity::new(2.0, crate::units::Dimension::Volume));
+        assert_eq!((p[3].metric, p[3].op), (Metric::Mass, CompareOp::Le));
+        // Outside an obligation: E0313 (no kernel in the evaluator).
+        for call in ["volume(b)", "mass(b)", "weight(b)"] {
+            let r = eval(&format!(
+                "fn main() {{ process fdm; let b = box(1mm, 1mm, 1mm); b.material = pla;
+                    let x = {call}; emit b; }}"
+            ));
+            assert!(has_code(&r, "E0313"), "{call}: {:?}", r.diagnostics);
+        }
+        // Standard gravity is the exact constant, in mm/s²: density × volume × g₀ is a
+        // Force (1000 mm³ of PLA weighs 1.24e-6 t × 9806.65 mm/s² = 0.012160 N).
+        let r = eval(
+            "fn main() { process fdm;
+                let w: Force = pla.density * 1000 * 1mm * 1mm * 1mm * standard_gravity();
+                require(w > 0.01216N); require(w < 0.012161N); emit box(1mm, 1mm, 1mm); }",
+        );
+        assert!(!r.has_errors(), "{:?}", r.diagnostics);
+        assert!(r.design.requirements.iter().all(|q| q.holds), "{:?}", r.design.requirements);
+    }
+
+    #[test]
+    fn a_mass_of_a_part_without_a_material_is_e0709_naming_it() {
+        let r = eval(
+            "fn main() { process fdm; let link = box(10mm, 10mm, 10mm);
+                obligation(weight(link) <= 1N, fdm); emit link; }",
+        );
+        let d = r
+            .diagnostics
+            .iter()
+            .find(|d| d.code.as_deref() == Some("E0709"))
+            .unwrap_or_else(|| panic!("{:?}", r.diagnostics));
+        assert!(d.message.contains("part `link` has no material"), "{}", d.message);
+        // An assembly names the member without one; a volume needs no material.
+        let r = eval(
+            "fn main() { process fdm; let a = box(1mm, 1mm, 1mm); a.material = pla;
+                let bare = box(2mm, 2mm, 2mm); let pair = assembly(a, bare);
+                obligation(mass(pair) <= 1N / standard_gravity(), fdm);
+                obligation(volume(bare) <= 9 * 1mm * 1mm * 1mm, fdm); emit pair; }",
+        );
+        let msgs: Vec<&str> = r
+            .diagnostics
+            .iter()
+            .filter(|d| d.code.as_deref() == Some("E0709"))
+            .map(|d| d.message.as_str())
+            .collect();
+        assert_eq!(msgs.len(), 1, "{:?}", r.diagnostics);
+        assert!(msgs[0].contains("part `bare`"), "{}", msgs[0]);
+    }
+
+    #[test]
+    fn a_measured_obligation_accepts_any_constant_expression_on_its_constant_side() {
+        // B15: `obligation(2 * weight(chain) <= core::chain_hold(), fdm)` was an
+        // unsupported predicate (INDETERMINATE) while `let hold = …; <= hold` worked:
+        // the constant side was only folded, never evaluated. Every measured metric now
+        // takes ANY expression that evaluates to a number, on either side, exactly as
+        // if it were bound first.
+        let src = "fn hold() -> Force { return 26N; }
+            fn gap(k: Count) -> Length { return k * 0.1mm; }
+            fn two() -> Count { return 2; }
+            fn beam() -> Solid {
+                let body = box(60mm, 10mm, 10mm);
+                let root = move(box(1mm, 20mm, 20mm), -1mm, -5mm, -5mm);
+                let tip = move(box(1mm, 20mm, 20mm), 60mm, -5mm, -5mm);
+                let bend = load_case(body, [fixture(root)], [force(tip, (0N, 0N, -50N))]);
+                obligation(safety_factor(body, bend) >= two() - 0.5, fdm);
+                obligation(max_deflection(body, bend) <= gap(20), fdm);
+                return body;
+            }
+            fn main() { process fdm;
+                let a = box(10mm, 10mm, 10mm); a.material = pla;
+                let b = move(box(10mm, 10mm, 10mm), 20mm, 0mm, 0mm); b.material = pla;
+                let chain = assembly(a, b);
+                obligation(clearance(a, b) >= gap(2), fdm);
+                obligation(interference(a, b) <= 0 * two(), fdm);
+                obligation(2 * weight(chain) <= hold(), fdm);
+                obligation(hold() / two() >= weight(chain), fdm);
+                obligation(two() * standard_gravity() * mass(chain) <= hold(), fdm);
+                obligation(volume(a) <= 1000 * gap(10) * gap(10) * gap(10) + 1mm * 1mm * 1mm, fdm);
+                let e = beam(); e.material = petg;
+                emit chain; emit e; }";
+        let r = eval(src);
+        assert!(!r.has_errors(), "{:?}", r.diagnostics);
+        let preds: Vec<&ObligationPredicate> = r
+            .design
+            .obligations
+            .iter()
+            .map(|o| {
+                o.predicate
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("`{}` was not normalized", o.description))
+            })
+            .collect();
+        assert_eq!(preds.len(), 8);
+        let fem: Vec<_> = preds
+            .iter()
+            .filter(|p| p.metric.fem_case().is_some())
+            .map(|p| (p.op, p.threshold.value))
+            .collect();
+        assert_eq!(fem, [(CompareOp::Ge, 1.5), (CompareOp::Le, 2.0)]);
+        let rest: Vec<_> = preds
+            .iter()
+            .filter(|p| p.metric.fem_case().is_none())
+            .map(|p| (p.metric, p.op))
+            .collect();
+        assert_eq!(
+            rest,
+            [
+                (Metric::Clearance, CompareOp::Ge),
+                (Metric::Interference, CompareOp::Le),
+                (Metric::Weight, CompareOp::Le),
+                (Metric::Weight, CompareOp::Le),
+                (Metric::Mass, CompareOp::Le),
+                (Metric::Volume, CompareOp::Le),
+            ]
+        );
+        let th: Vec<f64> = preds.iter().map(|p| p.threshold.value).collect();
+        // (main's obligations first, then `beam()`'s FEM ones, in evaluation order)
+        assert!((th[0] - 0.2).abs() < 1e-12, "{th:?}"); // clearance >= gap(2)
+        assert_eq!(th[2], 13.0); // 2 * weight <= 26N
+        assert_eq!(th[3], 13.0); // 26N / 2 >= weight
+        assert_eq!(th[5], 1001.0); // volume <= 1000 * gap(10)³ + 1 mm³
+        // The inline form records exactly what the bound form does.
+        let bound = eval(
+            "fn hold() -> Force { return 26N; }
+             fn main() { process fdm; let a = box(1mm, 1mm, 1mm); a.material = pla;
+                let h = hold(); obligation(2 * weight(a) <= h, fdm); emit a; }",
+        );
+        let inline = eval(
+            "fn hold() -> Force { return 26N; }
+             fn main() { process fdm; let a = box(1mm, 1mm, 1mm); a.material = pla;
+                obligation(2 * weight(a) <= hold(), fdm); emit a; }",
+        );
+        let pred = |r: &EvalResult| {
+            r.design.obligations[0]
+                .predicate
+                .as_ref()
+                .map(|p| (p.metric, p.a, p.b, p.op, p.threshold))
+        };
+        assert_eq!(pred(&bound), pred(&inline));
+        assert!(pred(&inline).is_some());
+    }
+}
+
+/// W2 — process settings blocks, per-part settings and materials, end to end through
+/// the evaluator (the typeck side is in `typeck.rs`).
+#[cfg(test)]
+mod manufacturing_tests {
+    use super::*;
+    use crate::lexer::lex;
+    use crate::parser::parse;
+    use crate::process::BuiltinProcess;
+
+    fn eval(src: &str) -> EvalResult {
+        let lexed = lex(src);
+        assert!(lexed.errors.is_empty(), "lex errors: {:?}", lexed.errors);
+        let parsed = parse(lexed.tokens, src.len());
+        assert!(
+            parsed.errors.is_empty(),
+            "parse errors: {:?}",
+            parsed.errors
+        );
+        evaluate(&parsed.program)
+    }
+
+    fn codes(r: &EvalResult) -> Vec<String> {
+        r.diagnostics
+            .iter()
+            .filter_map(|d| d.code.clone())
+            .collect()
+    }
+
+    fn ok(src: &str) -> EvalResult {
+        let r = eval(src);
+        assert!(!r.has_errors(), "unexpected errors: {:?}", r.diagnostics);
+        r
+    }
+
+    /// The emitted shape of deliverable `i`.
+    fn emitted(r: &EvalResult, i: usize) -> ShapeId {
+        r.emits[i].shape.expect("a made deliverable")
+    }
+
+    /// The first `box` x dimension under `root` (follows inputs).
+    fn box_x(d: &Design, root: ShapeId) -> f64 {
+        let mut stack = vec![root];
+        while let Some(s) = stack.pop() {
+            let shape = &d.shapes[s.0];
+            if let ShapeKind::Box { dx, .. } = &shape.kind {
+                return dx.value;
+            }
+            stack.extend(shape.inputs.iter().copied());
+        }
+        panic!("no box under {root:?}")
+    }
+
+    #[test]
+    fn the_declared_block_and_per_part_overrides_resolve_in_layers() {
+        let r = ok(r#"
+            fn link() -> Part {
+                let l = box(20mm, 10mm, 5mm);
+                l.process = fdm { infill: 1.0, perimeters: 4 };
+                l.material = petg;
+                return l;
+            }
+            fn main() {
+                process fdm { infill: 0.3, running_clearance: 0.35mm };
+                emit link();
+                emit box(5mm, 5mm, 5mm);
+            }
+        "#);
+        let d = &r.design;
+        assert_eq!(d.manufacturing.default_process.as_deref(), Some("fdm"));
+        assert_eq!(
+            d.manufacturing.default_settings.get("infill"),
+            Some(&Quantity::ratio(0.3))
+        );
+        // The link: defaults <- block (clearance 0.35, infill 0.3) <- own (infill 1, 4 walls).
+        let link = d.part_manufacturing(emitted(&r, 0));
+        assert_eq!(link.process, Some(BuiltinProcess::Fdm));
+        let s = link.fdm.expect("fdm settings");
+        assert_eq!(s.infill, Quantity::ratio(1.0));
+        assert_eq!(s.perimeters, Quantity::count(4.0));
+        assert_eq!(s.running_clearance, Quantity::mm(0.35));
+        assert_eq!(
+            s.line_width,
+            Quantity::mm(0.45),
+            "unset -> built-in default"
+        );
+        assert_eq!(link.material.map(|m| m.ident), Some("petg"));
+        // The plain box: the declared block only, no material.
+        let plain = d.part_manufacturing(emitted(&r, 1));
+        let s = plain.fdm.expect("fdm settings");
+        assert_eq!(s.infill, Quantity::ratio(0.3));
+        assert_eq!(s.perimeters, Quantity::count(2.0));
+        assert!(plain.material.is_none());
+        // The design-level view (what an eval-time builder reads).
+        let dflt = d.default_manufacturing();
+        assert_eq!(dflt.fdm.unwrap().running_clearance, Quantity::mm(0.35));
+    }
+
+    #[test]
+    fn settings_reads_see_the_declared_block_and_a_literal() {
+        // `fdm.running_clearance` sizes geometry from the declared block; a literal's
+        // own fields win; an unset field reads the built-in default.
+        let r = ok(r#"
+            fn main() {
+                process fdm { running_clearance: 0.4mm };
+                let p = box(10mm + 2 * fdm.running_clearance, 1mm, 1mm);
+                let q = box((fdm { line_width: 0.5mm }).line_width * 10, 1mm, 1mm);
+                let w = box(fdm.layer_height * 10, 1mm, 1mm);
+                emit p; emit q; emit w;
+            }
+        "#);
+        assert!((box_x(&r.design, emitted(&r, 0)) - 10.8).abs() < 1e-12);
+        assert!((box_x(&r.design, emitted(&r, 1)) - 5.0).abs() < 1e-12);
+        assert!((box_x(&r.design, emitted(&r, 2)) - 2.0).abs() < 1e-12);
+        // Without a block, the read is the built-in default (0.3mm).
+        let r =
+            ok("fn main() { process cnc_mill; emit box(fdm.running_clearance * 10, 1mm, 1mm); }");
+        assert!((box_x(&r.design, emitted(&r, 0)) - 3.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn material_properties_read_as_dimensioned_values() {
+        let r = ok(r#"
+            fn main() {
+                process fdm;
+                let p = box(petg.youngs_modulus / 1MPa * 0.01mm, 1mm, 1mm);
+                p.material = pla;
+                let q = box(p.material.tensile_strength_z / 1MPa * 1mm, 1mm, 1mm);
+                require(mild_steel.density > aluminium_6061.density);
+                require(petg.snap_strain_repeated < petg.snap_strain_single);
+                emit p; emit q;
+            }
+        "#);
+        assert!((box_x(&r.design, emitted(&r, 0)) - 15.0).abs() < 1e-9);
+        assert!((box_x(&r.design, emitted(&r, 1)) - 37.6).abs() < 1e-9);
+        assert!(r.design.requirements.iter().all(|q| q.holds));
+    }
+
+    #[test]
+    fn an_assembly_material_reaches_its_members_and_a_member_material_wins() {
+        let r = ok(r#"
+            fn main() {
+                process fdm;
+                let a = box(1mm, 1mm, 1mm);
+                let b = box(2mm, 2mm, 2mm);
+                b.material = pla;
+                b.process = fdm { infill: 0.5 };
+                let both = assembly(a, b);
+                both.material = petg;
+                both.process = fdm { perimeters: 3 };
+                emit both;
+            }
+        "#);
+        let d = &r.design;
+        let members = crate::assembly::leaf_members(d, emitted(&r, 0));
+        assert_eq!(members.len(), 2);
+        let a = d.part_manufacturing(members[0]);
+        let b = d.part_manufacturing(members[1]);
+        assert_eq!(a.material.map(|m| m.ident), Some("petg"), "inherited");
+        assert_eq!(b.material.map(|m| m.ident), Some("pla"), "own wins");
+        assert_eq!(a.fdm.unwrap().perimeters, Quantity::count(3.0));
+        assert_eq!(a.fdm.unwrap().infill, Quantity::ratio(0.2));
+        // b layers the assembly's perimeters under its own infill.
+        assert_eq!(b.fdm.unwrap().perimeters, Quantity::count(3.0));
+        assert_eq!(b.fdm.unwrap().infill, Quantity::ratio(0.5));
+    }
+
+    #[test]
+    fn another_process_drops_the_fdm_settings() {
+        let r = ok(r#"
+            fn main() {
+                process fdm { infill: 0.5 };
+                let p = box(1mm, 1mm, 1mm);
+                p.process = cnc_mill;
+                p.material = aluminium_6061;
+                emit p;
+            }
+        "#);
+        let pm = r.design.part_manufacturing(emitted(&r, 0));
+        assert_eq!(pm.process, Some(BuiltinProcess::CncMill));
+        assert!(pm.fdm.is_none());
+        assert_eq!(pm.material.map(|m| m.ident), Some("aluminium_6061"));
+        // No process anywhere: nothing resolves.
+        let r = ok("fn main() { emit box(1mm, 1mm, 1mm); }");
+        let pm = r.design.part_manufacturing(emitted(&r, 0));
+        assert_eq!(
+            pm,
+            crate::ir::PartManufacturing {
+                process: None,
+                fdm: None,
+                material: None,
+                print_up: crate::process::BUILD_AXIS,
+            }
+        );
+    }
+
+    #[test]
+    fn implausible_settings_and_a_layer_thicker_than_the_line_are_e0702() {
+        // W2 review 7: no upper bounds, and no cross-field check.
+        for bad in [
+            "running_clearance: 6mm",
+            "print_in_place_clearance: 5.5mm",
+            "xy_tolerance: 10mm",
+            "line_width: 8mm",
+            "infill_stiffness_exponent: 0.5",
+            "infill_stiffness_exponent: 5",
+            // a layer thicker than the line is wide (defaults: line 0.45mm)
+            "layer_height: 0.5mm",
+            "layer_height: 0.3mm, line_width: 0.25mm",
+        ] {
+            let src = format!("fn main() {{ process fdm {{ {bad} }}; emit box(1mm, 1mm, 1mm); }}");
+            let r = eval(&src);
+            assert_eq!(
+                codes(&r),
+                vec!["E0702".to_string()],
+                "{bad}: {:?}",
+                r.diagnostics
+            );
+        }
+        // A per-part literal is checked over the declared block it layers on.
+        let r = eval(
+            "fn main() { process fdm { layer_height: 0.3mm }; let p = box(1mm, 1mm, 1mm); \
+             p.process = fdm { line_width: 0.25mm }; emit p; }",
+        );
+        assert_eq!(codes(&r), vec!["E0702".to_string()], "{:?}", r.diagnostics);
+        // ... and a clash that only appears where an assembly's and a member's fields
+        // layer is caught after `main`, at the member.
+        let r = eval(
+            "fn main() { let p = box(1mm, 1mm, 1mm); p.process = fdm { line_width: 0.25mm }; \
+             let a = assembly(p); a.process = fdm { layer_height: 0.3mm }; emit a; }",
+        );
+        assert_eq!(codes(&r), vec!["E0702".to_string()], "{:?}", r.diagnostics);
+        assert!(r.diagnostics[0].message.contains("resolved FDM settings"));
+        // Boundaries are accepted.
+        ok(
+            "fn main() { process fdm { running_clearance: 5mm, layer_height: 0.45mm, \
+            infill_stiffness_exponent: 1 }; emit box(1mm, 1mm, 1mm); }",
+        );
+        ok(
+            "fn main() { process fdm { infill_stiffness_exponent: 4, line_width: 5mm, \
+            layer_height: 5mm }; emit box(1mm, 1mm, 1mm); }",
+        );
+    }
+
+    #[test]
+    fn out_of_range_settings_are_e0702() {
+        for bad in [
+            "infill: 2.0",
+            "infill: 0",
+            "infill: -0.5",
+            "perimeters: 0",
+            "perimeters: 2.5",
+            "top_layers: -1",
+            "running_clearance: -0.1mm",
+            "xy_tolerance: -0.01mm",
+            "line_width: 0mm",
+            "layer_height: -0.2mm",
+            "infill_stiffness_exponent: 0",
+        ] {
+            let src = format!("fn main() {{ process fdm {{ {bad} }}; emit box(1mm, 1mm, 1mm); }}");
+            let r = eval(&src);
+            assert_eq!(
+                codes(&r),
+                vec!["E0702".to_string()],
+                "{bad}: {:?}",
+                r.diagnostics
+            );
+        }
+        // The same check guards a per-part literal.
+        let r = eval(
+            "fn main() { let p = box(1mm, 1mm, 1mm); p.process = fdm { infill: 1.5 }; emit p; }",
+        );
+        assert_eq!(codes(&r), vec!["E0702".to_string()]);
+        // Boundary values are accepted.
+        ok("fn main() { process fdm { infill: 1, perimeters: 1, top_layers: 0, running_clearance: 0mm }; emit box(1mm, 1mm, 1mm); }");
+    }
+
+    #[test]
+    fn unknown_wrong_typed_and_repeated_settings_are_rejected_at_eval_too() {
+        let cases = [
+            ("process fdm { infil: 0.2 };", "E0700"),
+            ("process cnc_mill { infill: 0.2 };", "E0700"),
+            ("process fdm { running_clearance: 0.3 };", "E0701"),
+            ("process fdm { infill: 0.2mm };", "E0701"),
+            ("process fdm { perimeters: 2, perimeters: 3 };", "E0703"),
+        ];
+        for (stmt, code) in cases {
+            let src = format!("fn main() {{ {stmt} emit box(1mm, 1mm, 1mm); }}");
+            let r = eval(&src);
+            assert_eq!(
+                codes(&r),
+                vec![code.to_string()],
+                "{stmt}: {:?}",
+                r.diagnostics
+            );
+        }
+    }
+
+    #[test]
+    fn two_names_for_one_part_with_two_processes_is_e0707() {
+        let r = eval(
+            r#"
+            fn main() {
+                process fdm;
+                let a = box(1mm, 1mm, 1mm);
+                let b = a;
+                b.process = cnc_mill;
+                emit a;
+            }
+        "#,
+        );
+        assert_eq!(codes(&r), vec!["E0707".to_string()], "{:?}", r.diagnostics);
+        // In an assembly too.
+        let r = eval(
+            r#"
+            fn main() {
+                let a = box(1mm, 1mm, 1mm);
+                a.process = fdm;
+                let b = a;
+                b.process = sla;
+                emit assembly(a, box(2mm, 2mm, 2mm));
+            }
+        "#,
+        );
+        assert_eq!(codes(&r), vec!["E0707".to_string()], "{:?}", r.diagnostics);
+        // Re-assigning through the same name is fine.
+        ok("fn main() { let a = box(1mm, 1mm, 1mm); a.process = fdm; a.process = sla; emit a; }");
+    }
+
+    #[test]
+    fn a_union_does_not_hide_an_assemblys_material_from_its_members() {
+        // W2 review 1: a preview `union(a, b)` listed `a` first, so `a` inherited from
+        // the union (nothing) instead of the assembly's aluminium — the E0708 vanished.
+        for preview in ["", "let preview = union(a, b);"] {
+            let src = format!(
+                "fn main() {{ process fdm; let a = box(1mm, 1mm, 1mm); let b = box(2mm, 2mm, 2mm); \
+                 {preview} let asm = assembly(a, b); asm.material = aluminium_6061; emit asm; }}"
+            );
+            let r = eval(&src);
+            assert_eq!(
+                codes(&r),
+                vec!["E0708".to_string()],
+                "{preview}: {:?}",
+                r.diagnostics
+            );
+        }
+        // A union's OWN assignments reach its members (W3a review 5: the part list
+        // flattens a union to its members, so they resolve through it).
+        let r = ok(
+            "fn main() { process cnc_mill; let a = box(1mm, 1mm, 1mm); let u = union(a, box(2mm, 2mm, 2mm)); \
+             u.material = mild_steel; emit u; }",
+        );
+        let d = &r.design;
+        let a = ShapeId(0);
+        assert_eq!(
+            d.part_manufacturing(a).material.map(|m| m.ident),
+            Some("mild_steel")
+        );
+        assert_eq!(
+            d.part_manufacturing(emitted(&r, 0))
+                .material
+                .map(|m| m.ident),
+            Some("mild_steel")
+        );
+    }
+
+    #[test]
+    fn a_part_two_assemblies_make_differently_is_e0707() {
+        // W2 review 1: `b` reused in a cnc_mill assembly and an fdm one silently took
+        // the first assembly's process.
+        let r = eval(
+            "fn main() { let a = box(1mm, 1mm, 1mm); let b = box(2mm, 2mm, 2mm); b.material = aluminium_6061; \
+             let s1 = assembly(a, b); s1.process = cnc_mill; let s2 = assembly(b); s2.process = fdm; \
+             emit s1; emit s2; }",
+        );
+        assert_eq!(codes(&r)[0], "E0707", "{:?}", r.diagnostics);
+        let d = &r.diagnostics[0];
+        assert!(d.message.contains("[fdm, aluminium_6061]"), "{}", d.message);
+        assert!(
+            d.message.contains("[cnc_mill, aluminium_6061]"),
+            "{}",
+            d.message
+        );
+        assert_eq!(d.labels.len(), 1, "the other assembly is labelled");
+        // Different materials through two assemblies, too.
+        let r = eval(
+            "fn main() { process cnc_mill; let a = box(1mm, 1mm, 1mm); let s1 = assembly(a); s1.material = mild_steel; \
+             let s2 = assembly(a); s2.material = aluminium_6061; emit s1; emit s2; }",
+        );
+        assert_eq!(codes(&r), vec!["E0707".to_string()], "{:?}", r.diagnostics);
+        // ... but not when both make it the same, or the part decides for itself.
+        ok("fn main() { process cnc_mill; let a = box(1mm, 1mm, 1mm); let s1 = assembly(a); s1.material = mild_steel; \
+            let s2 = assembly(a); s2.material = mild_steel; emit s1; emit s2; }");
+        ok("fn main() { process cnc_mill; let a = box(1mm, 1mm, 1mm); a.material = petg; a.process = fdm; \
+            let s1 = assembly(a); s1.material = mild_steel; let s2 = assembly(a); s2.process = sla; \
+            emit s1; emit s2; }");
+        // A sub-assembly reused in two assemblies with different settings.
+        let r = eval(
+            "fn main() { process fdm; let a = box(1mm, 1mm, 1mm); let sub = assembly(a); \
+             let s1 = assembly(sub); s1.process = fdm { infill: 1.0 }; \
+             let s2 = assembly(sub); s2.process = fdm { infill: 0.1 }; emit s1; emit s2; }",
+        );
+        assert_eq!(codes(&r), vec!["E0707".to_string()], "{:?}", r.diagnostics);
+    }
+
+    #[test]
+    fn resolving_every_part_is_linear_not_quadratic() {
+        // W2 review 2: the per-leaf parent-map rebuild made 20k parts take seconds. The
+        // resolver walks the design ONCE: 20k leaves in one assembly with a material
+        // must resolve far below a second even in a debug build.
+        let mut d = Design::default();
+        let mut ids = Vec::new();
+        for _ in 0..20_000 {
+            ids.push(d.add_shape(
+                ShapeKind::Box {
+                    dx: Quantity::mm(1.0),
+                    dy: Quantity::mm(1.0),
+                    dz: Quantity::mm(1.0),
+                },
+                Span::new(0, 0),
+                Vec::new(),
+            ));
+        }
+        let asm = d.add_shape(ShapeKind::Union, Span::new(0, 0), ids.clone());
+        d.manufacturing.assemblies.insert(asm);
+        d.manufacturing.default_process = Some("fdm".into());
+        d.manufacturing.parts.insert(
+            asm,
+            crate::ir::PartSpec {
+                material: Some("petg".into()),
+                ..Default::default()
+            },
+        );
+        let t = std::time::Instant::now();
+        let r = d.manufacturing_resolver();
+        for id in &ids {
+            assert_eq!(r.part(*id).material.map(|m| m.ident), Some("petg"));
+        }
+        assert!(r.conflicts().is_empty());
+        assert!(t.elapsed().as_secs_f64() < 2.0, "took {:?}", t.elapsed());
+    }
+
+    #[test]
+    fn two_names_writing_different_settings_or_materials_is_e0707() {
+        // W2 review 3: the same process with different settings through two names was
+        // silent (last-wins overwrote the settings) ...
+        let r = eval(
+            "fn main() { let a = box(1mm, 1mm, 1mm); let b = a; \
+             a.process = fdm { infill: 1.0 }; b.process = fdm { infill: 0.1 }; emit a; }",
+        );
+        assert_eq!(codes(&r), vec!["E0707".to_string()], "{:?}", r.diagnostics);
+        assert!(
+            r.diagnostics[0].message.contains("`fdm { infill: 0.1 }`")
+                && r.diagnostics[0].message.contains("bound to `a`"),
+            "{}",
+            r.diagnostics[0].message
+        );
+        // ... and so were two materials.
+        let r = eval(
+            "fn main() { let a = box(1mm, 1mm, 1mm); let b = a; a.material = petg; \
+             b.material = pla; emit a; }",
+        );
+        assert_eq!(codes(&r), vec!["E0707".to_string()], "{:?}", r.diagnostics);
+        // Agreeing writes through two names, and rewrites through ONE name, are fine.
+        ok("fn main() { let a = box(1mm, 1mm, 1mm); let b = a; a.material = petg; b.material = petg; \
+            a.process = fdm { infill: 0.5 }; b.process = fdm { infill: 0.5 }; emit a; }");
+        ok(
+            "fn main() { let a = box(1mm, 1mm, 1mm); a.material = petg; a.material = pla; \
+            a.process = fdm { infill: 1.0 }; a.process = fdm { infill: 0.1 }; emit a; }",
+        );
+    }
+
+    #[test]
+    fn an_unassigned_name_agrees_with_the_build_default_it_is_made_by() {
+        // W2 review 3 false positive: `a` is made by the default fdm, and `b` assigned fdm
+        // — one fdm part, not "two processes".
+        ok("fn main() { process fdm; let a = box(1mm, 1mm, 1mm); let b = a; b.process = fdm; emit a; }");
+        // A different process is still the conflict, and the message names the default.
+        let r = eval(
+            "fn main() { process fdm; let a = box(1mm, 1mm, 1mm); let b = a; b.process = cnc_mill; emit a; }",
+        );
+        assert_eq!(codes(&r), vec!["E0707".to_string()], "{:?}", r.diagnostics);
+        assert!(
+            r.diagnostics[0].message.contains("the build default `fdm`"),
+            "{}",
+            r.diagnostics[0].message
+        );
+    }
+
+    #[test]
+    fn a_metal_on_an_fdm_part_is_e0708_but_fine_when_machined() {
+        let r = eval("fn main() { process fdm; let p = box(1mm, 1mm, 1mm); p.material = mild_steel; emit p; }");
+        assert_eq!(codes(&r), vec!["E0708".to_string()], "{:?}", r.diagnostics);
+        // An assembly's metal reaching an FDM member is caught too.
+        let r = eval(
+            r#"
+            fn main() {
+                process cnc_mill;
+                let a = box(1mm, 1mm, 1mm);
+                a.process = fdm;
+                let both = assembly(a, box(2mm, 2mm, 2mm));
+                both.material = aluminium_6061;
+                emit both;
+            }
+        "#,
+        );
+        assert_eq!(codes(&r), vec!["E0708".to_string()], "{:?}", r.diagnostics);
+        ok("fn main() { process cnc_mill; let p = box(1mm, 1mm, 1mm); p.material = mild_steel; emit p; }");
+        ok("fn main() { let p = box(1mm, 1mm, 1mm); p.material = mild_steel; emit p; }");
+    }
+
+    #[test]
+    fn material_reads_that_cannot_hold_are_e0709_and_e0706() {
+        let r = eval("fn main() { let p = box(1mm, 1mm, 1mm); let m = p.material; emit p; }");
+        assert_eq!(codes(&r), vec!["E0709".to_string()]);
+        let r = eval("fn main() { emit box(mild_steel.snap_strain_single * 1mm, 1mm, 1mm); }");
+        assert_eq!(codes(&r), vec!["E0706".to_string()]);
+        let r = eval("fn main() { emit box(petg.stiffness * 1mm, 1mm, 1mm); }");
+        assert_eq!(codes(&r), vec!["E0706".to_string()]);
+        let r = eval("fn main() { emit box(cnc_mill.infill * 1mm, 1mm, 1mm); }");
+        assert_eq!(codes(&r), vec!["E0700".to_string()]);
+    }
+
+    #[test]
+    fn material_on_a_purchased_part_is_e0375_and_a_non_material_is_e0705() {
+        let r = eval("fn main() { let s = cap_screw(M3, 10); s.material = petg; emit s; }");
+        assert_eq!(codes(&r), vec!["E0375".to_string()], "{:?}", r.diagnostics);
+        let r = eval("fn main() { let p = box(1mm, 1mm, 1mm); p.material = fdm; emit p; }");
+        assert_eq!(codes(&r), vec!["E0705".to_string()]);
+    }
+
+    #[test]
+    fn the_ir_dump_hides_manufacturing_until_the_w2_syntax_is_used() {
+        // D9: pre-W2 programs keep a byte-identical `Design` Debug.
+        let legacy = ok(
+            "fn main() { process fdm; let p = box(1mm, 1mm, 1mm); p.process = cnc_mill; emit p; }",
+        );
+        assert!(!format!("{:#?}", legacy.design).contains("manufacturing"));
+        assert!(!legacy.design.manufacturing.uses_settings_or_materials());
+        // …yet the record (and so the resolution) is complete.
+        let pm = legacy.design.part_manufacturing(emitted(&legacy, 0));
+        assert_eq!(pm.process, Some(BuiltinProcess::CncMill));
+        let w2 =
+            ok("fn main() { process fdm; let p = box(1mm, 1mm, 1mm); p.material = petg; emit p; }");
+        assert!(format!("{:#?}", w2.design).contains("manufacturing"));
+    }
+
+    #[test]
+    fn evaluation_is_deterministic() {
+        let src = r#"
+            fn main() {
+                process fdm { infill: 0.25, perimeters: 3 };
+                let a = box(1mm, 1mm, 1mm);
+                a.material = abs;
+                a.process = fdm { top_layers: 6 };
+                emit a;
+            }
+        "#;
+        assert_eq!(
+            format!("{:#?}", eval(src).design),
+            format!("{:#?}", eval(src).design)
+        );
+    }
+
+    #[test]
+    fn a_print_orientation_is_recorded_normalized_inherited_and_conflicts_are_e0707() {
+        // W7 B7: `part.print_up` belongs to the part's geometry, normalized; an
+        // assembly's is inherited by members that set none; default +Z.
+        let r = eval(
+            "fn main() { process fdm;
+                let a = box(1mm, 1mm, 1mm); a.print_up = (0, 0, -2);
+                let b = box(2mm, 2mm, 2mm);
+                let c = box(3mm, 3mm, 3mm); c.print_up = (1, 0, 0);
+                let s = assembly(a, b); s.print_up = (0, 1, 0);
+                emit s; emit c; emit box(4mm, 4mm, 4mm); }",
+        );
+        assert!(!r.has_errors(), "{:?}", r.diagnostics);
+        let d = &r.design;
+        let res = d.manufacturing_resolver();
+        let up = |dx: f64| {
+            let id = d
+                .shapes
+                .iter()
+                .find(|s| matches!(s.kind, ShapeKind::Box { dx: q, .. } if q.value == dx))
+                .unwrap()
+                .id;
+            res.part(id).print_up
+        };
+        assert_eq!(up(1.0), [0.0, 0.0, -1.0]); // its own, normalized
+        assert_eq!(up(2.0), [0.0, 1.0, 0.0]); // inherited from the assembly
+        assert_eq!(up(3.0), [1.0, 0.0, 0.0]);
+        assert_eq!(up(4.0), crate::process::BUILD_AXIS); // the default
+        // The record renders (and only then — see `PartSpec`'s `Debug`).
+        assert!(format!("{d:?}").contains("print_up"));
+        // Two bindings writing different orientations: E0707.
+        let r = eval(
+            "fn main() { process fdm; let a = box(1mm, 1mm, 1mm); let b = a;
+                a.print_up = (0, 0, -1); b.print_up = (1, 0, 0); emit a; }",
+        );
+        assert!(codes(&r).contains(&"E0707".to_string()), "{:?}", r.diagnostics);
+        // A part two assemblies print differently: E0707.
+        let r = eval(
+            "fn main() { process fdm; let a = box(1mm, 1mm, 1mm);
+                let s = assembly(a); s.print_up = (0, 0, -1);
+                let t = assembly(a); t.print_up = (1, 0, 0);
+                emit s; emit t; }",
+        );
+        assert!(codes(&r).contains(&"E0707".to_string()), "{:?}", r.diagnostics);
+        // A zero direction: E0710.
+        let r = eval("fn main() { process fdm; let a = box(1mm, 1mm, 1mm); a.print_up = (0, 0, 0); emit a; }");
+        assert!(codes(&r).contains(&"E0710".to_string()), "{:?}", r.diagnostics);
+        // Without any `print_up` the IR renders exactly as before.
+        let r = eval("fn main() { process fdm; let a = box(1mm, 1mm, 1mm); a.material = pla; emit a; }");
+        assert!(!format!("{:?}", r.design).contains("print_up"));
+        let a = r.design.shapes[0].id;
+        assert!(!format!("{:?}", r.design.part_manufacturing(a)).contains("print_up"));
+    }
+
+    #[test]
+    fn the_fem_build_axis_is_the_print_orientation() {
+        let r = eval(
+            "fn main() { process fdm; let a = box(1mm, 1mm, 1mm); a.material = pla;
+                a.print_up = (0, -1, 0); emit a; emit box(2mm, 2mm, 2mm); }",
+        );
+        assert!(!r.has_errors(), "{:?}", r.diagnostics);
+        let res = r.design.manufacturing_resolver();
+        let oriented = crate::fem_run::fem_print(&res.part(r.design.shapes[0].id));
+        assert_eq!(oriented.build_axis, [0.0, -1.0, 0.0]);
+        let plain = crate::fem_run::fem_print(&res.part(r.design.shapes[1].id));
+        assert_eq!(plain.build_axis, crate::process::BUILD_AXIS);
+        assert!(crate::fem_run::describe_print(&res.part(r.design.shapes[0].id))
+            .ends_with("printed up (0, -1, 0)"));
     }
 }

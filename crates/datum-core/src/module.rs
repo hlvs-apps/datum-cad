@@ -745,6 +745,7 @@ impl Loader {
                     dir: &dir,
                     root: root.as_deref(),
                     diagnostics: &mut self.diagnostics,
+                    locals: Vec::new(),
                 };
                 for item in parsed.program {
                     // An IMPORTED module's `fn main` is INERT: only the entry file's main
@@ -795,6 +796,7 @@ impl Loader {
                 let base = bases[&(mi, fi)];
                 let parsed = crate::parser::parse_source(&text);
                 for item in &parsed.program {
+                    let is_struct = matches!(item, Item::Struct(_));
                     let (name, span, is_pub) = match item {
                         // A non-entry module's `fn main` is inert (dropped from the flat
                         // program), so it is not a symbol importers could name either.
@@ -838,6 +840,7 @@ impl Loader {
                         Symbol {
                             mangled,
                             is_pub,
+                            is_struct,
                             decl_span: Span::new(base + span.start, base + span.end),
                         },
                     );
@@ -956,6 +959,9 @@ struct Symbol {
     mangled: String,
     /// Whether it is `pub` (exported across module boundaries).
     is_pub: bool,
+    /// Whether it is a `struct` (the only items a qualified TYPE or struct literal,
+    /// `lib::Seat`, may name).
+    is_struct: bool,
     /// Where it is declared (for visibility-error labels).
     decl_span: Span,
 }
@@ -1186,6 +1192,13 @@ struct Rewriter<'a> {
     /// boundary `import` uses). `None` only for a not-yet-rooted loader.
     root: Option<&'a Path>,
     diagnostics: &'a mut Vec<Diagnostic>,
+    /// The LOCAL bindings in scope while a function body is rewritten (parameters,
+    /// `let` / tuple names, loop and comprehension variables; block-scoped like the
+    /// evaluator's). A value reference to one of them names the local, never a
+    /// same-named top-level item — so a local shadows a module function whether the
+    /// module is the entry (unmangled) or imported (mangled). A CALL's callee is always
+    /// a function (the evaluator never calls a local), so it is mangled regardless.
+    locals: Vec<String>,
 }
 
 impl Rewriter<'_> {
@@ -1314,21 +1327,30 @@ impl Rewriter<'_> {
     }
 
     fn rewrite_fn(&mut self, f: FnDecl) -> FnDecl {
+        let mark = self.locals.len();
+        let name = Spanned::new(mangle(self.prefix, &f.name.node), self.sp(f.name.span));
+        // A default sees the parameters declared BEFORE it (left-to-right binding).
+        let params = f.params.into_iter().map(|p| self.rewrite_param(p)).collect();
+        let ret = f.ret.map(|t| self.rewrite_type(t));
+        let body = self.rewrite_block(f.body);
+        self.locals.truncate(mark);
         FnDecl {
             vis: f.vis,
-            name: Spanned::new(mangle(self.prefix, &f.name.node), self.sp(f.name.span)),
-            params: f.params.into_iter().map(|p| self.rewrite_param(p)).collect(),
-            ret: f.ret.map(|t| self.rewrite_type(t)),
-            body: self.rewrite_block(f.body),
+            name,
+            params,
+            ret,
+            body,
             span: self.sp(f.span),
         }
     }
 
     fn rewrite_param(&mut self, p: FnParam) -> FnParam {
+        let default = p.default.map(|e| self.rewrite_expr(e));
+        self.locals.push(p.name.node.clone());
         FnParam {
             name: Spanned::new(p.name.node, self.sp(p.name.span)),
             ty: self.rewrite_type(p.ty),
-            default: p.default.map(|e| self.rewrite_expr(e)),
+            default,
             span: self.sp(p.span),
         }
     }
@@ -1353,6 +1375,17 @@ impl Rewriter<'_> {
                 elems: elems.into_iter().map(|e| self.rewrite_type(e)).collect(),
                 span: self.sp(span),
             },
+            // `lib::Seat` — a `pub struct` of an imported module, resolved to its flat
+            // symbol (an unresolvable one keeps its bare name: typeck then reports it
+            // unknown, after the loader's error rejected the program).
+            TypeExpr::Path { module, name, span } => {
+                let here = self.sp(span);
+                let resolved = self.resolve_struct(&module, &name);
+                TypeExpr::Named {
+                    name: resolved.unwrap_or(name.node),
+                    span: here,
+                }
+            }
         }
     }
 
@@ -1367,8 +1400,13 @@ impl Rewriter<'_> {
     }
 
     fn rewrite_block(&mut self, b: Block) -> Block {
+        // Block-scoped bindings, like the evaluator's (`let`s inside an `if` / `for`
+        // body end with it).
+        let mark = self.locals.len();
+        let stmts = b.stmts.into_iter().map(|s| self.rewrite_stmt(s)).collect();
+        self.locals.truncate(mark);
         Block {
-            stmts: b.stmts.into_iter().map(|s| self.rewrite_stmt(s)).collect(),
+            stmts,
             span: self.sp(b.span),
         }
     }
@@ -1380,32 +1418,50 @@ impl Rewriter<'_> {
                 ty,
                 value,
                 span,
-            } => Stmt::Let {
-                name: Spanned::new(name.node, self.sp(name.span)),
-                ty: ty.map(|t| self.rewrite_type(t)),
-                value: self.rewrite_expr(value),
-                span: self.sp(span),
-            },
+            } => {
+                // The value is rewritten BEFORE the name binds (`let ring = ring(2mm);`
+                // calls the function).
+                let value = self.rewrite_expr(value);
+                self.locals.push(name.node.clone());
+                Stmt::Let {
+                    name: Spanned::new(name.node, self.sp(name.span)),
+                    ty: ty.map(|t| self.rewrite_type(t)),
+                    value,
+                    span: self.sp(span),
+                }
+            }
             Stmt::LetTuple {
                 names,
                 ty,
                 value,
                 span,
-            } => Stmt::LetTuple {
-                names: names
-                    .into_iter()
-                    .map(|n| Spanned::new(n.node, self.sp(n.span)))
-                    .collect(),
-                ty: ty.map(|t| self.rewrite_type(t)),
-                value: self.rewrite_expr(value),
-                span: self.sp(span),
-            },
+            } => {
+                let value = self.rewrite_expr(value);
+                self.locals.extend(names.iter().map(|n| n.node.clone()));
+                Stmt::LetTuple {
+                    names: names
+                        .into_iter()
+                        .map(|n| Spanned::new(n.node, self.sp(n.span)))
+                        .collect(),
+                    ty: ty.map(|t| self.rewrite_type(t)),
+                    value,
+                    span: self.sp(span),
+                }
+            }
             Stmt::Return { value, span } => Stmt::Return {
                 value: self.rewrite_expr(value),
                 span: self.sp(span),
             },
-            Stmt::Process { process, span } => Stmt::Process {
+            Stmt::Process {
+                process,
+                settings,
+                span,
+            } => Stmt::Process {
                 process: Spanned::new(process.node, self.sp(process.span)),
+                settings: settings
+                    .into_iter()
+                    .map(|f| self.rewrite_field_init(f))
+                    .collect(),
                 span: self.sp(span),
             },
             Stmt::Emit { value, span } => Stmt::Emit {
@@ -1452,10 +1508,14 @@ impl Rewriter<'_> {
                     },
                     ForIter::List(list_e) => ForIter::List(self.rewrite_expr(list_e)),
                 };
+                let mark = self.locals.len();
+                self.locals.push(var.node.clone());
+                let body = self.rewrite_block(body);
+                self.locals.truncate(mark);
                 Stmt::For {
                     var: Spanned::new(var.node, self.sp(var.span)),
                     iter,
-                    body: self.rewrite_block(body),
+                    body,
                     span: self.sp(span),
                 }
             }
@@ -1475,10 +1535,17 @@ impl Rewriter<'_> {
             },
             Expr::Ident { name, span } => {
                 // A bare ident that names one of this module's own top-level items
-                // (a sibling-file or same-file fn/struct) is mangled to its symbol;
-                // otherwise it is a local/param/builtin and passes through.
+                // (a sibling-file or same-file fn/struct) is mangled to its symbol —
+                // unless a LOCAL binding of that name is in scope (it shadows the item,
+                // exactly as in an unmangled entry module); otherwise it is a
+                // local/param/builtin and passes through.
+                let name = if self.locals.contains(&name) {
+                    name
+                } else {
+                    self.mangle_local_ref(&name)
+                };
                 Expr::Ident {
-                    name: self.mangle_local_ref(&name),
+                    name,
                     span: self.sp(span),
                 }
             }
@@ -1498,25 +1565,77 @@ impl Rewriter<'_> {
                 operand: Box::new(self.rewrite_expr(*operand)),
                 span: self.sp(span),
             },
-            Expr::Call { callee, args, span } => Expr::Call {
-                callee: Box::new(self.rewrite_expr(*callee)),
-                args: args.into_iter().map(|a| self.rewrite_arg(a)).collect(),
-                span: self.sp(span),
-            },
+            Expr::Call { callee, args, span } => {
+                // A callee is always a function, never a local (the evaluator calls by
+                // name): mangle it even where a local of the same name is in scope.
+                let callee = match *callee {
+                    Expr::Ident { name, span } => Expr::Ident {
+                        name: self.mangle_local_ref(&name),
+                        span: self.sp(span),
+                    },
+                    other => self.rewrite_expr(other),
+                };
+                Expr::Call {
+                    callee: Box::new(callee),
+                    args: args.into_iter().map(|a| self.rewrite_arg(a)).collect(),
+                    span: self.sp(span),
+                }
+            }
             Expr::Field { base, field, span } => Expr::Field {
                 base: Box::new(self.rewrite_expr(*base)),
                 field: Spanned::new(field.node, self.sp(field.span)),
                 span: self.sp(span),
             },
-            Expr::StructLit { name, fields, span } => Expr::StructLit {
-                name: Spanned::new(self.mangle_local_ref(&name.node), self.sp(name.span)),
-                fields: fields.into_iter().map(|f| self.rewrite_field_init(f)).collect(),
-                span: self.sp(span),
-            },
+            Expr::StructLit {
+                module,
+                name,
+                fields,
+                span,
+            } => {
+                // `lib::Seat { … }` names a `pub struct` of an imported module; a bare
+                // `Seat { … }` one of this module's own (or a builtin process literal).
+                let symbol = match &module {
+                    Some(m) => self.resolve_struct(m, &name).unwrap_or(name.node.clone()),
+                    None => self.mangle_local_ref(&name.node),
+                };
+                Expr::StructLit {
+                    module: None,
+                    name: Spanned::new(symbol, self.sp(name.span)),
+                    fields: fields.into_iter().map(|f| self.rewrite_field_init(f)).collect(),
+                    span: self.sp(span),
+                }
+            }
             Expr::List { elems, span } => Expr::List {
                 elems: elems.into_iter().map(|e| self.rewrite_expr(e)).collect(),
                 span: self.sp(span),
             },
+            // The comprehension variable is a local binding (like a `for` loop var):
+            // only its span is rebased.
+            Expr::ListComp {
+                elem,
+                var,
+                iter,
+                span,
+            } => {
+                let iter = match *iter {
+                    ForIter::Range { start, end } => ForIter::Range {
+                        start: self.rewrite_expr(start),
+                        end: self.rewrite_expr(end),
+                    },
+                    ForIter::List(list_e) => ForIter::List(self.rewrite_expr(list_e)),
+                };
+                // The variable is visible in the element only.
+                let mark = self.locals.len();
+                self.locals.push(var.node.clone());
+                let elem = self.rewrite_expr(*elem);
+                self.locals.truncate(mark);
+                Expr::ListComp {
+                    elem: Box::new(elem),
+                    var: Spanned::new(var.node, self.sp(var.span)),
+                    iter: Box::new(iter),
+                    span: self.sp(span),
+                }
+            }
             Expr::Index { base, index, span } => Expr::Index {
                 base: Box::new(self.rewrite_expr(*base)),
                 index: Box::new(self.rewrite_expr(*index)),
@@ -1546,6 +1665,74 @@ impl Rewriter<'_> {
             name: Spanned::new(f.name.node, self.sp(f.name.span)),
             value: self.rewrite_expr(f.value),
             span: self.sp(f.span),
+        }
+    }
+
+    /// Resolve a QUALIFIED struct name `module::Name` (a type annotation or a struct
+    /// literal) to the imported struct's flat symbol, with the same checks as a path
+    /// ([`Self::resolve_path`]: `E0384` unknown alias, `E0385` private, `E0386` no such
+    /// item — here also an item that is not a struct). `None` after reporting.
+    fn resolve_struct(
+        &mut self,
+        module: &Spanned<String>,
+        name: &Spanned<String>,
+    ) -> Option<String> {
+        let Some(&target_idx) = self.module_aliases.get(&module.node) else {
+            self.err(
+                format!(
+                    "unknown module `{}` (did you forget to `import` it?)",
+                    module.node
+                ),
+                self.sp(module.span),
+                "E0384",
+            );
+            return None;
+        };
+        let target = &self.exports[target_idx];
+        match target.local.get(&name.node) {
+            Some(sym) if sym.is_struct && sym.is_pub => Some(sym.mangled.clone()),
+            Some(sym) if sym.is_struct => {
+                let decl = sym.decl_span;
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        format!(
+                            "struct `{}` is private to module `{}`; only a `pub struct` is \
+                             visible across a module boundary",
+                            name.node, module.node
+                        ),
+                        self.sp(name.span),
+                    )
+                    .with_code("E0385")
+                    .with_label(crate::diag::Label::new(
+                        decl,
+                        format!("`{}` is declared here without `pub`", name.node),
+                    )),
+                );
+                None
+            }
+            Some(_) => {
+                self.err(
+                    format!(
+                        "`{}::{}` is not a struct: only a `pub struct` names a type or a \
+                         struct literal",
+                        module.node, name.node
+                    ),
+                    self.sp(name.span),
+                    "E0386",
+                );
+                None
+            }
+            None => {
+                self.err(
+                    format!(
+                        "module `{}` has no struct named `{}`",
+                        module.node, name.node
+                    ),
+                    self.sp(name.span),
+                    "E0386",
+                );
+                None
+            }
         }
     }
 
@@ -2148,5 +2335,173 @@ mod tests {
         t.write("outside.datum", "pub fn f() -> Length { return 1.0mm; }\n");
         let loaded = load(&t.path("proj/app/esc.datum"));
         assert!(error_codes(&loaded).iter().any(|c| c == "E0389"), "{:?}", error_messages(&loaded));
+    }
+
+    /// W7 B5 / B6: a `lib/` module exporting a record struct, and an entry `main.datum`.
+    fn struct_tree(entry: &str) -> TempTree {
+        let t = TempTree::new();
+        t.write(
+            "proj/lib/seat.datum",
+            "pub struct Seat { d: Length, n: Count, body: Solid, xs: [Length] }\n\
+             struct Hidden { a: Length }\n\
+             pub fn seat(d: Length) -> Seat { return Seat { d: d, n: 3, body: box(d, d, d), xs: [d, 2 * d] }; }\n\
+             pub fn hidden() -> Length { let h = Hidden { a: 2mm }; return h.a; }\n",
+        );
+        t.write("proj/main.datum", entry);
+        t
+    }
+
+    #[test]
+    fn a_pub_struct_is_named_across_modules_in_types_and_literals_and_its_fields_read() {
+        let t = struct_tree(
+            "import \"lib\";\n\
+             struct Holder { s: lib::Seat, k: Length }\n\
+             fn width(s: lib::Seat) -> Length { return s.d * s.n + s.xs[1]; }\n\
+             fn first(ss: [lib::Seat]) -> lib::Seat { return ss[0]; }\n\
+             fn main() {\n\
+                 process fdm;\n\
+                 let a: lib::Seat = lib::Seat { d: 4mm, n: 2, body: box(4mm, 4mm, 4mm), xs: [1mm, 2mm] };\n\
+                 let b = lib::seat(5mm);\n\
+                 let h = Holder { s: b, k: 1mm };\n\
+                 let w = width(a) + first([b, a]).d + h.s.d + h.k + lib::seat(1mm).d + lib::hidden();\n\
+                 emit box(w, 10mm, b.xs[0]);\n\
+                 emit h.s.body;\n\
+             }\n",
+        );
+        let r = crate::pipeline::compile_path(&t.path("proj/main.datum"));
+        assert!(
+            !r.has_errors(),
+            "{:?}",
+            r.diagnostics.iter().map(|d| &d.message).collect::<Vec<_>>()
+        );
+        let d = r.design.as_ref().expect("evaluated");
+        // w = (4·2 + 2) + 5 + 5 + 1 + 1 + 2 = 24 mm; height = b.xs[0] = 5 mm.
+        let boxes: Vec<(f64, f64, f64)> = d
+            .shapes
+            .iter()
+            .filter_map(|s| match s.kind {
+                crate::ir::ShapeKind::Box { dx, dy, dz } => Some((dx.value, dy.value, dz.value)),
+                _ => None,
+            })
+            .collect();
+        assert!(boxes.contains(&(24.0, 10.0, 5.0)), "{boxes:?}");
+        // The `Solid` field is the very geometry built inside `lib::seat`.
+        assert_eq!(r.emits.len(), 2);
+    }
+
+    #[test]
+    fn qualified_struct_names_are_checked_like_paths() {
+        for (body, code) in [
+            ("let h = lib::Hidden { a: 1mm };", "E0385"),
+            ("let t: lib::Hidden = lib::seat(1mm);", "E0385"),
+            ("let t: lib::Nope = lib::seat(1mm);", "E0386"),
+            ("let t: lib::seat = lib::seat(1mm);", "E0386"),
+            ("let t = other::Seat { d: 1mm };", "E0384"),
+        ] {
+            let t = struct_tree(&format!(
+                "import \"lib\";\nfn main() {{ process fdm; {body} emit box(1mm, 1mm, 1mm); }}\n"
+            ));
+            let loaded = load(&t.path("proj/main.datum"));
+            assert!(
+                error_codes(&loaded).iter().any(|c| c == code),
+                "{body}: {:?}",
+                error_messages(&loaded)
+            );
+        }
+    }
+
+    #[test]
+    fn a_struct_field_read_is_typed_as_declared() {
+        for (body, code) in [
+            ("let a: Angle = lib::seat(1mm).d;", "E0100"),
+            ("let a = lib::seat(1mm).width;", "E0121"),
+        ] {
+            let t = struct_tree(&format!(
+                "import \"lib\";\nfn main() {{ process fdm; {body} emit box(1mm, 1mm, 1mm); }}\n"
+            ));
+            let r = crate::pipeline::compile_path(&t.path("proj/main.datum"));
+            let codes: Vec<String> = r.diagnostics.iter().filter_map(|d| d.code.clone()).collect();
+            assert!(codes.iter().any(|c| c == code), "{body}: {codes:?}");
+        }
+    }
+
+    #[test]
+    fn a_local_shadows_a_module_function_in_an_imported_module_too() {
+        // W7 bug 1 (the `ends` repro): `let ring = …` in an IMPORTED module that also
+        // declares `fn ring` was mangled to `lib#0·ring` (E0100 unknown name); it works
+        // when the module is the entry. Locals — `let`, parameters, loop and
+        // comprehension variables — shadow a module item in both; a CALL still names
+        // the function.
+        let lib = "pub fn part() -> Solid {\n\
+                       let ring = cylinder(10mm, 2mm, datum_z());\n\
+                       return move(ring, 0mm, 0mm, 1mm);\n\
+                   }\n\
+                   fn ring(d: Length) -> Solid { return cylinder(d, 1mm, datum_z()); }\n\
+                   pub fn by_param(ring: Length) -> Solid { return box(ring, ring, ring); }\n\
+                   pub fn by_loop() -> Solid {\n\
+                       let parts = [box(ring, 1mm, 1mm) for ring in [2mm, 3mm]];\n\
+                       for ring in [4mm] { require(ring > 1mm); }\n\
+                       let ring = ring(5mm);\n\
+                       return union(ring, parts[0], parts[1]);\n\
+                   }\n";
+        let t = TempTree::new();
+        t.write("proj/lib/lib.datum", lib);
+        t.write(
+            "proj/app/main.datum",
+            "import \"../lib\";\n\
+             fn main() { process fdm; emit lib::part(); emit lib::by_param(3mm); emit lib::by_loop(); }\n",
+        );
+        let imported = crate::pipeline::compile_path(&t.path("proj/app/main.datum"));
+        assert!(
+            !imported.has_errors(),
+            "{:?}",
+            imported.diagnostics.iter().map(|d| &d.message).collect::<Vec<_>>()
+        );
+        // The same module as the ENTRY builds the same geometry.
+        t.write(
+            "proj/solo/main.datum",
+            &format!(
+                "{}fn main() {{ process fdm; emit part(); emit by_param(3mm); emit by_loop(); }}\n",
+                lib.replace("pub fn", "fn")
+            ),
+        );
+        let entry = crate::pipeline::compile_path(&t.path("proj/solo/main.datum"));
+        assert!(!entry.has_errors(), "{:?}", entry.diagnostics);
+        let kinds = |r: &crate::pipeline::CompileResult| -> Vec<String> {
+            r.design
+                .as_ref()
+                .unwrap()
+                .shapes
+                .iter()
+                .map(|s| format!("{:?}", s.kind))
+                .collect()
+        };
+        assert_eq!(kinds(&imported), kinds(&entry));
+    }
+
+    #[test]
+    fn a_module_qualified_call_is_a_measured_obligations_threshold() {
+        // B15, the conveyor's form: `obligation(2 * weight(chain) <= core::chain_hold(), fdm)`.
+        let t = TempTree::new();
+        t.write("proj/core/params.datum", "pub fn chain_hold() -> Force { return 26N; }\n");
+        t.write(
+            "proj/rig/main.datum",
+            "import \"../core\";\n\
+             fn main() { process fdm; let a = box(10mm, 10mm, 10mm); a.material = pla;\n\
+                 obligation(2 * weight(a) <= core::chain_hold(), fdm);\n\
+                 obligation(core::chain_hold() >= 4 * weight(a), fdm);\n\
+                 emit a; }\n",
+        );
+        let r = crate::pipeline::compile_path(&t.path("proj/rig/main.datum"));
+        assert!(!r.has_errors(), "{:?}", r.diagnostics);
+        let th: Vec<Option<f64>> = r
+            .design
+            .as_ref()
+            .unwrap()
+            .obligations
+            .iter()
+            .map(|o| o.predicate.as_ref().map(|p| p.threshold.value))
+            .collect();
+        assert_eq!(th, [Some(13.0), Some(6.5)]);
     }
 }

@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/eval__spread_non_list_is_e0395.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1216 bytes, sha256 23b39a1d62f78a201a64f86330710f1fda10e0f973b0aeb2952998ebd1607f82
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0119] Error: `..` can only spread a list, found `Solid`
+   ╭─[ crates/datum-cli/tests/golden/negative/eval__spread_non_list_is_e0395.datum:5:33 ]
+   │
+ 5 │                 return assembly(..x);
+   │                                 ─┬─  
+   │                                  ╰─── `..` can only spread a list, found `Solid`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/eval__spread_non_list_is_e0395.datum` rejected with 1 error
+----- end -----

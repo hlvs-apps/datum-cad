@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/eval__loop_var_does_not_leak.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1039 bytes, sha256 392f1787a48cd261ceeb9e190b6045c70ca72e219629237a192f6a863d173425
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: unknown name `i`
+   ╭─[ crates/datum-cli/tests/golden/negative/eval__loop_var_does_not_leak.datum:7:25 ]
+   │
+ 7 │                 require(i >= 0);
+   │                         ┬  
+   │                         ╰── unknown name `i`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/eval__loop_var_does_not_leak.datum` rejected with 1 error
+----- end -----

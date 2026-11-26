@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w4b__e0802_load_case_with_a_zero_force.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2561 bytes, sha256 68d14296ea6db866140c2d5a6d9dcc502ee0809004f6171c79dfaf6ca56b3d4c
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0802] Error: load case `c`: the load case has no nonzero force: the stress would be trivially zero
+   ╭─[ crates/datum-cli/tests/golden/negative/w4b__e0802_load_case_with_a_zero_force.datum:7:13 ]
+   │
+ 7 │     let c = load_case(body, [fixture(root)], [force(tip, (0N, 0N, 0N))]);
+   │             ──────────────────────────────┬─────────────────────────────  
+   │                                           ╰─────────────────────────────── load case `c`: the load case has no nonzero force: the stress would be trivially zero
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w4b__e0802_load_case_with_a_zero_force.datum` rejected with 1 error
+----- end -----

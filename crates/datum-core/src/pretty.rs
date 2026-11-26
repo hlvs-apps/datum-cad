@@ -96,7 +96,12 @@ fn fmt_prec(expr: &Expr, parent: u8) -> String {
             format!("{}[{}]", fmt_prec(base, PREC_POSTFIX), fmt_prec(index, 0)),
             PREC_POSTFIX,
         ),
-        Expr::StructLit { name, fields, .. } => {
+        Expr::StructLit {
+            module,
+            name,
+            fields,
+            ..
+        } => {
             let fs: Vec<String> = fields
                 .iter()
                 .map(|f| format!("{}: {}", f.name.node, fmt_prec(&f.value, 0)))
@@ -106,14 +111,36 @@ fn fmt_prec(expr: &Expr, parent: u8) -> String {
             } else {
                 format!(" {} ", fs.join(", "))
             };
+            let qualifier = module
+                .as_ref()
+                .map(|m| format!("{}::", m.node))
+                .unwrap_or_default();
             (
-                format!("{}{{{}}}", crate::eval::unmangle_name(&name.node), body),
+                format!(
+                    "{qualifier}{}{{{}}}",
+                    crate::eval::unmangle_name(&name.node),
+                    body
+                ),
                 PREC_POSTFIX,
             )
         }
         Expr::List { elems, .. } => {
             let parts: Vec<String> = elems.iter().map(|e| fmt_prec(e, 0)).collect();
             (format!("[{}]", parts.join(", ")), PREC_POSTFIX)
+        }
+        Expr::ListComp {
+            elem, var, iter, ..
+        } => {
+            let it = match iter.as_ref() {
+                crate::ast::ForIter::Range { start, end } => {
+                    format!("{}..{}", fmt_prec(start, 0), fmt_prec(end, 0))
+                }
+                crate::ast::ForIter::List(xs) => fmt_prec(xs, 0),
+            };
+            (
+                format!("[{} for {} in {}]", fmt_prec(elem, 0), var.node, it),
+                PREC_POSTFIX,
+            )
         }
         Expr::Tuple { elems, .. } => {
             let parts: Vec<String> = elems.iter().map(|e| fmt_prec(e, 0)).collect();

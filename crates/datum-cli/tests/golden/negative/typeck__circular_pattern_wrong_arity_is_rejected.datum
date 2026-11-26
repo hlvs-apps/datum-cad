@@ -1,0 +1,8 @@
+
+            fn bolts() -> Solid {
+                let axis: Axis = datum_z();
+                let boss = cylinder(6.0mm, 4.0mm, axis);
+                return circular_pattern(boss, 6, 25.0mm);
+            }
+            fn main() { process fdm; emit bolts(); }
+        

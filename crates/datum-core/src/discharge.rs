@@ -44,10 +44,12 @@
 //! `Indeterminate` — exercising the soft-fail path without a kernel. `datum-core`
 //! therefore builds and tests this engine with NO OCCT dependency.
 
+use crate::fem_run::{FemCaseRun, FemRunOptions, FemRunOutcome};
 use crate::geom::{
-    lower_with_placements_with_warnings, placement_of, GeometryBackend, Handle, Placements,
+    lower_with_placements_with_warnings, placement_of, FemBound, FemIndeterminate, FemInvalid,
+    FemOutcome, FemRegionKind, FemReport, FemStressMode, GeometryBackend, Handle, Placements,
 };
-use crate::ir::{CompareOp, Design, Metric, Obligation, ObligationPredicate};
+use crate::ir::{CompareOp, Design, FemCaseId, Metric, Obligation, ObligationPredicate};
 use crate::span::Span;
 use crate::units::approx_eq;
 
@@ -115,8 +117,14 @@ pub struct ObligationResult {
     /// A human-readable detail line explaining the verdict (e.g.
     /// "measured clearance 0mm < required 0.2mm").
     pub detail: String,
-    /// The source span of the predicate (for a localized caret).
+    /// The source span of the predicate (for a localized caret) — for a defective FEM
+    /// load case, the region or `load_case(...)` call to fix.
     pub span: Span,
+    /// The specific diagnostic code of this result, when it has one beyond the generic
+    /// `D0001` / `D0002` / `D0003`: the FEM codes (W4b) — `E08xx` for a defective load
+    /// case (a [`Status::Fail`]), `W08xx` for an unmeasurable / not-run FEM obligation
+    /// (a [`Status::Indeterminate`]). `None` for every geometric obligation.
+    pub code: Option<&'static str>,
 }
 
 /// The full discharge report over a design's obligations, in IR (source) order.
@@ -128,6 +136,9 @@ pub struct DischargeReport {
     /// measured on (W0491 — a `cut_opt` whose tool removed nothing), in lowering
     /// order. They never change any obligation's status.
     pub warnings: Vec<crate::diag::Diagnostic>,
+    /// Informational notes of the FEM runs (W4b): a result that could not be stored in
+    /// the result cache (`case: why`). They never change any obligation's status.
+    pub notes: Vec<String>,
 }
 
 impl DischargeReport {
@@ -177,6 +188,31 @@ impl DischargeReport {
 /// If the geometry cannot be built at all, every obligation is reported
 /// indeterminate with the lowering error as its detail (never a panic).
 pub fn discharge(design: &Design, backend: &mut impl GeometryBackend) -> DischargeReport {
+    discharge_with(design, backend, &DischargeOptions::default())
+}
+
+/// How [`discharge_with`] treats the FEM obligations (W4b, decision D5).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DischargeOptions {
+    /// `Some` runs every FEM obligation's load case (once per case, on the same
+    /// backend) — `datum build/verify --fem`. `None` (the default, plain
+    /// `build`/`verify`) reports each FEM obligation INDETERMINATE with
+    /// [`FEM_NOT_RUN`] (`W0800`): it is never measured, never a pass.
+    pub fem: Option<FemRunOptions>,
+}
+
+/// The detail of a FEM obligation that plain `build`/`verify` did not run (D5).
+pub const FEM_NOT_RUN: &str = "FEM obligations not run (datum simulate or --fem)";
+
+/// [`discharge`] with options: whether the FEM obligations run (see
+/// [`DischargeOptions`]). The geometric obligations discharge exactly as in
+/// [`discharge`]; a FEM obligation's case runs at most once however many obligations
+/// read it.
+pub fn discharge_with(
+    design: &Design,
+    backend: &mut impl GeometryBackend,
+    opts: &DischargeOptions,
+) -> DischargeReport {
     // Build the assembly once, capturing each member's placed handle so parts are
     // measured in their assembled positions.
     let (placements, warnings) = match lower_with_placements_with_warnings(design, backend) {
@@ -197,16 +233,449 @@ pub fn discharge(design: &Design, backend: &mut impl GeometryBackend) -> Dischar
             return DischargeReport {
                 results,
                 warnings: Vec::new(),
+                notes: Vec::new(),
             };
         }
     };
     let placements = placements.unwrap_or_default();
 
+    let mut fem_runs: std::collections::BTreeMap<FemCaseId, FemCaseRun> =
+        std::collections::BTreeMap::new();
+    let fem_names = crate::fem_run::fem_run_names(design, &[]);
+    let resolver = design.manufacturing_resolver();
+    let mut volumes = VolumeMemo::new();
     let mut results = Vec::with_capacity(design.obligations.len());
     for obligation in &design.obligations {
-        results.push(discharge_one(obligation, &placements, backend));
+        // B14: a physical property is measured part by part, not on the placements.
+        let physical = obligation
+            .predicate
+            .as_ref()
+            .filter(|p| p.metric.is_physical());
+        if let Some(pred) = physical {
+            results.push(discharge_physical(
+                design,
+                obligation,
+                pred,
+                &resolver,
+                backend,
+                &mut volumes,
+            ));
+            continue;
+        }
+        let fem_case = obligation
+            .predicate
+            .as_ref()
+            .and_then(|p| p.metric.fem_case().map(|c| (p, c)));
+        let result = match (fem_case, &opts.fem) {
+            (Some((pred, _)), None) => fem_not_run(obligation, pred),
+            (Some((pred, id)), Some(fem)) => {
+                let run = fem_runs.entry(id).or_insert_with(|| {
+                    let names = fem_names.get(id.0).cloned().unwrap_or_default();
+                    crate::fem_run::run_fem_case(design, backend, &resolver, id, &names, fem)
+                });
+                fem_obligation_result(design, obligation, pred, run)
+            }
+            (None, _) => discharge_one(obligation, &placements, backend),
+        };
+        results.push(result);
     }
-    DischargeReport { results, warnings }
+    let notes = fem_runs
+        .values()
+        .filter_map(|r| {
+            fem_cache_note(r).map(|w| format!("load case `{}`: result cache: {w}", r.case))
+        })
+        .collect();
+    DischargeReport {
+        results,
+        warnings,
+        notes,
+    }
+}
+
+/// The result-cache warning of a FEM run (best effort: never a failure).
+fn fem_cache_note(run: &FemCaseRun) -> Option<&str> {
+    match &run.outcome {
+        FemRunOutcome::Outcome(FemOutcome::Measured(r)) => r.run.cache_warning.as_deref(),
+        FemRunOutcome::Outcome(FemOutcome::Indeterminate(i)) => match i.as_ref() {
+            FemIndeterminate::NonConverged { run, .. } => run.cache_warning.as_deref(),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Discharge ONLY the FEM obligations of `design` against already-run load cases
+/// (`datum simulate`, which runs every case once for its table), in IR order. An
+/// obligation whose case has no run is INDETERMINATE (`W0804`), never a pass.
+pub fn discharge_fem(design: &Design, runs: &[FemCaseRun]) -> DischargeReport {
+    let results = design
+        .obligations
+        .iter()
+        .filter_map(|o| {
+            let pred = o.predicate.as_ref()?;
+            let id = pred.metric.fem_case()?;
+            Some(match runs.iter().find(|r| r.id == id) {
+                Some(run) => fem_obligation_result(design, o, pred, run),
+                None => fem_indeterminate(
+                    o,
+                    pred,
+                    "W0804",
+                    "internal: the load case was not run".to_string(),
+                ),
+            })
+        })
+        .collect();
+    DischargeReport {
+        results,
+        warnings: Vec::new(),
+        notes: Vec::new(),
+    }
+}
+
+/// Whether `design` has any FEM obligation (a structured `safety_factor` /
+/// `max_deflection` predicate) — the condition for plain `build`/`verify` to exit 3.
+pub fn has_fem_obligations(design: &Design) -> bool {
+    design.obligations.iter().any(|o| {
+        o.predicate
+            .as_ref()
+            .is_some_and(|p| p.metric.fem_case().is_some())
+    })
+}
+
+/// A FEM obligation plain `build`/`verify` did not run (D5): INDETERMINATE, `W0800`.
+fn fem_not_run(obligation: &Obligation, pred: &ObligationPredicate) -> ObligationResult {
+    fem_indeterminate(obligation, pred, "W0800", FEM_NOT_RUN.to_string())
+}
+
+fn fem_indeterminate(
+    obligation: &Obligation,
+    pred: &ObligationPredicate,
+    code: &'static str,
+    detail: String,
+) -> ObligationResult {
+    ObligationResult {
+        status: Status::Indeterminate,
+        description: obligation.description.clone(),
+        target: obligation.target.clone(),
+        measured: None,
+        threshold: Some(pred.threshold.value),
+        metric: Some(pred.metric),
+        detail,
+        span: pred.span,
+        code: Some(code),
+    }
+}
+
+/// The code of an INDETERMINATE FEM outcome (`W0801`–`W0804`, `W0806`).
+pub fn fem_indeterminate_code(i: &FemIndeterminate) -> &'static str {
+    match i {
+        FemIndeterminate::NoKernel { .. }
+        | FemIndeterminate::ToolMissing { .. }
+        | FemIndeterminate::ToolUnusable { .. } => "W0801",
+        FemIndeterminate::NonConverged { .. } => "W0802",
+        FemIndeterminate::Timeout { .. } | FemIndeterminate::ElementCap { .. } => "W0803",
+        FemIndeterminate::MeshFailed { .. }
+        | FemIndeterminate::SolverFailed { .. }
+        | FemIndeterminate::Failed { .. } => "W0804",
+        // A real region (positive exact overlap) the mesh cannot resolve: the mesh
+        // size, not the case, is at fault.
+        FemIndeterminate::RegionUnderResolved { .. } => "W0806",
+    }
+}
+
+/// The reason + fix of an INDETERMINATE FEM outcome in one line (the tool variants'
+/// messages carry their install hint already).
+pub fn fem_indeterminate_detail(i: &FemIndeterminate) -> String {
+    match i {
+        FemIndeterminate::ToolMissing { .. } | FemIndeterminate::ToolUnusable { .. } => {
+            i.to_string()
+        }
+        _ => format!("{i}; fix: {}", i.hint()),
+    }
+}
+
+/// The code of a defective FEM case (`E0801`–`E0810`).
+pub fn fem_invalid_code(e: &FemInvalid) -> &'static str {
+    match e {
+        FemInvalid::NoFixture => "E0801",
+        FemInvalid::NoLoad => "E0802",
+        FemInvalid::InvalidInput { .. } => "E0803",
+        FemInvalid::EmptyRegion { .. } => "E0806",
+        FemInvalid::BadRegion { .. } => "E0807",
+        FemInvalid::LoadAbsorbedByFixture { .. } => "E0808",
+        FemInvalid::Unconstrained { .. } => "E0809",
+        FemInvalid::ExclusionCoversModel { .. } => "E0810",
+    }
+}
+
+/// The `fixture(...)` / `force(...)` call of the region `name` of load case `id`.
+pub fn fem_region_span(
+    design: &Design,
+    id: FemCaseId,
+    kind: FemRegionKind,
+    name: &str,
+) -> Option<Span> {
+    let lc = design.fem_cases.get(id.0)?;
+    match kind {
+        FemRegionKind::Fixture => lc.fixtures.iter().find(|f| f.name == name).map(|f| f.span),
+        FemRegionKind::Force => lc.forces.iter().find(|f| f.name == name).map(|f| f.span),
+    }
+}
+
+/// Where a defective FEM case is fixed: the named region's `fixture(...)` /
+/// `force(...)` call for a region defect, else the `load_case(...)` call.
+pub fn fem_invalid_span(design: &Design, id: FemCaseId, e: &FemInvalid) -> Option<Span> {
+    let lc = design.fem_cases.get(id.0)?;
+    let span = match e {
+        FemInvalid::EmptyRegion { kind, name } | FemInvalid::BadRegion { kind, name, .. } => {
+            fem_region_span(design, id, *kind, name)
+        }
+        FemInvalid::LoadAbsorbedByFixture { name, .. } => {
+            fem_region_span(design, id, FemRegionKind::Force, name)
+        }
+        _ => None,
+    };
+    Some(span.unwrap_or(lc.span))
+}
+
+/// Where an INDETERMINATE FEM case points: the under-resolved region's call
+/// (`W0806`), else the `load_case(...)` call.
+pub fn fem_indeterminate_span(
+    design: &Design,
+    id: FemCaseId,
+    i: &FemIndeterminate,
+) -> Option<Span> {
+    let lc = design.fem_cases.get(id.0)?;
+    let span = match i {
+        FemIndeterminate::RegionUnderResolved { kind, name, .. } => {
+            fem_region_span(design, id, *kind, name)
+        }
+        _ => None,
+    };
+    Some(span.unwrap_or(lc.span))
+}
+
+/// Whether `op` bounds `metric` from the side FEM can PROVE. Every FEM value is a
+/// safe-side envelope — the stress an upper bound, so the safety factor a LOWER bound;
+/// the deflection an UPPER bound — which proves `safety_factor >= x` (`>`) and
+/// `max_deflection <= y` (`<`) and nothing else: `safety_factor <= x`, `==`, or
+/// `max_deflection >= y` could PASS on a value the refined mesh contradicts. The
+/// evaluator rejects the other directions (`E0805`); discharge never passes them.
+pub fn fem_op_is_sound(metric: Metric, op: CompareOp) -> bool {
+    match metric {
+        Metric::SafetyFactor(_) => matches!(op, CompareOp::Ge | CompareOp::Gt),
+        Metric::MaxDeflection(_) => matches!(op, CompareOp::Le | CompareOp::Lt),
+        Metric::Clearance | Metric::Interference => true,
+        // (Physical properties are judged per part at discharge: a sparse-infill FDM
+        // part's solid mass is only an upper bound — see `discharge_physical`.)
+        Metric::Volume | Metric::Mass | Metric::Weight => true,
+    }
+}
+
+/// A MEASURED case whose response is numerically ZERO under a nonzero load — loads
+/// that cancel each other in a way the check-time `E0802` cannot see (two coincident
+/// regions pushing against each other): `Some(why)`. Such a case is never a measurement
+/// (A8: a ~0 MPa result never passes). Judged against the largest applied traction
+/// `|F| / area` of the case's forces: the stresses are at least of that order where the
+/// load acts, so a peak below a millionth of it is numerical noise.
+pub fn fem_null_response(r: &FemReport) -> Option<String> {
+    let norm = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if r.run.forces.is_empty() {
+        return None;
+    }
+    let total: f64 = r.run.forces.iter().map(|f| norm(f.applied)).sum();
+    if total <= 0.0 {
+        return Some("no force reached the part (every applied force is zero)".to_string());
+    }
+    let traction = r
+        .run
+        .forces
+        .iter()
+        .filter(|f| f.area > 0.0)
+        .map(|f| norm(f.applied) / f.area)
+        .fold(0.0, f64::max);
+    let floor = 1e-6 * traction;
+    if traction > 0.0 && r.max_von_mises.value <= floor && r.max_interlayer.value <= floor {
+        return Some(format!(
+            "the stress is numerically zero (max von Mises {:e} MPa) under an applied traction \
+             of {} MPa: the loads cancel each other (e.g. opposite forces on coincident \
+             regions) — never a measurement",
+            r.max_von_mises.value,
+            trim(traction)
+        ));
+    }
+    None
+}
+
+/// Decide one FEM obligation against its case's run (see the module docs' lattice and
+/// [`crate::geom::fem`]): MEASURED → PASS / FAIL on the safety factor or the max
+/// deflection (a FAIL whose value is a mesh-limited bound is INDETERMINATE `W0805`: the
+/// bound is on the safe side for a PASS only; a numerically zero response is
+/// INDETERMINATE `W0804`; only the provable directions `safety_factor >=` /
+/// `max_deflection <=` ever decide, [`fem_op_is_sound`]); INDETERMINATE →
+/// INDETERMINATE with the reason (`W0801`–`W0804`, `W0806`); a defective case → FAIL
+/// with its `E08xx` at the region / load case to fix (never a ~0 MPa pass, A8).
+pub fn fem_obligation_result(
+    design: &Design,
+    obligation: &Obligation,
+    pred: &ObligationPredicate,
+    run: &FemCaseRun,
+) -> ObligationResult {
+    let case = &run.case;
+    if !fem_op_is_sound(pred.metric, pred.op) {
+        // The evaluator rejects these (E0805); never decide one here.
+        return fem_indeterminate(
+            obligation,
+            pred,
+            "W0804",
+            format!(
+                "load case `{case}`: `{} {}` cannot be proven by FEM (a safe-side bound only \
+                 proves `safety_factor >=` / `max_deflection <=`, E0805); left indeterminate",
+                pred.metric.name(),
+                pred.op.symbol()
+            ),
+        );
+    }
+    let outcome = match &run.outcome {
+        FemRunOutcome::Failed(msg) => {
+            return fem_indeterminate(
+                obligation,
+                pred,
+                "W0804",
+                format!("load case `{case}`: FEM could not run: {msg}; left indeterminate"),
+            )
+        }
+        FemRunOutcome::Outcome(o) => o,
+    };
+    let report = match outcome {
+        FemOutcome::Indeterminate(i) => {
+            let mut r = fem_indeterminate(
+                obligation,
+                pred,
+                fem_indeterminate_code(i),
+                format!(
+                    "load case `{case}`: {}; left indeterminate, not silently passed",
+                    fem_indeterminate_detail(i)
+                ),
+            );
+            // An under-resolved region points at the region to resize.
+            if let FemIndeterminate::RegionUnderResolved { kind, name, .. } = i.as_ref() {
+                if let Some(span) = fem_region_span(design, run.id, *kind, name) {
+                    r.span = span;
+                }
+            }
+            return r;
+        }
+        FemOutcome::Invalid(e) => {
+            return ObligationResult {
+                status: Status::Fail,
+                description: obligation.description.clone(),
+                target: obligation.target.clone(),
+                measured: None,
+                threshold: Some(pred.threshold.value),
+                metric: Some(pred.metric),
+                detail: format!("load case `{case}`: {e}"),
+                span: fem_invalid_span(design, run.id, e).unwrap_or(pred.span),
+                code: Some(fem_invalid_code(e)),
+            }
+        }
+        FemOutcome::Measured(r) => r,
+    };
+    if let Some(why) = fem_null_response(report) {
+        return fem_indeterminate(
+            obligation,
+            pred,
+            "W0804",
+            format!("load case `{case}`: {why}; left indeterminate, not silently passed"),
+        );
+    }
+    let (measured, upper, at) = match pred.metric {
+        Metric::MaxDeflection(_) => (
+            report.max_deflection.value,
+            matches!(
+                report.bound,
+                FemBound::MeshLimitedUpperBound {
+                    deflection: true,
+                    ..
+                }
+            ),
+            format!("at {}", fmt_point(&report.max_deflection.location)),
+        ),
+        _ => {
+            let sf = &report.safety_factor;
+            let upper = match (report.bound, sf.mode) {
+                (FemBound::MeshLimitedUpperBound { von_mises, .. }, FemStressMode::InPlane) => {
+                    von_mises
+                }
+                (FemBound::MeshLimitedUpperBound { interlayer, .. }, _) => interlayer,
+                (FemBound::Settled, _) => false,
+            };
+            (
+                sf.value,
+                upper,
+                format!(
+                    "{} check, {} MPa vs {} MPa at {}, {} zone",
+                    sf.mode.label(),
+                    trim(sf.stress),
+                    trim(sf.strength),
+                    fmt_point(&sf.location),
+                    match sf.zone {
+                        crate::geom::FemZone::Shell => "shell",
+                        crate::geom::FemZone::Infill => "infill",
+                    }
+                ),
+            )
+        }
+    };
+    let mut status = evaluate_predicate(measured, pred);
+    let mut code = None;
+    let mut detail = verdict_detail(status, measured, pred);
+    if status == Status::Fail && upper {
+        status = Status::Indeterminate;
+        code = Some("W0805");
+        // A safety factor from an upper-bound stress is a LOWER bound; a deflection
+        // envelope is an UPPER bound. Either way the true value may still satisfy it.
+        let bound = match pred.metric {
+            Metric::SafetyFactor(_) => "LOWER bound (its stress shrank under mesh refinement",
+            _ => "UPPER bound (it shrank under mesh refinement",
+        };
+        detail = format!(
+            "measured {} {}{} is a mesh-limited {bound}, so the larger base-mesh value was \
+             used) that violates the required {} {}{}: it may still pass on a finer mesh — \
+             give `load_case` a smaller mesh size to decide",
+            pred.metric.name(),
+            trim(measured),
+            pred.metric.unit(),
+            pred.op.symbol(),
+            trim(pred.threshold.value),
+            pred.metric.unit()
+        );
+    }
+    let mut notes = format!(" — load case `{case}` ({at}");
+    if report.bound.is_upper_bound() {
+        notes.push_str("; mesh-limited upper bound");
+    }
+    if report.fixture_rim_governs && matches!(pred.metric, Metric::SafetyFactor(_)) {
+        notes.push_str("; governed at fixture edge (idealized clamp)");
+    }
+    notes.push(')');
+    detail.push_str(&notes);
+    ObligationResult {
+        status,
+        description: obligation.description.clone(),
+        target: obligation.target.clone(),
+        measured: Some(measured),
+        threshold: Some(pred.threshold.value),
+        metric: Some(pred.metric),
+        detail,
+        span: pred.span,
+        code,
+    }
+}
+
+/// `(x, y, z) mm` with three decimals (deterministic).
+fn fmt_point(p: &[f64; 3]) -> String {
+    format!("({:.3}, {:.3}, {:.3}) mm", p[0], p[1], p[2])
 }
 
 /// Discharge a single obligation against the (already-built) placed geometry.
@@ -230,6 +699,7 @@ fn discharge_one(
                 obligation.description
             ),
             span: obligation.span,
+            code: None,
         };
     };
 
@@ -249,6 +719,7 @@ fn discharge_one(
                 "could not resolve a referenced part to built geometry; left indeterminate"
                     .to_string(),
             span: pred.span,
+            code: None,
         };
     };
 
@@ -271,6 +742,7 @@ fn discharge_one(
                     message
                 ),
                 span: pred.span,
+                code: None,
             };
         }
     };
@@ -287,6 +759,7 @@ fn discharge_one(
         metric: Some(pred.metric),
         detail,
         span: pred.span,
+        code: None,
     }
 }
 
@@ -300,10 +773,237 @@ fn measure(
     backend: &mut impl GeometryBackend,
 ) -> Result<f64, String> {
     let result = match metric {
-        Metric::Clearance => backend.distance(a, b),
+        // The SEPARATION, not the boundary distance: a body wholly inside the other has
+        // no clearance (the boundary gap would read positive and pass the obligation).
+        Metric::Clearance => backend.separation(a, b),
         Metric::Interference => backend.common_volume(a, b),
+        // FEM metrics never reach here: `discharge_with` routes them to the load-case
+        // run. Defensive, never a number.
+        Metric::SafetyFactor(_) | Metric::MaxDeflection(_) => {
+            return Err("a FEM metric is measured by its load case, not here".to_string())
+        }
+        // Physical properties never reach here: `discharge_with` measures each leaf
+        // member on its own (`discharge_physical`). Defensive, never a number.
+        Metric::Volume | Metric::Mass | Metric::Weight => {
+            return Err("a physical property is measured per part, not here".to_string())
+        }
     };
     result.map_err(|e| e.message)
+}
+
+/// The RELATIVE determinism band of a physical-property measurement (B14): the exact
+/// kernel volume is reproducible to far better than one part in a million, and a mass
+/// in tonnes is far below the absolute [`NEAR_BOUNDARY_EPSILON`].
+pub const PHYSICAL_RELATIVE_EPSILON: f64 = 1e-6;
+
+/// The kernel volumes already measured in one discharge, by CANONICAL shape
+/// ([`crate::joint::Canon`]): structurally identical parts (80 identical chain links)
+/// are lowered and measured once. Deterministic (a `BTreeMap`).
+struct VolumeMemo {
+    canon: Option<crate::joint::Canon>,
+    by_canon: std::collections::BTreeMap<usize, Result<f64, String>>,
+}
+
+impl VolumeMemo {
+    fn new() -> Self {
+        VolumeMemo {
+            canon: None,
+            by_canon: std::collections::BTreeMap::new(),
+        }
+    }
+
+    /// The exact kernel volume (mm³) of `shape`, lowered on its own (a volume does not
+    /// depend on the placement).
+    fn volume(
+        &mut self,
+        design: &Design,
+        backend: &mut impl GeometryBackend,
+        shape: crate::ir::ShapeId,
+    ) -> Result<f64, String> {
+        let canon = self
+            .canon
+            .get_or_insert_with(|| crate::joint::Canon::new(design));
+        let key = canon.id(shape);
+        if let Some(hit) = key.and_then(|k| self.by_canon.get(&k)) {
+            return hit.clone();
+        }
+        let measured = match crate::geom::lower_shape_to(design, backend, shape) {
+            Ok((h, _)) => backend.volume(h).map_err(|e| e.message),
+            Err(diags) => Err(diags
+                .first()
+                .map(|d| d.message.clone())
+                .unwrap_or_else(|| "the part could not be built".to_string())),
+        };
+        let measured = match measured {
+            Ok(v) if v.is_finite() && v >= 0.0 => Ok(v),
+            Ok(v) => Err(format!("the kernel reported a volume of {v}")),
+            Err(e) => Err(e),
+        };
+        if let Some(k) = key {
+            self.by_canon.insert(k, measured.clone());
+        }
+        measured
+    }
+}
+
+/// Discharge a `volume` / `mass` / `weight` obligation (B14): every leaf member of the
+/// part (an assembly sums its members; a plain part is its own only member) is lowered
+/// on its own and measured with the kernel's exact volume; a mass multiplies each by its
+/// RESOLVED material's density, a weight by standard gravity too. A measurement the
+/// backend cannot make (the no-kernel stub) is INDETERMINATE, never a number.
+///
+/// The mass is the SOLID mass (density × volume): an UPPER bound for an FDM part printed
+/// with sparse infill, so on such a part only `<=` / `<` can be proven — a `>=`, `>` or
+/// `==` claim is INDETERMINATE (named), never a pass on an overstated value.
+fn discharge_physical(
+    design: &Design,
+    obligation: &Obligation,
+    pred: &ObligationPredicate,
+    resolver: &crate::ir::ManufacturingResolver<'_>,
+    backend: &mut impl GeometryBackend,
+    memo: &mut VolumeMemo,
+) -> ObligationResult {
+    let indeterminate = |detail: String| ObligationResult {
+        status: Status::Indeterminate,
+        description: obligation.description.clone(),
+        target: obligation.target.clone(),
+        measured: None,
+        threshold: Some(pred.threshold.value),
+        metric: Some(pred.metric),
+        detail,
+        span: pred.span,
+        code: None,
+    };
+    let mut volume = 0.0;
+    let mut mass = 0.0;
+    let mut sparse: Option<f64> = None;
+    for leaf in crate::assembly::leaf_members(design, pred.a) {
+        let v = match memo.volume(design, backend, leaf) {
+            Ok(v) => v,
+            Err(message) => {
+                return indeterminate(format!(
+                    "could not measure the {} (the part's volume): {message}; left \
+                     indeterminate, not silently passed",
+                    pred.metric.name()
+                ))
+            }
+        };
+        volume += v;
+        if pred.metric != Metric::Volume {
+            let pm = resolver.part(leaf);
+            let Some(material) = pm.material else {
+                // `check` rejects this (E0709); defensive, never an assumed density.
+                return indeterminate(format!(
+                    "a measured part has no material, and a {} is never computed from an \
+                     assumed one (E0709)",
+                    pred.metric.name()
+                ));
+            };
+            mass += material.density().value * v;
+            if let Some(fdm) = pm.fdm {
+                let infill = fdm.infill.value;
+                if infill < 1.0 {
+                    sparse = Some(sparse.map_or(infill, |s: f64| s.min(infill)));
+                }
+            }
+        }
+    }
+    let measured = match pred.metric {
+        Metric::Volume => volume,
+        Metric::Mass => mass,
+        _ => mass * crate::units::STANDARD_GRAVITY,
+    };
+    if let Some(infill) = sparse {
+        if !matches!(pred.op, CompareOp::Le | CompareOp::Lt) {
+            return ObligationResult {
+                measured: Some(measured),
+                ..indeterminate(format!(
+                    "the {} is of the SOLID part ({}{}); printed with {} % infill it is lower, \
+                     so only an upper bound (`<=` / `<`) can be proven — `{}` is left \
+                     indeterminate",
+                    pred.metric.name(),
+                    physical_display(pred.metric, measured),
+                    physical_unit(pred.metric),
+                    trim(infill * 100.0),
+                    pred.op.symbol()
+                ))
+            };
+        }
+    }
+    let status = evaluate_physical(measured, pred);
+    let m = physical_display(pred.metric, measured);
+    let t = physical_display(pred.metric, pred.threshold.value);
+    let unit = physical_unit(pred.metric);
+    let metric = pred.metric.name();
+    let op = pred.op.symbol();
+    let solid = if sparse.is_some() {
+        " (solid part: an upper bound of the printed one)"
+    } else {
+        ""
+    };
+    let detail = match status {
+        Status::Pass => {
+            format!("measured {metric} {m}{unit}{solid} satisfies required {op} {t}{unit}")
+        }
+        Status::Fail => {
+            format!("measured {metric} {m}{unit}{solid} violates required {op} {t}{unit}")
+        }
+        Status::Indeterminate => format!(
+            "measured {metric} {m}{unit} is within the determinism band of the required {op} \
+             {t}{unit} threshold; cannot confidently decide (indeterminate)"
+        ),
+    };
+    ObligationResult {
+        status,
+        description: obligation.description.clone(),
+        target: obligation.target.clone(),
+        measured: Some(measured),
+        threshold: Some(pred.threshold.value),
+        metric: Some(pred.metric),
+        detail,
+        span: pred.span,
+        code: None,
+    }
+}
+
+/// [`evaluate_predicate`] with the RELATIVE band of a physical property
+/// ([`PHYSICAL_RELATIVE_EPSILON`]).
+fn evaluate_physical(measured: f64, pred: &ObligationPredicate) -> Status {
+    let threshold = pred.threshold.value;
+    if !measured.is_finite() || !threshold.is_finite() {
+        return Status::Indeterminate;
+    }
+    let band = PHYSICAL_RELATIVE_EPSILON * measured.abs().max(threshold.abs());
+    let near = (measured - threshold).abs() <= band;
+    if pred.op == CompareOp::Eq {
+        return if near { Status::Pass } else { Status::Fail };
+    }
+    if near {
+        return Status::Indeterminate;
+    }
+    if predicate_holds(measured, threshold, pred.op) {
+        Status::Pass
+    } else {
+        Status::Fail
+    }
+}
+
+/// A physical-property value in its REPORT unit: a mass in grams (the canonical tonne
+/// reads badly), a volume in mm³, a weight in N — 6 significant figures (display only).
+fn physical_display(metric: Metric, v: f64) -> String {
+    match metric {
+        Metric::Mass => trim(v * 1e6),
+        _ => trim(v),
+    }
+}
+
+/// The report unit of [`physical_display`].
+fn physical_unit(metric: Metric) -> &'static str {
+    match metric {
+        Metric::Mass => "g",
+        Metric::Weight => "N",
+        _ => "mm³",
+    }
 }
 
 /// Decide a [`Status`] for a measured value against a structured predicate,
@@ -417,6 +1117,7 @@ fn indeterminate_obligation(obligation: &Obligation, detail: &str) -> Obligation
             .as_ref()
             .map(|p| p.span)
             .unwrap_or(obligation.span),
+        code: None,
     }
 }
 
@@ -494,6 +1195,9 @@ mod tests {
         inner: StubBackend,
         distance: Option<f64>,
         common_volume: Option<f64>,
+        /// A scripted `volume` (B14) and how often it was asked.
+        volume: Option<f64>,
+        volume_calls: usize,
     }
 
     impl FakeBackend {
@@ -502,6 +1206,8 @@ mod tests {
                 inner: StubBackend::new(),
                 distance: Some(distance),
                 common_volume: None,
+                volume: None,
+                volume_calls: 0,
             }
         }
         fn with_common_volume(volume: f64) -> Self {
@@ -509,6 +1215,17 @@ mod tests {
                 inner: StubBackend::new(),
                 distance: None,
                 common_volume: Some(volume),
+                volume: None,
+                volume_calls: 0,
+            }
+        }
+        fn with_volume(volume: f64) -> Self {
+            FakeBackend {
+                inner: StubBackend::new(),
+                distance: None,
+                common_volume: None,
+                volume: Some(volume),
+                volume_calls: 0,
             }
         }
     }
@@ -544,7 +1261,11 @@ mod tests {
                 .ok_or_else(|| GeometryError::new("fake backend: no scripted common_volume"))
         }
         fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
-            self.inner.volume(h)
+            self.volume_calls += 1;
+            match self.volume {
+                Some(v) => Ok(v),
+                None => self.inner.volume(h),
+            }
         }
         fn bounding_extent(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<f64> {
             self.inner.bounding_extent(h, dx, dy, dz)
@@ -826,5 +1547,97 @@ mod tests {
         assert_eq!(evaluate_predicate(0.2 + 1.0, &pred), Status::Pass);
         // Comfortably below: fail.
         assert_eq!(evaluate_predicate(0.2 - 1.0, &pred), Status::Fail);
+    }
+
+    /// A 10 mm PLA cube `b` (solid infill) and a second identical PLA cube `c` in an
+    /// assembly `pair`, plus `obligations`.
+    fn mass_program(infill: &str, obligations: &str) -> String {
+        format!(
+            "fn main() {{
+                process fdm {{ infill: {infill} }};
+                let b = box(10mm, 10mm, 10mm);
+                b.material = pla;
+                let c = box(10mm, 10mm, 10mm);
+                c.material = pla;
+                let pair = assembly(b, c);
+                let hold = 1N;
+                {obligations}
+                emit b;
+            }}"
+        )
+    }
+
+    #[test]
+    fn physical_properties_are_indeterminate_without_the_kernel() {
+        // B14: the stub backend measures nothing — never a number, never a pass.
+        let d = design_of(&mass_program(
+            "1.0",
+            "obligation(volume(b) <= 2000 * 1mm * 1mm * 1mm, fdm);
+             obligation(mass(b) <= hold / standard_gravity(), fdm);
+             obligation(2 * weight(pair) <= hold, fdm);",
+        ));
+        let report = discharge(&d, &mut StubBackend::new());
+        assert_eq!(report.results.len(), 3);
+        for r in &report.results {
+            assert_eq!(r.status, Status::Indeterminate, "{r:?}");
+            assert!(r.measured.is_none());
+            assert!(r.detail.contains("could not measure"), "{}", r.detail);
+        }
+    }
+
+    #[test]
+    fn volume_mass_and_weight_come_from_the_kernel_volume_and_the_material() {
+        // A scripted kernel volume of 1000 mm³ per part; PLA is 1.24 g/cm³.
+        let d = design_of(&mass_program(
+            "1.0",
+            "obligation(volume(b) <= 1000.5 * 1mm * 1mm * 1mm, fdm);
+             obligation(mass(b) <= hold / standard_gravity(), fdm);
+             obligation(2 * weight(pair) <= hold, fdm);
+             obligation(weight(pair) >= 1N, fdm);",
+        ));
+        let mut b = FakeBackend::with_volume(1000.0);
+        let report = discharge(&d, &mut b);
+        let r = &report.results;
+        assert_eq!(r[0].status, Status::Pass, "{:?}", r[0]);
+        assert_eq!(r[0].measured, Some(1000.0));
+        // 1000 mm³ × 1.24e-9 t/mm³ = 1.24e-6 t = 1.24 g.
+        let m = r[1].measured.unwrap();
+        assert!((m - 1.24e-6).abs() < 1e-18, "{m}");
+        assert!(r[1].detail.contains("1.24g"), "{}", r[1].detail);
+        // The pair: 2.48 g × g₀ = 0.024320 N; `2 * weight <= 1N` is `weight <= 0.5N`.
+        let w = r[2].measured.unwrap();
+        assert!((w - 2.48e-6 * crate::units::STANDARD_GRAVITY).abs() < 1e-12, "{w}");
+        assert_eq!(r[2].threshold, Some(0.5));
+        assert_eq!(r[2].status, Status::Pass);
+        assert_eq!(r[3].status, Status::Fail);
+        assert!(r[3].detail.contains("violates required >= 1N"), "{}", r[3].detail);
+        // The two cubes are the same construction: measured ONCE for the whole run.
+        assert_eq!(b.volume_calls, 1);
+    }
+
+    #[test]
+    fn a_sparse_infill_solid_mass_proves_only_an_upper_bound() {
+        let d = design_of(&mass_program(
+            "0.2",
+            "obligation(mass(b) <= hold / standard_gravity(), fdm);
+             obligation(weight(b) >= 0.001N, fdm);",
+        ));
+        let report = discharge(&d, &mut FakeBackend::with_volume(1000.0));
+        let r = &report.results;
+        assert_eq!(r[0].status, Status::Pass);
+        assert!(r[0].detail.contains("upper bound of the printed one"), "{}", r[0].detail);
+        assert_eq!(r[1].status, Status::Indeterminate);
+        assert!(r[1].detail.contains("20 % infill"), "{}", r[1].detail);
+    }
+
+    #[test]
+    fn a_physical_measurement_on_its_threshold_is_indeterminate() {
+        // Within one part in a million of the threshold: the relative band.
+        let d = design_of(&mass_program(
+            "1.0",
+            "obligation(volume(b) <= 1000 * 1mm * 1mm * 1mm, fdm);",
+        ));
+        let report = discharge(&d, &mut FakeBackend::with_volume(1000.0004));
+        assert_eq!(report.results[0].status, Status::Indeterminate);
     }
 }

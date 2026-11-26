@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w7a__e0814_joint_tension_through_a_snap_opening.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2285 bytes, sha256 22314e8d75f2516e8bf088e32296667d4d509f7b67102887e26e9f64f0c070e1
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0814] Error: the tension pulls the socket `high` toward its joint's OPENING: the contact lies 90° above the rim of the ball seat (joint frame `+Z` is the opening axis), so the load would go through its elastic hooks, which hold only the snap pull-out force (the `hold` of 0.5N), not a chain tension; orient the joint so the chain pulls ACROSS its opening axis (as a chain of hanging balls does: the opening up, the pull horizontal) or into its seat
+   ╭─[ crates/datum-cli/tests/golden/negative/w7a__e0814_joint_tension_through_a_snap_opening.datum:9:41 ]
+   │
+ 9 │     let up = joint_tension(column, low, high, 40N);
+   │                                         ──┬─  
+   │                                           ╰─── the tension pulls the socket `high` toward its joint's OPENING: the contact lies 90° above the rim of the ball seat (joint frame `+Z` is the opening axis), so the load would go through its elastic hooks, which hold only the snap pull-out force (the `hold` of 0.5N), not a chain tension; orient the joint so the chain pulls ACROSS its opening axis (as a chain of hanging balls does: the opening up, the pull horizontal) or into its seat
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w7a__e0814_joint_tension_through_a_snap_opening.datum` rejected with 1 error
+----- end -----

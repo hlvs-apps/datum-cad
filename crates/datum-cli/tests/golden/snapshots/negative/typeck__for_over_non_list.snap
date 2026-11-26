@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__for_over_non_list.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1395 bytes, sha256 29454da3f57c863851800585c23591fb7f1ced2895d73627c488940afcd7b04e
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0112] Error: `for` can only iterate a list or an integer range, found `Count`
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__for_over_non_list.datum:1:30 ]
+   │
+ 1 │ fn f() { let n = 5; for x in n { require(x); } }
+   │                              ┬  
+   │                              ╰── `for` can only iterate a list or an integer range, found `Count`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__for_over_non_list.datum` rejected with 1 error
+----- end -----

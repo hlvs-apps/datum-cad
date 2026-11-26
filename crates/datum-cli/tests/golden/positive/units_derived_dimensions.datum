@@ -1,0 +1,37 @@
+// Golden VALUE fixture (added by W1, general unit algebra): the force / stress suffixes
+// (`N`, `kN`, `MPa`, `GPa`) and derived dimensions (Area, Stress, Torque, Stiffness, a
+// ratio, an anonymous N·mm/rad). Every derived value flows back into a Length that
+// builds geometry (a `require`/`ensure` alone pins nothing but its outcome), so the
+// snapshot pins the computed numbers.
+fn main() {
+    process fdm;
+    emit beam();
+}
+
+fn stress(f: Force, w: Length, t: Length) -> Stress {
+    return f / (w * t);
+}
+
+pub fn beam(w: Length = 12.0mm, t: Length = 3.0mm, span: Length = 80.0mm) -> Solid {
+    let load: Force = 0.25kN - 50N;
+    let section: Area = w * t;
+    let s: Stress = stress(load, w, t);
+    let e: Stress = 2.1GPa;
+    let k: Stiffness = 48 * e * (w * t * t * t / 12) / (span * span * span);
+    let sag: Length = load / k;
+    let moment: Torque = load * span / 4;
+    let arm: Length = moment / load;
+    let sf: Dimensionless = 30MPa / s;
+    let kt = moment / 30deg;
+    let side: Length = sqrt(section);
+    require(s == 200N / (36mm * 1mm));
+    require(sf > 5);
+    require(kt * 1rad > 0N * 1mm);
+    ensure(arm == span / 4);
+    // A `require`/`ensure` records only whether it holds, never its operand values,
+    // so every derived value is ALSO routed into a box dimension to pin it in the
+    // dump: the anonymous N·mm/rad `kt`, the `Torque` `moment` and the `arm`.
+    let kt_len: Length = kt * 1rad / (1N * 1mm) * 0.001mm;
+    let moment_len: Length = moment / 1kN;
+    return box(span + sag + kt_len, side + moment_len, t * sf / 5 + arm / 10);
+}

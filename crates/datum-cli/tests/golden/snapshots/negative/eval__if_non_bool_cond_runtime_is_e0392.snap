@@ -1,0 +1,27 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/eval__if_non_bool_cond_runtime_is_e0392.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1971 bytes, sha256 d7f11d9f112269a4d4bc91c2273e3c16d0cf602522e2a9f8b040739597fbaf1b
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0110] Error: `if` condition must be a Bool, found `Count`
+   ╭─[ crates/datum-cli/tests/golden/negative/eval__if_non_bool_cond_runtime_is_e0392.datum:5:20 ]
+   │
+ 5 │                 if n {
+   │                    ┬  
+   │                    ╰── `if` condition must be a Bool, found `Count`
+───╯
+
+[E0100] Error: unknown name `true`
+   ╭─[ crates/datum-cli/tests/golden/negative/eval__if_non_bool_cond_runtime_is_e0392.datum:6:29 ]
+   │
+ 6 │                     require(true);
+   │                             ──┬─  
+   │                               ╰─── unknown name `true`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/eval__if_non_bool_cond_runtime_is_e0392.datum` rejected with 2 errors
+----- end -----

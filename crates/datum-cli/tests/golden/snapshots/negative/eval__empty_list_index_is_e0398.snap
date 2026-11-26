@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/eval__empty_list_index_is_e0398.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1248 bytes, sha256 d30184e7c7e2521d0b451db3ef7fa2cdb5f3e2f5ae36017f0e460acf72500dcd
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0398] Error: index 1 out of bounds (length 1)
+   ╭─[ crates/datum-cli/tests/golden/negative/eval__empty_list_index_is_e0398.datum:6:24 ]
+   │
+ 6 │                 return xs[len(xs)];
+   │                        ─────┬─────  
+   │                             ╰─────── index 1 out of bounds (length 1)
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/eval__empty_list_index_is_e0398.datum` rejected with 1 error
+----- end -----

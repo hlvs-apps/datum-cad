@@ -1,0 +1,1 @@
+fn main() { process fdm; let j = peg_joint(14mm, snap, pla, 10N); emit j.peg; }

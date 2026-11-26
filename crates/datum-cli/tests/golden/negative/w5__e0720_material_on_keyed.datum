@@ -1,0 +1,1 @@
+fn main() { process fdm; let j = ball_joint(10mm, 20deg, 30deg, keyed, petg); emit j.socket; }

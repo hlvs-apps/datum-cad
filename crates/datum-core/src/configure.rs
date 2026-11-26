@@ -29,18 +29,20 @@ use std::collections::BTreeMap;
 pub struct ArgRow {
     pub name: String,
     pub dim: Dimension,
-    /// The const-evaluated default value — for BOTH a plain literal default
-    /// (`60.0mm`) AND a computed one (`bp_width + side_clear`), when it reduces to
+    /// The const-evaluated default value — for BOTH a constant default
+    /// (`60.0mm`, `6mm * 1mm`) AND a computed one (`bp_width + side_clear`), when it reduces to
     /// a constant against the already-resolved earlier params. `None` when there is
     /// no default at all (a REQUIRED param) OR the default is not purely
     /// const-evaluable.
     pub default: Option<Quantity>,
-    /// Whether the parameter's default is a COMPUTED expression (a formula), not a
-    /// plain numeric literal — a DERIVED row the GUI shows live/read-only until the
-    /// user pins it. `false` for a literal default or no default at all.
+    /// Whether the parameter's default is a COMPUTED expression (a formula that
+    /// references an earlier param, or does not const-evaluate), not a constant — a
+    /// DERIVED row the GUI shows live/read-only until the user pins it. `false` for a
+    /// constant default (a literal, or a name-free constant expression such as
+    /// `6mm * 1mm` for an `Area`) or no default at all.
     pub derived: bool,
     /// The pretty-printed default formula, `Some` iff `derived` (`cav_w + 2 *
-    /// side_wall`), for the configure-table tooltip. `None` for a literal / no
+    /// side_wall`), for the configure-table tooltip. `None` for a constant / no
     /// default.
     pub formula: Option<String>,
 }
@@ -100,9 +102,10 @@ pub struct ConfigureTarget {
 pub enum ConfigureError {
     /// No such function, or the entry `emit` target could not be determined.
     FnNotFound { name: String },
-    /// A parameter is not a dimensional (Length/Angle/Count) type the GUI can tune.
-    /// The wrapper must pin every argument to a value, so a geometry-typed parameter
-    /// (Solid/Profile/Axis/…) makes the function non-configurable.
+    /// A parameter is not a number of a NAMED dimension (`Length`, `Force`, `Stress`,
+    /// … — see [`tunable_dim`]) the GUI can tune. The wrapper must pin every argument
+    /// to a value, so a geometry-typed (`Solid`/`Profile`/`Axis`/…), list, tuple or
+    /// struct parameter makes the function non-configurable.
     NonTunableParam { param: String, ty: String },
 }
 
@@ -125,28 +128,33 @@ impl ConfigureError {
             ),
             ConfigureError::NonTunableParam { param, ty } => format!(
                 "parameter `{param}: {ty}` is not tunable — `datum configure` tunes \
-                 only Length/Angle/Count arguments"
+                 only number arguments of a named dimension ({})",
+                Dimension::named_type_names().collect::<Vec<_>>().join("/")
             ),
         }
     }
 }
 
-/// Map a parameter type to the dimension the configure GUI tunes, if any.
+/// Map a parameter type to the dimension the configure GUI tunes, if any: EVERY
+/// named dimension ([`Dimension::from_type_name`] — `Length`, `Angle`, `Count`,
+/// `Dimensionless`, `Area`, `Volume`, `Mass`, `Time`, `Force`, `Stress`, `Torque`,
+/// `Stiffness`, `Density`). Anything else (geometry, lists, tuples, structs) is not
+/// a single number the wrapper can pin.
 fn tunable_dim(ty: &TypeExpr) -> Option<Dimension> {
     match ty {
-        TypeExpr::Named { name, .. } => match name.as_str() {
-            "Length" => Some(Dimension::Length),
-            "Angle" => Some(Dimension::Angle),
-            "Count" => Some(Dimension::Count),
-            _ => None,
-        },
+        TypeExpr::Named { name, .. } => Dimension::from_type_name(name),
         _ => None,
     }
 }
 
-/// Whether a default expression is a plain numeric literal (`60.0mm`, `4`).
-fn is_literal(expr: &Expr) -> bool {
-    matches!(expr, Expr::Number { .. } | Expr::Int { .. })
+/// Whether a default expression is a CONSTANT — a literal (`60.0mm`, `20N`, `4`) or a
+/// name-free constant expression (`6mm * 1mm`, `-5mm`, `0.5 * (9806.65N /
+/// standard_gravity())`) that const-evaluates on its own. Such a default makes a FREE
+/// row; a default that references an earlier param (or does not reduce) is DERIVED.
+/// (`Area`, `Torque`, `Mass`, … have no literal suffix, so "a plain literal" would
+/// make every one of their defaults derived.)
+fn is_constant(expr: &Expr) -> bool {
+    const_eval_default(expr, &BTreeMap::new()).is_some()
 }
 
 /// PURELY const-evaluate a default expression against the already-resolved earlier
@@ -189,6 +197,15 @@ fn const_eval_default(expr: &Expr, resolved: &BTreeMap<String, Quantity>) -> Opt
             let Expr::Ident { name, .. } = callee.as_ref() else {
                 return None;
             };
+            // `standard_gravity()` — the exact constant g₀ (the evaluator's builtin;
+            // builtins always win over a same-named user fn). The wrapper spells a
+            // `Mass` / `Time` / `Density` through it (see [`render_value`]).
+            if name == "standard_gravity" && args.is_empty() {
+                return Some(Quantity::new(
+                    crate::units::STANDARD_GRAVITY,
+                    crate::units::ACCELERATION,
+                ));
+            }
             if !crate::units::is_math_builtin(name) || args.iter().any(|a| a.is_named()) {
                 return None;
             }
@@ -323,8 +340,9 @@ pub fn discover_args(program: &Program, fn_name: &str) -> Result<ArgModel, Confi
         let (derived, default, formula) = match &p.default {
             // No default expression at all: a REQUIRED parameter.
             None => (false, None, None),
-            Some(expr) if is_literal(expr) => {
-                // A plain literal default (the free-driver common case).
+            Some(expr) if is_constant(expr) => {
+                // A constant default (the free-driver common case: a literal, or a
+                // name-free constant expression for a dimension with no literal).
                 let lit = const_eval_default(expr, &resolved);
                 if let Some(q) = lit {
                     resolved.insert(p.name.node.clone(), q);
@@ -368,7 +386,7 @@ pub fn discover_args(program: &Program, fn_name: &str) -> Result<ArgModel, Confi
 /// Render the Go-style private-sibling wrapper `.datum` text for `model`, pinning
 /// EXACTLY the arguments present in `pinned` (in declaration order).
 ///
-/// Pinned-only by design: a free row is pinned by the CLI/GUI (its literal default
+/// Pinned-only by design: a free row is pinned by the CLI/GUI (its constant default
 /// seeds the pin set), so today's all-literal parts keep today's output; a DERIVED
 /// row is OMITTED unless the user pinned it, so it keeps following its formula when
 /// a driving param is edited later. There is no `.or(default)` fallback and no
@@ -377,18 +395,15 @@ pub fn discover_args(program: &Program, fn_name: &str) -> Result<ArgModel, Confi
 /// The output is a plain private function in the SAME module — no `pub`, no
 /// `fn main` (Go-style sibling visibility), and no `import` unless the part lives in
 /// an imported module (then exactly the one `import` its `alias::part` call needs).
-/// The text is deterministic: arguments in declaration order, formatted via
-/// [`crate::ir::format_quantity`].
+/// The text is deterministic: arguments in declaration order, each spelled by
+/// [`render_value`] (a source expression that evaluates back to exactly the pinned
+/// value, whatever its named dimension).
 pub fn render_wrapper(model: &ArgModel, pinned: &BTreeMap<String, Quantity>) -> String {
     // The pinned argument lines, shared between the unit- and value-return forms.
     let mut args = String::new();
     for row in &model.rows {
         if let Some(q) = pinned.get(&row.name) {
-            args.push_str(&format!(
-                "        {}: {},\n",
-                row.name,
-                crate::ir::format_quantity(q)
-            ));
+            args.push_str(&format!("        {}: {},\n", row.name, render_value(q)));
         }
     }
 
@@ -420,28 +435,302 @@ pub fn render_wrapper(model: &ArgModel, pinned: &BTreeMap<String, Quantity>) -> 
 /// is OURS to overwrite, not a hand-written user file.
 pub const GENERATED_HEADER: &str = "// GENERATED by `datum configure`";
 
-/// A numeric-literal argument value mapped to the row's dimension: a `Length`
-/// (`40mm`), `Angle` (`90deg`), or `Count` (`6`). Returns `None` for any non-literal
-/// expression or a unit that disagrees with the row's dimension (so a hand-edited or
-/// mismatched value is never silently accepted).
-fn literal_quantity(expr: &Expr, dim: Dimension) -> Option<Quantity> {
-    let q = match expr {
-        Expr::Number { value, unit, .. } => quantity_from_literal(*value, unit).ok()?,
-        Expr::Int { value, .. } => Quantity::count(*value as f64),
-        _ => return None,
-    };
-    if q.dim == dim {
+/// A CONSTANT argument value of the row's dimension: a literal (`40mm`, `90deg`,
+/// `6`, `20N`) or a name-free constant expression — exactly the spellings
+/// [`render_value`] writes (`6mm * 1mm`, `-5mm`, `0.002 * (9806.65N /
+/// standard_gravity())`). Returns `None` for anything that does not const-evaluate
+/// on its own (a name, a user call) or whose dimension disagrees with the row's (a
+/// `Count` and a ratio are one group), so a mismatched value is never silently
+/// accepted.
+fn const_value(expr: &Expr, dim: Dimension) -> Option<Quantity> {
+    let q = const_eval_default(expr, &BTreeMap::new())?;
+    if q.dim == dim || (q.dim.is_scalar_like() && dim.is_scalar_like()) {
         Some(q)
     } else {
         None
     }
 }
 
+// ---------------------------------------------------------------------------
+// Values: the units a configure value is typed / shown in, and its source spelling
+// ---------------------------------------------------------------------------
+
+/// A unit a `datum configure` value can be typed in (`--set name=value`) or shown in
+/// (the GUI side table): its spelling and its conversion to the canonical unit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ValueUnit {
+    /// The spelling after the number (`"mm"`, `"kg"`, `"g/cm³"`); `""` for a bare
+    /// number.
+    pub spelling: &'static str,
+    scale: Scale,
+}
+
+/// How a [`ValueUnit`] converts to the canonical unit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Scale {
+    /// `value * mul / div` — two factors like [`crate::units::UnitSuffix`], so a
+    /// source literal suffix (`deg`, `kN`, `GPa`) converts bit-identically to the same
+    /// literal written in source.
+    Factor { mul: f64, div: f64 },
+    /// A DECIMAL shift by `10^k` (`kg` = 1e-3 t, `g/cm³` = 1e-9 t/mm³): the value's
+    /// shortest decimal digits with the exponent moved, read back correctly rounded — so
+    /// `7.85g/cm3` is the double nearest 7.85e-9 (it prints back as `0.00000000785`,
+    /// not `0.000000007849999999999999`), and the GUI's display round-trips exactly.
+    Pow10(i32),
+}
+
+/// `v · 10^k` from `v`'s shortest decimal digits, correctly rounded (non-finite values
+/// and a malformed render fall back to the float product).
+fn shift_decimal(v: f64, k: i32) -> f64 {
+    let fallback = || v * 10f64.powi(k);
+    if !v.is_finite() {
+        return fallback();
+    }
+    let text = format!("{v:e}");
+    match text.split_once('e').map(|(m, e)| (m, e.parse::<i32>())) {
+        Some((mantissa, Ok(exp))) => format!("{mantissa}e{}", exp.saturating_add(k))
+            .parse()
+            .unwrap_or_else(|_| fallback()),
+        _ => fallback(),
+    }
+}
+
+impl ValueUnit {
+    const fn new(spelling: &'static str, mul: f64, div: f64) -> Self {
+        ValueUnit {
+            spelling,
+            scale: Scale::Factor { mul, div },
+        }
+    }
+
+    const fn pow10(spelling: &'static str, k: i32) -> Self {
+        ValueUnit {
+            spelling,
+            scale: Scale::Pow10(k),
+        }
+    }
+
+    /// A magnitude in this unit, converted to the canonical unit.
+    pub fn to_canonical(&self, value: f64) -> f64 {
+        match self.scale {
+            Scale::Factor { mul, div } => value * mul / div,
+            Scale::Pow10(k) => shift_decimal(value, k),
+        }
+    }
+
+    /// A canonical magnitude, expressed in this unit (the inverse of
+    /// [`Self::to_canonical`], for display).
+    pub fn from_canonical(&self, canonical: f64) -> f64 {
+        match self.scale {
+            Scale::Factor { mul, div } => canonical * div / mul,
+            Scale::Pow10(k) => shift_decimal(canonical, -k),
+        }
+    }
+}
+
+/// The identity unit spelled `s` (the canonical unit of a dimension, or a bare number).
+const fn canon(s: &'static str) -> ValueUnit {
+    ValueUnit::new(s, 1.0, 1.0)
+}
+
+/// Every unit a value of each NAMED dimension may be typed in. The FIRST entry is the
+/// unit the GUI shows and edits it in. Every source literal suffix of the dimension
+/// is accepted (`mm`, `deg`/`rad`, `N`/`kN`, `MPa`/`GPa`), plus readable spellings for
+/// the dimensions that have none (`mm²`, `N·mm`, `kg`, `s`, `g/cm³`, …) — `²`/`³`/`·`
+/// also as ASCII (`mm2`, `mm^2`, `Nmm`, `N*mm`). A bare number is a `Count` / ratio,
+/// and (as always) a `Length` in mm. One table, scanned linearly (deterministic).
+#[rustfmt::skip]
+const VALUE_UNITS: [(Dimension, &[ValueUnit]); 13] = [
+    (Dimension::Length, &[canon("mm"), canon("")]),
+    (Dimension::Angle, &[ValueUnit::new("deg", std::f64::consts::PI, 180.0), canon("rad")]),
+    (Dimension::Count, &[canon("")]),
+    (Dimension::Dimensionless, &[canon("")]),
+    (Dimension::Area, &[canon("mm²"), canon("mm2"), canon("mm^2")]),
+    (Dimension::Volume, &[canon("mm³"), canon("mm3"), canon("mm^3")]),
+    (Dimension::Mass, &[ValueUnit::pow10("kg", -3), ValueUnit::pow10("g", -6), canon("t")]),
+    (Dimension::Time, &[canon("s"), ValueUnit::pow10("ms", -3)]),
+    (Dimension::Force, &[canon("N"), ValueUnit::new("kN", 1e3, 1.0)]),
+    (Dimension::Stress, &[canon("MPa"), ValueUnit::new("GPa", 1e3, 1.0)]),
+    (Dimension::Torque, &[
+        canon("N·mm"), canon("Nmm"), canon("N*mm"),
+        ValueUnit::pow10("N·m", 3), ValueUnit::pow10("Nm", 3),
+    ]),
+    (Dimension::Stiffness, &[canon("N/mm")]),
+    (Dimension::Density, &[
+        ValueUnit::pow10("g/cm³", -9), ValueUnit::pow10("g/cm3", -9),
+        ValueUnit::pow10("kg/m³", -12), ValueUnit::pow10("kg/m3", -12),
+        canon("t/mm³"), canon("t/mm3"),
+    ]),
+];
+
+/// The units a value of `dim` may be typed in, the GUI's display unit first. Empty
+/// for a dimension `datum configure` cannot tune (an anonymous derived one).
+pub fn value_units(dim: Dimension) -> &'static [ValueUnit] {
+    VALUE_UNITS
+        .iter()
+        .find(|(d, _)| *d == dim)
+        .map(|(_, units)| *units)
+        .unwrap_or(&[])
+}
+
+/// The unit the GUI side table shows and edits a `dim` value in (`mm`, `deg`, `N`,
+/// `MPa`, `mm²`, `kg`, `g/cm³`, …; a bare number for a `Count` / ratio).
+pub fn display_unit(dim: Dimension) -> ValueUnit {
+    value_units(dim).first().copied().unwrap_or(canon(""))
+}
+
+/// Parse one `--set` value (`20N`, `2.5kN`, `30MPa`, `12mm²`, `2kg`, `0.35`, `20 N`)
+/// for the argument `name` of dimension `dim` into a canonical [`Quantity`].
+///
+/// The number is the longest prefix that parses as an `f64`; the rest (trimmed) must
+/// be one of [`value_units`]`(dim)`. A `Count` / ratio value is a `Count` (the two are
+/// one group, as for a source literal). `Err` — the `E0477` message — for a missing
+/// or non-finite number (`inf`, `nan`), a unit of another dimension (`f=20mm` for a
+/// `Force`), an unknown unit, or a conversion that overflows.
+pub fn parse_value(name: &str, text: &str, dim: Dimension) -> Result<Quantity, String> {
+    let t = text.trim();
+    // The longest numeric prefix (char boundaries, longest first).
+    let mut ends: Vec<usize> = t.char_indices().map(|(i, _)| i).skip(1).collect();
+    ends.push(t.len());
+    let split = ends
+        .into_iter()
+        .rev()
+        .find_map(|end| t[..end].parse::<f64>().ok().map(|v| (v, end)));
+    let Some((value, end)) = split else {
+        return Err(format!("`{text}` is not a number"));
+    };
+    // A non-finite pin (`NaN`, `inf`, `-inf`) must not enter the pinned map: it would
+    // render into the wrapper as `NaNmm`/`infmm` (an identifier, not a number).
+    if !value.is_finite() {
+        return Err(format!("`{text}` is not a finite number"));
+    }
+    let unit = t[end..].trim();
+    let units = value_units(dim);
+    let Some(u) = units.iter().find(|u| u.spelling == unit) else {
+        let got = if unit.is_empty() {
+            "a bare number".to_string()
+        } else {
+            format!("`{unit}`")
+        };
+        return Err(format!(
+            "`{name}` is {} — use {} (got {got})",
+            with_article(&dim.type_name()),
+            describe_units(units)
+        ));
+    };
+    let canonical = u.to_canonical(value);
+    if !canonical.is_finite() {
+        return Err(format!("`{text}` is out of range"));
+    }
+    let dim = if dim.is_scalar_like() {
+        Dimension::Count
+    } else {
+        dim
+    };
+    Ok(Quantity::new(canonical, dim))
+}
+
+/// `a Force` / `an Angle` — the type name with its indefinite article.
+fn with_article(name: &str) -> String {
+    let vowel = name
+        .chars()
+        .next()
+        .is_some_and(|c| "AEIOU".contains(c.to_ascii_uppercase()));
+    format!("{} {name}", if vowel { "an" } else { "a" })
+}
+
+/// `mm` / `deg or rad` / `kg, g or t` / `a bare number` — the accepted units for a
+/// wrong-unit message (the bare-number legacy `Length` spelling is not advertised).
+fn describe_units(units: &[ValueUnit]) -> String {
+    let named: Vec<&str> = units
+        .iter()
+        .map(|u| u.spelling)
+        .filter(|s| !s.is_empty())
+        .collect();
+    match named.as_slice() {
+        [] => "a bare number".to_string(),
+        [one] => one.to_string(),
+        [init @ .., last] => format!("{} or {last}", init.join(", ")),
+    }
+}
+
+/// The source spelling of exactly 1 t (`Mass`): `9806.65N / standard_gravity()` is
+/// `g₀ / g₀` — the SAME f64 divided by itself, so exactly `1.0` in canonical units.
+fn one_tonne() -> String {
+    format!(
+        "({}N / standard_gravity())",
+        crate::ir::format_value(crate::units::STANDARD_GRAVITY)
+    )
+}
+
+/// The source spelling of exactly 1 s (`Time`): `sqrt(9806.65mm / standard_gravity())`
+/// is `sqrt(1.0 s²)` — exactly `1.0` (IEEE `sqrt` is correctly rounded).
+fn one_second() -> String {
+    format!(
+        "sqrt({}mm / standard_gravity())",
+        crate::ir::format_value(crate::units::STANDARD_GRAVITY)
+    )
+}
+
+/// The datum SOURCE spelling of a pinned value, for the generated wrapper: an
+/// expression of literals that type-checks as the value's dimension and evaluates
+/// back to EXACTLY `q` (bit-for-bit: every factor beside the number is exactly 1 in
+/// canonical units). Deterministic, one spelling per dimension:
+///
+/// | dimension | spelling |
+/// |---|---|
+/// | `Length` / `Force` / `Stress` | `62.5mm` / `20N` / `30MPa` |
+/// | `Angle` | `90deg` — the SHORTEST degree literal that converts back exactly, else `1.2345rad` |
+/// | `Count` / ratio | `6` / `0.35` |
+/// | `Area` / `Volume` | `12.5mm * 1mm` / `12.5mm * 1mm * 1mm` |
+/// | `Torque` / `Stiffness` | `2000N * 1mm` / `5N / 1mm` |
+/// | `Mass` | `0.002 * (9806.65N / standard_gravity())` (tonnes) |
+/// | `Time` | `1.5 * sqrt(9806.65mm / standard_gravity())` (seconds) |
+/// | `Density` | `0.00000000785 * (9806.65N / standard_gravity()) / (1mm * 1mm * 1mm)` |
+///
+/// (`Mass`, `Time` and `Density` have no literal suffix; `standard_gravity()` is the
+/// one builtin constant that reaches them.) Any other dimension falls back to
+/// [`crate::ir::format_quantity`] — `datum configure` never pins one.
+pub fn render_value(q: &Quantity) -> String {
+    let v = crate::ir::format_value(q.value);
+    match q.dim {
+        Dimension::Angle => render_angle(q.value),
+        Dimension::Area => format!("{v}mm * 1mm"),
+        Dimension::Volume => format!("{v}mm * 1mm * 1mm"),
+        Dimension::Torque => format!("{v}N * 1mm"),
+        Dimension::Stiffness => format!("{v}N / 1mm"),
+        Dimension::Mass => format!("{v} * {}", one_tonne()),
+        Dimension::Time => format!("{v} * {}", one_second()),
+        Dimension::Density => format!("{v} * {} / (1mm * 1mm * 1mm)", one_tonne()),
+        // `62.5mm`, `20N`, `30MPa`, `6`, `0.35` — a literal that IS the canonical value.
+        _ => crate::ir::format_quantity(q),
+    }
+}
+
+/// An `Angle` (radians) as the SHORTEST `…deg` literal whose `deg` conversion gives
+/// back exactly `rad` (`90deg`, `12.3deg` — never `12.299999999999999deg`), else the
+/// exact `…rad` literal (`rad` is the canonical unit).
+fn render_angle(rad: f64) -> String {
+    let degrees = rad * 180.0 / std::f64::consts::PI;
+    if let Some(deg) = crate::units::unit_suffix("deg").filter(|_| degrees.is_finite()) {
+        for places in 0..=17 {
+            let text = format!("{degrees:.places$}");
+            if text
+                .parse::<f64>()
+                .is_ok_and(|d| deg.to_canonical(d) == rad)
+            {
+                return format!("{text}deg");
+            }
+        }
+    }
+    format!("{}rad", crate::ir::format_value(rad))
+}
+
 /// Parse the pinned name→value map back OUT of one of our generated wrappers, iff
 /// `text` matches the deterministic [`render_wrapper`] shape for `model`: the
 /// [`GENERATED_HEADER`], no lex/parse errors, and a single `fn <part>_configured()`
 /// whose body is exactly one `<part>(name: value, ...)` call with named,
-/// numeric-literal arguments naming `model`'s rows.
+/// constant arguments (see [`render_value`]) naming `model`'s rows.
 ///
 /// Returns `None` for anything that does NOT match — a hand-written file, a wrapper
 /// for a different function, or a malformed body — so a user file at `-o` is never
@@ -491,12 +780,12 @@ pub fn parse_generated_wrapper(text: &str, model: &ArgModel) -> Option<BTreeMap<
     }
 
     // Every argument must be NAMED, name a model row, and be a dimension-matching
-    // numeric literal.
+    // constant (a literal, or one of the constant spellings `render_value` writes).
     let mut pinned = BTreeMap::new();
     for arg in args {
         let name = arg.name.as_ref()?.node.clone();
         let row = model.rows.iter().find(|r| r.name == name)?;
-        let q = literal_quantity(&arg.value, row.dim)?;
+        let q = const_value(&arg.value, row.dim)?;
         pinned.insert(name, q);
     }
     Some(pinned)
@@ -838,5 +1127,362 @@ fn part_configured() -> Solid {
              fn part_configured() -> Solid {{\n    return part(nope: 1.0mm);\n}}\n"
         );
         assert_eq!(parse_generated_wrapper(&unknown, &m), None);
+    }
+
+    /// A part taking one number of EVERY named dimension, with constant defaults.
+    const ALL_DIMS: &str = r#"
+        fn main() { process fdm; emit part(); }
+        fn part(
+            w: Length = 10.0mm,
+            a: Angle = 30deg,
+            n: Count = 3,
+            r: Dimensionless = 0.35,
+            ar: Area = 6mm * 1mm,
+            vol: Volume = 2mm * 3mm * 4mm,
+            m: Mass = 0.002 * (9806.65N / standard_gravity()),
+            t: Time = 1.5 * sqrt(9806.65mm / standard_gravity()),
+            f: Force = 20N,
+            s: Stress = 30MPa,
+            tq: Torque = 20N * 10mm,
+            k: Stiffness = 5N / 1mm,
+            rho: Density = 1.24 * (9806.65N / standard_gravity()) / (1000mm * 1000mm * 1000mm),
+        ) -> Solid {
+            return box(w, w, w);
+        }
+    "#;
+
+    #[test]
+    fn every_named_dimension_is_tunable_with_a_free_constant_default() {
+        let p = program_of(ALL_DIMS);
+        let m = discover_args(&p, "part").expect("every named dimension is configurable");
+        let dims: Vec<Dimension> = m.rows.iter().map(|r| r.dim).collect();
+        assert_eq!(
+            dims,
+            vec![
+                Dimension::Length,
+                Dimension::Angle,
+                Dimension::Count,
+                Dimension::Dimensionless,
+                Dimension::Area,
+                Dimension::Volume,
+                Dimension::Mass,
+                Dimension::Time,
+                Dimension::Force,
+                Dimension::Stress,
+                Dimension::Torque,
+                Dimension::Stiffness,
+                Dimension::Density,
+            ]
+        );
+        // A name-free constant default (`6mm * 1mm`, the only way to write an Area)
+        // is a FREE row — seeded/pinned like a literal, not a live derived formula.
+        for row in &m.rows {
+            assert!(!row.derived, "`{}` has a constant default: free", row.name);
+            assert_eq!(row.formula, None);
+            assert!(row.default.is_some(), "`{}` const-evaluates", row.name);
+        }
+        let row = |n: &str| m.rows.iter().find(|r| r.name == n).unwrap();
+        assert_eq!(row("f").default, Some(Quantity::newton(20.0)));
+        assert_eq!(row("s").default, Some(Quantity::mpa(30.0)));
+        assert_eq!(row("ar").default, Some(Quantity::new(6.0, Dimension::Area)));
+        // Exactly 0.002 t: `9806.65N / standard_gravity()` is g₀ / g₀ = 1.0.
+        assert_eq!(
+            row("m").default,
+            Some(Quantity::new(0.002, Dimension::Mass))
+        );
+        assert_eq!(row("t").default, Some(Quantity::new(1.5, Dimension::Time)));
+    }
+
+    #[test]
+    fn list_tuple_and_struct_params_stay_non_tunable() {
+        for (src, ty) in [
+            (
+                "fn part(xs: [Length]) -> Solid { return box(1mm, 1mm, 1mm); }",
+                "[..]",
+            ),
+            (
+                "fn part(p: (Length, Length)) -> Solid { return box(1mm, 1mm, 1mm); }",
+                "(..)",
+            ),
+            (
+                "struct Bore { d: Length }\n\
+                 fn part(b: Bore) -> Solid { return box(1mm, 1mm, 1mm); }",
+                "Bore",
+            ),
+            (
+                "fn part(b: Bool) -> Solid { return box(1mm, 1mm, 1mm); }",
+                "Bool",
+            ),
+        ] {
+            let e = discover_args(&program_of(src), "part").unwrap_err();
+            assert_eq!(e.code(), "E0475", "{src}");
+            assert!(
+                matches!(&e, ConfigureError::NonTunableParam { ty: t, .. } if t == ty),
+                "{src}: {e:?}"
+            );
+            assert!(
+                e.message().contains("Force"),
+                "the message lists the tunable dimensions"
+            );
+        }
+    }
+
+    /// A probe source whose single param `x: <ty>` defaults to `spelled`.
+    fn probe(ty: &str, spelled: &str) -> String {
+        format!(
+            "fn main() {{ process fdm; emit probe(); }}\n\
+             fn probe(x: {ty} = {spelled}) -> Solid {{ return box(1mm, 1mm, 1mm); }}\n"
+        )
+    }
+
+    #[test]
+    fn render_value_type_checks_and_evaluates_back_bit_exactly() {
+        // Every named dimension, through the REAL pipeline: the spelling type-checks as
+        // the parameter's type, the fueled evaluator yields exactly the value, and the
+        // pure const folder (the wrapper re-reader) agrees bit-for-bit.
+        let values = [0.0, 1.0, 62.5, -3.25, 0.1 + 0.2, 1e-9 * 7.85, 123456.789];
+        for name in Dimension::named_type_names() {
+            let dim = Dimension::from_type_name(name).unwrap();
+            for v in values {
+                let q = Quantity::new(v, dim);
+                let spelled = render_value(&q);
+                let src = probe(name, &spelled);
+                let r = crate::pipeline::compile(&src);
+                assert!(
+                    r.accepted(),
+                    "`{spelled}` ({name}) must type-check: {:?}",
+                    r.diagnostics
+                );
+                let p = program_of(&src);
+                let ev = crate::eval::evaluate_for_configure(&p, "probe", &BTreeMap::new());
+                let got = ev.resolved_args.get("x").copied().expect("x resolves");
+                assert_eq!(
+                    got.value.to_bits(),
+                    v.to_bits(),
+                    "`{spelled}` ({name}) must evaluate to exactly {v}, got {}",
+                    got.value
+                );
+                let expr = match &p[1] {
+                    Item::Fn(f) => f.params[0].default.clone().unwrap(),
+                    _ => unreachable!(),
+                };
+                let folded = const_value(&expr, dim).expect("the spelling const-folds");
+                assert_eq!(
+                    folded.value.to_bits(),
+                    v.to_bits(),
+                    "`{spelled}` folds exactly"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn render_value_spellings_are_readable_and_deterministic() {
+        assert_eq!(render_value(&Quantity::newton(20.0)), "20N");
+        assert_eq!(render_value(&Quantity::newton(2500.0)), "2500N");
+        assert_eq!(render_value(&Quantity::mpa(30.0)), "30MPa");
+        assert_eq!(render_value(&Quantity::ratio(0.35)), "0.35");
+        assert_eq!(render_value(&Quantity::count(0.35)), "0.35");
+        assert_eq!(
+            render_value(&Quantity::new(12.5, Dimension::Area)),
+            "12.5mm * 1mm"
+        );
+        assert_eq!(
+            render_value(&Quantity::new(2000.0, Dimension::Torque)),
+            "2000N * 1mm"
+        );
+        assert_eq!(
+            render_value(&Quantity::new(5.0, Dimension::Stiffness)),
+            "5N / 1mm"
+        );
+        assert_eq!(
+            render_value(&Quantity::new(0.002, Dimension::Mass)),
+            "0.002 * (9806.65N / standard_gravity())"
+        );
+        // Angles: the shortest degree literal that converts back EXACTLY.
+        assert_eq!(
+            render_value(&Quantity::rad(std::f64::consts::PI / 2.0)),
+            "90deg"
+        );
+        let typed = crate::units::quantity_from_literal(12.3, "deg").unwrap();
+        assert_eq!(render_value(&typed), "12.3deg");
+        // A radian value no short degree literal reaches stays exact in `rad`.
+        let r = 1.5707964838745294;
+        let spelled = render_value(&Quantity::rad(r));
+        let back = crate::units::split_unit(&spelled);
+        let q = crate::units::quantity_from_literal(back.0.parse().unwrap(), back.1).unwrap();
+        assert_eq!(q.value.to_bits(), r.to_bits(), "{spelled}");
+    }
+
+    #[test]
+    fn parse_value_reads_every_dimension_in_its_units() {
+        let ok = |text: &str, dim: Dimension| parse_value("x", text, dim).expect(text);
+        assert_eq!(ok("20N", Dimension::Force), Quantity::newton(20.0));
+        assert_eq!(ok("2.5kN", Dimension::Force), Quantity::newton(2500.0));
+        assert_eq!(ok("20 N", Dimension::Force), Quantity::newton(20.0));
+        assert_eq!(ok("30MPa", Dimension::Stress), Quantity::mpa(30.0));
+        assert_eq!(ok("2.1GPa", Dimension::Stress), Quantity::mpa(2100.0));
+        assert_eq!(ok("0.35", Dimension::Dimensionless), Quantity::count(0.35));
+        assert_eq!(ok("4", Dimension::Count), Quantity::count(4.0));
+        assert_eq!(
+            ok("12mm²", Dimension::Area),
+            Quantity::new(12.0, Dimension::Area)
+        );
+        assert_eq!(
+            ok("12mm^2", Dimension::Area),
+            Quantity::new(12.0, Dimension::Area)
+        );
+        assert_eq!(
+            ok("8mm3", Dimension::Volume),
+            Quantity::new(8.0, Dimension::Volume)
+        );
+        assert_eq!(
+            ok("2kg", Dimension::Mass),
+            Quantity::new(0.002, Dimension::Mass)
+        );
+        assert_eq!(
+            ok("250ms", Dimension::Time),
+            Quantity::new(0.25, Dimension::Time)
+        );
+        assert_eq!(
+            ok("1.5N·m", Dimension::Torque),
+            Quantity::new(1500.0, Dimension::Torque)
+        );
+        assert_eq!(
+            ok("5N/mm", Dimension::Stiffness),
+            Quantity::new(5.0, Dimension::Stiffness)
+        );
+        // A decimal unit shift is exact in decimal: 7.85 g/cm³ IS the double nearest
+        // 7.85e-9 t/mm³ (a float `7.85 / 1e9` is not), and renders back cleanly.
+        let rho = ok("7.85g/cm3", Dimension::Density);
+        assert_eq!(rho, Quantity::new(7.85e-9, Dimension::Density));
+        assert_eq!(
+            render_value(&rho),
+            "0.00000000785 * (9806.65N / standard_gravity()) / (1mm * 1mm * 1mm)"
+        );
+        assert_eq!(ok("7850kg/m³", Dimension::Density), rho);
+        assert_eq!(
+            ok("0.3kg", Dimension::Mass),
+            Quantity::new(0.0003, Dimension::Mass)
+        );
+        assert_eq!(
+            ok("1.5e3g", Dimension::Mass),
+            Quantity::new(0.0015, Dimension::Mass)
+        );
+        // The language literal suffixes convert bit-identically to the source literal.
+        for (text, num, suffix, dim) in [
+            ("12.3deg", 12.3, "deg", Dimension::Angle),
+            ("2.5kN", 2.5, "kN", Dimension::Force),
+            ("2.1GPa", 2.1, "GPa", Dimension::Stress),
+        ] {
+            assert_eq!(ok(text, dim), quantity_from_literal(num, suffix).unwrap());
+        }
+        // Legacy: a bare number is a Length in mm.
+        assert_eq!(ok("62.5", Dimension::Length), Quantity::mm(62.5));
+    }
+
+    #[test]
+    fn parse_value_rejects_a_wrong_unit_with_the_accepted_ones() {
+        let e = parse_value("f", "20mm", Dimension::Force).unwrap_err();
+        assert_eq!(e, "`f` is a Force — use N or kN (got `mm`)");
+        let e = parse_value("s", "30N", Dimension::Stress).unwrap_err();
+        assert_eq!(e, "`s` is a Stress — use MPa or GPa (got `N`)");
+        let e = parse_value("m", "2", Dimension::Mass).unwrap_err();
+        assert_eq!(e, "`m` is a Mass — use kg, g or t (got a bare number)");
+        let e = parse_value("a", "1.5", Dimension::Angle).unwrap_err();
+        assert_eq!(e, "`a` is an Angle — use deg or rad (got a bare number)");
+        let e = parse_value("r", "2mm", Dimension::Dimensionless).unwrap_err();
+        assert_eq!(e, "`r` is a Dimensionless — use a bare number (got `mm`)");
+        for bad in ["inf", "nan", "-inf", "infN"] {
+            let e = parse_value("f", bad, Dimension::Force).unwrap_err();
+            assert!(e.contains("not a finite number"), "{bad}: {e}");
+        }
+        assert!(parse_value("f", "N", Dimension::Force)
+            .unwrap_err()
+            .contains("not a number"));
+        assert!(parse_value("f", "1e308kN", Dimension::Force)
+            .unwrap_err()
+            .contains("out of range"));
+    }
+
+    #[test]
+    fn a_force_and_stress_wrapper_type_checks_and_round_trips() {
+        let src = r#"
+            fn main() { process fdm; emit clamp(); }
+            fn clamp(f: Force = 20N, s: Stress = 30MPa, k: Stiffness = 5N / 1mm,
+                     m: Mass = 0.001 * (9806.65N / standard_gravity())) -> Solid {
+                let defl: Length = f / k;
+                return box(defl, 10mm, 10mm);
+            }
+        "#;
+        let m = discover_args(&program_of(src), "clamp").unwrap();
+        let mut pinned = BTreeMap::new();
+        pinned.insert(
+            "f".to_string(),
+            parse_value("f", "2.5kN", Dimension::Force).unwrap(),
+        );
+        pinned.insert(
+            "s".to_string(),
+            parse_value("s", "45MPa", Dimension::Stress).unwrap(),
+        );
+        pinned.insert(
+            "k".to_string(),
+            parse_value("k", "120N/mm", Dimension::Stiffness).unwrap(),
+        );
+        pinned.insert(
+            "m".to_string(),
+            parse_value("m", "2kg", Dimension::Mass).unwrap(),
+        );
+        let text = render_wrapper(&m, &pinned);
+        assert!(text.contains("        f: 2500N,\n"), "{text}");
+        assert!(text.contains("        s: 45MPa,\n"), "{text}");
+        assert!(text.contains("        k: 120N / 1mm,\n"), "{text}");
+        assert!(
+            text.contains("        m: 0.002 * (9806.65N / standard_gravity()),\n"),
+            "{text}"
+        );
+        // The wrapper compiles as a sibling of the original (one module).
+        let r = crate::pipeline::compile(&format!("{src}\n{text}"));
+        assert!(r.accepted(), "the wrapper type-checks: {:?}", r.diagnostics);
+        // And re-reads to exactly the pins.
+        assert_eq!(parse_generated_wrapper(&text, &m), Some(pinned));
+    }
+
+    #[test]
+    fn parse_generated_wrapper_reads_a_negative_pin() {
+        // `-5mm` is a unary minus over a literal — a constant, re-read like a literal.
+        let p = program_of(HINGEY);
+        let m = discover_args(&p, "part").unwrap();
+        let mut pinned = BTreeMap::new();
+        pinned.insert("w".to_string(), Quantity::mm(-5.0));
+        let text = render_wrapper(&m, &pinned);
+        assert_eq!(parse_generated_wrapper(&text, &m), Some(pinned));
+        // A wrong-dimension constant is still rejected (never silently re-read).
+        let wrong = text.replace("-5mm", "-5N");
+        assert_eq!(parse_generated_wrapper(&wrong, &m), None);
+    }
+
+    #[test]
+    fn display_units_lead_each_table_row() {
+        assert_eq!(display_unit(Dimension::Length).spelling, "mm");
+        assert_eq!(display_unit(Dimension::Angle).spelling, "deg");
+        assert_eq!(display_unit(Dimension::Count).spelling, "");
+        assert_eq!(display_unit(Dimension::Force).spelling, "N");
+        assert_eq!(display_unit(Dimension::Mass).spelling, "kg");
+        assert_eq!(display_unit(Dimension::Density).spelling, "g/cm³");
+        // Every named dimension has a unit row; display ∘ canonical is the identity
+        // for a unit-scale display unit.
+        for name in Dimension::named_type_names() {
+            let dim = Dimension::from_type_name(name).unwrap();
+            assert!(!value_units(dim).is_empty(), "{name} has units");
+        }
+        let kg = display_unit(Dimension::Mass);
+        assert_eq!(kg.from_canonical(0.002), 2.0);
+        assert_eq!(kg.to_canonical(2.0), 0.002);
+        // A decimal display unit round-trips its shown digits exactly.
+        let gcc = display_unit(Dimension::Density);
+        for v in [7.85, 1.24, 2.7, 0.001, 19.3] {
+            assert_eq!(gcc.from_canonical(gcc.to_canonical(v)), v);
+        }
     }
 }

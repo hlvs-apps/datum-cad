@@ -18,11 +18,11 @@
 //! stmt      := let | return | process | emit | if | for | assign | expr ';'
 //! let       := 'let' ident (':' type)? '=' expr ';'
 //! return    := 'return' expr ';'
-//! process   := 'process' ident ';'
+//! process   := 'process' ident ('{' (ident ':' expr),* '}')? ';'
 //! emit      := 'emit' expr ';'
 //! if        := 'if' expr block ('else' block)?
 //! for       := 'for' ident 'in' (expr '..' expr | expr) block
-//! assign    := postfix '=' expr ';'        (e.g. part.process = cnc_mill;)
+//! assign    := postfix '=' expr ';'        (e.g. part.process = cnc_mill;, part.material = petg;)
 //! expr      := comparison
 //! comparison:= sum (('>='|'>'|'<='|'<'|'==') sum)*
 //! sum       := product (('+'|'-') product)*
@@ -60,6 +60,24 @@ pub struct ParseResult {
 /// `source_len` is the length of the original source in bytes; chumsky needs an
 /// "end of input" span and we point it just past the last byte.
 pub fn parse(tokens: Vec<Spanned<Token>>, source_len: usize) -> ParseResult {
+    // Refuse pathologically deep input BEFORE building an AST whose depth every later
+    // recursive pass (module rewriting, the type checker, even `Drop`) would have to
+    // descend — see [`MAX_PARSE_NESTING`].
+    let (bound, at) = nesting_bound(&tokens);
+    if bound > MAX_PARSE_NESTING {
+        return ParseResult {
+            program: Program::default(),
+            errors: vec![Diagnostic::error(
+                format!(
+                    "source nested too deeply: about {bound} levels of nesting here (the limit \
+                     is {MAX_PARSE_NESTING}) — split the expression or block into `let`s / \
+                     helper functions"
+                ),
+                at,
+            )
+            .with_code("E0005")],
+        };
+    }
     // chumsky 0.9 consumes an iterator of (Token, Span) where Span is its
     // `chumsky::Span`. We use std `Range<usize>` as the span type and convert
     // our `Span` to/from it.
@@ -78,6 +96,70 @@ pub fn parse(tokens: Vec<Spanned<Token>>, source_len: usize) -> ParseResult {
         program: program.unwrap_or_default(),
         errors,
     }
+}
+
+/// The deepest SYNTACTIC nesting [`parse`] accepts, as measured by [`nesting_bound`]
+/// (`E0005` beyond it). Four times the type checker's expression-depth limit
+/// ([`crate::eval::MAX_EXPR_DEPTH`]), so it never rejects a program that could otherwise
+/// compile; it exists so a hostile or runaway input (thousands of nested terms) is a
+/// clean diagnostic instead of a stack overflow in a recursive pass.
+pub const MAX_PARSE_NESTING: usize = 4 * crate::eval::MAX_EXPR_DEPTH;
+
+/// A conservative, token-level upper bound on the AST nesting depth of `tokens`, and the
+/// span of the first token of the deepest segment. Linear, iterative and independent of
+/// the AST's node kinds.
+///
+/// The tokens split into SEGMENTS: the run between two separators (`,` `;`) at one
+/// bracket level; an opening bracket (`(` `[` `{`) counts as a token of its segment and
+/// starts a child segment, its closer ends it. Every AST node on a root-to-leaf path
+/// owns at least one token (an operator, keyword, name, literal or opening bracket) in
+/// the segment of the path at that level, and sibling elements / statements separated
+/// by `,` / `;` are never on one path — so the depth is at most the sum of the token
+/// counts of a segment and all its enclosing segments.
+pub fn nesting_bound(tokens: &[Spanned<Token>]) -> (usize, Span) {
+    // (parent segment, token count, first token's span)
+    let mut segs: Vec<(Option<usize>, usize, Option<Span>)> = vec![(None, 0, None)];
+    let mut stack: Vec<usize> = vec![0];
+    for t in tokens {
+        let top = *stack.last().unwrap_or(&0);
+        match t.node {
+            Token::LParen | Token::LBracket | Token::LBrace => {
+                let seg = &mut segs[top];
+                seg.1 += 1;
+                seg.2.get_or_insert(t.span);
+                segs.push((Some(top), 0, None));
+                stack.push(segs.len() - 1);
+            }
+            Token::RParen | Token::RBracket | Token::RBrace => {
+                // An unbalanced closer is the parser's to report; never pop the root.
+                if stack.len() > 1 {
+                    stack.pop();
+                }
+            }
+            Token::Comma | Token::Semi => {
+                let parent = segs[top].0;
+                segs.push((parent, 0, None));
+                if let Some(slot) = stack.last_mut() {
+                    *slot = segs.len() - 1;
+                }
+            }
+            _ => {
+                let seg = &mut segs[top];
+                seg.1 += 1;
+                seg.2.get_or_insert(t.span);
+            }
+        }
+    }
+    // Parents precede their children, so one forward pass sums each path.
+    let mut depth = vec![0usize; segs.len()];
+    let mut best = (0usize, Span::new(0, 0));
+    for (i, (parent, count, first)) in segs.iter().enumerate() {
+        depth[i] = count + parent.map(|p| depth[p]).unwrap_or(0);
+        if depth[i] > best.0 {
+            best = (depth[i], first.unwrap_or(Span::new(0, 0)));
+        }
+    }
+    best
 }
 
 /// Convenience: lex + parse in one call, returning the AST and ALL diagnostics
@@ -423,14 +505,33 @@ fn stmt_parser() -> impl Parser<Token, Stmt, Error = PErr> + Clone {
                 span: span.into(),
             });
 
-        // process <ident>;  — sets the default build process (in `main`).
-        let process_stmt = just(Token::Process)
-            .ignore_then(ident())
-            .then_ignore(just(Token::Semi))
-            .map_with_span(|process, span: std::ops::Range<usize>| Stmt::Process {
-                process,
+        // process <ident> ( '{' field: expr, ... '}' )? ;  — sets the default build
+        // process (in `main`) and, with a block, the design's process SETTINGS (W2).
+        let setting = ident()
+            .then_ignore(just(Token::Colon))
+            .then(expr_parser())
+            .map_with_span(|(name, value), span: std::ops::Range<usize>| FieldInit {
+                name,
+                value,
                 span: span.into(),
             });
+        let process_stmt = just(Token::Process)
+            .ignore_then(ident())
+            .then(
+                setting
+                    .separated_by(just(Token::Comma))
+                    .allow_trailing()
+                    .delimited_by(just(Token::LBrace), just(Token::RBrace))
+                    .or_not(),
+            )
+            .then_ignore(just(Token::Semi))
+            .map_with_span(
+                |(process, settings), span: std::ops::Range<usize>| Stmt::Process {
+                    process,
+                    settings: settings.unwrap_or_default(),
+                    span: span.into(),
+                },
+            );
 
         // emit <expr>;  — declares a build deliverable (in `main`).
         let emit_stmt = just(Token::Emit)
@@ -527,6 +628,16 @@ fn stmt_parser() -> impl Parser<Token, Stmt, Error = PErr> + Clone {
 /// `recursive` so the element of a list type is itself a full type.
 fn type_parser() -> impl Parser<Token, TypeExpr, Error = PErr> + Clone {
     recursive(|ty| {
+        // `lib::Seat` — a `pub struct` of an imported module (tried before the bare
+        // name, which would stop at `lib`).
+        let path = ident()
+            .then_ignore(just(Token::ColonColon))
+            .then(ident())
+            .map_with_span(|(module, name), span: std::ops::Range<usize>| TypeExpr::Path {
+                module,
+                name,
+                span: span.into(),
+            });
         let named = ident().map(|s| TypeExpr::Named {
             name: s.node,
             span: s.span,
@@ -549,7 +660,7 @@ fn type_parser() -> impl Parser<Token, TypeExpr, Error = PErr> + Clone {
                 elems,
                 span: span.into(),
             });
-        choice((named, list, tuple))
+        choice((path, named, list, tuple))
     })
 }
 
@@ -649,15 +760,28 @@ fn expr_parser_cfg(struct_lit_ok: bool) -> impl Parser<Token, Expr, Error = PErr
             });
         // `struct_lit` is only added to the atom `choice` when `struct_lit_ok` (see
         // below); it is always *built* so its sub-parsers (struct fields) compile.
-        let struct_lit = ident()
-            .then(
-                struct_field
-                    .separated_by(just(Token::Comma))
-                    .allow_trailing()
-                    .delimited_by(just(Token::LBrace), just(Token::RBrace)),
-            )
+        let struct_body = struct_field
+            .separated_by(just(Token::Comma))
+            .allow_trailing()
+            .delimited_by(just(Token::LBrace), just(Token::RBrace));
+        let struct_lit = ident().then(struct_body.clone()).map_with_span(
+            |(name, fields), span: std::ops::Range<usize>| Expr::StructLit {
+                module: None,
+                name,
+                fields,
+                span: span.into(),
+            },
+        );
+        // A QUALIFIED struct literal `lib::Seat { d: 1mm }` (a `pub struct` of an
+        // imported module) — tried before the plain `module::name` path, which would
+        // stop before the `{`.
+        let qualified_struct_lit = ident()
+            .then_ignore(just(Token::ColonColon))
+            .then(ident())
+            .then(struct_body)
             .map_with_span(
-                |(name, fields), span: std::ops::Range<usize>| Expr::StructLit {
+                |((module, name), fields), span: std::ops::Range<usize>| Expr::StructLit {
+                    module: Some(module),
                     name,
                     fields,
                     span: span.into(),
@@ -705,15 +829,63 @@ fn expr_parser_cfg(struct_lit_ok: bool) -> impl Parser<Token, Expr, Error = PErr
                 }
             });
 
-        // list literal: [a, b, c]  (possibly empty `[]`).
+        // list literal: [a, b, c]  (possibly empty `[]`), or a list COMPREHENSION
+        // `[elem for v in lo..hi]` / `[elem for v in xs]`. One parser for both: the
+        // first element is parsed ONCE, then either a `for` tail or the remaining
+        // `, elem`s — never a backtracking re-parse (nested lists stay linear).
+        enum ListTail {
+            Comp(Spanned<String>, Box<ForIter>),
+            Elems(Vec<Expr>),
+        }
+        let comp_tail = just(Token::For)
+            .ignore_then(ident())
+            .then_ignore(just(Token::In))
+            .then(
+                inner
+                    .clone()
+                    .then(just(Token::DotDot).ignore_then(inner.clone()).or_not()),
+            )
+            .map(|(var, (lo, hi))| {
+                let iter = match hi {
+                    Some(end) => ForIter::Range { start: lo, end },
+                    None => ForIter::List(lo),
+                };
+                ListTail::Comp(var, Box::new(iter))
+            });
+        let rest_elems = just(Token::Comma)
+            .ignore_then(
+                inner
+                    .clone()
+                    .separated_by(just(Token::Comma))
+                    .allow_trailing(),
+            )
+            .or_not()
+            .map(|rest| ListTail::Elems(rest.unwrap_or_default()));
         let list_lit = inner
             .clone()
-            .separated_by(just(Token::Comma))
-            .allow_trailing()
+            .then(comp_tail.or(rest_elems))
+            .or_not()
             .delimited_by(just(Token::LBracket), just(Token::RBracket))
-            .map_with_span(|elems, span: std::ops::Range<usize>| Expr::List {
-                elems,
-                span: span.into(),
+            .map_with_span(|body, span: std::ops::Range<usize>| match body {
+                None => Expr::List {
+                    elems: Vec::new(),
+                    span: span.into(),
+                },
+                Some((first, ListTail::Elems(rest))) => {
+                    let mut elems = Vec::with_capacity(rest.len() + 1);
+                    elems.push(first);
+                    elems.extend(rest);
+                    Expr::List {
+                        elems,
+                        span: span.into(),
+                    }
+                }
+                Some((elem, ListTail::Comp(var, iter))) => Expr::ListComp {
+                    elem: Box::new(elem),
+                    var,
+                    iter,
+                    span: span.into(),
+                },
             });
 
         // Ordering matters (all four start with an ident): a path (`a::b`) must
@@ -725,9 +897,7 @@ fn expr_parser_cfg(struct_lit_ok: bool) -> impl Parser<Token, Expr, Error = PErr
         // bare struct-literal alternative is replaced by a parser that never
         // succeeds, so a trailing `{` can only open the loop/branch body. Struct
         // literals stay reachable through `inner` inside any delimiter.
-        let struct_lit_atom: BoxedParser<'static, Token, Expr, PErr> = if struct_lit_ok {
-            struct_lit.boxed()
-        } else {
+        let inert = || {
             // `empty()` consumes nothing and then `.try_map` always fails, so this
             // alternative is inert; `choice` falls through to `ident_expr`.
             empty()
@@ -736,11 +906,20 @@ fn expr_parser_cfg(struct_lit_ok: bool) -> impl Parser<Token, Expr, Error = PErr
                 })
                 .boxed()
         };
+        let (struct_lit_atom, qualified_struct_lit_atom): (
+            BoxedParser<'static, Token, Expr, PErr>,
+            BoxedParser<'static, Token, Expr, PErr>,
+        ) = if struct_lit_ok {
+            (struct_lit.boxed(), qualified_struct_lit.boxed())
+        } else {
+            (inert(), inert())
+        };
         let atom = choice((
             number,
             int,
             list_lit,
             paren_or_tuple,
+            qualified_struct_lit_atom,
             path,
             struct_lit_atom,
             ident_expr,
@@ -1185,6 +1364,41 @@ mod tests {
     }
 
     #[test]
+    fn parses_a_process_settings_block_and_a_settings_literal() {
+        // W2: `process fdm { … };` carries settings; `part.process = fdm { … };`
+        // reuses the struct-literal grammar for the per-part value.
+        let prog = parse_ok(
+            "fn main() { process fdm { infill: 0.2, perimeters: 3, running_clearance: 0.3mm, }; \
+             let p = box(1mm, 1mm, 1mm); p.process = fdm { infill: 1.0 }; p.material = petg; }",
+        );
+        let Item::Fn(f) = &prog[0] else {
+            panic!("expected fn")
+        };
+        match &f.body.stmts[0] {
+            Stmt::Process {
+                process, settings, ..
+            } => {
+                assert_eq!(process.node, "fdm");
+                let names: Vec<&str> = settings.iter().map(|s| s.name.node.as_str()).collect();
+                assert_eq!(names, ["infill", "perimeters", "running_clearance"]);
+            }
+            other => panic!("expected Process, got {other:?}"),
+        }
+        match &f.body.stmts[2] {
+            Stmt::Assign { value, .. } => {
+                assert!(matches!(value, Expr::StructLit { name, .. } if name.node == "fdm"))
+            }
+            other => panic!("expected Assign, got {other:?}"),
+        }
+        // The bare form keeps an empty settings list.
+        let prog = parse_ok("fn main() { process fdm; }");
+        let Item::Fn(f) = &prog[0] else {
+            panic!("expected fn")
+        };
+        assert!(matches!(&f.body.stmts[0], Stmt::Process { settings, .. } if settings.is_empty()));
+    }
+
+    #[test]
     fn process_is_usable_as_a_field_name() {
         // `process` is a statement keyword AND the per-part field name. Reading it
         // (`part.process`) and assigning it (`part.process = cnc_mill;`) must both
@@ -1473,6 +1687,59 @@ mod tests {
             "expected an out-of-range message, got: {:?}",
             res.errors[0].message
         );
+    }
+
+    #[test]
+    fn parses_list_comprehensions() {
+        // `[e for v in lo..hi]` and `[e for v in xs]` parse to Expr::ListComp; a plain
+        // literal (incl. one element, a trailing comma) is still Expr::List.
+        let prog = parse_ok(
+            "fn f() { let a = [i * 2 for i in 0..n]; let b = [x + 1 for x in xs]; \
+             let c = [a]; let d = [a, b,]; let e = [[j for j in 0..2] for i in 0..3]; }",
+        );
+        let stmts = match &prog[0] {
+            Item::Fn(f) => &f.body.stmts,
+            other => panic!("expected Fn, got {:?}", other),
+        };
+        let value = |i: usize| match &stmts[i] {
+            Stmt::Let { value, .. } => value.clone(),
+            other => panic!("expected Let, got {:?}", other),
+        };
+        match value(0) {
+            Expr::ListComp { var, iter, .. } => {
+                assert_eq!(var.node, "i");
+                assert!(matches!(*iter, ForIter::Range { .. }));
+            }
+            other => panic!("expected ListComp, got {:?}", other),
+        }
+        match value(1) {
+            Expr::ListComp { iter, .. } => assert!(matches!(*iter, ForIter::List(_))),
+            other => panic!("expected ListComp, got {:?}", other),
+        }
+        assert!(matches!(value(2), Expr::List { ref elems, .. } if elems.len() == 1));
+        assert!(matches!(value(3), Expr::List { ref elems, .. } if elems.len() == 2));
+        match value(4) {
+            Expr::ListComp { elem, .. } => assert!(matches!(*elem, Expr::ListComp { .. })),
+            other => panic!("expected nested ListComp, got {:?}", other),
+        }
+        // A comprehension takes exactly one element expression.
+        assert!(!parse_source("fn f() { let a = [x, y for i in 0..2]; }")
+            .errors
+            .is_empty());
+    }
+
+    #[test]
+    fn nested_list_literals_parse_in_linear_time() {
+        // The comprehension shares the first element's parse with the literal form, so
+        // a 40-deep `[[[…]]]` is not 2^40 re-parses.
+        let src = format!(
+            "fn f() {{ let a = {}1{}; }}",
+            "[".repeat(40),
+            "]".repeat(40)
+        );
+        let t = std::time::Instant::now();
+        let _ = parse_ok(&src);
+        assert!(t.elapsed().as_secs_f64() < 5.0, "took {:?}", t.elapsed());
     }
 
     #[test]
@@ -1967,6 +2234,58 @@ mod tests {
             Item::Fn(f) => {
                 assert!(matches!(f.params[0].ty, TypeExpr::Tuple { .. }));
             }
+            other => panic!("expected Fn, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parses_qualified_struct_types_and_literals() {
+        // W7 B5: `lib::Seat` in every type position and as a struct literal.
+        let prog = parse_ok(
+            "struct H { s: lib::Seat }\n\
+             fn f(s: lib::Seat, ss: [lib::Seat]) -> lib::Seat { return lib::Seat { d: 1mm, n: 2 }; }",
+        );
+        match &prog[0] {
+            Item::Struct(st) => assert!(matches!(
+                &st.fields[0].ty,
+                TypeExpr::Path { module, name, .. } if module.node == "lib" && name.node == "Seat"
+            )),
+            other => panic!("expected Struct, got {:?}", other),
+        }
+        match &prog[1] {
+            Item::Fn(f) => {
+                assert!(matches!(f.params[0].ty, TypeExpr::Path { .. }));
+                assert!(matches!(
+                    &f.params[1].ty,
+                    TypeExpr::List { elem, .. } if matches!(**elem, TypeExpr::Path { .. })
+                ));
+                assert!(matches!(f.ret, Some(TypeExpr::Path { .. })));
+                match &f.body.stmts[0] {
+                    Stmt::Return { value, .. } => assert!(matches!(
+                        value,
+                        Expr::StructLit { module: Some(m), name, fields, .. }
+                            if m.node == "lib" && name.node == "Seat" && fields.len() == 2
+                    )),
+                    other => panic!("expected Return, got {:?}", other),
+                }
+            }
+            other => panic!("expected Fn, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn a_qualified_path_before_a_body_brace_is_not_a_struct_literal() {
+        // In a `for` iterable / `if` condition a trailing `{` opens the BODY — also after
+        // a qualified path (`lib::xs`), exactly like after a bare name.
+        let prog = parse_ok("fn main() { for x in lib::xs { emit x; } }");
+        match &prog[0] {
+            Item::Fn(f) => match &f.body.stmts[0] {
+                Stmt::For { iter, body, .. } => {
+                    assert!(matches!(iter, ForIter::List(Expr::Path { .. })));
+                    assert_eq!(body.stmts.len(), 1);
+                }
+                other => panic!("expected For, got {:?}", other),
+            },
             other => panic!("expected Fn, got {:?}", other),
         }
     }

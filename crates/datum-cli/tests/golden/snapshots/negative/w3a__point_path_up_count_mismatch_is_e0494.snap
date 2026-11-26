@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w3a__point_path_up_count_mismatch_is_e0494.datum
+exit: 1
+stdout: 0 bytes
+stderr: 3520 bytes, sha256 8f490c61cd755ca5668b8e31eb3bfbec969398cca830fb24b6c03e281a2e507a
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0494] Error: invalid point_path: a per-point `up` needs one direction per point (1 directions for 2 points) — give exactly one `up` direction per point, in the same order
+   ╭─[ crates/datum-cli/tests/golden/negative/w3a__point_path_up_count_mismatch_is_e0494.datum:4:39 ]
+   │
+ 4 │     emit sweep(circle_profile(1.0mm), point_path([(0.0mm, 0.0mm, 0.0mm), (5.0mm, 0.0mm, 0.0mm)], [(0, 0, 1)]));
+   │                                       ───────────────────────────────────┬───────────────────────────────────  
+   │                                                                          ╰───────────────────────────────────── invalid point_path: a per-point `up` needs one direction per point (1 directions for 2 points) — give exactly one `up` direction per point, in the same order
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w3a__point_path_up_count_mismatch_is_e0494.datum` rejected with 1 error
+----- end -----

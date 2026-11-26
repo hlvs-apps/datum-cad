@@ -1,0 +1,58 @@
+// core/interfaces.datum — the interface SIGNATURES every module uses on both sides of a
+// connector (a signature struct must be the SAME struct on both sides, and struct literals
+// cannot be written across modules — so every module builds them with these constructors).
+// Locators follow LANGUAGE.md §9.1: origin on the contact plane; on the RECEIVING part +Z points
+// out of its material toward the mate, on the MATING part +Z points into its own body.
+
+/// Track segment k ⟷ k+1 end faces (glue; plus printed square dowels, CONTRACT.md §5.3).
+pub struct SegJoint { k: Count }
+pub fn seg_joint(k: Count) -> SegJoint { return SegJoint { k: k }; }
+
+/// A square dowel in its hole (glue into the downstream segment).
+pub struct DowelSeat { a: Length }
+pub fn dowel_seat() -> DowelSeat { return DowelSeat { a: 5mm }; }
+
+/// A support post's peg face on a segment (glue).
+pub struct PostSeat { w: Length }
+pub fn post_seat() -> PostSeat { return PostSeat { w: 20mm }; }
+
+/// A turnaround cap / the idler carriage on the end segment (glue; the idler's is slid by the
+/// tensioner).
+pub struct CapSeat { end: Count }
+pub fn cap_seat(end: Count) -> CapSeat { return CapSeat { end: end }; }
+
+/// A sprocket's axis in its cap / carriage bearing (glue today; a rotating wheel once `ride`
+/// couples wheels to the chain phase — CONTRACT.md §6.5 TODO).
+pub struct Bearing { d: Length }
+pub fn bearing() -> Bearing { return Bearing { d: 10mm }; }
+
+/// The crank arm's D-bore on the drive shaft / the knob axle in the arm (glue + cross pin).
+pub struct CrankHub { d: Length }
+pub fn crank_hub() -> CrankHub { return CrankHub { d: 10mm }; }
+pub struct KnobAxle { d: Length }
+pub fn knob_axle() -> KnobAxle { return KnobAxle { d: 7.2mm }; }
+
+/// The drive column under the drive cap / the collection bin on its stand (glue).
+pub struct ColumnSeat { w: Length }
+pub fn column_seat() -> ColumnSeat { return ColumnSeat { w: 16mm }; }
+pub struct BinSeat { w: Length }
+pub fn bin_seat() -> BinSeat { return BinSeat { w: 20mm }; }
+
+/// A marker solid whose construction frame is the TRACK FRAME at s, offset to (l, n):
+/// X = −N, Y = L, Z = T (Z along the direction of travel). Use it as the locator of a
+/// segment end (seg_out of k and seg_in of k+1 are built from the SAME s, so they coincide).
+pub fn station_marker(j: Joint, s: Length, l: Length, n: Length) -> Solid {
+    let (x, y, z, ps, th) = piece(j, s);
+    let (px, py, pz) = track_point(j, s, l, n);
+    return move(rotate(rotate(box(1mm, 1mm, 1mm), 0, 1, 0, 90deg - th), 0, 0, 1, ps), px, py, pz);
+}
+
+/// A marker whose construction frame is the machine frame translated to p (+Z up).
+pub fn point_marker(p: (Length, Length, Length)) -> Solid {
+    let (x, y, z) = p;
+    return move(box(1mm, 1mm, 1mm), x, y, z);
+}
+
+/// The sprocket axes on the floor plane (n = 0) of the end stations: (drive, idler at t = 0).
+pub fn drive_axis(j: Joint) -> (Length, Length, Length) { return track_point(j, s_total(j), sprocket_r(j), 0mm); }
+pub fn idler_axis(j: Joint) -> (Length, Length, Length) { return track_point(j, 0mm, sprocket_r(j), 0mm); }

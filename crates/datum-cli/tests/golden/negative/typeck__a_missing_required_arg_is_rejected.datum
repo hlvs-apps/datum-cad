@@ -1,0 +1,9 @@
+
+            fn gear(module: Length, teeth: Count) -> Solid {
+                let axis: Axis = datum_z();
+                return cylinder(module * teeth, 6.0mm, axis);
+            }
+            fn f() -> Solid {
+                return gear(module: 2.0mm);
+            }
+        

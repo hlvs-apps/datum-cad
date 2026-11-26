@@ -1,0 +1,8 @@
+
+            fn build() -> Part {
+                let axis: Axis = datum_z();
+                let x = cylinder(2.0mm, 1.0mm, axis);
+                return assembly(..x);
+            }
+            fn main() { process fdm; emit build(); }
+        

@@ -1,0 +1,16 @@
+// Sized for PLA at 30 N, the socket printed in weaker ABS: the locked hooks break first
+// (E0743, proven by strength).
+fn main() {
+    process fdm;
+    let j = ball_joint(14mm, 20deg, 90deg, snap_locked, pla, 30N, 50N);
+    let sock = move(j.socket, 0mm, 0mm, 4mm + j.receiver_bottom);
+    let cup = fuse(move(box(30mm, 30mm, 4mm), -15mm, -15mm, 0mm), sock);
+    cup.material = abs;
+    let ball = move(j.ball, 0mm, 0mm, 4mm + j.receiver_bottom);
+    let hanger = fuse(move(box(30mm, 30mm, 3mm), -15mm, -15mm, 4mm + j.receiver_bottom + j.mover_top), ball);
+    hanger.material = pla;
+    let lock = move(j.lock, 0mm, 0mm, 4mm + j.receiver_bottom);
+    lock.material = pla;
+    joint(sock, ball, lock);
+    emit assembly(cup, hanger, lock);
+}

@@ -88,6 +88,20 @@
   workflow to build and publish it. Users cannot download a prebuilt binary.  
   _Noticed on: hlvs-apps/cad-dsl-compiler. Detected by /ship._
 
+- **[P3] The shaded-render tests need an X server (`xvfb-run`)**  
+  **Priority:** P3  
+  The OCCT shaded renderer behind `datum draw --color` is GLX-only, so the display-dependent
+  tests (the `--color` cases in `crates/datum-cli/tests/cli_build.rs`) fail on a headless machine
+  unless the suite runs under a virtual display:
+  `xvfb-run -a -s "-screen 0 1280x1024x24" cargo test --workspace` (documented in AGENTS.md /
+  README.md). Parallel runs that share an X namespace (containers on `--network host`) collide on
+  Xvfb's default `:99` — pass `-n <random display>`. A plain `cargo test --workspace` with no
+  display is therefore not a usable gate on CI or a fresh box.  
+  _Fix: build OCCT with EGL (an offscreen pbuffer surface, no X at all — see the `--color` entry
+  under Drawings), or make the display-dependent tests detect a missing display and report
+  themselves skipped (never silently pass) so the rest of the suite gates without Xvfb._  
+  _Source: conveyor-branch native/docker gate runs (2026-11)._
+
 ## Hardening
 
 - **[P3] Span arithmetic uses unchecked usize addition (`shift_span`)**  
@@ -589,3 +603,201 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   _Fix: add nut–nut / nut–fastener rows in `assembly_collision::check_panel_nuts`; flag a nut with
   NO overlap with its own part (or no body inside its bore) as INDETERMINATE._
   _Source: FIX-3 post-implementation review._
+
+## Retained joints / FEM / kinematics (deferred, 2026-11-24, eng-review on design-hand-cranked-conveyor-belt)
+
+### In-process Rust FEM engine
+
+**What:** Replace the gmsh + CalculiX subprocess engine with an in-process Rust FEM (own Tet10 linear-elastic solver, e.g. on the `faer` sparse Cholesky).
+
+**Why:** No external tools to install; FEM would work wherever datum runs.
+
+**Context:** The first FEM (wave W4) runs gmsh and CalculiX as separate processes behind `GeometryBackend::structural` and the `datum-fem` crate's data-only `mesh(step, opts)` / `solve(mesh, bcs, zones)` API. A Rust solver replaces `solve()` first; the analytic benchmark tests (cantilever deflection/stress, tension bar) are the acceptance bar. Pros: single binary, no temp files, full control of the print-zone logic. Cons: about 2,000 lines of numerics to verify, while the subprocess engine already works. User: "in the far future maybe our own rust based setup".
+
+**Effort:** L
+**Priority:** P4
+**Depends on:** W4 (`datum-fem` crate and its benchmark tests)
+
+### Discharge FEM obligations in every build once it is fast
+
+**What:** Make `datum build` / `datum verify` discharge FEM obligations by default, not only `datum simulate` and `--fem`.
+
+**Why:** A plain green build would then mean the stress checks passed too, with no flag to remember.
+
+**Context:** For speed, FEM is simulate-only for now: a plain build/verify of a design with FEM obligations exits 3 "FEM obligations not run". Flip the default once the content-addressed FEM cache exists and the timings measured in REPORT.md / the simulate table show uncached cases are comfortably fast (aim ≤ 60 s uncached, ≤ 1 s cached). Cons: slower builds when the cache misses. User: "when its fast enough later we can have it everywhere".
+
+**Effort:** S
+**Priority:** P3
+**Depends on:** W4 FEM + the FEM result cache
+
+### Mechanism animation and stress plots
+
+**What:** Render the ride/kinematic simulation as an animation (frame sequence, GIF or MP4) and FEM results as colour stress plots, beyond the VTU export.
+
+**Why:** Seeing the chain run and the stress hot spots builds trust before printing, without opening ParaView.
+
+**Context:** W6 produces per-phase link poses and W4 writes VTU. Reuse the shaded offscreen renderer behind `datum draw --color` to render one frame per phase. These are per-machine GPU renders and not byte-deterministic, so keep them out of golden tests. The user ranked the visual side as the least important part of simulation.
+
+**Effort:** M
+**Priority:** P3
+**Depends on:** W4 (VTU results), W6 (ride poses)
+
+### Slicer-exact print structure for FEM
+
+**What:** Model the real printed structure in FEM: infill pattern geometry, perimeter paths and layer bonding, from datum's own slicing or from slicer output.
+
+**Why:** The approximate two-zone model (a solid shell over a core with infill-scaled stiffness, plus a layer-normal Z-strength check) can misjudge thin or bending-loaded parts.
+
+**Context:** W4 ships the two-zone approximation driven by `process fdm { infill, perimeters, ... }`. Before investing, compare it against printed test coupons. Cons: very large effort; datum would have to own or drive slicing and use toolpath-anisotropic materials. User: "not outright practiable right now".
+
+**Effort:** XL
+**Priority:** P4
+**Depends on:** W4 FEM; measured test-coupon results
+
+### A positively latched lock collar (twist-lock / print-in-place)
+
+**What:** Give `snap_locked` / `peg_joint` a collar that cannot leave its lock without a deliberate unlatching motion: a twist-lock (a bayonet quarter-turn into a pocket behind the stop ledges), or a collar printed in place on the socket and freed by breakaway tabs.
+
+**Why:** Today's collar is held in its lock by an elastic detent (≥ 1.5 N proven against a brushing part) plus the friction-walk proof under load. That is enough for the conveyor, but it is not a positive latch: a deliberate ≈ 2 N push still unlocks it.
+
+**Context:** W5c review (2026-11-25). A loose collar parked from ABOVE must cross every latch both ways, so this architecture cannot have a rigid up-and-down latch. A twist-lock needs the stop ledges to become a helical pocket, and a proof that the twist cannot back out under the fingers' radial push and friction. Print-in-place needs the joint's export to emit the receiver and its parked collar as one print, plus breakaway tabs and a proof that the tabs break below `max_insert`. Accepted as a documented limitation for B11.
+
+**Effort:** M
+**Priority:** P3
+**Depends on:** W5c (`joint_lock.rs`)
+
+### A parking detent for the lock collar
+
+**What:** Hold a PARKED collar on its flange (a light detent), so it cannot slide up and brace the fingers while the ball snaps in.
+
+**Why:** The parked collar is proven clear of the spreading fingers (0.02 mm worst case), but only gravity keeps it parked. It can slide ≈ 18 mm up to the bumps, so the assembly procedure must keep the link upright.
+
+**Context:** W5c review. A bump that low on a pawl is (L / s)³ ≈ 30× stiffer than the lock bump, so a printable interference is far below the ±0.2 mm tolerance; a press ring on the flange fails the same way against the stiff collar. Candidates: a flexible tab on the flange, or a collar with its own small flexure. Accepted as a documented limitation (procedure: keep the link upright while the collar is parked).
+
+**Effort:** S–M
+**Priority:** P3
+**Depends on:** W5c (`joint_lock.rs`)
+
+### More than one `ride` per design (`E0761`)
+
+**What:** Allow several `ride(...)` chains in one design (two conveyors on one frame, a chain
+next to a timing belt).
+
+**Why:** A second `ride` is `E0761` today, so a machine with two chains must be split into
+separate designs, and nothing checks the two chains against each other.
+
+**Context:** The motion check moves one chain at a time; a second ride would see the first
+chain's links as fixed structure (and vice versa). Needs per-ride closure (each its own
+tensioner), a combined circulation (the chains' phases are independent unless geared together:
+clearance between them over the product of both phases, or over a common period when they are
+coupled), and an assembly order between the chains (each assembled open, one closed before the
+other is threaded).
+
+**Effort:** M–L
+**Priority:** P3
+**Depends on:** W6 (`ride_motion.rs`, `ride_assembly.rs`)
+
+### Rides of open (non-closed) chains
+
+**What:** A `ride` over an OPEN path: a chain with two free ends (a cable carrier / drag chain,
+a chain hoist, a run of links pushed along a rail), not only a `closed_point_path`.
+
+**Why:** An open path is `E0750` today (`` a ride's chain is a closed loop ``), so these
+mechanisms cannot be placed or motion-checked by a ride.
+
+**Context:** The ride solve chord-walks the joints from the phase and closes the loop by solving
+the tensioner travel; an open chain has no closure but needs its ends stated (an anchored end, a
+driven end, a hanging end) and a STROKE (a phase range) instead of a circulation period. The
+open-chain walk already exists for threading (W6b `thread_from`: the open chain pulled along the
+path) and can be reused for placement and the motion check.
+
+**Effort:** M
+**Priority:** P3
+**Depends on:** W6 / W6b (`route.rs`, `ride_motion.rs`)
+
+### Hinge play in a ride's joint operating set
+
+**What:** Make a `hinge_joint`'s own proofs (free motion, retention) cover the off-axis bend the
+ride motion check already lets a hinge chain use — its pin's play,
+`atan((bore − pin − 2·tol) / length)` — and clearance-check neighbouring hinge links against each
+other over that play.
+
+**Why:** Today the hinge proofs cover the turn about the pin axis only, and neighbouring links are
+left to the joint proofs, so a hinge chain whose axes are not perpendicular to the track's plane
+(a twisted or climbing path) is not fully proven. Documented limitation (LANGUAGE.md §9.4
+*Limits*): keep hinge chains planar.
+
+**Context:** The peg is the model: its fit play (`W0725`) IS its operating set for every proof
+(free motion, collar and body clearances). Do the same for the hinge — sweep the pin-play tilt
+envelope in the free-motion and retention proofs, and add the link-pair clearance over it.
+
+**Effort:** M
+**Priority:** P3
+**Depends on:** W5 (`hinge_joint` proofs), W6 (ride motion check)
+
+### A tighter `peg_joint` fit play (sector-shaped key fins)
+
+**What:** Shape the peg's three key fins as SECTORS that follow their wedge-shaped key slots
+(a constant angular clearance) instead of flat radial plates as thick as the slot's narrowest
+width.
+
+**Why:** In a slot that widens with the radius, a flat fin's clearance grows outward, so at
+worst-case tolerances the peg rocks by ≈ 5° of tilt and twist (`W0725`) — a paddle on a chain
+link visibly wobbles. A sector fin keeps the close fit at every radius and should roughly halve
+the play.
+
+**Context:** `joint_lock.rs` sizes the fin (`LockDims::fin`, `LockDims::play`: the loosest slot
+at its innermost bearing radius). The play is the peg's operating set for every proof, so a
+smaller play also eases the collar and body clearances; recheck the fin's reach to the collar's
+bore (`fin_reach`) and the slot's printability. Accepted as a documented limitation for the
+conveyor (peg ≈ 5° play).
+
+**Effort:** S–M
+**Priority:** P3
+**Depends on:** W5c (`joint_lock.rs`)
+
+### The threading check's runtime on large machines
+
+**What:** Make `datum assembly`'s threading check (`thread_from`) fast on a large chain: re-check
+the threading only where it can differ from the circulation (near the path the tensioner moves)
+and REQUIRE the full-circulation motion verdict in the pre-write gate.
+
+**Why:** The threading pulls the open chain round the whole loop (tens of thousands of closure
+samples). On the ≈ 70-link conveyor `datum assembly` took 55+ min, still ≈ 20 min after the
+115d6a5 speedups (chunked samples, entries first, parallel piece distances, cropped bodies).
+
+**Context:** The idea is on branch `conv/lane-a`, WIP commit `0b2ff1e` (NOT merged):
+`Ride::tensioner_arcs` (`route.rs`, threshold `SHARED_PATH_EPS` = 1e-7 mm) finds the arcs the
+tensioner moves; `check_threading` certifies a STATIC target only over `shared_runs()` (the
+representative link within one pitch of a moved arc) — elsewhere the threaded links sit exactly
+where the circulation puts them. That skip is sound ONLY if the circulation's certified
+link-vs-static clearance is ≥ `SHARED_CLEARANCE_MARGIN` (2e-4 mm), so the gate must enforce it:
+`pre_write_gate` and `assembly -o` load the motion verdict from the gate cache (format 2,
+`motion_key` / `MotionVerdict`) or compute and store it, refuse to write unless it PASSes (FAIL →
+exit 1, undecided → exit 3), and `build -o --motion` prints the gate's report once. Not merged
+because that gate requirement was never wired. The real-machine `simulate --motion` is slow too:
+idler-vs-wheel pairs 600+ mm apart cost ≈ 16 000 kernel calls each, because the cheap box bound
+fails for TURNING wheel bodies — fix that first.
+
+**Effort:** M
+**Priority:** P2
+**Depends on:** W6b (`ride_motion.rs`, `gate_cache.rs`, `motion.rs`)
+
+### The socket link's FEM test is `#[ignore]`d for its run time (≈ 8.5 min)
+
+**What:** Un-ignore `a_locked_socket_links_joint_tension_fem_is_measured` (`cli_simulate`): the
+Ø18 locked socket link under `joint_tension(…, 40N, 2mm)`.
+
+**Why:** It CONVERGES now (`datum-fem`'s curvature refinement: 12 elements per turn on small
+curved faces, floor h / 4, scaled with the gate's 0.6 h step): settled, max von Mises 28.49 MPa,
+safety factor 1.461 layer-shear, 80 738 + 241 154 tets — it was `W0802` (+10.7 % on the 1.4 mm
+foot fillet, 48 405 + 129 702 tets, 217 s). But it takes ≈ 506 s (debug build; the refined
+CalculiX solve alone ≈ 350 s, single-threaded SPOOLES), far over a default test's budget.
+
+**Context:** Options: a smaller part for the same check (one socket on a short plate); a
+multi-threaded solver (must stay deterministic: CalculiX's SPOOLES / PaStiX thread counts change
+the summation order); a release-profile FEM test lane.
+
+**Effort:** S (smaller fixture) / M (solver)
+**Priority:** P3
+**Depends on:** W5c (`joint_lock.rs`), W7a (`joint_tension`)

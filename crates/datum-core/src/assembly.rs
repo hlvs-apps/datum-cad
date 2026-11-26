@@ -246,6 +246,15 @@ impl Transform {
         Some((n, angle))
     }
 
+    /// Whether the rotation is the identity within `eps` per entry.
+    pub fn rot_is_identity_within(&self, eps: f64) -> bool {
+        self.rot.iter().enumerate().all(|(r, row)| {
+            row.iter()
+                .enumerate()
+                .all(|(c, &v)| (v - if r == c { 1.0 } else { 0.0 }).abs() <= eps)
+        })
+    }
+
     /// The translation magnitude (mm) from the origin — a handy scalar for tests
     /// and reports (e.g. "placed 48mm from ground").
     pub fn distance_from_origin(&self) -> f64 {
@@ -356,7 +365,21 @@ impl AssemblyGraph {
 ///
 /// Deterministic and kernel-free.
 pub fn build_graph(design: &Design) -> AssemblyGraph {
-    let members = top_level_members(design);
+    graph_over(design, top_level_members(design))
+}
+
+/// The connector graph of ONE deliverable: exactly [`build_graph`], but over the leaf
+/// members under `root` (an `emit`'s shape, see [`leaf_members`]) instead of the
+/// design's inferred assembly root. A design with several emitted assemblies gets one
+/// graph per deliverable; connectors of the OTHER deliverables land in `dangling`. Used
+/// by the per-part export so its members, names and panel nuts are the same ones the
+/// assembled STEP uses.
+pub fn build_graph_for(design: &Design, root: ShapeId) -> AssemblyGraph {
+    graph_over(design, leaf_members(design, root))
+}
+
+/// The graph over a given member list (see [`build_graph`]).
+fn graph_over(design: &Design, members: Vec<ShapeId>) -> AssemblyGraph {
     let parts: Vec<SubPart> = members
         .iter()
         .enumerate()
@@ -400,9 +423,18 @@ pub fn build_graph(design: &Design) -> AssemblyGraph {
 /// non-union root (e.g. a lone `bushing`) is itself the only member; a design with
 /// no shapes has no members.
 fn top_level_members(design: &Design) -> Vec<ShapeId> {
-    let Some(root) = crate::history::assembly_root(design) else {
-        return Vec::new();
-    };
+    match crate::history::assembly_root(design) {
+        Some(root) => leaf_members(design, root),
+        None => Vec::new(),
+    }
+}
+
+/// The LEAF members under `root`, in deterministic order: a `union` (what
+/// `assembly(...)` builds) contributes its inputs, recursing into nested unions; any
+/// other shape is a leaf (a non-union `root` is its own only member). A shape reached
+/// twice counts once. The one flattening rule shared by [`build_graph`],
+/// [`build_graph_for`] and the per-part export.
+pub fn leaf_members(design: &Design, root: ShapeId) -> Vec<ShapeId> {
     let mut members = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     flatten_union_members(design, root, &mut members, &mut seen);
@@ -442,7 +474,7 @@ fn flatten_union_members(
 /// each member's inputs. If a shape is reachable from several members (it should
 /// not be in the surface's tree-shaped graphs), the FIRST member in order wins
 /// (deterministic).
-fn member_owner_map(design: &Design, members: &[ShapeId]) -> Vec<Option<usize>> {
+pub(crate) fn member_owner_map(design: &Design, members: &[ShapeId]) -> Vec<Option<usize>> {
     let mut owner = vec![None; design.shapes.len()];
     for (mi, &member) in members.iter().enumerate() {
         // Iterative DFS over the construction history; a shared node keeps its
@@ -516,13 +548,44 @@ impl SolveResult {
 /// are read from the IR (gear module/teeth; the made parts' own dimensions), so
 /// geometry placement and the static derivations agree by construction.
 pub fn solve(design: &Design, graph: &AssemblyGraph) -> SolveResult {
+    solve_walk(design, graph).0
+}
+
+/// [`solve`] plus each member's PARENT EDGE in the walk (index into `graph.edges`: the
+/// edge that placed it; `None` for the ground and unplaced members).
+///
+/// RIDES (W6b, [`crate::ride`]): a ride's chain is solved as a whole before the walk (the
+/// loop closed by the tensioner at the build phase), and a ride LINK is placed only by its
+/// own ride connector — from the track member (or, if a link is reached first, the track
+/// from it). Any other connector into a not-yet-placed link waits; it is revisited from
+/// the link's side once the ride has placed it (then it is redundant, e.g. the joints
+/// between consecutive links, which the ride resolves). After the walk the tensioner's
+/// IDLER — with every member placed through it — is moved by the solved `t · direction`
+/// (in the track's frame).
+pub(crate) fn solve_walk(
+    design: &Design,
+    graph: &AssemblyGraph,
+) -> (SolveResult, Vec<Option<usize>>) {
     let n = graph.parts.len();
     let mut placements: Vec<Option<Transform>> = vec![None; n];
+    let mut parent: Vec<Option<usize>> = vec![None; n];
     if n == 0 {
-        return SolveResult::default();
+        return (SolveResult::default(), parent);
     }
     // Ground is the identity frame.
     placements[0] = Some(Transform::IDENTITY);
+
+    // Rides: every chain solved at its build phase, and which member is whose link.
+    let rides = if design.rides.is_empty() {
+        Vec::new()
+    } else {
+        crate::ride::solve_rides(design, graph)
+    };
+    let ride_link = if design.rides.is_empty() {
+        vec![None; n]
+    } else {
+        crate::ride::ride_links(design, graph)
+    };
 
     // Adjacency: for each member, the incident edges (with the other endpoint).
     // Built deterministically from the edge list (connector source order).
@@ -555,23 +618,104 @@ pub fn solve(design: &Design, graph: &AssemblyGraph) -> SolveResult {
                 redundant.push(graph.edges[ei].connector);
                 continue;
             }
-            edge_used[ei] = true;
             let edge = &graph.edges[ei];
-            // The closed-form relative transform placing `other` w.r.t. `cur`.
-            let rel = relative_transform(design, graph, edge, cur, other);
+            let ride_edge = design
+                .connectors
+                .get(edge.connector)
+                .and_then(|c| c.kind.ride());
+            // A ride link is placed by its own ride only (the chain is solved whole);
+            // anything else into it waits until the ride has placed it.
+            if let Some(r) = ride_link.get(other).copied().flatten() {
+                if ride_edge.map(|(rr, _)| rr) != Some(r) {
+                    continue;
+                }
+            }
+            let rel = match ride_edge {
+                Some((r, k)) => {
+                    // Track → link `k` (or link → track when a link was reached first).
+                    let Some(Some((_, placed))) = rides.get(r) else {
+                        continue; // unsolved ride: its links stay unplaced (loose)
+                    };
+                    let Some(link_rel) = placed.links.get(k).copied() else {
+                        continue;
+                    };
+                    if other == edge.b {
+                        link_rel.also_finite()
+                    } else {
+                        link_rel.inverse().also_finite()
+                    }
+                }
+                // The closed-form relative transform placing `other` w.r.t. `cur`.
+                None => relative_transform(design, graph, edge, cur, other),
+            };
+            edge_used[ei] = true;
             placements[other] = Some(cur_tf.compose(&rel));
+            parent[other] = Some(ei);
             queue.push_back(other);
+        }
+    }
+
+    // The tensioners' idlers: slide each (with everything placed through it) by `t · d`.
+    for (setup, placed) in rides.iter().flatten() {
+        let Some(idler) = setup.idler_member else {
+            continue;
+        };
+        let (Some(track_tf), Some(_)) = (placements[setup.track_member], placements[idler]) else {
+            continue;
+        };
+        // The members placed through the idler (its walk subtree). An idler that carries
+        // the track is rejected by the ride diagnostics (E0751); leave it unmoved.
+        let subtree = walk_subtree(graph, &parent, idler);
+        if subtree.contains(&setup.track_member) {
+            continue;
+        }
+        let d = track_tf.apply_dir(placed.idler_offset);
+        let shift = Transform::translation(d[0], d[1], d[2]);
+        for m in subtree {
+            if let Some(tf) = placements[m] {
+                placements[m] = Some(shift.compose(&tf));
+            }
         }
     }
 
     let disconnected: Vec<usize> = (0..n).filter(|&i| placements[i].is_none()).collect();
     redundant.sort_unstable();
     redundant.dedup();
-    SolveResult {
-        placements,
-        disconnected,
-        redundant_connectors: redundant,
+    (
+        SolveResult {
+            placements,
+            disconnected,
+            redundant_connectors: redundant,
+        },
+        parent,
+    )
+}
+
+/// `root` and every member whose walk-parent chain passes through it, ascending.
+pub(crate) fn walk_subtree(
+    graph: &AssemblyGraph,
+    parent: &[Option<usize>],
+    root: usize,
+) -> Vec<usize> {
+    let n = graph.parts.len();
+    let mut out = Vec::new();
+    for m in 0..n {
+        let mut cur = m;
+        for _ in 0..=n {
+            if cur == root {
+                out.push(m);
+                break;
+            }
+            let Some(ei) = parent.get(cur).copied().flatten() else {
+                break;
+            };
+            let Some(e) = graph.edges.get(ei) else {
+                break;
+            };
+            cur = if e.a == cur { e.b } else { e.a };
+        }
     }
+    out
 }
 
 /// The closed-form transform that places member `to` RELATIVE to member `from`,
@@ -613,7 +757,7 @@ pub fn solve(design: &Design, graph: &AssemblyGraph) -> SolveResult {
 /// dimension falls back to a coincident (identity) placement rather than an error,
 /// so the solver always produces a finite, deterministic frame; the collision /
 /// DOF checks then catch a genuinely bad assembly.
-fn relative_transform(
+pub(crate) fn relative_transform(
     design: &Design,
     graph: &AssemblyGraph,
     edge: &AssemblyEdge,
@@ -678,9 +822,15 @@ fn relative_transform(
         // The frame-only connectors are ALWAYS located (eval rejects an un-located
         // operand with E0358), so they are placed by `located_relative` above; this
         // arm is unreachable in a well-formed design and stays a finite identity.
-        ConnectorKind::Glued | ConnectorKind::Nested | ConnectorKind::PanelMount => {
-            Transform::IDENTITY
-        }
+        ConnectorKind::Glued
+        | ConnectorKind::Nested
+        | ConnectorKind::PanelMount
+        | ConnectorKind::Ball { .. }
+        | ConnectorKind::Hinge { .. }
+        | ConnectorKind::Peg { .. }
+        | ConnectorKind::Lock { .. }
+        // A ride link is placed from its ride's solved chain in `solve_walk`, never here.
+        | ConnectorKind::Ride { .. } => Transform::IDENTITY,
     }
     .also_finite()
 }
@@ -1149,6 +1299,27 @@ pub fn located_withdrawal_axis(
     Some(if is_b { z } else { [-z[0], -z[1], -z[2]] })
 }
 
+/// The WORLD frame of a frame `local` given in the modelling coordinates of `shape`,
+/// carried through the member that owns `shape` and that member's solved placement —
+/// `None` when the shape belongs to no member or the path / placement is underivable.
+pub(crate) fn shape_world_frame(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    shape: ShapeId,
+    local: &Transform,
+) -> Option<Transform> {
+    // The owner map of THIS graph's members (a per-deliverable graph,
+    // [`build_graph_for`], has its own member indices; for [`build_graph`] it is the
+    // design root's map).
+    let members: Vec<ShapeId> = graph.parts.iter().map(|p| p.shape).collect();
+    let owner = member_owner_map(design, &members);
+    let m = owner.get(shape.0).copied().flatten()?;
+    let member_shape = graph.parts.get(m)?.shape;
+    let path = path_transform(design, member_shape, shape).ok()?;
+    Some(solved.placement(m)?.compose(&path).compose(local))
+}
+
 /// The member index that owns interface `iface` in this graph (or `None`).
 pub fn interface_owner(design: &Design, iface: usize) -> Option<usize> {
     let owner = member_owner_map(design, &top_level_members(design));
@@ -1179,7 +1350,9 @@ pub fn frame_diagnostics(
         let Some(conn) = design.connectors.get(e.connector) else {
             continue;
         };
-        if !connector_is_located(design, conn) {
+        // A ride's frames are the members' own (its placement is the solved chain's);
+        // a ride that cannot be resolved is the ride diagnostics' E0751.
+        if !connector_is_located(design, conn) || conn.kind.ride().is_some() {
             continue;
         }
         for (iface, member) in [(conn.a, e.a), (conn.b, e.b)] {
@@ -1213,6 +1386,11 @@ pub fn frame_diagnostics(
         let mut legacy: Option<&Connector> = None;
         for e in graph.edges.iter().filter(|e| e.a == member || e.b == member) {
             if let Some(c) = design.connectors.get(e.connector) {
+                // A ride places its links from the solved chain (neither frames nor the
+                // legacy stack), so it mixes with either kind.
+                if c.kind.ride().is_some() {
+                    continue;
+                }
                 if connector_is_located(design, c) {
                     located = true;
                 } else if legacy.is_none() {
@@ -1237,11 +1415,21 @@ pub fn frame_diagnostics(
     if !diags.is_empty() {
         return diags;
     }
+    // The joints a ride resolves (consecutive links, both placed by the ride) are
+    // articulated by design: checked by the ride (E0756 / `simulate --motion`), not here.
+    let ride_joints = if design.rides.is_empty() {
+        Vec::new()
+    } else {
+        crate::ride::ride_resolved_joints(design, graph)
+    };
     for &ci in &solved.redundant_connectors {
         let Some(conn) = design.connectors.get(ci) else {
             continue;
         };
-        if !connector_is_located(design, conn) {
+        if !connector_is_located(design, conn)
+            || conn.kind.ride().is_some()
+            || ride_joints.contains(&ci)
+        {
             continue;
         }
         let Some(edge) = graph.edges.iter().find(|e| e.connector == ci) else {
@@ -1296,6 +1484,9 @@ pub fn frame_diagnostics(
             );
         }
     }
+    // Rides (W6b): a chain that cannot be resolved, a loop that does not close inside the
+    // tensioner travel at the build phase, a joint outside its range there.
+    diags.extend(crate::ride::ride_diagnostics(design, graph));
     diags
 }
 
@@ -1727,6 +1918,16 @@ fn located_dof(
                 hard.push(row_r(w, axis));
             }
         }
+        // A retained joint's INTENDED rotations are declared, not loose: they count
+        // like removed rows for the "fully accounted for" rank. (Their legitimacy is
+        // the joint proofs' business — `crate::joint` — which run before any write.)
+        if conn.kind.joint().is_some() {
+            for (axis, dof) in [(0, Dof::Rx), (1, Dof::Ry), (2, Dof::Rz)] {
+                if conn.intended_free.contains(dof) && !removed.contains(dof) {
+                    hard.push(row_r(w, axis));
+                }
+            }
+        }
         if conn.kind == ConnectorKind::Nested {
             let z = w.z_axis();
             // The part body lies on the frame's +Z side; the RECEIVER (first operand)
@@ -2011,10 +2212,26 @@ pub fn instructions(design: &Design, graph: &AssemblyGraph) -> AssemblyInstructi
     placed[0] = true;
     let mut queue = std::collections::VecDeque::new();
     queue.push_back(0usize);
+    // A ride link is placed by its own ride (as in `solve_walk`).
+    let ride_link = if design.rides.is_empty() {
+        vec![None; n]
+    } else {
+        crate::ride::ride_links(design, graph)
+    };
     while let Some(cur) = queue.pop_front() {
         for &(other, ei) in &adj[cur] {
             if placed[other] {
                 continue;
+            }
+            if let Some(r) = ride_link.get(other).copied().flatten() {
+                let own = design
+                    .connectors
+                    .get(graph.edges[ei].connector)
+                    .and_then(|c| c.kind.ride())
+                    .is_some_and(|(rr, _)| rr == r);
+                if !own {
+                    continue;
+                }
             }
             placed[other] = true;
             steps.push(mate_step(design, graph, ei, other, cur));
@@ -2098,6 +2315,30 @@ fn mate_step(
                     "Insert {who} through {onto_name} at `{iface}` and tighten its panel nut \
                      from behind (panel mount)."
                 ),
+            };
+        }
+        ConnectorKind::Ball { joint }
+        | ConnectorKind::Hinge { joint }
+        | ConnectorKind::Peg { joint } => {
+            if let Some(spec) = design.joints.get(joint) {
+                return crate::joint::assembly_step_text(spec, &who, &onto_name);
+            }
+        }
+        ConnectorKind::Lock { joint } => {
+            if let Some(spec) = design.joints.get(joint) {
+                return crate::joint::lock_step_text(spec, &who, &onto_name);
+            }
+        }
+        ConnectorKind::Ride { ride, link } => {
+            // A link is set on the track at its solved place; one placed FROM a link (a
+            // ground link) is the track itself.
+            return if edge.b == member {
+                format!(
+                    "Set {who} on {onto_name} as link {link} of ride #{ride} (its joint centres \
+                     on the track path, one pitch apart)."
+                )
+            } else {
+                format!("Lay {who} under link {link} of ride #{ride}, {onto_name} (the track).")
             };
         }
         _ => {}

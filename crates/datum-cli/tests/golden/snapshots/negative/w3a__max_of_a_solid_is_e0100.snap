@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w3a__max_of_a_solid_is_e0100.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1744 bytes, sha256 3604e542b08ed970d5722969fee4363d7539a58df21a8324516a2db04c78e22e
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: argument 1 of `max` expects a number (both arguments share one dimension), found `Solid`
+   ╭─[ crates/datum-cli/tests/golden/negative/w3a__max_of_a_solid_is_e0100.datum:4:18 ]
+   │
+ 4 │     emit box(max(box(1mm, 1mm, 1mm), 2.0mm), 1mm, 1mm);
+   │                  ─────────┬────────  
+   │                           ╰────────── argument 1 of `max` expects a number (both arguments share one dimension), found `Solid`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w3a__max_of_a_solid_is_e0100.datum` rejected with 1 error
+----- end -----

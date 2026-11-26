@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__require_needs_a_boolean.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1153 bytes, sha256 9b1f109c154cc48a79c633f6e343cf77721eb64890846806edd35c7026135a1c
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: `require` expects a boolean predicate, found `Length`
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__require_needs_a_boolean.datum:3:25 ]
+   │
+ 3 │                 require(2.0mm);
+   │                         ──┬──  
+   │                           ╰──── `require` expects a boolean predicate, found `Length`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__require_needs_a_boolean.datum` rejected with 1 error
+----- end -----

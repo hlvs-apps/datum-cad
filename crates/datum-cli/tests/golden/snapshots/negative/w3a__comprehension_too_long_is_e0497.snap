@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w3a__comprehension_too_long_is_e0497.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1848 bytes, sha256 a30957c4e2462e44e222105475bb471d0be9e0fc0b7fb6b4ef48ccf415ecc8ee
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0497] Error: a list comprehension may produce at most 100000 elements, but this one would produce 1000000; sample more coarsely or split the list
+   ╭─[ crates/datum-cli/tests/golden/negative/w3a__comprehension_too_long_is_e0497.datum:4:14 ]
+   │
+ 4 │     let xs = [i * 1.0mm for i in 0..1000000];
+   │              ───────────────┬───────────────  
+   │                             ╰───────────────── a list comprehension may produce at most 100000 elements, but this one would produce 1000000; sample more coarsely or split the list
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w3a__comprehension_too_long_is_e0497.datum` rejected with 1 error
+----- end -----

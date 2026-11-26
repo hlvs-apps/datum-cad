@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w7__e0121_unknown_struct_field.datum
+exit: 1
+stdout: 0 bytes
+stderr: 945 bytes, sha256 18e85a33d56322d36176aa05766c280c748dbcff36d50fe5193a6d626be5fda4
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0121] Error: struct `Seat` has no field `width` (its fields: d, depth)
+   ╭─[ crates/datum-cli/tests/golden/negative/w7__e0121_unknown_struct_field.datum:5:14 ]
+   │
+ 5 │     return s.width;
+   │              ──┬──  
+   │                ╰──── struct `Seat` has no field `width` (its fields: d, depth)
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w7__e0121_unknown_struct_field.datum` rejected with 1 error
+----- end -----

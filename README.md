@@ -208,14 +208,31 @@ artifacts/            built STL + STEP outputs committed for reference
 
 ## Building and testing
 
-Requires OpenCASCADE 7.9+ installed (for the `datum-occt` crate).
-`datum-core` builds with zero OCCT — the geometry kernel stays behind a trait.
+`datum` builds natively against an installed **OpenCASCADE ≥ 7.9** (the
+`datum-occt` crate). The full test suite also needs **gmsh** and **CalculiX
+`ccx`** — the FEM tests **fail, not skip,** without them, so a green run proves
+FEM ran — and an X display for the shaded-render tests (`xvfb-run` on a headless
+box). `datum-core` builds with zero OCCT — the geometry kernel stays behind a trait.
+
+- **Ubuntu 26.04** (OCCT 7.9.2 from apt — found automatically under `/usr`):
+  `sudo apt install 'libocct-*-dev' gmsh calculix-ccx xvfb`
+- **macOS**: `brew install opencascade` (found via `brew --prefix opencascade`).
+- **Any other install**: `DATUM_OCCT_PREFIX=<prefix>` (the directory holding
+  `include/opencascade`); `DATUM_OCCT_LIBDIR=<dir>` when the libraries are not in
+  `<prefix>/lib`, `<prefix>/lib/<multiarch>` or `<prefix>/lib64`. A lib dir outside
+  the dynamic loader's search path also needs `LD_LIBRARY_PATH=<dir>` to run
+  `datum`. The full lookup order is in `crates/datum-occt/build.rs`.
 
 ```sh
 cargo build --workspace
-cargo test --workspace    # 727 tests
-cargo clippy --all-targets -D warnings
+# headless box: the shaded-render tests need an X display, so wrap in xvfb-run
+xvfb-run -a -s "-screen 0 1280x1024x24" cargo test --workspace
+cargo clippy --all-targets -- -D warnings
 ```
+
+[`docker/datum-tight-fem.Dockerfile`](docker/datum-tight-fem.Dockerfile) is an
+optional containerised gate for CI only — see
+[AGENTS.md → Build / test / lint](AGENTS.md#build--test--lint).
 
 ---
 

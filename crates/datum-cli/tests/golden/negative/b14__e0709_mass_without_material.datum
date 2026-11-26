@@ -1,0 +1,7 @@
+// B14: a mass is never computed from an assumed material (E0709, naming the part).
+fn main() {
+    process fdm;
+    let link = box(30mm, 12mm, 8mm);
+    obligation(2 * weight(link) <= 26N, fdm);
+    emit link;
+}

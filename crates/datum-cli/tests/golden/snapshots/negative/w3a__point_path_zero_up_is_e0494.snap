@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w3a__point_path_zero_up_is_e0494.datum
+exit: 1
+stdout: 0 bytes
+stderr: 3415 bytes, sha256 13c14f24d32c651bb693266d95e3e868409a24ba0a8aae792d45fa4a9b66c07c
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0494] Error: invalid point_path: a point path's `up` must be a finite, non-zero direction (direction 0) — `up` must be a non-zero direction like `(0, 0, 1)`
+   ╭─[ crates/datum-cli/tests/golden/negative/w3a__point_path_zero_up_is_e0494.datum:4:39 ]
+   │
+ 4 │     emit sweep(circle_profile(1.0mm), point_path([(0.0mm, 0.0mm, 0.0mm), (5.0mm, 0.0mm, 0.0mm)], (0, 0, 0)));
+   │                                       ──────────────────────────────────┬──────────────────────────────────  
+   │                                                                         ╰──────────────────────────────────── invalid point_path: a point path's `up` must be a finite, non-zero direction (direction 0) — `up` must be a non-zero direction like `(0, 0, 1)`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w3a__point_path_zero_up_is_e0494.datum` rejected with 1 error
+----- end -----

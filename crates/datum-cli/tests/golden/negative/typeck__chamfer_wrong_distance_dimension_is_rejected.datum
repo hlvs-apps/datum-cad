@@ -1,0 +1,7 @@
+
+            fn bevelled() -> Solid {
+                let block = box(50.0mm, 30.0mm, 20.0mm);
+                return chamfer(block, 20deg);
+            }
+            fn main() { process fdm; emit bevelled(); }
+        

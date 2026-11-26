@@ -1,0 +1,11 @@
+fn main() {
+    process fdm;
+    let j = ball_joint(14mm, 10deg, 80deg, snap, pla, 0.5N, 80N);
+    let zc = 6mm + j.receiver_bottom;
+    let rear = move(j.socket, 0mm, 0mm, zc);
+    let front = move(j.socket, 26mm, 0mm, zc);
+    let link = fuse(fuse(move(box(40mm, 12mm, 6mm), -7mm, -6mm, 0mm), rear), front);
+    link.material = pla;
+    let pull = joint_tension(link, link, front, 40N);
+    emit link;
+}

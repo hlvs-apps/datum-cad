@@ -1,0 +1,4 @@
+pub fn plate(t: Length) -> Solid {
+    // typo below
+    return box(10.0mm, 10.0mm, thick);
+}

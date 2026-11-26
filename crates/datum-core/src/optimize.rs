@@ -1631,6 +1631,28 @@ mod tests {
     }
 
     #[test]
+    fn material_selection_min_density_between_pla_and_petg_picks_petg() {
+        // W2 review: the stub density proxy is process-blind; since W2 a minimum of
+        // 1.25 g/cm³ admits PETG (1.27), the lightest and cheapest that qualifies —
+        // before W2 only the metals did. Pinned so the change stays deliberate.
+        let src = material_fixture();
+        for objective in [MaterialObjective::MinMass, MaterialObjective::MinCost] {
+            let mut b = ScriptBackend::with_volume(1000.0);
+            let outcome = select_material(
+                CompileInput::Source(src),
+                MaterialConstraint::MinDensityGCm3(1.25),
+                objective,
+                &mut b,
+            );
+            assert_eq!(
+                outcome.choice().unwrap().material.name,
+                "PETG",
+                "{objective:?}"
+            );
+        }
+    }
+
+    #[test]
     fn material_selection_volume_unavailable_is_not_a_fabricated_choice() {
         // With the stub backend (no volume measurement), a mass-budget constraint
         // cannot be evaluated: report VOLUME UNAVAILABLE, never a fabricated

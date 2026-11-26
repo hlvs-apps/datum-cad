@@ -1,0 +1,9 @@
+
+            fn build() -> Solid {
+                let axis: Axis = datum_z();
+                let c1 = cylinder(2.0mm, 1.0mm, axis);
+                let c2 = cylinder(4.0mm, 1.0mm, axis);
+                return (c1, c2);
+            }
+            fn main() { process fdm; emit build(); }
+        

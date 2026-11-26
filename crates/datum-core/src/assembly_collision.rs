@@ -18,6 +18,25 @@
 //! A `panel_mount(hole, part, nut)`'s NUT is measured too: against every member
 //! except the part it is threaded onto (see [`NutCollision`] for the decision).
 //!
+//! **Bounding-box prefilter (perf P1).** A boolean per pair is O(n²) kernel booleans
+//! (~11 000 for a ~150-member chain). Before the exact check, every member's
+//! CONSERVATIVE axis-aligned box ([`GeometryBackend::measure_bbox`], which encloses the
+//! solid including its shape tolerances) is measured ONCE, and a pair whose boxes are
+//! separated by more than [`PREFILTER_MARGIN_MM`] along some axis is decided without a
+//! boolean: two solids inside disjoint boxes share no volume, so the common volume is
+//! provably `0` and the verdict is a PASS. The filter only ever SKIPS a pair that
+//! provably cannot collide — a box that cannot be measured (stub backend, kernel error,
+//! non-finite or inverted corners), touching or near-touching boxes, and every coaxially
+//! SEATED pair (whose verdict text is the seat's) all take the exact path.
+//!
+//! Relation to the exhaustive check ([`PairFilter::Exhaustive`], kept as the reference):
+//! for every pair whose exact boolean MEASURES, the verdicts are identical (the boolean
+//! of a provably-apart pair measures `0` → PASS). They differ only for a provably-apart
+//! pair whose boolean would FAIL TO MEASURE (a kernel error): the exhaustive check calls
+//! it INDETERMINATE, the prefilter a proven PASS. That is never less safe — disjoint
+//! conservative boxes prove the zero overlap the boolean could not report — but it is a
+//! difference, so neither the docs nor the tests claim the reports are identical.
+//!
 //! Determinism: pairs are measured in `(i, j)` member order with `i < j` (a `Vec`,
 //! never a `HashMap`), so the report is reproducible. Finiteness is validated at
 //! the lowering boundary before any coordinate reaches the kernel (a NaN/Inf
@@ -25,7 +44,7 @@
 
 use crate::assembly::AssemblyGraph;
 use crate::discharge::{Status, NEAR_BOUNDARY_EPSILON};
-use crate::geom::{lower_with_placements, placement_of, GeometryBackend};
+use crate::geom::{lower_with_placements, placement_of, BBox, GeometryBackend, Handle};
 use crate::ir::Design;
 
 /// The intended press-fit allowance (mm³). A common volume at or below this is
@@ -34,6 +53,33 @@ use crate::ir::Design;
 /// solid overlap. A value above it on the violating side is a collision FAIL; a
 /// value within [`NEAR_BOUNDARY_EPSILON`] of it is INDETERMINATE.
 pub const PRESS_FIT_ALLOWANCE: f64 = 1.0;
+
+/// The separation margin (mm) of the bounding-box PREFILTER: a pair is decided without a
+/// boolean only when its two conservative boxes are MORE than this far apart along some
+/// axis.
+///
+/// It is at least as large as every length tolerance the collision verdict depends on:
+/// the verdict itself is volumetric (a FAIL needs more than [`PRESS_FIT_ALLOWANCE`] of
+/// shared volume, which disjoint boxes make impossible), the boxes already enclose each
+/// solid's B-rep tolerances (`BRepBndLib::Add`), and the margin additionally swallows
+/// boolean fuzz and kernel tolerances (OCCT's `Precision::Confusion` is 1e-7 mm; healed
+/// or imported shapes carry up to ~1e-2 mm) with a wide factor to spare. It is still
+/// far below any real part spacing, so far-apart pairs (the bulk of an n² chain) skip.
+pub const PREFILTER_MARGIN_MM: f64 = 0.1;
+
+/// Which member pairs get the exact `common_volume` boolean.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PairFilter {
+    /// Skip a pair whose conservative bounding boxes are separated by more than
+    /// [`PREFILTER_MARGIN_MM`] (the common volume is provably zero, so the verdict is a
+    /// PASS without a boolean), and a pair whose solids a kernel distance above zero proves
+    /// apart (the same proof, exact). The default; what `datum assembly` runs.
+    #[default]
+    BoundingBox,
+    /// Boolean EVERY pair (the pre-prefilter behaviour) — the reference the prefilter's
+    /// verdicts are tested against.
+    Exhaustive,
+}
 
 /// One pairwise collision result between two placed sub-parts.
 #[derive(Clone, Debug, PartialEq)]
@@ -95,7 +141,9 @@ impl CollisionReport {
     /// How many pairs could not be confidently decided (backend error /
     /// near-boundary).
     pub fn indeterminate(&self) -> usize {
-        self.statuses().filter(|s| *s == Status::Indeterminate).count()
+        self.statuses()
+            .filter(|s| *s == Status::Indeterminate)
+            .count()
     }
 
     /// How many pairs confidently passed (no meaningful overlap).
@@ -117,13 +165,33 @@ impl CollisionReport {
 /// the [`PRESS_FIT_ALLOWANCE`] (with the [`NEAR_BOUNDARY_EPSILON`] determinism
 /// band). A pair whose geometry could not be built or measured is `Indeterminate`,
 /// never a silent pass. Generic over any [`GeometryBackend`].
+///
+/// Pairs whose bounding boxes are provably apart skip the boolean
+/// ([`PairFilter::BoundingBox`]): their verdict equals the exhaustive check's
+/// ([`check_collisions_with`]`(…, PairFilter::Exhaustive)`) whenever that boolean would
+/// measure, and is a proven PASS where the boolean would have errored (INDETERMINATE
+/// there) — see the module docs.
 pub fn check_collisions(
     design: &Design,
     graph: &AssemblyGraph,
     backend: &mut impl GeometryBackend,
 ) -> CollisionReport {
+    check_collisions_with(design, graph, backend, PairFilter::BoundingBox)
+}
+
+/// [`check_collisions`] with an explicit [`PairFilter`]: `BoundingBox` (the default
+/// prefilter) or `Exhaustive` (a boolean for every pair — the reference behaviour).
+pub fn check_collisions_with(
+    design: &Design,
+    graph: &AssemblyGraph,
+    backend: &mut impl GeometryBackend,
+    filter: PairFilter,
+) -> CollisionReport {
     // Build the assembly once, capturing each member's placed handle.
-    let placements = match lower_with_placements(design, backend) {
+    let t_lower = std::time::Instant::now();
+    let lowered = lower_with_placements(design, backend);
+    crate::ride_assembly::note("  collision: the geometry", t_lower);
+    let placements = match lowered {
         Ok((_root, placements)) => placements,
         Err(diags) => {
             // The geometry could not be built: report every pair as indeterminate
@@ -151,6 +219,18 @@ pub fn check_collisions(
     };
 
     let n = graph.parts.len();
+    // Each member's conservative box, measured ONCE (n box queries instead of n²
+    // booleans). `None` — unmeasurable, or the exhaustive reference run — means the
+    // member's pairs always take the exact path.
+    let boxes: Vec<Option<BBox>> = match filter {
+        PairFilter::Exhaustive => vec![None; n],
+        PairFilter::BoundingBox => graph
+            .parts
+            .iter()
+            .map(|p| placement_of(&placements, p.shape).and_then(|h| member_box(backend, h)))
+            .collect(),
+    };
+    let coax = CoaxialPairs::new(design, graph);
     let mut pairs = Vec::new();
     for i in 0..n {
         for j in (i + 1)..n {
@@ -161,12 +241,99 @@ pub fn check_collisions(
             // design: bolted/face-mate joints are placed flush (a +Z stack offset) and
             // a gear mesh's parts should be TANGENT, so a gear pair that overlaps
             // (colliding_gears) is still a real collision.
-            let seated = coaxially_mated(design, graph, i, j);
-            pairs.push(measure_pair(graph, &placements, i, j, seated, backend));
+            let seated = coax.contains(i, j);
+            // The prefilter: provably apart => PASS without a boolean. A seated pair
+            // always takes the exact path (its verdict is the seat's, not the gap's).
+            if !seated {
+                if let Some(gap) = box_gap(&boxes[i], &boxes[j]) {
+                    pairs.push(PairCollision {
+                        a: i,
+                        b: j,
+                        measured: Some(0.0),
+                        status: Status::Pass,
+                        detail: apart_detail(gap),
+                    });
+                    continue;
+                }
+            }
+            let t_pair = std::time::Instant::now();
+            let prove_apart = filter == PairFilter::BoundingBox;
+            pairs.push(measure_pair(
+                graph,
+                &placements,
+                i,
+                j,
+                seated,
+                prove_apart,
+                backend,
+            ));
+            if t_pair.elapsed().as_secs_f64() > 1.0 {
+                let vol = |x: &Option<BBox>| {
+                    x.map(|x| {
+                        (0..3)
+                            .map(|k| (x.max[k] - x.min[k]).max(0.0))
+                            .product::<f64>()
+                    })
+                    .unwrap_or(f64::NAN)
+                };
+                crate::ride_assembly::note(
+                    &format!(
+                        "  collision pair #{i} / #{j} ({:?}, box volumes {:.0} / {:.0} cm³)",
+                        pairs.last().map(|p| p.status),
+                        vol(&boxes[i]) / 1000.0,
+                        vol(&boxes[j]) / 1000.0
+                    ),
+                    t_pair,
+                );
+            }
         }
     }
-    let nuts = check_panel_nuts(design, graph, &placements, backend);
+    let nuts = check_panel_nuts(design, graph, &placements, &boxes, backend);
     CollisionReport { pairs, nuts }
+}
+
+/// A member's conservative bounding box, or `None` when it cannot be trusted as an
+/// enclosure: the backend cannot measure (the stub / a kernel error), or a corner is
+/// non-finite, or the box is inverted (`min > max`). `None` never skips anything.
+/// Shared with the insertion-order and accessibility prefilters.
+pub(crate) fn member_box(backend: &mut impl GeometryBackend, h: Handle) -> Option<BBox> {
+    trusted_box(&backend.measure_bbox(h).ok()?)
+}
+
+/// An already-measured box, when it can be trusted as an enclosure (every corner
+/// finite, `min <= max`); `None` otherwise — the rule [`member_box`] applies.
+pub(crate) fn trusted_box(b: &BBox) -> Option<BBox> {
+    let sane = (0..3).all(|k| b.min[k].is_finite() && b.max[k].is_finite() && b.min[k] <= b.max[k]);
+    sane.then_some(*b)
+}
+
+/// The PROOF that two boxes are apart: the largest axis separation between them, when
+/// it exceeds [`PREFILTER_MARGIN_MM`] on some axis; `None` (take the exact path) when
+/// either box is unknown or the boxes overlap, touch, or come within the margin.
+fn box_gap(a: &Option<BBox>, b: &Option<BBox>) -> Option<f64> {
+    box_separation(a.as_ref()?, b.as_ref()?)
+}
+
+/// [`box_gap`] on two known boxes: the largest axis separation when it exceeds
+/// [`PREFILTER_MARGIN_MM`] (the boxes are PROVABLY apart), else `None`. The one
+/// separation test every bounding-box prefilter (collision, insertion order,
+/// accessibility) shares, so they all skip exactly the same provably-apart pairs.
+pub(crate) fn box_separation(a: &BBox, b: &BBox) -> Option<f64> {
+    let gap = (0..3)
+        .map(|k| (a.min[k] - b.max[k]).max(b.min[k] - a.max[k]))
+        .fold(f64::NEG_INFINITY, f64::max);
+    (gap.is_finite() && gap > PREFILTER_MARGIN_MM).then_some(gap)
+}
+
+/// The detail line of a pair the prefilter decided (no boolean was run).
+fn apart_detail(gap: f64) -> String {
+    format!(
+        "bounding boxes {}mm apart (prefilter margin {}mm): common volume provably 0mm³, \
+         within the intended allowance ({}mm³): no collision",
+        crate::ir::format_value(round6(gap)),
+        crate::ir::format_value(PREFILTER_MARGIN_MM),
+        crate::ir::format_value(PRESS_FIT_ALLOWANCE)
+    )
 }
 
 /// Measure every PANEL NUT (`panel_mount(hole, part, nut)`) against every member in
@@ -182,10 +349,15 @@ pub fn check_collisions(
 /// decides PASS / FAIL / INDETERMINATE on the same [`PRESS_FIT_ALLOWANCE`] as a
 /// member pair (the nut bearing on the panel's underside is face contact: zero
 /// volume). A nut that cannot be placed or measured is INDETERMINATE, never a pass.
+///
+/// The bounding-box prefilter applies here too: `boxes` holds each member's box (all
+/// `None` for the exhaustive run); a nut whose box is provably apart from a member's
+/// is decided PASS without a boolean.
 fn check_panel_nuts(
     design: &Design,
     graph: &AssemblyGraph,
     placements: &crate::geom::Placements,
+    boxes: &[Option<BBox>],
     backend: &mut impl GeometryBackend,
 ) -> Vec<NutCollision> {
     let sites = crate::assembly_export::panel_nut_sites(design, graph);
@@ -195,9 +367,13 @@ fn check_panel_nuts(
     let solved = crate::assembly::solve(design, graph);
     let mut out = Vec::new();
     for site in &sites {
-        let placed =
-            crate::assembly_export::place_panel_nut(design, graph, &solved, site, backend);
-        for member in 0..graph.parts.len() {
+        let placed = crate::assembly_export::place_panel_nut(design, graph, &solved, site, backend);
+        // The nut's own box — only when the members were boxed (the prefilter is on).
+        let nut_box = match &placed {
+            Ok(h) if boxes.iter().any(Option::is_some) => member_box(backend, *h),
+            _ => None,
+        };
+        for (member, part) in graph.parts.iter().enumerate() {
             if member == site.part {
                 continue;
             }
@@ -220,7 +396,7 @@ fn check_panel_nuts(
                     continue;
                 }
             };
-            let Some(hm) = placement_of(placements, graph.parts[member].shape) else {
+            let Some(hm) = placement_of(placements, part.shape) else {
                 out.push(row(
                     None,
                     Status::Indeterminate,
@@ -229,6 +405,10 @@ fn check_panel_nuts(
                 ));
                 continue;
             };
+            if let Some(gap) = box_gap(&nut_box, boxes.get(member).unwrap_or(&None)) {
+                out.push(row(Some(0.0), Status::Pass, apart_detail(gap)));
+                continue;
+            }
             match backend.common_volume(nut, hm) {
                 Ok(v) => {
                     let status = decide(v);
@@ -267,30 +447,47 @@ fn unmeasured_nuts(design: &Design, graph: &AssemblyGraph, detail: &str) -> Vec<
     out
 }
 
-/// Whether members `i` and `j` are directly joined by a [`ConnectorKind::Coaxial`]
-/// connector — an intended shaft-in-bore SEAT whose solids overlap by design.
-/// Deterministic scan over the edge list (never a `HashMap`).
-fn coaxially_mated(design: &Design, graph: &AssemblyGraph, i: usize, j: usize) -> bool {
-    graph.edges.iter().any(|e| {
-        let endpoints = (e.a == i && e.b == j) || (e.a == j && e.b == i);
-        endpoints
-            && design
-                .connectors
-                .get(e.connector)
-                .map(|c| c.kind == crate::ir::ConnectorKind::Coaxial)
-                .unwrap_or(false)
-    })
+/// The member pairs directly joined by a [`crate::ir::ConnectorKind::Coaxial`] connector
+/// — intended shaft-in-bore SEATS whose solids overlap by design — as `(min, max)`
+/// member pairs, collected ONCE from the edge list (a per-pair edge scan made the pair
+/// loop `O(n²·edges)`). A `BTreeSet`, never a `HashMap`. Shared with the
+/// insertion-order search.
+pub(crate) struct CoaxialPairs(std::collections::BTreeSet<(usize, usize)>);
+
+impl CoaxialPairs {
+    pub(crate) fn new(design: &Design, graph: &AssemblyGraph) -> Self {
+        CoaxialPairs(
+            graph
+                .edges
+                .iter()
+                .filter(|e| {
+                    design
+                        .connectors
+                        .get(e.connector)
+                        .is_some_and(|c| c.kind == crate::ir::ConnectorKind::Coaxial)
+                })
+                .map(|e| (e.a.min(e.b), e.a.max(e.b)))
+                .collect(),
+        )
+    }
+
+    /// Whether members `i` and `j` are directly coaxially mated.
+    pub(crate) fn contains(&self, i: usize, j: usize) -> bool {
+        self.0.contains(&(i.min(j), i.max(j)))
+    }
 }
 
 /// Measure and decide one pair `(i, j)`. `seated` is `true` when the two members are
 /// directly coaxially mated (an intended shaft-in-bore seat) so an overlap is the
 /// intended fit, not a collision.
+#[allow(clippy::too_many_arguments)]
 fn measure_pair(
     graph: &AssemblyGraph,
     placements: &crate::geom::Placements,
     i: usize,
     j: usize,
     seated: bool,
+    prove_apart: bool,
     backend: &mut impl GeometryBackend,
 ) -> PairCollision {
     let shape_i = graph.parts[i].shape;
@@ -304,11 +501,30 @@ fn measure_pair(
             b: j,
             measured: None,
             status: Status::Indeterminate,
-            detail:
-                "could not resolve a sub-part to built geometry; left indeterminate"
-                    .to_string(),
+            detail: "could not resolve a sub-part to built geometry; left indeterminate"
+                .to_string(),
         };
     };
+    // With `prove_apart` (the prefiltered run), a kernel SEPARATION above zero proves the
+    // pair apart — no common volume at all (the separation is 0 for touching, overlapping
+    // AND nested solids; the boundary distance is not: a pin wholly inside a block reads as
+    // apart) — so the boolean is not needed: the exact counterpart of the box prefilter for
+    // solids whose boxes overlap (a link riding in a big track segment's channel). Same row
+    // as the boolean's `0`. A seated pair always takes the boolean (its verdict is the
+    // seat's); an unmeasurable separation falls back to it.
+    if prove_apart && !seated {
+        if let Ok(d) = backend.separation(hi, hj) {
+            if d.is_finite() && d > APART_EPS {
+                return PairCollision {
+                    a: i,
+                    b: j,
+                    measured: Some(0.0),
+                    status: Status::Pass,
+                    detail: detail_line(Status::Pass, 0.0),
+                };
+            }
+        }
+    }
     match backend.common_volume(hi, hj) {
         Ok(v) => {
             // A coaxially-seated pair's overlap is the intended seat: report PASS
@@ -350,6 +566,9 @@ fn measure_pair(
     }
 }
 
+/// A kernel separation above this (mm) proves two solids apart ([`measure_pair`]).
+const APART_EPS: f64 = 1e-6;
+
 /// Decide a [`Status`] for a measured common volume against the press-fit
 /// allowance, honoring the near-boundary determinism band.
 ///
@@ -379,12 +598,12 @@ fn detail_line(status: Status, measured: f64) -> String {
     let m = crate::ir::format_value(round6(measured));
     let a = crate::ir::format_value(PRESS_FIT_ALLOWANCE);
     match status {
-        Status::Pass => format!(
-            "common volume {m}mm³ within the intended allowance ({a}mm³): no collision"
-        ),
-        Status::Fail => format!(
-            "common volume {m}mm³ exceeds the intended allowance ({a}mm³): parts collide"
-        ),
+        Status::Pass => {
+            format!("common volume {m}mm³ within the intended allowance ({a}mm³): no collision")
+        }
+        Status::Fail => {
+            format!("common volume {m}mm³ exceeds the intended allowance ({a}mm³): parts collide")
+        }
         Status::Indeterminate => format!(
             "common volume {m}mm³ is within the determinism band of the {a}mm³ allowance; \
              cannot confidently decide (indeterminate)"
@@ -468,18 +687,48 @@ mod tests {
         }
     "#;
 
+    /// How [`FakeBackend`] answers `measure_bbox`.
+    #[derive(Clone, Copy)]
+    enum Boxes {
+        /// The default trait behaviour: unmeasurable (`Err`), like the stub.
+        Unmeasurable,
+        /// Every handle gets its own unit box `1000 * id` mm along X: all pairwise apart.
+        Apart,
+        /// Every handle gets the SAME unit box: all pairwise overlapping.
+        Overlapping,
+        /// The k-th box MEASURED is the unit box at `gap * k` mm along X (members are
+        /// boxed in member order), so consecutive members sit `gap - 1` mm apart.
+        Spaced(f64),
+    }
+
     /// A StubBackend wrapper that scripts `common_volume` so the collision DECISION
     /// logic can be exercised without OCCT (lowering + placement bookkeeping run as
-    /// the real path; only the measurement is scripted).
+    /// the real path; only the measurement is scripted). It also scripts the bounding
+    /// boxes the prefilter reads and COUNTS the booleans actually run.
     struct FakeBackend {
         inner: StubBackend,
         common_volume: f64,
+        boxes: Boxes,
+        booleans: usize,
+        boxed: usize,
+        /// `common_volume` errors (an unmeasurable kernel boolean) instead of answering.
+        boolean_errors: bool,
     }
     impl FakeBackend {
         fn with_common_volume(v: f64) -> Self {
             FakeBackend {
                 inner: StubBackend::new(),
                 common_volume: v,
+                boxes: Boxes::Unmeasurable,
+                booleans: 0,
+                boxed: 0,
+                boolean_errors: false,
+            }
+        }
+        fn with_boxes(v: f64, boxes: Boxes) -> Self {
+            FakeBackend {
+                boxes,
+                ..FakeBackend::with_common_volume(v)
             }
         }
     }
@@ -509,7 +758,25 @@ mod tests {
             self.inner.distance(a, b)
         }
         fn common_volume(&mut self, _a: Handle, _b: Handle) -> GeometryResult<f64> {
+            self.booleans += 1;
+            if self.boolean_errors {
+                return Err(crate::geom::GeometryError::new("scripted kernel failure"));
+            }
             Ok(self.common_volume)
+        }
+        fn measure_bbox(&mut self, h: Handle) -> GeometryResult<BBox> {
+            let k = self.boxed as f64;
+            self.boxed += 1;
+            let x = match self.boxes {
+                Boxes::Unmeasurable => return self.inner.measure_bbox(h),
+                Boxes::Apart => 1000.0 * h.0 as f64,
+                Boxes::Overlapping => 0.0,
+                Boxes::Spaced(gap) => gap * k,
+            };
+            Ok(BBox {
+                min: [x, 0.0, 0.0],
+                max: [x + 1.0, 1.0, 1.0],
+            })
         }
         fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
             self.inner.volume(h)
@@ -556,7 +823,10 @@ mod tests {
         let report = check_collisions(&d, &g, &mut b);
         assert_eq!(report.pairs.len(), 1);
         assert_eq!(report.pairs[0].status, Status::Indeterminate);
-        assert!(!report.has_collision(), "indeterminate is a soft, not hard, fail");
+        assert!(
+            !report.has_collision(),
+            "indeterminate is a soft, not hard, fail"
+        );
         assert_eq!(report.indeterminate(), 1);
     }
 
@@ -583,7 +853,11 @@ mod tests {
         // A big overlap (the shaft inside the bore) would FAIL for a non-mated pair.
         let mut b = FakeBackend::with_common_volume(500.0);
         let report = check_collisions(&d, &g, &mut b);
-        assert_eq!(report.pairs.len(), 1, "one pair for the two press-fit members");
+        assert_eq!(
+            report.pairs.len(),
+            1,
+            "one pair for the two press-fit members"
+        );
         assert_eq!(
             report.pairs[0].status,
             Status::Pass,
@@ -605,5 +879,178 @@ mod tests {
         let report = check_collisions(&d, &g, &mut b);
         assert_eq!(report.pairs[0].status, Status::Fail);
         assert!(report.has_collision());
+    }
+
+    /// Three plain (un-mated) members: `n = 3` => three pairs.
+    const THREE_LOOSE: &str = r#"
+        fn main() { emit trio(); }
+        fn trio() -> Solid {
+            let axis: Axis = datum_z();
+            let a = cylinder(10.0mm, 5.0mm, axis);
+            let b = cylinder(10.0mm, 5.0mm, axis);
+            let c = cylinder(10.0mm, 5.0mm, axis);
+            return union(a, b, c);
+        }
+    "#;
+
+    #[test]
+    fn provably_apart_pairs_skip_the_boolean_and_pass() {
+        // Boxes far apart => no boolean at all; each pair PASSes with a proven 0 volume
+        // (the fake would report a 150 mm³ collision if it were asked).
+        let d = design_of(THREE_LOOSE);
+        let g = build_graph(&d);
+        assert_eq!(g.parts.len(), 3);
+        let mut b = FakeBackend::with_boxes(150.0, Boxes::Apart);
+        let report = check_collisions(&d, &g, &mut b);
+        assert_eq!(b.booleans, 0, "apart boxes must not be booleaned");
+        assert_eq!(report.pairs.len(), 3);
+        for p in &report.pairs {
+            assert_eq!(p.status, Status::Pass, "{}", p.detail);
+            assert_eq!(p.measured, Some(0.0));
+            assert!(p.detail.contains("bounding boxes"), "{}", p.detail);
+        }
+        assert!(!report.has_collision());
+    }
+
+    #[test]
+    fn overlapping_boxes_still_get_the_exact_check() {
+        // Overlapping boxes prove nothing: every pair is booleaned, and the fake's
+        // collision is reported exactly as without the prefilter.
+        let d = design_of(THREE_LOOSE);
+        let g = build_graph(&d);
+        let mut b = FakeBackend::with_boxes(150.0, Boxes::Overlapping);
+        let report = check_collisions(&d, &g, &mut b);
+        assert_eq!(b.booleans, 3);
+        assert!(report.pairs.iter().all(|p| p.status == Status::Fail));
+    }
+
+    #[test]
+    fn unmeasurable_boxes_never_skip() {
+        // A backend that cannot box (the stub's default) keeps the exhaustive behaviour.
+        let d = design_of(THREE_LOOSE);
+        let g = build_graph(&d);
+        let mut b = FakeBackend::with_common_volume(150.0);
+        let report = check_collisions(&d, &g, &mut b);
+        assert_eq!(b.booleans, 3);
+        assert!(report.has_collision());
+    }
+
+    #[test]
+    fn exhaustive_filter_booleans_every_pair_even_when_apart() {
+        let d = design_of(THREE_LOOSE);
+        let g = build_graph(&d);
+        let mut b = FakeBackend::with_boxes(0.0, Boxes::Apart);
+        let report = check_collisions_with(&d, &g, &mut b, PairFilter::Exhaustive);
+        assert_eq!(b.booleans, 3);
+        // Same verdicts the prefilter reaches for these (truly 0-volume) pairs.
+        let mut b2 = FakeBackend::with_boxes(0.0, Boxes::Apart);
+        let filtered = check_collisions(&d, &g, &mut b2);
+        let verdicts = |r: &CollisionReport| -> Vec<(usize, usize, Status, Option<f64>)> {
+            r.pairs
+                .iter()
+                .map(|p| (p.a, p.b, p.status, p.measured))
+                .collect()
+        };
+        assert_eq!(verdicts(&report), verdicts(&filtered));
+    }
+
+    #[test]
+    fn a_coaxial_seat_is_never_prefiltered() {
+        // Even with apart boxes the seated pair takes the exact path: its verdict and
+        // detail are the seat's.
+        let d = design_of(COAXIAL_PRESS_FIT);
+        let g = build_graph(&d);
+        let mut b = FakeBackend::with_boxes(500.0, Boxes::Apart);
+        let report = check_collisions(&d, &g, &mut b);
+        assert_eq!(b.booleans, 1);
+        assert_eq!(report.pairs[0].status, Status::Pass);
+        assert!(report.pairs[0].detail.contains("intended coaxial seat"));
+    }
+
+    #[test]
+    fn boxes_within_the_margin_are_not_skipped() {
+        // Members 0, 1, 2 boxed at x = 0, s, 2s with s = 1 + margin/2: the consecutive
+        // pairs (0,1) and (1,2) sit HALF a margin apart — inside it, so they must be
+        // booleaned (and keep the fake's real FAIL verdict) — while (0,2) is 1 + margin
+        // apart and is skipped as a proven PASS.
+        let d = design_of(THREE_LOOSE);
+        let g = build_graph(&d);
+        let mut b = FakeBackend::with_boxes(150.0, Boxes::Spaced(1.0 + PREFILTER_MARGIN_MM / 2.0));
+        let report = check_collisions(&d, &g, &mut b);
+        assert_eq!(b.booleans, 2, "the two near pairs are booleaned");
+        let verdict = |a: usize, c: usize| {
+            report
+                .pairs
+                .iter()
+                .find(|p| p.a == a && p.b == c)
+                .map(|p| p.status)
+        };
+        assert_eq!(verdict(0, 1), Some(Status::Fail));
+        assert_eq!(verdict(1, 2), Some(Status::Fail));
+        assert_eq!(verdict(0, 2), Some(Status::Pass));
+        // Touching boxes (gap 0) are never a proof either.
+        let mut touching = FakeBackend::with_boxes(150.0, Boxes::Spaced(1.0));
+        let report = check_collisions(&d, &g, &mut touching);
+        assert_eq!(touching.booleans, 2);
+        assert!(report.has_collision());
+    }
+
+    #[test]
+    fn box_gap_is_conservative_at_the_edges() {
+        let unit = |x: f64| {
+            Some(BBox {
+                min: [x, 0.0, 0.0],
+                max: [x + 1.0, 1.0, 1.0],
+            })
+        };
+        // Touching, inside the margin, exactly at the margin: never a proof.
+        assert_eq!(box_gap(&unit(0.0), &unit(1.0)), None);
+        assert_eq!(
+            box_gap(&unit(0.0), &unit(1.0 + PREFILTER_MARGIN_MM / 2.0)),
+            None
+        );
+        // Exactly at the margin (exact float arithmetic: the gap is `margin - 0`).
+        let below = Some(BBox {
+            min: [-1.0, 0.0, 0.0],
+            max: [0.0, 1.0, 1.0],
+        });
+        assert_eq!(box_gap(&below, &unit(PREFILTER_MARGIN_MM)), None);
+        // Overlapping on X but apart on Z is apart.
+        let high = Some(BBox {
+            min: [0.5, 0.0, 5.0],
+            max: [1.5, 1.0, 6.0],
+        });
+        assert_eq!(box_gap(&unit(0.0), &high), Some(4.0));
+        // Beyond the margin (either order).
+        assert_eq!(box_gap(&unit(0.0), &unit(3.0)), Some(2.0));
+        assert_eq!(box_gap(&unit(3.0), &unit(0.0)), Some(2.0));
+        // An unknown box proves nothing.
+        assert_eq!(box_gap(&None, &unit(100.0)), None);
+        assert_eq!(box_gap(&unit(100.0), &None), None);
+    }
+
+    #[test]
+    fn an_apart_pair_whose_boolean_would_error_is_a_proven_pass_not_indeterminate() {
+        // The ONE documented difference from the exhaustive check: when the kernel boolean
+        // cannot measure, the exhaustive run reports INDETERMINATE, while disjoint
+        // conservative boxes still PROVE the zero overlap — so the prefilter says PASS.
+        let d = design_of(THREE_LOOSE);
+        let g = build_graph(&d);
+        let failing = |boxes| FakeBackend {
+            boolean_errors: true,
+            ..FakeBackend::with_boxes(0.0, boxes)
+        };
+        let exhaustive =
+            check_collisions_with(&d, &g, &mut failing(Boxes::Apart), PairFilter::Exhaustive);
+        assert!(exhaustive
+            .pairs
+            .iter()
+            .all(|p| p.status == Status::Indeterminate));
+        let filtered = check_collisions(&d, &g, &mut failing(Boxes::Apart));
+        assert!(filtered.pairs.iter().all(|p| p.status == Status::Pass));
+        // Without the proof (overlapping boxes) the prefiltered run is just as
+        // INDETERMINATE as the exhaustive one — never a silent pass.
+        let near = check_collisions(&d, &g, &mut failing(Boxes::Overlapping));
+        assert!(near.pairs.iter().all(|p| p.status == Status::Indeterminate));
     }
 }

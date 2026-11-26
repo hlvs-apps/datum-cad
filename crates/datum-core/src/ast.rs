@@ -20,7 +20,7 @@
 //! exactly as the design doc requires.
 //!
 //! v2 surface notes:
-//! - `process <ident>;`, `emit <expr>;`, and `lhs.field = expr;` are real
+//! - `process <ident> [{ settings }];`, `emit <expr>;`, and `lhs.field = expr;` are real
 //!   statements ([`Stmt::Process`] / [`Stmt::Emit`] / [`Stmt::Assign`]). They
 //!   are NOT calls, so the grammar disambiguates them up front.
 //! - `module::name` is an [`Expr::Path`] — a qualified reference into an imported
@@ -266,19 +266,23 @@ pub enum Stmt {
     },
     /// `return expr;`
     Return { value: Expr, span: Span },
-    /// `process <ident>;` — sets the build's DEFAULT process. Only meaningful in
-    /// `fn main`; the lowering rejects it elsewhere. `process` is the named
-    /// process ident (`fdm`, `cnc_mill`, ...).
+    /// `process <ident>;` / `process <ident> { field: expr, … };` — sets the build's
+    /// DEFAULT process and, with a block, the design's process SETTINGS (W2,
+    /// `process fdm { infill: 0.2, perimeters: 3 };`). Only meaningful in `fn main`;
+    /// the lowering rejects it elsewhere. `process` is the named process ident
+    /// (`fdm`, `cnc_mill`, ...); `settings` is empty for the bare form.
     Process {
         process: Spanned<String>,
+        settings: Vec<FieldInit>,
         span: Span,
     },
     /// `emit <expr>;` — declares a build deliverable (a `Solid` or `Part`). Only
     /// meaningful in `fn main`; `main` may emit several.
     Emit { value: Expr, span: Span },
-    /// `target.field = value;` — a field assignment. The only field v2 assigns is
-    /// the per-part `process` (`part.process = cnc_mill;`), but the grammar keeps
-    /// it general (a place expr `=` value); the lowering validates the target.
+    /// `target.field = value;` — a field assignment. The fields v2 assigns are the
+    /// per-part `process` (`part.process = cnc_mill;`, `= fdm { infill: 1.0 };`) and
+    /// `material` (`part.material = petg;`), but the grammar keeps it general (a
+    /// place expr `=` value); the lowering validates the target.
     Assign {
         target: Expr,
         value: Expr,
@@ -387,14 +391,28 @@ pub enum Expr {
         field: Spanned<String>,
         span: Span,
     },
-    /// A struct literal: `Bore { d: bore, fit: H7 }`.
+    /// A struct literal: `Bore { d: bore, fit: H7 }`, or a QUALIFIED one naming a
+    /// `pub struct` of an imported module, `lib::Seat { d: 1mm }` (`module` = the import
+    /// alias; the module loader resolves it to the struct's flat symbol and clears it).
     StructLit {
+        module: Option<Spanned<String>>,
         name: Spanned<String>,
         fields: Vec<FieldInit>,
         span: Span,
     },
     /// A list literal: `[a, b, c]` (possibly empty `[]`).
     List { elems: Vec<Expr>, span: Span },
+    /// A list COMPREHENSION (W3): `[elem for var in lo..hi]` or `[elem for var in xs]`
+    /// — `elem` evaluated once per value of `var` (the integers of the half-open range,
+    /// or the list's elements, in order), collected into a list. `var` is visible in
+    /// `elem` only. Fuel-metered per element and length-capped
+    /// ([`crate::eval::MAX_COMPREHENSION_LEN`], `E0497`), like a `for` loop.
+    ListComp {
+        elem: Box<Expr>,
+        var: Spanned<String>,
+        iter: Box<ForIter>,
+        span: Span,
+    },
     /// A tuple literal: `(a, b)` — arity >= 2 (a 1-paren is just grouping).
     Tuple { elems: Vec<Expr>, span: Span },
     /// Indexing: `base[index]`.
@@ -424,6 +442,7 @@ impl Expr {
             Expr::Field { span, .. } => *span,
             Expr::StructLit { span, .. } => *span,
             Expr::List { span, .. } => *span,
+            Expr::ListComp { span, .. } => *span,
             Expr::Tuple { span, .. } => *span,
             Expr::Index { span, .. } => *span,
             Expr::Spread { span, .. } => *span,
@@ -486,6 +505,14 @@ pub enum TypeExpr {
     List { elem: Box<TypeExpr>, span: Span },
     /// A heterogeneous, fixed-arity tuple type `(T, U, ...)` — arity >= 2.
     Tuple { elems: Vec<TypeExpr>, span: Span },
+    /// A QUALIFIED type naming a `pub struct` of an imported module: `lib::Seat`
+    /// (`module` = the import alias). The module loader rewrites it to a
+    /// [`TypeExpr::Named`] of the struct's flat symbol.
+    Path {
+        module: Spanned<String>,
+        name: Spanned<String>,
+        span: Span,
+    },
 }
 
 impl TypeExpr {
@@ -494,6 +521,7 @@ impl TypeExpr {
             TypeExpr::Named { span, .. } => *span,
             TypeExpr::List { span, .. } => *span,
             TypeExpr::Tuple { span, .. } => *span,
+            TypeExpr::Path { span, .. } => *span,
         }
     }
 
@@ -506,6 +534,7 @@ impl TypeExpr {
             TypeExpr::Named { name, .. } => name,
             TypeExpr::List { .. } => "[..]",
             TypeExpr::Tuple { .. } => "(..)",
+            TypeExpr::Path { name, .. } => &name.node,
         }
     }
 }

@@ -1,0 +1,5 @@
+// W3a: at most 10000 points.
+fn main() {
+    process fdm;
+    emit sweep(circle_profile(1.0mm), point_path([(i * 0.1mm, 0.0mm, 0.0mm) for i in 0..10001], (0, 0, 1)));
+}

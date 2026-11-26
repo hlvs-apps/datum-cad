@@ -1,0 +1,1 @@
+fn main() { process fdm; let j = hinge_joint(10mm, 12mm, -30deg, 30deg, snap_locked, pla); emit j.barrel; }

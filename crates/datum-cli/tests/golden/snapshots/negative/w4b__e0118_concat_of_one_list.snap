@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w4b__e0118_concat_of_one_list.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1195 bytes, sha256 826a97a9e244f7f73eceb5191edc075f731fdb2b3244d4eb8dcb9f0ae348fcd1
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0118] Error: `concat` joins two or more lists (`concat(xs, ys)`), found 1 argument
+   ╭─[ crates/datum-cli/tests/golden/negative/w4b__e0118_concat_of_one_list.datum:2:14 ]
+   │
+ 2 │     let xs = concat([1mm]);
+   │              ──────┬──────  
+   │                    ╰──────── `concat` joins two or more lists (`concat(xs, ys)`), found 1 argument
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w4b__e0118_concat_of_one_list.datum` rejected with 1 error
+----- end -----

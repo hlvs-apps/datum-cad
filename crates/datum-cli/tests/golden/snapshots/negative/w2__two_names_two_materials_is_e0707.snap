@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/w2__two_names_two_materials_is_e0707.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1204 bytes, sha256 446722801b151a8626066bcdbc4dfbec00a86647f430e176b092c96ab8dfc778
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0707] Error: this part's material is `pla` here, but the same part (bound to `a`) was assigned `petg`; a part has one material — build a separate part (call the builder again) for each
+   ╭─[ crates/datum-cli/tests/golden/negative/w2__two_names_two_materials_is_e0707.datum:7:18 ]
+   │
+ 7 │     b.material = pla;
+   │                  ─┬─  
+   │                   ╰─── this part's material is `pla` here, but the same part (bound to `a`) was assigned `petg`; a part has one material — build a separate part (call the builder again) for each
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/w2__two_names_two_materials_is_e0707.datum` rejected with 1 error
+----- end -----

@@ -1,0 +1,88 @@
+// W6b: the track is too short for the chain even at the tensioner's extreme — E0755 (OV5).
+struct Seat { d: Length }
+
+/// A cup link: a bar with a snap socket at each end, its joint centres one pitch apart on
+/// its X axis (the rear one at the origin), upright on +Z.
+fn cup_link(j: Joint, pitch: Length) -> (Solid, Solid, Solid) {
+    let zc = 4mm + j.receiver_bottom;
+    let rear = move(j.socket, 0mm, 0mm, zc);
+    let front = move(j.socket, pitch, 0mm, zc);
+    let bar = move(box(pitch + 12mm, 8mm, 4mm), -6mm, -4mm, 0mm);
+    return (fuse(fuse(bar, rear), front), rear, front);
+}
+
+/// A ball link: a bar on top, a ball hanging below each end (joint centres at z = 0).
+fn ball_link(j: Joint, pitch: Length) -> (Solid, Solid, Solid) {
+    let rear = move(j.ball, 0mm, 0mm, 0mm);
+    let front = move(j.ball, pitch, 0mm, 0mm);
+    let bar = move(box(pitch + 12mm, 8mm, 4mm), -6mm, -4mm, j.mover_top);
+    return (fuse(fuse(bar, rear), front), rear, front);
+}
+
+/// The joint-centre line: a stadium (straights `l`, end radius `r`), counter-clockwise from
+/// the bottom of the right-hand end; points 0..8 are the right-hand end (the tensioner's).
+fn track_path(l: Length, r: Length) -> Path {
+    let right = [(l / 2 + r * sin(i * 22.5deg), -r * cos(i * 22.5deg), 0mm) for i in 0..9];
+    let left = [(-l / 2 - r * sin(i * 22.5deg), r * cos(i * 22.5deg), 0mm) for i in 0..9];
+    return closed_point_path(concat(right, left), (0, 0, 1));
+}
+
+/// The base: a plate under the chain (its top `floor`, 4.5 mm below the cup links' bars)
+/// with the left-hand guide post the chain wraps round.
+fn base(l: Length, r: Length, floor: Length) -> Solid {
+    let plate = move(box(l + 2 * r + 50mm, 2 * r + 50mm, 3mm), -l / 2 - r - 25mm, -r - 25mm, floor - 3mm);
+    let post = move(cylinder(14mm, 25mm, datum_z()), -l / 2, 0mm, floor);
+    let body = fuse(plate, post);
+    // The idler's seat: on the plate top at the right-hand end's centre.
+    provide(body.idler_seat, Seat { d: 14mm }, move(box(1mm, 1mm, 1mm), l / 2, 0mm, floor));
+    return body;
+}
+
+/// The idler: the post the chain turns round at the right-hand end; it slides along +X
+/// with the tensioner.
+fn idler() -> Solid {
+    let body = cylinder(14mm, 25mm, datum_z());
+    provide(body.seat, Seat { d: 14mm }, box(1mm, 1mm, 1mm));
+    return body;
+}
+
+fn main() {
+    process fdm;
+    let l = 2mm;
+    let r = 25mm;
+    let pitch = 26mm;
+    // Ø10 mm snap balls for PLA: tilt ≤ 15°, twist ±80° (the ends twist each joint ~63°),
+    // a 0.5 N hold (≈ 15 × a link's weight) and a firm thumb press of up to 80 N per snap.
+    // The chain is snapped together OPEN, one joint at a time, laid onto the track and
+    // closed by ONE snap with the tensioner at its slack end (−6 mm: the chain is then
+    // ~12.6 mm longer than the loop, more than the closing joint's insertion stroke).
+    let j = ball_joint(10mm, 15deg, 80deg, snap, pla, 0.5N, 80N);
+
+    let (a0, a0r, a0f) = cup_link(j, pitch);
+    let (b1, b1r, b1f) = ball_link(j, pitch);
+    let (a2, a2r, a2f) = cup_link(j, pitch);
+    let (b3, b3r, b3f) = ball_link(j, pitch);
+    let (a4, a4r, a4f) = cup_link(j, pitch);
+    let (b5, b5r, b5f) = ball_link(j, pitch);
+    let (a6, a6r, a6f) = cup_link(j, pitch);
+    let (b7, b7r, b7f) = ball_link(j, pitch);
+    joint(a0f, b1r);
+    joint(a2r, b1f);
+    joint(a2f, b3r);
+    joint(a4r, b3f);
+    joint(a4f, b5r);
+    joint(a6r, b5f);
+    joint(a6f, b7r);
+    joint(a0r, b7f);
+
+    let track = base(l, r, -(4mm + j.receiver_bottom) - 4.5mm);
+    let post = idler();
+    glue(track.idler_seat, post.seat);
+    let path = track_path(l, r);
+    let slide = tensioner([0, 1, 2, 3, 4, 5, 6, 7, 8], (1, 0, 0), -6mm, 4mm, post);
+    ride(track, path, [a0, b1, a2, b3, a4, b5, a6, b7], 0mm, slide);
+
+    let chain = assembly(track, post, a0, b1, a2, b3, a4, b5, a6, b7);
+    chain.material = pla;
+    emit chain;
+}

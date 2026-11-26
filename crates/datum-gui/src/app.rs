@@ -7,7 +7,7 @@ use crate::view2d::paint_plan;
 use crate::view3d;
 use datum_core::ast::Program;
 use datum_core::draw::ViewDir;
-use datum_core::configure::{render_wrapper, ArgModel, ArgRow};
+use datum_core::configure::{display_unit, render_wrapper, ArgModel, ArgRow};
 use datum_core::diag::{Diagnostic, Severity};
 use datum_core::ir::Provenance;
 use datum_core::units::{Dimension, Quantity};
@@ -58,7 +58,8 @@ pub struct ConfigureApp {
     fn_name: String,
     output: PathBuf,
     model: ArgModel,
-    /// Current value per row (display units: Length=mm, Angle=deg, Count=count),
+    /// Current value per row, in the row's display unit (`configure::display_unit`:
+    /// Length=mm, Angle=deg, Force=N, Stress=MPa, Mass=kg, …; Count/ratio bare),
     /// aligned with `model.rows`.
     display: Vec<f64>,
     /// Whether each row is PINNED (its value is frozen and written to the wrapper),
@@ -551,47 +552,75 @@ impl eframe::App for ConfigureApp {
     }
 }
 
+/// A canonical value in the row's DISPLAY unit ([`display_unit`]: mm, deg, N, MPa,
+/// mm², kg, g/cm³, …; a bare number for a Count / ratio).
 fn to_display(q: Quantity, dim: Dimension) -> f64 {
-    match dim {
-        Dimension::Angle => q.value * 180.0 / std::f64::consts::PI,
-        _ => q.value,
-    }
+    display_unit(dim).from_canonical(q.value)
 }
 
 /// Round a display value to a clean drawing precision so a label never renders as a
 /// 17-digit f64 (from pixel-accumulated scrubbing or arithmetic noise). Length keeps
 /// 0.001 mm, Angle 0.01°, Count is integral — fine enough for a real part, always
-/// short. Shared by the scrub-apply and the derived-row refresh.
+/// short. Every other dimension (a ratio, a force, a mass in kg, …) keeps 6
+/// significant digits, so a small ratio or density is never rounded away. Shared by
+/// the scrub-apply and the derived-row refresh.
 fn snap_display(v: f64, dim: Dimension) -> f64 {
     let q = match dim {
         Dimension::Length => 1000.0,
         Dimension::Angle => 100.0,
-        Dimension::Count | Dimension::Dimensionless => 1.0,
+        Dimension::Count => 1.0,
+        _ => return snap_significant(v, 6),
     };
     (v * q).round() / q
 }
 
+/// `v` rounded to `digits` significant decimal digits (`0` and non-finite values, or
+/// a scale that would overflow, pass through unchanged).
+fn snap_significant(v: f64, digits: i32) -> f64 {
+    if v == 0.0 || !v.is_finite() {
+        return v;
+    }
+    let scale = 10f64.powi(digits - 1 - v.abs().log10().floor() as i32);
+    let snapped = (v * scale).round() / scale;
+    if snapped.is_finite() {
+        snapped
+    } else {
+        v
+    }
+}
+
+/// A display value (in the row's [`display_unit`]) as the canonical [`Quantity`] the
+/// wrapper pins. A Count / ratio row is a `Count` (one unit-less group, as `--set`
+/// and a source literal give it).
 fn from_display(v: f64, dim: Dimension) -> Quantity {
-    match dim {
-        Dimension::Length => Quantity::mm(v),
-        Dimension::Angle => Quantity::rad(v * std::f64::consts::PI / 180.0),
-        Dimension::Count | Dimension::Dimensionless => Quantity::count(v),
+    let value = display_unit(dim).to_canonical(v);
+    if dim.is_scalar_like() {
+        Quantity::count(value)
+    } else {
+        Quantity::new(value, dim)
     }
 }
 
-fn unit_suffix(dim: Dimension) -> &'static str {
-    match dim {
-        Dimension::Length => " mm",
-        Dimension::Angle => "°",
-        Dimension::Count | Dimension::Dimensionless => "",
+/// The DragValue suffix for a row: ` mm`, `°`, ` N`, ` MPa`, ` mm²`, ` kg`, … (none
+/// for a Count / ratio).
+fn unit_suffix(dim: Dimension) -> String {
+    match display_unit(dim).spelling {
+        "" => String::new(),
+        "deg" => "°".to_string(),
+        unit => format!(" {unit}"),
     }
 }
 
+/// The DragValue drag speed (display units per pixel) of a row.
 fn unit_speed(dim: Dimension) -> f64 {
     match dim {
         Dimension::Length => 0.1,
         Dimension::Angle => 0.5,
-        Dimension::Count | Dimension::Dimensionless => 1.0,
+        Dimension::Count => 1.0,
+        // A ratio (0.35), a density in g/cm³ (1.24), a mass in kg, a time in s: fine.
+        Dimension::Dimensionless | Dimension::Density | Dimension::Mass | Dimension::Time => 0.01,
+        // N, MPa, mm², mm³, N·mm, N/mm: whole-unit steps.
+        _ => 1.0,
     }
 }
 
@@ -610,7 +639,7 @@ fn pinned_args(model: &ArgModel, display: &[f64], pinned: &[bool]) -> BTreeMap<S
 }
 
 /// The initial pin state for a row on a FRESH open (no wrapper seed): a FREE row (a
-/// literal default) opens pinned; a DERIVED row opens live (unpinned) to follow its
+/// constant default) opens pinned; a DERIVED row opens live (unpinned) to follow its
 /// formula; a REQUIRED row (no default) opens unpinned so its `required` badge shows
 /// until the user sets it.
 fn initial_pin(row: &ArgRow) -> bool {
@@ -708,5 +737,43 @@ mod tests {
         assert!(!should_refresh(true, 0, 5));
         // Touched AFTER the build was spawned (edit_stamp > gen) → not clobbered.
         assert!(!should_refresh(false, 6, 5));
+    }
+
+    #[test]
+    fn every_named_dimension_shows_and_edits_in_its_unit() {
+        // Force/Stress edit in their canonical N / MPa; a Mass in kg (canonical t).
+        assert_eq!(unit_suffix(Dimension::Force), " N");
+        assert_eq!(unit_suffix(Dimension::Stress), " MPa");
+        assert_eq!(unit_suffix(Dimension::Area), " mm²");
+        assert_eq!(unit_suffix(Dimension::Mass), " kg");
+        assert_eq!(unit_suffix(Dimension::Density), " g/cm³");
+        assert_eq!(unit_suffix(Dimension::Dimensionless), "");
+        // The legacy look is kept.
+        assert_eq!(unit_suffix(Dimension::Length), " mm");
+        assert_eq!(unit_suffix(Dimension::Angle), "°");
+        assert_eq!(unit_suffix(Dimension::Count), "");
+
+        assert_eq!(to_display(Quantity::newton(20.0), Dimension::Force), 20.0);
+        assert_eq!(from_display(20.0, Dimension::Force), Quantity::newton(20.0));
+        assert_eq!(from_display(30.0, Dimension::Stress), Quantity::mpa(30.0));
+        let m = Quantity::new(0.002, Dimension::Mass);
+        assert_eq!(to_display(m, Dimension::Mass), 2.0);
+        assert_eq!(from_display(2.0, Dimension::Mass), m);
+        // A ratio row pins a unit-less Count, like `--set r=0.35`.
+        assert_eq!(
+            from_display(0.35, Dimension::Dimensionless),
+            Quantity::count(0.35)
+        );
+    }
+
+    #[test]
+    fn snap_display_keeps_small_ratios_and_densities() {
+        // A ratio is NOT snapped to an integer (it used to fall into the Count arm).
+        assert_eq!(snap_display(0.35, Dimension::Dimensionless), 0.35);
+        assert_eq!(snap_display(0.1 + 0.2, Dimension::Dimensionless), 0.3);
+        // Six significant digits for the other dimensions.
+        assert_eq!(snap_display(1.2400000000000002, Dimension::Density), 1.24);
+        assert_eq!(snap_display(1234.5678901, Dimension::Force), 1234.57);
+        assert_eq!(snap_display(0.0, Dimension::Force), 0.0);
     }
 }

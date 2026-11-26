@@ -1,7 +1,8 @@
 //! The type lattice for datum cad's static type checker.
 //!
 //! A [`Type`] describes the static category of an expression. It spans both the
-//! dimensioned scalar types (Length/Angle/Count, which mirror [`Dimension`])
+//! dimensioned scalar types (Length/Angle/Count/Force/Stress/…, one per
+//! [`Dimension`] exponent vector)
 //! and the structural/geometry types (Solid, Axis, struct interfaces, etc.).
 //!
 //! These definitions are FROZEN; [`crate::typeck`] produces and consumes them.
@@ -11,7 +12,8 @@ use crate::units::Dimension;
 /// A static type.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Type {
-    /// A dimensioned scalar: `Length`, `Angle`, or `Count`.
+    /// A dimensioned scalar: `Length`, `Angle`, `Count`, `Force`, `Stress`, … or
+    /// any derived dimension (`N·mm/rad`) — see [`crate::units`].
     Scalar(Dimension),
     /// A boolean (the result of a comparison; argument to require/ensure).
     Bool,
@@ -71,11 +73,48 @@ pub enum Type {
     Struct(String),
     /// A process target (e.g. `fdm`).
     Target,
+    /// A process with explicit SETTINGS — the value of a settings literal
+    /// `fdm { infill: 1.0 }` (W2). Assignable to `part.process`; its fields read as
+    /// the resolved settings (`(fdm { infill: 1.0 }).infill`). NOT an obligation
+    /// target (that names a bare process) and not writable as an annotation.
+    ProcessSettings,
+    /// A tabulated MATERIAL (`pla`, `petg`, `abs`, `aluminium_6061`, `mild_steel`) —
+    /// assignable to `part.material`; its properties read as dimensioned values
+    /// (`petg.youngs_modulus` is a `Stress`). Annotatable as `Material`.
+    Material,
+    /// A RETAINED JOINT spec (W5): the result of `ball_joint(...)` / `hinge_joint(...)`.
+    /// Its fields are the two generated features (`j.ball` / `j.socket`, `j.pin` /
+    /// `j.barrel` — `Solid`s in the joint frame) and their attachment dimensions
+    /// (`j.mover_top`, `j.receiver_bottom`, `j.receiver_width` — `Length`s).
+    /// Annotatable as `Joint` (`fn link(j: Joint) -> Solid`).
+    Joint,
     /// A norm-referenced, PURCHASED standard part (the result of a standard-part
     /// builder: `cap_screw`, `hex_nut`, `ball_bearing`). Distinct from `Solid`: a
     /// standard part is bought (it carries mounting interfaces + an envelope, not
     /// a fabrication model), so it is NOT interchangeable with a made solid.
     StandardPart,
+    /// A FEM FIXTURE (W4b): `fixture(region)` — the part's surface inside a region
+    /// solid is clamped. Annotatable as `Fixture`; consumed by `load_case(...)`.
+    Fixture,
+    /// A FEM FORCE (W4b): `force(region, (Fx, Fy, Fz))` — a total force spread over the
+    /// part's surface inside a region solid. Annotatable as `ForceLoad`; consumed by
+    /// `load_case(...)`.
+    ForceLoad,
+    /// A FEM LOAD CASE (W4b): `load_case(part, fixtures, forces [, mesh_size])`, recorded
+    /// in the IR ([`crate::ir::FemLoadCase`]) and read by the `safety_factor` /
+    /// `max_deflection` obligation metrics. Annotatable as `LoadCase`.
+    LoadCase,
+    /// A ride TENSIONER (W6b): `tensioner(points, direction, lo, hi [, idler])` — which
+    /// track-path points slide, along which direction, over which travel, and the idler
+    /// part it moves. Annotatable as `Tensioner`; consumed by `ride(...)`.
+    Tensioner,
+    /// A ride WHEEL (W6b): `wheel(part, center, axis, pitch_radius)` — a sprocket / roller
+    /// the chain turns. Annotatable as `Wheel`; consumed by `ride(...)`.
+    Wheel,
+    /// How a ride's open chain gets into its track (W6b): `drop_in(direction)` or
+    /// `thread_from(entry [, direction])`. Annotatable as `RideAssembly`; consumed by
+    /// `ride(...)` as its last argument.
+    RideAssembly,
     /// A homogeneous list `[T]`. An eval-time-only collection; never reaches IR.
     List(Box<Type>),
     /// A heterogeneous, fixed-arity tuple `(T1, T2, ...)`. Eval-time only;
@@ -115,12 +154,15 @@ impl Type {
     /// Unknown names yield `None`, letting the checker report an unknown-type
     /// error with the right span. Struct names are resolved by the checker
     /// against declared structs, so they are NOT handled here.
+    ///
+    /// Every NAMED dimension (`Length`, `Angle`, `Count`, `Dimensionless`, `Area`,
+    /// `Volume`, `Mass`, `Time`, `Force`, `Stress`, `Torque`, `Stiffness`,
+    /// `Density` — the table in [`crate::units`]) is a scalar type name.
     pub fn from_builtin_name(name: &str) -> Option<Type> {
+        if let Some(dim) = Dimension::from_type_name(name) {
+            return Some(Type::Scalar(dim));
+        }
         match name {
-            "Length" => Some(Type::length()),
-            "Angle" => Some(Type::angle()),
-            "Count" => Some(Type::count()),
-            "Dimensionless" => Some(Type::dimensionless()),
             "Bool" => Some(Type::Bool),
             "Solid" => Some(Type::Solid),
             "Part" => Some(Type::Part),
@@ -133,6 +175,18 @@ impl Type {
             // A norm-referenced purchased part (the result of a standard-part
             // builder). Usable as a `let`/return annotation.
             "StandardPart" => Some(Type::StandardPart),
+            // A tabulated material (`fn link(m: Material = petg)`).
+            "Material" => Some(Type::Material),
+            // A retained-joint spec (`fn link(j: Joint)`).
+            "Joint" => Some(Type::Joint),
+            // FEM load cases (W4b), annotatable so a helper can build one.
+            "Fixture" => Some(Type::Fixture),
+            "ForceLoad" => Some(Type::ForceLoad),
+            "LoadCase" => Some(Type::LoadCase),
+            // A ride tensioner (W6b), annotatable so a helper can build one.
+            "Tensioner" => Some(Type::Tensioner),
+            "Wheel" => Some(Type::Wheel),
+            "RideAssembly" => Some(Type::RideAssembly),
             _ => None,
         }
     }
@@ -147,8 +201,9 @@ impl Type {
     /// - The two scalar-like dimensions (`Count` and `Dimensionless`) are
     ///   mutually compatible: a bare ratio and a bare count are both unit-less,
     ///   so a `Count`-annotated slot accepts a `Dimensionless` value and vice
-    ///   versa. Genuinely dimensioned scalars (`Length`, `Angle`) must match
-    ///   exactly — this is what rejects assigning an `Angle` to a `Length`.
+    ///   versa. Genuinely dimensioned scalars (`Length`, `Angle`, `Force`, a
+    ///   derived `N·mm/rad`, …) must match exactly — this is what rejects
+    ///   assigning an `Angle` to a `Length` or an `Area` to a `Length`.
     pub fn assignable_to(&self, expected: &Type) -> bool {
         if matches!(self, Type::Error) || matches!(expected, Type::Error) {
             return true;
@@ -199,7 +254,16 @@ impl Type {
             Type::FitClass => "FitClass".to_string(),
             Type::Struct(name) => name.clone(),
             Type::Target => "Target".to_string(),
+            Type::ProcessSettings => "ProcessSettings".to_string(),
+            Type::Material => "Material".to_string(),
+            Type::Joint => "Joint".to_string(),
             Type::StandardPart => "StandardPart".to_string(),
+            Type::Fixture => "Fixture".to_string(),
+            Type::ForceLoad => "ForceLoad".to_string(),
+            Type::LoadCase => "LoadCase".to_string(),
+            Type::Tensioner => "Tensioner".to_string(),
+            Type::Wheel => "Wheel".to_string(),
+            Type::RideAssembly => "RideAssembly".to_string(),
             Type::List(t) => format!("[{}]", t.display()),
             Type::Tuple(ts) => format!(
                 "({})",

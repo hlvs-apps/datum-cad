@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__destructure_non_tuple.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1107 bytes, sha256 492b719d568b6ed820a317633ca354101ec9647ab798b7bb9463a8260a7931c4
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0113] Error: cannot destructure a non-tuple value of type `Solid`
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__destructure_non_tuple.datum:5:30 ]
+   │
+ 5 │                 let (a, b) = s;
+   │                              ┬  
+   │                              ╰── cannot destructure a non-tuple value of type `Solid`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__destructure_non_tuple.datum` rejected with 1 error
+----- end -----

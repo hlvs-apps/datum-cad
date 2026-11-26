@@ -1,0 +1,30 @@
+[package]
+name = "datum-fem"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "datum cad — approximate print-aware FEM: gmsh meshing + CalculiX solve as subprocesses (no datum-core dependency)"
+
+[dependencies]
+postcard = { version = "1.2.0", features = ["use-std"] }
+rstar = "0.14.0"
+serde.workspace = true
+sha2 = "0.11.1"
+tempfile = "3.27.0"
+vtkio = { version = "=0.7.0-rc2", default-features = false, features = ["xml"] }
+wait-timeout = "0.2.1"
+which = "8.0.6"
+
+[build-dependencies]
+sha2 = "0.11.1"
+
+[features]
+default = []
+# Accept gmsh `.geo` scripts as geometry (`Geometry::GeoScript`). UNSAFE for
+# untrusted input: the .geo language can run shell commands (`System`).
+# Production accepts STEP bytes only; this crate's own tests enable it below.
+geo-script = []
+
+[dev-dependencies]
+datum-fem = { path = ".", features = ["geo-script"] }

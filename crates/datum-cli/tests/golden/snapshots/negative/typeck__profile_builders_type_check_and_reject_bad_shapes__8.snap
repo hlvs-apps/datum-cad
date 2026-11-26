@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__profile_builders_type_check_and_reject_bad_shapes__8.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2506 bytes, sha256 a96308e70d9a957b82fcc7b398341708c211c30bbc140d4e81fb78cc2ce919f9
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: `fillet_profile` takes 2 arguments (profile, radius or [radius, …]), but 1 were given
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__profile_builders_type_check_and_reject_bad_shapes__8.datum:2:34 ]
+   │
+ 2 │                 fn f() { let x = fillet_profile(rect_profile(1.0mm, 1.0mm)); }
+   │                                  ─────────────────────┬────────────────────  
+   │                                                       ╰────────────────────── `fillet_profile` takes 2 arguments (profile, radius or [radius, …]), but 1 were given
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__profile_builders_type_check_and_reject_bad_shapes__8.datum` rejected with 1 error
+----- end -----

@@ -1,0 +1,7 @@
+fn main() {
+    process fdm;
+    let j = ball_joint(10mm, 20deg, 30deg, keyed);
+    let cup = fuse(box(20mm, 20mm, 4mm), move(j.socket, 10mm, 10mm, 12mm));
+    joint(cup, move(j.ball, 10mm, 10mm, 12mm));
+    emit cup;
+}

@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__circular_pattern_wrong_arity_is_rejected.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1939 bytes, sha256 01b176b7a7c5016929d9f94eb2bcfaef1fd06c742ed09df1fab49a5b0db1618a
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0100] Error: `circular_pattern` takes 4 argument(s), found 3
+   ╭─[ crates/datum-cli/tests/golden/negative/typeck__circular_pattern_wrong_arity_is_rejected.datum:5:24 ]
+   │
+ 5 │                 return circular_pattern(boss, 6, 25.0mm);
+   │                        ────────────────┬────────────────  
+   │                                        ╰────────────────── `circular_pattern` takes 4 argument(s), found 3
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/typeck__circular_pattern_wrong_arity_is_rejected.datum` rejected with 1 error
+----- end -----

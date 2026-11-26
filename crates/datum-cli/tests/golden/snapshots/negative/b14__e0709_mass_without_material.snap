@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/b14__e0709_mass_without_material.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1808 bytes, sha256 591c7e589fcb0c2ff39746e8f688dc9c6fc2e315e81921eaaa9af2c631a067f4
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0709] Error: part `link` has no material, and a mass is never computed from an assumed one: give it (or the name it is emitted / assembled as) a material: `part.material = pla;`
+   ╭─[ crates/datum-cli/tests/golden/negative/b14__e0709_mass_without_material.datum:5:16 ]
+   │
+ 5 │     obligation(2 * weight(link) <= 26N, fdm);
+   │                ───────────┬───────────  
+   │                           ╰───────────── part `link` has no material, and a mass is never computed from an assumed one: give it (or the name it is emitted / assembled as) a material: `part.material = pla;`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/b14__e0709_mass_without_material.datum` rejected with 1 error
+----- end -----

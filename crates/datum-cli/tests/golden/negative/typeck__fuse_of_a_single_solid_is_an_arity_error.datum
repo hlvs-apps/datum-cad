@@ -1,0 +1,6 @@
+
+            fn f() -> Solid {
+                let a: Axis = datum_z();
+                return fuse(cylinder(4.0mm, 6.0mm, a));
+            }
+        
