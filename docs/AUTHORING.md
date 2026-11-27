@@ -1131,41 +1131,55 @@ where the channel is open (each link goes in there) — the open chain is then p
 path and certified clear of the structure (`E0765`) with every joint in range (`E0766`). A
 track open on one side takes `drop_in((x, y, z))` (the direction the links move in).
 
-### 6.13 An assembled layout: one named STEP + every pair of parts checked — no helper tool
+### 6.13 A machine is an ASSEMBLY — never solids moved into place and `union`ed
 
-Datum writes the overview STEP and checks the whole layout for collisions itself; never write a
-C++/OCCT program to combine, rename or collision-check exported files:
+A machine (a mechanism, a frame with screwed parts, anything that is MOUNTED) is written as
+parts in their OWN frames joined by connectors and composed with `assembly(...)`. Datum then
+places every part, proves it is held, proves the mechanism moves over its ranges, finds a
+mounting order and writes the mounting instructions (`datum assembly`), and `datum export` writes
+one global STEP (every part at its solved pose, real threads) plus one print file per distinct
+part. A `union` of moved solids gets none of that — only the clearances someone thought to write
+down. If a connector the machine needs does not exist, say so and extend datum; never fall back
+to a union layout.
 
-- A deliverable that is a `union` exports as a **named, grouped STEP**: every nested `union` a
-  sub-assembly, every member a component named the way you WROTE it (the `let` binding, the called
-  function, a spread's `name 1`, `name 2`, …), identical parts one product, one colour per part. So
-  bind the members you want to see by name.
-- `obligation(interference(x) <= 0.0, fdm)` checks **every pair of solids of `x`** against each
-  other (touching is fine) and names the overlapping pairs when it fails. It works on compounds of
-  hundreds of parts (solid by solid); `interference(a, b)` between two compounds does too.
-- `import_geometry feld "vendor/ref.stp#spielfeld_asm v8";` imports ONE product of a customer's or
-  supplier's STEP (exact name, as the CAD browser shows it) — no need to strip a file by hand.
+- printed screws: `screw(placed_hole_cutter, placed_thread)` — keep the placed features;
+- turning / sliding / set-down parts: `pivot`, `slide`, `rail`, `rest` with LOCATED interfaces
+  (a marker disc carries the frame; fuse it to a cylinder spanning the pin's / guide's length);
+- several identical seats on one part: keep the interface `provide` returns;
+- the field, workpieces, a plug's room: `reference(…)`, fixed to a part with `attach` or set down
+  with `rest`;
+- poses: write the machine as a function of its drivers (`fn maschine(hub: Length)` with
+  `slide(guide, bush, 0mm, travel, hub)`) and emit each pose to check;
+- groups for obligations: `union(..boards)` of members is measured where the assembly puts them.
 
 ```datum
-fn pin() -> Solid { return cylinder(4mm, 10mm, datum_z()); }
+struct Axle { d: Length }
 
 fn main() {
     process fdm;
-    let grundplatte = box(40mm, 20mm, 3mm);
-    let stift = [move(pin(), 5mm + i * 10mm, 10mm, 3mm) for i in 0..3];
-    let stifte = union(..stift);
-    let deckel = move(box(40mm, 20mm, 3mm), 0mm, 0mm, 13mm);
-    let aufbau = union(grundplatte, stifte, deckel);
-    emit aufbau;
-    // no two of its 5 solids share volume: the pins only touch the plates
-    obligation(interference(aufbau) <= 0.0, fdm);
+    // a block with a printed M6 hole, a printed shoulder screw, a link turning on the shoulder
+    let hole = move(rotate(printed_thread_hole(6mm, 1mm, 8mm), 1, 0, 0, 180deg), 10mm, 10mm, 12mm);
+    let block = cut(box(20mm, 20mm, 12mm), hole);
+    let thread = printed_thread(6mm, 1mm, 5mm);
+    let shoulder = move(cylinder(7mm, 4.2mm, datum_z()), 0mm, 0mm, -4.2mm);
+    let bolt = fuse(move(extrude(regular_profile(6, 10mm), 4mm, datum_z()), 0mm, 0mm, -8.2mm), shoulder, thread);
+    screw(hole, thread);
+    let bore = cylinder(7.4mm, 4mm, datum_z());
+    let link = cut(move(box(30mm, 10mm, 4mm), -5mm, -5mm, 0mm), bore);
+    pivot(provide(bolt.shoulder, Axle { d: 7mm }, shoulder), provide(link.bore, Axle { d: 7.4mm }, bore));
+    let demo = assembly(block, bolt, link);
+    emit demo;
 }
 ```
 
-`datum build aufbau.datum -o aufbau.step` writes ONE named STEP: `grundplatte`, `stifte` (`stift 1`
-… `stift 3`: one pin product placed three times), `deckel`. `datum export` writes PRINT parts: a
-bare `union` deliverable member by member (`grundplatte.step`, `stift_1.step`, …); a placed one
-(`emit move(aufbau, …)`, or a function that returns `move(union(…), …)`) as one named STEP.
+`datum assembly` on it: the link is retained between block and screw head, and the order is
+block, link (held by hand), screw (≈ 5 turns until it seats). It also prints `W0770` for the
+0.2 mm radial play.
+
+For a loose COLLECTION of solids that is not mounted (a print bed, a kit of separate pieces), a
+`union` deliverable still exports as one named, grouped STEP, and `obligation(interference(x) <=
+0.0, fdm)` checks every pair of its solids; `import_geometry feld "vendor/ref.stp#product"`
+imports one product of a supplied STEP.
 
 ## 7. The `..` spread
 

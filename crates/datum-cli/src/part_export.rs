@@ -72,6 +72,9 @@ pub struct PlannedPart {
     /// The part's resolved print orientation (its build direction, part-local): the
     /// STL is turned so it points `+Z` (see the module docs).
     pub print_up: [f64; 3],
+    /// How many identical copies the deliverable holds (mechanism assemblies group
+    /// identical parts into one file; 1 otherwise).
+    pub count: usize,
 }
 
 /// Everything the export writes, plus the purchased deliverables it skips.
@@ -94,6 +97,10 @@ pub struct PartPlan {
 pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
     let mut plan = PartPlan::default();
     let mut named: Vec<(String, String, ShapeId)> = Vec::new();
+    // The copy count of each `named` entry (index-aligned), and where this emit's start.
+    let mut counts: Vec<usize> = Vec::new();
+    let mut base_index = 0usize;
+    let mut planned_digests: Vec<Option<[u8; 32]>> = Vec::new();
     let mut seen: BTreeSet<ShapeId> = BTreeSet::new();
     for emit in emits {
         let Some(root) = emit.shape else {
@@ -106,15 +113,49 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
             // A single-part deliverable is named by its `emit`.
             if seen.insert(root) {
                 named.push((emit.name.clone(), emit.name.clone(), root));
+                counts.push(1);
             }
+            base_index = counts.len();
             continue;
         }
         let names = member_display_names(design, &graph);
+        if datum_core::mounting::applies(design) {
+            // A mechanism assembly: one file per DISTINCT part (identical geometry by its
+            // content digest, named by its source name without the copy number), counted;
+            // environment geometry (`reference(…)`, imports) is not printed.
+            let digests = datum_core::geom::memo::shape_digests(design);
+            let mut groups: Vec<(Option<[u8; 32]>, String, ShapeId)> = Vec::new();
+            for (shape, name) in members.into_iter().zip(names) {
+                if design.is_reference(shape) || !seen.insert(shape) {
+                    continue;
+                }
+                let dg = digests.get(shape.0).copied().flatten();
+                // The same part in another pose of the machine (an earlier `emit`) is the
+                // same print file: counted there, not again.
+                if dg.is_some() && planned_digests.contains(&dg) && !groups.iter().any(|(d, _, _)| *d == dg) {
+                    continue;
+                }
+                if let Some(g) = groups.iter().position(|(d, _, _)| d.is_some() && *d == dg) {
+                    counts[base_index + g] += 1;
+                    continue;
+                }
+                groups.push((dg, base_name(&name), shape));
+                counts.push(1);
+            }
+            planned_digests.extend(groups.iter().map(|(d, _, _)| *d).filter(|d| d.is_some()));
+            for (_, name, shape) in groups {
+                named.push((name, emit.name.clone(), shape));
+            }
+            base_index = counts.len();
+            continue;
+        }
         for (shape, name) in members.into_iter().zip(names) {
             if seen.insert(shape) {
                 named.push((name, emit.name.clone(), shape));
+                counts.push(1);
             }
         }
+        base_index = counts.len();
         // A custom nut SOLID of a `panel_mount(hole, part, nut)` is fabricated too (the
         // assembled STEP's `<part> nut`); a norm nut is purchased.
         for site in panel_nut_sites(design, &graph) {
@@ -122,22 +163,35 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
                 if seen.insert(nut) {
                     let name = panel_nut_name(design, &graph, &site);
                     named.push((name, emit.name.clone(), nut));
+                    counts.push(1);
                 }
             }
         }
     }
     let names: Vec<String> = named.iter().map(|(n, _, _)| n.clone()).collect();
     let resolver = design.manufacturing_resolver();
-    for ((name, deliverable, shape), stem) in named.into_iter().zip(file_stems(&names)) {
+    for (k, ((name, deliverable, shape), stem)) in named.into_iter().zip(file_stems(&names)).enumerate() {
         plan.parts.push(PlannedPart {
             name,
             deliverable,
             shape,
             stem,
             print_up: resolver.part(shape).print_up,
+            count: counts.get(k).copied().unwrap_or(1),
         });
     }
     plan
+}
+
+/// A member's display name without its copy number and group path: `hebel/hebel 12` →
+/// `hebel` (the name of the one file all copies share).
+fn base_name(name: &str) -> String {
+    let leaf = name.rsplit('/').next().unwrap_or(name);
+    let trimmed = match leaf.rsplit_once(' ') {
+        Some((head, tail)) if !head.is_empty() && tail.chars().all(|c| c.is_ascii_digit()) => head,
+        _ => leaf,
+    };
+    trimmed.to_string()
 }
 
 /// Collision-free, file-system-safe stems for `names`, in order (see the module docs).

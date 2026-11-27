@@ -461,6 +461,13 @@ pub type GeomDigest = [u8; 32];
 /// the subtree is simply built when that something needs it — plus each `fuse` / `union`
 /// for which `compound_ok` holds (the caller's check that no member's recorded placement
 /// is ever read).
+/// The content digest of every shape (see [`content_digests`]) with every `fuse` /
+/// `union` eligible: two shapes with the same digest are the same geometry built the same
+/// way (the export groups identical parts by it). `None` = not digestable.
+pub fn shape_digests(design: &Design) -> Vec<Option<GeomDigest>> {
+    content_digests(design, &|_| true)
+}
+
 pub(crate) fn content_digests(
     design: &Design,
     compound_ok: &dyn Fn(&Shape) -> bool,

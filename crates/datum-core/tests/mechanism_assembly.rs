@@ -1,0 +1,256 @@
+//! Mechanism assemblies (kernel-free): printed screws, pivots, slides, rails, rests, the loop
+//! solver, poses, and every new diagnostic. Geometry-free: placements, coordinates and
+//! codes only (the kernel checks live in the CLI tests).
+
+use datum_core::assembly::{build_graph, solve};
+use datum_core::pipeline::compile;
+
+fn codes(src: &str) -> Vec<String> {
+    compile(src)
+        .diagnostics
+        .iter()
+        .filter_map(|d| d.code.clone())
+        .collect()
+}
+
+fn accepted(src: &str) -> datum_core::ir::Design {
+    let r = compile(src);
+    let errors: Vec<_> = r
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == datum_core::diag::Severity::Error)
+        .map(|d| format!("{:?} {}", d.code, d.message))
+        .collect();
+    assert!(errors.is_empty(), "expected the design to compile: {errors:?}");
+    r.design.expect("a design")
+}
+
+/// A parallelogram four-bar: two cranks on ground pins at (0,0) and (40,0), a coupler on
+/// their far pins. `PIVOT1` / `PIVOT2` / `COUPLER2` are substituted per test.
+const FOURBAR: &str = r#"
+struct Pin { d: Length }
+
+fn crank() -> (Solid, Solid, Solid) {
+    let bore = move(cylinder(6.4mm, 5mm, datum_z()), 0mm, 0mm, -0.5mm);
+    let pin = move(rotate(cylinder(6mm, 4mm, datum_z()), 0, 0, 1, -90deg), 30mm, 0mm, 4mm);
+    let bar = cut(move(box(40mm, 10mm, 4mm), -5mm, -5mm, 0mm), bore);
+    return (fuse(bar, pin), bore, pin);
+}
+
+fn main() {
+    process fdm;
+    let pin1 = rotate(cylinder(6mm, 9mm, datum_z()), 0, 0, 1, 90deg);
+    let pin2 = move(rotate(cylinder(6mm, 9mm, datum_z()), 0, 0, 1, 90deg), 40mm, 0mm, 0mm);
+    let base = fuse(move(box(60mm, 20mm, 3mm), -10mm, -10mm, -3mm), pin1, pin2);
+    let (k1, b1, p1) = crank();
+    let (k2, b2, p2) = crank();
+    let c1 = move(cylinder(6.4mm, 5mm, datum_z()), 0mm, 0mm, -0.5mm);
+    let c2 = move(cylinder(6.4mm, 5mm, datum_z()), COUPLER2, 0mm, -0.5mm);
+    let koppel = cut(cut(move(box(50mm, 10mm, 4mm), -5mm, -5mm, 0mm), c1), c2);
+    pivot(provide(base.pin1, Pin { d: 6mm }, pin1), provide(k1.bore, Pin { d: 6.4mm }, b1)PIVOT1);
+    pivot(provide(base.pin2, Pin { d: 6mm }, pin2), provide(k2.bore, Pin { d: 6.4mm }, b2)PIVOT2);
+    pivot(provide(k1.pin, Pin { d: 6mm }, p1), provide(koppel.b1, Pin { d: 6.4mm }, c1));
+    pivot(provide(k2.pin, Pin { d: 6mm }, p2), provide(koppel.b2, Pin { d: 6.4mm }, c2));
+    let linkage = assembly(base, k1, k2, koppel);
+    emit linkage;
+}
+"#;
+
+fn fourbar(p1: &str, p2: &str, coupler2: &str) -> String {
+    FOURBAR
+        .replace("PIVOT1", p1)
+        .replace("PIVOT2", p2)
+        .replace("COUPLER2", coupler2)
+}
+
+#[test]
+fn parallelogram_is_solved_at_the_driven_angle() {
+    let d = accepted(&fourbar(", -30deg, 60deg, 20deg", "", "40mm"));
+    let g = build_graph(&d);
+    let s = solve(&d, &g);
+    // Every crank turned by the driver; the coupler stays level, translated by the crank tip.
+    let k1 = s.placement(1).expect("crank 1 placed");
+    let k2 = s.placement(2).expect("crank 2 placed");
+    for k in [k1, k2] {
+        let ang = k.rot[1][0].atan2(k.rot[0][0]).to_degrees();
+        assert!((ang - 110.0).abs() < 1e-6, "crank at 90° + 20°, found {ang}");
+    }
+    let c = s.placement(3).expect("coupler placed");
+    assert!(c.rot_is_identity_within(1e-9), "the coupler stays level");
+    let tip = [-30.0 * 20f64.to_radians().sin(), 30.0 * 20f64.to_radians().cos()];
+    assert!((c.trans[0] - tip[0]).abs() < 1e-6 && (c.trans[1] - tip[1]).abs() < 1e-6, "{:?}", c.trans);
+    assert!(datum_core::assembly::frame_diagnostics(&d, &g, &s).is_empty());
+}
+
+#[test]
+fn the_solve_is_deterministic() {
+    let src = fourbar(", -30deg, 60deg, 37deg", "", "40mm");
+    let a = solve(&accepted(&src), &build_graph(&accepted(&src)));
+    let b = solve(&accepted(&src), &build_graph(&accepted(&src)));
+    assert_eq!(a, b);
+}
+
+#[test]
+fn a_loop_that_cannot_close_is_e0776() {
+    // A coupler 120 mm between its bores cannot span cranks 40 mm apart.
+    assert!(codes(&fourbar("", "", "120mm")).contains(&"E0776".to_string()));
+}
+
+#[test]
+fn a_joint_pushed_past_its_range_is_e0777() {
+    let c = codes(&fourbar(", -30deg, 60deg, 20deg", ", -10deg, 10deg", "40mm"));
+    assert!(c.contains(&"E0777".to_string()), "{c:?}");
+}
+
+#[test]
+fn bad_ranges_and_poses_are_e0773() {
+    for p1 in [", 10deg, -10deg", ", -10deg, 10deg, 30deg", ", 10deg, 20deg", ", -200deg, 200deg"] {
+        let c = codes(&fourbar(p1, "", "40mm"));
+        assert!(c.contains(&"E0773".to_string()), "{p1}: {c:?}");
+    }
+}
+
+#[test]
+fn a_bore_not_larger_than_its_pin_is_e0774_and_tight_play_is_w0770() {
+    let tight = fourbar("", "", "40mm").replacen("provide(k1.bore, Pin { d: 6.4mm }", "provide(k1.bore, Pin { d: 6mm }", 1);
+    assert!(codes(&tight).contains(&"E0774".to_string()));
+    // 0.2 mm radial play is below the default 0.3 mm running clearance.
+    assert!(codes(&fourbar("", "", "40mm")).contains(&"W0770".to_string()));
+}
+
+const SCREW: &str = r#"
+struct Axle { d: Length }
+fn main() {
+    process fdm;
+    let hole = move(rotate(printed_thread_hole(HOLE), 1, 0, 0, 180deg), 10mm, 10mm, 12mm);
+    let block = cut(box(20mm, 20mm, 12mm), hole);
+    let thread = printed_thread(THREAD);
+    let shoulder = move(cylinder(7mm, 4.2mm, datum_z()), 0mm, 0mm, -4.2mm);
+    let bolt = fuse(move(extrude(regular_profile(6, 10mm), 4mm, datum_z()), 0mm, 0mm, -8.2mm), shoulder, thread);
+    screw(OPS);
+    let demo = assembly(block, bolt);
+    emit demo;
+}
+"#;
+
+fn screw_src(hole: &str, thread: &str, ops: &str) -> String {
+    SCREW.replace("HOLE", hole).replace("THREAD", thread).replace("OPS", ops)
+}
+
+#[test]
+fn a_printed_screw_is_seated_on_its_hole() {
+    let d = accepted(&screw_src("6mm, 1mm, 8mm", "6mm, 1mm, 5mm", "hole, thread"));
+    let g = build_graph(&d);
+    let s = solve(&d, &g);
+    let p = s.placement(1).expect("the screw is placed");
+    // Turned to point down into the hole, its thread start on the block top at (10, 10, 12).
+    assert!((p.trans[0] - 10.0).abs() < 1e-9 && (p.trans[1] - 10.0).abs() < 1e-9 && (p.trans[2] - 12.0).abs() < 1e-9);
+    assert!((p.z_axis()[2] + 1.0).abs() < 1e-9);
+    assert_eq!(d.screws.len(), 1);
+    assert!((d.screws[0].engaged - 5.0).abs() < 1e-12);
+    // Either operand order.
+    accepted(&screw_src("6mm, 1mm, 8mm", "6mm, 1mm, 5mm", "thread, hole"));
+}
+
+#[test]
+fn screw_errors() {
+    assert!(codes(&screw_src("6mm, 1mm, 8mm", "6mm, 1mm, 5mm", "hole, hole")).contains(&"E0770".to_string()));
+    assert!(codes(&screw_src("6mm, 1mm, 8mm", "6mm, 1mm, 5mm", "block, thread")).contains(&"E0770".to_string()));
+    assert!(codes(&screw_src("8mm, 1.25mm, 8mm", "6mm, 1mm, 5mm", "hole, thread")).contains(&"E0771".to_string()));
+    assert!(codes(&screw_src("6mm, 1mm, 2mm", "6mm, 1mm, 5mm", "hole, thread")).contains(&"E0772".to_string()));
+}
+
+#[test]
+fn a_rest_must_face_up_and_attach_needs_a_reference() {
+    let base = r#"
+struct S { d: Length }
+fn main() {
+    process fdm;
+    let table = box(50mm, 50mm, 5mm);
+    let cup = move(cylinder(10mm, 10mm, datum_z()), 0mm, 0mm, 0mm);
+    rest(provide(table.top, S { d: 1mm }, SUPPORT), provide(cup.foot, S { d: 1mm }, cylinder(1mm, 0.2mm, datum_z())));
+    ATTACH
+    let demo = assembly(table, cup, NOTE);
+    emit demo;
+}
+"#;
+    let up = base
+        .replace("SUPPORT", "move(cylinder(1mm, 0.2mm, datum_z()), 25mm, 25mm, 5mm)")
+        .replace("ATTACH", "let note = reference(box(1mm, 1mm, 1mm)); attach(provide(cup.tag, S { d: 1mm }, cylinder(1mm, 0.2mm, datum_z())), provide(note.at, S { d: 1mm }, cylinder(1mm, 0.2mm, datum_z())));")
+        .replace("NOTE", "note");
+    accepted(&up);
+    let side = up.replace(
+        "move(cylinder(1mm, 0.2mm, datum_z()), 25mm, 25mm, 5mm)",
+        "move(rotate(cylinder(1mm, 0.2mm, datum_z()), 1, 0, 0, 90deg), 25mm, 0mm, 2mm)",
+    );
+    assert!(codes(&side).contains(&"E0775".to_string()));
+    let made = base
+        .replace("SUPPORT", "move(cylinder(1mm, 0.2mm, datum_z()), 25mm, 25mm, 5mm)")
+        .replace("ATTACH", "let note = box(1mm, 1mm, 1mm); attach(provide(cup.tag, S { d: 1mm }, cylinder(1mm, 0.2mm, datum_z())), provide(note.at, S { d: 1mm }, cylinder(1mm, 0.2mm, datum_z())));")
+        .replace("NOTE", "note");
+    assert!(codes(&made).contains(&"E0782".to_string()));
+}
+
+#[test]
+fn repeated_located_interfaces_on_one_face() {
+    let src = r#"
+struct S { d: Length }
+fn post() -> Solid { return cylinder(4mm, 10mm, datum_z()); }
+fn main() {
+    process fdm;
+    let plate = box(60mm, 10mm, 3mm);
+    let posts = [post() for i in 0..3];
+    for i in 0..3 {
+        let seat = provide(plate.seat, S { d: 1mm }, move(cylinder(1mm, 0.2mm, datum_z()), 10mm + i * 20mm, 5mm, 3mm));
+        rest(seat, provide(posts[i].foot, S { d: 1mm }, cylinder(1mm, 0.2mm, datum_z())));
+    }
+    let demo = assembly(plate, ..posts);
+    emit demo;
+}
+"#;
+    let d = accepted(src);
+    let s = solve(&d, &build_graph(&d));
+    for i in 0..3 {
+        let p = s.placement(i + 1).expect("placed");
+        assert!((p.trans[0] - (10.0 + 20.0 * i as f64)).abs() < 1e-9 && (p.trans[2] - 3.0).abs() < 1e-9);
+    }
+    // Naming the face that carries three interfaces is ambiguous.
+    let ambiguous = src.replace("rest(seat,", "rest(plate.seat,");
+    assert!(codes(&ambiguous).contains(&"E0332".to_string()));
+}
+
+#[test]
+fn a_slide_pose_moves_the_carriage() {
+    let src = r#"
+struct S { d: Length }
+fn main() {
+    process fdm;
+    let rod = cylinder(10mm, 80mm, datum_z());
+    let sleeve = cut(cylinder(20mm, 10mm, datum_z()), cylinder(10.8mm, 30mm, datum_z()));
+    let g = provide(rod.guide, S { d: 10mm }, fuse(cylinder(10mm, 0.2mm, datum_z()), cylinder(10mm, 80mm, datum_z())));
+    let c = provide(sleeve.bore, S { d: 10.8mm }, cylinder(10.8mm, 10mm, datum_z()));
+    slide(g, c, 0mm, 60mm, 25mm);
+    let demo = assembly(rod, sleeve);
+    emit demo;
+}
+"#;
+    let d = accepted(src);
+    let s = solve(&d, &build_graph(&d));
+    assert!((s.placement(1).unwrap().trans[2] - 25.0).abs() < 1e-9);
+}
+
+#[test]
+fn turn_envelope_and_core_of_a_hex_screw() {
+    let d = accepted(&screw_src("6mm, 1mm, 8mm", "6mm, 1mm, 5mm", "hole, thread"));
+    let g = build_graph(&d);
+    let bolt = g.parts[1].shape;
+    let id = datum_core::assembly::Transform::IDENTITY;
+    let env = datum_core::mechanism::turn_envelope_bands(&d, bolt, &id).expect("traceable");
+    let r_max = env.iter().map(|b| b.r).fold(0.0, f64::max);
+    // The hex head's corner circle: 10 / cos 30° / 2.
+    assert!((r_max - 10.0 / 30f64.to_radians().cos() / 2.0).abs() < 1e-9, "{r_max}");
+    let (keep, _) = datum_core::mechanism::turn_core_bands(&d, bolt, &id);
+    let r_core = keep.iter().map(|b| b.r).fold(0.0, f64::max);
+    // Its core keeps the inscribed circle: half the width across flats.
+    assert!((r_core - 5.0).abs() < 1e-9, "{r_core}");
+}

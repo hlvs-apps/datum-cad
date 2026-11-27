@@ -1,0 +1,391 @@
+//! MOUNTING INSTRUCTIONS generated from a VERIFIED insertion order.
+//!
+//! The assembly-graph instructions ([`crate::assembly::instructions`]) list the parts in
+//! connector order, which says nothing about whether they can go in that way. These are
+//! written from the order the insertion search CERTIFIED ([`crate::insertion`]): every
+//! step's part was swept along the recorded direction against every part placed before
+//! it, so following the steps cannot jam. Each step names:
+//!
+//! - the part and the way it moves in (the opposite of its certified withdrawal, in
+//!   words: "down (−Z)", "toward +X", …);
+//! - what to do for its connector to the parts already there: screw a printed screw in
+//!   ("about 5 turns until it seats"), lay a hub on its pin, slide a carriage onto its
+//!   guide, set a part down;
+//! - a part that nothing placed yet holds ("hold it until step 4"), when its connectors
+//!   are only to parts that come later.
+//!
+//! Kernel-free and deterministic: it only reads the order, the directions and the IR.
+
+use crate::assembly::{AssemblyGraph, SolveResult};
+use crate::insertion::InsertionOrder;
+use crate::ir::{ConnectorKind, Design, MechKind};
+
+/// The mounting instructions, one line per step (step 1 places the ground).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Mounting {
+    pub steps: Vec<String>,
+}
+
+impl Mounting {
+    /// Numbered lines (1-based).
+    pub fn render(&self) -> String {
+        let mut out = String::new();
+        for (i, s) in self.steps.iter().enumerate() {
+            out.push_str(&format!("{}. {}\n", i + 1, s));
+        }
+        out
+    }
+}
+
+/// Whether a design gets mounting instructions from its verified order (it uses printed
+/// screws or mechanism joints). Every other design keeps its historical output.
+pub fn applies(design: &Design) -> bool {
+    !design.screws.is_empty() || !design.mech_joints.is_empty()
+}
+
+/// The direction a part MOVES while it goes in (`d`, a unit world vector), in words.
+pub fn direction_words(d: [f64; 3]) -> String {
+    let names = [
+        ([0.0, 0.0, -1.0], "down (−Z)"),
+        ([0.0, 0.0, 1.0], "up (+Z)"),
+        ([1.0, 0.0, 0.0], "toward +X"),
+        ([-1.0, 0.0, 0.0], "toward −X"),
+        ([0.0, 1.0, 0.0], "toward +Y"),
+        ([0.0, -1.0, 0.0], "toward −Y"),
+    ];
+    for (v, w) in names {
+        let dot = v[0] * d[0] + v[1] * d[1] + v[2] * d[2];
+        if dot >= 1.0 - 1e-6 {
+            return w.to_string();
+        }
+    }
+    format!("along ({:.3}, {:.3}, {:.3})", d[0], d[1], d[2])
+}
+
+/// Generate the mounting instructions for an ORDERED insertion result.
+pub fn instructions(
+    design: &Design,
+    graph: &AssemblyGraph,
+    _solved: &SolveResult,
+    order: &InsertionOrder,
+) -> Mounting {
+    let names = crate::assembly::member_display_names(design, graph);
+    let name = |m: usize| -> String {
+        names
+            .get(m)
+            .cloned()
+            .unwrap_or_else(|| format!("part #{m}"))
+    };
+    let mut steps = Vec::new();
+    let Some(&ground) = order.order.first() else {
+        return Mounting { steps };
+    };
+    steps.push(format!("Place `{}` (the base).", name(ground)));
+    let position: Vec<Option<usize>> = (0..graph.parts.len())
+        .map(|m| order.order.iter().position(|&x| x == m))
+        .collect();
+    // Maneuvers (recorded in disassembly order): the undo of one that came after `k`
+    // removals goes right after assembly position `r − k` (`r` parts besides the ground).
+    let r = order.order.len().saturating_sub(1);
+    let undo_after = |mv: &crate::insertion::Maneuver| r.saturating_sub(mv.after_removed);
+    // A part's displacement while it goes in: every earlier maneuver of its cluster.
+    let removal_index = |m: usize| position[m].map(|p| r - p);
+    let displaced = |m: usize| -> Option<([f64; 3], usize)> {
+        let ri = removal_index(m)?;
+        let mut off = [0.0; 3];
+        let mut last: Option<usize> = None;
+        for mv in &order.maneuvers {
+            if mv.members.contains(&m) && mv.after_removed <= ri {
+                for k in 0..3 {
+                    off[k] += mv.axis[k] * mv.distance;
+                }
+                last = Some(last.map_or(undo_after(mv), |l: usize| l.max(undo_after(mv))));
+            }
+        }
+        let len = (off[0] * off[0] + off[1] * off[1] + off[2] * off[2]).sqrt();
+        (len > 1e-6).then(|| (off, last.unwrap_or(0)))
+    };
+    let mut lines: Vec<(usize, String)> = Vec::new(); // (assembly position, text)
+    for (step_idx, &m) in order.order.iter().enumerate().skip(1) {
+        // The connectors to parts already placed, and to parts that come later.
+        let mut now: Vec<(usize, usize)> = Vec::new(); // (connector, other member)
+        let mut later: Vec<usize> = Vec::new(); // step index of the later partner
+        for e in graph.edges.iter().filter(|e| e.a == m || e.b == m) {
+            let other = if e.a == m { e.b } else { e.a };
+            match position.get(other).copied().flatten() {
+                Some(p) if p < step_idx => now.push((e.connector, other)),
+                Some(p) => later.push(p),
+                None => {}
+            }
+        }
+        let dir = order
+            .withdrawals
+            .get(m)
+            .copied()
+            .flatten()
+            .map(|w| direction_words([-w[0], -w[1], -w[2]]));
+        // An L-shaped path: in along the reversed second leg, then the first leg reversed.
+        let pre = order.withdrawal_pre.get(m).copied().flatten();
+        let moving = match (dir, pre) {
+            (Some(d), Some((a, l))) => format!(
+                ", moving {d}, then {} mm {} into place",
+                fmt(l),
+                direction_words([-a[0], -a[1], -a[2]])
+            ),
+            (Some(d), None) => format!(", moving {d}"),
+            _ => String::new(),
+        };
+        let mut parts: Vec<String> = Vec::new();
+        // The primary action: the strongest connector to a placed part.
+        now.sort_by_key(|&(c, o)| (rank(design, c), c, o));
+        for (i, &(c, o)) in now.iter().enumerate() {
+            if i == 0 {
+                let text = action(design, graph, c, m, o, &name);
+                parts.push(format!("{text}{moving}."));
+            } else {
+                parts.push(format!("{}.", also(design, graph, c, m, o, &name)));
+            }
+        }
+        if now.is_empty() {
+            let first_later = later.iter().min().copied();
+            parts.push(match first_later {
+                Some(p) => format!(
+                    "Put `{}` in place{moving}, and hold it there: nothing holds it until step \u{0}{p}\u{0}.",
+                    name(m)
+                ),
+                None => format!("Put `{}` in place{moving}.", name(m)),
+            });
+        }
+        if let Some((off, _)) = displaced(m) {
+            let len = (off[0] * off[0] + off[1] * off[1] + off[2] * off[2]).sqrt();
+            let u = [off[0] / len, off[1] / len, off[2] / len];
+            parts.push(format!(
+                "It goes in {} mm {} its final place (it is moved there in a later step).",
+                fmt(len),
+                offset_words(u)
+            ));
+        }
+        lines.push((step_idx, parts.join(" ")));
+    }
+    // The maneuvers' undo steps, last maneuver first at the same place.
+    for mv in order.maneuvers.iter().rev() {
+        let at = undo_after(mv);
+        let who: Vec<String> = mv.members.iter().map(|&m| format!("`{}`", name(m))).collect();
+        let back = [-mv.axis[0], -mv.axis[1], -mv.axis[2]];
+        let how = match design.connectors.get(mv.connector).map(|c| c.kind) {
+            Some(ConnectorKind::Rest { .. }) => {
+                let onto = graph
+                    .edges
+                    .iter()
+                    .find(|e| e.connector == mv.connector)
+                    .map(|e| format!("`{}`", name(e.a)))
+                    .unwrap_or_default();
+                format!(" until it rests on {onto}")
+            }
+            Some(ConnectorKind::Slide { .. } | ConnectorKind::Rail { .. }) => " along its guides".into(),
+            _ => String::new(),
+        };
+        lines.push((
+            at,
+            format!(
+                "Move {} together {} mm {}{how}.",
+                who.join(", "),
+                fmt(mv.distance),
+                direction_words(back)
+            ),
+        ));
+    }
+    // Stable order: by assembly position; a part's line before an undo at the same place.
+    let mut indexed: Vec<(usize, usize, String)> = lines
+        .into_iter()
+        .enumerate()
+        .map(|(i, (p, t))| (p, i, t))
+        .collect();
+    indexed.sort_by_key(|(p, i, _)| (*p, *i));
+    // The final step number of each part's line (the ground is step 1).
+    let mut number: Vec<usize> = vec![0; order.order.len()];
+    for (k, (p, i, _)) in indexed.iter().enumerate() {
+        if *i < order.order.len().saturating_sub(1) {
+            number[*p] = k + 2;
+        }
+    }
+    for (_, _, t) in indexed {
+        let mut out = String::new();
+        let mut parts = t.split('\u{0}');
+        if let Some(first) = parts.next() {
+            out.push_str(first);
+        }
+        let mut is_ref = true;
+        for piece in parts {
+            if is_ref {
+                let p: usize = piece.parse().unwrap_or(0);
+                out.push_str(&number.get(p).copied().unwrap_or(p + 1).to_string());
+            } else {
+                out.push_str(piece);
+            }
+            is_ref = !is_ref;
+        }
+        steps.push(out);
+    }
+    Mounting { steps }
+}
+
+/// Where a displaced part sits relative to its final place, in words.
+fn offset_words(u: [f64; 3]) -> String {
+    let w = direction_words(u);
+    match w.as_str() {
+        "up (+Z)" => "above".into(),
+        "down (−Z)" => "below".into(),
+        other => format!("{other} of"),
+    }
+}
+
+/// Which connector of a step is its primary action (lower first).
+fn rank(design: &Design, c: usize) -> u8 {
+    match design.connectors.get(c).map(|c| c.kind) {
+        Some(ConnectorKind::Screw { .. }) => 0,
+        Some(ConnectorKind::Slide { .. } | ConnectorKind::Rail { .. }) => 1,
+        Some(ConnectorKind::Pivot { .. }) => 2,
+        Some(ConnectorKind::Rest { .. }) => 3,
+        _ => 4,
+    }
+}
+
+/// A secondary connection of a step's part to an already placed one, as a sentence.
+fn also(
+    design: &Design,
+    graph: &AssemblyGraph,
+    c: usize,
+    m: usize,
+    o: usize,
+    name: &dyn Fn(usize) -> String,
+) -> String {
+    let (who, onto) = (name(m), name(o));
+    let m_is_second = graph
+        .edges
+        .iter()
+        .find(|e| e.connector == c)
+        .is_some_and(|e| e.b == m);
+    match design.connectors.get(c).map(|c| c.kind) {
+        Some(ConnectorKind::Pivot { joint }) if m_is_second => format!(
+            "`{who}` now also sits on its pin on `{onto}` ({})",
+            range_words(design, joint)
+        ),
+        Some(ConnectorKind::Pivot { joint }) => format!(
+            "`{who}` is also the pivot pin of `{onto}` ({})",
+            range_words(design, joint)
+        ),
+        Some(ConnectorKind::Slide { joint } | ConnectorKind::Rail { joint }) => format!(
+            "`{who}` now also slides on `{onto}` ({})",
+            range_words(design, joint)
+        ),
+        Some(ConnectorKind::Rest { .. }) => format!("`{who}` now also rests on `{onto}`"),
+        Some(ConnectorKind::Screw { .. }) => format!(
+            "`{who}` is also screwed to `{onto}`: turn it in as well until it seats"
+        ),
+        Some(k) => format!("`{who}` is also joined to `{onto}` ({})", k.name()),
+        None => format!("`{who}` is also joined to `{onto}`"),
+    }
+}
+
+/// The action text of connector `c` for member `m` going in against `o`.
+fn action(
+    design: &Design,
+    graph: &AssemblyGraph,
+    c: usize,
+    m: usize,
+    o: usize,
+    name: &dyn Fn(usize) -> String,
+) -> String {
+    let _ = graph;
+    let Some(conn) = design.connectors.get(c) else {
+        return format!("Fit `{}` to `{}`", name(m), name(o));
+    };
+    let (who, onto) = (name(m), name(o));
+    // Which operand side `m` is: the connector's first operand is the receiving side.
+    let m_is_second = graph
+        .edges
+        .iter()
+        .find(|e| e.connector == c)
+        .is_some_and(|e| e.b == m);
+    match conn.kind {
+        ConnectorKind::Screw { screw } => {
+            let Some(spec) = design.screws.get(screw) else {
+                return format!("Screw `{who}` into `{onto}`");
+            };
+            let t = &design.threads[spec.thread];
+            let turns = (spec.engaged / t.pitch * 2.0).round() / 2.0;
+            let size = format!("M{} x {}", fmt(t.d), fmt(t.pitch));
+            if m_is_second {
+                format!(
+                    "Screw `{who}` into `{onto}` ({size}, about {} turns, until it seats)",
+                    fmt(turns)
+                )
+            } else {
+                format!(
+                    "Screw `{who}` onto the thread of `{onto}` ({size}, about {} turns, until it \
+                     seats)",
+                    fmt(turns)
+                )
+            }
+        }
+        ConnectorKind::Pivot { joint } => {
+            let range = range_words(design, joint);
+            if m_is_second {
+                format!("Lay `{who}` onto its pin on `{onto}` ({range})")
+            } else {
+                format!("Pass `{who}` through `{onto}` as its pivot pin ({range})")
+            }
+        }
+        ConnectorKind::Slide { joint } | ConnectorKind::Rail { joint } => {
+            let range = range_words(design, joint);
+            if m_is_second {
+                format!("Slide `{who}` onto its guide on `{onto}` ({range})")
+            } else {
+                format!("Push `{who}` into `{onto}` as its guide ({range})")
+            }
+        }
+        ConnectorKind::Rest { .. } => {
+            if m_is_second {
+                format!("Set `{who}` down on `{onto}` (it rests there by its weight)")
+            } else {
+                format!("Slide `{who}` under `{onto}` so `{onto}` rests on it")
+            }
+        }
+        ConnectorKind::Glued => format!("Bond `{who}` to `{onto}` with adhesive"),
+        ConnectorKind::Nested => format!("Seat `{who}` in its pocket in `{onto}`"),
+        ConnectorKind::PanelMount => {
+            format!("Mount `{who}` through `{onto}` and tighten its panel nut from behind")
+        }
+        ConnectorKind::Bolted { .. } => format!("Bolt `{who}` to `{onto}`"),
+        k => format!("Fit `{who}` to `{onto}` ({})", k.name()),
+    }
+}
+
+/// A joint's range in words.
+fn range_words(design: &Design, joint: usize) -> String {
+    let Some(spec) = design.mech_joints.get(joint) else {
+        return "free".into();
+    };
+    match (spec.kind, spec.range) {
+        (MechKind::Pivot, None) => "it turns freely".into(),
+        (MechKind::Pivot, Some((lo, hi))) => format!(
+            "it turns from {}° to {}°",
+            fmt(lo.to_degrees()),
+            fmt(hi.to_degrees())
+        ),
+        (_, Some((lo, hi))) => format!("it travels from {}mm to {}mm", fmt(lo), fmt(hi)),
+        (_, None) => "free".into(),
+    }
+}
+
+/// A number with up to 2 decimals, trailing zeros dropped.
+fn fmt(v: f64) -> String {
+    let t = format!("{v:.2}");
+    let t = t.trim_end_matches('0').trim_end_matches('.');
+    if t == "-0" {
+        "0".into()
+    } else {
+        t.into()
+    }
+}

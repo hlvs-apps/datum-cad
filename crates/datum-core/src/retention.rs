@@ -161,11 +161,25 @@ pub fn prove_retention(
     let flagged: Vec<usize> = loose.loose.iter().map(|l| l.member).collect();
     let mut retained: Vec<bool> = (0..n).map(|m| m == 0 || !flagged.contains(&m)).collect();
 
+    // RIGID CLUSTERS: parts screwed / glued / attached together move as one body. A hub
+    // or carriage (an `Axial` claim) moves with its own cluster and is captured only by its
+    // joint partner's cluster (the fork that holds the pin, the legs and the head that
+    // hold a slide) — never by a part that merely moves with the mechanism.
+    let cluster = rigid_clusters(design, graph);
     let mut probes: Vec<Probe> = Vec::new();
     for lp in &pending {
         for claim in &lp.claims {
             let probe = match claim.kind {
                 ClaimKind::Lift => probe_lift(backend, &handles, &bboxes, lp.member, claim),
+                ClaimKind::Axial => {
+                    let own: Vec<usize> = (0..n).filter(|&m| cluster[m] == cluster[lp.member]).collect();
+                    let theirs: Vec<usize> = (0..n)
+                        .filter(|&m| cluster[m] == cluster[claim.partner] && cluster[m] != cluster[lp.member])
+                        .collect();
+                    // Only a stop BEFORE the hub / carriage leaves its pin / guide holds it.
+                    let limit = axial_limit(design, graph, _solved, claim);
+                    probe_axial(backend, &handles, &bboxes, lp.member, claim, &own, &theirs, limit)
+                }
                 ClaimKind::Spin => probe_spin(backend, &handles, lp.member, claim),
             };
             probes.push(probe);
@@ -175,6 +189,10 @@ pub fn prove_retention(
     // Ground reachability with each claimant removed (a blocker must not depend on it).
     let reach_without: Vec<Vec<bool>> = (0..n).map(|m| reach_avoiding(graph, m)).collect();
     let qualifies = |probe: &Probe, b: usize, retained: &[bool]| {
+        // An axial claim's hits are its partner's cluster by construction.
+        if probe.claim.kind == ClaimKind::Axial {
+            return b != probe.member;
+        }
         b != probe.member
             && retained.get(b).copied().unwrap_or(false)
             && reach_without[probe.member].get(b).copied().unwrap_or(false)
@@ -200,6 +218,7 @@ pub fn prove_retention(
             } else if let Some(&b) = holding.first() {
                 let what = match p.claim.kind {
                     ClaimKind::Lift => "retained by",
+                    ClaimKind::Axial => "stopped by",
                     ClaimKind::Spin => "form-locked against spin by",
                 };
                 (Status::Pass, format!("{what} part #{b}"))
@@ -223,6 +242,14 @@ pub fn prove_retention(
                     ClaimKind::Spin => "it is free to spin in its nest (not axisymmetric, and \
                                          nothing constrained form-locks it)"
                         .to_string(),
+                    ClaimKind::Axial if p.hits.is_empty() => {
+                        "nothing stops it from sliding off its pin / guide this way".to_string()
+                    }
+                    ClaimKind::Axial => format!(
+                        "only parts {} are in the way, and none of them is held independently \
+                         of it",
+                        list(&p.hits)
+                    ),
                 };
                 (Status::Fail, why)
             };
@@ -313,6 +340,7 @@ pub fn retention_diagnostics(design: &Design, report: &RetentionReport) -> Vec<D
             let [x, y, z] = r.claim.axis;
             let motion = match r.claim.kind {
                 ClaimKind::Lift => format!("lifting out along ({x:.3}, {y:.3}, {z:.3})"),
+                ClaimKind::Axial => format!("sliding off along ({x:.3}, {y:.3}, {z:.3})"),
                 ClaimKind::Spin => format!("spinning about ({x:.3}, {y:.3}, {z:.3})"),
             };
             Diagnostic::error(
@@ -330,6 +358,164 @@ pub fn retention_diagnostics(design: &Design, report: &RetentionReport) -> Vec<D
 }
 
 /// Sweep the member out along a lift claim and collect every member it hits.
+/// The members joined by RIGID connectors (a printed screw, a bond, an attached reference,
+/// a bolt, a panel mount, a locked bayonet / peg / collar) as cluster ids (the smallest
+/// member of each cluster). Deterministic union-find in member order.
+pub fn rigid_clusters(design: &Design, graph: &AssemblyGraph) -> Vec<usize> {
+    use crate::ir::ConnectorKind as K;
+    let n = graph.parts.len();
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn find(p: &mut [usize], mut x: usize) -> usize {
+        while p[x] != x {
+            p[x] = p[p[x]];
+            x = p[x];
+        }
+        x
+    }
+    for e in &graph.edges {
+        let rigid = design.connectors.get(e.connector).is_some_and(|c| {
+            matches!(
+                c.kind,
+                K::Screw { .. }
+                    | K::Glued
+                    | K::Attach
+                    | K::Bolted { .. }
+                    | K::PanelMount
+                    | K::Bayonet { .. }
+                    | K::Peg { .. }
+                    | K::Lock { .. }
+            )
+        });
+        if rigid && e.a < n && e.b < n {
+            let (ra, rb) = (find(&mut parent, e.a), find(&mut parent, e.b));
+            let (lo, hi) = (ra.min(rb), ra.max(rb));
+            parent[hi] = lo;
+        }
+    }
+    (0..n).map(|m| find(&mut parent, m)).collect()
+}
+
+/// How far (mm) an axial claimant may slide along the claim axis before it leaves its pin /
+/// guide (`crate::mechanism::disengage_travel` at the solved coordinate); `None` = unknown.
+fn axial_limit(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    claim: &RetentionClaim,
+) -> Option<f64> {
+    let conn = design.connectors.get(claim.connector)?;
+    let j = conn.kind.mech_joint()?;
+    let e = graph.edges.iter().find(|e| e.connector == claim.connector)?;
+    let wa = crate::assembly::world_interface_frame(design, graph, solved, conn.a, e.a)?;
+    let z = wa.z_axis();
+    let dir = z[0] * claim.axis[0] + z[1] * claim.axis[1] + z[2] * claim.axis[2];
+    let q = crate::mechanism::joint_values(design, graph, solved)
+        .get(j)
+        .cloned()
+        .flatten()
+        .and_then(|v| v.first().copied())
+        .unwrap_or(0.0);
+    crate::mechanism::disengage_travel(design, claim.connector, q, dir)
+}
+
+/// An AXIAL claim: the claimant's whole rigid cluster (`own`) slides along the claim axis
+/// and the first member of the partner's cluster (`theirs`) it runs into WITHIN `limit` mm
+/// (before it leaves its pin / guide) stops it. An unknown limit sweeps nothing: the claim
+/// is then not proven (tainted), never passed.
+#[allow(clippy::too_many_arguments)]
+fn probe_axial(
+    backend: &mut impl GeometryBackend,
+    handles: &[Option<Handle>],
+    bboxes: &[Option<BBox>],
+    member: usize,
+    claim: &RetentionClaim,
+    own: &[usize],
+    theirs: &[usize],
+    limit: Option<f64>,
+) -> Probe {
+    let mut probe = Probe {
+        member,
+        claim: *claim,
+        symmetric: false,
+        hits: Vec::new(),
+        tainted: false,
+    };
+    let mut parts = Vec::new();
+    let mut bb: Option<BBox> = None;
+    for &m in own {
+        match (handles.get(m).copied().flatten(), bboxes.get(m).copied().flatten()) {
+            (Some(h), Some(b)) => {
+                parts.push(h);
+                bb = Some(match bb {
+                    Some(x) => BBox {
+                        min: std::array::from_fn(|k| x.min[k].min(b.min[k])),
+                        max: std::array::from_fn(|k| x.max[k].max(b.max[k])),
+                    },
+                    None => b,
+                });
+            }
+            _ => probe.tainted = true,
+        }
+    }
+    let (Some(bb), false) = (bb, parts.is_empty()) else {
+        probe.tainted = true;
+        return probe;
+    };
+    let h = if parts.len() == 1 {
+        parts[0]
+    } else {
+        match backend.compound(&parts) {
+            Ok(h) => h,
+            Err(_) => {
+                probe.tainted = true;
+                return probe;
+            }
+        }
+    };
+    let d = claim.axis;
+    let (lo, hi) = project(&bb, d);
+    let mut far = hi;
+    for &m in theirs {
+        if let Some(b) = bboxes.get(m).copied().flatten() {
+            far = far.max(project(&b, d).1);
+        }
+    }
+    let Some(limit) = limit else {
+        probe.tainted = true;
+        return probe;
+    };
+    let travel = (far - lo + CLEAR_MARGIN_MM).min(limit);
+    // Fine steps: a stop within the engaged length is the whole question.
+    let step = (travel / 8.0).clamp(0.02, 0.5);
+    if !(travel.is_finite() && step.is_finite() && step > 0.0) {
+        probe.tainted = true;
+        return probe;
+    }
+    let mut candidates: Vec<(usize, Handle, BBox)> = Vec::new();
+    for &c in theirs {
+        let (Some(ch), Some(cb)) = (handles.get(c).copied().flatten(), bboxes.get(c).copied().flatten()) else {
+            probe.tainted = true;
+            continue;
+        };
+        // A part of the partner that already overlaps the cluster at rest is not a stop.
+        if boxes_overlap(&bb, &cb) {
+            match backend.common_volume(h, ch) {
+                Ok(v) if v.is_finite() && v <= MOTION_CLEARANCE_ALLOWANCE => {}
+                Ok(v) if v.is_finite() => continue,
+                _ => {
+                    probe.tainted = true;
+                    continue;
+                }
+            }
+        }
+        candidates.push((c, ch, cb));
+    }
+    let (hits, tainted) = lift_sweep(backend, h, &bb, d, &candidates, LIFT_EPSILON_MM, travel, step, true);
+    probe.hits = hits;
+    probe.tainted |= tainted;
+    probe
+}
+
 fn probe_lift(
     backend: &mut impl GeometryBackend,
     handles: &[Option<Handle>],
@@ -376,7 +562,9 @@ fn probe_lift(
     // overlaps the seated part (an interference would read as a block everywhere).
     let mut candidates: Vec<usize> = Vec::new();
     for (c, (ch, cb)) in handles.iter().zip(bboxes.iter()).enumerate() {
-        if c == member || c == claim.partner {
+        // A nest's own pocket never retains (it is open toward the lift); a pin's part
+        // may stop its hub (a shoulder screw's head does).
+        if c == member || (c == claim.partner && claim.kind != ClaimKind::Axial) {
             continue;
         }
         let (Some(ch), Some(cb)) = (*ch, *cb) else {

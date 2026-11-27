@@ -231,9 +231,19 @@ pub fn check_collisions_with(
             .collect(),
     };
     let coax = CoaxialPairs::new(design, graph);
+    // Printed screws: a screw and its hole part may overlap only inside the thread zone.
+    let zones = screw_zones(design, graph, backend);
     let mut pairs = Vec::new();
     for i in 0..n {
         for j in (i + 1)..n {
+            if let Some(&(hole_m, screw_m, zone)) =
+                zones.iter().find(|(h, s, _)| (*h == i && *s == j) || (*h == j && *s == i))
+            {
+                pairs.push(measure_screw_pair(
+                    graph, &placements, i, j, hole_m, screw_m, zone, backend,
+                ));
+                continue;
+            }
             // A pair directly mated by a COAXIAL connector (shaft seated INTO a bore)
             // legitimately overlaps — that overlap IS the intended seat, not a
             // collision. We mark such pairs so the decision treats overlap as an
@@ -452,6 +462,7 @@ fn unmeasured_nuts(design: &Design, graph: &AssemblyGraph, detail: &str) -> Vec<
 /// member pairs, collected ONCE from the edge list (a per-pair edge scan made the pair
 /// loop `O(n²·edges)`). A `BTreeSet`, never a `HashMap`. Shared with the
 /// insertion-order search.
+#[derive(Clone)]
 pub(crate) struct CoaxialPairs(std::collections::BTreeSet<(usize, usize)>);
 
 impl CoaxialPairs {
@@ -481,6 +492,101 @@ impl CoaxialPairs {
 /// directly coaxially mated (an intended shaft-in-bore seat) so an overlap is the
 /// intended fit, not a collision.
 #[allow(clippy::too_many_arguments)]
+/// Every `screw` connector's `(hole member, screw member, thread zone)` (the zone in
+/// world coordinates, `None` when it cannot be built — the pair is then indeterminate).
+fn screw_zones(
+    design: &Design,
+    graph: &AssemblyGraph,
+    backend: &mut impl GeometryBackend,
+) -> Vec<(usize, usize, Option<Handle>)> {
+    if design.screws.is_empty() {
+        return Vec::new();
+    }
+    let solved = crate::assembly::solve(design, graph);
+    let mut out = Vec::new();
+    for e in &graph.edges {
+        let is_screw = design
+            .connectors
+            .get(e.connector)
+            .is_some_and(|c| c.kind.screw().is_some());
+        if is_screw {
+            let zone = crate::mechanism::thread_zone(design, graph, &solved, backend, e.connector);
+            out.push((e.a, e.b, zone));
+        }
+    }
+    out
+}
+
+/// A screw against its hole part: their overlap OUTSIDE the thread zone (the screw with the
+/// zone cut away, against the hole part) — inside it is the engaged thread (proven by the
+/// `screw` connector's own checks).
+#[allow(clippy::too_many_arguments)]
+fn measure_screw_pair(
+    graph: &AssemblyGraph,
+    placements: &crate::geom::Placements,
+    i: usize,
+    j: usize,
+    hole_m: usize,
+    screw_m: usize,
+    zone: Option<Handle>,
+    backend: &mut impl GeometryBackend,
+) -> PairCollision {
+    let unmeasured = |why: String| PairCollision {
+        a: i,
+        b: j,
+        measured: None,
+        status: Status::Indeterminate,
+        detail: why,
+    };
+    let (Some(hh), Some(hs), Some(zone)) = (
+        placement_of(placements, graph.parts[hole_m].shape),
+        placement_of(placements, graph.parts[screw_m].shape),
+        zone,
+    ) else {
+        return unmeasured(
+            "the screw, its hole part or its thread zone could not be built; left indeterminate"
+                .to_string(),
+        );
+    };
+    let outside = match backend.cut(hs, zone) {
+        Ok(h) => h,
+        Err(e) => {
+            return unmeasured(format!(
+                "could not cut the thread zone from the screw: {}; left indeterminate",
+                e.message
+            ))
+        }
+    };
+    match backend.common_volume(outside, hh) {
+        Ok(v) => {
+            let status = decide(v);
+            let detail = if status == Status::Pass {
+                format!(
+                    "screwed in: overlap only inside the thread zone (outside it {}mm³)",
+                    crate::ir::format_value(round6(v))
+                )
+            } else {
+                format!(
+                    "{} — the screw overlaps its hole part OUTSIDE the thread zone (a shoulder \
+                     or head sunk into the part, or the thread running past a blind hole)",
+                    detail_line(status, v)
+                )
+            };
+            PairCollision {
+                a: i,
+                b: j,
+                measured: Some(v),
+                status,
+                detail,
+            }
+        }
+        Err(e) => unmeasured(format!(
+            "could not measure common volume: {}; left indeterminate, not silently passed",
+            e.message
+        )),
+    }
+}
+
 fn measure_pair(
     graph: &AssemblyGraph,
     placements: &crate::geom::Placements,

@@ -530,6 +530,12 @@ struct Evaluator<'a> {
     /// captured just before the builtin runs and consumed by it to fill
     /// [`Design::member_names`]. `None` when a spread makes the arity unknown.
     pending_assembly_names: Option<Vec<Option<String>>>,
+    /// Set while `provide` evaluates its FACE argument: a face access then yields the bare
+    /// face (it is about to get another interface), never an existing interface.
+    providing_face: bool,
+    /// The element names of an `assembly(...)` call that spreads a list (see
+    /// `Design::spread_names`), handed from the call site to the builtin.
+    pending_spread_names: Option<Vec<Option<String>>>,
     /// During `datum configure` ([`Evaluator::run_configure`]), the final bound
     /// value of each parameter of the configured function (V13) — including a param
     /// resolved via its DERIVED default. Read into [`ConfigureEval::resolved_args`].
@@ -587,6 +593,8 @@ impl<'a> Evaluator<'a> {
             aborted: false,
             prov_active: false,
             pending_assembly_names: None,
+            providing_face: false,
+            pending_spread_names: None,
             resolved_args: BTreeMap::new(),
         }
     }
@@ -2414,7 +2422,24 @@ impl<'a> Evaluator<'a> {
             shape,
             name: field.to_string(),
         };
-        if let Some(idx) = self.design.interfaces.iter().position(|i| i.face == face) {
+        if self.providing_face {
+            return Ok(Value::Face(face));
+        }
+        let mut on_face = self.design.interfaces.iter().enumerate().filter(|(_, i)| i.face == face);
+        if let Some((idx, _)) = on_face.next() {
+            if on_face.next().is_some() {
+                let n = self.design.interfaces.iter().filter(|i| i.face == face).count();
+                self.fatal(
+                    format!(
+                        "face `{}` carries {n} located interfaces (one per locator), so naming \
+                         the face is ambiguous: use the interface value `provide` returned",
+                        face.name
+                    ),
+                    span,
+                    "E0332",
+                );
+                return Err(Abort);
+            }
             return Ok(Value::Interface(idx));
         }
         Ok(Value::Face(face))
@@ -2718,9 +2743,12 @@ impl<'a> Evaluator<'a> {
             }
         };
 
+        // A user function named like a later-added form (`screw`, `rest`, …) wins.
+        let user_shadows = crate::typeck::is_yielding_builtin(&name) && self.fns.contains_key(&name);
         // Reserved contract forms receive SOME arguments un-evaluated, and take
         // positional arguments only.
         match name.as_str() {
+            _ if user_shadows => {}
             "require" => return self.eval_require(args, span, scope),
             "ensure" => return self.eval_ensure(args, span, scope),
             "obligation" => return self.eval_obligation(args, span, scope),
@@ -2731,6 +2759,12 @@ impl<'a> Evaluator<'a> {
             "glue" => return self.eval_frame_connector("glue", ConnectorKind::Glued, args, span, scope),
             "nest" => return self.eval_frame_connector("nest", ConnectorKind::Nested, args, span, scope),
             "joint" => return self.eval_joint_connector(args, span, scope),
+            "screw" => return self.eval_screw(args, span, scope),
+            "pivot" => return self.eval_mech_joint(crate::ir::MechKind::Pivot, args, span, scope),
+            "slide" => return self.eval_mech_joint(crate::ir::MechKind::Slide, args, span, scope),
+            "rail" => return self.eval_mech_joint(crate::ir::MechKind::Rail, args, span, scope),
+            "rest" => return self.eval_mech_joint(crate::ir::MechKind::Rest, args, span, scope),
+            "attach" => return self.eval_attach(args, span, scope),
             "ride" => return self.eval_ride(args, span, scope),
             "tensioner" => return self.eval_tensioner(args, span, scope),
             "wheel" => return self.eval_wheel(args, span, scope),
@@ -2783,7 +2817,7 @@ impl<'a> Evaluator<'a> {
 
         // Built-in library builders / accessors win over a same-named user fn (as
         // in v1), and take POSITIONAL args only — evaluate the args, then dispatch.
-        if is_builtin(&name) {
+        if is_builtin(&name) && !user_shadows {
             // Capture per-arg provenance BEFORE evaluation (configure mode only); it
             // reads scope tags and is index-aligned with the evaluated `argv`.
             let argprov = self.classify_builtin_args(args, scope);
@@ -2797,6 +2831,22 @@ impl<'a> Evaluator<'a> {
                     .iter()
                     .any(|a| matches!(a.value, Expr::Spread { .. }))
                 {
+                    // A spread names its elements `name 1`, `name 2`, … (as `union` does) —
+                    // kept in a presentation table of its own (`Design::spread_names`), so
+                    // the recorded member names of every existing design stay as they were.
+                    let mut names: Vec<Option<String>> = Vec::new();
+                    for a in union_arg_names(args, &argv) {
+                        for i in 0..a.count {
+                            names.push(a.stem.as_ref().map(|s| {
+                                if a.spread {
+                                    format!("{s} {}", i + 1)
+                                } else {
+                                    s.clone()
+                                }
+                            }));
+                        }
+                    }
+                    self.pending_spread_names = Some(names);
                     None
                 } else {
                     Some(
@@ -3623,6 +3673,27 @@ impl<'a> Evaluator<'a> {
                     len.value,
                     span,
                 );
+                // Recorded so `screw(hole, thread)` can trace a placed feature back here.
+                self.design.threads.push(crate::ir::ThreadFeature {
+                    kind: match kind {
+                        crate::printed_thread::Kind::Screw => crate::ir::ThreadKind::Screw,
+                        crate::printed_thread::Kind::Hole => crate::ir::ThreadKind::Hole,
+                    },
+                    d: d.value,
+                    pitch: p.value,
+                    length: len.value,
+                    shape: id,
+                    span,
+                });
+                Ok(Some(Value::Shape(id)))
+            }
+            // ENVIRONMENT geometry: the same shape, recorded so the export never prints it
+            // (the assembled STEP still shows it, every check still measures it).
+            "reference" => {
+                let id = self.arg_shape(name, argv, 0, span)?;
+                if !self.design.references.contains(&id) {
+                    self.design.references.push(id);
+                }
                 Ok(Some(Value::Shape(id)))
             }
             "helical_gear" => {
@@ -3741,6 +3812,14 @@ impl<'a> Evaluator<'a> {
                     .take()
                     .filter(|n| n.len() == argv.len())
                     .unwrap_or_else(|| vec![None; argv.len()]);
+                if let Some(spread) = self.pending_spread_names.take().filter(|n| n.len() == argv.len()) {
+                    for ((v, _), name) in argv.iter().zip(spread) {
+                        let (Some(name), Value::Shape(id) | Value::Part { shape: id, part: None, .. }) = (name, v) else {
+                            continue;
+                        };
+                        self.design.spread_names.push((*id, name));
+                    }
+                }
                 // Record each member's source name: a leaf gets the binding name; a
                 // nested sub-assembly's leaves get it as a `outer/inner` prefix. The
                 // inner names are read BEFORE this call pushes any (a reused
@@ -4707,7 +4786,10 @@ impl<'a> Evaluator<'a> {
             );
             return Err(Abort);
         }
-        let face_v = self.eval_expr(exprs[0], scope)?;
+        self.providing_face = true;
+        let face_v = self.eval_expr(exprs[0], scope);
+        self.providing_face = false;
+        let face_v = face_v?;
         let face = match face_v {
             Value::Face(fr) => fr,
             Value::Interface(idx) => self.design.interfaces[idx].face.clone(),
@@ -4746,11 +4828,26 @@ impl<'a> Evaluator<'a> {
         // the only-open-interfaces invariant) and miscount ambiguity (a spurious
         // E0317). Reject the duplicate at the source so the index ⇔ face mapping
         // stays one-to-one everywhere downstream.
-        if self.design.interfaces.iter().any(|i| i.face == face) {
+        // A REPEATED feature (sixteen identical seats on one head) may carry several
+        // LOCATED interfaces on one face name, each with its own locator: they are told
+        // apart by the value `provide` returns (`let seat = provide(...)`), and naming
+        // the face then is ambiguous (E0332 at the access). Every other duplicate is the
+        // historical E0332.
+        let duplicate = self.design.interfaces.iter().any(|i| i.face == face);
+        let located_repeat = duplicate
+            && exprs.len() == 3
+            && self
+                .design
+                .interfaces
+                .iter()
+                .filter(|i| i.face == face)
+                .all(|i| i.locator.is_some());
+        if duplicate && !located_repeat {
             self.fatal(
                 format!(
                     "face `{}` already has an interface; a physical face carries at most one \
-                     interface — provide it once",
+                     interface — provide it once (several LOCATED interfaces may share a face, \
+                     each with its own locator: keep the value `provide` returns)",
                     face.name
                 ),
                 span,
@@ -4799,6 +4896,24 @@ impl<'a> Evaluator<'a> {
                 }
             }
         };
+        if located_repeat
+            && self
+                .design
+                .interfaces
+                .iter()
+                .any(|i| i.face == face && i.locator == locator)
+        {
+            self.fatal(
+                format!(
+                    "face `{}` already has an interface with this locator; give each repeated \
+                     interface its own locator solid",
+                    face.name
+                ),
+                span,
+                "E0332",
+            );
+            return Err(Abort);
+        }
         self.design.interfaces.push(Interface {
             face,
             signature,
@@ -4806,7 +4921,7 @@ impl<'a> Evaluator<'a> {
             frame,
             locator,
         });
-        Ok(Value::Unit)
+        Ok(Value::Interface(self.design.interfaces.len() - 1))
     }
 
     fn eval_connect(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
@@ -6560,6 +6675,379 @@ impl<'a> Evaluator<'a> {
     /// closed form) — a mixed pair has no defined placement. `require_located` (the
     /// frame-only connectors `glue`/`nest`/`panel_mount`) demands both; `forbid`
     /// (a gear mesh, placed by its center distance) rejects any locator. `E0358`.
+    /// `screw(hole, thread)` — a PRINTED screw in a PRINTED thread. Both operands are
+    /// placed thread FEATURES (the `printed_thread_hole` cutter cut from the receiving
+    /// part, the `printed_thread` fused into the screwed part), traced through `move` /
+    /// `rotate` to their builders (either order). Their builder frames coincide: the
+    /// seated pose. Kernel-free proofs: one hole + one screw (`E0770`), the same size and
+    /// pitch (`E0771`), at least three turns engaged (`E0772`).
+    fn eval_screw(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
+        use crate::ir::ThreadKind;
+        let exprs = self.positional_exprs("screw", args)?;
+        if exprs.len() != 2 {
+            self.fatal(
+                format!(
+                    "`screw` takes 2 arguments (the placed `printed_thread_hole` cutter, then the \
+                     placed `printed_thread`), found {}",
+                    exprs.len()
+                ),
+                span,
+                "E0770",
+            );
+            return Err(Abort);
+        }
+        let mut traced: Vec<(ShapeId, usize, Span)> = Vec::new();
+        for e in &exprs {
+            let v = self.eval_expr(e, scope)?;
+            let shape = match v {
+                Value::Shape(id) | Value::Part { shape: id, part: None, .. } => id,
+                other => {
+                    self.fatal(
+                        format!(
+                            "`screw` operands are the placed thread features (solids such as \
+                             `move(printed_thread(6mm, 1mm, 5mm), …)`), found {}",
+                            other.kind_name()
+                        ),
+                        e.span(),
+                        "E0770",
+                    );
+                    return Err(Abort);
+                }
+            };
+            match crate::mechanism::trace_thread(&self.design, shape) {
+                Some(k) => traced.push((shape, k, e.span())),
+                None => {
+                    self.fatal(
+                        "`screw` operands must be a `printed_thread_hole(…)` cutter and a \
+                         `printed_thread(…)`, placed with `move` / `rotate` only — pass the placed \
+                         feature (the one you cut / fused), not the part it is in",
+                        e.span(),
+                        "E0770",
+                    );
+                    return Err(Abort);
+                }
+            }
+        }
+        let kind_of = |t: &(ShapeId, usize, Span), d: &Design| d.threads[t.1].kind;
+        let (hole, thread) = match (kind_of(&traced[0], &self.design), kind_of(&traced[1], &self.design)) {
+            (ThreadKind::Hole, ThreadKind::Screw) => (traced[0], traced[1]),
+            (ThreadKind::Screw, ThreadKind::Hole) => (traced[1], traced[0]),
+            (k, _) => {
+                let what = if k == ThreadKind::Hole { "hole cutters" } else { "screw threads" };
+                self.fatal(
+                    format!(
+                        "`screw` joins one `printed_thread_hole` cutter and one `printed_thread`; \
+                         both operands are {what}"
+                    ),
+                    span,
+                    "E0770",
+                );
+                return Err(Abort);
+            }
+        };
+        let (h, t) = (self.design.threads[hole.1].clone(), self.design.threads[thread.1].clone());
+        if (h.d - t.d).abs() > 1e-9 || (h.pitch - t.pitch).abs() > 1e-9 {
+            self.fatal(
+                format!(
+                    "the screw thread M{} x {} does not fit the threaded hole M{} x {}: size and \
+                     pitch must match",
+                    fmt_mm(t.d),
+                    fmt_mm(t.pitch),
+                    fmt_mm(h.d),
+                    fmt_mm(h.pitch)
+                ),
+                span,
+                "E0771",
+            );
+            return Err(Abort);
+        }
+        let engaged = t.length.min(h.length);
+        if engaged < 3.0 * t.pitch - 1e-9 {
+            self.fatal(
+                format!(
+                    "only {}mm of thread engage ({} turns of M{} x {}): a printed thread needs at \
+                     least 3 turns ({}mm) to hold. Lengthen the screw thread (now {}mm) or the \
+                     hole (now {}mm deep)",
+                    fmt_mm(engaged),
+                    fmt_mm(engaged / t.pitch),
+                    fmt_mm(t.d),
+                    fmt_mm(t.pitch),
+                    fmt_mm(3.0 * t.pitch),
+                    fmt_mm(t.length),
+                    fmt_mm(h.length)
+                ),
+                span,
+                "E0772",
+            );
+            return Err(Abort);
+        }
+        let k = self.design.screws.len();
+        let mut ifaces = [0usize; 2];
+        for (slot, (shape, ti, sp), role) in [(0usize, hole, "hole"), (1, thread, "thread")] {
+            let base = self.design.threads[ti].shape;
+            let frame = match crate::joint::placed_joint_frame(&self.design, base, shape) {
+                Ok(tf) => tf.to_frame(),
+                Err(why) => {
+                    self.fatal(format!("cannot derive this thread feature's frame: {why}"), sp, "E0770");
+                    return Err(Abort);
+                }
+            };
+            if self
+                .design
+                .interfaces
+                .iter()
+                .any(|i| i.face.shape == shape && i.locator == Some(shape))
+            {
+                self.fatal(
+                    "this placed thread feature is already joined; each screw needs its own placed \
+                     `printed_thread` and each hole its own placed cutter",
+                    sp,
+                    "E0770",
+                );
+                return Err(Abort);
+            }
+            self.design.interfaces.push(Interface {
+                face: FaceRef {
+                    shape,
+                    name: format!("screw{k}_{role}"),
+                },
+                signature: Signature::Generic {
+                    struct_name: "PrintedThread".into(),
+                    fields: BTreeMap::new(),
+                },
+                span,
+                frame: Some(frame),
+                locator: Some(shape),
+            });
+            ifaces[slot] = self.design.interfaces.len() - 1;
+        }
+        self.design.screws.push(crate::ir::ScrewSpec {
+            hole: hole.1,
+            thread: thread.1,
+            hole_shape: hole.0,
+            thread_shape: thread.0,
+            engaged,
+            span,
+        });
+        self.design.add_connector(Connector::new(
+            ConnectorKind::Screw { screw: k },
+            ifaces[0],
+            ifaces[1],
+            span,
+        ));
+        Ok(Value::Unit)
+    }
+
+    /// `pivot(axle, hub [, lo, hi [, at]])`, `slide(guide, carriage, lo, hi [, at])`,
+    /// `rail(guide, carriage, lo, hi [, at])`, `rest(support, part)` — the MECHANISM joints
+    /// (`crate::mechanism`). Both operands are LOCATED provided interfaces. A pivot's range
+    /// and pose are angles, a slide's / rail's lengths; coordinate `0` is the modeled pose
+    /// (the two frames coincide). Kernel-free checks: a range with `lo < hi` holding the
+    /// pose (`E0773`), a bore larger than its pin / guide when both locators are cylinders
+    /// (`E0774`).
+    fn eval_mech_joint(
+        &mut self,
+        kind: crate::ir::MechKind,
+        args: &[Arg],
+        span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<Value> {
+        use crate::ir::MechKind;
+        use crate::units::Dimension;
+        let form = kind.form();
+        let exprs = self.positional_exprs(form, args)?;
+        let (arity_ok, shape) = match kind {
+            MechKind::Pivot => (
+                matches!(exprs.len(), 2 | 4 | 5),
+                "2, 4 or 5 arguments (axle, hub[, lo, hi[, at]])",
+            ),
+            MechKind::Slide | MechKind::Rail => (
+                matches!(exprs.len(), 4 | 5),
+                "4 or 5 arguments (guide, carriage, lo, hi[, at])",
+            ),
+            MechKind::Rest => (exprs.len() == 2, "2 arguments (support, part)"),
+        };
+        if !arity_ok {
+            self.fatal(
+                format!("`{form}` takes {shape}, found {}", exprs.len()),
+                span,
+                "E0773",
+            );
+            return Err(Abort);
+        }
+        let a = self.resolve_connect_operand(exprs[0], scope)?;
+        let b = self.resolve_connect_operand(exprs[1], scope)?;
+        self.check_located_pair(form, a, b, span, true, false)?;
+        let (dim, unit) = if kind == MechKind::Pivot {
+            (Dimension::Angle, "an angle")
+        } else {
+            (Dimension::Length, "a length")
+        };
+        let mut nums: Vec<f64> = Vec::new();
+        for e in exprs.iter().skip(2) {
+            match self.eval_expr(e, scope)? {
+                Value::Number(q) if q.dim == dim && q.value.is_finite() => nums.push(q.value),
+                other => {
+                    self.fatal(
+                        format!(
+                            "the range and pose of `{form}` are {unit} each, found {}",
+                            other.kind_name()
+                        ),
+                        e.span(),
+                        "E0773",
+                    );
+                    return Err(Abort);
+                }
+            }
+        }
+        let show = |v: f64| {
+            if kind == MechKind::Pivot {
+                format!("{}deg", fmt_mm(v.to_degrees()))
+            } else {
+                format!("{}mm", fmt_mm(v))
+            }
+        };
+        let range = if nums.len() >= 2 { Some((nums[0], nums[1])) } else { None };
+        let at = nums.get(2).copied();
+        if let Some((lo, hi)) = range {
+            if lo >= hi {
+                self.fatal(
+                    format!("the range of `{form}` must have lo < hi, found {} .. {}", show(lo), show(hi)),
+                    span,
+                    "E0773",
+                );
+                return Err(Abort);
+            }
+            if kind == MechKind::Pivot && hi - lo > std::f64::consts::TAU + 1e-12 {
+                self.fatal(
+                    format!(
+                        "a `pivot` range covers at most one full turn, found {} .. {}; leave the \
+                         range out for a pivot that turns freely",
+                        show(lo),
+                        show(hi)
+                    ),
+                    span,
+                    "E0773",
+                );
+                return Err(Abort);
+            }
+            match at {
+                Some(v) if v < lo - 1e-12 || v > hi + 1e-12 => {
+                    self.fatal(
+                        format!(
+                            "the pose `at` = {} of `{form}` lies outside its range {} .. {}",
+                            show(v),
+                            show(lo),
+                            show(hi)
+                        ),
+                        span,
+                        "E0773",
+                    );
+                    return Err(Abort);
+                }
+                None if lo > 1e-12 || hi < -1e-12 => {
+                    self.fatal(
+                        format!(
+                            "the modeled pose of `{form}` (its two frames coincident, coordinate 0) \
+                             lies outside its range {} .. {}; give the pose explicitly as the 5th \
+                             argument `at`",
+                            show(lo),
+                            show(hi)
+                        ),
+                        span,
+                        "E0773",
+                    );
+                    return Err(Abort);
+                }
+                _ => {}
+            }
+        }
+        // The fit: the outer member's bore against the inner member's pin / guide, when
+        // both locators are cylinders (diameters through move / rotate).
+        // A keyed rail (a dovetail) and a rest have no round fit to check.
+        let fit = match kind {
+            MechKind::Rest | MechKind::Rail => None,
+            _ => match (
+                crate::mechanism::interface_diameter(&self.design, b),
+                crate::mechanism::interface_diameter(&self.design, a),
+            ) {
+                (Some(outer), Some(inner)) => Some((outer, inner)),
+                _ => None,
+            },
+        };
+        if let Some((outer, inner)) = fit {
+            if outer <= inner + 1e-9 {
+                let (o, i) = match kind {
+                    MechKind::Pivot => ("hub bore", "axle"),
+                    _ => ("carriage bore", "guide"),
+                };
+                self.fatal(
+                    format!(
+                        "the {o} (Ø{}mm) is not larger than the {i} (Ø{}mm): the `{form}` would \
+                         bind. Give the {o} running clearance",
+                        fmt_mm(outer),
+                        fmt_mm(inner)
+                    ),
+                    span,
+                    "E0774",
+                );
+                return Err(Abort);
+            }
+        }
+        let j = self.design.mech_joints.len();
+        self.design.mech_joints.push(crate::ir::MechJoint {
+            kind,
+            range,
+            at,
+            fit,
+            span,
+        });
+        let ck = match kind {
+            MechKind::Pivot => ConnectorKind::Pivot { joint: j },
+            MechKind::Slide => ConnectorKind::Slide { joint: j },
+            MechKind::Rail => ConnectorKind::Rail { joint: j },
+            MechKind::Rest => ConnectorKind::Rest { joint: j },
+        };
+        self.design.add_connector(Connector::new(ck, a, b, span));
+        Ok(Value::Unit)
+    }
+
+    /// `attach(a, b)` — REFERENCE geometry fixed to a part: both LOCATED interfaces, and
+    /// `b` must live on a `reference(…)` solid (`E0782` otherwise — a made part is joined
+    /// by a real connector, never attached).
+    fn eval_attach(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
+        let exprs = self.positional_exprs("attach", args)?;
+        if exprs.len() != 2 {
+            self.fatal(
+                format!(
+                    "`attach` takes 2 arguments (the part's interface, then the reference's), \
+                     found {}",
+                    exprs.len()
+                ),
+                span,
+                "E0782",
+            );
+            return Err(Abort);
+        }
+        let a = self.resolve_connect_operand(exprs[0], scope)?;
+        let b = self.resolve_connect_operand(exprs[1], scope)?;
+        self.check_located_pair("attach", a, b, span, true, false)?;
+        let shape = self.design.interfaces[b].face.shape;
+        if !self.design.is_reference(shape) {
+            self.fatal(
+                "`attach` fixes REFERENCE geometry to a part: its second operand must be an \
+                 interface on a `reference(…)` solid (a plug's room, a placeholder). Join a made \
+                 part with a real connector (`screw`, `glue`, `nest`, …)",
+                exprs[1].span(),
+                "E0782",
+            );
+            return Err(Abort);
+        }
+        self.design
+            .add_connector(Connector::new(ConnectorKind::Attach, a, b, span));
+        Ok(Value::Unit)
+    }
+
     fn check_located_pair(
         &mut self,
         form: &str,
@@ -8408,6 +8896,7 @@ fn is_builtin(name: &str) -> bool {
             | "helical_gear"
             | "printed_thread"
             | "printed_thread_hole"
+            | "reference"
             | "union"
             | "fuse"
             | "linear_pattern"
@@ -12037,4 +12526,11 @@ mod manufacturing_tests {
         assert!(crate::fem_run::describe_print(&res.part(r.design.shapes[0].id))
             .ends_with("printed up (0, -1, 0)"));
     }
+}
+
+/// A length / count for a diagnostic: up to 4 decimals, trailing zeros dropped.
+fn fmt_mm(v: f64) -> String {
+    let t = format!("{v:.4}");
+    let t = t.trim_end_matches('0').trim_end_matches('.');
+    if t == "-0" { "0".to_string() } else { t.to_string() }
 }

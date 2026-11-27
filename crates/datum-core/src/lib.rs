@@ -162,6 +162,13 @@ pub mod insertion;
 // part cannot lift out of — or spin in — its pocket, discharging the
 // `PendingRetention` claims the kernel-free DOF check leaves (E0366).
 pub mod retention;
+// Mechanism joints (`pivot` / `slide` / `rail` / `rest`): joint coordinates, the loop
+// solver and the closure residuals.
+pub mod mechanism;
+// Mounting instructions written from a VERIFIED insertion order.
+pub mod mounting;
+// The motion check: every declared range swept, no collision anywhere along it.
+pub mod motion_check;
 // RETAINED JOINTS (W5): `ball_joint` / `hinge_joint` builders with process-derived
 // fits, and the assembleable / retained / free proofs (analytic, Lipschitz-sound) plus
 // the kernel cross-check that keep a jointed pair from ever falling apart.

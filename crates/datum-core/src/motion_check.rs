@@ -1,0 +1,552 @@
+//! The MOTION CHECK: a mechanism is swept over every declared range, and no two parts may
+//! collide anywhere along it, nor may a joint leave its range.
+//!
+//! ## What is swept
+//!
+//! Every RANGED joint coordinate (a `slide` / `rail`, a `pivot` with `lo, hi`) is a
+//! motion the design declares. Each is swept over its range with the loop solver
+//! ([`crate::mechanism::solve_pose`]) placing every other part at every sample. A ranged
+//! joint that moves WITH an earlier one (the second and third slide of a yoke on three
+//! legs) is covered by that sweep and not swept again. The other ranged joints stay at
+//! their pose. Several INDEPENDENT motions are each swept with the others at their pose;
+//! their combinations are not (the report says so).
+//!
+//! ## Samples
+//!
+//! The samples start evenly spaced and are refined until no part moves more than
+//! [`MOTION_STEP_MM`] between two neighbours (measured on the corners of its box). At
+//! every sample every ranged joint is checked against its range (`E0777`).
+//!
+//! ## Pairs
+//!
+//! Only pairs whose relative pose CHANGES are checked (two parts screwed together never
+//! are). A pair whose boxes never come near over the whole sweep is proven clear without
+//! the kernel.
+//!
+//! For the rest, the larger body is held still in its own frame and clipped to the space
+//! the smaller one sweeps through it (so a threaded yoke is cut down to one fork). The
+//! smaller one is then placed at every sample:
+//!
+//! - **PASS (certified):** at each sample the pair's separation is positive and covers
+//!   the largest relative displacement to the next sample, so no contact can hide in
+//!   between.
+//! - **PASS (sampled):** the parts touch or come closer than the step, but no sample
+//!   overlaps beyond the press-fit allowance (sliding contact, a carriage on its stop).
+//! - **FAIL:** a sample overlaps (`E0779`, naming both parts and the driver value).
+//! - **INDETERMINATE:** a sample could not be measured.
+//!
+//! Generic over [`GeometryBackend`]; deterministic (`Vec`s, fixed orders).
+
+use crate::assembly::{AssemblyGraph, Transform};
+use crate::discharge::Status;
+use crate::geom::{lower_with_placements, placement_of, BBox, GeometryBackend, Handle};
+use crate::ir::{Design, MechKind};
+
+/// The largest displacement (mm) of any part between two neighbouring samples.
+pub const MOTION_STEP_MM: f64 = 0.25;
+/// The most samples one sweep may take (a bound, never a hang).
+pub const MAX_SAMPLES: usize = 400;
+/// Overlap above this (mm³) at a sample is a collision.
+pub const MOTION_ALLOWANCE_MM3: f64 = 1.0e-2;
+
+/// One pair's verdict over one sweep.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PairMotion {
+    pub a: usize,
+    pub b: usize,
+    pub status: Status,
+    /// Whether the clearance is certified between the samples (not only at them).
+    pub certified: bool,
+    /// The smallest separation seen (mm), when measured.
+    pub min_separation: Option<f64>,
+    /// The driver value of the first collision.
+    pub at: Option<f64>,
+    pub detail: String,
+}
+
+/// One swept motion.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sweep {
+    /// The driving joint (index into [`Design::mech_joints`]).
+    pub joint: usize,
+    pub lo: f64,
+    pub hi: f64,
+    /// The joints that moved with it (solved), including itself.
+    pub moved_with: Vec<usize>,
+    pub samples: usize,
+    pub pairs: Vec<PairMotion>,
+    /// `(joint, driver value, its coordinate)` for a ranged joint pushed out of range.
+    pub out_of_range: Vec<(usize, f64, f64)>,
+    /// The samples at which the loops did not close (driver values).
+    pub unsolved: Vec<f64>,
+}
+
+impl Sweep {
+    pub fn status(&self) -> Status {
+        let mut st = Status::Pass;
+        if !self.out_of_range.is_empty() || !self.unsolved.is_empty() {
+            return Status::Fail;
+        }
+        for p in &self.pairs {
+            match p.status {
+                Status::Fail => return Status::Fail,
+                Status::Indeterminate => st = Status::Indeterminate,
+                Status::Pass => {}
+            }
+        }
+        st
+    }
+}
+
+/// The whole motion check.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MotionReport {
+    pub sweeps: Vec<Sweep>,
+    /// Several independent motions: each was swept with the others at their pose.
+    pub independent: usize,
+    /// Free (unranged) tree pivots: their turn is not swept.
+    pub unswept_free: Vec<usize>,
+    /// A failure that prevented the check (geometry could not be built).
+    pub error: Option<String>,
+}
+
+impl MotionReport {
+    pub fn status(&self) -> Status {
+        if self.error.is_some() {
+            return Status::Indeterminate;
+        }
+        let mut st = Status::Pass;
+        for s in &self.sweeps {
+            match s.status() {
+                Status::Fail => return Status::Fail,
+                Status::Indeterminate => st = Status::Indeterminate,
+                Status::Pass => {}
+            }
+        }
+        st
+    }
+}
+
+/// The placements of every member at the driver overrides (`None` when a loop does not
+/// close there).
+fn placements_at(
+    design: &Design,
+    graph: &AssemblyGraph,
+    overrides: &[crate::mechanism::CoordOverride],
+) -> (Option<Vec<Option<Transform>>>, crate::assembly::SolveResult) {
+    let sol = crate::mechanism::solve_pose(design, graph, overrides);
+    let (solved, _) = crate::assembly::walk_with(design, graph, &sol.coords);
+    let ok = sol.converged;
+    (ok.then(|| solved.placements.clone()), solved)
+}
+
+/// The world box of a member's local box `lb` placed at `tf ∘ base⁻¹` (`base` the
+/// placement the handle was built at).
+fn moved_box(lb: &BBox, m: &Transform) -> BBox {
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for &x in &[lb.min[0], lb.max[0]] {
+        for &y in &[lb.min[1], lb.max[1]] {
+            for &z in &[lb.min[2], lb.max[2]] {
+                let p = m.apply([x, y, z]);
+                for k in 0..3 {
+                    lo[k] = lo[k].min(p[k]);
+                    hi[k] = hi[k].max(p[k]);
+                }
+            }
+        }
+    }
+    BBox { min: lo, max: hi }
+}
+
+/// The largest distance a corner of `b` moves between transforms `m0` and `m1`.
+fn corner_travel(b: &BBox, m0: &Transform, m1: &Transform) -> f64 {
+    let mut d: f64 = 0.0;
+    for &x in &[b.min[0], b.max[0]] {
+        for &y in &[b.min[1], b.max[1]] {
+            for &z in &[b.min[2], b.max[2]] {
+                let p = m0.apply([x, y, z]);
+                let q = m1.apply([x, y, z]);
+                d = d.max(((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt());
+            }
+        }
+    }
+    d
+}
+
+fn boxes_apart(a: &BBox, b: &BBox, margin: f64) -> bool {
+    (0..3).any(|k| a.min[k] - b.max[k] > margin || b.min[k] - a.max[k] > margin)
+}
+
+fn union_box(a: &BBox, b: &BBox) -> BBox {
+    BBox {
+        min: std::array::from_fn(|k| a.min[k].min(b.min[k])),
+        max: std::array::from_fn(|k| a.max[k].max(b.max[k])),
+    }
+}
+
+/// Run the motion check on `design` (the assembly CHECK VIEW) — see the module docs.
+pub fn check_motion(
+    design: &Design,
+    graph: &AssemblyGraph,
+    backend: &mut impl GeometryBackend,
+) -> MotionReport {
+    let mut report = MotionReport::default();
+    if design.mech_joints.is_empty() || graph.parts.len() < 2 {
+        return report;
+    }
+    let n = graph.parts.len();
+    // The ranged joints, in joint order (rests and free pivots have no range).
+    let ranged: Vec<usize> = (0..design.mech_joints.len())
+        .filter(|&j| design.mech_joints[j].range.is_some() && design.mech_joints[j].kind != MechKind::Rest)
+        .collect();
+    report.unswept_free = (0..design.mech_joints.len())
+        .filter(|&j| design.mech_joints[j].kind == MechKind::Pivot && design.mech_joints[j].range.is_none())
+        .collect();
+    // The build pose (the handles are lowered there).
+    let base_sol = crate::mechanism::solve_pose(design, graph, &[]);
+    let (base_solved, _) = crate::assembly::walk_with(design, graph, &base_sol.coords);
+    let base_values = crate::mechanism::joint_values(design, graph, &base_solved);
+    let lowered = match lower_with_placements(design, backend) {
+        Ok((_, p)) => p,
+        Err(d) => {
+            report.error = Some(
+                d.first()
+                    .map(|d| format!("geometry could not be built: {}", d.message))
+                    .unwrap_or_else(|| "geometry could not be built".into()),
+            );
+            return report;
+        }
+    };
+    let handles: Vec<Option<Handle>> = graph
+        .parts
+        .iter()
+        .map(|p| placement_of(&lowered, p.shape))
+        .collect();
+    // Each member's box at the build pose, and the same box in its own frame.
+    let world_boxes: Vec<Option<BBox>> = handles
+        .iter()
+        .map(|h| h.and_then(|h| backend.measure_bbox(h).ok()))
+        .collect();
+    let base_pl: Vec<Option<Transform>> = base_solved.placements.clone();
+    let local_boxes: Vec<Option<BBox>> = (0..n)
+        .map(|m| match (world_boxes[m], base_pl[m]) {
+            (Some(b), Some(p)) => Some(moved_box(&b, &p.inverse())),
+            _ => None,
+        })
+        .collect();
+    let mut covered: Vec<usize> = Vec::new();
+    for &j in &ranged {
+        if covered.contains(&j) {
+            continue;
+        }
+        let (lo, hi) = design.mech_joints[j].range.unwrap_or((0.0, 0.0));
+        // Which ranged joints move with this one: probe the far end with the others free.
+        let probe = |v: f64| placements_at(design, graph, &[(j, 0, v)]).1;
+        let at_hi = probe(hi);
+        let vals_hi = crate::mechanism::joint_values(design, graph, &at_hi);
+        let at_lo = probe(lo);
+        let vals_lo = crate::mechanism::joint_values(design, graph, &at_lo);
+        let moved_with: Vec<usize> = ranged
+            .iter()
+            .copied()
+            .filter(|&k| {
+                k == j || {
+                    let a = vals_hi.get(k).cloned().flatten().and_then(|v| v.first().copied());
+                    let b = vals_lo.get(k).cloned().flatten().and_then(|v| v.first().copied());
+                    matches!((a, b), (Some(a), Some(b)) if (a - b).abs() > 1e-6)
+                }
+            })
+            .collect();
+        covered.extend(moved_with.iter().copied());
+        // The other ranged joints stay at their pose.
+        let mut fixed: Vec<crate::mechanism::CoordOverride> = Vec::new();
+        for &k in &ranged {
+            if moved_with.contains(&k) {
+                continue;
+            }
+            if let Some(v) = base_values.get(k).cloned().flatten().and_then(|v| v.first().copied()) {
+                fixed.push((k, 0, v));
+            }
+        }
+        let at = |v: f64| {
+            let mut o = fixed.clone();
+            o.push((j, 0, v));
+            placements_at(design, graph, &o)
+        };
+        // Samples: 17 even, refined until no part moves more than the step.
+        let mut qs: Vec<f64> = (0..=16).map(|i| lo + (hi - lo) * i as f64 / 16.0).collect();
+        let mut poses: Vec<(Option<Vec<Option<Transform>>>, crate::assembly::SolveResult)> =
+            qs.iter().map(|&q| at(q)).collect();
+        let travel = |a: &Option<Vec<Option<Transform>>>, b: &Option<Vec<Option<Transform>>>| -> f64 {
+            let (Some(a), Some(b)) = (a, b) else { return 0.0 };
+            let mut d: f64 = 0.0;
+            for m in 0..n {
+                if let (Some(lb), Some(ta), Some(tb)) = (local_boxes[m], a[m], b[m]) {
+                    d = d.max(corner_travel(&lb, &ta, &tb));
+                }
+            }
+            d
+        };
+        loop {
+            if qs.len() >= MAX_SAMPLES {
+                break;
+            }
+            let mut inserted = false;
+            let mut k = 0;
+            while k + 1 < qs.len() && qs.len() < MAX_SAMPLES {
+                if travel(&poses[k].0, &poses[k + 1].0) > MOTION_STEP_MM {
+                    let mid = 0.5 * (qs[k] + qs[k + 1]);
+                    qs.insert(k + 1, mid);
+                    poses.insert(k + 1, at(mid));
+                    inserted = true;
+                    k += 2;
+                } else {
+                    k += 1;
+                }
+            }
+            if !inserted {
+                break;
+            }
+        }
+        let mut sweep = Sweep {
+            joint: j,
+            lo,
+            hi,
+            moved_with: moved_with.clone(),
+            samples: qs.len(),
+            pairs: Vec::new(),
+            out_of_range: Vec::new(),
+            unsolved: Vec::new(),
+        };
+        // Loops that did not close, joints out of range.
+        for (q, (pl, solved)) in qs.iter().zip(poses.iter()) {
+            if pl.is_none() {
+                sweep.unsolved.push(*q);
+                continue;
+            }
+            for (k, v) in crate::mechanism::joint_values(design, graph, solved).into_iter().enumerate() {
+                let (Some(v), Some((lo_k, hi_k))) = (v, design.mech_joints[k].range) else {
+                    continue;
+                };
+                let x = v[0];
+                if (x < lo_k - 1e-6 || x > hi_k + 1e-6)
+                    && !sweep.out_of_range.iter().any(|(kk, _, _)| *kk == k)
+                {
+                    sweep.out_of_range.push((k, *q, x));
+                }
+            }
+        }
+        let pls: Vec<&Vec<Option<Transform>>> = poses.iter().filter_map(|(p, _)| p.as_ref()).collect();
+        let qv: Vec<f64> = qs
+            .iter()
+            .zip(poses.iter())
+            .filter(|(_, (p, _))| p.is_some())
+            .map(|(q, _)| *q)
+            .collect();
+        if pls.len() >= 2 {
+            sweep.pairs = check_pairs(backend, &handles, &world_boxes, &local_boxes, &base_pl, &pls, &qv, design, graph);
+        }
+        report.sweeps.push(sweep);
+    }
+    report.independent = report.sweeps.len();
+    report
+}
+
+/// The relative motion of `j` seen from `i`'s build pose at sample placements `p`:
+/// `M = P_i(b)·P_i(k)⁻¹·P_j(k)·P_j(b)⁻¹` (applied to `j`'s build-pose handle).
+fn relative(base: &[Option<Transform>], p: &[Option<Transform>], i: usize, j: usize) -> Option<Transform> {
+    Some(
+        base[i]?
+            .compose(&p[i]?.inverse())
+            .compose(&p[j]?)
+            .compose(&base[j]?.inverse()),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_pairs(
+    backend: &mut impl GeometryBackend,
+    handles: &[Option<Handle>],
+    world_boxes: &[Option<BBox>],
+    _local_boxes: &[Option<BBox>],
+    base: &[Option<Transform>],
+    poses: &[&Vec<Option<Transform>>],
+    qs: &[f64],
+    design: &Design,
+    graph: &AssemblyGraph,
+) -> Vec<PairMotion> {
+    let n = handles.len();
+    let mut out = Vec::new();
+    let names = crate::assembly::member_display_names(design, graph);
+    for i in 0..n {
+        for j in (i + 1)..n {
+            let (Some(hi), Some(hj), Some(bi), Some(bj)) = (handles[i], handles[j], world_boxes[i], world_boxes[j]) else {
+                continue;
+            };
+            // The relative motion over the samples; skip a pair that never moves.
+            let rel: Vec<Option<Transform>> = poses.iter().map(|p| relative(base, p, i, j)).collect();
+            let moves = rel.windows(2).any(|w| match (w[0], w[1]) {
+                (Some(a), Some(b)) => corner_travel(&bj, &a, &b) > 1e-6,
+                _ => true,
+            }) || rel.first().copied().flatten().is_some_and(|r| corner_travel(&bj, &r, &Transform::IDENTITY) > 1e-6);
+            if !moves {
+                continue;
+            }
+            // Hold the larger one still (clipped), move the smaller one.
+            let vol = |b: &BBox| (0..3).map(|k| (b.max[k] - b.min[k]).max(0.0)).product::<f64>();
+            let (s, m, sbox, mbox, inv) = if vol(&bi) >= vol(&bj) {
+                (hi, hj, bi, bj, false)
+            } else {
+                (hj, hi, bj, bi, true)
+            };
+            let rel_m: Vec<Option<Transform>> = rel
+                .iter()
+                .map(|r| r.map(|r| if inv { r.inverse() } else { r }))
+                .collect();
+            // The moving body's swept box (relative to the still one).
+            let mut swept: Option<BBox> = None;
+            for r in rel_m.iter().flatten() {
+                let b = moved_box(&mbox, r);
+                swept = Some(match swept {
+                    Some(s) => union_box(&s, &b),
+                    None => b,
+                });
+            }
+            let Some(swept) = swept else { continue };
+            if boxes_apart(&swept, &sbox, 0.1) {
+                continue; // provably apart over the whole sweep
+            }
+            let (a, b) = if inv { (j, i) } else { (i, j) };
+            let _ = (a, b);
+            out.push(sweep_one(backend, s, m, &sbox, &mbox, &swept, &rel_m, qs, i, j, &names));
+        }
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sweep_one(
+    backend: &mut impl GeometryBackend,
+    still: Handle,
+    moving: Handle,
+    sbox: &BBox,
+    mbox: &BBox,
+    swept: &BBox,
+    rel: &[Option<Transform>],
+    qs: &[f64],
+    i: usize,
+    j: usize,
+    names: &[String],
+) -> PairMotion {
+    let mark = backend.arena_mark();
+    let mut result = PairMotion {
+        a: i,
+        b: j,
+        status: Status::Pass,
+        certified: true,
+        min_separation: None,
+        at: None,
+        detail: String::new(),
+    };
+    // Clip the still body to the swept box (+1 mm).
+    let mut still = still;
+    let m = 1.0;
+    let col = BBox {
+        min: std::array::from_fn(|k| swept.min[k] - m),
+        max: std::array::from_fn(|k| swept.max[k] + m),
+    };
+    let vol = |b: &BBox| (0..3).map(|k| (b.max[k] - b.min[k]).max(0.0)).product::<f64>();
+    if vol(sbox) > 2.0 * vol(&col) {
+        if let Ok(c) = backend
+            .box3(col.max[0] - col.min[0], col.max[1] - col.min[1], col.max[2] - col.min[2])
+            .and_then(|bx| backend.translate(bx, col.min[0], col.min[1], col.min[2]))
+            .and_then(|bx| backend.intersect(still, bx))
+        {
+            if backend.volume(c).is_ok_and(|v| v == 0.0) {
+                let _ = backend.arena_truncate(mark);
+                return result; // nothing of the still body where the other one moves
+            }
+            still = c;
+        }
+    }
+    let mut seps: Vec<Option<f64>> = Vec::with_capacity(rel.len());
+    let mut indeterminate = false;
+    for (k, r) in rel.iter().enumerate() {
+        let Some(r) = r else {
+            seps.push(None);
+            indeterminate = true;
+            continue;
+        };
+        let mb = moved_box(mbox, r);
+        if boxes_apart(&mb, sbox, 0.1) {
+            seps.push(Some(f64::INFINITY));
+            continue;
+        }
+        let placed = match crate::mechanism::place(backend, moving, r) {
+            Ok(h) => h,
+            Err(_) => {
+                indeterminate = true;
+                seps.push(None);
+                continue;
+            }
+        };
+        let d = backend.separation(placed, still).ok().filter(|d| d.is_finite());
+        match d {
+            Some(d) if d > 1e-6 => seps.push(Some(d)),
+            _ => match backend.common_volume(placed, still) {
+                Ok(v) if v > MOTION_ALLOWANCE_MM3 => {
+                    result.status = Status::Fail;
+                    result.at = Some(qs[k]);
+                    result.detail = format!(
+                        "`{}` and `{}` collide at driver {:.4} ({:.4}mm³ overlap)",
+                        names.get(i).cloned().unwrap_or_default(),
+                        names.get(j).cloned().unwrap_or_default(),
+                        qs[k],
+                        v
+                    );
+                    let _ = backend.arena_truncate(mark);
+                    result.certified = false;
+                    return result;
+                }
+                Ok(_) => seps.push(Some(0.0)),
+                Err(_) => {
+                    indeterminate = true;
+                    seps.push(None);
+                }
+            },
+        }
+    }
+    let _ = backend.arena_truncate(mark);
+    // Certification between samples: each interval's separations must cover the
+    // relative travel of the moving body's box corners.
+    for k in 0..rel.len().saturating_sub(1) {
+        let (Some(a), Some(b)) = (rel[k], rel[k + 1]) else {
+            result.certified = false;
+            continue;
+        };
+        let travel = corner_travel(mbox, &a, &b);
+        match (seps[k], seps[k + 1]) {
+            (Some(x), Some(y)) if x + y > travel => {}
+            _ => result.certified = false,
+        }
+    }
+    result.min_separation = seps.iter().flatten().copied().filter(|d| d.is_finite()).fold(None, |m: Option<f64>, d| Some(m.map_or(d, |m| m.min(d))));
+    if indeterminate {
+        result.status = Status::Indeterminate;
+        result.detail = "some samples could not be measured; not reported clear".into();
+    } else if result.certified {
+        result.detail = match result.min_separation {
+            Some(d) => format!("clear over the whole motion (certified; nearest {d:.3}mm)"),
+            None => "clear over the whole motion (certified)".into(),
+        };
+    } else {
+        result.detail = match result.min_separation {
+            Some(d) => format!(
+                "no overlap at any sample (they touch or pass within the step; nearest {d:.3}mm)"
+            ),
+            None => "no overlap at any sample".into(),
+        };
+    }
+    result
+}

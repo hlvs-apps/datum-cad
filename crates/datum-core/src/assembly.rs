@@ -474,7 +474,7 @@ fn flatten_union_members(
 /// each member's inputs. If a shape is reachable from several members (it should
 /// not be in the surface's tree-shaped graphs), the FIRST member in order wins
 /// (deterministic).
-pub(crate) fn member_owner_map(design: &Design, members: &[ShapeId]) -> Vec<Option<usize>> {
+pub fn member_owner_map(design: &Design, members: &[ShapeId]) -> Vec<Option<usize>> {
     let mut owner = vec![None; design.shapes.len()];
     for (mi, &member) in members.iter().enumerate() {
         // Iterative DFS over the construction history; a shared node keeps its
@@ -509,8 +509,10 @@ fn interface_member(design: &Design, interface: usize, owner: &[Option<usize>]) 
 // ---------------------------------------------------------------------------
 
 /// The result of the positioning solve: each sub-part's DERIVED frame relative to
-/// ground, plus any diagnostics about the connector graph.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// ground, plus any diagnostics about the connector graph. (`Debug` by hand: the mechanism
+/// coordinates are rendered only when there are any, so every golden dump of a design
+/// without mechanism joints is unchanged.)
+#[derive(Clone, Default, PartialEq)]
 pub struct SolveResult {
     /// `placements[i]` is `Some(transform)` for member `i` if it has a derived
     /// position (a connector path to ground), else `None` (disconnected — feeds the
@@ -525,6 +527,23 @@ pub struct SolveResult {
     /// BFS order) and flag the redundant connectors here for a diagnostic — never
     /// loop.
     pub redundant_connectors: Vec<usize>,
+    /// The MECHANISM joint coordinates the placement used, per [`Design::mech_joints`]
+    /// entry (`crate::mechanism`): a driver's `at`, the loop solver's value, else `0`
+    /// (the modeled pose). Empty for a design without mechanism joints.
+    pub coords: Vec<Vec<f64>>,
+}
+
+impl std::fmt::Debug for SolveResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut d = f.debug_struct("SolveResult");
+        d.field("placements", &self.placements)
+            .field("disconnected", &self.disconnected)
+            .field("redundant_connectors", &self.redundant_connectors);
+        if !self.coords.is_empty() {
+            d.field("coords", &self.coords);
+        }
+        d.finish()
+    }
 }
 
 impl SolveResult {
@@ -565,6 +584,22 @@ pub fn solve(design: &Design, graph: &AssemblyGraph) -> SolveResult {
 pub(crate) fn solve_walk(
     design: &Design,
     graph: &AssemblyGraph,
+) -> (SolveResult, Vec<Option<usize>>) {
+    if design.mech_joints.is_empty() {
+        return walk_with(design, graph, &[]);
+    }
+    // A mechanism: its joint coordinates are solved first (drivers at their `at`, every
+    // loop closed — `crate::mechanism::solve_pose`), then the walk places at them.
+    let coords = crate::mechanism::solve_pose(design, graph, &[]).coords;
+    walk_with(design, graph, &coords)
+}
+
+/// [`solve_walk`] at the given mechanism joint coordinates (`coords[j]` for
+/// [`Design::mech_joints`]`[j]`; missing = the pose value).
+pub(crate) fn walk_with(
+    design: &Design,
+    graph: &AssemblyGraph,
+    coords: &[Vec<f64>],
 ) -> (SolveResult, Vec<Option<usize>>) {
     let n = graph.parts.len();
     let mut placements: Vec<Option<Transform>> = vec![None; n];
@@ -646,7 +681,7 @@ pub(crate) fn solve_walk(
                     }
                 }
                 // The closed-form relative transform placing `other` w.r.t. `cur`.
-                None => relative_transform(design, graph, edge, cur, other),
+                None => relative_transform(design, graph, edge, cur, other, coords),
             };
             edge_used[ei] = true;
             placements[other] = Some(cur_tf.compose(&rel));
@@ -686,6 +721,11 @@ pub(crate) fn solve_walk(
             placements,
             disconnected,
             redundant_connectors: redundant,
+            coords: if design.mech_joints.is_empty() {
+                Vec::new()
+            } else {
+                crate::mechanism::full_coords(design, coords)
+            },
         },
         parent,
     )
@@ -765,13 +805,15 @@ pub(crate) fn relative_transform(
     // `to` is the member being PLACED; for a gear mesh it is phase-rotated so a tooth
     // seats into the driver's gap (real conjugate meshing, not tip-to-tip).
     to: usize,
+    // The mechanism joint coordinates (`SolveResult::coords`; empty = the pose values).
+    coords: &[Vec<f64>],
 ) -> Transform {
     let Some(conn) = design.connectors.get(edge.connector) else {
         return Transform::IDENTITY;
     };
     // LOCATED interfaces (both sides carry a mate frame): the frames COINCIDE —
     // `rel = F_from ∘ K ∘ F_to⁻¹` — instead of the legacy `+Z` closed forms below.
-    if let Some(rel) = located_relative(design, graph, edge, from, conn) {
+    if let Some(rel) = located_relative(design, graph, edge, from, conn, coords) {
         return rel.also_finite();
     }
     match conn.kind {
@@ -830,7 +872,15 @@ pub(crate) fn relative_transform(
         | ConnectorKind::Peg { .. }
         | ConnectorKind::Lock { .. }
         // A ride link is placed from its ride's solved chain in `solve_walk`, never here.
-        | ConnectorKind::Ride { .. } => Transform::IDENTITY,
+        | ConnectorKind::Ride { .. }
+        // The printed screw and the mechanism joints are always located (eval rejects
+        // anything else), so `located_relative` places them.
+        | ConnectorKind::Screw { .. }
+        | ConnectorKind::Pivot { .. }
+        | ConnectorKind::Slide { .. }
+        | ConnectorKind::Rail { .. }
+        | ConnectorKind::Rest { .. }
+        | ConnectorKind::Attach => Transform::IDENTITY,
     }
     .also_finite()
 }
@@ -1117,11 +1167,14 @@ pub(crate) fn path_transform(
                     Some(r) => Reach::Yes(r.compose(&t)),
                     None => Reach::Bad("a `rotate` on the way has a zero axis".into()),
                 },
-                crate::ir::ShapeKind::Union
-                | crate::ir::ShapeKind::LinearPattern { .. }
+                // A pattern places COPIES of its input at several poses: no single frame.
+                // (A `union` inside a member keeps each input where it is — like a `fuse` —
+                // so it is transparent; a shape reached through two of its inputs at
+                // different poses is caught by the `found` comparison above.)
+                crate::ir::ShapeKind::LinearPattern { .. }
                 | crate::ir::ShapeKind::CircularPattern { .. } => Reach::Bad(
-                    "the interface's shape sits inside a `union`/pattern of this member, whose \
-                     pieces have no single frame"
+                    "the interface's shape sits inside a pattern of this member, whose copies \
+                     have no single frame"
                         .into(),
                 ),
                 crate::ir::ShapeKind::Mirror { .. } => Reach::Bad(
@@ -1179,14 +1232,26 @@ pub fn connector_is_located(design: &Design, conn: &Connector) -> bool {
 }
 
 /// The connector's twist `K` between the two coincident frames, oriented a → b:
-/// `Rz(lock)` for a bayonet, the identity for every other located kind.
-fn located_twist(conn: &Connector) -> Transform {
+/// `Rz(lock)` for a bayonet, a mechanism joint's motion at its pose coordinate
+/// ([`joint_motion`] at [`crate::mechanism::pose_value`]), the identity for every other
+/// located kind.
+pub(crate) fn located_twist(design: &Design, conn: &Connector, coords: &[Vec<f64>]) -> Transform {
     match conn.kind {
         ConnectorKind::Bayonet { lock_angle } => Transform {
             rot: rot_z(lock_angle),
             trans: [0.0, 0.0, 0.0],
         },
-        _ => Transform::IDENTITY,
+        k => match k.mech_joint() {
+            Some(j) => match coords.get(j) {
+                Some(q) => crate::mechanism::joint_motion(design, j, q),
+                None => crate::mechanism::joint_motion(
+                    design,
+                    j,
+                    &crate::mechanism::pose_value(design, j),
+                ),
+            },
+            None => Transform::IDENTITY,
+        },
     }
 }
 
@@ -1213,6 +1278,7 @@ fn located_relative(
     edge: &AssemblyEdge,
     from: usize,
     conn: &Connector,
+    coords: &[Vec<f64>],
 ) -> Option<Transform> {
     if !connector_is_located(design, conn) {
         return None;
@@ -1221,7 +1287,7 @@ fn located_relative(
     let (i_from, i_to, from_is_a) = edge_sides(edge, from, conn);
     let f_from = interface_member_frame(design, i_from, graph.parts.get(from)?.shape).ok()??;
     let f_to = interface_member_frame(design, i_to, graph.parts.get(to)?.shape).ok()??;
-    let k = located_twist(conn);
+    let k = located_twist(design, conn, coords);
     let k = if from_is_a { k } else { k.inverse() };
     Some(f_from.compose(&k).compose(&f_to.inverse()))
 }
@@ -1432,6 +1498,15 @@ pub fn frame_diagnostics(
         {
             continue;
         }
+        // A printed screw or a mechanism joint closing a loop: its constrained
+        // directions only (a slide's travel, a pivot's turn, a rest's in-plane pose are
+        // free) — the mechanism's loop closure, `E0776`.
+        if conn.kind.screw().is_some() || conn.kind.mech_joint().is_some() {
+            if let Some(d) = mechanism_closure_diagnostic(design, graph, solved, ci) {
+                diags.push(d);
+            }
+            continue;
+        }
         let Some(edge) = graph.edges.iter().find(|e| e.connector == ci) else {
             continue;
         };
@@ -1441,7 +1516,7 @@ pub fn frame_diagnostics(
         ) else {
             continue;
         };
-        let want = wa.compose(&located_twist(conn));
+        let want = wa.compose(&located_twist(design, conn, &solved.coords));
         let d = [
             want.trans[0] - wb.trans[0],
             want.trans[1] - wb.trans[1],
@@ -1487,7 +1562,51 @@ pub fn frame_diagnostics(
     // Rides (W6b): a chain that cannot be resolved, a loop that does not close inside the
     // tensioner travel at the build phase, a joint outside its range there.
     diags.extend(crate::ride::ride_diagnostics(design, graph));
+    diags.extend(crate::mechanism::range_diagnostics(design, graph, solved));
     diags
+}
+
+/// `E0776` for a loop-closing printed screw / mechanism joint that does not close in the
+/// solved pose (see [`crate::mechanism::closure_residual`]); `None` when it closes within
+/// 1 µm and 1e-6 rad.
+fn mechanism_closure_diagnostic(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    ci: usize,
+) -> Option<Diagnostic> {
+    let conn = design.connectors.get(ci)?;
+    let edge = graph.edges.iter().find(|e| e.connector == ci)?;
+    let wa = world_interface_frame(design, graph, solved, conn.a, edge.a)?;
+    let wb = world_interface_frame(design, graph, solved, conn.b, edge.b)?;
+    let want = wa.compose(&located_twist(design, conn, &solved.coords));
+    let (off, ang) = crate::mechanism::closure_residual(conn.kind, &want, &wb);
+    if off <= 1e-3 && ang <= 1e-6 {
+        return None;
+    }
+    let name = |i: usize| {
+        design
+            .interfaces
+            .get(i)
+            .map(|x| x.face.name.clone())
+            .unwrap_or_default()
+    };
+    Some(
+        Diagnostic::error(
+            format!(
+                "this {} closes a loop that does not close: `{}` / `{}` are {:.4}mm and {:.4}° \
+                 apart in the assembled pose, in the directions the connector holds. Check the \
+                 poses (`at`) and the feature positions so the loop can close",
+                conn.kind.name(),
+                name(conn.a),
+                name(conn.b),
+                off,
+                ang.to_degrees()
+            ),
+            conn.span,
+        )
+        .with_code("E0776"),
+    )
 }
 
 /// The intrinsic axial height (mm) of a member's solid, read from the IR — the stack
@@ -1542,6 +1661,10 @@ pub enum ClaimKind {
     Lift,
     /// Spinning about the nest axis through the frame origin.
     Spin,
+    /// Sliding OFF a pin / guide along the (signed, world) joint axis: a `pivot`'s hub or
+    /// a `slide` / `rail` carriage must be stopped in BOTH directions by constrained
+    /// members (the pin's own part may stop it — a shoulder screw's head does).
+    Axial,
 }
 
 /// One retention obligation a `nest` leaves on a member: the motion that must be
@@ -1903,7 +2026,27 @@ fn located_dof(
     };
     let mut hard: Vec<TwistRow> = Vec::new();
     let mut claims: Vec<(RetentionClaim, TwistRow)> = Vec::new();
+    // A pivot's hub / a slide's or rail's carriage must be PROVEN unable to slide off its
+    // pin / guide (both ways along the axis) — always, whatever the rank says.
+    let mut mandatory: Vec<RetentionClaim> = Vec::new();
     for (ci, w, conn, partner, member_is_b) in &frames {
+        if *member_is_b
+            && matches!(
+                conn.kind,
+                ConnectorKind::Pivot { .. } | ConnectorKind::Slide { .. } | ConnectorKind::Rail { .. }
+            )
+        {
+            let z = w.z_axis();
+            for axis in [z, [-z[0], -z[1], -z[2]]] {
+                mandatory.push(RetentionClaim {
+                    connector: *ci,
+                    kind: ClaimKind::Axial,
+                    axis,
+                    point: w.trans,
+                    partner: *partner,
+                });
+            }
+        }
         let removed = match conn.kind {
             ConnectorKind::Nested => DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Rx, Dof::Ry]),
             k => k.removed_dof(),
@@ -1922,6 +2065,23 @@ fn located_dof(
         // like removed rows for the "fully accounted for" rank. (Their legitimacy is
         // the joint proofs' business — `crate::joint` — which run before any write.)
         if conn.kind.joint().is_some() {
+            for (axis, dof) in [(0, Dof::Rx), (1, Dof::Ry), (2, Dof::Rz)] {
+                if conn.intended_free.contains(dof) && !removed.contains(dof) {
+                    hard.push(row_r(w, axis));
+                }
+            }
+        }
+        // A mechanism joint's coordinates (a pivot's turn, a slide's / rail's travel, a
+        // rest's in-plane pose) are declared motion, accounted for like a joint's
+        // rotations. Whether the mechanism as a whole has an UNDECLARED free motion is the
+        // loop solver's mobility check (`E0778`); whether a hub / carriage can come off its
+        // pin / guide is its retention proof (`E0780`).
+        if conn.kind.mech_joint().is_some() {
+            for (axis, dof) in [(0, Dof::Tx), (1, Dof::Ty), (2, Dof::Tz)] {
+                if conn.intended_free.contains(dof) && !removed.contains(dof) {
+                    hard.push(row_t(w, axis));
+                }
+            }
             for (axis, dof) in [(0, Dof::Rx), (1, Dof::Ry), (2, Dof::Rz)] {
                 if conn.intended_free.contains(dof) && !removed.contains(dof) {
                     hard.push(row_r(w, axis));
@@ -1957,7 +2117,20 @@ fn located_dof(
     }
     let hard_rank = twist_rank(&hard);
     if hard_rank == 6 {
-        return Some(None);
+        if mandatory.is_empty() {
+            return Some(None);
+        }
+        return Some(Some(LoosePart {
+            member,
+            shape,
+            reason: LooseReason::PendingRetention,
+            residual: DofSet::EMPTY,
+            detail: Some(
+                "held on its pin / guide; geometry must prove it cannot slide off either way"
+                    .into(),
+            ),
+            claims: mandatory,
+        }));
     }
     let mut all = hard.clone();
     all.extend(claims.iter().map(|(_, r)| *r));
@@ -2015,14 +2188,19 @@ fn located_dof(
         }
     }
     keep.sort_unstable();
-    let needed: Vec<RetentionClaim> = keep.iter().map(|&k| claims[k].0).collect();
-    let what: Vec<&str> = needed
+    let mut needed: Vec<RetentionClaim> = keep.iter().map(|&k| claims[k].0).collect();
+    let mut what: Vec<&str> = needed
         .iter()
         .map(|c| match c.kind {
             ClaimKind::Lift => "lifting out of its nest",
             ClaimKind::Spin => "spinning in its nest",
+            ClaimKind::Axial => "sliding off its pin / guide",
         })
         .collect();
+    if !mandatory.is_empty() {
+        what.push("sliding off its pin / guide");
+        needed.extend(mandatory);
+    }
     Some(Some(LoosePart {
         member,
         shape,
@@ -2414,6 +2592,19 @@ pub fn member_display_names(design: &Design, graph: &AssemblyGraph) -> Vec<Strin
         let base = source_member_name(design, p.shape)
             .map(str::to_string)
             .or_else(|| union_member_name(design, p.shape))
+            .or_else(|| {
+                // A mechanism design names spread members (`brett 3`).
+                crate::mounting::applies(design)
+                    .then(|| {
+                        design
+                            .spread_names
+                            .iter()
+                            .rev()
+                            .find(|(s, _)| *s == p.shape)
+                            .map(|(_, n)| n.clone())
+                    })
+                    .flatten()
+            })
             .unwrap_or_else(|| format!("part-{}", p.index));
         let mut name = base.clone();
         let mut k = 2;

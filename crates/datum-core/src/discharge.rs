@@ -199,6 +199,10 @@ pub struct DischargeOptions {
     /// `build`/`verify`) reports each FEM obligation INDETERMINATE with
     /// [`FEM_NOT_RUN`] (`W0800`): it is never measured, never a pass.
     pub fem: Option<FemRunOptions>,
+    /// The emitted deliverables' root shapes. A MECHANISM design (several poses of one
+    /// machine emitted side by side) places every one of them, so an obligation may read a
+    /// member of any pose. Empty = the historical single inferred root.
+    pub roots: Vec<crate::ir::ShapeId>,
 }
 
 /// The detail of a FEM obligation that plain `build`/`verify` did not run (D5).
@@ -251,6 +255,70 @@ pub fn discharge_with(
                 if placement_of(&placements, id).is_none() {
                     if let Ok((h, _)) = crate::geom::lower_shape_to(design, backend, id) {
                         placements.push((id, h));
+                    }
+                }
+            }
+        }
+    }
+
+    // A mechanism design: every emitted deliverable is placed (each pose of the machine);
+    // an operand that is part of NO deliverable member stands where it was built.
+    if crate::mounting::applies(design) && !opts.roots.is_empty() {
+        let mut owned: Vec<bool> = vec![false; design.shapes.len()];
+        for &root in &opts.roots {
+            let scoped = design.scoped_to(root);
+            if let Ok((_, p)) = crate::geom::lower_shape_to(&scoped, backend, root) {
+                for (id, h) in p {
+                    if placement_of(&placements, id).is_none() {
+                        placements.push((id, h));
+                    }
+                }
+            }
+            let members = crate::assembly::leaf_members(design, root);
+            for (i, o) in crate::assembly::member_owner_map(design, &members).into_iter().enumerate() {
+                if o.is_some() {
+                    owned[i] = true;
+                }
+            }
+        }
+        for pred in design.obligations.iter().filter_map(|o| o.predicate.as_ref()) {
+            if pred.metric.is_physical() || pred.metric.fem_case().is_some() {
+                continue;
+            }
+            for id in [pred.a, pred.b] {
+                // A union of deliverable members is resolved below; any other unowned
+                // shape (a free-standing union included) is measured as built.
+                let is_member_union = matches!(design.shapes.get(id.0).map(|s| &s.kind), Some(crate::ir::ShapeKind::Union))
+                    && crate::assembly::leaf_members(design, id)
+                        .iter()
+                        .any(|l| owned.get(l.0).copied().unwrap_or(false));
+                if placement_of(&placements, id).is_none() && !owned.get(id.0).copied().unwrap_or(true) && !is_member_union {
+                    if let Ok((h, _)) = crate::geom::lower_shape_to(design, backend, id) {
+                        placements.push((id, h));
+                    }
+                }
+            }
+        }
+    }
+    // A mechanism design: an operand that is a `union(...)` of assembly MEMBERS (all the
+    // boards, everything but the motor) is the compound of their SOLVED geometry.
+    if crate::mounting::applies(design) {
+        for pred in design.obligations.iter().filter_map(|o| o.predicate.as_ref()) {
+            if pred.metric.is_physical() || pred.metric.fem_case().is_some() {
+                continue;
+            }
+            for id in [pred.a, pred.b] {
+                if placement_of(&placements, id).is_some() {
+                    continue;
+                }
+                if !matches!(design.shapes.get(id.0).map(|s| &s.kind), Some(crate::ir::ShapeKind::Union)) {
+                    continue;
+                }
+                let leaves = crate::assembly::leaf_members(design, id);
+                let handles: Option<Vec<_>> = leaves.iter().map(|&l| placement_of(&placements, l)).collect();
+                if let Some(hs) = handles.filter(|h| !h.is_empty()) {
+                    if let Ok(c) = backend.compound(&hs) {
+                        placements.push((id, c));
                     }
                 }
             }

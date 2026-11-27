@@ -1541,6 +1541,11 @@ Reserved callee names, parsed as ordinary calls; **positional args only**; all r
 | `glue(a, b)` | 2 | `Face`, `Face` (both **located**) | an ADHESIVE BOND: the mating faces coincide and are bonded — removes all 6 DOF; adhesive is a BOM consumable |
 | `nest(pocket, part)` | 2 | `Face`, `Face` (both **located**) | a FORM-FIT NEST: the part sits in its pocket, located in-plane and in tilt, NOT fastened — its lift-out and spin must be PROVEN retained by geometry (else `E0366`) |
 | `panel_mount(hole, part)` / `panel_mount(hole, part, nut)` | 2–3 | `Face`, `Face` (both **located**), optional nut: `StandardPart` (`hex_nut(M…)`) or `Solid` | a bought part seated on its flange through a panel hole and clamped by its OWN panel nut — removes all 6 DOF; the optional 3rd argument MODELS that nut |
+| `screw(hole, thread)` | 2 | `Solid`, `Solid` (the PLACED `printed_thread_hole` cutter and `printed_thread`, either order) | a PRINTED screw in a printed thread: the builder frames coincide (seated); removes all 6 DOF (§9.5) |
+| `pivot(axle, hub [, lo, hi [, at]])` | 2, 4, 5 | `Face`, `Face` (both **located**), `Angle`s | the hub turns on the axle's `+Z` — a joint COORDINATE (§9.5) |
+| `slide(guide, carriage, lo, hi [, at])` / `rail(…)` | 4–5 | `Face`, `Face` (both **located**), `Length`s | the carriage travels along the guide's `+Z`; a `slide` is round (spin free), a `rail` keyed (§9.5) |
+| `rest(support, part)` | 2 | `Face`, `Face` (both **located**) | SET DOWN, held by gravity: no sinking, no tilt; in-plane free (§9.5) |
+| `attach(part, reference)` | 2 | `Face`, `Face` (both **located**; the second on a `reference(…)` solid) | environment / space-claim geometry fixed to a part (a plug's room, a placeholder) — rigid, never mounted (§9.5) |
 
 Key semantics:
 
@@ -2271,6 +2276,104 @@ tail not yet fed in) are not modelled — the entry check is where they go in. T
 links are checked against the structure, not against each other.
 
 ---
+
+### 9.5 Mechanism assemblies — printed screws, pivots, slides, rests, poses
+
+A MACHINE is written as parts in their own frames joined by connectors and composed with
+`assembly(...)` — never as solids moved into place and `union`ed (that only gets the clearances
+someone thought to write down). `datum assembly` then places every part, proves it held, proves
+the mechanism moves, proves it can be mounted and writes the mounting instructions; `datum export`
+writes one global STEP per emitted assembly and one print file per distinct part.
+
+**`screw(hole, thread)`** — a PRINTED screw in a printed thread. The operands are the PLACED
+features: the `printed_thread_hole(d, p, depth)` cutter that was cut from the receiving part and
+the `printed_thread(d, p, length)` fused into the screwed part (move / rotate only, like `joint`).
+Their builder frames coincide (the thread's `z = 0` on the hole's entry, the same helix phase):
+the seated pose. Tightened, the thread holds all six DOF. Kernel-free proofs: one hole and one
+screw thread (`E0770`), the same size and pitch (`E0771`), at least three turns engaged,
+`min(length, depth) ≥ 3 × pitch` (`E0772`). The collision check lets the two parts overlap ONLY
+inside the thread zone (the screw's major diameter, one pitch outside the entry to the depth): a
+shoulder too long for its cheek, a head sunk into the part or a thread running past a blind hole
+is a collision. A screwed part's final angle is not controlled: every check of it against OTHER
+parts uses its TURN ENVELOPE (traced from the IR — coaxial cylinders / cones exactly, a regular
+prism by its circumradius, anything else by the box of its corners; untraceable: `W0771`).
+
+**`pivot(axle, hub [, lo, hi [, at]])`** — the hub's part turns about the axle frame's `+Z`. At
+angle 0 the two frames coincide (the MODELED pose). Without a range it turns freely; `lo, hi`
+limit it. **`slide(guide, carriage, lo, hi [, at])`** — the carriage travels `s ∈ [lo, hi]` along
+the guide's `+Z`; a ROUND guide in a bore (the spin stays free unless other connectors hold it —
+three legs do). **`rail(…)`** — the same, keyed (a dovetail, a groove: no spin). **`rest(support,
+part)`** — the part is set down on the support: its frame's `+Z` points up out of the support
+(within 45° of the ground's `+Z`, else `E0775`); no sinking, no tilting; sliding in the plane and
+turning about the normal stay free unless other connectors hold them (reported as set down, not
+loose). The weight is assumed to keep the contact closed (forces are not analysed).
+
+- **Coordinates and poses.** Each joint has coordinates (a pivot's turn, a slide's / rail's
+  travel, a rest's in-plane `x, y, turn`); 0 is the modeled pose. `at` fixes a coordinate — a
+  DRIVER: write the machine as a function of its pose (`fn maschine(hub: Length)` with
+  `slide(guide, bush, 0mm, travel, hub)`) and emit each pose you want checked. A range must
+  hold the pose: `lo < hi`, `at` inside, the modeled pose inside when there is no `at`; a pivot
+  range is at most one turn (`E0773`).
+- **Loops are solved.** Joint coordinates inside a closed loop (a parallelogram linkage) are
+  solved so every loop-closing connector closes: damped Gauss-Newton from the modeled pose, the
+  drivers ramped in steps, bounded, deterministic. A loop that cannot close is `E0776` (naming the
+  connector and its residual); a ranged joint the drivers push past its range is `E0777`.
+- **Fits.** Interface diameters come from the signature's `d: Length` field (else the locator
+  cylinders): a hub / carriage bore not larger than its pin / guide is `E0774`; a radial play
+  below the process `running_clearance` is `W0770`.
+- **Held (no loose parts).** A pivot's hub and a slide's / rail's carriage must be STOPPED along
+  ±axis before it leaves its pin / guide: the part moves with everything rigidly fixed to it
+  (screwed, glued, attached) and only its partner's rigid body counts as a stop. The ENGAGED
+  LENGTH is the extent of the two interfaces' locators along the axis — a pin's / guide's locator
+  spans the length a hub / carriage rides on (fuse the marker disc that carries the frame to a
+  cylinder of that length). A part that can slide off is LOOSE (`E0366`).
+- **Motion.** Every ranged coordinate is swept over its range, the loops solved at every sample
+  (refined until no part moves more than 0.25 mm between samples); every pair whose relative pose
+  changes is measured (certified clear when the separation covers the travel between samples),
+  every ranged joint checked against its range. Independent motions are each swept with the
+  others at their pose.
+- **Mounting.** The insertion search also uses L-shaped paths (out along a mate or world axis by
+  the part's own extent + 2 mm, then along a world axis) and MANEUVERS: a free rigid cluster (a
+  board with its hanging screw on its rest, a carriage on its slides, a part joined to nothing
+  any more) moved along its free direction so a part can come out. The mounting instructions are
+  written from the VERIFIED order: per step the motion, the action (screw in N turns until it
+  seats, lay on its pin, slide onto its guide, set down), parts held by hand until a later step,
+  parts that go in displaced and the step that moves them home.
+- **Reference geometry.** `reference(solid)` marks environment geometry (the field, workpieces,
+  a plug's room); imports are references by default. References are assembled and checked like
+  every part, shown in the global STEP, never printed, never mounted. `attach(part, reference)`
+  fixes one to a part (`E0782` when the second operand is not a reference).
+- **Repeated interfaces.** `provide(...)` returns the interface it registers. A face may carry
+  several LOCATED interfaces, each with its own locator (sixteen seats on one head: `let seat =
+  provide(kopf.auflage, Seat { d: 1mm }, marker_i);`); naming such a face is then ambiguous and the
+  returned values are used (`E0332`).
+- **Check geometry.** The assembly checks and a mechanism design's obligations run on a CHECK
+  VIEW: printed threads as their envelope cylinders, screwed parts as their turn envelopes —
+  supersets, so every collision / clearance verdict is conservative; the retention proofs on the
+  SUBSET view (threads thinner, holes wider, screwed parts their turn cores). Exports always use
+  the real geometry.
+- **Obligations** of a mechanism design may read members of every emitted pose, a `union(...)` of
+  members (measured as the compound of their solved geometry), and shapes that belong to no
+  assembly (measured where they were built).
+
+```datum
+struct Axle { d: Length }
+
+fn main() {
+    process fdm;
+    let hole = move(rotate(printed_thread_hole(6mm, 1mm, 8mm), 1, 0, 0, 180deg), 10mm, 10mm, 12mm);
+    let block = cut(box(20mm, 20mm, 12mm), hole);
+    let thread = printed_thread(6mm, 1mm, 5mm);
+    let shoulder = move(cylinder(7mm, 4.2mm, datum_z()), 0mm, 0mm, -4.2mm);
+    let screw_part = fuse(move(extrude(regular_profile(6, 10mm), 4mm, datum_z()), 0mm, 0mm, -8.2mm), shoulder, thread);
+    screw(hole, thread);
+    let bore = cylinder(7.4mm, 4mm, datum_z());
+    let link = cut(move(box(30mm, 10mm, 4mm), -5mm, -5mm, 0mm), bore);
+    pivot(provide(screw_part.shoulder, Axle { d: 7mm }, shoulder), provide(link.bore, Axle { d: 7.4mm }, bore));
+    let demo = assembly(block, screw_part, link);
+    emit demo;
+}
+```
 
 ## 10. Standard (norm) parts
 

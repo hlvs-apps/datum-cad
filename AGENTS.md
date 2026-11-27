@@ -200,6 +200,9 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     step_names.rs            the named product tree of a union deliverable (its STEP, `interference(x)` reports)
     inspect.rs               `datum inspect` analysis: body survey, section-curve fits, ray reports, thread fit (axis, pitch, ISO 68-1 match) + screw/hole pairs
     printed_thread.rs        `printed_thread` / `printed_thread_hole`: FDM thread clearances from tested sets
+    mechanism.rs             pivot / slide / rail / rest joint coordinates, the loop solver (LM), closure residuals, the check / retention views, turn envelopes / cores, thread zones
+    motion_check.rs          the motion sweep: every ranged coordinate swept, moving pairs certified
+    mounting.rs              mounting instructions written from the verified insertion order (incl. maneuvers)
     span.rs lib.rs           source spans + crate root
   tests/integration.rs       end-to-end integration tests
 crates/datum-cli/     binary `datum`: CLI driver (src/simulate.rs: `datum simulate`; src/motion.rs: `--motion`; src/inspect.rs: `datum inspect`)

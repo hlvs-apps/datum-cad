@@ -331,6 +331,39 @@ pub struct InsertionOrder {
     /// localized diagnostics (`E0763`–`E0767`, `W0750`), to report INSTEAD of a generic
     /// "no order" — empty otherwise.
     pub chain_diagnostics: Vec<crate::diag::Diagnostic>,
+    /// For an ordered result of the located search: each member's CERTIFIED withdrawal
+    /// direction (a unit world vector — it goes IN along the opposite), by member index
+    /// (`None` for the ground and for a member whose direction was not recorded). Empty
+    /// when no directions were recorded (the legacy `+Z` search, a cached order).
+    pub withdrawals: Vec<Option<[f64; 3]>>,
+    /// MANEUVERS of the located search, in DISASSEMBLY order: a free rigid cluster moved
+    /// along its free joint direction (a board lifted off its rest, a yoke raised on its
+    /// slides) so a part can come out. In the mounting order each is undone (lowered back)
+    /// after the parts that went in while it stood displaced. Empty when none was needed.
+    pub maneuvers: Vec<Maneuver>,
+    /// An L-shaped withdrawal's FIRST leg per member (unit axis, length), or `None` for a
+    /// straight one: the member left along it first, then along its `withdrawals` axis
+    /// (so it goes in the other way round). Empty when none was recorded.
+    pub withdrawal_pre: Vec<Option<([f64; 3], f64)>>,
+}
+
+/// A certified withdrawal: its (last-leg) axis and an L-shaped path's first leg.
+type Withdrawal = ([f64; 3], Option<([f64; 3], f64)>);
+
+/// One maneuver of the insertion search (see [`InsertionOrder::maneuvers`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Maneuver {
+    /// The rigid cluster moved (member indices, ascending).
+    pub members: Vec<usize>,
+    /// The unit world direction it was moved along IN DISASSEMBLY (it goes back along the
+    /// opposite while mounting).
+    pub axis: [f64; 3],
+    /// How far (mm).
+    pub distance: f64,
+    /// How many members had been taken out before it (disassembly order).
+    pub after_removed: usize,
+    /// The connector whose free motion it uses (a `rest` or a `slide` / `rail`).
+    pub connector: usize,
 }
 
 impl InsertionOrder {
@@ -421,6 +454,9 @@ pub fn solve_order_with_search(
             blocked: Vec::new(),
             detail: "no assembly members to order".to_string(),
             chain_diagnostics: Vec::new(),
+            withdrawals: Vec::new(),
+            maneuvers: Vec::new(),
+            withdrawal_pre: Vec::new(),
         };
     }
 
@@ -452,6 +488,9 @@ pub fn solve_order_with_search(
                 blocked: (0..n).collect(),
                 detail,
                 chain_diagnostics: Vec::new(),
+                withdrawals: Vec::new(),
+                maneuvers: Vec::new(),
+                withdrawal_pre: Vec::new(),
             };
         }
     };
@@ -481,6 +520,9 @@ pub fn solve_order_with_search(
                          assemblable"
                     ),
                     chain_diagnostics: Vec::new(),
+                    withdrawals: Vec::new(),
+                    maneuvers: Vec::new(),
+                    withdrawal_pre: Vec::new(),
                 };
             }
         }
@@ -506,6 +548,9 @@ pub fn solve_order_with_search(
                          not silently reported as assemblable"
                     .to_string(),
                 chain_diagnostics: Vec::new(),
+                withdrawals: Vec::new(),
+                maneuvers: Vec::new(),
+                withdrawal_pre: Vec::new(),
             };
         }
     };
@@ -564,6 +609,9 @@ pub fn solve_order_with_search(
                 blocked: Vec::new(),
                 detail,
                 chain_diagnostics: Vec::new(),
+                withdrawals: Vec::new(),
+                maneuvers: Vec::new(),
+                withdrawal_pre: Vec::new(),
             };
         }
 
@@ -630,6 +678,9 @@ pub fn solve_order_with_search(
             blocked: remaining,
             detail,
             chain_diagnostics: Vec::new(),
+            withdrawals: Vec::new(),
+            maneuvers: Vec::new(),
+            withdrawal_pre: Vec::new(),
         };
     }
 }
@@ -672,6 +723,9 @@ fn solve_order_located(
         blocked: (0..n).collect(),
         detail,
         chain_diagnostics: Vec::new(),
+        withdrawals: Vec::new(),
+        maneuvers: Vec::new(),
+        withdrawal_pre: Vec::new(),
     };
     let placements = match lower_with_placements(design, backend) {
         Ok((_root, placements)) => placements,
@@ -884,6 +938,7 @@ fn solve_order_located(
                             Candidate {
                                 axis,
                                 retraction: (far - lo).max(0.0) + RETRACTION_MARGIN_MM,
+                                pre: None,
                             }
                         })
                         .collect()
@@ -891,11 +946,89 @@ fn solve_order_located(
                 None => vec![Candidate {
                     axis: axes[m],
                     retraction: retractions[m],
+                    pre: None,
                 }],
             }
         })
         .collect();
-    let geom = LocatedGeom {
+    // Printed screws: each hole part with its thread zone cut away (the screw turns in
+    // through it; the zone is fixed to the hole part, so the same cut serves either one
+    // moving).
+    let mut screw_cuts = Vec::new();
+    for e in &graph.edges {
+        let is_screw = design
+            .connectors
+            .get(e.connector)
+            .is_some_and(|c| c.kind.screw().is_some());
+        if !is_screw || e.a >= n || e.b >= n {
+            continue;
+        }
+        let Some(zone) = crate::mechanism::thread_zone(design, graph, solved, backend, e.connector) else {
+            continue;
+        };
+        if let Ok(c) = backend.cut(handles[e.a], zone) {
+            let bx = member_box(backend, c);
+            screw_cuts.push((e.a, e.b, c, bx));
+        }
+    }
+    // Mechanism designs: every both-ways member may also leave on an L-shaped path — first
+    // along one of its mate axes by its own extent + 2 mm (out of what it sits in), then
+    // along any world axis across it. Existing designs keep their straight candidates only.
+    let mut cands = cands;
+    if crate::mounting::applies(design) {
+        const WORLD: [[f64; 3]; 6] = [
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, -1.0],
+            [1.0, 0.0, 0.0],
+            [-1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, -1.0, 0.0],
+        ];
+        let retraction_from = |b: &BBox, w: [f64; 3]| {
+            let (lo, _) = project(b, w);
+            let far = boxes.iter().map(|b| project(b, w).1).fold(f64::NEG_INFINITY, f64::max);
+            (far - lo).max(0.0) + RETRACTION_MARGIN_MM
+        };
+        for m in 1..n {
+            if !both_ways[m] {
+                continue;
+            }
+            // The world axes as straight withdrawals too (a part whose connectors are all
+            // gone still drops out downward).
+            for w in WORLD {
+                let dup = cands[m].iter().any(|c| {
+                    c.pre.is_none() && c.axis[0] * w[0] + c.axis[1] * w[1] + c.axis[2] * w[2] > 1.0 - 1e-9
+                });
+                if !dup {
+                    cands[m].push(Candidate {
+                        axis: w,
+                        retraction: retraction_from(&boxes[m], w),
+                        pre: None,
+                    });
+                }
+            }
+            // First legs: along every straight axis (mate axes and world axes) by the part's
+            // own extent + 2 mm; second legs: the world axes across it.
+            let straight: Vec<Candidate> = cands[m].clone();
+            for c in straight {
+                let (lo0, hi0) = project(&boxes[m], c.axis);
+                let l = (hi0 - lo0).max(0.0) + 2.0;
+                let corner = shifted_box(&boxes[m], c.axis, l);
+                for w in WORLD {
+                    let dot = w[0] * c.axis[0] + w[1] * c.axis[1] + w[2] * c.axis[2];
+                    if dot.abs() > 0.99 {
+                        continue;
+                    }
+                    cands[m].push(Candidate {
+                        axis: w,
+                        retraction: retraction_from(&corner, w),
+                        pre: Some((c.axis, l)),
+                    });
+                }
+            }
+        }
+    }
+    let mut geom = LocatedGeom {
         design,
         graph,
         sboxes: boxes.iter().map(trusted_box).collect(),
@@ -906,6 +1039,7 @@ fn solve_order_located(
         motions,
         extra,
         coax: CoaxialPairs::new(design, graph),
+        screw_cuts,
     };
     crate::ride_assembly::note(
         &format!("insertion order: setup ({n} members, joint motions, collar slides)"),
@@ -935,6 +1069,24 @@ fn solve_order_located(
     }
     let mut present = vec![true; n];
     let mut removed_order: Vec<usize> = Vec::new();
+    // The certified withdrawal direction of every member taken out (for the mounting
+    // instructions: it goes in along the opposite direction).
+    let mut chosen: Vec<Option<[f64; 3]>> = vec![None; n];
+    let mut chosen_pre: Vec<Option<([f64; 3], f64)>> = vec![None; n];
+    let mut maneuvers: Vec<Maneuver> = Vec::new();
+    let clusters = crate::retention::rigid_clusters(design, graph);
+    // ENVIRONMENT geometry (`reference(…)`, imports: the field the machine stands on, the
+    // workpieces, a plug's room) is not mounted: absent from the search and the order.
+    for m in 1..n {
+        if design.is_reference(graph.parts[m].shape) {
+            present[m] = false;
+            for p in parent_touch(graph, &parents, m).into_iter().flatten() {
+                if let Some(d) = dependents.get_mut(p) {
+                    *d = d.saturating_sub(1);
+                }
+            }
+        }
+    }
     // W6b: a ride's chain is assembled OPEN (snapped together one joint at a time, laid
     // into the track, closed by one snap — `ride_assembly`), never part by part in its
     // closed pose: its links and the parts they carry go in LAST, in chain order, and this
@@ -997,6 +1149,9 @@ fn solve_order_located(
                 } else {
                     chain_diagnostics
                 },
+                withdrawals: chosen,
+                maneuvers: maneuvers.clone(),
+                withdrawal_pre: chosen_pre,
             };
         }
         // The first clear LEAF in member order, else the first clear member.
@@ -1033,6 +1188,12 @@ fn solve_order_located(
             t_pick,
         );
         if let Some(m) = pick {
+            let w = match pruned.as_mut() {
+                None => geom.first_clear_exhaustive(backend, m, &present),
+                Some((memos, movers)) => geom.first_clear_pruned(backend, memos, movers, m, &present),
+            };
+            chosen[m] = w.map(|(a, _)| a);
+            chosen_pre[m] = w.and_then(|(_, p)| p);
             present[m] = false;
             removed_order.push(m);
             for p in parent_touch(graph, &parents, m).into_iter().flatten() {
@@ -1041,6 +1202,54 @@ fn solve_order_located(
                 }
             }
             continue;
+        }
+        // (Debug) why is each remaining member stuck: its first blocking part per candidate.
+        if std::env::var("DATUM_INSERTION_DEBUG").is_ok_and(|v| v == "1") {
+            for &m in &remaining {
+                let mut why = Vec::new();
+                for k in 0..geom.cands[m].len() {
+                    let mv = geom.mover(backend, m);
+                    let c = geom.cands[m][k];
+                    let blocker = (0..n)
+                        .filter(|&o| o != m && present[o])
+                        .find(|&o| geom.pair_pruned(backend, &mv, m, k, o) != Status::Pass);
+                    why.push(format!(
+                        "{:?}{} → {}",
+                        c.axis.map(|x| (x * 100.0).round() / 100.0),
+                        c.pre.map(|(a, l)| format!(" after {:.1}mm along {:?}", l, a.map(|x| (x * 100.0).round() / 100.0))).unwrap_or_default(),
+                        blocker.map(|o| format!("#{o}")).unwrap_or_else(|| "clear".into())
+                    ));
+                }
+                eprintln!("[insertion-debug] #{m}: {}", why.join("; "));
+            }
+        }
+        // Stuck: try a MANEUVER — move a free rigid cluster along its free joint direction
+        // (lift a hung part off its rest, raise a carriage on its slide) so a part can come
+        // out; one move, or a slide's carriage to its end then another move.
+        if chain.is_empty() && maneuvers.len() < 4 * n {
+            let t_mv = std::time::Instant::now();
+            let hint = maneuvers.last().map(|m: &Maneuver| (m.axis, m.distance));
+            let found = find_maneuver(design, graph, solved, backend, &geom, &present, &clusters, hint);
+            crate::ride_assembly::note("  structure: maneuver search", t_mv);
+            if let Some(moves) = found {
+                for mv in moves {
+                    apply_move(backend, &mut geom, &mv);
+                    maneuvers.push(Maneuver {
+                        after_removed: removed_order.len(),
+                        ..mv
+                    });
+                }
+                // The geometry moved: every memoized pair verdict is stale.
+                if let Some((memos, movers)) = pruned.as_mut() {
+                    for memo in memos.iter_mut() {
+                        *memo = PairMemo::new(n);
+                    }
+                    for mv in movers.iter_mut() {
+                        *mv = None;
+                    }
+                }
+                continue;
+            }
         }
         // (Profiling only: time the chain's assembly anyway — its verdict is not used.)
         if crate::ride_assembly::profiling() && !chain.is_empty() {
@@ -1096,6 +1305,9 @@ fn solve_order_located(
             blocked: remaining,
             detail,
             chain_diagnostics: Vec::new(),
+            withdrawals: Vec::new(),
+            maneuvers: Vec::new(),
+            withdrawal_pre: Vec::new(),
         };
     }
 }
@@ -2391,7 +2603,9 @@ impl PlusZTables {
     }
 }
 
-/// The located search's constant per-member tables (built once).
+/// The located search's per-member tables (built once; a MANEUVER moves a cluster's
+/// handles and boxes).
+#[derive(Clone)]
 struct LocatedGeom<'a> {
     design: &'a Design,
     graph: &'a AssemblyGraph,
@@ -2413,6 +2627,21 @@ struct LocatedGeom<'a> {
     /// Each member's OTHER coaxial snap joints (W6b closed chains, [`extra_snaps`]).
     extra: Vec<ExtraSnaps>,
     coax: CoaxialPairs,
+    /// Printed screws: `(hole member, screw member, the hole part with the thread zone
+    /// cut away, its box)`. The screw and its hole part may overlap inside the zone (the
+    /// engaged thread turning in); anything outside it still collides.
+    screw_cuts: Vec<(usize, usize, Handle, Option<BBox>)>,
+}
+
+impl LocatedGeom<'_> {
+    /// The hole part with its thread zone cut away, when `(a, b)` is a screw pair and `a`
+    /// is its hole part.
+    fn hole_cut(&self, a: usize, b: usize) -> Option<(Handle, Option<BBox>)> {
+        self.screw_cuts
+            .iter()
+            .find(|(h, s, _, _)| *h == a && *s == b)
+            .map(|&(_, _, c, bx)| (c, bx))
+    }
 }
 
 /// One straight withdrawal a member may take: the unit `axis` it leaves along and how far
@@ -2422,6 +2651,10 @@ struct LocatedGeom<'a> {
 struct Candidate {
     axis: [f64; 3],
     retraction: f64,
+    /// An L-SHAPED withdrawal's first leg (mechanism designs): first along this unit axis
+    /// by this length (out of what the part sits in — a screw out of its thread and bores),
+    /// then along `axis` out of the assembly.
+    pre: Option<([f64; 3], f64)>,
 }
 
 /// The samples of the [`near_seat`] sweep: the first step of a withdrawal resampled eight
@@ -2444,6 +2677,361 @@ fn near_seat(retraction: f64) -> (f64, usize) {
 /// first does not move either part). A retained joint (its partner's carved snap / keyed
 /// turn has one direction), a lock collar, a ride link, a bayonet (its twist is not swept)
 /// and a gear mesh (never located) are not.
+/// The free joint motions of the present rigid clusters: `(cluster members, the
+/// connector, its world axis, the largest move allowed along it)`. A cluster qualifies when
+/// every connector joining it to a present part outside it is ONE `rest` (the cluster is the
+/// resting side: it may be lifted along the support's `+Z`) or `slide` / `rail` connectors
+/// sharing one axis (the cluster is the carriage: it may travel within the range).
+fn free_moves(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    present: &[bool],
+    clusters: &[usize],
+) -> Vec<(Vec<usize>, usize, [f64; 3], f64)> {
+    let n = graph.parts.len();
+    let mut out = Vec::new();
+    let mut seen: Vec<usize> = Vec::new();
+    let values = crate::mechanism::joint_values(design, graph, solved);
+    for m in 1..n {
+        if !present[m] || seen.contains(&clusters[m]) || clusters[m] == clusters[0] {
+            continue;
+        }
+        seen.push(clusters[m]);
+        let members: Vec<usize> = (0..n).filter(|&x| present[x] && clusters[x] == clusters[m]).collect();
+        let mut joint: Option<(usize, [f64; 3], f64, f64)> = None; // (connector, axis, lo, hi)
+        let mut ok = true;
+        for e in graph.edges.iter().filter(|e| members.contains(&e.a) != members.contains(&e.b)) {
+            let other = if members.contains(&e.a) { e.b } else { e.a };
+            if !present[other] {
+                continue;
+            }
+            let Some(conn) = design.connectors.get(e.connector) else {
+                ok = false;
+                break;
+            };
+            let cluster_is_b = members.contains(&e.b);
+            let Some(w) = crate::assembly::world_interface_frame(design, graph, solved, conn.a, e.a) else {
+                ok = false;
+                break;
+            };
+            let z = w.z_axis();
+            let (lo, hi) = match conn.kind {
+                ConnectorKind::Rest { .. } if cluster_is_b => (0.0, 60.0),
+                ConnectorKind::Slide { joint } | ConnectorKind::Rail { joint } if cluster_is_b => {
+                    let q = values.get(joint).cloned().flatten().and_then(|v| v.first().copied()).unwrap_or(0.0);
+                    match design.mech_joints.get(joint).and_then(|s| s.range) {
+                        Some((a, b)) => (a - q, b - q),
+                        None => (0.0, 0.0),
+                    }
+                }
+                _ => {
+                    ok = false;
+                    break;
+                }
+            };
+            match joint {
+                None => joint = Some((e.connector, z, lo, hi)),
+                Some((c, z0, l0, h0)) => {
+                    let dot = z0[0] * z[0] + z0[1] * z[1] + z0[2] * z[2];
+                    let same_kind = design.connectors[c].kind.name() == conn.kind.name();
+                    if !(dot > 1.0 - 1e-9 && same_kind && conn.kind.name() != "rest") {
+                        ok = false;
+                        break;
+                    }
+                    joint = Some((c, z0, l0.max(lo), h0.min(hi)));
+                }
+            }
+        }
+        if !ok {
+            continue;
+        }
+        let Some((c, z, lo, hi)) = joint else {
+            // Joined to nothing present any more (its partners are out): it can be moved
+            // by hand in any direction, as far as it is clear. `usize::MAX` marks it.
+            for w in [
+                [0.0, 0.0, 1.0],
+                [0.0, 0.0, -1.0],
+                [1.0, 0.0, 0.0],
+                [-1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, -1.0, 0.0],
+            ] {
+                out.push((members.clone(), usize::MAX, w, 60.0));
+            }
+            continue;
+        };
+        if hi > 1e-6 {
+            out.push((members.clone(), c, z, hi));
+        }
+        if lo < -1e-6 {
+            out.push((members, c, [-z[0], -z[1], -z[2]], -lo));
+        }
+    }
+    out
+}
+
+/// The largest clear move (≤ `cap`, from a fixed ladder) of `members` along `axis`
+/// against every other present part (box-gated sweeps); `0` when even the first rung
+/// collides.
+fn clear_travel(
+    backend: &mut impl GeometryBackend,
+    geom: &LocatedGeom<'_>,
+    present: &[bool],
+    members: &[usize],
+    axis: [f64; 3],
+    cap: f64,
+) -> f64 {
+    // A clear sweep to `d` proves every shorter move clear too: test the cap first, then
+    // bisect the ladder (a handful of sweeps, not one per rung).
+    if cap <= 0.0 {
+        return 0.0;
+    }
+    if move_is_clear(backend, geom, present, members, axis, cap) {
+        return cap;
+    }
+    let rungs: Vec<f64> = MOVE_LADDER.iter().copied().filter(|&d| d < cap - 1e-9).collect();
+    let (mut lo, mut hi) = (0usize, rungs.len()); // rungs[..lo] clear, rungs[hi..] not
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if move_is_clear(backend, geom, present, members, axis, rungs[mid]) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    if lo == 0 {
+        0.0
+    } else {
+        rungs[lo - 1]
+    }
+}
+
+/// The rungs a maneuver tries (mm).
+const MOVE_LADDER: [f64; 14] = [0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 24.0, 32.0, 48.0];
+
+fn move_is_clear(
+    backend: &mut impl GeometryBackend,
+    geom: &LocatedGeom<'_>,
+    present: &[bool],
+    members: &[usize],
+    axis: [f64; 3],
+    d: f64,
+) -> bool {
+    for &c in members {
+        for (o, &here) in present.iter().enumerate() {
+            if !here || members.contains(&o) {
+                continue;
+            }
+            let st = sweep_pair(
+                backend,
+                geom.handles[c],
+                geom.sboxes[c].as_ref(),
+                axis,
+                d,
+                sample_count(d),
+                geom.handles[o],
+                geom.sboxes[o].as_ref(),
+                false,
+                PRESS_FIT_ALLOWANCE,
+            );
+            if st != Status::Pass {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Move a cluster's handles, boxes (and its hole parts' zone cuts) by `mv` and refresh
+/// every candidate's retraction (they span the whole assembly's extent).
+fn apply_move(backend: &mut impl GeometryBackend, geom: &mut LocatedGeom<'_>, mv: &Maneuver) {
+    let t = [mv.axis[0] * mv.distance, mv.axis[1] * mv.distance, mv.axis[2] * mv.distance];
+    for &m in &mv.members {
+        if let Ok(h) = backend.translate(geom.handles[m], t[0], t[1], t[2]) {
+            geom.handles[m] = h;
+        }
+        let b = &mut geom.boxes[m];
+        for k in 0..3 {
+            b.min[k] += t[k];
+            b.max[k] += t[k];
+        }
+        geom.sboxes[m] = trusted_box(&geom.boxes[m]);
+        for sc in geom.screw_cuts.iter_mut().filter(|sc| sc.0 == m) {
+            if let Ok(h) = backend.translate(sc.2, t[0], t[1], t[2]) {
+                sc.2 = h;
+            }
+            if let Some(bx) = sc.3.as_mut() {
+                for k in 0..3 {
+                    bx.min[k] += t[k];
+                    bx.max[k] += t[k];
+                }
+            }
+        }
+    }
+    let project = |b: &BBox, d: [f64; 3]| -> (f64, f64) {
+        let mut lo = f64::INFINITY;
+        let mut hi = f64::NEG_INFINITY;
+        for &x in &[b.min[0], b.max[0]] {
+            for &y in &[b.min[1], b.max[1]] {
+                for &z in &[b.min[2], b.max[2]] {
+                    let p = x * d[0] + y * d[1] + z * d[2];
+                    lo = lo.min(p);
+                    hi = hi.max(p);
+                }
+            }
+        }
+        (lo, hi)
+    };
+    let boxes = geom.boxes.clone();
+    for (m, cands) in geom.cands.iter_mut().enumerate() {
+        if !geom.both_ways[m] {
+            continue;
+        }
+        for c in cands.iter_mut() {
+            let b = match c.pre {
+                Some((a, l)) => shifted_box(&boxes[m], a, l),
+                None => boxes[m],
+            };
+            let (lo, _) = project(&b, c.axis);
+            let far = boxes.iter().map(|b| project(b, c.axis).1).fold(f64::NEG_INFINITY, f64::max);
+            c.retraction = (far - lo).max(0.0) + RETRACTION_MARGIN_MM;
+        }
+    }
+}
+
+/// Whether some member among `test` can be taken out with the geometry `geom` (a fresh
+/// memo: the trial must not pollute the search's).
+fn some_withdrawable(
+    backend: &mut impl GeometryBackend,
+    geom: &LocatedGeom<'_>,
+    present: &[bool],
+    test: &[usize],
+) -> bool {
+    let n = present.len();
+    let slots = geom.cands.iter().map(Vec::len).max().unwrap_or(1);
+    let mut memos: Vec<PairMemo> = (0..slots).map(|_| PairMemo::new(n)).collect();
+    let mut movers: Vec<Option<Mover>> = vec![None; n];
+    test.iter()
+        .any(|&m| present[m] && geom.status_pruned(backend, &mut memos, &mut movers, m, present) == Status::Pass)
+}
+
+/// The MANEUVER search (see the call site): the smallest clear move of one free cluster
+/// after which one of its members (or a part joined to it) comes out; else a slide's
+/// carriage moved to the end of its clear travel first, then such a move. Deterministic
+/// (cluster order, ladder order).
+#[allow(clippy::too_many_arguments)]
+fn find_maneuver(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    backend: &mut impl GeometryBackend,
+    geom: &LocatedGeom<'_>,
+    present: &[bool],
+    clusters: &[usize],
+    hint: Option<([f64; 3], f64)>,
+) -> Option<Vec<Maneuver>> {
+    let mut moves = free_moves(design, graph, solved, present, clusters);
+    if moves.is_empty() {
+        return None;
+    }
+    // The move that worked last time (one of sixteen identical boards): the same direction
+    // and distance first, for every cluster that can take it.
+    if let Some((ha, hd)) = hint {
+        for (members, c, axis, cap) in &moves {
+            let dot = ha[0] * axis[0] + ha[1] * axis[1] + ha[2] * axis[2];
+            if dot < 1.0 - 1e-9 || hd > *cap + 1e-9 {
+                continue;
+            }
+            if !move_is_clear(backend, geom, present, members, *axis, hd) {
+                continue;
+            }
+            let mv = Maneuver {
+                members: members.clone(),
+                axis: *axis,
+                distance: hd,
+                after_removed: 0,
+                connector: *c,
+            };
+            let mut trial = geom.clone();
+            apply_move(backend, &mut trial, &mv);
+            if some_withdrawable(backend, &trial, present, members) {
+                return Some(vec![mv]);
+            }
+        }
+    }
+    // Lifting first (a hung part lifted off its rest, a carriage raised): the common
+    // maneuver; then the rest in their (deterministic) order.
+    moves.sort_by_key(|(_, _, axis, _)| if axis[2] > 0.5 { 0 } else { 1 });
+    let mk = |members: &[usize], c: usize, axis: [f64; 3], d: f64| Maneuver {
+        members: members.to_vec(),
+        axis,
+        distance: d,
+        after_removed: 0,
+        connector: c,
+    };
+    // One move.
+    // One move: test the cluster's whole clear travel first (no unlock there — none
+    // anywhere below, as a rule of thumb that only costs a missed shorter path), then the
+    // smallest rung that unlocks.
+    let try_single = |backend: &mut _, g: &LocatedGeom<'_>| -> Option<Maneuver> {
+        for (members, c, axis, cap) in &moves {
+            let reach = clear_travel(backend, g, present, members, *axis, *cap);
+            if reach <= 0.0 {
+                continue;
+            }
+            let unlocks = |backend: &mut _, d: f64| {
+                let mv = mk(members, *c, *axis, d);
+                let mut trial = g.clone();
+                apply_move(backend, &mut trial, &mv);
+                some_withdrawable(backend, &trial, present, members)
+            };
+            if !unlocks(backend, reach) {
+                continue;
+            }
+            for &d in MOVE_LADDER.iter() {
+                if d >= reach - 1e-9 {
+                    break;
+                }
+                if unlocks(backend, d) {
+                    return Some(mk(members, *c, *axis, d));
+                }
+            }
+            return Some(mk(members, *c, *axis, reach));
+        }
+        None
+    };
+    if let Some(mv) = try_single(backend, geom) {
+        return Some(vec![mv]);
+    }
+    // A slide's carriage (or a part joined to nothing any more) to the end of its clear
+    // travel, then one move.
+    for (members, c, axis, cap) in &moves {
+        let is_slide = *c == usize::MAX
+            || matches!(
+                design.connectors.get(*c).map(|x| x.kind),
+                Some(ConnectorKind::Slide { .. } | ConnectorKind::Rail { .. })
+            );
+        // The first of two moves makes room by RAISING a carriage / a free part.
+        if !is_slide || axis[2] < 0.5 {
+            continue;
+        }
+        let reach = clear_travel(backend, geom, present, members, *axis, *cap);
+        if reach <= 0.0 {
+            continue;
+        }
+        let first = mk(members, *c, *axis, reach);
+        let mut g = geom.clone();
+        apply_move(backend, &mut g, &first);
+        if let Some(second) = try_single(backend, &g) {
+            if second.members != first.members {
+                return Some(vec![first, second]);
+            }
+        }
+    }
+    None
+}
+
 fn both_ways_kind(kind: ConnectorKind) -> bool {
     matches!(
         kind,
@@ -2453,7 +3041,20 @@ fn both_ways_kind(kind: ConnectorKind) -> bool {
             | ConnectorKind::Glued
             | ConnectorKind::Nested
             | ConnectorKind::PanelMount
+            | ConnectorKind::Screw { .. }
+            | ConnectorKind::Pivot { .. }
+            | ConnectorKind::Slide { .. }
+            | ConnectorKind::Rail { .. }
+            | ConnectorKind::Rest { .. }
+            | ConnectorKind::Attach
     )
+}
+
+/// Whether a connector of `kind` also lets its part leave SIDEWAYS (the frame's `±X`,
+/// `±Y`): a hub whose pin is out slides off its pivot across the axis; a part set down
+/// may be lifted off or slid off its support.
+fn sideways_kind(kind: ConnectorKind) -> bool {
+    matches!(kind, ConnectorKind::Pivot { .. } | ConnectorKind::Rest { .. })
 }
 
 /// The straight withdrawal directions of member `m` when EVERY connector it takes part in
@@ -2492,12 +3093,22 @@ fn both_ways_axes(
         } else {
             (conn.a, e.b)
         };
-        let z = crate::assembly::world_interface_frame(design, graph, solved, iface, m)?.z_axis();
+        let w = crate::assembly::world_interface_frame(design, graph, solved, iface, m)?;
+        let z = w.z_axis();
         if !z.iter().all(|x| x.is_finite()) {
             return None;
         }
         let pc = centre(boxes.get(partner)?);
-        for d in [z, [-z[0], -z[1], -z[2]]] {
+        let mut axes = vec![z];
+        if sideways_kind(conn.kind) {
+            axes.push([w.rot[0][0], w.rot[1][0], w.rot[2][0]]);
+            axes.push([w.rot[0][1], w.rot[1][1], w.rot[2][1]]);
+        }
+        for d in axes
+            .into_iter()
+            .filter(|a| a.iter().all(|x| x.is_finite()))
+            .flat_map(|a| [a, [-a[0], -a[1], -a[2]]])
+        {
             let score = dot(mc, d) - dot(pc, d);
             match dirs.iter_mut().find(|(x, _)| dot(*x, d) >= 1.0 - 1e-9) {
                 Some((x, s)) => {
@@ -2582,7 +3193,12 @@ impl LocatedGeom<'_> {
         let Candidate {
             axis: d,
             retraction,
+            pre,
         } = self.cands[m][k];
+        // The reference search sweeps straight withdrawals only.
+        if pre.is_some() {
+            return Status::Fail;
+        }
         let mut statics = Vec::new();
         let mut excused = Vec::new();
         let mut moving = self.handles[m];
@@ -2727,6 +3343,47 @@ impl LocatedGeom<'_> {
         best
     }
 
+    /// The first candidate withdrawal of `m` that is certified clear (memo hits — the
+    /// search just decided it), as its unit axis.
+    fn first_clear_pruned(
+        &self,
+        backend: &mut impl GeometryBackend,
+        memos: &mut [PairMemo],
+        movers: &mut [Option<Mover>],
+        m: usize,
+        present: &[bool],
+    ) -> Option<Withdrawal> {
+        let mv = match movers[m] {
+            Some(mv) => mv,
+            None => {
+                let mv = self.mover(backend, m);
+                movers[m] = Some(mv);
+                mv
+            }
+        };
+        for (k, memo) in memos.iter_mut().enumerate().take(self.cands[m].len()) {
+            let st = member_from_pairs(memo, m, present, Status::Pass, |o| {
+                self.pair_pruned(backend, &mv, m, k, o)
+            });
+            if st == Status::Pass {
+                return Some((self.cands[m][k].axis, self.cands[m][k].pre));
+            }
+        }
+        None
+    }
+
+    /// [`Self::first_clear_pruned`] for the exhaustive reference search.
+    fn first_clear_exhaustive(
+        &self,
+        backend: &mut impl GeometryBackend,
+        m: usize,
+        present: &[bool],
+    ) -> Option<Withdrawal> {
+        (0..self.cands[m].len())
+            .find(|&k| self.status_exhaustive_along(backend, m, k, present) == Status::Pass)
+            .map(|k| (self.cands[m][k].axis, self.cands[m][k].pre))
+    }
+
     /// How member `m` moves (see [`Mover`]) — the same case split as
     /// [`Self::status_exhaustive`].
     fn mover(&self, backend: &mut impl GeometryBackend, m: usize) -> Mover {
@@ -2802,9 +3459,23 @@ impl LocatedGeom<'_> {
     ) -> Status {
         let (stat, sbox) = match mv.carved_partner {
             Some((p, c, b)) if p == o => (c, b),
-            _ => self.extra[m]
-                .partner(o)
+            _ => self
+                .hole_cut(o, m)
+                .or_else(|| self.extra[m].partner(o))
                 .unwrap_or((self.handles[o], self.sboxes[o])),
+        };
+        // A hole part withdrawn from its own (seated) screw carries its thread zone along.
+        let mv_local;
+        let mv = match self.hole_cut(m, o) {
+            Some((c, b)) => {
+                mv_local = Mover {
+                    moving: c,
+                    bbox: b,
+                    ..*mv
+                };
+                &mv_local
+            }
+            None => mv,
         };
         let mut status = Status::Pass;
         if let Some(tw) = mv.twist {
@@ -2823,21 +3494,72 @@ impl LocatedGeom<'_> {
         let Candidate {
             axis,
             retraction: r,
+            pre,
         } = self.cands[m][k];
         let t_pair = std::time::Instant::now();
-        let mut st = sweep_pair(
-            backend,
-            mv.moving,
-            mv.bbox.as_ref(),
-            axis,
-            r,
-            sample_count(r),
-            stat,
-            sbox.as_ref(),
-            self.coax.contains(m, o),
-            PRESS_FIT_ALLOWANCE,
+        // An L-shaped withdrawal: the first leg from the seat, then the second from the
+        // corner (where nothing is excused any more).
+        let mut corner: Option<(Handle, Option<BBox>)> = None;
+        let mut st_pre = Status::Pass;
+        if let Some((a, l)) = pre {
+            st_pre = sweep_pair(
+                backend,
+                mv.moving,
+                mv.bbox.as_ref(),
+                a,
+                l,
+                sample_count(l),
+                stat,
+                sbox.as_ref(),
+                self.coax.contains(m, o),
+                PRESS_FIT_ALLOWANCE,
+            );
+            if st_pre != Status::Fail {
+                let (travel, samples) = near_seat(l);
+                st_pre = worst(
+                    st_pre,
+                    sweep_pair(
+                        backend,
+                        mv.moving,
+                        mv.bbox.as_ref(),
+                        a,
+                        travel,
+                        samples,
+                        stat,
+                        sbox.as_ref(),
+                        self.coax.contains(m, o),
+                        PRESS_FIT_ALLOWANCE,
+                    ),
+                );
+            }
+            if st_pre == Status::Fail {
+                return Status::Fail;
+            }
+            match translate_sample(backend, mv.moving, a, l) {
+                Ok(h) => corner = Some((h, mv.bbox.map(|b| shifted_box(&b, a, l)))),
+                Err(()) => return Status::Indeterminate,
+            }
+        }
+        let (mov, mbx, exc) = match corner {
+            Some((h, b)) => (h, b, false),
+            None => (mv.moving, mv.bbox, self.coax.contains(m, o)),
+        };
+        let mut st = worst(
+            st_pre,
+            sweep_pair(
+                backend,
+                mov,
+                mbx.as_ref(),
+                axis,
+                r,
+                sample_count(r),
+                stat,
+                sbox.as_ref(),
+                exc,
+                PRESS_FIT_ALLOWANCE,
+            ),
         );
-        if self.both_ways[m] && st != Status::Fail {
+        if self.both_ways[m] && st != Status::Fail && pre.is_none() {
             let (travel, samples) = near_seat(r);
             st = worst(
                 st,

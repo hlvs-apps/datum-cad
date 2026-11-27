@@ -427,6 +427,7 @@ fn report(sf: f64, defl: f64, bound: FemBound, rim: bool) -> FemOutcome {
 fn fem_opts() -> DischargeOptions {
     DischargeOptions {
         fem: Some(FemRunOptions::default()),
+        ..DischargeOptions::default()
     }
 }
 

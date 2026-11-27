@@ -3784,7 +3784,7 @@ fn outline_points(vertices: &[crate::ir::OutlineVertex]) -> Vec<OutlinePoint> {
 ///  - a `regular_profile` with `< 3` sides (a polygon needs at least a triangle) or
 ///    more than [`MAX_PROFILE_SIDES`] (the lowering runaway guard),
 ///  - a `rounded_rect_profile` whose corner radius does not fit (`2r > w` or `2r > h`).
-fn profile_polygon(profile: &Profile, span: Span) -> Result<Vec<(f64, f64)>, Diagnostic> {
+pub(crate) fn profile_polygon(profile: &Profile, span: Span) -> Result<Vec<(f64, f64)>, Diagnostic> {
     let degenerate = |what: &str| {
         Diagnostic::error(
             format!("a profile's {what} must be positive (a degenerate profile has no area)"),
@@ -4591,10 +4591,34 @@ fn lower_root(
             // handle the discharge engine can measure. This is the load-bearing step that
             // turns the fit into a real COMPILER GATE — see `place_fit_obligation_operands`.
             lowerer.place_fit_obligation_operands();
+            let mut placements = lowerer.placements;
+            let mut warnings = lowerer.warnings;
+            // The assembly CHECK VIEW: every screwed part is checked as its turn
+            // envelope (its final angle is not controlled).
+            if design.check_view {
+                for (member, why) in
+                    crate::mechanism::substitute_turn_envelopes(design, backend, &mut placements)
+                {
+                    warnings.push(
+                        Diagnostic::warning(
+                            format!(
+                                "the turn envelope of screwed part #{member} cannot be bounded \
+                                 ({why}): its collisions are checked at the modeled angle only"
+                            ),
+                            design
+                                .shapes
+                                .get(root.0)
+                                .map(|s| s.span)
+                                .unwrap_or(Span::new(0, 0)),
+                        )
+                        .with_code("W0771"),
+                    );
+                }
+            }
             Ok(Lowered {
                 handle: h,
-                placements: lowerer.placements,
-                warnings: lowerer.warnings,
+                placements,
+                warnings,
             })
         }
         Ok(None) => Err(vec![Diagnostic::error(

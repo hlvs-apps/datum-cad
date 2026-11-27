@@ -637,6 +637,101 @@ fn place(backend: &mut impl GeometryBackend, h: Handle, tf: &Transform) -> Geome
     backend.translate(rotated, dx, dy, dz)
 }
 
+/// The GLOBAL STEP of a mechanism assembly (`datum export`): every member at its SOLVED
+/// pose with its REAL geometry (threads included), named by its source binding, grouped
+/// by the `/` of nested assemblies, identical parts ONE product placed several times
+/// (`write_step_named`). Returns the number of members written.
+pub fn write_named_assembly(
+    design: &Design,
+    graph: &AssemblyGraph,
+    top_name: &str,
+    path: &std::path::Path,
+    backend: &mut impl GeometryBackend,
+) -> Result<usize, Vec<Diagnostic>> {
+    let (_root, placements) = lower_with_placements(design, backend)?;
+    let names = crate::assembly::member_display_names(design, graph);
+    // A trie of the names' `/` groups, in member order.
+    #[derive(Default)]
+    struct Group {
+        name: String,
+        leaves: Vec<(String, Handle)>,
+        groups: Vec<Group>,
+        order: Vec<(bool, usize)>, // (is_group, index)
+    }
+    let mut root = Group {
+        name: top_name.to_string(),
+        ..Group::default()
+    };
+    for (part, name) in graph.parts.iter().zip(names.iter()) {
+        let Some(h) = placement_of(&placements, part.shape) else {
+            return Err(vec![Diagnostic::error(
+                format!("member `{name}` has no placed geometry; the assembled STEP cannot be written"),
+                Span::new(0, 0),
+            )
+            .with_code("E0503")]);
+        };
+        let segs: Vec<&str> = name.split('/').collect();
+        let mut g = &mut root;
+        for seg in &segs[..segs.len() - 1] {
+            let idx = match g.groups.iter().position(|c| c.name == *seg) {
+                Some(i) => i,
+                None => {
+                    g.groups.push(Group {
+                        name: seg.to_string(),
+                        ..Group::default()
+                    });
+                    let i = g.groups.len() - 1;
+                    g.order.push((true, i));
+                    i
+                }
+            };
+            g = &mut g.groups[idx];
+        }
+        g.leaves.push((segs[segs.len() - 1].to_string(), h));
+        let i = g.leaves.len() - 1;
+        g.order.push((false, i));
+    }
+    fn build(
+        g: &Group,
+        backend: &mut impl GeometryBackend,
+    ) -> crate::geom::GeometryResult<(Handle, crate::step_names::NamedNode)> {
+        let mut handles = Vec::new();
+        let mut children = Vec::new();
+        for &(is_group, i) in &g.order {
+            if is_group {
+                let (h, n) = build(&g.groups[i], backend)?;
+                handles.push(h);
+                children.push(n);
+            } else {
+                let (name, h) = &g.leaves[i];
+                handles.push(*h);
+                children.push(crate::step_names::NamedNode {
+                    name: name.clone(),
+                    children: Vec::new(),
+                });
+            }
+        }
+        let h = backend.compound(&handles)?;
+        Ok((
+            h,
+            crate::step_names::NamedNode {
+                name: g.name.clone(),
+                children,
+            },
+        ))
+    }
+    let (h, tree) = build(&root, backend).map_err(|e| vec![e.into_diagnostic(Span::new(0, 0))])?;
+    backend.write_step_named(h, &tree, path).map_err(|e| {
+        vec![Diagnostic::error(
+            format!("could not write the assembled STEP `{}`: {}", path.display(), e.message),
+            Span::new(0, 0),
+        )
+        .with_code("E0502")]
+    })?;
+    Ok(graph.parts.len())
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;

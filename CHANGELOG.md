@@ -8,6 +8,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
+- **Mechanism assemblies: a machine is parts + connectors + `assembly`, and datum proves it
+  mounts and moves.** New connectors:
+  - `screw(hole, thread)`: a printed screw in a printed thread, placed by the two builders'
+    frames, at least 3 turns engaged (`E0770`–`E0772`). It may overlap its hole part only inside
+    the thread zone, and its unknown final angle is checked through its turn envelope.
+  - `pivot(axle, hub [, lo, hi [, at]])`, `slide(guide, carriage, lo, hi [, at])`, `rail(…)` and
+    `rest(support, part)`: joints with coordinates. Bore fits are checked (`E0774`, `W0770`), as
+    are ranges and poses (`E0773`) and that a rest's support faces up (`E0775`).
+  - `attach(part, reference)` and `reference(solid)`: environment and space-claim geometry.
+
+  What datum now does with them:
+  - **Loops:** closed loops (parallelogram linkages) are solved at each pose (`E0776`), and joints
+    pushed out of their range are reported (`E0777`).
+  - **Held:** every hub and carriage is proven captive within its engaged length, together with
+    whatever is rigidly fixed to it.
+  - **Motion:** `datum assembly` sweeps every declared range and checks every moving pair.
+  - **Mounting:** the insertion search also uses L-shaped paths and maneuvers (lift a hung
+    part, raise a carriage). The mounting instructions are written from the verified order,
+    with the motion, the action, the parts held by hand and the moves back home.
+  - **Export:** `datum export` of a mechanism writes one global STEP per emitted pose (real
+    threads, references included) and one print file per distinct part, with its count.
+  - **Interfaces:** `provide` returns its interface, and a face may carry several located
+    interfaces.
+  - **Speed:** the checks run on a conservative check view (threads as cylinders), so a
+    141-part machine checks in minutes.
+
+  Designs without these connectors keep their output byte for byte.
+
 - **`printed_thread(d, pitch, length)` and `printed_thread_hole(d, pitch, depth)`: 3D-printable
   metric threads, FDM only.** The clearances come from tested printable threads (M5×0.8 to
   M12×1.75). Both parts are the ISO 68-1 external profile scaled radially. The hole cutter's

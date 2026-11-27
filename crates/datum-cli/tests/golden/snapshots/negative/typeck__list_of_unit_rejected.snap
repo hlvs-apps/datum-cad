@@ -4,15 +4,15 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/typeck__list_of_unit_rejected.datum
 exit: 1
 stdout: 0 bytes
-stderr: 2360 bytes, sha256 a051786cf4bd8c42b01c07d2c4863ec1686dd3df653ca140cdd42dd7506ee56e
+stderr: 1642 bytes, sha256 347d863191f69b6ec60d4f90e8b90c44a79fcc68de925cec4a087daa67184016
 ----- stdout (ANSI styling stripped) -----
 ----- stderr (ANSI styling stripped) -----
 [E0114] Error: a list element must be a value, found `()`
    ╭─[ crates/datum-cli/tests/golden/negative/typeck__list_of_unit_rejected.datum:6:27 ]
    │
- 6 │                 let xs = [provide(body.inner, Bore { d: 2.0mm, fit: H7 })];
-   │                           ───────────────────────┬───────────────────────  
-   │                                                  ╰───────────────────────── a list element must be a value, found `()`
+ 6 │                 let xs = [require(2.0mm > 1.0mm)];
+   │                           ───────────┬──────────  
+   │                                      ╰──────────── a list element must be a value, found `()`
 ───╯
 
 error: `crates/datum-cli/tests/golden/negative/typeck__list_of_unit_rejected.datum` rejected with 1 error

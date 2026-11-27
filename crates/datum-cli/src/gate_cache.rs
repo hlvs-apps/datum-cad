@@ -362,6 +362,9 @@ fn verdict_of(e: Entry) -> Option<Verdict> {
                 blocked: o.blocked,
                 detail: o.detail,
                 chain_diagnostics,
+                withdrawals: Vec::new(),
+                maneuvers: Vec::new(),
+                withdrawal_pre: Vec::new(),
             },
         ));
     }
@@ -565,6 +568,9 @@ mod tests {
                         datum_core::Span::new(1, 4),
                     )
                     .with_code("E0763")],
+                    withdrawals: Vec::new(),
+                    maneuvers: Vec::new(),
+                    withdrawal_pre: Vec::new(),
                 },
             )],
         };

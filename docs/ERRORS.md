@@ -1105,6 +1105,57 @@ together is reported by its OWN code instead (`E0763`–`E0767`, §4d), in the g
 joints' proof lines alike. **Fix:** clear the joint's assembly path, or reorder / split the
 parts.
 
+#### E0770 — `screw` operands are not a printed screw and its hole (eval)
+`screw(hole, thread)` takes the PLACED `printed_thread_hole(…)` cutter (the one cut from the
+receiving part) and the PLACED `printed_thread(…)` (the one fused into the screwed part), moved /
+rotated only; two holes, two threads, a part instead of its feature, a feature joined twice or a
+wrong arity is `E0770`. **Fix:** keep the placed features in variables and pass those.
+
+#### E0771 — the screw thread does not fit its hole (eval)
+Size or pitch of the two printed threads differ (`M6 x 1` into `M8 x 1.25`). **Fix:** build both
+with the same `d` and pitch.
+
+#### E0772 — too little thread engaged (eval)
+`min(thread length, hole depth) < 3 × pitch`: a printed thread needs three turns to hold.
+**Fix:** a longer screw thread or a deeper hole.
+
+#### E0773 — bad mechanism-joint range or pose (eval)
+`pivot` / `slide` / `rail` / `rest` got the wrong arity, a range with `lo ≥ hi`, a pivot range
+over one turn, a pose `at` outside its range, a number of the wrong dimension, or a range that
+does not hold the modeled pose (coordinate 0) while no `at` is given. **Fix:** give `lo < hi`
+around the pose, or the pose as `at`.
+
+#### E0774 — a bore is not larger than its pin / guide (eval)
+The hub / carriage interface's diameter (its signature's `d`, else its locator cylinder) is not
+larger than the axle / guide's: the joint would bind. **Fix:** give the bore running clearance.
+
+#### E0775 — a `rest` support does not face up (check)
+The support's frame `+Z` points more than 45° away from the ground's `+Z`: nothing keeps a part
+that is only set down on it. **Fix:** fasten the part, or turn the support locator so its `+Z`
+points up out of the support.
+
+#### E0776 — a loop does not close (check)
+A loop-closing printed screw or mechanism joint is apart (offset / angle in the directions it
+holds) after the loop solver: the poses (`at`) or the feature positions are inconsistent, or the
+linkage cannot reach that pose. **Fix:** check the feature positions and the drivers' values.
+
+#### E0777 — a joint is pushed out of its range (check)
+In the solved pose a ranged joint the drivers move through its loop lies outside its range.
+**Fix:** widen the range or change the drivers.
+
+#### E0782 — `attach` to something that is not a reference (eval)
+`attach(part, reference)` fixes ENVIRONMENT geometry to a part; its second operand must be an
+interface on a `reference(…)` solid. **Fix:** join made parts with a real connector.
+
+#### W0770 — radial play below the running clearance (warning)
+A pivot's / slide's bore is larger than its pin / guide by less than twice the process
+`running_clearance`: printed, it may bind. **Fix:** open the bore, or calibrate the clearance.
+
+#### W0771 — a screwed part's turn envelope cannot be bounded (warning)
+The part contains geometry the envelope tracer cannot bound (a sweep, a loft, an import, a
+pattern): its collisions are checked at the modeled angle only. **Fix:** build the screwed part
+from coaxial primitives, or accept the check at the drawn angle.
+
 #### W0720 — keyed retention is conditional (warning)
 Every keyed joint that passes (or cannot decide) its proofs is retained only INSIDE its
 operating range; the warning names the escape pose and how far it lies beyond the range
