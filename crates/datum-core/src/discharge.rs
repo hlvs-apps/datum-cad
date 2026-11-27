@@ -237,7 +237,25 @@ pub fn discharge_with(
             };
         }
     };
-    let placements = placements.unwrap_or_default();
+    let mut placements = placements.unwrap_or_default();
+    // In a design whose shapes all stay where they were built (no connectors), an operand
+    // that is not a member of the emitted union — `obligation(interference(layout) <= 0.0)`
+    // on the `layout` inside `emit move(layout, …)`, a part of a sub-assembly — IS its own
+    // placed geometry: lower it on its own instead of leaving the obligation INDETERMINATE.
+    if crate::geom::design_is_unplaced(design) {
+        for pred in design.obligations.iter().filter_map(|o| o.predicate.as_ref()) {
+            if pred.metric.is_physical() || pred.metric.fem_case().is_some() {
+                continue;
+            }
+            for id in [pred.a, pred.b] {
+                if placement_of(&placements, id).is_none() {
+                    if let Ok((h, _)) = crate::geom::lower_shape_to(design, backend, id) {
+                        placements.push((id, h));
+                    }
+                }
+            }
+        }
+    }
 
     let mut fem_runs: std::collections::BTreeMap<FemCaseId, FemCaseRun> =
         std::collections::BTreeMap::new();
@@ -274,6 +292,14 @@ pub fn discharge_with(
                     crate::fem_run::run_fem_case(design, backend, &resolver, id, &names, fem)
                 });
                 fem_obligation_result(design, obligation, pred, run)
+            }
+            (None, _)
+                if obligation
+                    .predicate
+                    .as_ref()
+                    .is_some_and(|p| p.metric == Metric::InterferenceWithin) =>
+            {
+                discharge_within(design, obligation, &placements, backend)
             }
             (None, _) => discharge_one(obligation, &placements, backend),
         };
@@ -465,7 +491,7 @@ pub fn fem_op_is_sound(metric: Metric, op: CompareOp) -> bool {
     match metric {
         Metric::SafetyFactor(_) => matches!(op, CompareOp::Ge | CompareOp::Gt),
         Metric::MaxDeflection(_) => matches!(op, CompareOp::Le | CompareOp::Lt),
-        Metric::Clearance | Metric::Interference => true,
+        Metric::Clearance | Metric::Interference | Metric::InterferenceWithin => true,
         // (Physical properties are judged per part at discharge: a sparse-infill FDM
         // part's solid mass is only an upper bound — see `discharge_physical`.)
         Metric::Volume | Metric::Mass | Metric::Weight => true,
@@ -763,6 +789,88 @@ fn discharge_one(
     }
 }
 
+/// How many overlapping pairs a failing `interference(x)` report lists.
+const WITHIN_PAIRS_LISTED: usize = 5;
+
+/// Discharge `interference(x) <op> threshold`: the volume the solids of `x` share pair by
+/// pair, and — when any do — the largest overlapping pairs BY NAME (the members of the
+/// union they lie in, [`crate::step_names`]) and where they meet.
+fn discharge_within(
+    design: &Design,
+    obligation: &Obligation,
+    placements: &Placements,
+    backend: &mut impl GeometryBackend,
+) -> ObligationResult {
+    let Some(pred) = &obligation.predicate else {
+        return discharge_one(obligation, placements, backend);
+    };
+    let Some(h) = placement_of(placements, pred.a) else {
+        return discharge_one(obligation, placements, backend);
+    };
+    let pairs = match backend.interference_within(h) {
+        Ok(p) => p,
+        Err(_) => return discharge_one(obligation, placements, backend),
+    };
+    let measured: f64 = pairs.iter().map(|p| p.volume).sum();
+    let status = evaluate_predicate(measured, pred);
+    let mut detail = verdict_detail(status, measured, pred);
+    if !pairs.is_empty() {
+        let tree = crate::step_names::named_tree(design, pred.a, "");
+        let name = |path: &[u32]| match &tree {
+            Some(t) => t.path_name(path),
+            None => format!(
+                "solid {}",
+                path.iter()
+                    .map(|i| (i + 1).to_string())
+                    .collect::<Vec<_>>()
+                    .join(".")
+            ),
+        };
+        let mut order: Vec<usize> = (0..pairs.len()).collect();
+        // Largest first; ties keep the kernel's (deterministic) pair order.
+        order.sort_by(|&i, &j| pairs[j].volume.total_cmp(&pairs[i].volume).then(i.cmp(&j)));
+        let listed: Vec<String> = order
+            .iter()
+            .take(WITHIN_PAIRS_LISTED)
+            .map(|&i| {
+                let p = &pairs[i];
+                format!(
+                    "{} <-> {}: {}mm³ at ({}, {}, {})",
+                    name(&p.a),
+                    name(&p.b),
+                    trim(p.volume),
+                    trim(p.at[0]),
+                    trim(p.at[1]),
+                    trim(p.at[2])
+                )
+            })
+            .collect();
+        let more = pairs.len().saturating_sub(WITHIN_PAIRS_LISTED);
+        detail = format!(
+            "{detail}; {} overlapping pair{}: {}{}",
+            pairs.len(),
+            if pairs.len() == 1 { "" } else { "s" },
+            listed.join("; "),
+            if more > 0 {
+                format!("; and {more} more")
+            } else {
+                String::new()
+            }
+        );
+    }
+    ObligationResult {
+        status,
+        description: obligation.description.clone(),
+        target: obligation.target.clone(),
+        measured: Some(measured),
+        threshold: Some(pred.threshold.value),
+        metric: Some(pred.metric),
+        detail,
+        span: pred.span,
+        code: None,
+    }
+}
+
 /// Run the metric's backend measurement, mapping a [`crate::geom::GeometryError`]
 /// to its message (so the engine stays free of the backend error type in its
 /// public surface and a backend failure becomes an indeterminate result).
@@ -777,6 +885,10 @@ fn measure(
         // no clearance (the boundary gap would read positive and pass the obligation).
         Metric::Clearance => backend.separation(a, b),
         Metric::Interference => backend.common_volume(a, b),
+        // Measured pair by pair (with the pairs' names) by `discharge_within`.
+        Metric::InterferenceWithin => backend
+            .interference_within(a)
+            .map(|pairs| pairs.iter().map(|p| p.volume).sum()),
         // FEM metrics never reach here: `discharge_with` routes them to the load-case
         // run. Defensive, never a number.
         Metric::SafetyFactor(_) | Metric::MaxDeflection(_) => {

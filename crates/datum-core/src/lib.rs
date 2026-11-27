@@ -107,6 +107,8 @@ pub mod placement;
 pub mod dfm;
 pub mod geom;
 pub mod geom_stub;
+/// The named product tree of a union deliverable (its STEP, `interference(x)` reports).
+pub mod step_names;
 // W3 modeling vocabulary: the evaluator/lowerer glue for `sphere`, the general
 // `revolve(profile, …)` and the point-path sweep — geometry-free validation and the
 // kernel-failure -> E-code mapping (E0492–E0496).
@@ -117,6 +119,11 @@ pub mod typeck;
 // the 2D cross-section polygon of a standard full-depth involute gear, which the
 // geometry backend extrudes (straight for a spur gear, twisted for a helical gear).
 pub mod gear;
+/// Printed (FDM) metric threads with tested clearances (`printed_thread`, `printed_thread_hole`).
+pub mod printed_thread;
+/// `datum inspect`: body survey, section curves, ray probes and thread / screw-pair fits of a
+/// geometry file or a design's built deliverables (the analysis, kernel-free).
+pub mod inspect;
 
 // Milestone 2: the obligation discharge engine (detail checkers). Kernel-agnostic
 // — generic over a `geom::GeometryBackend` — so it builds and tests with no OCCT.

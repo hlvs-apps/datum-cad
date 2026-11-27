@@ -489,6 +489,19 @@ missing/unreadable file is `E0445`, a malformed file / no solid is `E0446`. The 
 pinned by a deterministic content hash each build (un-hashable ⇒ `E0457`), so *same source +
 same bytes ⇒ same geometry*.
 
+**One product of a STEP file: `"file.stp#name"`.** A `#` in the path selects a single PRODUCT or
+sub-assembly of a STEP file by its name — the instance name or the product name as a CAD browser
+shows it, matched exactly — and imports everything under it at its place in the file:
+
+```datum
+// the playing field of a customer's reference assembly, without the formwork it also holds
+import_geometry feld "vendor/verschalungsreferenz.stp#spielfeld_asm v8";
+```
+
+The sandbox rule (`E0389`) applies to the file part; the first match in the file's assembly order
+wins. A file with no product of that name is `E0498` (at build time, like `E0445`); a selector on an
+STL asset or on `import_assembly` is `E0447`.
+
 ### 3.6 `import_assembly` (assembly-motion inference M0)
 
 ```ebnf
@@ -998,6 +1011,8 @@ All take **positional arguments only**.
 | `insertion_channel_through(base, insert, entry_face, depth, clearance)` | `(Solid, Solid, FaceSet, Length, Length)` | `Solid` |
 | `spur_gear(module, teeth, pressure_angle, width)` | `(Length, Count, Angle, Length)` | `Solid` |
 | `helical_gear(module, teeth, pressure_angle, width, helix_angle)` | `(Length, Count, Angle, Length, Angle)` | `Solid` |
+| `printed_thread(diameter, pitch, length)` | `(Length, Length, Length)` | `Solid` |
+| `printed_thread_hole(diameter, pitch, depth)` | `(Length, Length, Length)` | `Solid` |
 | `union(a, …)` | variadic `Solid`, **min 1** | `Solid` |
 | `fuse(a, b, …)` | variadic `Solid`, **min 2** | `Solid` |
 | `cut(base, tool)` | `(Solid, Solid)` | `Solid` |
@@ -1075,6 +1090,18 @@ All take **positional arguments only**.
   physical part (a shaft + lugs + head); reach for `union` (or `assembly`) when the pieces stay
   distinct. A fuse of fewer than two solids, or one whose boolean result collapses to nothing, is
   rejected with `E0469`. Example: `fuse(cylinder(24.0mm, 22.0mm, datum_z()), box(10.0mm, 6.0mm, 5.0mm))`.
+- **A union deliverable exports as a NAMED, grouped STEP.** `datum build -o x.step` / `datum export`
+  of a deliverable that is a `union` (seen through `move` / `rotate` / `mirror`) writes one
+  sub-assembly per nested `union` and one named component per member, named the way the member was
+  WRITTEN: a binding (`union(kopf, joch)` → `kopf`, `joch`), a call of your own function
+  (`union(lib::head(0))` → `head`, seen through `move`/`rotate`/`mirror`; a builtin such as
+  `box(…)` names nothing), a spread's elements (`..bein` → `bein 1`, `bein 2`, …;
+  `..[brett(i) for i in 0..8]` → `brett 1` …); an unnamed member is `<parent> <i>`. Rigid copies
+  among the members are ONE product placed several times (named after the part without its
+  number), and every distinct product gets its own colour. So the names a CAD browser shows are the
+  `let` names of the source — name the members you want to see. `datum export` writes PRINT parts:
+  a bare `union` deliverable member by member (each member a part, named the same way), a placed
+  one (`move(union(…), …)`) as one named STEP.
 
 **Rigid-body transforms (re-frame an imported solid).** `move` and `rotate` apply a **rigid motion**
 to a `Solid` — a translation or a rotation that preserves its volume and shape exactly, changing only
@@ -1226,9 +1253,22 @@ holds); see the tag catalog in §8.3.
   differs from the point count; two consecutive `up`s more than 90° apart. Each call spends one
   step of fuel per point (and per-point `up`) it stores, so a loop of big paths ends in `E0300`.
 - `sweep(profile, path)` **drags** a `Profile` along a curved `Path` — a pipe/elbow/spring. The arc
-  is a true circular-arc edge (Pappus-correct swept volume), a helix a B-spline through fixed
-  samples. A self-intersecting sweep (the path bends tighter than the section) → `E0443`. Example:
+  is a true circular-arc edge (Pappus-correct swept volume). A self-intersecting sweep (the path
+  bends tighter than the section) → `E0443`. Example:
   `sweep(circle_profile(3.0mm), helix_path(20.0mm, 8.0mm, 5))` — a spring.
+  - **Along a helix** the profile is the helix's **axial section**, drawn like a `revolve_profile`
+    section or a thread profile on a drawing: its local `+X` points radially **outward** from the
+    helix axis, its local `+Y` along the axis (`+Z`), its origin ON the helix. The helix runs about
+    the axis through `(-radius, 0, 0)` parallel to `+Z`, starts at the origin (so local `+X` is world
+    `+X` there) and turns counter-clockwise seen from above while rising — a RIGHT-hand thread. Every
+    section stays in the plane through the axis, so the solid is the profile screwed along the axis:
+    its volume is exactly area × 2π · (centroid radius) × turns. The spine is an exact helix, so a
+    thread exports lean and booleans on it stay fast. A screw thread is a V profile on a core:
+    `fuse(core, move(sweep(polygon_profile([(0mm, -0.45mm), (0.6mm, -0.06mm), (0.6mm, 0.06mm),
+    (0mm, 0.45mm)]), helix_path(2.4mm, 1mm, 8)), 2.4mm, 0mm, 0mm))` — the `move` puts the axis on
+    `Z`; cut the same ridge (+ the core hole) from a part for the internal thread. A profile that
+    reaches the axis (local `x ≤ -radius`) or is taller along the axis than one `pitch` (each turn
+    would run into the next) → `E0443`.
   - **Along a point path** the frame is NOT Frenet: the profile's origin rides the spine, its local
     `+Z` along the tangent (each section is perpendicular to the path) and its local `+Y` along the
     `up` in force there (minus its along-path part); local `+X` is `Y × Z` (to the LEFT of travel for
@@ -1356,6 +1396,23 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
   addendum = module, dedendum = 1.25·module, tip radius = module·(teeth+2)/2). A non-zero helix
   angle twists the extrusion. Drill the bore with `bore_hole`; the pitch diameter (module·teeth)
   is what `center_distance`/`mesh` read.
+- `printed_thread(d, pitch, length)` / `printed_thread_hole(d, pitch, depth)` build a **3D-printed
+  (FDM) metric thread pair** with clearances taken from tested printable threads (M5×0.8 … M12×1.75).
+  Both are the ISO 68-1 external profile (crest flat P/8, root radius H/6, minor d3) scaled
+  radially. The hole cutter by a factor that falls with the size: 1.100 (M5), 1.083 (M6), 1.075
+  (M10) and 1.070 (M12) — the tested cutters — linear in between (M8: 1.079), 1.07 above M12. (The
+  tested M8 cutter, 1.060, is tighter than both neighbours and not used.) The screw: ISO × 0.9 (Ø5.4) for M6 and M7 (the
+  tested printed screw), the plain ISO profile from M8 on. Flank gap (measured with `datum inspect
+  --thread`, the screw centred): 0.24 mm (printed M6 screw), 0.13 mm (M8), 0.16 mm (M10), 0.18 mm
+  (M12), 0.24 mm (M16). A screw below M6 is not printable and a hole below M5 untested (`E0499`);
+  a design whose process is not `fdm` gets `E0499` too. Both run along `+Z` from `z = 0`: the screw to `length`, its end chamfered 45° so the
+  thread fades in; the hole cutter to `depth` (flat bottom) with a 45° entry chamfer from its major
+  diameter to its minor bore at `z = 0` (it never widens the hole, so a shoulder still bears on the face) and its thread continued one pitch outside the entry. `cut` the hole cutter from a part
+  (`move`/`rotate` it into place; a depth past the far face makes a through hole). A screw placed at
+  its hole cutter's origin sits centred in the hole (same helix phase). Right-hand only; give the
+  ISO pitch (coarse: M3 0.5, M4 0.7, M5 0.8, M6 1, M8 1.25, M10 1.5, M12 1.75). Impossible
+  dimensions are `E0499`. Example: `cut(block, move(printed_thread_hole(6mm, 1mm, 6mm), 0mm, 0mm,
+  -1mm))` and `fuse(head, move(printed_thread(6mm, 1mm, 10mm), 0mm, 0mm, 4mm))`.
 - **`union` combines** solids into one anonymous `Solid` as a **compound** of separable members
   (they stay distinct — many bodies, many colors); **`fuse` welds** solids into ONE connected body
   (one solid, one color). **`assembly` composes** members into a hierarchical `Part` whose member
@@ -1372,7 +1429,8 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
 | `mesh(part)` | `(Solid)` | `Face` | the `GearMesh` interface on the part (`E0311` if none provided) |
 | `center_distance(a, b)` | `(Solid, Solid)` | `Length` | `E0312` if no derivable pitch diameter |
 | `clearance(a, b)` | `(Solid, Solid)` | `Length` | **only inside `obligation(...)`** — direct use is `E0313` |
-| `interference(a, b)` | `(Solid, Solid)` | `Count` | same restriction as `clearance` (`E0313`) |
+| `interference(a, b)` | `(Solid, Solid)` | `Count` | the volume (mm³) `a` and `b` share — solid by solid for compounds; same restriction as `clearance` (`E0313`) |
+| `interference(x)` | `(Solid)` | `Count` | the volume (mm³) the distinct SOLIDS of `x` share with ONE ANOTHER, every pair checked (a touching contact shares none): `obligation(interference(machine) <= 0.0, fdm)` proves no two parts of an assembled layout interpenetrate. A failing verdict names the largest overlapping pairs by their union member names (`schrauben/schraubensatz 3/gelenkschraube_2 <-> joch: 0.8mm³ at (x, y, z)`). Same restriction as `clearance` (`E0313`) |
 | `volume(part)` | `(Part)` | `Volume` | the EXACT kernel volume (mm³); an assembly sums its leaf members — same restriction as `clearance` (`E0313`) |
 | `mass(part)` | `(Part)` | `Mass` | Σ density × volume over the leaf members, each with its RESOLVED material (none → `E0709`; datum never assumes one) — `E0313` outside an obligation |
 | `weight(part)` | `(Part)` | `Force` | `mass(part) × standard_gravity()`, in N — `E0313` outside an obligation |
@@ -1493,6 +1551,11 @@ Key semantics:
   `clearance(a, b)` is the measured gap between the two solids — `0` when they touch, overlap
   or one lies wholly INSIDE the other (a pin buried in a block has no clearance, though its
   surface is apart from the block's).
+  An operand is measured where the emitted deliverable places it. In a design without
+  connectors (every shape stays where it was built) an operand that is not a member of the
+  emitted `union` — the layout inside `emit move(layout, …)`, a sub-group of a member — is
+  measured on its own geometry; with connectors it must be a member of the emitted deliverable,
+  else the obligation is INDETERMINATE.
 - The two `connect`/`bolt`/`bayonet` operands must each be a **face with a `provide`d interface**
   (typically `mesh(part)` or a `provide`d `part.field`). A face with no provided interface is
   rejected at eval. The optional 3rd arg of `connect` is a positive `Length` center distance
@@ -2616,10 +2679,10 @@ Subcommands (each accepts a `.datum` file or a module directory):
 
   **`--color` — OCCT shaded render.** Pass `--color` to render each view as a proper **shaded 3D
   solid** through OpenCascade's actual renderer (the V3d / OpenGl engine, offscreen via
-  `V3d_View::ToPixMap`, orthographic, white background) — **not** colored face fills. It needs an X
-  display (the OCCT renderer is GLX); on a headless machine run it under a virtual one,
-  e.g. `xvfb-run -a datum draw part.datum -o part.png --color` (with no display at all it is
-  `E0471`). You get real
+  `V3d_View::ToPixMap`, orthographic, white background) — **not** colored face fills. The OCCT
+  renderer is GLX, so it draws on an X server: `DISPLAY` when set, else a private Xvfb that datum
+  starts for the process itself (headless machines and CI need Xvfb installed, nothing else; no
+  `xvfb-run`; `DATUM_XVFB=<path>` names another executable). Without either it is `E0471`. You get real
   shading, correct **hidden-surface removal**, and **holes that are real holes** (a through-bore reads
   as an actual hole, not a black edge over a solid fill). Each SOLID is drawn in its own per-part
   palette color, so the two gears of a pair read as distinct parts while surfaces *within* a part read

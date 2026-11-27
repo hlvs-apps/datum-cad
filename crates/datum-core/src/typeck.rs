@@ -3364,6 +3364,13 @@ fn builtin(name: &str) -> Option<Builtin> {
             vec![Type::length(), Type::count(), Type::angle(), Type::length()],
             Type::Solid,
         ),
+        // Printed metric threads (diameter, pitch, length / depth) -> a Solid: the screw
+        // and the solid that cuts its threaded hole. Bad dimensions are the evaluator's
+        // E0499.
+        "printed_thread" | "printed_thread_hole" => b(
+            vec![Type::length(), Type::length(), Type::length()],
+            Type::Solid,
+        ),
         "helical_gear" => b(
             vec![
                 Type::length(),
@@ -3609,6 +3616,8 @@ fn resolve_overload(name: &str, args: &[(Type, Span)], table: Builtin) -> Builti
                 None,
             )
         }
+        // `interference(x)`: the solids of `x` against one another (B-within).
+        "interference" if args.len() == 1 => fixed(vec![Type::Solid], Type::count(), None),
         "hypot" | "min" | "max" => {
             // The dimension comes from the first NUMBER argument (so a non-number in
             // slot 1 is reported there, without cascading into the caller).

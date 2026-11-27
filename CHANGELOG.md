@@ -4,6 +4,112 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+### Added
+
+- **`printed_thread(d, pitch, length)` and `printed_thread_hole(d, pitch, depth)`: 3D-printable
+  metric threads, FDM only.** The clearances come from tested printable threads (M5×0.8 to
+  M12×1.75). Both parts are the ISO 68-1 external profile scaled radially. The hole cutter's
+  factor falls with the size through the tested cutters (1.100 for M5, 1.083 for M6, 1.075 for
+  M10, 1.070 for M12; linear in between, 1.07 above). M8 is interpolated (1.079): its tested
+  cutter (1.060) was tighter than both neighbours, and a factor that rises again from M8 to M10
+  is no rule. The screw is the tested M6 printed screw (ISO × 0.9, Ø5.4)
+  for M6 and M7, and the plain ISO profile from M8 on. Both reproduce the tested bodies to
+  0.002 mm. The screw's tip is chamfered and the hole's entry is chamfered down to its minor bore,
+  so the screw finds the hole. Impossible dimensions are the new `E0499`.
+- **Shaded renders work without a display.** `datum draw --color` and the `datum robot-plan`
+  sheets render through OpenCascade, whose GL driver needs an X server. When `DISPLAY` is not set,
+  datum now starts its own private Xvfb for the process and stops it when the process ends, so a
+  headless machine or CI only needs Xvfb installed. No `xvfb-run` wrapper is needed, and `cargo
+  test --workspace` passes headless. Without Xvfb the render is `E0471`, whose message names the
+  install. `DATUM_XVFB=<path>` names a different Xvfb executable.
+- **`datum inspect <PATH>` measures a geometry file or a design.** It reads a STEP file (every
+  solid, named by its product path), an STL or a datum design, and reports each body's volume,
+  area, centroid, box and topology. `--section x=0` lists the exact curves a plane cuts: lines
+  with their angle, arcs with their radius, and fitted lines and arcs for B-spline curves.
+  `--ray` shows where a line enters and leaves each body. `--thread` measures each body's thread
+  from exact rays: axis, pitch, diameters, flank angles and the ISO 68-1 profile it matches
+  (nominal size and radial scale). It then lists every screw / hole pair with its flank gap,
+  axial play and engagement. On the tested M6 thread set this gives pitch 1.0000, majors
+  Ø5.4000 / Ø6.0000 / Ø6.4980 and a flank gap of 0.24 mm for the printed screw in its cutter.
+  Measuring a supplied part no longer needs a hand-written OCCT or mesh script.
+- **Built shapes are cached on disk across runs.** Datum now keeps every shape that took at
+  least 40 ms to build in `~/.cache/datum/geom`, keyed by a content hash of what built it. A
+  re-run reads unchanged parts back instead of rebuilding them, and a repeated construction in
+  one run is read back too, such as the same thread cut into twelve identical fork cheeks. On a
+  formwork machine with printed M6/M12 threads, the threaded yoke now builds in 0.8 s instead of
+  32 s when unchanged, and re-running `datum export` on the unchanged design takes about 9 s
+  instead of 79 s. Results are byte-identical whether a shape comes from the cache or is built. A
+  shape is stored only if it reads back exactly, and a damaged or foreign entry is rebuilt, never
+  served.
+  `DATUM_GEOM_CACHE=off` switches the cache off; `DATUM_GEOM_CACHE=<dir>` and
+  `DATUM_GEOM_CACHE_MAX_MB` (default 1024) move and cap it.
+- **A union deliverable exports as a named, grouped STEP.** Each nested `union` becomes a
+  sub-assembly, and each member is a component named the way it was written in the source: the
+  `let` binding, the called function, or `name 1`, `name 2`, … for a spread. Identical parts are
+  one product placed several times, and each distinct part gets its own colour. An assembled
+  layout opens in a CAD program with readable names, with no extra combining tool. `datum export`
+  also names the members of a bare `union` deliverable this way instead of `part-<i>`.
+- **`interference(x)` checks every pair of parts.** `obligation(interference(layout) <= 0.0,
+  fdm)` measures the volume that the solids of `layout` share with each other, pair by pair. A
+  failure names the largest overlapping pairs and where they meet, for example
+  `schrauben/schraubensatz 3/gelenkschraube_2 <-> joch: 0.8mm³ at (x, y, z)`. It checks the 136
+  solids of a machine in about 7 s.
+- **`import_geometry` can import one product of a STEP file.** Writing
+  `import_geometry feld "ref.stp#spielfeld_asm v8";` reads only the product or sub-assembly with
+  that name, at its position in the file. This takes a customer's playing field without the old
+  formwork that the same file holds. A name the file does not contain is `E0498`.
+
+### Changed
+
+- **`fuse(a, b, c, …)` runs as one boolean.** Before, datum fused the operands one at a time, so
+  every later operand was intersected again against all the thread flanks already fused in. A
+  yoke with 32 threaded cheeks now builds in 15 s instead of 32 s without the cache, and a head
+  with four M12 threads in 7 s instead of 15 s. Booleans also no longer change their operands.
+  There is no check of the result and no step-by-step fallback: the one boolean is exact.
+- **Swept solids declare their real accuracy.** A `sweep` (helical, along a point path or an
+  arc) is built of B-spline faces that lie up to about 3e-5 mm off the exact sweep, but OCCT
+  left them claiming 1e-7 mm. A shape built to touch the exact sweep, such as a countersink
+  cone whose top circle lies on a thread ridge's inner face, then made every boolean with it
+  drop material: the ridge fused with that cone measured 0 mm³, and the n-ary fuse of a ridge,
+  its core and the cone came back as the bare core. Each swept solid now carries its real
+  surface error as its face tolerance, and those fuses come out whole.
+- **`interference(a, b)` between two compounds works solid by solid.** Each pair of solids whose
+  bounding boxes overlap is tested, and a pair that is provably apart is skipped without a
+  boolean. 80 screws against a yoke used to run out of memory and now takes seconds.
+- **An obligation can measure a shape that is not a member of the emitted union**, provided the
+  design has no connectors. Such a shape stays where it was built, so it is measured on its own
+  geometry instead of being reported INDETERMINATE.
+- **STEP instancing also finds copies with fewer than three vertices.** A cylinder has only two,
+  so the rigid-copy fit now also uses edge midpoints.
+
+### Fixed
+
+- **`helix_path` sweeps build real springs and threads.** The profile used to stay flat in the
+  plane the helix starts along, so `sweep(circle_profile(3mm), helix_path(20mm, 8mm, 3))` came
+  out as a flat ribbon of 169 mm³ instead of a 2660 mm³ spring. The profile is now the helix's
+  axial section: local `+X` points radially outward, `+Y` along the axis. The spine is an exact
+  helix, so a V profile on a core is a true screw thread whose volume matches Pappus. A profile
+  that reaches the axis, or is taller than one pitch, is now `E0443`. An M6 thread now builds in
+  about 0.07 s (a hand-sampled `point_path` took 7 s) and writes about a third of the STEP size.
+- **`clearance` no longer takes minutes against swept bodies.** Measuring a swept B-spline body
+  (a 2 mm cord routed through a machine) against a large compound took 11 minutes and 2.5 GB,
+  because OCCT tested every vertex of the compound for lying inside the sweep. Datum already
+  settles nesting with one probe per piece, so that per-vertex pass is skipped. The same check now
+  takes seconds, and a 16-obligation `datum verify` went from 28 minutes to 34 seconds. The
+  measured values are unchanged. The speedup also applies to assembly collisions, insertion
+  sweeps and the joint proofs.
+
+### Changed
+
+- **Repeated parts are written once in STEP.** When several members of an exported shape are
+  rigid copies of each other (a union of moved copies: 32 identical levers, 80 screws), the STEP
+  file stores the geometry once and places each copy. A machine layout dropped from 31 MB to
+  15 MB. Reading the file back gives the same solids in the same order. A copy only counts as one
+  when its vertices, edge midpoints and face midpoints all match under one rigid transform;
+  anything else is written in full, as before.
+
 ## [0.12.0.0] - 2026-11-25
 
 ### Added

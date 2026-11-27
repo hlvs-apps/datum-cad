@@ -1,0 +1,601 @@
+//! `datum inspect <PATH>`: what a geometry file (`.step` / `.stp` / `.stl`) or a design's
+//! built deliverables contain, measured on the exact geometry (the analysis is
+//! `datum_core::inspect`). The report is deterministic text on stdout:
+//!
+//! - one block per body: volume, area, centroid, tight box, topology, face kinds;
+//! - `--section <axis>=<offset>`: the curves the plane cuts from each body (lines and arcs
+//!   with their dimensions, other curves as their end points — `--points` lists every
+//!   sample);
+//! - `--ray x,y,z:dx,dy,dz`: where that line enters and leaves each body;
+//! - `--thread [--axis x,y,z:dx,dy,dz]`: the thread of each body (pitch, diameters, flank
+//!   angles, the ISO 68-1 profile it matches and how closely) and, last, every screw / hole
+//!   pair of the same pitch with its gaps, engagement and axial play.
+//!
+//! Exit `0` when the input was read (a body without a thread is a line of the report, not
+//! an error), `1` when a design is rejected or a file cannot be read as geometry, `2` for a
+//! usage error, `3` on a build without OpenCascade.
+
+use std::path::Path;
+use std::process::ExitCode;
+
+/// The parsed `datum inspect` options.
+pub(crate) struct InspectArgs<'a> {
+    pub path: &'a Path,
+    pub sections: &'a [String],
+    pub rays: &'a [String],
+    pub thread: bool,
+    pub axis: Option<&'a str>,
+    pub bodies: &'a [usize],
+    pub points: bool,
+}
+
+/// A line `x,y,z:dx,dy,dz` (mm; an `mm` suffix is allowed on each number).
+fn parse_line(spec: &str, what: &str) -> Result<([f64; 3], [f64; 3]), String> {
+    let usage = || {
+        format!(
+            "invalid {what} `{spec}`: expected x,y,z:dx,dy,dz (a point and a direction in mm, \
+             e.g. `0,0,-25:1,0,0`)"
+        )
+    };
+    let (p, d) = spec.split_once(':').ok_or_else(usage)?;
+    let three = |s: &str| -> Result<[f64; 3], String> {
+        let v: Vec<f64> = s
+            .split(',')
+            .map(|t| {
+                let t = t.trim();
+                let t = t.strip_suffix("mm").unwrap_or(t).trim();
+                if t.is_empty()
+                    || !t
+                        .chars()
+                        .all(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E'))
+                {
+                    return Err(usage());
+                }
+                t.parse::<f64>()
+                    .ok()
+                    .filter(|x| x.is_finite())
+                    .ok_or_else(usage)
+            })
+            .collect::<Result<_, _>>()?;
+        match v.as_slice() {
+            [x, y, z] => Ok([*x, *y, *z]),
+            _ => Err(usage()),
+        }
+    };
+    let (p, d) = (three(p)?, three(d)?);
+    if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() < 1e-12 {
+        return Err(format!("invalid {what} `{spec}`: the direction is zero"));
+    }
+    Ok((p, d))
+}
+
+fn f4(v: f64) -> String {
+    // never print `-0.0000`
+    let s = format!("{v:.4}");
+    if s.trim_start_matches('-')
+        .chars()
+        .all(|c| c == '0' || c == '.')
+    {
+        s.trim_start_matches('-').to_string()
+    } else {
+        s
+    }
+}
+
+fn p3(p: [f64; 3]) -> String {
+    format!("({}, {}, {})", f4(p[0]), f4(p[1]), f4(p[2]))
+}
+
+fn p2(p: [f64; 2]) -> String {
+    format!("({}, {})", f4(p[0]), f4(p[1]))
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// The body block of the report.
+pub(crate) fn survey_lines(s: &datum_core::inspect::Survey) -> Vec<String> {
+    let mut out = vec![format!(
+        "  volume {} mm³   area {} mm²   centroid {}",
+        f4(s.volume),
+        f4(s.area),
+        p3(s.centroid)
+    )];
+    let (a, b) = (s.bbox_min, s.bbox_max);
+    out.push(format!(
+        "  box x {}..{}  y {}..{}  z {}..{}  ({} × {} × {})",
+        f4(a[0]),
+        f4(b[0]),
+        f4(a[1]),
+        f4(b[1]),
+        f4(a[2]),
+        f4(b[2]),
+        f4(b[0] - a[0]),
+        f4(b[1] - a[1]),
+        f4(b[2] - a[2])
+    ));
+    let kinds: Vec<String> = datum_core::inspect::SURFACE_KINDS
+        .iter()
+        .zip(s.face_kinds)
+        .filter(|(_, n)| *n > 0)
+        .map(|(k, n)| format!("{n} {k}"))
+        .collect();
+    out.push(format!(
+        "  {}, {}, {} ({}), {}",
+        plural(s.solids, "solid", "solids"),
+        plural(s.shells, "shell", "shells"),
+        plural(s.faces, "face", "faces"),
+        kinds.join(", "),
+        plural(s.edges, "edge", "edges")
+    ));
+    out
+}
+
+/// One section curve as a report line (in the section plane's coordinates).
+pub(crate) fn curve_line(
+    axis: usize,
+    c: &datum_core::inspect::SectionCurve,
+    points: bool,
+) -> String {
+    use datum_core::inspect::{classify_curve, Planar};
+    match classify_curve(axis, c) {
+        Planar::Line { from, to, exact } => {
+            let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
+            let mut ang = dy.atan2(dx).to_degrees();
+            // an undirected line: (-90°, 90°]
+            if ang <= -90.0 {
+                ang += 180.0;
+            } else if ang > 90.0 {
+                ang -= 180.0;
+            }
+            format!(
+                "    line{}  {} → {}  length {}  angle {:.3}°",
+                if exact { " " } else { "≈" },
+                p2(from),
+                p2(to),
+                f4((dx * dx + dy * dy).sqrt()),
+                ang
+            )
+        }
+        Planar::Arc {
+            centre,
+            radius,
+            from,
+            to,
+            exact,
+        } => format!(
+            "    arc{}   centre {}  r {}  {} → {}",
+            if exact { " " } else { "≈" },
+            p2(centre),
+            f4(radius),
+            p2(from),
+            p2(to)
+        ),
+        Planar::Curve { points: pts } => {
+            let mut s = format!(
+                "    curve  {} points  {} → {}",
+                pts.len(),
+                pts.first().map(|&p| p2(p)).unwrap_or_default(),
+                pts.last().map(|&p| p2(p)).unwrap_or_default()
+            );
+            if points {
+                for p in &pts {
+                    s.push_str(&format!("\n      {} {}", f4(p[0]), f4(p[1])));
+                }
+            }
+            s
+        }
+    }
+}
+
+/// The thread block of the report.
+pub(crate) fn thread_lines(f: &datum_core::inspect::ThreadFit, rays: usize) -> Vec<String> {
+    let u = f.axis.dir;
+    let pitches = ((f.window.1 - f.window.0) / f.pitch).round() as usize;
+    let want = ((30f64).to_radians().tan() / f.iso.scale)
+        .atan()
+        .to_degrees();
+    vec![
+        format!(
+            "  thread: {}, axis {} through {}",
+            if f.internal {
+                "internal (read on the innermost surface)"
+            } else {
+                "external (read on the outermost surface)"
+            },
+            p3(u),
+            p3(f.axis.point)
+        ),
+        format!(
+            "    pitch {}   major Ø{}   minor Ø{}   flanks {:.2}° / {:.2}° (ISO {:.2}° at this scale)   \
+             roundness {}",
+            f4(f.pitch),
+            f4(f.major),
+            f4(f.minor),
+            f.flanks.0,
+            f.flanks.1,
+            want,
+            f4(f.roundness)
+        ),
+        format!(
+            "    ISO 68-1 external profile {} scaled radially ×{}: deviation rms {}, max {} mm{}",
+            if f.iso.standard {
+                format!(
+                    "M{} × {} (an ISO 261 size; major ÷ nominal)",
+                    datum_core::ir::format_value(f.iso.nominal),
+                    f4(f.pitch)
+                )
+            } else {
+                format!("M{} × {}", f4(f.iso.nominal), f4(f.pitch))
+            },
+            f4(f.iso.scale),
+            f4(f.iso.rms),
+            f4(f.iso.max),
+            if f.iso.rms <= 0.01 * f.pitch {
+                ""
+            } else {
+                "  — NOT this profile"
+            }
+        ),
+        format!(
+            "    pitch Ø{}; free fit from crest + pitch Ø: M{} ×{}",
+            f4(f.iso.pitch_diameter),
+            f4(f.iso.fit_nominal),
+            f4(f.iso.fit_scale)
+        ),
+        format!(
+            "    measured over {} {} ({}..{} mm along the axis), {} rays",
+            pitches,
+            if pitches == 1 { "pitch" } else { "pitches" },
+            f4(f.window.0),
+            f4(f.window.1),
+            rays
+        ),
+    ]
+}
+
+/// `datum inspect`.
+pub(crate) fn run_inspect(a: &InspectArgs) -> ExitCode {
+    if let Some(code) = crate::missing_file_guard(a.path) {
+        return code;
+    }
+    let mut sections = Vec::with_capacity(a.sections.len());
+    for s in a.sections {
+        match datum_core::draw::parse_section_spec(s) {
+            Ok(spec) => sections.push(spec),
+            Err(msg) => {
+                eprintln!("error: {msg}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let mut rays = Vec::with_capacity(a.rays.len());
+    for r in a.rays {
+        match parse_line(r, "--ray") {
+            Ok(l) => rays.push(l),
+            Err(msg) => {
+                eprintln!("error: {msg}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let axis = match a.axis.map(|s| parse_line(s, "--axis")).transpose() {
+        Ok(ax) => ax.map(|(point, dir)| datum_core::inspect::Axis { point, dir }),
+        Err(msg) => {
+            eprintln!("error: {msg}");
+            return ExitCode::from(2);
+        }
+    };
+    if axis.is_some() && !a.thread {
+        eprintln!("error: --axis is the thread axis: use it with --thread");
+        return ExitCode::from(2);
+    }
+    if a.bodies.contains(&0) {
+        eprintln!("error: --body counts from 1");
+        return ExitCode::from(2);
+    }
+    inspect(a, &sections, &rays, axis)
+}
+
+#[cfg(feature = "occt")]
+fn inspect(
+    a: &InspectArgs,
+    sections: &[datum_core::draw::SectionSpec],
+    rays: &[([f64; 3], [f64; 3])],
+    axis: Option<datum_core::inspect::Axis>,
+) -> ExitCode {
+    use datum_core::geom::{GeometryBackend, Handle};
+    use datum_core::inspect::{fit_pair, fit_thread, is_pair, ray_report, ThreadFit};
+    use datum_occt::OcctBackend;
+
+    let mut backend = OcctBackend::new();
+    let shown = a.path.display().to_string();
+    let ext = a
+        .path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let stem = a
+        .path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("body")
+        .to_string();
+    let (kind, bodies): (&str, Vec<(Handle, String)>) = match ext.as_str() {
+        "step" | "stp" => match backend.import_step_bodies(a.path) {
+            Ok(b) => ("STEP", b),
+            Err(e) => {
+                eprintln!("error: cannot read `{shown}` as STEP: {}", e.message);
+                return ExitCode::FAILURE;
+            }
+        },
+        "stl" => match backend
+            .import_stl(a.path)
+            .and_then(|(h, _)| backend.solids_of(h))
+        {
+            Ok(hs) => (
+                "STL",
+                hs.into_iter()
+                    .enumerate()
+                    .map(|(i, h)| {
+                        (
+                            h,
+                            if i == 0 {
+                                stem.clone()
+                            } else {
+                                format!("{stem} #{}", i + 1)
+                            },
+                        )
+                    })
+                    .collect(),
+            ),
+            Err(e) => {
+                eprintln!("error: cannot read `{shown}` as STL: {}", e.message);
+                return ExitCode::FAILURE;
+            }
+        },
+        _ => {
+            let result = crate::compile_input(a.path);
+            let source = result.source_map(&shown);
+            if !result.accepted() {
+                eprint!(
+                    "{}",
+                    datum_core::diag::render_all_mapped(&result.diagnostics, &source)
+                );
+                eprintln!("error: `{shown}` rejected");
+                return ExitCode::FAILURE;
+            }
+            let Some(design) = result.design.as_ref() else {
+                eprintln!("error: internal: compile succeeded but produced no IR");
+                return ExitCode::from(2);
+            };
+            let mut bodies = Vec::new();
+            for emit in &result.emits {
+                let Some(root) = emit.shape else {
+                    println!(
+                        "note: `{}` is a purchased part: nothing to inspect",
+                        emit.name
+                    );
+                    continue;
+                };
+                let lowered = match datum_core::geom::lower_shape_to_with_warnings(
+                    design,
+                    &mut backend,
+                    root,
+                ) {
+                    Ok(l) => l,
+                    Err(diags) => {
+                        eprint!("{}", datum_core::diag::render_all_mapped(&diags, &source));
+                        eprintln!("error: `{}` could not be built", emit.name);
+                        return ExitCode::FAILURE;
+                    }
+                };
+                match backend.solids_of(lowered.handle) {
+                    Ok(hs) => {
+                        let n = hs.len();
+                        for (i, h) in hs.into_iter().enumerate() {
+                            let name = if n == 1 {
+                                emit.name.clone()
+                            } else {
+                                format!("{} #{}", emit.name, i + 1)
+                            };
+                            bodies.push((h, name));
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("error: `{}`: {}", emit.name, e.message);
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
+            ("design", bodies)
+        }
+    };
+    for &b in a.bodies {
+        if b > bodies.len() {
+            eprintln!(
+                "error: --body {b}: `{shown}` has {}",
+                plural(bodies.len(), "body", "bodies")
+            );
+            return ExitCode::from(2);
+        }
+    }
+    println!(
+        "{shown}: {} ({kind})",
+        plural(bodies.len(), "body", "bodies")
+    );
+    let mut fits: Vec<(usize, ThreadFit)> = Vec::new();
+    for (i, (h, name)) in bodies.iter().enumerate() {
+        let n = i + 1;
+        if !a.bodies.is_empty() && !a.bodies.contains(&n) {
+            continue;
+        }
+        println!();
+        println!(
+            "body {n}: {}",
+            if name.is_empty() { "(unnamed)" } else { name }
+        );
+        let survey = match backend.survey(*h) {
+            Ok(s) => s,
+            Err(e) => {
+                println!("  cannot measure: {}", e.message);
+                continue;
+            }
+        };
+        for l in survey_lines(&survey) {
+            println!("{l}");
+        }
+        for spec in sections {
+            let ax = spec.axis.index();
+            let label = format!(
+                "{}={}",
+                spec.axis.letter().to_ascii_lowercase(),
+                datum_core::ir::format_value(spec.offset)
+            );
+            let (u, v) = datum_core::inspect::plane_axes(ax);
+            match backend.section_curves(*h, ax, spec.offset) {
+                Ok(curves) if curves.is_empty() => {
+                    println!("  section {label}: misses the body");
+                }
+                Ok(curves) => {
+                    println!(
+                        "  section {label} ({u}, {v}): {}",
+                        plural(curves.len(), "curve", "curves")
+                    );
+                    for c in &curves {
+                        println!("{}", curve_line(ax, c, a.points));
+                    }
+                }
+                Err(e) => println!("  section {label}: {}", e.message),
+            }
+        }
+        for &(o, d) in rays {
+            let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            let du = [d[0] / len, d[1] / len, d[2] / len];
+            let mut cast = |r: &[[f64; 6]]| backend.ray_hits(*h, r).map_err(|e| e.message);
+            match ray_report(&mut cast, o, d) {
+                Ok(ts) if ts.is_empty() => {
+                    println!("  ray {} → {}: misses the body", p3(o), p3(du))
+                }
+                Ok(ts) => {
+                    println!(
+                        "  ray {} → {}: {}",
+                        p3(o),
+                        p3(du),
+                        plural(ts.len(), "crossing", "crossings")
+                    );
+                    for t in &ts {
+                        let p = [o[0] + t * du[0], o[1] + t * du[1], o[2] + t * du[2]];
+                        println!("    t {}  at {}", f4(*t), p3(p));
+                    }
+                    if ts.len() % 2 == 0 {
+                        let spans: Vec<String> = ts
+                            .chunks(2)
+                            .map(|w| format!("{}..{} ({})", f4(w[0]), f4(w[1]), f4(w[1] - w[0])))
+                            .collect();
+                        println!("    in material: {}", spans.join(", "));
+                    }
+                }
+                Err(e) => println!("  ray {}: {e}", p3(o)),
+            }
+        }
+        if a.thread {
+            let mut cast = |r: &[[f64; 6]]| backend.ray_hits(*h, r).map_err(|e| e.message);
+            match fit_thread(&mut cast, &survey, axis) {
+                Ok((fit, count)) => {
+                    for l in thread_lines(&fit, count) {
+                        println!("{l}");
+                    }
+                    fits.push((n, fit));
+                }
+                Err(why) => println!("  thread: none — {why}"),
+            }
+        }
+    }
+    if a.thread {
+        println!();
+        let mut lines = Vec::new();
+        for (i, s) in &fits {
+            for (j, hfit) in &fits {
+                if i == j || !is_pair(s, hfit) {
+                    continue;
+                }
+                lines.push(match fit_pair(s, hfit) {
+                    Ok(p) => format!(
+                        "  body {i} in body {j}: flank gap {}  axial play {}  engagement {}  \
+                         crest gap {}  root gap {}",
+                        f4(p.flank_gap),
+                        f4(p.axial_play),
+                        f4(p.engagement),
+                        f4(p.crest_gap),
+                        f4(p.root_gap)
+                    ),
+                    Err(why) => format!("  body {i} in body {j}: {why}"),
+                });
+            }
+        }
+        if lines.is_empty() {
+            println!(
+                "screw / hole pairs: none (no two threads of one pitch where one fits the other)"
+            );
+        } else {
+            println!(
+                "screw / hole pairs (mm; same pitch, compared coaxially, the screw centred \
+                 axially; engagement / crest gap / root gap are radial):"
+            );
+            for l in lines {
+                println!("{l}");
+            }
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+#[cfg(not(feature = "occt"))]
+fn inspect(
+    _a: &InspectArgs,
+    _sections: &[datum_core::draw::SectionSpec],
+    _rays: &[([f64; 3], [f64; 3])],
+    _axis: Option<datum_core::inspect::Axis>,
+) -> ExitCode {
+    eprintln!(
+        "error: this `datum` was built without OCCT (--no-default-features); `inspect` \
+         measures geometry and needs the `occt` feature"
+    );
+    ExitCode::from(crate::EXIT_INDETERMINATE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lines_parse_with_and_without_units() {
+        assert_eq!(
+            parse_line("0,0,-25:1,0,0", "--ray"),
+            Ok(([0.0, 0.0, -25.0], [1.0, 0.0, 0.0]))
+        );
+        assert_eq!(
+            parse_line(" 1mm, 2 ,3.5mm : 0,0,2 ", "--ray"),
+            Ok(([1.0, 2.0, 3.5], [0.0, 0.0, 2.0]))
+        );
+        for bad in [
+            "",
+            "1,2,3",
+            "1,2:0,0,1",
+            "1,2,3:0,0,0",
+            "a,b,c:1,0,0",
+            "1,2,3:inf,0,0",
+        ] {
+            assert!(parse_line(bad, "--ray").is_err(), "`{bad}`");
+        }
+    }
+
+    #[test]
+    fn numbers_never_print_negative_zero() {
+        assert_eq!(f4(-0.00001), "0.0000");
+        assert_eq!(f4(-1.5), "-1.5000");
+    }
+}

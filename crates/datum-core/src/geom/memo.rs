@@ -119,6 +119,8 @@ enum Atom {
     Text(String),
     /// An input's (or referenced shape's) structural id.
     Child(StructId),
+    /// An input's (or referenced shape's) content digest ([`content_digests`]).
+    Digest(GeomDigest),
 }
 
 /// The backend-owned memo state: the structural intern table, the kept-shape index and
@@ -282,139 +284,8 @@ fn node_key(
     refs: &[u32],
 ) -> Option<Vec<Atom>> {
     let mut k: Vec<Atom> = Vec::new();
-    match &shape.kind {
-        ShapeKind::Cylinder { diameter, height } => {
-            k.push(Atom::Tag("cylinder"));
-            quantities(&mut k, &[diameter, height]);
-        }
-        ShapeKind::Cone {
-            base_diameter,
-            top_diameter,
-            height,
-        } => {
-            k.push(Atom::Tag("cone"));
-            quantities(&mut k, &[base_diameter, top_diameter, height]);
-        }
-        ShapeKind::Box { dx, dy, dz } => {
-            k.push(Atom::Tag("box"));
-            quantities(&mut k, &[dx, dy, dz]);
-        }
-        ShapeKind::Revolve {
-            width,
-            height,
-            angle,
-        } => {
-            k.push(Atom::Tag("revolve"));
-            quantities(&mut k, &[width, height, angle]);
-        }
-        ShapeKind::Sphere { diameter } => {
-            k.push(Atom::Tag("sphere"));
-            quantities(&mut k, &[diameter]);
-        }
-        ShapeKind::RevolveProfile {
-            profile,
-            angle,
-            axis_offset,
-        } => {
-            k.push(Atom::Tag("revolve_profile"));
-            profile_atoms(design, *profile, &mut k, 0)?;
-            quantities(&mut k, &[angle, axis_offset]);
-        }
-        ShapeKind::BoreHole { bore } => {
-            k.push(Atom::Tag("bore_hole"));
-            quantities(&mut k, &[bore]);
-        }
-        ShapeKind::Fillet { radius } => {
-            k.push(Atom::Tag("fillet"));
-            quantities(&mut k, &[radius]);
-        }
-        ShapeKind::Chamfer { distance } => {
-            k.push(Atom::Tag("chamfer"));
-            quantities(&mut k, &[distance]);
-        }
-        ShapeKind::FilletIn { radius } => {
-            k.push(Atom::Tag("fillet_in"));
-            quantities(&mut k, &[radius]);
-        }
-        ShapeKind::ChamferIn { distance } => {
-            k.push(Atom::Tag("chamfer_in"));
-            quantities(&mut k, &[distance]);
-        }
-        ShapeKind::Translate { dx, dy, dz } => {
-            k.push(Atom::Tag("move"));
-            quantities(&mut k, &[dx, dy, dz]);
-        }
-        ShapeKind::Rotate { ax, ay, az, angle } => {
-            k.push(Atom::Tag("rotate"));
-            quantities(&mut k, &[ax, ay, az, angle]);
-        }
-        ShapeKind::Mirror { nx, ny, nz } => {
-            k.push(Atom::Tag("mirror"));
-            quantities(&mut k, &[nx, ny, nz]);
-        }
-        ShapeKind::Extrude { profile, height } => {
-            k.push(Atom::Tag("extrude"));
-            profile_atoms(design, *profile, &mut k, 0)?;
-            quantities(&mut k, &[height]);
-        }
-        ShapeKind::Shell { open, thickness } => {
-            k.push(Atom::Tag("shell"));
-            k.push(Atom::Int(open.len() as u64));
-            for r in open {
-                sub_shape_atoms(shape, r, struct_of, &mut k)?;
-            }
-            quantities(&mut k, &[thickness]);
-        }
-        ShapeKind::FilletEdges { edges, radius } => {
-            k.push(Atom::Tag("fillet_edges"));
-            sub_shape_atoms(shape, edges, struct_of, &mut k)?;
-            quantities(&mut k, &[radius]);
-        }
-        ShapeKind::ChamferEdges { edges, distance } => {
-            k.push(Atom::Tag("chamfer_edges"));
-            sub_shape_atoms(shape, edges, struct_of, &mut k)?;
-            quantities(&mut k, &[distance]);
-        }
-        ShapeKind::Sweep { profile, path } => {
-            k.push(Atom::Tag("sweep"));
-            profile_atoms(design, *profile, &mut k, 0)?;
-            path_atoms(design, *path, &mut k)?;
-        }
-        ShapeKind::Loft { profiles, height } => {
-            k.push(Atom::Tag("loft"));
-            k.push(Atom::Int(profiles.len() as u64));
-            for p in profiles {
-                profile_atoms(design, *p, &mut k, 0)?;
-            }
-            quantities(&mut k, &[height]);
-        }
-        ShapeKind::Gear {
-            module,
-            teeth,
-            pressure_angle,
-            width,
-            helix_angle,
-        } => {
-            k.push(Atom::Tag("gear"));
-            quantities(&mut k, &[module, teeth, pressure_angle, width, helix_angle]);
-        }
-        ShapeKind::Cut => k.push(Atom::Tag("cut")),
-        ShapeKind::Intersect => k.push(Atom::Tag("intersect")),
-        ShapeKind::LinearPattern { count, spacing } => {
-            k.push(Atom::Tag("linear_pattern"));
-            quantities(&mut k, &[count, spacing]);
-        }
-        ShapeKind::CircularPattern { count, radius } => {
-            k.push(Atom::Tag("circular_pattern"));
-            quantities(&mut k, &[count, radius]);
-        }
-        // NEVER shared (module docs): `axis` (a datum, no geometry — it enters a parent's
-        // key as the constant atom `axis` instead), `union` / `fuse` (design-wide
-        // connector placement + recorded placements), `cut_opt` (an instance-spanned
-        // warning), imports and the fit / channel features that read them (I/O + the
-        // per-build hash guard), `opaque` (an error) — and any kind added later.
-        _ => return None,
-    }
+    let child = |id: ShapeId| struct_of.get(id.0).copied().flatten().map(Atom::Child);
+    kind_atoms(design, shape, &child, &mut k)?;
     // The inputs, in order: a construction axis is a constant atom; every other input
     // must be keyed AND referenced only here (the closed-subtree rule).
     k.push(Atom::Int(shape.inputs.len() as u64));
@@ -432,6 +303,256 @@ fn node_key(
     Some(k)
 }
 
+/// The kind and parameters of `shape` (no inputs), or `None` when its kind is never
+/// shared. `child` names a shape a sub-shape reference points at outside the inputs.
+fn kind_atoms(
+    design: &Design,
+    shape: &Shape,
+    child: &dyn Fn(ShapeId) -> Option<Atom>,
+    k: &mut Vec<Atom>,
+) -> Option<()> {
+    match &shape.kind {
+        ShapeKind::Cylinder { diameter, height } => {
+            k.push(Atom::Tag("cylinder"));
+            quantities(k, &[diameter, height]);
+        }
+        ShapeKind::Cone {
+            base_diameter,
+            top_diameter,
+            height,
+        } => {
+            k.push(Atom::Tag("cone"));
+            quantities(k, &[base_diameter, top_diameter, height]);
+        }
+        ShapeKind::Box { dx, dy, dz } => {
+            k.push(Atom::Tag("box"));
+            quantities(k, &[dx, dy, dz]);
+        }
+        ShapeKind::Revolve {
+            width,
+            height,
+            angle,
+        } => {
+            k.push(Atom::Tag("revolve"));
+            quantities(k, &[width, height, angle]);
+        }
+        ShapeKind::Sphere { diameter } => {
+            k.push(Atom::Tag("sphere"));
+            quantities(k, &[diameter]);
+        }
+        ShapeKind::RevolveProfile {
+            profile,
+            angle,
+            axis_offset,
+        } => {
+            k.push(Atom::Tag("revolve_profile"));
+            profile_atoms(design, *profile, k, 0)?;
+            quantities(k, &[angle, axis_offset]);
+        }
+        ShapeKind::BoreHole { bore } => {
+            k.push(Atom::Tag("bore_hole"));
+            quantities(k, &[bore]);
+        }
+        ShapeKind::Fillet { radius } => {
+            k.push(Atom::Tag("fillet"));
+            quantities(k, &[radius]);
+        }
+        ShapeKind::Chamfer { distance } => {
+            k.push(Atom::Tag("chamfer"));
+            quantities(k, &[distance]);
+        }
+        ShapeKind::FilletIn { radius } => {
+            k.push(Atom::Tag("fillet_in"));
+            quantities(k, &[radius]);
+        }
+        ShapeKind::ChamferIn { distance } => {
+            k.push(Atom::Tag("chamfer_in"));
+            quantities(k, &[distance]);
+        }
+        ShapeKind::Translate { dx, dy, dz } => {
+            k.push(Atom::Tag("move"));
+            quantities(k, &[dx, dy, dz]);
+        }
+        ShapeKind::Rotate { ax, ay, az, angle } => {
+            k.push(Atom::Tag("rotate"));
+            quantities(k, &[ax, ay, az, angle]);
+        }
+        ShapeKind::Mirror { nx, ny, nz } => {
+            k.push(Atom::Tag("mirror"));
+            quantities(k, &[nx, ny, nz]);
+        }
+        ShapeKind::Extrude { profile, height } => {
+            k.push(Atom::Tag("extrude"));
+            profile_atoms(design, *profile, k, 0)?;
+            quantities(k, &[height]);
+        }
+        ShapeKind::Shell { open, thickness } => {
+            k.push(Atom::Tag("shell"));
+            k.push(Atom::Int(open.len() as u64));
+            for r in open {
+                sub_shape_atoms(shape, r, child, k)?;
+            }
+            quantities(k, &[thickness]);
+        }
+        ShapeKind::FilletEdges { edges, radius } => {
+            k.push(Atom::Tag("fillet_edges"));
+            sub_shape_atoms(shape, edges, child, k)?;
+            quantities(k, &[radius]);
+        }
+        ShapeKind::ChamferEdges { edges, distance } => {
+            k.push(Atom::Tag("chamfer_edges"));
+            sub_shape_atoms(shape, edges, child, k)?;
+            quantities(k, &[distance]);
+        }
+        ShapeKind::Sweep { profile, path } => {
+            k.push(Atom::Tag("sweep"));
+            profile_atoms(design, *profile, k, 0)?;
+            path_atoms(design, *path, k)?;
+        }
+        ShapeKind::Loft { profiles, height } => {
+            k.push(Atom::Tag("loft"));
+            k.push(Atom::Int(profiles.len() as u64));
+            for p in profiles {
+                profile_atoms(design, *p, k, 0)?;
+            }
+            quantities(k, &[height]);
+        }
+        ShapeKind::Gear {
+            module,
+            teeth,
+            pressure_angle,
+            width,
+            helix_angle,
+        } => {
+            k.push(Atom::Tag("gear"));
+            quantities(k, &[module, teeth, pressure_angle, width, helix_angle]);
+        }
+        ShapeKind::Cut => k.push(Atom::Tag("cut")),
+        ShapeKind::Intersect => k.push(Atom::Tag("intersect")),
+        ShapeKind::LinearPattern { count, spacing } => {
+            k.push(Atom::Tag("linear_pattern"));
+            quantities(k, &[count, spacing]);
+        }
+        ShapeKind::CircularPattern { count, radius } => {
+            k.push(Atom::Tag("circular_pattern"));
+            quantities(k, &[count, radius]);
+        }
+        // NEVER shared (module docs): `axis` (a datum, no geometry — it enters a parent's
+        // key as the constant atom `axis` instead), `union` / `fuse` (design-wide
+        // connector placement + recorded placements), `cut_opt` (an instance-spanned
+        // warning), imports and the fit / channel features that read them (I/O + the
+        // per-build hash guard), `opaque` (an error) — and any kind added later.
+        _ => return None,
+    }
+    Some(())
+}
+
+/// A content digest (SHA-256) of one shape's UNPLACED geometry subtree: the key of the
+/// persistent geometry cache ([`super::GeometryBackend::geom_cache_load`]). Unlike a
+/// [`StructId`] it is meaningful across processes: equal digests ⇔ equal canonical keys
+/// (kind, every parameter by its bit pattern, the profiles / paths inline, the inputs'
+/// digests in order).
+pub type GeomDigest = [u8; 32];
+
+/// The content digest of every shape the geometry cache may serve, indexed by shape
+/// (`None` = never cached). Eligible: the memo's pure-geometry kinds over eligible inputs
+/// — WITHOUT the memo's closed-subtree rule: a cached shape is read back as a fresh shape,
+/// and the booleans never modify their operands, so a shape shared with something outside
+/// the subtree is simply built when that something needs it — plus each `fuse` / `union`
+/// for which `compound_ok` holds (the caller's check that no member's recorded placement
+/// is ever read).
+pub(crate) fn content_digests(
+    design: &Design,
+    compound_ok: &dyn Fn(&Shape) -> bool,
+) -> Vec<Option<GeomDigest>> {
+    use sha2::{Digest as _, Sha256};
+    let n = design.shapes.len();
+    let mut out: Vec<Option<GeomDigest>> = vec![None; n];
+    for (i, shape) in design.shapes.iter().enumerate() {
+        if shape.id.0 != i {
+            continue;
+        }
+        let mut k: Vec<Atom> = Vec::new();
+        if matches!(shape.kind, ShapeKind::Fuse | ShapeKind::Union) {
+            if !compound_ok(shape) {
+                continue;
+            }
+            k.push(Atom::Tag(if matches!(shape.kind, ShapeKind::Fuse) {
+                "fuse"
+            } else {
+                "union"
+            }));
+        } else {
+            let child = |id: ShapeId| out.get(id.0).copied().flatten().map(Atom::Digest);
+            if kind_atoms(design, shape, &child, &mut k).is_none() {
+                continue;
+            }
+        }
+        k.push(Atom::Int(shape.inputs.len() as u64));
+        let mut inputs_ok = true;
+        for input in &shape.inputs {
+            match design.shapes.get(input.0) {
+                Some(c) if matches!(c.kind, ShapeKind::Axis) => k.push(Atom::Tag("axis")),
+                Some(_) => match out.get(input.0).copied().flatten() {
+                    Some(d) => k.push(Atom::Digest(d)),
+                    None => {
+                        inputs_ok = false;
+                        break;
+                    }
+                },
+                None => {
+                    inputs_ok = false;
+                    break;
+                }
+            }
+        }
+        if !inputs_ok {
+            continue;
+        }
+        let mut h = Sha256::new();
+        h.update(b"datum-geom-digest-v1");
+        for atom in &k {
+            feed_atom(&mut h, atom);
+        }
+        let mut d = [0u8; 32];
+        d.copy_from_slice(&h.finalize());
+        out[i] = Some(d);
+    }
+    out
+}
+
+/// One atom into a digest, self-delimiting (a type byte, then fixed-size or
+/// length-prefixed bytes), so distinct atom sequences never hash the same bytes.
+fn feed_atom(h: &mut sha2::Sha256, atom: &Atom) {
+    use sha2::Digest as _;
+    let mut text = |tag: u8, bytes: &[u8]| {
+        h.update([tag]);
+        h.update((bytes.len() as u64).to_le_bytes());
+        h.update(bytes);
+    };
+    match atom {
+        Atom::Tag(t) => text(1, t.as_bytes()),
+        Atom::Bits(b) => {
+            h.update([2]);
+            h.update(b.to_le_bytes());
+        }
+        Atom::Dim(d) => text(3, format!("{d:?}").as_bytes()),
+        Atom::Int(i) => {
+            h.update([4]);
+            h.update(i.to_le_bytes());
+        }
+        Atom::Text(t) => text(5, t.as_bytes()),
+        Atom::Child(c) => {
+            h.update([6]);
+            h.update(c.0.to_le_bytes());
+        }
+        Atom::Digest(d) => {
+            h.update([7]);
+            h.update(d);
+        }
+    }
+}
+
 /// Push each quantity as its exact bit pattern + dimension.
 fn quantities(k: &mut Vec<Atom>, qs: &[&Quantity]) {
     for q in qs {
@@ -446,7 +567,7 @@ fn quantities(k: &mut Vec<Atom>, qs: &[&Quantity]) {
 fn sub_shape_atoms(
     shape: &Shape,
     r: &SubShapeRef,
-    struct_of: &[Option<StructId>],
+    child: &dyn Fn(ShapeId) -> Option<Atom>,
     k: &mut Vec<Atom>,
 ) -> Option<()> {
     let SubShapeRef {
@@ -464,7 +585,7 @@ fn sub_shape_atoms(
             k.push(Atom::Tag("input"));
             k.push(Atom::Int(pos as u64));
         }
-        None => k.push(Atom::Child(struct_of.get(target.0).copied().flatten()?)),
+        None => k.push(child(*target)?),
     }
     Some(())
 }

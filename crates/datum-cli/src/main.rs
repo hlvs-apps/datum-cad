@@ -24,6 +24,9 @@
 //! - `datum bom <FILE>` — emit a deterministic BILL OF MATERIALS of the design's
 //!   purchasable standard parts (grouped, counted, sorted). Exit 0 on success (an
 //!   empty BOM is still success); 1 if rejected at compile time; 2 on a missing file.
+//! - `datum inspect <PATH>` — measure a geometry file (STEP / STL) or a design's built
+//!   deliverables: bodies, `--section` curves, `--ray` crossings, `--thread` fits and
+//!   screw / hole pairs (see [`inspect`]).
 //! - `datum lex <FILE>` — print the token stream (front-end debugging).
 //!
 //! Exit codes:
@@ -46,6 +49,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 mod gate_cache;
+mod inspect;
 mod motion;
 mod part_export;
 mod simulate;
@@ -360,6 +364,47 @@ enum Command {
         section: Vec<String>,
     },
 
+    /// Measure what a geometry file or a design contains: bodies, sections, rays, threads.
+    ///
+    /// `<PATH>` is a `.step` / `.stp` file (every solid, named by its product path), an `.stl`
+    /// mesh, or a .datum file / module directory (its emitted deliverables, built). Prints per
+    /// body its volume, area, centroid, tight box, topology and face kinds, then whatever the
+    /// options ask for — all measured on the exact geometry, deterministic text. Use it instead
+    /// of writing a kernel or mesh script to analyse a supplied part.
+    Inspect {
+        /// The geometry file (.step/.stp/.stl) or .datum design to inspect.
+        path: PathBuf,
+
+        /// The curves the plane `<axis>=<offset>` cuts from each body (lines, arcs, other
+        /// curves), in the plane's coordinates (`x=c` → (y, z), `y=c` → (x, z), `z=c` → (x, y)).
+        /// Repeatable.
+        #[arg(long = "section", value_name = "AXIS=OFFSET")]
+        section: Vec<String>,
+
+        /// Where the line through `x,y,z` along `dx,dy,dz` (mm) enters and leaves each body.
+        /// Repeatable.
+        #[arg(long = "ray", value_name = "X,Y,Z:DX,DY,DZ")]
+        ray: Vec<String>,
+
+        /// Measure the thread of each body (pitch, diameters, flanks, matching ISO 68-1 profile)
+        /// and every screw / hole pair of one pitch (flank gap, axial play, engagement).
+        #[arg(long)]
+        thread: bool,
+
+        /// The thread axis (a point near it and its direction) for every body — else each body's
+        /// symmetry axis of inertia. Only with --thread.
+        #[arg(long, value_name = "X,Y,Z:DX,DY,DZ")]
+        axis: Option<String>,
+
+        /// Only these bodies (1-based, as numbered in the report). Repeatable.
+        #[arg(long = "body", value_name = "N")]
+        body: Vec<usize>,
+
+        /// List every sample point of a section curve that is not a line or an arc.
+        #[arg(long)]
+        points: bool,
+    },
+
     /// Plan a ROBOT assembly of the design and write a plan folder (manifest + per-part sheets).
     ///
     /// Compiles + solves the assembly (the `assembly` path), then builds the deterministic
@@ -517,6 +562,23 @@ fn main() -> ExitCode {
             color,
             section,
         } => run_draw(&file, &output, color, &section),
+        Command::Inspect {
+            path,
+            section,
+            ray,
+            thread,
+            axis,
+            body,
+            points,
+        } => inspect::run_inspect(&inspect::InspectArgs {
+            path: &path,
+            sections: &section,
+            rays: &ray,
+            thread,
+            axis: axis.as_deref(),
+            bodies: &body,
+            points,
+        }),
         Command::RobotPlan {
             file,
             output,
@@ -4163,7 +4225,18 @@ fn export(
             Ok((message, warnings))
         }
         "step" | "stp" => {
-            backend.write_step(handle, output).map_err(to_diag)?;
+            // A union deliverable is written as a named, grouped STEP (one sub-assembly
+            // per nested union, one named component per member).
+            let stem = output
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("part")
+                .to_string();
+            match emitted.and_then(|root| datum_core::step_names::named_tree(design, root, &stem)) {
+                Some(tree) => backend.write_step_named(handle, &tree, output),
+                None => backend.write_step(handle, output),
+            }
+            .map_err(to_diag)?;
             let message = format!(
                 "OK: wrote {} (STEP, {})",
                 output.display(),

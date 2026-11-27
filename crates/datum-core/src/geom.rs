@@ -975,6 +975,24 @@ pub trait GeometryBackend {
     /// Boolean union `a ∪ b`: the solids fused into one.
     fn fuse(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle>;
 
+    /// Boolean union of every part (at least two) in ONE operation. The default folds
+    /// [`Self::fuse`] (`acc = fuse(acc, next)`); the OCCT backend runs a single n-ary
+    /// General Fuse, which intersects each pair of overlapping faces once instead of
+    /// re-intersecting the growing accumulator against every later operand. Its result is
+    /// the same union the fold builds (nothing is checked or re-done afterwards): like any
+    /// boolean it relies on every operand declaring its real tolerances, which the OCCT
+    /// backend's sweeps do (their B-spline faces carry the approximation error).
+    fn fuse_many(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
+        let (first, rest) = parts
+            .split_first()
+            .ok_or_else(|| GeometryError::new("fuse_many: needs at least two parts"))?;
+        let mut acc = *first;
+        for &next in rest {
+            acc = self.fuse(acc, next)?;
+        }
+        Ok(acc)
+    }
+
     /// Boolean intersection `a ∩ b`: only the material inside both solids. The OCCT
     /// backend builds it with `BRepAlgoAPI_Common`, REQUIRING the operation report
     /// success and a non-null result. An EMPTY result is not an `Err` here — the
@@ -1610,6 +1628,21 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// Read ONE product of a STEP file (`import_geometry x "f.stp#name";`): the first
+    /// product or sub-assembly named `product` (an instance's name or its product's, in
+    /// the file's assembly order), with every solid under it at its place in the file,
+    /// plus the file's content hash like [`Self::import_step`]. A file with no such
+    /// product is an `Err` whose message holds `no product named`. The default errors.
+    fn import_step_product(
+        &mut self,
+        _path: &std::path::Path,
+        _product: &str,
+    ) -> GeometryResult<(Handle, String)> {
+        Err(GeometryError::new(
+            "this backend does not import a STEP product (import_step_product unimplemented)",
+        ))
+    }
+
     /// Read a foreign STL mesh from `path` (Pillar 5), returning the imported solid's
     /// [`Handle`] AND a deterministic content hash of the file BYTES (§4.2). The OCCT
     /// backend reads it with `RWStl::ReadFile` (gated on success), so a missing/
@@ -1825,6 +1858,60 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// `datum inspect`: every SOLID of a STEP file at its place in the file, in file order
+    /// (free shapes, then depth first through the assembly tree), each with the path of
+    /// instance / product names above it (`asm/part`; `part #2` for a product's second
+    /// solid). A surface model's faces come as one body. Measurement only. The default
+    /// errors.
+    fn import_step_bodies(
+        &mut self,
+        _path: &std::path::Path,
+    ) -> GeometryResult<Vec<(Handle, String)>> {
+        Err(GeometryError::new(
+            "this backend does not inspect STEP files (import_step_bodies unimplemented)",
+        ))
+    }
+
+    /// The solids of `h`, each as a fresh handle, in kernel order; a shape without a solid
+    /// (an imported STL shell) is itself. The default errors.
+    fn solids_of(&mut self, _h: Handle) -> GeometryResult<Vec<Handle>> {
+        Err(GeometryError::new(
+            "this backend does not list solids (solids_of unimplemented)",
+        ))
+    }
+
+    /// Mass properties (unit density), tight box, topology and face kinds of `h` — the
+    /// `datum inspect` body table ([`crate::inspect::Survey`]). The default errors.
+    fn survey(&mut self, _h: Handle) -> GeometryResult<crate::inspect::Survey> {
+        Err(GeometryError::new(
+            "this backend does not survey shapes (survey unimplemented)",
+        ))
+    }
+
+    /// For each ray `[ox, oy, oz, dx, dy, dz]` (direction non-zero) the ray parameters
+    /// `t >= 0` (mm along the normalised direction) of every crossing with a face of `h`,
+    /// exact (no mesh); a ray through an edge may report the crossing once per face. The
+    /// default errors.
+    fn ray_hits(&mut self, _h: Handle, _rays: &[[f64; 6]]) -> GeometryResult<Vec<Vec<f64>>> {
+        Err(GeometryError::new(
+            "this backend does not cast rays (ray_hits unimplemented)",
+        ))
+    }
+
+    /// The curves where the axis-aligned plane `p[axis] = offset` (0/1/2 = X/Y/Z) cuts `h`
+    /// ([`crate::inspect::SectionCurve`]: lines and circles exact, other curves sampled
+    /// within 1e-4 mm). A plane that misses `h` gives none. The default errors.
+    fn section_curves(
+        &mut self,
+        _h: Handle,
+        _axis: usize,
+        _offset: f64,
+    ) -> GeometryResult<Vec<crate::inspect::SectionCurve>> {
+        Err(GeometryError::new(
+            "this backend does not section shapes (section_curves unimplemented)",
+        ))
+    }
+
     /// Batch POINT-IN-SOLID classification (FEM load / fixture regions): classify every
     /// point of `points` (mm) against the region solid(s) `region` — `Inside`, `OnBoundary`
     /// (within `tolerance` mm of a region boundary), or `Outside` — returned in input order,
@@ -1949,6 +2036,44 @@ pub trait GeometryBackend {
         None
     }
 
+    /// P4 — whether this backend keeps a PERSISTENT geometry cache (on disk, across
+    /// processes) that the lowering should consult. When `true`, the lowering computes a
+    /// content digest of every cacheable shape ([`memo::GeomDigest`]), asks
+    /// [`geom_cache_load`](Self::geom_cache_load) BEFORE building one (a hit skips its
+    /// whole subtree), and hands every expensive shape it did build to
+    /// [`geom_cache_store`](Self::geom_cache_store). The default has none.
+    fn geom_cache_enabled(&self) -> bool {
+        false
+    }
+
+    /// P4 — the shortest build the geometry cache stores (default 40 ms: cheaper shapes are
+    /// simply rebuilt). A test sets it to zero so every cacheable shape is stored and read
+    /// back.
+    fn geom_cache_min_build(&self) -> std::time::Duration {
+        GEOM_CACHE_MIN_BUILD
+    }
+
+    /// P4 — the shape cached under `key`, read back as a fresh handle, or `None` (a miss,
+    /// a corrupt or foreign entry, a cache that cannot be read: the shape is built). Never
+    /// an error — the cache only ever saves work.
+    fn geom_cache_load(&mut self, _key: &memo::GeomDigest) -> Option<Handle> {
+        None
+    }
+
+    /// P4 — store shape `h` (just built, before any consumer saw it) under `key`. Best
+    /// effort: a failed store is ignored.
+    fn geom_cache_store(&mut self, _key: &memo::GeomDigest, _h: Handle) {}
+
+    /// The direct children of compound `h`, in order, each as a fresh handle — how a union
+    /// read back from the geometry cache hands out its members' placements (the compound a
+    /// union lowers to holds its placed members in input order). The default errors (the
+    /// union is then built instead).
+    fn compound_children(&mut self, _h: Handle) -> GeometryResult<Vec<Handle>> {
+        Err(GeometryError::new(
+            "this backend does not list compound children (compound_children unimplemented)",
+        ))
+    }
+
     /// P2 — KEEP a pristine deep copy of shape `h` OUTSIDE the truncatable shape arena
     /// and return its slot. The copy shares no kernel topology with `h`, and no
     /// [`arena_truncate`](Self::arena_truncate) ever releases it, so a memo slot can never
@@ -1988,6 +2113,31 @@ pub trait GeometryBackend {
     ) -> GeometryResult<()> {
         Err(GeometryError::new(
             "this backend cannot write an assembled STEP (write_step_assembly unimplemented)",
+        ))
+    }
+
+    /// Export a UNION deliverable `h` to ONE STEP whose product tree mirrors `tree`
+    /// ([`crate::step_names::named_tree`]): each nested union a named sub-assembly, each
+    /// other member a named component, rigid copies one product placed several times,
+    /// one colour per distinct product. The default writes the plain [`Self::write_step`].
+    fn write_step_named(
+        &mut self,
+        h: Handle,
+        _tree: &crate::step_names::NamedNode,
+        path: &std::path::Path,
+    ) -> GeometryResult<()> {
+        self.write_step(h, path)
+    }
+
+    /// `interference(x)`: every pair of distinct SOLIDS of `h` that share volume (a
+    /// touching contact is none), each with the common's volume and centre and the two
+    /// solids' compound paths (child indices from `h`, which
+    /// [`crate::step_names::NamedNode::path_name`] turns into member names), in pair order.
+    /// The default errors (the obligation is then INDETERMINATE, never a pass).
+    fn interference_within(&mut self, _h: Handle) -> GeometryResult<Vec<SolidOverlap>> {
+        Err(GeometryError::new(
+            "this backend does not measure interference within a shape (interference_within \
+             unimplemented)",
         ))
     }
 
@@ -2705,6 +2855,15 @@ impl GeometryBackend for StubBackend {
     }
 
     fn import_step(&mut self, path: &std::path::Path) -> GeometryResult<(Handle, String)> {
+        Ok(self.import_stub(path))
+    }
+
+    fn import_step_product(
+        &mut self,
+        path: &std::path::Path,
+        _product: &str,
+    ) -> GeometryResult<(Handle, String)> {
+        // No file read here (like `import_step`): one opaque import node.
         Ok(self.import_stub(path))
     }
 
@@ -4596,6 +4755,50 @@ fn positive_geom(value: f64, what: &str) -> GeometryResult<()> {
     }
 }
 
+/// One overlapping pair of solids found by [`GeometryBackend::interference_within`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct SolidOverlap {
+    /// The common's volume (mm³).
+    pub volume: f64,
+    /// The common's centre of mass (mm).
+    pub at: [f64; 3],
+    /// The first solid's compound path (child indices from the measured shape).
+    pub a: Vec<u32>,
+    /// The second solid's compound path.
+    pub b: Vec<u32>,
+}
+
+/// P4: the shortest build the persistent geometry cache stores — reading a shape back
+/// costs about a millisecond per hundred kilobytes, so cheaper shapes are simply rebuilt.
+pub const GEOM_CACHE_MIN_BUILD: std::time::Duration = std::time::Duration::from_millis(40);
+
+/// Whether every shape of `design` stays where it was built: no connectors, connections,
+/// assemblies, joints, rides or FEM cases — so a shape's placed geometry is its own
+/// geometry, lowered anywhere.
+pub fn design_is_unplaced(design: &Design) -> bool {
+    design.connectors.is_empty()
+        && design.connections.is_empty()
+        && design.parts.is_empty()
+        && design.joints.is_empty()
+        && design.rides.is_empty()
+        && design.fem_cases.is_empty()
+}
+
+/// P4: whether a `fuse` / `union` may be served by the persistent geometry cache.
+/// Lowering one places each member by the design-wide connector solve and RECORDS its
+/// placement, which the discharge (obligation operands) and the assembly analyses read; a
+/// compound read back from the cache records none. So only one in a design without
+/// connectors, assemblies, joints, rides or FEM cases (every member stays where it was
+/// built) whose members no obligation measures.
+fn cacheable_compound(design: &Design, compound: &crate::ir::Shape) -> bool {
+    design_is_unplaced(design)
+        && !design.obligations.iter().any(|o| {
+            o.predicate
+                .as_ref()
+                .is_some_and(|p| compound.inputs.iter().any(|&i| i == p.a || i == p.b))
+        })
+}
+
 /// The walker that lowers one shape (and, recursively, its inputs).
 struct Lowerer<'a, B: GeometryBackend> {
     design: &'a Design,
@@ -4610,6 +4813,9 @@ struct Lowerer<'a, B: GeometryBackend> {
     /// P2: this lowering's structural memo plan ([`memo`]) — `None` when the backend
     /// does not memoize (or its memo is switched off), and then every shape is built.
     memo: Option<memo::MemoPlan>,
+    /// P4: the content digest of every shape the backend's persistent geometry cache may
+    /// serve ([`memo::content_digests`]) — `None` when the backend has no cache switched on.
+    digests: Option<Vec<Option<memo::GeomDigest>>>,
     /// The deliverable this lowering builds ([`lower_root`]'s `root`): its assembly is
     /// PLACED by its own connector graph ([`Self::assembly_graph`]) — an emitted
     /// deliverable that is not the design's last-built shape is still solved, never
@@ -4625,6 +4831,9 @@ impl<'a, B: GeometryBackend> Lowerer<'a, B> {
             .geom_memo()
             .filter(|m| m.enabled())
             .map(|m| m.plan(design));
+        let digests = backend
+            .geom_cache_enabled()
+            .then(|| memo::content_digests(design, &|c| cacheable_compound(design, c)));
         Lowerer {
             design,
             backend,
@@ -4633,6 +4842,7 @@ impl<'a, B: GeometryBackend> Lowerer<'a, B> {
             placements: Vec::new(),
             warnings: Vec::new(),
             memo,
+            digests,
             root: None,
         }
     }
@@ -4656,7 +4866,30 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             }
             return Ok(Some(h));
         }
+        // P4: the persistent geometry cache — a hit is read back instead of building the
+        // whole subtree (the inputs are built later only if something else needs them).
+        let digest = self
+            .digests
+            .as_ref()
+            .and_then(|d| d.get(id.0).copied().flatten());
+        if let Some(key) = digest {
+            if let Some(h) = self.backend.geom_cache_load(&key) {
+                // A union records its members' placements (the assembly analyses read
+                // them); one read back records the same ones from its compound's children.
+                // A compound that does not match is built instead.
+                if self.record_cached_union(id, h) {
+                    if let Some(slot) = self.cache.get_mut(id.0) {
+                        *slot = Some(h);
+                    }
+                    if let Some(sid) = sid {
+                        self.memo_keep(sid, h);
+                    }
+                    return Ok(Some(h));
+                }
+            }
+        }
         let side_effects = (self.warnings.len(), self.placements.len());
+        let started = digest.map(|_| std::time::Instant::now());
         let built = self.build_shape(id)?;
         if let (Some(sid), Some(h)) = (sid, built) {
             // Belt and braces: an eligible kind's only product is its handle. A build that
@@ -4666,7 +4899,69 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 self.memo_keep(sid, h);
             }
         }
+        if let (Some(key), Some(h), Some(t0)) = (digest, built, started) {
+            // Only a build worth reading back is stored, and only one that raised no
+            // warning (a hit could not replay it). The placements a cacheable subtree
+            // records belong to its `fuse` / `union` members, which nothing reads
+            // ([`cacheable_compound`]).
+            if self.warnings.len() == side_effects.0
+                && t0.elapsed() >= self.backend.geom_cache_min_build()
+            {
+                self.backend.geom_cache_store(&key, h);
+            }
+        }
         Ok(built)
+    }
+
+    /// P4: for a `union` served by the geometry cache as `h`, record the placements its
+    /// lowering would have recorded — each member's handle (here: the compound's child), in
+    /// the same order (a nested union's members before the member itself) — and cache the
+    /// member handles. `true` for any other kind (nothing to record), `false` (nothing
+    /// recorded) when the compound does not match the union's members.
+    fn record_cached_union(&mut self, id: ShapeId, h: Handle) -> bool {
+        let mut recorded: Placements = Vec::new();
+        if !self.cached_union_placements(id, h, &mut recorded, 0) {
+            return false;
+        }
+        for &(member, child) in &recorded {
+            if let Some(slot @ None) = self.cache.get_mut(member.0) {
+                *slot = Some(child);
+            }
+        }
+        self.placements.extend(recorded);
+        true
+    }
+
+    fn cached_union_placements(
+        &mut self,
+        id: ShapeId,
+        h: Handle,
+        out: &mut Placements,
+        depth: usize,
+    ) -> bool {
+        let Some(shape) = self.design.shapes.get(id.0) else {
+            return false;
+        };
+        if !matches!(shape.kind, ShapeKind::Union) {
+            return true;
+        }
+        if depth > 256 {
+            return false;
+        }
+        let inputs = shape.inputs.clone();
+        let Ok(children) = self.backend.compound_children(h) else {
+            return false;
+        };
+        if children.len() != inputs.len() {
+            return false;
+        }
+        for (input, child) in inputs.into_iter().zip(children) {
+            if !self.cached_union_placements(input, child, out, depth + 1) {
+                return false;
+            }
+            out.push((input, child));
+        }
+        true
     }
 
     /// P2: a fresh private copy of the kept shape of structure `sid`, or `None` (build it)
@@ -5159,6 +5454,38 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         let (path, format, desc_path) = self.asset_read_path(asset, span)?;
         // Read the B-rep via the format-appropriate backend reader. A present file
         // that the reader rejects (malformed STEP / empty STL / no solid) is E0446.
+        // A `#product` selector reads only that STEP product (E0498 when none has the
+        // name).
+        if let Some(product) = self.design.asset_products.get(&asset) {
+            let (handle, hash) = self
+                .backend
+                .import_step_product(&path, product)
+                .map_err(|e| {
+                    let span = e.span.unwrap_or(span);
+                    let missing = e.message.contains("no product named");
+                    Diagnostic::error(
+                        if missing {
+                            format!(
+                                "imported geometry `{desc_path}` has no product named `{product}` \
+                                 (kernel: {})",
+                                e.message
+                            )
+                        } else {
+                            format!(
+                                "could not read imported geometry `{desc_path}#{product}`: the \
+                                 file is malformed or the product holds no solid (kernel: {})",
+                                e.message
+                            )
+                        },
+                        span,
+                    )
+                    .with_code(if missing { "E0498" } else { "E0446" })
+                })?;
+            if hash.is_empty() {
+                return Err(hash_guard_diag(&desc_path, span));
+            }
+            return Ok(handle);
+        }
         let result = match format {
             crate::ir::AssetFormat::Step => self.backend.import_step(&path),
             crate::ir::AssetFormat::Stl => self.backend.import_stl(&path),
@@ -7528,11 +7855,11 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             )
             .with_code("E0480"));
         }
-        // Fold with the boolean fuse: acc = fuse(acc, next). One welded body results.
-        let mut acc = placed[0];
-        for &next in &placed[1..] {
-            acc = self.backend.fuse(acc, next).map_err(|e| e.into_diagnostic(span))?;
-        }
+        // One welded body: a single n-ary boolean union (the stub folds binary fuses).
+        let acc = self
+            .backend
+            .fuse_many(&placed)
+            .map_err(|e| e.into_diagnostic(span))?;
         // A fuse that measures empty collapsed to nothing — a degenerate weld. On the
         // OCCT-free stub `volume` is unmeasurable (`Err`), so the guard is skipped.
         if let Ok(vol) = self.backend.volume(acc) {

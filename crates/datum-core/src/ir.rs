@@ -1869,6 +1869,13 @@ pub enum Metric {
     /// solids; `0` when they do not interpenetrate. Measured by
     /// [`crate::geom::GeometryBackend::common_volume`].
     Interference,
+    /// `interference(x)` — the total volume (mm³) that the distinct SOLIDS of `x`
+    /// share with one another, pair by pair (a touching contact is no overlap):
+    /// `interference(machine) <= 0.0` proves no two parts of an assembled layout
+    /// interpenetrate. Measured by
+    /// [`crate::geom::GeometryBackend::interference_within`]; a single-shape predicate
+    /// (`a` and `b` are both `x`). A failing report names the overlapping pairs.
+    InterferenceWithin,
     /// `safety_factor(part, case)` (W4b) — the governing FEM safety factor
     /// (dimensionless) of `part` under the load case, measured by
     /// [`crate::geom::GeometryBackend::structural`]. A SINGLE-PART predicate: the
@@ -1896,7 +1903,7 @@ impl Metric {
     pub fn name(self) -> &'static str {
         match self {
             Metric::Clearance => "clearance",
-            Metric::Interference => "interference",
+            Metric::Interference | Metric::InterferenceWithin => "interference",
             Metric::SafetyFactor(_) => "safety factor",
             Metric::MaxDeflection(_) => "max deflection",
             Metric::Volume => "volume",
@@ -1916,7 +1923,7 @@ impl Metric {
     pub fn unit(self) -> &'static str {
         match self {
             Metric::Clearance | Metric::MaxDeflection(_) => "mm",
-            Metric::Interference | Metric::Volume => "mm³",
+            Metric::Interference | Metric::InterferenceWithin | Metric::Volume => "mm³",
             Metric::SafetyFactor(_) => "",
             Metric::Mass => "t",
             Metric::Weight => "N",
@@ -1931,6 +1938,7 @@ impl Metric {
             Metric::SafetyFactor(c) | Metric::MaxDeflection(c) => Some(c),
             Metric::Clearance
             | Metric::Interference
+            | Metric::InterferenceWithin
             | Metric::Volume
             | Metric::Mass
             | Metric::Weight => None,
@@ -2243,9 +2251,54 @@ pub struct Design {
     /// through a copy scoped to that deliverable's shape. Not rendered by `Debug` while
     /// `None`.
     pub scope_root: Option<ShapeId>,
+    /// The SOURCE names of each `union(...)`'s members, keyed by the union's
+    /// [`ShapeId`], one entry per source ARGUMENT in order (see [`UnionArgName`]): the
+    /// names of the named, grouped STEP a union deliverable exports as
+    /// ([`crate::step_names`]) and of the solids an `interference(x)` obligation reports.
+    /// Presentation metadata only — never read by the lowering — and therefore not
+    /// rendered by `Debug` (the golden IR dumps are unchanged).
+    pub union_names: BTreeMap<ShapeId, Vec<UnionArgName>>,
+    /// The PRODUCT an `import_geometry` asset selects (`"field.stp#spielfeld_asm v8"`):
+    /// the lowering reads only the STEP product / sub-assembly of that name, at its place
+    /// in the file. Keyed by the asset; absent = the whole file.
+    pub asset_products: BTreeMap<AssetId, String>,
+}
+
+/// The source name of one `union(...)` argument: the binding it was written as (`kopf`
+/// for `union(kopf, …)`), the callee for a call of a user function (`head` for
+/// `union(lib::head(0), …)`, seen through `move` / `rotate` / `mirror`; a builtin names
+/// nothing), and for a spread `..xs` / `..[f(i) for …]` the
+/// list's name (`xs` / `f`) — its `count` elements are then `xs 1`, `xs 2`, … `None` when
+/// the argument names nothing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UnionArgName {
+    pub stem: Option<String>,
+    /// How many union members this argument produced (1, or a spread's length).
+    pub count: usize,
+    /// Whether the argument was a spread (its members are numbered).
+    pub spread: bool,
 }
 
 impl Design {
+    /// The source name of every member of union `id`, in input order (`None` = unnamed),
+    /// or `None` when `id` is not a union with recorded names.
+    pub fn union_member_names(&self, id: ShapeId) -> Option<Vec<Option<String>>> {
+        let args = self.union_names.get(&id)?;
+        let mut out = Vec::new();
+        for a in args {
+            if a.spread {
+                for i in 0..a.count {
+                    out.push(a.stem.as_ref().map(|s| format!("{s} {}", i + 1)));
+                }
+            } else {
+                for _ in 0..a.count {
+                    out.push(a.stem.clone());
+                }
+            }
+        }
+        Some(out)
+    }
+
     /// A copy of this design whose single-root analyses (the assembly graph, the
     /// inferred lowering, the insertion order) are about the deliverable `root` — an
     /// `emit`'s shape — instead of the last unconsumed shape. The IR is otherwise
@@ -2283,6 +2336,10 @@ impl std::fmt::Debug for Design {
             fem_cases,
             rides,
             scope_root,
+            // Presentation metadata (STEP product names), never read by the lowering:
+            // not rendered, so the golden IR dumps stay byte-identical.
+            union_names: _,
+            asset_products,
         } = self;
         let mut d = f.debug_struct("Design");
         d.field("shapes", shapes)
@@ -2305,6 +2362,10 @@ impl std::fmt::Debug for Design {
         // not use settings blocks or materials stays byte-identical (D9).
         if manufacturing.uses_settings_or_materials() {
             d.field("manufacturing", manufacturing);
+        }
+        // Omitted while empty: only a design that selects a STEP product renders it.
+        if !asset_products.is_empty() {
+            d.field("asset_products", asset_products);
         }
         // Omitted while empty, so every joint-free design's IR dump is unchanged.
         if !joints.is_empty() {

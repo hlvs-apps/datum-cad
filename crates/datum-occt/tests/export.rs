@@ -1719,9 +1719,11 @@ fn lofted_volume_is_between_its_two_section_extrusions() {
 
 #[test]
 fn helix_sweep_builds_a_coarse_spring_with_positive_volume() {
-    // A `helix_path` sweep is a spring/thread: the real OCCT MakePipeShell over a
-    // multi-turn helical spine must yield a valid, positive-volume solid that exports.
-    // (Coarse: a small section and a few turns keep the test fast.)
+    // A `helix_path` sweep is a spring/thread: the real OCCT sweep over a multi-turn
+    // helical spine must yield a valid solid whose volume is the profile's AXIAL section
+    // screwed along the axis — Pappus: area × 2π · centroid radius × turns. (The old
+    // Frenet sweep left the z = 0 profile lying in the plane the helix starts along and
+    // built a flat ribbon of ~6 % of that volume, which a bare `vol > 0` never caught.)
     let src = r#"
         fn main() { process fdm; emit s(); }
         fn s() -> Solid {
@@ -1735,9 +1737,20 @@ fn helix_sweep_builds_a_coarse_spring_with_positive_volume() {
     let mut backend = OcctBackend::new();
     let handle = lower(design, &mut backend).expect("helix sweep lowers");
     let vol = backend.volume(handle).expect("OCCT measures spring volume");
+    // circle_profile is a fixed regular polygon: measure its area on the kernel too.
+    let section = lower(
+        compile("fn main() { process fdm; emit extrude(circle_profile(3.0mm), 1.0mm, datum_z()); }")
+            .design
+            .as_ref()
+            .expect("section prism IR"),
+        &mut backend,
+    )
+    .expect("section prism lowers");
+    let area = backend.volume(section).expect("section area (1 mm prism)");
+    let pappus = area * std::f64::consts::TAU * 20.0 * 3.0;
     assert!(
-        vol.is_finite() && vol > 0.0,
-        "a helical spring has positive, finite volume, got {vol}"
+        ((vol - pappus) / pappus).abs() < 1e-4,
+        "a helical spring holds area × 2π·R × turns = {pappus}, got {vol}"
     );
 
     // It exports a valid STL with many triangles (a helix is geometrically rich).
@@ -1746,6 +1759,151 @@ fn helix_sweep_builds_a_coarse_spring_with_positive_volume() {
     let tris = backend.write_stl(handle, &stl, 0.2).expect("STL export");
     assert!(tris > 50, "a helical spring has many triangles, got {tris}");
     let _ = std::fs::remove_file(&stl);
+}
+
+#[test]
+fn a_helix_thread_ridge_fuses_onto_its_core_and_its_volume_is_exact() {
+    // An M6-like external thread: a V ridge (axial section, x radially outward) screwed
+    // nine turns along a helix of radius 2.1865 mm, its root 0.1 mm inside a Ø4.573 core.
+    // The fuse must find the overlap (a multi-turn helicoidal face against a cylinder is
+    // where OCCT's face/face intersection loses it: the fuse came back as the plain SUM of
+    // the two volumes), and the ridge alone must hold its exact Pappus volume.
+    let src = r#"
+        fn main() { process fdm; emit fuse(core(), ridge()); }
+        fn ridge() -> Solid {
+            let prof = polygon_profile([(0mm, -0.4167mm), (0.6135mm, -0.0625mm),
+                                        (0.6135mm, 0.0625mm), (0mm, 0.4167mm)]);
+            return move(sweep(prof, helix_path(2.1865mm, 1mm, 9)), 2.1865mm, 0mm, 8mm);
+        }
+        fn core() -> Solid { return move(cylinder(4.573mm, 5.5mm, datum_z()), 0mm, 0mm, 9mm); }
+    "#;
+    let result = compile(src);
+    assert!(result.accepted(), "compile failed: {:?}", result.diagnostics);
+    let design = result.design.as_ref().expect("thread produced IR");
+    let mut backend = OcctBackend::new();
+    let fused = lower(design, &mut backend).expect("the threaded bolt lowers");
+    let ridge_src = src.replace("emit fuse(core(), ridge());", "emit ridge();");
+    let ridge = lower(
+        compile(&ridge_src).design.as_ref().expect("ridge IR"),
+        &mut backend,
+    )
+    .expect("the ridge lowers");
+    let core_src = src.replace("emit fuse(core(), ridge());", "emit core();");
+    let core = lower(compile(&core_src).design.as_ref().expect("core IR"), &mut backend)
+        .expect("the core lowers");
+    let (vf, vr, vc) = (
+        backend.volume(fused).unwrap(),
+        backend.volume(ridge).unwrap(),
+        backend.volume(core).unwrap(),
+    );
+    // Trapezoid (0..h, half-widths a at x = 0, b at x = h): area h·(a + b), centroid
+    // x = h·(a + 2b) / (3·(a + b)).
+    let (h, a, b) = (0.6135_f64, 0.4167_f64, 0.0625_f64);
+    let area = h * (a + b);
+    let xc = h * (a + 2.0 * b) / (3.0 * (a + b));
+    let pappus = area * std::f64::consts::TAU * (2.1865 + xc) * 9.0;
+    assert!(
+        ((vr - pappus) / pappus).abs() < 1e-5,
+        "ridge volume {vr} vs Pappus {pappus}"
+    );
+    let overlap = vr + vc - vf;
+    assert!(
+        overlap > 5.0 && overlap < 9.0,
+        "the ridge root runs 0.1 mm inside the core for 5.5 turns (~6.9 mm³ of overlap): \
+         fuse {vf}, ridge {vr}, core {vc}"
+    );
+    let common = backend.common_volume(core, ridge).unwrap();
+    assert!(
+        (common - overlap).abs() < 1e-3,
+        "common {common} = ridge + core - fuse {overlap}"
+    );
+}
+
+#[test]
+fn a_helix_profile_taller_than_the_pitch_or_reaching_the_axis_is_e0443() {
+    for (what, prof, radius) in [
+        (
+            "taller than the pitch (turn k runs into turn k + 1)",
+            "polygon_profile([(0mm, -0.6mm), (0.5mm, 0mm), (0mm, 0.6mm)])",
+            "3mm",
+        ),
+        (
+            "reaching the axis (local x <= -radius)",
+            "polygon_profile([(-3.5mm, -0.3mm), (0.5mm, 0mm), (-3.5mm, 0.3mm)])",
+            "3mm",
+        ),
+    ] {
+        let src = format!(
+            "fn main() {{ process fdm; emit sweep({prof}, helix_path({radius}, 1mm, 4)); }}"
+        );
+        let result = compile(&src);
+        assert!(result.accepted(), "{what}: compile failed: {:?}", result.diagnostics);
+        let mut backend = OcctBackend::new();
+        let err = lower(result.design.as_ref().unwrap(), &mut backend)
+            .expect_err(what);
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0443")),
+            "{what}: {err:?}"
+        );
+    }
+}
+
+#[test]
+fn a_union_of_moved_copies_writes_its_geometry_once_and_reads_back_whole() {
+    // Ten moved copies of a drilled block (each `move` is a private deep copy) and one
+    // DIFFERENT block: the STEP stores the drilled block's B-rep once and places it ten times
+    // (instancing), so the file is a fraction of ten full copies — and reading it back gives
+    // all eleven solids, at their own places, with their own volumes.
+    let copies = r#"
+        fn main() { process fdm; emit union(..[move(part(), i * 30mm, 0mm, 0mm) for i in 0..10], other()); }
+        fn part() -> Solid {
+            return cut(box(20mm, 20mm, 10mm), move(cylinder(6mm, 12mm, datum_z()), 10mm, 10mm, -1mm));
+        }
+        fn other() -> Solid { return move(box(20mm, 20mm, 12mm), 0mm, 40mm, 0mm); }
+    "#;
+    let one = r#"
+        fn main() { process fdm; emit part(); }
+        fn part() -> Solid {
+            return cut(box(20mm, 20mm, 10mm), move(cylinder(6mm, 12mm, datum_z()), 10mm, 10mm, -1mm));
+        }
+    "#;
+    let mut backend = OcctBackend::new();
+    let dir = std::env::temp_dir();
+    let mut sizes = Vec::new();
+    let mut handles = Vec::new();
+    for (name, src) in [("copies", copies), ("one", one)] {
+        let result = compile(src);
+        assert!(result.accepted(), "{name}: {:?}", result.diagnostics);
+        let h = lower(result.design.as_ref().unwrap(), &mut backend).expect("lowers");
+        let step = dir.join(format!("datum_instancing_{}_{name}.step", std::process::id()));
+        backend.write_step(h, &step).expect("STEP export");
+        sizes.push(std::fs::metadata(&step).unwrap().len());
+        handles.push((h, step));
+    }
+    assert!(
+        sizes[0] < 3 * sizes[1],
+        "ten placed copies (+ one other block) cost far less than ten full copies: \
+         {} bytes vs one copy {} bytes",
+        sizes[0],
+        sizes[1]
+    );
+    let (built, step) = &handles[0];
+    let (read, _) = backend.import_step(step).expect("the instanced STEP reads back");
+    let built_vol = backend.volume(*built).unwrap();
+    let read_vol = backend.volume(read).unwrap();
+    assert!(
+        (built_vol - read_vol).abs() < 1e-6 * built_vol,
+        "same total volume: built {built_vol}, read {read_vol}"
+    );
+    // Every copy is back at its own place: the read-back shape coincides with the built one.
+    let common = backend.common_volume(*built, read).unwrap();
+    assert!(
+        (common - built_vol).abs() < 1e-4 * built_vol,
+        "the read-back solids sit where they were built: common {common} of {built_vol}"
+    );
+    for (_, step) in &handles {
+        let _ = std::fs::remove_file(step);
+    }
 }
 
 #[test]

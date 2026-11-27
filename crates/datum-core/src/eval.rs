@@ -636,6 +636,14 @@ impl<'a> Evaluator<'a> {
                 }
                 _ => continue,
             };
+            // `"file.stp#product"`: the asset is the file; the product (a STEP product or
+            // sub-assembly name) selects what of it is read.
+            let (path, product) = match path.split_once('#') {
+                Some((file, product)) if !product.is_empty() => (file, Some(product)),
+                Some((file, _)) => (file, None),
+                None => (path.as_str(), None),
+            };
+            let path = &path.to_string();
             let Some(format) = crate::ir::AssetFormat::from_path(path) else {
                 self.diagnostics.push(
                     Diagnostic::error(
@@ -651,6 +659,22 @@ impl<'a> Evaluator<'a> {
             };
             // Record the asset descriptor (path + format + span); the content hash is
             // filled at LOWER time (the evaluator never reads the file).
+            if let Some(product) = product {
+                if is_assembly || format != crate::ir::AssetFormat::Step {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            format!(
+                                "{keyword} asset `{path}#{product}`: a `#product` selector \
+                                 picks a product of a STEP file and is only supported by \
+                                 `import_geometry` of a `.step` / `.stp` asset"
+                            ),
+                            span,
+                        )
+                        .with_code("E0447"),
+                    );
+                    continue;
+                }
+            }
             let asset = self.design.add_imported_asset(crate::ir::ImportedAsset {
                 path: path.clone(),
                 format,
@@ -664,6 +688,11 @@ impl<'a> Evaluator<'a> {
             // The immutable OPAQUE LEAF (no solid inputs — like a `box`). An assembly
             // import's member arity is UNKNOWN here (no I/O in eval); it is separated at
             // lower time.
+            if let Some(product) = product {
+                self.design
+                    .asset_products
+                    .insert(asset, product.to_string());
+            }
             let kind = if is_assembly {
                 crate::ir::ShapeKind::ImportedAssembly { asset }
             } else {
@@ -2785,6 +2814,12 @@ impl<'a> Evaluator<'a> {
                 };
             }
             if let Some(v) = self.eval_builtin(&name, &argv, &argprov, span)? {
+                if name == "union" {
+                    if let Value::Shape(id) = &v {
+                        let names = union_arg_names(args, &argv);
+                        self.design.union_names.insert(*id, names);
+                    }
+                }
                 return Ok(v);
             }
         }
@@ -3547,6 +3582,47 @@ impl<'a> Evaluator<'a> {
                 let width = self.arg_number(name, argv, 3, span)?;
                 let helix = Quantity::new(0.0, crate::units::Dimension::Angle);
                 let id = geom_stub::gear(&mut self.design, module, teeth, pa, width, helix, span);
+                Ok(Some(Value::Shape(id)))
+            }
+            // Printed (FDM) metric threads: the screw and the solid that cuts its hole,
+            // with the clearances of tested printable pairs (see `crate::printed_thread`).
+            // Built from ordinary IR nodes; a design whose process is not `fdm`, a size
+            // outside the tested range or bad dimensions are E0499 here, at the call.
+            "printed_thread" | "printed_thread_hole" => {
+                let kind = if name == "printed_thread" {
+                    crate::printed_thread::Kind::Screw
+                } else {
+                    crate::printed_thread::Kind::Hole
+                };
+                if self.default_process.as_deref() != Some("fdm") {
+                    let process = self.default_process.as_deref().unwrap_or("not set");
+                    self.fatal(
+                        format!(
+                            "`{name}` builds a 3D-printed (FDM) thread, but this design's process \
+                             is `{process}`; it is only available after `process fdm;` (for \
+                             other processes model the thread or use a bought part)"
+                        ),
+                        span,
+                        "E0499",
+                    );
+                    return Err(Abort);
+                }
+                let d = self.arg_number(name, argv, 0, span)?;
+                let p = self.arg_number(name, argv, 1, span)?;
+                let len = self.arg_number(name, argv, 2, span)?;
+                if let Err(msg) = crate::printed_thread::validate(kind, d.value, p.value, len.value)
+                {
+                    self.fatal(msg, span, "E0499");
+                    return Err(Abort);
+                }
+                let id = crate::printed_thread::build(
+                    &mut self.design,
+                    kind,
+                    d.value,
+                    p.value,
+                    len.value,
+                    span,
+                );
                 Ok(Some(Value::Shape(id)))
             }
             "helical_gear" => {
@@ -4471,6 +4547,11 @@ impl<'a> Evaluator<'a> {
         };
         let metric = match name.as_str() {
             "clearance" => Metric::Clearance,
+            // `interference(x)`: the solids of `x` against one another.
+            "interference" if args.len() == 1 => {
+                let x = self.const_shape(&args[0].value, scope)?;
+                return Some((Metric::InterferenceWithin, x, x));
+            }
             "interference" => Metric::Interference,
             // W4b: a SINGLE-PART FEM metric `safety_factor(part, case)` /
             // `max_deflection(part, case)` — `a` and `b` are both the part.
@@ -8325,6 +8406,8 @@ fn is_builtin(name: &str) -> bool {
             | "edge_between"
             | "spur_gear"
             | "helical_gear"
+            | "printed_thread"
+            | "printed_thread_hole"
             | "union"
             | "fuse"
             | "linear_pattern"
@@ -8439,6 +8522,70 @@ pub(crate) fn unmangle_name(name: &str) -> &str {
 /// predicate's message keeps the source's grouping (`(a + b) * 2`, not `a + b * 2`).
 fn describe_expr(expr: &Expr) -> String {
     crate::pretty::format_expr(expr)
+}
+
+/// The source name of each argument of a `union(...)` call (see
+/// [`crate::ir::UnionArgName`]), aligned with the evaluated `argv`: a spread's elements
+/// all carry the spread's span, a plain argument its own value's span.
+fn union_arg_names(args: &[Arg], argv: &[(Value, Span)]) -> Vec<crate::ir::UnionArgName> {
+    let mut out = Vec::with_capacity(args.len());
+    let mut at = 0usize;
+    for a in args {
+        if let Expr::Spread { list, span } = &a.value {
+            let n = argv[at.min(argv.len())..]
+                .iter()
+                .take_while(|(_, s)| s == span)
+                .count();
+            at += n;
+            out.push(crate::ir::UnionArgName {
+                stem: name_stem(list),
+                count: n,
+                spread: true,
+            });
+        } else {
+            at += 1;
+            out.push(crate::ir::UnionArgName {
+                stem: name_stem(&a.value),
+                count: 1,
+                spread: false,
+            });
+        }
+    }
+    out
+}
+
+/// The name an expression was written as, for a union member: a binding, a called USER
+/// function (through `move` / `rotate` / `mirror`, which only place a part; a builtin
+/// names nothing), a comprehension's element, an indexed list.
+fn name_stem(e: &Expr) -> Option<String> {
+    let mut e = e;
+    // Bounded: a source expression's nesting is bounded by the parser, and each step
+    // descends into a strictly smaller sub-expression.
+    loop {
+        match e {
+            Expr::Ident { name, .. } => return Some(unmangle_name(name).to_string()),
+            Expr::Path { name, .. } => return Some(name.node.clone()),
+            Expr::ListComp { elem, .. } => e = elem,
+            Expr::Index { base, .. } => e = base,
+            Expr::Call { callee, args, .. } => {
+                let callee_name = match callee.as_ref() {
+                    Expr::Ident { name, .. } => unmangle_name(name),
+                    Expr::Path { name, .. } => name.node.as_str(),
+                    _ => return None,
+                };
+                if matches!(callee_name, "move" | "rotate" | "mirror") {
+                    e = &args.first()?.value;
+                    continue;
+                }
+                // A builtin (`box`, `cylinder`, `fuse`, …) names no part.
+                if is_builtin(callee_name) {
+                    return None;
+                }
+                return Some(callee_name.to_string());
+            }
+            _ => return None,
+        }
+    }
 }
 
 #[cfg(test)]

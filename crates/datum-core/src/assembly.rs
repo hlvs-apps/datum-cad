@@ -2380,6 +2380,20 @@ fn member_name(design: &Design, graph: &AssemblyGraph, i: usize) -> String {
     }
 }
 
+/// The source name a `union(...)` gave `shape` as one of its members (the latest such
+/// union — a deliverable's root is built after its members), if any.
+fn union_member_name(design: &Design, shape: ShapeId) -> Option<String> {
+    design.union_names.keys().rev().find_map(|&u| {
+        let pos = design
+            .shapes
+            .get(u.0)?
+            .inputs
+            .iter()
+            .position(|&i| i == shape)?;
+        design.union_member_names(u)?.get(pos).cloned().flatten()
+    })
+}
+
 /// The source binding name recorded for a member shape, if any.
 fn source_member_name(design: &Design, shape: ShapeId) -> Option<&str> {
     design
@@ -2391,13 +2405,15 @@ fn source_member_name(design: &Design, shape: ShapeId) -> Option<&str> {
 }
 
 /// The UNIQUE display name of every member, in member order: the source binding name
-/// (`coil`, `br/a`) or `part-<i>`, de-duplicated deterministically by appending
+/// (`coil`, `br/a`), else the name a `union(...)` member was written as, else `part-<i>`,
+/// de-duplicated deterministically by appending
 /// `-2`, `-3`, … in member order. Used as the product name of the assembled STEP.
 pub fn member_display_names(design: &Design, graph: &AssemblyGraph) -> Vec<String> {
     let mut out: Vec<String> = Vec::with_capacity(graph.parts.len());
     for p in &graph.parts {
         let base = source_member_name(design, p.shape)
             .map(str::to_string)
+            .or_else(|| union_member_name(design, p.shape))
             .unwrap_or_else(|| format!("part-{}", p.index));
         let mut name = base.clone();
         let mut k = 2;

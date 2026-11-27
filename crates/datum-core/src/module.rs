@@ -1239,13 +1239,25 @@ impl Rewriter<'_> {
         let path_span = self.sp(d.path.span);
         let item_span = self.sp(d.span);
 
+        // `"file.stp#product"`: the sandbox rule applies to the file; the product selector
+        // rides along on the resolved path (split again by the evaluator).
+        let (file, product) = match d.path.node.split_once('#') {
+            Some((file, product)) => (file.to_string(), Some(product.to_string())),
+            None => (d.path.node.clone(), None),
+        };
         // Validate + resolve against the E0389 sandbox (reusing `import`'s rule).
-        match resolve_asset_within_root(self.dir, self.root, &d.path.node) {
+        match resolve_asset_within_root(self.dir, self.root, &file) {
             Ok(abs) => Some(crate::ast::ImportGeometryDecl {
                 name: Spanned::new(mangle(self.prefix, &d.name.node), name_span),
                 // Record the validated ABSOLUTE path; the raw written path was only
                 // ever needed for resolution + the sandbox check, both done now.
-                path: Spanned::new(abs, path_span),
+                path: Spanned::new(
+                    match product {
+                        Some(p) => format!("{abs}#{p}"),
+                        None => abs,
+                    },
+                    path_span,
+                ),
                 // Capture the project root so the lowerer can RE-VALIDATE the asset
                 // path against this boundary at build time (E0458, the TOCTOU guard):
                 // a missing in-tree intermediate dir swapped for an out-of-tree

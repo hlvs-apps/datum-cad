@@ -27,6 +27,9 @@ fn workspace_root() -> PathBuf {
 fn backend(memo: bool) -> OcctBackend {
     let mut b = OcctBackend::new();
     b.set_geom_memo(memo);
+    // The persistent geometry cache would serve whole subtrees from disk and shift the
+    // memo's counters; it has its own equivalence gate (tests/geom_cache.rs).
+    b.set_geom_cache_dir(None);
     b
 }
 

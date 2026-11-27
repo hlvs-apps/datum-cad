@@ -379,7 +379,7 @@ fn write_part_files(
         message: format!("[E0510] Error: {what}"),
         code: std::process::ExitCode::FAILURE,
     };
-    let result = stage_and_commit(backend, lowered, dir, deflection).map_err(e0510);
+    let result = stage_and_commit(backend, design, lowered, dir, deflection).map_err(e0510);
     if result.is_err() && created {
         // Only succeeds when the directory is empty again — never removes user files.
         let _ = std::fs::remove_dir(dir);
@@ -393,6 +393,7 @@ fn write_part_files(
 #[cfg(feature = "occt")]
 fn stage_and_commit(
     backend: &mut impl datum_core::geom::GeometryBackend,
+    design: &Design,
     lowered: &[(&PlannedPart, datum_core::geom::Handle)],
     dir: &Path,
     deflection: f64,
@@ -417,7 +418,12 @@ fn stage_and_commit(
     for (part, handle) in lowered {
         let (step, _) = part_paths(&new_dir, &part.stem);
         let t0 = std::time::Instant::now();
-        let written = backend.write_step(*handle, &step);
+        // A union deliverable (an assembled layout) is written as a named, grouped STEP:
+        // one sub-assembly per nested union, one named component per member.
+        let written = match datum_core::step_names::named_tree(design, part.shape, &part.stem) {
+            Some(tree) => backend.write_step_named(*handle, &tree, &step),
+            None => backend.write_step(*handle, &step),
+        };
         export_profile(&format!("STEP `{}`", part.name), t0);
         written.map_err(|e| {
             format!(

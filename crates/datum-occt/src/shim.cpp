@@ -40,6 +40,47 @@
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Common.hxx>
+#include <BinTools.hxx>
+#include <StepRepr_RepresentationItem.hxx>
+#include <StepRepr_RepresentationContext.hxx>
+#include <StepVisual_StyledItem.hxx>
+#include <StepVisual_MechanicalDesignGeometricPresentationRepresentation.hxx>
+#include <StepVisual_PresentationStyleAssignment.hxx>
+#include <StepVisual_Colour.hxx>
+#include <Transfer_FinderProcess.hxx>
+#include <XSControl_TransferWriter.hxx>
+#include <STEPConstruct.hxx>
+#include <StepData_StepModel.hxx>
+#include <STEPConstruct_Styles.hxx>
+#include <STEPCAFControl_Reader.hxx>
+#include <TCollection_AsciiString.hxx>
+#include <TDF_LabelSequence.hxx>
+#include <cctype>
+#include <functional>
+#include <BRep_CurveOnClosedSurface.hxx>
+#include <BRep_CurveOnSurface.hxx>
+#include <Geom2d_OffsetCurve.hxx>
+#include <Geom2d_Conic.hxx>
+#include <Geom_Conic.hxx>
+#include <Geom_Line.hxx>
+#include <Geom_RectangularTrimmedSurface.hxx>
+#include <Geom_OffsetSurface.hxx>
+#include <Geom_SurfaceOfLinearExtrusion.hxx>
+#include <Geom_SurfaceOfRevolution.hxx>
+#include <Geom_ElementarySurface.hxx>
+#include <BRep_ListIteratorOfListOfPointRepresentation.hxx>
+#include <BRep_ListIteratorOfListOfCurveRepresentation.hxx>
+#include <BRep_PointRepresentation.hxx>
+#include <BRep_CurveRepresentation.hxx>
+#include <BRep_TVertex.hxx>
+#include <BRep_TEdge.hxx>
+#include <BRep_TFace.hxx>
+#include <type_traits>
+#include <gp_Mat.hxx>
+#include <TopLoc_Datum3D.hxx>
+#include <BinTools_LocationSet.hxx>
+#include <BinTools_ShapeSet.hxx>
+#include <sstream>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBndLib.hxx>
@@ -79,12 +120,21 @@
 #include <BRepOffsetAPI_MakePipeShell.hxx>
 #include <BRepOffsetAPI_MakeThickSolid.hxx>
 #include <BRepOffsetAPI_ThruSections.hxx>
+#include <ShapeFix_ShapeTolerance.hxx>
+#include <IntCurvesFace_ShapeIntersector.hxx>
+#include <gp_Lin.hxx>
+#include <BRepAlgoAPI_Section.hxx>
+#include <GProp_PrincipalProps.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepGProp.hxx>
 #include <BRepIntCurveSurface_Inter.hxx>
 #include <GeomAdaptor_Curve.hxx>
 #include <Geom_Curve.hxx>
 #include <BRepLib.hxx>
+#include <Geom_CylindricalSurface.hxx>
+#include <Geom2d_Line.hxx>
+#include <Geom2d_TrimmedCurve.hxx>
+#include <gp_Lin2d.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCone.hxx>
@@ -108,6 +158,8 @@
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRepTools.hxx>
 #include <BRepTopAdaptor_FClass2d.hxx>
+#include <BRepGProp_Face.hxx>
+#include <TopTools_ListIteratorOfListOfShape.hxx>
 #include <gp_XY.hxx>
 #include <Geom_BSplineCurve.hxx>
 #include <Geom_TrimmedCurve.hxx>
@@ -378,6 +430,482 @@ std::size_t OcctCtx::memo_instance(std::size_t slot) {
     throw;
   } catch (...) {
     throw std::runtime_error("OCCT memo_instance: unknown C++ exception");
+  }
+}
+
+// The persistent geometry cache (src/geom_cache.rs): a shape as bytes and back, EXACTLY.
+//
+// The topology and geometry are OCCT's classic binary BRep (BinTools_ShapeSet: doubles as
+// written, the TShape sharing, the flags, no mesh). Its one lossy part is the LOCATIONS: the
+// reader rebuilds every elementary gp_Trsf with SetValues, which re-orthogonalizes the
+// matrix and turns a translation into a "compound" transform — a moved member read back
+// transforms its points through a matrix whose zeros may come out as -0. So a table of the
+// exact transforms (scale, form, matrix, translation, by bit pattern) precedes the BRep, and
+// the reader swaps exact datums in before any shape is read (ExactShapeSet::ReadGeometry,
+// the hook between the location and geometry sections). A composed location is rebuilt
+// from its exact datums the way TopLoc composes it and must reproduce the recorded
+// cumulative transform bit for bit.
+//
+// `brep_bytes` only returns bytes that read back to a shape writing the SAME bytes again
+// (else it throws and nothing is stored), so a shape served by the cache is the shape that
+// was built: the same downstream booleans, the same STEP / STL bytes.
+namespace {
+
+struct TrsfFields {  // the layout of gp_Trsf's (private) members
+  Standard_Real scale;
+  gp_TrsfForm shape;
+  gp_Mat matrix;
+  gp_XYZ loc;
+};
+static_assert(sizeof(TrsfFields) == sizeof(gp_Trsf), "gp_Trsf has the expected layout");
+static_assert(std::is_trivially_copyable<gp_Trsf>::value, "gp_Trsf is trivially copyable");
+
+const char GEOM_BYTES_MAGIC[] = "DATUM-BREP 1\n";
+
+void put_u64(std::string& out, std::uint64_t v) {
+  for (int i = 0; i < 8; ++i) {
+    out.push_back(static_cast<char>((v >> (8 * i)) & 0xffu));
+  }
+}
+
+void put_f64(std::string& out, double d) {
+  std::uint64_t v;
+  std::memcpy(&v, &d, sizeof v);
+  put_u64(out, v);
+}
+
+bool get_u64(const char*& p, const char* end, std::uint64_t& v) {
+  if (end - p < 8) {
+    return false;
+  }
+  v = 0;
+  for (int i = 0; i < 8; ++i) {
+    v |= static_cast<std::uint64_t>(static_cast<unsigned char>(p[i])) << (8 * i);
+  }
+  p += 8;
+  return true;
+}
+
+bool get_f64(const char*& p, const char* end, double& d) {
+  std::uint64_t v;
+  if (!get_u64(p, end, v)) {
+    return false;
+  }
+  std::memcpy(&d, &v, sizeof d);
+  return true;
+}
+
+void put_trsf(std::string& out, const gp_Trsf& t) {
+  TrsfFields f;
+  std::memcpy(static_cast<void*>(&f), static_cast<const void*>(&t), sizeof f);
+  put_f64(out, f.scale);
+  put_u64(out, static_cast<std::uint64_t>(static_cast<int>(f.shape)));
+  for (int i = 1; i <= 3; ++i) {
+    for (int j = 1; j <= 3; ++j) {
+      put_f64(out, f.matrix.Value(i, j));
+    }
+  }
+  put_f64(out, f.loc.X());
+  put_f64(out, f.loc.Y());
+  put_f64(out, f.loc.Z());
+}
+
+bool get_trsf(const char*& p, const char* end, gp_Trsf& t) {
+  TrsfFields f;
+  std::memcpy(static_cast<void*>(&f), static_cast<const void*>(&t), sizeof f);
+  std::uint64_t form = 0;
+  double m[9], x, y, z;
+  if (!get_f64(p, end, f.scale) || !get_u64(p, end, form) || form > 16) {
+    return false;
+  }
+  for (double& v : m) {
+    if (!get_f64(p, end, v)) {
+      return false;
+    }
+  }
+  if (!get_f64(p, end, x) || !get_f64(p, end, y) || !get_f64(p, end, z)) {
+    return false;
+  }
+  f.shape = static_cast<gp_TrsfForm>(static_cast<int>(form));
+  f.matrix = gp_Mat(m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8]);
+  f.loc = gp_XYZ(x, y, z);
+  std::memcpy(static_cast<void*>(&t), static_cast<const void*>(&f), sizeof f);
+  return true;
+}
+
+bool same_trsf(const gp_Trsf& a, const gp_Trsf& b) {
+  std::string x, y;
+  put_trsf(x, a);
+  put_trsf(y, b);
+  return x == y;
+}
+
+// A location of the set that is ONE datum to the power 1 (written as its transform).
+bool elementary(const TopLoc_Location& l) {
+  return !l.IsIdentity() && l.FirstPower() == 1 && l.NextLocation().IsIdentity();
+}
+
+// The classic binary shape set, with the exact transforms swapped in after the location
+// section is read (see above). `exact[i]` is location i+1's transform: its datum's for an
+// elementary one, its cumulative one (checked) for a composed one.
+class ExactShapeSet : public BinTools_ShapeSet {
+ public:
+  std::vector<std::pair<bool, gp_Trsf>> exact;
+  bool exact_ok = true;
+
+  void ReadGeometry(Standard_IStream& is, const Message_ProgressRange& range) override {
+    swap_in_exact_locations();
+    BinTools_ShapeSet::ReadGeometry(is, range);
+  }
+
+ private:
+  TopLoc_Location rebuild(const TopLoc_Location& l,
+                          const std::map<const TopLoc_Datum3D*, Handle(TopLoc_Datum3D)>& datums) {
+    if (l.IsIdentity()) {
+      return l;
+    }
+    auto it = datums.find(l.FirstDatum().get());
+    if (it == datums.end()) {
+      exact_ok = false;
+      return TopLoc_Location();
+    }
+    // <l> = NextLocation() * FirstDatum() ^ FirstPower()
+    return rebuild(l.NextLocation(), datums) * TopLoc_Location(it->second).Powered(l.FirstPower());
+  }
+
+  void swap_in_exact_locations() {
+    BinTools_LocationSet& set = ChangeLocations();
+    const Standard_Integer n = set.NbLocations();
+    if (n < 0 || static_cast<std::size_t>(n) != exact.size()) {
+      exact_ok = false;
+      return;
+    }
+    std::vector<TopLoc_Location> lossy;
+    lossy.reserve(exact.size());
+    for (Standard_Integer i = 1; i <= n; ++i) {
+      lossy.push_back(set.Location(i));
+    }
+    std::map<const TopLoc_Datum3D*, Handle(TopLoc_Datum3D)> datums;
+    for (std::size_t i = 0; i < lossy.size(); ++i) {
+      if (exact[i].first != elementary(lossy[i])) {
+        exact_ok = false;
+        return;
+      }
+      if (exact[i].first) {
+        datums[lossy[i].FirstDatum().get()] = new TopLoc_Datum3D(exact[i].second);
+      }
+    }
+    set.Clear();
+    for (std::size_t i = 0; i < lossy.size(); ++i) {
+      const TopLoc_Location l = rebuild(lossy[i], datums);
+      if (!exact_ok || set.Add(l) != static_cast<Standard_Integer>(i + 1) ||
+          (!exact[i].first && !same_trsf(l.Transformation(), exact[i].second))) {
+        exact_ok = false;
+        return;
+      }
+    }
+  }
+};
+
+// The exact FRAMES of the analytic geometry (the other lossy part of the BRep reader): a
+// plane / cylinder / cone / sphere / torus's gp_Ax3, a line's gp_Ax1, a circle / ellipse's
+// gp_Ax2, their 2D counterparts and the direction / axis of a swept surface are rebuilt by
+// the reader from normalized directions and cross products, so a zero can come back as -0.
+// Written: every such object reachable from the shape (faces' surfaces, edges' curves and
+// pcurves, vertices' point representations; basis curves / surfaces recursively), each
+// once, in a fixed traversal order, as its raw frame bits. Read: the same traversal over
+// the read shape (the same topology and sharing) sets each frame back exactly.
+template <class T>
+void put_raw(std::string& out, const T& v) {
+  static_assert(std::is_trivially_copyable<T>::value && sizeof(T) % 8 == 0, "raw frame");
+  const char* b = reinterpret_cast<const char*>(&v);
+  out.append(b, sizeof(T));
+}
+
+struct UvPair {
+  gp_Pnt2d a, b;
+};
+
+class GeomFrames {
+ public:
+  explicit GeomFrames(std::string* out) : out_(out) {}
+  GeomFrames(const char* p, const char* end) : p_(p), end_(end) {}
+
+  bool ok = true;
+  bool consumed() const { return p_ == end_; }
+
+  void shape(const TopoDS_Shape& s) {
+    TopTools_IndexedMapOfShape faces, edges, vertices;
+    TopExp::MapShapes(s, TopAbs_FACE, faces);
+    TopExp::MapShapes(s, TopAbs_EDGE, edges);
+    TopExp::MapShapes(s, TopAbs_VERTEX, vertices);
+    for (Standard_Integer i = 1; i <= faces.Extent(); ++i) {
+      Handle(BRep_TFace) tf = Handle(BRep_TFace)::DownCast(faces(i).TShape());
+      if (!tf.IsNull()) {
+        surface(tf->Surface());
+      }
+    }
+    for (Standard_Integer i = 1; i <= edges.Extent(); ++i) {
+      Handle(BRep_TEdge) te = Handle(BRep_TEdge)::DownCast(edges(i).TShape());
+      if (te.IsNull() || !first(te.get())) {
+        continue;
+      }
+      for (BRep_ListIteratorOfListOfCurveRepresentation it(te->Curves()); it.More(); it.Next()) {
+        const Handle(BRep_CurveRepresentation)& cr = it.Value();
+        if (cr->IsCurve3D()) {
+          curve(cr->Curve3D());
+        }
+        if (cr->IsCurveOnSurface()) {
+          curve2d(cr->PCurve());
+          if (cr->IsCurveOnClosedSurface()) {
+            curve2d(cr->PCurve2());
+          }
+          surface(cr->Surface());
+          // The reader recomputes a pcurve's end UV points from the pcurve itself; the
+          // stored ones (kept by the algorithm that made the edge) are set back exactly.
+          if (Handle(BRep_CurveOnSurface) cos = Handle(BRep_CurveOnSurface)::DownCast(cr)) {
+            UvPair uv;
+            cos->UVPoints(uv.a, uv.b);
+            if (frame('u', uv)) cos->SetUVPoints(uv.a, uv.b);
+          }
+          if (Handle(BRep_CurveOnClosedSurface) cc =
+                  Handle(BRep_CurveOnClosedSurface)::DownCast(cr)) {
+            UvPair uv;
+            cc->UVPoints2(uv.a, uv.b);
+            if (frame('v', uv)) cc->SetUVPoints2(uv.a, uv.b);
+          }
+        }
+        if (cr->IsRegularity()) {
+          surface(cr->Surface());
+          surface(cr->Surface2());
+        }
+      }
+    }
+    for (Standard_Integer i = 1; i <= vertices.Extent(); ++i) {
+      Handle(BRep_TVertex) tv = Handle(BRep_TVertex)::DownCast(vertices(i).TShape());
+      if (tv.IsNull()) {
+        continue;
+      }
+      for (BRep_ListIteratorOfListOfPointRepresentation it(tv->Points()); it.More(); it.Next()) {
+        const Handle(BRep_PointRepresentation)& pr = it.Value();
+        if (pr->IsPointOnCurve()) {
+          curve(pr->Curve());
+        }
+        if (pr->IsPointOnCurveOnSurface()) {
+          curve2d(pr->PCurve());
+          surface(pr->Surface());
+        }
+        if (pr->IsPointOnSurface()) {
+          surface(pr->Surface());
+        }
+      }
+    }
+  }
+
+ private:
+  std::string* out_ = nullptr;
+  const char* p_ = nullptr;
+  const char* end_ = nullptr;
+  std::set<const Standard_Transient*> seen_;
+
+  bool first(const Standard_Transient* t) { return t != nullptr && seen_.insert(t).second; }
+
+  // Write mode: record `v` (returns false: nothing to set). Read mode: read it back
+  // (returns true: the caller sets it), or flag the stream as foreign.
+  template <class T>
+  bool frame(char tag, T& v) {
+    static_assert(std::is_trivially_copyable<T>::value && sizeof(T) % 8 == 0, "raw frame");
+    if (out_ != nullptr) {
+      out_->push_back(tag);
+      put_raw(*out_, v);
+      return false;
+    }
+    if (!ok || end_ - p_ < static_cast<std::ptrdiff_t>(1 + sizeof(T)) || *p_ != tag) {
+      ok = false;
+      return false;
+    }
+    std::memcpy(static_cast<void*>(&v), p_ + 1, sizeof(T));
+    p_ += 1 + sizeof(T);
+    return true;
+  }
+
+  void surface(const Handle(Geom_Surface)& s) {
+    if (s.IsNull() || !first(s.get())) {
+      return;
+    }
+    if (Handle(Geom_ElementarySurface) e = Handle(Geom_ElementarySurface)::DownCast(s)) {
+      gp_Ax3 a = e->Position();
+      if (frame('S', a)) e->SetPosition(a);
+    } else if (Handle(Geom_SurfaceOfRevolution) r = Handle(Geom_SurfaceOfRevolution)::DownCast(s)) {
+      gp_Ax1 a = r->Axis();
+      if (frame('R', a)) r->SetAxis(a);
+      curve(r->BasisCurve());
+    } else if (Handle(Geom_SurfaceOfLinearExtrusion) x =
+                   Handle(Geom_SurfaceOfLinearExtrusion)::DownCast(s)) {
+      gp_Dir d = x->Direction();
+      if (frame('X', d)) x->SetDirection(d);
+      curve(x->BasisCurve());
+    } else if (Handle(Geom_OffsetSurface) o = Handle(Geom_OffsetSurface)::DownCast(s)) {
+      surface(o->BasisSurface());
+    } else if (Handle(Geom_RectangularTrimmedSurface) t =
+                   Handle(Geom_RectangularTrimmedSurface)::DownCast(s)) {
+      surface(t->BasisSurface());
+    }
+  }
+
+  void curve(const Handle(Geom_Curve)& c) {
+    if (c.IsNull() || !first(c.get())) {
+      return;
+    }
+    if (Handle(Geom_Line) l = Handle(Geom_Line)::DownCast(c)) {
+      gp_Ax1 a = l->Position();
+      if (frame('L', a)) l->SetPosition(a);
+    } else if (Handle(Geom_Conic) k = Handle(Geom_Conic)::DownCast(c)) {
+      gp_Ax2 a = k->Position();
+      if (frame('C', a)) k->SetPosition(a);
+    } else if (Handle(Geom_OffsetCurve) o = Handle(Geom_OffsetCurve)::DownCast(c)) {
+      gp_Dir d = o->Direction();
+      if (frame('O', d)) o->SetDirection(d);
+      curve(o->BasisCurve());
+    } else if (Handle(Geom_TrimmedCurve) t = Handle(Geom_TrimmedCurve)::DownCast(c)) {
+      curve(t->BasisCurve());
+    }
+  }
+
+  void curve2d(const Handle(Geom2d_Curve)& c) {
+    if (c.IsNull() || !first(c.get())) {
+      return;
+    }
+    if (Handle(Geom2d_Line) l = Handle(Geom2d_Line)::DownCast(c)) {
+      gp_Ax2d a = l->Position();
+      if (frame('l', a)) l->SetPosition(a);
+    } else if (Handle(Geom2d_Conic) k = Handle(Geom2d_Conic)::DownCast(c)) {
+      gp_Ax22d a = k->Position();
+      if (frame('c', a)) k->SetAxis(a);
+    } else if (Handle(Geom2d_OffsetCurve) o = Handle(Geom2d_OffsetCurve)::DownCast(c)) {
+      curve2d(o->BasisCurve());
+    } else if (Handle(Geom2d_TrimmedCurve) t = Handle(Geom2d_TrimmedCurve)::DownCast(c)) {
+      curve2d(t->BasisCurve());
+    }
+  }
+};
+
+std::string exact_brep_write(const TopoDS_Shape& shape) {
+  BinTools_ShapeSet set;
+  set.SetWithTriangles(Standard_False);
+  set.SetFormatNb(BinTools_FormatVersion_VERSION_3);
+  set.Add(shape);
+  std::string out(GEOM_BYTES_MAGIC);
+  const BinTools_LocationSet& locs = set.Locations();
+  put_u64(out, static_cast<std::uint64_t>(locs.NbLocations()));
+  for (Standard_Integer i = 1; i <= locs.NbLocations(); ++i) {
+    const TopLoc_Location& l = locs.Location(i);
+    const bool elem = elementary(l);
+    out.push_back(elem ? '\1' : '\2');
+    put_trsf(out, elem ? l.FirstDatum()->Transformation() : l.Transformation());
+  }
+  std::string frames;
+  GeomFrames(&frames).shape(shape);
+  put_u64(out, static_cast<std::uint64_t>(frames.size()));
+  out += frames;
+  std::ostringstream os(std::ios::out | std::ios::binary);
+  set.Write(os);
+  set.Write(shape, os);
+  if (!os) {
+    throw std::runtime_error("writing the shape failed");
+  }
+  out += os.str();
+  return out;
+}
+
+bool exact_brep_read(const std::string& bytes, TopoDS_Shape& shape) {
+  const std::size_t magic = sizeof(GEOM_BYTES_MAGIC) - 1;
+  if (bytes.compare(0, magic, GEOM_BYTES_MAGIC) != 0) {
+    return false;
+  }
+  const char* p = bytes.data() + magic;
+  const char* end = bytes.data() + bytes.size();
+  std::uint64_t n = 0;
+  if (!get_u64(p, end, n) || n > bytes.size()) {
+    return false;
+  }
+  ExactShapeSet set;
+  set.exact.reserve(static_cast<std::size_t>(n));
+  for (std::uint64_t i = 0; i < n; ++i) {
+    if (p == end) {
+      return false;
+    }
+    const char kind = *p++;
+    gp_Trsf t;
+    if ((kind != '\1' && kind != '\2') || !get_trsf(p, end, t)) {
+      return false;
+    }
+    set.exact.emplace_back(kind == '\1', t);
+  }
+  std::uint64_t frames_len = 0;
+  if (!get_u64(p, end, frames_len) || frames_len > static_cast<std::uint64_t>(end - p)) {
+    return false;
+  }
+  const char* frames = p;
+  p += frames_len;
+  const std::string rest(p, end);
+  std::istringstream is(rest, std::ios::in | std::ios::binary);
+  set.Read(is);
+  if (!set.exact_ok || !is) {
+    return false;
+  }
+  set.ReadSubs(shape, is, set.NbShapes());
+  if (shape.IsNull()) {
+    return false;
+  }
+  GeomFrames patch(frames, frames + frames_len);
+  patch.shape(shape);
+  return patch.ok && patch.consumed();
+}
+
+}  // namespace
+
+rust::Vec<std::uint8_t> OcctCtx::brep_bytes(std::size_t h) {
+  try {
+    const std::string bytes = exact_brep_write(at(h));
+    // Only an EXACT round trip is ever stored: the bytes must read back to a shape that
+    // writes the same bytes again.
+    TopoDS_Shape back;
+    if (!exact_brep_read(bytes, back)) {
+      throw std::runtime_error("the shape does not read back");
+    }
+    if (exact_brep_write(back) != bytes) {
+      throw std::runtime_error("the shape does not read back exactly");
+    }
+    rust::Vec<std::uint8_t> out;
+    out.reserve(bytes.size());
+    for (const char c : bytes) {
+      out.push_back(static_cast<std::uint8_t>(c));
+    }
+    return out;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT brep_bytes: ") + e.GetMessageString());
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("brep_bytes: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT brep_bytes: unknown C++ exception");
+  }
+}
+
+std::size_t OcctCtx::brep_load(rust::Slice<const std::uint8_t> bytes) {
+  try {
+    const std::string data(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    TopoDS_Shape s;
+    if (!exact_brep_read(data, s)) {
+      throw std::runtime_error("brep_load: the bytes are not a shape written by brep_bytes");
+    }
+    return push(s);
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT brep_load: ") + e.GetMessageString());
+  } catch (const std::exception&) {
+    throw;
+  } catch (...) {
+    throw std::runtime_error("OCCT brep_load: unknown C++ exception");
   }
 }
 
@@ -771,7 +1299,17 @@ std::size_t OcctCtx::cut(std::size_t a, std::size_t b) {
     // the result: an un-checked .Shape() on a failed BRepAlgoAPI_Cut hands back a
     // null or half-built shape that a later op silently consumes (a no-silent-failure
     // violation). Surface a failed/null difference as a clean Err instead.
-    BRepAlgoAPI_Cut op(at(a), at(b));
+    BRepAlgoAPI_Cut op;
+    {
+      TopTools_ListOfShape objects, tools;
+      objects.Append(at(a));
+      tools.Append(at(b));
+      op.SetArguments(objects);
+      op.SetTools(tools);
+    }
+    // Never touch the operands (no tolerance bumped in place): a shape's later uses — another
+    // boolean on a shared tool, a memo copy, the geometry cache — see it exactly as built.
+    op.SetNonDestructive(Standard_True);
     op.Build();
     if (!op.IsDone()) {
       throw std::runtime_error("cut: the boolean difference failed");
@@ -799,7 +1337,17 @@ std::size_t OcctCtx::fuse(std::size_t a, std::size_t b) {
     // null or half-built shape that a later export/volume/cut silently consumes and
     // then FAULTs far from the source span (a no-silent-failure violation). Surface
     // a failed/null fuse as a clean Err instead.
-    BRepAlgoAPI_Fuse op(at(a), at(b));
+    BRepAlgoAPI_Fuse op;
+    {
+      TopTools_ListOfShape objects, tools;
+      objects.Append(at(a));
+      tools.Append(at(b));
+      op.SetArguments(objects);
+      op.SetTools(tools);
+    }
+    // Never touch the operands (no tolerance bumped in place): a shape's later uses — another
+    // boolean on a shared tool, a memo copy, the geometry cache — see it exactly as built.
+    op.SetNonDestructive(Standard_True);
     op.Build();
     if (!op.IsDone()) {
       throw std::runtime_error("fuse: the boolean union failed");
@@ -820,11 +1368,63 @@ std::size_t OcctCtx::fuse(std::size_t a, std::size_t b) {
   }
 }
 
+// One n-ary boolean union of every part: a single General Fuse over all operands, so each
+// pair of overlapping faces is intersected once. Folding binary fuses instead re-intersects
+// the growing accumulator (every thread flank of every earlier operand) against each later
+// one — quadratic in the operand count. BOPAlgo_BOP's FUSE is symmetric in its arguments
+// (BuildSolid keeps the faces that bound exactly one split solid of the General Fuse), so
+// operands that overlap one another inside the tool group are fine. It is only as correct
+// as its operands' declared tolerances: a swept face that lies further from its edges than
+// it claims makes ANY boolean — binary or n-ary — drop material, which is why every sweep
+// declares its real approximation error (`declare_pipe_error`).
+std::size_t OcctCtx::fuse_many(rust::Slice<const std::size_t> parts) {
+  try {
+    if (parts.size() < 2) {
+      throw std::runtime_error("fuse_many: needs at least two parts");
+    }
+    TopTools_ListOfShape objects, tools;
+    objects.Append(at(parts[0]));
+    for (std::size_t i = 1; i < parts.size(); ++i) {
+      tools.Append(at(parts[i]));
+    }
+    BRepAlgoAPI_Fuse op;
+    op.SetArguments(objects);
+    op.SetTools(tools);
+    op.SetNonDestructive(Standard_True);
+    op.SetRunParallel(Standard_False);
+    op.Build();
+    if (!op.IsDone()) {
+      throw std::runtime_error("fuse: the boolean union failed");
+    }
+    TopoDS_Shape s = op.Shape();
+    if (s.IsNull()) {
+      throw std::runtime_error("fuse: produced a null shape");
+    }
+    return push(s);
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT fuse: ") + e.GetMessageString());
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("fuse: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT fuse: unknown C++ exception");
+  }
+}
+
 std::size_t OcctCtx::intersect(std::size_t a, std::size_t b) {
   try {
     // As in cut(): REQUIRE success before reading the result, so a failed Common can
     // never hand a half-built shape to a later op.
-    BRepAlgoAPI_Common op(at(a), at(b));
+    BRepAlgoAPI_Common op;
+    {
+      TopTools_ListOfShape objects, tools;
+      objects.Append(at(a));
+      tools.Append(at(b));
+      op.SetArguments(objects);
+      op.SetTools(tools);
+    }
+    // Never touch the operands (no tolerance bumped in place): a shape's later uses — another
+    // boolean on a shared tool, a memo copy, the geometry cache — see it exactly as built.
+    op.SetNonDestructive(Standard_True);
     op.Build();
     if (!op.IsDone()) {
       throw std::runtime_error("intersect: the boolean intersection failed");
@@ -2129,15 +2729,17 @@ std::size_t OcctCtx::offset_shape(std::size_t h, double dist) {
 // connect could land in that reset window and fail with "Can not connect to the server"
 // (the intermittent second-render failure of the parallel test run). A connection that
 // stays open never lets the server reset under us, and saves a connect per render.
-// If opening fails (no DISPLAY / no server), the handle stays null — that render
-// reports the error and the next one tries again. The handle is deliberately never
-// destroyed: closing the display from a static destructor during exit() would run the
-// GL library's close-display hook in whatever state exit has left it; the OS closes
-// the socket.
-static const Handle(Aspect_DisplayConnection)& render_display() {
+// It also keeps datum's PRIVATE Xvfb alive: the Rust side (`display.rs`) passes `name` —
+// `DISPLAY`, or the display of the Xvfb it started for this process with `-terminate` —
+// and that server exits when this, its only client, disconnects at process exit.
+// If opening fails (no server), the handle stays null — that render reports the error
+// and the next one tries again. The handle is deliberately never destroyed: closing the
+// display from a static destructor during exit() would run the GL library's close-display
+// hook in whatever state exit has left it; the OS closes the socket.
+static const Handle(Aspect_DisplayConnection)& render_display(const std::string& name) {
   static Handle(Aspect_DisplayConnection)* const disp = new Handle(Aspect_DisplayConnection)();
   if (disp->IsNull()) {
-    *disp = new Aspect_DisplayConnection();
+    *disp = new Aspect_DisplayConnection(TCollection_AsciiString(name.c_str()));
   }
   return *disp;
 }
@@ -2145,7 +2747,7 @@ static const Handle(Aspect_DisplayConnection)& render_display() {
 rust::Vec<std::uint8_t> OcctCtx::render_shaded(std::size_t h, double dx, double dy,
                                                double dz, double ux, double uy,
                                                double uz, std::size_t w,
-                                               std::size_t hgt) {
+                                               std::size_t hgt, rust::Str display) {
   // V3d / OpenGl is NOT thread-safe: it drives a single process GL context and touches
   // OCCT graphic-driver global state. `cargo test` runs in parallel and a second
   // concurrent render WILL fault the context. Serialize EVERY render under a
@@ -2175,9 +2777,8 @@ rust::Vec<std::uint8_t> OcctCtx::render_shaded(std::size_t h, double dx, double 
       throw std::runtime_error("render_shaded: base solid is null");
     }
 
-    // Offscreen viewer/view setup: the process's X display connection (DISPLAY — a real
-    // X server or Xvfb; with none, Aspect_DisplayConnection throws and the caller reports
-    // E0471; see `render_display()`), a
+    // Offscreen viewer/view setup: the process's X display connection (`display`: DISPLAY,
+    // else datum's private Xvfb — see `render_display()` and `display.rs`), a
     // GL graphic driver with buffer-swap disabled (we read pixels, never present), a
     // viewer with default lights on, and a V3d_View bound to a HIDDEN (virtual, never
     // mapped) window of (w, hgt). V3d_View::ToPixMap renders into an FBO, so the window
@@ -2188,7 +2789,7 @@ rust::Vec<std::uint8_t> OcctCtx::render_shaded(std::size_t h, double dx, double 
     // 0) fails with "BadWindow (X_GetWindowAttributes)" even under Xvfb. The driver is
     // initialized up front so it picks the GLX FB config and publishes the matching
     // visual on the display connection, which the Xw_Window is then created with.
-    const Handle(Aspect_DisplayConnection)& disp = render_display();
+    const Handle(Aspect_DisplayConnection)& disp = render_display(to_std(display));
     Handle(OpenGl_GraphicDriver) driver = new OpenGl_GraphicDriver(disp, Standard_True);
     driver->ChangeOptions().buffersNoSwap = Standard_True;
     Handle(V3d_Viewer) viewer = new V3d_Viewer(driver);
@@ -3887,18 +4488,54 @@ bool OcctCtx::section_plane_on_face(std::size_t h, std::size_t axis, double offs
   }
 }
 
+// BRepOffsetAPI_MakePipeShell approximates every swept surface (a B-spline within
+// `ErrorOnSurface()` of the exact sweep: ~1.5e-5 mm on an M6 thread ridge, ~2.9e-5 on M12)
+// but leaves the faces at the default 1e-7 — it widens only their edges. Geometry built to
+// coincide with the exact sweep (a countersink whose top circle lies on a ridge's inner
+// helical face) then sits up to that far off a face claiming 1e-7: the General Fuse finds
+// dozens of micro-crossings instead of one coincidence and drops whole operands (a ridge
+// fused with that cone measured 0 mm³ — binary or n-ary alike). So every swept solid
+// declares its real accuracy on its curved faces and their edges and vertices: the booleans
+// then treat the circle as lying ON the face, as built. Tolerances are only ever RAISED
+// (LimitTolerance with no upper bound), so vertex >= edge >= face stays true.
+static void declare_pipe_error(const TopoDS_Shape& s, double err) {
+  if (!(err > 0.0) || !std::isfinite(err)) {
+    return;
+  }
+  ShapeFix_ShapeTolerance fix;
+  for (TopExp_Explorer ex(s, TopAbs_FACE); ex.More(); ex.Next()) {
+    if (BRepAdaptor_Surface(TopoDS::Face(ex.Current()), Standard_False).GetType() !=
+        GeomAbs_Plane) {
+      fix.LimitTolerance(ex.Current(), err);
+    }
+  }
+}
+
+// The exact helical sweep of a `sweep(profile, helix_path(...))` (defined with the
+// point-path stretch helpers it shares).
+static TopoDS_Shape helix_sweep(const TopoDS_Face& face, double radius, double pitch,
+                                double turns);
+
 std::size_t OcctCtx::sweep(std::size_t h, std::size_t kind, double radius,
-                           double angle, rust::Slice<const double> path_pts) {
+                           double angle, double pitch, double turns,
+                           rust::Slice<const double> path_pts) {
   try {
-    // Build the spine as an EXACT curve the lowerer parameterized: a true arc edge
-    // (kind 0) or a B-spline interpolated through the §3 fixed-resolution samples
-    // (kind 1, a helix). A true arc spine sweeps a true torus segment; a polyline
-    // spine would mis-measure on its kinks.
-    TopoDS_Edge spine_edge;
+    // The profile is a planar FACE; MakePipeShell wants the section as a WIRE. Take
+    // the face's outer wire (the profile boundary).
+    const TopoDS_Shape& face = at(h);
+    if (face.IsNull() || face.ShapeType() != TopAbs_FACE) {
+      throw std::runtime_error("sweep: profile is not a face");
+    }
+    TopExp_Explorer wexp(face, TopAbs_WIRE);
+    if (!wexp.More()) {
+      throw std::runtime_error("sweep: profile face has no wire");
+    }
+    const TopoDS_Wire profile_wire = TopoDS::Wire(wexp.Current());
     if (kind == 0) {
       // ARC: a circular arc of `radius` swept through `angle` (rad) in the X-Z plane,
       // origin -> (r(1-cos a), 0, r sin a), centre (radius, 0, 0). Build it from three
-      // points (start, mid, end) — robust and exactly on the circle.
+      // points (start, mid, end) — robust and exactly on the circle. A true arc spine
+      // sweeps a true torus segment; a polyline spine would mis-measure on its kinks.
       if (!std::isfinite(radius) || radius <= 0.0 || !std::isfinite(angle) ||
           angle <= 0.0) {
         throw std::runtime_error("sweep: degenerate arc parameters");
@@ -3916,73 +4553,70 @@ std::size_t OcctCtx::sweep(std::size_t h, std::size_t kind, double radius,
       if (!mke.IsDone()) {
         throw std::runtime_error("sweep: could not build the arc edge");
       }
-      spine_edge = mke.Edge();
-    } else {
-      // HELIX (or any sampled spine): interpolate a smooth C2 B-spline through the
-      // sample points. The sampling is exact + deterministic (computed in datum-core);
-      // the B-spline gives a smooth frame so MakePipeShell measures correctly.
-      if (path_pts.size() < 6 || (path_pts.size() % 3) != 0) {
-        throw std::runtime_error("sweep: path needs at least two (x, y, z) points");
+      BRepBuilderAPI_MakeWire wire(mke.Edge());
+      if (!wire.IsDone()) {
+        throw std::runtime_error("sweep: could not build the path wire");
       }
-      const std::size_t npts = path_pts.size() / 3;
-      TColgp_Array1OfPnt pts(1, static_cast<Standard_Integer>(npts));
-      for (std::size_t i = 0; i < npts; ++i) {
-        const double x = path_pts[3 * i];
-        const double y = path_pts[3 * i + 1];
-        const double z = path_pts[3 * i + 2];
-        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) {
-          throw std::runtime_error("sweep: non-finite path point");
-        }
-        pts.SetValue(static_cast<Standard_Integer>(i + 1), gp_Pnt(x, y, z));
+      // The arc starts tangent to +Z, so the z = 0 profile is already its normal section.
+      // SetMode(IsFrenet) gives a smooth frame that tracks the curve (a circular spine
+      // sweeps a true torus segment). MakeSolid caps the ends into a solid. REQUIRE
+      // IsDone() at every stage — a self-intersecting sweep (a bend tighter than the
+      // section) fails here, never a half-built shape.
+      BRepOffsetAPI_MakePipeShell mk(wire.Wire());
+      mk.SetMode(/*IsFrenet=*/Standard_True);
+      mk.Add(profile_wire);
+      mk.Build();
+      if (!mk.IsDone()) {
+        throw std::runtime_error(
+            "sweep: the pipe operation failed (the path likely bends tighter than the "
+            "section)");
       }
-      GeomAPI_PointsToBSpline fit(pts);
-      Handle(Geom_BSplineCurve) curve = fit.Curve();
-      if (curve.IsNull()) {
-        throw std::runtime_error("sweep: could not fit the path spline");
+      const double err = mk.ErrorOnSurface();
+      if (!mk.MakeSolid()) {
+        throw std::runtime_error("sweep: could not cap the swept shell into a solid");
       }
-      BRepBuilderAPI_MakeEdge mke(curve);
-      if (!mke.IsDone()) {
-        throw std::runtime_error("sweep: could not build the path edge");
+      TopoDS_Shape solid = mk.Shape();
+      if (solid.IsNull()) {
+        throw std::runtime_error("sweep: produced a null solid");
       }
-      spine_edge = mke.Edge();
+      declare_pipe_error(solid, err);
+      return push(solid);
     }
-    BRepBuilderAPI_MakeWire wire(spine_edge);
-    if (!wire.IsDone()) {
-      throw std::runtime_error("sweep: could not build the path wire");
+    // HELIX: about the axis through (-radius, 0, 0) parallel to +Z, starting at the
+    // origin, rising `pitch` per turn for `turns` turns — see `helix_sweep`. (The previous
+    // spine — a B-spline through samples, swept in a Frenet frame with the z = 0 profile
+    // left lying in the plane the helix starts along — collapsed the section into a flat
+    // ribbon: a "spring" of 6 % of its volume.)
+    if (!std::isfinite(radius) || radius <= 0.0 || !std::isfinite(pitch) || pitch <= 0.0 ||
+        !std::isfinite(turns) || turns <= 0.0) {
+      throw std::runtime_error("degenerate helix parameters");
     }
-    // The profile is a planar FACE; MakePipeShell wants the section as a WIRE. Take
-    // the face's outer wire (the profile boundary).
-    const TopoDS_Shape& face = at(h);
-    if (face.IsNull() || face.ShapeType() != TopAbs_FACE) {
-      throw std::runtime_error("sweep: profile is not a face");
+    if (path_pts.size() < 6 || (path_pts.size() % 3) != 0) {
+      throw std::runtime_error("sweep: path needs at least two (x, y, z) points");
     }
-    TopExp_Explorer wexp(face, TopAbs_WIRE);
-    if (!wexp.More()) {
-      throw std::runtime_error("sweep: profile face has no wire");
+    // The section must stay off the axis (local x > -radius) and be shorter along the
+    // axis than one pitch (else turn k meets turn k + 1): both make a self-intersecting
+    // solid that a later boolean would choke on.
+    Bnd_Box pb;
+    BRepBndLib::AddOptimal(face, pb, /*useTriangulation=*/Standard_False,
+                           /*useShapeTolerance=*/Standard_False);
+    if (pb.IsVoid()) {
+      throw std::runtime_error("the profile has no extent");
     }
-    const TopoDS_Wire section = TopoDS::Wire(wexp.Current());
-    // Sweep the section along the spine. SetMode(IsFrenet) gives a smooth frame that
-    // tracks the curve (so a circular spine sweeps a true torus segment). MakeSolid
-    // caps the ends into a solid. REQUIRE IsDone() at every stage — a
-    // self-intersecting sweep (a bend tighter than the section) fails here, never a
-    // half-built shape.
-    BRepOffsetAPI_MakePipeShell mk(wire.Wire());
-    mk.SetMode(/*IsFrenet=*/Standard_True);
-    mk.Add(section);
-    mk.Build();
-    if (!mk.IsDone()) {
+    double px0, py0, pz0, px1, py1, pz1;
+    pb.Get(px0, py0, pz0, px1, py1, pz1);
+    if (!(radius + px0 > 1e-6)) {
       throw std::runtime_error(
-          "sweep: the pipe operation failed (the path likely bends tighter than the "
-          "section)");
+          "the profile reaches the helix axis (its local x must stay above "
+          "-radius: local +X points radially outward from the axis)");
     }
-    if (!mk.MakeSolid()) {
-      throw std::runtime_error("sweep: could not cap the swept shell into a solid");
+    if (!(py1 - py0 < pitch - 1e-6)) {
+      throw std::runtime_error(
+          "the profile is taller along the helix axis (its local y extent) than "
+          "the pitch, so each turn would run into the next — reduce the profile or raise "
+          "the pitch");
     }
-    TopoDS_Shape solid = mk.Shape();
-    if (solid.IsNull()) {
-      throw std::runtime_error("sweep: produced a null solid");
-    }
-    return push(solid);
+    return push(helix_sweep(TopoDS::Face(face), radius, pitch, turns));
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT sweep: ") + e.GetMessageString());
   } catch (const std::exception& e) {
@@ -4159,6 +4793,10 @@ static TopoDS_Shape seat_section(const TopoDS_Face& face, const gp_Pnt& p, const
 struct PipePiece {
   TopoDS_Shape shell;
   TopoDS_Shape solid;
+  // The builder's `ErrorOnSurface()`: how far the swept faces may lie from the exact sweep.
+  // Declared on `solid` (see `declare_pipe_error`); the open `shell` keeps the builder's
+  // tolerances for sewing, and `sew_stretches` declares the error on the sewn solid.
+  double err = 0.0;
 };
 
 // Sweep the z = 0 profile `face` along `curve` over [a.u, b.u] — an OPEN stretch (OCCT's
@@ -4218,12 +4856,14 @@ static PipePiece pipe_piece(const Handle(Geom_BSplineCurve)& curve, const SpineS
     throw std::runtime_error("the pipe operation failed");
   }
   PipePiece out;
+  out.err = mk.ErrorOnSurface();
   // A COPY of the open lateral shell: MakeSolid adds its caps to the builder's own shell.
   out.shell = BRepBuilderAPI_Copy(mk.Shape()).Shape();
   if (!mk.MakeSolid()) {
     throw std::runtime_error("could not close the swept shell into a solid");
   }
   out.solid = require_valid_positive_solid(mk.Shape());
+  declare_pipe_error(out.solid, out.err);
   return out;
 }
 
@@ -4259,7 +4899,109 @@ static TopoDS_Shape sew_stretches(const std::vector<PipePiece>& pieces,
   if (!mks.IsDone()) {
     throw std::runtime_error("could not make a solid of the sweep");
   }
-  return require_valid_positive_solid(mks.Solid());
+  TopoDS_Shape solid = require_valid_positive_solid(mks.Solid());
+  // Sewing may rebuild shared edges at its own tolerance: declare the stretches' surface
+  // error on the sewn solid as well.
+  double err = 0.0;
+  for (const PipePiece& pc : pieces) {
+    err = std::max(err, pc.err);
+  }
+  declare_pipe_error(solid, err);
+  return solid;
+}
+
+// Pieces per turn of a helical sweep. ONE lateral face may not wrap the axis: OCCT's
+// face/face intersection misses the crossing of a multi-turn helicoidal B-spline face with
+// a cylinder entirely (an M6 ridge fused onto its core came back as the plain sum of the
+// two volumes — the overlap never found), so every face spans half a turn.
+static const double HELIX_PIECES_PER_TURN = 2.0;
+
+// `sweep(profile, helix_path(radius, pitch, turns))`: the z = 0 profile `face` screwed along
+// a helix of `radius` about the axis through (-radius, 0, 0) parallel to +Z, from the
+// origin, rising `pitch` per turn. The profile is the helix's AXIAL (meridian) section,
+// the way a thread or a spring is drawn: local +X radially OUTWARD from the axis (world +X
+// at the start), local +Y along the axis (world +Z), the origin on the helix. Each piece's
+// spine is EXACT — a straight line in the (angle, height) parameter plane of the cylinder
+// (its 3D curve fitted to 1e-6 mm) — swept with the fixed +Z binormal, which holds every
+// section in the plane through the axis; the volume is exactly the profile area times
+// 2·pi·(centroid radius)·turns (Pappus). Consecutive pieces share one section wire, so
+// their lateral shells sew exactly; the two end sections cap the solid.
+static TopoDS_Shape helix_sweep(const TopoDS_Face& face, double radius, double pitch,
+                                double turns) {
+  TopExp_Explorer wexp(face, TopAbs_WIRE);
+  if (!wexp.More()) {
+    throw std::runtime_error("profile face has no wire");
+  }
+  const TopoDS_Wire profile_wire = TopoDS::Wire(wexp.Current());
+  const double tau = 2.0 * M_PI;
+  const gp_Pnt axis_point(-radius, 0.0, 0.0);
+  gp_Ax3 axis(axis_point, gp_Dir(0.0, 0.0, 1.0), gp_Dir(1.0, 0.0, 0.0));
+  Handle(Geom_CylindricalSurface) cyl = new Geom_CylindricalSurface(axis, radius);
+  // u = angle (rad), v = height: the helix is the line through (0, 0) along (2·pi, pitch),
+  // parameterized by its length in that plane.
+  Handle(Geom2d_Line) line = new Geom2d_Line(gp_Lin2d(gp_Pnt2d(0.0, 0.0), gp_Dir2d(tau, pitch)));
+  const double per_turn = std::sqrt(tau * tau + pitch * pitch);
+  const int n = std::max(1, static_cast<int>(std::ceil(turns * HELIX_PIECES_PER_TURN - 1e-9)));
+  // Seat the profile in the start's meridian plane — local (x, y, 0) -> world (x, 0, y) —
+  // then carry it to every piece boundary by the screw motion (turn theta about the axis,
+  // rise pitch·theta/2pi): the exact section there.
+  gp_Trsf seat;
+  seat.SetRotation(gp_Ax1(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(1.0, 0.0, 0.0)), M_PI / 2.0);
+  const TopoDS_Shape base = BRepBuilderAPI_Transform(profile_wire, seat, /*copy=*/true).Shape();
+  std::vector<TopoDS_Wire> sections;
+  sections.reserve(static_cast<std::size_t>(n) + 1);
+  for (int k = 0; k <= n; ++k) {
+    const double theta = turns * tau * static_cast<double>(k) / static_cast<double>(n);
+    gp_Trsf turn;
+    turn.SetRotation(gp_Ax1(axis_point, gp_Dir(0.0, 0.0, 1.0)), theta);
+    gp_Trsf rise;
+    rise.SetTranslation(gp_Vec(0.0, 0.0, pitch * theta / tau));
+    const gp_Trsf screw = rise.Multiplied(turn);
+    sections.push_back(
+        TopoDS::Wire(BRepBuilderAPI_Transform(base, screw, /*copy=*/true).Shape()));
+  }
+  std::vector<PipePiece> pieces;
+  pieces.reserve(static_cast<std::size_t>(n));
+  for (int k = 0; k < n; ++k) {
+    const double t0 = turns * per_turn * static_cast<double>(k) / static_cast<double>(n);
+    const double t1 = turns * per_turn * static_cast<double>(k + 1) / static_cast<double>(n);
+    BRepBuilderAPI_MakeEdge mke(line, cyl, t0, t1);
+    if (!mke.IsDone()) {
+      throw std::runtime_error("could not build the helix edge");
+    }
+    TopoDS_Edge edge = mke.Edge();
+    if (!BRepLib::BuildCurve3d(edge, 1.0e-6, GeomAbs_C1, 14, 30)) {
+      throw std::runtime_error("could not build the helix curve");
+    }
+    BRepBuilderAPI_MakeWire spine(edge);
+    if (!spine.IsDone()) {
+      throw std::runtime_error("could not build the helix wire");
+    }
+    BRepOffsetAPI_MakePipeShell mk(spine.Wire());
+    mk.SetMode(gp_Dir(0.0, 0.0, 1.0));
+    mk.Add(sections[static_cast<std::size_t>(k)], TopExp::FirstVertex(edge, /*CumOri=*/Standard_True),
+           /*WithContact=*/Standard_False, /*WithCorrection=*/Standard_False);
+    mk.Add(sections[static_cast<std::size_t>(k) + 1],
+           TopExp::LastVertex(edge, /*CumOri=*/Standard_True),
+           /*WithContact=*/Standard_False, /*WithCorrection=*/Standard_False);
+    mk.Build();
+    if (!mk.IsDone()) {
+      throw std::runtime_error("the helical pipe operation failed");
+    }
+    PipePiece piece;
+    piece.err = mk.ErrorOnSurface();
+    piece.shell = mk.Shape();
+    pieces.push_back(piece);
+  }
+  std::vector<TopoDS_Face> caps;
+  for (const TopoDS_Wire& w : {sections.front(), sections.back()}) {
+    BRepBuilderAPI_MakeFace cap(w, /*OnlyPlane=*/Standard_True);
+    if (!cap.IsDone()) {
+      throw std::runtime_error("could not cap the helical sweep");
+    }
+    caps.push_back(cap.Face());
+  }
+  return sew_stretches(pieces, caps);
 }
 
 // Whether two sub-stretch solids touch or overlap (`where` = a meeting point). Disjoint
@@ -4807,26 +5549,41 @@ std::size_t OcctCtx::compound(rust::Slice<const std::size_t> parts) {
   }
 }
 
+// One probe vertex per PIECE of `s`: the first vertex of every solid, and of every
+// maximal non-solid member of its compound tree (a shell, face, wire, edge or vertex that
+// no solid holds). A compound's own nesting is walked, never probed.
+static void collect_piece_probes(const TopoDS_Shape& s, std::vector<gp_Pnt>& probes) {
+  if (s.IsNull()) {
+    return;
+  }
+  const TopAbs_ShapeEnum t = s.ShapeType();
+  if (t == TopAbs_COMPOUND) {
+    for (TopoDS_Iterator it(s); it.More(); it.Next()) {
+      collect_piece_probes(it.Value(), probes);
+    }
+    return;
+  }
+  if (t == TopAbs_COMPSOLID) {
+    for (TopExp_Explorer si(s, TopAbs_SOLID); si.More(); si.Next()) {
+      collect_piece_probes(si.Current(), probes);
+    }
+    return;
+  }
+  TopExp_Explorer vx(s, TopAbs_VERTEX);
+  if (vx.More()) {
+    probes.push_back(BRep_Tool::Pnt(TopoDS::Vertex(vx.Current())));
+  }
+}
+
 // Whether a SOLID of `outer` holds a piece of `inner` whose boundary is apart from it —
 // i.e. that piece lies wholly INSIDE the solid. Called only once the two boundaries are
-// known to be apart (a positive boundary distance), so each solid of `inner` is either
-// wholly inside one solid of `outer` or wholly outside all of them, and ONE vertex per
-// solid decides it (a shape with no solid: its first vertex). A vertex outside `outer`'s
-// box (BRepBndLib boxes never undersize a shape) is outside without a classifier.
+// known to be apart (a positive boundary distance), so each piece of `inner` (a solid, or
+// a member no solid holds) is either wholly inside one solid of `outer` or wholly outside
+// all of them, and ONE vertex per piece decides it. A vertex outside `outer`'s box
+// (BRepBndLib boxes never undersize a shape) is outside without a classifier.
 static bool holds_inside(const TopoDS_Shape& outer, const TopoDS_Shape& inner) {
   std::vector<gp_Pnt> probes;
-  for (TopExp_Explorer si(inner, TopAbs_SOLID); si.More(); si.Next()) {
-    TopExp_Explorer vx(si.Current(), TopAbs_VERTEX);
-    if (vx.More()) {
-      probes.push_back(BRep_Tool::Pnt(TopoDS::Vertex(vx.Current())));
-    }
-  }
-  if (probes.empty()) {
-    TopExp_Explorer vx(inner, TopAbs_VERTEX);
-    if (vx.More()) {
-      probes.push_back(BRep_Tool::Pnt(TopoDS::Vertex(vx.Current())));
-    }
-  }
+  collect_piece_probes(inner, probes);
   Bnd_Box ob;
   BRepBndLib::Add(outer, ob);
   std::vector<gp_Pnt> near;
@@ -4848,6 +5605,37 @@ static bool holds_inside(const TopoDS_Shape& outer, const TopoDS_Shape& inner) {
     }
   }
   return false;
+}
+
+// The gap between the BOUNDARIES of `a` and `b` — BRepExtrema's distance WITHOUT its
+// "inner solution". Handed a bare SOLID, BRepExtrema_DistShapeShape first classifies EVERY
+// vertex of the other shape against it (SolidTreatment: one ray-cast classification per
+// vertex, against every face and edge the ray meets). Against a swept B-spline body and a
+// compound of thousands of vertices that is minutes of curve-curve extrema (a 2 mm thread
+// tube against a whole machine: ~11 min, 2.5 GB) for an answer `separation` reaches with
+// ONE probe per piece (`holds_inside`). Wrapping each operand in a compound skips it; the
+// vertex / edge / face extrema that follow are exactly the ones the bare solid gets.
+static double boundary_gap(const TopoDS_Shape& a, const TopoDS_Shape& b) {
+  auto wrapped = [](const TopoDS_Shape& s) -> TopoDS_Shape {
+    const TopAbs_ShapeEnum t = s.ShapeType();
+    if (t != TopAbs_SOLID && t != TopAbs_COMPSOLID) {
+      return s;
+    }
+    TopoDS_Compound c;
+    BRep_Builder builder;
+    builder.MakeCompound(c);
+    builder.Add(c, s);
+    return c;
+  };
+  BRepExtrema_DistShapeShape dss;
+  dss.SetMultiThread(Standard_True);
+  dss.LoadS1(wrapped(a));
+  dss.LoadS2(wrapped(b));
+  dss.Perform();
+  if (!dss.IsDone()) {
+    throw std::runtime_error("distance computation did not converge");
+  }
+  return dss.Value();
 }
 
 double OcctCtx::distance(std::size_t a, std::size_t b) {
@@ -4877,12 +5665,11 @@ double OcctCtx::distance(std::size_t a, std::size_t b) {
 
 double OcctCtx::separation(std::size_t a, std::size_t b) {
   try {
-    // `distance` is the gap between the BOUNDARIES. Its "inner solution" (a shape inside a
-    // solid is at distance 0) applies only when a shape IS a solid: a solid in a COMPOUND
-    // (every boolean result, a clipped body) holding the other shape wholly inside reports
-    // the positive boundary gap. A separation is 0 for NESTED solids too — the proof that
-    // two bodies share no volume.
-    const double v = distance(a, b);
+    // The gap between the BOUNDARIES (`boundary_gap`: BRepExtrema without its per-vertex
+    // inner solution), then 0 when one shape lies wholly inside the other — a solid in a
+    // COMPOUND (every boolean result, a clipped body) as much as a bare solid. A separation
+    // is 0 for NESTED solids too — the proof that two bodies share no volume.
+    const double v = boundary_gap(at(a), at(b));
     if (v > 1.0e-7 && (holds_inside(at(a), at(b)) || holds_inside(at(b), at(a)))) {
       return 0.0;
     }
@@ -4980,41 +5767,120 @@ static bool common_is_consistent(const TopoDS_Shape& result, const TopoDS_Shape&
   return true;
 }
 
+// The volume of the common of `sa` and `sb`, VERIFIED (B16): a common holding at least
+// half of the smaller operand — the whole-operand misclassification an exact boolean can
+// produce on touching B-spline faces — is checked against the point classifier before it
+// is believed. An inconsistent result is recomputed with a small fuzzy value (1e-5, then
+// 1e-4 mm: far below any engineering interference) and verified again; still inconsistent
+// is an error (INDETERMINATE upstream), never a confident collision or clear. `centre`
+// (when given) receives the common's centre of mass.
+static double checked_common(const TopoDS_Shape& sa, const TopoDS_Shape& sb, gp_Pnt* centre) {
+  auto centre_of = [&](const TopoDS_Shape& r) {
+    if (centre != nullptr && !r.IsNull()) {
+      GProp_GProps g;
+      BRepGProp::VolumeProperties(r, g);
+      *centre = g.CentreOfMass();
+    }
+  };
+  TopoDS_Shape result;
+  const double vol = common_of(sa, sb, 0.0, result);
+  if (!(vol > 1e-6)) {
+    return vol;
+  }
+  GProp_GProps pa, pb;
+  BRepGProp::VolumeProperties(sa, pa);
+  BRepGProp::VolumeProperties(sb, pb);
+  const double smaller = std::min(std::fabs(pa.Mass()), std::fabs(pb.Mass()));
+  if (!(vol >= 0.5 * smaller) || common_is_consistent(result, sa, sb)) {
+    centre_of(result);
+    return vol;
+  }
+  for (double fuzzy : {1e-5, 1e-4}) {
+    TopoDS_Shape retry;
+    const double v = common_of(sa, sb, fuzzy, retry);
+    if (!(v > 1e-6) || common_is_consistent(retry, sa, sb)) {
+      centre_of(retry);
+      return v;
+    }
+  }
+  throw std::runtime_error(
+      "common_volume: the boolean intersection is inconsistent with the point classifier "
+      "(its interior lies outside an operand) even with a fuzzy tolerance");
+}
+
+// The SOLIDS of `s` with their compound paths (child indices from `s`), in pre-order.
+struct PathSolid {
+  std::vector<std::uint32_t> path;
+  TopoDS_Shape solid;
+  Bnd_Box box;
+};
+
+static void collect_path_solids(const TopoDS_Shape& s, std::vector<std::uint32_t>& path,
+                                std::vector<PathSolid>& out) {
+  if (s.IsNull()) {
+    return;
+  }
+  if (s.ShapeType() == TopAbs_SOLID) {
+    PathSolid p;
+    p.path = path;
+    p.solid = s;
+    BRepBndLib::Add(s, p.box);
+    p.box.Enlarge(1e-7);
+    out.push_back(p);
+    return;
+  }
+  if (s.ShapeType() == TopAbs_COMPOUND || s.ShapeType() == TopAbs_COMPSOLID) {
+    std::uint32_t i = 0;
+    for (TopoDS_Iterator it(s); it.More(); it.Next(), ++i) {
+      path.push_back(i);
+      collect_path_solids(it.Value(), path, out);
+      path.pop_back();
+    }
+  }
+}
+
+static std::vector<PathSolid> path_solids(const TopoDS_Shape& s) {
+  std::vector<PathSolid> out;
+  std::vector<std::uint32_t> path;
+  collect_path_solids(s, path, out);
+  return out;
+}
+
+// Whether two solids whose boxes overlap are nevertheless provably APART — their boundaries
+// a positive distance from each other and neither inside the other (the `separation` test):
+// then they share no volume, without the boolean (which classifies every face of a big part
+// such as the yoke against every small part near it). A touching or nested pair is never
+// "apart", so its common is measured.
+static bool provably_apart(const TopoDS_Shape& a, const TopoDS_Shape& b) {
+  return boundary_gap(a, b) > 1.0e-6 && !holds_inside(a, b) && !holds_inside(b, a);
+}
+
 double OcctCtx::common_volume(std::size_t a, std::size_t b) {
   try {
     // Boolean intersection (common part), then measure its volume. A failed or
     // empty intersection has zero volume (no interference).
     const TopoDS_Shape& sa = at(a);
     const TopoDS_Shape& sb = at(b);
-    TopoDS_Shape result;
-    const double vol = common_of(sa, sb, 0.0, result);
-    if (!(vol > 1e-6)) {
-      return vol;
+    // Two compounds (80 screws against a yoke): SOLID BY SOLID, each pair whose boxes
+    // overlap — one boolean of the whole compounds intersects every face pair at once
+    // and ran out of memory. The sum equals the compounds' common when each operand's
+    // own solids do not overlap one another (else an overlap is counted once per pair:
+    // never less).
+    std::vector<PathSolid> as = path_solids(sa);
+    std::vector<PathSolid> bs = path_solids(sb);
+    if (as.size() <= 1 && bs.size() <= 1) {
+      return checked_common(sa, sb, nullptr);
     }
-    // B16: a common holding at least half of the smaller operand — the whole-operand
-    // misclassification an exact boolean can produce on touching B-spline faces — is
-    // VERIFIED against the point classifier before it is believed. An inconsistent
-    // result is recomputed with a small fuzzy value (1e-5, then 1e-4 mm: far below any
-    // engineering interference) and verified again; still inconsistent is an error
-    // (INDETERMINATE upstream), never a confident collision or clear. Every consistent
-    // result is returned exactly as before.
-    GProp_GProps pa, pb;
-    BRepGProp::VolumeProperties(sa, pa);
-    BRepGProp::VolumeProperties(sb, pb);
-    const double smaller = std::min(std::fabs(pa.Mass()), std::fabs(pb.Mass()));
-    if (!(vol >= 0.5 * smaller) || common_is_consistent(result, sa, sb)) {
-      return vol;
-    }
-    for (double fuzzy : {1e-5, 1e-4}) {
-      TopoDS_Shape retry;
-      const double v = common_of(sa, sb, fuzzy, retry);
-      if (!(v > 1e-6) || common_is_consistent(retry, sa, sb)) {
-        return v;
+    double total = 0.0;
+    for (const PathSolid& x : as) {
+      for (const PathSolid& y : bs) {
+        if (x.box.IsOut(y.box) || provably_apart(x.solid, y.solid)) {
+          continue;
+        }
+        total += checked_common(x.solid, y.solid, nullptr);
       }
     }
-    throw std::runtime_error(
-        "common_volume: the boolean intersection is inconsistent with the point classifier "
-        "(its interior lies outside an operand) even with a fuzzy tolerance");
+    return total;
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT common_volume: ") +
                              e.GetMessageString());
@@ -5022,6 +5888,72 @@ double OcctCtx::common_volume(std::size_t a, std::size_t b) {
     throw;  // already a clear std::runtime_error (e.g. a stale arena handle)
   } catch (...) {
     throw std::runtime_error("OCCT common_volume: unknown C++ exception");
+  }
+}
+
+// The direct children of compound `h` in order (a union read back from the geometry cache
+// hands its members out this way); an error for a shape that is not a compound.
+rust::Vec<std::size_t> OcctCtx::compound_children(std::size_t h) {
+  try {
+    const TopoDS_Shape& s = at(h);
+    if (s.IsNull() || s.ShapeType() != TopAbs_COMPOUND) {
+      throw std::runtime_error("compound_children: not a compound");
+    }
+    std::vector<TopoDS_Shape> children;
+    for (TopoDS_Iterator it(s); it.More(); it.Next()) {
+      children.push_back(it.Value());
+    }
+    rust::Vec<std::size_t> out;
+    for (const TopoDS_Shape& c : children) {
+      out.push_back(push(c));
+    }
+    return out;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT compound_children: ") + e.GetMessageString());
+  } catch (const std::exception&) {
+    throw;
+  } catch (...) {
+    throw std::runtime_error("OCCT compound_children: unknown C++ exception");
+  }
+}
+
+// `interference(x)`: every pair of distinct solids of `h` (by compound path) that share
+// volume, solid by solid over the pairs whose boxes overlap, each common verified like
+// `common_volume`. Flat: per pair [volume, centre x, y, z, |path a|, path a…, |path b|,
+// path b…]; a common of at most 1e-6 mm³ (a touching contact) is no pair.
+rust::Vec<double> OcctCtx::interference_within(std::size_t h) {
+  try {
+    const std::vector<PathSolid> ss = path_solids(at(h));
+    rust::Vec<double> out;
+    for (std::size_t i = 0; i < ss.size(); ++i) {
+      for (std::size_t j = i + 1; j < ss.size(); ++j) {
+        if (ss[i].box.IsOut(ss[j].box) || provably_apart(ss[i].solid, ss[j].solid)) {
+          continue;
+        }
+        gp_Pnt c;
+        const double v = checked_common(ss[i].solid, ss[j].solid, &c);
+        if (!(v > 1e-6)) {
+          continue;
+        }
+        out.push_back(v);
+        out.push_back(c.X());
+        out.push_back(c.Y());
+        out.push_back(c.Z());
+        for (const PathSolid* p : {&ss[i], &ss[j]}) {
+          out.push_back(static_cast<double>(p->path.size()));
+          for (std::uint32_t k : p->path) {
+            out.push_back(static_cast<double>(k));
+          }
+        }
+      }
+    }
+    return out;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT interference: ") + e.GetMessageString());
+  } catch (const std::exception&) {
+    throw;
+  } catch (...) {
+    throw std::runtime_error("OCCT interference: unknown C++ exception");
   }
 }
 
@@ -5277,6 +6209,326 @@ static std::string hash_file_bytes(const std::string& path) {
   return std::string(hex, 16);
 }
 
+// ---- datum inspect ---------------------------------------------------------------------
+
+rust::Vec<rust::String> OcctCtx::inspect_step(rust::Str path, rust::Vec<std::size_t>& out) {
+  try {
+    const std::string p = to_std(path);
+    std::lock_guard<std::mutex> exchange_guard(exchange_mutex());
+    Handle(XCAFApp_Application) app = XCAFApp_Application::GetApplication();
+    Handle(TDocStd_Document) doc;
+    app->NewDocument("MDTV-XCAF", doc);
+    STEPCAFControl_Reader reader;
+    reader.SetNameMode(Standard_True);
+    if (reader.ReadFile(p.c_str()) != IFSelect_RetDone) {
+      app->Close(doc);
+      throw std::runtime_error("STEP read failed (file missing or malformed)");
+    }
+    if (!reader.Transfer(doc)) {
+      app->Close(doc);
+      throw std::runtime_error("STEP transfer failed");
+    }
+    Handle(XCAFDoc_ShapeTool) shapes = XCAFDoc_DocumentTool::ShapeTool(doc->Main());
+    auto name_of = [](const TDF_Label& l) {
+      Handle(TDataStd_Name) n;
+      if (!l.FindAttribute(TDataStd_Name::GetID(), n)) {
+        return std::string();
+      }
+      return std::string(TCollection_AsciiString(n->Get(), '?').ToCString());
+    };
+    rust::Vec<rust::String> names;
+    std::function<void(const TDF_Label&, const TopLoc_Location&, const std::string&, int)> walk =
+        [&](const TDF_Label& lab, const TopLoc_Location& loc, const std::string& prefix,
+            int depth) {
+          if (depth > 64) {
+            return;
+          }
+          TDF_Label ref = lab;
+          TopLoc_Location here = loc;
+          if (shapes->IsReference(lab)) {
+            shapes->GetReferredShape(lab, ref);
+            here = loc * shapes->GetLocation(lab);
+          }
+          std::string name = name_of(lab);
+          if (name.empty()) {
+            name = name_of(ref);
+          }
+          const std::string path = prefix.empty() ? name : prefix + "/" + name;
+          if (shapes->IsAssembly(ref)) {
+            TDF_LabelSequence children;
+            shapes->GetComponents(ref, children);
+            for (Standard_Integer i = 1; i <= children.Length(); ++i) {
+              walk(children(i), here, path, depth + 1);
+            }
+            return;
+          }
+          const TopoDS_Shape s = shapes->GetShape(ref);
+          if (s.IsNull()) {
+            return;
+          }
+          const TopoDS_Shape placed = s.Moved(here);
+          std::vector<TopoDS_Shape> solids;
+          for (TopExp_Explorer ex(placed, TopAbs_SOLID); ex.More(); ex.Next()) {
+            solids.push_back(ex.Current());
+          }
+          if (solids.empty() && TopExp_Explorer(placed, TopAbs_FACE).More()) {
+            solids.push_back(placed);  // a surface model: the faces as one body
+          }
+          for (std::size_t k = 0; k < solids.size(); ++k) {
+            out.push_back(push(solids[k]));
+            std::string nm = path;
+            if (solids.size() > 1) {
+              nm += " #" + std::to_string(k + 1);
+            }
+            names.push_back(rust::String(nm));
+          }
+        };
+    TDF_LabelSequence roots;
+    shapes->GetFreeShapes(roots);
+    for (Standard_Integer i = 1; i <= roots.Length(); ++i) {
+      walk(roots(i), TopLoc_Location(), std::string(), 0);
+    }
+    app->Close(doc);
+    if (out.empty()) {
+      throw std::runtime_error("the STEP file holds no solid and no face");
+    }
+    return names;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT STEP inspect: ") + e.GetMessageString());
+  } catch (const std::exception&) {
+    throw;
+  } catch (...) {
+    throw std::runtime_error("OCCT STEP inspect: unknown C++ exception");
+  }
+}
+
+rust::Vec<std::size_t> OcctCtx::solids_of(std::size_t h) {
+  try {
+    const TopoDS_Shape s = at(h);
+    if (s.IsNull()) {
+      throw std::runtime_error("solids_of: the shape is null");
+    }
+    std::vector<TopoDS_Shape> solids;
+    for (TopExp_Explorer ex(s, TopAbs_SOLID); ex.More(); ex.Next()) {
+      solids.push_back(ex.Current());
+    }
+    if (solids.empty()) {
+      solids.push_back(s);
+    }
+    rust::Vec<std::size_t> out;
+    for (const TopoDS_Shape& x : solids) {
+      out.push_back(push(x));
+    }
+    return out;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT solids_of: ") + e.GetMessageString());
+  } catch (const std::exception&) {
+    throw;
+  } catch (...) {
+    throw std::runtime_error("OCCT solids_of: unknown C++ exception");
+  }
+}
+
+// [volume, area, centroid(3), moments(3) ascending, their axes(3 x 3), box min(3), box max(3),
+//  solids, shells, faces, edges, faces per GeomAbs_SurfaceType (11)] — 38 values. Unit density;
+// a shape without volume (an open shell) takes its centroid and inertia from its area.
+rust::Vec<double> OcctCtx::survey(std::size_t h) {
+  try {
+    const TopoDS_Shape& s = at(h);
+    if (s.IsNull()) {
+      throw std::runtime_error("survey: the shape is null");
+    }
+    GProp_GProps vp, sp;
+    BRepGProp::VolumeProperties(s, vp);
+    BRepGProp::SurfaceProperties(s, sp);
+    const double vol = vp.Mass();
+    const GProp_GProps& g = std::abs(vol) > 1e-12 ? vp : sp;
+    const gp_Pnt c = g.CentreOfMass();
+    const GProp_PrincipalProps pp = g.PrincipalProperties();
+    double m[3];
+    pp.Moments(m[0], m[1], m[2]);
+    const gp_Vec ax[3] = {pp.FirstAxisOfInertia(), pp.SecondAxisOfInertia(),
+                          pp.ThirdAxisOfInertia()};
+    int order[3] = {0, 1, 2};
+    std::sort(order, order + 3, [&](int a, int b) { return m[a] < m[b]; });
+    Bnd_Box box;
+    BRepBndLib::AddOptimal(s, box, /*useTriangulation=*/Standard_False,
+                           /*useShapeTolerance=*/Standard_False);
+    if (box.IsVoid()) {
+      BRepBndLib::AddOptimal(s, box, /*useTriangulation=*/Standard_True,
+                             /*useShapeTolerance=*/Standard_False);
+    }
+    if (box.IsVoid()) {
+      throw std::runtime_error("survey: the shape has no extent");
+    }
+    double x0, y0, z0, x1, y1, z1;
+    box.Get(x0, y0, z0, x1, y1, z1);
+    TopTools_IndexedMapOfShape solids, shells, faces, edges;
+    TopExp::MapShapes(s, TopAbs_SOLID, solids);
+    TopExp::MapShapes(s, TopAbs_SHELL, shells);
+    TopExp::MapShapes(s, TopAbs_FACE, faces);
+    TopExp::MapShapes(s, TopAbs_EDGE, edges);
+    double kinds[11] = {0};
+    for (Standard_Integer i = 1; i <= faces.Extent(); ++i) {
+      const int t =
+          static_cast<int>(BRepAdaptor_Surface(TopoDS::Face(faces(i)), Standard_False).GetType());
+      kinds[(t >= 0 && t < 11) ? t : 10] += 1.0;
+    }
+    rust::Vec<double> out;
+    for (double v : {std::abs(vol), sp.Mass(), c.X(), c.Y(), c.Z()}) {
+      out.push_back(v);
+    }
+    for (int k : order) {
+      out.push_back(m[k]);
+    }
+    for (int k : order) {
+      const gp_Vec a = ax[k].Magnitude() > 0.0 ? ax[k].Normalized() : gp_Vec(0.0, 0.0, 1.0);
+      out.push_back(a.X());
+      out.push_back(a.Y());
+      out.push_back(a.Z());
+    }
+    for (double v : {x0, y0, z0, x1, y1, z1}) {
+      out.push_back(v);
+    }
+    for (int n : {solids.Extent(), shells.Extent(), faces.Extent(), edges.Extent()}) {
+      out.push_back(static_cast<double>(n));
+    }
+    for (double k : kinds) {
+      out.push_back(k);
+    }
+    return out;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT survey: ") + e.GetMessageString());
+  } catch (const std::exception&) {
+    throw;
+  } catch (...) {
+    throw std::runtime_error("OCCT survey: unknown C++ exception");
+  }
+}
+
+rust::Vec<double> OcctCtx::ray_hits(std::size_t h, rust::Slice<const double> rays) {
+  try {
+    if (rays.size() % 6 != 0) {
+      throw std::runtime_error("ray_hits: six numbers per ray");
+    }
+    const TopoDS_Shape& s = at(h);
+    if (s.IsNull()) {
+      throw std::runtime_error("ray_hits: the shape is null");
+    }
+    // One intersector per shape (it prepares every face once): consecutive batches on the
+    // same body reuse it. The kept copy of the shape keeps its TShape alive, so `IsSame`
+    // can never match a different shape that reuses the memory.
+    if (!ray_isect || !ray_shape.IsSame(s)) {
+      ray_isect = std::make_shared<IntCurvesFace_ShapeIntersector>();
+      ray_isect->Load(s, 1e-7);
+      ray_shape = s;
+    }
+    rust::Vec<double> out;
+    for (std::size_t i = 0; i < rays.size(); i += 6) {
+      const gp_Vec d(rays[i + 3], rays[i + 4], rays[i + 5]);
+      bool finite = true;
+      for (std::size_t k = 0; k < 6; ++k) {
+        finite = finite && std::isfinite(rays[i + k]);
+      }
+      if (!finite || d.Magnitude() < 1e-12) {
+        throw std::runtime_error("ray_hits: a ray needs a finite origin and direction");
+      }
+      const gp_Lin line(gp_Pnt(rays[i], rays[i + 1], rays[i + 2]), gp_Dir(d));
+      ray_isect->Perform(line, 0.0, 1e100);
+      if (!ray_isect->IsDone()) {
+        throw std::runtime_error("ray_hits: the intersection failed");
+      }
+      const Standard_Integer n = ray_isect->NbPnt();
+      out.push_back(static_cast<double>(n));
+      for (Standard_Integer k = 1; k <= n; ++k) {
+        out.push_back(ray_isect->WParameter(k));
+      }
+    }
+    return out;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT ray_hits: ") + e.GetMessageString());
+  } catch (const std::exception&) {
+    throw;
+  } catch (...) {
+    throw std::runtime_error("OCCT ray_hits: unknown C++ exception");
+  }
+}
+
+// Per curve: [kind (0 line, 1 circle, 2 other), for a circle cx cy cz r, the point count n,
+// then n points (x y z)]. A line is its two end points; every other curve is sampled within
+// 1e-4 mm of its chord (at least 17, at most 4001 points).
+rust::Vec<double> OcctCtx::section_curves(std::size_t h, std::uint8_t axis, double offset) {
+  try {
+    if (axis > 2 || !std::isfinite(offset)) {
+      throw std::runtime_error("section_curves: axis 0..2 and a finite offset");
+    }
+    const TopoDS_Shape& s = at(h);
+    if (s.IsNull()) {
+      throw std::runtime_error("section_curves: the shape is null");
+    }
+    const gp_Pnt o(axis == 0 ? offset : 0.0, axis == 1 ? offset : 0.0, axis == 2 ? offset : 0.0);
+    const gp_Dir n(axis == 0 ? 1.0 : 0.0, axis == 1 ? 1.0 : 0.0, axis == 2 ? 1.0 : 0.0);
+    BRepAlgoAPI_Section sec(s, gp_Pln(o, n), Standard_False);
+    sec.Approximation(Standard_True);
+    sec.SetRunParallel(Standard_False);
+    sec.Build();
+    if (!sec.IsDone()) {
+      throw std::runtime_error("section_curves: the section failed");
+    }
+    TopTools_IndexedMapOfShape edges;
+    TopExp::MapShapes(sec.Shape(), TopAbs_EDGE, edges);
+    rust::Vec<double> out;
+    for (Standard_Integer i = 1; i <= edges.Extent(); ++i) {
+      const TopoDS_Edge& e = TopoDS::Edge(edges(i));
+      if (BRep_Tool::Degenerated(e)) {
+        continue;
+      }
+      BRepAdaptor_Curve c(e);
+      const double a = c.FirstParameter(), b = c.LastParameter();
+      std::vector<gp_Pnt> pts;
+      if (c.GetType() == GeomAbs_Line) {
+        out.push_back(0.0);
+        pts = {c.Value(a), c.Value(b)};
+      } else {
+        if (c.GetType() == GeomAbs_Circle) {
+          const gp_Circ ci = c.Circle();
+          out.push_back(1.0);
+          out.push_back(ci.Location().X());
+          out.push_back(ci.Location().Y());
+          out.push_back(ci.Location().Z());
+          out.push_back(ci.Radius());
+        } else {
+          out.push_back(2.0);
+        }
+        GCPnts_QuasiUniformDeflection q(c, 1e-4, a, b);
+        if (q.IsDone() && q.NbPoints() >= 17 && q.NbPoints() <= 4001) {
+          for (Standard_Integer k = 1; k <= q.NbPoints(); ++k) {
+            pts.push_back(q.Value(k));
+          }
+        } else {
+          const int m = (q.IsDone() && q.NbPoints() > 4001) ? 4001 : 17;
+          for (int k = 0; k < m; ++k) {
+            pts.push_back(c.Value(a + (b - a) * k / (m - 1)));
+          }
+        }
+      }
+      out.push_back(static_cast<double>(pts.size()));
+      for (const gp_Pnt& p : pts) {
+        out.push_back(p.X());
+        out.push_back(p.Y());
+        out.push_back(p.Z());
+      }
+    }
+    return out;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT section_curves: ") + e.GetMessageString());
+  } catch (const std::exception&) {
+    throw;
+  } catch (...) {
+    throw std::runtime_error("OCCT section_curves: unknown C++ exception");
+  }
+}
+
 ImportResult import_step(OcctCtx& ctx, rust::Str path) {
   try {
     const std::string p = to_std(path);
@@ -5307,6 +6559,92 @@ ImportResult import_step(OcctCtx& ctx, rust::Str path) {
                              e.GetMessageString());
   } catch (const std::exception&) {
     throw; // already a std::runtime_error with a clear message
+  } catch (...) {
+    throw std::runtime_error("OCCT STEP import: unknown C++ exception");
+  }
+}
+
+// `import_geometry x "f.stp#name";`: the FIRST label of the file's assembly tree (free
+// shapes in order, then depth first) whose instance name or product name is exactly
+// `name`, with everything under it at its accumulated place in the file — a sub-assembly
+// of a supplier's or a customer's STEP without the rest of it.
+ImportResult import_step_product(OcctCtx& ctx, rust::Str path, rust::Str product) {
+  try {
+    const std::string p = to_std(path);
+    const std::string want = to_std(product);
+    std::string hash = hash_file_bytes(p);
+    std::lock_guard<std::mutex> exchange_guard(exchange_mutex());
+    Handle(XCAFApp_Application) app = XCAFApp_Application::GetApplication();
+    Handle(TDocStd_Document) doc;
+    app->NewDocument("MDTV-XCAF", doc);
+    STEPCAFControl_Reader reader;
+    reader.SetNameMode(Standard_True);
+    if (reader.ReadFile(p.c_str()) != IFSelect_RetDone) {
+      app->Close(doc);
+      throw std::runtime_error("STEP read failed (file missing or malformed)");
+    }
+    if (!reader.Transfer(doc)) {
+      app->Close(doc);
+      throw std::runtime_error("STEP transfer failed");
+    }
+    Handle(XCAFDoc_ShapeTool) shapes = XCAFDoc_DocumentTool::ShapeTool(doc->Main());
+    auto name_of = [](const TDF_Label& l) {
+      Handle(TDataStd_Name) n;
+      if (!l.FindAttribute(TDataStd_Name::GetID(), n)) {
+        return std::string();
+      }
+      return std::string(TCollection_AsciiString(n->Get(), '?').ToCString());
+    };
+    TopoDS_Shape found;
+    std::function<bool(const TDF_Label&, const TopLoc_Location&, int)> walk =
+        [&](const TDF_Label& lab, const TopLoc_Location& loc, int depth) -> bool {
+      if (depth > 64) {
+        return false;
+      }
+      TDF_Label ref = lab;
+      TopLoc_Location here = loc;
+      if (shapes->IsReference(lab)) {
+        shapes->GetReferredShape(lab, ref);
+        here = loc * shapes->GetLocation(lab);
+      }
+      if (name_of(lab) == want || name_of(ref) == want) {
+        TopoDS_Shape s = shapes->GetShape(ref);
+        if (!s.IsNull()) {
+          found = s.Moved(here);
+          return true;
+        }
+      }
+      if (shapes->IsAssembly(ref)) {
+        TDF_LabelSequence children;
+        shapes->GetComponents(ref, children);
+        for (Standard_Integer i = 1; i <= children.Length(); ++i) {
+          if (walk(children(i), here, depth + 1)) {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+    TDF_LabelSequence roots;
+    shapes->GetFreeShapes(roots);
+    for (Standard_Integer i = 1; i <= roots.Length() && found.IsNull(); ++i) {
+      walk(roots(i), TopLoc_Location(), 0);
+    }
+    app->Close(doc);
+    if (found.IsNull()) {
+      throw std::runtime_error("no product named `" + want + "` in the STEP file");
+    }
+    if (!TopExp_Explorer(found, TopAbs_SOLID).More()) {
+      throw std::runtime_error("the product `" + want + "` holds no solid");
+    }
+    ImportResult r;
+    r.handle = ctx.push(found);
+    r.hash = rust::String(hash);
+    return r;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT STEP import: ") + e.GetMessageString());
+  } catch (const std::exception&) {
+    throw;
   } catch (...) {
     throw std::runtime_error("OCCT STEP import: unknown C++ exception");
   }
@@ -5839,11 +7177,234 @@ static std::string step_write_failures(STEPControl_Writer& writer) {
   return out + ")";
 }
 
+// ---- STEP instancing: congruent solids written ONCE -----------------------------------
+//
+// Every `move` / pattern copy is a private deep copy (its own TShape), so a union of 32
+// identical links wrote 32 full B-reps. Before a multi-member shape is written, each
+// member (a non-compound leaf of its compound tree) that is a RIGID copy of an earlier one
+// is replaced by that earlier member's shape, MOVED by the transform: the STEP writer then
+// writes the geometry once and places it per member (a mapped item), the way a CAD assembly
+// shares a part. A member counts as a copy only when it has the same type, orientation and
+// vertex / edge / face counts, and ONE rigid transform (fitted on three of its vertices)
+// carries the earlier member onto it everywhere: every vertex, a point mid-way along every
+// edge and the middle of every face's parameter range, each edge's and face's geometry type,
+// each edge's parameter range and each face's (u, v) range. Copies made by a transform keep
+// their sub-shape order and parameterization, so they match; anything else is written as it
+// is. Deterministic: members are taken in compound order, each against the earlier distinct
+// shapes in order.
+
+struct StepLeaf {
+  TopoDS_Shape shape;
+  TopTools_IndexedMapOfShape verts, edges, faces;
+};
+
+static void collect_step_leaves(const TopoDS_Shape& s, std::vector<TopoDS_Shape>& out) {
+  if (s.IsNull()) {
+    return;
+  }
+  if (s.ShapeType() == TopAbs_COMPOUND) {
+    for (TopoDS_Iterator it(s); it.More(); it.Next()) {
+      collect_step_leaves(it.Value(), out);
+    }
+    return;
+  }
+  out.push_back(s);
+}
+
+static gp_Pnt vertex_point(const TopTools_IndexedMapOfShape& verts, int i) {
+  return BRep_Tool::Pnt(TopoDS::Vertex(verts(i)));
+}
+
+// The fit points of a leaf, in a fixed order: its vertices, then its edges' midpoints — a
+// cylinder has only two vertices, but its circles' midpoints fix a frame.
+static std::vector<gp_Pnt> fit_points(const StepLeaf& l) {
+  std::vector<gp_Pnt> pts;
+  for (int i = 1; i <= l.verts.Extent(); ++i) {
+    pts.push_back(vertex_point(l.verts, i));
+  }
+  for (int i = 1; i <= l.edges.Extent(); ++i) {
+    const TopoDS_Edge e = TopoDS::Edge(l.edges(i));
+    if (BRep_Tool::Degenerated(e)) {
+      continue;
+    }
+    BRepAdaptor_Curve c(e);
+    pts.push_back(c.Value(0.5 * (c.FirstParameter() + c.LastParameter())));
+  }
+  return pts;
+}
+
+// The rigid transform carrying `a` onto `b`, fitted on three well-spread fit points (the same
+// indices in both): false when the points are too few or collinear to fix one. Only a
+// candidate: `is_rigid_copy` then checks every vertex, edge and face under it.
+static bool fit_rigid(const StepLeaf& a, const StepLeaf& b, gp_Trsf& out) {
+  const std::vector<gp_Pnt> pa = fit_points(a);
+  const std::vector<gp_Pnt> pb = fit_points(b);
+  const std::size_t n = pa.size();
+  if (n < 3 || n != pb.size()) {
+    return false;
+  }
+  const gp_Pnt p0 = pa[0];
+  std::size_t i1 = 0;
+  double best = 0.0;
+  for (std::size_t i = 1; i < n; ++i) {
+    const double d = p0.SquareDistance(pa[i]);
+    if (d > best) {
+      best = d;
+      i1 = i;
+    }
+  }
+  if (i1 == 0 || best < 1e-8) {
+    return false;
+  }
+  const gp_Vec e1(p0, pa[i1]);
+  std::size_t i2 = 0;
+  best = 0.0;
+  for (std::size_t i = 1; i < n; ++i) {
+    const double ar = e1.Crossed(gp_Vec(p0, pa[i])).SquareMagnitude();
+    if (ar > best) {
+      best = ar;
+      i2 = i;
+    }
+  }
+  if (i2 == 0 || best < 1e-12 * e1.SquareMagnitude() * e1.SquareMagnitude() + 1e-16) {
+    return false;
+  }
+  auto frame = [](const gp_Pnt& o, const gp_Pnt& x, const gp_Pnt& y, gp_Ax3& ax) -> bool {
+    const gp_Vec vx(o, x), vy(o, y);
+    const gp_Vec vn = vx.Crossed(vy);
+    if (vx.Magnitude() < 1e-9 || vn.Magnitude() < 1e-12) {
+      return false;
+    }
+    ax = gp_Ax3(o, gp_Dir(vn), gp_Dir(vx));
+    return true;
+  };
+  gp_Ax3 fa, fb;
+  if (!frame(p0, pa[i1], pa[i2], fa) || !frame(pb[0], pb[i1], pb[i2], fb)) {
+    return false;
+  }
+  out.SetDisplacement(fa, fb);
+  return true;
+}
+
+static bool close_enough(const gp_Pnt& p, const gp_Pnt& q) {
+  // 1e-7 mm, relative to the coordinates' size beyond 1 m — far below any kernel tolerance,
+  // far above the ~1e-13 a transform's rounding moves a copy.
+  const double scale = std::max({1.0, std::fabs(q.X()), std::fabs(q.Y()), std::fabs(q.Z())});
+  return p.Distance(q) <= 1e-7 * std::max(1.0, scale / 1000.0);
+}
+
+static bool is_rigid_copy(const StepLeaf& a, const StepLeaf& b, const gp_Trsf& t) {
+  for (int i = 1; i <= a.verts.Extent(); ++i) {
+    if (!close_enough(vertex_point(a.verts, i).Transformed(t), vertex_point(b.verts, i))) {
+      return false;
+    }
+  }
+  for (int i = 1; i <= a.edges.Extent(); ++i) {
+    const TopoDS_Edge ea = TopoDS::Edge(a.edges(i));
+    const TopoDS_Edge eb = TopoDS::Edge(b.edges(i));
+    const bool da = BRep_Tool::Degenerated(ea), db = BRep_Tool::Degenerated(eb);
+    if (da != db) {
+      return false;
+    }
+    if (da) {
+      continue;
+    }
+    BRepAdaptor_Curve ca(ea), cb(eb);
+    if (ca.GetType() != cb.GetType() ||
+        std::fabs(ca.FirstParameter() - cb.FirstParameter()) > 1e-9 ||
+        std::fabs(ca.LastParameter() - cb.LastParameter()) > 1e-9) {
+      return false;
+    }
+    const double m = 0.5 * (ca.FirstParameter() + ca.LastParameter());
+    if (!close_enough(ca.Value(m).Transformed(t), cb.Value(m))) {
+      return false;
+    }
+  }
+  for (int i = 1; i <= a.faces.Extent(); ++i) {
+    const TopoDS_Face fa = TopoDS::Face(a.faces(i));
+    const TopoDS_Face fb = TopoDS::Face(b.faces(i));
+    if (fa.Orientation() != fb.Orientation()) {
+      return false;
+    }
+    BRepAdaptor_Surface sa(fa, Standard_False), sb(fb, Standard_False);
+    if (sa.GetType() != sb.GetType()) {
+      return false;
+    }
+    double u0, u1, v0, v1, w0, w1, x0, x1;
+    BRepTools::UVBounds(fa, u0, u1, v0, v1);
+    BRepTools::UVBounds(fb, w0, w1, x0, x1);
+    if (std::fabs(u0 - w0) > 1e-9 || std::fabs(u1 - w1) > 1e-9 || std::fabs(v0 - x0) > 1e-9 ||
+        std::fabs(v1 - x1) > 1e-9) {
+      return false;
+    }
+    const double um = 0.5 * (u0 + u1), vm = 0.5 * (v0 + v1);
+    if (!close_enough(sa.Value(um, vm).Transformed(t), sb.Value(um, vm))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// `s` with every rigid copy among its members replaced by a moved earlier member (see
+// above), as one flat compound; `s` itself (untouched) when no member is a copy.
+static TopoDS_Shape instance_rigid_copies(const TopoDS_Shape& s) {
+  std::vector<TopoDS_Shape> leaves;
+  collect_step_leaves(s, leaves);
+  if (leaves.size() < 2) {
+    return s;
+  }
+  std::vector<StepLeaf> info(leaves.size());
+  for (std::size_t i = 0; i < leaves.size(); ++i) {
+    info[i].shape = leaves[i];
+    TopExp::MapShapes(leaves[i], TopAbs_VERTEX, info[i].verts);
+    TopExp::MapShapes(leaves[i], TopAbs_EDGE, info[i].edges);
+    TopExp::MapShapes(leaves[i], TopAbs_FACE, info[i].faces);
+  }
+  std::vector<std::size_t> distinct;  // indices of the members written as themselves
+  std::vector<TopoDS_Shape> out(leaves.size());
+  bool any = false;
+  for (std::size_t i = 0; i < leaves.size(); ++i) {
+    const StepLeaf& b = info[i];
+    bool placed = false;
+    for (std::size_t j : distinct) {
+      const StepLeaf& a = info[j];
+      if (a.shape.ShapeType() != b.shape.ShapeType() ||
+          a.shape.Orientation() != b.shape.Orientation() ||
+          a.verts.Extent() != b.verts.Extent() || a.edges.Extent() != b.edges.Extent() ||
+          a.faces.Extent() != b.faces.Extent()) {
+        continue;
+      }
+      gp_Trsf t;
+      if (fit_rigid(a, b, t) && is_rigid_copy(a, b, t)) {
+        out[i] = a.shape.Moved(TopLoc_Location(t));
+        placed = true;
+        any = true;
+        break;
+      }
+    }
+    if (!placed) {
+      out[i] = b.shape;
+      distinct.push_back(i);
+    }
+  }
+  if (!any) {
+    return s;
+  }
+  TopoDS_Compound comp;
+  BRep_Builder builder;
+  builder.MakeCompound(comp);
+  for (const TopoDS_Shape& member : out) {
+    builder.Add(comp, member);
+  }
+  return comp;
+}
+
 void OcctCtx::write_step(std::size_t h, rust::Str path) {
   try {
     std::lock_guard<std::mutex> exchange_guard(exchange_mutex());
     STEPControl_Writer writer;
-    if (writer.Transfer(at(h), STEPControl_AsIs) != IFSelect_RetDone) {
+    // Rigid copies among the members are written once and placed (instancing).
+    if (writer.Transfer(instance_rigid_copies(at(h)), STEPControl_AsIs) != IFSelect_RetDone) {
       throw std::runtime_error("STEP transfer failed");
     }
     // Byte-deterministic: pin the header exactly like the assembly export does, and
@@ -5866,6 +7427,276 @@ void OcctCtx::write_step(std::size_t h, rust::Str path) {
     throw;  // already a clear std::runtime_error (e.g. a stale arena handle)
   } catch (...) {
     throw std::runtime_error("OCCT STEP export: unknown C++ exception");
+  }
+}
+
+// The product name of a leaf: its member name without a trailing number (`brett_a 3` ->
+// `brett_a`, `gelenkschraube_2` -> `gelenkschraube`), so the copies of one part share the name
+// of their one product.
+static std::string product_base_name(const std::string& n) {
+  const std::size_t sp = n.find_last_of(" _");
+  if (sp == std::string::npos || sp + 1 >= n.size()) {
+    return n;
+  }
+  for (std::size_t i = sp + 1; i < n.size(); ++i) {
+    if (!std::isdigit(static_cast<unsigned char>(n[i]))) {
+      return n;
+    }
+  }
+  return n.substr(0, sp);
+}
+
+// A union deliverable as ONE named, grouped, coloured STEP (XCAF): `counts` / `names` are
+// its product tree in pre-order (a node's child count, 0 = leaf; its name), mirroring the
+// compound tree of `h` — a group is a sub-assembly, a leaf one component. Rigid copies among
+// the leaves (the 32 links, the 80 screws) become ONE product placed several times (the
+// test of `instance_rigid_copies`), named after the part, each component keeping its full
+// name; every distinct product gets the next palette colour. When the tree does not match
+// the shape's compounds, the plain `write_step` export is written instead. The header is
+// pinned, so the same deliverable writes byte-identical files.
+void OcctCtx::write_step_named(std::size_t h, rust::Slice<const std::uint32_t> counts,
+                               rust::Str names, rust::Str path) {
+  try {
+    std::vector<std::string> name_list;
+    {
+      const std::string all = to_std(names);
+      std::size_t start = 0;
+      while (true) {
+        const std::size_t nl = all.find('\n', start);
+        name_list.push_back(all.substr(start, nl == std::string::npos ? std::string::npos
+                                                                       : nl - start));
+        if (nl == std::string::npos) break;
+        start = nl + 1;
+      }
+    }
+    const std::size_t n = counts.size();
+    if (n == 0 || name_list.size() != n) {
+      throw std::runtime_error("named STEP: one name per tree node is required");
+    }
+    // Match the tree against the compounds (pre-order), recording each node's parent and
+    // each leaf's shape.
+    std::vector<long> parent(n, -1);
+    std::vector<TopoDS_Shape> node_shape(n);
+    std::size_t cursor = 0;
+    bool ok = true;
+    std::function<void(const TopoDS_Shape&, long, int)> walk = [&](const TopoDS_Shape& s,
+                                                                   long par, int depth) {
+      if (!ok || cursor >= n || depth > 200) {
+        ok = false;
+        return;
+      }
+      const std::size_t me = cursor++;
+      parent[me] = par;
+      node_shape[me] = s;
+      const std::uint32_t k = counts[me];
+      if (k == 0) {
+        return;
+      }
+      if (s.IsNull() || s.ShapeType() != TopAbs_COMPOUND) {
+        ok = false;
+        return;
+      }
+      std::uint32_t seen = 0;
+      for (TopoDS_Iterator it(s); it.More() && ok; it.Next(), ++seen) {
+        if (seen >= k) {
+          ok = false;
+          return;
+        }
+        walk(it.Value(), static_cast<long>(me), depth + 1);
+      }
+      if (seen != k) {
+        ok = false;
+      }
+    };
+    walk(at(h), -1, 0);
+    if (!ok || cursor != n) {
+      write_step(h, path);
+      return;
+    }
+    // The components to write, in pre-order: every group of the tree, and every leaf — a
+    // leaf that is a compound of several solids (an imported sub-assembly) becomes a group of
+    // its solids `<name> 1`, `<name> 2`, … so the copies among them are found too.
+    struct Entry {
+      long parent;       // index into `entries` of the group it is added to (-1 = the root)
+      bool group;
+      std::string name;
+      TopoDS_Shape shape;  // a leaf's
+    };
+    std::vector<Entry> entries;
+    std::vector<long> entry_of(n, -1);  // tree node -> its entry (groups only)
+    for (std::size_t i = 1; i < n; ++i) {
+      const long par = parent[i] == 0 ? -1 : entry_of[static_cast<std::size_t>(parent[i])];
+      if (counts[i] > 0) {
+        entry_of[i] = static_cast<long>(entries.size());
+        entries.push_back({par, true, name_list[i], TopoDS_Shape()});
+        continue;
+      }
+      std::vector<TopoDS_Shape> subs;
+      collect_step_leaves(node_shape[i], subs);
+      if (subs.size() <= 1) {
+        entries.push_back({par, false, name_list[i], node_shape[i]});
+        continue;
+      }
+      const long g = static_cast<long>(entries.size());
+      entries.push_back({par, true, name_list[i], TopoDS_Shape()});
+      for (std::size_t k = 0; k < subs.size(); ++k) {
+        entries.push_back({g, false, name_list[i] + " " + std::to_string(k + 1), subs[k]});
+      }
+    }
+    // One product per distinct leaf shape (rigid copies share it).
+    std::vector<std::size_t> leaves;  // entry indices
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+      if (!entries[i].group) leaves.push_back(i);
+    }
+    std::vector<StepLeaf> info(leaves.size());
+    for (std::size_t i = 0; i < leaves.size(); ++i) {
+      info[i].shape = entries[leaves[i]].shape;
+      TopExp::MapShapes(info[i].shape, TopAbs_VERTEX, info[i].verts);
+      TopExp::MapShapes(info[i].shape, TopAbs_EDGE, info[i].edges);
+      TopExp::MapShapes(info[i].shape, TopAbs_FACE, info[i].faces);
+    }
+    std::vector<std::size_t> proto(leaves.size());
+    std::vector<TopLoc_Location> place(leaves.size());
+    std::vector<std::size_t> distinct;
+    for (std::size_t i = 0; i < leaves.size(); ++i) {
+      const StepLeaf& b = info[i];
+      bool placed = false;
+      for (std::size_t j : distinct) {
+        const StepLeaf& a = info[j];
+        if (a.shape.ShapeType() != b.shape.ShapeType() ||
+            a.shape.Orientation() != b.shape.Orientation() ||
+            a.verts.Extent() != b.verts.Extent() || a.edges.Extent() != b.edges.Extent() ||
+            a.faces.Extent() != b.faces.Extent()) {
+          continue;
+        }
+        gp_Trsf t;
+        if (fit_rigid(a, b, t) && is_rigid_copy(a, b, t)) {
+          proto[i] = j;
+          place[i] = TopLoc_Location(t) * a.shape.Location();
+          placed = true;
+          break;
+        }
+      }
+      if (!placed) {
+        proto[i] = i;
+        place[i] = b.shape.Location();
+        distinct.push_back(i);
+      }
+    }
+    static const double PALETTE[][3] = {
+        {76, 114, 176}, {221, 132, 82}, {85, 168, 104},  {196, 78, 82},
+        {129, 114, 179}, {147, 120, 96}, {218, 139, 195}, {140, 140, 140},
+        {204, 185, 116}, {100, 181, 205}, {60, 60, 60},   {230, 200, 150},
+    };
+    const std::size_t palette_n = sizeof(PALETTE) / sizeof(PALETTE[0]);
+
+    std::lock_guard<std::mutex> exchange_guard(exchange_mutex());
+    Handle(XCAFApp_Application) app = XCAFApp_Application::GetApplication();
+    Handle(TDocStd_Document) doc;
+    app->NewDocument("MDTV-XCAF", doc);
+    if (doc.IsNull()) {
+      throw std::runtime_error("could not create an XCAF document");
+    }
+    Handle(XCAFDoc_ShapeTool) shapes = XCAFDoc_DocumentTool::ShapeTool(doc->Main());
+    auto set_name = [](const TDF_Label& l, const std::string& nm) {
+      TDataStd_Name::Set(l, TCollection_ExtendedString(nm.c_str(), Standard_True));
+    };
+    const TDF_Label top = shapes->NewShape();
+    set_name(top, name_list[0]);
+    std::vector<TDF_Label> group(entries.size());
+    std::vector<TDF_Label> product(leaves.size());
+    std::size_t leaf_i = 0;
+    for (std::size_t e = 0; e < entries.size(); ++e) {
+      const Entry& en = entries[e];
+      const TDF_Label& into = en.parent < 0 ? top : group[static_cast<std::size_t>(en.parent)];
+      if (en.group) {
+        group[e] = shapes->NewShape();
+        set_name(group[e], en.name);
+        TDF_Label comp = shapes->AddComponent(into, group[e], TopLoc_Location());
+        if (comp.IsNull()) {
+          throw std::runtime_error("named STEP: could not add a sub-assembly");
+        }
+        set_name(comp, en.name);
+        continue;
+      }
+      const std::size_t li = leaf_i++;
+      const std::size_t pj = proto[li];
+      if (product[pj].IsNull()) {
+        product[pj] = shapes->AddShape(info[pj].shape.Located(TopLoc_Location()), Standard_False);
+        set_name(product[pj], product_base_name(entries[leaves[pj]].name));
+      }
+      TDF_Label comp = shapes->AddComponent(into, product[pj], place[li]);
+      if (comp.IsNull()) {
+        throw std::runtime_error("named STEP: could not add a component");
+      }
+      set_name(comp, en.name);
+    }
+    // A deliverable whose leaves are all at the root would still be a valid assembly; an
+    // empty one never reaches here (a union has members).
+    shapes->UpdateAssemblies();
+
+    STEPCAFControl_Writer writer;
+    writer.SetNameMode(Standard_True);
+    // XCAF's own colour writer orders the styles of nested sub-assemblies by a hash of label
+    // addresses (different bytes per run); the colours are written below instead, product by
+    // product in tree order.
+    writer.SetColorMode(Standard_False);
+    if (!writer.Transfer(doc, STEPControl_AsIs)) {
+      app->Close(doc);
+      throw std::runtime_error("named STEP transfer failed");
+    }
+    {
+      const Handle(XSControl_WorkSession)& ws = writer.ChangeWriter().WS();
+      Handle(Transfer_FinderProcess) fp = ws->TransferWriter()->FinderProcess();
+      Handle(StepData_StepModel) model = writer.ChangeWriter().Model();
+      STEPConstruct_Styles styles(ws);
+      for (std::size_t k = 0; k < distinct.size(); ++k) {
+        const TopoDS_Shape shape = info[distinct[k]].shape.Located(TopLoc_Location());
+        const double* c = PALETTE[k % palette_n];
+        Handle(StepVisual_Colour) colour = STEPConstruct_Styles::EncodeColor(
+            Quantity_Color(c[0] / 255.0, c[1] / 255.0, c[2] / 255.0, Quantity_TOC_sRGB));
+        styles.ClearStyles();
+        std::vector<TopoDS_Shape> items;
+        for (TopExp_Explorer ex(shape, TopAbs_SOLID); ex.More(); ex.Next()) {
+          items.push_back(ex.Current());
+        }
+        if (items.empty()) {
+          items.push_back(shape);
+        }
+        for (const TopoDS_Shape& it : items) {
+          TopLoc_Location found;
+          Handle(StepRepr_RepresentationItem) item = STEPConstruct::FindEntity(fp, it, found);
+          if (item.IsNull()) {
+            continue;
+          }
+          Handle(StepVisual_PresentationStyleAssignment) psa = styles.MakeColorPSA(
+              item, colour, colour, Handle(StepVisual_Colour)(), 0.0);
+          styles.AddStyle(item, psa, Handle(StepVisual_StyledItem)());
+        }
+        Handle(StepRepr_RepresentationContext) context = styles.FindContext(shape);
+        if (styles.NbStyles() > 0 && !context.IsNull()) {
+          Handle(StepVisual_MechanicalDesignGeometricPresentationRepresentation) mdgpr;
+          // CreateMDGPR builds the presentation; it is added to the model here.
+          if (styles.CreateMDGPR(context, mdgpr, model) && !mdgpr.IsNull()) {
+            model->AddWithRefs(mdgpr);
+          }
+        }
+      }
+    }
+    const std::string p = to_std(path);
+    pin_step_header(writer.ChangeWriter().Model(), step_file_base_name(p));
+    const IFSelect_ReturnStatus st = writer.Write(p.c_str());
+    app->Close(doc);
+    if (st != IFSelect_RetDone) {
+      std::remove(p.c_str());
+      throw std::runtime_error("named STEP write failed");
+    }
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT named STEP export: ") + e.GetMessageString());
+  } catch (const std::runtime_error&) {
+    throw;
+  } catch (...) {
+    throw std::runtime_error("OCCT named STEP export: unknown C++ exception");
   }
 }
 

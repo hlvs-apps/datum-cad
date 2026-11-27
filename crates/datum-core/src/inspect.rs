@@ -1,0 +1,1437 @@
+//! `datum inspect`: what a geometry file (STEP / STL) or a design's built deliverables
+//! contain, MEASURED on the exact B-rep — so analysing a supplied part (a tested thread, a
+//! customer's bracket) never needs a hand-written OCCT or mesh script.
+//!
+//! On top of the body table ([`Survey`] per solid) three probes:
+//!
+//! - **sections** ([`classify_curve`]): the curves where an axis-aligned plane cuts each
+//!   body — exact lines and circles as the kernel returns them, every other curve sampled
+//!   and fitted (a B-spline section that IS a line or an arc within 0.1 µm says so).
+//! - **rays** ([`ray_report`]): where a line enters and leaves each body.
+//! - **threads** ([`fit_thread`], [`fit_pair`]): the thread on a body — its axis (the body's
+//!   symmetry axis of inertia, or a given one, re-centred on the crest), pitch, major / minor
+//!   diameter, flank angles, and the ISO 68-1 external profile it matches (nominal size,
+//!   radial scale, deviation) — then, for every screw and hole of the same pitch, the
+//!   radial gaps, the engagement, the flank gap and the axial play with the screw centred.
+//!
+//! A thread is read from radial RAYS cast from its axis (the exact face crossings, no
+//! mesh): along the axis at one angle for the profile, around it for the centre. The
+//! profile of an EXTERNAL thread (the axis inside material: a screw, a hole cutter) is the
+//! outermost crossing, that of an INTERNAL one (a nut, a threaded hole) the innermost.
+//! Every position is fixed by the body's geometry, so the report is deterministic.
+
+/// The face surface kinds of [`Survey::face_kinds`], in OCCT `GeomAbs_SurfaceType` order.
+pub const SURFACE_KINDS: [&str; 11] = [
+    "plane",
+    "cylinder",
+    "cone",
+    "sphere",
+    "torus",
+    "bezier",
+    "bspline",
+    "revolution",
+    "extrusion",
+    "offset",
+    "other",
+];
+
+/// What one body is: its mass properties (unit density) and its topology.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Survey {
+    /// Volume (mm³) — 0 for an open shell.
+    pub volume: f64,
+    /// Total face area (mm²).
+    pub area: f64,
+    /// Volumetric centroid (mm).
+    pub centroid: [f64; 3],
+    /// Principal moments of inertia about the centroid (mm⁵, unit density), ascending.
+    pub moments: [f64; 3],
+    /// The principal axes, one per moment (unit vectors).
+    pub axes: [[f64; 3]; 3],
+    /// Tight axis-aligned bounding box: min corner.
+    pub bbox_min: [f64; 3],
+    /// Tight axis-aligned bounding box: max corner.
+    pub bbox_max: [f64; 3],
+    /// Number of solids, shells, faces and edges.
+    pub solids: usize,
+    /// Number of shells.
+    pub shells: usize,
+    /// Number of faces.
+    pub faces: usize,
+    /// Number of edges.
+    pub edges: usize,
+    /// Faces per surface kind ([`SURFACE_KINDS`] order).
+    pub face_kinds: [usize; 11],
+}
+
+/// The kernel's type of a section curve.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CurveKind {
+    /// A straight segment (its two end points).
+    Line,
+    /// A circular arc or full circle.
+    Circle,
+    /// Any other curve (ellipse, B-spline, …), sampled.
+    Other,
+}
+
+/// One curve of a section: its kernel type, points along it (the two end points for a
+/// line, evenly spaced samples otherwise) and, for a circle, its centre and radius.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SectionCurve {
+    /// The kernel's curve type.
+    pub kind: CurveKind,
+    /// Points on the curve, first to last (mm).
+    pub points: Vec<[f64; 3]>,
+    /// Centre and radius of a [`CurveKind::Circle`].
+    pub circle: Option<([f64; 3], f64)>,
+}
+
+/// A section curve in the section plane's own coordinates, classified.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Planar {
+    /// A straight segment from → to.
+    Line {
+        /// Start point.
+        from: [f64; 2],
+        /// End point.
+        to: [f64; 2],
+        /// Whether the kernel returned a line (`false`: a fitted curve).
+        exact: bool,
+    },
+    /// A circular arc (or full circle) about `centre`, from → to.
+    Arc {
+        /// Centre.
+        centre: [f64; 2],
+        /// Radius.
+        radius: f64,
+        /// Start point.
+        from: [f64; 2],
+        /// End point.
+        to: [f64; 2],
+        /// Whether the kernel returned a circle (`false`: a fitted curve).
+        exact: bool,
+    },
+    /// Any other curve, as its samples.
+    Curve {
+        /// The sampled points.
+        points: Vec<[f64; 2]>,
+    },
+}
+
+/// How close (mm) a sampled curve must lie to a line or circle to be reported as one.
+pub const FIT_TOLERANCE: f64 = 1e-4;
+
+/// The two in-plane coordinates of a point on the plane normal to `axis` (0/1/2 = X/Y/Z):
+/// `x = c` → `(y, z)`, `y = c` → `(x, z)`, `z = c` → `(x, y)`.
+pub fn plane_coords(axis: usize, p: [f64; 3]) -> [f64; 2] {
+    match axis {
+        0 => [p[1], p[2]],
+        1 => [p[0], p[2]],
+        _ => [p[0], p[1]],
+    }
+}
+
+/// The names of the two in-plane coordinates of [`plane_coords`].
+pub fn plane_axes(axis: usize) -> (&'static str, &'static str) {
+    match axis {
+        0 => ("y", "z"),
+        1 => ("x", "z"),
+        _ => ("x", "y"),
+    }
+}
+
+fn dist_to_line(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let len = (dx * dx + dy * dy).sqrt();
+    if len < 1e-12 {
+        return ((p[0] - a[0]).powi(2) + (p[1] - a[1]).powi(2)).sqrt();
+    }
+    ((p[0] - a[0]) * dy - (p[1] - a[1]) * dx).abs() / len
+}
+
+/// Least-squares circle through `pts` (Kåsa fit): `(centre, radius)`, `None` when the
+/// points are (nearly) collinear.
+fn fit_circle(pts: &[[f64; 2]]) -> Option<([f64; 2], f64)> {
+    let n = pts.len() as f64;
+    if pts.len() < 3 {
+        return None;
+    }
+    let (mx, my) = (
+        pts.iter().map(|p| p[0]).sum::<f64>() / n,
+        pts.iter().map(|p| p[1]).sum::<f64>() / n,
+    );
+    let (mut suu, mut suv, mut svv, mut suuu, mut svvv, mut suvv, mut svuu) =
+        (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    for p in pts {
+        let (u, v) = (p[0] - mx, p[1] - my);
+        suu += u * u;
+        suv += u * v;
+        svv += v * v;
+        suuu += u * u * u;
+        svvv += v * v * v;
+        suvv += u * v * v;
+        svuu += v * u * u;
+    }
+    let det = suu * svv - suv * suv;
+    if det.abs() < 1e-18 * (suu + svv).powi(2).max(1e-300) {
+        return None;
+    }
+    let (b1, b2) = (0.5 * (suuu + suvv), 0.5 * (svvv + svuu));
+    let uc = (b1 * svv - b2 * suv) / det;
+    let vc = (b2 * suu - b1 * suv) / det;
+    let r = (uc * uc + vc * vc + (suu + svv) / n).sqrt();
+    Some(([uc + mx, vc + my], r))
+}
+
+/// Classify a section curve in the coordinates of the plane normal to `axis`: an exact
+/// kernel line / circle as such, a sampled curve as a line or an arc when every sample
+/// lies within [`FIT_TOLERANCE`] of one, else as its samples.
+pub fn classify_curve(axis: usize, c: &SectionCurve) -> Planar {
+    let pts: Vec<[f64; 2]> = c.points.iter().map(|&p| plane_coords(axis, p)).collect();
+    let (first, last) = match (pts.first(), pts.last()) {
+        (Some(&f), Some(&l)) => (f, l),
+        _ => return Planar::Curve { points: pts },
+    };
+    match (c.kind, c.circle) {
+        (CurveKind::Line, _) => {
+            return Planar::Line {
+                from: first,
+                to: last,
+                exact: true,
+            }
+        }
+        (CurveKind::Circle, Some((centre, radius))) => {
+            return Planar::Arc {
+                centre: plane_coords(axis, centre),
+                radius,
+                from: first,
+                to: last,
+                exact: true,
+            }
+        }
+        _ => {}
+    }
+    if pts.len() >= 2
+        && pts
+            .iter()
+            .all(|&p| dist_to_line(p, first, last) <= FIT_TOLERANCE)
+    {
+        let chord = ((last[0] - first[0]).powi(2) + (last[1] - first[1]).powi(2)).sqrt();
+        if chord > FIT_TOLERANCE {
+            return Planar::Line {
+                from: first,
+                to: last,
+                exact: false,
+            };
+        }
+    }
+    if let Some((centre, radius)) = fit_circle(&pts) {
+        let off = pts
+            .iter()
+            .map(|p| {
+                (((p[0] - centre[0]).powi(2) + (p[1] - centre[1]).powi(2)).sqrt() - radius).abs()
+            })
+            .fold(0.0, f64::max);
+        if off <= FIT_TOLERANCE && radius < 1e6 {
+            return Planar::Arc {
+                centre,
+                radius,
+                from: first,
+                to: last,
+                exact: false,
+            };
+        }
+    }
+    Planar::Curve { points: pts }
+}
+
+/// Casts rays at ONE body: for each `[ox, oy, oz, dx, dy, dz]` (unit direction) the ray
+/// parameters `t >= 0` (mm) of every boundary crossing, in any order. The OCCT backend's
+/// `GeometryBackend::ray_hits` on a body, wrapped in a closure.
+pub type RayCaster<'a> = dyn FnMut(&[[f64; 6]]) -> Result<Vec<Vec<f64>>, String> + 'a;
+
+/// Where a line meets a body: the ray parameters (mm along the unit direction from the
+/// origin, negative behind it) of every boundary crossing, ascending.
+pub fn ray_report(
+    cast: &mut RayCaster,
+    origin: [f64; 3],
+    dir: [f64; 3],
+) -> Result<Vec<f64>, String> {
+    let n = norm(dir);
+    if n.is_nan() || n <= 1e-12 || origin.iter().chain(dir.iter()).any(|v| !v.is_finite()) {
+        return Err("the ray needs a finite origin and a non-zero direction".to_string());
+    }
+    let d = scale(dir, 1.0 / n);
+    // a line is cast as two rays, back and forth, so a body behind the origin shows too
+    let hits = cast(&[ray(origin, d), ray(origin, scale(d, -1.0))])?;
+    let mut all: Vec<f64> = hits[0].iter().copied().filter(|t| *t >= 0.0).collect();
+    all.extend(hits[1].iter().filter(|t| **t > 0.0).map(|t| -t));
+    Ok(dedup_sorted(all))
+}
+
+// ---------------------------------------------------------------------------------------
+// Threads
+// ---------------------------------------------------------------------------------------
+
+/// `H / P` of ISO 68-1: the height of the fundamental 60° triangle per unit pitch.
+pub const H_PER_P: f64 = 0.866_025_403_784_438_6;
+/// Radial depth of the ISO 68-1 external thread (major to `d3`) per unit pitch: `17 H / 24`.
+pub const ISO_DEPTH_PER_P: f64 = 17.0 / 24.0 * H_PER_P;
+/// The ISO 261 nominal diameters (mm), first to third choice, M1 to M64.
+pub const ISO_261_SIZES: [f64; 38] = [
+    1.0, 1.1, 1.2, 1.4, 1.6, 1.8, 2.0, 2.2, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0, 5.5, 6.0, 7.0, 8.0, 9.0,
+    10.0, 11.0, 12.0, 14.0, 15.0, 16.0, 17.0, 18.0, 20.0, 22.0, 24.0, 27.0, 30.0, 33.0, 36.0, 39.0,
+    42.0, 48.0, 64.0,
+];
+/// Samples per pitch of a measured profile.
+pub const PROFILE_BINS: usize = 200;
+
+/// A line in space: a point on it and its unit direction.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Axis {
+    /// A point on the axis.
+    pub point: [f64; 3],
+    /// Unit direction.
+    pub dir: [f64; 3],
+}
+
+/// The ISO 68-1 external profile a measured thread matches best.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IsoMatch {
+    /// Nominal (major) diameter of the unscaled ISO thread (mm): the ISO 261 size the free
+    /// fit lies within 2 % of, else the free fit itself.
+    pub nominal: f64,
+    /// Whether `nominal` is an ISO 261 size (`scale` = major ÷ nominal).
+    pub standard: bool,
+    /// The radial scale of the ISO profile (major = scale × nominal).
+    pub scale: f64,
+    /// The free fit's nominal size: from the crest and the pitch diameter.
+    pub fit_nominal: f64,
+    /// The free fit's radial scale.
+    pub fit_scale: f64,
+    /// The measured pitch diameter (mm): where the ridge is half a pitch wide.
+    pub pitch_diameter: f64,
+    /// RMS radial deviation of the measured profile from the scaled ISO one (mm).
+    pub rms: f64,
+    /// Largest radial deviation (mm).
+    pub max: f64,
+}
+
+/// A thread measured on a body.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThreadFit {
+    /// The thread axis, re-centred on the crest; its point lies at the middle of the
+    /// sampled window.
+    pub axis: Axis,
+    /// `true`: an internal thread (nut, threaded hole) read on the innermost crossing;
+    /// `false`: an external one (screw, hole cutter) read on the outermost.
+    pub internal: bool,
+    /// The sampled axial window, relative to `axis.point` along `axis.dir` (mm).
+    pub window: (f64, f64),
+    /// Pitch (mm).
+    pub pitch: f64,
+    /// Major diameter (mm): twice the largest profile radius.
+    pub major: f64,
+    /// Minor diameter (mm): twice the smallest profile radius.
+    pub minor: f64,
+    /// Angle of each flank to the plane normal to the axis (deg; 30° for an unscaled ISO
+    /// thread), the rising flank first.
+    pub flanks: (f64, f64),
+    /// How far the crest radius varies around the axis after centring (mm, max − min).
+    pub roundness: f64,
+    /// The matching ISO 68-1 profile.
+    pub iso: IsoMatch,
+    /// One pitch of the profile radius, [`PROFILE_BINS`] samples (mean over the sampled
+    /// pitches), sample `b` at `window.0 + b × pitch / PROFILE_BINS` (mod pitch).
+    pub profile: Vec<f64>,
+}
+
+/// A screw measured in a hole of the same pitch (coaxial), centred axially.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PairFit {
+    /// Smallest distance between the two profiles in the axial section, the screw centred
+    /// (mm): the flank gap.
+    pub flank_gap: f64,
+    /// How far the screw can slide along the axis without touching (mm).
+    pub axial_play: f64,
+    /// Radial overlap of the screw's crest past the hole's minor radius (mm): how deep the
+    /// threads engage.
+    pub engagement: f64,
+    /// Radial gap between the screw's crest and the hole's root (mm).
+    pub crest_gap: f64,
+    /// Radial gap between the hole's minor bore and the screw's root (mm).
+    pub root_gap: f64,
+}
+
+fn ray(o: [f64; 3], d: [f64; 3]) -> [f64; 6] {
+    [o[0], o[1], o[2], d[0], d[1], d[2]]
+}
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+fn norm(a: [f64; 3]) -> f64 {
+    dot(a, a).sqrt()
+}
+fn scale(a: [f64; 3], k: f64) -> [f64; 3] {
+    [a[0] * k, a[1] * k, a[2] * k]
+}
+fn add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn unit(a: [f64; 3]) -> [f64; 3] {
+    scale(a, 1.0 / norm(a))
+}
+
+/// Sort and merge crossings closer than 1e-6 mm (a ray through an edge meets both faces).
+fn dedup_sorted(mut v: Vec<f64>) -> Vec<f64> {
+    v.retain(|t| t.is_finite());
+    v.sort_by(f64::total_cmp);
+    let mut out: Vec<f64> = Vec::with_capacity(v.len());
+    for t in v {
+        if out.last().is_none_or(|&l| t - l > 1e-6) {
+            out.push(t);
+        }
+    }
+    out
+}
+
+/// Flip `d` so its largest component is positive; snap it onto a coordinate axis when it
+/// is within 1e-9 of one (a deterministic, readable axis).
+fn canonical_dir(d: [f64; 3]) -> [f64; 3] {
+    let d = unit(d);
+    let (mut big, mut idx) = (0.0, 0);
+    for (i, v) in d.iter().enumerate() {
+        if v.abs() > big {
+            big = v.abs();
+            idx = i;
+        }
+    }
+    let d = if d[idx] < 0.0 { scale(d, -1.0) } else { d };
+    if 1.0 - d[idx] < 1e-9 {
+        let mut e = [0.0; 3];
+        e[idx] = 1.0;
+        return e;
+    }
+    d
+}
+
+/// The body's symmetry axis of inertia: the principal axis whose moment differs from the
+/// two (nearly equal) others, through the centroid. `Err` when no two moments agree within
+/// 5 % (no rotational symmetry) or all three do (a sphere-like body: no unique axis).
+pub fn symmetry_axis(s: &Survey) -> Result<Axis, String> {
+    let m = s.moments;
+    let rel = |a: f64, b: f64| (a - b).abs() / a.abs().max(b.abs()).max(1e-300);
+    let pairs = [(0usize, 1usize, 2usize), (1, 2, 0), (0, 2, 1)];
+    let (i, j, k) = pairs
+        .iter()
+        .copied()
+        .min_by(|a, b| rel(m[a.0], m[a.1]).total_cmp(&rel(m[b.0], m[b.1])))
+        .unwrap_or((0, 1, 2));
+    if rel(m[i], m[j]) > 0.05 {
+        return Err(format!(
+            "no rotational axis (principal moments {:.4e} {:.4e} {:.4e}); give --axis",
+            m[0], m[1], m[2]
+        ));
+    }
+    if rel(m[k], m[i]) < 0.05 && rel(m[k], m[j]) < 0.05 {
+        return Err("no unique axis (all three principal moments agree); give --axis".to_string());
+    }
+    Ok(Axis {
+        point: s.centroid,
+        dir: canonical_dir(s.axes[k]),
+    })
+}
+
+/// Unit vectors `(ex, ey)` completing `u` to a right-handed frame, `ex` normal to the
+/// coordinate axis least aligned with `u` (deterministic).
+fn transverse(u: [f64; 3]) -> ([f64; 3], [f64; 3]) {
+    let mut least = 0;
+    for i in 1..3 {
+        if u[i].abs() < u[least].abs() {
+            least = i;
+        }
+    }
+    let mut e = [0.0; 3];
+    e[least] = 1.0;
+    let ex = unit(cross(e, u));
+    let ey = cross(u, ex);
+    (ex, ey)
+}
+
+/// The rays per kernel call (keeps each FFI batch bounded).
+const RAY_BATCH: usize = 4096;
+
+struct Prober<'a, 'b> {
+    cast: &'a mut RayCaster<'b>,
+    internal: bool,
+    rays_cast: usize,
+}
+
+impl Prober<'_, '_> {
+    /// The crossings (merged, `t >= 0`) of the rays along `d` from `o + z u`, `z` in `a`.
+    fn hits(
+        &mut self,
+        o: [f64; 3],
+        u: [f64; 3],
+        d: [f64; 3],
+        a: &[f64],
+    ) -> Result<Vec<Vec<f64>>, String> {
+        let mut out = Vec::with_capacity(a.len());
+        for chunk in a.chunks(RAY_BATCH) {
+            let rays: Vec<[f64; 6]> = chunk.iter().map(|&z| ray(add(o, scale(u, z)), d)).collect();
+            let hits = (self.cast)(&rays)?;
+            if hits.len() != rays.len() {
+                return Err("the kernel answered a different number of rays".to_string());
+            }
+            self.rays_cast += rays.len();
+            out.extend(
+                hits.into_iter()
+                    .map(|hs| dedup_sorted(hs.into_iter().filter(|t| *t >= 0.0).collect())),
+            );
+        }
+        Ok(out)
+    }
+
+    /// The profile radius at axial positions `a` (relative to `o` along `u`) on the rays
+    /// of direction `d` (unit, normal to `u`): the outermost crossing (external) or the
+    /// innermost (internal); `None` where a ray meets nothing.
+    fn radii(
+        &mut self,
+        o: [f64; 3],
+        u: [f64; 3],
+        d: [f64; 3],
+        a: &[f64],
+    ) -> Result<Vec<Option<f64>>, String> {
+        let internal = self.internal;
+        Ok(self
+            .hits(o, u, d, a)?
+            .into_iter()
+            .map(|hs| {
+                if internal {
+                    hs.first().copied()
+                } else {
+                    hs.last().copied()
+                }
+            })
+            .collect())
+    }
+}
+
+fn median(v: &mut [f64]) -> f64 {
+    v.sort_by(f64::total_cmp);
+    v[v.len() / 2]
+}
+
+fn percentile(v: &[f64], q: f64) -> f64 {
+    let mut s: Vec<f64> = v.to_vec();
+    s.sort_by(f64::total_cmp);
+    s[((s.len() - 1) as f64 * q).round() as usize]
+}
+
+/// The radius of the UNSCALED ISO 68-1 external thread (nominal `d`, pitch `p`) at axial
+/// offset `s` from the middle of a groove (root bottom): the root arc of radius `H/6`
+/// tangent to the 60° flanks, the flanks, the crest flat `P/8` on `d/2`.
+pub fn iso_radius(d: f64, p: f64, s: f64) -> f64 {
+    let h = H_PER_P * p;
+    let s = (s / p - (s / p).round()).abs() * p; // fold into [0, p/2]
+    let tangent = d / 2.0 - 5.0 * h / 8.0;
+    if s <= p / 8.0 {
+        let rad = h / 6.0;
+        let centre = d / 2.0 - 13.0 * h / 24.0;
+        centre - (rad * rad - s * s).max(0.0).sqrt()
+    } else if s <= 7.0 * p / 16.0 {
+        tangent + (s - p / 8.0) / (30f64).to_radians().tan()
+    } else {
+        d / 2.0
+    }
+}
+
+/// Linear interpolation of a periodic sampled profile (`v.len()` samples per `period`).
+fn periodic(v: &[f64], period: f64, z: f64) -> f64 {
+    let n = v.len();
+    let x = (z / period).rem_euclid(1.0) * n as f64;
+    let i = (x.floor() as usize) % n;
+    let f = x - x.floor();
+    v[i] * (1.0 - f) + v[(i + 1) % n] * f
+}
+
+/// The axial width (mm) of the part of one measured pitch `prof` that lies beyond radius
+/// `rho` (the ridge at that radius), linear between the samples.
+fn ridge_width(prof: &[f64], pitch: f64, rho: f64) -> f64 {
+    let n = prof.len();
+    let dz = pitch / n as f64;
+    let mut w = 0.0;
+    for b in 0..n {
+        let (r0, r1) = (prof[b], prof[(b + 1) % n]);
+        if r0 > rho && r1 > rho {
+            w += dz;
+        } else if r0 > rho || r1 > rho {
+            w += dz * (r0.max(r1) - rho) / (r0 - r1).abs();
+        }
+    }
+    w
+}
+
+/// The ISO 68-1 external profile matching one measured pitch `prof` (of an external or
+/// internal thread). The radial scale `k` comes from the crest and the PITCH DIAMETER — the
+/// radius where the ridge is exactly half a pitch wide, `k (d/2 − 3H/8)` on a radially
+/// scaled ISO thread — so it rests on the crest and the straight flanks only, never on the
+/// root rounding (which differs between CAD exports by a few µm). The phase is then searched
+/// and the deviation from the scaled ISO profile reported.
+pub fn iso_match(prof: &[f64], pitch: f64) -> IsoMatch {
+    let rmax = prof.iter().copied().fold(f64::MIN, f64::max);
+    let rmin = prof.iter().copied().fold(f64::MAX, f64::min);
+    let n = prof.len();
+    // the pitch radius: ridge_width falls from `pitch` at rmin to 0 at rmax
+    let (mut lo, mut hi) = (rmin, rmax);
+    for _ in 0..80 {
+        let m = 0.5 * (lo + hi);
+        if ridge_width(prof, pitch, m) > 0.5 * pitch {
+            lo = m;
+        } else {
+            hi = m;
+        }
+    }
+    let pitch_radius = 0.5 * (lo + hi);
+    let fit_scale = (rmax - pitch_radius) / (3.0 * H_PER_P * pitch / 8.0);
+    let fit_nominal = 2.0 * rmax / fit_scale;
+    // A CAD body a few µm off the ISO flanks moves the free fit by tenths of a percent
+    // (1 µm on the pitch radius of an M5 is 0.4 % of scale): a fit within 2 % of an ISO 261
+    // size is reported as that size, scaled by major ÷ nominal.
+    let standard = ISO_261_SIZES
+        .iter()
+        .copied()
+        .min_by(|a, b| (a - fit_nominal).abs().total_cmp(&(b - fit_nominal).abs()))
+        .filter(|s| (s - fit_nominal).abs() <= 0.02 * s);
+    let nominal = standard.unwrap_or(fit_nominal);
+    let k = 2.0 * rmax / nominal;
+    // the deviation at the best phase: the groove middle is near the deepest sample
+    let deepest = (0..n)
+        .min_by(|&a, &b| prof[a].total_cmp(&prof[b]))
+        .unwrap_or(0) as f64;
+    let mut best = (f64::MAX, 0.0);
+    for step in -100..=100 {
+        let phase = (deepest + f64::from(step) / 50.0) * pitch / n as f64;
+        let (mut sq, mut mx) = (0.0, 0.0f64);
+        for (b, &r) in prof.iter().enumerate() {
+            let z = b as f64 * pitch / n as f64;
+            let dev = (r - k * iso_radius(nominal, pitch, z - phase)).abs();
+            sq += dev * dev;
+            mx = mx.max(dev);
+        }
+        let rms = (sq / n as f64).sqrt();
+        if rms < best.0 {
+            best = (rms, mx);
+        }
+    }
+    IsoMatch {
+        nominal,
+        standard: standard.is_some(),
+        scale: k,
+        fit_nominal,
+        fit_scale,
+        pitch_diameter: 2.0 * pitch_radius,
+        rms: best.0,
+        max: best.1,
+    }
+}
+
+/// The flank angles (deg, to the plane normal to the axis) of one measured pitch: a line
+/// fitted to each flank between 20 % and 80 % of the depth, the rising flank first.
+fn flank_angles(prof: &[f64], pitch: f64) -> (f64, f64) {
+    let n = prof.len();
+    let rmax = prof.iter().copied().fold(f64::MIN, f64::max);
+    let rmin = prof.iter().copied().fold(f64::MAX, f64::min);
+    let (lo, hi) = (rmin + 0.2 * (rmax - rmin), rmin + 0.8 * (rmax - rmin));
+    let dz = pitch / n as f64;
+    // start the walk at the deepest sample so neither flank wraps around the end
+    let start = (0..n)
+        .min_by(|&a, &b| prof[a].total_cmp(&prof[b]))
+        .unwrap_or(0);
+    let mut rising: Vec<(f64, f64)> = Vec::new();
+    let mut falling: Vec<(f64, f64)> = Vec::new();
+    for i in 0..n {
+        let b = (start + i) % n;
+        let r = prof[b];
+        if r <= lo || r >= hi {
+            continue;
+        }
+        let z = (start + i) as f64 * dz;
+        let slope = prof[(b + 1) % n] - prof[(b + n - 1) % n];
+        if slope > 0.0 {
+            rising.push((r, z));
+        } else if slope < 0.0 {
+            falling.push((r, z));
+        }
+    }
+    let angle = |pts: &[(f64, f64)]| -> f64 {
+        if pts.len() < 2 {
+            return f64::NAN;
+        }
+        let m = pts.len() as f64;
+        let (mr, mz) = (
+            pts.iter().map(|p| p.0).sum::<f64>() / m,
+            pts.iter().map(|p| p.1).sum::<f64>() / m,
+        );
+        let (mut srr, mut srz) = (0.0, 0.0);
+        for &(r, z) in pts {
+            srr += (r - mr) * (r - mr);
+            srz += (r - mr) * (z - mz);
+        }
+        (srz / srr).abs().atan().to_degrees()
+    };
+    (angle(&rising), angle(&falling))
+}
+
+/// Measure the thread on body `h`. `axis` (else the body's symmetry axis of inertia) gives
+/// its direction and an approximate position; the position is re-centred on the crest.
+/// The sampled window is the middle half of the body's extent along the axis (at most
+/// 16 mm), clear of chamfered ends and heads. `Err` (a sentence) when the body carries no
+/// measurable thread.
+pub fn fit_thread(
+    cast: &mut RayCaster,
+    survey: &Survey,
+    axis: Option<Axis>,
+) -> Result<(ThreadFit, usize), String> {
+    let ax = match axis {
+        Some(a) => {
+            if norm(a.dir).is_nan() || norm(a.dir) <= 1e-12 {
+                return Err("the axis direction is zero".to_string());
+            }
+            Axis {
+                point: a.point,
+                dir: unit(a.dir),
+            }
+        }
+        None => symmetry_axis(survey)?,
+    };
+    let mut u = ax.dir;
+    let (mut ex, mut ey) = transverse(u);
+    // the body's extent along the axis, from its box corners
+    let (bmin, bmax) = (survey.bbox_min, survey.bbox_max);
+    let (mut a0, mut a1) = (f64::MAX, f64::MIN);
+    for c in 0..8 {
+        let corner = [
+            if c & 1 == 0 { bmin[0] } else { bmax[0] },
+            if c & 2 == 0 { bmin[1] } else { bmax[1] },
+            if c & 4 == 0 { bmin[2] } else { bmax[2] },
+        ];
+        let t = dot(sub(corner, ax.point), u);
+        a0 = a0.min(t);
+        a1 = a1.max(t);
+    }
+    let len = a1 - a0;
+    if len.is_nan() || len <= 0.0 {
+        return Err("the body has no extent along the axis".to_string());
+    }
+    let mut pr = Prober {
+        cast,
+        internal: false,
+        rays_cast: 0,
+    };
+    let base = ax.point;
+    // external (axis inside material: an odd number of crossings) or internal
+    let probe: Vec<f64> = (0..16)
+        .map(|i| a0 + len * (0.1 + 0.8 * (f64::from(i) + 0.5) / 16.0))
+        .collect();
+    let counts: Vec<usize> = pr.hits(base, u, ex, &probe)?.iter().map(Vec::len).collect();
+    let odd = counts.iter().filter(|&&c| c % 2 == 1).count();
+    let none = counts.iter().filter(|&&c| c == 0).count();
+    if none == counts.len() {
+        return Err("no surface around the axis (is the axis outside the body?)".to_string());
+    }
+    pr.internal = odd * 2 < counts.len();
+
+    // where the thread is: the whole length scanned along one ray, the longest run of
+    // evenly spaced profile peaks and valleys (a screw's head, shoulder and run-out are not
+    // part of it), measured inside that run (at most 16 mm of it)
+    let n_scan = ((len / 0.04) as usize).clamp(400, 1500);
+    let scan: Vec<f64> = (0..n_scan)
+        .map(|i| a0 + len * (0.005 + 0.99 * i as f64 / (n_scan - 1) as f64))
+        .collect();
+    let rs = pr.radii(base, u, ex, &scan)?;
+    let (t0, t1) = thread_run(&scan, &rs, pr.internal)?;
+    let half = (0.5 * (t1 - t0)).min(8.0);
+    let mut o = add(base, scale(u, 0.5 * (t0 + t1)));
+    let (w0, w1) = (-half, half);
+
+    // a first pitch along one ray (on the approximate axis)
+    let n0 = 400;
+    let zs: Vec<f64> = (0..n0)
+        .map(|i| w0 + (w1 - w0) * i as f64 / (n0 - 1) as f64)
+        .collect();
+    let rs = pr.radii(o, u, ex, &zs)?;
+    let p0 = pitch_of(&zs, &rs, pr.internal, w1 - w0)?;
+
+    // centre on the crest: the crest / root radius at 8 angles around the axis, fitted to
+    // R + e·d, at two stations along it (position AND direction: a helical body's axis of
+    // inertia is tilted a little off its thread axis) — or one when the window is short
+    let stations: Vec<f64> = if (w1 - w0) - p0 >= 2.0 * p0 {
+        vec![w0 + 0.5 * p0, w1 - 0.5 * p0]
+    } else {
+        vec![0.0]
+    };
+    let mut roundness = 0.0f64;
+    for _ in 0..3 {
+        let mut moved = 0.0f64;
+        let mut centres: Vec<[f64; 3]> = Vec::new();
+        roundness = 0.0;
+        for &at in &stations {
+            let za: Vec<f64> = (0..=40)
+                .map(|i| at - 0.5 * p0 + p0 * f64::from(i) / 40.0)
+                .collect();
+            let mut crest = [0.0f64; 8];
+            let mut root = [0.0f64; 8];
+            for j in 0..8 {
+                let th = f64::from(j as u8) * std::f64::consts::PI / 4.0;
+                let d = add(scale(ex, th.cos()), scale(ey, th.sin()));
+                let v: Vec<f64> = pr.radii(o, u, d, &za)?.into_iter().flatten().collect();
+                if v.is_empty() {
+                    return Err("a ray around the axis meets nothing".to_string());
+                }
+                crest[j] = v.iter().copied().fold(f64::MIN, f64::max);
+                root[j] = v.iter().copied().fold(f64::MAX, f64::min);
+            }
+            let (mut cx, mut cy) = (0.0, 0.0);
+            for j in 0..8 {
+                let th = f64::from(j as u8) * std::f64::consts::PI / 4.0;
+                let w = 0.5 * (crest[j] + root[j]);
+                cx += w * th.cos() / 4.0;
+                cy += w * th.sin() / 4.0;
+            }
+            let shift = add(scale(ex, cx), scale(ey, cy));
+            moved = moved.max(norm(shift));
+            let lo = crest.iter().copied().fold(f64::MAX, f64::min);
+            let hi = crest.iter().copied().fold(f64::MIN, f64::max);
+            roundness = roundness.max(hi - lo);
+            centres.push(add(add(o, scale(u, at)), shift));
+        }
+        if let [q0, q1] = centres[..] {
+            // the axis through both centres, its point at the window's middle
+            u = unit(sub(q1, q0));
+            o = scale(add(q0, q1), 0.5);
+            (ex, ey) = transverse(u);
+        } else {
+            o = centres[0];
+        }
+        if moved < 5e-5 {
+            break;
+        }
+    }
+
+    // the profile on the centred axis: whole pitches at PROFILE_BINS samples each; the
+    // pitch measured again there, each sample binned by its phase and averaged
+    let pitches = (((w1 - w0) / p0).floor() as usize).clamp(1, 6);
+    let start = -0.5 * pitches as f64 * p0;
+    let count = pitches * PROFILE_BINS;
+    let za: Vec<f64> = (0..count)
+        .map(|i| start + i as f64 * p0 / PROFILE_BINS as f64)
+        .collect();
+    let r = pr.radii(o, u, ex, &za)?;
+    let pitch = if pitches >= 2 {
+        pitch_of(&za, &r, pr.internal, pitches as f64 * p0)?
+    } else {
+        p0
+    };
+    let mut sum = vec![0.0; PROFILE_BINS];
+    let mut num = vec![0usize; PROFILE_BINS];
+    for (z, v) in za.iter().zip(&r) {
+        if let Some(v) = v {
+            let b = (((z - start) / pitch).rem_euclid(1.0) * PROFILE_BINS as f64) as usize;
+            sum[b.min(PROFILE_BINS - 1)] += v;
+            num[b.min(PROFILE_BINS - 1)] += 1;
+        }
+    }
+    if num.iter().filter(|&&n| n > 0).count() * 10 < PROFILE_BINS * 9 {
+        return Err("the profile has gaps (rays that meet nothing)".to_string());
+    }
+    // a phase no sample fell into: the mean of its nearest filled neighbours
+    let mut profile: Vec<f64> = vec![0.0; PROFILE_BINS];
+    for b in 0..PROFILE_BINS {
+        profile[b] = if num[b] > 0 {
+            sum[b] / num[b] as f64
+        } else {
+            let find = |step: isize| {
+                (1..PROFILE_BINS as isize)
+                    .map(|k| (b as isize + step * k).rem_euclid(PROFILE_BINS as isize) as usize)
+                    .find(|&c| num[c] > 0)
+                    .map(|c| sum[c] / num[c] as f64)
+            };
+            match (find(-1), find(1)) {
+                (Some(x), Some(y)) => 0.5 * (x + y),
+                _ => return Err("the profile has gaps (rays that meet nothing)".to_string()),
+            }
+        };
+    }
+    let rmax = profile.iter().copied().fold(f64::MIN, f64::max);
+    let rmin = profile.iter().copied().fold(f64::MAX, f64::min);
+    let iso = iso_match(&profile, pitch);
+    let flanks = flank_angles(&profile, pitch);
+    Ok((
+        ThreadFit {
+            axis: Axis {
+                point: o,
+                dir: canonical_dir(u),
+            },
+            internal: pr.internal,
+            window: (start, start + pitches as f64 * p0),
+            pitch,
+            major: 2.0 * rmax,
+            minor: 2.0 * rmin,
+            flanks,
+            roundness,
+            iso,
+            profile,
+        },
+        pr.rays_cast,
+    ))
+}
+
+/// The axial range `(from, to)` of the thread on a profile scanned at positions `zs`: the
+/// longest run of profile extrema (peaks and valleys) whose spacings all lie within 35 % of
+/// the run's median spacing, at least two turns (four extrema), shrunk by one spacing at
+/// each end (off the run-out). `Err` for a profile with no such run.
+fn thread_run(zs: &[f64], rs: &[Option<f64>], internal: bool) -> Result<(f64, f64), String> {
+    let pts: Vec<(f64, f64)> = zs
+        .iter()
+        .zip(rs)
+        .filter_map(|(&z, r)| r.map(|r| (z, r)))
+        .collect();
+    if pts.len() < 8 {
+        return Err("the rays from the axis miss the body over much of its length".to_string());
+    }
+    let (lo, hi) = pts
+        .iter()
+        .fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p.1), b.max(p.1)));
+    if hi - lo < 1e-3 {
+        return Err(format!(
+            "the radius does not vary along the axis (a plain {} of Ø{:.4})",
+            if internal { "bore" } else { "cylinder" },
+            2.0 * hi
+        ));
+    }
+    // extrema: where the (non-zero) slope changes sign; a flat between keeps the last slope
+    let mut ext: Vec<f64> = Vec::new();
+    let mut last = 0.0f64;
+    let mut last_z = pts[0].0;
+    for w in pts.windows(2) {
+        let d = w[1].1 - w[0].1;
+        if d.abs() < 1e-7 {
+            continue;
+        }
+        if last != 0.0 && d.signum() != last.signum() {
+            // the turn lies between the last sloped sample and this one
+            ext.push(0.5 * (last_z + w[0].0));
+        }
+        last = d;
+        last_z = w[1].0;
+    }
+    if ext.len() < 4 {
+        return Err("less than two turns of a thread along the body".to_string());
+    }
+    let gaps: Vec<f64> = ext.windows(2).map(|w| w[1] - w[0]).collect();
+    // the longest run of gaps i..j (inclusive) that all lie within 35 % of their median
+    let mut best: Option<(usize, usize)> = None;
+    for i in 0..gaps.len() {
+        for j in i..gaps.len() {
+            if let Some((bi, bj)) = best {
+                if j - i <= bj - bi {
+                    continue;
+                }
+            }
+            let mut g: Vec<f64> = gaps[i..=j].to_vec();
+            let m = median(&mut g);
+            if gaps[i..=j].iter().all(|x| (x - m).abs() <= 0.35 * m) {
+                best = Some((i, j));
+            }
+        }
+    }
+    let (i, j) = best.ok_or_else(|| "the profile is not periodic along the axis".to_string())?;
+    if j - i + 2 < 4 {
+        return Err("less than two turns of a thread along the body".to_string());
+    }
+    let mut g: Vec<f64> = gaps[i..=j].to_vec();
+    let spacing = median(&mut g);
+    let (from, to) = (ext[i] + spacing, ext[j + 1] - spacing);
+    if to - from < 2.0 * spacing {
+        return Err("less than two turns of a thread along the body".to_string());
+    }
+    Ok((from, to))
+}
+
+/// The pitch of a profile sampled at axial positions `zs` (ascending) over a window of
+/// `span` mm: the least-squares spacing of the rising crossings of its mid radius. `Err`
+/// for a body that is no thread (a constant radius, less than one turn, uneven spacing).
+fn pitch_of(zs: &[f64], rs: &[Option<f64>], internal: bool, span: f64) -> Result<f64, String> {
+    let valid: Vec<f64> = rs.iter().flatten().copied().collect();
+    if valid.len() * 5 < rs.len() * 4 {
+        return Err("the rays from the axis miss the body over much of its length".to_string());
+    }
+    let (rlo, rhi) = (percentile(&valid, 0.05), percentile(&valid, 0.95));
+    if rhi - rlo < 1e-3 {
+        return Err(format!(
+            "the radius does not vary along the axis (a plain {} of Ø{:.4})",
+            if internal { "bore" } else { "cylinder" },
+            2.0 * rhi
+        ));
+    }
+    let level = 0.5 * (rlo + rhi);
+    let mut ups: Vec<f64> = Vec::new();
+    for i in 0..zs.len().saturating_sub(1) {
+        if let (Some(r0), Some(r1)) = (rs[i], rs[i + 1]) {
+            if r0 < level && r1 >= level {
+                ups.push(zs[i] + (level - r0) / (r1 - r0) * (zs[i + 1] - zs[i]));
+            }
+        }
+    }
+    if ups.len() < 2 {
+        return Err(format!(
+            "less than one turn in the sampled window ({span:.3} mm)"
+        ));
+    }
+    let mut diffs: Vec<f64> = ups.windows(2).map(|w| w[1] - w[0]).collect();
+    let p0 = median(&mut diffs.clone());
+    if diffs.iter().any(|d| (d - p0).abs() > 0.15 * p0) {
+        diffs.sort_by(f64::total_cmp);
+        return Err(format!(
+            "the profile is not periodic along the axis (crest spacing {:.4}..{:.4} mm)",
+            diffs[0],
+            diffs[diffs.len() - 1]
+        ));
+    }
+    // least squares z_k = z0 + k P over the crossing numbers
+    let ks: Vec<f64> = ups.iter().map(|z| ((z - ups[0]) / p0).round()).collect();
+    let m = ks.len() as f64;
+    let (mk, mz) = (ks.iter().sum::<f64>() / m, ups.iter().sum::<f64>() / m);
+    let (mut skk, mut skz) = (0.0, 0.0);
+    for (k, z) in ks.iter().zip(&ups) {
+        skk += (k - mk) * (k - mk);
+        skz += (k - mk) * (z - mz);
+    }
+    Ok(skz / skk)
+}
+
+/// How much larger (mm) a hole's crest and root diameters must measure than a screw's for
+/// the two to be a pair: two copies of one body differ only by measurement noise.
+pub const PAIR_MARGIN: f64 = 1e-3;
+
+/// Whether `screw` (external) and `hole` (an external hole cutter or an internal thread)
+/// form a screw / hole pair: the same pitch (within 0.5 %), about the same nominal size
+/// (5 %), the hole larger at both crest and root (by [`PAIR_MARGIN`]).
+pub fn is_pair(screw: &ThreadFit, hole: &ThreadFit) -> bool {
+    !screw.internal
+        && (screw.pitch - hole.pitch).abs() <= 0.005 * screw.pitch.max(hole.pitch)
+        && (screw.iso.nominal - hole.iso.nominal).abs() <= 0.05 * screw.iso.nominal
+        && hole.major > screw.major + PAIR_MARGIN
+        && hole.minor > screw.minor + PAIR_MARGIN
+}
+
+/// Fit `screw` coaxially into `hole` (both measured with [`fit_thread`]; see [`is_pair`]):
+/// the axial shifts at which the screw profile stays inside the hole profile (the axial
+/// play), and with the screw centred in that range the smallest distance between the two
+/// profiles in the axial section (the flank gap). `Err` when the screw interferes at every
+/// shift.
+pub fn fit_pair(screw: &ThreadFit, hole: &ThreadFit) -> Result<PairFit, String> {
+    let p = 0.5 * (screw.pitch + hole.pitch);
+    const M: usize = 2000;
+    let dz = p / M as f64;
+    let s: Vec<f64> = (0..M)
+        .map(|i| periodic(&screw.profile, p, i as f64 * dz))
+        .collect();
+    let c: Vec<f64> = (0..M)
+        .map(|i| periodic(&hole.profile, p, i as f64 * dz))
+        .collect();
+    // feasible shifts: s(z - t) <= c(z) for every z
+    let ok: Vec<bool> = (0..M)
+        .map(|t| (0..M).all(|i| s[(i + M - t) % M] <= c[i] + 1e-9))
+        .collect();
+    if ok.iter().all(|&f| !f) {
+        return Err("the screw interferes with the hole at every axial position".to_string());
+    }
+    // the longest cyclic run of feasible shifts
+    let (mut best_len, mut best_start) = (0usize, 0usize);
+    if ok.iter().all(|&f| f) {
+        best_len = M;
+    } else {
+        let first_bad = ok.iter().position(|&f| !f).unwrap_or(0);
+        let mut run = 0usize;
+        let mut run_start = 0usize;
+        for k in 1..=M {
+            let t = (first_bad + k) % M;
+            if ok[t] {
+                if run == 0 {
+                    run_start = t;
+                }
+                run += 1;
+                if run > best_len {
+                    best_len = run;
+                    best_start = run_start;
+                }
+            } else {
+                run = 0;
+            }
+        }
+    }
+    let centre = (best_start as f64 + 0.5 * (best_len as f64 - 1.0)) * dz;
+    let axial_play = if best_len == M {
+        p
+    } else {
+        (best_len as f64 + 1.0) * dz
+    };
+    // the flank gap: screw polyline (one pitch, shifted) against three pitches of the hole
+    let spts: Vec<[f64; 2]> = (0..M)
+        .map(|i| {
+            let z = i as f64 * dz;
+            [z, periodic(&screw.profile, p, z - centre)]
+        })
+        .collect();
+    let cpts: Vec<[f64; 2]> = (0..3 * M + 1)
+        .map(|i| {
+            let z = (i as f64 - M as f64) * dz;
+            [z, periodic(&hole.profile, p, z)]
+        })
+        .collect();
+    let mut gap = f64::MAX;
+    for q in &spts {
+        for w in cpts.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            if (a[0] - q[0]).abs() > 0.6 * p {
+                continue;
+            }
+            let (vx, vy) = (b[0] - a[0], b[1] - a[1]);
+            let l2 = vx * vx + vy * vy;
+            let t = if l2 > 0.0 {
+                (((q[0] - a[0]) * vx + (q[1] - a[1]) * vy) / l2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let (px, py) = (a[0] + t * vx - q[0], a[1] + t * vy - q[1]);
+            gap = gap.min((px * px + py * py).sqrt());
+        }
+    }
+    let (smax, smin) = (screw.major / 2.0, screw.minor / 2.0);
+    let (cmax, cmin) = (hole.major / 2.0, hole.minor / 2.0);
+    Ok(PairFit {
+        flank_gap: gap,
+        axial_play,
+        engagement: smax - cmin,
+        crest_gap: cmax - smax,
+        root_gap: cmin - smin,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_iso_radius_is_the_iso_68_1_external_profile() {
+        let (d, p) = (6.0, 1.0);
+        let h = H_PER_P * p;
+        // crest on d/2, root bottom on d3/2, tangent points on d/2 - 5H/8
+        assert!((iso_radius(d, p, 0.5) - 3.0).abs() < 1e-12);
+        assert!((iso_radius(d, p, 0.0) - (d / 2.0 - 17.0 * h / 24.0)).abs() < 1e-12);
+        assert!((2.0 * iso_radius(d, p, 0.0) - 4.7731).abs() < 1e-4);
+        assert!((iso_radius(d, p, p / 8.0) - (d / 2.0 - 5.0 * h / 8.0)).abs() < 1e-12);
+        assert!((iso_radius(d, p, 7.0 * p / 16.0) - 3.0).abs() < 1e-12);
+        // periodic and symmetric
+        assert!((iso_radius(d, p, 0.3) - iso_radius(d, p, -0.3)).abs() < 1e-12);
+        assert!((iso_radius(d, p, 0.3) - iso_radius(d, p, 2.3)).abs() < 1e-12);
+    }
+
+    /// A synthetic threaded body about an axis along +Z through `(cx, cy)`, z in `[0, len]`:
+    /// the ISO profile scaled radially by `k` (right-hand), as a rod (material inside the
+    /// profile) or as a nut (material between the profile and a wall at radius `2d`). Rays
+    /// are answered by marching and bisecting the boundary.
+    #[derive(Clone, Copy)]
+    struct Rod {
+        d: f64,
+        p: f64,
+        k: f64,
+        cx: f64,
+        cy: f64,
+        len: f64,
+        nut: bool,
+    }
+
+    impl Rod {
+        fn solid_at(&self, x: f64, y: f64, z: f64) -> bool {
+            if !(0.0..=self.len).contains(&z) {
+                return false;
+            }
+            let (x, y) = (x - self.cx, y - self.cy);
+            let r = (x * x + y * y).sqrt();
+            let th = y.atan2(x);
+            let s = self.k * iso_radius(self.d, self.p, z - self.p * th / std::f64::consts::TAU);
+            if self.nut {
+                r > s && r < 2.0 * self.d
+            } else {
+                r < s
+            }
+        }
+
+        fn cast(&self, rays: &[[f64; 6]]) -> Vec<Vec<f64>> {
+            rays.iter()
+                .map(|r| {
+                    let at =
+                        |t: f64| self.solid_at(r[0] + t * r[3], r[1] + t * r[4], r[2] + t * r[5]);
+                    let mut hits = Vec::new();
+                    let mut prev = at(0.0);
+                    let step = 0.002;
+                    let mut t = 0.0;
+                    while t < 4.0 * self.d {
+                        let nt = t + step;
+                        let now = at(nt);
+                        if now != prev {
+                            let (mut lo, mut hi) = (t, nt);
+                            for _ in 0..50 {
+                                let m = 0.5 * (lo + hi);
+                                if at(m) == prev {
+                                    lo = m;
+                                } else {
+                                    hi = m;
+                                }
+                            }
+                            hits.push(0.5 * (lo + hi));
+                            prev = now;
+                        }
+                        t = nt;
+                    }
+                    hits
+                })
+                .collect()
+        }
+
+        fn survey(&self) -> Survey {
+            Survey {
+                volume: 1.0,
+                area: 1.0,
+                // the centroid of a real thread sits a little off its axis
+                centroid: [self.cx + 0.003, self.cy - 0.002, self.len / 2.0],
+                moments: [1.0, 5.0, 5.0],
+                axes: [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                bbox_min: [self.cx - 2.0 * self.d, self.cy - 2.0 * self.d, 0.0],
+                bbox_max: [self.cx + 2.0 * self.d, self.cy + 2.0 * self.d, self.len],
+                solids: 1,
+                shells: 1,
+                faces: 1,
+                edges: 1,
+                face_kinds: [0; 11],
+            }
+        }
+
+        fn fit(&self) -> ThreadFit {
+            let rod = *self;
+            let mut cast = move |rays: &[[f64; 6]]| Ok(rod.cast(rays));
+            fit_thread(&mut cast, &self.survey(), None)
+                .expect("a thread")
+                .0
+        }
+    }
+
+    const M6_PRINTED: Rod = Rod {
+        d: 6.0,
+        p: 1.0,
+        k: 0.9,
+        cx: 1.25,
+        cy: -0.5,
+        len: 20.0,
+        nut: false,
+    };
+
+    #[test]
+    fn a_scaled_iso_thread_is_measured_back() {
+        for (d, p, k) in [(6.0, 1.0, 0.9), (6.0, 1.0, 1.083), (12.0, 1.75, 1.0)] {
+            let fit = Rod {
+                d,
+                p,
+                k,
+                ..M6_PRINTED
+            }
+            .fit();
+            assert!(!fit.internal);
+            assert!((fit.pitch - p).abs() < 1e-3, "pitch {}", fit.pitch);
+            assert!(
+                (fit.major - k * d).abs() < 5e-3,
+                "major {} vs {}",
+                fit.major,
+                k * d
+            );
+            assert!((fit.iso.scale - k).abs() < 5e-3, "scale {}", fit.iso.scale);
+            assert!(
+                (fit.iso.nominal - d).abs() < 0.03,
+                "nominal {}",
+                fit.iso.nominal
+            );
+            assert!(fit.iso.rms < 5e-3, "rms {}", fit.iso.rms);
+            let want = ((30f64).to_radians().tan() / k).atan().to_degrees();
+            assert!(
+                (fit.flanks.0 - want).abs() < 0.5,
+                "{:?} vs {want}",
+                fit.flanks
+            );
+            assert!(
+                (fit.flanks.1 - want).abs() < 0.5,
+                "{:?} vs {want}",
+                fit.flanks
+            );
+            // re-centred onto the true axis
+            assert!((fit.axis.point[0] - 1.25).abs() < 2e-3, "{:?}", fit.axis);
+            assert!((fit.axis.point[1] + 0.5).abs() < 2e-3, "{:?}", fit.axis);
+        }
+    }
+
+    #[test]
+    fn a_tilted_axis_of_inertia_is_corrected_onto_the_thread_axis() {
+        // a helical body's principal axis is tilted a little off its thread axis
+        let rod = M6_PRINTED;
+        let mut s = rod.survey();
+        s.axes[0] = unit([0.004, -0.002, 1.0]);
+        let mut cast = move |rays: &[[f64; 6]]| Ok(rod.cast(rays));
+        let (fit, _) = fit_thread(&mut cast, &s, None).unwrap();
+        assert!(
+            fit.axis.dir[0].abs() < 2e-4 && fit.axis.dir[1].abs() < 2e-4,
+            "{:?}",
+            fit.axis
+        );
+        assert!((fit.pitch - 1.0).abs() < 2e-4, "pitch {}", fit.pitch);
+        assert!(
+            (fit.iso.scale - 0.9).abs() < 2e-3,
+            "scale {}",
+            fit.iso.scale
+        );
+    }
+
+    #[test]
+    fn a_screw_in_its_hole_has_the_expected_play() {
+        let s = M6_PRINTED.fit();
+        let h = Rod {
+            k: 1.083,
+            cx: 8.0,
+            ..M6_PRINTED
+        }
+        .fit();
+        assert!(is_pair(&s, &h) && !is_pair(&h, &s));
+        let f = fit_pair(&s, &h).unwrap();
+        // radial: crest gap = (1.083 - 0.9) * 3, engagement = 0.9 * 3 - 1.083 * d3 / 2
+        assert!((f.crest_gap - 0.183 * 3.0).abs() < 5e-3, "{f:?}");
+        let d3 = 6.0 - 1.226_869;
+        assert!(
+            (f.engagement - (2.7 - 1.083 * d3 / 2.0)).abs() < 5e-3,
+            "{f:?}"
+        );
+        assert!(f.flank_gap > 0.2 && f.flank_gap < 0.32, "{f:?}");
+        assert!(f.axial_play > 2.0 * f.flank_gap, "{f:?}");
+        // a screw as large as its hole does not fit
+        let same = Rod {
+            cx: 3.0,
+            ..M6_PRINTED
+        }
+        .fit();
+        assert!(!is_pair(&same, &s));
+    }
+
+    #[test]
+    fn an_internal_thread_is_read_on_the_inner_crossing() {
+        let fit = Rod {
+            k: 1.083,
+            nut: true,
+            ..M6_PRINTED
+        }
+        .fit();
+        assert!(fit.internal);
+        assert!((fit.major - 1.083 * 6.0).abs() < 5e-3, "{}", fit.major);
+        assert!((fit.iso.scale - 1.083).abs() < 5e-3, "{}", fit.iso.scale);
+        // the printed screw fits it like the cutter
+        let f = fit_pair(&M6_PRINTED.fit(), &fit).unwrap();
+        assert!(f.flank_gap > 0.2 && f.flank_gap < 0.32, "{f:?}");
+    }
+
+    #[test]
+    fn a_plain_cylinder_has_no_thread() {
+        let mut cast = |rays: &[[f64; 6]]| -> Result<Vec<Vec<f64>>, String> {
+            Ok(rays.iter().map(|_| vec![3.0]).collect())
+        };
+        let err = fit_thread(&mut cast, &M6_PRINTED.survey(), None).unwrap_err();
+        assert!(err.contains("does not vary"), "{err}");
+    }
+
+    #[test]
+    fn a_body_without_a_rotational_axis_needs_one_given() {
+        let mut s = M6_PRINTED.survey();
+        s.moments = [1.0, 2.0, 3.0];
+        assert!(symmetry_axis(&s).unwrap_err().contains("--axis"));
+        s.moments = [3.0, 3.0, 3.0];
+        assert!(symmetry_axis(&s).unwrap_err().contains("--axis"));
+    }
+
+    #[test]
+    fn a_line_through_a_body_reports_both_sides() {
+        let mut cast = |rays: &[[f64; 6]]| -> Result<Vec<Vec<f64>>, String> {
+            // a slab 2 <= x <= 5 seen from x = 3 along +x and -x
+            Ok(rays
+                .iter()
+                .map(|r| if r[3] > 0.0 { vec![2.0] } else { vec![1.0] })
+                .collect())
+        };
+        let t = ray_report(&mut cast, [3.0, 0.0, 0.0], [2.0, 0.0, 0.0]).unwrap();
+        assert_eq!(t, vec![-1.0, 2.0]);
+        assert!(ray_report(&mut cast, [0.0; 3], [0.0; 3]).is_err());
+    }
+
+    #[test]
+    fn sampled_lines_and_arcs_are_recognised() {
+        let line = SectionCurve {
+            kind: CurveKind::Other,
+            points: (0..=10)
+                .map(|i| [0.0, f64::from(i), 2.0 * f64::from(i)])
+                .collect(),
+            circle: None,
+        };
+        assert!(matches!(
+            classify_curve(0, &line),
+            Planar::Line { exact: false, .. }
+        ));
+        let arc = SectionCurve {
+            kind: CurveKind::Other,
+            points: (0..=10)
+                .map(|i| {
+                    let a = f64::from(i) * 0.1;
+                    [1.0 + 2.0 * a.cos(), 5.0, 3.0 + 2.0 * a.sin()]
+                })
+                .collect(),
+            circle: None,
+        };
+        match classify_curve(1, &arc) {
+            Planar::Arc {
+                centre,
+                radius,
+                exact: false,
+                ..
+            } => {
+                assert!((centre[0] - 1.0).abs() < 1e-9 && (centre[1] - 3.0).abs() < 1e-9);
+                assert!((radius - 2.0).abs() < 1e-9);
+            }
+            other => panic!("{other:?}"),
+        }
+        let wave = SectionCurve {
+            kind: CurveKind::Other,
+            points: (0..=20)
+                .map(|i| [f64::from(i), (f64::from(i) * 0.7).sin(), 0.0])
+                .collect(),
+            circle: None,
+        };
+        assert!(matches!(classify_curve(2, &wave), Planar::Curve { .. }));
+    }
+}

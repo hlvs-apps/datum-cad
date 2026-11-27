@@ -11,14 +11,20 @@
 
 use std::path::Path;
 
+use datum_core::geom::memo::GeomDigest;
 use datum_core::geom::{
     canonicalize_segments, validate_point_path, validate_revolve_profile, ArenaMark, BBox, EdgeKey,
     EdgeKind, FaceKey, FemCase, FemOutcome, GeomMemo, GeometryBackend, GeometryError,
     GeometryResult, Handle, MateMeasurement, MemoSlot, MemoStats, PathSpec, PathSpecKind, PathUp,
-    PointClass, PointPathSpec, ProfileAxis, RegionFace, SectionCut, Segment2D, SpineSample, TriMesh,
+    PointClass, PointPathSpec, ProfileAxis, RegionFace, SectionCut, Segment2D, SolidOverlap,
+    SpineSample, TriMesh,
 };
 
+mod display;
 mod fem;
+mod geom_cache;
+
+pub use geom_cache::{GeomCacheStats, GEOM_SOURCE_HASH};
 
 /// The linked OpenCascade's version (`OCC_VERSION_COMPLETE`, e.g. `7.9.1`) — part of
 /// every cache key whose verdicts the kernel computes (the CLI's gate-verdict cache).
@@ -133,6 +139,7 @@ mod ffi {
         ) -> Result<usize>;
         fn cut(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<usize>;
         fn fuse(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<usize>;
+        fn fuse_many(self: Pin<&mut OcctCtx>, parts: &[usize]) -> Result<usize>;
         fn intersect(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<usize>;
         fn mirror(self: Pin<&mut OcctCtx>, h: usize, nx: f64, ny: f64, nz: f64) -> Result<usize>;
         fn translate(
@@ -226,6 +233,7 @@ mod ffi {
             uz: f64,
             w: usize,
             hgt: usize,
+            display: &str,
         ) -> Result<Vec<u8>>;
         fn shell(
             self: Pin<&mut OcctCtx>,
@@ -283,6 +291,8 @@ mod ffi {
             kind: usize,
             radius: f64,
             angle: f64,
+            pitch: f64,
+            turns: f64,
             path_pts: &[f64],
         ) -> Result<usize>;
         fn sweep_point_path(
@@ -338,7 +348,18 @@ mod ffi {
         // Geometry memo (P2): kept shapes live OUTSIDE the truncatable arena.
         fn memo_keep(self: Pin<&mut OcctCtx>, h: usize) -> Result<usize>;
         fn memo_instance(self: Pin<&mut OcctCtx>, slot: usize) -> Result<usize>;
+        fn brep_bytes(self: Pin<&mut OcctCtx>, h: usize) -> Result<Vec<u8>>;
+        fn brep_load(self: Pin<&mut OcctCtx>, bytes: &[u8]) -> Result<usize>;
         fn compound(self: Pin<&mut OcctCtx>, parts: &[usize]) -> Result<usize>;
+        fn interference_within(self: Pin<&mut OcctCtx>, h: usize) -> Result<Vec<f64>>;
+        fn compound_children(self: Pin<&mut OcctCtx>, h: usize) -> Result<Vec<usize>>;
+        fn write_step_named(
+            self: Pin<&mut OcctCtx>,
+            h: usize,
+            counts: &[u32],
+            names: &str,
+            path: &str,
+        ) -> Result<()>;
         fn distance(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
         fn separation(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
         fn common_volume(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
@@ -358,6 +379,11 @@ mod ffi {
         // include-ordering issue a member method declared in `shim.h` would hit
         // (shim.h is included before the shared struct is defined).
         fn import_step(ctx: Pin<&mut OcctCtx>, path: &str) -> Result<ImportResult>;
+        fn import_step_product(
+            ctx: Pin<&mut OcctCtx>,
+            path: &str,
+            product: &str,
+        ) -> Result<ImportResult>;
         fn import_stl(ctx: Pin<&mut OcctCtx>, path: &str) -> Result<ImportResult>;
         // Resolve + measure a mate feature (Pillar 5 Phase 3). A FREE function (like the
         // importers) because it returns the shared `MateResult` struct. `mate_code` is 0
@@ -382,6 +408,21 @@ mod ffi {
         // `ImportResult` struct). 0 separable solids -> Err (E0448); symmetric twins that
         // cannot be ordered -> Err (E0466); a malformed read -> Err.
         fn import_assembly(self: Pin<&mut OcctCtx>, path: &str) -> Result<Vec<usize>>;
+        // `datum inspect`: measurements only (see shim.h).
+        fn inspect_step(
+            self: Pin<&mut OcctCtx>,
+            path: &str,
+            out_handles: &mut Vec<usize>,
+        ) -> Result<Vec<String>>;
+        fn solids_of(self: Pin<&mut OcctCtx>, h: usize) -> Result<Vec<usize>>;
+        fn survey(self: Pin<&mut OcctCtx>, h: usize) -> Result<Vec<f64>>;
+        fn ray_hits(self: Pin<&mut OcctCtx>, h: usize, rays: &[f64]) -> Result<Vec<f64>>;
+        fn section_curves(
+            self: Pin<&mut OcctCtx>,
+            h: usize,
+            axis: u8,
+            offset: f64,
+        ) -> Result<Vec<f64>>;
         fn write_step(self: Pin<&mut OcctCtx>, h: usize, path: &str) -> Result<()>;
         // One assembled STEP (XCAF): a named, coloured product per handle (names
         // '\n'-joined, 3 RGB doubles per handle) under a `top_name` assembly product;
@@ -426,6 +467,12 @@ pub struct OcctBackend {
     /// when the backend is created; the kept shapes themselves live in the shim, outside
     /// the truncatable arena.
     memo: GeomMemo,
+    /// The P4 persistent geometry cache (`src/geom_cache.rs`): on unless
+    /// `DATUM_GEOM_CACHE=off` when the backend is created.
+    geom_cache: geom_cache::GeomCache,
+    /// The shortest build the geometry cache stores (`GEOM_CACHE_MIN_BUILD` unless a test
+    /// lowers it).
+    geom_cache_min_build: std::time::Duration,
 }
 
 impl OcctBackend {
@@ -436,7 +483,27 @@ impl OcctBackend {
             ctx: ffi::new_ctx(),
             fem: fem::FemState::default(),
             memo: GeomMemo::from_env(),
+            geom_cache: geom_cache::GeomCache::from_env(&ffi::occt_version()),
+            geom_cache_min_build: datum_core::geom::GEOM_CACHE_MIN_BUILD,
         }
+    }
+
+    /// Point the persistent geometry cache at `dir` for later lowerings (`None` switches it
+    /// off), overriding `DATUM_GEOM_CACHE`. Results are identical either way; only the
+    /// kernel work differs.
+    pub fn set_geom_cache_dir(&mut self, dir: Option<std::path::PathBuf>) {
+        self.geom_cache.set_dir(dir);
+    }
+
+    /// The shortest build the geometry cache stores (default 40 ms). Zero stores every
+    /// cacheable shape — how the equivalence tests exercise every read-back path.
+    pub fn set_geom_cache_min_build(&mut self, min: std::time::Duration) {
+        self.geom_cache_min_build = min;
+    }
+
+    /// The persistent geometry cache's counters so far (hits, misses, stores).
+    pub fn geom_cache_stats(&self) -> GeomCacheStats {
+        self.geom_cache.stats()
     }
 
     /// Switch the P2 geometry memo on or off for later lowerings (overrides the
@@ -654,6 +721,14 @@ impl GeometryBackend for OcctBackend {
         self.ctx.pin_mut().fuse(a.0, b.0).map(Handle).map_err(err)
     }
 
+    fn fuse_many(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
+        if parts.len() == 2 {
+            return self.fuse(parts[0], parts[1]);
+        }
+        let idx: Vec<usize> = parts.iter().map(|h| h.0).collect();
+        self.ctx.pin_mut().fuse_many(&idx).map(Handle).map_err(err)
+    }
+
     fn intersect(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
         self.ctx.pin_mut().intersect(a.0, b.0).map(Handle).map_err(err)
     }
@@ -866,11 +941,22 @@ impl GeometryBackend for OcctBackend {
         w: u32,
         hgt: u32,
     ) -> GeometryResult<Vec<u8>> {
+        // OCCT's GL driver is GLX: `DISPLAY`, else this process's private Xvfb.
+        let display = display::render_display().map_err(GeometryError::new)?;
         let rgb = self
             .ctx
             .pin_mut()
             .render_shaded(
-                h.0, dx, dy, dz, ux, uy, uz, w as usize, hgt as usize,
+                h.0,
+                dx,
+                dy,
+                dz,
+                ux,
+                uy,
+                uz,
+                w as usize,
+                hgt as usize,
+                &display,
             )
             .map_err(err)?;
         // The shim contract is exactly w*hgt*3 RGB bytes; a short/over buffer is a bug,
@@ -1013,13 +1099,17 @@ impl GeometryBackend for OcctBackend {
 
     fn sweep(&mut self, h: Handle, path: &PathSpec) -> GeometryResult<Handle> {
         // Pass the EXACT spine parameters the lowerer resolved: an arc (kind 0) builds
-        // a true circular-arc edge from `radius`/`angle`; a helix (kind 1) builds a
-        // B-spline through the §3 fixed-resolution sample points. Both are fully
-        // determined by datum-core (no kernel-order freedom); the shim only builds the
-        // precise curve and runs the kernel sweep.
-        let (kind, radius, angle) = match path.kind {
-            PathSpecKind::Arc { radius, angle } => (0usize, radius, angle),
-            PathSpecKind::Helix { .. } => (1usize, 0.0, 0.0),
+        // a true circular-arc edge from `radius`/`angle`; a helix (kind 1) builds an
+        // exact helix from `radius`/`pitch`/`turns` and sweeps the profile as its axial
+        // section. Both are fully determined by datum-core (no kernel-order freedom); the
+        // shim only builds the precise curve and runs the kernel sweep.
+        let (kind, radius, angle, pitch, turns) = match path.kind {
+            PathSpecKind::Arc { radius, angle } => (0usize, radius, angle, 0.0, 0.0),
+            PathSpecKind::Helix {
+                radius,
+                pitch,
+                turns,
+            } => (1usize, radius, 0.0, pitch, turns),
         };
         let mut flat = Vec::with_capacity(path.points.len() * 3);
         for (x, y, z) in &path.points {
@@ -1029,7 +1119,7 @@ impl GeometryBackend for OcctBackend {
         }
         self.ctx
             .pin_mut()
-            .sweep(h.0, kind, radius, angle, &flat)
+            .sweep(h.0, kind, radius, angle, pitch, turns, &flat)
             .map(Handle)
             .map_err(err)
     }
@@ -1167,6 +1257,38 @@ impl GeometryBackend for OcctBackend {
         self.ctx.pin_mut().memo_keep(h.0).map(MemoSlot).map_err(err)
     }
 
+    fn geom_cache_enabled(&self) -> bool {
+        self.geom_cache.enabled()
+    }
+
+    fn geom_cache_min_build(&self) -> std::time::Duration {
+        self.geom_cache_min_build
+    }
+
+    fn geom_cache_load(&mut self, key: &GeomDigest) -> Option<Handle> {
+        let payload = self.geom_cache.load(key)?;
+        match self.ctx.pin_mut().brep_load(&payload) {
+            Ok(h) => Some(Handle(h)),
+            Err(_) => {
+                self.geom_cache.unread(payload.len());
+                None
+            }
+        }
+    }
+
+    fn compound_children(&mut self, h: Handle) -> GeometryResult<Vec<Handle>> {
+        let v = self.ctx.pin_mut().compound_children(h.0).map_err(err)?;
+        Ok(v.into_iter().map(Handle).collect())
+    }
+
+    fn geom_cache_store(&mut self, key: &GeomDigest, h: Handle) {
+        // A shape that does not read back EXACTLY is refused by the shim (`brep_bytes`):
+        // it is simply rebuilt every time — never served inexact.
+        if let Ok(bytes) = self.ctx.pin_mut().brep_bytes(h.0) {
+            self.geom_cache.store(key, &bytes);
+        }
+    }
+
     fn memo_instance(&mut self, slot: MemoSlot) -> GeometryResult<Handle> {
         self.ctx
             .pin_mut()
@@ -1180,6 +1302,51 @@ impl GeometryBackend for OcctBackend {
         // only blends them. Pass the section handles through.
         let idx: Vec<usize> = sections.iter().map(|h| h.0).collect();
         self.ctx.pin_mut().loft(&idx).map(Handle).map_err(err)
+    }
+
+    fn write_step_named(
+        &mut self,
+        h: Handle,
+        tree: &datum_core::step_names::NamedNode,
+        path: &Path,
+    ) -> GeometryResult<()> {
+        let (names, counts) = tree.preorder();
+        // A name never holds a newline (identifiers), but a stray one must not shift
+        // the list: it would only mis-name, never mis-place — replace it anyway.
+        let names: Vec<String> = names.into_iter().map(|n| n.replace('\n', " ")).collect();
+        let p = path
+            .to_str()
+            .ok_or_else(|| GeometryError::new("STEP path is not valid UTF-8"))?;
+        self.ctx
+            .pin_mut()
+            .write_step_named(h.0, &counts, &names.join("\n"), p)
+            .map_err(err)
+    }
+
+    fn interference_within(&mut self, h: Handle) -> GeometryResult<Vec<SolidOverlap>> {
+        let flat = self.ctx.pin_mut().interference_within(h.0).map_err(err)?;
+        let bad = || GeometryError::new("interference: malformed pair list from the kernel");
+        let mut out = Vec::new();
+        let mut i = 0;
+        let next = |i: &mut usize| -> GeometryResult<f64> {
+            let v = *flat.get(*i).ok_or_else(bad)?;
+            *i += 1;
+            Ok(v)
+        };
+        while i < flat.len() {
+            let volume = next(&mut i)?;
+            let at = [next(&mut i)?, next(&mut i)?, next(&mut i)?];
+            let mut paths: [Vec<u32>; 2] = [Vec::new(), Vec::new()];
+            for p in &mut paths {
+                let n = next(&mut i)? as usize;
+                for _ in 0..n {
+                    p.push(next(&mut i)? as u32);
+                }
+            }
+            let [a, b] = paths;
+            out.push(SolidOverlap { volume, at, a, b });
+        }
+        Ok(out)
     }
 
     fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
@@ -1221,6 +1388,16 @@ impl GeometryBackend for OcctBackend {
         Ok((Handle(r.handle), r.hash))
     }
 
+    fn import_step_product(
+        &mut self,
+        path: &Path,
+        product: &str,
+    ) -> GeometryResult<(Handle, String)> {
+        let p = path_str(path)?;
+        let r = ffi::import_step_product(self.ctx.pin_mut(), p, product).map_err(err)?;
+        Ok((Handle(r.handle), r.hash))
+    }
+
     fn import_stl(&mut self, path: &Path) -> GeometryResult<(Handle, String)> {
         let p = path_str(path)?;
         let r = ffi::import_stl(self.ctx.pin_mut(), p).map_err(err)?;
@@ -1250,6 +1427,115 @@ impl GeometryBackend for OcctBackend {
         })?;
         let hash = datum_core::geom::fnv1a_hex(&bytes);
         Ok((handles.into_iter().map(Handle).collect(), hash))
+    }
+
+    fn import_step_bodies(&mut self, path: &Path) -> GeometryResult<Vec<(Handle, String)>> {
+        let p = path_str(path)?;
+        let mut handles = Vec::new();
+        let names = self
+            .ctx
+            .pin_mut()
+            .inspect_step(p, &mut handles)
+            .map_err(err)?;
+        Ok(handles
+            .into_iter()
+            .zip(names)
+            .map(|(h, n)| (Handle(h), n))
+            .collect())
+    }
+
+    fn solids_of(&mut self, h: Handle) -> GeometryResult<Vec<Handle>> {
+        let v = self.ctx.pin_mut().solids_of(h.0).map_err(err)?;
+        Ok(v.into_iter().map(Handle).collect())
+    }
+
+    fn survey(&mut self, h: Handle) -> GeometryResult<datum_core::inspect::Survey> {
+        let v = self.ctx.pin_mut().survey(h.0).map_err(err)?;
+        if v.len() != 38 {
+            return Err(GeometryError::new("survey: the kernel answered a malformed record"));
+        }
+        let p3 = |i: usize| [v[i], v[i + 1], v[i + 2]];
+        let mut face_kinds = [0usize; 11];
+        for (k, slot) in face_kinds.iter_mut().enumerate() {
+            *slot = v[27 + k] as usize;
+        }
+        Ok(datum_core::inspect::Survey {
+            volume: v[0],
+            area: v[1],
+            centroid: p3(2),
+            moments: p3(5),
+            axes: [p3(8), p3(11), p3(14)],
+            bbox_min: p3(17),
+            bbox_max: p3(20),
+            solids: v[23] as usize,
+            shells: v[24] as usize,
+            faces: v[25] as usize,
+            edges: v[26] as usize,
+            face_kinds,
+        })
+    }
+
+    fn ray_hits(&mut self, h: Handle, rays: &[[f64; 6]]) -> GeometryResult<Vec<Vec<f64>>> {
+        let flat: Vec<f64> = rays.iter().flatten().copied().collect();
+        let v = self.ctx.pin_mut().ray_hits(h.0, &flat).map_err(err)?;
+        let mut out = Vec::with_capacity(rays.len());
+        let mut i = 0;
+        while i < v.len() {
+            let n = v[i] as usize;
+            let hits = v
+                .get(i + 1..i + 1 + n)
+                .ok_or_else(|| GeometryError::new("ray_hits: a malformed record"))?;
+            out.push(hits.to_vec());
+            i += 1 + n;
+        }
+        if out.len() != rays.len() {
+            return Err(GeometryError::new("ray_hits: a malformed record"));
+        }
+        Ok(out)
+    }
+
+    fn section_curves(
+        &mut self,
+        h: Handle,
+        axis: usize,
+        offset: f64,
+    ) -> GeometryResult<Vec<datum_core::inspect::SectionCurve>> {
+        use datum_core::inspect::{CurveKind, SectionCurve};
+        let axis = u8::try_from(axis)
+            .map_err(|_| GeometryError::new("section_curves: the axis is 0, 1 or 2"))?;
+        let v = self
+            .ctx
+            .pin_mut()
+            .section_curves(h.0, axis, offset)
+            .map_err(err)?;
+        let bad = || GeometryError::new("section_curves: a malformed record");
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < v.len() {
+            let kind = match v[i] as u8 {
+                0 => CurveKind::Line,
+                1 => CurveKind::Circle,
+                _ => CurveKind::Other,
+            };
+            i += 1;
+            let circle = if kind == CurveKind::Circle {
+                let c = v.get(i..i + 4).ok_or_else(bad)?;
+                i += 4;
+                Some(([c[0], c[1], c[2]], c[3]))
+            } else {
+                None
+            };
+            let n = *v.get(i).ok_or_else(bad)? as usize;
+            i += 1;
+            let pts = v.get(i..i + 3 * n).ok_or_else(bad)?;
+            i += 3 * n;
+            out.push(SectionCurve {
+                kind,
+                points: pts.chunks(3).map(|c| [c[0], c[1], c[2]]).collect(),
+                circle,
+            });
+        }
+        Ok(out)
     }
 
     fn measure_mate(&mut self, h: Handle, mate_code: u8) -> GeometryResult<MateMeasurement> {

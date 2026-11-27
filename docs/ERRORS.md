@@ -1838,7 +1838,7 @@ disambiguation.
 | E0444 | — | `edge_between(.face_…, .face_…) does not name exactly one edge` (two faces share zero or >1 edge, or are on different solids) |
 | E0445 | — | `cannot read imported geometry … : the asset file is missing or unreadable at build time` (an `import_geometry` whose resolved, sandbox-OK path has no readable file) |
 | E0446 | — | `could not read imported geometry … : the file is malformed or contains no solid` (the reader fails the IsDone/TransferRoots gate, or yields no/null solid) |
-| E0447 | — | `import_geometry asset … has an unsupported format` (the extension is not `.step`/`.stp`/`.stl`) — caught in the evaluator before any file read |
+| E0447 | — | `import_geometry asset … has an unsupported format` (the extension is not `.step`/`.stp`/`.stl`), or a `#product` selector on an STL asset / on `import_assembly` — caught in the evaluator before any file read |
 | E0448 | — | `.mate_…` on an imported solid with no clean analytic mate feature (chiefly an STL mesh — a facet soup has no nameable cylindrical/planar mate) |
 | E0449 | — | `.face_…/.edge_… names a construction face/edge of an IMPORTED solid` (a tagged in-place edit — `shell`, selective `fillet_edges`/`chamfer_edges` — of a bought part with no construction history; `union`/`bore_hole`/`cut` and the all-edges `fillet`/`chamfer` via `.edge_all` are fine) |
 | E0450 | — | `.mate_outer/.mate_bore/.mate_face` resolves to **zero** mate features on the imported solid (the import analogue of E0434) |
@@ -1870,6 +1870,8 @@ disambiguation.
 | E0495 | — | (geom) `cannot sweep the profile along the point path: the path runs parallel to `up` near (x, y, z) …` / `… the `up` directions turn too fast near …` — the sweep frame degenerates where the path runs along `up` |
 | E0496 | — | (geom) `cannot sweep the profile along the point path: the sweep folds on itself near …` / `… the swept solid intersects itself near …` / `… the spine has a cusp …` — the swept solid would self-intersect |
 | E0497 | — | (eval) `a list comprehension may produce at most 100000 elements …` — see §4 *Collections at eval* |
+| E0498 | — | `imported geometry … has no product named …` — an `import_geometry` `"file.stp#name"` selector names no product or sub-assembly of the STEP file (build time) |
+| E0499 | — | (eval) `` `printed_thread` builds a 3D-printed (FDM) thread, but this design's process is … `` / `… is too small to print …` / `no tested printed thread below M5 …` / `… needs a positive diameter, pitch and length …` / `… a pitch of … mm is too coarse …` / `… a length of … mm is too short …` / `… more than 2000 turns` — a `printed_thread` / `printed_thread_hole` outside its FDM use, its tested sizes or with impossible dimensions |
 | W0491 | — | (**warning**) `cut_opt removed no material`: the tool does not reach the base, so the base is used **unchanged** — the build still succeeds (exit code unaffected). Printed by `build -o`, `draw` and `verify` |
 | E0469 | — | **degenerate `cone`** — its `height` is non-positive, a diameter is negative, both diameters are zero (no volume), or the two diameters are **equal** (an equal-Ø cone is a cylinder — use `cylinder`) |
 
@@ -1968,8 +1970,10 @@ disambiguation.
   that drives a non-fuel-limited lowering loop). **Fix:** give the loft 2 to 256 profiles to blend.
 - **`E0443` (geom): extrude/sweep/loft kernel build failed.** The profile face, prism, swept pipe, or
   lofted solid could not be formed by the kernel (e.g. a self-touching profile wire, a sweep whose path
-  bends tighter than the section, or incompatible loft sections). **Fix:** simplify the profile / widen the
-  bend relative to the section / make the loft sections compatible so the kernel can build a clean solid.
+  bends tighter than the section, a `helix_path` sweep whose profile reaches the helix axis or is taller
+  along the axis than one pitch, or incompatible loft sections). **Fix:** simplify the profile / widen the
+  bend relative to the section / keep a helix profile within `x > -radius` and under one pitch tall /
+  make the loft sections compatible so the kernel can build a clean solid.
 - **`E0444` (geom): `edge_between` does not name exactly one edge.** An `edge_between(a, b)` whose two
   FACE sets share **zero** edges (they are opposite faces, e.g. `top` + `bottom`) or **more than one**, or
   whose two faces are on **different solids**. An edge is the intersection of exactly two ADJACENT faces.
@@ -1988,6 +1992,22 @@ disambiguation.
   `.step`/`.stp` (STEP) or `.stl` (STL). This is caught in the evaluator (a pure path-string check, no file
   read), so even `datum check` reports it. **Fix:** export the part as STEP (preferred — a true B-rep with
   nameable features) or STL (a mesh; measure/boolean only), and give the file the matching extension.
+  The same code rejects a `#product` selector (`"file.stl#name"`) on an STL asset or on `import_assembly`:
+  a selector picks a product of a STEP file and only `import_geometry` of a `.step`/`.stp` takes one.
+- **`E0498` (geom): the STEP file has no product of that name.** An `import_geometry x "file.stp#name";`
+  selector is matched EXACTLY against every instance and product name of the file's assembly tree (in
+  the file's order); none is `name`. Raised at build time, when the file is read. **Fix:** copy the name
+  from the CAD browser's assembly tree (it includes suffixes such as ` v8` or ` (1)`), or drop the
+  `#name` to import the whole file. A product that exists but holds no solid is `E0446`.
+- **`E0499` (eval): a printed thread that cannot be built.** `printed_thread(d, pitch, length)` /
+  `printed_thread_hole(d, pitch, depth)` was called in a design whose process is not `fdm`; asked for a
+  printed screw below M6 (not printable) or a hole below M5 (nothing tested); or got a non-positive or
+  non-finite value, a pitch coarser than a quarter of the diameter, a screw shorter than its 45 deg tip
+  chamfer plus 1 mm, or more than 2000 turns. Raised in the evaluator, so `datum check` reports it.
+  **Fix:** use the builders only after `process fdm;`; for M5 and smaller put a bought screw into a
+  `printed_thread_hole` (from M5); pass the nominal diameter and the ISO pitch
+  (`printed_thread(6mm, 1mm, 10mm)` for M6; coarse pitches: M5 0.8, M6 1, M8 1.25, M10 1.5, M12 1.75)
+  and a length of a few pitches.
 - **`E0448` (geom): no clean analytic feature to separate (an STL mesh / a solid-free STEP).** Two cases,
   same root cause — a facet mesh has no analytic geometry to name. (1) A `.mate_outer`/`.mate_bore` was used
   on an imported solid that has **no analytic cylindrical face** — chiefly an **STL** mesh, a triangle soup
@@ -2134,9 +2154,10 @@ disambiguation.
   typically no kernel / no GL in a headless run. A no-silent-failure guard: rather than silently degrade to
   a grayscale line drawing while reporting success, it errors, and the message carries the first
   shaded-render warning so you can see why. (A PARTIAL failure — ≥1 view rendered — is allowed; the dropped
-  views surface as `note:` lines.) **Fix:** run where an X display is available — on a headless machine
-  under a virtual one (`xvfb-run -a datum draw … --color`; the OCCT renderer is GLX and renders offscreen
-  into an FBO behind a hidden window) — or drop `--color` to emit the wireframe line drawing.
+  views surface as `note:` lines.) **Fix:** the OCCT renderer is GLX (it renders offscreen into an FBO, but needs an X server):
+  with `DISPLAY` unset datum starts its own private Xvfb, so install it (`sudo apt install xvfb`), point
+  `DATUM_XVFB` at an Xvfb executable, or set `DISPLAY` — or drop `--color` to emit the wireframe line
+  drawing.
 - **`E0484` (draw): a `--section` plane cannot produce a section view.** Fired by `datum draw --section
   <axis>=<offset>` (localized at the drawn part's `emit`), never a blank or silently-wrong view, when the plane
   `p[axis] = offset` (a) lies **outside** — or exactly on the boundary of — the part's measured extent along
