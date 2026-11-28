@@ -2737,11 +2737,6 @@ fn near_seat(retraction: f64) -> (f64, usize) {
     (retraction / (samples.max(2) - 1) as f64, NEAR_SEAT_SAMPLES)
 }
 
-/// The connector kinds a member may be withdrawn along in EITHER direction: straight mates
-/// with no assembly motion of their own (the frames coincide; which operand is written
-/// first does not move either part). A retained joint (its partner's carved snap / keyed
-/// turn has one direction), a lock collar, a ride link, a bayonet (its twist is not swept)
-/// and a gear mesh (never located) are not.
 /// The free joint motions of the present rigid clusters: `(cluster members, the
 /// connector, its world axis, the largest move allowed along it)`. A cluster qualifies when
 /// every connector joining it to a present part outside it is ONE `rest` (the cluster is the
@@ -3157,6 +3152,11 @@ fn find_maneuver(
     None
 }
 
+/// The connector kinds a member may be withdrawn along in EITHER direction: straight mates
+/// with no assembly motion of their own (the frames coincide; which operand is written
+/// first does not move either part). A retained joint (its partner's carved snap / keyed
+/// turn has one direction), a lock collar, a ride link, a bayonet (its twist is not swept)
+/// and a gear mesh (never located) are not.
 fn both_ways_kind(kind: ConnectorKind) -> bool {
     matches!(
         kind,

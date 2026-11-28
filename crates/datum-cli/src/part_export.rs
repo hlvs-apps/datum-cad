@@ -146,6 +146,7 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
             for (_, name, shape) in groups {
                 named.push((name, emit.name.clone(), shape));
             }
+            push_panel_nuts(design, &graph, &emit.name, &mut seen, &mut named, &mut counts);
             base_index = counts.len();
             continue;
         }
@@ -155,18 +156,8 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
                 counts.push(1);
             }
         }
+        push_panel_nuts(design, &graph, &emit.name, &mut seen, &mut named, &mut counts);
         base_index = counts.len();
-        // A custom nut SOLID of a `panel_mount(hole, part, nut)` is fabricated too (the
-        // assembled STEP's `<part> nut`); a norm nut is purchased.
-        for site in panel_nut_sites(design, &graph) {
-            if let NutRef::Solid(nut) = site.nut.nut {
-                if seen.insert(nut) {
-                    let name = panel_nut_name(design, &graph, &site);
-                    named.push((name, emit.name.clone(), nut));
-                    counts.push(1);
-                }
-            }
-        }
     }
     let names: Vec<String> = named.iter().map(|(n, _, _)| n.clone()).collect();
     let resolver = design.manufacturing_resolver();
@@ -185,6 +176,28 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
 
 /// A member's display name without its copy number and group path: `hebel/hebel 12` →
 /// `hebel` (the name of the one file all copies share).
+/// A custom nut SOLID of a `panel_mount(hole, part, nut)` is fabricated too (the assembled
+/// STEP's `<part> nut`); a norm nut is purchased. Every deliverable kind plans its nuts,
+/// a mechanism assembly included.
+fn push_panel_nuts(
+    design: &Design,
+    graph: &datum_core::assembly::AssemblyGraph,
+    deliverable: &str,
+    seen: &mut BTreeSet<ShapeId>,
+    named: &mut Vec<(String, String, ShapeId)>,
+    counts: &mut Vec<usize>,
+) {
+    for site in panel_nut_sites(design, graph) {
+        if let NutRef::Solid(nut) = site.nut.nut {
+            if seen.insert(nut) {
+                let name = panel_nut_name(design, graph, &site);
+                named.push((name, deliverable.to_string(), nut));
+                counts.push(1);
+            }
+        }
+    }
+}
+
 fn base_name(name: &str) -> String {
     let leaf = name.rsplit('/').next().unwrap_or(name);
     let trimmed = match leaf.rsplit_once(' ') {

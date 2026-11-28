@@ -54,7 +54,7 @@ use datum_core::joint::{KernelProof, ProofLine};
 use sha2::{Digest, Sha256};
 
 /// Bump when the stored format changes (the source hash covers every code change).
-pub const CACHE_FORMAT_VERSION: u32 = 1;
+pub const CACHE_FORMAT_VERSION: u32 = 2;
 
 /// Default size cap of the cache directory: 256 MiB.
 pub const DEFAULT_CACHE_MAX_BYTES: u64 = 256 * 1024 * 1024;
@@ -194,6 +194,21 @@ struct OrderRec {
     blocked: Vec<usize>,
     detail: String,
     chain_diagnostics: Vec<DiagRec>,
+    /// The certified withdrawal axis per member (the mounting instructions' directions).
+    withdrawals: Vec<Option<[f64; 3]>>,
+    /// The search's maneuvers (the instructions' "Move … together" steps).
+    maneuvers: Vec<ManeuverRec>,
+    /// An L-shaped withdrawal's first leg per member.
+    withdrawal_pre: Vec<Option<([f64; 3], f64)>>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ManeuverRec {
+    members: Vec<usize>,
+    axis: [f64; 3],
+    distance: f64,
+    after_removed: usize,
+    connector: usize,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -326,13 +341,26 @@ fn entry_of(key: &CacheKey, v: &Verdict) -> Entry {
                 blocked: o.blocked.clone(),
                 detail: o.detail.clone(),
                 chain_diagnostics: o.chain_diagnostics.iter().map(diag_rec).collect(),
+                withdrawals: o.withdrawals.clone(),
+                maneuvers: o
+                    .maneuvers
+                    .iter()
+                    .map(|m| ManeuverRec {
+                        members: m.members.clone(),
+                        axis: m.axis,
+                        distance: m.distance,
+                        after_removed: m.after_removed,
+                        connector: m.connector,
+                    })
+                    .collect(),
+                withdrawal_pre: o.withdrawal_pre.clone(),
             })
             .collect(),
     }
 }
 
 fn verdict_of(e: Entry) -> Option<Verdict> {
-    use datum_core::insertion::{InsertionOrder, OrderOutcome};
+    use datum_core::insertion::{InsertionOrder, Maneuver, OrderOutcome};
     let mut kernel = Vec::with_capacity(e.kernel.len());
     for k in e.kernel {
         kernel.push(KernelProof {
@@ -363,9 +391,19 @@ fn verdict_of(e: Entry) -> Option<Verdict> {
                 blocked: o.blocked,
                 detail: o.detail,
                 chain_diagnostics,
-                withdrawals: Vec::new(),
-                maneuvers: Vec::new(),
-                withdrawal_pre: Vec::new(),
+                withdrawals: o.withdrawals,
+                maneuvers: o
+                    .maneuvers
+                    .into_iter()
+                    .map(|m| Maneuver {
+                        members: m.members,
+                        axis: m.axis,
+                        distance: m.distance,
+                        after_removed: m.after_removed,
+                        connector: m.connector,
+                    })
+                    .collect(),
+                withdrawal_pre: o.withdrawal_pre,
             },
         ));
     }
@@ -539,9 +577,14 @@ mod tests {
         assert_ne!(k.hex, cache_key(&c, &[], "7.9.1").hex, "process");
     }
 
+    // Value: protects=a cached insertion order keeps its withdrawals, maneuvers and L-path
+    // legs (the mounting instructions are written from them); fails_when=a field is dropped
+    // on store or load, so a warm-cache `datum assembly` prints other instructions than a
+    // cold one; why_new=the round trip only covered empty fields; seam=none; no_claim=the
+    // CLI's cache-hit path (unit round trip only)
     #[test]
     fn a_verdict_round_trips_bit_exactly() {
-        use datum_core::insertion::{InsertionOrder, OrderOutcome};
+        use datum_core::insertion::{InsertionOrder, Maneuver, OrderOutcome};
         let line = |s: Status, m: Option<f64>, code: &'static str| ProofLine {
             status: s,
             margin: m,
@@ -569,9 +612,15 @@ mod tests {
                         datum_core::Span::new(1, 4),
                     )
                     .with_code("E0763")],
-                    withdrawals: Vec::new(),
-                    maneuvers: Vec::new(),
-                    withdrawal_pre: Vec::new(),
+                    withdrawals: vec![None, Some([0.0, 0.0, -1.0]), Some([0.1 + 0.2, -0.5, 0.0])],
+                    maneuvers: vec![Maneuver {
+                        members: vec![1, 2],
+                        axis: [0.0, 0.0, 1.0],
+                        distance: 2.5,
+                        after_removed: 1,
+                        connector: 7,
+                    }],
+                    withdrawal_pre: vec![None, Some(([0.0, 1.0, 0.0], 16.5)), None],
                 },
             )],
         };

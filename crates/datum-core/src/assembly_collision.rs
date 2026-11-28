@@ -488,10 +488,6 @@ impl CoaxialPairs {
     }
 }
 
-/// Measure and decide one pair `(i, j)`. `seated` is `true` when the two members are
-/// directly coaxially mated (an intended shaft-in-bore seat) so an overlap is the
-/// intended fit, not a collision.
-#[allow(clippy::too_many_arguments)]
 /// Every `screw` connector's `(hole member, screw member, thread zone)` (the zone in
 /// world coordinates, `None` when it cannot be built — the pair is then indeterminate).
 fn screw_zones(
@@ -587,6 +583,10 @@ fn measure_screw_pair(
     }
 }
 
+/// Measure and decide one pair `(i, j)`. `seated` is `true` when the two members are
+/// directly coaxially mated (an intended shaft-in-bore seat) so an overlap is the
+/// intended fit, not a collision.
+#[allow(clippy::too_many_arguments)]
 fn measure_pair(
     graph: &AssemblyGraph,
     placements: &crate::geom::Placements,

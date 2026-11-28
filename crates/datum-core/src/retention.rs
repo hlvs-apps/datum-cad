@@ -357,7 +357,6 @@ pub fn retention_diagnostics(design: &Design, report: &RetentionReport) -> Vec<D
         .collect()
 }
 
-/// Sweep the member out along a lift claim and collect every member it hits.
 /// The members joined by RIGID connectors (a printed screw, a bond, an attached reference,
 /// a bolt, a panel mount, a locked bayonet / peg / collar) as cluster ids (the smallest
 /// member of each cluster). Deterministic union-find in member order.
@@ -516,6 +515,7 @@ fn probe_axial(
     probe
 }
 
+/// Sweep the member out along a lift claim and collect every member it hits.
 fn probe_lift(
     backend: &mut impl GeometryBackend,
     handles: &[Option<Handle>],

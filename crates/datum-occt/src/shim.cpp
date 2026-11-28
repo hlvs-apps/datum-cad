@@ -6238,7 +6238,7 @@ rust::Vec<rust::String> OcctCtx::inspect_step(rust::Str path, rust::Vec<std::siz
       if (!l.FindAttribute(TDataStd_Name::GetID(), n)) {
         return std::string();
       }
-      return std::string(TCollection_AsciiString(n->Get(), '?').ToCString());
+      return std::string(TCollection_AsciiString(n->Get()).ToCString());
     };
     rust::Vec<rust::String> names;
     std::function<void(const TDF_Label&, const TopLoc_Location&, const std::string&, int)> walk =
@@ -6597,7 +6597,7 @@ ImportResult import_step_product(OcctCtx& ctx, rust::Str path, rust::Str product
       if (!l.FindAttribute(TDataStd_Name::GetID(), n)) {
         return std::string();
       }
-      return std::string(TCollection_AsciiString(n->Get(), '?').ToCString());
+      return std::string(TCollection_AsciiString(n->Get()).ToCString());
     };
     TopoDS_Shape found;
     std::function<bool(const TDF_Label&, const TopLoc_Location&, int)> walk =

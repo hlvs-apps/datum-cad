@@ -367,6 +367,13 @@ fn inspect(
                 eprintln!("error: `{shown}` rejected");
                 return ExitCode::FAILURE;
             }
+            // An accepted design's notes and warnings still reach the user (as `draw` does).
+            if !result.diagnostics.is_empty() {
+                eprint!(
+                    "{}",
+                    datum_core::diag::render_all_mapped(&result.diagnostics, &source)
+                );
+            }
             let Some(design) = result.design.as_ref() else {
                 eprintln!("error: internal: compile succeeded but produced no IR");
                 return ExitCode::from(2);
@@ -392,6 +399,8 @@ fn inspect(
                         return ExitCode::FAILURE;
                     }
                 };
+                // Build warnings (W0491, a `cut_opt` that removed nothing) are the caller's to print.
+                crate::render_warnings(&lowered.warnings, &source);
                 match backend.solids_of(lowered.handle) {
                     Ok(hs) => {
                         let n = hs.len();
