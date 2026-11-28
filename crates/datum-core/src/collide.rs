@@ -1,0 +1,2054 @@
+//! MESH COLLISION for the assembly sweeps — the insertion-order search, its maneuvers, a
+//! keyed joint's turn and the motion check measure each sample against triangle meshes
+//! instead of an exact kernel boolean.
+//!
+//! ## Why
+//!
+//! A sweep sample used to be a kernel boolean (`common_volume`, plus a `separation` and a
+//! deep copy of the moving part): tenths of a second for a threaded part against a big
+//! frame, and the insertion search of a machine needs hundreds of thousands of samples.
+//! Here every part is triangulated ONCE ([`crate::geom::GeometryBackend::collision_mesh`])
+//! and each sample is a query on two bounding-volume hierarchies — microseconds.
+//!
+//! ## The judge and its tolerance
+//!
+//! Every mesh lies within its measured DEVIATION of the real surface (the backend meshes
+//! at [`MESH_DEFLECTION_MM`] and measures the result; a mesh off by more than
+//! [`MAX_MESH_DEVIATION_MM`] is not used at all — the sample goes to the kernel). A flat
+//! face meshes exactly. So the mesh and the real geometry can only disagree for two
+//! surfaces within about twice the deviation of each other — a fit no printed part
+//! achieves (the process clearances are tenths of a millimetre). Each sample is judged:
+//!
+//! - [`Verdict::Apart`] — the meshes are a positive distance apart and neither lies inside
+//!   the other: no common volume. The distance also proves every pose within it apart
+//!   (a rigid motion moving no point farther than the distance cannot close the gap).
+//! - [`Verdict::Touch`] — the surfaces meet or cross, but nowhere does one surface reach
+//!   deeper than [`CONTACT_TOLERANCE_MM`] into the other: a contact (a face resting on a
+//!   face, a shaft in a bore without clearance), within the tolerance band.
+//! - [`Verdict::Collide`] — PROVEN overlap above the allowance: disjoint balls, each
+//!   inside both meshes by more than their deviation, whose volume exceeds the allowance
+//!   (or a whole closed component inside the other body).
+//! - When neither is proven, the overlap VOLUME of the meshes is estimated (parallel rays
+//!   through the region the overlap is confined to, each adding its length inside both):
+//!   at least twice the allowance is a [`Verdict::Collide`], at most half of it a pass
+//!   ([`Verdict::Touch`]) — a wide, thin overlap (a thread sitting in its proxy, a grazing
+//!   scrape) is decided without the kernel.
+//! - [`Verdict::Unsure`] — none of these: the caller decides that sample with the exact
+//!   kernel boolean, as before.
+//!
+//! ## Determinism
+//!
+//! Pure `f64` arithmetic in fixed orders; `Vec`s and `BTreeSet`s, never a hash map. The
+//! same meshes and poses give the same verdict.
+
+use std::collections::{BTreeSet, VecDeque};
+use std::sync::Arc;
+
+use crate::assembly::Transform;
+use crate::geom::BBox;
+
+/// The linear deflection (mm) the backend meshes a part at for collision queries.
+pub const MESH_DEFLECTION_MM: f64 = 0.005;
+
+/// A collision mesh whose MEASURED deviation from the real surface exceeds this (mm) is
+/// not used; the queries fall back to the exact kernel.
+pub const MAX_MESH_DEVIATION_MM: f64 = 0.0125;
+
+/// How deep (mm) one surface may reach into the other and still count as a CONTACT
+/// ([`Verdict::Touch`]) — twice the largest allowed mesh deviation: below any printable
+/// clearance.
+pub const CONTACT_TOLERANCE_MM: f64 = 2.0 * MAX_MESH_DEVIATION_MM;
+
+/// The environment variable that switches the mesh collision off (`off` / `0` / `false`
+/// / `no`, case-insensitive): every sweep sample is then measured with the exact kernel
+/// boolean, as before. Read by [`enabled`].
+pub const MESH_ENV: &str = "DATUM_MESH_COLLISION";
+
+/// Whether the mesh collision is on ([`MESH_ENV`]; default on).
+pub fn enabled() -> bool {
+    enabled_from(std::env::var(MESH_ENV).ok().as_deref())
+}
+
+/// [`enabled`] for an explicit [`MESH_ENV`] value (`None` = unset).
+pub fn enabled_from(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "off" | "0" | "false" | "no"
+        )
+    })
+}
+
+/// Profiling counters (`DATUM_ASSEMBLY_PROFILE=1` prints them): judged poses by verdict.
+/// Counters only — never read by a decision, so they cannot change a result.
+pub mod stats {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    pub static APART: AtomicU64 = AtomicU64::new(0);
+    pub static TOUCH: AtomicU64 = AtomicU64::new(0);
+    pub static COLLIDE: AtomicU64 = AtomicU64::new(0);
+    pub static UNSURE: AtomicU64 = AtomicU64::new(0);
+    pub static KERNEL: AtomicU64 = AtomicU64::new(0);
+    pub static DEEP: AtomicU64 = AtomicU64::new(0);
+    pub static ESTIMATED: AtomicU64 = AtomicU64::new(0);
+    pub static MESHED: AtomicU64 = AtomicU64::new(0);
+    pub static TRIANGLES: AtomicU64 = AtomicU64::new(0);
+    pub static MESH_MICROS: AtomicU64 = AtomicU64::new(0);
+
+    /// One line: the verdict counts and the meshing work so far.
+    pub fn summary() -> String {
+        let g = |a: &AtomicU64| a.load(Ordering::Relaxed);
+        format!(
+            "mesh judge: {} apart, {} touch, {} deep, {} collide, {} unsure, {} by volume estimate; {} kernel sweeps; {} meshes, {} triangles, {:.1} s meshing",
+            g(&APART),
+            g(&TOUCH),
+            g(&DEEP),
+            g(&COLLIDE),
+            g(&UNSURE),
+            g(&ESTIMATED),
+            g(&KERNEL),
+            g(&MESHED),
+            g(&TRIANGLES),
+            g(&MESH_MICROS) as f64 * 1e-6
+        )
+    }
+
+    pub(crate) fn bump(a: &AtomicU64) {
+        a.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// `DATUM_MESH_DEBUG=1`: why a pose was left to the kernel ([`Verdict::Unsure`]), the
+/// first few hundred times, on stderr.
+fn unsure_note(why: impl FnOnce() -> String) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    if std::env::var("DATUM_MESH_DEBUG").is_ok_and(|v| v == "1") && N.fetch_add(1, Ordering::Relaxed) < 300 {
+        eprintln!("[mesh-unsure] {}", why());
+    }
+}
+
+/// Coordinates closer than this (mm) are one vertex when the per-face meshes are welded.
+const WELD_MM: f64 = 1.0e-6;
+/// Signed plane distances within this (mm) count as ON the plane (coplanar contact).
+const PLANE_EPS: f64 = 1.0e-6;
+/// At most this many crossing triangle pairs are collected per sample.
+const MAX_CROSSINGS: usize = 4096;
+/// At most this many vertices are visited by one penetration flood.
+const MAX_FLOOD: usize = 20_000;
+/// At most this many ball probes certify one collision.
+const MAX_PROBES: usize = 512;
+
+type V = [f64; 3];
+
+#[inline]
+fn sub(a: V, b: V) -> V {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+#[inline]
+fn add(a: V, b: V) -> V {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+#[inline]
+fn scale(a: V, s: f64) -> V {
+    [a[0] * s, a[1] * s, a[2] * s]
+}
+#[inline]
+fn dot(a: V, b: V) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+#[inline]
+fn cross(a: V, b: V) -> V {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+#[inline]
+fn norm2(a: V) -> f64 {
+    dot(a, a)
+}
+#[inline]
+fn unit(a: V) -> Option<V> {
+    let n = norm2(a).sqrt();
+    (n.is_finite() && n > 1e-300).then(|| scale(a, 1.0 / n))
+}
+
+/// An axis-aligned box.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Aabb {
+    min: V,
+    max: V,
+}
+
+impl Aabb {
+    const EMPTY: Aabb = Aabb {
+        min: [f64::INFINITY; 3],
+        max: [f64::NEG_INFINITY; 3],
+    };
+
+    fn grow(&mut self, p: V) {
+        for k in 0..3 {
+            self.min[k] = self.min[k].min(p[k]);
+            self.max[k] = self.max[k].max(p[k]);
+        }
+    }
+
+    fn union(&self, o: &Aabb) -> Aabb {
+        Aabb {
+            min: std::array::from_fn(|k| self.min[k].min(o.min[k])),
+            max: std::array::from_fn(|k| self.max[k].max(o.max[k])),
+        }
+    }
+
+    /// The squared distance between two boxes (0 when they overlap).
+    fn dist2(&self, o: &Aabb) -> f64 {
+        let mut s = 0.0;
+        for k in 0..3 {
+            let g = (o.min[k] - self.max[k]).max(self.min[k] - o.max[k]).max(0.0);
+            s += g * g;
+        }
+        s
+    }
+
+    /// The squared distance from a point to the box.
+    fn point_dist2(&self, p: V) -> f64 {
+        let mut s = 0.0;
+        for k in 0..3 {
+            let g = (self.min[k] - p[k]).max(p[k] - self.max[k]).max(0.0);
+            s += g * g;
+        }
+        s
+    }
+
+    /// The box enclosing this box moved by `t` (exact for a translation).
+    fn moved(&self, t: &Transform) -> Aabb {
+        let c: V = std::array::from_fn(|k| 0.5 * (self.min[k] + self.max[k]));
+        let h: V = std::array::from_fn(|k| 0.5 * (self.max[k] - self.min[k]));
+        let c2 = t.apply(c);
+        let h2: V = std::array::from_fn(|r| (0..3).map(|k| t.rot[r][k].abs() * h[k]).sum());
+        Aabb {
+            min: std::array::from_fn(|k| c2[k] - h2[k]),
+            max: std::array::from_fn(|k| c2[k] + h2[k]),
+        }
+    }
+
+    fn surface(&self) -> f64 {
+        let d: V = std::array::from_fn(|k| (self.max[k] - self.min[k]).max(0.0));
+        d[0] * d[1] + d[1] * d[2] + d[2] * d[0]
+    }
+
+    /// Whether the ray `o + t d` (t in `[0, tmax]`) meets the box (`inv` = `1 / d`).
+    fn ray_hits(&self, o: V, inv: V, tmax: f64) -> bool {
+        let mut t0 = 0.0_f64;
+        let mut t1 = tmax;
+        for k in 0..3 {
+            let a = (self.min[k] - o[k]) * inv[k];
+            let b = (self.max[k] - o[k]) * inv[k];
+            let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+            // NaN (0 * inf: the ray lies in a slab plane) keeps the slab open.
+            if lo.is_finite() || lo == f64::INFINITY {
+                t0 = t0.max(lo);
+            }
+            if hi.is_finite() || hi == f64::NEG_INFINITY {
+                t1 = t1.min(hi);
+            }
+            if t0 > t1 {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// A bounding-volume hierarchy node: a leaf (`count > 0`) holds `count` triangles from
+/// `start` in [`Bvh::idx`]; an inner node's children are `start` and `start + 1`.
+#[derive(Clone, Copy, Debug)]
+struct Node {
+    bb: Aabb,
+    start: u32,
+    count: u32,
+}
+
+/// A median-split bounding-volume hierarchy over a mesh's triangles.
+#[derive(Clone, Debug, Default)]
+struct Bvh {
+    nodes: Vec<Node>,
+    idx: Vec<u32>,
+}
+
+const LEAF: usize = 4;
+
+impl Bvh {
+    fn build(boxes: &[Aabb], cent: &[V]) -> Bvh {
+        let n = boxes.len();
+        let mut idx: Vec<u32> = (0..n as u32).collect();
+        let mut nodes = vec![Node {
+            bb: Aabb::EMPTY,
+            start: 0,
+            count: 0,
+        }];
+        // (node, range start, range end)
+        let mut stack = vec![(0usize, 0usize, n)];
+        while let Some((ni, s, e)) = stack.pop() {
+            let mut bb = Aabb::EMPTY;
+            let mut cb = Aabb::EMPTY;
+            for &t in &idx[s..e] {
+                bb = bb.union(&boxes[t as usize]);
+                cb.grow(cent[t as usize]);
+            }
+            nodes[ni].bb = bb;
+            if e - s <= LEAF {
+                nodes[ni].start = s as u32;
+                nodes[ni].count = (e - s) as u32;
+                continue;
+            }
+            let ext: V = std::array::from_fn(|k| cb.max[k] - cb.min[k]);
+            let axis = if ext[0] >= ext[1] && ext[0] >= ext[2] {
+                0
+            } else if ext[1] >= ext[2] {
+                1
+            } else {
+                2
+            };
+            let mid = s + (e - s) / 2;
+            idx[s..e].select_nth_unstable_by(mid - s, |&x, &y| {
+                cent[x as usize][axis]
+                    .total_cmp(&cent[y as usize][axis])
+                    .then(x.cmp(&y))
+            });
+            let left = nodes.len();
+            nodes.push(Node {
+                bb: Aabb::EMPTY,
+                start: 0,
+                count: 0,
+            });
+            nodes.push(Node {
+                bb: Aabb::EMPTY,
+                start: 0,
+                count: 0,
+            });
+            nodes[ni].start = left as u32;
+            nodes[ni].count = 0;
+            stack.push((left, s, mid));
+            stack.push((left + 1, mid, e));
+        }
+        Bvh { nodes, idx }
+    }
+}
+
+/// One connected surface component of a mesh (a solid's outer shell, a void, a separate
+/// solid of a compound).
+#[derive(Clone, Debug)]
+struct Component {
+    /// A few vertices spread over it (its extreme vertices along the axes).
+    reps: Vec<u32>,
+    /// Its enclosed volume (negative for an inward-facing shell: a void).
+    volume: f64,
+    /// Its area.
+    area: f64,
+    bb: Aabb,
+}
+
+/// A part's collision mesh: welded vertices, outward-wound triangles, a BVH and the
+/// measured deviation from the real surface. In the part's own frame (a
+/// [`MeshInstance`] places it).
+#[derive(Clone, Debug)]
+pub struct CollisionMesh {
+    verts: Vec<V>,
+    tris: Vec<[u32; 3]>,
+    normals: Vec<V>,
+    vnormals: Vec<V>,
+    bvh: Bvh,
+    vt_off: Vec<u32>,
+    vt: Vec<u32>,
+    comps: Vec<Component>,
+    tri_comp: Vec<u32>,
+    /// The largest distance (mm) between the mesh and the real surface, as measured.
+    pub deviation: f64,
+    bb: Aabb,
+}
+
+/// A mesh at a pose: `pose` maps the mesh's frame to the world.
+#[derive(Clone, Debug)]
+pub struct MeshInstance {
+    pub mesh: Arc<CollisionMesh>,
+    pub pose: Transform,
+}
+
+impl MeshInstance {
+    /// The same mesh moved by `t` (applied after the current pose).
+    pub fn moved(&self, t: &Transform) -> MeshInstance {
+        MeshInstance {
+            mesh: self.mesh.clone(),
+            pose: t.compose(&self.pose),
+        }
+    }
+
+    /// The world box of the mesh at its pose (conservative for a rotation).
+    pub fn world_box(&self) -> BBox {
+        let b = self.mesh.bb.moved(&self.pose);
+        BBox {
+            min: b.min,
+            max: b.max,
+        }
+    }
+}
+
+impl CollisionMesh {
+    /// Build a collision mesh from raw per-face triangles (`positions`, `tris` wound
+    /// counter-clockwise seen from outside) and the measured `deviation` (mm). Coincident
+    /// vertices are welded, degenerate triangles dropped. `None` for an empty mesh or
+    /// non-finite input.
+    pub fn new(positions: &[V], tris: &[[u32; 3]], deviation: f64) -> Option<CollisionMesh> {
+        if positions.is_empty()
+            || tris.is_empty()
+            || !deviation.is_finite()
+            || positions.iter().any(|p| p.iter().any(|c| !c.is_finite()))
+        {
+            return None;
+        }
+        // Weld: sort by quantized coordinates, one id per distinct key.
+        let key = |p: &V| -> [i64; 3] { std::array::from_fn(|k| (p[k] / WELD_MM).round() as i64) };
+        let mut order: Vec<u32> = (0..positions.len() as u32).collect();
+        order.sort_by(|&a, &b| {
+            key(&positions[a as usize])
+                .cmp(&key(&positions[b as usize]))
+                .then(a.cmp(&b))
+        });
+        let mut remap = vec![0u32; positions.len()];
+        let mut verts: Vec<V> = Vec::new();
+        let mut last: Option<[i64; 3]> = None;
+        for &i in &order {
+            let k = key(&positions[i as usize]);
+            if last != Some(k) {
+                verts.push(positions[i as usize]);
+                last = Some(k);
+            }
+            remap[i as usize] = (verts.len() - 1) as u32;
+        }
+        let mut out_tris: Vec<[u32; 3]> = Vec::with_capacity(tris.len());
+        let mut normals: Vec<V> = Vec::with_capacity(tris.len());
+        for t in tris {
+            if t.iter().any(|&i| i as usize >= positions.len()) {
+                return None;
+            }
+            let w = [remap[t[0] as usize], remap[t[1] as usize], remap[t[2] as usize]];
+            if w[0] == w[1] || w[1] == w[2] || w[0] == w[2] {
+                continue;
+            }
+            let (a, b, c) = (verts[w[0] as usize], verts[w[1] as usize], verts[w[2] as usize]);
+            let Some(n) = unit(cross(sub(b, a), sub(c, a))) else {
+                continue;
+            };
+            out_tris.push(w);
+            normals.push(n);
+        }
+        if out_tris.is_empty() {
+            return None;
+        }
+        let nv = verts.len();
+        // Vertex → incident triangles (CSR).
+        let mut cnt = vec![0u32; nv + 1];
+        for t in &out_tris {
+            for &v in t {
+                cnt[v as usize + 1] += 1;
+            }
+        }
+        for i in 0..nv {
+            cnt[i + 1] += cnt[i];
+        }
+        let mut fill = cnt.clone();
+        let mut vt = vec![0u32; cnt[nv] as usize];
+        for (ti, t) in out_tris.iter().enumerate() {
+            for &v in t {
+                vt[fill[v as usize] as usize] = ti as u32;
+                fill[v as usize] += 1;
+            }
+        }
+        // Angle-free vertex normals (area-weighted face normals).
+        let mut vnormals = vec![[0.0; 3]; nv];
+        for (ti, t) in out_tris.iter().enumerate() {
+            let (a, b, c) = (verts[t[0] as usize], verts[t[1] as usize], verts[t[2] as usize]);
+            let area2 = norm2(cross(sub(b, a), sub(c, a))).sqrt();
+            for &v in t {
+                vnormals[v as usize] = add(vnormals[v as usize], scale(normals[ti], area2));
+            }
+        }
+        for n in vnormals.iter_mut() {
+            *n = unit(*n).unwrap_or([0.0, 0.0, 0.0]);
+        }
+        // Components: union-find over shared vertices.
+        let mut parent: Vec<u32> = (0..nv as u32).collect();
+        fn find(p: &mut [u32], mut x: u32) -> u32 {
+            while p[x as usize] != x {
+                p[x as usize] = p[p[x as usize] as usize];
+                x = p[x as usize];
+            }
+            x
+        }
+        for t in &out_tris {
+            let r0 = find(&mut parent, t[0]);
+            for &v in &t[1..] {
+                let r = find(&mut parent, v);
+                if r != r0 {
+                    let (lo, hi) = if r < r0 { (r, r0) } else { (r0, r) };
+                    parent[hi as usize] = lo;
+                }
+            }
+        }
+        let mut comp_of_root: std::collections::BTreeMap<u32, u32> = Default::default();
+        let mut tri_comp = Vec::with_capacity(out_tris.len());
+        let mut comps: Vec<Component> = Vec::new();
+        for (ti, t) in out_tris.iter().enumerate() {
+            let r = find(&mut parent, t[0]);
+            let c = *comp_of_root.entry(r).or_insert_with(|| {
+                comps.push(Component {
+                    reps: Vec::new(),
+                    volume: 0.0,
+                    area: 0.0,
+                    bb: Aabb::EMPTY,
+                });
+                (comps.len() - 1) as u32
+            });
+            tri_comp.push(c);
+            let (a, b, cc) = (verts[t[0] as usize], verts[t[1] as usize], verts[t[2] as usize]);
+            let comp = &mut comps[c as usize];
+            comp.volume += dot(a, cross(b, cc)) / 6.0;
+            comp.area += 0.5 * norm2(cross(sub(b, a), sub(cc, a))).sqrt();
+            let _ = ti;
+            for p in [a, b, cc] {
+                comp.bb.grow(p);
+            }
+        }
+        // Representative vertices: each component's extreme vertices along ±x, ±y, ±z.
+        let mut best: Vec<[(f64, u32); 6]> = vec![[(f64::INFINITY, u32::MAX); 6]; comps.len()];
+        for (ti, t) in out_tris.iter().enumerate() {
+            let c = tri_comp[ti] as usize;
+            for &v in t {
+                let p = verts[v as usize];
+                for (k, &pk) in p.iter().enumerate() {
+                    for (j, s) in [(2 * k, 1.0), (2 * k + 1, -1.0)] {
+                        let val = s * pk;
+                        if val < best[c][j].0 || (val == best[c][j].0 && v < best[c][j].1) {
+                            best[c][j] = (val, v);
+                        }
+                    }
+                }
+            }
+        }
+        for (c, b) in best.iter().enumerate() {
+            let mut reps: Vec<u32> = b.iter().map(|x| x.1).filter(|&v| v != u32::MAX).collect();
+            reps.sort_unstable();
+            reps.dedup();
+            comps[c].reps = reps;
+        }
+        let boxes: Vec<Aabb> = out_tris
+            .iter()
+            .map(|t| {
+                let mut bb = Aabb::EMPTY;
+                for &v in t {
+                    bb.grow(verts[v as usize]);
+                }
+                bb
+            })
+            .collect();
+        let cent: Vec<V> = boxes
+            .iter()
+            .map(|b| std::array::from_fn(|k| 0.5 * (b.min[k] + b.max[k])))
+            .collect();
+        let bvh = Bvh::build(&boxes, &cent);
+        let bb = bvh.nodes[0].bb;
+        Some(CollisionMesh {
+            verts,
+            tris: out_tris,
+            normals,
+            vnormals,
+            bvh,
+            vt_off: cnt,
+            vt,
+            comps,
+            tri_comp,
+            deviation: deviation.max(0.0),
+            bb,
+        })
+    }
+
+    /// The number of triangles.
+    pub fn triangle_count(&self) -> usize {
+        self.tris.len()
+    }
+
+    /// The mesh's box in its own frame.
+    pub fn local_box(&self) -> BBox {
+        BBox {
+            min: self.bb.min,
+            max: self.bb.max,
+        }
+    }
+
+    fn tri(&self, t: u32) -> [V; 3] {
+        let [a, b, c] = self.tris[t as usize];
+        [self.verts[a as usize], self.verts[b as usize], self.verts[c as usize]]
+    }
+
+    /// The distance from `p` (mesh frame) to the surface, or `cap` when it is farther.
+    fn point_distance(&self, p: V, cap: f64) -> f64 {
+        let mut best2 = cap * cap;
+        let mut stack = vec![0u32];
+        while let Some(ni) = stack.pop() {
+            let node = self.bvh.nodes[ni as usize];
+            if node.bb.point_dist2(p) >= best2 {
+                continue;
+            }
+            if node.count > 0 {
+                for &t in &self.bvh.idx[node.start as usize..(node.start + node.count) as usize] {
+                    let [a, b, c] = self.tri(t);
+                    let q = closest_pt_tri(p, a, b, c);
+                    best2 = best2.min(norm2(sub(p, q)));
+                }
+            } else {
+                let (l, r) = (node.start, node.start + 1);
+                let dl = self.bvh.nodes[l as usize].bb.point_dist2(p);
+                let dr = self.bvh.nodes[r as usize].bb.point_dist2(p);
+                if dl <= dr {
+                    stack.push(r);
+                    stack.push(l);
+                } else {
+                    stack.push(l);
+                    stack.push(r);
+                }
+            }
+        }
+        best2.sqrt()
+    }
+
+    /// Whether `p` (mesh frame) lies inside the closed mesh: the parity of ray crossings,
+    /// voted over several directions (a ray grazing an edge is discarded). `None` when no
+    /// clear majority.
+    fn inside(&self, p: V) -> Option<bool> {
+        // Directions off every axis and diagonal (a ray along a face or an edge of an
+        // axis-aligned part would graze), normalized below.
+        const DIRS: [V; 5] = [
+            [0.571, 0.613, 0.539],
+            [-0.387, 0.263, 0.881],
+            [0.703, -0.451, -0.547],
+            [-0.6, -0.48, 0.64],
+            [0.239, -0.921, 0.307],
+        ];
+        if self.bb.point_dist2(p) > 0.0 {
+            return Some(false);
+        }
+        let (mut yes, mut no) = (0, 0);
+        for d in DIRS {
+            let Some(d) = unit(d) else { continue };
+            match self.ray_parity(p, d) {
+                Some(true) => yes += 1,
+                Some(false) => no += 1,
+                None => {}
+            }
+            if yes >= 2 && no == 0 {
+                return Some(true);
+            }
+            if no >= 2 && yes == 0 {
+                return Some(false);
+            }
+        }
+        if yes >= no + 2 {
+            Some(true)
+        } else if no >= yes + 2 {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
+    /// The parity of the crossings of the ray from `o` along `d`; `None` when it grazes an
+    /// edge or vertex (ambiguous).
+    fn ray_parity(&self, o: V, d: V) -> Option<bool> {
+        let inv: V = std::array::from_fn(|k| 1.0 / d[k]);
+        let reach = {
+            let far: V = std::array::from_fn(|k| (self.bb.max[k] - o[k]).abs().max((self.bb.min[k] - o[k]).abs()));
+            norm2(far).sqrt() + 1.0
+        };
+        let mut count = 0usize;
+        let mut stack = vec![0u32];
+        while let Some(ni) = stack.pop() {
+            let node = self.bvh.nodes[ni as usize];
+            if !node.bb.ray_hits(o, inv, reach) {
+                continue;
+            }
+            if node.count > 0 {
+                for &t in &self.bvh.idx[node.start as usize..(node.start + node.count) as usize] {
+                    let [a, b, c] = self.tri(t);
+                    match ray_tri(o, d, a, b, c) {
+                        RayHit::Miss => {}
+                        RayHit::Hit(_) => count += 1,
+                        RayHit::Graze => return None,
+                    }
+                }
+            } else {
+                stack.push(node.start);
+                stack.push(node.start + 1);
+            }
+        }
+        Some(count % 2 == 1)
+    }
+
+    /// The depth (mm) of `p` (mesh frame) inside the mesh: its distance to the surface
+    /// when inside, `0` when outside, `None` when the side is undecided.
+    fn depth(&self, p: V, cap: f64) -> Option<f64> {
+        match self.inside(p)? {
+            true => Some(self.point_distance(p, cap)),
+            false => Some(0.0),
+        }
+    }
+}
+
+enum RayHit {
+    Miss,
+    /// A clean crossing at this ray parameter.
+    Hit(f64),
+    Graze,
+}
+
+/// Möller–Trumbore for the ray `o + t d` (`t > 0`); [`RayHit::Graze`] when it passes
+/// within round-off of an edge or the triangle's plane holds the ray.
+fn ray_tri(o: V, d: V, a: V, b: V, c: V) -> RayHit {
+    let e1 = sub(b, a);
+    let e2 = sub(c, a);
+    let p = cross(d, e2);
+    let det = dot(e1, p);
+    let scale_ = (norm2(e1) * norm2(e2)).sqrt();
+    if det.abs() <= 1e-12 * scale_ {
+        // Parallel: a miss unless the ray lies in the plane through the triangle.
+        let n = cross(e1, e2);
+        if dot(n, sub(o, a)).abs() <= 1e-9 * norm2(n).sqrt() {
+            return RayHit::Graze;
+        }
+        return RayHit::Miss;
+    }
+    let inv = 1.0 / det;
+    let s = sub(o, a);
+    let u = dot(s, p) * inv;
+    let q = cross(s, e1);
+    let v = dot(d, q) * inv;
+    let t = dot(e2, q) * inv;
+    const E: f64 = 1e-9;
+    if u < -E || v < -E || u + v > 1.0 + E {
+        return RayHit::Miss;
+    }
+    if t < -E {
+        return RayHit::Miss;
+    }
+    if t <= E || u <= E || v <= E || u + v >= 1.0 - E {
+        return RayHit::Graze;
+    }
+    RayHit::Hit(t)
+}
+
+/// The closest point of triangle `abc` to `p` (Ericson, Real-Time Collision Detection 5.1.5).
+fn closest_pt_tri(p: V, a: V, b: V, c: V) -> V {
+    let ab = sub(b, a);
+    let ac = sub(c, a);
+    let ap = sub(p, a);
+    let d1 = dot(ab, ap);
+    let d2 = dot(ac, ap);
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return a;
+    }
+    let bp = sub(p, b);
+    let d3 = dot(ab, bp);
+    let d4 = dot(ac, bp);
+    if d3 >= 0.0 && d4 <= d3 {
+        return b;
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3);
+        return add(a, scale(ab, v));
+    }
+    let cp = sub(p, c);
+    let d5 = dot(ab, cp);
+    let d6 = dot(ac, cp);
+    if d6 >= 0.0 && d5 <= d6 {
+        return c;
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6);
+        return add(a, scale(ac, w));
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return add(b, scale(sub(c, b), w));
+    }
+    let denom = 1.0 / (va + vb + vc);
+    let v = vb * denom;
+    let w = vc * denom;
+    add(a, add(scale(ab, v), scale(ac, w)))
+}
+
+/// The squared distance between segments `p1q1` and `p2q2` (Ericson 5.1.9).
+fn seg_seg_dist2(p1: V, q1: V, p2: V, q2: V) -> f64 {
+    let d1 = sub(q1, p1);
+    let d2 = sub(q2, p2);
+    let r = sub(p1, p2);
+    let a = dot(d1, d1);
+    let e = dot(d2, d2);
+    let f = dot(d2, r);
+    const E: f64 = 1e-300;
+    let (s, t);
+    if a <= E && e <= E {
+        return norm2(r);
+    }
+    if a <= E {
+        s = 0.0;
+        t = (f / e).clamp(0.0, 1.0);
+    } else {
+        let c = dot(d1, r);
+        if e <= E {
+            t = 0.0;
+            s = (-c / a).clamp(0.0, 1.0);
+        } else {
+            let b = dot(d1, d2);
+            let denom = a * e - b * b;
+            let mut ss = if denom > 0.0 {
+                ((b * f - c * e) / denom).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let mut tt = (b * ss + f) / e;
+            if tt < 0.0 {
+                tt = 0.0;
+                ss = (-c / a).clamp(0.0, 1.0);
+            } else if tt > 1.0 {
+                tt = 1.0;
+                ss = ((b - c) / a).clamp(0.0, 1.0);
+            }
+            s = ss;
+            t = tt;
+        }
+    }
+    let c1 = add(p1, scale(d1, s));
+    let c2 = add(p2, scale(d2, t));
+    norm2(sub(c1, c2))
+}
+
+/// Whether segment `pq` meets triangle `abc` (closed, with round-off slack).
+fn seg_tri(p: V, q: V, a: V, b: V, c: V) -> bool {
+    let n = cross(sub(b, a), sub(c, a));
+    let dp = dot(n, sub(p, a));
+    let dq = dot(n, sub(q, a));
+    if (dp > 0.0 && dq > 0.0) || (dp < 0.0 && dq < 0.0) {
+        return false;
+    }
+    if dp == dq {
+        return false; // in the plane: caught by the edge-edge distances
+    }
+    let t = dp / (dp - dq);
+    let x = add(p, scale(sub(q, p), t));
+    // Inside test by edge orientation.
+    let s1 = dot(cross(sub(b, a), sub(x, a)), n);
+    let s2 = dot(cross(sub(c, b), sub(x, b)), n);
+    let s3 = dot(cross(sub(a, c), sub(x, c)), n);
+    (s1 >= 0.0 && s2 >= 0.0 && s3 >= 0.0) || (s1 <= 0.0 && s2 <= 0.0 && s3 <= 0.0)
+}
+
+/// The squared distance between two triangles (0 when they meet).
+fn tri_tri_dist2(ta: &[V; 3], tb: &[V; 3]) -> f64 {
+    for i in 0..3 {
+        let (p, q) = (ta[i], ta[(i + 1) % 3]);
+        if seg_tri(p, q, tb[0], tb[1], tb[2]) {
+            return 0.0;
+        }
+        let (p, q) = (tb[i], tb[(i + 1) % 3]);
+        if seg_tri(p, q, ta[0], ta[1], ta[2]) {
+            return 0.0;
+        }
+    }
+    let mut best = f64::INFINITY;
+    for i in 0..3 {
+        best = best.min(norm2(sub(ta[i], closest_pt_tri(ta[i], tb[0], tb[1], tb[2]))));
+        best = best.min(norm2(sub(tb[i], closest_pt_tri(tb[i], ta[0], ta[1], ta[2]))));
+        for j in 0..3 {
+            best = best.min(seg_seg_dist2(ta[i], ta[(i + 1) % 3], tb[j], tb[(j + 1) % 3]));
+        }
+    }
+    best
+}
+
+fn moved_tri(t: &Transform, tri: [V; 3]) -> [V; 3] {
+    [t.apply(tri[0]), t.apply(tri[1]), t.apply(tri[2])]
+}
+
+/// The smallest distance between mesh `a` and mesh `b` placed in `a`'s frame by `rel`, or
+/// `cap` when it is at least that; `0` when they touch or cross.
+///
+/// With `slack > 0` it is a LOWER BOUND within a factor `1 + slack` of the distance: a
+/// branch nearer than the best pair found by less than that factor is not refined, which
+/// spares enumerating every close triangle pair of a uniform clearance (a thread in its
+/// zone). A touch or crossing is still found exactly (overlapping boxes are never pruned).
+fn mesh_distance(a: &CollisionMesh, b: &CollisionMesh, rel: &Transform, cap: f64, slack: f64) -> f64 {
+    let shrink2 = 1.0 / ((1.0 + slack) * (1.0 + slack));
+    let mut best2 = cap * cap;
+    let mut stack: Vec<(u32, u32)> = vec![(0, 0)];
+    while let Some((ia, ib)) = stack.pop() {
+        let na = a.bvh.nodes[ia as usize];
+        let nb = b.bvh.nodes[ib as usize];
+        let bbb = nb.bb.moved(rel);
+        if na.bb.dist2(&bbb) >= best2 * shrink2 {
+            continue;
+        }
+        match (na.count > 0, nb.count > 0) {
+            (true, true) => {
+                for &tb in &b.bvh.idx[nb.start as usize..(nb.start + nb.count) as usize] {
+                    let tbw = moved_tri(rel, b.tri(tb));
+                    let mut tbb = Aabb::EMPTY;
+                    for p in tbw {
+                        tbb.grow(p);
+                    }
+                    for &ta in &a.bvh.idx[na.start as usize..(na.start + na.count) as usize] {
+                        let taw = a.tri(ta);
+                        let mut tab = Aabb::EMPTY;
+                        for p in taw {
+                            tab.grow(p);
+                        }
+                        if tab.dist2(&tbb) >= best2 * shrink2 {
+                            continue;
+                        }
+                        let d2 = tri_tri_dist2(&taw, &tbw);
+                        if d2 < best2 {
+                            best2 = d2;
+                            if best2 <= 0.0 {
+                                return 0.0;
+                            }
+                        }
+                    }
+                }
+            }
+            (a_leaf, b_leaf) => {
+                // Split the bigger inner node; visit the nearer child pair first.
+                let split_a = !a_leaf && (b_leaf || na.bb.surface() >= bbb.surface());
+                let (p, q) = if split_a {
+                    ((na.start, ib), (na.start + 1, ib))
+                } else {
+                    ((ia, nb.start), (ia, nb.start + 1))
+                };
+                let d = |(x, y): (u32, u32)| {
+                    a.bvh.nodes[x as usize]
+                        .bb
+                        .dist2(&b.bvh.nodes[y as usize].bb.moved(rel))
+                };
+                let (dp, dq) = (d(p), d(q));
+                let lim = best2 * shrink2;
+                if dp <= dq {
+                    if dq < lim {
+                        stack.push(q);
+                    }
+                    if dp < lim {
+                        stack.push(p);
+                    }
+                } else {
+                    if dp < lim {
+                        stack.push(p);
+                    }
+                    if dq < lim {
+                        stack.push(q);
+                    }
+                }
+            }
+        }
+    }
+    best2.sqrt() / (1.0 + slack)
+}
+
+/// One properly crossing triangle pair: how deep each reaches behind the other's plane,
+/// and a point of their intersection segment (in `a`'s frame).
+#[derive(Clone, Copy, Debug)]
+struct Crossing {
+    ta: u32,
+    tb: u32,
+    /// The depth of `ta`'s vertices behind `tb`'s plane (into `b`).
+    dab: f64,
+    /// The depth of `tb`'s vertices behind `ta`'s plane (into `a`).
+    dba: f64,
+    mid: V,
+    nb: V,
+}
+
+/// The extreme points of triangle `t` cut by the plane with signed vertex distances `d`
+/// (`PLANE_EPS` on-plane), as the segment of the cut.
+fn plane_cut(t: &[V; 3], d: &[f64; 3]) -> Vec<V> {
+    let mut pts = Vec::with_capacity(3);
+    for i in 0..3 {
+        if d[i].abs() <= PLANE_EPS {
+            pts.push(t[i]);
+        }
+        let j = (i + 1) % 3;
+        if (d[i] > PLANE_EPS && d[j] < -PLANE_EPS) || (d[i] < -PLANE_EPS && d[j] > PLANE_EPS) {
+            let s = d[i] / (d[i] - d[j]);
+            pts.push(add(t[i], scale(sub(t[j], t[i]), s)));
+        }
+    }
+    pts
+}
+
+/// Whether two triangles CROSS properly (each straddles the other's plane beyond
+/// round-off and their cuts overlap along the common line), with the crossing data.
+fn crossing(ta: &[V; 3], na: V, tb: &[V; 3], nb: V) -> Option<(f64, f64, V)> {
+    let da: [f64; 3] = std::array::from_fn(|i| dot(nb, sub(ta[i], tb[0])));
+    let db: [f64; 3] = std::array::from_fn(|i| dot(na, sub(tb[i], ta[0])));
+    let straddles = |d: &[f64; 3]| {
+        d.iter().copied().fold(f64::NEG_INFINITY, f64::max) > PLANE_EPS
+            && d.iter().copied().fold(f64::INFINITY, f64::min) < -PLANE_EPS
+    };
+    if !straddles(&da) || !straddles(&db) {
+        return None;
+    }
+    let u = unit(cross(na, nb))?;
+    let ca = plane_cut(ta, &da);
+    let cb = plane_cut(tb, &db);
+    if ca.len() < 2 || cb.len() < 2 {
+        return None;
+    }
+    let span = |pts: &[V]| -> (f64, V, f64, V) {
+        let mut lo = (f64::INFINITY, pts[0]);
+        let mut hi = (f64::NEG_INFINITY, pts[0]);
+        for &p in pts {
+            let s = dot(u, p);
+            if s < lo.0 {
+                lo = (s, p);
+            }
+            if s > hi.0 {
+                hi = (s, p);
+            }
+        }
+        (lo.0, lo.1, hi.0, hi.1)
+    };
+    let (a0, pa0, a1, pa1) = span(&ca);
+    let (b0, _, b1, _) = span(&cb);
+    let lo = a0.max(b0);
+    let hi = a1.min(b1);
+    if hi - lo <= PLANE_EPS {
+        return None;
+    }
+    let sm = 0.5 * (lo + hi);
+    let mid = if a1 - a0 > 1e-300 {
+        add(pa0, scale(sub(pa1, pa0), (sm - a0) / (a1 - a0)))
+    } else {
+        pa0
+    };
+    let dab = -da.iter().copied().fold(f64::INFINITY, f64::min);
+    let dba = -db.iter().copied().fold(f64::INFINITY, f64::min);
+    Some((dab.max(0.0), dba.max(0.0), mid))
+}
+
+/// A patch where a face of `a` and a face of `b` lie in one plane facing the SAME way
+/// and share area: both bodies' material lies behind it, so they overlap there (unless
+/// one is thinner than the contact band). The patch's centroid and the outward normal,
+/// in `a`'s frame.
+#[derive(Clone, Copy, Debug)]
+struct CoFace {
+    p: V,
+    n: V,
+}
+
+/// The overlap of coplanar triangles `ta` and `tb` (both with normal `n`): the centroid of
+/// their common polygon when its area exceeds round-off.
+fn coplanar_overlap(ta: &[V; 3], tb: &[V; 3], n: V) -> Option<V> {
+    let mut poly: Vec<V> = ta.to_vec();
+    for i in 0..3 {
+        let (b0, b1) = (tb[i], tb[(i + 1) % 3]);
+        let inward = cross(n, sub(b1, b0));
+        let side = |x: V| dot(inward, sub(x, b0));
+        let mut out = Vec::with_capacity(poly.len() + 1);
+        for k in 0..poly.len() {
+            let (p, q) = (poly[k], poly[(k + 1) % poly.len()]);
+            let (sp, sq) = (side(p), side(q));
+            if sp >= 0.0 {
+                out.push(p);
+            }
+            if (sp >= 0.0) != (sq >= 0.0) {
+                let t = sp / (sp - sq);
+                out.push(add(p, scale(sub(q, p), t)));
+            }
+        }
+        poly = out;
+        if poly.len() < 3 {
+            return None;
+        }
+    }
+    let mut area = 0.0;
+    let mut c = [0.0; 3];
+    for k in 1..poly.len() - 1 {
+        let a2 = dot(cross(sub(poly[k], poly[0]), sub(poly[k + 1], poly[0])), n);
+        area += 0.5 * a2;
+        let cen = scale(add(add(poly[0], poly[k]), poly[k + 1]), 1.0 / 3.0);
+        c = add(c, scale(cen, 0.5 * a2));
+    }
+    (area > 1.0e-6).then(|| scale(c, 1.0 / area))
+}
+
+/// The properly crossing triangle pairs of `a` and `b` (placed by `rel`), at most
+/// [`MAX_CROSSINGS`], and their co-oriented coplanar overlaps ([`CoFace`]).
+fn crossings(a: &CollisionMesh, b: &CollisionMesh, rel: &Transform) -> (Vec<Crossing>, Vec<CoFace>) {
+    let mut out = Vec::new();
+    let mut cofaces: Vec<CoFace> = Vec::new();
+    let eps2 = PLANE_EPS * PLANE_EPS;
+    let mut stack: Vec<(u32, u32)> = vec![(0, 0)];
+    while let Some((ia, ib)) = stack.pop() {
+        if out.len() >= MAX_CROSSINGS {
+            break;
+        }
+        let na = a.bvh.nodes[ia as usize];
+        let nb = b.bvh.nodes[ib as usize];
+        let bbb = nb.bb.moved(rel);
+        if na.bb.dist2(&bbb) > eps2 {
+            continue;
+        }
+        match (na.count > 0, nb.count > 0) {
+            (true, true) => {
+                for &ta in &a.bvh.idx[na.start as usize..(na.start + na.count) as usize] {
+                    let taw = a.tri(ta);
+                    for &tb in &b.bvh.idx[nb.start as usize..(nb.start + nb.count) as usize] {
+                        let tbw = moved_tri(rel, b.tri(tb));
+                        let nbw = rel.apply_dir(b.normals[tb as usize]);
+                        let naw = a.normals[ta as usize];
+                        if dot(naw, nbw) > 0.999 && cofaces.len() < MAX_CROSSINGS {
+                            let on_plane = taw.iter().all(|&p| dot(nbw, sub(p, tbw[0])).abs() <= PLANE_EPS);
+                            if on_plane {
+                                if let Some(p) = coplanar_overlap(&taw, &tbw, nbw) {
+                                    cofaces.push(CoFace { p, n: naw });
+                                }
+                                continue;
+                            }
+                        }
+                        if let Some((dab, dba, mid)) = crossing(&taw, naw, &tbw, nbw) {
+                            out.push(Crossing {
+                                ta,
+                                tb,
+                                dab,
+                                dba,
+                                mid,
+                                nb: nbw,
+                            });
+                        }
+                    }
+                }
+            }
+            (false, true) => {
+                stack.push((na.start + 1, ib));
+                stack.push((na.start, ib));
+            }
+            (true, false) => {
+                stack.push((ia, nb.start + 1));
+                stack.push((ia, nb.start));
+            }
+            (false, false) => {
+                if na.bb.surface() >= bbb.surface() {
+                    stack.push((na.start + 1, ib));
+                    stack.push((na.start, ib));
+                } else {
+                    stack.push((ia, nb.start + 1));
+                    stack.push((ia, nb.start));
+                }
+            }
+        }
+    }
+    (out, cofaces)
+}
+
+/// The rays [`overlap_estimate`] integrates over (at most).
+const ESTIMATE_RAYS: usize = 4096;
+
+/// How far the estimated overlap volume must clear the allowance — above it by this
+/// factor for a collision, below it by this factor for a pass — to replace the kernel.
+const ESTIMATE_MARGIN: f64 = 2.0;
+
+impl CollisionMesh {
+    /// Every parameter `t` at which the LINE `o + t d` (unit `d`, any sign of `t`) crosses
+    /// the mesh, ascending; `None` when it grazes an edge or vertex. For a closed mesh the
+    /// crossings alternate entry, exit.
+    fn line_hits(&self, o: V, d: V) -> Option<Vec<f64>> {
+        let far: V = std::array::from_fn(|k| (self.bb.max[k] - o[k]).abs().max((self.bb.min[k] - o[k]).abs()));
+        let back = norm2(far).sqrt() + 1.0;
+        let start = sub(o, scale(d, back));
+        let inv: V = std::array::from_fn(|k| 1.0 / d[k]);
+        let mut ts: Vec<f64> = Vec::new();
+        let mut stack = vec![0u32];
+        while let Some(ni) = stack.pop() {
+            let node = self.bvh.nodes[ni as usize];
+            if !node.bb.ray_hits(start, inv, 2.0 * back) {
+                continue;
+            }
+            if node.count > 0 {
+                for &t in &self.bvh.idx[node.start as usize..(node.start + node.count) as usize] {
+                    let [a, b, c] = self.tri(t);
+                    match ray_tri(start, d, a, b, c) {
+                        RayHit::Miss => {}
+                        RayHit::Hit(t) => ts.push(t - back),
+                        RayHit::Graze => return None,
+                    }
+                }
+            } else {
+                stack.push(node.start);
+                stack.push(node.start + 1);
+            }
+        }
+        ts.sort_by(f64::total_cmp);
+        ts.len().is_multiple_of(2).then_some(ts)
+    }
+}
+
+/// The region (frame of `a`) that holds all of `a ∩ b` when the surfaces cross: the boxes
+/// of the crossing triangles and every surface vertex of either mesh inside the other
+/// (flooded from the crossings — the boundary of the overlap is made of exactly those
+/// surfaces). `None` when it cannot be bounded (the flood was cut short, a side undecided,
+/// an overlap with no crossing to start from).
+fn overlap_region(ma: &CollisionMesh, mb: &CollisionMesh, rel: &Transform, inv: &Transform, xs: &[Crossing]) -> Option<Aabb> {
+    if xs.is_empty() || xs.len() >= MAX_CROSSINGS {
+        return None;
+    }
+    let mut region = Aabb::EMPTY;
+    for x in xs {
+        for p in ma.tri(x.ta) {
+            region.grow(p);
+        }
+        for p in moved_tri(rel, mb.tri(x.tb)) {
+            region.grow(p);
+        }
+    }
+    for on_a in [true, false] {
+        let (me, other, to_other) = if on_a { (ma, mb, inv) } else { (mb, ma, rel) };
+        let mut seen: BTreeSet<u32> = BTreeSet::new();
+        let mut queue: VecDeque<u32> = VecDeque::new();
+        for x in xs {
+            let t = if on_a { x.ta } else { x.tb };
+            for &v in &me.tris[t as usize] {
+                if seen.insert(v) {
+                    queue.push_back(v);
+                }
+            }
+        }
+        let mut visited = 0usize;
+        while let Some(v) = queue.pop_front() {
+            visited += 1;
+            if visited > MAX_FLOOD {
+                return None;
+            }
+            let p = me.verts[v as usize];
+            if !other.inside(to_other.apply(p))? {
+                continue;
+            }
+            region.grow(if on_a { p } else { rel.apply(p) });
+            let (s, e) = (me.vt_off[v as usize] as usize, me.vt_off[v as usize + 1] as usize);
+            for &t in &me.vt[s..e] {
+                for &w in &me.tris[t as usize] {
+                    if seen.insert(w) {
+                        queue.push_back(w);
+                    }
+                }
+            }
+        }
+    }
+    // Inside both boxes.
+    let bb = mb.bb.moved(rel);
+    let clip = Aabb {
+        min: std::array::from_fn(|k| region.min[k].max(ma.bb.min[k]).max(bb.min[k])),
+        max: std::array::from_fn(|k| region.max[k].min(ma.bb.max[k]).min(bb.max[k])),
+    };
+    Some(clip)
+}
+
+/// An ESTIMATE of the volume of `a ∩ b` (the meshes): parallel rays through the
+/// [`overlap_region`] along its thinnest axis, each adding its length inside both meshes ×
+/// its cell. `None` when the region cannot be bounded or too many rays graze an edge.
+fn overlap_estimate(ma: &CollisionMesh, mb: &CollisionMesh, rel: &Transform, inv: &Transform, xs: &[Crossing]) -> Option<f64> {
+    let region = overlap_region(ma, mb, rel, inv, xs)?;
+    let ext: V = std::array::from_fn(|k| region.max[k] - region.min[k]);
+    if ext.iter().any(|&e| e.is_nan() || e <= 0.0) {
+        return Some(0.0);
+    }
+    let k = if ext[0] <= ext[1] && ext[0] <= ext[2] {
+        0
+    } else if ext[1] <= ext[2] {
+        1
+    } else {
+        2
+    };
+    let (u, w) = ((k + 1) % 3, (k + 2) % 3);
+    let h = (ext[u] * ext[w] / ESTIMATE_RAYS as f64).sqrt();
+    let nu = ((ext[u] / h).ceil() as usize).clamp(1, ESTIMATE_RAYS);
+    let nw = ((ext[w] / h).ceil() as usize).clamp(1, ESTIMATE_RAYS);
+    let (du, dw) = (ext[u] / nu as f64, ext[w] / nw as f64);
+    let mut d: V = [0.0; 3];
+    d[k] = 1.0;
+    let db = inv.apply_dir(d);
+    let (mut total, mut valid, mut grazed) = (0.0_f64, 0usize, 0usize);
+    for i in 0..nu {
+        for j in 0..nw {
+            let mut o: V = [0.0; 3];
+            o[k] = region.min[k];
+            o[u] = region.min[u] + (i as f64 + 0.5) * du;
+            o[w] = region.min[w] + (j as f64 + 0.5) * dw;
+            let (Some(ta), Some(tb)) = (ma.line_hits(o, d), mb.line_hits(inv.apply(o), db)) else {
+                grazed += 1;
+                continue;
+            };
+            valid += 1;
+            // Both lines share the parameter (a rigid map keeps lengths): intersect the
+            // inside intervals, clipped to the region.
+            let mut len = 0.0;
+            for a in ta.chunks(2) {
+                for b in tb.chunks(2) {
+                    let lo = a[0].max(b[0]).max(0.0);
+                    let hi = a[1].min(b[1]).min(ext[k]);
+                    if hi > lo {
+                        len += hi - lo;
+                    }
+                }
+            }
+            total += len;
+        }
+    }
+    if valid == 0 || grazed * 20 > nu * nw {
+        return None;
+    }
+    // Grazing rays are left out: scale up to the full grid (a mean over the valid ones).
+    Some(total * du * dw * (nu * nw) as f64 / valid as f64)
+}
+
+/// The verdict on one pose of two meshes (see the module docs).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Verdict {
+    /// Apart by at least this distance (mm; the query's cap when farther).
+    Apart(f64),
+    /// In contact within [`CONTACT_TOLERANCE_MM`].
+    Touch,
+    /// Proven overlap above the allowance.
+    Collide,
+    /// Deeper than the contact band, but not proven above the allowance: decide exactly.
+    Unsure,
+}
+
+/// A deep point of one mesh's surface inside the other: the point (frame of `a`), the
+/// outward normal of the surface it lies on (frame of `a`) and its depth.
+#[derive(Clone, Copy, Debug)]
+struct Deep {
+    p: V,
+    n: V,
+    depth: f64,
+}
+
+/// Judge `a` against `b` at their poses (see the module docs). `allowance` is the overlap
+/// volume (mm³) still accepted; `cap` bounds the distance reported for an
+/// [`Verdict::Apart`] pair.
+pub fn judge(a: &MeshInstance, b: &MeshInstance, allowance: f64, cap: f64) -> Verdict {
+    let v = match judge_inner(a, b, allowance, cap, false) {
+        Quick::Done(v) => v,
+        // (`quick == false` always certifies.)
+        Quick::Deep(_) => Verdict::Unsure,
+    };
+    stats::bump(match v {
+        Verdict::Apart(_) => &stats::APART,
+        Verdict::Touch => &stats::TOUCH,
+        Verdict::Collide => &stats::COLLIDE,
+        Verdict::Unsure => &stats::UNSURE,
+    });
+    v
+}
+
+/// A pose judged by [`judge_quick`]: decided, or deeper than the contact band with the
+/// proof of an overlap not yet tried.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Quick {
+    /// What [`judge`] says (an apart pose, a contact, or undecided without depth).
+    Done(Verdict),
+    /// One surface reaches about this deep (mm) into the other: [`judge`] would now try to
+    /// prove an overlap above the allowance. A sweep proves its deepest pose first.
+    Deep(f64),
+}
+
+/// The factor by which [`judge_quick`]'s reported gap may undershoot the true one
+/// ([`Verdict::Apart`] is then a lower bound within `1 +` this).
+pub const QUICK_DISTANCE_SLACK: f64 = 1.0;
+
+/// The verdict alone (no distance needed): [`judge_quick`], and [`judge`] only for a pose
+/// deeper than the contact band. [`Verdict::Apart`] carries the quick lower bound.
+pub fn judge_verdict(a: &MeshInstance, b: &MeshInstance, allowance: f64, cap: f64) -> Verdict {
+    match judge_quick(a, b, allowance, cap) {
+        Quick::Done(v) => v,
+        Quick::Deep(_) => judge(a, b, allowance, cap),
+    }
+}
+
+/// [`judge`] without the proof of an overlap: a pose deeper than the contact band comes
+/// back as [`Quick::Deep`] with how deep it reaches, so a sweep certifies only its deepest
+/// poses ([`judge`] on them) instead of every one. Its [`Verdict::Apart`] distance is a
+/// lower bound within a factor `1 + `[`QUICK_DISTANCE_SLACK`] of the gap.
+pub fn judge_quick(a: &MeshInstance, b: &MeshInstance, allowance: f64, cap: f64) -> Quick {
+    let q = judge_inner(a, b, allowance, cap, true);
+    match q {
+        Quick::Done(v) => stats::bump(match v {
+            Verdict::Apart(_) => &stats::APART,
+            Verdict::Touch => &stats::TOUCH,
+            Verdict::Collide => &stats::COLLIDE,
+            Verdict::Unsure => &stats::UNSURE,
+        }),
+        Quick::Deep(_) => stats::bump(&stats::DEEP),
+    }
+    q
+}
+
+fn judge_inner(a: &MeshInstance, b: &MeshInstance, allowance: f64, cap: f64, quick: bool) -> Quick {
+    use Quick::Done;
+    let rel = a.pose.inverse().compose(&b.pose); // b's frame → a's frame
+    let ma = &*a.mesh;
+    let mb = &*b.mesh;
+    let tol = CONTACT_TOLERANCE_MM;
+    // The quick judgement needs only a lower bound of the gap (it certifies the poses
+    // within it); the full one reports a true distance.
+    let d = mesh_distance(ma, mb, &rel, cap.max(0.0), if quick { QUICK_DISTANCE_SLACK } else { 0.0 });
+    let inv = rel.inverse(); // a's frame → b's frame
+    let bbox_b_in_a = mb.bb.moved(&rel);
+    let bbox_a_in_b = ma.bb.moved(&inv);
+    let mut deep: Vec<Deep> = Vec::new();
+    // Whole components inside the other mesh (no surface contact at all for them).
+    let mut contained_volume = 0.0_f64;
+    let mut unknown = false;
+    let (xs, cofaces) = if d > 0.0 {
+        (Vec::new(), Vec::new())
+    } else {
+        crossings(ma, mb, &rel)
+    };
+    let crossed_a: BTreeSet<u32> = xs.iter().map(|x| ma.tri_comp[x.ta as usize]).collect();
+    let crossed_b: BTreeSet<u32> = xs.iter().map(|x| mb.tri_comp[x.tb as usize]).collect();
+    // Components: a's in b, then b's in a.
+    for (on_a, me, other, to_other, other_box, crossed) in [
+        (true, ma, mb, &inv, &bbox_b_in_a, &crossed_a),
+        (false, mb, ma, &rel, &bbox_a_in_b, &crossed_b),
+    ] {
+        for (ci, comp) in me.comps.iter().enumerate() {
+            // A component can lie inside the other mesh only within its box; one that
+            // crosses the other surface is flooded instead.
+            let within = (0..3).all(|k| comp.bb.min[k] >= other_box.min[k] && comp.bb.max[k] <= other_box.max[k]);
+            if !within || crossed.contains(&(ci as u32)) {
+                continue;
+            }
+            for &v in &comp.reps {
+                let p = me.verts[v as usize];
+                let q = to_other.apply(p);
+                // A point on (or within the band of) the other surface decides nothing.
+                let depth = other.point_distance(q, f64::INFINITY);
+                if depth <= tol {
+                    continue;
+                }
+                match other.inside(q) {
+                    Some(true) => {
+                        {
+                            // In a's frame: a's own point, or b's point carried over.
+                            let (pa, na) = if on_a {
+                                (p, me.vnormals[v as usize])
+                            } else {
+                                (q, rel.apply_dir(me.vnormals[v as usize]))
+                            };
+                            deep.push(Deep {
+                                p: pa,
+                                n: na,
+                                depth,
+                            });
+                            if !crossed.contains(&(ci as u32)) && comp.volume > 0.0 {
+                                // No surface of this outer shell crosses the other: all of
+                                // it lies inside.
+                                contained_volume = contained_volume
+                                    .max(comp.volume.abs() - comp.area * (ma.deviation + mb.deviation));
+                            }
+                            break;
+                        }
+                    }
+                    Some(false) => {}
+                    None => unknown = true,
+                }
+            }
+        }
+    }
+    let depth_of = |deep: &[Deep], extra: f64| deep.iter().map(|x| x.depth).fold(extra, f64::max);
+    if d > 0.0 {
+        if deep.is_empty() {
+            if unknown {
+                unsure_note(|| format!("apart by {d:.4} but a component's side is undecided"));
+                return Done(Verdict::Unsure);
+            }
+            return Done(Verdict::Apart(d));
+        }
+        if quick && contained_volume <= allowance {
+            return Quick::Deep(depth_of(&deep, 0.0));
+        }
+        return Done(certify(ma, mb, &inv, &deep, &[], &[], allowance, contained_volume));
+    }
+    // Contact or crossing: how deep does either surface reach into the other?
+    let mut deepest_local = 0.0_f64;
+    for x in &xs {
+        deepest_local = deepest_local.max(x.dab.min(x.dba));
+    }
+    let flood_unknown = flood(ma, mb, &rel, &inv, &xs, tol, if quick { 1 } else { 16 }, &mut deep);
+    if (xs.len() >= MAX_CROSSINGS || flood_unknown || unknown)
+        && deep.is_empty()
+        && deepest_local <= tol
+        && cofaces.is_empty()
+    {
+        unsure_note(|| {
+            format!(
+                "contact: {} crossings (cap {}), flood undecided {flood_unknown}, side undecided {unknown}",
+                xs.len(),
+                MAX_CROSSINGS
+            )
+        });
+        return Done(Verdict::Unsure);
+    }
+    let shallow = deep.is_empty() && deepest_local <= tol && cofaces.is_empty();
+    if shallow && !unknown && !flood_unknown {
+        return Done(Verdict::Touch);
+    }
+    if quick {
+        let coface_depth = if cofaces.is_empty() { 0.0 } else { 1.0 };
+        return Quick::Deep(depth_of(&deep, deepest_local.max(coface_depth)));
+    }
+    let wedges: Vec<&Crossing> = xs.iter().filter(|x| x.dab.min(x.dba) > tol).collect();
+    let v = certify(ma, mb, &inv, &deep, &wedges, &cofaces, allowance, contained_volume);
+    if v != Verdict::Unsure || !cofaces.is_empty() || contained_volume > 0.0 {
+        return Done(v);
+    }
+    // No proof either way: the ESTIMATED overlap volume decides when it clears the
+    // allowance by a wide margin (a wide, thin overlap — a thread sitting in its proxy, a
+    // grazing scrape), else the kernel.
+    match overlap_estimate(ma, mb, &rel, &inv, &xs) {
+        Some(est) if est > ESTIMATE_MARGIN * (allowance + crate::discharge::NEAR_BOUNDARY_EPSILON) => {
+            stats::bump(&stats::ESTIMATED);
+            Done(Verdict::Collide)
+        }
+        Some(est) if est < allowance / ESTIMATE_MARGIN => {
+            stats::bump(&stats::ESTIMATED);
+            Done(Verdict::Touch)
+        }
+        est => {
+            unsure_note(|| format!("estimate {est:?} mm³ within the margin of {allowance} mm³"));
+            Done(Verdict::Unsure)
+        }
+    }
+}
+
+/// Flood the surface of each mesh from its crossing triangles into the other mesh:
+/// every reached vertex inside the other one, and the centroids of triangles wholly
+/// inside, are measured; deeper than `tol` is recorded in `deep`. `true` when some side
+/// could not be decided or the flood was cut short.
+#[allow(clippy::too_many_arguments)]
+fn flood(
+    ma: &CollisionMesh,
+    mb: &CollisionMesh,
+    rel: &Transform,
+    inv: &Transform,
+    xs: &[Crossing],
+    tol: f64,
+    enough: usize,
+    deep: &mut Vec<Deep>,
+) -> bool {
+    let mut unknown = false;
+    for on_a in [true, false] {
+        let (me, other, to_other) = if on_a { (ma, mb, inv) } else { (mb, ma, rel) };
+        let mut seen: BTreeSet<u32> = BTreeSet::new();
+        let mut inside: BTreeSet<u32> = BTreeSet::new();
+        let mut queue: VecDeque<u32> = VecDeque::new();
+        for x in xs {
+            let t = if on_a { x.ta } else { x.tb };
+            for &v in &me.tris[t as usize] {
+                if seen.insert(v) {
+                    queue.push_back(v);
+                }
+            }
+        }
+        let mut visited = 0usize;
+        let mut found_deep = false;
+        while let Some(v) = queue.pop_front() {
+            visited += 1;
+            if visited > MAX_FLOOD {
+                unknown = true;
+                break;
+            }
+            let p = me.verts[v as usize];
+            let q = to_other.apply(p);
+            match other.inside(q) {
+                Some(true) => {}
+                Some(false) => continue,
+                None => {
+                    unknown = true;
+                    continue;
+                }
+            }
+            inside.insert(v);
+            let depth = other.point_distance(q, f64::INFINITY);
+            if depth > tol {
+                push_deep(deep, on_a, p, q, me.vnormals[v as usize], rel, depth);
+                found_deep = true;
+                if deep.len() >= enough {
+                    break;
+                }
+            }
+            let (s, e) = (me.vt_off[v as usize] as usize, me.vt_off[v as usize + 1] as usize);
+            for &t in &me.vt[s..e] {
+                for &w in &me.tris[t as usize] {
+                    if seen.insert(w) {
+                        queue.push_back(w);
+                    }
+                }
+            }
+        }
+        if found_deep {
+            continue;
+        }
+        // Triangles wholly inside: their interior may reach deeper than their corners.
+        let mut tris_done: BTreeSet<u32> = BTreeSet::new();
+        for &v in &inside {
+            let (s, e) = (me.vt_off[v as usize] as usize, me.vt_off[v as usize + 1] as usize);
+            for &t in &me.vt[s..e] {
+                if !tris_done.insert(t) {
+                    continue;
+                }
+                let tv = me.tris[t as usize];
+                if !tv.iter().all(|w| inside.contains(w)) {
+                    continue;
+                }
+                let [a, b, c] = me.tri(t);
+                for p in sub_points(a, b, c) {
+                    let q = to_other.apply(p);
+                    if let Some(depth) = other.depth(q, f64::INFINITY) {
+                        if depth > tol {
+                            push_deep(deep, on_a, p, q, me.normals[t as usize], rel, depth);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    unknown
+}
+
+/// Interior sample points of a triangle: its centroid and, for a large one, the
+/// centroids of its four and sixteen sub-triangles.
+fn sub_points(a: V, b: V, c: V) -> Vec<V> {
+    let cen = |a: V, b: V, c: V| scale(add(add(a, b), c), 1.0 / 3.0);
+    let mut out = vec![cen(a, b, c)];
+    let area = 0.5 * norm2(cross(sub(b, a), sub(c, a))).sqrt();
+    if area > 0.01 {
+        let ab = scale(add(a, b), 0.5);
+        let bc = scale(add(b, c), 0.5);
+        let ca = scale(add(c, a), 0.5);
+        for (x, y, z) in [(a, ab, ca), (ab, b, bc), (ca, bc, c), (ab, bc, ca)] {
+            out.push(cen(x, y, z));
+            if area > 1.0 {
+                let xy = scale(add(x, y), 0.5);
+                let yz = scale(add(y, z), 0.5);
+                let zx = scale(add(z, x), 0.5);
+                for (u, v, w) in [(x, xy, zx), (xy, y, yz), (zx, yz, z), (xy, yz, zx)] {
+                    out.push(cen(u, v, w));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn push_deep(deep: &mut Vec<Deep>, on_a: bool, p: V, q: V, n: V, rel: &Transform, depth: f64) {
+    // Everything in a's frame: a point of b's surface is `rel` of its own coordinates.
+    let (pa, na) = if on_a { (p, n) } else { (rel.apply(p), rel.apply_dir(n)) };
+    let _ = q;
+    deep.push(Deep {
+        p: pa,
+        n: na,
+        depth,
+    });
+}
+
+/// Certify an overlap above `allowance`: disjoint balls inside both meshes by more than
+/// their deviations, grown from the deep points and the deep crossings (or a whole
+/// component inside the other mesh). [`Verdict::Collide`] when their volume exceeds the
+/// allowance (beyond the decision band), else [`Verdict::Unsure`].
+#[allow(clippy::too_many_arguments)]
+fn certify(
+    ma: &CollisionMesh,
+    mb: &CollisionMesh,
+    inv: &Transform,
+    deep: &[Deep],
+    wedges: &[&Crossing],
+    cofaces: &[CoFace],
+    allowance: f64,
+    contained_volume: f64,
+) -> Verdict {
+    let budget = allowance + crate::discharge::NEAR_BOUNDARY_EPSILON + 1e-9;
+    if contained_volume > budget {
+        return Verdict::Collide;
+    }
+    let (ea, eb) = (ma.deviation, mb.deviation);
+    let ball = |q: V| -> Option<f64> {
+        let da = ma.depth(q, f64::INFINITY)?;
+        let db = mb.depth(inv.apply(q), f64::INFINITY)?;
+        let r = (da - ea).min(db - eb);
+        (r > 0.0).then_some(r)
+    };
+    // Probe points, each with an a-priori promise (how deep its source reaches): the most
+    // promising are measured first, in chunks, and the packing stops once it proves enough.
+    let mut candidates: Vec<(f64, V)> = Vec::new();
+    for dp in deep {
+        // Step from the surface point into its own body by half its depth in the other.
+        for f in [0.5_f64, 0.25, 0.75] {
+            candidates.push((dp.depth * f.min(1.0 - f), sub(dp.p, scale(dp.n, dp.depth * f))));
+        }
+    }
+    for x in wedges {
+        let na = ma.normals[x.ta as usize];
+        let nb = x.nb;
+        let Some(w) = unit(scale(add(na, nb), -1.0)) else { continue };
+        let c = dot(na, nb);
+        let k = ((1.0 + c) / 2.0).max(1e-6).sqrt();
+        let pen = x.dab.min(x.dba);
+        for f in [0.5, 0.25, 1.0] {
+            candidates.push((pen * f * 0.5, add(x.mid, scale(w, (pen * f).min(5.0) / k))));
+        }
+    }
+    for cf in cofaces {
+        // Behind a shared co-oriented face: both bodies' material, as thick as they are.
+        for depth in [0.1, 0.5, 2.0] {
+            candidates.push((depth, sub(cf.p, scale(cf.n, depth))));
+        }
+    }
+    let mut order: Vec<usize> = (0..candidates.len()).collect();
+    order.sort_by(|&x, &y| candidates[y].0.total_cmp(&candidates[x].0).then(x.cmp(&y)));
+    order.truncate(MAX_PROBES);
+    // Pack the measured balls largest first (a small ball near the surface must not block
+    // a big one behind it).
+    let pack = |measured: &[(f64, usize, V)]| -> (f64, usize) {
+        let mut sorted: Vec<&(f64, usize, V)> = measured.iter().collect();
+        sorted.sort_by(|x, y| y.0.total_cmp(&x.0).then(x.1.cmp(&y.1)));
+        let mut balls: Vec<(V, f64)> = Vec::new();
+        let mut volume = 0.0_f64;
+        for &&(r, _, q) in &sorted {
+            if balls
+                .iter()
+                .any(|&(c, rc)| norm2(sub(c, q)) < (r + rc) * (r + rc))
+            {
+                continue;
+            }
+            balls.push((q, r));
+            volume += 4.0 / 3.0 * std::f64::consts::PI * r * r * r;
+            if volume > budget {
+                break;
+            }
+        }
+        (volume, balls.len())
+    };
+    let mut measured: Vec<(f64, usize, V)> = Vec::new();
+    let (mut volume, mut nballs) = (0.0, 0);
+    for chunk in order.chunks(16) {
+        for &k in chunk {
+            let q = candidates[k].1;
+            if let Some(r) = ball(q) {
+                measured.push((r, k, q));
+            }
+        }
+        (volume, nballs) = pack(&measured);
+        if volume > budget {
+            return Verdict::Collide;
+        }
+    }
+    let balls_len = nballs;
+    unsure_note(|| {
+        let deepest = deep.iter().map(|d| d.depth).fold(0.0, f64::max);
+        let pen = wedges.iter().map(|x| x.dab.min(x.dba)).fold(0.0, f64::max);
+        format!(
+            "not certified: {} deep points (deepest {deepest:.4}), {} wedges (deepest {pen:.4}), {} co-faces, {} balls = {volume:.4} mm³ of {budget:.4}, contained {contained_volume:.4}",
+            deep.len(),
+            wedges.len(),
+            cofaces.len(),
+            balls_len
+        )
+    });
+    Verdict::Unsure
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An axis-aligned box mesh `[x0, x1] × [y0, y1] × [z0, z1]`, outward-wound.
+    fn boxm(lo: V, hi: V) -> CollisionMesh {
+        let p = |i: usize| -> V {
+            [
+                if i & 1 == 0 { lo[0] } else { hi[0] },
+                if i & 2 == 0 { lo[1] } else { hi[1] },
+                if i & 4 == 0 { lo[2] } else { hi[2] },
+            ]
+        };
+        let pos: Vec<V> = (0..8).map(p).collect();
+        let quads = [
+            [0, 2, 3, 1], // z = lo (normal -z)
+            [4, 5, 7, 6], // z = hi
+            [0, 1, 5, 4], // y = lo
+            [2, 6, 7, 3], // y = hi
+            [0, 4, 6, 2], // x = lo
+            [1, 3, 7, 5], // x = hi
+        ];
+        let mut tris = Vec::new();
+        for q in quads {
+            tris.push([q[0], q[1], q[2]]);
+            tris.push([q[0], q[2], q[3]]);
+        }
+        CollisionMesh::new(&pos, &tris, 0.0).expect("box mesh")
+    }
+
+    fn inst(m: CollisionMesh) -> MeshInstance {
+        MeshInstance {
+            mesh: Arc::new(m),
+            pose: Transform::IDENTITY,
+        }
+    }
+
+    #[test]
+    fn a_box_mesh_is_closed_and_outward() {
+        let m = boxm([0.0; 3], [10.0, 20.0, 30.0]);
+        assert_eq!(m.comps.len(), 1);
+        assert!((m.comps[0].volume - 6000.0).abs() < 1e-9);
+        assert_eq!(m.inside([5.0, 5.0, 5.0]), Some(true));
+        assert_eq!(m.inside([15.0, 5.0, 5.0]), Some(false));
+        assert!((m.point_distance([5.0, 5.0, 5.0], f64::INFINITY) - 5.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn apart_boxes_report_their_gap() {
+        let a = inst(boxm([0.0; 3], [10.0; 3]));
+        let b = inst(boxm([12.5, 0.0, 0.0], [20.0, 10.0, 10.0]));
+        assert_eq!(judge(&a, &b, 1.0, 100.0), Verdict::Apart(2.5));
+        // The cap bounds the reported distance.
+        assert_eq!(judge(&a, &b, 1.0, 1.0), Verdict::Apart(1.0));
+    }
+
+    #[test]
+    fn face_contact_is_a_touch() {
+        let a = inst(boxm([0.0; 3], [10.0; 3]));
+        let b = inst(boxm([10.0, 2.0, 2.0], [20.0, 8.0, 8.0]));
+        assert_eq!(judge(&a, &b, 1.0, 100.0), Verdict::Touch);
+        // Sliding contact, offset faces of different size.
+        let c = inst(boxm([-5.0, 3.0, 10.0], [4.0, 30.0, 12.0]));
+        assert_eq!(judge(&a, &c, 1.0, 100.0), Verdict::Touch);
+    }
+
+    #[test]
+    fn a_shallow_overlap_is_a_touch_and_a_deep_one_collides() {
+        let a = inst(boxm([0.0; 3], [10.0; 3]));
+        let shallow = inst(boxm([9.99, 2.0, 2.0], [20.0, 8.0, 8.0]));
+        assert_eq!(judge(&a, &shallow, 1.0, 100.0), Verdict::Touch);
+        let deep = inst(boxm([8.0, 2.0, 2.0], [20.0, 8.0, 8.0]));
+        assert_eq!(judge(&a, &deep, 1.0, 100.0), Verdict::Collide);
+    }
+
+    #[test]
+    fn crossing_beams_collide_without_any_vertex_inside() {
+        // Two long beams crossing at right angles: no vertex of either inside the other.
+        let a = inst(boxm([-50.0, -2.0, -2.0], [50.0, 2.0, 2.0]));
+        let b = inst(boxm([-2.0, -50.0, -1.0], [2.0, 50.0, 1.0]));
+        assert_eq!(judge(&a, &b, 1.0, 100.0), Verdict::Collide);
+    }
+
+    #[test]
+    fn a_part_inside_another_collides() {
+        let a = inst(boxm([0.0; 3], [100.0; 3]));
+        let b = inst(boxm([40.0; 3], [50.0; 3]));
+        assert_eq!(judge(&a, &b, 1.0, 100.0), Verdict::Collide);
+        assert_eq!(judge(&b, &a, 1.0, 100.0), Verdict::Collide);
+    }
+
+    #[test]
+    fn a_tiny_deep_poke_passes_on_its_estimated_volume() {
+        // A 0.2 mm cube 0.1 mm deep into a face: deeper than the band, no ball proves an
+        // overlap, and its volume (0.004 mm³) is far below the allowance (1 mm³).
+        let a = inst(boxm([0.0; 3], [10.0; 3]));
+        let b = inst(boxm([4.9, 4.9, 9.9], [5.1, 5.1, 10.1]));
+        assert_eq!(judge(&a, &b, 1.0, 100.0), Verdict::Touch);
+        // Against an allowance it does not clear by the margin, it is the kernel's.
+        assert_eq!(judge(&a, &b, 0.005, 100.0), Verdict::Unsure);
+    }
+
+    #[test]
+    fn a_pose_moves_the_mesh() {
+        let a = inst(boxm([0.0; 3], [10.0; 3]));
+        let b = inst(boxm([20.0, 0.0, 0.0], [30.0, 10.0, 10.0]));
+        let moved = b.moved(&Transform::translation(-15.0, 0.0, 0.0));
+        assert_eq!(judge(&a, &moved, 1.0, 100.0), Verdict::Collide);
+        let back = b.moved(&Transform::translation(-9.0, 0.0, 0.0));
+        assert_eq!(judge(&a, &back, 1.0, 100.0), Verdict::Apart(1.0));
+    }
+
+    #[test]
+    fn the_switch_reads_off_values() {
+        assert!(enabled_from(None));
+        assert!(enabled_from(Some("1")));
+        assert!(!enabled_from(Some("off")));
+        assert!(!enabled_from(Some(" NO ")));
+    }
+
+    /// An icosphere of radius `r` about `c` (`level` subdivisions), outward-wound.
+    fn sphere(c: V, r: f64, level: usize) -> CollisionMesh {
+        let t = (1.0 + 5.0_f64.sqrt()) / 2.0;
+        let mut pos: Vec<V> = [
+            [-1.0, t, 0.0],
+            [1.0, t, 0.0],
+            [-1.0, -t, 0.0],
+            [1.0, -t, 0.0],
+            [0.0, -1.0, t],
+            [0.0, 1.0, t],
+            [0.0, -1.0, -t],
+            [0.0, 1.0, -t],
+            [t, 0.0, -1.0],
+            [t, 0.0, 1.0],
+            [-t, 0.0, -1.0],
+            [-t, 0.0, 1.0],
+        ]
+        .iter()
+        .map(|p| unit(*p).unwrap())
+        .collect();
+        let mut tris: Vec<[u32; 3]> = vec![
+            [0, 11, 5],
+            [0, 5, 1],
+            [0, 1, 7],
+            [0, 7, 10],
+            [0, 10, 11],
+            [1, 5, 9],
+            [5, 11, 4],
+            [11, 10, 2],
+            [10, 7, 6],
+            [7, 1, 8],
+            [3, 9, 4],
+            [3, 4, 2],
+            [3, 2, 6],
+            [3, 6, 8],
+            [3, 8, 9],
+            [4, 9, 5],
+            [2, 4, 11],
+            [6, 2, 10],
+            [8, 6, 7],
+            [9, 8, 1],
+        ];
+        for _ in 0..level {
+            let mut mids: std::collections::BTreeMap<(u32, u32), u32> = Default::default();
+            let mut mid = |a: u32, b: u32, pos: &mut Vec<V>| -> u32 {
+                let k = (a.min(b), a.max(b));
+                *mids.entry(k).or_insert_with(|| {
+                    pos.push(unit(scale(add(pos[a as usize], pos[b as usize]), 0.5)).unwrap());
+                    (pos.len() - 1) as u32
+                })
+            };
+            let mut next = Vec::new();
+            for [a, b, cc] in tris {
+                let ab = mid(a, b, &mut pos);
+                let bc = mid(b, cc, &mut pos);
+                let ca = mid(cc, a, &mut pos);
+                next.extend([[a, ab, ca], [b, bc, ab], [cc, ca, bc], [ab, bc, ca]]);
+            }
+            tris = next;
+        }
+        let pos: Vec<V> = pos.iter().map(|p| add(c, scale(*p, r))).collect();
+        CollisionMesh::new(&pos, &tris, 0.0).expect("sphere mesh")
+    }
+
+    #[test]
+    fn identical_coincident_parts_collide() {
+        // Every face coplanar with a same-facing face and no proper crossing at all.
+        let a = inst(boxm([0.0; 3], [10.0; 3]));
+        let b = inst(boxm([0.0; 3], [10.0; 3]));
+        assert_eq!(judge(&a, &b, 1.0, 100.0), Verdict::Collide);
+    }
+
+    #[test]
+    fn flush_neighbours_only_touch() {
+        // Side by side on one base plane: coplanar same-facing faces sharing only an edge.
+        let a = inst(boxm([0.0; 3], [10.0; 3]));
+        let b = inst(boxm([10.0, 0.0, 0.0], [20.0, 10.0, 10.0]));
+        assert_eq!(judge(&a, &b, 1.0, 100.0), Verdict::Touch);
+    }
+
+    #[test]
+    fn a_rotated_pose_is_judged_in_its_own_frame() {
+        let a = inst(boxm([-5.0; 3], [5.0; 3]));
+        let b = boxm([-5.0; 3], [5.0; 3]);
+        // Turned 45° about z and moved so its edge sits 2 mm off a's face.
+        let turn = Transform::rotation(0.0, 0.0, 1.0, std::f64::consts::FRAC_PI_4).unwrap();
+        let half_diag = 5.0 * 2.0_f64.sqrt();
+        let apart = MeshInstance {
+            mesh: Arc::new(b.clone()),
+            pose: Transform::translation(5.0 + half_diag + 2.0, 0.0, 0.0).compose(&turn),
+        };
+        match judge(&a, &apart, 1.0, 100.0) {
+            Verdict::Apart(d) => assert!((d - 2.0).abs() < 1e-9, "{d}"),
+            v => panic!("{v:?}"),
+        }
+        let into = MeshInstance {
+            mesh: Arc::new(b),
+            pose: Transform::translation(5.0 + half_diag - 3.0, 0.0, 0.0).compose(&turn),
+        };
+        assert_eq!(judge(&a, &into, 1.0, 100.0), Verdict::Collide);
+    }
+
+    #[test]
+    fn a_ball_pressed_into_a_face_is_found_by_the_flood() {
+        // The crossing triangles at the rim are shallow; the depth is in the middle.
+        let plate = inst(boxm([-20.0, -20.0, -10.0], [20.0, 20.0, 0.0]));
+        let deep = inst(sphere([0.0, 0.0, 9.0], 10.0, 4));
+        assert_eq!(judge(&plate, &deep, 1.0, 100.0), Verdict::Collide);
+        assert_eq!(judge(&deep, &plate, 1.0, 100.0), Verdict::Collide);
+        // Resting 1 µm into the face: a contact.
+        let resting = inst(sphere([0.0, 0.0, 9.999], 10.0, 4));
+        assert_eq!(judge(&plate, &resting, 1.0, 100.0), Verdict::Touch);
+    }
+
+    #[test]
+    fn a_sphere_mesh_classifies_points() {
+        let s = sphere([1.0, 2.0, 3.0], 5.0, 3);
+        assert_eq!(s.inside([1.0, 2.0, 3.0]), Some(true));
+        assert_eq!(s.inside([1.0, 2.0, 9.0]), Some(false));
+        assert_eq!(s.comps.len(), 1);
+        assert!(s.comps[0].volume > 0.0);
+    }
+
+    #[test]
+    fn judging_is_deterministic() {
+        let plate = inst(boxm([-20.0, -20.0, -10.0], [20.0, 20.0, 0.0]));
+        let ball = inst(sphere([0.3, -0.2, 9.5], 10.0, 3));
+        let first = judge(&plate, &ball, 1.0, 100.0);
+        for _ in 0..5 {
+            assert_eq!(judge(&plate, &ball, 1.0, 100.0), first);
+        }
+    }
+
+    #[test]
+    fn a_wide_thin_overlap_is_decided_by_its_estimated_volume() {
+        let a = inst(boxm([0.0; 3], [10.0; 3]));
+        // 0.1 mm deep over 8 × 8 mm: 6.4 mm³, far above 1 mm³ — no ball proves it.
+        let wide = inst(boxm([9.9, 1.0, 1.0], [20.0, 9.0, 9.0]));
+        assert_eq!(judge(&a, &wide, 1.0, 100.0), Verdict::Collide);
+        // 0.05 mm deep over 2 × 2 mm: 0.2 mm³, well within 1 mm³.
+        let small = inst(boxm([9.95, 4.0, 4.0], [20.0, 6.0, 6.0]));
+        assert_eq!(judge(&a, &small, 1.0, 100.0), Verdict::Touch);
+        // 0.1 mm deep over 3.2 × 3.2 mm: 1.02 mm³ — too close to the allowance to estimate.
+        let close = inst(boxm([9.9, 3.4, 3.4], [20.0, 6.6, 6.6]));
+        assert_eq!(judge(&a, &close, 1.0, 100.0), Verdict::Unsure);
+    }
+
+    #[test]
+    fn the_line_hits_of_a_box_pair_up() {
+        let m = boxm([0.0; 3], [10.0; 3]);
+        let hits = m.line_hits([3.3, 4.4, -5.0], [0.0, 0.0, 1.0]).expect("clean line");
+        assert_eq!(hits.len(), 2);
+        assert!((hits[0] - 5.0).abs() < 1e-9 && (hits[1] - 15.0).abs() < 1e-9, "{hits:?}");
+    }
+}

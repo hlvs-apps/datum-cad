@@ -23,9 +23,13 @@
 //! are). A pair whose boxes never come near over the whole sweep is proven clear without
 //! the kernel.
 //!
-//! For the rest, the larger body is held still in its own frame and clipped to the space
-//! the smaller one sweeps through it (so a threaded yoke is cut down to one fork). The
-//! smaller one is then placed at every sample:
+//! For the rest, the larger body is held still in its own frame and the smaller one is
+//! placed at every sample. With collision meshes ([`crate::collide`]) every pair's samples are
+//! judged on the meshes, all pairs in parallel (the separation is the meshes' distance, a
+//! contact within the band reads `0`), and only a sample the meshes leave undecided — or a
+//! collision, to report its measured volume — goes to the kernel. Without meshes the larger
+//! body is clipped to the space the smaller one sweeps through it (so a threaded yoke is cut
+//! down to one fork) and every sample is measured by the kernel:
 //!
 //! - **PASS (certified):** at each sample the pair's separation is positive and covers
 //!   the largest relative displacement to the next sample, so no contact can hide in
@@ -350,6 +354,9 @@ pub fn check_motion(
         report.sweeps.push(sweep);
     }
     report.independent = report.sweeps.len();
+    if crate::ride_assembly::profiling() {
+        eprintln!("[assembly-profile] motion: {}", crate::collide::stats::summary());
+    }
     report
 }
 
@@ -378,6 +385,7 @@ fn check_pairs(
 ) -> Vec<PairMotion> {
     let n = handles.len();
     let mut out = Vec::new();
+    let mut tasks: Vec<PairTask> = Vec::new();
     let names = crate::assembly::member_display_names(design, graph);
     for i in 0..n {
         for j in (i + 1)..n {
@@ -417,10 +425,46 @@ fn check_pairs(
             if boxes_apart(&swept, &sbox, 0.1) {
                 continue; // provably apart over the whole sweep
             }
-            let (a, b) = if inv { (j, i) } else { (i, j) };
-            let _ = (a, b);
-            out.push(sweep_one(backend, s, m, &sbox, &mbox, &swept, &rel_m, qs, i, j, &names));
+            tasks.push(PairTask {
+                i,
+                j,
+                s,
+                m,
+                sbox,
+                mbox,
+                swept,
+                rel: rel_m,
+            });
         }
+    }
+    // The collision meshes (the backend: in pair order), then every pair's samples judged
+    // on them IN PARALLEL (pure queries), then each pair resolved in pair order — the
+    // kernel measures only the samples the meshes leave to it. Deterministic: the verdicts
+    // are collected by pair index.
+    let meshes: Vec<Option<(crate::collide::MeshInstance, crate::collide::MeshInstance)>> = tasks
+        .iter()
+        .map(|t| {
+            if !crate::collide::enabled() {
+                return None;
+            }
+            let mi = backend.collision_mesh(t.m)?;
+            let si = backend.collision_mesh(t.s)?;
+            Some((mi, si))
+        })
+        .collect();
+    let judged: Vec<Option<Vec<MeshSample>>> = {
+        use rayon::prelude::*;
+        tasks
+            .par_iter()
+            .zip(meshes.par_iter())
+            .map(|(t, m)| m.as_ref().map(|(mi, si)| mesh_samples(t, mi, si)))
+            .collect()
+    };
+    for (t, j) in tasks.iter().zip(judged) {
+        out.push(match j {
+            Some(samples) => resolve_mesh_samples(backend, t, &samples, qs, &names),
+            None => sweep_one(backend, t.s, t.m, &t.sbox, &t.mbox, &t.swept, &t.rel, qs, t.i, t.j, &names),
+        });
     }
     out
 }
@@ -518,6 +562,19 @@ fn sweep_one(
         }
     }
     let _ = backend.arena_truncate(mark);
+    finish(result, mbox, rel, &seps, indeterminate)
+}
+
+/// The pair's verdict from its per-sample separations (`None` = unmeasured): certified
+/// clear between samples when each interval's two separations cover the moving body's
+/// largest corner travel across it.
+fn finish(
+    mut result: PairMotion,
+    mbox: &BBox,
+    rel: &[Option<Transform>],
+    seps: &[Option<f64>],
+    indeterminate: bool,
+) -> PairMotion {
     // Certification between samples: each interval's separations must cover the
     // relative travel of the moving body's box corners.
     for k in 0..rel.len().saturating_sub(1) {
@@ -537,6 +594,9 @@ fn sweep_one(
         result.detail = "some samples could not be measured; not reported clear".into();
     } else if result.certified {
         result.detail = match result.min_separation {
+            Some(d) if d >= MOTION_DISTANCE_CAP_MM => format!(
+                "clear over the whole motion (certified; nearest beyond {MOTION_DISTANCE_CAP_MM:.3}mm)"
+            ),
             Some(d) => format!("clear over the whole motion (certified; nearest {d:.3}mm)"),
             None => "clear over the whole motion (certified)".into(),
         };
@@ -550,3 +610,148 @@ fn sweep_one(
     }
     result
 }
+
+/// One moving pair of a sweep: the still body `s` (the larger), the moving body `m`, their
+/// boxes, the moving body's swept box and its relative pose at each sample.
+struct PairTask {
+    i: usize,
+    j: usize,
+    s: Handle,
+    m: Handle,
+    sbox: BBox,
+    mbox: BBox,
+    swept: BBox,
+    rel: Vec<Option<Transform>>,
+}
+
+/// One sample of a pair judged on the meshes.
+#[derive(Clone, Copy, Debug)]
+enum MeshSample {
+    /// No relative pose at this sample (the loops did not close).
+    Missing,
+    /// The boxes are apart.
+    BoxApart,
+    /// The meshes are this far apart (mm; the cap when farther).
+    Apart(f64),
+    /// A contact within the band.
+    Touch,
+    /// A proven collision or an undecided sample: the kernel measures it.
+    Kernel,
+}
+
+/// The mesh verdict of every sample of `t` (pure: runs in parallel over the pairs).
+fn mesh_samples(
+    t: &PairTask,
+    mi: &crate::collide::MeshInstance,
+    si: &crate::collide::MeshInstance,
+) -> Vec<MeshSample> {
+    use crate::collide::Verdict;
+    t.rel
+        .iter()
+        .map(|r| {
+            let Some(r) = r else {
+                return MeshSample::Missing;
+            };
+            if boxes_apart(&moved_box(&t.mbox, r), &t.sbox, 0.1) {
+                return MeshSample::BoxApart;
+            }
+            match crate::collide::judge(&mi.moved(r), si, MOTION_ALLOWANCE_MM3, MOTION_DISTANCE_CAP_MM) {
+                Verdict::Apart(d) => MeshSample::Apart(d),
+                Verdict::Touch => MeshSample::Touch,
+                Verdict::Collide | Verdict::Unsure => MeshSample::Kernel,
+            }
+        })
+        .collect()
+}
+
+/// A pair's verdict from its mesh samples: the separation at each sample is the meshes'
+/// distance (`0` for a contact within the band); a proven collision is confirmed and
+/// measured by the kernel (the report names its volume), and an undecided sample is
+/// measured by the kernel as before.
+fn resolve_mesh_samples(
+    backend: &mut impl GeometryBackend,
+    t: &PairTask,
+    samples: &[MeshSample],
+    qs: &[f64],
+    names: &[String],
+) -> PairMotion {
+    let mark = backend.arena_mark();
+    let mut result = PairMotion {
+        a: t.i,
+        b: t.j,
+        status: Status::Pass,
+        certified: true,
+        min_separation: None,
+        at: None,
+        detail: String::new(),
+    };
+    let mut seps: Vec<Option<f64>> = Vec::with_capacity(samples.len());
+    let mut indeterminate = false;
+    for (k, ms) in samples.iter().enumerate() {
+        match *ms {
+            MeshSample::Missing => {
+                seps.push(None);
+                indeterminate = true;
+                continue;
+            }
+            MeshSample::BoxApart => {
+                seps.push(Some(f64::INFINITY));
+                continue;
+            }
+            MeshSample::Apart(d) => {
+                seps.push(Some(d));
+                continue;
+            }
+            MeshSample::Touch => {
+                seps.push(Some(0.0));
+                continue;
+            }
+            MeshSample::Kernel => {}
+        }
+        let Some(r) = t.rel[k] else {
+            seps.push(None);
+            indeterminate = true;
+            continue;
+        };
+        let placed = match crate::mechanism::place(backend, t.m, &r) {
+            Ok(h) => h,
+            Err(_) => {
+                indeterminate = true;
+                seps.push(None);
+                continue;
+            }
+        };
+        let d = backend.separation(placed, t.s).ok().filter(|d| d.is_finite());
+        match d {
+            Some(d) if d > 1e-6 => seps.push(Some(d)),
+            _ => match backend.common_volume(placed, t.s) {
+                Ok(v) if v > MOTION_ALLOWANCE_MM3 => {
+                    result.status = Status::Fail;
+                    result.at = Some(qs[k]);
+                    result.detail = format!(
+                        "`{}` and `{}` collide at driver {:.4} ({:.4}mm³ overlap)",
+                        names.get(t.i).cloned().unwrap_or_default(),
+                        names.get(t.j).cloned().unwrap_or_default(),
+                        qs[k],
+                        v
+                    );
+                    result.certified = false;
+                    let _ = backend.arena_truncate(mark);
+                    return result;
+                }
+                Ok(_) => seps.push(Some(0.0)),
+                Err(_) => {
+                    indeterminate = true;
+                    seps.push(None);
+                }
+            },
+        }
+    }
+    let _ = backend.arena_truncate(mark);
+    finish(result, &t.mbox, &t.rel, &seps, indeterminate)
+}
+
+/// The largest separation (mm) a mesh query of the motion check measures: far above the
+/// sampling step ([`MOTION_STEP_MM`]), so it still certifies every interval between two
+/// samples; a farther pair is reported as "beyond" it.
+pub const MOTION_DISTANCE_CAP_MM: f64 = 2.0;

@@ -147,6 +147,24 @@
 //! one, so the docs and tests do not claim the two searches are identical there. Where
 //! every skipped boolean would have measured (every example and fixture in the tree),
 //! the orders, verdicts and detail lines are identical.
+//!
+//! ## Samples judged on meshes, pairs in parallel
+//!
+//! With collision meshes ([`crate::collide`], unless [`crate::collide::MESH_ENV`] is off) a
+//! sweep's samples are judged on the two parts' meshes — the same grid, window and box gate
+//! ([`mesh_sweep_plan`]): apart by `d` proves the offsets within `d` clear, a contact within
+//! the band passes, a proven overlap fails the sweep. A sample deeper than the band is proven
+//! deepest first (a few proofs per sweep); what stays undecided is measured by the kernel
+//! boolean exactly as the reference measures a sample — but only when no proven collision
+//! already fails the sweep (any failing sample fails it, so the verdict is the same), the
+//! deepest first, on bodies clipped to where they can meet ([`resolve_offsets`]).
+//!
+//! The mesh half of a pair is pure, so [`LocatedGeom::status_pruned`] judges a member's
+//! pairs IN PARALLEL ([`LocatedGeom::prefill`]: growing batches of candidate slots, each
+//! slot's likeliest blockers first) into the per-pair memo, and then replays the reference
+//! decisions — candidates in order, the first certified clear one deciding — over those
+//! verdicts. A pair's verdict never depends on the order it was computed in, so the order,
+//! the withdrawals and every verdict are those of the sequential search.
 
 use crate::assembly::{AssemblyGraph, SolveResult, Transform};
 use crate::assembly_collision::{
@@ -1053,6 +1071,7 @@ fn solve_order_located(
         OrderSearch::Pruned => Some((
             (0..slots).map(|_| PairMemo::new(n)).collect::<Vec<_>>(),
             vec![None; n],
+            PendingPairs::new(n),
         )),
     };
     // How many PRESENT members depend on each member (their BFS parent edge touches it):
@@ -1112,6 +1131,9 @@ fn solve_order_located(
             let mut outcome = OrderOutcome::Ordered;
             let mut chain_diagnostics = Vec::new();
             crate::ride_assembly::note("insertion order: the structure", t_order);
+            if crate::ride_assembly::profiling() {
+                eprintln!("[assembly-profile] {}", crate::collide::stats::summary());
+            }
             if !chain.is_empty() {
                 let names = crate::assembly::member_display_names(design, graph);
                 let mut lines = Vec::new();
@@ -1169,8 +1191,8 @@ fn solve_order_located(
                 let t_c = std::time::Instant::now();
                 let st = match pruned.as_mut() {
                     None => geom.status_exhaustive(backend, m, &present),
-                    Some((memos, movers)) => {
-                        geom.status_pruned(backend, memos, movers, m, &present)
+                    Some((memos, movers, pending)) => {
+                        geom.status_pruned(backend, memos, movers, pending, m, &present)
                     }
                 };
                 if t_c.elapsed().as_secs_f64() > 2.0 {
@@ -1190,7 +1212,9 @@ fn solve_order_located(
         if let Some(m) = pick {
             let w = match pruned.as_mut() {
                 None => geom.first_clear_exhaustive(backend, m, &present),
-                Some((memos, movers)) => geom.first_clear_pruned(backend, memos, movers, m, &present),
+                Some((memos, movers, pending)) => {
+                    geom.first_clear_pruned(backend, memos, movers, pending, m, &present)
+                }
             };
             chosen[m] = w.map(|(a, _)| a);
             chosen_pre[m] = w.and_then(|(_, p)| p);
@@ -1240,13 +1264,14 @@ fn solve_order_located(
                     });
                 }
                 // The geometry moved: every memoized pair verdict is stale.
-                if let Some((memos, movers)) = pruned.as_mut() {
+                if let Some((memos, movers, pending)) = pruned.as_mut() {
                     for memo in memos.iter_mut() {
                         *memo = PairMemo::new(n);
                     }
                     for mv in movers.iter_mut() {
                         *mv = None;
                     }
+                    *pending = PendingPairs::new(n);
                 }
                 continue;
             }
@@ -1257,6 +1282,9 @@ fn solve_order_located(
             let t_chain = std::time::Instant::now();
             let _ = crate::ride_assembly::check(design, graph, solved, &placements, backend);
             crate::ride_assembly::note("  (profiling) the chain's assembly", t_chain);
+        }
+        if crate::ride_assembly::profiling() {
+            eprintln!("[assembly-profile] {}", crate::collide::stats::summary());
         }
         // Only the ground is a confirmed prefix: the removed parts go in LAST.
         let order = vec![0usize];
@@ -2848,7 +2876,8 @@ fn move_is_clear(
 fn apply_move(backend: &mut impl GeometryBackend, geom: &mut LocatedGeom<'_>, mv: &Maneuver) {
     let t = [mv.axis[0] * mv.distance, mv.axis[1] * mv.distance, mv.axis[2] * mv.distance];
     for &m in &mv.members {
-        if let Ok(h) = backend.translate(geom.handles[m], t[0], t[1], t[2]) {
+        // A location move (shared geometry, no copy): the same solid, moved.
+        if let Ok(h) = backend.locate(geom.handles[m], [0.0; 3], 0.0, t) {
             geom.handles[m] = h;
         }
         let b = &mut geom.boxes[m];
@@ -2858,7 +2887,7 @@ fn apply_move(backend: &mut impl GeometryBackend, geom: &mut LocatedGeom<'_>, mv
         }
         geom.sboxes[m] = trusted_box(&geom.boxes[m]);
         for sc in geom.screw_cuts.iter_mut().filter(|sc| sc.0 == m) {
-            if let Ok(h) = backend.translate(sc.2, t[0], t[1], t[2]) {
+            if let Ok(h) = backend.locate(sc.2, [0.0; 3], 0.0, t) {
                 sc.2 = h;
             }
             if let Some(bx) = sc.3.as_mut() {
@@ -2912,8 +2941,12 @@ fn some_withdrawable(
     let slots = geom.cands.iter().map(Vec::len).max().unwrap_or(1);
     let mut memos: Vec<PairMemo> = (0..slots).map(|_| PairMemo::new(n)).collect();
     let mut movers: Vec<Option<Mover>> = vec![None; n];
-    test.iter()
-        .any(|&m| present[m] && geom.status_pruned(backend, &mut memos, &mut movers, m, present) == Status::Pass)
+    let mut pending = PendingPairs::new(n);
+    test.iter().any(|&m| {
+        present[m]
+            && geom.status_pruned(backend, &mut memos, &mut movers, &mut pending, m, present)
+                == Status::Pass
+    })
 }
 
 /// The MANEUVER search (see the call site): the smallest clear move of one free cluster
@@ -3305,6 +3338,7 @@ impl LocatedGeom<'_> {
         backend: &mut impl GeometryBackend,
         memos: &mut [PairMemo],
         movers: &mut [Option<Mover>],
+        pending: &mut PendingPairs,
         m: usize,
         present: &[bool],
     ) -> Status {
@@ -3327,13 +3361,19 @@ impl LocatedGeom<'_> {
             Status::Pass
         };
         // The [`better`] of the candidates' verdicts, each memoized in its own slot; the
-        // first certified clear candidate decides.
+        // first certified clear candidate decides. The meshes judge a batch of slots' pairs
+        // in parallel first ([`Self::prefill`]); the replay below then makes exactly the
+        // reference's decisions in the reference's order.
         let mut best = Status::Fail;
-        for (k, memo) in memos.iter_mut().enumerate().take(self.cands[m].len()) {
+        let kmax = self.cands[m].len().min(memos.len());
+        for k in 0..kmax {
+            if let Some(batch) = prefill_batch(k) {
+                self.prefill(backend, memos, pending, &mv, m, k..batch.end.min(kmax), present);
+            }
             best = better(
                 best,
-                member_from_pairs(memo, m, present, seed, |o| {
-                    self.pair_pruned(backend, &mv, m, k, o)
+                member_from_pairs(&mut memos[k], m, present, seed, |o| {
+                    self.pair_settled(backend, pending, &mv, m, k, o)
                 }),
             );
             if best == Status::Pass {
@@ -3350,6 +3390,7 @@ impl LocatedGeom<'_> {
         backend: &mut impl GeometryBackend,
         memos: &mut [PairMemo],
         movers: &mut [Option<Mover>],
+        pending: &mut PendingPairs,
         m: usize,
         present: &[bool],
     ) -> Option<Withdrawal> {
@@ -3363,7 +3404,7 @@ impl LocatedGeom<'_> {
         };
         for (k, memo) in memos.iter_mut().enumerate().take(self.cands[m].len()) {
             let st = member_from_pairs(memo, m, present, Status::Pass, |o| {
-                self.pair_pruned(backend, &mv, m, k, o)
+                self.pair_settled(backend, pending, &mv, m, k, o)
             });
             if st == Status::Pass {
                 return Some((self.cands[m][k].axis, self.cands[m][k].pre));
@@ -3600,6 +3641,287 @@ impl LocatedGeom<'_> {
     }
 }
 
+impl LocatedGeom<'_> {
+    /// The static body `m` meets as `o` and its box (a snap partner's carved static, a hole
+    /// part with `m`'s thread zone cut, an extra snap partner, else `o` itself) — the same
+    /// choice as [`Self::pair_pruned`].
+    fn static_of(&self, mv: &Mover, m: usize, o: usize) -> (Handle, Option<BBox>) {
+        match mv.carved_partner {
+            Some((p, c, b)) if p == o => (c, b),
+            _ => self
+                .hole_cut(o, m)
+                .or_else(|| self.extra[m].partner(o))
+                .unwrap_or((self.handles[o], self.sboxes[o])),
+        }
+    }
+
+    /// The body `m` moves as against `o` and its box: its own (a hole part withdrawn from
+    /// its seated screw carries its thread zone along) — the same choice as
+    /// [`Self::pair_pruned`].
+    fn moving_of(&self, mv: &Mover, m: usize, o: usize) -> (Handle, Option<BBox>) {
+        self.hole_cut(m, o).unwrap_or((mv.moving, mv.bbox))
+    }
+
+    /// The MESH half of [`Self::pair_pruned`] — PURE, so a member's pairs are judged in
+    /// parallel: the same sweeps (the first leg of an L-shaped withdrawal and its near-seat
+    /// refinement, the main sweep from the seat or the corner, a both-ways member's near-seat
+    /// sweep) on the bodies' meshes from `table`. A proven collision in any of them decides
+    /// `Fail`; else the undecided samples are left for the kernel ([`resolve_pending`]),
+    /// whose verdict — the worst of the sweeps — is the reference pair's.
+    fn pair_mesh(
+        &self,
+        table: &std::collections::BTreeMap<usize, crate::collide::MeshInstance>,
+        mv: &Mover,
+        m: usize,
+        k: usize,
+        o: usize,
+    ) -> PairEval {
+        if mv.twist.is_some() {
+            return PairEval::Exact;
+        }
+        let (stat, sbox) = self.static_of(mv, m, o);
+        let (moving, mbox) = self.moving_of(mv, m, o);
+        let (Some(mi), Some(si)) = (table.get(&moving.0), table.get(&stat.0)) else {
+            return PairEval::Exact;
+        };
+        let Candidate {
+            axis,
+            retraction: r,
+            pre,
+        } = self.cands[m][k];
+        let excused = self.coax.contains(m, o);
+        let mut pending: Vec<PendingSweep> = Vec::new();
+        let mut keep = |plan: MeshSweep, start: SweepStart, axis: [f64; 3]| -> bool {
+            match plan {
+                MeshSweep::Fail => false,
+                MeshSweep::Pending {
+                    offsets,
+                    indeterminate,
+                } => {
+                    if !offsets.is_empty() || indeterminate {
+                        pending.push(PendingSweep {
+                            start,
+                            axis,
+                            stat,
+                            offsets,
+                            indeterminate,
+                        });
+                    }
+                    true
+                }
+            }
+        };
+        let fail = PairEval::Done(Status::Fail);
+        match pre {
+            Some((a, l)) => {
+                let p1 = mesh_sweep_plan(mi, si, mbox.as_ref(), sbox.as_ref(), a, l, sample_count(l), excused, PRESS_FIT_ALLOWANCE);
+                if !keep(p1, SweepStart::Seat(moving), a) {
+                    return fail;
+                }
+                let (travel, samples) = near_seat(l);
+                let p2 = mesh_sweep_plan(mi, si, mbox.as_ref(), sbox.as_ref(), a, travel, samples, excused, PRESS_FIT_ALLOWANCE);
+                if !keep(p2, SweepStart::Seat(moving), a) {
+                    return fail;
+                }
+                let corner = mi.moved(&crate::assembly::Transform::translation(a[0] * l, a[1] * l, a[2] * l));
+                let cbox = mbox.map(|b| shifted_box(&b, a, l));
+                let p3 = mesh_sweep_plan(&corner, si, cbox.as_ref(), sbox.as_ref(), axis, r, sample_count(r), false, PRESS_FIT_ALLOWANCE);
+                if !keep(
+                    p3,
+                    SweepStart::Corner {
+                        base: moving,
+                        axis: a,
+                        dist: l,
+                    },
+                    axis,
+                ) {
+                    return fail;
+                }
+            }
+            None => {
+                let p = mesh_sweep_plan(mi, si, mbox.as_ref(), sbox.as_ref(), axis, r, sample_count(r), excused, PRESS_FIT_ALLOWANCE);
+                if !keep(p, SweepStart::Seat(moving), axis) {
+                    return fail;
+                }
+                if self.both_ways[m] {
+                    let (travel, samples) = near_seat(r);
+                    let p = mesh_sweep_plan(mi, si, mbox.as_ref(), sbox.as_ref(), axis, travel, samples, excused, PRESS_FIT_ALLOWANCE);
+                    if !keep(p, SweepStart::Seat(moving), axis) {
+                        return fail;
+                    }
+                }
+            }
+        }
+        if pending.is_empty() {
+            PairEval::Done(Status::Pass)
+        } else {
+            PairEval::Pending(pending)
+        }
+    }
+
+    /// Judge, IN PARALLEL on the meshes, every pair candidate slot `k` in `ks` of member `m`
+    /// still needs against the `present` members (not memoized, not pending): a decided pair
+    /// goes into its memo (a pair's verdict never depends on who else is present), an
+    /// undecided one into `pending` for the kernel. Pairs the meshes cannot judge are left
+    /// to the reference [`Self::pair_pruned`].
+    #[allow(clippy::too_many_arguments)]
+    fn prefill(
+        &self,
+        backend: &mut impl GeometryBackend,
+        memos: &mut [PairMemo],
+        pending: &mut PendingPairs,
+        mv: &Mover,
+        m: usize,
+        ks: std::ops::Range<usize>,
+        present: &[bool],
+    ) {
+        if !crate::collide::enabled() || mv.twist.is_some() || backend.collision_mesh(mv.moving).is_none() {
+            return;
+        }
+        // Stage 1: each slot's likeliest blockers (the parts that blocked most often so far,
+        // then the biggest) — one failing pair decides a slot. Stage 2: every other pair of
+        // the slots stage 1 left undecided.
+        let open = |k: usize, o: usize, memos: &[PairMemo], pending: &PendingPairs| {
+            o != m && present[o] && memos[k].get(m, o).is_none() && !pending.map.contains_key(&(k, m, o))
+        };
+        let vol = |b: &BBox| (0..3).map(|i| (b.max[i] - b.min[i]).max(0.0)).product::<f64>();
+        let mut likely: Vec<usize> = (0..present.len()).filter(|&o| o != m && present[o]).collect();
+        likely.sort_by(|&x, &y| {
+            pending
+                .blocks
+                .get(y)
+                .cmp(&pending.blocks.get(x))
+                .then(vol(&self.boxes[y]).total_cmp(&vol(&self.boxes[x])))
+                .then(x.cmp(&y))
+        });
+        let ks: Vec<usize> = ks.collect();
+        let first: Vec<(usize, usize)> = ks
+            .iter()
+            .flat_map(|&k| {
+                likely
+                    .iter()
+                    .copied()
+                    .filter(|&o| open(k, o, memos, pending))
+                    .take(PREFILL_LIKELY)
+                    .map(move |o| (k, o))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        self.prefill_tasks(backend, memos, pending, mv, m, first);
+        let rest: Vec<(usize, usize)> = ks
+            .iter()
+            .copied()
+            .filter(|&k| !(0..present.len()).any(|o| o != m && present[o] && memos[k].get(m, o) == Some(Status::Fail)))
+            .flat_map(|k| {
+                (0..present.len())
+                    .filter(|&o| open(k, o, memos, pending))
+                    .map(move |o| (k, o))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        self.prefill_tasks(backend, memos, pending, mv, m, rest);
+    }
+
+    /// The parallel mesh judgement of [`Self::prefill`]'s `tasks` (`(slot, other)` pairs).
+    #[allow(clippy::too_many_arguments)]
+    fn prefill_tasks(
+        &self,
+        backend: &mut impl GeometryBackend,
+        memos: &mut [PairMemo],
+        pending: &mut PendingPairs,
+        mv: &Mover,
+        m: usize,
+        tasks: Vec<(usize, usize)>,
+    ) {
+        if tasks.is_empty() {
+            return;
+        }
+        // The meshes (the backend, in a fixed order), then the pure part in parallel.
+        let mut table: std::collections::BTreeMap<usize, crate::collide::MeshInstance> = Default::default();
+        let mut want: Vec<Handle> = Vec::new();
+        for &(_, o) in &tasks {
+            want.push(self.static_of(mv, m, o).0);
+            want.push(self.moving_of(mv, m, o).0);
+        }
+        want.sort_by_key(|h| h.0);
+        want.dedup();
+        for h in want {
+            if let Some(inst) = backend.collision_mesh(h) {
+                table.insert(h.0, inst);
+            }
+        }
+        let evals: Vec<PairEval> = {
+            use rayon::prelude::*;
+            tasks
+                .par_iter()
+                .map(|&(k, o)| self.pair_mesh(&table, mv, m, k, o))
+                .collect()
+        };
+        for ((k, o), e) in tasks.into_iter().zip(evals) {
+            match e {
+                PairEval::Done(st) => {
+                    if st == Status::Fail {
+                        if let Some(b) = pending.blocks.get_mut(o) {
+                            *b += 1;
+                        }
+                    }
+                    memos[k].set(m, o, st)
+                }
+                PairEval::Pending(p) => {
+                    pending.map.insert((k, m, o), p);
+                }
+                PairEval::Exact => {}
+            }
+        }
+    }
+
+    /// One pair's verdict for the replay: memoized by [`Self::prefill`] already, else its
+    /// pending kernel samples, else the reference [`Self::pair_pruned`].
+    fn pair_settled(
+        &self,
+        backend: &mut impl GeometryBackend,
+        pending: &mut PendingPairs,
+        mv: &Mover,
+        m: usize,
+        k: usize,
+        o: usize,
+    ) -> Status {
+        match pending.map.remove(&(k, m, o)) {
+            Some(p) => resolve_pending(backend, &p),
+            None => self.pair_pruned(backend, mv, m, k, o),
+        }
+    }
+}
+
+/// The pairs [`LocatedGeom::prefill`] left to the kernel: `(candidate slot, moving, other)`
+/// → its sweeps' undecided samples; and how often each member blocked a pair so far (the
+/// order stage 1 tries blockers in — work order only, never a verdict).
+struct PendingPairs {
+    map: std::collections::BTreeMap<(usize, usize, usize), Vec<PendingSweep>>,
+    blocks: Vec<u32>,
+}
+
+impl PendingPairs {
+    fn new(n: usize) -> Self {
+        PendingPairs {
+            map: Default::default(),
+            blocks: vec![0; n],
+        }
+    }
+}
+
+/// How many likely blockers per slot stage 1 of [`LocatedGeom::prefill`] judges.
+const PREFILL_LIKELY: usize = 3;
+
+/// The slot batches of [`LocatedGeom::status_pruned`]: the first certified clear candidate
+/// decides, so a batch is only judged when the earlier ones failed — small first, growing.
+fn prefill_batch(k: usize) -> Option<std::ops::Range<usize>> {
+    const STARTS: [usize; 6] = [0, 2, 6, 14, 30, 62];
+    let i = STARTS.iter().position(|&s| s == k)?;
+    let end = STARTS.get(i + 1).copied().unwrap_or(usize::MAX);
+    Some(k..end)
+}
+
 /// A measured sweep distance above this (mm) certifies the samples within it clear
 /// ([`sweep_pair`]).
 const SWEEP_CLEAR_EPS: f64 = 1e-6;
@@ -3642,6 +3964,16 @@ pub(crate) fn sweep_pair(
             Some(w) => w,
         },
     };
+    // MESH path ([`crate::collide`]): both bodies meshed, each sample judged on the meshes
+    // (the same grid, the same gates); only an undecided sample goes to the kernel.
+    if crate::collide::enabled() {
+        if let Some(mi) = backend.collision_mesh(moving) {
+            if let Some(si) = backend.collision_mesh(stat) {
+                let plan = mesh_sweep_plan(&mi, &si, mbox, sbox, axis, retraction, samples, excused, allowance);
+                return settle(backend, plan, moving, axis, stat, allowance);
+            }
+        }
+    }
     let mut saw_indeterminate = false;
     // The STATIC body CLIPPED to the moving body's swept column (its boxes over the window,
     // + `SWEEP_CLIP_MARGIN_MM`): every sampled pose lies inside the column, so its common
@@ -3801,6 +4133,356 @@ pub(crate) fn sweep_pair(
     st
 }
 
+/// The largest distance (mm) one mesh query reports: a sample apart by this much proves
+/// every offset within it clear, which skips several samples of the grid at once.
+const MESH_DISTANCE_CAP_MM: f64 = 16.0;
+
+/// The mesh half of one straight sweep ([`mesh_sweep_plan`]).
+#[derive(Clone, Debug, PartialEq)]
+enum MeshSweep {
+    /// A sample is a proven collision: the sweep fails.
+    Fail,
+    /// No proven collision: the offsets the meshes left undecided, for the kernel (the
+    /// deepest first, then the rest in sweep order; none = clear), and whether some sample
+    /// was not even posable (non-finite).
+    Pending { offsets: Vec<f64>, indeterminate: bool },
+}
+
+/// The box gate and the sample window of a sweep (see [`sweep_pair`]); `None` when the
+/// boxes are provably apart at every sample.
+#[allow(clippy::type_complexity)]
+fn gate_window<'a>(
+    mbox: Option<&'a BBox>,
+    sbox: Option<&'a BBox>,
+    axis: [f64; 3],
+    retraction: f64,
+    samples: usize,
+) -> Option<(Option<(&'a BBox, &'a BBox)>, std::ops::Range<usize>)> {
+    let gate = match (mbox, sbox) {
+        (Some(a), Some(b)) if retraction.is_finite() && axis.iter().all(|x| x.is_finite()) => {
+            Some((a, b))
+        }
+        _ => None,
+    };
+    let window = match gate {
+        None => 0..samples,
+        Some((a, b)) => sweep_window(a, b, axis, retraction, samples)?,
+    };
+    Some((gate, window))
+}
+
+/// [`sweep_pair`] judged on the bodies' COLLISION MESHES ([`crate::collide::judge`]) —
+/// PURE (no kernel), so many run in parallel: the same sample grid, window and box gate; a
+/// sample whose meshes are apart by `d` proves every offset within `d` of it clear; a
+/// contact within the band passes; a proven collision fails the sweep. An undecided sample
+/// is returned for the kernel — measured only when the sweep has no proven collision, since
+/// any failing sample fails it (the verdict is the same either way).
+#[allow(clippy::too_many_arguments)]
+fn mesh_sweep_plan(
+    mi: &crate::collide::MeshInstance,
+    si: &crate::collide::MeshInstance,
+    mbox: Option<&BBox>,
+    sbox: Option<&BBox>,
+    axis: [f64; 3],
+    retraction: f64,
+    samples: usize,
+    excused: bool,
+    allowance: f64,
+) -> MeshSweep {
+    use crate::collide::{Quick, Verdict};
+    let Some((gate, window)) = gate_window(mbox, sbox, axis, retraction, samples) else {
+        return MeshSweep::Pending {
+            offsets: Vec::new(),
+            indeterminate: false,
+        };
+    };
+    let mut indeterminate = false;
+    let mut clear: Option<(f64, f64)> = None;
+    // Deeper than the band, not yet proven: (sample index, how deep, offset).
+    let mut deep: Vec<(usize, f64, f64)> = Vec::new();
+    let mut attempts = 0usize;
+    let mut tried: Vec<usize> = Vec::new();
+    let mut offsets: Vec<f64> = Vec::new();
+    for s in window {
+        let offset = sample_offset(retraction, samples, s);
+        if !offset.is_finite() {
+            indeterminate = true;
+            continue;
+        }
+        if offset == 0.0 && excused {
+            continue;
+        }
+        if let Some((a, b)) = gate {
+            if box_separation(&shifted_box(a, axis, offset), b).is_some() {
+                continue;
+            }
+        }
+        if clear.is_some_and(|(lo, hi)| offset > lo && offset < hi) {
+            continue;
+        }
+        let moved = mi.moved(&crate::assembly::Transform::translation(
+            axis[0] * offset,
+            axis[1] * offset,
+            axis[2] * offset,
+        ));
+        match crate::collide::judge_quick(&moved, si, allowance, MESH_DISTANCE_CAP_MM) {
+            Quick::Done(Verdict::Apart(d)) => {
+                if d > SWEEP_CLEAR_EPS {
+                    clear = Some((offset - d, offset + d));
+                }
+            }
+            Quick::Done(Verdict::Touch) => {}
+            Quick::Done(Verdict::Collide) => return MeshSweep::Fail,
+            Quick::Done(Verdict::Unsure) => offsets.push(offset),
+            Quick::Deep(depth) => {
+                // A deep pose is proven at once (a part driven into another); a shallower one
+                // waits — the sweep's deepest is proven first.
+                if depth > MESH_PROVE_AT_ONCE_MM && attempts < MESH_PROOF_ATTEMPTS {
+                    attempts += 1;
+                    if crate::collide::judge(&moved, si, allowance, MESH_DISTANCE_CAP_MM)
+                        == Verdict::Collide
+                    {
+                        return MeshSweep::Fail;
+                    }
+                    tried.push(s);
+                }
+                deep.push((s, depth, offset));
+            }
+        }
+    }
+    // The deep poses, deepest first: the first proven collision fails the sweep. A pose
+    // that cannot be proven — a thin overlap — rarely has a provable shallower neighbour,
+    // so after a few failed proofs the rest go to the kernel.
+    deep.sort_by(|x, y| y.1.total_cmp(&x.1).then(x.0.cmp(&y.0)));
+    for &(s, _, offset) in &deep {
+        if attempts >= MESH_PROOF_ATTEMPTS {
+            break;
+        }
+        if tried.contains(&s) {
+            continue;
+        }
+        attempts += 1;
+        let moved = mi.moved(&crate::assembly::Transform::translation(
+            axis[0] * offset,
+            axis[1] * offset,
+            axis[2] * offset,
+        ));
+        if crate::collide::judge(&moved, si, allowance, MESH_DISTANCE_CAP_MM) == Verdict::Collide {
+            return MeshSweep::Fail;
+        }
+    }
+    // The kernel's samples, the deepest first (any failing one fails the sweep, so the
+    // order only decides how soon), then the undecided ones in sweep order.
+    let mut out: Vec<f64> = deep.iter().map(|&(_, _, o)| o).collect();
+    out.extend(offsets);
+    MeshSweep::Pending {
+        offsets: out,
+        indeterminate,
+    }
+}
+
+/// At most this many proofs of an overlap per mesh sweep ([`mesh_sweep_plan`]).
+const MESH_PROOF_ATTEMPTS: usize = 2;
+
+/// A pose reaching deeper than this (mm) is proven at once ([`mesh_sweep_plan`]): a part
+/// driven that far into another almost always proves its overlap, which ends the sweep.
+const MESH_PROVE_AT_ONCE_MM: f64 = 1.0;
+
+/// The kernel half of a mesh sweep: each undecided `offset` of `moving` along `axis`
+/// measured against `stat` exactly as the reference sweep measures a sample, in the given
+/// order (a failing one stops: any failing sample fails the sweep).
+fn resolve_offsets(
+    backend: &mut impl GeometryBackend,
+    moving: Handle,
+    axis: [f64; 3],
+    offsets: &[f64],
+    stat: Handle,
+    allowance: f64,
+) -> Status {
+    if offsets.is_empty() {
+        return Status::Pass;
+    }
+    crate::collide::stats::bump(&crate::collide::stats::KERNEL);
+    let t0 = std::time::Instant::now();
+    let mark = backend.arena_mark();
+    let mut saw_indeterminate = false;
+    let mut measured = 0usize;
+    // Both bodies CLIPPED to where they can meet at these offsets (as the reference sweep
+    // clips them): every sampled pose of the moving body lies inside the static one's
+    // clip box, and no point of the moving body outside its own clip box comes within the
+    // margin of the static box — so each common volume is exactly the unclipped one, and the
+    // kernel works on the part of a big body that can matter.
+    let (mut moving, mut stat) = (moving, stat);
+    if let (Some(a), Some(b)) = (member_box(backend, moving), member_box(backend, stat)) {
+        let m = SWEEP_CLIP_MARGIN_MM;
+        let (t_lo, t_hi) = offsets
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &t| (lo.min(t), hi.max(t)));
+        let (s0, s1) = (shifted_box(&a, axis, t_lo), shifted_box(&a, axis, t_hi));
+        let col = BBox {
+            min: std::array::from_fn(|k| s0.min[k].min(s1.min[k]) - m),
+            max: std::array::from_fn(|k| s0.max[k].max(s1.max[k]) + m),
+        };
+        let span = |k: usize| {
+            let (u, v) = (-t_lo * axis[k], -t_hi * axis[k]);
+            (u.min(v), u.max(v))
+        };
+        let near = BBox {
+            min: std::array::from_fn(|k| (b.min[k] - m + span(k).0).max(a.min[k])),
+            max: std::array::from_fn(|k| (b.max[k] + m + span(k).1).min(a.max[k])),
+        };
+        let vol = |x: &BBox| {
+            (0..3)
+                .map(|k| (x.max[k] - x.min[k]).max(0.0))
+                .product::<f64>()
+        };
+        if t_lo.is_finite() && t_hi.is_finite() {
+            if vol(&b) > 4.0 * vol(&col) {
+                if let Ok(c) = clip_to(backend, stat, &col) {
+                    stat = c;
+                }
+            }
+            if (0..3).all(|k| near.max[k] > near.min[k]) && vol(&a) > 4.0 * vol(&near) {
+                if let Ok(c) = clip_to(backend, moving, &near) {
+                    moving = c;
+                }
+            }
+        }
+    }
+    let st = (|| {
+        for &offset in offsets {
+            let Ok(h) = translate_sample(backend, moving, axis, offset) else {
+                saw_indeterminate = true;
+                continue;
+            };
+            measured += 1;
+            match backend.common_volume(h, stat) {
+                Ok(v) => match decide_overlap(v, allowance) {
+                    Status::Fail => return Status::Fail,
+                    Status::Indeterminate => saw_indeterminate = true,
+                    Status::Pass => {}
+                },
+                Err(_) => saw_indeterminate = true,
+            }
+        }
+        if saw_indeterminate {
+            Status::Indeterminate
+        } else {
+            Status::Pass
+        }
+    })();
+    let _ = backend.arena_truncate(mark);
+    if std::env::var("DATUM_MESH_DEBUG").is_ok_and(|v| v == "1") {
+        eprintln!(
+            "[mesh-kernel] {} of {} samples measured -> {st:?} in {:.3} s (moving {}, static {}, axis {:?})",
+            measured,
+            offsets.len(),
+            t0.elapsed().as_secs_f64(),
+            moving.0,
+            stat.0,
+            axis
+        );
+    }
+    st
+}
+
+/// `h` cut down to the box `b` (a kernel intersect with the box); an error when the clip
+/// cannot be built or leaves nothing measurable (then the whole body is measured).
+fn clip_to(backend: &mut impl GeometryBackend, h: Handle, b: &BBox) -> GeometryResult<Handle> {
+    let c = backend
+        .box3(b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2])
+        .and_then(|bx| backend.translate(bx, b.min[0], b.min[1], b.min[2]))
+        .and_then(|bx| backend.intersect(h, bx))?;
+    match backend.measure_bbox(c) {
+        Ok(cb) if (0..3).all(|k| cb.min[k].is_finite() && cb.max[k] >= cb.min[k]) => Ok(c),
+        _ => Err(crate::geom::GeometryError::new("the clip is empty or unmeasurable")),
+    }
+}
+
+/// A mesh sweep's plan settled: a proven collision fails, else the undecided samples go
+/// to the kernel.
+fn settle(
+    backend: &mut impl GeometryBackend,
+    plan: MeshSweep,
+    moving: Handle,
+    axis: [f64; 3],
+    stat: Handle,
+    allowance: f64,
+) -> Status {
+    match plan {
+        MeshSweep::Fail => Status::Fail,
+        MeshSweep::Pending {
+            offsets,
+            indeterminate,
+        } => worst(
+            resolve_offsets(backend, moving, axis, &offsets, stat, allowance),
+            if indeterminate {
+                Status::Indeterminate
+            } else {
+                Status::Pass
+            },
+        ),
+    }
+}
+
+/// Where the moving body of a pending sweep starts: its own seated handle, or (the second
+/// leg of an L-shaped withdrawal) that handle moved `dist` along `axis` first.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SweepStart {
+    Seat(Handle),
+    Corner { base: Handle, axis: [f64; 3], dist: f64 },
+}
+
+/// One sweep of a pair with samples left to the kernel.
+#[derive(Clone, Debug, PartialEq)]
+struct PendingSweep {
+    start: SweepStart,
+    axis: [f64; 3],
+    stat: Handle,
+    offsets: Vec<f64>,
+    indeterminate: bool,
+}
+
+/// The mesh half of one `(moving, candidate, other)` pair verdict ([`LocatedGeom::pair_mesh`]).
+#[derive(Clone, Debug, PartialEq)]
+enum PairEval {
+    /// Decided on the meshes alone.
+    Done(Status),
+    /// No proven collision; these sweeps' undecided samples are for the kernel.
+    Pending(Vec<PendingSweep>),
+    /// Not decidable on meshes (a keyed turn, a body without a mesh): the reference pair.
+    Exact,
+}
+
+/// The kernel half of a [`PairEval::Pending`] pair: its sweeps' undecided samples measured
+/// in sweep order (the worst verdict; a failing sample stops).
+fn resolve_pending(backend: &mut impl GeometryBackend, sweeps: &[PendingSweep]) -> Status {
+    let mut acc = Status::Pass;
+    for p in sweeps {
+        if p.indeterminate {
+            acc = worst(acc, Status::Indeterminate);
+        }
+        if p.offsets.is_empty() {
+            continue;
+        }
+        let mark = backend.arena_mark();
+        let moving = match p.start {
+            SweepStart::Seat(h) => Ok(h),
+            SweepStart::Corner { base, axis, dist } => translate_sample(backend, base, axis, dist),
+        };
+        let st = match moving {
+            Ok(h) => resolve_offsets(backend, h, p.axis, &p.offsets, p.stat, PRESS_FIT_ALLOWANCE),
+            Err(()) => Status::Indeterminate,
+        };
+        let _ = backend.arena_truncate(mark);
+        acc = worst(acc, st);
+        if acc == Status::Fail {
+            return Status::Fail;
+        }
+    }
+    acc
+}
+
 /// `b` translated by `axis * t`.
 fn shifted_box(b: &BBox, axis: [f64; 3], t: f64) -> BBox {
     BBox {
@@ -3912,6 +4594,18 @@ fn twist_pair(
         }
     }
     let mut saw_indeterminate = false;
+    // The mesh path ([`crate::collide`]): each sampled angle judged on the meshes; only an
+    // undecided one is rotated and measured by the kernel.
+    let meshes = if crate::collide::enabled() {
+        backend
+            .collision_mesh(body)
+            .and_then(|b| backend.collision_mesh(stat).map(|s| (b, s)))
+    } else {
+        None
+    };
+    let mark = meshes.as_ref().map(|_| backend.arena_mark());
+    let mut deferred: Vec<f64> = Vec::new();
+    let st = (|| {
     for k in 0..samples {
         let phi = if samples <= 1 {
             tw.angle
@@ -3929,20 +4623,35 @@ fn twist_pair(
                 continue;
             }
         }
-        let rotated = match rotate_about_axis(backend, body, tw.axis, tw.loc, phi) {
-            Ok(h) => h,
-            Err(_) => {
-                saw_indeterminate = true;
-                continue;
+        if let Some((mb, ms)) = &meshes {
+            let turn = crate::assembly::Transform::rotation(tw.axis[0], tw.axis[1], tw.axis[2], phi)
+                .map(|r| {
+                    crate::assembly::Transform::translation(tw.loc[0], tw.loc[1], tw.loc[2])
+                        .compose(&r)
+                        .compose(&crate::assembly::Transform::translation(
+                            -tw.loc[0], -tw.loc[1], -tw.loc[2],
+                        ))
+                });
+            if let Some(turn) = turn {
+                match crate::collide::judge_verdict(&mb.moved(&turn), ms, MOTION_CLEARANCE_ALLOWANCE, 1.0) {
+                    crate::collide::Verdict::Apart(_) | crate::collide::Verdict::Touch => continue,
+                    crate::collide::Verdict::Collide => return Status::Fail,
+                    // Measured by the kernel after the turn, unless a proven collision
+                    // decides it first.
+                    crate::collide::Verdict::Unsure => {
+                        deferred.push(phi);
+                        continue;
+                    }
+                }
             }
-        };
-        match backend.common_volume(rotated, stat) {
-            Ok(v) => match decide_overlap(v, MOTION_CLEARANCE_ALLOWANCE) {
-                Status::Fail => return Status::Fail,
-                Status::Indeterminate => saw_indeterminate = true,
-                Status::Pass => {}
-            },
-            Err(_) => saw_indeterminate = true,
+        }
+        if let Err(st) = measure_turn(backend, body, stat, tw, phi, &mut saw_indeterminate) {
+            return st;
+        }
+    }
+    for phi in std::mem::take(&mut deferred) {
+        if let Err(st) = measure_turn(backend, body, stat, tw, phi, &mut saw_indeterminate) {
+            return st;
         }
     }
     if saw_indeterminate {
@@ -3950,6 +4659,36 @@ fn twist_pair(
     } else {
         Status::Pass
     }
+    })();
+    if let Some(mk) = mark {
+        let _ = backend.arena_truncate(mk);
+    }
+    st
+}
+
+/// One sampled angle of a keyed turn measured by the kernel: `Err(Fail)` stops the sweep;
+/// an unmeasurable sample marks it indeterminate.
+fn measure_turn(
+    backend: &mut impl GeometryBackend,
+    body: Handle,
+    stat: Handle,
+    tw: Twist,
+    phi: f64,
+    saw_indeterminate: &mut bool,
+) -> Result<(), Status> {
+    let Ok(rotated) = rotate_about_axis(backend, body, tw.axis, tw.loc, phi) else {
+        *saw_indeterminate = true;
+        return Ok(());
+    };
+    match backend.common_volume(rotated, stat) {
+        Ok(v) => match decide_overlap(v, MOTION_CLEARANCE_ALLOWANCE) {
+            Status::Fail => return Err(Status::Fail),
+            Status::Indeterminate => *saw_indeterminate = true,
+            Status::Pass => {}
+        },
+        Err(_) => *saw_indeterminate = true,
+    }
+    Ok(())
 }
 
 /// Whether the sphere of radius `r` about `c` is PROVABLY apart from box `b` (farther

@@ -510,7 +510,7 @@ fn probe_axial(
         }
         candidates.push((c, ch, cb));
     }
-    let (hits, tainted) = lift_sweep(backend, h, &bb, d, &candidates, LIFT_EPSILON_MM, travel, step, true);
+    let (hits, tainted) = mesh_lift_sweep(backend, h, &bb, d, &candidates, LIFT_EPSILON_MM, travel, step, true);
     probe.hits = hits;
     probe.tainted |= tainted;
     probe
@@ -587,7 +587,7 @@ fn probe_lift(
         .iter()
         .filter_map(|&c| Some((c, handles[c]?, bboxes[c]?)))
         .collect();
-    let (hits, tainted) = lift_sweep(backend, h, &bb, d, &cands, LIFT_EPSILON_MM, travel, step, false);
+    let (hits, tainted) = mesh_lift_sweep(backend, h, &bb, d, &cands, LIFT_EPSILON_MM, travel, step, false);
     probe.hits = hits;
     probe.tainted |= tainted;
     probe.hits.sort_unstable();
@@ -650,6 +650,89 @@ pub(crate) fn lift_sweep(
                     }
                 }
                 Err(_) => tainted = true,
+            }
+        }
+        offset += step;
+    }
+    (hits, tainted)
+}
+
+/// [`lift_sweep`] for the retention proof, judged on the COLLISION MESHES
+/// ([`crate::collide`]) first: the same offsets, candidates and hit order; a pose whose
+/// meshes are apart or only in contact is clear, a proven overlap above the press-fit
+/// allowance is a block, and an undecided one is measured by the kernel as before. Without
+/// meshes (or with [`crate::collide::MESH_ENV`] off) it is exactly [`lift_sweep`].
+#[allow(clippy::too_many_arguments)]
+fn mesh_lift_sweep(
+    backend: &mut impl GeometryBackend,
+    h: Handle,
+    bb: &BBox,
+    axis: [f64; 3],
+    candidates: &[(usize, Handle, BBox)],
+    start: f64,
+    travel: f64,
+    step: f64,
+    first_hit: bool,
+) -> (Vec<usize>, bool) {
+    use crate::collide::Verdict;
+    let mesh = if crate::collide::enabled() { backend.collision_mesh(h) } else { None };
+    let Some(mesh) = mesh else {
+        return lift_sweep(backend, h, bb, axis, candidates, start, travel, step, first_hit);
+    };
+    let meshes: Vec<Option<crate::collide::MeshInstance>> =
+        candidates.iter().map(|(_, ch, _)| backend.collision_mesh(*ch)).collect();
+    let d = axis;
+    let mut hits = Vec::new();
+    let mut tainted = false;
+    let mut remaining: Vec<usize> = (0..candidates.len()).collect();
+    if !(step.is_finite() && step > 0.0 && travel.is_finite()) {
+        return (hits, true);
+    }
+    let mut offset = start;
+    while offset <= travel + 1e-9 && !remaining.is_empty() {
+        let shift = [d[0] * offset, d[1] * offset, d[2] * offset];
+        let moved_bb = BBox {
+            min: [bb.min[0] + shift[0], bb.min[1] + shift[1], bb.min[2] + shift[2]],
+            max: [bb.max[0] + shift[0], bb.max[1] + shift[1], bb.max[2] + shift[2]],
+        };
+        let touching: Vec<usize> = remaining
+            .iter()
+            .copied()
+            .filter(|&k| boxes_overlap(&moved_bb, &candidates[k].2))
+            .collect();
+        let moved_mesh = mesh.moved(&crate::assembly::Transform::translation(shift[0], shift[1], shift[2]));
+        let mut kernel_moved: Option<Result<Handle, ()>> = None;
+        for k in touching {
+            let (c, ch, _) = candidates[k];
+            let verdict = meshes[k]
+                .as_ref()
+                .map(|cm| crate::collide::judge_verdict(&moved_mesh, cm, PRESS_FIT_ALLOWANCE, 1.0));
+            let status = match verdict {
+                Some(Verdict::Apart(_) | Verdict::Touch) => Status::Pass,
+                Some(Verdict::Collide) => Status::Fail,
+                Some(Verdict::Unsure) | None => {
+                    let moved = *kernel_moved.get_or_insert_with(|| {
+                        backend.locate(h, [0.0; 3], 0.0, shift).map_err(|_| ())
+                    });
+                    match moved {
+                        Ok(m) => match backend.common_volume(m, ch).map(decide_block) {
+                            Ok(st) => st,
+                            Err(_) => Status::Indeterminate,
+                        },
+                        Err(()) => Status::Indeterminate,
+                    }
+                }
+            };
+            match status {
+                Status::Fail => {
+                    hits.push(c);
+                    remaining.retain(|&x| x != k);
+                    if first_hit {
+                        return (hits, tainted);
+                    }
+                }
+                Status::Pass => {}
+                Status::Indeterminate => tainted = true,
             }
         }
         offset += step;

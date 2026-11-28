@@ -158,6 +158,9 @@ pub mod accessibility;
 // generic over the `geom::GeometryBackend` trait, so it builds and tests with no OCCT
 // (the stub yields Indeterminate — never a silent "assemblable").
 pub mod insertion;
+// MESH COLLISION for the sweeps (insertion order, maneuvers, keyed turns, motion check):
+// each part triangulated once within a measured deviation, BVH queries per sample.
+pub mod collide;
 // NEST RETENTION: proves (or disproves) with real geometry that a form-fit `nest`
 // part cannot lift out of — or spin in — its pocket, discharging the
 // `PendingRetention` claims the kernel-free DOF check leaves (E0366).

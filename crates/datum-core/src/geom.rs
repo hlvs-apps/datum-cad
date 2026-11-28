@@ -1370,6 +1370,30 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// The COLLISION MESH of solid `h` at its pose ([`crate::collide`]): meshed once at
+    /// [`crate::collide::MESH_DEFLECTION_MM`] with its MEASURED deviation, cached per
+    /// handle; a handle made by moving a meshed one (`translate`, `rotate`, `locate`)
+    /// reuses that mesh at the moved pose. `None` when the backend has no meshes, the
+    /// shape cannot be meshed, or its measured deviation exceeds
+    /// [`crate::collide::MAX_MESH_DEVIATION_MM`] — the caller then measures with the
+    /// exact kernel. Never changes the shape itself (a later export meshes as before).
+    fn collision_mesh(&mut self, _h: Handle) -> Option<crate::collide::MeshInstance> {
+        None
+    }
+
+    /// The backend's LOWERING MEMO ([`LoweringMemo`]): a design lowered on this backend
+    /// before is not lowered again while its shapes are still in the arena. `None` (the
+    /// default) lowers every time.
+    fn lowering_memo(&mut self) -> Option<&mut LoweringMemo> {
+        None
+    }
+
+    /// Whether every shape created before `mark` is still in the arena (no truncate has
+    /// released part of it since). The default `false` makes the [`LoweringMemo`] unusable.
+    fn arena_mark_live(&self, _mark: ArenaMark) -> bool {
+        false
+    }
+
     /// Grow solid `h` OUTWARD by a uniform 3D skin offset of `dist` (mm) — adds the
     /// fit clearance. The OCCT backend builds it with
     /// `BRepOffsetAPI_MakeOffsetShape::PerformByJoin` (a positive/outward skin
@@ -4485,8 +4509,38 @@ pub fn lower_with_placements(
     lower_with_placements_with_warnings(design, backend).map(|l| (l.handle, l.placements))
 }
 
+/// A backend's memo of [`lower_with_placements`]: the designs lowered on it (compared by
+/// value — an identical design gives an identical lowering), each with the arena mark
+/// right after its lowering. A design is served from the memo only while that mark is
+/// live ([`GeometryBackend::arena_mark_live`]), i.e. its shapes are all still there — so
+/// the checks of one `datum assembly` that share a backend lower their view once.
+#[derive(Default)]
+pub struct LoweringMemo {
+    entries: Vec<(Design, ArenaMark, Lowered)>,
+}
+
+impl LoweringMemo {
+    /// How many designs one memo keeps (the oldest goes first).
+    pub const CAPACITY: usize = 4;
+
+    fn find(&self, design: &Design) -> Option<(ArenaMark, Lowered)> {
+        self.entries
+            .iter()
+            .find(|(d, _, _)| d == design)
+            .map(|(_, m, l)| (*m, l.clone()))
+    }
+
+    fn store(&mut self, design: &Design, mark: ArenaMark, lowered: &Lowered) {
+        self.entries.retain(|(d, _, _)| d != design);
+        if self.entries.len() >= Self::CAPACITY {
+            self.entries.remove(0);
+        }
+        self.entries.push((design.clone(), mark, lowered.clone()));
+    }
+}
+
 /// A successful lowering together with its NON-FATAL warnings.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Lowered {
     /// The lowered root's backend handle.
     pub handle: Handle,
@@ -4500,6 +4554,26 @@ pub struct Lowered {
 /// [`lower_with_placements`], also returning the lowering's non-fatal warnings (the
 /// discharge engine reports them, so `datum verify` never hides a no-op `cut_opt`).
 pub fn lower_with_placements_with_warnings(
+    design: &Design,
+    backend: &mut impl GeometryBackend,
+) -> Result<Lowered, Vec<Diagnostic>> {
+    // The same design lowered on this backend before, its shapes all still there: the
+    // same lowering (deterministic), not built again.
+    if let Some((mark, lowered)) = backend.lowering_memo().and_then(|m| m.find(design)) {
+        if backend.arena_mark_live(mark) {
+            return Ok(lowered);
+        }
+    }
+    let lowered = lower_with_placements_fresh(design, backend)?;
+    let mark = backend.arena_mark();
+    if let Some(memo) = backend.lowering_memo() {
+        memo.store(design, mark, &lowered);
+    }
+    Ok(lowered)
+}
+
+/// [`lower_with_placements_with_warnings`] without the memo.
+fn lower_with_placements_fresh(
     design: &Design,
     backend: &mut impl GeometryBackend,
 ) -> Result<Lowered, Vec<Diagnostic>> {

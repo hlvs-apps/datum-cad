@@ -319,6 +319,10 @@ std::size_t OcctCtx::arena_len() const { return shapes.size(); }
 
 std::uint64_t OcctCtx::arena_epoch() const { return epoch; }
 
+bool OcctCtx::arena_mark_live(std::size_t len, std::uint64_t mark_epoch) const {
+  return mark_epoch <= epoch && len <= shapes.size() && (len == 0 || gens[len - 1] <= mark_epoch);
+}
+
 void OcctCtx::arena_truncate(std::size_t len, std::uint64_t mark_epoch) {
   // A mark is (len, epoch) taken by the caller. It is STALE when an earlier truncate
   // already released part of the prefix it names: then the slot just below `len` was
@@ -7908,6 +7912,146 @@ void OcctCtx::triangulate(std::size_t h, double deflection,
     throw;
   } catch (...) {
     throw std::runtime_error("OCCT triangulate: unknown C++ exception");
+  }
+}
+
+double OcctCtx::collision_mesh(std::size_t h, double deflection,
+                               rust::Vec<double>& out_positions,
+                               rust::Vec<std::uint32_t>& out_indices,
+                               rust::Vec<double>& out_pose) {
+  try {
+    if (!std::isfinite(deflection) || deflection <= 0.0) {
+      throw std::runtime_error(
+          "collision_mesh: linear deflection must be positive and finite");
+    }
+    const TopoDS_Shape& shape = at(h);
+    if (shape.IsNull()) {
+      throw std::runtime_error("collision_mesh: base shape is null");
+    }
+    const gp_Trsf root = shape.Location().Transformation();
+    // A private copy at the identity: meshing it leaves the arena shape untouched.
+    BRepBuilderAPI_Copy copier(shape.Located(TopLoc_Location()), Standard_True,
+                               Standard_False);
+    const TopoDS_Shape local = copier.Shape();
+    BRepMesh_IncrementalMesh mesher(local, deflection, Standard_False, 0.5, Standard_True);
+    double deviation = 0.0;
+    std::size_t total = 0;
+    bool face_reported = false;
+    for (TopExp_Explorer ex(local, TopAbs_FACE); ex.More(); ex.Next()) {
+      const TopoDS_Face face = TopoDS::Face(ex.Current());
+      TopLoc_Location loc;
+      Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(face, loc);
+      if (tri.IsNull() || tri->NbTriangles() == 0) {
+        // A face without triangles would leave a hole: no reliable collision mesh.
+        throw std::runtime_error("collision_mesh: a face could not be meshed");
+      }
+      // The face's deviation is MEASURED below (the surface against each triangle's plane);
+      // BRepMesh's own figure is used only for a face without parametric nodes — it adds
+      // the in-plane offset of a parametric midpoint, which a skewed parametrization (a
+      // ruled B-spline patch) inflates far past the real distance from the surface.
+      const gp_Trsf& trsf = loc.Transformation();
+      const bool reversed = (face.Orientation() == TopAbs_REVERSED);
+      const std::uint32_t base = static_cast<std::uint32_t>(out_positions.size() / 3);
+      const int nb_nodes = tri->NbNodes();
+      std::vector<gp_Pnt> nodes(static_cast<std::size_t>(nb_nodes) + 1);
+      for (int i = 1; i <= nb_nodes; ++i) {
+        gp_Pnt p = tri->Node(i);
+        p.Transform(trsf);
+        nodes[static_cast<std::size_t>(i)] = p;
+        out_positions.push_back(p.X());
+        out_positions.push_back(p.Y());
+        out_positions.push_back(p.Z());
+      }
+      // The measured deviation: the surface at each triangle's parametric centroid
+      // against the triangle's plane (BRepMesh's own figure covers its control points).
+      TopLoc_Location sloc;
+      Handle(Geom_Surface) surf = BRep_Tool::Surface(face, sloc);
+      const bool check = tri->HasUVNodes() && !surf.IsNull();
+      if (!check) {
+        deviation = std::max(deviation, tri->Deflection());
+      }
+      const gp_Trsf& strsf = sloc.Transformation();
+      const int nb_tris = tri->NbTriangles();
+      double face_measured = 0.0;
+      for (int i = 1; i <= nb_tris; ++i) {
+        int n1 = 0, n2 = 0, n3 = 0;
+        tri->Triangle(i).Get(n1, n2, n3);
+        if (check) {
+          const gp_Pnt2d u1 = tri->UVNode(n1), u2 = tri->UVNode(n2), u3 = tri->UVNode(n3);
+          const gp_Pnt& a = nodes[static_cast<std::size_t>(n1)];
+          const gp_Pnt& b = nodes[static_cast<std::size_t>(n2)];
+          const gp_Pnt& c = nodes[static_cast<std::size_t>(n3)];
+          const gp_Vec nrm = gp_Vec(a, b).Crossed(gp_Vec(a, c));
+          const double len = nrm.Magnitude();
+          if (len > 1e-300) {
+            // The surface at the triangle's parametric centroid and edge midpoints, against
+            // the triangle's plane.
+            const double uv[4][2] = {
+                {(u1.X() + u2.X() + u3.X()) / 3.0, (u1.Y() + u2.Y() + u3.Y()) / 3.0},
+                {0.5 * (u1.X() + u2.X()), 0.5 * (u1.Y() + u2.Y())},
+                {0.5 * (u2.X() + u3.X()), 0.5 * (u2.Y() + u3.Y())},
+                {0.5 * (u3.X() + u1.X()), 0.5 * (u3.Y() + u1.Y())},
+            };
+            for (const auto& q : uv) {
+              gp_Pnt sp = surf->Value(q[0], q[1]);
+              sp.Transform(strsf);
+              const double d = std::fabs(gp_Vec(a, sp).Dot(nrm) / len);
+              if (!std::isfinite(d)) {
+                throw std::runtime_error("collision_mesh: non-finite surface sample");
+              }
+              deviation = std::max(deviation, d);
+              face_measured = std::max(face_measured, d);
+            }
+          }
+        }
+        if (reversed) {
+          std::swap(n2, n3);
+        }
+        out_indices.push_back(base + static_cast<std::uint32_t>(n1 - 1));
+        out_indices.push_back(base + static_cast<std::uint32_t>(n2 - 1));
+        out_indices.push_back(base + static_cast<std::uint32_t>(n3 - 1));
+      }
+      total += static_cast<std::size_t>(nb_tris);
+      if (std::getenv("DATUM_MESH_DEBUG") != nullptr && deviation > 0.0125 && !face_reported) {
+        face_reported = true;
+        BRepAdaptor_Surface ad(face);
+        Bnd_Box fb;
+        BRepBndLib::Add(face, fb);
+        double x0, y0, z0, x1, y1, z1;
+        fb.Get(x0, y0, z0, x1, y1, z1);
+        int ud = -1, vd = -1, nu = -1, nv = -1;
+        if (ad.GetType() == GeomAbs_BSplineSurface) {
+          Handle(Geom_BSplineSurface) bs = ad.BSpline();
+          ud = bs->UDegree();
+          vd = bs->VDegree();
+          nu = bs->NbUPoles();
+          nv = bs->NbVPoles();
+        }
+        std::fprintf(stderr,
+                     "[mesh-debug]   face over the limit: surface type %d (degree %d x %d, "
+                     "poles %d x %d), BRepMesh deflection %.5f, own interior measure %.5f, face "
+                     "tolerance %.5f, max edge tolerance %.5f, %d triangles, box "
+                     "[%.2f %.2f %.2f]..[%.2f %.2f %.2f]\n",
+                     static_cast<int>(ad.GetType()), ud, vd, nu, nv, tri->Deflection(),
+                     face_measured, BRep_Tool::Tolerance(face),
+                     BRep_Tool::MaxTolerance(face, TopAbs_EDGE), nb_tris, x0, y0, z0, x1, y1, z1);
+      }
+    }
+    if (total == 0 || out_positions.empty()) {
+      throw std::runtime_error("collision_mesh: the shape produced no triangles");
+    }
+    for (int r = 1; r <= 3; ++r) {
+      for (int k = 1; k <= 4; ++k) {
+        out_pose.push_back(root.Value(r, k));
+      }
+    }
+    return deviation;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT collision_mesh: ") + e.GetMessageString());
+  } catch (const std::exception&) {
+    throw;
+  } catch (...) {
+    throw std::runtime_error("OCCT collision_mesh: unknown C++ exception");
   }
 }
 

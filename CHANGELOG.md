@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **`datum assembly` is about 17× faster on a machine** (the formwork with its assembled STEP:
+  43 min → 2.5 min; without `-o` 1.1 min; the same report line for line and a byte-identical
+  STEP). The sweeps — insertion order, maneuvers, keyed turns, retention
+  lifts, the motion check — are judged on triangle meshes (`collide.rs`) with a measured
+  deviation from the real surface (≤ 0.0125 mm): apart, a contact within 0.025 mm, a proven
+  overlap, or an estimated overlap volume clearly above or below the allowance; only what that
+  leaves open goes to the kernel boolean, now on bodies clipped to where they can meet. A
+  member's pairs are judged in parallel; the checks share one backend and one lowering of
+  their view. `DATUM_MESH_COLLISION=off` restores the kernel per sample.
+
 ### Added
 
 - **Mechanism assemblies: a machine is parts + connectors + `assembly`, and datum proves it

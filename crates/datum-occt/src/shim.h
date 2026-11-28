@@ -51,6 +51,10 @@ struct OcctCtx {
   // (an earlier truncate already released part of the prefix it names) throws.
   std::size_t arena_len() const;
   std::uint64_t arena_epoch() const;
+  // Whether a mark (len, epoch) taken earlier still names live shapes: no truncate has
+  // released part of the arena below it since (the same rule `arena_truncate` refuses a
+  // stale mark by).
+  bool arena_mark_live(std::size_t len, std::uint64_t mark_epoch) const;
   void arena_truncate(std::size_t len, std::uint64_t epoch);
 
   // Geometry memo (P2 — reuse structurally identical unplaced geometry). Kept shapes live
@@ -536,6 +540,16 @@ struct OcctCtx {
   void triangulate(std::size_t h, double deflection,
                    rust::Vec<double>& out_positions,
                    rust::Vec<std::uint32_t>& out_indices);
+
+  // The COLLISION MESH of shape `h` (datum_core::collide): a COPY of the shape at the
+  // identity location is meshed (the arena shape gets no triangulation, so a later STL
+  // export meshes exactly as before), its triangles come back in the shape's OWN frame
+  // (outward winding), `out_pose` receives the shape's location as a row-major 3x4
+  // matrix, and the result is the MEASURED deviation (mm) of the mesh from the surface.
+  double collision_mesh(std::size_t h, double deflection,
+                        rust::Vec<double>& out_positions,
+                        rust::Vec<std::uint32_t>& out_indices,
+                        rust::Vec<double>& out_pose);
 
   // Bounds- and generation-checked arena access (throws std::runtime_error if the
   // handle is out of range or stale).

@@ -23,7 +23,7 @@
 //! - the CONTENT (SHA-256) of every imported asset file the IR references;
 //! - the deliverable roots (the `emit`s' shapes, in order);
 //! - every switch the proofs read: `DATUM_JOINT_KERNEL`, `DATUM_JOINT_MEMO`,
-//!   `DATUM_INSERTION_EXHAUSTIVE`, `DATUM_GEOM_MEMO`. (`--allow-indeterminate` does not
+//!   `DATUM_INSERTION_EXHAUSTIVE`, `DATUM_GEOM_MEMO`, `DATUM_MESH_COLLISION`. (`--allow-indeterminate` does not
 //!   change a verdict — only whether an INDETERMINATE one may be written — so it is not
 //!   part of the key.)
 //!
@@ -66,11 +66,12 @@ pub const SOURCE_HASH: &str = env!("DATUM_GATE_SOURCE_HASH");
 const DATUM_VERSION: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../VERSION"));
 
 /// The proof switches read from the environment (part of the key).
-const SWITCHES: [&str; 4] = [
+const SWITCHES: [&str; 5] = [
     "DATUM_JOINT_KERNEL",
     "DATUM_JOINT_MEMO",
     "DATUM_INSERTION_EXHAUSTIVE",
     "DATUM_GEOM_MEMO",
+    "DATUM_MESH_COLLISION",
 ];
 
 /// A gate verdict: what the gate cannot recompute cheaply.

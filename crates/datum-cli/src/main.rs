@@ -4060,9 +4060,25 @@ fn collision_report(
     design: &datum_core::ir::Design,
     graph: &datum_core::assembly::AssemblyGraph,
 ) -> datum_core::assembly_collision::CollisionReport {
-    use datum_occt::OcctBackend;
-    let mut backend = OcctBackend::new();
-    datum_core::assembly_collision::check_collisions(design, graph, &mut backend)
+    with_check_backend(|backend| datum_core::assembly_collision::check_collisions(design, graph, backend))
+}
+
+#[cfg(feature = "occt")]
+thread_local! {
+    /// The ONE kernel backend the checks of `datum assembly` share: each lowers its view
+    /// through it, so a view lowered once is reused (`datum_core::geom::LoweringMemo`) and
+    /// so are its collision meshes — the results are those of a fresh backend per check.
+    static CHECK_BACKEND: std::cell::RefCell<Option<datum_occt::OcctBackend>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run `f` on the shared check backend ([`CHECK_BACKEND`]).
+#[cfg(feature = "occt")]
+fn with_check_backend<R>(f: impl FnOnce(&mut datum_occt::OcctBackend) -> R) -> R {
+    CHECK_BACKEND.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        f(slot.get_or_insert_with(datum_occt::OcctBackend::new))
+    })
 }
 
 /// Write a mechanism assembly's global named STEP with the real kernel.
@@ -4097,8 +4113,7 @@ fn motion_report(
     design: &datum_core::ir::Design,
     graph: &datum_core::assembly::AssemblyGraph,
 ) -> datum_core::motion_check::MotionReport {
-    let mut backend = datum_occt::OcctBackend::new();
-    datum_core::motion_check::check_motion(design, graph, &mut backend)
+    with_check_backend(|backend| datum_core::motion_check::check_motion(design, graph, backend))
 }
 
 /// Without OCCT the motion cannot be measured: indeterminate, never a silent pass.
@@ -4254,9 +4269,7 @@ fn retention_report(
     solved: &datum_core::assembly::SolveResult,
     loose: &datum_core::assembly::LooseReport,
 ) -> datum_core::retention::RetentionReport {
-    use datum_occt::OcctBackend;
-    let mut backend = OcctBackend::new();
-    datum_core::retention::prove_retention(design, graph, solved, loose, &mut backend)
+    with_check_backend(|backend| datum_core::retention::prove_retention(design, graph, solved, loose, backend))
 }
 
 /// Without OCCT a nest retention claim cannot be measured: indeterminate, never a pass.
@@ -4281,9 +4294,7 @@ fn accessibility_report(
     graph: &datum_core::assembly::AssemblyGraph,
     solved: &datum_core::assembly::SolveResult,
 ) -> datum_core::accessibility::AccessibilityReport {
-    use datum_occt::OcctBackend;
-    let mut backend = OcctBackend::new();
-    datum_core::accessibility::check_accessibility(design, graph, solved, &mut backend)
+    with_check_backend(|backend| datum_core::accessibility::check_accessibility(design, graph, solved, backend))
 }
 
 /// Without OCCT there is no kernel to measure the tool-clearance overlap, so a
@@ -4312,9 +4323,7 @@ fn insertion_order_with(
     solved: &datum_core::assembly::SolveResult,
     uncertified: &[usize],
 ) -> datum_core::insertion::InsertionOrder {
-    use datum_occt::OcctBackend;
-    let mut backend = OcctBackend::new();
-    datum_core::insertion::solve_order_with(design, graph, solved, &mut backend, uncertified)
+    with_check_backend(|backend| datum_core::insertion::solve_order_with(design, graph, solved, backend, uncertified))
 }
 
 /// Without OCCT there is no kernel to clear the insertion samples, so an order

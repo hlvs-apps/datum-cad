@@ -180,7 +180,8 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     geom/memo.rs             backend geometry memo (P2): structural key → one kernel build, private copies
     assembly.rs              connector-pair graph solver
     assembly_collision.rs    collision detection
-    insertion.rs             insertion-order solver (keyed-joint turn + snap certified interference)
+    insertion.rs             insertion-order solver (keyed-joint turn + snap certified interference); its pairs judged on meshes in parallel
+    collide.rs               mesh collision for the sweeps: per-part meshes with a measured deviation, BVH distance / crossing / penetration queries, overlap proofs and volume estimates
     joint.rs                 retained joints: ball_joint/hinge_joint sizing, proofs, kernel cross-check, attachment
     joint_lock.rs            W5c locked snaps (snap_locked) + rigid snap pegs (peg_joint): collar/pawl sizing, strength + lock proofs
     joint_tongue.rs          W5d tongue snaps (tongue_joint): a rigid attachment locked by its own geometry — sizing, seat/tongue geometry, strength + play proofs, kernel keep-out
@@ -262,7 +263,7 @@ used evicted), so a command on an UNCHANGED design (an export after an assembly,
 reuses it and says so on stderr: `note: gate verdict reused from cache (key …)`. The trust
 model is the FEM cache's — the key is the exact IR (+ its manufacturing record), the
 deliverable roots, the imported assets' contents, every proof switch (`DATUM_JOINT_KERNEL`,
-`DATUM_JOINT_MEMO`, `DATUM_INSERTION_EXHAUSTIVE`, `DATUM_GEOM_MEMO`), a build-time SHA-256
+`DATUM_JOINT_MEMO`, `DATUM_INSERTION_EXHAUSTIVE`, `DATUM_GEOM_MEMO`, `DATUM_MESH_COLLISION`), a build-time SHA-256
 of the compiler sources (`datum-core/src`, the `datum-occt` shim, `datum-cli/src` —
 `crates/datum-cli/build.rs`), the OpenCascade version and the datum version; anything else
 is a miss. FAIL and INDETERMINATE verdicts are cached too (`--allow-indeterminate` only
@@ -280,6 +281,22 @@ separate builds. (`DATUM_JOINT_PROFILE=1` times the joint proofs' phases.)
 Retained-joint knob (read by the CLI only): `DATUM_JOINT_KERNEL=off` runs the joint proofs'
 kernel half on the stub backend — those proofs read INDETERMINATE (exit 3 before any write,
 unless `--allow-indeterminate`), never a pass. Used by the D13 enforcement tests.
+
+Mesh collision (`crates/datum-core/src/collide.rs`): the SWEEPS of `datum assembly` — the
+insertion-order search and its maneuvers, a keyed joint's turn, the retention lift probes, the
+motion check — and the collision check's apart pairs are judged on triangle meshes instead of a
+kernel boolean per sample. Each part is meshed once (a private copy at 0.005 mm, its deviation
+MEASURED against the surface; over 0.0125 mm the part keeps the kernel); a pose is apart (with
+a certified gap), a contact within 0.025 mm, a PROVEN overlap above the allowance (disjoint balls
+inside both meshes), decided by an ESTIMATED overlap volume that clears the allowance twice over,
+or left to the kernel boolean exactly as before. Disagreement with the boolean is only possible
+within the deviation band — below any printable clearance. The insertion search judges a
+member's pairs in parallel (rayon) and replays the reference search's decisions in its order;
+an undecided sample is measured by the kernel only when no proven collision decides its sweep.
+`DATUM_MESH_COLLISION=off` (or `0` / `false` / `no`) measures every sample with the kernel as
+before; `DATUM_MESH_DEBUG=1` prints rejected meshes and every sample left to the kernel;
+`DATUM_ASSEMBLY_PROFILE=1` adds the judge counts. `datum assembly`'s checks share one backend,
+so a view lowered once (the lowering memo, `geom::LoweringMemo`) and its meshes are reused.
 
 Geometry memo (P2, `crates/datum-core/src/geom/memo.rs`): the lowering builds each
 STRUCTURALLY identical unplaced subtree (same builder kind, bit-identical parameters,

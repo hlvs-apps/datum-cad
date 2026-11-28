@@ -619,6 +619,26 @@ fn measure_pair(
     // as the boolean's `0`. A seated pair always takes the boolean (its verdict is the
     // seat's); an unmeasurable separation falls back to it.
     if prove_apart && !seated {
+        // The collision MESHES first ([`crate::collide`]): a gap wider than both meshes'
+        // deviations proves the real solids apart too — the same row, without the kernel.
+        if crate::collide::enabled() {
+            if let (Some(mi), Some(mj)) = (backend.collision_mesh(hi), backend.collision_mesh(hj)) {
+                let margin = mi.mesh.deviation + mj.mesh.deviation + APART_EPS;
+                if let crate::collide::Quick::Done(crate::collide::Verdict::Apart(d)) =
+                    crate::collide::judge_quick(&mi, &mj, PRESS_FIT_ALLOWANCE, 1.0)
+                {
+                    if d > margin {
+                        return PairCollision {
+                            a: i,
+                            b: j,
+                            measured: Some(0.0),
+                            status: Status::Pass,
+                            detail: detail_line(Status::Pass, 0.0),
+                        };
+                    }
+                }
+            }
+        }
         if let Ok(d) = backend.separation(hi, hj) {
             if d.is_finite() && d > APART_EPS {
                 return PairCollision {

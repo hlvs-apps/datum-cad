@@ -345,6 +345,8 @@ mod ffi {
         fn arena_len(self: &OcctCtx) -> usize;
         fn arena_epoch(self: &OcctCtx) -> u64;
         fn arena_truncate(self: Pin<&mut OcctCtx>, len: usize, epoch: u64) -> Result<()>;
+        // Whether a mark (len, epoch) still names live shapes (no truncate released any).
+        fn arena_mark_live(self: &OcctCtx, len: usize, epoch: u64) -> bool;
         // Geometry memo (P2): kept shapes live OUTSIDE the truncatable arena.
         fn memo_keep(self: Pin<&mut OcctCtx>, h: usize) -> Result<usize>;
         fn memo_instance(self: Pin<&mut OcctCtx>, slot: usize) -> Result<usize>;
@@ -455,6 +457,17 @@ mod ffi {
             out_positions: &mut Vec<f64>,
             out_indices: &mut Vec<u32>,
         ) -> Result<()>;
+        // The COLLISION MESH of shape `h` (datum_core::collide): a copy meshed at
+        // `deflection`, the triangles in the shape's own frame, `out_pose` its location
+        // (row-major 3x4); returns the measured deviation (mm).
+        fn collision_mesh(
+            self: Pin<&mut OcctCtx>,
+            h: usize,
+            deflection: f64,
+            out_positions: &mut Vec<f64>,
+            out_indices: &mut Vec<u32>,
+            out_pose: &mut Vec<f64>,
+        ) -> Result<f64>;
     }
 }
 
@@ -473,6 +486,11 @@ pub struct OcctBackend {
     /// The shortest build the geometry cache stores (`GEOM_CACHE_MIN_BUILD` unless a test
     /// lowers it).
     geom_cache_min_build: std::time::Duration,
+    /// The collision meshes (`datum_core::collide`) by handle: `None` for a handle that
+    /// could not be meshed (not retried). A handle moved from a meshed one shares its mesh.
+    meshes: std::collections::BTreeMap<usize, Option<datum_core::collide::MeshInstance>>,
+    /// The designs lowered on this backend (`datum_core::geom::LoweringMemo`).
+    lowering: datum_core::geom::LoweringMemo,
 }
 
 impl OcctBackend {
@@ -485,7 +503,74 @@ impl OcctBackend {
             memo: GeomMemo::from_env(),
             geom_cache: geom_cache::GeomCache::from_env(&ffi::occt_version()),
             geom_cache_min_build: datum_core::geom::GEOM_CACHE_MIN_BUILD,
+            meshes: std::collections::BTreeMap::new(),
+            lowering: datum_core::geom::LoweringMemo::default(),
         }
+    }
+
+    /// Record that handle `to` is handle `from` moved by `t`: a meshed `from` lends `to`
+    /// its mesh at the moved pose (no new meshing).
+    fn alias_mesh(&mut self, from: Handle, to: Handle, t: Option<datum_core::assembly::Transform>) {
+        let Some(t) = t else { return };
+        if let Some(Some(inst)) = self.meshes.get(&from.0) {
+            let moved = inst.moved(&t);
+            self.meshes.insert(to.0, Some(moved));
+        }
+    }
+
+    /// Mesh handle `h` for collision queries (see `GeometryBackend::collision_mesh`).
+    fn build_collision_mesh(&mut self, h: Handle) -> Option<datum_core::collide::MeshInstance> {
+        let mut positions: Vec<f64> = Vec::new();
+        let mut indices: Vec<u32> = Vec::new();
+        let mut pose: Vec<f64> = Vec::new();
+        let debug = std::env::var("DATUM_MESH_DEBUG").is_ok_and(|v| v == "1");
+        let t0 = std::time::Instant::now();
+        let deviation = match self.ctx.pin_mut().collision_mesh(
+            h.0,
+            datum_core::collide::MESH_DEFLECTION_MM,
+            &mut positions,
+            &mut indices,
+            &mut pose,
+        ) {
+            Ok(d) => d,
+            Err(e) => {
+                if debug {
+                    eprintln!("[mesh-debug] handle {}: not meshed: {e}", h.0);
+                }
+                return None;
+            }
+        };
+        if debug {
+            eprintln!(
+                "[mesh-debug] handle {}: {} triangles, deviation {:.5} mm, {:.3} s",
+                h.0,
+                indices.len() / 3,
+                deviation,
+                t0.elapsed().as_secs_f64()
+            );
+        }
+        if !(deviation.is_finite() && deviation <= datum_core::collide::MAX_MESH_DEVIATION_MM)
+            || !positions.len().is_multiple_of(3)
+            || !indices.len().is_multiple_of(3)
+            || pose.len() != 12
+        {
+            return None;
+        }
+        let pts: Vec<[f64; 3]> = positions.as_chunks::<3>().0.to_vec();
+        let tris: Vec<[u32; 3]> = indices.as_chunks::<3>().0.to_vec();
+        let mesh = datum_core::collide::CollisionMesh::new(&pts, &tris, deviation)?;
+        let pose = datum_core::assembly::Transform {
+            rot: [
+                [pose[0], pose[1], pose[2]],
+                [pose[4], pose[5], pose[6]],
+                [pose[8], pose[9], pose[10]],
+            ],
+            trans: [pose[3], pose[7], pose[11]],
+        };
+        Some(datum_core::collide::MeshInstance {
+            mesh: std::sync::Arc::new(mesh),
+            pose,
+        })
     }
 
     /// Point the persistent geometry cache at `dir` for later lowerings (`None` switches it
@@ -742,15 +827,20 @@ impl GeometryBackend for OcctBackend {
     }
 
     fn translate(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
-        self.ctx
+        let out = self
+            .ctx
             .pin_mut()
             .translate(h.0, dx, dy, dz)
             .map(Handle)
-            .map_err(err)
+            .map_err(err)?;
+        self.alias_mesh(h, out, Some(datum_core::assembly::Transform::translation(dx, dy, dz)));
+        Ok(out)
     }
 
     fn rotate_z(&mut self, h: Handle, angle: f64) -> GeometryResult<Handle> {
-        self.ctx.pin_mut().rotate_z(h.0, angle).map(Handle).map_err(err)
+        let out = self.ctx.pin_mut().rotate_z(h.0, angle).map(Handle).map_err(err)?;
+        self.alias_mesh(h, out, datum_core::assembly::Transform::rotation(0.0, 0.0, 1.0, angle));
+        Ok(out)
     }
 
     fn locate(
@@ -760,13 +850,24 @@ impl GeometryBackend for OcctBackend {
         angle: f64,
         trans: [f64; 3],
     ) -> GeometryResult<Handle> {
-        self.ctx
+        let out = self
+            .ctx
             .pin_mut()
             .locate(
                 h.0, axis[0], axis[1], axis[2], angle, trans[0], trans[1], trans[2],
             )
             .map(Handle)
-            .map_err(err)
+            .map_err(err)?;
+        let rot = if angle != 0.0 {
+            datum_core::assembly::Transform::rotation(axis[0], axis[1], axis[2], angle)
+        } else {
+            Some(datum_core::assembly::Transform::IDENTITY)
+        };
+        let t = rot.map(|r| {
+            datum_core::assembly::Transform::translation(trans[0], trans[1], trans[2]).compose(&r)
+        });
+        self.alias_mesh(h, out, t);
+        Ok(out)
     }
 
     fn rotate(
@@ -777,11 +878,14 @@ impl GeometryBackend for OcctBackend {
         az: f64,
         angle: f64,
     ) -> GeometryResult<Handle> {
-        self.ctx
+        let out = self
+            .ctx
             .pin_mut()
             .rotate(h.0, ax, ay, az, angle)
             .map(Handle)
-            .map_err(err)
+            .map_err(err)?;
+        self.alias_mesh(h, out, datum_core::assembly::Transform::rotation(ax, ay, az, angle));
+        Ok(out)
     }
 
     fn fillet(&mut self, h: Handle, radius: f64) -> GeometryResult<Handle> {
@@ -1242,7 +1346,37 @@ impl GeometryBackend for OcctBackend {
         self.ctx
             .pin_mut()
             .arena_truncate(mark.len, mark.epoch)
-            .map_err(err)
+            .map_err(err)?;
+        // Released slots: their meshes go too (a reused slot has a new generation, so a
+        // stale entry could never be hit — this only frees the memory).
+        self.meshes.retain(|&h, _| (h & 0xFFFF_FFFF) < mark.len);
+        Ok(())
+    }
+
+    fn lowering_memo(&mut self) -> Option<&mut datum_core::geom::LoweringMemo> {
+        Some(&mut self.lowering)
+    }
+
+    fn arena_mark_live(&self, mark: ArenaMark) -> bool {
+        self.ctx.arena_mark_live(mark.len, mark.epoch)
+    }
+
+    fn collision_mesh(&mut self, h: Handle) -> Option<datum_core::collide::MeshInstance> {
+        if let Some(e) = self.meshes.get(&h.0) {
+            return e.clone();
+        }
+        let t0 = std::time::Instant::now();
+        let built = self.build_collision_mesh(h);
+        use std::sync::atomic::Ordering;
+        datum_core::collide::stats::MESH_MICROS
+            .fetch_add(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
+        if let Some(b) = &built {
+            datum_core::collide::stats::MESHED.fetch_add(1, Ordering::Relaxed);
+            datum_core::collide::stats::TRIANGLES
+                .fetch_add(b.mesh.triangle_count() as u64, Ordering::Relaxed);
+        }
+        self.meshes.insert(h.0, built.clone());
+        built
     }
 
     fn arena_len(&self) -> Option<usize> {
