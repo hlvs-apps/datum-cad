@@ -74,6 +74,41 @@ fn a_thread_running_past_its_blind_hole_collides() {
     assert!(out.contains("OUTSIDE the thread zone"), "{out}");
 }
 
+/// A printed bolt screwed sideways into a wall, under a roof and over a floor, with a pillar
+/// beyond each straight way out (−X, +Y, −Y): once out of its thread it only gets clear along
+/// a horizontal diagonal.
+const UNDER_THE_ROOF: &str = r#"
+fn main() {
+    process fdm;
+    let hole = rotate(printed_thread_hole(6mm, 1mm, 8mm), 0, 1, 0, 90deg);
+    let wall = cut(move(box(10mm, 20mm, 24mm), 0mm, -10mm, -12mm), hole);
+    let floor = move(box(90mm, 140mm, 4mm), -70mm, -70mm, -12mm);
+    let roof = move(box(40mm, 60mm, 4mm), -30mm, -30mm, 8mm);
+    let p_x = move(box(5mm, 20mm, 24mm), -55mm, -10mm, -12mm);
+    let p_y = move(box(30mm, 5mm, 24mm), -25mm, 45mm, -12mm);
+    let p_my = move(box(30mm, 5mm, 24mm), -25mm, -50mm, -12mm);
+    let frame = fuse(floor, wall, roof, p_x, p_y, p_my);
+    let thread = printed_thread(6mm, 1mm, 6mm);
+    let bolt = fuse(move(extrude(regular_profile(6, 10mm), 4mm, datum_z()), 0mm, 0mm, -4mm), thread);
+    screw(hole, thread);
+    let demo = assembly(frame, bolt);
+    emit demo;
+}
+"#;
+
+#[test]
+fn a_screw_under_a_roof_leaves_along_a_diagonal() {
+    let dir = scratch("roof");
+    let f = write(&dir, "roof.datum", UNDER_THE_ROOF);
+    let (code, out) = run(&["assembly", &f]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("ORDERED: a collision-free insertion order exists"), "{out}");
+    assert!(
+        out.contains("2. Screw `bolt` into `frame` (M6 x 1, about 6 turns, until it seats), moving diagonally toward +X −Y, then 12 mm toward +X into place."),
+        "{out}"
+    );
+}
+
 const FOURBAR: &str = r#"
 struct Pin { d: Length }
 fn crank() -> (Solid, Solid, Solid) {

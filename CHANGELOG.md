@@ -17,6 +17,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   leaves open goes to the kernel boolean, now on bodies clipped to where they can meet. A
   member's pairs are judged in parallel; the checks share one backend and one lowering of
   their view. `DATUM_MESH_COLLISION=off` restores the kernel per sample.
+- **The mounting search finds a part that only gets clear at 45°.** In a mechanism, an
+  L-shaped withdrawal's second leg may also run along the four horizontal diagonals, tried
+  after every axis-aligned one (a part that already left on one keeps its path). A screw under
+  two overhanging funnel walls, with a flange tower beyond each straight way out, was reported
+  trapped; the formwork's 5 such hanging screws (and so their boards and the yoke) now mount in
+  a verified order. The mounting instructions name the move (`moving diagonally toward +X −Y`).
+  After a maneuver the search keeps every pair verdict the move did not touch (it used to
+  recompute them all); `DATUM_INSERTION_DEBUG=1` also lists the maneuvers tried and applied,
+  with every blocker of a moved part.
 
 ### Added
 

@@ -295,7 +295,9 @@ member's pairs in parallel (rayon) and replays the reference search's decisions 
 an undecided sample is measured by the kernel only when no proven collision decides its sweep.
 `DATUM_MESH_COLLISION=off` (or `0` / `false` / `no`) measures every sample with the kernel as
 before; `DATUM_MESH_DEBUG=1` prints rejected meshes and every sample left to the kernel;
-`DATUM_ASSEMBLY_PROFILE=1` adds the judge counts. `datum assembly`'s checks share one backend,
+`DATUM_ASSEMBLY_PROFILE=1` adds the judge counts; `DATUM_INSERTION_DEBUG=1` prints, per stalled
+pass, every candidate withdrawal of each stuck part with all its blockers, and the maneuvers
+tried and applied. `datum assembly`'s checks share one backend,
 so a view lowered once (the lowering memo, `geom::LoweringMemo`) and its meshes are reused.
 
 Geometry memo (P2, `crates/datum-core/src/geom/memo.rs`): the lowering builds each

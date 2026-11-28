@@ -991,8 +991,10 @@ fn solve_order_located(
     }
     // Mechanism designs: every both-ways member may also leave on an L-shaped path — first
     // along one of its mate axes by its own extent + 2 mm (out of what it sits in), then
-    // along any world axis across it. Existing designs keep their straight candidates only.
+    // along any world axis across it, or along a horizontal diagonal. Existing designs keep
+    // their straight candidates only.
     let mut cands = cands;
+    let mut diag_from: Vec<usize> = cands.iter().map(Vec::len).collect();
     if crate::mounting::applies(design) {
         const WORLD: [[f64; 3]; 6] = [
             [0.0, 0.0, 1.0],
@@ -1002,6 +1004,10 @@ fn solve_order_located(
             [0.0, 1.0, 0.0],
             [0.0, -1.0, 0.0],
         ];
+        // The horizontal diagonals (+Z is up, as for the maneuvers: straight ±Z legs already
+        // lift and lower).
+        const H: f64 = std::f64::consts::FRAC_1_SQRT_2;
+        const DIAGONALS: [[f64; 3]; 4] = [[H, H, 0.0], [H, -H, 0.0], [-H, H, 0.0], [-H, -H, 0.0]];
         let retraction_from = |b: &BBox, w: [f64; 3]| {
             let (lo, _) = project(b, w);
             let far = boxes.iter().map(|b| project(b, w).1).fold(f64::NEG_INFINITY, f64::max);
@@ -1026,22 +1032,31 @@ fn solve_order_located(
                 }
             }
             // First legs: along every straight axis (mate axes and world axes) by the part's
-            // own extent + 2 mm; second legs: the world axes across it.
+            // own extent + 2 mm; second legs: the world axes across it — then the four
+            // horizontal diagonals. A part out of its seat may be carried off sideways at 45°
+            // past what both axis-aligned legs run into (a screw under two overhanging funnel
+            // walls, with a flange tower beyond either straight way out). The diagonal legs
+            // come after every axis-aligned candidate, so a part that leaves on one keeps it.
             let straight: Vec<Candidate> = cands[m].clone();
-            for c in straight {
-                let (lo0, hi0) = project(&boxes[m], c.axis);
-                let l = (hi0 - lo0).max(0.0) + 2.0;
-                let corner = shifted_box(&boxes[m], c.axis, l);
-                for w in WORLD {
-                    let dot = w[0] * c.axis[0] + w[1] * c.axis[1] + w[2] * c.axis[2];
-                    if dot.abs() > 0.99 {
-                        continue;
+            for (tier, second) in [&WORLD[..], &DIAGONALS[..]].into_iter().enumerate() {
+                if tier == 1 {
+                    diag_from[m] = cands[m].len();
+                }
+                for c in &straight {
+                    let (lo0, hi0) = project(&boxes[m], c.axis);
+                    let l = (hi0 - lo0).max(0.0) + 2.0;
+                    let corner = shifted_box(&boxes[m], c.axis, l);
+                    for &w in second {
+                        let dot = w[0] * c.axis[0] + w[1] * c.axis[1] + w[2] * c.axis[2];
+                        if dot.abs() > 0.99 {
+                            continue;
+                        }
+                        cands[m].push(Candidate {
+                            axis: w,
+                            retraction: retraction_from(&corner, w),
+                            pre: Some((c.axis, l)),
+                        });
                     }
-                    cands[m].push(Candidate {
-                        axis: w,
-                        retraction: retraction_from(&corner, w),
-                        pre: Some((c.axis, l)),
-                    });
                 }
             }
         }
@@ -1053,6 +1068,7 @@ fn solve_order_located(
         handles,
         boxes,
         cands,
+        diag_from,
         both_ways,
         motions,
         extra,
@@ -1227,24 +1243,10 @@ fn solve_order_located(
             }
             continue;
         }
-        // (Debug) why is each remaining member stuck: its first blocking part per candidate.
-        if std::env::var("DATUM_INSERTION_DEBUG").is_ok_and(|v| v == "1") {
+        // (Debug) why is each remaining member stuck: its blocking parts per candidate.
+        if insertion_debug() {
             for &m in &remaining {
-                let mut why = Vec::new();
-                for k in 0..geom.cands[m].len() {
-                    let mv = geom.mover(backend, m);
-                    let c = geom.cands[m][k];
-                    let blocker = (0..n)
-                        .filter(|&o| o != m && present[o])
-                        .find(|&o| geom.pair_pruned(backend, &mv, m, k, o) != Status::Pass);
-                    why.push(format!(
-                        "{:?}{} → {}",
-                        c.axis.map(|x| (x * 100.0).round() / 100.0),
-                        c.pre.map(|(a, l)| format!(" after {:.1}mm along {:?}", l, a.map(|x| (x * 100.0).round() / 100.0))).unwrap_or_default(),
-                        blocker.map(|o| format!("#{o}")).unwrap_or_else(|| "clear".into())
-                    ));
-                }
-                eprintln!("[insertion-debug] #{m}: {}", why.join("; "));
+                eprintln!("[insertion-debug] #{m}: {}", debug_blockers(backend, &geom, &present, m));
             }
         }
         // Stuck: try a MANEUVER — move a free rigid cluster along its free joint direction
@@ -1256,22 +1258,47 @@ fn solve_order_located(
             let found = find_maneuver(design, graph, solved, backend, &geom, &present, &clusters, hint);
             crate::ride_assembly::note("  structure: maneuver search", t_mv);
             if let Some(moves) = found {
+                let before = geom.cands.clone();
+                let mut moved = vec![false; n];
                 for mv in moves {
+                    if insertion_debug() {
+                        eprintln!(
+                            "[insertion-debug] maneuver: {} by {:.1}mm along {:?}",
+                            member_list(&mv.members),
+                            mv.distance,
+                            mv.axis.map(|x| (x * 100.0).round() / 100.0)
+                        );
+                    }
                     apply_move(backend, &mut geom, &mv);
+                    for &m in &mv.members {
+                        moved[m] = true;
+                    }
                     maneuvers.push(Maneuver {
                         after_removed: removed_order.len(),
                         ..mv
                     });
                 }
-                // The geometry moved: every memoized pair verdict is stale.
+                // Only what the move touched is stale: a pair's verdict depends on its two
+                // members and the candidate alone (rule 1 of the pruned search), so a pair of
+                // two unmoved members along an unchanged candidate keeps its verdict. A
+                // candidate changes when the move changed the assembly's extent (its
+                // retraction).
                 if let Some((memos, movers, pending)) = pruned.as_mut() {
-                    for memo in memos.iter_mut() {
-                        *memo = PairMemo::new(n);
+                    let row_stale =
+                        |k: usize, m: usize| moved[m] || before[m].get(k) != geom.cands[m].get(k);
+                    let stale = |k: usize, m: usize, o: usize| row_stale(k, m) || moved[o];
+                    for (k, memo) in memos.iter_mut().enumerate() {
+                        for m in 0..n {
+                            let row = row_stale(k, m);
+                            for o in (0..n).filter(|&o| row || moved[o]) {
+                                memo.clear(m, o);
+                            }
+                        }
                     }
                     for mv in movers.iter_mut() {
                         *mv = None;
                     }
-                    *pending = PendingPairs::new(n);
+                    pending.map.retain(|&(k, m, o), _| !stale(k, m, o));
                 }
                 continue;
             }
@@ -2494,6 +2521,12 @@ impl PairMemo {
             *c = Some(s);
         }
     }
+
+    fn clear(&mut self, m: usize, o: usize) {
+        if let Some(c) = self.cells.get_mut(m * self.n + o) {
+            *c = None;
+        }
+    }
 }
 
 /// Member `m`'s verdict as the WORST of `seed` (a member-level taint) and its per-pair
@@ -2647,6 +2680,10 @@ struct LocatedGeom<'a> {
     /// search), in their canonical order: one for a member with a single parent axis,
     /// every direction of [`both_ways_axes`] otherwise.
     cands: Vec<Vec<Candidate>>,
+    /// Where each member's DIAGONAL second legs start in `cands` (its length when it has
+    /// none): the prefill batches never cross into them, so a part that leaves on an
+    /// axis-aligned candidate never has its diagonal ones judged.
+    diag_from: Vec<usize>,
     /// Whether the member's candidates are [`both_ways_axes`] (each candidate's sweep then
     /// adds the [`near_seat`] sweep: a direction may point INTO a body it touches).
     both_ways: Vec<bool>,
@@ -2675,7 +2712,7 @@ impl LocatedGeom<'_> {
 /// One straight withdrawal a member may take: the unit `axis` it leaves along and how far
 /// (`retraction`, mm — the whole assembly's extent along the axis + the margin, or a lock
 /// collar's slide travel).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Candidate {
     axis: [f64; 3],
     retraction: f64,
@@ -2833,6 +2870,40 @@ fn clear_travel(
     } else {
         rungs[lo - 1]
     }
+}
+
+/// `DATUM_INSERTION_DEBUG=1`: why each part of a stalled pass is stuck, and the maneuvers
+/// tried and applied, on stderr (never the report).
+fn insertion_debug() -> bool {
+    std::env::var("DATUM_INSERTION_DEBUG").is_ok_and(|v| v == "1")
+}
+
+/// (Debug) every candidate withdrawal of `m` with ALL the present parts that block it.
+fn debug_blockers(
+    backend: &mut impl GeometryBackend,
+    geom: &LocatedGeom<'_>,
+    present: &[bool],
+    m: usize,
+) -> String {
+    let r = |a: [f64; 3]| a.map(|x| (x * 100.0).round() / 100.0);
+    let mv = geom.mover(backend, m);
+    let mut why = Vec::new();
+    for k in 0..geom.cands[m].len() {
+        let c = geom.cands[m][k];
+        let blockers: Vec<usize> = (0..present.len())
+            .filter(|&o| o != m && present[o])
+            .filter(|&o| geom.pair_pruned(backend, &mv, m, k, o) != Status::Pass)
+            .collect();
+        why.push(format!(
+            "{:?}{} → {}",
+            r(c.axis),
+            c.pre
+                .map(|(a, l)| format!(" after {l:.1}mm along {:?}", r(a)))
+                .unwrap_or_default(),
+            if blockers.is_empty() { "clear".into() } else { member_list(&blockers) }
+        ));
+    }
+    why.join("; ")
 }
 
 /// The rungs a maneuver tries (mm).
@@ -3019,7 +3090,28 @@ fn find_maneuver(
                 apply_move(backend, &mut trial, &mv);
                 some_withdrawable(backend, &trial, present, members)
             };
-            if !unlocks(backend, reach) {
+            let frees = unlocks(backend, reach);
+            if insertion_debug() {
+                eprintln!(
+                    "[insertion-debug]   try {} along {:?}: clear {:.1} of {:.1}mm, {}",
+                    member_list(members),
+                    axis.map(|x| (x * 100.0).round() / 100.0),
+                    reach,
+                    cap,
+                    if frees { "frees a part" } else { "frees nothing" }
+                );
+                if !frees {
+                    let mut trial = g.clone();
+                    apply_move(backend, &mut trial, &mk(members, *c, *axis, reach));
+                    for &m in members {
+                        eprintln!(
+                            "[insertion-debug]     moved #{m}: {}",
+                            debug_blockers(backend, &trial, present, m)
+                        );
+                    }
+                }
+            }
+            if !frees {
                 continue;
             }
             for &d in MOVE_LADDER.iter() {
@@ -3366,8 +3458,9 @@ impl LocatedGeom<'_> {
         // reference's decisions in the reference's order.
         let mut best = Status::Fail;
         let kmax = self.cands[m].len().min(memos.len());
+        let tier = self.diag_from.get(m).copied().unwrap_or(kmax).min(kmax);
         for k in 0..kmax {
-            if let Some(batch) = prefill_batch(k) {
+            if let Some(batch) = tier_batch(k, tier) {
                 self.prefill(backend, memos, pending, &mv, m, k..batch.end.min(kmax), present);
             }
             best = better(
@@ -3920,6 +4013,17 @@ fn prefill_batch(k: usize) -> Option<std::ops::Range<usize>> {
     let i = STARTS.iter().position(|&s| s == k)?;
     let end = STARTS.get(i + 1).copied().unwrap_or(usize::MAX);
     Some(k..end)
+}
+
+/// [`prefill_batch`] restarted at the diagonal tier (`tier`, the first diagonal slot): the
+/// axis-aligned slots' batches stop at it, the diagonal slots grow their own batches from
+/// it. Work order only — the replay decides in slot order either way.
+fn tier_batch(k: usize, tier: usize) -> Option<std::ops::Range<usize>> {
+    if k < tier {
+        prefill_batch(k).map(|b| b.start..b.end.min(tier))
+    } else {
+        prefill_batch(k - tier).map(|b| b.start + tier..b.end.saturating_add(tier))
+    }
 }
 
 /// A measured sweep distance above this (mm) certifies the samples within it clear
@@ -4777,6 +4881,27 @@ mod tests {
     use crate::assembly::{build_graph, solve};
     use crate::geom::{GeometryBackend, GeometryResult, StubBackend};
     use crate::pipeline::compile;
+
+    /// The prefill batches stop at the diagonal tier and grow again from it, covering every
+    /// slot exactly once (work order only: the replay decides in slot order).
+    #[test]
+    fn prefill_batches_never_cross_into_the_diagonal_tier() {
+        for tier in [0usize, 1, 5, 24, 30, 31, 62, 70] {
+            let kmax = tier + 40;
+            let mut covered = vec![0u32; kmax];
+            for k in 0..kmax {
+                if let Some(b) = tier_batch(k, tier) {
+                    assert_eq!(b.start, k);
+                    let end = b.end.min(kmax);
+                    assert!(k >= tier || end <= tier, "tier {tier}: batch {k}..{end} crosses it");
+                    for c in &mut covered[k..end] {
+                        *c += 1;
+                    }
+                }
+            }
+            assert!(covered.iter().all(|&c| c == 1), "tier {tier}: {covered:?}");
+        }
+    }
 
     fn design_of(src: &str) -> Design {
         let result = compile(src);

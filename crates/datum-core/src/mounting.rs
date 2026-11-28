@@ -59,6 +59,15 @@ pub fn direction_words(d: [f64; 3]) -> String {
             return w.to_string();
         }
     }
+    // A face diagonal (two components ±1/√2, one zero): named by its two axes.
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let comps: Vec<String> = (0..3)
+        .filter(|&k| (d[k].abs() - h).abs() < 1e-6)
+        .map(|k| format!("{}{}", if d[k] > 0.0 { "+" } else { "−" }, ["X", "Y", "Z"][k]))
+        .collect();
+    if comps.len() == 2 && (0..3).filter(|&k| d[k].abs() < 1e-6).count() == 1 {
+        return format!("diagonally toward {} {}", comps[0], comps[1]);
+    }
     format!("along ({:.3}, {:.3}, {:.3})", d[0], d[1], d[2])
 }
 
