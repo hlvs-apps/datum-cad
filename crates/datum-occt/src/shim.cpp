@@ -164,6 +164,17 @@
 #include <Geom_BSplineCurve.hxx>
 #include <Geom_TrimmedCurve.hxx>
 #include <Geom_OffsetCurve.hxx>
+#include <Geom_BezierCurve.hxx>
+#include <Geom_Circle.hxx>
+#include <Geom_Ellipse.hxx>
+#include <Geom_Hyperbola.hxx>
+#include <Geom_Parabola.hxx>
+#include <Geom_Plane.hxx>
+#include <Geom_ConicalSurface.hxx>
+#include <Geom_SphericalSurface.hxx>
+#include <Geom_ToroidalSurface.hxx>
+#include <Geom_BezierSurface.hxx>
+#include <Geom_BSplineSurface.hxx>
 #include <GeomConvert_ApproxCurve.hxx>
 #include <BRepTools_WireExplorer.hxx>
 #include <Graphic3d_Camera.hxx>
@@ -7554,9 +7565,12 @@ static std::string step_write_failures(STEPControl_Writer& writer) {
 // vertex / edge / face counts, and ONE rigid transform (fitted on three of its vertices)
 // carries the earlier member onto it everywhere: every vertex, a point mid-way along every
 // edge and the middle of every face's parameter range, each edge's and face's geometry type,
-// each edge's parameter range and each face's (u, v) range. Copies made by a transform keep
-// their sub-shape order and parameterization, so they match; anything else is written as it
-// is. Deterministic: members are taken in compound order, each against the earlier distinct
+// each edge's parameter range and each face's (u, v) range — and then, as the proof, the
+// same topology and every edge curve and face surface the same DEFINITION under the
+// transform (`same_curve` / `same_surface`: frames, radii, knots, weights, poles), since
+// samples alone let two different B-spline faces through. Copies made by a transform keep
+// their sub-shape order, parameterization and definitions, so they match; anything else is
+// written as it is. Deterministic: members are taken in compound order, each against the earlier distinct
 // shapes in order.
 
 struct StepLeaf {
@@ -7659,6 +7673,289 @@ static bool close_enough(const gp_Pnt& p, const gp_Pnt& q) {
   return p.Distance(q) <= 1e-7 * std::max(1.0, scale / 1000.0);
 }
 
+// ---- verified identity: the geometry DEFINITIONS under the transform ------------------
+//
+// Samples alone never prove a copy: two B-spline faces with the same boundary and the same
+// value at their parameter midpoint can bulge differently everywhere else (and two circles
+// through the same vertex and midpoint can tilt apart). So a candidate copy is also checked
+// definition by definition: every face's surface and every edge's curve of `a`, carried by
+// the transform (and its own location), must be the SAME definition as `b`'s — the same
+// type, frame, radii, degrees, knots, multiplicities, weights and poles — and both shapes
+// must have the same topology (the same sub-shape tree, orientations and sharing). A rigid
+// copy made by a transform passes exactly (its geometry is the transformed geometry); any
+// type this does not know is not a verified copy, and is written as itself.
+
+// Lengths: the 1e-7 mm of `close_enough`. Parameters, weights, angles: 1e-9 relative.
+static bool same_len(double a, double b) {
+  const double scale = std::max({1.0, std::fabs(a), std::fabs(b)});
+  return std::fabs(a - b) <= 1e-7 * std::max(1.0, scale / 1000.0);
+}
+static bool same_num(double a, double b) {
+  return std::fabs(a - b) <= 1e-9 * std::max({1.0, std::fabs(a), std::fabs(b)});
+}
+static bool same_dir(const gp_Dir& a, const gp_Dir& b) {
+  return a.XYZ().IsEqual(b.XYZ(), 1e-9);
+}
+static bool same_ax1(const gp_Ax1& a, const gp_Ax1& b) {
+  return close_enough(a.Location(), b.Location()) && same_dir(a.Direction(), b.Direction());
+}
+static bool same_ax2(const gp_Ax2& a, const gp_Ax2& b) {
+  return close_enough(a.Location(), b.Location()) && same_dir(a.Direction(), b.Direction()) &&
+         same_dir(a.XDirection(), b.XDirection());
+}
+static bool same_ax3(const gp_Ax3& a, const gp_Ax3& b) {
+  return close_enough(a.Location(), b.Location()) && same_dir(a.Direction(), b.Direction()) &&
+         same_dir(a.XDirection(), b.XDirection()) && same_dir(a.YDirection(), b.YDirection());
+}
+
+static bool same_curve(const Handle(Geom_Curve)& a, const Handle(Geom_Curve)& b, int depth) {
+  if (a.IsNull() || b.IsNull() || depth > 8 || a->DynamicType() != b->DynamicType()) {
+    return false;
+  }
+  if (auto ta = Handle(Geom_TrimmedCurve)::DownCast(a)) {
+    auto tb = Handle(Geom_TrimmedCurve)::DownCast(b);
+    return same_num(ta->FirstParameter(), tb->FirstParameter()) &&
+           same_num(ta->LastParameter(), tb->LastParameter()) &&
+           same_curve(ta->BasisCurve(), tb->BasisCurve(), depth + 1);
+  }
+  if (auto la = Handle(Geom_Line)::DownCast(a)) {
+    return same_ax1(la->Position(), Handle(Geom_Line)::DownCast(b)->Position());
+  }
+  if (auto ca = Handle(Geom_Circle)::DownCast(a)) {
+    auto cb = Handle(Geom_Circle)::DownCast(b);
+    return same_ax2(ca->Position(), cb->Position()) && same_len(ca->Radius(), cb->Radius());
+  }
+  if (auto ea = Handle(Geom_Ellipse)::DownCast(a)) {
+    auto eb = Handle(Geom_Ellipse)::DownCast(b);
+    return same_ax2(ea->Position(), eb->Position()) &&
+           same_len(ea->MajorRadius(), eb->MajorRadius()) &&
+           same_len(ea->MinorRadius(), eb->MinorRadius());
+  }
+  if (auto ha = Handle(Geom_Hyperbola)::DownCast(a)) {
+    auto hb = Handle(Geom_Hyperbola)::DownCast(b);
+    return same_ax2(ha->Position(), hb->Position()) &&
+           same_len(ha->MajorRadius(), hb->MajorRadius()) &&
+           same_len(ha->MinorRadius(), hb->MinorRadius());
+  }
+  if (auto pa = Handle(Geom_Parabola)::DownCast(a)) {
+    auto pb = Handle(Geom_Parabola)::DownCast(b);
+    return same_ax2(pa->Position(), pb->Position()) && same_len(pa->Focal(), pb->Focal());
+  }
+  if (auto ba = Handle(Geom_BezierCurve)::DownCast(a)) {
+    auto bb = Handle(Geom_BezierCurve)::DownCast(b);
+    if (ba->NbPoles() != bb->NbPoles() || ba->IsRational() != bb->IsRational()) {
+      return false;
+    }
+    for (int i = 1; i <= ba->NbPoles(); ++i) {
+      if (!close_enough(ba->Pole(i), bb->Pole(i)) || !same_num(ba->Weight(i), bb->Weight(i))) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (auto sa = Handle(Geom_BSplineCurve)::DownCast(a)) {
+    auto sb = Handle(Geom_BSplineCurve)::DownCast(b);
+    if (sa->Degree() != sb->Degree() || sa->IsPeriodic() != sb->IsPeriodic() ||
+        sa->IsRational() != sb->IsRational() || sa->NbPoles() != sb->NbPoles() ||
+        sa->NbKnots() != sb->NbKnots()) {
+      return false;
+    }
+    for (int i = 1; i <= sa->NbKnots(); ++i) {
+      if (!same_num(sa->Knot(i), sb->Knot(i)) || sa->Multiplicity(i) != sb->Multiplicity(i)) {
+        return false;
+      }
+    }
+    for (int i = 1; i <= sa->NbPoles(); ++i) {
+      if (!close_enough(sa->Pole(i), sb->Pole(i)) || !same_num(sa->Weight(i), sb->Weight(i))) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (auto oa = Handle(Geom_OffsetCurve)::DownCast(a)) {
+    auto ob = Handle(Geom_OffsetCurve)::DownCast(b);
+    return same_len(oa->Offset(), ob->Offset()) && same_dir(oa->Direction(), ob->Direction()) &&
+           same_curve(oa->BasisCurve(), ob->BasisCurve(), depth + 1);
+  }
+  return false;
+}
+
+static bool same_surface(const Handle(Geom_Surface)& a, const Handle(Geom_Surface)& b,
+                         int depth) {
+  if (a.IsNull() || b.IsNull() || depth > 8 || a->DynamicType() != b->DynamicType()) {
+    return false;
+  }
+  if (auto ta = Handle(Geom_RectangularTrimmedSurface)::DownCast(a)) {
+    auto tb = Handle(Geom_RectangularTrimmedSurface)::DownCast(b);
+    double u0, u1, v0, v1, w0, w1, x0, x1;
+    ta->Bounds(u0, u1, v0, v1);
+    tb->Bounds(w0, w1, x0, x1);
+    return same_num(u0, w0) && same_num(u1, w1) && same_num(v0, x0) && same_num(v1, x1) &&
+           same_surface(ta->BasisSurface(), tb->BasisSurface(), depth + 1);
+  }
+  if (auto pa = Handle(Geom_Plane)::DownCast(a)) {
+    return same_ax3(pa->Position(), Handle(Geom_Plane)::DownCast(b)->Position());
+  }
+  if (auto ca = Handle(Geom_CylindricalSurface)::DownCast(a)) {
+    auto cb = Handle(Geom_CylindricalSurface)::DownCast(b);
+    return same_ax3(ca->Position(), cb->Position()) && same_len(ca->Radius(), cb->Radius());
+  }
+  if (auto ka = Handle(Geom_ConicalSurface)::DownCast(a)) {
+    auto kb = Handle(Geom_ConicalSurface)::DownCast(b);
+    return same_ax3(ka->Position(), kb->Position()) &&
+           same_len(ka->RefRadius(), kb->RefRadius()) &&
+           same_num(ka->SemiAngle(), kb->SemiAngle());
+  }
+  if (auto sa = Handle(Geom_SphericalSurface)::DownCast(a)) {
+    auto sb = Handle(Geom_SphericalSurface)::DownCast(b);
+    return same_ax3(sa->Position(), sb->Position()) && same_len(sa->Radius(), sb->Radius());
+  }
+  if (auto ra = Handle(Geom_ToroidalSurface)::DownCast(a)) {
+    auto rb = Handle(Geom_ToroidalSurface)::DownCast(b);
+    return same_ax3(ra->Position(), rb->Position()) &&
+           same_len(ra->MajorRadius(), rb->MajorRadius()) &&
+           same_len(ra->MinorRadius(), rb->MinorRadius());
+  }
+  if (auto ba = Handle(Geom_BezierSurface)::DownCast(a)) {
+    auto bb = Handle(Geom_BezierSurface)::DownCast(b);
+    if (ba->NbUPoles() != bb->NbUPoles() || ba->NbVPoles() != bb->NbVPoles() ||
+        ba->IsURational() != bb->IsURational() || ba->IsVRational() != bb->IsVRational()) {
+      return false;
+    }
+    for (int i = 1; i <= ba->NbUPoles(); ++i) {
+      for (int j = 1; j <= ba->NbVPoles(); ++j) {
+        if (!close_enough(ba->Pole(i, j), bb->Pole(i, j)) ||
+            !same_num(ba->Weight(i, j), bb->Weight(i, j))) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+  if (auto sa = Handle(Geom_BSplineSurface)::DownCast(a)) {
+    auto sb = Handle(Geom_BSplineSurface)::DownCast(b);
+    if (sa->UDegree() != sb->UDegree() || sa->VDegree() != sb->VDegree() ||
+        sa->IsUPeriodic() != sb->IsUPeriodic() || sa->IsVPeriodic() != sb->IsVPeriodic() ||
+        sa->IsURational() != sb->IsURational() || sa->IsVRational() != sb->IsVRational() ||
+        sa->NbUPoles() != sb->NbUPoles() || sa->NbVPoles() != sb->NbVPoles() ||
+        sa->NbUKnots() != sb->NbUKnots() || sa->NbVKnots() != sb->NbVKnots()) {
+      return false;
+    }
+    for (int i = 1; i <= sa->NbUKnots(); ++i) {
+      if (!same_num(sa->UKnot(i), sb->UKnot(i)) || sa->UMultiplicity(i) != sb->UMultiplicity(i)) {
+        return false;
+      }
+    }
+    for (int i = 1; i <= sa->NbVKnots(); ++i) {
+      if (!same_num(sa->VKnot(i), sb->VKnot(i)) || sa->VMultiplicity(i) != sb->VMultiplicity(i)) {
+        return false;
+      }
+    }
+    for (int i = 1; i <= sa->NbUPoles(); ++i) {
+      for (int j = 1; j <= sa->NbVPoles(); ++j) {
+        if (!close_enough(sa->Pole(i, j), sb->Pole(i, j)) ||
+            !same_num(sa->Weight(i, j), sb->Weight(i, j))) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+  if (auto va = Handle(Geom_SurfaceOfRevolution)::DownCast(a)) {
+    auto vb = Handle(Geom_SurfaceOfRevolution)::DownCast(b);
+    return same_ax1(va->Axis(), vb->Axis()) &&
+           same_curve(va->BasisCurve(), vb->BasisCurve(), depth + 1);
+  }
+  if (auto xa = Handle(Geom_SurfaceOfLinearExtrusion)::DownCast(a)) {
+    auto xb = Handle(Geom_SurfaceOfLinearExtrusion)::DownCast(b);
+    return same_dir(xa->Direction(), xb->Direction()) &&
+           same_curve(xa->BasisCurve(), xb->BasisCurve(), depth + 1);
+  }
+  if (auto oa = Handle(Geom_OffsetSurface)::DownCast(a)) {
+    auto ob = Handle(Geom_OffsetSurface)::DownCast(b);
+    return same_len(oa->Offset(), ob->Offset()) &&
+           same_surface(oa->BasisSurface(), ob->BasisSurface(), depth + 1);
+  }
+  return false;
+}
+
+// `a`'s face surface carried by `t` is `b`'s, as definitions in world coordinates.
+static bool same_face_surface(const TopoDS_Face& fa, const TopoDS_Face& fb, const gp_Trsf& t) {
+  TopLoc_Location la, lb;
+  const Handle(Geom_Surface)& sa = BRep_Tool::Surface(fa, la);
+  const Handle(Geom_Surface)& sb = BRep_Tool::Surface(fb, lb);
+  if (sa.IsNull() || sb.IsNull()) {
+    return false;
+  }
+  const Handle(Geom_Surface) wa =
+      Handle(Geom_Surface)::DownCast(sa->Transformed(t * la.Transformation()));
+  const Handle(Geom_Surface) wb = Handle(Geom_Surface)::DownCast(sb->Transformed(lb.Transformation()));
+  return same_surface(wa, wb, 0);
+}
+
+// `a`'s edge curve carried by `t` is `b`'s (and over the same range).
+static bool same_edge_curve(const TopoDS_Edge& ea, const TopoDS_Edge& eb, const gp_Trsf& t) {
+  TopLoc_Location la, lb;
+  double fa = 0.0, ta = 0.0, fb = 0.0, tb = 0.0;
+  const Handle(Geom_Curve)& ca = BRep_Tool::Curve(ea, la, fa, ta);
+  const Handle(Geom_Curve)& cb = BRep_Tool::Curve(eb, lb, fb, tb);
+  if (ca.IsNull() || cb.IsNull() || !same_num(fa, fb) || !same_num(ta, tb)) {
+    return false;
+  }
+  const Handle(Geom_Curve) wa =
+      Handle(Geom_Curve)::DownCast(ca->Transformed(t * la.Transformation()));
+  const Handle(Geom_Curve) wb = Handle(Geom_Curve)::DownCast(cb->Transformed(lb.Transformation()));
+  return same_curve(wa, wb, 0);
+}
+
+// The topology of a leaf as a flat sequence: per sub-shape (depth first, in iteration order)
+// its type, orientation and index in the leaf's vertex / edge / face map (0 for shells and
+// wires) — equal sequences mean the same tree, orientations and sharing. False when a
+// sub-shape is missing from its map (then the leaf is not verified).
+static bool topology_of(const TopoDS_Shape& s, const StepLeaf& l, std::vector<int>& out,
+                        int depth) {
+  if (depth > 16) {
+    return false;
+  }
+  for (TopoDS_Iterator it(s); it.More(); it.Next()) {
+    const TopoDS_Shape& c = it.Value();
+    int index = 0;
+    switch (c.ShapeType()) {
+      case TopAbs_FACE:
+        index = l.faces.FindIndex(c);
+        break;
+      case TopAbs_EDGE:
+        index = l.edges.FindIndex(c);
+        break;
+      case TopAbs_VERTEX:
+        index = l.verts.FindIndex(c);
+        break;
+      default:
+        index = -1;
+        break;
+    }
+    if (index == 0) {
+      return false;
+    }
+    out.push_back(static_cast<int>(c.ShapeType()));
+    out.push_back(static_cast<int>(c.Orientation()));
+    out.push_back(index);
+    if (c.ShapeType() != TopAbs_VERTEX) {
+      out.push_back(-2);  // children follow
+      if (!topology_of(c, l, out, depth + 1)) {
+        return false;
+      }
+      out.push_back(-3);  // end of children
+    }
+  }
+  return true;
+}
+
+static bool same_topology(const StepLeaf& a, const StepLeaf& b) {
+  std::vector<int> ta, tb;
+  return topology_of(a.shape, a, ta, 0) && topology_of(b.shape, b, tb, 0) && ta == tb;
+}
+
 static bool is_rigid_copy(const StepLeaf& a, const StepLeaf& b, const gp_Trsf& t) {
   for (int i = 1; i <= a.verts.Extent(); ++i) {
     if (!close_enough(vertex_point(a.verts, i).Transformed(t), vertex_point(b.verts, i))) {
@@ -7705,6 +8002,25 @@ static bool is_rigid_copy(const StepLeaf& a, const StepLeaf& b, const gp_Trsf& t
     }
     const double um = 0.5 * (u0 + u1), vm = 0.5 * (v0 + v1);
     if (!close_enough(sa.Value(um, vm).Transformed(t), sb.Value(um, vm))) {
+      return false;
+    }
+  }
+  // The samples agree: now PROVE it (see above) — the same topology, and every edge's
+  // curve and every face's surface the same definition under `t`.
+  if (!same_topology(a, b)) {
+    return false;
+  }
+  for (int i = 1; i <= a.edges.Extent(); ++i) {
+    const TopoDS_Edge ea = TopoDS::Edge(a.edges(i));
+    if (BRep_Tool::Degenerated(ea)) {
+      continue;  // no 3D curve: its vertex (checked) and its faces' surfaces fix it
+    }
+    if (!same_edge_curve(ea, TopoDS::Edge(b.edges(i)), t)) {
+      return false;
+    }
+  }
+  for (int i = 1; i <= a.faces.Extent(); ++i) {
+    if (!same_face_surface(TopoDS::Face(a.faces(i)), TopoDS::Face(b.faces(i)), t)) {
       return false;
     }
   }
