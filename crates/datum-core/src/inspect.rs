@@ -421,11 +421,13 @@ pub fn inside_by_parity(cast: &mut RayCaster, points: &[[f64; 3]]) -> Result<Vec
 pub const H_PER_P: f64 = 0.866_025_403_784_438_6;
 /// Radial depth of the ISO 68-1 external thread (major to `d3`) per unit pitch: `17 H / 24`.
 pub const ISO_DEPTH_PER_P: f64 = 17.0 / 24.0 * H_PER_P;
-/// The ISO 261 nominal diameters (mm), first to third choice, M1 to M64.
-pub const ISO_261_SIZES: [f64; 38] = [
+/// The ISO 261 nominal diameters (mm), M1 to M64: every size of the coarse series (first and
+/// second choice, coarse pitches 0.25 … 6 mm — M45 × 4.5, M52 × 5, M56 × 5.5, M60 × 5.5
+/// included) plus the third-choice M5.5, M9, M11, M15 and M17.
+pub const ISO_261_SIZES: [f64; 42] = [
     1.0, 1.1, 1.2, 1.4, 1.6, 1.8, 2.0, 2.2, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0, 5.5, 6.0, 7.0, 8.0, 9.0,
     10.0, 11.0, 12.0, 14.0, 15.0, 16.0, 17.0, 18.0, 20.0, 22.0, 24.0, 27.0, 30.0, 33.0, 36.0, 39.0,
-    42.0, 48.0, 64.0,
+    42.0, 45.0, 48.0, 52.0, 56.0, 60.0, 64.0,
 ];
 /// Samples per pitch of a measured profile.
 pub const PROFILE_BINS: usize = 200;
@@ -1897,6 +1899,68 @@ mod tests {
         // periodic and symmetric
         assert!((iso_radius(d, p, 0.3) - iso_radius(d, p, -0.3)).abs() < 1e-12);
         assert!((iso_radius(d, p, 0.3) - iso_radius(d, p, 2.3)).abs() < 1e-12);
+    }
+
+    // Value: protects=every size of the ISO 261 coarse series M1–M64, measured at its coarse
+    // pitch, is reported AS that size (`standard`, nominal = d); fails_when=a coarse size is
+    // missing from ISO_261_SIZES (M45, M52, M56, M60 read as free fits, `standard: false`);
+    // why_new=the sizes were never checked against the series; seam=none; no_claim=the fine-
+    // pitch-only third-choice sizes (M25, M32, …), which are no coarse size.
+    #[test]
+    fn every_iso_261_coarse_size_is_reported_as_that_size() {
+        // ISO 261 coarse series (nominal mm, coarse pitch mm), first and second choice plus
+        // the third-choice M7.
+        const COARSE: [(f64, f64); 37] = [
+            (1.0, 0.25),
+            (1.1, 0.25),
+            (1.2, 0.25),
+            (1.4, 0.3),
+            (1.6, 0.35),
+            (1.8, 0.35),
+            (2.0, 0.4),
+            (2.2, 0.45),
+            (2.5, 0.45),
+            (3.0, 0.5),
+            (3.5, 0.6),
+            (4.0, 0.7),
+            (4.5, 0.75),
+            (5.0, 0.8),
+            (6.0, 1.0),
+            (7.0, 1.0),
+            (8.0, 1.25),
+            (10.0, 1.5),
+            (12.0, 1.75),
+            (14.0, 2.0),
+            (16.0, 2.0),
+            (18.0, 2.5),
+            (20.0, 2.5),
+            (22.0, 2.5),
+            (24.0, 3.0),
+            (27.0, 3.0),
+            (30.0, 3.5),
+            (33.0, 3.5),
+            (36.0, 4.0),
+            (39.0, 4.0),
+            (42.0, 4.5),
+            (45.0, 4.5),
+            (48.0, 5.0),
+            (52.0, 5.0),
+            (56.0, 5.5),
+            (60.0, 5.5),
+            (64.0, 6.0),
+        ];
+        let missing: Vec<String> = COARSE
+            .iter()
+            .filter(|&&(d, p)| {
+                let m = iso_match(&flat_root_profile(d, p, 0.3 * p, 0.0), p);
+                !(m.standard && m.nominal == d && m.rms < 1e-3 * p)
+            })
+            .map(|(d, p)| format!("M{d} × {p}"))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "not reported as their size: {missing:?}"
+        );
     }
 
     /// One pitch of the ISO profile of `M d × p` (scale 1) at [`PROFILE_BINS`] samples, the
