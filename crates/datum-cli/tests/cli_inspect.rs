@@ -165,6 +165,28 @@ fn a_body_without_a_thread_says_why() {
     assert!(out.contains("screw / hole pairs: none"), "{out}");
 }
 
+// Value: protects=`datum inspect <design>` prints the build warnings of an accepted design
+// (a `cut_opt` that removes nothing: W0491) on stderr and still measures it, exit 0;
+// fails_when=inspect drops the lowering's warnings (the base is silently measured as if the
+// cut had happened) or fails on a warning; why_new=no test covered inspect's warning output;
+// seam=none; no_claim=check-time notes (no accepted design here emits one).
+#[test]
+fn an_accepted_designs_build_warnings_are_printed() {
+    let dir = unique_tmp("cut_opt");
+    let src = write(
+        &dir,
+        "miss.datum",
+        "fn main() {\n    process fdm;\n    emit cut_opt(box(20mm, 10mm, 6mm), \
+         move(box(2mm, 2mm, 2mm), 50mm, 0mm, 0mm));\n}\n",
+    );
+    let (code, out, err) = run(&["inspect", &src]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(err.contains("W0491") && err.contains("cut_opt removed no material"), "{err}");
+    assert!(!out.contains("W0491"), "warnings go to stderr:\n{out}");
+    assert!(out.contains("1 body (design)"), "{out}");
+    assert!((number_after(&out, "volume ") - 20.0 * 10.0 * 6.0).abs() < 1e-3, "{out}");
+}
+
 #[test]
 fn usage_errors_are_exit_2() {
     let dir = unique_tmp("usage");
