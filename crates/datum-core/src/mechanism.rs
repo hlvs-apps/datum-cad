@@ -1041,6 +1041,21 @@ pub fn turn_envelope_bands(
     member: crate::ir::ShapeId,
     frame: &Transform,
 ) -> Result<Vec<EnvelopeBand>, String> {
+    let bands = envelope_bands(design, member, frame, None)?;
+    if bands.is_empty() {
+        return Err("it has no solid primitive".into());
+    }
+    Ok(bands)
+}
+
+/// [`turn_envelope_bands`] with the subtree `exclude` (every occurrence of that shape in
+/// the construction) left out — empty when nothing else is left.
+fn envelope_bands(
+    design: &Design,
+    member: crate::ir::ShapeId,
+    frame: &Transform,
+    exclude: Option<crate::ir::ShapeId>,
+) -> Result<Vec<EnvelopeBand>, String> {
     use crate::ir::ShapeKind as K;
     let to_axis = frame.inverse();
     let mut bands: Vec<EnvelopeBand> = Vec::new();
@@ -1052,6 +1067,9 @@ pub fn turn_envelope_bands(
             return Err("the construction tree is too large to trace".into());
         }
         budget -= 1;
+        if Some(id) == exclude {
+            continue;
+        }
         let shape = design.shapes.get(id.0).ok_or("a shape that was never built")?;
         let g = to_axis.compose(&local);
         let mut push_band = |z0: f64, z1: f64, r: f64| {
@@ -1162,9 +1180,6 @@ pub fn turn_envelope_bands(
                 ))
             }
         }
-    }
-    if bands.is_empty() {
-        return Err("it has no solid primitive".into());
     }
     // Deterministic order (by z, then radius) — the trace order is a stack's.
     bands.sort_by(|a, b| {
@@ -1502,8 +1517,9 @@ pub fn place(
 
 /// The THREAD ZONE of `screw` connector `ci` in world coordinates: a cylinder on the
 /// screw's major diameter (+0.05 mm) from one pitch outside the hole's entry to its
-/// depth. A screw and its hole part may overlap ONLY inside it (the engaged threads);
-/// anything outside is a collision (a shoulder too long, a head sunk into the part).
+/// depth. A screw and its hole part may overlap ONLY inside it (the engaged threads), and
+/// there only by the screw's thread ([`thread_exemption`]); anything outside is a collision
+/// (a shoulder too long, a head sunk into the part).
 pub fn thread_zone(
     design: &Design,
     graph: &crate::assembly::AssemblyGraph,
@@ -1523,6 +1539,107 @@ pub fn thread_zone(
     let c = backend.cylinder(2.0 * r, hole.length + hole.pitch).ok()?;
     let c = backend.translate(c, 0.0, 0.0, -hole.pitch).ok()?;
     place(backend, c, &world).ok()
+}
+
+/// How far (mm) inside the hole's minor bore the [`thread_exemption`] stops: the thread's
+/// core within it is checked against the hole part like any material.
+const THREAD_CORE_MARGIN_MM: f64 = 0.05;
+/// The radial margin (mm) around the screw's other material that the [`thread_exemption`]
+/// leaves out.
+const REST_MARGIN_MM: f64 = 0.05;
+
+/// The material of the SCREWED part of `screw` connector `ci` besides its thread feature:
+/// the part's turn-envelope bands ([`turn_envelope_bands`]) in its thread frame (`+Z` into
+/// the hole, `z = 0` at the hole's entry once screwed in), with the placed thread operand
+/// left out — empty when the part is its thread alone. `Err` when it cannot be bounded.
+pub fn screw_rest_bands(
+    design: &Design,
+    graph: &crate::assembly::AssemblyGraph,
+    ci: usize,
+) -> Result<Vec<EnvelopeBand>, String> {
+    let conn = design.connectors.get(ci).ok_or("no such connector")?;
+    let spec = conn
+        .kind
+        .screw()
+        .and_then(|k| design.screws.get(k))
+        .ok_or("not a printed screw")?;
+    let edge = graph
+        .edges
+        .iter()
+        .find(|e| e.connector == ci)
+        .ok_or("the screw joins no assembly member")?;
+    let part = graph.parts.get(edge.b).ok_or("the screwed part is no assembly member")?;
+    let frame = match crate::assembly::interface_member_frame(design, conn.b, part.shape) {
+        Ok(Some(f)) => f,
+        _ => return Err("its thread frame cannot be derived".into()),
+    };
+    envelope_bands(design, part.shape, &frame, Some(spec.thread_shape))
+}
+
+/// Where a `screw` connector's screw and hole part may overlap ([`thread_exemption`]).
+#[derive(Clone, Debug)]
+pub struct ThreadExemption {
+    /// The [`thread_zone`] (world).
+    pub zone: crate::geom::Handle,
+    /// The zone without the thread's core (inside the hole's minor bore, less
+    /// [`THREAD_CORE_MARGIN_MM`]) and without every place the screw's other material
+    /// ([`screw_rest_bands`]) takes on its way in along the axis (world, fixed to the hole
+    /// part): only the screw's THREAD teeth meet the hole's thread there.
+    pub region: crate::geom::Handle,
+    /// `Some(why)` when the screw's other material cannot be bounded: `region` then keeps
+    /// the whole zone ring, and an overlap inside it is NOT proven to be the thread's.
+    pub unbounded: Option<String>,
+}
+
+/// The overlap a `screw` connector `ci` justifies: its screw and hole part may overlap only
+/// where the screw's THREAD feature meets the hole's thread — inside the [`thread_zone`],
+/// outside the hole's minor bore (the thread's core meets nothing of a hole that is really
+/// bored), and never where the screw's OTHER material is (a groove filled up, a collar fused
+/// onto the thread) or passes on its way in along the axis. `None` when it cannot be built.
+pub fn thread_exemption(
+    design: &Design,
+    graph: &crate::assembly::AssemblyGraph,
+    solved: &crate::assembly::SolveResult,
+    backend: &mut impl crate::geom::GeometryBackend,
+    ci: usize,
+) -> Option<ThreadExemption> {
+    let conn = design.connectors.get(ci)?;
+    let spec = design.screws.get(conn.kind.screw()?)?;
+    let hole = design.threads.get(spec.hole)?;
+    let edge = graph.edges.iter().find(|e| e.connector == ci)?;
+    let hole_frame = crate::assembly::world_interface_frame(design, graph, solved, conn.a, edge.a)?;
+    let zone = thread_zone(design, graph, solved, backend, ci)?;
+    // The zone spans `-pitch .. depth`; every tool reaches 1 mm past it at the entry.
+    let start = -hole.pitch - 1.0;
+    let r_in = (crate::printed_thread::radii(crate::printed_thread::Kind::Hole, hole.d, hole.pitch).bottom
+        - THREAD_CORE_MARGIN_MM)
+        .max(1e-3);
+    let core = backend.cylinder(2.0 * r_in, hole.length + hole.pitch + 2.0).ok()?;
+    let core = backend.translate(core, 0.0, 0.0, start).ok()?;
+    let mut tools = vec![place(backend, core, &hole_frame).ok()?];
+    let unbounded = match screw_rest_bands(design, graph, ci) {
+        Ok(bands) => {
+            // The rest is placed where the screw is (its own thread frame).
+            let thread_frame =
+                crate::assembly::world_interface_frame(design, graph, solved, conn.b, edge.b)?;
+            let mut rest = Vec::new();
+            for b in bands.iter().filter(|b| b.z1 > -hole.pitch + 1e-6) {
+                // It goes in along +Z: it passes everything below its top.
+                let top = b.z1.min(hole.length + 1.0);
+                let c = backend.cylinder(2.0 * (b.r + REST_MARGIN_MM), top - start).ok()?;
+                rest.push(backend.translate(c, 0.0, 0.0, start).ok()?);
+            }
+            if !rest.is_empty() {
+                let r = if rest.len() == 1 { rest[0] } else { backend.fuse_many(&rest).ok()? };
+                tools.push(place(backend, r, &thread_frame).ok()?);
+            }
+            None
+        }
+        Err(why) => Some(why),
+    };
+    let tool = if tools.len() == 1 { tools[0] } else { backend.fuse_many(&tools).ok()? };
+    let region = backend.cut(zone, tool).ok()?;
+    Some(ThreadExemption { zone, region, unbounded })
 }
 
 #[cfg(test)]

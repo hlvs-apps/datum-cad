@@ -997,9 +997,13 @@ fn solve_order_located(
             }
         })
         .collect();
-    // Printed screws: each hole part with its thread zone cut away (the screw turns in
-    // through it; the zone is fixed to the hole part, so the same cut serves either one
-    // moving).
+    // Printed screws: each hole part with the region its screw's THREAD engages cut away
+    // (the thread turns in through it; the region is fixed to the hole part, so the same
+    // cut serves either one moving). Only the thread: the region leaves out every place the
+    // screw's other material takes on its way in (`mechanism::thread_exemption`), so a
+    // groove filled up still meets the hole's thread. When that material cannot be bounded
+    // nothing is exempted (the pair is judged against the whole hole part — never an
+    // order passed on an overlap not proven to be the thread's).
     let mut screw_cuts = Vec::new();
     for e in &graph.edges {
         let is_screw = design
@@ -1009,10 +1013,14 @@ fn solve_order_located(
         if !is_screw || e.a >= n || e.b >= n {
             continue;
         }
-        let Some(zone) = crate::mechanism::thread_zone(design, graph, solved, backend, e.connector) else {
+        let Some(ex) = crate::mechanism::thread_exemption(design, graph, solved, backend, e.connector)
+        else {
             continue;
         };
-        if let Ok(c) = backend.cut(handles[e.a], zone) {
+        if ex.unbounded.is_some() {
+            continue;
+        }
+        if let Ok(c) = backend.cut(handles[e.a], ex.region) {
             let bx = member_box(backend, c);
             screw_cuts.push((e.a, e.b, c, bx));
         }
