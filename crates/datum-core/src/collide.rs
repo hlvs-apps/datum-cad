@@ -24,7 +24,11 @@
 //!   (a rigid motion moving no point farther than the distance cannot close the gap).
 //! - [`Verdict::Touch`] — the surfaces meet or cross, but nowhere does one surface reach
 //!   deeper than [`CONTACT_TOLERANCE_MM`] into the other: a contact (a face resting on a
-//!   face, a shaft in a bore without clearance), within the tolerance band.
+//!   face, a shaft in a bore without clearance), within the tolerance band — and the
+//!   overlap the crossings bound is below the allowance (two near-coincident bodies cross
+//!   only within the band too, yet overlap almost wholly). A component lying wholly within
+//!   the band of the other surface (a part nested in another with a gap of a few
+//!   hundredths) cannot be told inside from outside: [`Verdict::Unsure`].
 //! - [`Verdict::Collide`] — PROVEN overlap above the allowance: disjoint balls, each
 //!   inside both meshes by more than their deviation, whose volume exceeds the allowance
 //!   (or a whole closed component inside the other body).
@@ -1253,13 +1257,21 @@ fn overlap_region(ma: &CollisionMesh, mb: &CollisionMesh, rel: &Transform, inv: 
             }
         }
     }
-    // Inside both boxes.
+    Some(clip_to_both(ma, mb, rel, &region))
+}
+
+/// `region` (frame of `a`) clipped to both meshes' boxes: the overlap lies inside both.
+fn clip_to_both(ma: &CollisionMesh, mb: &CollisionMesh, rel: &Transform, region: &Aabb) -> Aabb {
     let bb = mb.bb.moved(rel);
-    let clip = Aabb {
+    Aabb {
         min: std::array::from_fn(|k| region.min[k].max(ma.bb.min[k]).max(bb.min[k])),
         max: std::array::from_fn(|k| region.max[k].min(ma.bb.max[k]).min(bb.max[k])),
-    };
-    Some(clip)
+    }
+}
+
+/// The volume of a box; `0` for an empty (inverted) one.
+fn box_volume(b: &Aabb) -> f64 {
+    (0..3).map(|k| (b.max[k] - b.min[k]).max(0.0)).product()
 }
 
 /// An ESTIMATE of the volume of `a ∩ b` (the meshes): parallel rays through the
@@ -1267,6 +1279,13 @@ fn overlap_region(ma: &CollisionMesh, mb: &CollisionMesh, rel: &Transform, inv: 
 /// its cell. `None` when the region cannot be bounded or too many rays graze an edge.
 fn overlap_estimate(ma: &CollisionMesh, mb: &CollisionMesh, rel: &Transform, inv: &Transform, xs: &[Crossing]) -> Option<f64> {
     let region = overlap_region(ma, mb, rel, inv, xs)?;
+    estimate_in(ma, mb, inv, &region)
+}
+
+/// [`overlap_estimate`] over a region (frame of `a`, clipped) already known to hold all
+/// of `a ∩ b`.
+fn estimate_in(ma: &CollisionMesh, mb: &CollisionMesh, inv: &Transform, region: &Aabb) -> Option<f64> {
+    let region = *region;
     let ext: V = std::array::from_fn(|k| region.max[k] - region.min[k]);
     if ext.iter().any(|&e| e.is_nan() || e <= 0.0) {
         return Some(0.0);
@@ -1437,6 +1456,11 @@ fn judge_inner(a: &MeshInstance, b: &MeshInstance, allowance: f64, cap: f64, qui
             if !within || crossed.contains(&(ci as u32)) {
                 continue;
             }
+            // Whether some representative decided the side (inside or outside, beyond the
+            // band). A component whose every representative lies within the band of the
+            // other surface (a part nested inside another with a gap of a few hundredths)
+            // is undecided: inside or outside, the mesh cannot tell — the kernel decides.
+            let mut decided = false;
             for &v in &comp.reps {
                 let p = me.verts[v as usize];
                 let q = to_other.apply(p);
@@ -1447,6 +1471,7 @@ fn judge_inner(a: &MeshInstance, b: &MeshInstance, allowance: f64, cap: f64, qui
                 }
                 match other.inside(q) {
                     Some(true) => {
+                        decided = true;
                         {
                             // In a's frame: a's own point, or b's point carried over.
                             let (pa, na) = if on_a {
@@ -1468,9 +1493,12 @@ fn judge_inner(a: &MeshInstance, b: &MeshInstance, allowance: f64, cap: f64, qui
                             break;
                         }
                     }
-                    Some(false) => {}
+                    Some(false) => decided = true,
                     None => unknown = true,
                 }
+            }
+            if !decided {
+                unknown = true;
             }
         }
     }
@@ -1493,7 +1521,8 @@ fn judge_inner(a: &MeshInstance, b: &MeshInstance, allowance: f64, cap: f64, qui
     for x in &xs {
         deepest_local = deepest_local.max(x.dab.min(x.dba));
     }
-    let flood_unknown = flood(ma, mb, &rel, &inv, &xs, tol, if quick { 1 } else { 16 }, &mut deep);
+    let mut region = Aabb::EMPTY;
+    let flood_unknown = flood(ma, mb, &rel, &inv, &xs, tol, if quick { 1 } else { 16 }, &mut deep, &mut region);
     if (xs.len() >= MAX_CROSSINGS || flood_unknown || unknown)
         && deep.is_empty()
         && deepest_local <= tol
@@ -1510,7 +1539,32 @@ fn judge_inner(a: &MeshInstance, b: &MeshInstance, allowance: f64, cap: f64, qui
     }
     let shallow = deep.is_empty() && deepest_local <= tol && cofaces.is_empty();
     if shallow && !unknown && !flood_unknown {
-        return Done(Verdict::Touch);
+        // Nothing reaches deeper than the band — but two near-coincident bodies (two
+        // spheres a hundredth apart) cross only within the band too, and overlap almost
+        // wholly. The flood ran to its end, so its region holds all of the overlap: a
+        // region below the allowance is a contact at once; a larger one is decided by the
+        // ESTIMATED overlap volume, else by the kernel.
+        if xs.is_empty() {
+            return Done(Verdict::Touch);
+        }
+        let region = clip_to_both(ma, mb, &rel, &region);
+        if box_volume(&region) <= allowance / ESTIMATE_MARGIN {
+            return Done(Verdict::Touch);
+        }
+        return Done(match estimate_in(ma, mb, &inv, &region) {
+            Some(est) if est > ESTIMATE_MARGIN * (allowance + crate::discharge::NEAR_BOUNDARY_EPSILON) => {
+                stats::bump(&stats::ESTIMATED);
+                Verdict::Collide
+            }
+            Some(est) if est < allowance / ESTIMATE_MARGIN => {
+                stats::bump(&stats::ESTIMATED);
+                Verdict::Touch
+            }
+            est => {
+                unsure_note(|| format!("shallow contact, estimate {est:?} mm³ within the margin of {allowance} mm³"));
+                Verdict::Unsure
+            }
+        });
     }
     if quick {
         let coface_depth = if cofaces.is_empty() { 0.0 } else { 1.0 };
@@ -1523,13 +1577,14 @@ fn judge_inner(a: &MeshInstance, b: &MeshInstance, allowance: f64, cap: f64, qui
     }
     // No proof either way: the ESTIMATED overlap volume decides when it clears the
     // allowance by a wide margin (a wide, thin overlap — a thread sitting in its proxy, a
-    // grazing scrape), else the kernel.
+    // grazing scrape), else the kernel. The estimate covers the crossing surfaces only: a
+    // component whose side is undecided may add to it, so then it never passes.
     match overlap_estimate(ma, mb, &rel, &inv, &xs) {
         Some(est) if est > ESTIMATE_MARGIN * (allowance + crate::discharge::NEAR_BOUNDARY_EPSILON) => {
             stats::bump(&stats::ESTIMATED);
             Done(Verdict::Collide)
         }
-        Some(est) if est < allowance / ESTIMATE_MARGIN => {
+        Some(est) if est < allowance / ESTIMATE_MARGIN && !unknown => {
             stats::bump(&stats::ESTIMATED);
             Done(Verdict::Touch)
         }
@@ -1544,6 +1599,11 @@ fn judge_inner(a: &MeshInstance, b: &MeshInstance, allowance: f64, cap: f64, qui
 /// every reached vertex inside the other one, and the centroids of triangles wholly
 /// inside, are measured; deeper than `tol` is recorded in `deep`. `true` when some side
 /// could not be decided or the flood was cut short.
+///
+/// `region` (frame of `a`) grows by the crossing triangles and every reached vertex
+/// inside the other mesh — [`overlap_region`]'s box, before its clip. It bounds the
+/// overlap only when the flood ran to its end (no deep point stopped it, nothing
+/// undecided).
 #[allow(clippy::too_many_arguments)]
 fn flood(
     ma: &CollisionMesh,
@@ -1554,8 +1614,17 @@ fn flood(
     tol: f64,
     enough: usize,
     deep: &mut Vec<Deep>,
+    region: &mut Aabb,
 ) -> bool {
     let mut unknown = false;
+    for x in xs {
+        for p in ma.tri(x.ta) {
+            region.grow(p);
+        }
+        for p in moved_tri(rel, mb.tri(x.tb)) {
+            region.grow(p);
+        }
+    }
     for on_a in [true, false] {
         let (me, other, to_other) = if on_a { (ma, mb, inv) } else { (mb, ma, rel) };
         let mut seen: BTreeSet<u32> = BTreeSet::new();
@@ -1588,6 +1657,7 @@ fn flood(
                 }
             }
             inside.insert(v);
+            region.grow(if on_a { p } else { rel.apply(p) });
             let depth = other.point_distance(q, f64::INFINITY);
             if depth > tol {
                 push_deep(deep, on_a, p, q, me.vnormals[v as usize], rel, depth);
@@ -2042,6 +2112,40 @@ mod tests {
         // 0.1 mm deep over 3.2 × 3.2 mm: 1.02 mm³ — too close to the allowance to estimate.
         let close = inst(boxm([9.9, 3.4, 3.4], [20.0, 6.6, 6.6]));
         assert_eq!(judge(&a, &close, 1.0, 100.0), Verdict::Unsure);
+    }
+
+    // Value: protects=a part nested in another within the contact band is never judged apart; fails_when=judge_inner skips every band-depth representative of an uncrossed component and reports Apart; why_new=no test nested a part closer than the band; seam=none; no_claim=does not check what the kernel then decides
+    #[test]
+    fn a_part_nested_within_the_band_is_left_to_the_kernel() {
+        // A box 0.01 mm inside a box on every side: ~970 mm³ of overlap, yet every vertex
+        // of the inner one lies within the band of the outer surface.
+        let outer = inst(boxm([0.0; 3], [10.0; 3]));
+        let inner = inst(boxm([0.01; 3], [9.99; 3]));
+        assert_eq!(judge(&outer, &inner, 1.0, 100.0), Verdict::Unsure);
+        assert_eq!(judge(&inner, &outer, 1.0, 100.0), Verdict::Unsure);
+        assert_eq!(judge_quick(&outer, &inner, 1.0, 1.0), Quick::Done(Verdict::Unsure));
+        assert_eq!(judge_verdict(&inner, &outer, 1.0, 1.0), Verdict::Unsure);
+        // Outside by the same gap it stays a proven gap (its far corners decide the side).
+        let beside = inst(boxm([10.01, 0.0, 0.0], [20.0, 10.0, 10.0]));
+        assert!(matches!(judge(&outer, &beside, 1.0, 100.0), Verdict::Apart(d) if (d - 0.01).abs() < 1e-9));
+    }
+
+    // Value: protects=near-coincident curved bodies are never a contact; fails_when=the shallow branch returns Touch without bounding the overlap of band-depth crossings; why_new=no test overlapped two bodies by less than the band everywhere; seam=none; no_claim=does not pin the estimate's accuracy
+    #[test]
+    fn near_coincident_spheres_are_not_a_touch() {
+        // Two balls of radius 2 (finely meshed: the facets lie within 0.002 mm of the
+        // sphere) offset by less than the band: every crossing and every flooded vertex is
+        // band-deep, yet they overlap by almost the whole ball (~33 mm³).
+        let a = inst(sphere([0.0; 3], 2.0, 4));
+        for off in [0.002, 0.005, 0.01, 0.02] {
+            let b = inst(sphere(scale([0.6, 0.0, 0.8], off), 2.0, 4));
+            assert_eq!(judge(&a, &b, 1.0, 100.0), Verdict::Collide, "offset {off}");
+            assert_eq!(judge_verdict(&a, &b, 1.0, 100.0), Verdict::Collide, "offset {off}");
+        }
+        // A ball resting a micrometre into a plate still only touches (its region is tiny).
+        let plate = inst(boxm([-20.0, -20.0, -10.0], [20.0, 20.0, 0.0]));
+        let resting = inst(sphere([0.0, 0.0, 9.999], 10.0, 4));
+        assert_eq!(judge_quick(&plate, &resting, 1.0, 100.0), Quick::Done(Verdict::Touch));
     }
 
     #[test]
