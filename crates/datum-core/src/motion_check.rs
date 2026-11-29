@@ -12,6 +12,8 @@
 //! their combinations are not (the report says so). A FREE (unranged) pivot is never swept
 //! on its own: one a sweep turns (driven through a loop) is checked with that sweep; one no
 //! sweep turns is listed ([`MotionReport::unswept_free`], a note each).
+//! A `panel_mount(hole, part, nut)`'s NUT is swept with its panel: the panel's body is the
+//! panel with its nuts (a nut that cannot be placed leaves the panel's pairs INDETERMINATE).
 //!
 //! ## Samples
 //!
@@ -238,11 +240,35 @@ pub fn check_motion(
             return report;
         }
     };
-    let handles: Vec<Option<Handle>> = graph
+    let mut handles: Vec<Option<Handle>> = graph
         .parts
         .iter()
         .map(|p| placement_of(&lowered, p.shape))
         .collect();
+    // A `panel_mount(hole, part, nut)`'s NUT is no member, but it moves with its panel: the
+    // panel's body for the sweep is the panel with its nuts, placed at the build pose as the
+    // collision check places them — so every moving pair of the panel measures its nuts too.
+    // A nut that cannot be placed leaves its panel unmeasured (its moving pairs
+    // INDETERMINATE), never swept without it.
+    let mut nuts = PanelNuts {
+        trouble: vec![None; n],
+        carried: vec![false; n],
+    };
+    for site in crate::assembly_export::panel_nut_sites(design, graph) {
+        let p = site.panel;
+        let Some(Some(panel)) = handles.get(p).copied() else {
+            continue; // the panel itself is unresolved: its pairs are unmeasured anyway
+        };
+        match crate::assembly_export::place_panel_nut(design, graph, &base_solved, &site, backend)
+            .and_then(|nut| backend.compound(&[panel, nut]).map_err(|e| e.message))
+        {
+            Ok(c) => {
+                handles[p] = Some(c);
+                nuts.carried[p] = true;
+            }
+            Err(why) => nuts.trouble[p] = Some(why),
+        }
+    }
     // Each member's box at the build pose, and the same box in its own frame.
     let world_boxes: Vec<Option<BBox>> = handles
         .iter()
@@ -388,6 +414,7 @@ pub fn check_motion(
                 &qv,
                 design,
                 graph,
+                &nuts,
                 &mut pose_at,
             );
         }
@@ -536,6 +563,7 @@ fn check_pairs(
     qs: &[f64],
     design: &Design,
     graph: &AssemblyGraph,
+    nuts: &PanelNuts,
     pose_at: &mut dyn FnMut(f64) -> Option<Vec<Option<Transform>>>,
 ) -> Vec<PairMotion> {
     let n = handles.len();
@@ -562,13 +590,15 @@ fn check_pairs(
     let name = |m: usize| names.get(m).cloned().unwrap_or_else(|| format!("part #{m}"));
     // Why a member cannot be measured (no built geometry, no trusted box, no build pose),
     // or `None`. Its pairs are never dropped: a moving one is INDETERMINATE, never a pass.
-    let unmeasured = |m: usize| -> Option<&'static str> {
-        if handles[m].is_none() {
-            Some("could not be resolved to built geometry")
+    let unmeasured = |m: usize| -> Option<String> {
+        if let Some(why) = nuts.trouble.get(m).cloned().flatten() {
+            Some(format!("carries a panel nut that could not be placed ({why})"))
+        } else if handles[m].is_none() {
+            Some("could not be resolved to built geometry".into())
         } else if world_boxes[m].is_none() {
-            Some("could not be measured (no bounding box)")
+            Some("could not be measured (no bounding box)".into())
         } else if base[m].is_none() {
-            Some("has no build pose")
+            Some("has no build pose".into())
         } else {
             None
         }
@@ -706,6 +736,7 @@ fn check_pairs(
         local_boxes,
         base,
         names: &names,
+        carried: &nuts.carried,
     };
     let mut resolved: Vec<Option<PairMotion>> = Vec::with_capacity(tasks.len());
     for ((t, j), m) in tasks.iter().zip(judged).zip(&meshes) {
@@ -877,6 +908,16 @@ struct PairContext<'a> {
     local_boxes: &'a [Option<BBox>],
     base: &'a [Option<Transform>],
     names: &'a [String],
+    /// Whether a member is swept with its panel nuts ([`PanelNuts::carried`]).
+    carried: &'a [bool],
+}
+
+/// The panel nuts the sweep carries with their panels (see [`check_motion`]), per member.
+struct PanelNuts {
+    /// Why a panel's nut could not be placed (its moving pairs are then unmeasured).
+    trouble: Vec<Option<String>>,
+    /// Whether the member's swept body includes its panel nuts.
+    carried: Vec<bool>,
 }
 
 /// The pair's probe at the moving body's relative pose `r` when it needs no kernel: the
@@ -949,7 +990,16 @@ fn resolve_pair(
         result.status = Status::Fail;
         result.certified = false;
         result.at = Some(q);
-        result.detail = format!("`{}` and `{}` collide at driver {q:.4} ({v:.4}mm³ overlap)", name(t.i), name(t.j));
+        let with_nut: String = [t.i, t.j]
+            .iter()
+            .filter(|&&m| ctx.carried.get(m).copied().unwrap_or(false))
+            .map(|&m| format!("; `{}` with its panel nut", name(m)))
+            .collect();
+        result.detail = format!(
+            "`{}` and `{}` collide at driver {q:.4} ({v:.4}mm³ overlap{with_nut})",
+            name(t.i),
+            name(t.j)
+        );
         result
     };
     // Without meshes, clip the still body to the swept box (+1 mm, + a coarse sweep's slack).

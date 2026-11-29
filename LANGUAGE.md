@@ -1644,8 +1644,10 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   top, local max `Z`, on the plane `−t` of the hole's mate frame), exports it in the assembled STEP
   as its own named solid (`ISO 4032 M8`, or `<part> nut` for a solid), collision-checks it against
   every member except its own part (the nut–part overlap is the intended thread engagement, like a
-  screw in its hole; the panel's nut room must clear it), and keeps it out of the straight-line
-  insertion sweep (it is threaded on from behind, as bolted fasteners are tightened). A nut that
+  screw in its hole; the panel's nut room must clear it), sweeps it with its panel in the motion
+  check (a carriage that passes the nut mid-stroke collides with the panel's body), and keeps it
+  out of the straight-line insertion sweep (it is threaded on from behind, as bolted fasteners are
+  tightened). A nut that
   cannot be placed in the export is `E0507`. A standard nut is listed by `datum bom`.
 - **`glue`** has no glue-line gap argument (arity 2): an intentional standoff is expressed exactly by
   the locator position.

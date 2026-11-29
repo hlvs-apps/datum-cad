@@ -122,3 +122,56 @@ fn two_apart_samples_never_certify_a_crossing_between_them() {
     assert!(out.contains("FAIL: `sleeve` / `plate` — `sleeve` and `plate` collide at driver 150"), "{out}");
     assert_eq!(code, Some(1), "{out}");
 }
+
+/// A stud `panel_mount`ed through the base's plate with an M8 hex nut under it, and a sleeve
+/// on a rod under the plate, keyed over 0..130 mm (built at 10 mm, stopped by a post and a
+/// glued cap). A finger on the sleeve passes 1.5 mm beside the stud's shank but through the
+/// nut (at 63 mm the build pose collides with the nut).
+const NUT_RAIL: &str = r#"
+struct S { d: Length }
+struct Cap { d: Length }
+struct Panel { d: Length, t: Length }
+fn main() {
+    process fdm;
+    let z: Axis = datum_z();
+    let plate = cut(move(box(160mm, 40mm, 2mm), -60mm, 0mm, 0mm), move(cylinder(8.4mm, 4mm, z), 20mm, 20mm, -1mm));
+    let rod = move(rotate(cylinder(10mm, 160mm, z), 0, 1, 0, 90deg), -60mm, 26mm, -30mm);
+    let post = move(box(4mm, 12mm, 30mm), -60mm, 20mm, -30mm);
+    let base = fuse(plate, rod, post);
+    provide(base.hole, Panel { d: 8.4mm, t: 2mm }, move(cylinder(8.4mm, 1mm, z), 20mm, 20mm, 2mm));
+    let stud = fuse(cylinder(14mm, 1.5mm, z), move(cylinder(8mm, 15mm, z), 0mm, 0mm, -15mm));
+    provide(stud.flange, Panel { d: 8.4mm, t: 2mm }, cylinder(14mm, 1.5mm, z));
+    panel_mount(base.hole, stud.flange, hex_nut(M8));
+    let ring = cut(move(rotate(cylinder(20mm, 10mm, z), 0, 1, 0, 90deg), -40mm, 26mm, -30mm), move(rotate(cylinder(10.8mm, 30mm, z), 0, 1, 0, 90deg), -50mm, 26mm, -30mm));
+    let finger = move(box(2mm, 1mm, 17mm), -36mm, 25.5mm, -20mm);
+    let sleeve = fuse(ring, finger);
+    let g = provide(base.guide, S { d: 10mm }, move(rotate(fuse(cylinder(10mm, 0.2mm, z), cylinder(10mm, 150mm, z)), 0, 1, 0, 90deg), -50mm, 26mm, -30mm));
+    let c = provide(sleeve.bore, S { d: 10.8mm }, move(rotate(cylinder(10.8mm, 10mm, z), 0, 1, 0, 90deg), -40mm, 26mm, -30mm));
+    rail(g, c, 0mm, 130mm, AT);
+    let foot = move(rotate(cylinder(10mm, 0.2mm, z), 0, 1, 0, 90deg), 100mm, 26mm, -30mm);
+    let cap = move(rotate(cylinder(30mm, 3mm, z), 0, 1, 0, 90deg), 100mm, 26mm, -30mm);
+    glue(provide(base.foot, Cap { d: 10mm }, foot), provide(cap.seat, Cap { d: 10mm }, foot));
+    let demo = assembly(base, stud, sleeve, cap);
+    emit demo;
+}
+"#;
+
+// Value: protects=a panel nut is swept with its panel, so a carriage that clears it at the build pose but runs into it along the stroke fails the motion; fails_when=the motion check sweeps only the assembly members, so the nut (checked only at the build pose) is passed through and the rail exits 0; why_new=no test moved a part past a panel nut; seam=none; no_claim=does not pin the driver value beyond the stroke the finger crosses the nut in
+#[test]
+fn a_carriage_running_into_a_panel_nut_fails_the_motion() {
+    let dir = scratch("nut_rail");
+    let at = write(&dir, "at.datum", &NUT_RAIL.replace("AT", "63mm"));
+    let (code, out) = run(&["assembly", &at]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("FAIL: panel nut of part #1 / part #2"), "the build pose at 63 mm hits the nut:\n{out}");
+    let f = write(&dir, "nut.datum", &NUT_RAIL.replace("AT", "10mm"));
+    let (code, out) = run(&["assembly", &f]);
+    assert!(out.contains("collision: 9 pair(s) clear, 0 colliding"), "{out}");
+    assert!(out.contains("FAIL: motion of rail #0 from 0.000mm to 130.000mm"), "{out}");
+    assert!(
+        out.contains("FAIL: `base` / `sleeve` — `base` and `sleeve` collide at driver 5")
+            && out.contains("`base` with its panel nut)"),
+        "{out}"
+    );
+    assert_eq!(code, Some(1), "{out}");
+}
