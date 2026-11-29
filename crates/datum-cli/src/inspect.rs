@@ -68,12 +68,24 @@ fn parse_line(spec: &str, what: &str) -> Result<([f64; 3], [f64; 3]), String> {
         }
     };
     let (p, d) = (three(p)?, three(d)?);
+    // A point far out of any part (1e300 mm) sends the kernel's line intersection into a
+    // search that never ends: refused here, before the kernel sees it.
+    if p.iter().any(|x| x.abs() > MAX_COORDINATE_MM) {
+        return Err(format!(
+            "invalid {what} `{spec}`: the point is more than {MAX_COORDINATE_MM:e} mm (10 km) \
+             from the origin — give a point near the part"
+        ));
+    }
     // (Normalized by its largest component: a huge or tiny direction is still a direction.)
     if datum_core::inspect::unit_dir(d).is_none() {
         return Err(format!("invalid {what} `{spec}`: the direction is zero"));
     }
     Ok((p, d))
 }
+
+/// The largest coordinate (mm) a `--ray` / `--axis` point may have: 10 km, far beyond any
+/// part, far below where the kernel's line casts stop terminating.
+const MAX_COORDINATE_MM: f64 = 1e7;
 
 fn f4(v: f64) -> String {
     // never print `-0.0000`
@@ -834,6 +846,21 @@ mod tests {
         ] {
             assert!(parse_line(bad, "--ray").is_err(), "`{bad}`");
         }
+    }
+
+    // Value: protects=a ray / axis point beyond ±1e7 mm is a usage error before the kernel
+    // casts (`--ray=1e300,5,5:1,0,0` spun in the kernel's line intersection for ever), while
+    // 10 km itself and a huge DIRECTION still parse; fails_when=parse_line accepts any finite
+    // point; why_new=only non-finite numbers were refused; seam=none; no_claim=`--section`
+    // offsets (parsed by datum-core)
+    #[test]
+    fn a_point_beyond_ten_km_is_refused() {
+        for bad in ["1e300,5,5:1,0,0", "0,-1.1e7,0:0,0,1", "0,0,2e7mm:1,0,0"] {
+            let err = parse_line(bad, "--ray").expect_err(bad);
+            assert!(err.contains("10 km"), "{bad}: {err}");
+        }
+        assert!(parse_line("1e7,-1e7,0:1e300,0,0", "--ray").is_ok());
+        assert!(parse_line("1e300,0,0:0,0,1", "--axis").is_err());
     }
 
     #[test]

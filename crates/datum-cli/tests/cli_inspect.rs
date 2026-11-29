@@ -194,6 +194,8 @@ fn usage_errors_are_exit_2() {
     for args in [
         vec!["inspect", src.as_str(), "--section", "w=3"],
         vec!["inspect", src.as_str(), "--ray", "1,2:0,0,1"],
+        // A point 1e300 mm out: refused before the kernel's cast (which never returned).
+        vec!["inspect", src.as_str(), "--ray=1e300,5,5:1,0,0"],
         vec!["inspect", src.as_str(), "--axis", "0,0,0:0,0,1"],
         vec!["inspect", src.as_str(), "--body", "0"],
         vec!["inspect", src.as_str(), "--body", "2"],
