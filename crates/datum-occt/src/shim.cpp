@@ -6333,6 +6333,38 @@ rust::Vec<std::size_t> OcctCtx::solids_of(std::size_t h) {
   }
 }
 
+// Whether the faces of `faces` BOUND a volume: their boundaries run through every edge as
+// often forward as reversed (degenerated, INTERNAL and EXTERNAL edges aside), i.e. the
+// oriented surface has no boundary — closed AND coherently oriented. Only then is the
+// divergence integral `BRepGProp::VolumeProperties` computes a volume; for an open or
+// incoherent surface it changes with the origin. A topological test, not the shell's
+// Closed flag (which a mesh reader never sets) — a seam edge balances within its face.
+static bool bounds_volume(const TopoDS_Shape& faces) {
+  TopTools_IndexedMapOfShape edges;
+  std::vector<int> balance;
+  for (TopExp_Explorer ex(faces, TopAbs_EDGE); ex.More(); ex.Next()) {
+    const TopoDS_Edge& e = TopoDS::Edge(ex.Current());
+    const TopAbs_Orientation o = e.Orientation();
+    if ((o != TopAbs_FORWARD && o != TopAbs_REVERSED) || BRep_Tool::Degenerated(e)) {
+      continue;
+    }
+    const Standard_Integer i = edges.Add(e);
+    if (static_cast<std::size_t>(i) > balance.size()) {
+      balance.push_back(0);
+    }
+    balance[static_cast<std::size_t>(i) - 1] += (o == TopAbs_FORWARD) ? 1 : -1;
+  }
+  if (balance.empty()) {
+    return false;
+  }
+  for (int b : balance) {
+    if (b != 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
 // [volume, area, centroid(3), moments(3) ascending, their axes(3 x 3), box min(3), box max(3),
 //  solids, shells, faces, edges, faces per GeomAbs_SurfaceType (11)] — 38 values. Unit density;
 // a shape without volume (an open shell) takes its centroid and inertia from its area.
@@ -6342,8 +6374,34 @@ rust::Vec<double> OcctCtx::survey(std::size_t h) {
     if (s.IsNull()) {
       throw std::runtime_error("survey: the shape is null");
     }
+    // The volume: of every shell that bounds one (`bounds_volume`), plus the faces outside
+    // any shell when they bound one together — an STL mesh reads as a COMPOUND of triangle
+    // faces sharing their edges, no shell. An open surface (a surface model, an open mesh)
+    // contributes nothing, so a shape without a closed part measures 0 and takes the area
+    // path below — never an origin-dependent "volume".
     GProp_GProps vp, sp;
-    BRepGProp::VolumeProperties(s, vp);
+    for (TopExp_Explorer ex(s, TopAbs_SHELL); ex.More(); ex.Next()) {
+      if (bounds_volume(ex.Current())) {
+        GProp_GProps part;
+        BRepGProp::VolumeProperties(ex.Current(), part);
+        vp.Add(part);
+      }
+    }
+    {
+      BRep_Builder bb;
+      TopoDS_Compound loose;
+      bb.MakeCompound(loose);
+      bool any = false;
+      for (TopExp_Explorer ex(s, TopAbs_FACE, TopAbs_SHELL); ex.More(); ex.Next()) {
+        bb.Add(loose, ex.Current());
+        any = true;
+      }
+      if (any && bounds_volume(loose)) {
+        GProp_GProps part;
+        BRepGProp::VolumeProperties(loose, part);
+        vp.Add(part);
+      }
+    }
     BRepGProp::SurfaceProperties(s, sp);
     const double vol = vp.Mass();
     const GProp_GProps& g = std::abs(vol) > 1e-12 ? vp : sp;
