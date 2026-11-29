@@ -391,6 +391,9 @@ pub struct WrittenPart {
     /// The print orientation the STL was turned to (`None`: printed in its own `+Z`,
     /// written as modelled).
     pub print_up: Option<[f64; 3]>,
+    /// How many copies to print from this file ([`PlannedPart::count`]) — carried with the
+    /// file itself, since two mechanism files can share a part name (`brett`, `brett-2`).
+    pub count: usize,
 }
 
 /// One written mechanism assembly STEP.
@@ -687,6 +690,7 @@ fn stage_and_commit(
             stl,
             triangles,
             print_up: rotation.map(|_| part.print_up),
+            count: part.count,
         });
     }
     // Each mechanism assembly's global STEP: its own fresh backend (as before), the design

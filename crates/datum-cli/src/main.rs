@@ -1808,12 +1808,8 @@ fn run_export(
                         )
                     })
                     .unwrap_or_default();
-                let copies = plan
-                    .parts
-                    .iter()
-                    .find(|q| q.name == p.name && q.deliverable == p.deliverable)
-                    .map(|q| q.count)
-                    .unwrap_or(1);
+                // The file's own count: two mechanism files can share a part name.
+                let copies = p.count;
                 let times = if copies > 1 {
                     format!(" × {copies}")
                 } else {
