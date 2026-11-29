@@ -2083,10 +2083,19 @@ std::size_t OcctCtx::prism_solid(std::size_t h, double dx, double dy, double dz)
       throw std::runtime_error(
           "prism_solid: the sweep vector is degenerate (zero length sweeps nothing)");
     }
-    const TopoDS_Shape& solid = at(h);
-    if (solid.IsNull()) {
+    const TopoDS_Shape& input = at(h);
+    if (input.IsNull()) {
       throw std::runtime_error("prism_solid: base solid is null");
     }
+    // Sweep a COPY (geometry copied, no mesh): BRepPrimAPI_MakePrism builds each side wall
+    // ON its base face's edges and adds the wall surfaces' pcurves to them, so prisms of the
+    // input's own faces would modify the input solid in place — and a geometry-cache hit
+    // that skips this build would then see a different input than a cold build.
+    BRepBuilderAPI_Copy copier(input, /*copyGeom=*/Standard_True, /*copyMesh=*/Standard_False);
+    if (!copier.IsDone() || copier.Shape().IsNull()) {
+      throw std::runtime_error("prism_solid: copying the base solid failed");
+    }
+    const TopoDS_Shape solid = copier.Shape();
     const gp_Vec vec(dx, dy, dz);
     // BRepPrimAPI_MakePrism / BRepSweep refuses to sweep a SOLID directly ("Solids are
     // not Processed" — sweeping a 3D region is a 4D object). The swept CHANNEL the
@@ -2115,7 +2124,18 @@ std::size_t OcctCtx::prism_solid(std::size_t h, double dx, double dy, double dz)
       throw std::runtime_error("prism_solid: the swept end cap is null");
     }
     // Accumulate the union, starting from the two caps, then fusing each face's prism.
-    BRepAlgoAPI_Fuse caps(solid, end_cap);
+    // Every fuse is non-destructive: a wall prism SHARES its base face with `solid`, so a
+    // destructive fuse would bump the tolerances of the input solid itself in place (and a
+    // geometry-cache hit that skips this build would then see a different solid).
+    BRepAlgoAPI_Fuse caps;
+    {
+      TopTools_ListOfShape objects, tools;
+      objects.Append(solid);
+      tools.Append(end_cap);
+      caps.SetArguments(objects);
+      caps.SetTools(tools);
+    }
+    caps.SetNonDestructive(Standard_True);
     caps.Build();
     if (!caps.IsDone()) {
       throw std::runtime_error(
@@ -2139,7 +2159,15 @@ std::size_t OcctCtx::prism_solid(std::size_t h, double dx, double dy, double dz)
       if (wall.IsNull()) {
         continue;  // a degenerate (zero-area) face contributes no wall.
       }
-      BRepAlgoAPI_Fuse acc(result, wall);
+      BRepAlgoAPI_Fuse acc;
+      {
+        TopTools_ListOfShape objects, tools;
+        objects.Append(result);
+        tools.Append(wall);
+        acc.SetArguments(objects);
+        acc.SetTools(tools);
+      }
+      acc.SetNonDestructive(Standard_True);
       acc.Build();
       if (!acc.IsDone()) {
         throw std::runtime_error(
@@ -3853,7 +3881,17 @@ void OcctCtx::region_overlap(std::size_t h, std::size_t region, rust::Vec<double
     double area = 0.0;
     Bnd_Box box;
     for (RegionSolid& rs : rsolids) {
-      BRepAlgoAPI_Common common(faces, rs.shape);
+      // Non-destructive: `faces` are the part's own faces.
+      BRepAlgoAPI_Common common;
+      {
+        TopTools_ListOfShape objects, tools;
+        objects.Append(faces);
+        tools.Append(rs.shape);
+        common.SetArguments(objects);
+        common.SetTools(tools);
+      }
+      common.SetNonDestructive(Standard_True);
+      common.Build();
       if (!common.IsDone() || common.HasErrors()) {
         throw std::runtime_error(
             "the boolean overlap of the part surface with the region failed");
@@ -5046,7 +5084,15 @@ static bool sub_stretches_meet(const TopoDS_Shape& a, const TopoDS_Shape& b, gp_
       return true;
     }
   }
-  BRepAlgoAPI_Common common(a, b);
+  BRepAlgoAPI_Common common;
+  {
+    TopTools_ListOfShape objects, tools;
+    objects.Append(a);
+    tools.Append(b);
+    common.SetArguments(objects);
+    common.SetTools(tools);
+  }
+  common.SetNonDestructive(Standard_True);
   common.Build();
   if (!common.IsDone() || common.Shape().IsNull()) {
     throw std::runtime_error("could not check the sweep for self-intersection");
@@ -5698,6 +5744,10 @@ static double common_of(const TopoDS_Shape& a, const TopoDS_Shape& b, double fuz
   tools.Append(b);
   common.SetArguments(args);
   common.SetTools(tools);
+  // Never touch the operands: a fuzzy (or a hard exact) common bumps tolerances in place,
+  // and `cut_opt` measures this during the lowering — a later boolean on the same shapes,
+  // a memo copy or a geometry-cache hit that skips this measurement must see them as built.
+  common.SetNonDestructive(Standard_True);
   if (fuzzy > 0.0) {
     common.SetFuzzyValue(fuzzy);
   }
@@ -6184,6 +6234,7 @@ std::size_t OcctCtx::connected_pieces(std::size_t h) {
       BRepAlgoAPI_Fuse op;
       op.SetArguments(args);
       op.SetTools(tools);
+      op.SetNonDestructive(Standard_True);
       op.Build();
       if (!op.IsDone()) {
         throw std::runtime_error("connected_pieces: fusing the solids failed");
@@ -6662,6 +6713,7 @@ rust::Vec<double> OcctCtx::section_curves(std::size_t h, std::uint8_t axis, doub
     BRepAlgoAPI_Section sec(s, gp_Pln(o, n), Standard_False);
     sec.Approximation(Standard_True);
     sec.SetRunParallel(Standard_False);
+    sec.SetNonDestructive(Standard_True);
     sec.Build();
     if (!sec.IsDone()) {
       throw std::runtime_error("section_curves: the section failed");

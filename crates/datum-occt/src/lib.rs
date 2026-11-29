@@ -1810,6 +1810,60 @@ mod tests {
         std::env::temp_dir().join(format!("datum_occt_test_{name}"))
     }
 
+    /// The exact BRep bytes of `h` (the geometry cache's entry format: every tolerance,
+    /// curve representation and frame).
+    fn exact_bytes(b: &mut OcctBackend, h: Handle) -> Vec<u8> {
+        b.ctx.pin_mut().brep_bytes(h.0).expect("exact bytes")
+    }
+
+    // Value: protects=the geometry cache's trust model (a measured or swept operand reads back exactly as built: common_volume's common, prism_solid's fuses and wall prisms, connected_pieces' fuse never touch their inputs); fails_when=one of them runs destructively (or sweeps the input's own faces) and bumps an operand's tolerances or adds pcurves to its edges in place; why_new=only cut / fuse / fuse_many / intersect were known non-destructive, nothing checked the operands; seam=none; no_claim=region_overlap and section_curves (made non-destructive too, but no operand change was reproduced for them).
+    #[test]
+    fn measurements_and_sweeps_never_modify_their_operands() {
+        let mut b = OcctBackend::new();
+        let ball = b.sphere(20.0).expect("sphere");
+        let ball = b.translate(ball, 5.0, 0.0, 0.0).expect("move");
+        let rod = b.cylinder(10.0, 40.0).expect("cylinder");
+        let rod = b.translate(rod, 0.0, 0.0, -20.0).expect("move");
+        let tilted = b.cylinder(8.0, 40.0).expect("cylinder");
+        let tilted = b.rotate(tilted, 1.0, 0.3, 0.0, 77.0).expect("turn");
+        let tilted = b.translate(tilted, 1.1, 2.0, 0.3).expect("move");
+        let post = b.cylinder(10.0, 10.0).expect("cylinder");
+        let cube = b.box3(10.0, 10.0, 10.0).expect("box");
+        let rounded = b.fillet(cube, 2.0).expect("fillet");
+        let pair = b.compound(&[ball, rod]).expect("compound");
+        let crossed = b.compound(&[rod, tilted]).expect("compound");
+        // Adding a shape to a compound clears its TShape's `Free` flag, which the bytes carry;
+        // every operand is in a compound before its bytes are taken, so only a real change
+        // (a tolerance, a curve representation) can differ.
+        for h in [post, rounded, tilted] {
+            b.compound(&[h]).expect("compound");
+        }
+        let all = [ball, rod, tilted, post, rounded, pair, crossed];
+        let before: Vec<Vec<u8>> = all.iter().map(|&h| exact_bytes(&mut b, h)).collect();
+
+        b.common_volume(ball, rod)
+            .expect("common sphere / cylinder");
+        b.common_volume(rod, tilted)
+            .expect("common cylinder / cylinder");
+        b.prism_solid(post, 3.0, 2.0, 5.0)
+            .expect("sweep a cylinder");
+        b.prism_solid(rounded, 3.0, 2.0, 5.0)
+            .expect("sweep a filleted box");
+        b.connected_pieces(pair).expect("pieces sphere / cylinder");
+        b.connected_pieces(crossed)
+            .expect("pieces cylinder / cylinder");
+
+        let names = [
+            "ball", "rod", "tilted", "post", "rounded", "pair", "crossed",
+        ];
+        for ((name, &h), was) in names.iter().zip(&all).zip(&before) {
+            assert!(
+                exact_bytes(&mut b, h) == *was,
+                "operand `{name}` was modified in place"
+            );
+        }
+    }
+
     #[test]
     fn cylinder_with_bore_exports_valid_stl_and_step() {
         let mut b = OcctBackend::new();
