@@ -1166,6 +1166,14 @@ In the solved pose a ranged joint the drivers move through its loop lies outside
 `attach(part, reference)` fixes ENVIRONMENT geometry to a part; its second operand must be an
 interface on a `reference(…)` solid. **Fix:** join made parts with a real connector.
 
+#### E0786 — a `rest` does not set its part down on its support (assembly)
+`datum assembly` measures the kernel separation of the solved support and the part set down on
+it: more than 0.025 mm apart, the part floats (the locators' frames coincide, the solids do
+not) — it is loose. Measured on the retention view, a gap that only a thinned printed thread or
+screwed part could cause is measured again on the check view (threads at their major cylinders,
+screwed parts as their turn envelopes): a gap there is a real one. **Fix:** put the support's
+locator on the support's face (its `+Z` out of it) and the part's on the face it stands on.
+
 #### E0792 — a requested `datum inspect` measurement failed (CLI)
 The kernel could not measure something `datum inspect` was asked for: a body's table (e.g. a
 zero-area STL facet that has no extent), a `--section`, or a `--ray` (its crossings, or which
@@ -1183,6 +1191,12 @@ A pivot's / slide's bore is larger than its pin / guide by less than twice the p
 The part contains geometry the envelope tracer cannot bound (a sweep, a loft, an import, a
 pattern): its collisions are checked at the modeled angle only. **Fix:** build the screwed part
 from coaxial primitives, or accept the check at the drawn angle.
+
+#### W0786 — a `rest`'s contact is not proven (warning; exit 3)
+The separation of a `rest`'s support and part could not be measured (no kernel, an unbuilt part),
+or a gap was measured only on geometry the views thin and not confirmed on the real-or-larger
+one: the part is not shown to be set down, so it counts as not proven constrained (exit `3`).
+Not a source bug when the kernel is missing; otherwise check that the part touches its support.
 
 #### W0720 — keyed retention is conditional (warning)
 Every keyed joint that passes (or cannot decide) its proofs is retained only INSIDE its

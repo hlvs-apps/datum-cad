@@ -564,7 +564,9 @@ pub fn range_diagnostics(
         return out;
     }
     // A rest holds by the part's weight: its support must face UP (the ground's +Z) within
-    // 45°, else nothing keeps the part on it.
+    // 45°, else nothing keeps the part on it. That the solved part really TOUCHES its
+    // support is measured with the kernel (`retention::prove_retention`, E0786): coincident
+    // locator frames say nothing about where the solids are.
     for e in &graph.edges {
         let Some(conn) = design.connectors.get(e.connector) else { continue };
         let ConnectorKind::Rest { joint } = conn.kind else { continue };

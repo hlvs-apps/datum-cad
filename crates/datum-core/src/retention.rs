@@ -90,6 +90,33 @@ pub struct ClaimResult {
 pub struct RetentionReport {
     /// One result per claim.
     pub results: Vec<ClaimResult>,
+    /// Every `rest`'s contact proof, in edge order ([`rest_contact`]).
+    pub rests: Vec<RestContact>,
+}
+
+/// How close (mm) a part only set down on a `rest` must come to its support: the contact
+/// tolerance of the collision meshes.
+pub const REST_CONTACT_MM: f64 = crate::collide::CONTACT_TOLERANCE_MM;
+
+/// Whether a `rest` really sets its part DOWN on its support: a rest holds the part by its
+/// weight only, and the locators' frames say nothing about where the solids are (a locator
+/// drawn above the support's face leaves the part floating). The solved bodies must touch.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RestContact {
+    /// The `rest` connector.
+    pub connector: usize,
+    /// The support's member.
+    pub support: usize,
+    /// The member set down on it.
+    pub member: usize,
+    /// That member's shape (for its loose entry).
+    pub shape: crate::ir::ShapeId,
+    /// Pass (it touches), Fail (a measured gap), Indeterminate (not measured).
+    pub status: Status,
+    /// The measured separation (mm).
+    pub gap: Option<f64>,
+    /// A human detail line.
+    pub detail: String,
 }
 
 /// The raw measurement of one claim before the constrained-blocker fixpoint.
@@ -119,10 +146,28 @@ pub fn prove_retention(
         .iter()
         .filter(|l| l.reason == LooseReason::PendingRetention)
         .collect();
-    if pending.is_empty() {
+    // Every `rest` (support member, member set down): its contact is proven whether or not
+    // a claim is pending.
+    let rests: Vec<(usize, usize, usize)> = graph
+        .edges
+        .iter()
+        .filter(|e| {
+            design
+                .connectors
+                .get(e.connector)
+                .is_some_and(|c| matches!(c.kind, crate::ir::ConnectorKind::Rest { .. }))
+        })
+        .map(|e| {
+            // The part is the second operand; a ground part sets its support down instead.
+            let (support, member) = if e.b == 0 { (e.b, e.a) } else { (e.a, e.b) };
+            (e.connector, support, member)
+        })
+        .collect();
+    if pending.is_empty() && rests.is_empty() {
         return RetentionReport::default();
     }
     let n = graph.parts.len();
+    let shape_of = |m: usize| graph.parts.get(m).map(|p| p.shape).unwrap_or(crate::ir::ShapeId(0));
     let indeterminate_all = |why: &str| RetentionReport {
         results: pending
             .iter()
@@ -134,6 +179,18 @@ pub fn prove_retention(
                     blockers: Vec::new(),
                     detail: why.to_string(),
                 })
+            })
+            .collect(),
+        rests: rests
+            .iter()
+            .map(|&(connector, support, member)| RestContact {
+                connector,
+                support,
+                member,
+                shape: shape_of(member),
+                status: Status::Indeterminate,
+                gap: None,
+                detail: why.to_string(),
             })
             .collect(),
     };
@@ -156,10 +213,29 @@ pub fn prove_retention(
         .iter()
         .map(|h| h.and_then(|h| backend.measure_bbox(h).ok()))
         .collect();
+    let mut rests: Vec<RestContact> = rests
+        .iter()
+        .map(|&(connector, support, member)| {
+            rest_contact(design, graph, backend, &handles, connector, support, member, shape_of(member))
+        })
+        .collect();
+    confirm_rest_gaps(design, graph, backend, &mut rests);
+    if pending.is_empty() {
+        return RetentionReport {
+            results: Vec::new(),
+            rests,
+        };
+    }
 
-    // The constrained base set: ground + every member not flagged at all.
+    // The constrained base set: ground + every member not flagged at all — but never a
+    // part set down on a `rest` it is not shown to touch.
     let flagged: Vec<usize> = loose.loose.iter().map(|l| l.member).collect();
     let mut retained: Vec<bool> = (0..n).map(|m| m == 0 || !flagged.contains(&m)).collect();
+    for r in rests.iter().filter(|r| r.status != Status::Pass) {
+        if let Some(x) = retained.get_mut(r.member) {
+            *x = false;
+        }
+    }
 
     // RIGID CLUSTERS: parts screwed / glued / attached together move as one body. A hub
     // or carriage (an `Axial` claim) moves with its own cluster and is captured only by its
@@ -263,7 +339,7 @@ pub fn prove_retention(
             }
         })
         .collect();
-    RetentionReport { results }
+    RetentionReport { results, rests }
 }
 
 /// The deterministic constrained-blocker fixpoint: at most `retained.len()` rounds, in
@@ -329,14 +405,71 @@ pub fn apply_retention(loose: &mut LooseReport, report: &RetentionReport) {
         // Every claim passed: constrained, drop it; else it stays pending.
         !mine.iter().all(|r| r.status == Status::Pass)
     });
+    // A part set down on a `rest` it does not touch is loose (nothing holds it where it is
+    // drawn); one whose contact was not measured is not proven constrained (pending).
+    for r in report.rests.iter().filter(|r| r.status != Status::Pass) {
+        let detail = format!(
+            "it is not shown to be set down on its `rest` support (part #{}): {}",
+            r.support, r.detail
+        );
+        match loose.loose.iter_mut().find(|l| l.member == r.member) {
+            Some(lp) => {
+                if r.status == Status::Fail && lp.reason == LooseReason::PendingRetention {
+                    lp.reason = LooseReason::ResidualFreedom;
+                    lp.detail = Some(detail);
+                }
+            }
+            None => loose.loose.push(LoosePart {
+                member: r.member,
+                shape: r.shape,
+                reason: if r.status == Status::Fail {
+                    LooseReason::ResidualFreedom
+                } else {
+                    LooseReason::PendingRetention
+                },
+                residual: crate::ir::DofSet::EMPTY,
+                detail: Some(detail),
+                claims: Vec::new(),
+            }),
+        }
+    }
+    loose.loose.sort_by_key(|l| l.member);
 }
 
 /// One `E0366` per FAILED claim, at its connector, naming the free motion in world
 /// terms: a `nest`'s lift / spin claim says the part is not retained in its nest; a
 /// pivot's / slide's / rail's slide-off claim says the part can slide off its pin / guide
-/// along the axis and names that connector and its partner.
+/// along the axis and names that connector and its partner. Then one `E0786` per `rest` its
+/// part is measured not to touch, and one `W0786` per `rest` whose contact was not measured.
 pub fn retention_diagnostics(design: &Design, report: &RetentionReport) -> Vec<Diagnostic> {
-    report
+    let rest_span = |c: usize| design.connectors.get(c).map(|c| c.span).unwrap_or(Span::new(0, 0));
+    let rests = report.rests.iter().filter(|r| r.status != Status::Pass).map(|r| {
+        if r.status == Status::Fail {
+            Diagnostic::error(
+                format!(
+                    "this `rest` does not set part #{} down on part #{}: {}. A part only set down \
+                     must touch what it rests on (within {}mm). Put the support's locator on the \
+                     support's face (its +Z out of it) and the part's on the face it stands on",
+                    r.member,
+                    r.support,
+                    r.detail,
+                    crate::ir::format_value(REST_CONTACT_MM)
+                ),
+                rest_span(r.connector),
+            )
+            .with_code("E0786")
+        } else {
+            Diagnostic::warning(
+                format!(
+                    "the contact of this `rest` (part #{} on part #{}) is not proven: {}",
+                    r.member, r.support, r.detail
+                ),
+                rest_span(r.connector),
+            )
+            .with_code("W0786")
+        }
+    });
+    let claims: Vec<Diagnostic> = report
         .results
         .iter()
         .filter(|r| r.status == Status::Fail)
@@ -371,7 +504,146 @@ pub fn retention_diagnostics(design: &Design, report: &RetentionReport) -> Vec<D
             };
             Diagnostic::error(message, span).with_code("E0366")
         })
-        .collect()
+        .collect();
+    claims.into_iter().chain(rests).collect()
+}
+
+/// Whether member `m` is its REAL geometry in `design`: always outside an assembly view; on
+/// one ([`crate::mechanism::retention_view`] / `check_view`) only when it is no screwed part
+/// and holds no printed thread (the views thin / widen exactly those).
+fn exact_in_view(design: &Design, graph: &AssemblyGraph, m: usize) -> bool {
+    if !design.check_view {
+        return true;
+    }
+    if crate::mechanism::screwed_members(design, graph)
+        .iter()
+        .any(|&(member, _, _)| member == m)
+    {
+        return false;
+    }
+    let Some(part) = graph.parts.get(m) else {
+        return false;
+    };
+    let mut seen = vec![false; design.shapes.len()];
+    let mut stack = vec![part.shape];
+    while let Some(id) = stack.pop() {
+        let Some(slot) = seen.get_mut(id.0) else {
+            return false;
+        };
+        if *slot {
+            continue;
+        }
+        *slot = true;
+        if design.threads.iter().any(|t| t.shape == id) {
+            return false;
+        }
+        if let Some(s) = design.shapes.get(id.0) {
+            stack.extend(s.inputs.iter().copied());
+        }
+    }
+    true
+}
+
+/// The contact proof of one `rest` ([`RestContact`]): the kernel SEPARATION of the solved
+/// support and part. Within [`REST_CONTACT_MM`] it touches (on a subset view the real parts
+/// are closer still); a larger gap is a FAIL when both are their real geometry, else
+/// indeterminate (the view may have thinned what touches); unmeasured is indeterminate.
+#[allow(clippy::too_many_arguments)]
+fn rest_contact(
+    design: &Design,
+    graph: &AssemblyGraph,
+    backend: &mut impl GeometryBackend,
+    handles: &[Option<Handle>],
+    connector: usize,
+    support: usize,
+    member: usize,
+    shape: crate::ir::ShapeId,
+) -> RestContact {
+    let mut out = RestContact {
+        connector,
+        support,
+        member,
+        shape,
+        status: Status::Indeterminate,
+        gap: None,
+        detail: String::new(),
+    };
+    let (Some(a), Some(b)) = (
+        handles.get(support).copied().flatten(),
+        handles.get(member).copied().flatten(),
+    ) else {
+        out.detail = "a part could not be built, so the contact was not measured".into();
+        return out;
+    };
+    let gap = match backend.separation(a, b) {
+        Ok(g) if g.is_finite() => g.max(0.0),
+        Ok(_) => {
+            out.detail = "the separation measured is not finite".into();
+            return out;
+        }
+        Err(e) => {
+            out.detail = format!("the separation could not be measured: {}", e.message);
+            return out;
+        }
+    };
+    out.gap = Some(gap);
+    let shown = crate::ir::format_value(round4(gap));
+    if gap <= REST_CONTACT_MM {
+        out.status = Status::Pass;
+        out.detail = format!("it touches its support (gap {shown}mm)");
+    } else if exact_in_view(design, graph, support) && exact_in_view(design, graph, member) {
+        out.status = Status::Fail;
+        out.detail = format!("it floats {shown}mm away from its support (measured separation)");
+    } else {
+        out.detail = format!(
+            "a {shown}mm gap on the check geometry, which thins printed threads and screwed parts \
+             — the real parts may touch"
+        );
+    }
+    out
+}
+
+/// A gap measured on the SUBSET view (the retention view thins printed threads and screwed
+/// parts) proves nothing about the real parts: measure those rests again on the SUPERSET
+/// check view ([`crate::mechanism::check_view`] — threads at their major cylinders, screwed
+/// parts as their turn envelopes); a gap there is a real gap at least as large (FAIL). Built
+/// only when such a rest exists; otherwise the rest stays indeterminate.
+fn confirm_rest_gaps(
+    design: &Design,
+    graph: &AssemblyGraph,
+    backend: &mut impl GeometryBackend,
+    rests: &mut [RestContact],
+) {
+    let unsure = |r: &RestContact| r.status == Status::Indeterminate && r.gap.is_some_and(|g| g > REST_CONTACT_MM);
+    if !design.view_subset || !rests.iter().any(unsure) {
+        return;
+    }
+    let sup = crate::mechanism::check_view(design);
+    let Ok((_, placements)) = lower_with_placements(&sup, backend) else {
+        return;
+    };
+    let handle = |m: usize| graph.parts.get(m).and_then(|p| placement_of(&placements, p.shape));
+    for r in rests.iter_mut().filter(|r| unsure(r)) {
+        let (Some(a), Some(b)) = (handle(r.support), handle(r.member)) else {
+            continue;
+        };
+        if let Ok(g) = backend.separation(a, b) {
+            if g.is_finite() && g > REST_CONTACT_MM {
+                r.status = Status::Fail;
+                r.gap = Some(g);
+                r.detail = format!(
+                    "it floats {}mm away from its support (measured separation on geometry that \
+                     only grows printed threads and screwed parts: the real gap is no smaller)",
+                    crate::ir::format_value(round4(g))
+                );
+            }
+        }
+    }
+}
+
+/// `v` rounded to 4 decimals (display only).
+fn round4(v: f64) -> f64 {
+    (v * 1e4).round() / 1e4
 }
 
 /// The members joined by RIGID connectors (a printed screw, a bond, an attached reference,
@@ -1063,6 +1335,7 @@ mod tests {
                 blockers: Vec::new(),
                 detail: detail.into(),
             }],
+            rests: Vec::new(),
         }
     }
 

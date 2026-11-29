@@ -1,6 +1,6 @@
 //! Mechanism proofs with the real kernel (`datum assembly`) that must never pass on what the
 //! finished geometry does not show: a printed screw's thread-zone exemption covers its
-//! thread only.
+//! thread only; a `rest` holds only a part that touches its support.
 
 use std::process::Command;
 
@@ -84,5 +84,69 @@ fn a_screw_whose_grooves_are_filled_collides_with_its_hole() {
         assert_eq!(code, Some(0), "extra `{extra}`:\n{out}");
         assert!(out.contains("PASS: parts #0 / #1 — screwed in: overlap only inside the thread zone"), "{out}");
         assert!(out.contains("ORDERED: a collision-free insertion order exists"), "{out}");
+    }
+}
+
+/// A board set down on a base; `Z` is the height of the support's locator (the base's top
+/// face is at 10 mm).
+const BOARD_ON_BASE: &str = r#"
+struct S { d: Length }
+fn main() {
+    process fdm;
+    let base = box(60mm, 40mm, 10mm);
+    let board = move(box(30mm, 20mm, 4mm), -15mm, -10mm, 0mm);
+    rest(provide(base.seat, S { d: 1mm }, move(cylinder(1mm, 0.2mm, datum_z()), 30mm, 20mm, Z)), provide(board.foot, S { d: 1mm }, cylinder(1mm, 0.2mm, datum_z())));
+    let demo = assembly(base, board);
+    emit demo;
+}
+"#;
+
+/// A bolt hung in a plate's clearance hole by its hex head (a screwed part: the retention view
+/// keeps only its turn core), a board screwed onto its thread below the plate.
+const HUNG_BOLT: &str = r#"
+struct S { d: Length }
+fn main() {
+    process fdm;
+    let plate = cut(box(40mm, 40mm, 5mm), move(cylinder(7.6mm, 5mm, datum_z()), 20mm, 20mm, 0mm));
+    let thread = move(printed_thread(6mm, 1mm, 6mm), 0mm, 0mm, 6mm);
+    let bolt = fuse(move(extrude(regular_profile(6, 10mm), 4mm, datum_z()), 0mm, 0mm, -4mm), cylinder(7mm, 6mm, datum_z()), thread);
+    let hole = rotate(printed_thread_hole(6mm, 1mm, 8mm), 1, 0, 0, 180deg);
+    let board = cut(move(box(30mm, 30mm, 8mm), -15mm, -15mm, -8mm), hole);
+    screw(hole, thread);
+    rest(provide(plate.seat, S { d: 1mm }, move(cylinder(1mm, 0.2mm, datum_z()), 20mm, 20mm, 5mm)), provide(bolt.underside, S { d: 1mm }, rotate(cylinder(1mm, 0.2mm, datum_z()), 1, 0, 0, 180deg)));
+    let demo = assembly(plate, bolt, board);
+    emit demo;
+}
+"#;
+
+// Value: protects=a `rest` holds its part only when the solved bodies touch (kernel
+// separation within 0.025 mm), reported at the `rest` call; fails_when=only the support's
+// orientation is checked (a board whose locator sits 8 mm above the base floats: "no loose
+// parts", verified mounting, exit 0), or a screwed part's rest is judged on its thinned turn
+// core alone (the hung bolt reads loose / unproven); why_new=no test drew a rest locator off
+// the support's face; seam=none; no_claim=a part that touches its support only beside the
+// rest (the separation is the closest distance anywhere)
+#[test]
+fn a_part_set_down_above_its_support_is_loose() {
+    let dir = scratch("rest");
+    let floating = write(&dir, "floating.datum", &BOARD_ON_BASE.replace("Z)", "18mm)"));
+    let (code, out) = run(&["assembly", &floating]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        out.contains("[E0786]")
+            && out.contains("this `rest` does not set part #1 down on part #0: it floats 8mm away from its support"),
+        "the gap is reported at the rest:\n{out}"
+    );
+    assert!(out.contains("LOOSE: part #1"), "{out}");
+    assert!(!out.contains("no loose parts") && !out.contains("OK: assembly"), "{out}");
+    for (name, src) in [
+        ("touching.datum", BOARD_ON_BASE.replace("Z)", "10mm)")),
+        ("hung.datum", HUNG_BOLT.to_string()),
+    ] {
+        let f = write(&dir, name, &src);
+        let (code, out) = run(&["assembly", &f]);
+        assert_eq!(code, Some(0), "{name}:\n{out}");
+        assert!(!out.contains("E0786") && !out.contains("W0786"), "{name}:\n{out}");
+        assert!(out.contains("no loose parts"), "{name}:\n{out}");
     }
 }
