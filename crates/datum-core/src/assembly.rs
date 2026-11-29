@@ -2021,26 +2021,54 @@ fn located_dof(
     solved: &SolveResult,
     member: usize,
 ) -> Option<Option<LoosePart>> {
+    let located = located_edges(design, graph, member);
+    if located.is_empty() {
+        return None;
+    }
+    let shape = graph.parts[member].shape;
+    let located = holding_edges(design, graph, member, located);
+    if located.is_empty() {
+        return Some(Some(LoosePart {
+            member,
+            shape,
+            reason: LooseReason::ResidualFreedom,
+            residual: DofSet::ALL,
+            detail: Some(
+                "it is only attached to parts that themselves hang on it (no independent \
+                 path to ground)"
+                    .into(),
+            ),
+            claims: Vec::new(),
+        }));
+    }
+    located_dof_held(design, graph, solved, member, shape, located)
+}
+
+/// The LOCATED connectors incident to `member` (both ends members of the graph), in edge
+/// order.
+fn located_edges<'g>(design: &Design, graph: &'g AssemblyGraph, member: usize) -> Vec<&'g AssemblyEdge> {
     let n = graph.parts.len();
-    let incident: Vec<&AssemblyEdge> = graph
+    graph
         .edges
         .iter()
         .filter(|e| (e.a == member || e.b == member) && e.a < n && e.b < n)
-        .collect();
-    let located: Vec<&AssemblyEdge> = incident
-        .iter()
-        .copied()
         .filter(|e| {
             design
                 .connectors
                 .get(e.connector)
                 .is_some_and(|c| connector_is_located(design, c))
         })
-        .collect();
-    if located.is_empty() {
-        return None;
-    }
-    let shape = graph.parts[member].shape;
+        .collect()
+}
+
+/// Of `member`'s located connectors ([`located_edges`]), the ones that HOLD it in
+/// [`located_dof`]: those whose partner is anchored to ground independently of it.
+fn holding_edges<'g>(
+    design: &Design,
+    graph: &'g AssemblyGraph,
+    member: usize,
+    located: Vec<&'g AssemblyEdge>,
+) -> Vec<&'g AssemblyEdge> {
     // A connector only holds this member if its partner is anchored to ground
     // INDEPENDENTLY of it: a cover glued only to a nested disc rides out with the
     // disc, so it must not count as fixing the disc (the "neighbours are fixed" tally
@@ -2077,7 +2105,7 @@ fn located_dof(
         .filter(|e| is_nest(e) && e.b == member)
         .map(|e| e.a)
         .collect();
-    let located: Vec<&AssemblyEdge> = located
+    located
         .into_iter()
         .filter(|e| {
             let partner = partner_of(e);
@@ -2086,21 +2114,18 @@ fn located_dof(
                     || hard_reach.get(partner).copied().unwrap_or(false)
                     || nest_bodies.contains(&partner))
         })
-        .collect();
-    if located.is_empty() {
-        return Some(Some(LoosePart {
-            member,
-            shape,
-            reason: LooseReason::ResidualFreedom,
-            residual: DofSet::ALL,
-            detail: Some(
-                "it is only attached to parts that themselves hang on it (no independent \
-                 path to ground)"
-                    .into(),
-            ),
-            claims: Vec::new(),
-        }));
-    }
+        .collect()
+}
+
+/// [`located_dof`] over the connectors that hold `member` ([`holding_edges`], not empty).
+fn located_dof_held(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    member: usize,
+    shape: ShapeId,
+    located: Vec<&AssemblyEdge>,
+) -> Option<Option<LoosePart>> {
     // Gather each located connector's world frame on THIS member's side.
     let mut frames: Vec<(usize, Transform, &Connector, usize, bool)> = Vec::new();
     for e in &located {
@@ -2154,18 +2179,28 @@ fn located_dof(
     let mut claims: Vec<(RetentionClaim, TwistRow)> = Vec::new();
     // A pivot's hub / a slide's or rail's carriage must be PROVEN unable to slide off its
     // pin / guide (both ways along the axis) — always, whatever the rank says. The proof
-    // runs from whichever side is analysed here (E0774: `a` = pin, `b` = bore): every frame
-    // left after the filter above has a partner that reaches ground without this member —
-    // the hub / carriage on a grounded pin, and equally the PIN part whose bore is in the
-    // base or in a part held to it (a bracket glued / bolted / screwed to the base). That
-    // bore part's own frame to this member is filtered out, so the claim is made here or
-    // nowhere.
+    // runs from ONE side of each joint (E0774: `a` = pin, `b` = bore): the hub / carriage
+    // side whenever it holds on the pin / guide (every frame left after the filter has a
+    // partner that reaches ground without this member), else the PIN side — a part whose
+    // pin turns in a bore of the base or of a part held only through it (a bracket glued /
+    // bolted / screwed to the base): that bore part's own frame to this member is filtered
+    // out, so the claim is made here or nowhere. When both sides reach ground
+    // independently (a link on two shoulder screws, a four-bar, a carriage on two bolted
+    // rods) the bore side keeps its frame and proves the joint; a pin-side claim would
+    // prove it twice (and give the fixed screw / rod an E0366 of its own).
     let mut mandatory: Vec<RetentionClaim> = Vec::new();
     for (ci, w, conn, partner, member_is_b) in &frames {
+        let bore_side_proves = || {
+            *partner != 0
+                && holding_edges(design, graph, *partner, located_edges(design, graph, *partner))
+                    .iter()
+                    .any(|e| e.connector == *ci)
+        };
         if matches!(
             conn.kind,
             ConnectorKind::Pivot { .. } | ConnectorKind::Slide { .. } | ConnectorKind::Rail { .. }
-        ) {
+        ) && (*member_is_b || !bore_side_proves())
+        {
             let z = w.z_axis();
             for axis in [z, [-z[0], -z[1], -z[2]]] {
                 mandatory.push(RetentionClaim {
