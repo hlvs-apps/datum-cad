@@ -376,12 +376,13 @@ pub(crate) fn run_inspect(a: &InspectArgs) -> ExitCode {
     inspect(a, &sections, &rays, axis)
 }
 
-/// The bodies of an STL file: its CONNECTED MESH COMPONENTS
-/// ([`datum_core::inspect::mesh_bodies`]: triangles sharing a corner are one body, ordered
-/// by their lowest corner), each read by the kernel on its own — so every body gets its own
-/// volume, centroid and box, and `--body N` selects one. A one-piece mesh is read exactly as
-/// the file is. The kernel reads the file first (an unreadable one is the kernel's error); a
-/// mesh the split cannot parse is measured as one body, with a note saying so.
+/// The bodies of an STL file ([`datum_core::inspect::mesh_bodies`]: its connected mesh
+/// components, corners within the kernel's sewing tolerance one vertex, zero-area facets
+/// dropped, a cavity shell part of the body around it; ordered by their lowest corner),
+/// each read by the kernel on its own — so every body gets its own volume, centroid and
+/// box, and `--body N` selects one. A one-body mesh is read exactly as the file is. The
+/// kernel reads the file first (an unreadable one is the kernel's error); a mesh the split
+/// cannot parse or decide is measured as one body, with a note saying so.
 #[cfg(feature = "occt")]
 fn stl_bodies(
     backend: &mut datum_occt::OcctBackend,
@@ -394,8 +395,9 @@ fn stl_bodies(
     let split = std::fs::read(path)
         .map_err(|e| e.to_string())
         .and_then(|bytes| parse_stl(&bytes));
-    let tris = match split {
-        Ok(tris) => tris,
+    let split = split.and_then(|tris| mesh_bodies(&tris).map(|bodies| (tris, bodies)));
+    let (tris, bodies) = match split {
+        Ok(split) => split,
         Err(why) => {
             eprintln!(
                 "note: `{shown}`: the mesh could not be split into its bodies ({why}); it is \
@@ -404,7 +406,6 @@ fn stl_bodies(
             return backend.solids_of(whole).map_err(|e| e.message);
         }
     };
-    let bodies = mesh_bodies(&tris);
     if bodies.len() <= 1 {
         return backend.solids_of(whole).map_err(|e| e.message);
     }

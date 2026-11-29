@@ -59,23 +59,25 @@ fn tetra(o: [f64; 3]) -> String {
         .collect()
 }
 
-// Value: protects=a body the kernel cannot measure (a zero-area STL facet: no extent) is an
-// `E0792` on stderr naming the file, the body and the option, the report says `not measured
-// (E0792)`, the exit is 3, and `--body` can still select the bodies that measure;
+// Value: protects=a body the kernel cannot measure (an STL sliver facet the kernel drops: no
+// extent) is an `E0792` on stderr naming the file, the body and the option, the report says
+// `not measured (E0792)`, the exit is 3, and `--body` can still select the bodies that measure;
 // fails_when=the failure is the uncoded stdout line `cannot measure: …` with exit 0;
 // why_new=no test fed inspect a body the kernel cannot measure; seam=none; no_claim=a
 // failing `--section` (the same reporting path, no deterministic trigger found).
 #[test]
 fn a_body_that_cannot_be_measured_is_e0792_and_exit_3() {
     let dir = unique_tmp("sliver");
-    // A tetrahedron, then a separate zero-area facet (three distinct points on one line).
+    // A tetrahedron, then a separate sliver facet: 3 µm high (taller than the sewing tolerance,
+    // so a body of its own) over 1 m, which the kernel drops as flat. (A facet of three
+    // points on one line is no body at all.)
     let stl = write(
         &dir,
         "part.stl",
         &format!(
             "solid part\n{}{}endsolid part\n",
             tetra([0.0, 0.0, 0.0]),
-            facet([[50.0, 0.0, 0.0], [51.0, 0.0, 0.0], [52.0, 0.0, 0.0]])
+            facet([[50.0, 0.0, 0.0], [1050.0, 0.0, 0.0], [550.0, 3e-6, 0.0]])
         ),
     );
     let (code, out, err) = run(&["inspect", &stl, "--ray=1,1,1:1,0,0"]);

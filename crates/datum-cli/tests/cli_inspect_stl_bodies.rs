@@ -1,6 +1,7 @@
 //! `datum inspect` on an STL holding SEVERAL bodies: each connected mesh component
-//! (triangles sharing a corner) is its own body, ordered by its lowest corner, measured on
-//! its own, and `--body N` selects it. Requires the default `occt` feature.
+//! (triangles sharing a corner) is its own body — a cavity shell inside one is part of it, a
+//! zero-area facet none — ordered by its lowest corner, measured on its own, and `--body N`
+//! selects it. Requires the default `occt` feature.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -134,4 +135,81 @@ fn the_gear_pair_stl_is_its_two_gears() {
     assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
     assert!(out.contains("body 2: gear_pair #2\n") && !out.contains("body 1:"), "{out}");
     assert!(out.contains("centroid (48.0000, 0.0000, 3.0000)"), "{out}");
+}
+
+/// The ASCII STL facets of the box `o .. o + s` wound INWARD (a cavity's shell).
+fn cavity_facets(o: [f64; 3], s: [f64; 3]) -> String {
+    let mut out = String::new();
+    let mut corners: Vec<&str> = Vec::new();
+    let outward = box_facets(o, s);
+    for line in outward.lines() {
+        if line.trim_start().starts_with("vertex") {
+            corners.push(line);
+            if corners.len() == 3 {
+                for c in [corners[0], corners[2], corners[1]] {
+                    out.push_str(c);
+                    out.push('\n');
+                }
+                corners.clear();
+            }
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+// Value: protects=a 10 mm cube with a 4 mm internal cavity (an inward shell, written FIRST)
+// is ONE body of 936 mm³ whose void is not material on a ray through it; fails_when=every
+// connected mesh component is its own body (2 bodies: the cube at 1000 mm³ and the void at
+// 64 mm³ "in material", exit 0); why_new=no test inspected a hollow STL; seam=none;
+// no_claim=a cavity wound outward (an overlapping solid, datum-core unit-tests it).
+#[test]
+fn a_hollow_cube_stl_is_one_body_and_its_void_is_not_material() {
+    let dir = unique_tmp("hollow");
+    let stl = dir.join("hollow.stl");
+    std::fs::write(
+        &stl,
+        format!(
+            "solid hollow\n{}{}endsolid hollow\n",
+            cavity_facets([3.0, 3.0, 3.0], [4.0, 4.0, 4.0]),
+            box_facets([0.0, 0.0, 0.0], [10.0, 10.0, 10.0]),
+        ),
+    )
+    .expect("write STL");
+    let path = stl.to_str().expect("utf-8");
+    let (code, out, err) = run(&["inspect", path, "--ray=-5,5,5:1,0,0"]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(!out.contains("2 bodies") && !out.contains("body 2"), "{out}");
+    assert!(out.contains("  volume 936.0000 mm³"), "{out}");
+    assert!(
+        out.contains("in material: 5.0000..8.0000 (3.0000), 12.0000..15.0000 (3.0000)\n"),
+        "{out}"
+    );
+}
+
+// Value: protects=a zero-area facet (three distinct corners on one line, far from the mesh)
+// makes no body: the box stays one body; fails_when=the split keeps any facet with three
+// distinct corners (the collinear facet a second body, staged and read on its own);
+// why_new=only coincident corners were dropped before; seam=none; no_claim=slivers taller
+// than the kernel's sewing tolerance.
+#[test]
+fn a_zero_area_facet_is_no_body() {
+    let dir = unique_tmp("flat");
+    let stl = dir.join("flat.stl");
+    std::fs::write(
+        &stl,
+        format!(
+            "solid flat\n{}facet normal 0 0 0\n outer loop\n  vertex 50 0 0\n  vertex 51 1 1\n  \
+             vertex 53 3 3\n endloop\nendfacet\nendsolid flat\n",
+            box_facets([0.0, 0.0, 0.0], [10.0, 20.0, 30.0]),
+        ),
+    )
+    .expect("write STL");
+    let path = stl.to_str().expect("utf-8");
+    let (code, out, err) = run(&["inspect", path]);
+    assert!(!out.contains("2 bodies") && !out.contains("body 2"), "{out}\n{err}");
+    assert!(out.contains("  volume 6000.0000 mm³"), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
 }
