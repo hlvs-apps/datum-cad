@@ -16,8 +16,10 @@
 //! ## Samples
 //!
 //! The samples start evenly spaced and are refined until no part moves more than
-//! [`MOTION_STEP_MM`] between two neighbours (measured on the corners of its box). At
-//! every sample every ranged joint is checked against its range (`E0777`).
+//! [`MOTION_STEP_MM`] between two neighbours (measured on the corners of its box), at most
+//! [`MAX_SAMPLES`] of them. At every sample every ranged joint is checked against its range
+//! (`E0777`). A long motion can reach the cap with steps still above [`MOTION_STEP_MM`]: such
+//! an interval is COARSE for a pair one of whose members moves more than the step across it.
 //!
 //! ## Pairs
 //!
@@ -37,7 +39,9 @@
 //!   the largest relative displacement to the next sample, so no contact can hide in
 //!   between.
 //! - **PASS (sampled):** the parts touch or come closer than the step, but no sample
-//!   overlaps beyond the press-fit allowance (sliding contact, a carriage on its stop).
+//!   overlaps beyond the press-fit allowance (sliding contact, a carriage on its stop) — only
+//!   where the step is the fine one: a pair not certified across a COARSE interval could hide
+//!   a contact between its samples and is INDETERMINATE (naming the sample cap).
 //! - **FAIL:** a sample overlaps (`E0779`, naming both parts and the driver value).
 //! - **INDETERMINATE:** a sample could not be measured — or a member of a moving pair could
 //!   not be built, boxed or placed at its build pose (the stub backend boxes nothing): its
@@ -399,7 +403,7 @@ fn check_pairs(
     backend: &mut impl GeometryBackend,
     handles: &[Option<Handle>],
     world_boxes: &[Option<BBox>],
-    _local_boxes: &[Option<BBox>],
+    local_boxes: &[Option<BBox>],
     base: &[Option<Transform>],
     poses: &[&Vec<Option<Transform>>],
     qs: &[f64],
@@ -409,6 +413,20 @@ fn check_pairs(
     let n = handles.len();
     let mut out = Vec::new();
     let mut tasks: Vec<PairTask> = Vec::new();
+    // Each interval's COARSE flag for a pair: one of its members moves more than the step
+    // across it (the refinement stopped at [`MAX_SAMPLES`] before it got there). Never set
+    // when the refinement completed: then no member moves more than the step anywhere.
+    let coarse = |i: usize, j: usize| -> Vec<bool> {
+        poses
+            .windows(2)
+            .map(|w| {
+                [i, j].iter().any(|&m| match (local_boxes[m], w[0][m], w[1][m]) {
+                    (Some(lb), Some(a), Some(b)) => corner_travel(&lb, &a, &b) > MOTION_STEP_MM,
+                    _ => false,
+                })
+            })
+            .collect()
+    };
     // Each pair's slot in `out`: a task (resolved below, in pair order) or a verdict fixed
     // here (a member that could not be measured).
     let mut slots: Vec<Result<usize, PairMotion>> = Vec::new();
@@ -514,6 +532,7 @@ fn check_pairs(
                 mbox,
                 swept,
                 rel: rel_m,
+                coarse: coarse(i, j),
             });
         }
     }
@@ -544,7 +563,7 @@ fn check_pairs(
     for (t, j) in tasks.iter().zip(judged) {
         resolved.push(Some(match j {
             Some(samples) => resolve_mesh_samples(backend, t, &samples, qs, &names),
-            None => sweep_one(backend, t.s, t.m, &t.sbox, &t.mbox, &t.swept, &t.rel, qs, t.i, t.j, &names),
+            None => sweep_one(backend, t, qs, &names),
         }));
     }
     // In pair order.
@@ -557,20 +576,8 @@ fn check_pairs(
     out
 }
 
-#[allow(clippy::too_many_arguments)]
-fn sweep_one(
-    backend: &mut impl GeometryBackend,
-    still: Handle,
-    moving: Handle,
-    sbox: &BBox,
-    mbox: &BBox,
-    swept: &BBox,
-    rel: &[Option<Transform>],
-    qs: &[f64],
-    i: usize,
-    j: usize,
-    names: &[String],
-) -> PairMotion {
+fn sweep_one(backend: &mut impl GeometryBackend, t: &PairTask, qs: &[f64], names: &[String]) -> PairMotion {
+    let (still, moving, sbox, mbox, swept, rel, i, j) = (t.s, t.m, &t.sbox, &t.mbox, &t.swept, &t.rel, t.i, t.j);
     let mark = backend.arena_mark();
     let mut result = PairMotion {
         a: i,
@@ -650,36 +657,51 @@ fn sweep_one(
         }
     }
     let _ = backend.arena_truncate(mark);
-    finish(result, mbox, rel, &seps, indeterminate)
+    finish(result, mbox, rel, &t.coarse, qs, &seps, indeterminate)
 }
 
 /// The pair's verdict from its per-sample separations (`None` = unmeasured): certified
 /// clear between samples when each interval's two separations cover the moving body's
-/// largest corner travel across it.
+/// largest corner travel across it. An interval left uncertified is a sampled pass only
+/// where it is fine; a COARSE one (`coarse[k]`: a member moves more than the step across it,
+/// the refinement having stopped at [`MAX_SAMPLES`]) could hide a contact between its
+/// samples, so the pair is INDETERMINATE, never a pass.
 fn finish(
     mut result: PairMotion,
     mbox: &BBox,
     rel: &[Option<Transform>],
+    coarse: &[bool],
+    qs: &[f64],
     seps: &[Option<f64>],
     indeterminate: bool,
 ) -> PairMotion {
     // Certification between samples: each interval's separations must cover the
     // relative travel of the moving body's box corners.
+    let mut capped: Option<usize> = None;
     for k in 0..rel.len().saturating_sub(1) {
-        let (Some(a), Some(b)) = (rel[k], rel[k + 1]) else {
-            result.certified = false;
-            continue;
+        let certified = match (rel[k], rel[k + 1], seps[k], seps[k + 1]) {
+            (Some(a), Some(b), Some(x), Some(y)) => x + y > corner_travel(mbox, &a, &b),
+            _ => false,
         };
-        let travel = corner_travel(mbox, &a, &b);
-        match (seps[k], seps[k + 1]) {
-            (Some(x), Some(y)) if x + y > travel => {}
-            _ => result.certified = false,
+        if !certified {
+            result.certified = false;
+            if capped.is_none() && coarse.get(k).copied().unwrap_or(true) {
+                capped = Some(k);
+            }
         }
     }
     result.min_separation = seps.iter().flatten().copied().filter(|d| d.is_finite()).fold(None, |m: Option<f64>, d| Some(m.map_or(d, |m| m.min(d))));
     if indeterminate {
         result.status = Status::Indeterminate;
         result.detail = "some samples could not be measured; not reported clear".into();
+    } else if let Some(k) = capped {
+        result.status = Status::Indeterminate;
+        let at = |k: usize| qs.get(k).copied().unwrap_or(f64::NAN);
+        result.detail = format!(
+            "not certified clear between the samples at driver {:.4} and {:.4}: the sweep reached its {MAX_SAMPLES}-sample cap with a step there above {MOTION_STEP_MM}mm, so a contact between them is not ruled out; left indeterminate, not reported clear",
+            at(k),
+            at(k + 1)
+        );
     } else if result.certified {
         result.detail = match result.min_separation {
             Some(d) if d >= MOTION_DISTANCE_CAP_MM => format!(
@@ -710,6 +732,8 @@ struct PairTask {
     mbox: BBox,
     swept: BBox,
     rel: Vec<Option<Transform>>,
+    /// Each interval's coarse flag (see [`finish`]).
+    coarse: Vec<bool>,
 }
 
 /// One sample of a pair judged on the meshes.
@@ -836,7 +860,7 @@ fn resolve_mesh_samples(
         }
     }
     let _ = backend.arena_truncate(mark);
-    finish(result, &t.mbox, &t.rel, &seps, indeterminate)
+    finish(result, &t.mbox, &t.rel, &t.coarse, qs, &seps, indeterminate)
 }
 
 /// The largest separation (mm) a mesh query of the motion check measures: far above the
