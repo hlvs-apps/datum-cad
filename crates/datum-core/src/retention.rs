@@ -177,7 +177,7 @@ pub fn prove_retention(
                         .filter(|&m| cluster[m] == cluster[claim.partner] && cluster[m] != cluster[lp.member])
                         .collect();
                     // Only a stop BEFORE the hub / carriage leaves its pin / guide holds it.
-                    let limit = axial_limit(design, graph, _solved, claim);
+                    let limit = axial_limit(design, graph, _solved, lp.member, claim);
                     probe_axial(backend, &handles, &bboxes, lp.member, claim, &own, &theirs, limit)
                 }
                 ClaimKind::Spin => probe_spin(backend, &handles, lp.member, claim),
@@ -394,12 +394,15 @@ pub fn rigid_clusters(design: &Design, graph: &AssemblyGraph) -> Vec<usize> {
     (0..n).map(|m| find(&mut parent, m)).collect()
 }
 
-/// How far (mm) an axial claimant may slide along the claim axis before it leaves its pin /
-/// guide (`crate::mechanism::disengage_travel` at the solved coordinate); `None` = unknown.
+/// How far (mm) the axial claimant `member` may slide along the claim axis before it leaves
+/// its pin / guide (`crate::mechanism::disengage_travel` at the solved coordinate); `None` =
+/// unknown. `disengage_travel` measures the hub / carriage (the connector's second operand)
+/// moving: a claimant on the PIN side moving along the axis is the hub moving against it.
 fn axial_limit(
     design: &Design,
     graph: &AssemblyGraph,
     solved: &SolveResult,
+    member: usize,
     claim: &RetentionClaim,
 ) -> Option<f64> {
     let conn = design.connectors.get(claim.connector)?;
@@ -407,7 +410,8 @@ fn axial_limit(
     let e = graph.edges.iter().find(|e| e.connector == claim.connector)?;
     let wa = crate::assembly::world_interface_frame(design, graph, solved, conn.a, e.a)?;
     let z = wa.z_axis();
-    let dir = z[0] * claim.axis[0] + z[1] * claim.axis[1] + z[2] * claim.axis[2];
+    let along = z[0] * claim.axis[0] + z[1] * claim.axis[1] + z[2] * claim.axis[2];
+    let dir = if member == e.a && member != e.b { -along } else { along };
     let q = crate::mechanism::joint_values(design, graph, solved)
         .get(j)
         .cloned()

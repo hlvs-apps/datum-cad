@@ -74,6 +74,69 @@ fn a_thread_running_past_its_blind_hole_collides() {
     assert!(out.contains("OUTSIDE the thread zone"), "{out}");
 }
 
+/// A lever whose pin (16 mm, 6 mm of it below the plate) turns in a bore of the BASE plate —
+/// the pin is on the moving part. `CAP` / `CAP_MEMBER` add a cap glued to a post of the base,
+/// 12 mm above the lever: within the 16 mm the pin can rise before it leaves its bore.
+const LEVER_ON_BASE: &str = r#"
+struct Axle { d: Length }
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let bore = move(cylinder(7.8mm, 10mm, datum_z()), 10mm, 15mm, 0mm);
+    let base = cut(fuse(box(40mm, 30mm, 10mm), move(box(6mm, 30mm, 16mm), 34mm, 0mm, 10mm)), bore);
+    let pin = move(cylinder(7mm, 16mm, datum_z()), 0mm, 0mm, -16mm);
+    let axle = fuse(move(cylinder(7mm, 0.2mm, datum_z()), 0mm, 0mm, -10mm), pin);
+    let lever = fuse(move(box(25mm, 10mm, 4mm), -5mm, -5mm, 0mm), pin);
+    pivot(provide(lever.pin, Axle { d: 7mm }, axle), provide(base.bore, Axle { d: 7.8mm }, bore));
+    CAP
+    let demo = assembly(base, lever CAP_MEMBER);
+    emit demo;
+}
+"#;
+
+// Value: protects=a part whose PIN turns in a bore of the base is proven against sliding off its
+// pin both ways, and the slide-off limit is measured for the pin side moving; fails_when=only the
+// bore side gets slide-off claims (the free lever passes with no proof), or the pin side's limit
+// is the hub's (the captured lever's stop 12 mm up lies past the swapped 10 mm limit and is
+// missed); why_new=every pivot so far had its bore on the moving part; seam=none; no_claim=the
+// insertion order and the motion sweep
+#[test]
+fn a_lever_pinned_in_a_base_bore_must_be_stopped_both_ways() {
+    let dir = scratch("lever_on_base");
+    let free = write(
+        &dir,
+        "free.datum",
+        &LEVER_ON_BASE.replace("    CAP\n", "").replace(" CAP_MEMBER", ""),
+    );
+    let (code, out) = run(&["assembly", &free]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        out.contains("NOT RETAINED: part #1 on its pin / guide slide-off — nothing stops it from sliding off its pin / guide this way"),
+        "nothing holds the lever down on its pin:\n{out}"
+    );
+    let capped = write(
+        &dir,
+        "capped.datum",
+        &LEVER_ON_BASE
+            .replace(
+                "    CAP\n",
+                "    provide(base.cap_seat, Seat { d: 1mm }, move(box(1mm, 1mm, 1mm), 34mm, 0mm, 26mm));
+    let cap = box(36mm, 30mm, 4mm);
+    glue(base.cap_seat, provide(cap.seat, Seat { d: 1mm }, move(box(1mm, 1mm, 1mm), 30mm, 0mm, 0mm)));
+",
+            )
+            .replace(" CAP_MEMBER", ", cap"),
+    );
+    let (code, out) = run(&["assembly", &capped]);
+    assert!(!out.contains("NOT RETAINED"), "{out}");
+    assert!(
+        out.contains("RETAINED: part #1 on its pin / guide slide-off — stopped by part #0")
+            && out.contains("RETAINED: part #1 on its pin / guide slide-off — stopped by part #2"),
+        "the plate holds the lever down, the glued cap holds it on its pin:\n{out}"
+    );
+    assert_eq!(code, Some(0), "{out}");
+}
+
 /// A printed bolt screwed sideways into a wall, under a roof and over a floor, with a pillar
 /// beyond each straight way out (−X, +Y, −Y): once out of its thread it only gets clear along
 /// a horizontal diagonal.
