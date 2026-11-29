@@ -766,10 +766,11 @@ enum AxialLimit {
 /// locator on a guide a later cut shortened to 5 mm would let a stop the carriage never
 /// reaches on it (it is off the guide before) count. So the limit is bounded by the FINISHED
 /// pin / guide and bore ([`rod_engagement`]: a pivot's pin in its hub, a slide's or a rail's
-/// guide inside the carriage's bore). A pivot whose engagement cannot be measured has no
-/// limit (its claims stay unproven); a slide or rail whose guide cannot be measured keeps its
-/// declared length only to show that nothing is in the way ([`AxialLimit::Declared`]) — a
-/// rail's guide may be a groove around the carriage, which no ray along the axis bounds.
+/// guide inside the carriage's bore; for a rail also [`groove_engagement`]: its carriage's
+/// tenon in a groove of the guide). A pivot whose engagement cannot be measured has no limit
+/// (its claims stay unproven); a slide or rail whose guide cannot be measured (a rail's frame
+/// off its groove, a groove open to its tenon) keeps its declared length only to show that
+/// nothing is in the way ([`AxialLimit::Declared`]).
 #[allow(clippy::too_many_arguments)]
 fn axial_limit(
     design: &Design,
@@ -804,10 +805,13 @@ fn axial_limit(
         .and_then(|v| v.first().copied())
         .unwrap_or(0.0);
     let declared = crate::mechanism::disengage_travel(design, claim.connector, q, dir);
-    let measured = *shared
-        .engagement
-        .entry(claim.connector)
-        .or_insert_with(|| rod_engagement(design, graph, solved, backend, handles, bboxes, claim.connector));
+    let rail = matches!(conn.kind, crate::ir::ConnectorKind::Rail { .. });
+    let measured = *shared.engagement.entry(claim.connector).or_insert_with(|| {
+        rod_engagement(design, graph, solved, backend, handles, bboxes, claim.connector).or_else(|| {
+            rail.then(|| groove_engagement(design, graph, solved, backend, handles, bboxes, claim.connector))
+                .flatten()
+        })
+    });
     match (measured, declared) {
         (Some((against, along_pin)), _) => {
             let real = if dir > 0.0 { along_pin } else { against };
@@ -816,12 +820,17 @@ fn axial_limit(
         (None, _) if matches!(conn.kind, crate::ir::ConnectorKind::Pivot { .. }) => AxialLimit::Unknown,
         (None, Some(travel)) => AxialLimit::Declared {
             travel,
-            why: format!(
-                "the finished geometry does not show its `{}`'s guide inside its bore (rays along \
-                 the axis find no guide material within the guide's diameter, or no carriage \
-                 material all around just outside its own)",
-                conn.kind.name()
-            ),
+            why: if rail {
+                "the finished geometry does not show the `rail`'s guide inside its carriage's bore \
+                 nor its carriage's tenon held in a groove of its guide (rays along the axis, on \
+                 the interfaces' diameters)"
+                    .to_string()
+            } else {
+                "the finished geometry does not show the `slide`'s guide inside its carriage's \
+                 bore (rays along the axis find no guide material within the guide's diameter, \
+                 or no carriage material all around just outside its own)"
+                    .to_string()
+            },
         },
         (None, None) => AxialLimit::Unknown,
     }
@@ -937,6 +946,119 @@ fn rod_engagement(
     }
     let &(t0, t1) = merge_spans(engaged).iter().find(|&&(t0, t1)| t0 < 0.0 && t1 > 0.0)?;
     Some((-t0, t1))
+}
+
+/// Rays around a rail's groove in [`groove_engagement`].
+const GROOVE_RAYS: usize = 16;
+
+/// The ENGAGEMENT of rail connector `ci`'s carriage in its guide's GROOVE in the FINISHED
+/// (solved) geometry — the carriage's keyed tenon inside the guide (a T-slot, a dovetail),
+/// the rail's frame on the tenon's axis — read like [`rod_engagement`] reads a hub on its pin,
+/// the roles turned:
+///
+/// - the TENON: every stretch where the carriage member has material at all of a ring of
+///   [`RING_RAYS`] rays at 0.9 × the smaller of the two radii — its section there spans that
+///   ring, at least `2 · r · cos(π/8)` across in every direction;
+/// - the GROOVE: every stretch where the guide member has material at all but at most one of
+///   [`GROOVE_RAYS`] rays at the guide's radius + [`BORE_RING_MM`]. One missing ray is the
+///   groove's neck (the opening the tenon reaches its carriage through): its neighbours have
+///   material, so it is under `2 · R · sin(2π / GROOVE_RAYS)` wide — accepted only when the
+///   tenon is wider than that, so it cannot leave through it;
+/// - the carriage is engaged while some tenon stretch overlaps some groove stretch: the one
+///   connected range of relative positions around the solved pose.
+///
+/// `None` when it cannot be measured (no kernel rays, a diameter or a box unknown, a tenon too
+/// narrow for the opening, no tenon or groove found on the axis — an open groove the tenon can
+/// lift out of has more than one missing ray —, or the carriage not in the groove at the solved
+/// pose). A ray that grazes an edge counts as missing.
+fn groove_engagement(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    backend: &mut impl GeometryBackend,
+    handles: &[Option<Handle>],
+    bboxes: &[Option<BBox>],
+    ci: usize,
+) -> Option<(f64, f64)> {
+    let conn = design.connectors.get(ci)?;
+    let e = graph.edges.iter().find(|e| e.connector == ci)?;
+    let wa = crate::assembly::world_interface_frame(design, graph, solved, conn.a, e.a)?;
+    let r_guide = crate::mechanism::interface_diameter(design, conn.a)? / 2.0;
+    let r_carriage = crate::mechanism::interface_diameter(design, conn.b)? / 2.0;
+    let (guide, carriage) = (handles.get(e.a).copied().flatten()?, handles.get(e.b).copied().flatten()?);
+    bboxes.get(e.a).copied().flatten()?;
+    bboxes.get(e.b).copied().flatten()?;
+    let (z, x, y, o) = (wa.z_axis(), wa.apply_dir([1.0, 0.0, 0.0]), wa.apply_dir([0.0, 1.0, 0.0]), wa.trans);
+    let oz = o[0] * z[0] + o[1] * z[1] + o[2] * z[2];
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for b in bboxes.iter().flatten() {
+        let (a, c) = project(b, z);
+        lo = lo.min(a);
+        hi = hi.max(c);
+    }
+    let u0 = lo - oz - 1.0;
+    let len = hi - lo + 2.0;
+    let rt = 0.9 * r_carriage.min(r_guide);
+    let rg = r_guide + BORE_RING_MM;
+    let opening = 2.0 * rg * (std::f64::consts::TAU / GROOVE_RAYS as f64).sin();
+    let across = 2.0 * rt * (std::f64::consts::PI / RING_RAYS as f64).cos();
+    if !(u0.is_finite() && len.is_finite() && len > 0.0 && rt > 0.0 && across > opening) {
+        return None;
+    }
+    let ray_at = |rad: f64, k: usize, of: usize| -> [f64; 6] {
+        let (s, c) = (std::f64::consts::TAU * k as f64 / of as f64).sin_cos();
+        let p: [f64; 3] = std::array::from_fn(|i| o[i] + x[i] * rad * c + y[i] * rad * s + z[i] * u0);
+        [p[0], p[1], p[2], z[0], z[1], z[2]]
+    };
+    // A ray's inside stretches (axial positions); none when its crossings do not pair up.
+    let stretches = |hits: &[f64]| -> Vec<(f64, f64)> {
+        let mut t: Vec<f64> = hits.iter().copied().filter(|t| t.is_finite() && *t >= 0.0).collect();
+        t.sort_by(f64::total_cmp);
+        t.dedup_by(|b, a| (*b - *a).abs() <= 1e-7);
+        if t.len() % 2 == 1 {
+            return Vec::new();
+        }
+        merge_spans(t.chunks(2).map(|p| (u0 + p[0], u0 + p[1])).collect())
+    };
+    let tenon_rays: Vec<[f64; 6]> = (0..RING_RAYS).map(|k| ray_at(rt, k, RING_RAYS)).collect();
+    let groove_rays: Vec<[f64; 6]> = (0..GROOVE_RAYS).map(|k| ray_at(rg, k, GROOVE_RAYS)).collect();
+    let tenon_sets: Vec<Vec<(f64, f64)>> =
+        backend.ray_hits(carriage, &tenon_rays).ok()?.iter().map(|h| stretches(h)).collect();
+    let groove_sets: Vec<Vec<(f64, f64)>> =
+        backend.ray_hits(guide, &groove_rays).ok()?.iter().map(|h| stretches(h)).collect();
+    if tenon_sets.len() != RING_RAYS || groove_sets.len() != GROOVE_RAYS {
+        return None;
+    }
+    let tenon = covered_by(&tenon_sets, RING_RAYS);
+    let groove = covered_by(&groove_sets, GROOVE_RAYS - 1);
+    // Relative positions `t` of the carriage (along +Z) at which a tenon stretch overlaps a
+    // groove one.
+    let mut engaged = Vec::new();
+    for &(a, b) in &groove {
+        for &(p, q) in &tenon {
+            if b - p > a - q {
+                engaged.push((a - q, b - p));
+            }
+        }
+    }
+    let &(t0, t1) = merge_spans(engaged).iter().find(|&&(t0, t1)| t0 < 0.0 && t1 > 0.0)?;
+    Some((-t0, t1))
+}
+
+/// The positions covered by at least `need` of the merged interval lists `sets`.
+fn covered_by(sets: &[Vec<(f64, f64)>], need: usize) -> Vec<(f64, f64)> {
+    let mut cuts: Vec<f64> = sets.iter().flatten().flat_map(|&(a, b)| [a, b]).collect();
+    cuts.sort_by(f64::total_cmp);
+    cuts.dedup();
+    let mut out = Vec::new();
+    for w in cuts.windows(2) {
+        let m = 0.5 * (w[0] + w[1]);
+        let n = sets.iter().filter(|s| s.iter().any(|&(a, b)| a <= m && m <= b)).count();
+        if n >= need {
+            out.push((w[0], w[1]));
+        }
+    }
+    merge_spans(out)
 }
 
 /// Intervals sorted and merged where they overlap or touch (within 1e-6 mm).

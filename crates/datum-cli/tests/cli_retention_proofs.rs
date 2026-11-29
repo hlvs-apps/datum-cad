@@ -214,49 +214,87 @@ fn a_carriage_off_its_guide_before_the_roof_is_not_retained_by_it() {
 }
 
 /// A tenon keyed (`rail`) in a slot of the base, open at x = 0 and closed at x = 50; the rail's
-/// frame on the slot's axis, its guide locator spanning the slot.
+/// frame on the slot's axis, its guide locator spanning the slot. `SLOT` is the slot (a plain
+/// box open at its top, or a Ø6 mm channel under a 2 mm neck — a T-slot), `TENON` the carriage
+/// (a box in the plain slot, or a Ø5 mm tenon on a 1.4 mm neck under a block above the base),
+/// `DG` / `DC` the guide's / carriage's diameters.
 const TENON_IN_A_SLOT: &str = r#"
 struct S { d: Length }
 fn main() {
     process fdm;
-    let slot = move(box(51mm, 6mm, 6mm), -1mm, 7mm, 5mm);
-    let base = cut(box(60mm, 20mm, 10mm), slot);
-    let tenon = move(box(10mm, 5.6mm, 4.5mm), 20mm, 7.2mm, 5.5mm);
-    let along = move(rotate(fuse(cylinder(1mm, 0.2mm, datum_z()), move(cylinder(1mm, 50mm, datum_z()), 0mm, 0mm, -20mm)), 0, 1, 0, 90deg), 20mm, 10mm, 7.5mm);
-    let key = move(rotate(cylinder(1mm, 10mm, datum_z()), 0, 1, 0, 90deg), 20mm, 10mm, 7.5mm);
-    rail(provide(base.slot, S { d: 1mm }, along), provide(tenon.key, S { d: 1mm }, key), 0mm, 5mm);
+    let base = cut(box(60mm, 20mm, 12mm), SLOT);
+    let tenon = TENON;
+    let along = move(rotate(fuse(cylinder(1mm, 0.2mm, datum_z()), move(cylinder(1mm, 50mm, datum_z()), 0mm, 0mm, -20mm)), 0, 1, 0, 90deg), 20mm, 10mm, 6mm);
+    let key = move(rotate(cylinder(1mm, 10mm, datum_z()), 0, 1, 0, 90deg), 20mm, 10mm, 6mm);
+    rail(provide(base.slot, S { d: DG }, along), provide(tenon.key, S { d: DC }, key), 0mm, 5mm);
     let demo = assembly(base, tenon);
     emit demo;
 }
 "#;
 
-// Value: protects=a rail whose guide the rays cannot measure (a groove around the carriage: no
-// guide material on the axis) proves no stop — the slot's closed end, met within the declared
-// engaged length, is INDETERMINATE and says why — while the open end, where nothing is in the
-// way, is still NOT RETAINED (E0366); fails_when=the locators' length alone passes the closed
-// end ("RETAINED … stopped by part #0"), or an unmeasured guide also hides the open end
-// (INDETERMINATE, no E0366); why_new=no rail test had a groove; seam=none; no_claim=how long
-// the real groove is
+/// The plain slot: 6 mm wide, open at the top, its floor 3.5 mm under the rail's axis.
+fn plain_slot(dg: &str, dc: &str) -> String {
+    TENON_IN_A_SLOT
+        .replace("SLOT", "move(box(51mm, 6mm, 10mm), -1mm, 7mm, 2.5mm)")
+        .replace("TENON", "move(box(10mm, 5.6mm, 9mm), 20mm, 7.2mm, 3mm)")
+        .replace("DG", dg)
+        .replace("DC", dc)
+}
+
+/// The T-slot: a Ø6 mm channel on the rail's axis under a 2 mm neck; the carriage a Ø5 mm
+/// tenon on a 1.4 mm neck under a block 1 mm above the base.
+fn t_slot() -> String {
+    TENON_IN_A_SLOT
+        .replace(
+            "SLOT",
+            "fuse(move(rotate(cylinder(6mm, 51mm, datum_z()), 0, 1, 0, 90deg), -1mm, 10mm, 6mm), \
+             move(box(51mm, 2mm, 7mm), -1mm, 9mm, 6mm))",
+        )
+        .replace(
+            "TENON",
+            "fuse(move(rotate(cylinder(5mm, 10mm, datum_z()), 0, 1, 0, 90deg), 20mm, 10mm, 6mm), \
+             move(box(10mm, 1.4mm, 7.5mm), 20mm, 9.3mm, 6mm), move(box(10mm, 10mm, 3mm), 20mm, 5mm, 13mm))",
+        )
+        .replace("DG", "6mm")
+        .replace("DC", "5mm")
+}
+
+// Value: protects=a rail proves a stop only where its finished groove is measured: the closed end
+// of a plain slot (the tenon could lift out of it; or the diameters are 1 mm markers, so no ray
+// sees a guide) is INDETERMINATE and says why, while the closed end of a T-slot that holds the
+// tenon is RETAINED; the open end, where nothing is in the way, is NOT RETAINED (E0366) either
+// way; fails_when=the locators' length alone passes the plain slot's closed end ("RETAINED …
+// stopped by part #0"), an unmeasured guide also hides the open end (INDETERMINATE, no E0366), or
+// the groove is never measured (the T-slot's closed end INDETERMINATE); why_new=no rail test had
+// a groove; seam=none; no_claim=a groove whose neck spans more than one of its 16 rays
 #[test]
-fn a_stop_in_a_groove_the_rays_cannot_measure_is_not_proven() {
+fn a_stop_in_a_groove_counts_only_where_the_groove_is_measured() {
     let dir = scratch("tenon");
-    let f = write(&dir, "tenon.datum", TENON_IN_A_SLOT);
+    let slides_off = "NOT RETAINED: part #1 on its pin / guide slide-off — nothing stops it from sliding off its pin \
+                      / guide this way";
+    for (dg, dc) in [("1mm", "1mm"), ("6mm", "5.6mm")] {
+        let f = write(&dir, "plain.datum", &plain_slot(dg, dc));
+        let (code, out) = run(&["assembly", &f]);
+        assert_eq!(code, Some(1), "{dg} / {dc}:\n{out}");
+        assert!(
+            out.contains(
+                "INDETERMINATE: part #1 on its pin / guide slide-off — it runs into part #0 within the \
+                 engaged length its locators declare, but the finished geometry does not show the `rail`'s \
+                 guide inside its carriage's bore nor its carriage's tenon held in a groove of its guide"
+            ),
+            "{dg} / {dc}: the plain slot's closed end is no proven stop:\n{out}"
+        );
+        assert!(out.contains(slides_off) && out.contains("[E0366]"), "{dg} / {dc}: the open end:\n{out}");
+        assert!(!out.contains("RETAINED: part #1 on its pin / guide slide-off — stopped by"), "{out}");
+    }
+    let f = write(&dir, "t_slot.datum", &t_slot());
     let (code, out) = run(&["assembly", &f]);
     assert_eq!(code, Some(1), "{out}");
-    assert!(
-        out.contains(
-            "INDETERMINATE: part #1 on its pin / guide slide-off — it runs into part #0 within the engaged \
-             length its locators declare, but the finished geometry does not show its `rail`'s guide inside \
-             its bore"
-        ),
-        "the closed end is no proven stop:\n{out}"
+    assert_eq!(
+        out.matches("RETAINED: part #1 on its pin / guide slide-off — stopped by part #0").count(),
+        1,
+        "the T-slot's closed end holds the tenon:\n{out}"
     );
-    assert!(
-        out.contains(
-            "NOT RETAINED: part #1 on its pin / guide slide-off — nothing stops it from sliding off its pin \
-             / guide this way"
-        ) && out.contains("[E0366]"),
-        "the open end lets it slide off:\n{out}"
-    );
-    assert!(!out.contains("RETAINED: part #1 on its pin / guide slide-off — stopped by"), "{out}");
+    assert!(out.contains(slides_off) && out.contains("[E0366]"), "the open end:\n{out}");
+    assert!(!out.contains("INDETERMINATE: part #1"), "{out}");
 }
