@@ -151,6 +151,9 @@
 #include <GProp_GProps.hxx>
 #include <GeomAbs_JoinType.hxx>
 #include <GeomAbs_SurfaceType.hxx>
+#include <GeomAdaptor_Surface.hxx>
+#include <GeomLib_IsPlanarSurface.hxx>
+#include <Poly_PolygonOnTriangulation.hxx>
 #include <GeomAPI_Interpolate.hxx>
 #include <GeomAPI_PointsToBSpline.hxx>
 #include <TColgp_HArray1OfPnt.hxx>
@@ -8640,6 +8643,150 @@ void OcctCtx::triangulate(std::size_t h, double deflection,
   }
 }
 
+// A PROVEN bound (mm) of how far a PLANAR face lies from its triangulation, independent of
+// BRepMesh's own deflection figure; `false` when the face is not provably planar or its
+// triangulation does not let the bound be proven (the caller then keeps BRepMesh's figure).
+//
+// Why: BRepMesh's figure for a B-spline face is the offset of the surface at a PARAMETRIC
+// midpoint from the 3D chord's midpoint. On a skewed parametrization of a flat patch (a
+// bilinear 2 x 2 pole patch over a trapezoid) that offset lies IN the plane — it measures
+// the parametrization, not the distance — and reaches tenths of a millimetre, so the whole
+// part lost its collision mesh. The bound, from geometry alone:
+// - the surface is a plane, or a B-spline / Bezier patch whose every pole lies within
+//   `pole_off` (at most `kPlanarTol`) of one plane — the patch lies in its poles' convex
+//   hull, so within `pole_off` of it; every mesh node lies within `node_off` of it;
+// - every triangle faces the same side of the plane (none folded or degenerate), so the
+//   triangles cover, once, exactly the region their boundary loops enclose — the face's
+//   edge polygons; a real face point outside that region lies between an edge polygon and
+//   its edge, so within that edge's chord offset (sampled at three points per chord, with
+//   BRepMesh's edge figure and the edge tolerance on top) of a triangle edge.
+// So every point of the real face lies within pole_off + node_off + the worst edge offset
+// (+ the face tolerance) of the triangulation (along the plane's normal, then in it).
+static bool planar_face_bound(const TopoDS_Face& face, const Handle(Geom_Surface)& surf,
+                              const gp_Trsf& strsf, const Handle(Poly_Triangulation)& tri,
+                              const TopLoc_Location& loc, const std::vector<gp_Pnt>& nodes,
+                              double& out) {
+  // A patch whose poles leave one plane by more than this (mm) is not taken for planar.
+  constexpr double kPlanarTol = 1.0e-3;
+  if (surf.IsNull()) {
+    return false;
+  }
+  const GeomAbs_SurfaceType ty = GeomAdaptor_Surface(surf).GetType();
+  if (ty != GeomAbs_Plane && ty != GeomAbs_BSplineSurface && ty != GeomAbs_BezierSurface) {
+    return false;
+  }
+  // The plane, and how far the surface can be from it: 0 for a plane, else the farthest
+  // pole (the patch lies in its poles' convex hull).
+  GeomAdaptor_Surface adaptor(surf);
+  gp_Pln pln;
+  double pole_off = 0.0;
+  if (ty == GeomAbs_Plane) {
+    pln = adaptor.Plane();
+  } else {
+    GeomLib_IsPlanarSurface planar(surf, kPlanarTol);
+    if (!planar.IsPlanar()) {
+      return false;
+    }
+    pln = planar.Plan();
+    if (ty == GeomAbs_BSplineSurface) {
+      const Handle(Geom_BSplineSurface) bs = adaptor.BSpline();
+      if (bs.IsNull()) {
+        return false;
+      }
+      for (int i = 1; i <= bs->NbUPoles(); ++i) {
+        for (int j = 1; j <= bs->NbVPoles(); ++j) {
+          pole_off = std::max(pole_off, pln.Distance(bs->Pole(i, j)));
+        }
+      }
+    } else {
+      const Handle(Geom_BezierSurface) bz = adaptor.Bezier();
+      if (bz.IsNull()) {
+        return false;
+      }
+      for (int i = 1; i <= bz->NbUPoles(); ++i) {
+        for (int j = 1; j <= bz->NbVPoles(); ++j) {
+          pole_off = std::max(pole_off, pln.Distance(bz->Pole(i, j)));
+        }
+      }
+    }
+    if (!(pole_off <= kPlanarTol)) {
+      return false;
+    }
+  }
+  pln.Transform(strsf);
+  const gp_Dir n = pln.Axis().Direction();
+  const int nb_nodes = tri->NbNodes();
+  if (static_cast<int>(nodes.size()) != nb_nodes + 1) {
+    return false;
+  }
+  double node_off = 0.0;
+  for (int i = 1; i <= nb_nodes; ++i) {
+    node_off = std::max(node_off, pln.Distance(nodes[static_cast<std::size_t>(i)]));
+  }
+  // Every triangle well-formed and on the same side of the plane.
+  int side = 0;
+  for (int i = 1; i <= tri->NbTriangles(); ++i) {
+    int n1 = 0, n2 = 0, n3 = 0;
+    tri->Triangle(i).Get(n1, n2, n3);
+    if (n1 < 1 || n2 < 1 || n3 < 1 || n1 > nb_nodes || n2 > nb_nodes || n3 > nb_nodes) {
+      return false;
+    }
+    const gp_Pnt& a = nodes[static_cast<std::size_t>(n1)];
+    const gp_Vec c = gp_Vec(a, nodes[static_cast<std::size_t>(n2)])
+                         .Crossed(gp_Vec(a, nodes[static_cast<std::size_t>(n3)]));
+    const double len = c.Magnitude();
+    const double s = c.Dot(gp_Vec(n));
+    if (!(len > 1e-300) || !(std::fabs(s) >= 0.9 * len)) {
+      return false;
+    }
+    const int sg = s > 0.0 ? 1 : -1;
+    if (side == 0) {
+      side = sg;
+    } else if (sg != side) {
+      return false;
+    }
+  }
+  // The edge polygons against their edges.
+  double edge_off = 0.0;
+  for (TopExp_Explorer ee(face, TopAbs_EDGE); ee.More(); ee.Next()) {
+    const TopoDS_Edge e = TopoDS::Edge(ee.Current());
+    if (BRep_Tool::Degenerated(e)) {
+      continue;
+    }
+    const Handle(Poly_PolygonOnTriangulation)& poly =
+        BRep_Tool::PolygonOnTriangulation(e, tri, loc);
+    if (poly.IsNull() || !poly->HasParameters() || poly->NbNodes() < 2) {
+      return false;
+    }
+    const double etol = BRep_Tool::Tolerance(e);
+    edge_off = std::max(edge_off, poly->Deflection() + etol);
+    BRepAdaptor_Curve curve(e);
+    for (int i = 1; i < poly->NbNodes(); ++i) {
+      const int ia = poly->Node(i), ib = poly->Node(i + 1);
+      if (ia < 1 || ib < 1 || ia > nb_nodes || ib > nb_nodes) {
+        return false;
+      }
+      const gp_Pnt& pa = nodes[static_cast<std::size_t>(ia)];
+      const gp_Pnt& pb = nodes[static_cast<std::size_t>(ib)];
+      const double ta = poly->Parameter(i), tb = poly->Parameter(i + 1);
+      const gp_Vec ab(pa, pb);
+      const double ab2 = ab.SquareMagnitude();
+      for (const double f : {0.25, 0.5, 0.75}) {
+        const gp_Pnt p = curve.Value(ta + f * (tb - ta));
+        const gp_Vec ap(pa, p);
+        const double t = ab2 > 0.0 ? std::clamp(ap.Dot(ab) / ab2, 0.0, 1.0) : 0.0;
+        const double d = p.Distance(pa.Translated(ab * t));
+        if (!std::isfinite(d)) {
+          return false;
+        }
+        edge_off = std::max(edge_off, d + etol);
+      }
+    }
+  }
+  out = pole_off + node_off + edge_off + BRep_Tool::Tolerance(face);
+  return std::isfinite(out);
+}
+
 double OcctCtx::collision_mesh(std::size_t h, double deflection,
                                rust::Vec<double>& out_positions,
                                rust::Vec<std::uint32_t>& out_indices,
@@ -8674,9 +8821,9 @@ double OcctCtx::collision_mesh(std::size_t h, double deflection,
       // it checked) AND our own samples of the surface against each triangle's plane below —
       // the larger of the two, since neither alone bounds the distance: four samples per
       // triangle can miss its worst point, and BRepMesh's figure covers only its own
-      // points. (BRepMesh's figure adds the in-plane offset of a parametric midpoint, which
-      // a skewed parametrization — a ruled B-spline patch — inflates past the real
-      // distance; such a face then keeps the kernel, which is slow but never wrong.)
+      // points. A PLANAR face takes the proven `planar_face_bound` in place of BRepMesh's
+      // figure, which on a skewed parametrization (a ruled B-spline patch) measures an
+      // in-plane offset, not a distance.
       const gp_Trsf& trsf = loc.Transformation();
       const bool reversed = (face.Orientation() == TopAbs_REVERSED);
       const std::uint32_t base = static_cast<std::uint32_t>(out_positions.size() / 3);
@@ -8695,7 +8842,6 @@ double OcctCtx::collision_mesh(std::size_t h, double deflection,
       TopLoc_Location sloc;
       Handle(Geom_Surface) surf = BRep_Tool::Surface(face, sloc);
       const bool check = tri->HasUVNodes() && !surf.IsNull();
-      deviation = std::max(deviation, tri->Deflection());
       const gp_Trsf& strsf = sloc.Transformation();
       const int nb_tris = tri->NbTriangles();
       double face_measured = 0.0;
@@ -8736,6 +8882,14 @@ double OcctCtx::collision_mesh(std::size_t h, double deflection,
         out_indices.push_back(base + static_cast<std::uint32_t>(n1 - 1));
         out_indices.push_back(base + static_cast<std::uint32_t>(n2 - 1));
         out_indices.push_back(base + static_cast<std::uint32_t>(n3 - 1));
+      }
+      {
+        // BRepMesh's figure, or for a planar face the proven bound when that is smaller (a
+        // planar face whose figure is already smaller keeps it, as before).
+        double planar = 0.0;
+        const bool proven = planar_face_bound(face, surf, strsf, tri, loc, nodes, planar);
+        const double figure = tri->Deflection();
+        deviation = std::max(deviation, proven ? std::min(figure, planar) : figure);
       }
       total += static_cast<std::size_t>(nb_tris);
       if (std::getenv("DATUM_MESH_DEBUG") != nullptr && deviation > 0.0125 && !face_reported) {

@@ -2424,6 +2424,32 @@ mod tests {
         );
     }
 
+    // Value: protects=a part whose flat faces are skewed bilinear B-spline patches (a tapered loft's trapezoid sides) keeps its collision mesh, with a deviation still bounded by the measured surface; fails_when=collision_mesh takes BRepMesh's figure for a provably planar face, whose in-plane parametric offset rejects the whole mesh (every sweep of the part then runs the kernel); why_new=the formwork's ruled panels lost their meshes when BRepMesh's figure was added; seam=none; no_claim=does not prove a curved face's figure (kept as before).
+    #[test]
+    fn a_tapered_loft_keeps_its_collision_mesh() {
+        use datum_core::geom::GeometryBackend;
+        let mut b = OcctBackend::new();
+        // A 40 x 20 rectangle lofted to an offset 10 x 4 one 25 mm up: four flat trapezoid
+        // sides, each a bilinear 2 x 2-pole patch with a skewed parametrization.
+        let lo = b
+            .profile(&[(-20.0, -10.0), (20.0, -10.0), (20.0, 10.0), (-20.0, 10.0)])
+            .expect("profile");
+        let hi = b.profile(&[(-1.0, -2.0), (9.0, -2.0), (9.0, 2.0), (-1.0, 2.0)]).expect("profile");
+        let hi = b.translate(hi, 0.0, 0.0, 25.0).expect("move");
+        let horn = b.loft(&[lo, hi]).expect("loft");
+        let inst = b.collision_mesh(horn).expect("a planar-sided loft keeps its collision mesh");
+        assert!(
+            inst.mesh.deviation <= datum_core::collide::MESH_DEFLECTION_MM + 1e-3,
+            "its deviation stays at the meshing deflection: {}",
+            inst.mesh.deviation
+        );
+        // A curved body keeps BRepMesh's figure: a sphere's mesh deviates by about the
+        // deflection, never 0.
+        let ball = b.sphere(10.0).expect("sphere");
+        let m = b.collision_mesh(ball).expect("a sphere mesh");
+        assert!(m.mesh.deviation > 1e-4, "a sphere's deviation is real: {}", m.mesh.deviation);
+    }
+
     // ---- Lane A: triangulate — the in-process triangle-mesh getter for the GUI ----
     //
     // The `datum configure` GUI renders the built solid in a 3D viewport directly from a
