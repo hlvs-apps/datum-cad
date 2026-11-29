@@ -299,6 +299,7 @@ before; `DATUM_MESH_DEBUG=1` prints rejected meshes and every sample left to the
 pass, every candidate withdrawal of each stuck part with all its blockers, and the maneuvers
 tried and applied. `datum assembly`'s checks share one backend,
 so a view lowered once (the lowering memo, `geom::LoweringMemo`) and its meshes are reused.
+`DATUM_LOWERING_MEMO=off` (or `0` / `false` / `no`) lowers every view again — same report (`cli_lowering_memo.rs`).
 
 Geometry memo (P2, `crates/datum-core/src/geom/memo.rs`): the lowering builds each
 STRUCTURALLY identical unplaced subtree (same builder kind, bit-identical parameters,

@@ -4509,21 +4509,75 @@ pub fn lower_with_placements(
     lower_with_placements_with_warnings(design, backend).map(|l| (l.handle, l.placements))
 }
 
+/// The environment variable that switches the [`LoweringMemo`] off (`off` / `0` / `false`
+/// / `no`, case-insensitive): every lowering then builds its design again. Results are
+/// identical either way; only the kernel time differs. Read when a backend creates its
+/// memo ([`LoweringMemo::default`]) — never by the evaluator.
+pub const LOWERING_MEMO_ENV: &str = "DATUM_LOWERING_MEMO";
+
 /// A backend's memo of [`lower_with_placements`]: the designs lowered on it (compared by
 /// value — an identical design gives an identical lowering), each with the arena mark
 /// right after its lowering. A design is served from the memo only while that mark is
 /// live ([`GeometryBackend::arena_mark_live`]), i.e. its shapes are all still there — so
-/// the checks of one `datum assembly` that share a backend lower their view once.
-#[derive(Default)]
+/// the checks of one `datum assembly` that share a backend lower their view once. At most
+/// [`CAPACITY`](Self::CAPACITY) designs are kept (the oldest stored goes first). Off when
+/// [`LOWERING_MEMO_ENV`] says so.
 pub struct LoweringMemo {
+    enabled: bool,
     entries: Vec<(Design, ArenaMark, Lowered)>,
+}
+
+impl Default for LoweringMemo {
+    /// The memo a backend creates: on unless [`LOWERING_MEMO_ENV`] switches it off
+    /// ([`LoweringMemo::from_env`]).
+    fn default() -> Self {
+        LoweringMemo::from_env()
+    }
 }
 
 impl LoweringMemo {
     /// How many designs one memo keeps (the oldest goes first).
     pub const CAPACITY: usize = 4;
 
+    /// An empty memo, on or off (off: nothing is kept, every lowering builds).
+    pub fn new(enabled: bool) -> Self {
+        LoweringMemo {
+            enabled,
+            entries: Vec::new(),
+        }
+    }
+
+    /// An empty memo that is ON unless [`LOWERING_MEMO_ENV`] says `off` / `0` / `false` /
+    /// `no` (case-insensitive).
+    pub fn from_env() -> Self {
+        LoweringMemo::from_env_value(std::env::var(LOWERING_MEMO_ENV).ok().as_deref())
+    }
+
+    /// [`from_env`](Self::from_env) for an explicit [`LOWERING_MEMO_ENV`] value (`None` =
+    /// unset).
+    pub fn from_env_value(value: Option<&str>) -> Self {
+        LoweringMemo::new(memo::env_enables(value))
+    }
+
+    /// Whether the lowering consults this memo.
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// How many designs the memo holds.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether the memo holds no design.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
     fn find(&self, design: &Design) -> Option<(ArenaMark, Lowered)> {
+        if !self.enabled {
+            return None;
+        }
         self.entries
             .iter()
             .find(|(d, _, _)| d == design)
@@ -4531,11 +4585,212 @@ impl LoweringMemo {
     }
 
     fn store(&mut self, design: &Design, mark: ArenaMark, lowered: &Lowered) {
+        if !self.enabled {
+            return;
+        }
         self.entries.retain(|(d, _, _)| d != design);
         if self.entries.len() >= Self::CAPACITY {
             self.entries.remove(0);
         }
         self.entries.push((design.clone(), mark, lowered.clone()));
+    }
+}
+
+#[cfg(test)]
+mod lowering_memo_tests {
+    use super::*;
+
+    /// The stub backend with a [`LoweringMemo`] (the stub itself has none, so every other
+    /// test keeps its historical call sequence), counting the boxes it builds. Its marks are
+    /// live exactly when the stub's `arena_truncate` would accept them (no truncate has
+    /// released any part of the prefix they name).
+    struct MemoStub {
+        inner: StubBackend,
+        memo: LoweringMemo,
+        boxes: usize,
+    }
+
+    impl MemoStub {
+        fn new(memo: LoweringMemo) -> Self {
+            MemoStub {
+                inner: StubBackend::new(),
+                memo,
+                boxes: 0,
+            }
+        }
+    }
+
+    impl GeometryBackend for MemoStub {
+        fn cylinder(&mut self, diameter: f64, height: f64) -> GeometryResult<Handle> {
+            self.inner.cylinder(diameter, height)
+        }
+        fn cone(&mut self, base: f64, top: f64, height: f64) -> GeometryResult<Handle> {
+            self.inner.cone(base, top, height)
+        }
+        fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+            self.boxes += 1;
+            self.inner.box3(dx, dy, dz)
+        }
+        fn cut(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            self.inner.cut(a, b)
+        }
+        fn fuse(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            self.inner.fuse(a, b)
+        }
+        fn translate(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+            self.inner.translate(h, dx, dy, dz)
+        }
+        fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
+            self.inner.compound(parts)
+        }
+        fn distance(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+            self.inner.distance(a, b)
+        }
+        fn common_volume(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+            self.inner.common_volume(a, b)
+        }
+        fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
+            self.inner.volume(h)
+        }
+        fn bounding_extent(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<f64> {
+            self.inner.bounding_extent(h, dx, dy, dz)
+        }
+        fn write_step(&mut self, h: Handle, path: &std::path::Path) -> GeometryResult<()> {
+            self.inner.write_step(h, path)
+        }
+        fn write_stl(
+            &mut self,
+            h: Handle,
+            path: &std::path::Path,
+            d: f64,
+        ) -> GeometryResult<usize> {
+            self.inner.write_stl(h, path, d)
+        }
+        fn arena_mark(&self) -> ArenaMark {
+            self.inner.arena_mark()
+        }
+        fn arena_truncate(&mut self, mark: ArenaMark) -> GeometryResult<()> {
+            self.inner.arena_truncate(mark)
+        }
+        fn arena_len(&self) -> Option<usize> {
+            self.inner.arena_len()
+        }
+        fn lowering_memo(&mut self) -> Option<&mut LoweringMemo> {
+            Some(&mut self.memo)
+        }
+        fn arena_mark_live(&self, mark: ArenaMark) -> bool {
+            let s = &self.inner;
+            mark.epoch <= u64::from(s.epoch)
+                && mark.len <= s.nodes.len()
+                && (mark.len == 0 || u64::from(s.gens[mark.len - 1]) <= mark.epoch)
+        }
+    }
+
+    /// A one-box design, `x` mm long (distinct `x` = distinct designs).
+    fn design(x: u32) -> Design {
+        let r = crate::pipeline::compile(&format!(
+            "fn main() {{ let a = box({x}mm, 10mm, 10mm); emit a; }}"
+        ));
+        assert!(r.accepted(), "{:?}", r.diagnostics);
+        r.design.expect("an IR")
+    }
+
+    fn lower(b: &mut MemoStub, d: &Design) -> Handle {
+        lower_with_placements_with_warnings(d, b)
+            .expect("the stub lowers a box")
+            .handle
+    }
+
+    // Value: protects=an identical design lowered again on one backend is served from the
+    // memo (same handle, nothing built); fails_when=the memo stops being consulted or stored;
+    // why_new=no test covered a hit; seam=none; no_claim=the OCCT backend's own arena marks
+    #[test]
+    fn a_design_lowered_again_is_a_hit() {
+        let d = design(10);
+        let mut b = MemoStub::new(LoweringMemo::new(true));
+        let first = lower(&mut b, &d);
+        let (boxes, len) = (b.boxes, b.arena_len());
+        assert_eq!(boxes, 1);
+        assert_eq!(lower(&mut b, &d), first, "the same lowering");
+        assert_eq!(
+            (b.boxes, b.arena_len()),
+            (boxes, len),
+            "nothing built again"
+        );
+        assert_eq!(b.memo.len(), 1);
+        // A different design is not confused with it.
+        assert_ne!(lower(&mut b, &design(11)), first);
+        assert_eq!(b.boxes, 2);
+    }
+
+    // Value: protects=a design whose shapes an arena truncate released is lowered afresh,
+    // never served stale handles; fails_when=the memo ignores `arena_mark_live`;
+    // why_new=no test truncated under a memoized lowering; seam=none; no_claim=-
+    #[test]
+    fn a_truncate_below_the_lowering_makes_its_entry_stale() {
+        let d = design(10);
+        let mut b = MemoStub::new(LoweringMemo::new(true));
+        let before = b.arena_mark();
+        let first = lower(&mut b, &d);
+        // Shapes made AFTER the lowering are released: its own are intact, still a hit.
+        let after = b.arena_mark();
+        b.box3(1.0, 1.0, 1.0).expect("a scratch box");
+        b.arena_truncate(after).expect("truncate the scratch box");
+        assert_eq!(lower(&mut b, &d), first, "still a hit");
+        assert_eq!(b.boxes, 2, "only the scratch box was built");
+        // The lowering's own shapes are released: the stale entry is never served.
+        b.arena_truncate(before).expect("truncate the lowering");
+        let again = lower(&mut b, &d);
+        assert_ne!(again, first, "a fresh lowering, not the released handle");
+        assert_eq!(b.boxes, 3, "built again");
+        assert!(b.inner.volume(first).is_err(), "the old handle is stale");
+        // The fresh lowering is stored in its place.
+        assert_eq!(lower(&mut b, &d), again);
+        assert_eq!(b.memo.len(), 1);
+    }
+
+    // Value: protects=the memo keeps at most CAPACITY designs and evicts the oldest stored;
+    // fails_when=the capacity bound or the eviction order changes; why_new=no test filled the
+    // memo; seam=none; no_claim=-
+    #[test]
+    fn the_oldest_design_is_evicted_at_capacity() {
+        let mut b = MemoStub::new(LoweringMemo::new(true));
+        let designs: Vec<Design> = (0..=LoweringMemo::CAPACITY as u32)
+            .map(|i| design(10 + i))
+            .collect();
+        let handles: Vec<Handle> = designs.iter().map(|d| lower(&mut b, d)).collect();
+        assert_eq!(b.memo.len(), LoweringMemo::CAPACITY);
+        let built = b.boxes;
+        // The newest ones are still there …
+        for (d, h) in designs.iter().zip(&handles).skip(1) {
+            assert_eq!(lower(&mut b, d), *h);
+        }
+        assert_eq!(b.boxes, built);
+        // … the first one was evicted: lowered again.
+        assert_ne!(lower(&mut b, &designs[0]), handles[0]);
+        assert_eq!(b.boxes, built + 1);
+        assert_eq!(b.memo.len(), LoweringMemo::CAPACITY);
+    }
+
+    // Value: protects=`DATUM_LOWERING_MEMO=off` lowers every time and keeps nothing (the
+    // switch the gates compare against); fails_when=the off switch is ignored or misparsed;
+    // why_new=the memo could not be switched off; seam=none; no_claim=that the CLI reads the
+    // variable (cli_lowering_memo)
+    #[test]
+    fn the_memo_switched_off_lowers_every_time() {
+        for off in ["off", "OFF", "0", "false", "no", " No "] {
+            assert!(!LoweringMemo::from_env_value(Some(off)).enabled(), "{off}");
+        }
+        for on in [None, Some(""), Some("on"), Some("1"), Some("yes")] {
+            assert!(LoweringMemo::from_env_value(on).enabled(), "{on:?}");
+        }
+        let d = design(10);
+        let mut b = MemoStub::new(LoweringMemo::from_env_value(Some("off")));
+        let first = lower(&mut b, &d);
+        let second = lower(&mut b, &d);
+        assert_ne!(first, second);
+        assert_eq!(b.boxes, 2, "built twice");
+        assert!(b.memo.is_empty());
     }
 }
 

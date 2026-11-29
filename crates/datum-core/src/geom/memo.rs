@@ -249,7 +249,7 @@ impl GeomMemo {
 }
 
 /// Whether an environment value leaves the memo on (anything but an explicit off).
-fn env_enables(value: Option<&str>) -> bool {
+pub(crate) fn env_enables(value: Option<&str>) -> bool {
     !matches!(
         value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
         Some("off" | "0" | "false" | "no")
