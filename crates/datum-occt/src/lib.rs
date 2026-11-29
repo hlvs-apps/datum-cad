@@ -1965,6 +1965,62 @@ mod tests {
         }
     }
 
+    // Value: protects=the geometry cache's trust model for the blends and the shell (fillet, chamfer, fillet_edges, chamfer_edges, fillet_in, chamfer_in, shell are cached without the memo's closed-subtree rule, so a shared input is built without them on a warm run); fails_when=one of them runs on the arena shape itself and the kernel raises a tolerance or adds a pcurve on its input in place, so whatever else uses that input writes other bytes cold than warm; why_new=the operand test above covered only the measurements and the sweeps; seam=none; no_claim=every OCCT blend / offset path (only these inputs: a box, a cylinder, a drilled block).
+    #[test]
+    fn blends_and_shells_never_modify_their_operands() {
+        let mut b = OcctBackend::new();
+        let block = b.box3(10.0, 10.0, 10.0).expect("box");
+        let rod = b.cylinder(10.0, 20.0).expect("cylinder");
+        let blank = b.box3(20.0, 20.0, 10.0).expect("box");
+        let drill = b.cylinder(6.0, 12.0).expect("cylinder");
+        let drill = b.translate(drill, 10.0, 10.0, -1.0).expect("move");
+        let drilled = b.cut(blank, drill).expect("drill");
+        let region = b.box3(30.0, 30.0, 4.0).expect("box");
+        let region = b.translate(region, -5.0, -5.0, 8.0).expect("move");
+        for h in [block, rod, drilled, region] {
+            b.compound(&[h]).expect("compound");
+        }
+        let all = [block, rod, drilled, region];
+        let before: Vec<Vec<u8>> = all.iter().map(|&h| exact_bytes(&mut b, h)).collect();
+
+        let bottom_edge = EdgeKey {
+            point: (5.0, 0.0, 0.0),
+            length: 10.0,
+        };
+        let top = FaceKey {
+            point: (5.0, 5.0, 10.0),
+            normal: (0.0, 0.0, 1.0),
+        };
+        let drilled_top = FaceKey {
+            point: (10.0, 10.0, 10.0),
+            normal: (0.0, 0.0, 1.0),
+        };
+        b.fillet(block, 1.0).expect("fillet a box");
+        b.fillet(rod, 1.0).expect("fillet a cylinder");
+        b.chamfer(block, 1.0).expect("chamfer a box");
+        b.chamfer(drilled, 0.5).expect("chamfer a drilled block");
+        b.fillet_edges(block, &[bottom_edge], 2.0)
+            .expect("fillet one edge");
+        b.chamfer_edges(block, &[bottom_edge], 2.0)
+            .expect("chamfer one edge");
+        b.fillet_in(drilled, region, 0.5).expect("fillet the top edges");
+        b.chamfer_in(drilled, region, 0.5).expect("chamfer the top edges");
+        b.shell(block, &[top], 1.0).expect("shell a box");
+        b.shell(drilled, &[drilled_top], 1.0)
+            .expect("shell a drilled block");
+
+        for ((name, &h), was) in ["block", "rod", "drilled", "region"]
+            .iter()
+            .zip(&all)
+            .zip(&before)
+        {
+            assert!(
+                exact_bytes(&mut b, h) == *was,
+                "operand `{name}` was modified in place"
+            );
+        }
+    }
+
     #[test]
     fn cylinder_with_bore_exports_valid_stl_and_step() {
         let mut b = OcctBackend::new();

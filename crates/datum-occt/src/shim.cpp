@@ -391,6 +391,22 @@ static bool memo_shares_tshape(const TopoDS_Shape& s,
   return false;
 }
 
+// The private working copy of a blend's / shell's input (BRepBuilderAPI_Copy: geometry
+// copied, no triangulation). BRepFilletAPI_MakeFillet / _MakeChamfer and
+// BRepOffsetAPI_MakeThickSolid raise tolerances and add pcurves on the shape they are
+// given, and the input is an ARENA shape other constructions share: run on it, they would
+// change what those constructions write — and differently on a run that reads the blend
+// back from the geometry cache (and never runs it) than on one that builds it. On this copy
+// the arena shape stays exactly as built. The copy has the source's sub-shape order,
+// geometry and tolerances, so the result is the one the source would give.
+static TopoDS_Shape private_operand(const TopoDS_Shape& s, const char* what) {
+  BRepBuilderAPI_Copy copier(s, /*copyGeom=*/Standard_True, /*copyMesh=*/Standard_False);
+  if (!copier.IsDone() || copier.Shape().IsNull()) {
+    throw std::runtime_error(std::string(what) + ": could not copy the input solid");
+  }
+  return copier.Shape();
+}
+
 // A deep copy (BRepBuilderAPI_Copy: geometry copied, no triangulation) that shares NO
 // TShape with its source, so a destructive boolean, a mesh or a tolerance fix applied to
 // one copy can never reach another — each instance behaves exactly like an independent
@@ -1612,10 +1628,10 @@ std::size_t OcctCtx::fillet(std::size_t h, double radius) {
     if (!std::isfinite(radius) || radius <= 0.0) {
       throw std::runtime_error("fillet: radius must be positive and finite");
     }
-    const TopoDS_Shape& solid = at(h);
-    if (solid.IsNull()) {
+    if (at(h).IsNull()) {
       throw std::runtime_error("fillet: base solid is null");
     }
+    const TopoDS_Shape solid = private_operand(at(h), "fillet");
     BRepFilletAPI_MakeFillet mk(solid);
     // Add EVERY edge of the solid at the uniform radius.
     std::size_t edges = 0;
@@ -1660,10 +1676,10 @@ std::size_t OcctCtx::chamfer(std::size_t h, double distance) {
     if (!std::isfinite(distance) || distance <= 0.0) {
       throw std::runtime_error("chamfer: distance must be positive and finite");
     }
-    const TopoDS_Shape& solid = at(h);
-    if (solid.IsNull()) {
+    if (at(h).IsNull()) {
       throw std::runtime_error("chamfer: base solid is null");
     }
+    const TopoDS_Shape solid = private_operand(at(h), "chamfer");
     BRepFilletAPI_MakeChamfer mk(solid);
     // Add EVERY edge of the solid at the uniform setback distance. The single-arg
     // Add(dist, edge) applies a symmetric chamfer (the same setback on both faces
@@ -2976,10 +2992,10 @@ std::size_t OcctCtx::shell(std::size_t h, rust::Slice<const double> open_faces,
         throw std::runtime_error("shell: non-finite open-face key");
       }
     }
-    const TopoDS_Shape& solid = at(h);
-    if (solid.IsNull()) {
+    if (at(h).IsNull()) {
       throw std::runtime_error("shell: base solid is null");
     }
+    const TopoDS_Shape solid = private_operand(at(h), "shell");
     // For each resolved key, select the kernel face whose own centroid is NEAREST.
     // This is a pure, TopExp-ORDER-INDEPENDENT lookup: the deterministic SELECTION
     // (which tag -> which centroid) already happened in datum-core; the shim only
@@ -3139,10 +3155,10 @@ std::size_t OcctCtx::fillet_edges(std::size_t h, rust::Slice<const double> edges
     if (!std::isfinite(radius) || radius <= 0.0) {
       throw std::runtime_error("fillet_edges: radius must be positive and finite");
     }
-    const TopoDS_Shape& solid = at(h);
-    if (solid.IsNull()) {
+    if (at(h).IsNull()) {
       throw std::runtime_error("fillet_edges: base solid is null");
     }
+    const TopoDS_Shape solid = private_operand(at(h), "fillet_edges");
     TopTools_ListOfShape selected;
     select_edges_by_keys(solid, edges, selected);
     // Add ONLY the selected edges to the SAME BRepFilletAPI_MakeFillet the all-edges
@@ -3182,10 +3198,10 @@ std::size_t OcctCtx::chamfer_edges(std::size_t h, rust::Slice<const double> edge
     if (!std::isfinite(distance) || distance <= 0.0) {
       throw std::runtime_error("chamfer_edges: distance must be positive and finite");
     }
-    const TopoDS_Shape& solid = at(h);
-    if (solid.IsNull()) {
+    if (at(h).IsNull()) {
       throw std::runtime_error("chamfer_edges: base solid is null");
     }
+    const TopoDS_Shape solid = private_operand(at(h), "chamfer_edges");
     TopTools_ListOfShape selected;
     select_edges_by_keys(solid, edges, selected);
     // Add ONLY the selected edges to the SAME BRepFilletAPI_MakeChamfer the all-edges
@@ -4293,11 +4309,11 @@ std::size_t OcctCtx::round_in(std::size_t h, std::size_t region, double size,
     if (!std::isfinite(size) || size <= 0.0) {
       throw std::runtime_error("the size must be positive and finite");
     }
-    const TopoDS_Shape& solid = at(h);
     const TopoDS_Shape& reg = at(region);
-    if (solid.IsNull() || reg.IsNull()) {
+    if (at(h).IsNull() || reg.IsNull()) {
       throw std::runtime_error("the solid or the region is null");
     }
+    const TopoDS_Shape solid = private_operand(at(h), op.c_str());
     const std::vector<TopoDS_Edge> selected = select_edges_in_region(solid, reg);
     nsel = selected.size();
     if (selected.empty()) {

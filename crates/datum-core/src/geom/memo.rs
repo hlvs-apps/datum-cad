@@ -457,8 +457,11 @@ pub type GeomDigest = [u8; 32];
 /// The content digest of every shape the geometry cache may serve, indexed by shape
 /// (`None` = never cached). Eligible: the memo's pure-geometry kinds over eligible inputs
 /// — WITHOUT the memo's closed-subtree rule: a cached shape is read back as a fresh shape,
-/// and the booleans never modify their operands, so a shape shared with something outside
-/// the subtree is simply built when that something needs it — plus each `fuse` / `union`
+/// and no construction modifies its inputs (the booleans run non-destructively; the
+/// blends — `fillet`, `chamfer`, `fillet_edges`, `chamfer_edges`, `fillet_in`, `chamfer_in`
+/// — and `shell` work on a private copy of their input), so a shape shared with something
+/// outside the subtree is simply built when that something needs it, and is the same shape
+/// whether or not the cached one was built beside it — plus each `fuse` / `union`
 /// for which `compound_ok` holds (the caller's check that no member's recorded placement
 /// is ever read).
 /// The content digest of every shape (see [`content_digests`]) with every `fuse` /
