@@ -108,7 +108,7 @@ fn printed_threads_are_measured_back_from_a_design_and_a_step_file() {
     let screw = &out[out.find("body 1: screw").expect("screw")..out.find("body 2:").expect("2")];
     let hole = &out[out.find("body 2: cutter").expect("cutter")..];
     for (part, major, scale) in [(screw, 5.4, 0.9), (hole, 6.498, 1.083)] {
-        assert!(part.contains("external"), "{part}");
+        assert!(part.contains("external") && part.contains("right-hand"), "{part}");
         assert!((number_after(part, "pitch ") - 1.0).abs() < 2e-4, "{part}");
         assert!(
             (number_after(part, "major Ø") - major).abs() < 2e-3,
@@ -185,6 +185,44 @@ fn usage_errors_are_exit_2() {
     let (code, _, err) = run(&["inspect", &bad]);
     assert_eq!(code, Some(1), "{err}");
     assert!(err.contains("cannot read"), "{err}");
+}
+
+// Value: protects=the hand of each thread is measured on the real B-rep and a screw pairs
+// only with a hole of its own hand; fails_when=handedness is not read, so a mirrored
+// (left-hand) cutter pairs with a right-hand screw; why_new=every thread tested was
+// right-hand; seam=none; no_claim=multi-start threads.
+#[test]
+fn a_left_hand_thread_is_measured_and_pairs_only_with_a_left_hand_one() {
+    let dir = unique_tmp("hand");
+    let src = write(
+        &dir,
+        "hand.datum",
+        "fn main() {\n    process fdm;\n    emit right();\n    emit left();\n    emit cutter();\n}\n\
+         fn right() -> Solid { return printed_thread(6mm, 1mm, 12mm); }\n\
+         fn left() -> Solid { return move(mirror(printed_thread(6mm, 1mm, 12mm), 0, 1, 0), 0mm, 20mm, 0mm); }\n\
+         fn cutter() -> Solid { return move(mirror(printed_thread_hole(6mm, 1mm, 12mm), 1, 0, 0), 10mm, 0mm, 0mm); }\n",
+    );
+    let (code, out, err) = run(&["inspect", &src, "--thread"]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    let body = |n: usize| {
+        let at = out.find(&format!("body {n}: ")).expect("body");
+        let end = out[at + 1..].find("\nbody ").map_or(out.len(), |e| at + 1 + e);
+        &out[at..end]
+    };
+    assert!(body(1).contains("external (read on the outermost surface), right-hand"), "{out}");
+    assert!(body(2).contains("external (read on the outermost surface), left-hand"), "{out}");
+    assert!(body(3).contains("external (read on the outermost surface), left-hand"), "{out}");
+    assert!(
+        out.contains(
+            "body 1 in body 3: not a pair — the sizes fit, but the screw is right-hand and the \
+             hole left-hand"
+        ),
+        "{out}"
+    );
+    // the mirrored screw in the mirrored cutter: the tested M6 fit (radial engagement 0.115)
+    let pair = &out[out.find("body 2 in body 3: flank gap 0.2").expect("a left-hand pair")..];
+    assert!((number_after(pair, "engagement ") - 0.115).abs() < 2e-3, "{out}");
+    assert!(!out.contains("body 1 in body 3: flank gap"), "{out}");
 }
 
 // Value: protects=`--thread --axis` measures about the GIVEN line (re-centred on the crest)

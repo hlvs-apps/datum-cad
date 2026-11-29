@@ -10,12 +10,15 @@
 //! - **rays** ([`ray_report`]): where a line enters and leaves each body.
 //! - **threads** ([`fit_thread`], [`fit_pair`]): the thread on a body — its axis (the body's
 //!   symmetry axis of inertia, or a given one, re-centred on the crest), pitch, major / minor
-//!   diameter, flank angles, and the ISO 68-1 external profile it matches (nominal size,
-//!   radial scale, deviation) — then, for every screw and hole of the same pitch, the
-//!   radial gaps, the engagement, the flank gap and the axial play with the screw centred.
+//!   diameter, flank angles, its hand, and the ISO 68-1 external profile it matches
+//!   (nominal size, radial scale, deviation) — then, for every screw and hole of the same
+//!   pitch and hand, the radial gaps, the engagement, the flank gap and the axial play with
+//!   the screw centred.
 //!
 //! A thread is read from radial RAYS cast from its axis (the exact face crossings, no
-//! mesh): along the axis at one angle for the profile, around it for the centre. The
+//! mesh): along the axis at one angle for the profile, around it for the centre, and at
+//! ±[`HAND_ANGLE`] for the hand (the profile there is shifted forward for a right-hand
+//! helix, back for a left-hand one). The
 //! profile of an EXTERNAL thread (the axis inside material: a screw, a hole cutter) is the
 //! outermost crossing, that of an INTERNAL one (a nut, a threaded hole) the innermost.
 //! Every position is fixed by the body's geometry, so the report is deterministic.
@@ -345,7 +348,37 @@ pub struct ThreadFit {
     /// One pitch of the profile radius, [`PROFILE_BINS`] samples (mean over the sampled
     /// pitches), sample `b` at `window.0 + b × pitch / PROFILE_BINS` (mod pitch).
     pub profile: Vec<f64>,
+    /// The hand of the helix, read from the axial shift of the profile on rays turned
+    /// ±[`HAND_ANGLE`] about the axis; `None` when the shift does not tell (annular
+    /// grooves, six or more starts, a profile that differs around the axis).
+    pub hand: Option<Hand>,
 }
+
+/// Which way a thread's helix winds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hand {
+    /// Right-hand (the common thread): in a right-handed frame along the axis the helix
+    /// advances `+z` as it turns counter-clockwise; screwed in clockwise.
+    Right,
+    /// Left-hand: the mirror image; screwed in counter-clockwise.
+    Left,
+}
+
+impl Hand {
+    /// `right-hand` / `left-hand`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Hand::Right => "right-hand",
+            Hand::Left => "left-hand",
+        }
+    }
+}
+
+/// The ray angle (rad) either side of the profile's ray at which the hand is read. A ray
+/// turned by `θ` about the axis sees the profile shifted along it by `lead × θ / 2π`
+/// (forward for a right-hand helix): at 30° that is `P/12` for a single start and stays
+/// inside half a pitch up to five starts, so its sign is the hand.
+pub const HAND_ANGLE: f64 = std::f64::consts::PI / 6.0;
 
 /// A screw measured in a hole of the same pitch (coaxial), centred axially.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -878,6 +911,26 @@ pub fn fit_thread(
     let rmin = profile.iter().copied().fold(f64::MAX, f64::min);
     let iso = iso_match(&profile, pitch);
     let flanks = flank_angles(&profile, pitch);
+    // the hand: the same profile on rays turned ±HAND_ANGLE about the axis (two pitches each)
+    let zh: Vec<f64> = za[..pitches.min(2) * PROFILE_BINS].to_vec();
+    let mut shifts = [0.0f64; 2];
+    let mut readable = true;
+    for (slot, sign) in [(0usize, 1.0f64), (1, -1.0)] {
+        let d = add(
+            scale(ex, HAND_ANGLE.cos()),
+            scale(ey, sign * HAND_ANGLE.sin()),
+        );
+        let r = pr.radii(o, u, d, &zh)?;
+        match profile_shift(&profile, &zh, &r, start, pitch, rmax - rmin) {
+            Some(s) => shifts[slot] = s,
+            None => readable = false,
+        }
+    }
+    let hand = if readable {
+        hand_from_shifts(shifts[0], shifts[1], pitch)
+    } else {
+        None
+    };
     Ok((
         ThreadFit {
             axis: Axis {
@@ -893,9 +946,85 @@ pub fn fit_thread(
             roundness,
             iso,
             profile,
+            hand,
         },
         pr.rays_cast,
     ))
+}
+
+/// The axial shift (mm, in `(-pitch/2, pitch/2]`) of a profile read at positions `zs`
+/// (radii `rs`, binned by phase like [`ThreadFit::profile`] from `start`) against the
+/// reference `profile`: the circular shift with the least squared difference, refined
+/// between bins by a parabola. `None` when too few bins are filled or the best match still
+/// differs by more than a tenth of the profile's depth `amp` (not the same profile).
+fn profile_shift(
+    profile: &[f64],
+    zs: &[f64],
+    rs: &[Option<f64>],
+    start: f64,
+    pitch: f64,
+    amp: f64,
+) -> Option<f64> {
+    let n = PROFILE_BINS;
+    let mut sum = vec![0.0; n];
+    let mut num = vec![0usize; n];
+    for (z, v) in zs.iter().zip(rs) {
+        if let Some(v) = v {
+            let b = (((z - start) / pitch).rem_euclid(1.0) * n as f64) as usize;
+            sum[b.min(n - 1)] += v;
+            num[b.min(n - 1)] += 1;
+        }
+    }
+    let filled: Vec<(usize, f64)> = (0..n)
+        .filter(|&b| num[b] > 0)
+        .map(|b| (b, sum[b] / num[b] as f64))
+        .collect();
+    if filled.len() * 10 < n * 9 || profile.len() != n || amp.is_nan() || amp <= 0.0 {
+        return None;
+    }
+    // q[b] = profile[b - k]: the read profile is the reference moved k bins along the axis
+    let costs: Vec<f64> = (0..n)
+        .map(|k| {
+            filled
+                .iter()
+                .map(|&(b, q)| (q - profile[(b + n - k) % n]).powi(2))
+                .sum::<f64>()
+                / filled.len() as f64
+        })
+        .collect();
+    let mut k = 0;
+    for (i, &c) in costs.iter().enumerate() {
+        if c < costs[k] {
+            k = i;
+        }
+    }
+    if costs[k].sqrt() > 0.1 * amp {
+        return None;
+    }
+    let (cm, c0, cp) = (costs[(k + n - 1) % n], costs[k], costs[(k + 1) % n]);
+    let den = cm - 2.0 * c0 + cp;
+    let frac = if den > 0.0 {
+        (0.5 * (cm - cp) / den).clamp(-0.5, 0.5)
+    } else {
+        0.0
+    };
+    let s = (k as f64 + frac) * pitch / n as f64;
+    Some(if s > 0.5 * pitch { s - pitch } else { s })
+}
+
+/// The hand from the profile's axial shifts on the rays turned `+θ` (`plus`) and `-θ`
+/// (`minus`) about the axis ([`HAND_ANGLE`]): a right-hand helix moves it forward at `+θ`
+/// and back at `-θ`, a left-hand one the other way. Both shifts must be clearly opposite —
+/// beyond a quarter of a single start's `P/12` — else `None`.
+fn hand_from_shifts(plus: f64, minus: f64, pitch: f64) -> Option<Hand> {
+    let t = pitch / 48.0;
+    if plus > t && minus < -t {
+        Some(Hand::Right)
+    } else if plus < -t && minus > t {
+        Some(Hand::Left)
+    } else {
+        None
+    }
 }
 
 /// The axial range `(from, to)` of the thread on a profile scanned at positions `zs`: the
@@ -1027,9 +1156,17 @@ fn pitch_of(zs: &[f64], rs: &[Option<f64>], internal: bool, span: f64) -> Result
 pub const PAIR_MARGIN: f64 = 1e-3;
 
 /// Whether `screw` (external) and `hole` (an external hole cutter or an internal thread)
-/// form a screw / hole pair: the same pitch (within 0.5 %), about the same nominal size
-/// (5 %), the hole larger at both crest and root (by [`PAIR_MARGIN`]).
+/// form a screw / hole pair: their sizes do ([`sizes_pair`]) and both are of the same,
+/// MEASURED hand — a left-hand nut never takes a right-hand screw, and a thread whose hand
+/// could not be read is paired with nothing.
 pub fn is_pair(screw: &ThreadFit, hole: &ThreadFit) -> bool {
+    sizes_pair(screw, hole) && screw.hand.is_some() && screw.hand == hole.hand
+}
+
+/// Whether `screw` and `hole` would pair by size alone: the same pitch (within 0.5 %),
+/// about the same nominal size (5 %), the hole larger at both crest and root (by
+/// [`PAIR_MARGIN`]). [`is_pair`] also demands the same hand.
+pub fn sizes_pair(screw: &ThreadFit, hole: &ThreadFit) -> bool {
     !screw.internal
         && (screw.pitch - hole.pitch).abs() <= 0.005 * screw.pitch.max(hole.pitch)
         && (screw.iso.nominal - hole.iso.nominal).abs() <= 0.05 * screw.iso.nominal
@@ -1151,9 +1288,10 @@ mod tests {
     }
 
     /// A synthetic threaded body about an axis along +Z through `(cx, cy)`, z in `[0, len]`:
-    /// the ISO profile scaled radially by `k` (right-hand), as a rod (material inside the
-    /// profile) or as a nut (material between the profile and a wall at radius `2d`). Rays
-    /// are answered by marching and bisecting the boundary.
+    /// the ISO profile scaled radially by `k`, with a lead of `lead` pitches per turn (`1`
+    /// right-hand, `-1` left-hand, `2` two starts, `0` annular grooves), as a rod (material
+    /// inside the profile) or as a nut (material between the profile and a wall at radius
+    /// `2d`). Rays are answered by marching and bisecting the boundary.
     #[derive(Clone, Copy)]
     struct Rod {
         d: f64,
@@ -1163,6 +1301,7 @@ mod tests {
         cy: f64,
         len: f64,
         nut: bool,
+        lead: f64,
     }
 
     impl Rod {
@@ -1173,7 +1312,12 @@ mod tests {
             let (x, y) = (x - self.cx, y - self.cy);
             let r = (x * x + y * y).sqrt();
             let th = y.atan2(x);
-            let s = self.k * iso_radius(self.d, self.p, z - self.p * th / std::f64::consts::TAU);
+            let s = self.k
+                * iso_radius(
+                    self.d,
+                    self.p,
+                    z - self.lead * self.p * th / std::f64::consts::TAU,
+                );
             if self.nut {
                 r > s && r < 2.0 * self.d
             } else {
@@ -1248,6 +1392,7 @@ mod tests {
         cy: -0.5,
         len: 20.0,
         nut: false,
+        lead: 1.0,
     };
 
     #[test]
@@ -1275,6 +1420,7 @@ mod tests {
                 fit.iso.nominal
             );
             assert!(fit.iso.rms < 5e-3, "rms {}", fit.iso.rms);
+            assert_eq!(fit.hand, Some(Hand::Right));
             let want = ((30f64).to_radians().tan() / k).atan().to_degrees();
             assert!(
                 (fit.flanks.0 - want).abs() < 0.5,
@@ -1340,6 +1486,64 @@ mod tests {
         }
         .fit();
         assert!(!is_pair(&same, &s));
+    }
+
+    // Value: protects=the hand of a thread is MEASURED (right / left / undetermined) and a
+    // screw pairs only with a hole of the same hand; fails_when=handedness is not read, so a
+    // left-hand nut pairs with a right-hand screw; why_new=every synthetic rod was
+    // right-hand; seam=none; no_claim=threads of six or more starts.
+    #[test]
+    fn the_hand_is_measured_and_a_pair_needs_the_same_hand() {
+        let left = Rod {
+            lead: -1.0,
+            ..M6_PRINTED
+        };
+        let hole = |lead: f64| Rod {
+            k: 1.083,
+            cx: 8.0,
+            lead,
+            ..M6_PRINTED
+        };
+        let (rs, ls) = (M6_PRINTED.fit(), left.fit());
+        assert_eq!((rs.hand, ls.hand), (Some(Hand::Right), Some(Hand::Left)));
+        // a left-hand nut (internal) reads left-hand too
+        let nut = Rod {
+            k: 1.083,
+            nut: true,
+            lead: -1.0,
+            ..M6_PRINTED
+        }
+        .fit();
+        assert!(nut.internal);
+        assert_eq!(nut.hand, Some(Hand::Left));
+        let (rh, lh) = (hole(1.0).fit(), hole(-1.0).fit());
+        assert_eq!((rh.hand, lh.hand), (Some(Hand::Right), Some(Hand::Left)));
+        // the sizes fit either way; only the same hand screws in
+        for (s, h) in [(&rs, &lh), (&ls, &rh), (&rs, &nut)] {
+            assert!(sizes_pair(s, h) && !is_pair(s, h));
+        }
+        for (s, h) in [(&rs, &rh), (&ls, &lh), (&ls, &nut)] {
+            assert!(is_pair(s, h));
+        }
+        // two starts still wind right; annular grooves have no hand and pair with nothing
+        let two = Rod {
+            lead: 2.0,
+            ..M6_PRINTED
+        }
+        .fit();
+        assert_eq!(two.hand, Some(Hand::Right));
+        let rings = |k: f64, cx: f64| {
+            Rod {
+                k,
+                cx,
+                lead: 0.0,
+                ..M6_PRINTED
+            }
+            .fit()
+        };
+        let (rings_screw, rings_hole) = (rings(0.9, 1.25), rings(1.083, 8.0));
+        assert_eq!((rings_screw.hand, rings_hole.hand), (None, None));
+        assert!(sizes_pair(&rings_screw, &rings_hole) && !is_pair(&rings_screw, &rings_hole));
     }
 
     #[test]

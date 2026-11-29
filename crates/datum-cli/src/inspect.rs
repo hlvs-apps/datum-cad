@@ -8,8 +8,9 @@
 //!   sample);
 //! - `--ray x,y,z:dx,dy,dz`: where that line enters and leaves each body;
 //! - `--thread [--axis x,y,z:dx,dy,dz]`: the thread of each body (pitch, diameters, flank
-//!   angles, the ISO 68-1 profile it matches and how closely) and, last, every screw / hole
-//!   pair of the same pitch with its gaps, engagement and axial play.
+//!   angles, hand, the ISO 68-1 profile it matches and how closely) and, last, every screw /
+//!   hole pair of the same pitch and hand with its gaps, engagement and axial play (a pair
+//!   whose sizes fit but whose hands differ is named as no pair).
 //!
 //! Exit `0` when the input was read (a body without a thread is a line of the report, not
 //! an error), `1` when a design is rejected or a file cannot be read as geometry, `2` for a
@@ -189,6 +190,11 @@ pub(crate) fn curve_line(
     }
 }
 
+/// A measured hand as the report names it.
+fn hand_name(h: Option<datum_core::inspect::Hand>) -> &'static str {
+    h.map_or("hand undetermined", datum_core::inspect::Hand::name)
+}
+
 /// The thread block of the report.
 pub(crate) fn thread_lines(f: &datum_core::inspect::ThreadFit, rays: usize) -> Vec<String> {
     let u = f.axis.dir;
@@ -198,12 +204,13 @@ pub(crate) fn thread_lines(f: &datum_core::inspect::ThreadFit, rays: usize) -> V
         .to_degrees();
     vec![
         format!(
-            "  thread: {}, axis {} through {}",
+            "  thread: {}, {}, axis {} through {}",
             if f.internal {
                 "internal (read on the innermost surface)"
             } else {
                 "external (read on the outermost surface)"
             },
+            hand_name(f.hand),
             p3(u),
             p3(f.axis.point)
         ),
@@ -306,7 +313,7 @@ fn inspect(
     axis: Option<datum_core::inspect::Axis>,
 ) -> ExitCode {
     use datum_core::geom::{GeometryBackend, Handle};
-    use datum_core::inspect::{fit_pair, fit_thread, is_pair, ray_report, ThreadFit};
+    use datum_core::inspect::{fit_pair, fit_thread, is_pair, ray_report, sizes_pair, ThreadFit};
     use datum_occt::OcctBackend;
 
     let mut backend = OcctBackend::new();
@@ -528,7 +535,17 @@ fn inspect(
         let mut lines = Vec::new();
         for (i, s) in &fits {
             for (j, hfit) in &fits {
-                if i == j || !is_pair(s, hfit) {
+                if i == j || !sizes_pair(s, hfit) {
+                    continue;
+                }
+                // the sizes fit, the hands do not (or one could not be read): no pair
+                if !is_pair(s, hfit) {
+                    lines.push(format!(
+                        "  body {i} in body {j}: not a pair — the sizes fit, but the screw is \
+                         {} and the hole {}",
+                        hand_name(s.hand),
+                        hand_name(hfit.hand)
+                    ));
                     continue;
                 }
                 lines.push(match fit_pair(s, hfit) {
@@ -551,8 +568,8 @@ fn inspect(
             );
         } else {
             println!(
-                "screw / hole pairs (mm; same pitch, compared coaxially, the screw centred \
-                 axially; engagement / crest gap / root gap are radial):"
+                "screw / hole pairs (mm; same pitch and hand, compared coaxially, the screw \
+                 centred axially; engagement / crest gap / root gap are radial):"
             );
             for l in lines {
                 println!("{l}");
