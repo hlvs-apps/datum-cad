@@ -146,9 +146,29 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
             // content digest, named by its source name without the copy number), counted;
             // environment geometry (`reference(…)`, imports) is not printed.
             let digests = datum_core::geom::memo::shape_digests(design);
+            // The custom nut SOLIDS of its `panel_mount`s are printed too (`<part> nut`, the
+            // part without its copy number): grouped exactly like the parts, so identical
+            // nuts — and the nuts of another pose — are one counted file as well.
+            let nuts: Vec<(ShapeId, String)> = panel_nut_sites(design, &graph)
+                .into_iter()
+                .filter_map(|site| match site.nut.nut {
+                    NutRef::Solid(nut) => Some((
+                        nut,
+                        match names.get(site.part) {
+                            Some(n) => format!("{} nut", base_name(n)),
+                            None => "panel nut".to_string(),
+                        },
+                    )),
+                    NutRef::Standard(_) => None,
+                })
+                .collect();
+            let parts = members
+                .into_iter()
+                .zip(names.iter().map(|n| base_name(n)))
+                .filter(|(shape, _)| !design.is_reference(*shape));
             let mut groups: Vec<(Option<[u8; 32]>, String, ShapeId)> = Vec::new();
-            for (shape, name) in members.into_iter().zip(names) {
-                if design.is_reference(shape) || !seen.insert(shape) {
+            for (shape, name) in parts.chain(nuts) {
+                if !seen.insert(shape) {
                     continue;
                 }
                 let dg = digests.get(shape.0).copied().flatten();
@@ -161,14 +181,13 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
                     counts[base_index + g] += 1;
                     continue;
                 }
-                groups.push((dg, base_name(&name), shape));
+                groups.push((dg, name, shape));
                 counts.push(1);
             }
             planned_digests.extend(groups.iter().map(|(d, _, _)| *d).filter(|d| d.is_some()));
             for (_, name, shape) in groups {
                 named.push((name, emit.name.clone(), shape));
             }
-            push_panel_nuts(design, &graph, &emit.name, &mut seen, &mut named, &mut counts);
             base_index = counts.len();
             continue;
         }
@@ -239,8 +258,8 @@ fn assembly_targets(design: &Design, emits: &[EmittedDeliverable]) -> Vec<(Strin
 /// A member's display name without its copy number and group path: `hebel/hebel 12` →
 /// `hebel` (the name of the one file all copies share).
 /// A custom nut SOLID of a `panel_mount(hole, part, nut)` is fabricated too (the assembled
-/// STEP's `<part> nut`); a norm nut is purchased. Every deliverable kind plans its nuts,
-/// a mechanism assembly included.
+/// STEP's `<part> nut`); a norm nut is purchased. Every deliverable kind but a mechanism
+/// assembly (which groups its nuts with its parts by content digest) plans its nuts here.
 fn push_panel_nuts(
     design: &Design,
     graph: &datum_core::assembly::AssemblyGraph,
@@ -953,6 +972,64 @@ mod tests {
         assert_eq!(stems, ["plate", "left", "right", "left_nut"]);
         let shapes: BTreeSet<ShapeId> = plan.parts.iter().map(|p| p.shape).collect();
         assert_eq!(shapes.len(), plan.parts.len(), "no shape exported twice");
+    }
+
+    // Value: protects=a mechanism assembly's identical custom panel nuts are ONE counted print
+    // file and a second pose of the machine adds none, exactly like its parts;
+    // fails_when=mechanism nuts are deduplicated by ShapeId only (`left nut`, `right nut`, then
+    // the second pose's again as `left_nut-2` …, each × 1); why_new=no test planned nuts of a
+    // mechanism assembly; seam=none; no_claim=the files written (cli_export covers writing).
+    #[test]
+    fn a_mechanism_groups_its_identical_panel_nuts_like_its_parts() {
+        let plan = plan_of(
+            r#"
+            struct Panel { d: Length, t: Length }
+            struct S { d: Length }
+            fn stud() -> Solid {
+                let z: Axis = datum_z();
+                let s = fuse(cylinder(14.0mm, 1.5mm, z), move(cylinder(8.0mm, 15.0mm, z), 0.0mm, 0.0mm, -15.0mm));
+                provide(s.flange, Panel { d: 8.4mm, t: 2.0mm }, cylinder(14.0mm, 1.5mm, z));
+                return s;
+            }
+            fn rig() -> Part {
+                let z: Axis = datum_z();
+                let one = cut(box(80.0mm, 40.0mm, 2.0mm), move(cylinder(8.4mm, 4.0mm, z), 20.0mm, 20.0mm, -1.0mm));
+                let plate = cut(one, move(cylinder(8.4mm, 4.0mm, z), 60.0mm, 20.0mm, -1.0mm));
+                provide(plate.hole, Panel { d: 8.4mm, t: 2.0mm }, move(cylinder(8.4mm, 1.0mm, z), 20.0mm, 20.0mm, 2.0mm));
+                provide(plate.hole2, Panel { d: 8.4mm, t: 2.0mm }, move(cylinder(8.4mm, 1.0mm, z), 60.0mm, 20.0mm, 2.0mm));
+                let left = stud();
+                let right = stud();
+                panel_mount(plate.hole, left.flange, cylinder(14.0mm, 5.0mm, z));
+                panel_mount(plate.hole2, right.flange, cylinder(14.0mm, 5.0mm, z));
+                let table = box(100.0mm, 100.0mm, 5.0mm);
+                rest(provide(table.top, S { d: 1mm }, move(cylinder(1mm, 0.2mm, z), 10.0mm, 30.0mm, 5.0mm)), provide(plate.foot, S { d: 1mm }, cylinder(1mm, 0.2mm, z)));
+                return assembly(table, plate, left, right);
+            }
+            fn main() {
+                process fdm;
+                let a = rig();
+                let b = rig();
+                emit a;
+                emit b;
+            }
+        "#,
+        );
+        let got: Vec<(&str, &str, usize)> = plan
+            .parts
+            .iter()
+            .map(|p| (p.name.as_str(), p.stem.as_str(), p.count))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("table", "table", 1),
+                ("plate", "plate", 1),
+                ("left", "left", 2),
+                ("left nut", "left_nut", 2)
+            ],
+            "{plan:#?}"
+        );
+        assert!(plan.parts.iter().all(|p| p.deliverable == "a"), "{plan:#?}");
     }
 
     /// A scratch directory holding `files` (name, content); `dirs` are sub-directories.
