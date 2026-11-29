@@ -287,16 +287,30 @@ pub fn ray_report(
     origin: [f64; 3],
     dir: [f64; 3],
 ) -> Result<Vec<f64>, String> {
-    let n = norm(dir);
-    if n.is_nan() || n <= 1e-12 || origin.iter().chain(dir.iter()).any(|v| !v.is_finite()) {
-        return Err("the ray needs a finite origin and a non-zero direction".to_string());
-    }
-    let d = scale(dir, 1.0 / n);
+    let d = unit_dir(dir)
+        .filter(|_| origin.iter().all(|v| v.is_finite()))
+        .ok_or_else(|| "the ray needs a finite origin and a non-zero direction".to_string())?;
     // a line is cast as two rays, back and forth, so a body behind the origin shows too
     let hits = cast(&[ray(origin, d), ray(origin, scale(d, -1.0))])?;
     let mut all: Vec<f64> = hits[0].iter().copied().filter(|t| *t >= 0.0).collect();
     all.extend(hits[1].iter().filter(|t| **t > 0.0).map(|t| -t));
     Ok(dedup_sorted(all))
+}
+
+/// `d` scaled to unit length without overflow or underflow — divided by its largest
+/// component first, so `(1e200, 0, 0)` and `(1e-200, 0, 0)` are both `(1, 0, 0)`; `None` for
+/// a zero or non-finite vector.
+pub fn unit_dir(d: [f64; 3]) -> Option<[f64; 3]> {
+    if d.iter().any(|v| !v.is_finite()) {
+        return None;
+    }
+    let m = d.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    if m <= 0.0 {
+        return None;
+    }
+    let s = d.map(|v| v / m);
+    let n = norm(s);
+    Some(s.map(|v| v / n))
 }
 
 /// What a line through a body is made of, from its boundary hits ([`ray_report`]) and the
@@ -2000,6 +2014,28 @@ mod tests {
             inside_by_parity(&mut cube, &[[0.5, 0.5, 0.5], [2.0, 0.5, 0.5]]),
             Ok(vec![true, false])
         );
+    }
+
+    // Value: protects=a direction is normalized without overflow or underflow and a ray with
+    // a huge direction is cast along it; fails_when=`norm` squares the components first
+    // (`1e200` → infinite length → a zero vector; `1e-200` → zero length → refused);
+    // why_new=no test used an extreme direction; seam=none; no_claim=extreme origins.
+    #[test]
+    fn a_huge_or_tiny_direction_normalizes() {
+        assert_eq!(unit_dir([1e200, 0.0, 0.0]), Some([1.0, 0.0, 0.0]));
+        assert_eq!(unit_dir([0.0, -1e-200, 0.0]), Some([0.0, -1.0, 0.0]));
+        let d = unit_dir([3e300, 4e300, 0.0]).expect("a direction");
+        assert!((d[0] - 0.6).abs() < 1e-15 && (d[1] - 0.8).abs() < 1e-15, "{d:?}");
+        assert_eq!(unit_dir([0.0, 0.0, 0.0]), None);
+        assert_eq!(unit_dir([f64::INFINITY, 0.0, 0.0]), None);
+        assert_eq!(unit_dir([f64::NAN, 1.0, 0.0]), None);
+        let mut seen: Vec<[f64; 6]> = Vec::new();
+        let mut cast = |r: &[[f64; 6]]| -> Result<Vec<Vec<f64>>, String> {
+            seen.extend_from_slice(r);
+            Ok(vec![vec![2.0], vec![]])
+        };
+        assert_eq!(ray_report(&mut cast, [0.0; 3], [1e200, 0.0, 0.0]), Ok(vec![2.0]));
+        assert_eq!(seen[0], [0.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
     }
 
     /// The four faces of the tetrahedron with corners `o`, `o + x`, `o + y`, `o + z`.

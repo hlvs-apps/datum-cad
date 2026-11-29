@@ -16,7 +16,9 @@
 //!
 //! Exit `0` when the input was read (a body without a thread is a line of the report, not
 //! an error), `1` when a design is rejected or a file cannot be read as geometry, `2` for a
-//! usage error, `3` on a build without OpenCascade.
+//! usage error, `3` on a build without OpenCascade or when a requested measurement failed
+//! (the body table, a `--section`, a `--ray`: an `E0792` on stderr naming the input, the body
+//! and the option; the report marks the place `not measured (E0792)`).
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -66,7 +68,8 @@ fn parse_line(spec: &str, what: &str) -> Result<([f64; 3], [f64; 3]), String> {
         }
     };
     let (p, d) = (three(p)?, three(d)?);
-    if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() < 1e-12 {
+    // (Normalized by its largest component: a huge or tiny direction is still a direction.)
+    if datum_core::inspect::unit_dir(d).is_none() {
         return Err(format!("invalid {what} `{spec}`: the direction is zero"));
     }
     Ok((p, d))
@@ -340,7 +343,11 @@ pub(crate) fn run_inspect(a: &InspectArgs) -> ExitCode {
         }
     }
     let axis = match a.axis.map(|s| parse_line(s, "--axis")).transpose() {
-        Ok(ax) => ax.map(|(point, dir)| datum_core::inspect::Axis { point, dir }),
+        // `parse_line` refused a zero direction, so the unit one exists.
+        Ok(ax) => ax.map(|(point, dir)| datum_core::inspect::Axis {
+            point,
+            dir: datum_core::inspect::unit_dir(dir).unwrap_or(dir),
+        }),
         Err(msg) => {
             eprintln!("error: {msg}");
             return ExitCode::from(2);
@@ -410,8 +417,8 @@ fn stl_bodies(
 /// Whether each stretch between consecutive hits `ts` of the line `o + t · du` (`du` a unit
 /// vector) is in material: its midpoint classified against the body's solid by the kernel
 /// (exact), or — a mesh, which the kernel does not hold as a solid — by ray parity
-/// ([`datum_core::inspect::inside_by_parity`]). `Err` is the reason the material cannot be
-/// told: the body bounds no volume, or the state is undecided.
+/// ([`datum_core::inspect::inside_by_parity`]). `Ok(None)`: a body that bounds no volume has
+/// no material to tell; `Err`: the state is undecided (a failed measurement).
 #[cfg(feature = "occt")]
 fn stretch_states(
     backend: &mut datum_occt::OcctBackend,
@@ -420,29 +427,38 @@ fn stretch_states(
     o: [f64; 3],
     du: [f64; 3],
     ts: &[f64],
-) -> Result<Vec<bool>, String> {
+) -> Result<Option<Vec<bool>>, String> {
     use datum_core::geom::{GeometryBackend, PointClass};
     use datum_core::inspect::{inside_by_parity, stretch_midpoints};
     if !survey.open.is_empty() {
-        return Err(format!(
-            "not defined — the body has {}",
-            open_parts_text(&survey.open)
-        ));
+        return Ok(None);
     }
     let mids = stretch_midpoints(o, du, ts);
     if mids.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Some(Vec::new()));
     }
     match backend.classify_points(h, &mids, 1e-6) {
-        Ok(classes) if classes.len() == mids.len() => Ok(classes
-            .into_iter()
-            .map(|c| matches!(c, PointClass::Inside))
-            .collect()),
+        Ok(classes) if classes.len() == mids.len() => Ok(Some(
+            classes
+                .into_iter()
+                .map(|c| matches!(c, PointClass::Inside))
+                .collect(),
+        )),
         _ => {
             let mut cast = |r: &[[f64; 6]]| backend.ray_hits(h, r).map_err(|e| e.message);
-            inside_by_parity(&mut cast, &mids).map_err(|why| format!("undecided — {why}"))
+            inside_by_parity(&mut cast, &mids)
+                .map(Some)
+                .map_err(|why| format!("which stretches are in material is undecided: {why}"))
         }
     }
+}
+
+/// The `E0792` of a requested measurement that failed: on stderr, naming the input, the body
+/// and the option (`--ray 0,0,0:1,0,0`, `--section z=3`, or the body table itself), while the
+/// report on stdout marks the place `not measured (E0792)`. `datum inspect` then exits `3`.
+#[cfg(feature = "occt")]
+fn measurement_failed(shown: &str, body: usize, name: &str, option: &str, why: &str) {
+    eprintln!("[E0792] Error: `{shown}` body {body} `{name}`: {option}: {why}");
 }
 
 #[cfg(feature = "occt")]
@@ -582,27 +598,29 @@ fn inspect(
         plural(bodies.len(), "body", "bodies")
     );
     let mut fits: Vec<(usize, ThreadFit)> = Vec::new();
+    // Requested measurements that failed (each an `E0792` on stderr): the exit is then `3`.
+    let mut failed = 0usize;
     for (i, (h, name)) in bodies.iter().enumerate() {
         let n = i + 1;
         if !a.bodies.is_empty() && !a.bodies.contains(&n) {
             continue;
         }
         println!();
-        println!(
-            "body {n}: {}",
-            if name.is_empty() { "(unnamed)" } else { name }
-        );
+        let shown_name = if name.is_empty() { "(unnamed)" } else { name };
+        println!("body {n}: {shown_name}");
         let survey = match backend.survey(*h) {
             Ok(s) => s,
             Err(e) => {
-                println!("  cannot measure: {}", e.message);
+                println!("  not measured (E0792)");
+                measurement_failed(&shown, n, shown_name, "the body table", &e.message);
+                failed += 1;
                 continue;
             }
         };
         for l in survey_lines(&survey) {
             println!("{l}");
         }
-        for spec in sections {
+        for (spec, raw) in sections.iter().zip(a.sections) {
             let ax = spec.axis.index();
             let label = format!(
                 "{}={}",
@@ -623,59 +641,90 @@ fn inspect(
                         println!("{}", curve_line(ax, c, a.points));
                     }
                 }
-                Err(e) => println!("  section {label}: {}", e.message),
+                Err(e) => {
+                    println!("  section {label}: not measured (E0792)");
+                    let option = format!("--section {raw}");
+                    measurement_failed(&shown, n, shown_name, &option, &e.message);
+                    failed += 1;
+                }
             }
         }
-        for &(o, d) in rays {
-            let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-            let du = [d[0] / len, d[1] / len, d[2] / len];
+        for (&(o, d), raw) in rays.iter().zip(a.rays) {
+            let option = format!("--ray {raw}");
+            let mut fail = |why: &str| {
+                measurement_failed(&shown, n, shown_name, &option, why);
+                failed += 1;
+            };
+            // (`parse_line` refused a zero direction; a huge or tiny one normalizes.)
+            let Some(du) = datum_core::inspect::unit_dir(d) else {
+                println!("  ray {}: not measured (E0792)", p3(o));
+                fail("the direction is not a direction");
+                continue;
+            };
             let mut cast = |r: &[[f64; 6]]| backend.ray_hits(*h, r).map_err(|e| e.message);
-            match ray_report(&mut cast, o, d) {
-                Ok(ts) if ts.is_empty() => {
-                    println!("  ray {} → {}: misses the body", p3(o), p3(du))
+            let ts = match ray_report(&mut cast, o, d) {
+                Ok(ts) => ts,
+                Err(e) => {
+                    println!("  ray {} → {}: not measured (E0792)", p3(o), p3(du));
+                    fail(&e);
+                    continue;
                 }
-                Ok(ts) => {
-                    let at = |t: f64| p3([o[0] + t * du[0], o[1] + t * du[1], o[2] + t * du[2]]);
-                    match stretch_states(&mut backend, *h, &survey, o, du, &ts)
-                        .and_then(|inside| line_material(&ts, &inside))
-                    {
-                        Ok(line) => {
-                            let touches = line.touch.iter().filter(|&&t| t).count();
-                            let mut head = plural(ts.len() - touches, "crossing", "crossings");
-                            if touches > 0 {
-                                head.push_str(&format!(", {}", plural(touches, "touch", "touches")));
-                            }
-                            println!("  ray {} → {}: {head}", p3(o), p3(du));
-                            for (t, touch) in ts.iter().zip(&line.touch) {
-                                let mark = if *touch { "  touch" } else { "" };
-                                println!("    t {}  at {}{mark}", f4(*t), at(*t));
-                            }
-                            if line.spans.is_empty() {
-                                println!("    in material: none — the line only touches the body");
-                            } else {
-                                let spans: Vec<String> = line
-                                    .spans
-                                    .iter()
-                                    .map(|(a, b)| format!("{}..{} ({})", f4(*a), f4(*b), f4(b - a)))
-                                    .collect();
-                                println!("    in material: {}", spans.join(", "));
-                            }
-                        }
-                        Err(why) => {
-                            println!(
-                                "  ray {} → {}: {}",
-                                p3(o),
-                                p3(du),
-                                plural(ts.len(), "boundary hit", "boundary hits")
-                            );
-                            for t in &ts {
-                                println!("    t {}  at {}", f4(*t), at(*t));
-                            }
-                            println!("    in material: {why}");
-                        }
-                    }
+            };
+            if ts.is_empty() {
+                println!("  ray {} → {}: misses the body", p3(o), p3(du));
+                continue;
+            }
+            let at = |t: f64| p3([o[0] + t * du[0], o[1] + t * du[1], o[2] + t * du[2]]);
+            let hits_only = |why: &str| {
+                println!(
+                    "  ray {} → {}: {}",
+                    p3(o),
+                    p3(du),
+                    plural(ts.len(), "boundary hit", "boundary hits")
+                );
+                for t in &ts {
+                    println!("    t {}  at {}", f4(*t), at(*t));
                 }
-                Err(e) => println!("  ray {}: {e}", p3(o)),
+                println!("    in material: {why}");
+            };
+            let line = match stretch_states(&mut backend, *h, &survey, o, du, &ts) {
+                Ok(Some(inside)) => line_material(&ts, &inside),
+                Ok(None) => {
+                    hits_only(&format!(
+                        "not defined — the body has {}",
+                        open_parts_text(&survey.open)
+                    ));
+                    continue;
+                }
+                Err(why) => Err(why),
+            };
+            let line = match line {
+                Ok(line) => line,
+                Err(why) => {
+                    hits_only("not measured (E0792)");
+                    fail(&why);
+                    continue;
+                }
+            };
+            let touches = line.touch.iter().filter(|&&t| t).count();
+            let mut head = plural(ts.len() - touches, "crossing", "crossings");
+            if touches > 0 {
+                head.push_str(&format!(", {}", plural(touches, "touch", "touches")));
+            }
+            println!("  ray {} → {}: {head}", p3(o), p3(du));
+            for (t, touch) in ts.iter().zip(&line.touch) {
+                let mark = if *touch { "  touch" } else { "" };
+                println!("    t {}  at {}{mark}", f4(*t), at(*t));
+            }
+            if line.spans.is_empty() {
+                println!("    in material: none — the line only touches the body");
+            } else {
+                let spans: Vec<String> = line
+                    .spans
+                    .iter()
+                    .map(|(a, b)| format!("{}..{} ({})", f4(*a), f4(*b), f4(b - a)))
+                    .collect();
+                println!("    in material: {}", spans.join(", "));
             }
         }
         if a.thread {
@@ -736,6 +785,13 @@ fn inspect(
                 println!("{l}");
             }
         }
+    }
+    if failed > 0 {
+        eprintln!(
+            "error: {} on `{shown}` failed (E0792 above)",
+            plural(failed, "requested measurement", "requested measurements")
+        );
+        return ExitCode::from(crate::EXIT_INDETERMINATE);
     }
     ExitCode::SUCCESS
 }

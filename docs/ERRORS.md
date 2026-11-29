@@ -1166,6 +1166,15 @@ In the solved pose a ranged joint the drivers move through its loop lies outside
 `attach(part, reference)` fixes ENVIRONMENT geometry to a part; its second operand must be an
 interface on a `reference(…)` solid. **Fix:** join made parts with a real connector.
 
+#### E0792 — a requested `datum inspect` measurement failed (CLI)
+The kernel could not measure something `datum inspect` was asked for: a body's table (e.g. a
+zero-area STL facet that has no extent), a `--section`, or a `--ray` (its crossings, or which
+stretches of the line are in material). The line on stderr names the input, the body and the
+option (`` [E0792] Error: `part.stl` body 2 `part #2`: --ray 0,0,0:1,0,0: … ``); the report on
+stdout marks the place `not measured (E0792)` and goes on; the exit is `3`. **Not a source bug.**
+**Fix:** check the geometry file (repair or drop the degenerate facets), or measure the body
+with another option; select the bodies that can be measured with `--body`.
+
 #### W0770 — radial play below the running clearance (warning)
 A pivot's / slide's bore is larger than its pin / guide by less than twice the process
 `running_clearance`: printed, it may bind. **Fix:** open the bore, or calibrate the clearance.
