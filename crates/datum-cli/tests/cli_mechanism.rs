@@ -178,6 +178,46 @@ fn a_screw_under_a_roof_leaves_along_a_diagonal() {
     );
 }
 
+/// A board set down on a ledge, its peg hanging into a hole of the ledge, under a roof 5 mm
+/// above it: no straight or L-shaped way out (the peg holds it sideways, the roof is closer
+/// than the board's own thickness + 2 mm) until it is LIFTED off its rest.
+const HUNG_BOARD: &str = r#"
+struct S { d: Length }
+fn main() {
+    process fdm;
+    let floor = box(60mm, 40mm, 4mm);
+    let ledge = cut(move(box(40mm, 30mm, 10mm), 10mm, 5mm, 4mm), move(cylinder(5mm, 4mm, datum_z()), 30mm, 20mm, 10.5mm));
+    let p1 = move(box(4mm, 4mm, 19mm), 0mm, 0mm, 4mm);
+    let p2 = move(box(4mm, 4mm, 19mm), 56mm, 0mm, 4mm);
+    let p3 = move(box(4mm, 4mm, 19mm), 0mm, 36mm, 4mm);
+    let p4 = move(box(4mm, 4mm, 19mm), 56mm, 36mm, 4mm);
+    let roof = move(box(60mm, 40mm, 4mm), 0mm, 0mm, 23mm);
+    let frame = fuse(floor, ledge, p1, p2, p3, p4, roof);
+    let peg = move(cylinder(4mm, 3mm, datum_z()), 0mm, 0mm, -3mm);
+    let board = fuse(move(box(30mm, 20mm, 4mm), -15mm, -10mm, 0mm), peg);
+    rest(provide(frame.seat, S { d: 1mm }, move(cylinder(1mm, 0.2mm, datum_z()), 30mm, 20mm, 14mm)), provide(board.foot, S { d: 1mm }, cylinder(1mm, 0.2mm, datum_z())));
+    let demo = assembly(frame, board);
+    emit demo;
+}
+"#;
+
+// Value: protects=the insertion search's maneuver (find_maneuver + apply_move + the memo cleared after it) and the mounting text it writes; fails_when=a hung part is not lifted off its rest (a false no-order), or the mounting loses the displaced / 'Move … together' steps; why_new=no test ran a maneuver end to end; seam=none; no_claim=does not pin the ladder rung beyond this design
+#[test]
+fn a_hung_board_is_lifted_off_its_rest_to_come_out() {
+    let dir = scratch("hung");
+    let f = write(&dir, "hung.datum", HUNG_BOARD);
+    let (code, out) = run(&["assembly", &f]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("ORDERED: a collision-free insertion order exists"), "{out}");
+    assert!(out.contains("insertion order: part #0 (ground) -> part #1"), "{out}");
+    // It goes in lifted (displaced), then is lowered onto its rest in its own step.
+    assert!(
+        out.contains("2. Set `board` down on `frame` (it rests there by its weight), moving toward −X. It goes in 3 mm above its final place (it is moved there in a later step)."),
+        "{out}"
+    );
+    assert!(out.contains("3. Move `board` together 3 mm down (−Z) until it rests on `frame`."), "{out}");
+}
+
 const FOURBAR: &str = r#"
 struct Pin { d: Length }
 fn crank() -> (Solid, Solid, Solid) {
