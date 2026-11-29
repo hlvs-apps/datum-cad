@@ -2382,8 +2382,9 @@ more than 0.025 mm apart it floats and is loose (`E0786`); a contact that cannot
   returned values are used (`E0332`).
 - **Check geometry.** The assembly checks and a mechanism design's conservative obligations (a
   lower bound on a clearance, an upper bound on a pair's interference) run on a CHECK VIEW:
-  printed threads as their envelope cylinders, screwed parts as their turn envelopes —
-  supersets, so every collision / clearance verdict is conservative; the retention proofs on the
+  printed threads as their envelope cylinders, screwed parts as their turn envelopes (as
+  members and inside every union that holds them, the emitted root included) — supersets, so
+  every collision / clearance verdict is conservative; the retention proofs on the
   SUBSET view (threads thinner, holes wider, screwed parts their turn cores). Every other
   obligation — and one between a `screw`'s two parts, whose thread envelopes overlap on the view
   — is measured on the real parts. Exports always use the real geometry.

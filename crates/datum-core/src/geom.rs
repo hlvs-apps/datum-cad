@@ -4938,13 +4938,21 @@ fn lower_root(
             // turn core. One it cannot turn stays at its modeled angle (W0771), and every
             // analysis of the view reads that it did (`Lowered::untraced`).
             let mut untraced = Vec::new();
+            let mut handle = h;
             if design.check_view {
+                let before = placements.clone();
                 untraced =
                     crate::mechanism::substitute_turn_envelopes(design, backend, &mut placements);
                 warnings.extend(untraced.iter().map(|u| u.warning(design)));
+                // The unions that hold a turned part — the root among them — are rebuilt
+                // from it, so `clearance(machine, x)` reads the envelope too.
+                recompose_turned_unions(design, backend, &before, &mut placements);
+                if let Some(r) = placement_of(&placements, root) {
+                    handle = r;
+                }
             }
             Ok(Lowered {
-                handle: h,
+                handle,
                 placements,
                 warnings,
                 untraced,
@@ -4961,6 +4969,79 @@ fn lower_root(
         .with_code("E0401")]),
         Err(d) => Err(vec![d]),
     }
+}
+
+/// After [`crate::mechanism::substitute_turn_envelopes`] replaced the SCREWED members'
+/// entries of an assembly view (`before` = the entries it started from, same order): every
+/// other placed shape BUILT FROM a replaced one still holds the real part at its modeled
+/// angle — the deliverable root's compound, a nested union of members. Each such `union`
+/// is rebuilt as the compound of its members' current handles (the lowering's own
+/// structure: member `i` is child `i`); any other such entry (a `fuse` of members, a union
+/// whose member cannot be resolved) is DROPPED, so nothing reads the part at one angle on
+/// a view that claims every angle (an obligation on it cannot resolve its operand:
+/// INDETERMINATE, never a pass). The entries are in bottom-up order (a union's members are
+/// recorded while it is lowered, before it is), so one forward pass rebuilds nested unions
+/// before the unions that hold them.
+fn recompose_turned_unions(
+    design: &Design,
+    backend: &mut impl GeometryBackend,
+    before: &[(ShapeId, Handle)],
+    placements: &mut Placements,
+) {
+    let mut changed: std::collections::BTreeSet<ShapeId> = before
+        .iter()
+        .zip(placements.iter())
+        .filter(|(b, a)| b.1 != a.1)
+        .map(|(_, a)| a.0)
+        .collect();
+    if changed.is_empty() {
+        return;
+    }
+    let mut dropped: std::collections::BTreeSet<ShapeId> = std::collections::BTreeSet::new();
+    for k in 0..placements.len() {
+        let id = placements[k].0;
+        if changed.contains(&id) {
+            continue;
+        }
+        let Some(shape) = design.shapes.get(id.0) else {
+            continue;
+        };
+        if !shape.inputs.iter().any(|i| changed.contains(i)) {
+            continue;
+        }
+        changed.insert(id);
+        let rebuilt = if matches!(shape.kind, crate::ir::ShapeKind::Union) {
+            let members: Option<Vec<Handle>> = shape
+                .inputs
+                .iter()
+                .map(|i| {
+                    if dropped.contains(i) {
+                        None
+                    } else {
+                        placement_of(placements, *i)
+                    }
+                })
+                .collect();
+            match members {
+                Some(hs) if hs.len() == 1 => Some(hs[0]),
+                Some(hs) if !hs.is_empty() => backend.compound(&hs).ok(),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        match rebuilt {
+            Some(h) => {
+                for slot in placements.iter_mut().filter(|(s, _)| *s == id) {
+                    slot.1 = h;
+                }
+            }
+            None => {
+                dropped.insert(id);
+            }
+        }
+    }
+    placements.retain(|(s, _)| !dropped.contains(s));
 }
 
 // ---------------------------------------------------------------------------
