@@ -166,6 +166,7 @@ pub fn prove_retention(
     // joint partner's cluster (the fork that holds the pin, the legs and the head that
     // hold a slide) — never by a part that merely moves with the mechanism.
     let cluster = rigid_clusters(design, graph);
+    let mut shared = AxialShared::default();
     let mut probes: Vec<Probe> = Vec::new();
     for lp in &pending {
         for claim in &lp.claims {
@@ -178,7 +179,7 @@ pub fn prove_retention(
                         .collect();
                     // Only a stop BEFORE the hub / carriage leaves its pin / guide holds it.
                     let limit = axial_limit(design, graph, _solved, lp.member, claim);
-                    probe_axial(backend, &handles, &bboxes, lp.member, claim, &own, &theirs, limit)
+                    probe_axial(backend, &mut shared, &handles, &bboxes, lp.member, claim, &own, &theirs, limit)
                 }
                 ClaimKind::Spin => probe_spin(backend, &handles, lp.member, claim),
             };
@@ -437,6 +438,21 @@ fn axial_limit(
     crate::mechanism::disengage_travel(design, claim.connector, q, dir)
 }
 
+/// What the axial probes of one [`prove_retention`] share. Every member of a rigid cluster
+/// slides as the SAME body — one compound of its members, built (and so collision-meshed)
+/// once, however many of its pins / carriages prove claims (a frame of 33 parts carrying
+/// 32 pins, each with two slide-off claims, is one compound, not 64) — and a (moving body,
+/// candidate) pair's overlap at rest is measured once. Pure reuse: the same shapes and
+/// the same measurements as building each probe's own (booleans leave their operands
+/// untouched).
+#[derive(Default)]
+struct AxialShared {
+    /// A cluster's members' handles → its compound (`Err`: it could not be built).
+    compounds: std::collections::BTreeMap<Vec<Handle>, Result<Handle, ()>>,
+    /// (moving body, candidate) → their common volume at rest (`Err`: not measured).
+    rest: std::collections::BTreeMap<(Handle, Handle), Result<f64, ()>>,
+}
+
 /// An AXIAL claim: the claimant's whole rigid cluster (`own`) slides along the claim axis
 /// and the first member of the partner's cluster (`theirs`) it runs into WITHIN `limit` mm
 /// (before it leaves its pin / guide) stops it. An unknown limit sweeps nothing: the claim
@@ -444,6 +460,7 @@ fn axial_limit(
 #[allow(clippy::too_many_arguments)]
 fn probe_axial(
     backend: &mut impl GeometryBackend,
+    shared: &mut AxialShared,
     handles: &[Option<Handle>],
     bboxes: &[Option<BBox>],
     member: usize,
@@ -483,9 +500,13 @@ fn probe_axial(
     let h = if parts.len() == 1 {
         parts[0]
     } else {
-        match backend.compound(&parts) {
+        let built = *shared
+            .compounds
+            .entry(parts.clone())
+            .or_insert_with(|| backend.compound(&parts).map_err(|_| ()));
+        match built {
             Ok(h) => h,
-            Err(_) => {
+            Err(()) => {
                 probe.tainted = true;
                 return probe;
             }
@@ -518,7 +539,11 @@ fn probe_axial(
         };
         // A part of the partner that already overlaps the cluster at rest is not a stop.
         if boxes_overlap(&bb, &cb) {
-            match backend.common_volume(h, ch) {
+            let at_rest = *shared
+                .rest
+                .entry((h, ch))
+                .or_insert_with(|| backend.common_volume(h, ch).map_err(|_| ()));
+            match at_rest {
                 Ok(v) if v.is_finite() && v <= MOTION_CLEARANCE_ALLOWANCE => {}
                 Ok(v) if v.is_finite() => continue,
                 _ => {
