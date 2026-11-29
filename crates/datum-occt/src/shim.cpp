@@ -8640,10 +8640,13 @@ double OcctCtx::collision_mesh(std::size_t h, double deflection,
         // A face without triangles would leave a hole: no reliable collision mesh.
         throw std::runtime_error("collision_mesh: a face could not be meshed");
       }
-      // The face's deviation is MEASURED below (the surface against each triangle's plane);
-      // BRepMesh's own figure is used only for a face without parametric nodes — it adds
-      // the in-plane offset of a parametric midpoint, which a skewed parametrization (a
-      // ruled B-spline patch) inflates far past the real distance from the surface.
+      // The face's deviation: BRepMesh's own figure (its deflection over the control points
+      // it checked) AND our own samples of the surface against each triangle's plane below —
+      // the larger of the two, since neither alone bounds the distance: four samples per
+      // triangle can miss its worst point, and BRepMesh's figure covers only its own
+      // points. (BRepMesh's figure adds the in-plane offset of a parametric midpoint, which
+      // a skewed parametrization — a ruled B-spline patch — inflates past the real
+      // distance; such a face then keeps the kernel, which is slow but never wrong.)
       const gp_Trsf& trsf = loc.Transformation();
       const bool reversed = (face.Orientation() == TopAbs_REVERSED);
       const std::uint32_t base = static_cast<std::uint32_t>(out_positions.size() / 3);
@@ -8662,9 +8665,7 @@ double OcctCtx::collision_mesh(std::size_t h, double deflection,
       TopLoc_Location sloc;
       Handle(Geom_Surface) surf = BRep_Tool::Surface(face, sloc);
       const bool check = tri->HasUVNodes() && !surf.IsNull();
-      if (!check) {
-        deviation = std::max(deviation, tri->Deflection());
-      }
+      deviation = std::max(deviation, tri->Deflection());
       const gp_Trsf& strsf = sloc.Transformation();
       const int nb_tris = tri->NbTriangles();
       double face_measured = 0.0;
