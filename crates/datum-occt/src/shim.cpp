@@ -54,6 +54,7 @@
 #include <STEPConstruct_Styles.hxx>
 #include <STEPCAFControl_Reader.hxx>
 #include <TCollection_AsciiString.hxx>
+#include <TDF_LabelMap.hxx>
 #include <TDF_LabelSequence.hxx>
 #include <cctype>
 #include <functional>
@@ -271,6 +272,159 @@ static std::string to_std(rust::Str s) { return std::string(s.data(), s.size());
 static std::mutex& exchange_mutex() {
   static std::mutex m;
   return m;
+}
+
+// A fresh XCAF document of the process-wide application, CLOSED when it goes out of scope
+// however the scope is left: an exception between `NewDocument` and `app->Close(doc)` used
+// to skip the close and leak the document — and every shape it holds — for the life of the
+// process (the application keeps it in its session). Declare it AFTER the
+// `exchange_mutex()` lock, so it closes while the lock is still held.
+class XcafDocument {
+ public:
+  XcafDocument() : app_(XCAFApp_Application::GetApplication()) {
+    app_->NewDocument("MDTV-XCAF", doc_);
+    if (doc_.IsNull()) {
+      throw std::runtime_error("could not create an XCAF document");
+    }
+  }
+  ~XcafDocument() {
+    // A destructor must not throw (it may run while an exception unwinds); closing a
+    // document that was opened has no failure the caller could act on.
+    try {
+      app_->Close(doc_);
+    } catch (...) {
+    }
+  }
+  XcafDocument(const XcafDocument&) = delete;
+  XcafDocument& operator=(const XcafDocument&) = delete;
+  const Handle(TDocStd_Document)& get() const { return doc_; }
+
+ private:
+  Handle(XCAFApp_Application) app_;
+  Handle(TDocStd_Document) doc_;
+};
+
+// The XCAF documents open in the process-wide application (the leak check of the tests).
+std::size_t xcaf_open_documents() {
+  std::lock_guard<std::mutex> exchange_guard(exchange_mutex());
+  return static_cast<std::size_t>(XCAFApp_Application::GetApplication()->NbDocuments());
+}
+
+// The bounds of a STEP file's product tree. A product may be instanced many times, and
+// every instance expands its whole sub-tree again: 30 levels that each instance the next
+// twice are 2^30 instances, so an untrusted file could keep an import busy for hours —
+// OCCT's own STEP transfer expands every instance (each level past ~20 doubles a transfer
+// already taking a quarter of a second), so the file is bounded BEFORE it is transferred
+// (`check_step_instance_tree`), and the walks over the transferred XCAF tree
+// (`inspect_step`, `import_step_product`) count their steps again as a backstop. A tree
+// deeper than the walks follow, or with more instances than the budget, is an error —
+// never a silently incomplete body list or a product reported absent that lies deeper.
+constexpr int kXcafMaxDepth = 64;
+// Instances of products a STEP file may expand to; `datum inspect` lists (and measures)
+// each as its own body.
+constexpr std::size_t kXcafInstanceBudget = 100000;
+
+[[noreturn]] static void step_tree_too_deep() {
+  throw std::runtime_error("the STEP product tree is deeper than " +
+                           std::to_string(kXcafMaxDepth) + " levels; not read");
+}
+
+[[noreturn]] static void step_tree_too_large() {
+  throw std::runtime_error("the STEP product tree expands to more than " +
+                           std::to_string(kXcafInstanceBudget) +
+                           " instances (shared products instanced again and again); not read");
+}
+
+struct XcafWalkBounds {
+  std::size_t steps = 0;
+  // One step of the walk at `depth`: a label entered or a body listed.
+  void step(int depth) {
+    if (depth > kXcafMaxDepth) {
+      step_tree_too_deep();
+    }
+    if (++steps > kXcafInstanceBudget) {
+      step_tree_too_large();
+    }
+  }
+};
+
+// Bound a READ but not yet transferred STEP model (every STEP reader calls this between
+// `ReadFile` and the transfer): count the product instances its assembly structure — the
+// NEXT_ASSEMBLY_USAGE_OCCURRENCE links, parent product definition -> child — expands to,
+// each product definition counted once and its sub-tree size memoized (linear in the
+// file, however often a product is instanced). Throws past `kXcafInstanceBudget`
+// instances, past `kXcafMaxDepth` levels, or on a product that contains itself. (Shapes
+// nested through MAPPED_ITEMs inside one product's representation are not links of this
+// graph; the walks' own bounds still stop those.)
+static void check_step_instance_tree(const Handle(Interface_InterfaceModel)& model) {
+  if (model.IsNull()) {
+    return;
+  }
+  // Entity numbers, file order: the instanced children of each product definition (one
+  // entry per link) and the definitions some link instances.
+  std::map<Standard_Integer, std::vector<Standard_Integer>> children;
+  std::set<Standard_Integer> instanced;
+  for (Standard_Integer i = 1; i <= model->NbEntities(); ++i) {
+    Handle(StepRepr_NextAssemblyUsageOccurrence) link =
+        Handle(StepRepr_NextAssemblyUsageOccurrence)::DownCast(model->Value(i));
+    if (link.IsNull()) {
+      continue;
+    }
+    const Standard_Integer parent = model->Number(link->RelatingProductDefinition());
+    const Standard_Integer child = model->Number(link->RelatedProductDefinition());
+    if (parent == 0 || child == 0) {
+      continue;  // a dangling reference: the transfer reports it
+    }
+    children[parent].push_back(child);
+    instanced.insert(child);
+  }
+  // size[pd]: the instances under ONE instance of `pd`, itself included (saturated just past
+  // the budget). `open`: the definitions on the current path (a cycle is a product that
+  // contains itself).
+  std::map<Standard_Integer, std::size_t> size;
+  std::set<Standard_Integer> open;
+  std::function<std::size_t(Standard_Integer, int)> count = [&](Standard_Integer pd,
+                                                                int depth) -> std::size_t {
+    if (depth > kXcafMaxDepth) {
+      step_tree_too_deep();
+    }
+    const auto known = size.find(pd);
+    if (known != size.end()) {
+      return known->second;
+    }
+    if (!open.insert(pd).second) {
+      throw std::runtime_error("a product of the STEP file contains itself; not read");
+    }
+    std::size_t total = 1;
+    const auto kids = children.find(pd);
+    if (kids != children.end()) {
+      for (Standard_Integer c : kids->second) {
+        total += count(c, depth + 1);
+        if (total > kXcafInstanceBudget) {
+          total = kXcafInstanceBudget + 1;
+          break;
+        }
+      }
+    }
+    open.erase(pd);
+    size[pd] = total;
+    return total;
+  };
+  std::size_t total = 0;
+  for (const auto& entry : children) {
+    if (instanced.count(entry.first) == 0) {  // a root: no link instances it
+      total += count(entry.first, 0);
+      if (total > kXcafInstanceBudget) {
+        step_tree_too_large();
+      }
+    }
+  }
+  // A definition no root reaches lies on a cycle: counting from it finds the cycle.
+  for (const auto& entry : children) {
+    if (size.count(entry.first) == 0) {
+      count(entry.first, 0);
+    }
+  }
 }
 
 // HIDDEN-LINE REMOVAL (HLRBRep_Algo / HLRBRep_HLRToShape) is not safe to run on two
@@ -6640,17 +6794,16 @@ rust::Vec<rust::String> OcctCtx::inspect_step(rust::Str path, rust::Vec<std::siz
   try {
     const std::string p = to_std(path);
     std::lock_guard<std::mutex> exchange_guard(exchange_mutex());
-    Handle(XCAFApp_Application) app = XCAFApp_Application::GetApplication();
-    Handle(TDocStd_Document) doc;
-    app->NewDocument("MDTV-XCAF", doc);
+    // Closed when this scope ends, however it ends (`XcafDocument`).
+    XcafDocument xcaf;
+    const Handle(TDocStd_Document)& doc = xcaf.get();
     STEPCAFControl_Reader reader;
     reader.SetNameMode(Standard_True);
     if (reader.ReadFile(p.c_str()) != IFSelect_RetDone) {
-      app->Close(doc);
       throw std::runtime_error("STEP read failed (file missing or malformed)");
     }
+    check_step_instance_tree(reader.Reader().Model());
     if (!reader.Transfer(doc)) {
-      app->Close(doc);
       throw std::runtime_error("STEP transfer failed");
     }
     Handle(XCAFDoc_ShapeTool) shapes = XCAFDoc_DocumentTool::ShapeTool(doc->Main());
@@ -6662,12 +6815,13 @@ rust::Vec<rust::String> OcctCtx::inspect_step(rust::Str path, rust::Vec<std::siz
       return std::string(TCollection_AsciiString(n->Get()).ToCString());
     };
     rust::Vec<rust::String> names;
+    // Every instance is its own body at its own place, so nothing is memoized here: the
+    // budget bounds the instances and bodies (`XcafWalkBounds`).
+    XcafWalkBounds bounds;
     std::function<void(const TDF_Label&, const TopLoc_Location&, const std::string&, int)> walk =
         [&](const TDF_Label& lab, const TopLoc_Location& loc, const std::string& prefix,
             int depth) {
-          if (depth > 64) {
-            return;
-          }
+          bounds.step(depth);
           TDF_Label ref = lab;
           TopLoc_Location here = loc;
           if (shapes->IsReference(lab)) {
@@ -6694,6 +6848,7 @@ rust::Vec<rust::String> OcctCtx::inspect_step(rust::Str path, rust::Vec<std::siz
           const TopoDS_Shape placed = s.Moved(here);
           std::vector<TopoDS_Shape> solids;
           for (TopExp_Explorer ex(placed, TopAbs_SOLID); ex.More(); ex.Next()) {
+            bounds.step(depth);  // a leaf's own compound may share sub-shapes too
             solids.push_back(ex.Current());
           }
           if (solids.empty() && TopExp_Explorer(placed, TopAbs_FACE).More()) {
@@ -6713,7 +6868,6 @@ rust::Vec<rust::String> OcctCtx::inspect_step(rust::Str path, rust::Vec<std::siz
     for (Standard_Integer i = 1; i <= roots.Length(); ++i) {
       walk(roots(i), TopLoc_Location(), std::string(), 0);
     }
-    app->Close(doc);
     if (out.empty()) {
       throw std::runtime_error("the STEP file holds no solid and no face");
     }
@@ -7172,6 +7326,7 @@ ImportResult import_step(OcctCtx& ctx, rust::Str path) {
     if (reader.ReadFile(p.c_str()) != IFSelect_RetDone) {
       throw std::runtime_error("STEP read failed (file missing or malformed)");
     }
+    check_step_instance_tree(reader.Model());
     // TransferRoots returns the number of transferred roots; zero means no solid.
     if (reader.TransferRoots() < 1) {
       throw std::runtime_error("STEP transfer produced no solid");
@@ -7204,17 +7359,16 @@ ImportResult import_step_product(OcctCtx& ctx, rust::Str path, rust::Str product
     const std::string want = to_std(product);
     std::string hash = hash_file_bytes(p);
     std::lock_guard<std::mutex> exchange_guard(exchange_mutex());
-    Handle(XCAFApp_Application) app = XCAFApp_Application::GetApplication();
-    Handle(TDocStd_Document) doc;
-    app->NewDocument("MDTV-XCAF", doc);
+    // Closed when this scope ends, however it ends (`XcafDocument`).
+    XcafDocument xcaf;
+    const Handle(TDocStd_Document)& doc = xcaf.get();
     STEPCAFControl_Reader reader;
     reader.SetNameMode(Standard_True);
     if (reader.ReadFile(p.c_str()) != IFSelect_RetDone) {
-      app->Close(doc);
       throw std::runtime_error("STEP read failed (file missing or malformed)");
     }
+    check_step_instance_tree(reader.Reader().Model());
     if (!reader.Transfer(doc)) {
-      app->Close(doc);
       throw std::runtime_error("STEP transfer failed");
     }
     Handle(XCAFDoc_ShapeTool) shapes = XCAFDoc_DocumentTool::ShapeTool(doc->Main());
@@ -7226,11 +7380,15 @@ ImportResult import_step_product(OcctCtx& ctx, rust::Str path, rust::Str product
       return std::string(TCollection_AsciiString(n->Get()).ToCString());
     };
     TopoDS_Shape found;
+    XcafWalkBounds bounds;
+    // The assemblies whose whole sub-tree was searched without a match: at their next
+    // instance only the instance's own name is compared (the sub-tree is the same), so a
+    // product instanced again and again is searched once — never 2^depth times. (Asked
+    // for membership only, never iterated: the search order stays the tree's.)
+    TDF_LabelMap searched;
     std::function<bool(const TDF_Label&, const TopLoc_Location&, int)> walk =
         [&](const TDF_Label& lab, const TopLoc_Location& loc, int depth) -> bool {
-      if (depth > 64) {
-        return false;
-      }
+      bounds.step(depth);
       TDF_Label ref = lab;
       TopLoc_Location here = loc;
       if (shapes->IsReference(lab)) {
@@ -7244,7 +7402,7 @@ ImportResult import_step_product(OcctCtx& ctx, rust::Str path, rust::Str product
           return true;
         }
       }
-      if (shapes->IsAssembly(ref)) {
+      if (shapes->IsAssembly(ref) && !searched.Contains(ref)) {
         TDF_LabelSequence children;
         shapes->GetComponents(ref, children);
         for (Standard_Integer i = 1; i <= children.Length(); ++i) {
@@ -7252,6 +7410,7 @@ ImportResult import_step_product(OcctCtx& ctx, rust::Str path, rust::Str product
             return true;
           }
         }
+        searched.Add(ref);
       }
       return false;
     };
@@ -7260,7 +7419,6 @@ ImportResult import_step_product(OcctCtx& ctx, rust::Str path, rust::Str product
     for (Standard_Integer i = 1; i <= roots.Length() && found.IsNull(); ++i) {
       walk(roots(i), TopLoc_Location(), 0);
     }
-    app->Close(doc);
     if (found.IsNull()) {
       throw std::runtime_error("no product named `" + want + "` in the STEP file");
     }
@@ -7366,6 +7524,7 @@ rust::Vec<std::size_t> OcctCtx::import_assembly(rust::Str path) {
     if (reader.ReadFile(p.c_str()) != IFSelect_RetDone) {
       throw std::runtime_error("STEP read failed (file missing or malformed)");
     }
+    check_step_instance_tree(reader.Model());
     if (reader.TransferRoots() < 1) {
       throw std::runtime_error("STEP transfer produced no solid");
     }
@@ -8555,12 +8714,9 @@ void OcctCtx::write_step_named(std::size_t h, rust::Slice<const std::uint32_t> c
     const std::size_t palette_n = sizeof(PALETTE) / sizeof(PALETTE[0]);
 
     std::lock_guard<std::mutex> exchange_guard(exchange_mutex());
-    Handle(XCAFApp_Application) app = XCAFApp_Application::GetApplication();
-    Handle(TDocStd_Document) doc;
-    app->NewDocument("MDTV-XCAF", doc);
-    if (doc.IsNull()) {
-      throw std::runtime_error("could not create an XCAF document");
-    }
+    // Closed when this scope ends, however it ends (`XcafDocument`).
+    XcafDocument xcaf;
+    const Handle(TDocStd_Document)& doc = xcaf.get();
     Handle(XCAFDoc_ShapeTool) shapes = XCAFDoc_DocumentTool::ShapeTool(doc->Main());
     auto set_name = [](const TDF_Label& l, const std::string& nm) {
       TDataStd_Name::Set(l, TCollection_ExtendedString(nm.c_str(), Standard_True));
@@ -8606,7 +8762,6 @@ void OcctCtx::write_step_named(std::size_t h, rust::Slice<const std::uint32_t> c
     // product in tree order.
     writer.SetColorMode(Standard_False);
     if (!writer.Transfer(doc, STEPControl_AsIs)) {
-      app->Close(doc);
       throw std::runtime_error("named STEP transfer failed");
     }
     {
@@ -8651,7 +8806,6 @@ void OcctCtx::write_step_named(std::size_t h, rust::Slice<const std::uint32_t> c
     renumber_assembly_links(writer.ChangeWriter().Model());
     pin_step_header(writer.ChangeWriter().Model(), step_file_base_name(p));
     const IFSelect_ReturnStatus st = writer.Write(p.c_str());
-    app->Close(doc);
     if (st != IFSelect_RetDone) {
       // Never delete `p`: the caller's staged path is discarded on failure (`write_step`).
       throw std::runtime_error("named STEP write failed");
@@ -8699,12 +8853,9 @@ void OcctCtx::write_step_assembly(rust::Slice<const std::size_t> handles, rust::
       throw std::runtime_error("assembly STEP: one name per member is required");
     }
     std::lock_guard<std::mutex> exchange_guard(exchange_mutex());
-    Handle(XCAFApp_Application) app = XCAFApp_Application::GetApplication();
-    Handle(TDocStd_Document) doc;
-    app->NewDocument("MDTV-XCAF", doc);
-    if (doc.IsNull()) {
-      throw std::runtime_error("could not create an XCAF document");
-    }
+    // Closed when this scope ends, however it ends (`XcafDocument`).
+    XcafDocument xcaf;
+    const Handle(TDocStd_Document)& doc = xcaf.get();
     Handle(XCAFDoc_ShapeTool) shapes = XCAFDoc_DocumentTool::ShapeTool(doc->Main());
     Handle(XCAFDoc_ColorTool) colors = XCAFDoc_DocumentTool::ColorTool(doc->Main());
     const std::string top = to_std(top_name);
@@ -8733,14 +8884,12 @@ void OcctCtx::write_step_assembly(rust::Slice<const std::size_t> handles, rust::
     writer.SetNameMode(Standard_True);
     writer.SetColorMode(Standard_True);
     if (!writer.Transfer(doc, STEPControl_AsIs)) {
-      app->Close(doc);
       throw std::runtime_error("STEP assembly transfer failed");
     }
     // Pin the header so the bytes depend only on the assembly.
     renumber_assembly_links(writer.ChangeWriter().Model());
     pin_step_header(writer.ChangeWriter().Model(), top);
     const IFSelect_ReturnStatus st = writer.Write(to_std(path).c_str());
-    app->Close(doc);
     if (st != IFSelect_RetDone) {
       throw std::runtime_error("STEP assembly write failed");
     }

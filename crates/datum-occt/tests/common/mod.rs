@@ -1,0 +1,138 @@
+//! Shared by the STEP product-tree tests: a generator of nested, shared STEP assemblies.
+#![allow(dead_code)]
+
+use std::path::{Path, PathBuf};
+
+use datum_core::geom::GeometryBackend;
+use datum_occt::OcctBackend;
+
+/// A fresh, process-unique scratch directory (pid + counter).
+pub fn scratch(stem: &str) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir =
+        std::env::temp_dir().join(format!("datum_step_tree_{stem}_{}_{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create scratch dir");
+    dir
+}
+
+/// The id `#N` of the first entity of type `kind` in the STEP text.
+fn entity_id(text: &str, kind: &str) -> usize {
+    let at = text
+        .find(&format!(" = {kind}("))
+        .unwrap_or_else(|| panic!("no {kind} in the leaf STEP"));
+    let hash = text[..at].rfind('#').expect("an entity id");
+    text[hash + 1..at].parse().expect("a numeric entity id")
+}
+
+/// The `#k` references inside the first `kind(...)` entity, in order.
+fn entity_refs(text: &str, kind: &str) -> Vec<usize> {
+    let head = format!(" = {kind}(");
+    let at = text.find(&head).expect("entity") + head.len();
+    let end = at + text[at..].find(';').expect("entity end");
+    text[at..end]
+        .split('#')
+        .skip(1)
+        .map(|r| {
+            r.chars()
+                .take_while(char::is_ascii_digit)
+                .collect::<String>()
+                .parse()
+                .expect("a reference")
+        })
+        .collect()
+}
+
+/// Write a STEP file whose product tree is `depth` assembly levels `L1`..`L<depth>` above
+/// a 1 mm box product `leaf`, every level instancing the level below `copies` times
+/// (`copies^depth` leaf instances); with `shallow`, the top level also holds one leaf
+/// instance directly.
+pub fn nested_step(dir: &Path, depth: usize, copies: usize, shallow: bool) -> PathBuf {
+    let mut b = OcctBackend::new();
+    let leaf_path = dir.join("leaf.step");
+    let cube = b.box3(1.0, 1.0, 1.0).expect("box");
+    b.write_step(cube, &leaf_path).expect("write the leaf STEP");
+    let text = std::fs::read_to_string(&leaf_path).expect("read the leaf STEP");
+    let data_end = text.rfind("ENDSEC;").expect("the DATA section end");
+    let leaf_pd = entity_id(&text, "PRODUCT_DEFINITION");
+    let leaf_rep = entity_id(&text, "ADVANCED_BREP_SHAPE_REPRESENTATION");
+    let leaf_refs = entity_refs(&text, "ADVANCED_BREP_SHAPE_REPRESENTATION");
+    let leaf_origin = leaf_refs[0];
+    let context = *leaf_refs.last().expect("the representation context");
+    let product_ctx = entity_id(&text, "PRODUCT_CONTEXT");
+    let pd_ctx = entity_id(&text, "PRODUCT_DEFINITION_CONTEXT");
+    let mut next = text
+        .match_indices("\n#")
+        .filter_map(|(i, _)| {
+            text[i + 2..]
+                .split(' ')
+                .next()
+                .and_then(|n| n.parse::<usize>().ok())
+        })
+        .max()
+        .expect("entity ids")
+        + 1;
+    let mut id = || {
+        next += 1;
+        next - 1
+    };
+    let mut out = String::new();
+    let dz = id();
+    let dx = id();
+    out += &format!("#{dz} = DIRECTION('',(0.,0.,1.));\n#{dx} = DIRECTION('',(1.,0.,0.));\n");
+    let (mut child_pd, mut child_rep, mut child_origin) = (leaf_pd, leaf_rep, leaf_origin);
+    for level in 1..=depth {
+        let name = format!("L{level}");
+        let (p, pdf, pd, pds, sr, sdr) = (id(), id(), id(), id(), id(), id());
+        out += &format!("#{p} = PRODUCT('{name}','{name}','',(#{product_ctx}));\n");
+        out += &format!("#{pdf} = PRODUCT_DEFINITION_FORMATION('','',#{p});\n");
+        out += &format!("#{pd} = PRODUCT_DEFINITION('design','',#{pdf},#{pd_ctx});\n");
+        out += &format!("#{pds} = PRODUCT_DEFINITION_SHAPE('','',#{pd});\n");
+        let origin = id();
+        let o_pt = id();
+        out += &format!("#{o_pt} = CARTESIAN_POINT('',(0.,0.,0.));\n");
+        out += &format!("#{origin} = AXIS2_PLACEMENT_3D('',#{o_pt},#{dz},#{dx});\n");
+        // The instances below: (child product definition, child rep, child origin).
+        let mut below = vec![(child_pd, child_rep, child_origin); copies];
+        if shallow && level == depth {
+            below.push((leaf_pd, leaf_rep, leaf_origin));
+        }
+        let mut items = vec![origin];
+        for (i, &(cpd, crep, corigin)) in below.iter().enumerate() {
+            let (pt, ax) = (id(), id());
+            let x = (i as f64) * 2f64.powi(level as i32 + 1);
+            out += &format!("#{pt} = CARTESIAN_POINT('',({x:.1},0.,0.));\n");
+            out += &format!("#{ax} = AXIS2_PLACEMENT_3D('',#{pt},#{dz},#{dx});\n");
+            items.push(ax);
+            let (nauo, ipds, idt, rr, cdsr) = (id(), id(), id(), id(), id());
+            out += &format!(
+                "#{nauo} = NEXT_ASSEMBLY_USAGE_OCCURRENCE('{level}.{i}','{name}.{i}','',#{pd},\
+                 #{cpd},$);\n"
+            );
+            out += &format!("#{ipds} = PRODUCT_DEFINITION_SHAPE('','',#{nauo});\n");
+            out += &format!("#{idt} = ITEM_DEFINED_TRANSFORMATION('','',#{corigin},#{ax});\n");
+            out += &format!(
+                "#{rr} = ( REPRESENTATION_RELATIONSHIP('','',#{crep},#{sr}) \
+                 REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#{idt}) \
+                 SHAPE_REPRESENTATION_RELATIONSHIP() );\n"
+            );
+            out += &format!("#{cdsr} = CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#{rr},#{ipds});\n");
+        }
+        let list = items
+            .iter()
+            .map(|i| format!("#{i}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        out += &format!("#{sr} = SHAPE_REPRESENTATION('',({list}),#{context});\n");
+        out += &format!("#{sdr} = SHAPE_DEFINITION_REPRESENTATION(#{pds},#{sr});\n");
+        (child_pd, child_rep, child_origin) = (pd, sr, origin);
+    }
+    let path = dir.join(format!("tree_{depth}_{copies}_{shallow}.step"));
+    let mut all = text[..data_end].to_string();
+    all += &out;
+    all += &text[data_end..];
+    std::fs::write(&path, all).expect("write the nested STEP");
+    path
+}

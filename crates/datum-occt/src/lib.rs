@@ -26,6 +26,14 @@ mod geom_cache;
 
 pub use geom_cache::{geom_source_hash, GeomCacheStats, GEOM_CACHE_ENTRY_DIR};
 
+/// The XCAF documents open in this process's OCCT application session. Every STEP inspect,
+/// `#product` import and named / assembly STEP write opens one and closes it again, also
+/// when it fails — the leak check of `tests/xcaf_documents_close.rs`.
+#[doc(hidden)]
+pub fn xcaf_open_documents() -> usize {
+    ffi::xcaf_open_documents()
+}
+
 /// The linked OpenCascade's version (`OCC_VERSION_COMPLETE`, e.g. `7.9.1`) — part of
 /// every cache key whose verdicts the kernel computes (the CLI's gate-verdict cache).
 pub fn occt_version() -> String {
@@ -110,6 +118,9 @@ mod ffi {
         /// Whether `render_shaded` draws through X11 / GLX and so needs an X display (the
         /// shim's `DATUM_RENDER_XW`: Linux, FreeBSD); false on macOS (Cocoa / CGL).
         fn render_uses_x11() -> bool;
+
+        /// The XCAF documents open in the process-wide OCCT application session.
+        fn xcaf_open_documents() -> usize;
 
         /// The MIT-MAGIC-COOKIE-1 every later X connection of this process presents
         /// (Xlib's `XSetAuthorization`): the cookie of datum's private Xvfb

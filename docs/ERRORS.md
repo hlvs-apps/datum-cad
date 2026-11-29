@@ -2090,7 +2090,12 @@ disambiguation.
 - **`E0446` (geom): imported geometry is malformed or has no solid.** The asset file is present but the
   kernel reader rejects it (a malformed STEP — the `IsDone`/`TransferRoots` gate fails — or a read that
   yields no/null solid). **Fix:** re-export the asset from its source CAD as a clean STEP/STL; a truncated
-  or corrupt file cannot be imported.
+  or corrupt file cannot be imported. A STEP whose product tree is deeper than 64 levels, contains a
+  product inside itself, or expands to more than 100000 product instances (a product instanced again
+  and again — counted before the kernel transfers the file, which would expand every instance) is
+  refused with the same code, the kernel message naming the bound (`datum inspect` of such a file is a
+  `cannot read … as STEP` error naming it; a `#name` search walks each shared product once). Export
+  only the sub-assembly you need from its CAD.
 - **`E0447` (geom): unsupported asset format.** The `import_geometry` path's extension is not
   `.step`/`.stp` (STEP) or `.stl` (STL). This is caught in the evaluator (a pure path-string check, no file
   read), so even `datum check` reports it. **Fix:** export the part as STEP (preferred — a true B-rep with
