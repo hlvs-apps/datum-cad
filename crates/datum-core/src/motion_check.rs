@@ -308,7 +308,7 @@ pub fn check_motion(
             o.push((j, 0, v));
             placements_at(design, graph, &o)
         };
-        // Samples: 17 even, refined until no part moves more than the step.
+        // Samples: 17 even, refined until no part moves more than the step (widest first).
         let mut qs: Vec<f64> = (0..=16).map(|i| lo + (hi - lo) * i as f64 / 16.0).collect();
         let mut poses: Vec<(Option<Vec<Option<Transform>>>, crate::assembly::SolveResult)> =
             qs.iter().map(|&q| at(q)).collect();
@@ -325,27 +325,7 @@ pub fn check_motion(
             }
             d
         };
-        loop {
-            if qs.len() >= MAX_SAMPLES {
-                break;
-            }
-            let mut inserted = false;
-            let mut k = 0;
-            while k + 1 < qs.len() && qs.len() < MAX_SAMPLES {
-                if travel(&poses[k].0, &poses[k + 1].0) > MOTION_STEP_MM {
-                    let mid = 0.5 * (qs[k] + qs[k + 1]);
-                    qs.insert(k + 1, mid);
-                    poses.insert(k + 1, at(mid));
-                    inserted = true;
-                    k += 2;
-                } else {
-                    k += 1;
-                }
-            }
-            if !inserted {
-                break;
-            }
-        }
+        refine(&mut qs, &mut poses, &mut |q| at(q), &|a, b| travel(&a.0, &b.0));
         let mut sweep = Sweep {
             joint: j,
             lo,
@@ -420,6 +400,36 @@ pub fn check_motion(
         eprintln!("[assembly-profile] motion: {}", crate::collide::stats::summary());
     }
     report
+}
+
+/// Refine a sweep's samples `qs` (with their `poses`, `pose_at` solving a new one) until no
+/// interval's `travel` exceeds [`MOTION_STEP_MM`] or there are [`MAX_SAMPLES`] of them,
+/// halving the WIDEST interval first (the first of those within a part in 10⁹ of it): a
+/// sweep that reaches the cap spends its samples where the parts move furthest, never
+/// from the start of the range on. Below the cap the order changes nothing (each interval
+/// is halved until it is fine).
+fn refine<P>(
+    qs: &mut Vec<f64>,
+    poses: &mut Vec<P>,
+    pose_at: &mut dyn FnMut(f64) -> P,
+    travel: &dyn Fn(&P, &P) -> f64,
+) {
+    let mut travels: Vec<f64> = poses.windows(2).map(|w| travel(&w[0], &w[1])).collect();
+    while qs.len() < MAX_SAMPLES {
+        let widest = travels.iter().copied().fold(0.0, f64::max);
+        if widest <= MOTION_STEP_MM {
+            break;
+        }
+        let Some(k) = travels.iter().position(|&t| t >= widest * (1.0 - 1e-9)) else {
+            break;
+        };
+        let mid = 0.5 * (qs[k] + qs[k + 1]);
+        let p = pose_at(mid);
+        let (a, b) = (travel(&poses[k], &p), travel(&p, &poses[k + 1]));
+        qs.insert(k + 1, mid);
+        poses.insert(k + 1, p);
+        travels.splice(k..=k, [a, b]);
+    }
 }
 
 /// Every PIVOT's turn at each sample, CONTINUOUS along the sweep: the frames read a turn
@@ -1484,6 +1494,28 @@ fn main() {
         assert_eq!(sweep.moved_with, vec![0, 1]);
         assert!(sweep.unsolved.is_empty(), "{:?}", sweep.unsolved);
         assert!(sweep.out_of_range.is_empty(), "{:?}", sweep.out_of_range);
+    }
+
+    // Value: protects=a sweep that reaches its sample cap spends the samples where the parts move furthest; fails_when=the refinement halves the intervals from the start of the range on, so the cap leaves the fastest end of the motion at the coarser step; why_new=no test read where a capped refinement puts its samples; seam=none; no_claim=does not pin the samples of a sweep below the cap (those are the same in any order)
+    #[test]
+    fn a_capped_refinement_halves_the_widest_interval_first() {
+        // A slide whose travel grows with the cube of the driver: 1000 mm over 0..1.
+        let x = |q: f64| 1000.0 * q.powi(3);
+        let mut qs: Vec<f64> = (0..=16).map(|i| i as f64 / 16.0).collect();
+        let mut poses: Vec<f64> = qs.iter().map(|&q| x(q)).collect();
+        refine(&mut qs, &mut poses, &mut |q| x(q), &|a, b| (b - a).abs());
+        assert_eq!(qs.len(), MAX_SAMPLES);
+        assert!(qs.windows(2).all(|w| w[0] < w[1]), "{qs:?}");
+        let widest = poses.windows(2).map(|w| w[1] - w[0]).fold(0.0, f64::max);
+        // Halving from the start of the range on leaves the last 1/256 of it unsplit
+        // (11.7 mm); widest first equalizes the steps far below that.
+        let last = 1000.0 * (1.0 - (255.0f64 / 256.0).powi(3));
+        assert!(widest < 0.5 * last, "widest step {widest} mm (the last 1/256: {last} mm)");
+        // Below the cap the samples are each interval halved until fine, in any order.
+        let mut qs: Vec<f64> = (0..=16).map(|i| i as f64 / 16.0).collect();
+        let mut poses: Vec<f64> = qs.clone();
+        refine(&mut qs, &mut poses, &mut |q| q, &|a, b| (b - a).abs() * 10.0);
+        assert_eq!(qs.len(), 65, "1/16 of 10 mm halved twice: 0.625 → 0.156 mm");
     }
 
     // Value: protects=only the free pivots no sweep turns are listed as unchecked; fails_when=unswept_free lists every unranged pivot, including the loop's pivots the swept crank drives; why_new=no test read unswept_free; seam=none; no_claim=does not check the CLI note text
