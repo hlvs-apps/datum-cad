@@ -827,16 +827,16 @@ the summation order); a release-profile FEM test lane.
 
 ### Per-face mesh deviation for the collision judge
 **What:** Carry a deviation bound per face (or triangle) with each collision mesh instead of one worst-face figure.
-**Why:** Since the sound Apart / estimate rules of 0.13.0.0, a flat contact of a part with any curved face goes to the kernel; the owner's machine went from 1:27 to 2:31 for `datum assembly`.
+**Why:** Since the sound Apart / estimate rules of 0.13.0.0, a flat contact of a part with any curved face goes to the kernel; the owner's machine went from 1:27 to 2:31 for `datum assembly`. On a curved face the deviation is still the larger of BRepMesh's figure and four surface samples per triangle (`shim.cpp` ~8892), which is not a proven bound: a gap of a few micrometres there can read as Apart. A per-face bound should be a real one (an exact chord bound from the curvature of cylinders, cones, spheres and tori; a safety factor or the kernel for B-spline faces).
 **Context:** Needs an FFI change (`shim.h`, `datum-occt/src/lib.rs`); planar faces already get a proven bound (`perf(occt): a planar face's collision-mesh deviation is proven`).
 **Effort:** L
 **Priority:** P3
 **Depends on:** None
 
 ### Smaller soundness and robustness items from the review
-**What:** (1) `collide.rs` ~1445: `MAX_CROSSINGS` truncation can credit a whole contained volume; ~252: NaN on an axis-aligned ray on a box plane reports a miss; ~1626: a wholly contained sliver component is not in the overlap bound. (2) `mechanism.rs` ~134: a signature's `d:` overrides the measured bore; ~976/1222: the retention subset cylinder overhangs the screw tip chamfer by up to 0.1 p. (3) `insertion.rs` ~3495: the exhaustive reference search ignores `hole_cut` and L-paths; the test-only `solve_order_with_unseeded_trials` hook exists only for a test. (4) `accessibility.rs` ~521: panel nuts are not scanned as tool obstructions; the W0771 fold for fastener access has no test. (5) `motion_check.rs` ~1198: the capped-interval INDETERMINATE path has no end-to-end test. (6) W0786 and the rest-gap re-measure on the check view have no test.
+**What:** (1) `collide.rs` ~1445: `MAX_CROSSINGS` truncation can credit a whole contained volume; ~252: NaN on an axis-aligned ray on a box plane reports a miss; ~1626: a wholly contained sliver component is not in the overlap bound. (2) `mechanism.rs` ~134: a signature's `d:` overrides the measured bore; ~976/1222/1241: the retention subset cylinder overhangs the screw tip chamfer by up to 0.1 p, and the subset hole cutter leaves out the entry countersink (up to major + p). (3) `insertion.rs` ~3495: the exhaustive reference search ignores `hole_cut` and L-paths; the test-only `solve_order_with_unseeded_trials` hook exists only for a test. (4) `accessibility.rs` ~521: panel nuts are not scanned as tool obstructions; the W0771 fold for fastener access has no test. (5) `motion_check.rs` ~1198: the capped-interval INDETERMINATE path has no end-to-end test. (6) W0786 and the rest-gap re-measure on the check view have no test.
 **Why:** Each can make a verdict, a test or a report less exact in an edge case; none was found to affect a real design.
-**Context:** Deferred from the 0.13.0.0 reviews (native adversarial, pass-4 readers).
+**Context:** Deferred from the 0.13.0.0 reviews (native adversarial, pass-4 readers, the final targeted reader).
 **Effort:** M
 **Priority:** P3
 **Depends on:** None
