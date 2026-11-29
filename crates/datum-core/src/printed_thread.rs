@@ -34,7 +34,7 @@
 //! centred; measured with `datum inspect --thread`): 0.24 mm for the printed M6 screw (the
 //! tested set: 0.24), 0.10 mm for an ISO screw in the M5 / M6 holes, 0.13 mm at M8 (its
 //! tested, tighter cutter: 0.10), 0.16 mm at M10, 0.18 mm at M12 and 0.24 mm at M16. Both
-//! builders are for FDM only: a design whose process is not `fdm` gets E0499.
+//! builders are for FDM only: a thread in a part not made by `fdm` gets E0499.
 //!
 //! ## Geometry
 //!

@@ -210,6 +210,10 @@ pub fn evaluate_for_configure(
     ev.prov_active = true;
     ev.seed_imports();
     let root = ev.run_configure(fn_name, pinned);
+    if !ev.aborted {
+        let roots: Vec<ShapeId> = root.into_iter().collect();
+        ev.check_printed_thread_processes(&roots);
+    }
     ConfigureEval {
         design: ev.design,
         root,
@@ -491,6 +495,10 @@ struct Evaluator<'a> {
     emits: Vec<EmittedDeliverable>,
     /// The build default process (from `process <ident>;` in `main`).
     default_process: Option<String>,
+    /// The process `fn main` declares — its last top-level `process <ident>;` — read
+    /// BEFORE evaluation: what a printed thread's part is judged by when nothing else
+    /// names its process (`datum configure` never runs `main`).
+    main_process: Option<String>,
     /// The `part.process` / `part.material` writes to each part's geometry, per
     /// BINDING (W2 + W3a review): a write through another binding of the same geometry
     /// that disagrees is `E0707`, never a silent last-wins — whatever the bindings are
@@ -573,6 +581,16 @@ impl<'a> Evaluator<'a> {
             targets: seed_targets(),
             ..Design::default()
         };
+        let main_process = fns.get("main").and_then(|m: &&FnDecl| {
+            m.body
+                .stmts
+                .iter()
+                .filter_map(|s| match s {
+                    Stmt::Process { process, .. } => Some(process.node.clone()),
+                    _ => None,
+                })
+                .next_back()
+        });
         Evaluator {
             program,
             overrides: BTreeMap::new(),
@@ -582,6 +600,7 @@ impl<'a> Evaluator<'a> {
             diagnostics: Vec::new(),
             emits: Vec::new(),
             default_process: None,
+            main_process,
             part_writers: BTreeMap::new(),
             overrides_applied: std::collections::BTreeSet::new(),
             fuel,
@@ -763,6 +782,11 @@ impl<'a> Evaluator<'a> {
             return;
         }
         self.check_material_process_compatibility();
+        if self.aborted {
+            return;
+        }
+        let roots: Vec<ShapeId> = self.emits.iter().filter_map(|e| e.shape).collect();
+        self.check_printed_thread_processes(&roots);
         if self.aborted {
             return;
         }
@@ -1449,6 +1473,107 @@ impl<'a> Evaluator<'a> {
             }
         }
         Ok(())
+    }
+
+    /// One `E0499` per `printed_thread` / `printed_thread_hole` that ends up in a part NOT
+    /// made by `fdm`, judged once the parts' processes are known (after `main`; after the
+    /// configured function for `datum configure`): each part of the deliverables `roots`
+    /// whose construction holds the thread, by its resolved process (its own
+    /// `.process`, its assembly's, the build default) — else, when nothing names one,
+    /// by the process `main` declares ([`Self::main_process`], read before evaluation:
+    /// configure never runs `main`, and a thread may be built before the statement). A
+    /// thread in no deliverable part is judged by the build default.
+    fn check_printed_thread_processes(&mut self, roots: &[ShapeId]) {
+        if self.design.threads.is_empty() {
+            return;
+        }
+        let n = self.design.shapes.len();
+        let mut is_part = vec![false; n];
+        for &r in roots {
+            for leaf in crate::assembly::leaf_members(&self.design, r) {
+                if let Some(slot) = is_part.get_mut(leaf.0) {
+                    *slot = true;
+                }
+            }
+        }
+        let mut parents: Vec<Vec<usize>> = vec![Vec::new(); n];
+        for (i, s) in self.design.shapes.iter().enumerate() {
+            for input in &s.inputs {
+                if let Some(p) = parents.get_mut(input.0) {
+                    p.push(i);
+                }
+            }
+        }
+        let resolver = self.design.manufacturing_resolver();
+        let fallback = self
+            .design
+            .manufacturing
+            .default_process
+            .clone()
+            .or_else(|| self.main_process.clone());
+        let process_of = |part: Option<ShapeId>| -> Option<String> {
+            part.and_then(|p| resolver.part(p).process)
+                .map(|b| b.ident().to_string())
+                .or_else(|| fallback.clone())
+        };
+        let mut out = Vec::new();
+        for t in &self.design.threads {
+            // The deliverable parts whose construction holds the thread (walked up).
+            let mut owners: Vec<usize> = Vec::new();
+            let mut seen = vec![false; n];
+            let mut stack = vec![t.shape.0];
+            while let Some(i) = stack.pop() {
+                let Some(slot) = seen.get_mut(i) else { continue };
+                if std::mem::replace(slot, true) {
+                    continue;
+                }
+                if is_part.get(i).copied().unwrap_or(false) {
+                    owners.push(i);
+                }
+                stack.extend(parents.get(i).into_iter().flatten().copied());
+            }
+            owners.sort_unstable();
+            let judged: Vec<Option<usize>> = if owners.is_empty() {
+                vec![None]
+            } else {
+                owners.into_iter().map(Some).collect()
+            };
+            let Some((owner, process)) = judged
+                .into_iter()
+                .map(|o| (o, process_of(o.map(ShapeId))))
+                .find(|(_, p)| p.as_deref() != Some("fdm"))
+            else {
+                continue;
+            };
+            let name = match t.kind {
+                crate::ir::ThreadKind::Screw => "printed_thread",
+                crate::ir::ThreadKind::Hole => "printed_thread_hole",
+            };
+            let process = process.unwrap_or_else(|| "not set".to_string());
+            let whose = if owner.is_some() {
+                "the part it ends up in is made by"
+            } else {
+                "this design's process is"
+            };
+            let mut d = Diagnostic::error(
+                format!(
+                    "`{name}` builds a 3D-printed (FDM) thread, but {whose} `{process}`; it is \
+                     only available in a part made by `fdm` (`process fdm;`, or \
+                     `part.process = fdm;`) — for other processes model the thread or use a \
+                     bought part"
+                ),
+                t.span,
+            )
+            .with_code("E0499");
+            if let Some(span) = owner.and_then(|o| self.design.shapes.get(o)).map(|s| s.span) {
+                d = d.with_label(crate::diag::Label::new(span, format!("this part is made by `{process}`")));
+            }
+            out.push(d);
+        }
+        if !out.is_empty() {
+            self.diagnostics.extend(out);
+            self.aborted = true;
+        }
     }
 
     /// After `main`, over ONE linear [`crate::ir::ManufacturingResolver`] pass (W2
@@ -3655,27 +3780,16 @@ impl<'a> Evaluator<'a> {
             }
             // Printed (FDM) metric threads: the screw and the solid that cuts its hole,
             // with the clearances of tested printable pairs (see `crate::printed_thread`).
-            // Built from ordinary IR nodes; a design whose process is not `fdm`, a size
-            // outside the tested range or bad dimensions are E0499 here, at the call.
+            // Built from ordinary IR nodes; a size outside the tested range or bad
+            // dimensions are E0499 here, at the call. A thread in a part that is not made
+            // by `fdm` is E0499 once the parts' processes are known
+            // ([`Self::check_printed_thread_processes`]).
             "printed_thread" | "printed_thread_hole" => {
                 let kind = if name == "printed_thread" {
                     crate::printed_thread::Kind::Screw
                 } else {
                     crate::printed_thread::Kind::Hole
                 };
-                if self.default_process.as_deref() != Some("fdm") {
-                    let process = self.default_process.as_deref().unwrap_or("not set");
-                    self.fatal(
-                        format!(
-                            "`{name}` builds a 3D-printed (FDM) thread, but this design's process \
-                             is `{process}`; it is only available after `process fdm;` (for \
-                             other processes model the thread or use a bought part)"
-                        ),
-                        span,
-                        "E0499",
-                    );
-                    return Err(Abort);
-                }
                 let d = self.arg_number(name, argv, 0, span)?;
                 let p = self.arg_number(name, argv, 1, span)?;
                 let len = self.arg_number(name, argv, 2, span)?;
