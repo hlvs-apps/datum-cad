@@ -1372,8 +1372,12 @@ fn solve_order_located_on(
         // (lift a hung part off its rest, raise a carriage on its slide) so a part can come
         // out; one move, or a slide's carriage to its end then another move.
         // A found maneuver the backend then cannot apply: why (the order is indeterminate).
+        // Only for a mechanism design (`mounting::applies`): its mounting instructions name
+        // every maneuver; a legacy design's output names none, so its search stays the
+        // straight withdrawals it always was (a part trapped without a hand move stays
+        // trapped, never "ordered" by a move the report does not mention).
         let mut unapplied: Option<String> = None;
-        if chain.is_empty() && maneuvers.len() < 4 * n {
+        if chain.is_empty() && maneuvers.len() < 4 * n && crate::mounting::applies(design) {
             let t_mv = std::time::Instant::now();
             let hint = maneuvers.last().map(|m: &Maneuver| (m.axis, m.distance));
             let known = pruned

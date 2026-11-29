@@ -498,6 +498,48 @@ fn lifting_a_board_frees_the_block_under_it() {
     assert!(out.contains("4. Move `board` together 3 mm down (−Z) until it rests on `block`."), "{out}");
 }
 
+/// A LEGACY design (no printed screw, no mechanism joint): a plate nested on a post that
+/// stands in a through hole of the frame, over a block nested on the floor, its left end
+/// under a shelf. The post drops out through its hole; then the plate (up: the shelf; down:
+/// the block) and the block (up: the plate) are trapped — only a hand move of the loose
+/// plate sideways would free them.
+const LEGACY_HAND_MOVE: &str = r#"
+struct S { d: Length }
+fn main() {
+    let floor = box(80mm, 40mm, 4mm);
+    let wall = box(4mm, 40mm, 40mm);
+    let shelf = move(box(20mm, 40mm, 4mm), 4mm, 0mm, 30mm);
+    let frame = cut(fuse(floor, wall, shelf), move(cylinder(8.4mm, 4mm, datum_z()), 55mm, 20mm, 0mm));
+    let post = cylinder(8mm, 20mm, datum_z());
+    let plate = box(50mm, 20mm, 4mm);
+    let block = box(20mm, 20mm, 10mm);
+    nest(provide(frame.hole, S { d: 1mm }, move(cylinder(1mm, 0.2mm, datum_z()), 55mm, 20mm, 0mm)), provide(post.foot, S { d: 1mm }, cylinder(1mm, 0.2mm, datum_z())));
+    nest(provide(post.top, S { d: 1mm }, move(cylinder(1mm, 0.2mm, datum_z()), 0mm, 0mm, 20mm)), provide(plate.foot, S { d: 1mm }, move(cylinder(1mm, 0.2mm, datum_z()), 45mm, 10mm, 0mm)));
+    nest(provide(frame.seat, S { d: 1mm }, move(cylinder(1mm, 0.2mm, datum_z()), 36mm, 20mm, 4mm)), provide(block.foot, S { d: 1mm }, move(cylinder(1mm, 0.2mm, datum_z()), 10mm, 10mm, 0mm)));
+    let demo = assembly(frame, block, post, plate);
+    emit demo;
+}
+"#;
+
+// Value: protects=a legacy design's insertion search takes no maneuver: its report has no
+// mounting instructions to name one, so a part trapped without a hand move stays trapped;
+// fails_when=the maneuver search runs for every design (the plate moved 16 mm toward +X by
+// hand, "ORDERED: … insert parts #1, #3, #2" with no word of the move); why_new=every
+// maneuver test was a mechanism design; seam=none; no_claim=the nest retention claims (the
+// design is loose either way)
+#[test]
+fn a_legacy_design_is_never_ordered_by_a_hand_move() {
+    let dir = scratch("legacy_move");
+    let f = write(&dir, "legacy.datum", LEGACY_HAND_MOVE);
+    let (code, out) = run(&["assembly", &f]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        out.contains("NO-ORDER: no insertion order: parts #1, #3 are trapped"),
+        "the plate and the block are trapped:\n{out}"
+    );
+    assert!(!out.contains("ORDERED") && !out.contains("Move `"), "{out}");
+}
+
 const FOURBAR: &str = r#"
 struct Pin { d: Length }
 fn crank() -> (Solid, Solid, Solid) {
