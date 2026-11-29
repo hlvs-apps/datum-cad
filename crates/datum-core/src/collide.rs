@@ -1237,21 +1237,6 @@ fn crossings(a: &CollisionMesh, b: &CollisionMesh, rel: &Transform, with_touchin
     }
 }
 
-/// The area of the part of triangle `ta` that triangle `tb` (in `ta`'s plane, outward normal
-/// `nb`) covers.
-fn coplanar_cover(ta: &[V; 3], tb: &[V; 3], nb: V) -> f64 {
-    let mut poly: Vec<V> = ta.to_vec();
-    for i in 0..3 {
-        let (b0, b1) = (tb[i], tb[(i + 1) % 3]);
-        let inward = cross(nb, sub(b1, b0));
-        poly = clip_polygon(&poly, |x| dot(inward, sub(x, b0)));
-        if poly.len() < 3 {
-            return 0.0;
-        }
-    }
-    polygon_area(&poly, nb)
-}
-
 /// The part of the convex polygon `poly` where `side` is not negative.
 fn clip_polygon(poly: &[V], side: impl Fn(V) -> f64) -> Vec<V> {
     let mut out = Vec::with_capacity(poly.len() + 1);
@@ -1294,21 +1279,62 @@ fn area_in_box(t: &[V; 3], bb: &Aabb) -> f64 {
     polygon_area(&poly, n)
 }
 
-/// The triangles of each mesh in a DEGENERATE contact ([`Contacts::touching`]) whose
-/// interior may lie inside the other solid: every touching triangle but those PROVEN to
-/// stay out of it — one that meets the other mesh's box in no area (it touches it along an
-/// edge or a corner only), or one wholly covered by pairwise disjoint coplanar triangles of
-/// the other facing the other way (a face flush on a face lies on the other's surface, not
-/// in it). `(of a, of b)`, ascending.
-fn degenerate_seeds(ma: &CollisionMesh, mb: &CollisionMesh, rel: &Transform, touching: &[(u32, u32)]) -> (Vec<u32>, Vec<u32>) {
+/// What the overlap is flooded from besides the crossings ([`degenerate_seeds`]).
+#[derive(Clone, Debug)]
+struct Seeds {
+    /// The touching triangles of `a` and of `b` whose vertices start the flood, ascending.
+    a: Vec<u32>,
+    b: Vec<u32>,
+    /// Where the surfaces meet (frame of `a`): the box of every touching pair's contact
+    /// (their boxes' common part, grown by round-off) but the flush ones.
+    contacts: Aabb,
+}
+
+/// The DEGENERATE contacts ([`Contacts::touching`]) the overlap is flooded from. The part of
+/// a touching triangle inside the other solid is bounded, in the triangle, by the other's
+/// surface meeting it — within the boxes of their contacts — and by its own edges, whose
+/// pieces inside end at its vertices inside the other one (flooded) or on that surface: so
+/// the flood starts at every touching triangle's vertices but those of one that meets the
+/// other mesh's box in no area (it touches it along an edge or a corner only: nothing of it
+/// is inside) and of one FLUSH with a triangle of the other facing the other way (a face
+/// resting on a face: covered, it lies on the other's surface, not in it, and a part of it
+/// the other solid does hold is bounded by the other's non-flush surface meeting its
+/// plane), and the region holds the box of every contact but the flush ones.
+fn degenerate_seeds(ma: &CollisionMesh, mb: &CollisionMesh, rel: &Transform, touching: &[(u32, u32)]) -> Seeds {
     let inv = rel.inverse();
-    let mut seeds: (Vec<u32>, Vec<u32>) = (Vec::new(), Vec::new());
+    let mut seeds = Seeds {
+        a: Vec::new(),
+        b: Vec::new(),
+        contacts: Aabb::EMPTY,
+    };
+    let flush_pair = |ta: u32, tb: u32| {
+        let (na, a) = (ma.normals[ta as usize], ma.tri(ta));
+        let (nb, b) = (rel.apply_dir(mb.normals[tb as usize]), moved_tri(rel, mb.tri(tb)));
+        dot(na, nb) < -0.999 && b.iter().all(|&q| dot(na, sub(q, a[0])).abs() <= PLANE_EPS)
+    };
+    for &(ta, tb) in touching {
+        if flush_pair(ta, tb) {
+            continue;
+        }
+        let (mut x, mut y) = (Aabb::EMPTY, Aabb::EMPTY);
+        for p in ma.tri(ta) {
+            x.grow(p);
+        }
+        for p in moved_tri(rel, mb.tri(tb)) {
+            y.grow(p);
+        }
+        let common = Aabb {
+            min: std::array::from_fn(|k| x.min[k].max(y.min[k]) - PLANE_EPS),
+            max: std::array::from_fn(|k| x.max[k].min(y.max[k]) + PLANE_EPS),
+        };
+        seeds.contacts = seeds.contacts.union(&common);
+    }
     for on_a in [true, false] {
         // Each touching triangle of this side, with its partners of the other one.
         let mut pairs: Vec<(u32, u32)> = touching.iter().map(|&(a, b)| if on_a { (a, b) } else { (b, a) }).collect();
         pairs.sort_unstable();
         let (me, other, to_other) = if on_a { (ma, mb, &inv) } else { (mb, ma, rel) };
-        let out = if on_a { &mut seeds.0 } else { &mut seeds.1 };
+        let out = if on_a { &mut seeds.a } else { &mut seeds.b };
         let mut k = 0;
         while k < pairs.len() {
             let t = pairs[k].0;
@@ -1318,26 +1344,11 @@ fn degenerate_seeds(ma: &CollisionMesh, mb: &CollisionMesh, rel: &Transform, tou
             }
             let tri = moved_tri(to_other, me.tri(t));
             let area = 0.5 * norm2(cross(sub(tri[1], tri[0]), sub(tri[2], tri[0]))).sqrt();
-            let tiny = 1e-9 * area.max(1.0);
-            if area_in_box(&tri, &other.bb) <= tiny {
+            if area_in_box(&tri, &other.bb) <= 1e-9 * area.max(1.0) {
                 continue;
             }
-            let n = to_other.apply_dir(me.normals[t as usize]);
-            let cover: Vec<u32> = pairs[start..k]
-                .iter()
-                .map(|p| p.1)
-                .filter(|&s| {
-                    let (ns, st) = (other.normals[s as usize], other.tri(s));
-                    dot(n, ns) < -0.999 && tri.iter().all(|&p| dot(ns, sub(p, st[0])).abs() <= PLANE_EPS)
-                })
-                .collect();
-            let covered: f64 = cover.iter().map(|&s| coplanar_cover(&tri, &other.tri(s), other.normals[s as usize])).sum();
-            let disjoint = cover.iter().enumerate().all(|(i, &s)| {
-                cover[i + 1..]
-                    .iter()
-                    .all(|&u| coplanar_cover(&other.tri(s), &other.tri(u), other.normals[u as usize]) <= tiny)
-            });
-            if !(disjoint && covered >= area - tiny) {
+            let flush = pairs[start..k].iter().any(|p| if on_a { flush_pair(t, p.1) } else { flush_pair(p.1, t) });
+            if !flush {
                 out.push(t);
             }
         }
@@ -1371,7 +1382,7 @@ fn degenerate_region(ma: &CollisionMesh, mb: &CollisionMesh, rel: &Transform, in
         return Degenerate::Unbounded;
     }
     let seeds = degenerate_seeds(ma, mb, rel, &c.touching);
-    if seeds.0.is_empty() && seeds.1.is_empty() {
+    if seeds.a.is_empty() && seeds.b.is_empty() {
         return Degenerate::None;
     }
     match overlap_region(ma, mb, rel, inv, xs, Some(&seeds)) {
@@ -1444,30 +1455,33 @@ impl CollisionMesh {
     }
 }
 
-/// The degenerate-contact seed triangles of each mesh ([`degenerate_seeds`]): `(of a, of b)`.
-type Seeds = (Vec<u32>, Vec<u32>);
-
 /// The triangles the overlap is flooded from: on each side, the crossing triangles and the
-/// degenerate-contact `seeds`, with the region they span (frame of `a`): the boundary of
-/// `a ∩ b` lies on the surface pieces of each mesh inside the other, and every such piece
-/// either reaches one of these triangles through vertices inside the other mesh or lies in
-/// one of them.
+/// degenerate-contact `seeds`, with the region they span (frame of `a`: the crossing
+/// triangles and the degenerate contacts' boxes): the boundary of `a ∩ b` lies on the
+/// surface pieces of each mesh inside the other, and every such piece either reaches one of
+/// these triangles through vertices inside the other mesh or lies within that region.
 fn flood_seeds(ma: &CollisionMesh, mb: &CollisionMesh, rel: &Transform, xs: &[Crossing], seeds: Option<&Seeds>) -> ([Vec<u32>; 2], Aabb) {
     let mut region = Aabb::EMPTY;
-    let none: Seeds = (Vec::new(), Vec::new());
+    for x in xs {
+        for p in ma.tri(x.ta) {
+            region.grow(p);
+        }
+        for p in moved_tri(rel, mb.tri(x.tb)) {
+            region.grow(p);
+        }
+    }
+    let none = Seeds {
+        a: Vec::new(),
+        b: Vec::new(),
+        contacts: Aabb::EMPTY,
+    };
     let seeds = seeds.unwrap_or(&none);
-    let mut a: Vec<u32> = xs.iter().map(|x| x.ta).chain(seeds.0.iter().copied()).collect();
-    let mut b: Vec<u32> = xs.iter().map(|x| x.tb).chain(seeds.1.iter().copied()).collect();
-    for t in &a {
-        for p in ma.tri(*t) {
-            region.grow(p);
-        }
+    // (No seed: no degenerate contact bounds a piece inside the other solid.)
+    if !seeds.a.is_empty() || !seeds.b.is_empty() {
+        region = region.union(&seeds.contacts);
     }
-    for t in &b {
-        for p in moved_tri(rel, mb.tri(*t)) {
-            region.grow(p);
-        }
-    }
+    let mut a: Vec<u32> = xs.iter().map(|x| x.ta).chain(seeds.a.iter().copied()).collect();
+    let mut b: Vec<u32> = xs.iter().map(|x| x.tb).chain(seeds.b.iter().copied()).collect();
     // (Each crossing pair in order, then the seeds: the flood visits them in that order.)
     let dedup = |v: &mut Vec<u32>| {
         let mut seen: BTreeSet<u32> = BTreeSet::new();
@@ -1500,7 +1514,7 @@ fn overlap_region(
     xs: &[Crossing],
     seeds: Option<&Seeds>,
 ) -> Option<Aabb> {
-    let seeded = seeds.is_some_and(|s| !s.0.is_empty() || !s.1.is_empty());
+    let seeded = seeds.is_some_and(|s| !s.a.is_empty() || !s.b.is_empty());
     if (xs.is_empty() && !seeded) || xs.len() >= MAX_CROSSINGS {
         return None;
     }
