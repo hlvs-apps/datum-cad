@@ -1575,7 +1575,10 @@ Key semantics:
   An operand is measured where the emitted deliverable places it. In a design without
   connectors (every shape stays where it was built) an operand that is not a member of the
   emitted `union` — the layout inside `emit move(layout, …)`, a sub-group of a member — is
-  measured on its own geometry; with connectors it must be a member of the emitted deliverable,
+  measured on its own geometry, where it was built — so only when the deliverable moves both
+  operands alike: one a `move` / `rotate` / `mirror` / pattern of the deliverable places
+  differently from the other (`emit union(move(a, …), b)` with `clearance(a, b)`) leaves the
+  obligation INDETERMINATE; with connectors it must be a member of the emitted deliverable,
   else the obligation is INDETERMINATE.
 - The two `connect`/`bolt`/`bayonet` operands must each be a **face with a `provide`d interface**
   (typically `mesh(part)` or a `provide`d `part.field`). A face with no provided interface is

@@ -57,3 +57,45 @@ fn an_obligation_on_a_screw_pair_is_measured_on_the_real_threads() {
     assert!(out.contains("obligations: 1 passed, 0 failed, 0 indeterminate"), "{out}");
     assert_eq!(code, Some(0), "{out}");
 }
+
+/// Two 10 mm cubes 10 mm apart, `a` at the origin and `b` 20 mm along x; `EMIT` is the
+/// deliverable (it may move them).
+const TWO_CUBES: &str = r#"
+fn main() {
+    process fdm;
+    let a = box(10mm, 10mm, 10mm);
+    let c = move(box(10mm, 10mm, 10mm), 0mm, 20mm, 0mm);
+    let b = move(box(10mm, 10mm, 10mm), 20mm, 0mm, 0mm);
+    obligation(clearance(a, b) >= 15mm, fdm);
+    obligation(clearance(a, c) >= 5mm, fdm);
+    emit EMIT;
+}
+"#;
+
+// Value: protects=in a design without connectors an obligation is never measured with its operands where the deliverable does not put them; fails_when=an operand the deliverable moves (`emit union(move(a, 50mm, …), b)`, or `a` inside a moved sub-union, whose member placement is recorded where it was built) is measured at its built pose next to an unmoved one, so `clearance(a, b) >= 15mm` FAILS at 10 mm although the deliverable keeps them 20 mm apart; why_new=no test moved one operand of an obligation in the deliverable; seam=none; no_claim=does not measure the moved pair at the deliverable's pose (it is left indeterminate)
+#[test]
+fn an_obligation_on_operands_the_deliverable_moves_apart_is_indeterminate() {
+    let dir = scratch("frames");
+    let unframed = "INDETERMINATE: clearance(a, b) >= 15mm [fdm] — the emitted deliverable places the two operands differently";
+    for (name, emit) in [
+        ("moved", "union(move(a, 50mm, 0mm, 0mm), b, c)"),
+        ("nested", "union(move(union(a, c), 50mm, 0mm, 0mm), b)"),
+    ] {
+        let f = write(&dir, &format!("{name}.datum"), &TWO_CUBES.replace("EMIT", emit));
+        let (code, out) = run(&["verify", &f]);
+        assert!(out.contains(unframed), "{name}: {out}");
+        assert!(!out.contains("FAIL: clearance(a, b)"), "{name}: {out}");
+        assert_eq!(code, Some(3), "{name}: {out}");
+    }
+    // `a` and `c` moved together are measured where they were built (their gap is the
+    // deliverable's); `b` beside them unmoved is not.
+    let f = write(&dir, "nested_pair.datum", &TWO_CUBES.replace("EMIT", "union(move(union(a, c), 50mm, 0mm, 0mm), b)"));
+    let (_, out) = run(&["verify", &f]);
+    assert!(out.contains("PASS: clearance(a, c) >= 5mm [fdm] — measured clearance 10mm"), "{out}");
+    // Both moved alike: measured.
+    let f = write(&dir, "together.datum", &TWO_CUBES.replace("EMIT", "move(union(a, b, c), 50mm, 0mm, 0mm)"));
+    let (code, out) = run(&["verify", &f]);
+    assert!(out.contains("FAIL: clearance(a, b) >= 15mm [fdm] — measured clearance 10mm"), "{out}");
+    assert!(out.contains("PASS: clearance(a, c) >= 5mm"), "{out}");
+    assert_eq!(code, Some(1), "{out}");
+}

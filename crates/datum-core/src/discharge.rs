@@ -246,9 +246,31 @@ pub fn discharge_with(
     // that is not a member of the emitted union — `obligation(interference(layout) <= 0.0)`
     // on the `layout` inside `emit move(layout, …)`, a part of a sub-assembly — IS its own
     // placed geometry: lower it on its own instead of leaving the obligation INDETERMINATE.
+    // Every operand is then measured at its BUILT pose (a recorded member placement as
+    // much), which is where the emitted deliverable puts the two only when it moves both
+    // alike ([`deliverable_frames`]): an obligation whose operands it places differently
+    // (`emit union(move(a, …), b)` with `clearance(a, b)`) is INDETERMINATE, never measured
+    // where they are not.
+    let mut unframed: Vec<bool> = vec![false; design.obligations.len()];
     if crate::geom::design_is_unplaced(design) {
-        for pred in design.obligations.iter().filter_map(|o| o.predicate.as_ref()) {
+        let frames = deliverable_frames(design, &opts.roots);
+        for (i, pred) in design
+            .obligations
+            .iter()
+            .enumerate()
+            .filter_map(|(i, o)| o.predicate.as_ref().map(|p| (i, p)))
+        {
             if pred.metric.is_physical() || pred.metric.fem_case().is_some() {
+                continue;
+            }
+            // A fit pocket's foreign part is seated in the pocket as built (both at the
+            // built pose by construction).
+            let fit_pocket = matches!(
+                design.shapes.get(pred.a.0).map(|s| &s.kind),
+                Some(crate::ir::ShapeKind::PocketToFit { .. } | crate::ir::ShapeKind::InsertionBevel { .. })
+            );
+            if pred.a != pred.b && !fit_pocket && !same_frame(&frames, pred.a, pred.b) {
+                unframed[i] = true;
                 continue;
             }
             for id in [pred.a, pred.b] {
@@ -331,7 +353,11 @@ pub fn discharge_with(
     let resolver = design.manufacturing_resolver();
     let mut volumes = VolumeMemo::new();
     let mut results = Vec::with_capacity(design.obligations.len());
-    for obligation in &design.obligations {
+    for (i, obligation) in design.obligations.iter().enumerate() {
+        if unframed.get(i).copied().unwrap_or(false) {
+            results.push(indeterminate_obligation(obligation, UNFRAMED_OPERANDS));
+            continue;
+        }
         // B14: a physical property is measured part by part, not on the placements.
         let physical = obligation
             .predicate
@@ -384,6 +410,80 @@ pub fn discharge_with(
         warnings,
         notes,
     }
+}
+
+/// The detail of an obligation of a design without connectors whose two operands the
+/// emitted deliverable places differently ([`deliverable_frames`]).
+pub const UNFRAMED_OPERANDS: &str = "the emitted deliverable places the two operands differently (a `move` / `rotate` / `mirror` or a pattern applies to one and not to the other), and a design without connectors measures each where it was built: not measured; left indeterminate, never reported where they are not";
+
+/// Where the emitted deliverable puts a shape of a design without connectors, relative to
+/// where it was built: the chain of PLACING shapes above it on its way down from the
+/// deliverable roots.
+#[derive(Clone, Debug, PartialEq)]
+enum Frame {
+    /// In no deliverable: it stands where it was built.
+    Unseen,
+    /// Under this one chain of `move` / `rotate` / `mirror` shapes (outermost first)
+    /// wherever it occurs.
+    One(Vec<usize>),
+    /// Under different chains, or copied by a pattern: no one frame.
+    Many,
+}
+
+/// Every shape's [`Frame`] in the deliverables `roots` (the design's inferred root when
+/// empty). Each shape's frame only ever goes `Unseen → One → Many`, so the walk ends;
+/// deterministic.
+fn deliverable_frames(design: &Design, roots: &[crate::ir::ShapeId]) -> Vec<Frame> {
+    use crate::ir::ShapeKind;
+    let mut frames = vec![Frame::Unseen; design.shapes.len()];
+    let roots: Vec<crate::ir::ShapeId> = if roots.is_empty() {
+        crate::history::assembly_root(design).into_iter().collect()
+    } else {
+        roots.to_vec()
+    };
+    let mut work: Vec<usize> = Vec::new();
+    let merge = |frames: &mut Vec<Frame>, work: &mut Vec<usize>, id: usize, f: Frame| {
+        let Some(slot) = frames.get_mut(id) else { return };
+        let next = match (&*slot, &f) {
+            (Frame::Unseen, _) => f,
+            (Frame::Many, _) => return,
+            (a, b) if a == b => return,
+            _ => Frame::Many,
+        };
+        *slot = next;
+        work.push(id);
+    };
+    for r in roots {
+        merge(&mut frames, &mut work, r.0, Frame::One(Vec::new()));
+    }
+    while let Some(id) = work.pop() {
+        let Some(shape) = design.shapes.get(id) else { continue };
+        let child = match (&frames[id], &shape.kind) {
+            (Frame::Unseen, _) => continue,
+            (Frame::Many, _) | (_, ShapeKind::LinearPattern { .. } | ShapeKind::CircularPattern { .. }) => Frame::Many,
+            (Frame::One(chain), ShapeKind::Translate { .. } | ShapeKind::Rotate { .. } | ShapeKind::Mirror { .. }) => {
+                let mut c = chain.clone();
+                c.push(id);
+                Frame::One(c)
+            }
+            (Frame::One(chain), _) => Frame::One(chain.clone()),
+        };
+        for input in &shape.inputs {
+            merge(&mut frames, &mut work, input.0, child.clone());
+        }
+    }
+    frames
+}
+
+/// Whether the deliverable moves `a` and `b` alike (one chain each, the same; a shape in
+/// no deliverable stands where it was built, as one under no placing shape).
+fn same_frame(frames: &[Frame], a: crate::ir::ShapeId, b: crate::ir::ShapeId) -> bool {
+    let of = |id: crate::ir::ShapeId| match frames.get(id.0) {
+        None | Some(Frame::Unseen) => Some(Vec::new()),
+        Some(Frame::One(c)) => Some(c.clone()),
+        Some(Frame::Many) => None,
+    };
+    matches!((of(a), of(b)), (Some(x), Some(y)) if x == y)
 }
 
 /// Whether obligation `o` is CONSERVATIVE when measured on a mechanism's assembly CHECK
