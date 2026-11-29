@@ -1254,7 +1254,7 @@ fn solve_order_located_on(
     // ENVIRONMENT geometry (`reference(…)`, imports: the field the machine stands on, the
     // workpieces, a plug's room) is not mounted: absent from the search and the order.
     for m in 1..n {
-        if design.is_reference(graph.parts[m].shape) {
+        if environment(design, graph.parts[m].shape) {
             present[m] = false;
             for p in parent_touch(graph, &parents, m).into_iter().flatten() {
                 if let Some(d) = dependents.get_mut(p) {
@@ -3594,6 +3594,22 @@ fn find_maneuver(
     }
 }
 
+/// Whether member shape `id` is ENVIRONMENT geometry the located search leaves out (never
+/// mounted, never an obstacle): marked `reference(…)`, or — in a design that gets mounting
+/// instructions ([`crate::mounting::applies`]: printed screws or mechanism joints, where
+/// imports are references by default) — an imported solid. Any other design keeps its
+/// historical search: an import there (a bought bearing glued in) is a member of the order
+/// and an obstacle like any part.
+fn environment(design: &Design, id: crate::ir::ShapeId) -> bool {
+    if crate::mounting::applies(design) {
+        return design.is_reference(id);
+    }
+    design.references.contains(&id)
+        || design
+            .references
+            .contains(&crate::history::strip_rigid_transforms(design, id))
+}
+
 /// The connector kinds a member may be withdrawn along in EITHER direction: straight mates
 /// with no assembly motion of their own (the frames coincide; which operand is written
 /// first does not move either part). A retained joint (its partner's carved snap / keyed
@@ -5324,6 +5340,65 @@ mod tests {
     use crate::assembly::{build_graph, solve};
     use crate::geom::{GeometryBackend, GeometryResult, StubBackend};
     use crate::pipeline::compile;
+
+    /// A plate glued on a base and an imported cube glued on the plate; `EXTRA` makes the
+    /// design a mechanism design (`""`: none).
+    const GLUED_IMPORT: &str = r#"
+        struct S { d: Length }
+        import_geometry cube "vendor/cube.step";
+        fn main() {
+            process fdm;
+            let base = box(60mm, 40mm, 10mm);
+            let plate = box(20mm, 20mm, 4mm);
+            provide(base.top, S { d: 1mm }, move(cylinder(1mm, 0.2mm, datum_z()), 20mm, 10mm, 10mm));
+            provide(plate.bottom, S { d: 1mm }, cylinder(1mm, 0.2mm, datum_z()));
+            provide(plate.top, S { d: 1mm }, move(cylinder(1mm, 0.2mm, datum_z()), 0mm, 0mm, 4mm));
+            provide(cube.seat, S { d: 1mm }, cylinder(1mm, 0.2mm, datum_z()));
+            glue(base.top, plate.bottom);
+            glue(plate.top, cube.seat);
+            EXTRA
+            let demo = assembly(base, plate, cube);
+            emit demo;
+        }
+    "#;
+
+    // Value: protects=a design without printed screws or mechanism joints keeps its historical
+    // insertion search: an imported solid there is a member of the order and an obstacle, while
+    // a mechanism design (imports are references by default) and a `reference(…)` leave it out;
+    // fails_when=every import is environment geometry, so a legacy located design's glued-in
+    // import is dropped from the search (missing from the order, never an obstacle);
+    // why_new=imports became references with the mechanism connectors, ungated; seam=none;
+    // no_claim=the search itself (the CLI test runs it on the kernel)
+    #[test]
+    fn an_import_is_environment_only_in_a_mechanism_design() {
+        let legacy = compile(&GLUED_IMPORT.replace("EXTRA", ""));
+        assert!(legacy.accepted(), "{:?}", legacy.diagnostics);
+        let d = legacy.design.unwrap();
+        let g = build_graph(&d);
+        assert!(d.is_reference(g.parts[2].shape), "an import is a reference by default");
+        assert!(!environment(&d, g.parts[2].shape), "but a legacy design keeps it in the search");
+        assert!(!environment(&d, g.parts[1].shape));
+
+        let pivot = "provide(base.pin, S { d: 1mm }, move(cylinder(1mm, 2mm, datum_z()), 50mm, 30mm, 10mm));
+                     let lever = box(4mm, 4mm, 2mm);
+                     provide(lever.bore, S { d: 1.4mm }, cylinder(1.4mm, 2mm, datum_z()));
+                     pivot(base.pin, lever.bore);";
+        let mech = compile(&GLUED_IMPORT.replace("EXTRA", pivot));
+        assert!(mech.accepted(), "{:?}", mech.diagnostics);
+        let d = mech.design.unwrap();
+        assert!(crate::mounting::applies(&d));
+        let g = build_graph(&d);
+        assert!(environment(&d, g.parts[2].shape), "a mechanism design leaves the import out");
+
+        let marked = compile(&GLUED_IMPORT.replace("EXTRA", "").replace(
+            "let plate = box(20mm, 20mm, 4mm);",
+            "let plate = reference(box(20mm, 20mm, 4mm));",
+        ));
+        assert!(marked.accepted(), "{:?}", marked.diagnostics);
+        let d = marked.design.unwrap();
+        let g = build_graph(&d);
+        assert!(environment(&d, g.parts[1].shape), "a `reference(…)` is environment in any design");
+    }
 
     /// The prefill batches stop at the diagonal tier and grow again from it, covering every
     /// slot exactly once (work order only: the replay decides in slot order).
