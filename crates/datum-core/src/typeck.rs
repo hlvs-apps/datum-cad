@@ -149,6 +149,10 @@ struct Checker {
     /// Set once the expression-depth guard fires, so the cascade of follow-on
     /// "too deep" errors is suppressed to a single diagnostic.
     depth_exceeded: bool,
+    /// Whether the function being checked is an IMPORTED module's (mangled
+    /// `prefix·name`): there a yielding builtin ([`is_yielding_builtin`]) stays the
+    /// builtin — an unmangled user function of its name is the ENTRY module's.
+    in_imported_module: bool,
 }
 
 impl Checker {
@@ -163,6 +167,7 @@ impl Checker {
             diagnostics: Vec::new(),
             expr_depth: 0,
             depth_exceeded: false,
+            in_imported_module: false,
         }
     }
 
@@ -361,6 +366,7 @@ impl Checker {
     }
 
     fn check_fn(&mut self, f: &FnDecl) {
+        self.in_imported_module = crate::module::is_imported_symbol(&f.name.node);
         let ret = self.fns.get(&f.name.node).map(|s| s.ret.clone());
         let ret = ret.unwrap_or(Type::Unit);
         let is_main = f.is_main();
@@ -1667,8 +1673,9 @@ impl Checker {
 
         // The mechanism-assembly forms (`screw`, `pivot`, …) and `reference` came later
         // than the user programs that may already define functions with those names: a
-        // user function of that name wins.
-        if is_yielding_builtin(&name) {
+        // user function of that name wins — in the module that declares it (the entry:
+        // an imported module's functions are mangled), never inside an imported one.
+        if is_yielding_builtin(&name) && !self.in_imported_module {
             if let Some(sig) = self.fns.get(&name).cloned() {
                 self.check_call_args(&name, &sig.params, args, span, scope);
                 return sig.ret;
@@ -1690,8 +1697,14 @@ impl Checker {
             return self.check_joint_builder(&name, args, span, scope);
         }
 
-        // User function?
-        if let Some(sig) = self.fns.get(&name).cloned() {
+        // User function? (Never the entry's function of a yielding builtin's name inside
+        // an imported module: there the builtin stands, above.)
+        if let Some(sig) = self
+            .fns
+            .get(&name)
+            .filter(|_| !(is_yielding_builtin(&name) && self.in_imported_module))
+            .cloned()
+        {
             self.check_call_args(&name, &sig.params, args, span, scope);
             return sig.ret;
         }

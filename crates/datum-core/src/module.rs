@@ -966,6 +966,12 @@ struct Symbol {
     decl_span: Span,
 }
 
+/// Whether a top-level name of the flat program was declared in an IMPORTED module (it
+/// is mangled `prefix·name`); the entry module's names are unmangled.
+pub(crate) fn is_imported_symbol(name: &str) -> bool {
+    name.contains(MANGLE_SEP)
+}
+
 /// Mangle a top-level name with its module prefix. The entry module's prefix is
 /// empty, so its names are returned unchanged (keeping `fn main` callable).
 fn mangle(prefix: &str, name: &str) -> String {

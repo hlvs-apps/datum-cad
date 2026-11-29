@@ -499,6 +499,10 @@ struct Evaluator<'a> {
     /// BEFORE evaluation: what a printed thread's part is judged by when nothing else
     /// names its process (`datum configure` never runs `main`).
     main_process: Option<String>,
+    /// Whether the code being evaluated is an IMPORTED module's (the running user
+    /// function is mangled `prefix·name`): there a builtin never yields to an entry
+    /// module's function of its name ([`crate::typeck::is_yielding_builtin`]).
+    in_imported_module: bool,
     /// The `part.process` / `part.material` writes to each part's geometry, per
     /// BINDING (W2 + W3a review): a write through another binding of the same geometry
     /// that disagrees is `E0707`, never a silent last-wins — whatever the bindings are
@@ -601,6 +605,7 @@ impl<'a> Evaluator<'a> {
             emits: Vec::new(),
             default_process: None,
             main_process,
+            in_imported_module: false,
             part_writers: BTreeMap::new(),
             overrides_applied: std::collections::BTreeSet::new(),
             fuel,
@@ -2887,8 +2892,13 @@ impl<'a> Evaluator<'a> {
             }
         };
 
-        // A user function named like a later-added form (`screw`, `rest`, …) wins.
-        let user_shadows = crate::typeck::is_yielding_builtin(&name) && self.fns.contains_key(&name);
+        // A user function named like a later-added form (`screw`, `rest`, …) wins — inside
+        // the module that declares it only. An unmangled user fn is the ENTRY module's (an
+        // imported module's are mangled `prefix·name`, and so are its calls of them), so a
+        // library's own call of the builtin keeps the builtin.
+        let user_shadows = crate::typeck::is_yielding_builtin(&name)
+            && !self.in_imported_module
+            && self.fns.contains_key(&name);
         // Reserved contract forms receive SOME arguments un-evaluated, and take
         // positional arguments only.
         match name.as_str() {
@@ -3160,6 +3170,8 @@ impl<'a> Evaluator<'a> {
         pinned: &BTreeMap<String, Quantity>,
     ) -> Option<ShapeId> {
         let f = self.fns.get(fn_name).copied()?;
+        // An imported module's function (`alias::part`) runs as that module's code.
+        self.in_imported_module = crate::module::is_imported_symbol(fn_name);
         let mut scope = Scope::new();
         for p in &f.params {
             let q = match pinned.get(&p.name.node).copied() {
@@ -4356,11 +4368,14 @@ impl<'a> Evaluator<'a> {
                     // this signature: evaluate it against the PROGRESSIVELY-built
                     // `callee_scope` (params 0..i already bound below in this loop),
                     // left-to-right. Provenance stays `None` — the default's reads do
-                    // not leak into dim provenance.
-                    (
-                        self.eval_expr(expr, &mut callee_scope)?,
-                        crate::ir::Provenance::None,
-                    )
+                    // not leak into dim provenance. It is the CALLEE's module's code.
+                    let caller_module = std::mem::replace(
+                        &mut self.in_imported_module,
+                        crate::module::is_imported_symbol(&f.name.node),
+                    );
+                    let v = self.eval_expr(expr, &mut callee_scope);
+                    self.in_imported_module = caller_module;
+                    (v?, crate::ir::Provenance::None)
                 }
                 Source::Override(q) => (Value::Number(q), crate::ir::Provenance::None),
             };
@@ -4378,7 +4393,14 @@ impl<'a> Evaluator<'a> {
         // the count is balanced across the call boundary.
         let saved_nesting = self.block_nesting;
         self.block_nesting = 0;
+        // The body runs in the module that declares the function (an imported one's
+        // name is mangled): there its builtins never yield to the entry's functions.
+        let caller_module = std::mem::replace(
+            &mut self.in_imported_module,
+            crate::module::is_imported_symbol(&f.name.node),
+        );
         let result = self.eval_block(&f.body, &mut callee_scope);
+        self.in_imported_module = caller_module;
         self.block_nesting = saved_nesting;
         self.depth -= 1;
         // A `return <v>` yields its value; falling off the end yields `Unit`.
