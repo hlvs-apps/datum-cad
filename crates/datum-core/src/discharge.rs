@@ -333,7 +333,9 @@ pub fn discharge_with(
         }
     }
     // A mechanism design: an operand that is a `union(...)` of assembly MEMBERS (all the
-    // boards, everything but the motor) is the compound of their SOLVED geometry.
+    // boards, everything but the motor) is the compound of their SOLVED geometry — a FLAT
+    // compound of its leaf members, named leaf by leaf ([`crate::step_names::flat_tree`]).
+    let mut flat: Vec<crate::ir::ShapeId> = Vec::new();
     if crate::mounting::applies(design) {
         for pred in design.obligations.iter().filter_map(|o| o.predicate.as_ref()) {
             if pred.metric.is_physical() || pred.metric.fem_case().is_some() {
@@ -351,6 +353,7 @@ pub fn discharge_with(
                 if let Some(hs) = handles.filter(|h| !h.is_empty()) {
                     if let Ok(c) = backend.compound(&hs) {
                         placements.push((id, c));
+                        flat.push(id);
                     }
                 }
             }
@@ -420,7 +423,7 @@ pub fn discharge_with(
                     .as_ref()
                     .is_some_and(|p| p.metric == Metric::InterferenceWithin) =>
             {
-                discharge_within(design, obligation, &placements, backend)
+                discharge_within(design, obligation, &placements, &flat, backend)
             }
             (None, _) => discharge_one(obligation, &placements, backend),
         };
@@ -1147,6 +1150,7 @@ fn discharge_within(
     design: &Design,
     obligation: &Obligation,
     placements: &Placements,
+    flat: &[crate::ir::ShapeId],
     backend: &mut impl GeometryBackend,
 ) -> ObligationResult {
     let Some(pred) = &obligation.predicate else {
@@ -1163,7 +1167,13 @@ fn discharge_within(
     let status = evaluate_predicate(measured, pred);
     let mut detail = verdict_detail(status, measured, pred);
     if !pairs.is_empty() {
-        let tree = crate::step_names::named_tree(design, pred.a, "");
+        // The operand's compound as it was built: the flat compound of its leaf members, or
+        // the lowering's own (the union tree's nesting).
+        let tree = if flat.contains(&pred.a) {
+            Some(crate::step_names::flat_tree(design, pred.a, ""))
+        } else {
+            crate::step_names::named_tree(design, pred.a, "")
+        };
         let name = |path: &[u32]| match &tree {
             Some(t) => t.path_name(path),
             None => format!(
