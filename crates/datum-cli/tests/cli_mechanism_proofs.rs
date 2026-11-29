@@ -294,3 +294,105 @@ fn a_screwed_part_the_views_cannot_turn_leaves_its_verdicts_indeterminate() {
     assert!(out.contains("RETAINED: part #2 on its pin / guide slide-off — stopped by part #0"), "{out}");
     assert!(!out.contains("stopped by part #1") && !out.contains("no loose parts"), "{out}");
 }
+
+/// A lid turning on a pin of the base (stopped on it by the plate and a roof) and set down
+/// on the base by a `rest`, both frames `LIFT` high; a disc nested in a pocket of the base
+/// under the lid, away from the roof.
+const LID_OVER_A_DISC: &str = r#"
+struct Axle { d: Length }
+struct S { d: Length }
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let pin = move(cylinder(7mm, 8mm, datum_z()), 20mm, 20mm, 10mm);
+    let roof = move(box(46mm, 10mm, 4mm), 14mm, 15mm, 20mm);
+    let post = move(box(6mm, 10mm, 10mm), 54mm, 15mm, 10mm);
+    let pocket = move(cylinder(6mm, 10mm, datum_z()), 30mm, 32mm, 7mm);
+    let base = cut(fuse(box(60mm, 40mm, 10mm), pin, post, roof), pocket);
+    provide(base.pocket, Seat { d: 6mm }, pocket);
+    let axle = move(cylinder(7mm, 8mm, datum_z()), 20mm, 20mm, LIFT);
+    let bore = cylinder(7.4mm, 4mm, datum_z());
+    let lid = cut(move(box(24mm, 24mm, 4mm), -5mm, -5mm, 0mm), bore);
+    pivot(provide(base.pin, Axle { d: 7mm }, axle), provide(lid.bore, Axle { d: 7.4mm }, bore));
+    rest(provide(base.seat, S { d: 1mm }, move(cylinder(1mm, 0.2mm, datum_z()), 30mm, 25mm, LIFT)), provide(lid.foot, S { d: 1mm }, move(cylinder(1mm, 0.2mm, datum_z()), 10mm, 5mm, 0mm)));
+    let disc = cylinder(5.6mm, 2mm, datum_z());
+    provide(disc.seat, Seat { d: 6mm }, disc);
+    nest(base.pocket, disc.seat);
+    let demo = assembly(base, lid, disc);
+    emit demo;
+}
+"#;
+
+// Value: protects=a part whose `rest` contact is not proven (E0786) is no stop for another
+// part's retention claim, even once its own slide-off claims hold; fails_when=the fixpoint
+// re-admits the floating lid (its pivot claims are stopped by the base) and the disc reads
+// "RETAINED … retained by part #1" next to the lid's E0786; why_new=the rest-contact check only
+// kept a floating part out of the base set, and no test had it over another part; seam=none;
+// no_claim=an unmeasured rest (W0786) — its blocked claim is INDETERMINATE by construction
+#[test]
+fn a_lid_that_floats_on_its_rest_holds_nothing_down() {
+    let dir = scratch("lid");
+    let touching = write(&dir, "touching.datum", &LID_OVER_A_DISC.replace("LIFT", "10mm"));
+    let (_, out) = run(&["assembly", &touching]);
+    assert!(out.contains("RETAINED: part #2 nest lift-out — retained by part #1"), "the lid on the base holds the disc:\n{out}");
+    assert!(!out.contains("E0786") && out.contains("no loose parts"), "{out}");
+    let floating = write(&dir, "floating.datum", &LID_OVER_A_DISC.replace("LIFT", "11mm"));
+    let (code, out) = run(&["assembly", &floating]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("[E0786]") && out.contains("it floats 0.2mm away from its support"), "{out}");
+    assert!(
+        out.contains(
+            "NOT RETAINED: part #2 nest lift-out — part #1 is in the way, but its `rest` contact is not \
+             proven, so it is not shown where it stands and holds nothing"
+        ),
+        "the floating lid holds nothing:\n{out}"
+    );
+    assert!(out.contains("LOOSE: part #2") && !out.contains("retained by part #1"), "{out}");
+}
+
+/// [`KNURLED_SCREW`]'s untraceable bolt and link, plus a second link swinging on a pin of the
+/// block 40 mm away from the bolt.
+const KNURLED_SCREW_AND_FAR_LINK: &str = r#"
+struct Axle { d: Length }
+fn main() {
+    process fdm;
+    let hole = move(rotate(printed_thread_hole(6mm, 1mm, 8mm), 1, 0, 0, 180deg), 10mm, 10mm, 12mm);
+    let pin2 = move(cylinder(7mm, 4.2mm, datum_z()), 50mm, 10mm, 12mm);
+    let block = cut(fuse(box(60mm, 20mm, 12mm), pin2), hole);
+    let thread = printed_thread(6mm, 1mm, 5mm);
+    let shoulder = move(cylinder(7mm, 4.2mm, datum_z()), 0mm, 0mm, -4.2mm);
+    let knurl = move(circular_pattern(cylinder(1mm, 4mm, datum_z()), 12, 5mm, datum_z()), 0mm, 0mm, -8.2mm);
+    let head = move(cylinder(10mm, 4mm, datum_z()), 0mm, 0mm, -8.2mm);
+    let bolt = fuse(head, knurl, shoulder, thread);
+    screw(hole, thread);
+    let bore = cylinder(7.4mm, 4mm, datum_z());
+    let link = cut(move(box(30mm, 10mm, 4mm), -5mm, -5mm, 0mm), bore);
+    pivot(provide(bolt.shoulder, Axle { d: 7mm }, shoulder), provide(link.bore, Axle { d: 7.4mm }, bore), 0deg, 90deg);
+    let bore2 = cylinder(7.4mm, 4mm, datum_z());
+    let link2 = cut(move(box(12mm, 10mm, 4mm), -5mm, -5mm, 0mm), bore2);
+    pivot(provide(block.pin2, Axle { d: 7mm }, pin2), provide(link2.bore, Axle { d: 7.4mm }, bore2), 0deg, 90deg);
+    let demo = assembly(block, bolt, link, link2);
+    emit demo;
+}
+"#;
+
+// Value: protects=a moving pair with a W0771 screwed part is listed INDETERMINATE even when
+// its boxes at the modeled angle are apart over the whole sweep, so that motion's line is not
+// PASS; fails_when=the box prefilter drops the far bolt / link2 pair unlisted and "PASS: motion
+// of pivot #1" prints; why_new=the W0771 fold only reached pairs the sweep measured; seam=none;
+// no_claim=how far the untraced part could reach at another angle (it is not bounded at all)
+#[test]
+fn a_far_moving_pair_of_an_untraced_screwed_part_is_not_passed() {
+    let dir = scratch("far_link");
+    let f = write(&dir, "far.datum", KNURLED_SCREW_AND_FAR_LINK);
+    let (_, out) = run(&["assembly", &f]);
+    assert!(
+        out.contains(
+            "INDETERMINATE: `bolt` / `link2` — apart over the whole sweep at the modeled angle; but screwed \
+             part #1 `bolt` stands at its modeled angle only"
+        ),
+        "the far pair is listed undecided:\n{out}"
+    );
+    assert!(out.contains("INDETERMINATE: motion of pivot #1"), "{out}");
+    assert!(!out.contains("PASS: motion of pivot"), "{out}");
+}

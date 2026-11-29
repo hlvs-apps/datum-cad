@@ -443,6 +443,7 @@ pub fn check_motion(
                 design,
                 graph,
                 &nuts,
+                &untraced,
                 &mut pose_at,
             );
         }
@@ -613,6 +614,7 @@ fn check_pairs(
     design: &Design,
     graph: &AssemblyGraph,
     nuts: &PanelNuts,
+    untraced: &[crate::mechanism::UntracedTurn],
     pose_at: &mut dyn FnMut(f64) -> Option<Vec<Option<Transform>>>,
 ) -> Vec<PairMotion> {
     let n = handles.len();
@@ -737,7 +739,20 @@ fn check_pairs(
                 })
                 .fold(0.0, f64::max);
             if boxes_apart(&swept, &sbox, 0.1 + slack) {
-                continue; // provably apart over the whole sweep
+                // Provably apart over the whole sweep — but a screwed part the view could
+                // not turn (W0771) is boxed at its modeled angle only: at another angle it
+                // may reach the mover, so its pair is listed undecided, never dropped.
+                if let Some(note) = crate::mechanism::untraced_note(untraced, &[i, j]) {
+                    slots.push(Err(indeterminate(
+                        i,
+                        j,
+                        format!(
+                            "apart over the whole sweep at the modeled angle; but {note}: not proven \
+                             clear at every angle, left indeterminate"
+                        ),
+                    )));
+                }
+                continue;
             }
             slots.push(Ok(tasks.len()));
             tasks.push(PairTask {
