@@ -26,7 +26,10 @@
 //!   close the gap). Meshes closer than their deviations prove nothing (two nearly tangent
 //!   cylinders: disjoint inscribed meshes, overlapping real surfaces) — [`Verdict::Unsure`].
 //! - [`Verdict::Touch`] — the surfaces meet or cross, the region the meshes' overlap is
-//!   confined to is bounded, and the PROVEN bound of the REAL solids' overlap is within the
+//!   confined to is bounded — flooded from the crossing triangles AND from the degenerate
+//!   contacts (faces flush the other way, edges ending on faces: two solids can overlap with
+//!   no triangle pair crossing properly) whose triangles may enter the other solid — and the
+//!   PROVEN bound of the REAL solids' overlap is within the
 //!   allowance: that region grown by the deviations plus the deviation band of every
 //!   triangle within both deviations of the other mesh (exact meshes — flat parts — add
 //!   nothing; two near-coincident bodies cross only within the contact band too, yet
@@ -1138,15 +1141,33 @@ fn coplanar_overlap(ta: &[V; 3], tb: &[V; 3], n: V) -> Option<V> {
     (area > 1.0e-6).then(|| scale(c, 1.0 / area))
 }
 
-/// The properly crossing triangle pairs of `a` and `b` (placed by `rel`), at most
-/// [`MAX_CROSSINGS`], and their co-oriented coplanar overlaps ([`CoFace`]).
-fn crossings(a: &CollisionMesh, b: &CollisionMesh, rel: &Transform) -> (Vec<Crossing>, Vec<CoFace>) {
+/// The surfaces' contacts of two meshes ([`crossings`]): the properly crossing triangle
+/// pairs, their co-oriented coplanar overlaps and — when asked for — every other pair within
+/// round-off of each other, each list at most [`MAX_CROSSINGS`] long.
+struct Contacts {
+    xs: Vec<Crossing>,
+    cofaces: Vec<CoFace>,
+    /// The DEGENERATE contacts: triangle pairs within [`PLANE_EPS`] of each other that do not
+    /// cross properly (a face flush on a face facing the other way, an edge or a corner
+    /// ending exactly on a face). Two solids can overlap with only such contacts between
+    /// their surfaces (a slider flush in its slot pushed past the slot's end), so a contact
+    /// is only passed once the overlap is flooded from them too ([`degenerate_region`]).
+    touching: Vec<(u32, u32)>,
+    /// Whether a list reached [`MAX_CROSSINGS`] (the contacts are then not all known).
+    capped: bool,
+}
+
+/// The [`Contacts`] of `a` and `b` (placed by `rel`); the degenerate ones only `with_touching`.
+fn crossings(a: &CollisionMesh, b: &CollisionMesh, rel: &Transform, with_touching: bool) -> Contacts {
     let mut out = Vec::new();
     let mut cofaces: Vec<CoFace> = Vec::new();
+    let mut touching: Vec<(u32, u32)> = Vec::new();
+    let mut capped = false;
     let eps2 = PLANE_EPS * PLANE_EPS;
     let mut stack: Vec<(u32, u32)> = vec![(0, 0)];
     while let Some((ia, ib)) = stack.pop() {
-        if out.len() >= MAX_CROSSINGS {
+        if out.len() >= MAX_CROSSINGS || touching.len() >= MAX_CROSSINGS {
+            capped = true;
             break;
         }
         let na = a.bvh.nodes[ia as usize];
@@ -1168,6 +1189,8 @@ fn crossings(a: &CollisionMesh, b: &CollisionMesh, rel: &Transform) -> (Vec<Cros
                             if on_plane {
                                 if let Some(p) = coplanar_overlap(&taw, &tbw, nbw) {
                                     cofaces.push(CoFace { p, n: naw });
+                                } else if with_touching && tri_tri_dist2(&taw, &tbw) <= eps2 {
+                                    touching.push((ta, tb));
                                 }
                                 continue;
                             }
@@ -1181,6 +1204,8 @@ fn crossings(a: &CollisionMesh, b: &CollisionMesh, rel: &Transform) -> (Vec<Cros
                                 mid,
                                 nb: nbw,
                             });
+                        } else if with_touching && tri_tri_dist2(&taw, &tbw) <= eps2 {
+                            touching.push((ta, tb));
                         }
                     }
                 }
@@ -1204,7 +1229,158 @@ fn crossings(a: &CollisionMesh, b: &CollisionMesh, rel: &Transform) -> (Vec<Cros
             }
         }
     }
-    (out, cofaces)
+    Contacts {
+        xs: out,
+        cofaces,
+        touching,
+        capped,
+    }
+}
+
+/// The area of the part of triangle `ta` that triangle `tb` (in `ta`'s plane, outward normal
+/// `nb`) covers.
+fn coplanar_cover(ta: &[V; 3], tb: &[V; 3], nb: V) -> f64 {
+    let mut poly: Vec<V> = ta.to_vec();
+    for i in 0..3 {
+        let (b0, b1) = (tb[i], tb[(i + 1) % 3]);
+        let inward = cross(nb, sub(b1, b0));
+        poly = clip_polygon(&poly, |x| dot(inward, sub(x, b0)));
+        if poly.len() < 3 {
+            return 0.0;
+        }
+    }
+    polygon_area(&poly, nb)
+}
+
+/// The part of the convex polygon `poly` where `side` is not negative.
+fn clip_polygon(poly: &[V], side: impl Fn(V) -> f64) -> Vec<V> {
+    let mut out = Vec::with_capacity(poly.len() + 1);
+    for k in 0..poly.len() {
+        let (p, q) = (poly[k], poly[(k + 1) % poly.len()]);
+        let (sp, sq) = (side(p), side(q));
+        if sp >= 0.0 {
+            out.push(p);
+        }
+        if (sp >= 0.0) != (sq >= 0.0) {
+            let t = sp / (sp - sq);
+            out.push(add(p, scale(sub(q, p), t)));
+        }
+    }
+    out
+}
+
+/// The area of the planar polygon `poly` (normal `n`).
+fn polygon_area(poly: &[V], n: V) -> f64 {
+    let mut area = 0.0;
+    for k in 1..poly.len().saturating_sub(1) {
+        area += 0.5 * dot(cross(sub(poly[k], poly[0]), sub(poly[k + 1], poly[0])), n);
+    }
+    area.abs()
+}
+
+/// The area of the part of triangle `t` inside the box `bb`.
+fn area_in_box(t: &[V; 3], bb: &Aabb) -> f64 {
+    let Some(n) = unit(cross(sub(t[1], t[0]), sub(t[2], t[0]))) else {
+        return 0.0;
+    };
+    let mut poly: Vec<V> = t.to_vec();
+    for k in 0..3 {
+        poly = clip_polygon(&poly, |x| bb.max[k] - x[k]);
+        poly = clip_polygon(&poly, |x| x[k] - bb.min[k]);
+        if poly.len() < 3 {
+            return 0.0;
+        }
+    }
+    polygon_area(&poly, n)
+}
+
+/// The triangles of each mesh in a DEGENERATE contact ([`Contacts::touching`]) whose
+/// interior may lie inside the other solid: every touching triangle but those PROVEN to
+/// stay out of it — one that meets the other mesh's box in no area (it touches it along an
+/// edge or a corner only), or one wholly covered by pairwise disjoint coplanar triangles of
+/// the other facing the other way (a face flush on a face lies on the other's surface, not
+/// in it). `(of a, of b)`, ascending.
+fn degenerate_seeds(ma: &CollisionMesh, mb: &CollisionMesh, rel: &Transform, touching: &[(u32, u32)]) -> (Vec<u32>, Vec<u32>) {
+    let inv = rel.inverse();
+    let mut seeds: (Vec<u32>, Vec<u32>) = (Vec::new(), Vec::new());
+    for on_a in [true, false] {
+        // Each touching triangle of this side, with its partners of the other one.
+        let mut pairs: Vec<(u32, u32)> = touching.iter().map(|&(a, b)| if on_a { (a, b) } else { (b, a) }).collect();
+        pairs.sort_unstable();
+        let (me, other, to_other) = if on_a { (ma, mb, &inv) } else { (mb, ma, rel) };
+        let out = if on_a { &mut seeds.0 } else { &mut seeds.1 };
+        let mut k = 0;
+        while k < pairs.len() {
+            let t = pairs[k].0;
+            let start = k;
+            while k < pairs.len() && pairs[k].0 == t {
+                k += 1;
+            }
+            let tri = moved_tri(to_other, me.tri(t));
+            let area = 0.5 * norm2(cross(sub(tri[1], tri[0]), sub(tri[2], tri[0]))).sqrt();
+            let tiny = 1e-9 * area.max(1.0);
+            if area_in_box(&tri, &other.bb) <= tiny {
+                continue;
+            }
+            let n = to_other.apply_dir(me.normals[t as usize]);
+            let cover: Vec<u32> = pairs[start..k]
+                .iter()
+                .map(|p| p.1)
+                .filter(|&s| {
+                    let (ns, st) = (other.normals[s as usize], other.tri(s));
+                    dot(n, ns) < -0.999 && tri.iter().all(|&p| dot(ns, sub(p, st[0])).abs() <= PLANE_EPS)
+                })
+                .collect();
+            let covered: f64 = cover.iter().map(|&s| coplanar_cover(&tri, &other.tri(s), other.normals[s as usize])).sum();
+            let disjoint = cover.iter().enumerate().all(|(i, &s)| {
+                cover[i + 1..]
+                    .iter()
+                    .all(|&u| coplanar_cover(&other.tri(s), &other.tri(u), other.normals[u as usize]) <= tiny)
+            });
+            if !(disjoint && covered >= area - tiny) {
+                out.push(t);
+            }
+        }
+    }
+    seeds
+}
+
+/// What the DEGENERATE contacts add to a pose the crossings alone would pass as a contact
+/// ([`degenerate_region`]).
+enum Degenerate {
+    /// None of them may enter the other solid: the crossings' region stands.
+    None,
+    /// The region (frame of `a`, clipped to both meshes' boxes) flooded from them and the
+    /// crossings: the overlap's bound must hold over it too.
+    Region(Aabb),
+    /// They cannot be bounded (too many to list, a side undecided, the flood cut short): the
+    /// kernel's.
+    Unbounded,
+}
+
+/// The overlap of two meshes reached from their DEGENERATE contacts ([`Contacts::touching`])
+/// as well as from their crossings `xs`. Asked only for a pose about to be passed as a
+/// contact on the crossings' flood (rare): a flood seeded from the crossings alone misses an
+/// overlap whose surfaces only meet flush or edge-on (a slider flush in its slot pushed past
+/// the slot's end), so the contact stands only once the bound holds over the region of the
+/// seeds that may enter the other solid ([`degenerate_seeds`]) too.
+fn degenerate_region(ma: &CollisionMesh, mb: &CollisionMesh, rel: &Transform, inv: &Transform, xs: &[Crossing]) -> Degenerate {
+    let c = crossings(ma, mb, rel, true);
+    if c.capped {
+        unsure_note(|| format!("contact: {} degenerate contacts (cap {MAX_CROSSINGS})", c.touching.len()));
+        return Degenerate::Unbounded;
+    }
+    let seeds = degenerate_seeds(ma, mb, rel, &c.touching);
+    if seeds.0.is_empty() && seeds.1.is_empty() {
+        return Degenerate::None;
+    }
+    match overlap_region(ma, mb, rel, inv, xs, Some(&seeds)) {
+        Some(region) => Degenerate::Region(region),
+        None => {
+            unsure_note(|| "contact: the overlap flooded from the degenerate contacts cannot be bounded".to_string());
+            Degenerate::Unbounded
+        }
+    }
 }
 
 /// The rays [`estimate_in`] integrates over (at most).
@@ -1268,30 +1444,72 @@ impl CollisionMesh {
     }
 }
 
-/// The region (frame of `a`) that holds all of `a ∩ b` when the surfaces cross: the boxes
-/// of the crossing triangles and every surface vertex of either mesh inside the other
-/// (flooded from the crossings — the boundary of the overlap is made of exactly those
-/// surfaces). `None` when it cannot be bounded (the flood was cut short, a side undecided,
-/// an overlap with no crossing to start from).
-fn overlap_region(ma: &CollisionMesh, mb: &CollisionMesh, rel: &Transform, inv: &Transform, xs: &[Crossing]) -> Option<Aabb> {
-    if xs.is_empty() || xs.len() >= MAX_CROSSINGS {
+/// The degenerate-contact seed triangles of each mesh ([`degenerate_seeds`]): `(of a, of b)`.
+type Seeds = (Vec<u32>, Vec<u32>);
+
+/// The triangles the overlap is flooded from: on each side, the crossing triangles and the
+/// degenerate-contact `seeds`, with the region they span (frame of `a`): the boundary of
+/// `a ∩ b` lies on the surface pieces of each mesh inside the other, and every such piece
+/// either reaches one of these triangles through vertices inside the other mesh or lies in
+/// one of them.
+fn flood_seeds(ma: &CollisionMesh, mb: &CollisionMesh, rel: &Transform, xs: &[Crossing], seeds: Option<&Seeds>) -> ([Vec<u32>; 2], Aabb) {
+    let mut region = Aabb::EMPTY;
+    let none: Seeds = (Vec::new(), Vec::new());
+    let seeds = seeds.unwrap_or(&none);
+    let mut a: Vec<u32> = xs.iter().map(|x| x.ta).chain(seeds.0.iter().copied()).collect();
+    let mut b: Vec<u32> = xs.iter().map(|x| x.tb).chain(seeds.1.iter().copied()).collect();
+    for t in &a {
+        for p in ma.tri(*t) {
+            region.grow(p);
+        }
+    }
+    for t in &b {
+        for p in moved_tri(rel, mb.tri(*t)) {
+            region.grow(p);
+        }
+    }
+    // (Each crossing pair in order, then the seeds: the flood visits them in that order.)
+    let dedup = |v: &mut Vec<u32>| {
+        let mut seen: BTreeSet<u32> = BTreeSet::new();
+        v.retain(|t| seen.insert(*t));
+    };
+    dedup(&mut a);
+    dedup(&mut b);
+    ([a, b], region)
+}
+
+/// Whether point `q` (frame of `other`) lies ON the other mesh's surface (within round-off):
+/// a boundary point of the overlap, inside neither — the flood neither counts nor passes it
+/// (every triangle through it touches the other surface, so it is a seed itself).
+fn on_surface(other: &CollisionMesh, q: V) -> bool {
+    other.point_distance(q, 2.0 * PLANE_EPS) <= PLANE_EPS
+}
+
+/// The region (frame of `a`) that holds all of the overlap `a ∩ b` reached from the
+/// crossings (and the degenerate-contact `seeds`, when given): the boxes of those triangles
+/// ([`flood_seeds`]) and every surface vertex of either mesh inside the other (flooded from
+/// them — the boundary of the overlap is made of exactly those surfaces; with `seeds`, a
+/// vertex ON the other surface is a boundary point, not passed on). `None` when it cannot
+/// be bounded (the flood was cut short, a side undecided, an overlap with nothing to start
+/// from).
+fn overlap_region(
+    ma: &CollisionMesh,
+    mb: &CollisionMesh,
+    rel: &Transform,
+    inv: &Transform,
+    xs: &[Crossing],
+    seeds: Option<&Seeds>,
+) -> Option<Aabb> {
+    let seeded = seeds.is_some_and(|s| !s.0.is_empty() || !s.1.is_empty());
+    if (xs.is_empty() && !seeded) || xs.len() >= MAX_CROSSINGS {
         return None;
     }
-    let mut region = Aabb::EMPTY;
-    for x in xs {
-        for p in ma.tri(x.ta) {
-            region.grow(p);
-        }
-        for p in moved_tri(rel, mb.tri(x.tb)) {
-            region.grow(p);
-        }
-    }
+    let (from, mut region) = flood_seeds(ma, mb, rel, xs, seeds);
     for on_a in [true, false] {
         let (me, other, to_other) = if on_a { (ma, mb, inv) } else { (mb, ma, rel) };
         let mut seen: BTreeSet<u32> = BTreeSet::new();
         let mut queue: VecDeque<u32> = VecDeque::new();
-        for x in xs {
-            let t = if on_a { x.ta } else { x.tb };
+        for &t in &from[usize::from(!on_a)] {
             for &v in &me.tris[t as usize] {
                 if seen.insert(v) {
                     queue.push_back(v);
@@ -1305,7 +1523,8 @@ fn overlap_region(ma: &CollisionMesh, mb: &CollisionMesh, rel: &Transform, inv: 
                 return None;
             }
             let p = me.verts[v as usize];
-            if !other.inside(to_other.apply(p))? {
+            let q = to_other.apply(p);
+            if (seeds.is_some() && on_surface(other, q)) || !other.inside(q)? {
                 continue;
             }
             region.grow(if on_a { p } else { rel.apply(p) });
@@ -1423,7 +1642,14 @@ struct Deep {
 /// volume (mm³) still accepted; `cap` bounds the distance reported for an
 /// [`Verdict::Apart`] pair.
 pub fn judge(a: &MeshInstance, b: &MeshInstance, allowance: f64, cap: f64) -> Verdict {
-    let v = match judge_inner(a, b, allowance, cap, false) {
+    judge_overlap(a, b, allowance, cap).0
+}
+
+/// [`judge`], with the PROVEN bound (mm³) of the real solids' common volume that passed a
+/// [`Verdict::Touch`] (at most the allowance; `0` for any other verdict).
+pub fn judge_overlap(a: &MeshInstance, b: &MeshInstance, allowance: f64, cap: f64) -> (Verdict, f64) {
+    let mut touch = 0.0;
+    let v = match judge_inner(a, b, allowance, cap, false, &mut touch) {
         Quick::Done(v) => v,
         // (`quick == false` always certifies.)
         Quick::Deep(_) => Verdict::Unsure,
@@ -1434,7 +1660,7 @@ pub fn judge(a: &MeshInstance, b: &MeshInstance, allowance: f64, cap: f64) -> Ve
         Verdict::Collide => &stats::COLLIDE,
         Verdict::Unsure => &stats::UNSURE,
     });
-    v
+    (v, if v == Verdict::Touch { touch } else { 0.0 })
 }
 
 /// A pose judged by [`judge_quick`]: decided, or deeper than the contact band with the
@@ -1466,7 +1692,7 @@ pub fn judge_verdict(a: &MeshInstance, b: &MeshInstance, allowance: f64, cap: f6
 /// poses ([`judge`] on them) instead of every one. Its [`Verdict::Apart`] distance is a
 /// lower bound within a factor `1 + `[`QUICK_DISTANCE_SLACK`] of the gap.
 pub fn judge_quick(a: &MeshInstance, b: &MeshInstance, allowance: f64, cap: f64) -> Quick {
-    let q = judge_inner(a, b, allowance, cap, true);
+    let q = judge_inner(a, b, allowance, cap, true, &mut 0.0);
     match q {
         Quick::Done(v) => stats::bump(match v {
             Verdict::Apart(_) => &stats::APART,
@@ -1479,7 +1705,7 @@ pub fn judge_quick(a: &MeshInstance, b: &MeshInstance, allowance: f64, cap: f64)
     q
 }
 
-fn judge_inner(a: &MeshInstance, b: &MeshInstance, allowance: f64, cap: f64, quick: bool) -> Quick {
+fn judge_inner(a: &MeshInstance, b: &MeshInstance, allowance: f64, cap: f64, quick: bool, touch: &mut f64) -> Quick {
     use Quick::Done;
     let rel = a.pose.inverse().compose(&b.pose); // b's frame → a's frame
     let ma = &*a.mesh;
@@ -1498,7 +1724,8 @@ fn judge_inner(a: &MeshInstance, b: &MeshInstance, allowance: f64, cap: f64, qui
     let (xs, cofaces) = if d > 0.0 {
         (Vec::new(), Vec::new())
     } else {
-        crossings(ma, mb, &rel)
+        let c = crossings(ma, mb, &rel, false);
+        (c.xs, c.cofaces)
     };
     let crossed_a: BTreeSet<u32> = xs.iter().map(|x| ma.tri_comp[x.ta as usize]).collect();
     let crossed_b: BTreeSet<u32> = xs.iter().map(|x| mb.tri_comp[x.tb as usize]).collect();
@@ -1590,7 +1817,7 @@ fn judge_inner(a: &MeshInstance, b: &MeshInstance, allowance: f64, cap: f64, qui
         deepest_local = deepest_local.max(x.dab.min(x.dba));
     }
     let mut region = Aabb::EMPTY;
-    let flood_unknown = flood(ma, mb, &rel, &inv, &xs, tol, if quick { 1 } else { 16 }, &mut deep, &mut region);
+    let flood_unknown = flood(ma, mb, &rel, &inv, &xs, None, tol, if quick { 1 } else { 16 }, &mut deep, &mut region);
     if (xs.len() >= MAX_CROSSINGS || flood_unknown || unknown)
         && deep.is_empty()
         && deepest_local <= tol
@@ -1610,18 +1837,34 @@ fn judge_inner(a: &MeshInstance, b: &MeshInstance, allowance: f64, cap: f64, qui
         // Nothing reaches deeper than the band — but two near-coincident bodies (two
         // spheres a hundredth apart) cross only within the band too, and overlap almost
         // wholly. The flood ran to its end, so its region holds all of the meshes' overlap
-        // (none without a crossing): a contact only when the PROVEN bound of the real
-        // overlap is within the allowance; a far larger ESTIMATE is a collision, anything
-        // else the kernel's.
-        let region = if xs.is_empty() { Aabb::EMPTY } else { clip_to_both(ma, mb, &rel, &region) };
-        let bound = real_overlap_bound(ma, mb, &rel, &region);
-        if bound <= allowance {
-            return Done(Verdict::Touch);
-        }
-        if xs.is_empty() {
+        // reached from a crossing: a contact only when the PROVEN bound of the real overlap
+        // is within the allowance — over the region of the degenerate contacts too
+        // ([`degenerate_region`]); a far larger ESTIMATE is a collision, anything else the
+        // kernel's.
+        let crossed = if xs.is_empty() { Aabb::EMPTY } else { region };
+        let bound = real_overlap_bound(ma, mb, &rel, &clip_to_both(ma, mb, &rel, &crossed));
+        let region = if bound <= allowance {
+            match degenerate_region(ma, mb, &rel, &inv, &xs) {
+                Degenerate::None => {
+                    *touch = bound;
+                    return Done(Verdict::Touch);
+                }
+                Degenerate::Region(region) => {
+                    let bound = real_overlap_bound(ma, mb, &rel, &region);
+                    if bound <= allowance {
+                        *touch = bound;
+                        return Done(Verdict::Touch);
+                    }
+                    region
+                }
+                Degenerate::Unbounded => return Done(Verdict::Unsure),
+            }
+        } else if xs.is_empty() {
             unsure_note(|| format!("contact without a crossing, real overlap bound {bound:.4} mm³ over {allowance} mm³"));
             return Done(Verdict::Unsure);
-        }
+        } else {
+            clip_to_both(ma, mb, &rel, &crossed)
+        };
         return Done(match estimate_in(ma, mb, &inv, &region) {
             Some(est) if est > ESTIMATE_MARGIN * (allowance + crate::discharge::NEAR_BOUNDARY_EPSILON) => {
                 stats::bump(&stats::ESTIMATED);
@@ -1648,13 +1891,28 @@ fn judge_inner(a: &MeshInstance, b: &MeshInstance, allowance: f64, cap: f64, qui
     // scrape) is a collision; anything else is the kernel's. The region covers the
     // crossing surfaces only: a component whose side is undecided may add to it, so then
     // it never passes.
-    let Some(region) = overlap_region(ma, mb, &rel, &inv, &xs) else {
+    let Some(mut region) = overlap_region(ma, mb, &rel, &inv, &xs, None) else {
         unsure_note(|| "deep contact, the overlap region cannot be bounded".to_string());
         return Done(Verdict::Unsure);
     };
     let bound = if unknown { f64::INFINITY } else { real_overlap_bound(ma, mb, &rel, &region) };
     if bound <= allowance {
-        return Done(Verdict::Touch);
+        // A contact only once the degenerate contacts' region is within the bound too.
+        match degenerate_region(ma, mb, &rel, &inv, &xs) {
+            Degenerate::None => {
+                *touch = bound;
+                return Done(Verdict::Touch);
+            }
+            Degenerate::Region(more) => {
+                region = more;
+                let bound = real_overlap_bound(ma, mb, &rel, &region);
+                if bound <= allowance {
+                    *touch = bound;
+                    return Done(Verdict::Touch);
+                }
+            }
+            Degenerate::Unbounded => return Done(Verdict::Unsure),
+        }
     }
     match estimate_in(ma, mb, &inv, &region) {
         Some(est) if est > ESTIMATE_MARGIN * (allowance + crate::discharge::NEAR_BOUNDARY_EPSILON) => {
@@ -1754,15 +2012,15 @@ fn real_overlap_bound(ma: &CollisionMesh, mb: &CollisionMesh, rel: &Transform, r
     held + band_a + band_b
 }
 
-/// Flood the surface of each mesh from its crossing triangles into the other mesh:
-/// every reached vertex inside the other one, and the centroids of triangles wholly
-/// inside, are measured; deeper than `tol` is recorded in `deep`. `true` when some side
-/// could not be decided or the flood was cut short.
+/// Flood the surface of each mesh from its crossing and degenerate-contact seed triangles
+/// ([`flood_seeds`]) into the other mesh: every reached vertex inside the other one, and
+/// the centroids of triangles wholly inside, are measured; deeper than `tol` is recorded in
+/// `deep`. A vertex ON the other surface is a boundary point (neither inside nor passed
+/// on). `true` when some side could not be decided or the flood was cut short.
 ///
-/// `region` (frame of `a`) grows by the crossing triangles and every reached vertex
-/// inside the other mesh — [`overlap_region`]'s box, before its clip. It bounds the
-/// overlap only when the flood ran to its end (no deep point stopped it, nothing
-/// undecided).
+/// `region` (frame of `a`) grows by the seed triangles and every reached vertex inside the
+/// other mesh — [`overlap_region`]'s box, before its clip. It bounds the overlap only when
+/// the flood ran to its end (no deep point stopped it, nothing undecided).
 #[allow(clippy::too_many_arguments)]
 fn flood(
     ma: &CollisionMesh,
@@ -1770,27 +2028,21 @@ fn flood(
     rel: &Transform,
     inv: &Transform,
     xs: &[Crossing],
+    seeds: Option<&Seeds>,
     tol: f64,
     enough: usize,
     deep: &mut Vec<Deep>,
     region: &mut Aabb,
 ) -> bool {
     let mut unknown = false;
-    for x in xs {
-        for p in ma.tri(x.ta) {
-            region.grow(p);
-        }
-        for p in moved_tri(rel, mb.tri(x.tb)) {
-            region.grow(p);
-        }
-    }
+    let (from, spanned) = flood_seeds(ma, mb, rel, xs, seeds);
+    *region = region.union(&spanned);
     for on_a in [true, false] {
         let (me, other, to_other) = if on_a { (ma, mb, inv) } else { (mb, ma, rel) };
         let mut seen: BTreeSet<u32> = BTreeSet::new();
         let mut inside: BTreeSet<u32> = BTreeSet::new();
         let mut queue: VecDeque<u32> = VecDeque::new();
-        for x in xs {
-            let t = if on_a { x.ta } else { x.tb };
+        for &t in &from[usize::from(!on_a)] {
             for &v in &me.tris[t as usize] {
                 if seen.insert(v) {
                     queue.push_back(v);
@@ -1807,6 +2059,9 @@ fn flood(
             }
             let p = me.verts[v as usize];
             let q = to_other.apply(p);
+            if seeds.is_some() && on_surface(other, q) {
+                continue;
+            }
             match other.inside(q) {
                 Some(true) => {}
                 Some(false) => continue,
@@ -2440,6 +2695,95 @@ mod tests {
         let u = union_mesh(&[boxm([0.0; 3], [10.0; 3]), boxm([10.0, 0.0, 0.0], [20.0, 10.0, 10.0])]);
         assert_eq!(u.comps.len(), 1, "welded into one surface");
         assert_eq!(u.inside([15.0, 5.0, 5.0]), Some(true));
+    }
+
+    /// A solid made of the filled cells of the grid `xs × ys × zs` (coordinates ascending):
+    /// one face per grid cell face between a filled and an empty cell, outward-wound — every
+    /// face corner a grid point, so the surface is closed and has no T-junctions.
+    fn grid_mesh(xs: &[f64], ys: &[f64], zs: &[f64], filled: impl Fn(usize, usize, usize) -> bool) -> CollisionMesh {
+        let (nx, ny) = (xs.len(), ys.len());
+        let mut pos: Vec<V> = Vec::new();
+        for z in zs {
+            for y in ys {
+                for x in xs {
+                    pos.push([*x, *y, *z]);
+                }
+            }
+        }
+        let id = |i: usize, j: usize, k: usize| (i + nx * (j + ny * k)) as u32;
+        let (cx, cy, cz) = (xs.len() - 1, ys.len() - 1, zs.len() - 1);
+        let full = |i: isize, j: isize, k: isize| {
+            i >= 0 && j >= 0 && k >= 0 && (i as usize) < cx && (j as usize) < cy && (k as usize) < cz && filled(i as usize, j as usize, k as usize)
+        };
+        // The box quads of `boxm` (corner bit 0 = x, 1 = y, 2 = z) and the neighbour each
+        // faces.
+        let quads: [([usize; 4], [isize; 3]); 6] = [
+            ([0, 2, 3, 1], [0, 0, -1]),
+            ([4, 5, 7, 6], [0, 0, 1]),
+            ([0, 1, 5, 4], [0, -1, 0]),
+            ([2, 6, 7, 3], [0, 1, 0]),
+            ([0, 4, 6, 2], [-1, 0, 0]),
+            ([1, 3, 7, 5], [1, 0, 0]),
+        ];
+        let mut tris = Vec::new();
+        for k in 0..cz {
+            for j in 0..cy {
+                for i in 0..cx {
+                    if !filled(i, j, k) {
+                        continue;
+                    }
+                    let corner = |b: usize| id(i + (b & 1), j + ((b >> 1) & 1), k + ((b >> 2) & 1));
+                    for (q, d) in quads {
+                        if full(i as isize + d[0], j as isize + d[1], k as isize + d[2]) {
+                            continue;
+                        }
+                        tris.push([corner(q[0]), corner(q[1]), corner(q[2])]);
+                        tris.push([corner(q[0]), corner(q[2]), corner(q[3])]);
+                    }
+                }
+            }
+        }
+        CollisionMesh::new(&pos, &tris, 0.0).expect("grid mesh")
+    }
+
+    // Value: protects=an overlap bounded only by DEGENERATE contacts (faces flush the opposite
+    // way, edges ending exactly on faces — no triangle pair crossing properly) is never a
+    // contact; fails_when=the flood and the overlap region seed only from proper crossings,
+    // so with none the region stays empty, the real-overlap bound of exact meshes reads 0 and
+    // judge returns Touch for 6 mm³ of overlap (a T-slot slider driven past the end of its
+    // slot passes the motion check); why_new=every contact test had a proper crossing or none
+    // at all; seam=none; no_claim=does not check what the kernel then decides
+    #[test]
+    fn a_slider_flush_in_its_slot_past_the_slot_end_is_not_a_touch() {
+        // A plate 12 × 10 × 4 with a slot 2 wide and 3 deep running from x = 0 to x = 10.
+        let plate = grid_mesh(&[0.0, 10.0, 12.0], &[-5.0, -1.0, 1.0, 5.0], &[-4.0, -3.0, 0.0], |i, j, k| {
+            !(i == 0 && j == 1 && k == 1)
+        });
+        // A T-slider: its stem fills the slot's cross-section exactly, its head sits flush on
+        // the plate; the stem reaches 1 mm past the slot's end (x = 10..11): 6 mm³ of overlap.
+        let slider = grid_mesh(&[7.0, 8.0, 11.0, 12.0], &[-3.0, -1.0, 1.0, 3.0], &[-3.0, 0.0, 1.0], |i, j, k| {
+            k == 1 || (i == 1 && j == 1)
+        });
+        let (p, s) = (inst(plate.clone()), inst(slider.clone()));
+        let contacts = crossings(&p.mesh, &s.mesh, &Transform::IDENTITY, true);
+        assert!(contacts.xs.is_empty() && contacts.cofaces.is_empty(), "no proper crossing");
+        assert!(!contacts.touching.is_empty());
+        for (a, b) in [(&p, &s), (&s, &p)] {
+            assert_eq!(judge(a, b, 1.0, 100.0), Verdict::Collide);
+            assert_eq!(judge_verdict(a, b, 1.0, 100.0), Verdict::Collide);
+        }
+        // Inside its slot (the stem's end flush with the slot's end) it overlaps nothing, but
+        // its stem fills the slot of the plate's box: the meshes cannot bound the overlap of
+        // such a flush fit, so it is the kernel's — never apart, never a collision.
+        let inside = s.moved(&Transform::translation(-1.0, 0.0, 0.0));
+        for (a, b) in [(&p, &inside), (&inside, &p)] {
+            assert!(matches!(judge(a, b, 1.0, 100.0), Verdict::Touch | Verdict::Unsure));
+        }
+        // Lifted off the floor and the walls by 0.1 mm (a printed clearance) it is apart.
+        let free = grid_mesh(&[7.0, 8.0, 9.9, 12.0], &[-3.0, -0.9, 0.9, 3.0], &[-2.9, 0.1, 1.1], |i, j, k| {
+            k == 1 || (i == 1 && j == 1)
+        });
+        assert!(matches!(judge(&p, &inst(free), 1.0, 100.0), Verdict::Apart(d) if (d - 0.1).abs() < 1e-9));
     }
 
     #[test]
