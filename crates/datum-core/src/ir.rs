@@ -1832,6 +1832,30 @@ pub struct ThreadFeature {
     pub span: Span,
 }
 
+/// Which part of a `screw` TURNS (its final angle is not controlled, so the assembly views
+/// turn it: its turn envelope / core): `screw(hole, thread, turning(…))`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrewTurning {
+    /// The thread's part (a screw turned into a hole) — also the undeclared default.
+    Thread,
+    /// The hole's part (a nut turned onto a fixed stud): `turning(hole)`.
+    Hole,
+    /// Either may turn: both are turned (`turning(hole, thread)`).
+    Both,
+}
+
+impl ScrewTurning {
+    /// Whether the thread's part turns.
+    pub fn thread(self) -> bool {
+        self != ScrewTurning::Hole
+    }
+
+    /// Whether the hole's part turns.
+    pub fn hole(self) -> bool {
+        self != ScrewTurning::Thread
+    }
+}
+
 /// One `screw(hole, thread)` connection: the two traced thread features and the engaged
 /// length the kernel-free proof computed.
 #[derive(Clone, Debug, PartialEq)]
@@ -1846,7 +1870,17 @@ pub struct ScrewSpec {
     pub thread_shape: ShapeId,
     /// Engaged thread length `min(length, depth)`, mm.
     pub engaged: f64,
+    /// The part(s) that turn as DECLARED (`turning(…)`); `None`: not declared — the
+    /// thread's part turns ([`ScrewSpec::turns`]).
+    pub turning: Option<ScrewTurning>,
     pub span: Span,
+}
+
+impl ScrewSpec {
+    /// The part(s) that turn: as declared, else the thread's.
+    pub fn turns(&self) -> ScrewTurning {
+        self.turning.unwrap_or(ScrewTurning::Thread)
+    }
 }
 
 /// The kind of a [`MechJoint`].

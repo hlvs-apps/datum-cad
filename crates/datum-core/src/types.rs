@@ -115,6 +115,9 @@ pub enum Type {
     /// `thread_from(entry [, direction])`. Annotatable as `RideAssembly`; consumed by
     /// `ride(...)` as its last argument.
     RideAssembly,
+    /// Which part(s) of a `screw` turn: `turning(hole)`, `turning(hole, thread)`.
+    /// Annotatable as `Turning`; consumed by `screw(...)` as its third argument.
+    Turning,
     /// A homogeneous list `[T]`. An eval-time-only collection; never reaches IR.
     List(Box<Type>),
     /// A heterogeneous, fixed-arity tuple `(T1, T2, ...)`. Eval-time only;
@@ -187,6 +190,7 @@ impl Type {
             "Tensioner" => Some(Type::Tensioner),
             "Wheel" => Some(Type::Wheel),
             "RideAssembly" => Some(Type::RideAssembly),
+            "Turning" => Some(Type::Turning),
             _ => None,
         }
     }
@@ -264,6 +268,7 @@ impl Type {
             Type::Tensioner => "Tensioner".to_string(),
             Type::Wheel => "Wheel".to_string(),
             Type::RideAssembly => "RideAssembly".to_string(),
+            Type::Turning => "Turning".to_string(),
             Type::List(t) => format!("[{}]", t.display()),
             Type::Tuple(ts) => format!(
                 "({})",

@@ -932,7 +932,8 @@ fn numeric_rank(a: &[f64], m: usize, n: usize) -> usize {
 ///   screw is never thinner, the hole never wider), so every collision / clearance
 ///   verdict is conservative — and helical B-splines are not booleaned hundreds of times.
 ///   A screw's engagement is proven analytically (`screw`), not by these cylinders.
-/// - every SCREWED part (the thread side of a `screw`) replaced, after lowering, by its
+/// - every SCREWED part (the part of a `screw` that turns, [`screwed_members`]: the thread
+///   side unless `turning(…)` says otherwise) replaced, after lowering, by its
 ///   TURN ENVELOPE (`turn_envelope_bands`): its final angle is not controlled (a hex
 ///   head stops anywhere), so it is checked at every angle at once.
 ///
@@ -1084,12 +1085,14 @@ fn hole_rod_and_countersink(
     Some((rod, *csk))
 }
 
-/// One coaxial band of a turn envelope, in the thread frame: radius `r` over `z0..z1`.
+/// One coaxial band of a turn envelope, in the thread frame: radius `r` over `z0..z1`,
+/// empty inside `r_in` (`0`: a solid band; a nut's band keeps its threaded bore empty).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EnvelopeBand {
     pub z0: f64,
     pub z1: f64,
     pub r: f64,
+    pub r_in: f64,
 }
 
 /// The TURN ENVELOPE of the solid `member` about the axis `frame` (a transform in the
@@ -1102,9 +1105,12 @@ pub struct EnvelopeBand {
 ///   (a vertex of the polygon, the rim of the disc) over its axial extent;
 /// - any other placement of those, and a `box`: the box of its corners (the radial
 ///   distance is convex, so its maximum over a box is at a corner);
-/// - `cut` / `intersect` / `shell` / `bore_hole`: the base (they only remove material);
-///   `fuse` / `union`: every operand; a fillet / chamfer: its base, each band grown by
-///   the radius along the axis (a concave fillet adds material next to a step);
+/// - `cut` / `intersect` / `shell` / `bore_hole`: the base (they only remove material) —
+///   a `cut` by a `printed_thread_hole` cutter on the turn axis also keeps the hole's
+///   minor bore empty (the cutter holds it at every angle: a nut turned on a stud never
+///   sweeps through the stud); `fuse` / `union`: every operand; a fillet / chamfer: its
+///   base, each band grown by the radius along the axis (a concave fillet adds material
+///   next to a step) and its kept-empty bore shrunk by it;
 /// - a `printed_thread`: its major cylinder; a `printed_thread_hole` cutter: its major
 ///   cylinder and, one pitch outside its entry, its countersink's widest radius.
 ///
@@ -1130,17 +1136,131 @@ fn envelope_bands(
     frame: &Transform,
     exclude: Option<crate::ir::ShapeId>,
 ) -> Result<Vec<EnvelopeBand>, String> {
-    use crate::ir::ShapeKind as K;
     let to_axis = frame.inverse();
+    let cap = 4 * design.shapes.len() + 16;
+    let mut budget = cap;
+    let mut bands = trace_envelope(
+        design,
+        member,
+        Transform::IDENTITY,
+        0.0,
+        &to_axis,
+        exclude,
+        &mut budget,
+        0,
+    )?;
+    // Each band is a kernel cylinder (and a cut, for a kept-empty bore) when the view is
+    // built: bore splits may not multiply that work past the trace's own budget.
+    if bands.len() > cap {
+        return Err("its turn envelope splits into too many bands".into());
+    }
+    // Deterministic order (by z, then radius) — the trace order is a stack's.
+    bands.sort_by(|a, b| {
+        a.z0.total_cmp(&b.z0)
+            .then(a.z1.total_cmp(&b.z1))
+            .then(a.r.total_cmp(&b.r))
+            .then(a.r_in.total_cmp(&b.r_in))
+    });
+    Ok(bands)
+}
+
+/// The bore a `cut` tool keeps empty at every angle about the turn axis: `(z0, z1, r)` in
+/// the axis frame when the tool is a `printed_thread_hole` cutter (through `move` /
+/// `rotate`) on the turn axis — its minor bore over its depth, where the cutter is solid
+/// (the rod inside its groove's bottom). `None` for any other tool.
+fn thread_hole_bore(
+    design: &Design,
+    tool: crate::ir::ShapeId,
+    local: Transform,
+    to_axis: &Transform,
+) -> Option<(f64, f64, f64)> {
+    use crate::ir::ShapeKind as K;
+    let (mut id, mut local) = (tool, local);
+    for _ in 0..=design.shapes.len() {
+        if let Some(t) = design.threads.iter().find(|t| t.shape == id) {
+            if t.kind != crate::ir::ThreadKind::Hole {
+                return None;
+            }
+            let r = crate::printed_thread::radii(crate::printed_thread::Kind::Hole, t.d, t.pitch).bottom;
+            let g = to_axis.compose(&local);
+            let (z0, z1) = coaxial_span(&g, 0.0, t.length)?;
+            // `coaxial_span` admits a tiny tilt / offset: shrink the bore by the cutter
+            // axis's worst drift from the turn axis over its depth (plus a margin), so the
+            // kept-empty bore is never wider than the cutter really is at every angle.
+            let drift = [g.apply([0.0, 0.0, 0.0]), g.apply([0.0, 0.0, t.length])]
+                .iter()
+                .map(|c| (c[0] * c[0] + c[1] * c[1]).sqrt())
+                .fold(0.0, f64::max);
+            return Some((z0, z1, r - drift - 1e-4));
+        }
+        let shape = design.shapes.get(id.0)?;
+        let next = *shape.inputs.first()?;
+        local = match shape.kind {
+            K::Translate { dx, dy, dz } => local.compose(&Transform::translation(dx.value, dy.value, dz.value)),
+            K::Rotate { ax, ay, az, angle } => {
+                local.compose(&Transform::rotation(ax.value, ay.value, az.value, angle.value)?)
+            }
+            _ => return None,
+        };
+        id = next;
+    }
+    None
+}
+
+/// `bands` with the bore `(z0, z1, r)` kept empty: each band split at the bore's ends, its
+/// part along the bore emptied inside `r` (dropped when the bore holds all of it).
+fn empty_bore(bands: Vec<EnvelopeBand>, (z0, z1, r): (f64, f64, f64)) -> Vec<EnvelopeBand> {
+    const EPS: f64 = 1e-9;
+    let mut out = Vec::with_capacity(bands.len() + 2);
+    for b in bands {
+        let (lo, hi) = (b.z0.max(z0), b.z1.min(z1));
+        if hi - lo <= EPS || r <= b.r_in {
+            out.push(b);
+            continue;
+        }
+        if lo - b.z0 > EPS {
+            out.push(EnvelopeBand { z1: lo, ..b });
+        }
+        if r < b.r - EPS {
+            out.push(EnvelopeBand { z0: lo, z1: hi, r_in: r, ..b });
+        }
+        if b.z1 - hi > EPS {
+            out.push(EnvelopeBand { z0: hi, ..b });
+        }
+    }
+    out
+}
+
+/// How many on-axis thread-hole cuts may nest in one turned part ([`trace_envelope`]
+/// recurses once per nested one); deeper is untraced (`W0771`), never a stack overflow.
+const MAX_BORE_NESTING: usize = 32;
+
+/// The envelope bands of the subtree `root` placed by `local` (member coordinates), its
+/// bands grown by `grow` (the fillets above it), in the axis frame `to_axis`. `depth`: how
+/// many on-axis thread-hole cuts enclose `root` ([`MAX_BORE_NESTING`]).
+#[allow(clippy::too_many_arguments)]
+fn trace_envelope(
+    design: &Design,
+    root: crate::ir::ShapeId,
+    local: Transform,
+    grow: f64,
+    to_axis: &Transform,
+    exclude: Option<crate::ir::ShapeId>,
+    budget: &mut usize,
+    depth: usize,
+) -> Result<Vec<EnvelopeBand>, String> {
+    use crate::ir::ShapeKind as K;
+    if depth > MAX_BORE_NESTING {
+        return Err("its threaded holes are nested too deeply to trace".into());
+    }
     let mut bands: Vec<EnvelopeBand> = Vec::new();
     // (shape, its transform into member coordinates, the axial growth from fillets)
-    let mut stack: Vec<(crate::ir::ShapeId, Transform, f64)> = vec![(member, Transform::IDENTITY, 0.0)];
-    let mut budget = 4 * design.shapes.len() + 16;
+    let mut stack: Vec<(crate::ir::ShapeId, Transform, f64)> = vec![(root, local, grow)];
     while let Some((id, local, grow)) = stack.pop() {
-        if budget == 0 {
+        if *budget == 0 {
             return Err("the construction tree is too large to trace".into());
         }
-        budget -= 1;
+        *budget -= 1;
         if Some(id) == exclude {
             continue;
         }
@@ -1151,6 +1271,7 @@ fn envelope_bands(
                 z0: z0.min(z1) - grow,
                 z1: z0.max(z1) + grow,
                 r,
+                r_in: 0.0,
             })
         };
         // A printed screw thread: its major cylinder (in its own builder frame). A hole
@@ -1237,7 +1358,30 @@ fn envelope_bands(
                     stack.push((i, local, grow));
                 }
             }
-            K::Cut | K::CutOpt | K::Intersect | K::BoreHole { .. } | K::Shell { .. } => {
+            K::Cut | K::CutOpt => {
+                // A thread hole cut on the turn axis keeps its bore empty in the base's bands
+                // (the fillets above shrink it by their growth: they may fill a corner next
+                // to it); every other tool only removes material.
+                let Some(&base) = inputs.first() else { continue };
+                let bores: Vec<(f64, f64, f64)> = inputs
+                    .iter()
+                    .skip(1)
+                    .filter_map(|&tool| thread_hole_bore(design, tool, local, to_axis))
+                    .map(|(z0, z1, r)| (z0 + grow, z1 - grow, r - grow))
+                    .filter(|&(z0, z1, r)| z1 > z0 && r > 0.0)
+                    .collect();
+                if bores.is_empty() {
+                    stack.push((base, local, grow));
+                    continue;
+                }
+                let mut sub =
+                    trace_envelope(design, base, local, grow, to_axis, exclude, budget, depth + 1)?;
+                for bore in bores {
+                    sub = empty_bore(sub, bore);
+                }
+                bands.extend(sub);
+            }
+            K::Intersect | K::BoreHole { .. } | K::Shell { .. } => {
                 if let Some(&i) = inputs.first() {
                     stack.push((i, local, grow));
                 }
@@ -1260,12 +1404,6 @@ fn envelope_bands(
             }
         }
     }
-    // Deterministic order (by z, then radius) — the trace order is a stack's.
-    bands.sort_by(|a, b| {
-        a.z0.total_cmp(&b.z0)
-            .then(a.z1.total_cmp(&b.z1))
-            .then(a.r.total_cmp(&b.r))
-    });
     Ok(bands)
 }
 
@@ -1307,7 +1445,7 @@ pub fn turn_core_bands(
             if let Some((a, b)) = coaxial_span(&g, z0, z1) {
                 let (a, b) = (a + shrink, b - shrink);
                 if b > a {
-                    keep.push(EnvelopeBand { z0: a, z1: b, r });
+                    keep.push(EnvelopeBand { z0: a, z1: b, r, r_in: 0.0 });
                 }
             }
         };
@@ -1354,8 +1492,9 @@ pub fn turn_core_bands(
                 let mut tools = Vec::new();
                 let mut bounded = true;
                 for &tool in inputs.iter().skip(1) {
+                    // Removed SOLID: a band's empty bore would leave material in a subset.
                     match turn_envelope_bands(design, tool, &tool_frame) {
-                        Ok(b) => tools.extend(b),
+                        Ok(b) => tools.extend(b.into_iter().map(|b| EnvelopeBand { r_in: 0.0, ..b })),
                         Err(_) => {
                             bounded = false;
                             break;
@@ -1384,6 +1523,7 @@ pub fn turn_core_bands(
                         z0: a,
                         z1: b,
                         r: bore.value / 2.0,
+                        r_in: 0.0,
                     });
                     stack.push((blank, local, shrink));
                 }
@@ -1473,21 +1613,147 @@ fn corner_band(g: &Transform, points: &[[f64; 3]]) -> (f64, f64, f64) {
     (z0, z1, r)
 }
 
-/// The screwed parts of a design: `(member index, thread interface)` per `screw`
-/// connector whose thread side is an assembly member.
+/// The parts of a design that TURN in a `screw` (their final angle is not controlled):
+/// `(member index, its thread interface, connector)` — per `screw` connector whose parts are
+/// assembly members, the thread's part (the default), the hole's part (`turning(hole)`: a
+/// nut on a stud) or both (`turning(hole, thread)`), the thread's first.
 pub fn screwed_members(design: &Design, graph: &crate::assembly::AssemblyGraph) -> Vec<(usize, usize, usize)> {
     let mut out = Vec::new();
     for e in &graph.edges {
         let Some(conn) = design.connectors.get(e.connector) else {
             continue;
         };
-        if conn.kind.screw().is_none() {
+        let Some(k) = conn.kind.screw() else {
             continue;
+        };
+        let turns = design
+            .screws
+            .get(k)
+            .map_or(crate::ir::ScrewTurning::Thread, crate::ir::ScrewSpec::turns);
+        // `conn.a` is the hole interface, `conn.b` the thread's; `e.a` / `e.b` their members
+        // (edges keep operand order).
+        if turns.thread() {
+            out.push((e.b, conn.b, e.connector));
         }
-        // `conn.b` is the thread interface; `e.b` its member (edges keep operand order).
-        out.push((e.b, conn.b, e.connector));
+        if turns.hole() {
+            out.push((e.a, conn.a, e.connector));
+        }
     }
     out
+}
+
+/// `W0772` (warning, kernel-free): a `screw` that declares no `turning(…)` while its
+/// THREAD's part — the one the assembly views turn by default — is HELD against turning and
+/// its HOLE's part is not: a nut screwed onto a fixed stud. Held = the ground part, or fixed
+/// to it through connectors that each hold all six DOF (a panel mount, a bond, a lock …;
+/// never a screw — its angle is the uncontrolled one — nor a ride link, which travels).
+/// Only a hint: the default stays what is checked; `turning(hole)` turns the nut,
+/// `turning(thread)` confirms the default and silences it. The mirror case — `turning(hole)`
+/// on a HELD hole part while the thread's part is free, so the part that really turns is
+/// never swept — gets the same hint (`turning(hole, thread)` silences it). Once per screw,
+/// across the deliverable `graphs`.
+pub fn screw_turning_hints(
+    design: &Design,
+    graphs: &[crate::assembly::AssemblyGraph],
+) -> Vec<crate::diag::Diagnostic> {
+    let mut out = Vec::new();
+    if design.screws.is_empty() {
+        return out;
+    }
+    let mut hinted: Vec<usize> = Vec::new();
+    for g in graphs {
+        let held = held_against_turning(design, g);
+        let names = crate::assembly::member_display_names(design, g);
+        let name = |m: usize| names.get(m).cloned().unwrap_or_else(|| format!("part #{m}"));
+        for e in &g.edges {
+            let Some(conn) = design.connectors.get(e.connector) else { continue };
+            let Some(spec) = conn.kind.screw().and_then(|k| design.screws.get(k)) else {
+                continue;
+            };
+            if hinted.contains(&e.connector) {
+                continue;
+            }
+            // (the part this screw turns, the other part); `turning(thread)` / `turning(hole,
+            // thread)` are explicit and checked as written.
+            let (turned, other) = match spec.turning {
+                None => (e.b, e.a),
+                Some(crate::ir::ScrewTurning::Hole) => (e.a, e.b),
+                Some(_) => continue,
+            };
+            let (Some(Some(why)), Some(None)) = (held.get(turned), held.get(other)) else {
+                continue;
+            };
+            hinted.push(e.connector);
+            let (turned_name, other_name) = (name(turned), name(other));
+            let why = match why {
+                None => format!("`{turned_name}` is the ground part (the assembly's first member)"),
+                Some(kind) => format!("`{turned_name}` is fixed to the ground part (by its {kind})"),
+            };
+            let message = if spec.turning.is_none() {
+                format!(
+                    "this `screw` turns the thread's part `{turned_name}` (the default), but {why} \
+                     and cannot turn, while the hole's part `{other_name}` is not held against \
+                     turning: if `{other_name}` is the part that turns (a nut on a stud), name the \
+                     placed hole cutter as the third argument, `screw(hole, thread, \
+                     turning(hole))` — the assembly checks then sweep `{other_name}` through every \
+                     angle instead of `{turned_name}` (`turning(thread)` confirms the default and \
+                     silences this)"
+                )
+            } else {
+                format!(
+                    "this `screw` turns the hole's part `{turned_name}` (`turning(hole)`), but {why} \
+                     and cannot turn, while the thread's part `{other_name}` is not held against \
+                     turning: the assembly checks never sweep `{other_name}` through its angles — \
+                     if it is the part that turns (a screw into a fixed part), drop `turning(hole)`, \
+                     or write `turning(hole, thread)` to sweep both (which silences this)"
+                )
+            };
+            out.push(
+                crate::diag::Diagnostic::warning(message, spec.span).with_code("W0772"),
+            );
+        }
+    }
+    out
+}
+
+/// Per member of `g`: `Some(how)` when it is held against turning — `Some(None)` the ground
+/// part, `Some(Some(kind))` fixed to it through connectors that each hold all six DOF (no
+/// screw, no ride link), `kind` naming the last one; `None` otherwise.
+fn held_against_turning(
+    design: &Design,
+    g: &crate::assembly::AssemblyGraph,
+) -> Vec<Option<Option<&'static str>>> {
+    let n = g.parts.len();
+    let mut held: Vec<Option<Option<&'static str>>> = vec![None; n];
+    if n == 0 {
+        return held;
+    }
+    held[0] = Some(None);
+    let mut stack = vec![0usize];
+    while let Some(m) = stack.pop() {
+        for e in &g.edges {
+            let Some(c) = design.connectors.get(e.connector) else { continue };
+            let rigid = c.kind.screw().is_none()
+                && c.kind.ride().is_none()
+                && c.kind.removed_dof() == crate::ir::DofSet::ALL
+                && c.intended_free == crate::ir::DofSet::EMPTY;
+            if !rigid {
+                continue;
+            }
+            let other = if e.a == m {
+                e.b
+            } else if e.b == m {
+                e.a
+            } else {
+                continue;
+            };
+            if other < n && held[other].is_none() {
+                held[other] = Some(Some(c.kind.name()));
+                stack.push(other);
+            }
+        }
+    }
+    held
 }
 
 /// A SCREWED part an assembly view could not turn (`W0771`): the check view could not
@@ -1652,6 +1918,14 @@ pub fn build_bands(
     for b in bands {
         let h = (b.z1 - b.z0).max(1e-3);
         let c = backend.cylinder(2.0 * b.r.max(1e-3), h)?;
+        let c = if b.r_in > 1e-6 {
+            // The empty bore, a little longer than the band (no coplanar end faces).
+            let bore = backend.cylinder(2.0 * b.r_in, h + 0.02)?;
+            let bore = backend.translate(bore, 0.0, 0.0, -0.01)?;
+            backend.cut(c, bore)?
+        } else {
+            c
+        };
         parts.push(backend.translate(c, 0.0, 0.0, b.z0)?);
     }
     let solid = if parts.len() == 1 {

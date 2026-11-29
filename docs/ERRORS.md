@@ -1128,7 +1128,10 @@ parts.
 `screw(hole, thread)` takes the PLACED `printed_thread_hole(…)` cutter (the one cut from the
 receiving part) and the PLACED `printed_thread(…)` (the one fused into the screwed part), moved /
 rotated only; two holes, two threads, a part instead of its feature, a feature joined twice or a
-wrong arity is `E0770`. **Fix:** keep the placed features in variables and pass those.
+wrong arity is `E0770`. So is a third argument that is not `turning(…)`, and a `turning(…)` with
+no or more than two arguments, naming anything but the screw's own two operands, or one of them
+twice. **Fix:** keep the placed features in variables and pass those — to `turning(…)` too
+(`screw(hole, thread, turning(hole))`).
 
 #### E0771 — the screw thread does not fit its hole (eval)
 Size or pitch of the two printed threads differ (`M6 x 1` into `M8 x 1.25`). **Fix:** build both
@@ -1208,6 +1211,19 @@ retention view it is no stop, and a slide-off / lift claim it would hold is INDE
 Printed by `datum assembly`, by the gate, and with the obligations of `verify` / `build -o` /
 `export`; the command exits `3`. **Fix:** build the screwed part from coaxial primitives
 (cylinders, a regular-profile head, cuts of those).
+
+#### W0772 — the part a `screw` turns looks held (warning)
+A `screw` without `turning(…)` turns its THREAD's part, but that part is the ground part or fixed
+to it through connectors that each hold all six DOF (a panel mount, a bond, a lock, an attached
+reference — never a screw), while the HOLE's part is not held against turning: a nut screwed onto
+a fixed stud. The assembly checks then sweep the stud's part through every angle (false
+collisions) and check the nut at its modeled angle only. Printed by `check` (and every command
+that compiles); a hint only — the exit code is unchanged. **Fix:** `screw(hole, thread,
+turning(hole))` when the hole's part turns, `turning(hole, thread)` when either may;
+`turning(thread)` confirms the default and silences the hint. The mirror case gets the same hint:
+`turning(hole)` on a hole part that is held while the thread's part is free (a bolt into a fixed
+block), so the part that really turns is never swept. **Fix:** drop `turning(hole)`, or write
+`turning(hole, thread)` (which silences it).
 
 #### W0786 — a `rest`'s contact is not proven (warning; exit 3)
 The separation of a `rest`'s support and part could not be measured (no kernel, an unbuilt part),
