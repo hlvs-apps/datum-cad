@@ -143,6 +143,74 @@ fn a_lever_pinned_in_a_base_bore_must_be_stopped_both_ways() {
     assert_eq!(code, Some(0), "{out}");
 }
 
+/// The lever of `LEVER_ON_BASE` with its bore in a BRACKET glued to the base (the left half
+/// of the old plate; the base keeps the right half and the post): the pin's partner is the
+/// bracket, not the ground. `CAP` / `CAP_MEMBER` add the same cap glued to the post.
+const LEVER_IN_BRACKET: &str = r#"
+struct Axle { d: Length }
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let bore = move(cylinder(7.8mm, 10mm, datum_z()), 10mm, 15mm, 0mm);
+    let bracket = cut(box(20mm, 30mm, 10mm), bore);
+    let base = fuse(move(box(20mm, 30mm, 10mm), 20mm, 0mm, 0mm), move(box(6mm, 30mm, 16mm), 34mm, 0mm, 10mm));
+    glue(provide(base.side, Seat { d: 1mm }, move(box(1mm, 1mm, 1mm), 20mm, 0mm, 0mm)), provide(bracket.side, Seat { d: 1mm }, move(box(1mm, 1mm, 1mm), 20mm, 0mm, 0mm)));
+    let pin = move(cylinder(7mm, 16mm, datum_z()), 0mm, 0mm, -16mm);
+    let axle = fuse(move(cylinder(7mm, 0.2mm, datum_z()), 0mm, 0mm, -10mm), pin);
+    let lever = fuse(move(box(25mm, 10mm, 4mm), -5mm, -5mm, 0mm), pin);
+    pivot(provide(lever.pin, Axle { d: 7mm }, axle), provide(bracket.bore, Axle { d: 7.8mm }, bore));
+    CAP
+    let demo = assembly(base, bracket, lever CAP_MEMBER);
+    emit demo;
+}
+"#;
+
+// Value: protects=a part whose PIN turns in a bore of a part glued to the base (not the base
+// itself) is proven against sliding off its pin both ways; fails_when=the pin side gets
+// slide-off claims only when its partner is member 0, so the lever reaches rank 6 with no
+// claim and the free lever passes (exit 0, "no loose parts"); why_new=the pin-side test only
+// had its bore in the ground; seam=none; no_claim=a bolted / screwed bracket (the same rigid
+// cluster rule) and the insertion order
+#[test]
+fn a_lever_pinned_in_a_glued_bracket_must_be_stopped_both_ways() {
+    let dir = scratch("lever_in_bracket");
+    let free = write(
+        &dir,
+        "free.datum",
+        &LEVER_IN_BRACKET.replace("    CAP\n", "").replace(" CAP_MEMBER", ""),
+    );
+    let (code, out) = run(&["assembly", &free]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        out.contains("NOT RETAINED: part #2 on its pin / guide slide-off — nothing stops it from sliding off its pin / guide this way"),
+        "nothing holds the lever down on its pin:\n{out}"
+    );
+    assert!(out.contains("[E0366]"), "{out}");
+    assert!(!out.contains("no loose parts"), "{out}");
+    let capped = write(
+        &dir,
+        "capped.datum",
+        &LEVER_IN_BRACKET
+            .replace(
+                "    CAP\n",
+                "    provide(base.cap_seat, Seat { d: 1mm }, move(box(1mm, 1mm, 1mm), 34mm, 0mm, 26mm));
+    let cap = box(36mm, 30mm, 4mm);
+    glue(base.cap_seat, provide(cap.seat, Seat { d: 1mm }, move(box(1mm, 1mm, 1mm), 30mm, 0mm, 0mm)));
+",
+            )
+            .replace(" CAP_MEMBER", ", cap"),
+    );
+    let (code, out) = run(&["assembly", &capped]);
+    assert!(!out.contains("NOT RETAINED"), "{out}");
+    assert!(
+        out.contains("RETAINED: part #2 on its pin / guide slide-off — stopped by part #0")
+            && out.contains("RETAINED: part #2 on its pin / guide slide-off — stopped by part #3"),
+        "the base holds the lever down, the glued cap holds it on its pin:\n{out}"
+    );
+    assert!(out.contains("no loose parts"), "{out}");
+    assert_eq!(code, Some(0), "{out}");
+}
+
 /// A printed bolt screwed sideways into a wall, under a roof and over a floor, with a pillar
 /// beyond each straight way out (−X, +Y, −Y): once out of its thread it only gets clear along
 /// a horizontal diagonal.

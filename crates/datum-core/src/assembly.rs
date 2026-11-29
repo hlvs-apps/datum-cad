@@ -2028,16 +2028,18 @@ fn located_dof(
     let mut claims: Vec<(RetentionClaim, TwistRow)> = Vec::new();
     // A pivot's hub / a slide's or rail's carriage must be PROVEN unable to slide off its
     // pin / guide (both ways along the axis) — always, whatever the rank says. The proof
-    // runs from the hub / carriage side (`b`; E0774: `a` = pin, `b` = bore) — and from the
-    // pin side when the bore is in the BASE (member 0, never analysed itself).
+    // runs from whichever side is analysed here (E0774: `a` = pin, `b` = bore): every frame
+    // left after the filter above has a partner that reaches ground without this member —
+    // the hub / carriage on a grounded pin, and equally the PIN part whose bore is in the
+    // base or in a part held to it (a bracket glued / bolted / screwed to the base). That
+    // bore part's own frame to this member is filtered out, so the claim is made here or
+    // nowhere.
     let mut mandatory: Vec<RetentionClaim> = Vec::new();
     for (ci, w, conn, partner, member_is_b) in &frames {
-        if (*member_is_b || *partner == 0)
-            && matches!(
-                conn.kind,
-                ConnectorKind::Pivot { .. } | ConnectorKind::Slide { .. } | ConnectorKind::Rail { .. }
-            )
-        {
+        if matches!(
+            conn.kind,
+            ConnectorKind::Pivot { .. } | ConnectorKind::Slide { .. } | ConnectorKind::Rail { .. }
+        ) {
             let z = w.z_axis();
             for axis in [z, [-z[0], -z[1], -z[2]]] {
                 mandatory.push(RetentionClaim {
