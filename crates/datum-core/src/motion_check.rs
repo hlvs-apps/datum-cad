@@ -33,16 +33,22 @@
 //! contact within the band reads `0`), and only a sample the meshes leave undecided — or a
 //! collision, to report its measured volume — goes to the kernel. Without meshes the larger
 //! body is clipped to the space the smaller one sweeps through it (so a threaded yoke is cut
-//! down to one fork) and every sample is measured by the kernel:
+//! down to one fork) and every sample is measured by the kernel. Each sample gives a FINITE
+//! lower bound on the separation (the boxes' gap when they are apart, the meshes' distance
+//! — capped —, the kernel's), and an interval is CERTIFIED clear when its two ends' bounds
+//! together exceed the moving body's travel across it (its corners' chord stretched to the
+//! arc of the screw motion between the two poses). An interval they do not cover is HALVED
+//! for that pair (a new pose solved and measured) while it is coarse or both its ends are
+//! apart — at most [`SUBDIVISION_DEPTH`] times, [`SUBDIVISION_BUDGET`] new samples a pair:
 //!
-//! - **PASS (certified):** at each sample the pair's separation is positive and covers
-//!   the largest relative displacement to the next sample, so no contact can hide in
-//!   between.
+//! - **PASS (certified):** every interval certified, so no contact can hide in between.
 //! - **PASS (sampled):** the parts touch or come closer than the step, but no sample
 //!   overlaps beyond the press-fit allowance (sliding contact, a carriage on its stop) — only
-//!   where the step is the fine one: a pair not certified across a COARSE interval could hide
-//!   a contact between its samples and is INDETERMINATE (naming the sample cap).
-//! - **FAIL:** a sample overlaps (`E0779`, naming both parts and the driver value).
+//!   where the step is the fine one: a pair still not certified across a COARSE interval
+//!   (the subdivision bound reached) could hide a contact between its samples and is
+//!   INDETERMINATE (naming the sample cap).
+//! - **FAIL:** a sample — or a new one between two — overlaps (`E0779`, naming both parts
+//!   and the driver value).
 //! - **INDETERMINATE:** a sample could not be measured — or a member of a moving pair could
 //!   not be built, boxed or placed at its build pose (the stub backend boxes nothing): its
 //!   pairs are never dropped, each moving one reads INDETERMINATE, naming the member.
@@ -374,7 +380,23 @@ pub fn check_motion(
             .map(|(q, _)| *q)
             .collect();
         if pls.len() >= 2 {
-            sweep.pairs = check_pairs(backend, &handles, &world_boxes, &local_boxes, &base_pl, &pls, &qv, design, graph);
+            // The placements at a driver value between two samples (a pair's subdivision),
+            // each solved once.
+            let mut solved_at: std::collections::BTreeMap<u64, Option<Vec<Option<Transform>>>> =
+                std::collections::BTreeMap::new();
+            let mut pose_at = |q: f64| solved_at.entry(q.to_bits()).or_insert_with(|| at(q).0).clone();
+            sweep.pairs = check_pairs(
+                backend,
+                &handles,
+                &world_boxes,
+                &local_boxes,
+                &base_pl,
+                &pls,
+                &qv,
+                design,
+                graph,
+                &mut pose_at,
+            );
         }
         report.sweeps.push(sweep);
     }
@@ -409,6 +431,7 @@ fn check_pairs(
     qs: &[f64],
     design: &Design,
     graph: &AssemblyGraph,
+    pose_at: &mut dyn FnMut(f64) -> Option<Vec<Option<Transform>>>,
 ) -> Vec<PairMotion> {
     let n = handles.len();
     let mut out = Vec::new();
@@ -519,7 +542,18 @@ fn check_pairs(
                 )));
                 continue;
             };
-            if boxes_apart(&swept, &sbox, 0.1) {
+            // Between two COARSE samples the moving body may leave their swept box by up to
+            // half its travel bound across them (none for a fine sweep).
+            let slack = coarse(i, j)
+                .iter()
+                .enumerate()
+                .filter(|(_, &c)| c)
+                .filter_map(|(k, _)| match (rel_m[k], rel_m[k + 1]) {
+                    (Some(a), Some(b)) => Some(0.5 * travel_bound(&mbox, &a, &b)),
+                    _ => None,
+                })
+                .fold(0.0, f64::max);
+            if boxes_apart(&swept, &sbox, 0.1 + slack) {
                 continue; // provably apart over the whole sweep
             }
             slots.push(Ok(tasks.len()));
@@ -532,14 +566,16 @@ fn check_pairs(
                 mbox,
                 swept,
                 rel: rel_m,
-                coarse: coarse(i, j),
+                inv,
+                slack,
             });
         }
     }
     // The collision meshes (the backend: in pair order), then every pair's samples judged
     // on them IN PARALLEL (pure queries), then each pair resolved in pair order — the
-    // kernel measures only the samples the meshes leave to it. Deterministic: the verdicts
-    // are collected by pair index.
+    // kernel measures only the samples the meshes leave to it, and the intervals the
+    // samples cannot certify are subdivided ([`certify`]). Deterministic: the verdicts are
+    // collected by pair index, the subdivision runs in pair order.
     let meshes: Vec<Option<(crate::collide::MeshInstance, crate::collide::MeshInstance)>> = tasks
         .iter()
         .map(|t| {
@@ -559,12 +595,16 @@ fn check_pairs(
             .map(|(t, m)| m.as_ref().map(|(mi, si)| mesh_samples(t, mi, si)))
             .collect()
     };
+    let ctx = PairContext {
+        qs,
+        poses,
+        local_boxes,
+        base,
+        names: &names,
+    };
     let mut resolved: Vec<Option<PairMotion>> = Vec::with_capacity(tasks.len());
-    for (t, j) in tasks.iter().zip(judged) {
-        resolved.push(Some(match j {
-            Some(samples) => resolve_mesh_samples(backend, t, &samples, qs, &names),
-            None => sweep_one(backend, t, qs, &names),
-        }));
+    for ((t, j), m) in tasks.iter().zip(judged).zip(&meshes) {
+        resolved.push(Some(resolve_pair(backend, t, m.as_ref(), j, &ctx, pose_at)));
     }
     // In pair order.
     for slot in slots {
@@ -576,131 +616,355 @@ fn check_pairs(
     out
 }
 
-fn sweep_one(backend: &mut impl GeometryBackend, t: &PairTask, qs: &[f64], names: &[String]) -> PairMotion {
-    let (still, moving, sbox, mbox, swept, rel, i, j) = (t.s, t.m, &t.sbox, &t.mbox, &t.swept, &t.rel, t.i, t.j);
+/// The most samples one pair's subdivision adds to a sweep ([`certify`]; a bound, never a
+/// hang).
+pub const SUBDIVISION_BUDGET: usize = 20_000;
+/// The most times one sweep interval is halved for one pair ([`certify`]).
+pub const SUBDIVISION_DEPTH: usize = 16;
+
+/// What one sample tells of a pair.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Probe {
+    /// Apart by at least `bound` mm (finite: the boxes' gap, the meshes' distance — the cap
+    /// when farther —, the kernel's separation; `0` for a contact). `seen`: the separation the
+    /// report quotes as the nearest (`None` for a box gap: only measured separations are).
+    Clear { bound: f64, seen: Option<f64> },
+    /// An overlap above the allowance (mm³): a collision.
+    Collide(f64),
+    /// Could not be measured.
+    Unmeasured,
+}
+
+/// One sample of a pair: the driver value, the moving body's relative pose, the world
+/// placements of the pair's two members (`[i, j]`) and what the sample tells.
+#[derive(Clone, Copy, Debug)]
+struct Pt {
+    q: f64,
+    rel: Option<Transform>,
+    world: [Option<Transform>; 2],
+    probe: Probe,
+}
+
+/// How a pair's intervals came out of [`certify`].
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Certification {
+    /// A collision found at a subdivision sample: `(driver, overlap mm³)`.
+    collision: Option<(f64, f64)>,
+    /// The first subdivision sample that could not be measured (its driver value).
+    unmeasured: Option<f64>,
+    /// The first interval left uncertified while still COARSE (one of the pair's members
+    /// moves more than [`MOTION_STEP_MM`] across it): its ends' driver values.
+    capped: Option<(f64, f64)>,
+    /// Some fine interval left uncertified: the parts touch, or pass within the step.
+    sampled: bool,
+    /// The nearest separation measured at a subdivision sample.
+    nearest: Option<f64>,
+    /// The subdivision samples taken.
+    added: usize,
+}
+
+/// A bound on how far any point of a body with box `b` (in its own frame) travels from pose
+/// `m0` to pose `m1`: the largest corner displacement (the straight chord) stretched to the
+/// ARC of the screw motion between the two poses — a point turning by `θ` about an axis
+/// (and sliding along it) travels at most `(θ/2) / sin(θ/2)` times its chord. Exact for a
+/// slide (`θ = 0`: the chord) and a pivot; the largest point travel is at a corner.
+fn travel_bound(b: &BBox, m0: &Transform, m1: &Transform) -> f64 {
+    let r = m1.compose(&m0.inverse()).rot;
+    let sin = 0.5 * ((r[2][1] - r[1][2]).powi(2) + (r[0][2] - r[2][0]).powi(2) + (r[1][0] - r[0][1]).powi(2)).sqrt();
+    let cos = 0.5 * (r[0][0] + r[1][1] + r[2][2] - 1.0);
+    let half = 0.5 * sin.atan2(cos);
+    let stretch = if half > 1e-12 { half / half.sin() } else { 1.0 };
+    corner_travel(b, m0, m1) * stretch
+}
+
+/// The distance between two boxes (`0` when they meet): a lower bound on the distance of
+/// any two solids inside them.
+fn box_gap(a: &BBox, b: &BBox) -> f64 {
+    (0..3)
+        .map(|k| (a.min[k] - b.max[k]).max(b.min[k] - a.max[k]).max(0.0).powi(2))
+        .sum::<f64>()
+        .sqrt()
+}
+
+/// Certify a pair between its samples `pts` (each measured, none colliding): an interval is
+/// CERTIFIED clear when its two ends' separation bounds together exceed the moving body's
+/// [`travel_bound`] across it. An interval they do not cover is HALVED — a new sample
+/// measured at its middle — while it is coarse (a member moves more than the step across
+/// it) or both its ends are apart (a clearance that finer samples can still prove), at most
+/// [`SUBDIVISION_DEPTH`] times and `budget` samples for the pair. Every interval of one
+/// depth is halved at once: `sample` measures the new samples in the order given. A
+/// collision at a new sample ends it (the first in interval order). Left uncertified: a
+/// coarse interval is `capped` (never a pass), a fine one with a contact end (or at the
+/// bound) is `sampled` — the parts touch or pass within the step. Deterministic.
+fn certify(
+    pts: &[Pt],
+    mbox: &BBox,
+    lb: [Option<BBox>; 2],
+    budget: usize,
+    sample: &mut dyn FnMut(&[f64]) -> Vec<Pt>,
+) -> Certification {
+    let mut out = Certification::default();
+    let coarse = |a: &Pt, b: &Pt| {
+        (0..2).any(|s| match (lb[s], a.world[s], b.world[s]) {
+            (Some(l), Some(x), Some(y)) => corner_travel(&l, &x, &y) > MOTION_STEP_MM,
+            _ => false,
+        })
+    };
+    let mut open: Vec<(Pt, Pt)> = pts.windows(2).map(|w| (w[0], w[1])).collect();
+    for depth in 0..=SUBDIVISION_DEPTH {
+        // The intervals of this depth still to halve, in order.
+        let mut halve: Vec<(Pt, Pt)> = Vec::new();
+        for (a, b) in open.drain(..) {
+            let (Some(ra), Some(rb), Probe::Clear { bound: x, .. }, Probe::Clear { bound: y, .. }) =
+                (a.rel, b.rel, a.probe, b.probe)
+            else {
+                // An end without a measurement (never kept): nothing certifies it.
+                out.unmeasured.get_or_insert(a.q);
+                continue;
+            };
+            if x + y > travel_bound(mbox, &ra, &rb) {
+                continue;
+            }
+            let is_coarse = coarse(&a, &b);
+            if (is_coarse || (x > 0.0 && y > 0.0)) && depth < SUBDIVISION_DEPTH && out.added + halve.len() < budget {
+                halve.push((a, b));
+            } else if is_coarse {
+                out.capped.get_or_insert((a.q, b.q));
+            } else {
+                out.sampled = true;
+            }
+        }
+        if halve.is_empty() {
+            break;
+        }
+        let mids: Vec<f64> = halve.iter().map(|(a, b)| 0.5 * (a.q + b.q)).collect();
+        let measured = sample(&mids);
+        out.added += halve.len();
+        for ((a, b), m) in halve.into_iter().zip(measured) {
+            match m.probe {
+                Probe::Collide(v) => {
+                    out.collision = Some((m.q, v));
+                    return out;
+                }
+                Probe::Unmeasured => {
+                    out.unmeasured.get_or_insert(m.q);
+                    continue;
+                }
+                Probe::Clear { seen, .. } => {
+                    if let Some(s) = seen.filter(|s| s.is_finite()) {
+                        out.nearest = Some(out.nearest.map_or(s, |n: f64| n.min(s)));
+                    }
+                }
+            }
+            open.push((a, m));
+            open.push((m, b));
+        }
+    }
+    out
+}
+
+/// What [`resolve_pair`] reads besides the pair: the sweep's driver values, every member's
+/// world placements at each of them, the members' boxes in their own frames, their build
+/// placements and display names.
+struct PairContext<'a> {
+    qs: &'a [f64],
+    poses: &'a [&'a Vec<Option<Transform>>],
+    local_boxes: &'a [Option<BBox>],
+    base: &'a [Option<Transform>],
+    names: &'a [String],
+}
+
+/// The pair's probe at the moving body's relative pose `r` when it needs no kernel: the
+/// boxes' gap when they are apart, else the meshes' verdict when there are meshes and they
+/// decide it (pure: runs in parallel). `None`: the kernel measures it ([`kernel_probe`]).
+fn quick_probe(
+    t: &PairTask,
+    mesh: Option<&(crate::collide::MeshInstance, crate::collide::MeshInstance)>,
+    r: &Transform,
+) -> Option<Probe> {
+    let mb = moved_box(&t.mbox, r);
+    if boxes_apart(&mb, &t.sbox, 0.1) {
+        return Some(Probe::Clear {
+            bound: box_gap(&mb, &t.sbox),
+            seen: None,
+        });
+    }
+    let (mi, si) = mesh?;
+    use crate::collide::Verdict;
+    match crate::collide::judge(&mi.moved(r), si, MOTION_ALLOWANCE_MM3, MOTION_DISTANCE_CAP_MM) {
+        Verdict::Apart(d) => Some(Probe::Clear { bound: d, seen: Some(d) }),
+        Verdict::Touch => Some(Probe::Clear { bound: 0.0, seen: Some(0.0) }),
+        Verdict::Collide | Verdict::Unsure => None,
+    }
+}
+
+/// The kernel's measurement of `moving` placed at `r` against `still`: the separation when
+/// positive, else the common volume (a collision above the allowance, else a contact).
+fn kernel_probe(backend: &mut impl GeometryBackend, moving: Handle, still: Handle, r: &Transform) -> Probe {
+    let mark = backend.arena_mark();
+    let out = match crate::mechanism::place(backend, moving, r) {
+        Err(_) => Probe::Unmeasured,
+        Ok(placed) => match backend.separation(placed, still).ok().filter(|d| d.is_finite()) {
+            Some(d) if d > 1e-6 => Probe::Clear { bound: d, seen: Some(d) },
+            _ => match backend.common_volume(placed, still) {
+                Ok(v) if v > MOTION_ALLOWANCE_MM3 => Probe::Collide(v),
+                Ok(_) => Probe::Clear { bound: 0.0, seen: Some(0.0) },
+                Err(_) => Probe::Unmeasured,
+            },
+        },
+    };
+    let _ = backend.arena_truncate(mark);
+    out
+}
+
+/// One moving pair's verdict over the sweep: every sample measured (on the meshes when
+/// there are some — `judged` — else by the kernel against the still body clipped to the
+/// space the moving one sweeps), the first collision a FAIL, an unmeasured sample
+/// INDETERMINATE, else the intervals [`certify`]d, subdividing with `pose_at`.
+fn resolve_pair(
+    backend: &mut impl GeometryBackend,
+    t: &PairTask,
+    mesh: Option<&(crate::collide::MeshInstance, crate::collide::MeshInstance)>,
+    judged: Option<Vec<MeshSample>>,
+    ctx: &PairContext<'_>,
+    pose_at: &mut dyn FnMut(f64) -> Option<Vec<Option<Transform>>>,
+) -> PairMotion {
     let mark = backend.arena_mark();
     let mut result = PairMotion {
-        a: i,
-        b: j,
+        a: t.i,
+        b: t.j,
         status: Status::Pass,
         certified: true,
         min_separation: None,
         at: None,
         detail: String::new(),
     };
-    // Clip the still body to the swept box (+1 mm).
-    let mut still = still;
-    let m = 1.0;
-    let col = BBox {
-        min: std::array::from_fn(|k| swept.min[k] - m),
-        max: std::array::from_fn(|k| swept.max[k] + m),
+    let name = |m: usize| ctx.names.get(m).cloned().unwrap_or_default();
+    let collide = |mut result: PairMotion, q: f64, v: f64| {
+        result.status = Status::Fail;
+        result.certified = false;
+        result.at = Some(q);
+        result.detail = format!("`{}` and `{}` collide at driver {q:.4} ({v:.4}mm³ overlap)", name(t.i), name(t.j));
+        result
     };
-    let vol = |b: &BBox| (0..3).map(|k| (b.max[k] - b.min[k]).max(0.0)).product::<f64>();
-    if vol(sbox) > 2.0 * vol(&col) {
-        if let Ok(c) = backend
-            .box3(col.max[0] - col.min[0], col.max[1] - col.min[1], col.max[2] - col.min[2])
-            .and_then(|bx| backend.translate(bx, col.min[0], col.min[1], col.min[2]))
-            .and_then(|bx| backend.intersect(still, bx))
-        {
-            if backend.volume(c).is_ok_and(|v| v == 0.0) {
-                let _ = backend.arena_truncate(mark);
-                return result; // nothing of the still body where the other one moves
-            }
-            still = c;
-        }
-    }
-    let mut seps: Vec<Option<f64>> = Vec::with_capacity(rel.len());
-    let mut indeterminate = false;
-    for (k, r) in rel.iter().enumerate() {
-        let Some(r) = r else {
-            seps.push(None);
-            indeterminate = true;
-            continue;
+    // Without meshes, clip the still body to the swept box (+1 mm, + a coarse sweep's slack).
+    let mut still = t.s;
+    if judged.is_none() {
+        let m = 1.0 + t.slack;
+        let col = BBox {
+            min: std::array::from_fn(|k| t.swept.min[k] - m),
+            max: std::array::from_fn(|k| t.swept.max[k] + m),
         };
-        let mb = moved_box(mbox, r);
-        if boxes_apart(&mb, sbox, 0.1) {
-            seps.push(Some(f64::INFINITY));
-            continue;
-        }
-        let placed = match crate::mechanism::place(backend, moving, r) {
-            Ok(h) => h,
-            Err(_) => {
-                indeterminate = true;
-                seps.push(None);
-                continue;
-            }
-        };
-        let d = backend.separation(placed, still).ok().filter(|d| d.is_finite());
-        match d {
-            Some(d) if d > 1e-6 => seps.push(Some(d)),
-            _ => match backend.common_volume(placed, still) {
-                Ok(v) if v > MOTION_ALLOWANCE_MM3 => {
-                    result.status = Status::Fail;
-                    result.at = Some(qs[k]);
-                    result.detail = format!(
-                        "`{}` and `{}` collide at driver {:.4} ({:.4}mm³ overlap)",
-                        names.get(i).cloned().unwrap_or_default(),
-                        names.get(j).cloned().unwrap_or_default(),
-                        qs[k],
-                        v
-                    );
+        let vol = |b: &BBox| (0..3).map(|k| (b.max[k] - b.min[k]).max(0.0)).product::<f64>();
+        if vol(&t.sbox) > 2.0 * vol(&col) {
+            if let Ok(c) = backend
+                .box3(col.max[0] - col.min[0], col.max[1] - col.min[1], col.max[2] - col.min[2])
+                .and_then(|bx| backend.translate(bx, col.min[0], col.min[1], col.min[2]))
+                .and_then(|bx| backend.intersect(still, bx))
+            {
+                if backend.volume(c).is_ok_and(|v| v == 0.0) {
                     let _ = backend.arena_truncate(mark);
-                    result.certified = false;
-                    return result;
+                    return result; // nothing of the still body where the other one moves
                 }
-                Ok(_) => seps.push(Some(0.0)),
-                Err(_) => {
-                    indeterminate = true;
-                    seps.push(None);
-                }
-            },
-        }
-    }
-    let _ = backend.arena_truncate(mark);
-    finish(result, mbox, rel, &t.coarse, qs, &seps, indeterminate)
-}
-
-/// The pair's verdict from its per-sample separations (`None` = unmeasured): certified
-/// clear between samples when each interval's two separations cover the moving body's
-/// largest corner travel across it. An interval left uncertified is a sampled pass only
-/// where it is fine; a COARSE one (`coarse[k]`: a member moves more than the step across it,
-/// the refinement having stopped at [`MAX_SAMPLES`]) could hide a contact between its
-/// samples, so the pair is INDETERMINATE, never a pass.
-fn finish(
-    mut result: PairMotion,
-    mbox: &BBox,
-    rel: &[Option<Transform>],
-    coarse: &[bool],
-    qs: &[f64],
-    seps: &[Option<f64>],
-    indeterminate: bool,
-) -> PairMotion {
-    // Certification between samples: each interval's separations must cover the
-    // relative travel of the moving body's box corners.
-    let mut capped: Option<usize> = None;
-    for k in 0..rel.len().saturating_sub(1) {
-        let certified = match (rel[k], rel[k + 1], seps[k], seps[k + 1]) {
-            (Some(a), Some(b), Some(x), Some(y)) => x + y > corner_travel(mbox, &a, &b),
-            _ => false,
-        };
-        if !certified {
-            result.certified = false;
-            if capped.is_none() && coarse.get(k).copied().unwrap_or(true) {
-                capped = Some(k);
+                still = c;
             }
         }
     }
-    result.min_separation = seps.iter().flatten().copied().filter(|d| d.is_finite()).fold(None, |m: Option<f64>, d| Some(m.map_or(d, |m| m.min(d))));
-    if indeterminate {
+    let mut pts: Vec<Pt> = Vec::with_capacity(t.rel.len());
+    let mut unmeasured = false;
+    for (k, r) in t.rel.iter().enumerate() {
+        let probe = match (r, judged.as_ref().and_then(|j| j.get(k).copied())) {
+            (None, _) | (_, Some(MeshSample::Missing)) => Probe::Unmeasured,
+            (Some(_), Some(MeshSample::BoxApart(g))) => Probe::Clear { bound: g, seen: None },
+            (Some(_), Some(MeshSample::Apart(d))) => Probe::Clear { bound: d, seen: Some(d) },
+            (Some(_), Some(MeshSample::Touch)) => Probe::Clear { bound: 0.0, seen: Some(0.0) },
+            (Some(r), Some(MeshSample::Kernel)) => kernel_probe(backend, t.m, still, r),
+            (Some(r), None) => match quick_probe(t, None, r) {
+                Some(p) => p,
+                None => kernel_probe(backend, t.m, still, r),
+            },
+        };
+        if let Probe::Collide(v) = probe {
+            let _ = backend.arena_truncate(mark);
+            return collide(result, ctx.qs[k], v);
+        }
+        unmeasured |= probe == Probe::Unmeasured;
+        let world = |m: usize| ctx.poses.get(k).and_then(|p| p.get(m).copied().flatten());
+        pts.push(Pt {
+            q: ctx.qs[k],
+            rel: *r,
+            world: [world(t.i), world(t.j)],
+            probe,
+        });
+    }
+    let seen: Option<f64> = pts
+        .iter()
+        .filter_map(|p| match p.probe {
+            Probe::Clear { seen: Some(s), .. } if s.is_finite() => Some(s),
+            _ => None,
+        })
+        .fold(None, |m: Option<f64>, d| Some(m.map_or(d, |m| m.min(d))));
+    if unmeasured {
+        let _ = backend.arena_truncate(mark);
         result.status = Status::Indeterminate;
+        result.certified = false;
+        result.min_separation = seen;
         result.detail = "some samples could not be measured; not reported clear".into();
-    } else if let Some(k) = capped {
+        return result;
+    }
+    let lb = [ctx.local_boxes.get(t.i).copied().flatten(), ctx.local_boxes.get(t.j).copied().flatten()];
+    // A batch of new samples: placed (each driver value solved once per sweep), judged on
+    // the meshes in parallel, then the kernel for what they leave undecided, in order.
+    let mut sample = |qs: &[f64]| -> Vec<Pt> {
+        let mut pts: Vec<Pt> = qs
+            .iter()
+            .map(|&q| {
+                let at = pose_at(q);
+                let (rel, world) = match &at {
+                    Some(p) => (
+                        relative(ctx.base, p, t.i, t.j).map(|r| if t.inv { r.inverse() } else { r }),
+                        [p.get(t.i).copied().flatten(), p.get(t.j).copied().flatten()],
+                    ),
+                    None => (None, [None, None]),
+                };
+                Pt {
+                    q,
+                    rel,
+                    world,
+                    probe: Probe::Unmeasured,
+                }
+            })
+            .collect();
+        let quick: Vec<Option<Probe>> = {
+            use rayon::prelude::*;
+            pts.par_iter().map(|p| p.rel.as_ref().and_then(|r| quick_probe(t, mesh, r))).collect()
+        };
+        for (p, quick) in pts.iter_mut().zip(quick) {
+            if let Some(r) = p.rel {
+                p.probe = quick.unwrap_or_else(|| kernel_probe(backend, t.m, still, &r));
+            }
+        }
+        pts
+    };
+    let c = certify(&pts, &t.mbox, lb, SUBDIVISION_BUDGET, &mut sample);
+    let _ = backend.arena_truncate(mark);
+    if let Some((q, v)) = c.collision {
+        return collide(result, q, v);
+    }
+    result.min_separation = match (seen, c.nearest) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
+    result.certified = c.capped.is_none() && !c.sampled && c.unmeasured.is_none();
+    if let Some(q) = c.unmeasured {
         result.status = Status::Indeterminate;
-        let at = |k: usize| qs.get(k).copied().unwrap_or(f64::NAN);
         result.detail = format!(
-            "not certified clear between the samples at driver {:.4} and {:.4}: the sweep reached its {MAX_SAMPLES}-sample cap with a step there above {MOTION_STEP_MM}mm, so a contact between them is not ruled out; left indeterminate, not reported clear",
-            at(k),
-            at(k + 1)
+            "the sample at driver {q:.4} (between two samples, to certify the interval) could not be measured; not reported clear"
+        );
+    } else if let Some((a, b)) = c.capped {
+        result.status = Status::Indeterminate;
+        result.detail = format!(
+            "not certified clear between the samples at driver {a:.4} and {b:.4}: the sweep reached its {MAX_SAMPLES}-sample cap and the pair's subdivision ({SUBDIVISION_BUDGET} samples, {SUBDIVISION_DEPTH} halvings) still leaves a step there above {MOTION_STEP_MM}mm, so a contact between them is not ruled out; left indeterminate, not reported clear"
         );
     } else if result.certified {
         result.detail = match result.min_separation {
@@ -732,8 +996,12 @@ struct PairTask {
     mbox: BBox,
     swept: BBox,
     rel: Vec<Option<Transform>>,
-    /// Each interval's coarse flag (see [`finish`]).
-    coarse: Vec<bool>,
+    /// Whether `m` is `i` (the relative poses are inverted).
+    inv: bool,
+    /// How far (mm) the moving body may leave its samples' swept box between two COARSE
+    /// samples (half the largest [`travel_bound`] across one; `0` for a fine sweep): added to
+    /// the margins that prove the pair apart over the whole sweep and clip the still body.
+    slack: f64,
 }
 
 /// One sample of a pair judged on the meshes.
@@ -741,8 +1009,8 @@ struct PairTask {
 enum MeshSample {
     /// No relative pose at this sample (the loops did not close).
     Missing,
-    /// The boxes are apart.
-    BoxApart,
+    /// The boxes are apart, this far (mm).
+    BoxApart(f64),
     /// The meshes are this far apart (mm; the cap when farther).
     Apart(f64),
     /// A contact within the band.
@@ -764,8 +1032,9 @@ fn mesh_samples(
             let Some(r) = r else {
                 return MeshSample::Missing;
             };
-            if boxes_apart(&moved_box(&t.mbox, r), &t.sbox, 0.1) {
-                return MeshSample::BoxApart;
+            let mb = moved_box(&t.mbox, r);
+            if boxes_apart(&mb, &t.sbox, 0.1) {
+                return MeshSample::BoxApart(box_gap(&mb, &t.sbox));
             }
             match crate::collide::judge(&mi.moved(r), si, MOTION_ALLOWANCE_MM3, MOTION_DISTANCE_CAP_MM) {
                 Verdict::Apart(d) => MeshSample::Apart(d),
@@ -774,93 +1043,6 @@ fn mesh_samples(
             }
         })
         .collect()
-}
-
-/// A pair's verdict from its mesh samples: the separation at each sample is the meshes'
-/// distance (`0` for a contact within the band); a proven collision is confirmed and
-/// measured by the kernel (the report names its volume), and an undecided sample is
-/// measured by the kernel as before.
-fn resolve_mesh_samples(
-    backend: &mut impl GeometryBackend,
-    t: &PairTask,
-    samples: &[MeshSample],
-    qs: &[f64],
-    names: &[String],
-) -> PairMotion {
-    let mark = backend.arena_mark();
-    let mut result = PairMotion {
-        a: t.i,
-        b: t.j,
-        status: Status::Pass,
-        certified: true,
-        min_separation: None,
-        at: None,
-        detail: String::new(),
-    };
-    let mut seps: Vec<Option<f64>> = Vec::with_capacity(samples.len());
-    let mut indeterminate = false;
-    for (k, ms) in samples.iter().enumerate() {
-        match *ms {
-            MeshSample::Missing => {
-                seps.push(None);
-                indeterminate = true;
-                continue;
-            }
-            MeshSample::BoxApart => {
-                seps.push(Some(f64::INFINITY));
-                continue;
-            }
-            MeshSample::Apart(d) => {
-                seps.push(Some(d));
-                continue;
-            }
-            MeshSample::Touch => {
-                seps.push(Some(0.0));
-                continue;
-            }
-            MeshSample::Kernel => {}
-        }
-        let Some(r) = t.rel[k] else {
-            seps.push(None);
-            indeterminate = true;
-            continue;
-        };
-        let placed = match crate::mechanism::place(backend, t.m, &r) {
-            Ok(h) => h,
-            Err(_) => {
-                indeterminate = true;
-                seps.push(None);
-                continue;
-            }
-        };
-        let d = backend.separation(placed, t.s).ok().filter(|d| d.is_finite());
-        match d {
-            Some(d) if d > 1e-6 => seps.push(Some(d)),
-            _ => match backend.common_volume(placed, t.s) {
-                Ok(v) if v > MOTION_ALLOWANCE_MM3 => {
-                    result.status = Status::Fail;
-                    result.at = Some(qs[k]);
-                    result.detail = format!(
-                        "`{}` and `{}` collide at driver {:.4} ({:.4}mm³ overlap)",
-                        names.get(t.i).cloned().unwrap_or_default(),
-                        names.get(t.j).cloned().unwrap_or_default(),
-                        qs[k],
-                        v
-                    );
-                    result.certified = false;
-                    let _ = backend.arena_truncate(mark);
-                    return result;
-                }
-                Ok(_) => seps.push(Some(0.0)),
-                Err(_) => {
-                    indeterminate = true;
-                    seps.push(None);
-                }
-            },
-        }
-    }
-    let _ = backend.arena_truncate(mark);
-    finish(result, &t.mbox, &t.rel, &t.coarse, qs, &seps, indeterminate)
 }
 
 /// The largest separation (mm) a mesh query of the motion check measures: far above the
@@ -1038,6 +1220,111 @@ fn main() {
             assert_eq!(sweep.status(), Status::Indeterminate);
             assert_eq!(report.status(), Status::Indeterminate);
         }
+    }
+
+    /// A sample of a body translated `q` mm along x: its pose relative to the still body and
+    /// as its own world placement (the still body stays at the origin).
+    fn slid(q: f64, probe: Probe) -> Pt {
+        let t = Transform::translation(q, 0.0, 0.0);
+        Pt {
+            q,
+            rel: Some(t),
+            world: [Some(Transform::IDENTITY), Some(t)],
+            probe,
+        }
+    }
+
+    fn clear(bound: f64) -> Probe {
+        Probe::Clear { bound, seen: None }
+    }
+
+    /// A 10 µm tab (x `q`..`q` + 0.01) moving along x past a 10 µm stop at x 0.125..0.135:
+    /// apart by the gap between them, overlapping on a 3 × 3 mm face while they cross.
+    fn tab_past_stop(q: f64) -> Probe {
+        let (lo, hi) = (q, q + 0.01);
+        let gap = (0.125 - hi).max(lo - 0.135);
+        if gap > 0.0 {
+            clear(gap)
+        } else {
+            Probe::Collide(9.0 * (hi.min(0.135) - lo.max(0.125)))
+        }
+    }
+
+    const TAB: BBox = BBox {
+        min: [0.0, 0.0, 0.0],
+        max: [0.01, 3.0, 3.0],
+    };
+
+    // Value: protects=an interval whose two ends are apart but do not cover the travel between them is halved, and a collision inside it is found; fails_when=a box-apart sample counts as infinitely far (or such an interval is left a sampled pass), so a thin tab passing a thin stop between two samples 0.25 mm apart is certified clear; why_new=no test drove the interval certification with a crossing between two apart samples; seam=none; no_claim=does not pin the OCCT or mesh measurements
+    #[test]
+    fn a_thin_tab_passing_a_stop_between_two_samples_is_found() {
+        // 0.25 mm apart: the tab 0.115 mm short of the stop, then 0.115 mm past it.
+        let pts = [slid(0.0, tab_past_stop(0.0)), slid(0.25, tab_past_stop(0.25))];
+        for p in &pts {
+            assert!(matches!(p.probe, Probe::Clear { bound, .. } if (bound - 0.115).abs() < 1e-12), "{p:?}");
+        }
+        let mut asked = Vec::new();
+        let c = certify(&pts, &TAB, [Some(TAB), Some(TAB)], SUBDIVISION_BUDGET, &mut |qs| {
+            asked.extend_from_slice(qs);
+            qs.iter().map(|&q| slid(q, tab_past_stop(q))).collect()
+        });
+        let (q, v) = c.collision.expect("the crossing is found");
+        assert!((q - 0.125).abs() < 1e-12 && v > MOTION_ALLOWANCE_MM3, "{c:?}");
+        assert_eq!(asked, vec![0.125], "one halving finds it");
+    }
+
+    // Value: protects=an interval of a capped sweep a pair cannot certify is never a pass, and a fine interval with a contact end stays the documented sampled pass without extra samples; fails_when=certify reads a coarse uncertified interval as sampled (or keeps halving a sliding contact on a fine sweep); why_new=no test drove the subdivision's limits; seam=none; no_claim=does not pin the subdivision order beyond these cases
+    #[test]
+    fn a_coarse_interval_left_uncertified_is_capped_and_a_fine_contact_is_sampled() {
+        // A carriage riding on its guide (separation 0 at every sample), 4 mm per interval.
+        let contact = [slid(0.0, clear(0.0)), slid(4.0, clear(0.0)), slid(8.0, clear(0.0))];
+        let mut asked = 0usize;
+        // No subdivision budget: both coarse intervals stay uncertified — capped.
+        let c = certify(&contact, &TAB, [Some(TAB), Some(TAB)], 0, &mut |qs| {
+            asked += qs.len();
+            qs.iter().map(|&q| slid(q, clear(0.0))).collect()
+        });
+        assert_eq!(c.capped, Some((0.0, 4.0)), "{c:?}");
+        assert_eq!(asked, 0);
+        // With the budget the coarse intervals are halved until the step is fine (16 parts
+        // of 0.25 mm each): then the contact is a sampled pass, never capped.
+        let c = certify(&contact, &TAB, [Some(TAB), Some(TAB)], SUBDIVISION_BUDGET, &mut |qs| {
+            asked += qs.len();
+            qs.iter().map(|&q| slid(q, clear(0.0))).collect()
+        });
+        assert_eq!((c.capped, c.sampled, c.collision), (None, true, None), "{c:?}");
+        assert_eq!(asked, 2 * 15, "each 4 mm interval halved down to 0.25 mm steps");
+        // A fine interval with a contact end: sampled, nothing measured between.
+        let fine = [slid(0.0, clear(0.0)), slid(0.2, clear(0.05))];
+        let c = certify(&fine, &TAB, [Some(TAB), Some(TAB)], SUBDIVISION_BUDGET, &mut |_| {
+            panic!("a fine contact interval is not halved")
+        });
+        assert_eq!((c.capped, c.sampled, c.added), (None, true, 0), "{c:?}");
+        // Both ends apart, the travel not covered: halved until certified.
+        let near = [slid(0.0, clear(0.1)), slid(0.25, clear(0.1))];
+        let c = certify(&near, &TAB, [Some(TAB), Some(TAB)], SUBDIVISION_BUDGET, &mut |qs| {
+            qs.iter().map(|&q| slid(q, clear(0.1))).collect()
+        });
+        assert_eq!((c.capped, c.sampled, c.added), (None, false, 1), "{c:?}");
+    }
+
+    // Value: protects=a turning body's travel bound is never below the chord its corners take, and a pure translation keeps the chord exactly; fails_when=the interval certification measures a turning body's travel by its corner chords only; why_new=the bound is new; seam=none; no_claim=does not bound a solver path that is not a uniform turn
+    #[test]
+    fn the_travel_bound_covers_a_turn_and_keeps_a_slide_exact() {
+        let b = BBox {
+            min: [10.0, -1.0, -1.0],
+            max: [30.0, 1.0, 1.0],
+        };
+        let slide = Transform::translation(0.0, 0.0, 0.25);
+        assert_eq!(travel_bound(&b, &Transform::IDENTITY, &slide), corner_travel(&b, &Transform::IDENTITY, &slide));
+        // A quarter turn about z: the far corner (30, ±1) travels its arc, π/2 · 30.02 mm.
+        let turn = Transform {
+            rot: [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+            trans: [0.0; 3],
+        };
+        let arc = std::f64::consts::FRAC_PI_2 * (30.0f64.powi(2) + 1.0).sqrt();
+        let bound = travel_bound(&b, &Transform::IDENTITY, &turn);
+        assert!(bound >= arc - 1e-9 && bound > corner_travel(&b, &Transform::IDENTITY, &turn), "{bound} vs arc {arc}");
     }
 
     // Value: protects=only the free pivots no sweep turns are listed as unchecked; fails_when=unswept_free lists every unranged pivot, including the loop's pivots the swept crank drives; why_new=no test read unswept_free; seam=none; no_claim=does not check the CLI note text

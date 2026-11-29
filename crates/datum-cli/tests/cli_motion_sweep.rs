@@ -57,7 +57,7 @@ fn main() {
 }
 "#;
 
-// Value: protects=a sweep whose refinement stops at its sample cap never passes a pair it cannot certify between samples; fails_when=finish() reads a pair uncertified across a coarse (capped) interval as a sampled PASS, so the lug crossing the plate between two samples exits 0; why_new=no test swept a motion long enough to reach MAX_SAMPLES; seam=none; no_claim=does not pin which coarse interval is named first
+// Value: protects=a sweep whose refinement stops at its sample cap never passes a pair it cannot certify between samples; fails_when=a pair uncertified across a coarse (capped) interval reads as a sampled PASS, so the lug crossing the plate between two samples exits 0; why_new=no test swept a motion long enough to reach MAX_SAMPLES; seam=none; no_claim=does not pin the driver value beyond the window the lug and plate overlap in
 #[test]
 fn a_capped_sweep_never_passes_a_pair_it_cannot_certify() {
     let dir = scratch("long_rail");
@@ -66,16 +66,59 @@ fn a_capped_sweep_never_passes_a_pair_it_cannot_certify() {
     let (code, out) = run(&["assembly", &at]);
     assert_eq!(code, Some(1), "{out}");
     assert!(out.contains("FAIL: parts #0 / #1"), "{out}");
-    // Swept from its 25 mm pose, the samples miss it: never a pass.
+    // Swept from its 25 mm pose, the samples miss it: never a pass — the coarse intervals
+    // are halved for the pair until the collision between two samples is found.
     let f = write(&dir, "long.datum", &LONG_RAIL.replace("AT", "25mm"));
     let (code, out) = run(&["assembly", &f]);
     assert!(!out.contains("PASS: motion of rail #0"), "{out}");
-    assert_ne!(code, Some(0), "{out}");
-    assert!(out.contains("INDETERMINATE: motion of rail #0 from 0.000mm to 2000.000mm (400 samples"), "{out}");
-    assert!(
-        out.contains("INDETERMINATE: `base` / `sleeve` — not certified clear between the samples at driver")
-            && out.contains("the sweep reached its 400-sample cap with a step there above 0.25mm"),
-        "{out}"
-    );
-    assert_eq!(code, Some(3), "{out}");
+    assert!(out.contains("FAIL: motion of rail #0 from 0.000mm to 2000.000mm (400 samples"), "{out}");
+    assert!(out.contains("FAIL: `base` / `sleeve` — `base` and `sleeve` collide at driver 150"), "{out}");
+    assert_eq!(code, Some(1), "{out}");
+}
+
+/// The long rail with a 2 mm sleeve and the plate a part of its own, glued to the post: at
+/// the two samples around the crossing (1500 and 1507.8 mm) the sleeve's box is 2 and 2.8 mm
+/// from the plate's — apart, but not by the 7.8 mm the sleeve travels between them. They
+/// overlap while the rail is between about 1502.5 and 1504.5 mm.
+const PLATE_RAIL: &str = r#"
+struct S { d: Length }
+struct Cap { d: Length }
+fn main() {
+    process fdm;
+    let rod = cylinder(10mm, 2100mm, datum_z());
+    let top = move(box(50mm, 6mm, 10mm), -45mm, -3mm, 2100mm);
+    let post = move(box(5mm, 20mm, 610mm), -45mm, -3mm, 1500mm);
+    let base = fuse(rod, top, post);
+    let plate = fuse(move(box(65mm, 5mm, 1mm), -40mm, 12mm, 1504mm), move(box(10mm, 27mm, 1mm), 15mm, -10mm, 1504mm));
+    let mark = move(rotate(cylinder(4mm, 0.2mm, datum_z()), 0, 1, 0, 90deg), -40mm, 14.5mm, 1504.5mm);
+    let foot = cylinder(10mm, 0.2mm, datum_z());
+    let cap = move(cylinder(30mm, 3mm, datum_z()), 0mm, 0mm, -3mm);
+    let seat = cylinder(30mm, 0.2mm, datum_z());
+    let ring = cut(cylinder(20mm, 2mm, datum_z()), cylinder(10.8mm, 30mm, datum_z()));
+    let lug = move(box(20mm, 4mm, 1mm), 10mm, -2mm, 0.5mm);
+    let sleeve = fuse(ring, lug);
+    let g = provide(base.guide, S { d: 10mm }, fuse(cylinder(10mm, 0.2mm, datum_z()), cylinder(10mm, 2100mm, datum_z())));
+    let c = provide(sleeve.bore, S { d: 10.8mm }, cylinder(10.8mm, 2mm, datum_z()));
+    rail(g, c, 0mm, 2000mm, AT);
+    glue(provide(base.foot, Cap { d: 10mm }, foot), provide(cap.top, Cap { d: 10mm }, seat));
+    glue(provide(base.side, Cap { d: 4mm }, mark), provide(plate.side, Cap { d: 4mm }, mark));
+    let demo = assembly(base, sleeve, cap, plate);
+    emit demo;
+}
+"#;
+
+// Value: protects=a sample whose boxes are apart bounds the separation by their finite gap, so two apart samples the body travels further between are never certified clear; fails_when=a box-apart sample counts as an infinite separation and the interval certification passes the lug through the plate (the pair "certified clear"); why_new=no test had a crossing between two box-apart samples; seam=none; no_claim=does not pin the subdivision's sample count
+#[test]
+fn two_apart_samples_never_certify_a_crossing_between_them() {
+    let dir = scratch("plate_rail");
+    let at = write(&dir, "at.datum", &PLATE_RAIL.replace("AT", "1503.5mm"));
+    let (code, out) = run(&["assembly", &at]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("FAIL: parts #1 / #3"), "the build pose at 1503.5 mm collides:\n{out}");
+    let f = write(&dir, "plate.datum", &PLATE_RAIL.replace("AT", "25mm"));
+    let (code, out) = run(&["assembly", &f]);
+    assert!(out.contains("collision: 6 pair(s) clear, 0 colliding"), "{out}");
+    assert!(out.contains("FAIL: motion of rail #0 from 0.000mm to 2000.000mm (400 samples"), "{out}");
+    assert!(out.contains("FAIL: `sleeve` / `plate` — `sleeve` and `plate` collide at driver 150"), "{out}");
+    assert_eq!(code, Some(1), "{out}");
 }
