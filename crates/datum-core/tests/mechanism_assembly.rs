@@ -180,6 +180,40 @@ fn a_printed_screw_is_seated_on_its_hole() {
     accepted(&screw_src("6mm, 1mm, 8mm", "6mm, 1mm, 5mm", "thread, hole"));
 }
 
+// Value: protects=a printed screw's three-turn requirement and its engaged length (the
+// mounting instructions' turns, the rigid screw the assembly takes it for) are bounded by
+// the material the hole part has along the thread; fails_when=the engaged length is
+// `min(thread length, cutter depth)` alone, so a 6 mm cutter through a 2 mm plate claims six
+// turns and passes; why_new=every screw test cut its hole into a block deeper than the
+// thread; seam=a hole part the IR bound cannot trace (a sweep, an import) keeps
+// `min(length, depth)`; no_claim=material removed inside the traced extent (a slot cut
+// through the thread) is not seen
+#[test]
+fn a_printed_screw_engages_only_the_material_its_hole_part_has() {
+    let plate = |thick: f64| {
+        screw_src("6mm, 1mm, 6mm", "6mm, 1mm, 6mm", "hole, thread").replace(
+            "box(20mm, 20mm, 12mm)",
+            &format!("move(box(20mm, 20mm, {thick}mm), 0mm, 0mm, {}mm)", 12.0 - thick),
+        )
+    };
+    let r = compile(&plate(2.0));
+    let e: Vec<&datum_core::diag::Diagnostic> =
+        r.diagnostics.iter().filter(|d| d.code.as_deref() == Some("E0772")).collect();
+    assert_eq!(e.len(), 1, "{:?}", r.diagnostics);
+    assert!(
+        e[0].message.contains("only 2mm of thread engage (2 turns of M6 x 1)")
+            && e[0].message.contains("holds at most 2mm of material"),
+        "{}",
+        e[0].message
+    );
+    // A 4 mm plate: four of the six turns engage.
+    let d = accepted(&plate(4.0));
+    assert!((d.screws[0].engaged - 4.0).abs() < 1e-9, "{}", d.screws[0].engaged);
+    // A part deeper than the thread: the thread length.
+    let d = accepted(&screw_src("6mm, 1mm, 8mm", "6mm, 1mm, 5mm", "hole, thread"));
+    assert!((d.screws[0].engaged - 5.0).abs() < 1e-12);
+}
+
 #[test]
 fn screw_errors() {
     assert!(codes(&screw_src("6mm, 1mm, 8mm", "6mm, 1mm, 5mm", "hole, hole")).contains(&"E0770".to_string()));

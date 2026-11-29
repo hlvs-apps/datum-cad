@@ -1135,8 +1135,15 @@ Size or pitch of the two printed threads differ (`M6 x 1` into `M8 x 1.25`). **F
 with the same `d` and pitch.
 
 #### E0772 — too little thread engaged (eval)
-`min(thread length, hole depth) < 3 × pitch`: a printed thread needs three turns to hold.
-**Fix:** a longer screw thread or a deeper hole.
+`min(thread length, hole depth) < 3 × pitch`: a printed thread needs three turns to hold. The
+engaged length is also bounded by the part the hole is cut into: after `main` (and after the
+configured function of `datum configure`), the material that part can hold along the thread axis
+within that length is bounded from its construction (the axial extent of its primitives, kernel-free
+— a 6 mm cutter through a 2 mm plate engages at most 2 mm); the screw's engaged length (and the turns
+of its mounting instructions) is that bound, and below three turns it is `E0772` too, labelling the
+part and the hole. A part whose construction the bound cannot trace (a sweep, a loft, an import, a
+pattern, a mirror) keeps `min(length, depth)`. **Fix:** a longer screw thread or a deeper hole — in a
+part thick enough around it.
 
 #### E0773 — bad mechanism-joint range or pose (eval)
 `pivot` / `slide` / `rail` / `rest` got the wrong arity, a range with `lo ≥ hi`, a pivot range

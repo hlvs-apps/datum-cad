@@ -213,6 +213,9 @@ pub fn evaluate_for_configure(
     if !ev.aborted {
         let roots: Vec<ShapeId> = root.into_iter().collect();
         ev.check_printed_thread_processes(&roots, true);
+        if !ev.aborted {
+            ev.check_screw_engagement();
+        }
     }
     ConfigureEval {
         design: ev.design,
@@ -246,6 +249,153 @@ fn program_assigns_process(program: &Program) -> bool {
         Item::Fn(f) => block(&f.body),
         _ => false,
     })
+}
+
+/// An UPPER bound (mm) on how much of `[0, len]` along the `+Z` axis of `frame` (a transform
+/// in `base`'s coordinates: a printed hole's frame, `z = 0` at its entry, `+Z` into it) the
+/// solid `base` can hold material at: the union of the axial extents of its primitives
+/// (each the extent of its bounding box in the axis frame, grown by a fillet / chamfer), cut
+/// down to `[0, len]`. Traced from the IR like [`crate::mechanism::turn_envelope_bands`]:
+/// a `move` / `rotate` places its input, a `union` / `fuse` holds every operand, a `cut` /
+/// `cut_opt` / `intersect` / `bore_hole` / `shell` at most its first operand (material is
+/// only removed). `None` when the construction holds a shape this cannot bound (a sweep, a
+/// loft, an import, a pattern, a mirror …) or the trace takes more than `budget` steps —
+/// each step is one unit of it, so the caller charges the steps to fuel.
+fn material_along_axis(
+    design: &Design,
+    threads: &BTreeMap<ShapeId, usize>,
+    base: ShapeId,
+    frame: &crate::assembly::Transform,
+    len: f64,
+    budget: &mut u64,
+) -> Option<f64> {
+    use crate::assembly::Transform;
+    use crate::ir::ShapeKind as K;
+    let to_axis = frame.inverse();
+    let mut spans: Vec<(f64, f64)> = Vec::new();
+    let mut stack: Vec<(ShapeId, Transform, f64)> = vec![(base, Transform::IDENTITY, 0.0)];
+    while let Some((id, local, grow)) = stack.pop() {
+        if *budget == 0 {
+            return None;
+        }
+        *budget -= 1;
+        let shape = design.shapes.get(id.0)?;
+        let g = to_axis.compose(&local);
+        // The axial extent of the box `lo..hi` (local coordinates) in the axis frame.
+        let mut boxed = |lo: [f64; 3], hi: [f64; 3]| {
+            let (mut z0, mut z1) = (f64::INFINITY, f64::NEG_INFINITY);
+            for x in [lo[0], hi[0]] {
+                for y in [lo[1], hi[1]] {
+                    for z in [lo[2], hi[2]] {
+                        let w = g.apply([x, y, z]);
+                        z0 = z0.min(w[2]);
+                        z1 = z1.max(w[2]);
+                    }
+                }
+            }
+            spans.push((z0 - grow, z1 + grow));
+        };
+        if let Some(t) = threads.get(&id).and_then(|&i| design.threads.get(i)) {
+            let kind = match t.kind {
+                crate::ir::ThreadKind::Screw => crate::printed_thread::Kind::Screw,
+                crate::ir::ThreadKind::Hole => crate::printed_thread::Kind::Hole,
+            };
+            let r = crate::printed_thread::radii(kind, t.d, t.pitch).major;
+            let z0 = if t.kind == crate::ir::ThreadKind::Hole { -t.pitch } else { 0.0 };
+            boxed([-r, -r, z0], [r, r, t.length]);
+            continue;
+        }
+        let first = shape.inputs.first().copied();
+        match &shape.kind {
+            K::Translate { dx, dy, dz } => {
+                let t = local.compose(&Transform::translation(dx.value, dy.value, dz.value));
+                stack.push((first?, t, grow));
+            }
+            K::Rotate { ax, ay, az, angle } => {
+                let r = Transform::rotation(ax.value, ay.value, az.value, angle.value)?;
+                stack.push((first?, local.compose(&r), grow));
+            }
+            K::Cylinder { diameter, height } => {
+                let r = diameter.value / 2.0;
+                boxed([-r, -r, 0.0], [r, r, height.value]);
+            }
+            K::Cone {
+                base_diameter,
+                top_diameter,
+                height,
+            } => {
+                let r = base_diameter.value.max(top_diameter.value) / 2.0;
+                boxed([-r, -r, 0.0], [r, r, height.value]);
+            }
+            K::Sphere { diameter } => {
+                let c = g.apply([0.0, 0.0, 0.0]);
+                let r = diameter.value / 2.0;
+                spans.push((c[2] - r - grow, c[2] + r + grow));
+            }
+            K::Box { dx, dy, dz } => boxed([0.0, 0.0, 0.0], [dx.value, dy.value, dz.value]),
+            K::Extrude { profile, height } => {
+                let h = height.value;
+                match design.profiles.get(profile.0)? {
+                    crate::ir::Profile::Circle { d } => {
+                        let r = d.value / 2.0;
+                        boxed([-r, -r, 0.0], [r, r, h]);
+                    }
+                    prof @ (crate::ir::Profile::Rect { .. }
+                    | crate::ir::Profile::Regular { .. }
+                    | crate::ir::Profile::Polygon { .. }) => {
+                        let pts = crate::geom::profile_polygon(prof, shape.span).ok()?;
+                        *budget = budget.checked_sub(pts.len() as u64)?;
+                        let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+                        for (x, y) in pts {
+                            lo = [lo[0].min(x), lo[1].min(y)];
+                            hi = [hi[0].max(x), hi[1].max(y)];
+                        }
+                        boxed([lo[0], lo[1], 0.0], [hi[0], hi[1], h]);
+                    }
+                    _ => return None,
+                }
+            }
+            K::Union | K::Fuse => {
+                for &i in &shape.inputs {
+                    stack.push((i, local, grow));
+                }
+            }
+            K::Cut | K::CutOpt | K::Intersect | K::BoreHole { .. } | K::Shell { .. } => {
+                stack.push((first?, local, grow));
+            }
+            K::Fillet { radius } | K::FilletIn { radius } | K::FilletEdges { radius, .. } => {
+                stack.push((first?, local, grow + radius.value.abs()));
+            }
+            K::Chamfer { distance } | K::ChamferIn { distance } | K::ChamferEdges { distance, .. } => {
+                stack.push((first?, local, grow + distance.value.abs()));
+            }
+            _ => return None,
+        }
+    }
+    // The measure of the spans' union within `[0, len]`.
+    let mut clipped: Vec<(f64, f64)> = spans
+        .into_iter()
+        .filter(|(a, b)| a.is_finite() && b.is_finite())
+        .map(|(a, b)| (a.max(0.0), b.min(len)))
+        .filter(|(a, b)| b > a)
+        .collect();
+    clipped.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.total_cmp(&q.1)));
+    let mut total = 0.0;
+    let mut cur: Option<(f64, f64)> = None;
+    for (a, b) in clipped {
+        cur = match cur {
+            Some((c0, c1)) if a <= c1 => Some((c0, c1.max(b))),
+            Some((c0, c1)) => {
+                total += c1 - c0;
+                Some((a, b))
+            }
+            None => Some((a, b)),
+        };
+    }
+    if let Some((c0, c1)) = cur {
+        total += c1 - c0;
+    }
+    Some(total)
 }
 
 // ---------------------------------------------------------------------------
@@ -818,6 +968,10 @@ impl<'a> Evaluator<'a> {
         }
         let roots: Vec<ShapeId> = self.emits.iter().filter_map(|e| e.shape).collect();
         self.check_printed_thread_processes(&roots, false);
+        if self.aborted {
+            return;
+        }
+        self.check_screw_engagement();
         if self.aborted {
             return;
         }
@@ -1641,6 +1795,130 @@ impl<'a> Evaluator<'a> {
         if !out.is_empty() {
             self.diagnostics.extend(out);
             self.aborted = true;
+        }
+    }
+
+    /// The FINISHED material of every printed `screw`'s hole part (after `main`; after the
+    /// configured function for `datum configure`): `screw(hole, thread)` engages `min(thread
+    /// length, cutter depth)` — but a 6 mm cutter through a 2 mm plate leaves at most 2 mm of
+    /// thread. For every `cut` / `cut_opt` whose tool is the placed hole cutter (or a member of
+    /// a `union` / `fuse` of tools), the material its base can hold along the thread axis
+    /// within the engaged length is bounded from the IR ([`material_along_axis`], kernel-free);
+    /// the screw's engaged length becomes the largest bound over those bases (the mounting
+    /// instructions' turns follow it), and one below three turns is `E0772` — the screw would
+    /// otherwise be taken as rigid on threads the part cannot have. A base the bound cannot
+    /// trace (a sweep, an import, a pattern …) leaves the length as it was. Every trace step
+    /// is charged to fuel (a runaway is `E0300`, never a stall); the cuts are found in one pass.
+    fn check_screw_engagement(&mut self) {
+        if self.design.screws.is_empty() {
+            return;
+        }
+        use crate::ir::ShapeKind as K;
+        let wanted: std::collections::BTreeSet<ShapeId> =
+            self.design.screws.iter().map(|s| s.hole_shape).collect();
+        // Placed hole cutter -> the bases it is cut from (each pair paid one unit of fuel).
+        let mut bases_of: BTreeMap<ShapeId, Vec<ShapeId>> = BTreeMap::new();
+        let mut pairs: u64 = 0;
+        let mut tool_members: BTreeMap<ShapeId, Vec<ShapeId>> = BTreeMap::new();
+        for s in &self.design.shapes {
+            if !matches!(s.kind, K::Cut | K::CutOpt) {
+                continue;
+            }
+            let Some((&base, tools)) = s.inputs.split_first() else {
+                continue;
+            };
+            for &tool in tools {
+                if wanted.contains(&tool) {
+                    bases_of.entry(tool).or_default().push(base);
+                    pairs += 1;
+                }
+                let members = tool_members.entry(tool).or_insert_with(|| match self.design.shapes.get(tool.0) {
+                    Some(t) if matches!(t.kind, K::Union | K::Fuse) => {
+                        t.inputs.iter().copied().filter(|i| wanted.contains(i)).collect()
+                    }
+                    _ => Vec::new(),
+                });
+                for &m in members.iter() {
+                    bases_of.entry(m).or_default().push(base);
+                    pairs += 1;
+                }
+            }
+            if pairs > self.fuel {
+                break;
+            }
+        }
+        let first_span = self.design.screws[0].span;
+        if self.spend_n(pairs, first_span).is_err() {
+            return;
+        }
+        let threads: BTreeMap<ShapeId, usize> =
+            self.design.threads.iter().enumerate().map(|(i, t)| (t.shape, i)).collect();
+        for k in 0..self.design.screws.len() {
+            let spec = self.design.screws[k].clone();
+            let (Some(hole), Some(thread)) = (
+                self.design.threads.get(spec.hole).cloned(),
+                self.design.threads.get(spec.thread).cloned(),
+            ) else {
+                continue;
+            };
+            let Some(bases) = bases_of.get(&spec.hole_shape) else {
+                continue;
+            };
+            let Ok(frame) = crate::joint::placed_joint_frame(&self.design, hole.shape, spec.hole_shape) else {
+                continue;
+            };
+            // The largest bound over the bases (the hole part is one of them); none when
+            // one cannot be bounded.
+            let mut bound: Option<f64> = Some(0.0);
+            let mut budget = self.fuel;
+            for &base in bases {
+                match material_along_axis(&self.design, &threads, base, &frame, spec.engaged, &mut budget) {
+                    Some(u) => bound = bound.map(|b| b.max(u)),
+                    None => {
+                        bound = None;
+                        break;
+                    }
+                }
+            }
+            if self.spend_n(self.fuel - budget, spec.span).is_err() {
+                return;
+            }
+            let Some(u) = bound else { continue };
+            if u >= spec.engaged - 1e-9 {
+                continue;
+            }
+            self.design.screws[k].engaged = u;
+            if u < 3.0 * thread.pitch - 1e-9 {
+                let part_span = bases
+                    .first()
+                    .and_then(|b| self.design.shapes.get(b.0))
+                    .map(|s| s.span)
+                    .unwrap_or(hole.span);
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        format!(
+                            "only {}mm of thread engage ({} turns of M{} x {}): the part the hole \
+                             is cut into holds at most {}mm of material along the thread (the \
+                             cutter is {}mm deep, the screw thread {}mm long), and a printed \
+                             thread needs at least 3 turns ({}mm) to hold. Make the part thicker \
+                             around the hole, or put the hole where the part has the material",
+                            fmt_mm(u),
+                            fmt_mm(u / thread.pitch),
+                            fmt_mm(thread.d),
+                            fmt_mm(thread.pitch),
+                            fmt_mm(u),
+                            fmt_mm(hole.length),
+                            fmt_mm(thread.length),
+                            fmt_mm(3.0 * thread.pitch)
+                        ),
+                        spec.span,
+                    )
+                    .with_code("E0772")
+                    .with_label(crate::diag::Label::new(part_span, "the part the hole is cut into"))
+                    .with_label(crate::diag::Label::new(hole.span, "the printed hole")),
+                );
+                self.aborted = true;
+            }
         }
     }
 

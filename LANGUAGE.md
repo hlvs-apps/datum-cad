@@ -2321,7 +2321,9 @@ Their builder frames coincide (the thread's `z = 0` on the hole's entry, the sam
 the seated pose. Tightened, the thread holds all six DOF. Kernel-free proofs: one hole and one
 screw thread (`E0770`), the same size and pitch (`E0771`), the printed screw's crest at least
 0.1 mm past the hole's minor bore (`E0499`, naming both), at least three turns engaged,
-`min(length, depth) ≥ 3 × pitch` (`E0772`). The collision check lets the two parts overlap ONLY
+`min(length, depth) ≥ 3 × pitch` — the engaged length also bounded by the material the part the
+hole is cut into holds along the thread (its primitives' axial extent; a 6 mm cutter through a
+2 mm plate engages 2 mm) (`E0772`). The collision check lets the two parts overlap ONLY
 inside the thread zone (the screw's major diameter, one pitch outside the entry to the depth): a
 shoulder too long for its cheek, a head sunk into the part or a thread running past a blind hole
 is a collision. A screwed part's final angle is not controlled: every check of it against OTHER
