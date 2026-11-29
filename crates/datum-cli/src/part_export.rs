@@ -255,8 +255,6 @@ fn assembly_targets(design: &Design, emits: &[EmittedDeliverable]) -> Vec<(Strin
         .collect()
 }
 
-/// A member's display name without its copy number and group path: `hebel/hebel 12` →
-/// `hebel` (the name of the one file all copies share).
 /// A custom nut SOLID of a `panel_mount(hole, part, nut)` is fabricated too (the assembled
 /// STEP's `<part> nut`); a norm nut is purchased. Every deliverable kind but a mechanism
 /// assembly (which groups its nuts with its parts by content digest) plans its nuts here.
@@ -279,6 +277,8 @@ fn push_panel_nuts(
     }
 }
 
+/// A member's display name without its copy number and group path: `hebel/hebel 12` →
+/// `hebel` (the name of the one file all copies share).
 fn base_name(name: &str) -> String {
     let leaf = name.rsplit('/').next().unwrap_or(name);
     let trimmed = match leaf.rsplit_once(' ') {
