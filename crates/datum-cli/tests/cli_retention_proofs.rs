@@ -146,3 +146,117 @@ fn a_rest_on_an_untraced_screw_is_not_shown_to_touch() {
     let (_, out) = run(&["assembly", &plain]);
     assert!(!out.contains("[W0786]") && !out.contains("[E0786]") && !out.contains("[W0771]"), "{out}");
 }
+
+/// A carriage on two `ROD` long rods of the base (from the plate's top at 10 mm), joined to
+/// each by `KIND` (`slide` / `rail`) with a `GUIDE` long guide locator; a roof of the base
+/// 14 mm above the carriage.
+const CARRIAGE_UNDER_A_ROOF: &str = r#"
+struct S { d: Length }
+fn main() {
+    process fdm;
+    let rod = move(cylinder(10mm, ROD, datum_z()), 20mm, 20mm, 10mm);
+    let rod2 = move(cylinder(10mm, ROD, datum_z()), 40mm, 20mm, 10mm);
+    let roof = move(box(60mm, 40mm, 4mm), 0mm, 0mm, 30mm);
+    let post = move(box(6mm, 40mm, 20mm), 54mm, 0mm, 10mm);
+    let base = fuse(box(60mm, 40mm, 10mm), rod, rod2, post, roof);
+    let guide = move(cylinder(10mm, GUIDE, datum_z()), 20mm, 20mm, 10mm);
+    let guide2 = move(cylinder(10mm, GUIDE, datum_z()), 40mm, 20mm, 10mm);
+    let bore = cylinder(10.8mm, 6mm, datum_z());
+    let bore2 = move(cylinder(10.8mm, 6mm, datum_z()), 20mm, 0mm, 0mm);
+    let carriage = cut(cut(move(box(36mm, 16mm, 6mm), -8mm, -8mm, 0mm), bore), bore2);
+    KIND(provide(base.guide, S { d: 10mm }, guide), provide(carriage.bore, S { d: 10.8mm }, bore), 0mm, 4mm);
+    KIND(provide(base.guide2, S { d: 10mm }, guide2), provide(carriage.bore2, S { d: 10.8mm }, bore2), 0mm, 4mm);
+    let demo = assembly(base, carriage);
+    emit demo;
+}
+"#;
+
+// Value: protects=a slide's / rail's slide-off limit is bounded by its FINISHED guide and bore,
+// not by the locators: a roof the carriage only meets after it is off its 4 mm rods (it escapes
+// sideways first) does not retain it, while a roof met on 18 mm rods does; fails_when=the limit
+// is the locators' (20 mm guide locators on the 4 mm rods let the roof 14 mm up count:
+// "RETAINED … stopped by part #0" four times, no E0366); why_new=only a pivot's limit was
+// bounded by its finished pin; seam=none; no_claim=a guide the rays cannot see (the groove
+// test)
+#[test]
+fn a_carriage_off_its_guide_before_the_roof_is_not_retained_by_it() {
+    let dir = scratch("carriage");
+    let stopped = "RETAINED: part #1 on its pin / guide slide-off — stopped by part #0";
+    for kind in ["slide", "rail"] {
+        for guide in ["20mm", "4mm"] {
+            let src = CARRIAGE_UNDER_A_ROOF.replace("KIND", kind).replace("ROD", "4mm").replace("GUIDE", guide);
+            let f = write(&dir, "short_rods.datum", &src);
+            let (_, out) = run(&["assembly", &f]);
+            assert_eq!(
+                out.matches(
+                    "NOT RETAINED: part #1 on its pin / guide slide-off — nothing stops it from sliding off \
+                     its pin / guide this way"
+                )
+                .count(),
+                2,
+                "{kind}, guide locators {guide}: the carriage leaves the 4 mm rods before the roof:\n{out}"
+            );
+            assert!(out.contains("[E0366]") && out.contains("LOOSE: part #1"), "{kind} {guide}:\n{out}");
+            assert_eq!(out.matches(stopped).count(), 2, "{kind} {guide}: only the plate stops it:\n{out}");
+        }
+        for guide in ["20mm", "18mm"] {
+            let src = CARRIAGE_UNDER_A_ROOF.replace("KIND", kind).replace("ROD", "18mm").replace("GUIDE", guide);
+            let f = write(&dir, "long_rods.datum", &src);
+            let (_, out) = run(&["assembly", &f]);
+            assert_eq!(
+                out.matches(stopped).count(),
+                4,
+                "{kind}, guide locators {guide}: the plate and the roof hold the carriage on its 18 mm rods:\n{out}"
+            );
+            assert!(!out.contains("NOT RETAINED") && out.contains("no loose parts"), "{kind} {guide}:\n{out}");
+        }
+    }
+}
+
+/// A tenon keyed (`rail`) in a slot of the base, open at x = 0 and closed at x = 50; the rail's
+/// frame on the slot's axis, its guide locator spanning the slot.
+const TENON_IN_A_SLOT: &str = r#"
+struct S { d: Length }
+fn main() {
+    process fdm;
+    let slot = move(box(51mm, 6mm, 6mm), -1mm, 7mm, 5mm);
+    let base = cut(box(60mm, 20mm, 10mm), slot);
+    let tenon = move(box(10mm, 5.6mm, 4.5mm), 20mm, 7.2mm, 5.5mm);
+    let along = move(rotate(fuse(cylinder(1mm, 0.2mm, datum_z()), move(cylinder(1mm, 50mm, datum_z()), 0mm, 0mm, -20mm)), 0, 1, 0, 90deg), 20mm, 10mm, 7.5mm);
+    let key = move(rotate(cylinder(1mm, 10mm, datum_z()), 0, 1, 0, 90deg), 20mm, 10mm, 7.5mm);
+    rail(provide(base.slot, S { d: 1mm }, along), provide(tenon.key, S { d: 1mm }, key), 0mm, 5mm);
+    let demo = assembly(base, tenon);
+    emit demo;
+}
+"#;
+
+// Value: protects=a rail whose guide the rays cannot measure (a groove around the carriage: no
+// guide material on the axis) proves no stop — the slot's closed end, met within the declared
+// engaged length, is INDETERMINATE and says why — while the open end, where nothing is in the
+// way, is still NOT RETAINED (E0366); fails_when=the locators' length alone passes the closed
+// end ("RETAINED … stopped by part #0"), or an unmeasured guide also hides the open end
+// (INDETERMINATE, no E0366); why_new=no rail test had a groove; seam=none; no_claim=how long
+// the real groove is
+#[test]
+fn a_stop_in_a_groove_the_rays_cannot_measure_is_not_proven() {
+    let dir = scratch("tenon");
+    let f = write(&dir, "tenon.datum", TENON_IN_A_SLOT);
+    let (code, out) = run(&["assembly", &f]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        out.contains(
+            "INDETERMINATE: part #1 on its pin / guide slide-off — it runs into part #0 within the engaged \
+             length its locators declare, but the finished geometry does not show its `rail`'s guide inside \
+             its bore"
+        ),
+        "the closed end is no proven stop:\n{out}"
+    );
+    assert!(
+        out.contains(
+            "NOT RETAINED: part #1 on its pin / guide slide-off — nothing stops it from sliding off its pin \
+             / guide this way"
+        ) && out.contains("[E0366]"),
+        "the open end lets it slide off:\n{out}"
+    );
+    assert!(!out.contains("RETAINED: part #1 on its pin / guide slide-off — stopped by"), "{out}");
+}

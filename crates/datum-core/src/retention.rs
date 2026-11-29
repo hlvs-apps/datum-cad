@@ -265,7 +265,8 @@ pub fn prove_retention(
                         .filter(|&m| cluster[m] == cluster[claim.partner] && cluster[m] != cluster[lp.member])
                         .collect();
                     // Only a stop BEFORE the hub / carriage leaves its pin / guide holds it.
-                    let limit = axial_limit(design, graph, _solved, backend, &handles, &bboxes, lp.member, claim);
+                    let limit =
+                        axial_limit(design, graph, _solved, backend, &mut shared, &handles, &bboxes, lp.member, claim);
                     probe_axial(
                         backend,
                         &mut shared,
@@ -742,29 +743,57 @@ pub fn rigid_clusters(design: &Design, graph: &AssemblyGraph) -> Vec<usize> {
     (0..n).map(|m| find(&mut parent, m)).collect()
 }
 
+/// How far an axial claimant may slide before it leaves its pin / guide ([`axial_limit`]).
+#[derive(Clone, Debug, PartialEq)]
+enum AxialLimit {
+    /// Proven by the finished geometry (mm): a stop within it holds the part, nothing within
+    /// it lets the part slide off.
+    Proven(f64),
+    /// Only DECLARED by the locators (mm): the finished guide cannot be measured (`why`), so a
+    /// stop within it proves nothing, while nothing within it still lets the part slide off.
+    Declared { travel: f64, why: String },
+    /// Unknown: nothing is proven either way.
+    Unknown,
+}
+
 /// How far (mm) the axial claimant `member` may slide along the claim axis before it leaves
-/// its pin / guide (`crate::mechanism::disengage_travel` at the solved coordinate); `None` =
-/// unknown. `disengage_travel` measures the hub / carriage (the connector's second operand)
-/// moving: a claimant on the PIN side moving along the axis is the hub moving against it.
-/// A PIVOT's limit is also bounded by its finished pin and bore ([`pivot_engagement`]): the
-/// locators only say where the joint is, not how long the real pin is — a 20 mm locator on a
-/// 4 mm pin would let a stop the hub never reaches (it is off the pin before) count; a pivot
-/// whose engagement cannot be measured has no limit (its claims stay unproven).
+/// its pin / guide. The DECLARED length is `crate::mechanism::disengage_travel` at the solved
+/// coordinate (the locators' engaged spans); `disengage_travel` measures the hub / carriage
+/// (the connector's second operand) moving: a claimant on the PIN / GUIDE side moving along
+/// the axis is the hub / carriage moving against it.
+///
+/// The locators only say where the joint is, not how long the real pin or guide is — a 20 mm
+/// locator on a guide a later cut shortened to 5 mm would let a stop the carriage never
+/// reaches on it (it is off the guide before) count. So the limit is bounded by the FINISHED
+/// pin / guide and bore ([`rod_engagement`]: a pivot's pin in its hub, a slide's or a rail's
+/// guide inside the carriage's bore). A pivot whose engagement cannot be measured has no
+/// limit (its claims stay unproven); a slide or rail whose guide cannot be measured keeps its
+/// declared length only to show that nothing is in the way ([`AxialLimit::Declared`]) — a
+/// rail's guide may be a groove around the carriage, which no ray along the axis bounds.
 #[allow(clippy::too_many_arguments)]
 fn axial_limit(
     design: &Design,
     graph: &AssemblyGraph,
     solved: &SolveResult,
     backend: &mut impl GeometryBackend,
+    shared: &mut AxialShared,
     handles: &[Option<Handle>],
     bboxes: &[Option<BBox>],
     member: usize,
     claim: &RetentionClaim,
-) -> Option<f64> {
-    let conn = design.connectors.get(claim.connector)?;
-    let j = conn.kind.mech_joint()?;
-    let e = graph.edges.iter().find(|e| e.connector == claim.connector)?;
-    let wa = crate::assembly::world_interface_frame(design, graph, solved, conn.a, e.a)?;
+) -> AxialLimit {
+    let Some(conn) = design.connectors.get(claim.connector) else {
+        return AxialLimit::Unknown;
+    };
+    let (Some(j), Some(e)) = (
+        conn.kind.mech_joint(),
+        graph.edges.iter().find(|e| e.connector == claim.connector),
+    ) else {
+        return AxialLimit::Unknown;
+    };
+    let Some(wa) = crate::assembly::world_interface_frame(design, graph, solved, conn.a, e.a) else {
+        return AxialLimit::Unknown;
+    };
     let z = wa.z_axis();
     let along = z[0] * claim.axis[0] + z[1] * claim.axis[1] + z[2] * claim.axis[2];
     let dir = if member == e.a && member != e.b { -along } else { along };
@@ -775,23 +804,40 @@ fn axial_limit(
         .and_then(|v| v.first().copied())
         .unwrap_or(0.0);
     let declared = crate::mechanism::disengage_travel(design, claim.connector, q, dir);
-    if !matches!(conn.kind, crate::ir::ConnectorKind::Pivot { .. }) {
-        return declared;
+    let measured = *shared
+        .engagement
+        .entry(claim.connector)
+        .or_insert_with(|| rod_engagement(design, graph, solved, backend, handles, bboxes, claim.connector));
+    match (measured, declared) {
+        (Some((against, along_pin)), _) => {
+            let real = if dir > 0.0 { along_pin } else { against };
+            AxialLimit::Proven(declared.map_or(real, |d| d.min(real)))
+        }
+        (None, _) if matches!(conn.kind, crate::ir::ConnectorKind::Pivot { .. }) => AxialLimit::Unknown,
+        (None, Some(travel)) => AxialLimit::Declared {
+            travel,
+            why: format!(
+                "the finished geometry does not show its `{}`'s guide inside its bore (rays along \
+                 the axis find no guide material within the guide's diameter, or no carriage \
+                 material all around just outside its own)",
+                conn.kind.name()
+            ),
+        },
+        (None, None) => AxialLimit::Unknown,
     }
-    let (against, along_pin) = pivot_engagement(design, graph, solved, backend, handles, bboxes, claim.connector)?;
-    let real = if dir > 0.0 { along_pin } else { against };
-    Some(declared.map_or(real, |d| d.min(real)))
 }
 
-/// How far outside a pivot bore's radius (mm) [`pivot_engagement`] samples the hub's
+/// How far outside a hub's / carriage's bore radius (mm) [`rod_engagement`] samples its
 /// material.
 const BORE_RING_MM: f64 = 0.3;
-/// Rays per ring of [`pivot_engagement`].
+/// Rays per ring of [`rod_engagement`].
 const RING_RAYS: usize = 8;
 
-/// The ENGAGEMENT of pivot connector `ci`'s hub on its pin in the FINISHED (solved) geometry:
-/// how far (mm) the hub may move `(against, along)` the pin frame's `+Z`, relative to the
-/// pin, before it is off the pin. Read with exact rays parallel to the axis over the whole
+/// The ENGAGEMENT of mechanism connector `ci`'s hub / carriage (its second operand) on its
+/// pin / guide (its first) in the FINISHED (solved) geometry — a pivot's pin in its hub, a
+/// slide's round guide in its carriage's bore, a rail's guide inside its carriage's keyed
+/// bore: how far (mm) the hub may move `(against, along)` the pin frame's `+Z`, relative to
+/// the pin, before it is off the pin. Read with exact rays parallel to the axis over the whole
 /// assembly:
 ///
 /// - the PIN: every stretch of the pin member's material within the pin's radius of the axis
@@ -801,13 +847,16 @@ const RING_RAYS: usize = 8;
 ///   outside its bore (a ring of rays at the bore radius + [`BORE_RING_MM`], intersected);
 /// - the hub is engaged while some stretch of its bore overlaps some stretch of the pin;
 ///   the engagement is the one connected range of relative positions around the solved pose
-///   (a gap in the pin — a pin that ends below a roof — is where the hub escapes).
+///   (a gap in the pin — a pin that ends below a roof, a guide a later cut shortened — is
+///   where the hub escapes).
 ///
-/// `None` when it cannot be measured (no kernel rays, a diameter or a box unknown, no pin
-/// or bore found on the axis, or the hub not on the pin at the solved pose). Every ray
-/// misses material between the samples, so the engagement can only be under-read — a stop
-/// beyond it is not counted (the safe direction).
-fn pivot_engagement(
+/// The radii are the interfaces' diameters (their signatures' `d`, else their locator
+/// cylinders). `None` when it cannot be measured (no kernel rays, a diameter or a box
+/// unknown, no pin or bore found on the axis — a groove around a rail's carriage has no
+/// material on the axis —, or the hub not on the pin at the solved pose). Every ray misses
+/// material between the samples, so the engagement can only be under-read — a stop beyond it
+/// is not counted (the safe direction).
+fn rod_engagement(
     design: &Design,
     graph: &AssemblyGraph,
     solved: &SolveResult,
@@ -931,12 +980,18 @@ struct AxialShared {
     compounds: std::collections::BTreeMap<Vec<Handle>, Result<Handle, ()>>,
     /// (moving body, candidate) → their common volume at rest (`Err`: not measured).
     rest: std::collections::BTreeMap<(Handle, Handle), Result<f64, ()>>,
+    /// Mechanism connector → its finished engagement ([`rod_engagement`]), measured once for
+    /// both of its claims.
+    engagement: std::collections::BTreeMap<usize, Option<(f64, f64)>>,
 }
 
 /// An AXIAL claim: the claimant's whole rigid cluster (`own`) slides along the claim axis
-/// and the first member of the partner's cluster (`theirs`) it runs into WITHIN `limit` mm
-/// (before it leaves its pin / guide) stops it. An unknown limit sweeps nothing: the claim
-/// is then not proven (tainted), never passed.
+/// and the first member of the partner's cluster (`theirs`) it runs into WITHIN the proven
+/// engagement ([`AxialLimit::Proven`]: before it leaves its pin / guide) stops it; nothing
+/// within it is a FAIL. Within an engagement only DECLARED by the locators
+/// ([`AxialLimit::Declared`]: the finished guide cannot be measured) a stop proves nothing
+/// (INDETERMINATE, with the reason) and nothing in the way is a FAIL as before. An unknown
+/// limit sweeps nothing: the claim is then not proven (tainted), never passed.
 ///
 /// The moving body leaves out every OTHER screwed part of the cluster the view could not turn
 /// (`W0771`, `untraced`): it stands at its modeled angle, so its material proves no stop at
@@ -952,7 +1007,7 @@ fn probe_axial(
     bboxes: &[Option<BBox>],
     (member, claim): (usize, &RetentionClaim),
     (own, theirs): (&[usize], &[usize]),
-    limit: Option<f64>,
+    limit: AxialLimit,
     untraced: &[crate::mechanism::UntracedTurn],
 ) -> Probe {
     let mut probe = Probe {
@@ -963,11 +1018,25 @@ fn probe_axial(
         tainted: false,
         unproven: None,
     };
+    let (limit, declared_only) = match &limit {
+        AxialLimit::Proven(l) => (Some(*l), None),
+        AxialLimit::Declared { travel, why } => (Some(*travel), Some(why.as_str())),
+        AxialLimit::Unknown => (None, None),
+    };
     let untraced_rider = |m: usize| m != member && untraced.iter().any(|u| u.member == m);
     let traced: Vec<usize> = own.iter().copied().filter(|&m| !untraced_rider(m)).collect();
     let (hits, tainted) = axial_sweep(backend, shared, handles, bboxes, &traced, theirs, claim.axis, limit);
     probe.hits = hits;
     probe.tainted = tainted;
+    if let (Some(&b), Some(why)) = (probe.hits.first(), declared_only) {
+        probe.hits.clear();
+        probe.tainted = true;
+        probe.unproven = Some(format!(
+            "it runs into part #{b} within the engaged length its locators declare, but {why}, so \
+             that stop is not proven to be met before it leaves its guide; not reported retained"
+        ));
+        return probe;
+    }
     if probe.hits.is_empty() && traced.len() < own.len() && limit.is_some() {
         let riders: Vec<usize> = own.iter().copied().filter(|&m| untraced_rider(m)).collect();
         let (with_riders, tainted) = axial_sweep(backend, shared, handles, bboxes, own, theirs, claim.axis, limit);
