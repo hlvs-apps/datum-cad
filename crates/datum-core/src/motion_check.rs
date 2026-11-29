@@ -37,7 +37,9 @@
 //! - **PASS (sampled):** the parts touch or come closer than the step, but no sample
 //!   overlaps beyond the press-fit allowance (sliding contact, a carriage on its stop).
 //! - **FAIL:** a sample overlaps (`E0779`, naming both parts and the driver value).
-//! - **INDETERMINATE:** a sample could not be measured.
+//! - **INDETERMINATE:** a sample could not be measured — or a member of a moving pair could
+//!   not be built, boxed or placed at its build pose (the stub backend boxes nothing): its
+//!   pairs are never dropped, each moving one reads INDETERMINATE, naming the member.
 //!
 //! Generic over [`GeometryBackend`]; deterministic (`Vec`s, fixed orders).
 
@@ -285,6 +287,9 @@ pub fn check_motion(
         let travel = |a: &Option<Vec<Option<Transform>>>, b: &Option<Vec<Option<Transform>>>| -> f64 {
             let (Some(a), Some(b)) = (a, b) else { return 0.0 };
             let mut d: f64 = 0.0;
+            // A member without a box does not refine the samples: none of its moving pairs
+            // is measured (each reads INDETERMINATE in `check_pairs`), so no verdict rests
+            // on its sampling.
             for m in 0..n {
                 if let (Some(lb), Some(ta), Some(tb)) = (local_boxes[m], a[m], b[m]) {
                     d = d.max(corner_travel(&lb, &ta, &tb));
@@ -386,21 +391,70 @@ fn check_pairs(
     let n = handles.len();
     let mut out = Vec::new();
     let mut tasks: Vec<PairTask> = Vec::new();
+    // Each pair's slot in `out`: a task (resolved below, in pair order) or a verdict fixed
+    // here (a member that could not be measured).
+    let mut slots: Vec<Result<usize, PairMotion>> = Vec::new();
     let names = crate::assembly::member_display_names(design, graph);
+    let name = |m: usize| names.get(m).cloned().unwrap_or_else(|| format!("part #{m}"));
+    // Why a member cannot be measured (no built geometry, no trusted box, no build pose),
+    // or `None`. Its pairs are never dropped: a moving one is INDETERMINATE, never a pass.
+    let unmeasured = |m: usize| -> Option<&'static str> {
+        if handles[m].is_none() {
+            Some("could not be resolved to built geometry")
+        } else if world_boxes[m].is_none() {
+            Some("could not be measured (no bounding box)")
+        } else if base[m].is_none() {
+            Some("has no build pose")
+        } else {
+            None
+        }
+    };
+    let indeterminate = |i: usize, j: usize, detail: String| PairMotion {
+        a: i,
+        b: j,
+        status: Status::Indeterminate,
+        certified: false,
+        min_separation: None,
+        at: None,
+        detail,
+    };
     for i in 0..n {
         for j in (i + 1)..n {
-            let (Some(hi), Some(hj), Some(bi), Some(bj)) = (handles[i], handles[j], world_boxes[i], world_boxes[j]) else {
-                continue;
-            };
-            // The relative motion over the samples; skip a pair that never moves.
+            // The relative motion over the samples; skip a pair that never moves. Without
+            // the moving member's box its corners are a unit box's (any rigid motion other
+            // than the identity moves some corner of it).
             let rel: Vec<Option<Transform>> = poses.iter().map(|p| relative(base, p, i, j)).collect();
+            let probe = world_boxes[j].unwrap_or(BBox {
+                min: [-1.0; 3],
+                max: [1.0; 3],
+            });
             let moves = rel.windows(2).any(|w| match (w[0], w[1]) {
-                (Some(a), Some(b)) => corner_travel(&bj, &a, &b) > 1e-6,
+                (Some(a), Some(b)) => corner_travel(&probe, &a, &b) > 1e-6,
                 _ => true,
-            }) || rel.first().copied().flatten().is_some_and(|r| corner_travel(&bj, &r, &Transform::IDENTITY) > 1e-6);
+            }) || rel.first().copied().flatten().is_some_and(|r| corner_travel(&probe, &r, &Transform::IDENTITY) > 1e-6);
             if !moves {
                 continue;
             }
+            if let Some(why) = unmeasured(i).map(|w| (i, w)).or_else(|| unmeasured(j).map(|w| (j, w))) {
+                slots.push(Err(indeterminate(
+                    i,
+                    j,
+                    format!(
+                        "`{}` {}: this moving pair is not measured; left indeterminate, not reported clear",
+                        name(why.0),
+                        why.1
+                    ),
+                )));
+                continue;
+            }
+            let (Some(hi), Some(hj), Some(bi), Some(bj)) = (handles[i], handles[j], world_boxes[i], world_boxes[j]) else {
+                slots.push(Err(indeterminate(
+                    i,
+                    j,
+                    "a member could not be measured: this moving pair is not measured; left indeterminate, not reported clear".into(),
+                )));
+                continue;
+            };
             // Hold the larger one still (clipped), move the smaller one.
             let vol = |b: &BBox| (0..3).map(|k| (b.max[k] - b.min[k]).max(0.0)).product::<f64>();
             let (s, m, sbox, mbox, inv) = if vol(&bi) >= vol(&bj) {
@@ -421,10 +475,18 @@ fn check_pairs(
                     None => b,
                 });
             }
-            let Some(swept) = swept else { continue };
+            let Some(swept) = swept else {
+                slots.push(Err(indeterminate(
+                    i,
+                    j,
+                    "no relative pose at any sample: this moving pair is not measured; left indeterminate, not reported clear".into(),
+                )));
+                continue;
+            };
             if boxes_apart(&swept, &sbox, 0.1) {
                 continue; // provably apart over the whole sweep
             }
+            slots.push(Ok(tasks.len()));
             tasks.push(PairTask {
                 i,
                 j,
@@ -460,11 +522,19 @@ fn check_pairs(
             .map(|(t, m)| m.as_ref().map(|(mi, si)| mesh_samples(t, mi, si)))
             .collect()
     };
+    let mut resolved: Vec<Option<PairMotion>> = Vec::with_capacity(tasks.len());
     for (t, j) in tasks.iter().zip(judged) {
-        out.push(match j {
+        resolved.push(Some(match j {
             Some(samples) => resolve_mesh_samples(backend, t, &samples, qs, &names),
             None => sweep_one(backend, t.s, t.m, &t.sbox, &t.mbox, &t.swept, &t.rel, qs, t.i, t.j, &names),
-        });
+        }));
+    }
+    // In pair order.
+    for slot in slots {
+        match slot {
+            Ok(k) => out.extend(resolved.get_mut(k).and_then(Option::take)),
+            Err(p) => out.push(p),
+        }
     }
     out
 }
@@ -755,3 +825,72 @@ fn resolve_mesh_samples(
 /// sampling step ([`MOTION_STEP_MM`]), so it still certifies every interval between two
 /// samples; a farther pair is reported as "beyond" it.
 pub const MOTION_DISTANCE_CAP_MM: f64 = 2.0;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::assembly::build_graph;
+    use crate::geom::StubBackend;
+
+    /// A parallelogram four-bar on a base, its first crank ranged −30°..60°.
+    const FOURBAR: &str = r#"
+struct Pin { d: Length }
+fn crank() -> (Solid, Solid, Solid) {
+    let bore = move(cylinder(6.4mm, 5mm, datum_z()), 0mm, 0mm, -0.5mm);
+    let pin = move(rotate(cylinder(6mm, 4mm, datum_z()), 0, 0, 1, -90deg), 30mm, 0mm, 4mm);
+    let bar = cut(move(box(40mm, 10mm, 4mm), -5mm, -5mm, 0mm), bore);
+    return (fuse(bar, pin), bore, pin);
+}
+fn main() {
+    process fdm;
+    let pin1 = rotate(cylinder(6mm, 9mm, datum_z()), 0, 0, 1, 90deg);
+    let pin2 = move(rotate(cylinder(6mm, 9mm, datum_z()), 0, 0, 1, 90deg), 40mm, 0mm, 0mm);
+    let base = fuse(move(box(60mm, 20mm, 3mm), -10mm, -10mm, -3mm), pin1, pin2);
+    let (k1, b1, p1) = crank();
+    let (k2, b2, p2) = crank();
+    let c1 = move(cylinder(6.4mm, 5mm, datum_z()), 0mm, 0mm, -0.5mm);
+    let c2 = move(cylinder(6.4mm, 5mm, datum_z()), 40mm, 0mm, -0.5mm);
+    let koppel = cut(cut(move(box(50mm, 10mm, 4mm), -5mm, -5mm, 0mm), c1), c2);
+    pivot(provide(base.pin1, Pin { d: 6mm }, pin1), provide(k1.bore, Pin { d: 6.4mm }, b1), -30deg, 60deg);
+    pivot(provide(base.pin2, Pin { d: 6mm }, pin2), provide(k2.bore, Pin { d: 6.4mm }, b2));
+    pivot(provide(k1.pin, Pin { d: 6mm }, p1), provide(koppel.b1, Pin { d: 6.4mm }, c1));
+    pivot(provide(k2.pin, Pin { d: 6mm }, p2), provide(koppel.b2, Pin { d: 6.4mm }, c2));
+    let linkage = assembly(base, k1, k2, koppel);
+    emit linkage;
+}
+"#;
+
+    fn design_of(src: &str) -> Design {
+        let r = crate::pipeline::compile(src);
+        let errors: Vec<String> = r
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == crate::diag::Severity::Error)
+            .map(|d| format!("{:?} {}", d.code, d.message))
+            .collect();
+        assert!(errors.is_empty(), "the design must compile: {errors:?}");
+        r.design.expect("a design")
+    }
+
+    // Value: protects=a moving pair whose member cannot be boxed is never dropped from the sweep; fails_when=check_pairs skips members without a handle or a box, so the sweep reads PASS with no pair measured; why_new=no test ran the motion check without a kernel; seam=none; no_claim=does not check the OCCT verdicts
+    #[test]
+    fn unmeasured_members_make_the_sweep_indeterminate_not_a_pass() {
+        let design = crate::mechanism::check_view(&design_of(FOURBAR));
+        let graph = build_graph(&design);
+        // The stub builds handles but boxes nothing: no member can be measured.
+        let report = check_motion(&design, &graph, &mut StubBackend::new());
+        assert!(report.error.is_none(), "{:?}", report.error);
+        assert_eq!(report.sweeps.len(), 1);
+        let sweep = &report.sweeps[0];
+        // Every pair whose relative pose changes: base/k1, base/k2, base/koppel,
+        // k1/k2, k1/koppel, k2/koppel (the coupler translates, the cranks turn).
+        assert_eq!(sweep.pairs.len(), 6, "{:#?}", sweep.pairs);
+        for p in &sweep.pairs {
+            assert_eq!(p.status, Status::Indeterminate, "{p:?}");
+            assert!(p.detail.contains("could not be measured"), "{p:?}");
+            assert!(p.a < p.b);
+        }
+        assert_eq!(sweep.status(), Status::Indeterminate);
+        assert_eq!(report.status(), Status::Indeterminate);
+    }
+}
