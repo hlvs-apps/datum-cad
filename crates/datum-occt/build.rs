@@ -177,54 +177,29 @@ fn fem_source_hash(manifest: &str) -> String {
         .collect()
 }
 
-fn collect_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
-    let entries = std::fs::read_dir(dir)
-        .unwrap_or_else(|e| panic!("datum-occt build: read {}: {e}", dir.display()));
-    for entry in entries {
-        let path = entry
-            .unwrap_or_else(|e| panic!("datum-occt build: list {}: {e}", dir.display()))
-            .path();
-        if path.is_dir() {
-            collect_files(&path, out);
-        } else {
-            out.push(path);
-        }
-    }
-}
+/// The files of this crate whose change reruns this build script anyway (it compiles
+/// `src/shim.cpp` with the `src/lib.rs` bridge and hashes `src/fem.rs` for the FEM cache):
+/// the part of the geometry cache's source hash computed HERE
+/// (`DATUM_OCCT_SHIM_SOURCE_HASH`). A rerun of this script recompiles the whole C++ shim,
+/// so it must not rerun for the other sources that hash covers: `datum-core/src` is hashed
+/// by datum-core's own build script (`datum_core::SOURCE_HASH`) and the rest of `src/` is
+/// embedded by `src/geom_cache.rs` (whose test checks every `src/` file is covered).
+const SHIM_SOURCES: &[&str] = &[
+    "build.rs",
+    "src/fem.rs",
+    "src/lib.rs",
+    "src/shim.cpp",
+    "src/shim.h",
+];
 
-/// SHA-256 (hex) over the sources that decide what a construction BUILDS — every file of
-/// `datum-core/src` (the IR, the lowering, the content digest) and of this crate's `src`
-/// (the shim) — in sorted relative-path order, each as (path length, path, content
-/// length, content). Part of every geometry-cache entry's name (`src/geom_cache.rs`), so a
-/// change to the code that built a shape never reads it back.
-fn geom_source_hash(manifest: &str) -> String {
+/// SHA-256 (hex) over [`SHIM_SOURCES`], in that order, each as (name length, name, content
+/// length, content).
+fn shim_source_hash(manifest: &str) -> String {
     use sha2::{Digest, Sha256};
-    let crates = Path::new(manifest)
-        .parent()
-        .expect("datum-occt lives in crates/")
-        .to_path_buf();
-    let mut files = Vec::new();
-    for dir in ["datum-core/src", "datum-occt/src"] {
-        collect_files(&crates.join(dir), &mut files);
-        println!("cargo:rerun-if-changed={}", crates.join(dir).display());
-    }
-    let mut rel: Vec<(String, std::path::PathBuf)> = files
-        .into_iter()
-        .map(|p| {
-            let r = p
-                .strip_prefix(&crates)
-                .unwrap_or(&p)
-                .components()
-                .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                .collect::<Vec<_>>()
-                .join("/");
-            (r, p)
-        })
-        .collect();
-    rel.sort();
     let mut hasher = Sha256::new();
-    for (name, path) in &rel {
-        let bytes = std::fs::read(path)
+    for name in SHIM_SOURCES {
+        let path = Path::new(manifest).join(name);
+        let bytes = std::fs::read(&path)
             .unwrap_or_else(|e| panic!("datum-occt build: read {}: {e}", path.display()));
         hasher.update((name.len() as u64).to_le_bytes());
         hasher.update(name.as_bytes());
@@ -287,8 +262,12 @@ fn main() {
     );
     println!("cargo:rerun-if-changed=src/fem.rs");
     println!(
-        "cargo:rustc-env=DATUM_OCCT_GEOM_SOURCE_HASH={}",
-        geom_source_hash(&manifest)
+        "cargo:rustc-env=DATUM_OCCT_SHIM_SOURCE_HASH={}",
+        shim_source_hash(&manifest)
+    );
+    println!(
+        "cargo:rustc-env=DATUM_OCCT_SHIM_SOURCES={}",
+        SHIM_SOURCES.join(",")
     );
 
     println!("cargo:rerun-if-changed=src/shim.cpp");

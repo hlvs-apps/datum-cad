@@ -24,7 +24,7 @@ mod display;
 mod fem;
 mod geom_cache;
 
-pub use geom_cache::{GeomCacheStats, GEOM_SOURCE_HASH};
+pub use geom_cache::{geom_source_hash, GeomCacheStats};
 
 /// The linked OpenCascade's version (`OCC_VERSION_COMPLETE`, e.g. `7.9.1`) — part of
 /// every cache key whose verdicts the kernel computes (the CLI's gate-verdict cache).

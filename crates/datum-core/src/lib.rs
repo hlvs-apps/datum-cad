@@ -280,3 +280,8 @@ pub use pipeline::{
     compile_with_overrides, CompileResult, Phase,
 };
 pub use span::{Span, Spanned};
+
+/// A build-time SHA-256 of every `datum-core/src` file (`build.rs`): part of the key of a
+/// cache of what this compiler computes (the OpenCascade backend's persistent geometry
+/// cache), so an entry is never reused across a change to the code that produced it.
+pub const SOURCE_HASH: &str = env!("DATUM_CORE_SOURCE_HASH");

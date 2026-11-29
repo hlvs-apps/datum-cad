@@ -13,14 +13,15 @@
 //! ## Trust model (the FEM / gate caches')
 //!
 //! The file name is the SHA-256 of the digest together with a build-time hash of the
-//! sources that decide what a construction builds ([`GEOM_SOURCE_HASH`]: every
-//! `datum-core/src` file and the shim), the OpenCascade version and the datum version — any
-//! change to any of them is a miss. An entry is the shape as OCCT binary BRep (exact
-//! doubles, no mesh) behind a header with its length and SHA-256: a truncated, corrupt or
-//! foreign file is a miss (and is rebuilt over), never an error. Stores are written to a
-//! temporary file and renamed into place, so a concurrent reader never sees half an entry.
-//! The booleans never modify their operands (`SetNonDestructive`), so a shape read back is
-//! the shape a fresh build makes: the outputs are byte-identical, hit or miss.
+//! sources that decide what a construction builds ([`geom_source_hash`]: every
+//! `datum-core/src` file and every file of this crate's `src/`), the OpenCascade version and
+//! the datum version — any change to any of them is a miss. An entry is the shape as OCCT
+//! binary BRep (exact doubles, no mesh) behind a header with its length and SHA-256: a
+//! truncated, corrupt or foreign file is a miss (and is rebuilt over), never an error.
+//! Stores are written to a temporary file and renamed into place, so a concurrent reader
+//! never sees half an entry. The booleans never modify their operands
+//! (`SetNonDestructive`), so a shape read back is the shape a fresh build makes: the outputs
+//! are byte-identical, hit or miss.
 //!
 //! ## Where, how big, how to switch it off
 //!
@@ -34,9 +35,42 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-/// The build-time hash of the sources that decide what a construction builds (see the
-/// module docs); part of every entry's name.
-pub const GEOM_SOURCE_HASH: &str = env!("DATUM_OCCT_GEOM_SOURCE_HASH");
+/// The build-time SHA-256 of this crate's sources its build script reruns for anyway (the
+/// shim, the bridge, `fem.rs`, `build.rs` — `DATUM_OCCT_SHIM_SOURCES`).
+const SHIM_SOURCE_HASH: &str = env!("DATUM_OCCT_SHIM_SOURCE_HASH");
+
+/// The rest of this crate's `src/`, embedded: hashing it in the build script would rerun
+/// that script — a full C++ shim rebuild — for every edit of these files.
+const OTHER_SOURCES: &[(&str, &[u8])] = &[
+    ("src/display.rs", include_bytes!("display.rs")),
+    ("src/geom_cache.rs", include_bytes!("geom_cache.rs")),
+];
+
+/// The hash of every source that decides what a construction builds (see the module docs):
+/// `datum_core::SOURCE_HASH` (every `datum-core/src` file — the IR, the lowering, the
+/// content digest), the shim's build-time hash and [`OTHER_SOURCES`]. Part of every entry's
+/// name. Each part is computed WITHOUT this crate's build script rerunning for a
+/// `datum-core` edit, so such an edit no longer recompiles the C++ shim.
+pub fn geom_source_hash() -> &'static str {
+    static HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    HASH.get_or_init(|| source_hash_of(datum_core::SOURCE_HASH, SHIM_SOURCE_HASH, OTHER_SOURCES))
+}
+
+/// SHA-256 (hex) over the two build-time hashes and the embedded files, each length-prefixed.
+fn source_hash_of(core: &str, shim: &str, others: &[(&str, &[u8])]) -> String {
+    let mut h = Sha256::new();
+    for part in [core, shim] {
+        h.update((part.len() as u64).to_le_bytes());
+        h.update(part.as_bytes());
+    }
+    for (name, bytes) in others {
+        h.update((name.len() as u64).to_le_bytes());
+        h.update(name.as_bytes());
+        h.update((bytes.len() as u64).to_le_bytes());
+        h.update(bytes);
+    }
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
 
 /// The default size cap: 1 GiB.
 const DEFAULT_MAX_BYTES: u64 = 1024 * 1024 * 1024;
@@ -67,7 +101,7 @@ pub struct GeomCacheStats {
 pub(crate) struct GeomCache {
     dir: Option<PathBuf>,
     max_bytes: u64,
-    /// The OpenCascade + datum versions and [`GEOM_SOURCE_HASH`], mixed into every name.
+    /// The OpenCascade + datum versions and [`geom_source_hash`], mixed into every name.
     salt: String,
     stats: GeomCacheStats,
 }
@@ -92,8 +126,9 @@ impl GeomCache {
             dir,
             max_bytes,
             salt: format!(
-                "occt {occt_version}; datum {}; sources {GEOM_SOURCE_HASH}",
-                env!("CARGO_PKG_VERSION")
+                "occt {occt_version}; datum {}; sources {}",
+                env!("CARGO_PKG_VERSION"),
+                geom_source_hash()
             ),
             stats: GeomCacheStats::default(),
         }
@@ -299,6 +334,73 @@ mod tests {
         assert!(c.load(&[2; 32]).is_none());
         assert!(c.load(&[3; 32]).is_some());
         assert!(c.load(&[9; 32]).is_some());
+    }
+
+    // Value: protects=the cache salt changes with every source that decides a build (datum-core/src, the shim + bridge, the rest of datum-occt/src); fails_when=a part of the source hash is dropped from the salt, or a datum-occt/src file is added that neither the build script nor OTHER_SOURCES hashes; why_new=the hash used to be one build-script digest of both directories, which reran (and recompiled the shim) on every datum-core edit; seam=none; no_claim=files outside the two src/ directories (Cargo.lock, the OCCT headers).
+    #[test]
+    fn the_salt_changes_with_every_source_and_covers_every_src_file() {
+        for part in [
+            datum_core::SOURCE_HASH,
+            SHIM_SOURCE_HASH,
+            geom_source_hash(),
+        ] {
+            assert_eq!(part.len(), 64, "{part}");
+            assert!(part.chars().all(|c| c.is_ascii_hexdigit()), "{part}");
+        }
+        let base = source_hash_of(datum_core::SOURCE_HASH, SHIM_SOURCE_HASH, OTHER_SOURCES);
+        assert_eq!(geom_source_hash(), base);
+        let c = GeomCache::new(None, u64::MAX, "test");
+        assert!(c.salt.contains(&base), "{}", c.salt);
+        let zero = "0".repeat(64);
+        let edited: Vec<(&str, &[u8])> = OTHER_SOURCES
+            .iter()
+            .map(|&(n, b)| {
+                (
+                    n,
+                    if n == "src/display.rs" {
+                        &b"// edited"[..]
+                    } else {
+                        b
+                    },
+                )
+            })
+            .collect();
+        for other in [
+            source_hash_of(&zero, SHIM_SOURCE_HASH, OTHER_SOURCES),
+            source_hash_of(datum_core::SOURCE_HASH, &zero, OTHER_SOURCES),
+            source_hash_of(datum_core::SOURCE_HASH, SHIM_SOURCE_HASH, &edited),
+        ] {
+            assert_ne!(other, base);
+        }
+        // Every file of `src/` is hashed — by the build script or embedded here.
+        fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+            for e in std::fs::read_dir(dir).expect("read src/") {
+                let p = e.expect("entry").path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else {
+                    out.push(p);
+                }
+            }
+        }
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut files = Vec::new();
+        walk(&root.join("src"), &mut files);
+        let shim: Vec<&str> = env!("DATUM_OCCT_SHIM_SOURCES").split(',').collect();
+        for f in files {
+            let rel = f
+                .strip_prefix(root)
+                .expect("under the crate")
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            assert!(
+                shim.contains(&rel.as_str()) || OTHER_SOURCES.iter().any(|(n, _)| *n == rel),
+                "`{rel}` is in no part of the geometry cache's source hash: add it to \
+                 OTHER_SOURCES (src/geom_cache.rs)"
+            );
+        }
     }
 
     #[test]
