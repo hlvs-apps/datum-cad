@@ -173,6 +173,55 @@ fn assemble(path: &Path, meshes: bool) -> (Option<i32>, String, String) {
     )
 }
 
+/// `datum assembly <path>` with `DATUM_ASSEMBLY_PROFILE=1`: the counts of the LAST
+/// `mesh judge:` line on stderr (the process totals) as `(meshes, apart, touch)`, and the
+/// line itself.
+fn judge_counts(path: &Path, meshes: bool) -> ((u64, u64, u64), String) {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_datum"));
+    c.arg("assembly").arg(path).current_dir(workspace());
+    c.env("DATUM_GATE_CACHE", "off");
+    c.env("DATUM_ASSEMBLY_PROFILE", "1");
+    c.env_remove("DATUM_MESH_DEBUG");
+    c.env("DATUM_MESH_COLLISION", if meshes { "on" } else { "off" });
+    let out = c.output().expect("run datum assembly");
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    let line = stderr
+        .lines()
+        .rfind(|l| l.contains("mesh judge:"))
+        .unwrap_or_else(|| panic!("no `mesh judge:` line with DATUM_ASSEMBLY_PROFILE=1:\n{stderr}"))
+        .to_string();
+    // "mesh judge: A apart, T touch, … ; K kernel sweeps; M meshes, …"
+    let count = |label: &str| -> u64 {
+        let words: Vec<&str> = line.split([',', ';', ':']).collect();
+        words
+            .iter()
+            .find_map(|w| {
+                let w = w.trim();
+                w.strip_suffix(label).and_then(|n| n.trim().parse().ok())
+            })
+            .unwrap_or_else(|| panic!("no `{label}` count in `{line}`"))
+    };
+    ((count(" meshes"), count(" apart"), count(" touch")), line)
+}
+
+// Value: protects=the parity test compares a run that really judges on meshes; fails_when=no part is meshed (or no pose is decided on the meshes) in the default mode, so both runs measure every sample with the kernel; why_new=the parity test passes whether or not a mesh is ever built; seam=none; no_claim=does not check the verdicts' correctness (the parity test does)
+#[test]
+fn the_mesh_judge_really_runs_in_the_default_mode() {
+    let dir = scratch();
+    let fixtures = mechanism_fixtures(&dir);
+    let pivot = fixtures
+        .iter()
+        .find(|p| p.file_stem().is_some_and(|s| s == "pivot"))
+        .expect("the pivot fixture");
+    let ((meshes, apart, touch), line) = judge_counts(pivot, true);
+    assert!(meshes > 0, "no part was meshed: {line}");
+    assert!(apart > 0 && touch > 0, "no pose was decided on the meshes: {line}");
+    // Switched off, nothing is meshed: the parity test's two runs differ.
+    let ((meshes, apart, touch), line) = judge_counts(pivot, false);
+    assert_eq!((meshes, apart, touch), (0, 0, 0), "{line}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The first line two texts differ on, for a readable failure.
 fn first_difference(a: &str, b: &str) -> String {
     for (i, (x, y)) in a.lines().zip(b.lines()).enumerate() {
