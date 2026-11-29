@@ -407,6 +407,44 @@ fn stl_bodies(
     Ok(out)
 }
 
+/// Whether each stretch between consecutive hits `ts` of the line `o + t · du` (`du` a unit
+/// vector) is in material: its midpoint classified against the body's solid by the kernel
+/// (exact), or — a mesh, which the kernel does not hold as a solid — by ray parity
+/// ([`datum_core::inspect::inside_by_parity`]). `Err` is the reason the material cannot be
+/// told: the body bounds no volume, or the state is undecided.
+#[cfg(feature = "occt")]
+fn stretch_states(
+    backend: &mut datum_occt::OcctBackend,
+    h: datum_core::geom::Handle,
+    survey: &datum_core::inspect::Survey,
+    o: [f64; 3],
+    du: [f64; 3],
+    ts: &[f64],
+) -> Result<Vec<bool>, String> {
+    use datum_core::geom::{GeometryBackend, PointClass};
+    use datum_core::inspect::{inside_by_parity, stretch_midpoints};
+    if !survey.open.is_empty() {
+        return Err(format!(
+            "not defined — the body has {}",
+            open_parts_text(&survey.open)
+        ));
+    }
+    let mids = stretch_midpoints(o, du, ts);
+    if mids.is_empty() {
+        return Ok(Vec::new());
+    }
+    match backend.classify_points(h, &mids, 1e-6) {
+        Ok(classes) if classes.len() == mids.len() => Ok(classes
+            .into_iter()
+            .map(|c| matches!(c, PointClass::Inside))
+            .collect()),
+        _ => {
+            let mut cast = |r: &[[f64; 6]]| backend.ray_hits(h, r).map_err(|e| e.message);
+            inside_by_parity(&mut cast, &mids).map_err(|why| format!("undecided — {why}"))
+        }
+    }
+}
+
 #[cfg(feature = "occt")]
 fn inspect(
     a: &InspectArgs,
@@ -415,7 +453,9 @@ fn inspect(
     axis: Option<datum_core::inspect::Axis>,
 ) -> ExitCode {
     use datum_core::geom::{GeometryBackend, Handle};
-    use datum_core::inspect::{fit_pair, fit_thread, is_pair, ray_report, sizes_pair, ThreadFit};
+    use datum_core::inspect::{
+        fit_pair, fit_thread, is_pair, line_material, ray_report, sizes_pair, ThreadFit,
+    };
     use datum_occt::OcctBackend;
 
     let mut backend = OcctBackend::new();
@@ -595,22 +635,44 @@ fn inspect(
                     println!("  ray {} → {}: misses the body", p3(o), p3(du))
                 }
                 Ok(ts) => {
-                    println!(
-                        "  ray {} → {}: {}",
-                        p3(o),
-                        p3(du),
-                        plural(ts.len(), "crossing", "crossings")
-                    );
-                    for t in &ts {
-                        let p = [o[0] + t * du[0], o[1] + t * du[1], o[2] + t * du[2]];
-                        println!("    t {}  at {}", f4(*t), p3(p));
-                    }
-                    if ts.len() % 2 == 0 {
-                        let spans: Vec<String> = ts
-                            .chunks(2)
-                            .map(|w| format!("{}..{} ({})", f4(w[0]), f4(w[1]), f4(w[1] - w[0])))
-                            .collect();
-                        println!("    in material: {}", spans.join(", "));
+                    let at = |t: f64| p3([o[0] + t * du[0], o[1] + t * du[1], o[2] + t * du[2]]);
+                    match stretch_states(&mut backend, *h, &survey, o, du, &ts)
+                        .and_then(|inside| line_material(&ts, &inside))
+                    {
+                        Ok(line) => {
+                            let touches = line.touch.iter().filter(|&&t| t).count();
+                            let mut head = plural(ts.len() - touches, "crossing", "crossings");
+                            if touches > 0 {
+                                head.push_str(&format!(", {}", plural(touches, "touch", "touches")));
+                            }
+                            println!("  ray {} → {}: {head}", p3(o), p3(du));
+                            for (t, touch) in ts.iter().zip(&line.touch) {
+                                let mark = if *touch { "  touch" } else { "" };
+                                println!("    t {}  at {}{mark}", f4(*t), at(*t));
+                            }
+                            if line.spans.is_empty() {
+                                println!("    in material: none — the line only touches the body");
+                            } else {
+                                let spans: Vec<String> = line
+                                    .spans
+                                    .iter()
+                                    .map(|(a, b)| format!("{}..{} ({})", f4(*a), f4(*b), f4(b - a)))
+                                    .collect();
+                                println!("    in material: {}", spans.join(", "));
+                            }
+                        }
+                        Err(why) => {
+                            println!(
+                                "  ray {} → {}: {}",
+                                p3(o),
+                                p3(du),
+                                plural(ts.len(), "boundary hit", "boundary hits")
+                            );
+                            for t in &ts {
+                                println!("    t {}  at {}", f4(*t), at(*t));
+                            }
+                            println!("    in material: {why}");
+                        }
                     }
                 }
                 Err(e) => println!("  ray {}: {e}", p3(o)),

@@ -299,6 +299,106 @@ pub fn ray_report(
     Ok(dedup_sorted(all))
 }
 
+/// What a line through a body is made of, from its boundary hits ([`ray_report`]) and the
+/// material state of each STRETCH between two consecutive hits ([`line_material`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LineMaterial {
+    /// Per hit (ascending): `true` when the line only TOUCHES the boundary there (a tangency:
+    /// the same state on both sides), `false` for a real crossing into or out of material.
+    pub touch: Vec<bool>,
+    /// The ray-parameter intervals in material, ascending (a touch inside material does not
+    /// split one).
+    pub spans: Vec<(f64, f64)>,
+}
+
+/// The midpoint of every stretch between consecutive hits `ts` (ascending) of the line
+/// `origin + t · dir` (`dir` a unit vector) — the points [`line_material`]'s states are
+/// classified at.
+pub fn stretch_midpoints(origin: [f64; 3], dir: [f64; 3], ts: &[f64]) -> Vec<[f64; 3]> {
+    ts.windows(2)
+        .map(|w| add(origin, scale(dir, 0.5 * (w[0] + w[1]))))
+        .collect()
+}
+
+/// The crossings, touches and material spans of a line with boundary hits `ts` (ascending)
+/// whose stretch `i` (between `ts[i]` and `ts[i + 1]`) is in material when `inside[i]`;
+/// beyond the first and the last hit the line is outside (a body is bounded). A hit with
+/// the same state on both sides is a touch — never the start or end of a span, so a line
+/// tangent to two lobes of one body reports no material between them. `Err` when `inside`
+/// does not hold one state per stretch.
+pub fn line_material(ts: &[f64], inside: &[bool]) -> Result<LineMaterial, String> {
+    if inside.len() != ts.len().saturating_sub(1) {
+        return Err(format!(
+            "{} hits need {} stretch states, got {}",
+            ts.len(),
+            ts.len().saturating_sub(1),
+            inside.len()
+        ));
+    }
+    let state_after = |i: usize| inside.get(i).copied().unwrap_or(false);
+    let mut touch = Vec::with_capacity(ts.len());
+    let mut spans = Vec::new();
+    let mut start: Option<f64> = None;
+    let mut before = false;
+    for (i, &t) in ts.iter().enumerate() {
+        let after = state_after(i);
+        touch.push(before == after);
+        match (before, after) {
+            (false, true) => start = Some(t),
+            (true, false) => {
+                if let Some(s) = start.take() {
+                    spans.push((s, t));
+                }
+            }
+            _ => {}
+        }
+        before = after;
+    }
+    Ok(LineMaterial { touch, spans })
+}
+
+/// The fixed, generic directions of [`inside_by_parity`] (normalized at use): irrational
+/// ratios, so no axis, face diagonal or mesh edge of a modelled part lines up with them.
+const PARITY_DIRS: [[f64; 3]; 3] = [
+    [1.0, 0.618_033_988_749_895, 0.414_213_562_373_095],
+    [-0.267_949_192_431_123, 1.0, 0.732_050_807_568_877],
+    [0.459_697_694_131_860, -0.302_775_637_731_995, 1.0],
+];
+
+/// Whether each of `points` lies inside a CLOSED body (a mesh, which the kernel cannot
+/// classify as a solid) by ray PARITY: a ray from inside crosses the boundary an odd number
+/// of times. Three fixed, generic directions ([`PARITY_DIRS`]) must agree — a ray grazing an
+/// edge would miscount — else the point is undecided and the whole answer an `Err`.
+pub fn inside_by_parity(cast: &mut RayCaster, points: &[[f64; 3]]) -> Result<Vec<bool>, String> {
+    let dirs = PARITY_DIRS.map(unit);
+    let rays: Vec<[f64; 6]> = points
+        .iter()
+        .flat_map(|&p| dirs.iter().map(move |&d| ray(p, d)))
+        .collect();
+    let hits = cast(&rays)?;
+    if hits.len() != rays.len() {
+        return Err("the kernel answered a different number of rays".to_string());
+    }
+    let mut out = Vec::with_capacity(points.len());
+    for (k, per_point) in hits.chunks(dirs.len()).enumerate() {
+        let odd: Vec<bool> = per_point
+            .iter()
+            .map(|h| dedup_sorted(h.iter().copied().filter(|t| *t > 1e-6).collect()).len() % 2 == 1)
+            .collect();
+        let first = odd.first().copied().unwrap_or(false);
+        if odd.iter().any(|&o| o != first) {
+            let p = points.get(k).copied().unwrap_or_default();
+            return Err(format!(
+                "inside / outside at ({:.4}, {:.4}, {:.4}) is undecided (the parity rays \
+                 disagree)",
+                p[0], p[1], p[2]
+            ));
+        }
+        out.push(first);
+    }
+    Ok(out)
+}
+
 // ---------------------------------------------------------------------------------------
 // Threads
 // ---------------------------------------------------------------------------------------
@@ -1852,6 +1952,54 @@ mod tests {
             circle: None,
         };
         assert!(matches!(classify_curve(2, &wave), Planar::Curve { .. }));
+    }
+
+    // Value: protects=a hit with the same material state on both sides is a touch and never
+    // bounds a span (outside two tangent lobes, inside one bore-tangent block), and parity
+    // classifies points of a closed body; fails_when=hits are paired as entry / exit, or a
+    // touch inside material splits the span; why_new=no test classified line stretches;
+    // seam=none; no_claim=the kernel's solid classifier (cli_inspect_ray_material covers it).
+    #[test]
+    fn touches_never_bound_a_material_span() {
+        // Tangent to two lobes: outside on every stretch.
+        let m = line_material(&[20.0, 38.0], &[false]).expect("states");
+        assert_eq!(m.touch, [true, true]);
+        assert!(m.spans.is_empty());
+        // In material, touching a bore from inside at 20: one span.
+        let m = line_material(&[5.0, 20.0, 35.0], &[true, true]).expect("states");
+        assert_eq!(m.touch, [false, true, false]);
+        assert_eq!(m.spans, [(5.0, 35.0)]);
+        // Two lobes crossed.
+        let m = line_material(&[15.0, 25.0, 33.0, 43.0], &[true, false, true]).expect("states");
+        assert_eq!(m.spans, [(15.0, 25.0), (33.0, 43.0)]);
+        assert!(m.touch.iter().all(|t| !t));
+        // One hit alone is a touch; a wrong state count is refused.
+        assert_eq!(line_material(&[3.0], &[]).expect("states").touch, [true]);
+        assert!(line_material(&[1.0, 2.0], &[]).is_err());
+        assert_eq!(
+            stretch_midpoints([0.0, 1.0, 0.0], [1.0, 0.0, 0.0], &[2.0, 4.0, 10.0]),
+            [[3.0, 1.0, 0.0], [7.0, 1.0, 0.0]]
+        );
+        // Parity against the unit cube [0, 1]³ (exact ray / box crossings).
+        let mut cube = |rays: &[[f64; 6]]| -> Result<Vec<Vec<f64>>, String> {
+            Ok(rays
+                .iter()
+                .map(|r| {
+                    let (mut lo, mut hi) = (f64::NEG_INFINITY, f64::INFINITY);
+                    for k in 0..3 {
+                        let (o, d) = (r[k], r[k + 3]);
+                        let (a, b) = ((0.0 - o) / d, (1.0 - o) / d);
+                        lo = lo.max(a.min(b));
+                        hi = hi.min(a.max(b));
+                    }
+                    [lo, hi].into_iter().filter(|t| *t >= 0.0 && lo <= hi).collect()
+                })
+                .collect())
+        };
+        assert_eq!(
+            inside_by_parity(&mut cube, &[[0.5, 0.5, 0.5], [2.0, 0.5, 0.5]]),
+            Ok(vec![true, false])
+        );
     }
 
     /// The four faces of the tetrahedron with corners `o`, `o + x`, `o + y`, `o + z`.
