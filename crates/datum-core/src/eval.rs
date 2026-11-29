@@ -4073,7 +4073,25 @@ impl<'a> Evaluator<'a> {
     /// evaluating `main`'s emitted calls, an OVERRIDE replaces a matching argument
     /// (Milestone 5). Arity / name / missing / duplicate errors are localized
     /// (never a panic).
+    ///
+    /// A call inside a `provide`'s FACE argument (`provide(part().seat, …)`) runs with
+    /// `providing_face` CLEARED — the bare-face rule is for that face access only, never
+    /// for the face accesses inside the called function — and restored on return.
     fn call_fn(
+        &mut self,
+        f: &'a FnDecl,
+        args: &[Arg],
+        span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<Value> {
+        let providing = std::mem::replace(&mut self.providing_face, false);
+        let out = self.call_fn_body(f, args, span, scope);
+        self.providing_face = providing;
+        out
+    }
+
+    /// [`Evaluator::call_fn`] with `providing_face` already cleared.
+    fn call_fn_body(
         &mut self,
         f: &'a FnDecl,
         args: &[Arg],
@@ -4805,9 +4823,11 @@ impl<'a> Evaluator<'a> {
             );
             return Err(Abort);
         }
-        self.providing_face = true;
+        // Saved and restored (never reset to `false`): a `provide` reached while another
+        // one's face argument evaluates must hand the flag back as it found it.
+        let providing = std::mem::replace(&mut self.providing_face, true);
         let face_v = self.eval_expr(exprs[0], scope);
-        self.providing_face = false;
+        self.providing_face = providing;
         let face_v = face_v?;
         let face = match face_v {
             Value::Face(fr) => fr,
@@ -10287,6 +10307,51 @@ mod tests {
             "the duplicate provide is rejected at the source (E0332), closing the \
              silent-exposure hole; got: {:?}",
             r.diagnostics.iter().map(|d| &d.code).collect::<Vec<_>>()
+        );
+    }
+
+    // Value: protects=the bare-face rule of a `provide`'s face argument applies to that
+    // access only — not inside a fn it calls, and not lost when that fn provides itself;
+    // fails_when=`providing_face` is a global set/reset flag (a nested provide resets it,
+    // a called fn inherits it); why_new=no test called a fn inside a provide's face;
+    // seam=none; no_claim=anything about the interfaces' frames.
+    #[test]
+    fn a_call_in_a_provides_face_argument_neither_inherits_nor_resets_the_bare_face_rule() {
+        let seat = |x: u32| {
+            format!("provide(plate.seat, S {{ d: 1mm }}, move(cylinder(1mm, 0.2mm, datum_z()), {x}mm, 5mm, 3mm));")
+        };
+        // (a) `seated()` provides two located seats itself; the outer provide's `.seat` must
+        // still be the BARE face (a third located seat), not the now-ambiguous face.
+        let nested = format!(
+            "struct S {{ d: Length }}\n\
+             fn seated() -> Solid {{ let plate = box(60mm, 10mm, 3mm); {} {} return plate; }}\n\
+             fn main() {{ process fdm;\n\
+                 let third = provide(seated().seat, S {{ d: 1mm }}, move(cylinder(1mm, 0.2mm, datum_z()), 50mm, 5mm, 3mm));\n\
+                 emit box(1mm, 1mm, 1mm); }}\n",
+            seat(10),
+            seat(30)
+        );
+        let r = eval(&nested);
+        assert!(
+            !r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0332")),
+            "{:?}",
+            r.diagnostics.iter().map(|d| &d.message).collect::<Vec<_>>()
+        );
+        // (b) inside a fn called from a provide's face argument, naming an ambiguous face is
+        // still E0332 (it used to read silently as the bare face).
+        let leaked = format!(
+            "struct S {{ d: Length }}\n\
+             fn named() -> Solid {{ let plate = box(60mm, 10mm, 3mm); {} {} let s = plate.seat; return plate; }}\n\
+             fn main() {{ process fdm; provide(named().top, S {{ d: 1mm }}); emit box(1mm, 1mm, 1mm); }}\n",
+            seat(10),
+            seat(30)
+        );
+        let r = eval(&leaked);
+        assert!(
+            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0332")
+                && d.message.contains("naming the face is ambiguous")),
+            "{:?}",
+            r.diagnostics.iter().map(|d| &d.message).collect::<Vec<_>>()
         );
     }
 
