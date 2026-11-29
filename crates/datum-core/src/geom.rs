@@ -4739,11 +4739,15 @@ mod lowering_memo_tests {
         assert_eq!(lower(&mut b, &d), first, "still a hit");
         assert_eq!(b.boxes, 2, "only the scratch box was built");
         // The lowering's own shapes are released: the stale entry is never served.
+        assert!(b.inner.node(first).is_some(), "live until the truncate");
         b.arena_truncate(before).expect("truncate the lowering");
         let again = lower(&mut b, &d);
         assert_ne!(again, first, "a fresh lowering, not the released handle");
         assert_eq!(b.boxes, 3, "built again");
-        assert!(b.inner.volume(first).is_err(), "the old handle is stale");
+        // Staleness through the stub's slot / generation check (its `volume` always errs):
+        // the fresh lowering reuses the old slots under a new generation.
+        assert!(b.inner.node(first).is_none(), "the old handle is stale");
+        assert!(b.inner.node(again).is_some(), "the fresh handle is live");
         // The fresh lowering is stored in its place.
         assert_eq!(lower(&mut b, &d), again);
         assert_eq!(b.memo.len(), 1);
