@@ -1,6 +1,8 @@
 //! `datum inspect <PATH>`: what a geometry file (`.step` / `.stp` / `.stl`) or a design's
 //! built deliverables contain, measured on the exact geometry (the analysis is
-//! `datum_core::inspect`). The report is deterministic text on stdout:
+//! `datum_core::inspect`). An STL's bodies are its connected mesh components (triangles
+//! sharing a corner), ordered by their lowest corner. The report is deterministic text on
+//! stdout:
 //!
 //! - one block per body: volume, area, centroid, tight box, topology, face kinds;
 //! - `--section <axis>=<offset>`: the curves the plane cuts from each body (lines and arcs
@@ -355,6 +357,56 @@ pub(crate) fn run_inspect(a: &InspectArgs) -> ExitCode {
     inspect(a, &sections, &rays, axis)
 }
 
+/// The bodies of an STL file: its CONNECTED MESH COMPONENTS
+/// ([`datum_core::inspect::mesh_bodies`]: triangles sharing a corner are one body, ordered
+/// by their lowest corner), each read by the kernel on its own — so every body gets its own
+/// volume, centroid and box, and `--body N` selects one. A one-piece mesh is read exactly as
+/// the file is. The kernel reads the file first (an unreadable one is the kernel's error); a
+/// mesh the split cannot parse is measured as one body, with a note saying so.
+#[cfg(feature = "occt")]
+fn stl_bodies(
+    backend: &mut datum_occt::OcctBackend,
+    path: &Path,
+    shown: &str,
+) -> Result<Vec<datum_core::geom::Handle>, String> {
+    use datum_core::geom::GeometryBackend;
+    use datum_core::inspect::{ascii_stl, mesh_bodies, parse_stl};
+    let (whole, _) = backend.import_stl(path).map_err(|e| e.message)?;
+    let split = std::fs::read(path)
+        .map_err(|e| e.to_string())
+        .and_then(|bytes| parse_stl(&bytes));
+    let tris = match split {
+        Ok(tris) => tris,
+        Err(why) => {
+            eprintln!(
+                "note: `{shown}`: the mesh could not be split into its bodies ({why}); it is \
+                 measured as one body"
+            );
+            return backend.solids_of(whole).map_err(|e| e.message);
+        }
+    };
+    let bodies = mesh_bodies(&tris);
+    if bodies.len() <= 1 {
+        return backend.solids_of(whole).map_err(|e| e.message);
+    }
+    // The kernel reads STL from a file: each body is staged as its own (exact) STL.
+    let stage = tempfile::Builder::new()
+        .prefix("datum-inspect-")
+        .tempdir()
+        .map_err(|e| format!("cannot stage its {} bodies: {e}", bodies.len()))?;
+    let mut out = Vec::with_capacity(bodies.len());
+    for (i, body) in bodies.iter().enumerate() {
+        let file = stage.path().join(format!("body-{}.stl", i + 1));
+        std::fs::write(&file, ascii_stl(&tris, body))
+            .map_err(|e| format!("cannot stage body {}: {e}", i + 1))?;
+        let (h, _) = backend
+            .import_stl(&file)
+            .map_err(|e| format!("body {}: {}", i + 1, e.message))?;
+        out.push(h);
+    }
+    Ok(out)
+}
+
 #[cfg(feature = "occt")]
 fn inspect(
     a: &InspectArgs,
@@ -388,10 +440,7 @@ fn inspect(
                 return ExitCode::FAILURE;
             }
         },
-        "stl" => match backend
-            .import_stl(a.path)
-            .and_then(|(h, _)| backend.solids_of(h))
-        {
+        "stl" => match stl_bodies(&mut backend, a.path, &shown) {
             Ok(hs) => (
                 "STL",
                 hs.into_iter()
@@ -408,8 +457,8 @@ fn inspect(
                     })
                     .collect(),
             ),
-            Err(e) => {
-                eprintln!("error: cannot read `{shown}` as STL: {}", e.message);
+            Err(msg) => {
+                eprintln!("error: cannot read `{shown}` as STL: {msg}");
                 return ExitCode::FAILURE;
             }
         },

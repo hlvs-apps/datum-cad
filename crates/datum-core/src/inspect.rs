@@ -1294,6 +1294,194 @@ pub fn fit_pair(screw: &ThreadFit, hole: &ThreadFit) -> Result<PairFit, String> 
     })
 }
 
+/// One triangle of an STL mesh: its three corners (mm), exactly as the file stores them.
+pub type MeshTriangle = [[f64; 3]; 3];
+
+/// The size of a binary STL holding one facet (an 80-byte header, the facet count, one
+/// 50-byte facet). A shorter file is ASCII, and so is a longer one whose first this many
+/// bytes are all printable ASCII — the kernel's (OCCT `RWStl_Reader::IsAscii`) rule, so the
+/// mesh split here reads the file the way the kernel does.
+const STL_MIN_BINARY: usize = 134;
+
+/// The triangles of an STL file's bytes, binary or ASCII (told apart like the kernel does,
+/// [`STL_MIN_BINARY`]), in file order. An ASCII file may hold several `solid … endsolid`
+/// blocks. `Err` names what is malformed (a facet without three corners, a bad number, a
+/// binary file shorter than its facet count says).
+pub fn parse_stl(bytes: &[u8]) -> Result<Vec<MeshTriangle>, String> {
+    let ascii = bytes.len() < STL_MIN_BINARY || bytes[..STL_MIN_BINARY].iter().all(|&b| b <= b'~');
+    if ascii {
+        parse_ascii_stl(bytes)
+    } else {
+        parse_binary_stl(bytes)
+    }
+}
+
+fn parse_binary_stl(bytes: &[u8]) -> Result<Vec<MeshTriangle>, String> {
+    let count = bytes
+        .get(80..84)
+        .and_then(|b| <[u8; 4]>::try_from(b).ok())
+        .map(u32::from_le_bytes)
+        .ok_or("a binary STL shorter than its 84-byte header")? as usize;
+    let end = count
+        .checked_mul(50)
+        .and_then(|n| n.checked_add(84))
+        .filter(|&end| end <= bytes.len())
+        .ok_or_else(|| format!("a binary STL announcing {count} facets is shorter than that"))?;
+    let mut out = Vec::with_capacity(count);
+    for facet in bytes[84..end].as_chunks::<50>().0 {
+        let mut tri = [[0.0; 3]; 3];
+        for (c, corner) in tri.iter_mut().enumerate() {
+            for (k, x) in corner.iter_mut().enumerate() {
+                // Corner `c` starts after the 12-byte normal.
+                let at = 12 + 12 * c + 4 * k;
+                let raw = facet
+                    .get(at..at + 4)
+                    .and_then(|b| <[u8; 4]>::try_from(b).ok())
+                    .ok_or("a truncated binary STL facet")?;
+                let v = f64::from(f32::from_le_bytes(raw));
+                if !v.is_finite() {
+                    return Err("a binary STL corner that is not a finite number".into());
+                }
+                *x = v;
+            }
+        }
+        out.push(tri);
+    }
+    Ok(out)
+}
+
+/// An ASCII STL, line by line like the kernel's reader: a line's FIRST word is its keyword
+/// (`facet` opens a facet, `vertex x y z` is a corner, `endfacet` closes it); every other
+/// line (`solid <name>`, `outer loop`, `endloop`, `endsolid`) carries no geometry.
+fn parse_ascii_stl(bytes: &[u8]) -> Result<Vec<MeshTriangle>, String> {
+    let mut out = Vec::new();
+    let mut corners: Option<Vec<[f64; 3]>> = None;
+    for (n, line) in bytes.split(|&b| b == b'\n').enumerate() {
+        let mut words = line
+            .split(|b| b.is_ascii_whitespace())
+            .filter(|t| !t.is_empty());
+        let Some(key) = words.next() else { continue };
+        let at = |what: &str| format!("line {}: {what}", n + 1);
+        if key.eq_ignore_ascii_case(b"facet") {
+            if corners.is_some() {
+                return Err(at("a `facet` inside another facet"));
+            }
+            corners = Some(Vec::with_capacity(3));
+        } else if key.eq_ignore_ascii_case(b"vertex") {
+            let facet = corners
+                .as_mut()
+                .ok_or_else(|| at("a `vertex` outside a facet"))?;
+            let mut p = [0.0; 3];
+            for x in &mut p {
+                *x = words
+                    .next()
+                    .and_then(|w| std::str::from_utf8(w).ok())
+                    .and_then(|w| w.parse::<f64>().ok())
+                    .filter(|v| v.is_finite())
+                    .ok_or_else(|| at("a `vertex` without three finite numbers"))?;
+            }
+            facet.push(p);
+        } else if key.eq_ignore_ascii_case(b"endfacet") {
+            match corners.take().as_deref() {
+                Some(&[a, b, c]) => out.push([a, b, c]),
+                Some(_) => return Err(at("a facet without exactly three corners")),
+                None => return Err(at("an `endfacet` without its facet")),
+            }
+        }
+    }
+    if corners.is_some() {
+        return Err("an ASCII STL facet that never ends".into());
+    }
+    Ok(out)
+}
+
+/// A corner as an exact key: its coordinates' bits, `-0.0` read as `0.0` (equal corners
+/// are one vertex, as the kernel merges them).
+fn corner_key(p: [f64; 3]) -> [u64; 3] {
+    p.map(|x| if x == 0.0 { 0.0f64.to_bits() } else { x.to_bits() })
+}
+
+/// The BODIES of a triangle mesh: its connected components — triangles that share a corner
+/// (exactly equal coordinates) are one body — each as the indices of its triangles in file
+/// order. A degenerate triangle (two equal corners) joins nothing and belongs to no body,
+/// as the kernel drops it on reading. The bodies are ordered by their lowest corner (x,
+/// then y, then z), which no two bodies share: deterministic for a given mesh, whatever
+/// the order of its triangles.
+pub fn mesh_bodies(tris: &[MeshTriangle]) -> Vec<Vec<usize>> {
+    use std::collections::BTreeMap;
+    let mut index: BTreeMap<[u64; 3], usize> = BTreeMap::new();
+    let mut corners: Vec<[f64; 3]> = Vec::new();
+    let mut tri_v: Vec<Option<[usize; 3]>> = Vec::with_capacity(tris.len());
+    for t in tris {
+        let v = t.map(|p| {
+            *index.entry(corner_key(p)).or_insert_with(|| {
+                corners.push(p);
+                corners.len() - 1
+            })
+        });
+        tri_v.push((v[0] != v[1] && v[1] != v[2] && v[0] != v[2]).then_some(v));
+    }
+    // Union-find over the corners, joined through every kept triangle.
+    let mut parent: Vec<usize> = (0..corners.len()).collect();
+    fn find(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    for v in tri_v.iter().flatten() {
+        for &w in &v[1..] {
+            let (a, b) = (find(&mut parent, v[0]), find(&mut parent, w));
+            if a != b {
+                parent[a.max(b)] = a.min(b);
+            }
+        }
+    }
+    // Group the triangles by their component's root (in file order), noting each
+    // component's lowest corner.
+    let mut groups: BTreeMap<usize, (usize, Vec<usize>)> = BTreeMap::new();
+    let lower = |a: [f64; 3], b: [f64; 3]| {
+        a[0].total_cmp(&b[0])
+            .then(a[1].total_cmp(&b[1]))
+            .then(a[2].total_cmp(&b[2]))
+    };
+    for (i, v) in tri_v.iter().enumerate() {
+        let Some(v) = v else { continue };
+        let root = find(&mut parent, v[0]);
+        let low = v
+            .iter()
+            .copied()
+            .min_by(|&a, &b| lower(corners[a], corners[b]))
+            .unwrap_or(v[0]);
+        let g = groups.entry(root).or_insert((low, Vec::new()));
+        if lower(corners[low], corners[g.0]).is_lt() {
+            g.0 = low;
+        }
+        g.1.push(i);
+    }
+    let mut bodies: Vec<(usize, Vec<usize>)> = groups.into_values().collect();
+    bodies.sort_by(|a, b| lower(corners[a.0], corners[b.0]));
+    bodies.into_iter().map(|(_, t)| t).collect()
+}
+
+/// An ASCII STL of the triangles `body` of `tris` (one [`mesh_bodies`] entry), every
+/// coordinate written in its shortest exact form — read back it is the same corners, bit
+/// for bit. (The kernel ignores facet normals; they are written as `0 0 0`.)
+pub fn ascii_stl(tris: &[MeshTriangle], body: &[usize]) -> String {
+    use std::fmt::Write as _;
+    let mut s = String::from("solid body\n");
+    for t in body.iter().filter_map(|&i| tris.get(i)) {
+        s.push_str("facet normal 0 0 0\n outer loop\n");
+        for p in t {
+            let _ = writeln!(s, "  vertex {:?} {:?} {:?}", p[0], p[1], p[2]);
+        }
+        s.push_str(" endloop\nendfacet\n");
+    }
+    s.push_str("endsolid body\n");
+    s
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1664,5 +1852,97 @@ mod tests {
             circle: None,
         };
         assert!(matches!(classify_curve(2, &wave), Planar::Curve { .. }));
+    }
+
+    /// The four faces of the tetrahedron with corners `o`, `o + x`, `o + y`, `o + z`.
+    fn tetra(o: [f64; 3]) -> Vec<MeshTriangle> {
+        let [a, b, c, d] = [
+            o,
+            [o[0] + 1.0, o[1], o[2]],
+            [o[0], o[1] + 1.0, o[2]],
+            [o[0], o[1], o[2] + 1.0],
+        ];
+        vec![[a, c, b], [a, b, d], [a, d, c], [b, c, d]]
+    }
+
+    // Value: protects=a mesh splits into its corner-connected bodies, ordered by their lowest
+    // corner whatever the file order, with degenerate triangles joining nothing and `-0.0` one
+    // corner with `0.0`; fails_when=the split joins by triangle adjacency in file order, keeps
+    // file order, lets a degenerate triangle (dropped by the kernel) bridge two bodies, or
+    // tells `-0.0` from `0.0`; why_new=no test split a mesh; seam=none; no_claim=what the
+    // kernel measures on each body (cli_inspect_stl_bodies covers that).
+    #[test]
+    fn a_mesh_splits_into_its_connected_bodies_in_a_fixed_order() {
+        // The far body first in the file, then a degenerate triangle touching both bodies,
+        // then the near body.
+        let mut tris = tetra([10.0, 0.0, 0.0]);
+        tris.push([[1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [10.0, 0.0, 0.0]]);
+        tris.extend(tetra([0.0, 0.0, 0.0]));
+        let bodies = mesh_bodies(&tris);
+        assert_eq!(bodies, [vec![5, 6, 7, 8], vec![0, 1, 2, 3]]);
+        // Reordering the triangles keeps the bodies' order.
+        let mut rev = tris.clone();
+        rev.reverse();
+        let got: Vec<Vec<usize>> = mesh_bodies(&rev)
+            .into_iter()
+            .map(|b| {
+                let mut b: Vec<usize> = b.into_iter().map(|i| tris.len() - 1 - i).collect();
+                b.sort_unstable();
+                b
+            })
+            .collect();
+        assert_eq!(got, bodies);
+        // Two triangles sharing ONE corner, written `0` in one and `-0` in the other, are one
+        // body.
+        let fan: Vec<MeshTriangle> = vec![
+            [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            [[-0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [-1.0, 0.0, 1.0]],
+        ];
+        assert_eq!(mesh_bodies(&fan), [vec![0, 1]]);
+        // One connected mesh is one body.
+        assert_eq!(mesh_bodies(&tetra([0.0, 0.0, 0.0])), [vec![0, 1, 2, 3]]);
+        assert!(mesh_bodies(&[]).is_empty());
+    }
+
+    // Value: protects=an STL body written back by `ascii_stl` reads as the very same corners
+    // (bit for bit), and binary and ASCII files are told apart by the kernel's rule;
+    // fails_when=the writer rounds coordinates, or a binary file starting `solid` is read as
+    // ASCII; why_new=no test parsed STL bytes; seam=none; no_claim=files the kernel rejects.
+    #[test]
+    fn an_stl_body_round_trips_exactly_and_both_formats_parse() {
+        let tris: Vec<MeshTriangle> = vec![
+            [[0.1, -2.5e-7, 1.0 / 3.0], [123456.789, 0.0, -0.0], [1e-300, 7.0, 2.0]],
+            [[0.1, -2.5e-7, 1.0 / 3.0], [5.0, 6.0, 7.0], [1e-300, 7.0, 2.0]],
+        ];
+        let text = ascii_stl(&tris, &[0, 1]);
+        let back = parse_stl(text.as_bytes()).expect("parse");
+        assert_eq!(back.len(), 2);
+        for (a, b) in back.iter().zip(&tris) {
+            for (p, q) in a.iter().zip(b) {
+                assert_eq!(corner_key(*p), corner_key(*q), "{p:?} vs {q:?}");
+            }
+        }
+        // A binary STL whose header starts with `solid` (as many exporters write it).
+        let mut bin = b"solid binary".to_vec();
+        bin.resize(80, b' ');
+        bin.extend(2u32.to_le_bytes());
+        for t in tetra([1.0, 2.0, 3.0]).iter().take(2) {
+            bin.extend([0u8; 12]);
+            for p in t {
+                for x in p {
+                    bin.extend((*x as f32).to_le_bytes());
+                }
+            }
+            bin.extend([0u8; 2]);
+        }
+        // The facet bytes hold a byte above `~` (an f32 of 1.0 is 0x3F800000).
+        let got = parse_stl(&bin).expect("binary");
+        assert_eq!(got, tetra([1.0, 2.0, 3.0])[..2]);
+        // A binary file shorter than its facet count says is refused, not misread.
+        let short = &bin[..bin.len() - 10];
+        assert!(parse_stl(short).is_err());
+        // An ASCII facet missing a corner is refused.
+        let bad = "solid x\nfacet normal 0 0 0\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nendloop\nendfacet\nendsolid x\n";
+        assert!(parse_stl(bad.as_bytes()).is_err());
     }
 }
