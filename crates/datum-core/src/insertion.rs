@@ -1258,7 +1258,7 @@ fn solve_order_located(
         if chain.is_empty() && maneuvers.len() < 4 * n {
             let t_mv = std::time::Instant::now();
             let hint = maneuvers.last().map(|m: &Maneuver| (m.axis, m.distance));
-            let found = find_maneuver(design, graph, solved, backend, &geom, &present, &clusters, hint);
+            let found = find_maneuver(design, graph, solved, backend, &geom, &present, &clusters, &maneuvers, hint);
             crate::ride_assembly::note("  structure: maneuver search", t_mv);
             let found = match found {
                 Ok(found) => found,
@@ -2772,17 +2772,31 @@ fn near_seat(retraction: f64) -> (f64, usize) {
 /// every connector joining it to a present part outside it is ONE `rest` (the cluster is the
 /// resting side: it may be lifted along the support's `+Z`) or `slide` / `rail` connectors
 /// sharing one axis (the cluster is the carriage: it may travel within the range).
+///
+/// A carriage's travel is what is LEFT of its range: the solved pose's coordinate plus how
+/// far the maneuvers already `applied` (in the search so far) moved it along the joint axis
+/// relative to its guide — repeated maneuvers never push it past an end of its range.
 fn free_moves(
     design: &Design,
     graph: &AssemblyGraph,
     solved: &SolveResult,
     present: &[bool],
     clusters: &[usize],
+    applied: &[Maneuver],
 ) -> Vec<(Vec<usize>, usize, [f64; 3], f64)> {
     let n = graph.parts.len();
     let mut out = Vec::new();
     let mut seen: Vec<usize> = Vec::new();
     let values = crate::mechanism::joint_values(design, graph, solved);
+    // How far the applied maneuvers moved the parts of `of` along `z` (all of a rigid
+    // cluster moves together: any of its members tells).
+    let moved_along = |of: &[usize], z: [f64; 3]| -> f64 {
+        applied
+            .iter()
+            .filter(|mv| mv.members.iter().any(|x| of.contains(x)))
+            .map(|mv| (mv.axis[0] * z[0] + mv.axis[1] * z[1] + mv.axis[2] * z[2]) * mv.distance)
+            .sum()
+    };
     for m in 1..n {
         if !present[m] || seen.contains(&clusters[m]) || clusters[m] == clusters[0] {
             continue;
@@ -2809,7 +2823,9 @@ fn free_moves(
             let (lo, hi) = match conn.kind {
                 ConnectorKind::Rest { .. } if cluster_is_b => (0.0, 60.0),
                 ConnectorKind::Slide { joint } | ConnectorKind::Rail { joint } if cluster_is_b => {
-                    let q = values.get(joint).cloned().flatten().and_then(|v| v.first().copied()).unwrap_or(0.0);
+                    let solved_q = values.get(joint).cloned().flatten().and_then(|v| v.first().copied()).unwrap_or(0.0);
+                    // Where the carriage is now: earlier maneuvers moved it (or its guide).
+                    let q = solved_q + moved_along(&members, z) - moved_along(&[other], z);
                     match design.mech_joints.get(joint).and_then(|s| s.range) {
                         Some((a, b)) => (a - q, b - q),
                         None => (0.0, 0.0),
@@ -3076,9 +3092,10 @@ fn find_maneuver(
     geom: &LocatedGeom<'_>,
     present: &[bool],
     clusters: &[usize],
+    applied: &[Maneuver],
     hint: Option<([f64; 3], f64)>,
 ) -> Result<Option<Vec<Maneuver>>, String> {
-    let mut moves = free_moves(design, graph, solved, present, clusters);
+    let mut moves = free_moves(design, graph, solved, present, clusters, applied);
     if moves.is_empty() {
         return Ok(None);
     }
@@ -6948,5 +6965,55 @@ mod tests {
         assert_eq!(geom.boxes[1].min, [0.0, 0.0, 13.0]);
         assert_eq!(geom.boxes[1].max, [10.0, 10.0, 23.0]);
         assert_eq!(geom.boxes[0], boxes[0]);
+    }
+
+    /// A sleeve on a rod, `slide`d over 0..60 mm and built at 25 mm.
+    const SLEEVE: &str = r#"
+struct S { d: Length }
+fn main() {
+    process fdm;
+    let rod = cylinder(10mm, 80mm, datum_z());
+    let sleeve = cut(cylinder(20mm, 10mm, datum_z()), cylinder(10.8mm, 30mm, datum_z()));
+    let g = provide(rod.guide, S { d: 10mm }, fuse(cylinder(10mm, 0.2mm, datum_z()), cylinder(10mm, 80mm, datum_z())));
+    let c = provide(sleeve.bore, S { d: 10.8mm }, cylinder(10.8mm, 10mm, datum_z()));
+    slide(g, c, 0mm, 60mm, 25mm);
+    let demo = assembly(rod, sleeve);
+    emit demo;
+}
+"#;
+
+    // Value: protects=a carriage's maneuvers stay within its declared range; fails_when=free_moves derives the travel from the solved pose alone, ignoring how far earlier maneuvers moved the cluster, so repeated moves push it past the range end; why_new=no test called free_moves after a maneuver; seam=none; no_claim=does not run the search loop
+    #[test]
+    fn a_carriage_moved_by_a_maneuver_keeps_only_the_rest_of_its_range() {
+        let d = design_of(SLEEVE);
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        let present = vec![true; g.parts.len()];
+        let clusters = crate::retention::rigid_clusters(&d, &g);
+        let up = [0.0, 0.0, 1.0];
+        let down = [0.0, 0.0, -1.0];
+        let travel = |moves: &[(Vec<usize>, usize, [f64; 3], f64)], dir: [f64; 3]| -> Option<f64> {
+            moves.iter().find(|(m, _, a, _)| m == &vec![1] && *a == dir).map(|x| x.3)
+        };
+        // At the build pose (25 mm): 35 mm up, 25 mm down.
+        let fresh = free_moves(&d, &g, &s, &present, &clusters, &[]);
+        assert!((travel(&fresh, up).expect("up") - 35.0).abs() < 1e-9, "{fresh:?}");
+        assert!((travel(&fresh, down).expect("down") - 25.0).abs() < 1e-9, "{fresh:?}");
+        // Raised 30 mm by a maneuver (to 55 mm): 5 mm up, 55 mm down.
+        let raised = Maneuver {
+            members: vec![1],
+            axis: up,
+            distance: 30.0,
+            after_removed: 0,
+            connector: 0,
+        };
+        let moved = free_moves(&d, &g, &s, &present, &clusters, std::slice::from_ref(&raised));
+        assert!((travel(&moved, up).expect("up") - 5.0).abs() < 1e-9, "{moved:?}");
+        assert!((travel(&moved, down).expect("down") - 55.0).abs() < 1e-9, "{moved:?}");
+        // Raised to the end of its range: no move further up at all.
+        let at_end = Maneuver { distance: 5.0, ..raised.clone() };
+        let top = free_moves(&d, &g, &s, &present, &clusters, &[raised, at_end]);
+        assert_eq!(travel(&top, up), None, "{top:?}");
+        assert!((travel(&top, down).expect("down") - 60.0).abs() < 1e-9, "{top:?}");
     }
 }
