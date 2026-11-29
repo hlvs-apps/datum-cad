@@ -286,6 +286,147 @@ fn a_hung_board_is_lifted_off_its_rest_to_come_out() {
     assert!(out.contains("3. Move `board` together 3 mm down (−Z) until it rests on `frame`."), "{out}");
 }
 
+/// The OCCT kernel, with `locate` refused when `refuse_locate` (a kernel that cannot move a
+/// solid). The sweeps judge their samples on the collision meshes, so only a maneuver's move
+/// needs `locate`.
+#[cfg(feature = "occt")]
+struct MaybeLocate {
+    inner: datum_occt::OcctBackend,
+    refuse_locate: bool,
+}
+
+#[cfg(feature = "occt")]
+mod maybe_locate {
+    use super::MaybeLocate;
+    use datum_core::geom::{ArenaMark, BBox, GeometryBackend, GeometryError, GeometryResult, Handle};
+
+    impl GeometryBackend for MaybeLocate {
+        fn cylinder(&mut self, d: f64, h: f64) -> GeometryResult<Handle> {
+            self.inner.cylinder(d, h)
+        }
+        fn cone(&mut self, base: f64, top: f64, h: f64) -> GeometryResult<Handle> {
+            self.inner.cone(base, top, h)
+        }
+        fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+            self.inner.box3(dx, dy, dz)
+        }
+        fn cut(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            self.inner.cut(a, b)
+        }
+        fn fuse(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            self.inner.fuse(a, b)
+        }
+        fn fuse_many(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
+            self.inner.fuse_many(parts)
+        }
+        fn intersect(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            self.inner.intersect(a, b)
+        }
+        fn translate(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+            self.inner.translate(h, dx, dy, dz)
+        }
+        fn rotate(&mut self, h: Handle, ax: f64, ay: f64, az: f64, angle: f64) -> GeometryResult<Handle> {
+            self.inner.rotate(h, ax, ay, az, angle)
+        }
+        fn rotate_z(&mut self, h: Handle, angle: f64) -> GeometryResult<Handle> {
+            self.inner.rotate_z(h, angle)
+        }
+        fn locate(&mut self, h: Handle, axis: [f64; 3], angle: f64, trans: [f64; 3]) -> GeometryResult<Handle> {
+            if self.refuse_locate {
+                return Err(GeometryError::new("scripted: the solid cannot be located"));
+            }
+            self.inner.locate(h, axis, angle, trans)
+        }
+        fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
+            self.inner.compound(parts)
+        }
+        fn distance(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+            self.inner.distance(a, b)
+        }
+        fn separation(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+            self.inner.separation(a, b)
+        }
+        fn common_volume(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+            self.inner.common_volume(a, b)
+        }
+        fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
+            self.inner.volume(h)
+        }
+        fn bounding_extent(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<f64> {
+            self.inner.bounding_extent(h, dx, dy, dz)
+        }
+        fn measure_bbox(&mut self, h: Handle) -> GeometryResult<BBox> {
+            self.inner.measure_bbox(h)
+        }
+        fn collision_mesh(&mut self, h: Handle) -> Option<datum_core::collide::MeshInstance> {
+            self.inner.collision_mesh(h)
+        }
+        fn arena_mark(&self) -> ArenaMark {
+            self.inner.arena_mark()
+        }
+        fn arena_truncate(&mut self, mark: ArenaMark) -> GeometryResult<()> {
+            self.inner.arena_truncate(mark)
+        }
+        fn write_step(&mut self, h: Handle, p: &std::path::Path) -> GeometryResult<()> {
+            self.inner.write_step(h, p)
+        }
+        fn write_stl(&mut self, h: Handle, p: &std::path::Path, d: f64) -> GeometryResult<usize> {
+            self.inner.write_stl(h, p, d)
+        }
+    }
+}
+
+// Value: protects=a maneuver the kernel cannot apply makes the insertion order INDETERMINATE
+// (never "no order", never ordered); fails_when=find_maneuver's Err (a trial move that could
+// not be applied) is read as "no maneuver", so the hung board reads BLOCKED with a confident
+// no-order, or the unapplied move is dropped silently; why_new=no test drove the unapplied
+// maneuver outcome; seam=none; no_claim=the main loop's own apply_move failure (the trial
+// applies the same move first) and the mounting text
+#[cfg(feature = "occt")]
+#[test]
+fn a_maneuver_the_kernel_cannot_apply_leaves_the_order_indeterminate() {
+    use datum_core::insertion::{solve_order_with_search, OrderOutcome, OrderSearch};
+    assert!(
+        datum_core::collide::enabled(),
+        "the sweeps must judge on the collision meshes (unset DATUM_MESH_COLLISION): only then is the maneuver the one move that needs `locate`"
+    );
+    let design =datum_core::pipeline::compile(HUNG_BOARD).design.expect("the hung board compiles");
+    let graph = datum_core::assembly::build_graph(&design);
+    let solved = datum_core::assembly::solve(&design, &graph);
+    // The order is searched on the check view, as `datum assembly` does.
+    let view = datum_core::mechanism::check_view(&design);
+    let order = |refuse_locate: bool| {
+        let mut backend = MaybeLocate {
+            inner: datum_occt::OcctBackend::new(),
+            refuse_locate,
+        };
+        solve_order_with_search(&view, &graph, &solved, &mut backend, &[], OrderSearch::Pruned)
+    };
+    // The wrapper forwards everything the search needs: with `locate` the board is lifted.
+    let ok = order(false);
+    assert_eq!(ok.outcome, OrderOutcome::Ordered, "{}", ok.detail);
+    assert_eq!(ok.maneuvers.len(), 1, "{:?}", ok.maneuvers);
+    // Without it the lift cannot be applied: not known, never a confident "no order".
+    let refused = order(true);
+    assert_eq!(refused.outcome, OrderOutcome::Indeterminate, "{}", refused.detail);
+    assert!(
+        refused.detail.starts_with(
+            "insertion order is indeterminate: parts #1 could only come out after a maneuver that \
+             could not be applied (a maneuver could not be tried: moving #1 by "
+        ),
+        "{}",
+        refused.detail
+    );
+    assert!(
+        refused.detail.ends_with("failed: scripted: the solid cannot be located); not silently reported as assemblable"),
+        "{}",
+        refused.detail
+    );
+    assert_eq!(refused.order, vec![0]);
+    assert_eq!(refused.blocked, vec![1]);
+    assert!(refused.maneuvers.is_empty(), "{:?}", refused.maneuvers);
+}
+
 /// A block set down on the floor of a closed frame, a board resting on it with the block's
 /// pin in its hole. Neither comes out as it sits (the pin locks both sideways, the roof and
 /// the walls keep the board in); only the opening in the front wall below the board's level
