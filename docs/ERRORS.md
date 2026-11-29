@@ -626,16 +626,27 @@ bolt(base.h2, lid.h2, cap_screw(M3, 10));   // [E0365] `h2` / `h2` … 0.5000mm 
 ```
 **Fix:** move the feature (or its locator) so the mates coincide.
 
-#### E0366 — a nested part is not retained (genuinely fires, `datum assembly`)
+#### E0366 — a nested part is not retained, or a part can slide off its pin / guide (genuinely fires, `datum assembly`)
 `nest(pocket, part)` does not hold the part against lifting OUT of its pocket or spinning in it.
 `datum assembly` proves both with real geometry: the part, swept out along the nest axis, must hit a
 member that is ground or anchored to ground WITHOUT the part (never the pocket's own body); and it
 must be axisymmetric about the axis (a round coil) or form-locked by its pocket (a square board).
-The diagnostic names the free motion in world terms, e.g. `free against lifting out along
-(0.000, 0.000, 1.000) — nothing blocks it from lifting out`. Exit `1`. (Without OCCT the proof is
-`INDETERMINATE` — exit `3`, never a pass.)
-**Fix:** close something constrained over it (a bolted cover), key a non-round part, or bond it with
-`glue(...)`.
+The diagnostic names the free motion in world terms, e.g. `part #1 is not retained in its nest: it
+is free against lifting out along (0.000, 0.000, 1.000) — nothing blocks it from lifting out`.
+
+Likewise a `pivot` / `slide` / `rail` does not hold its parts along the axis: each part on it — the
+hub / carriage, and equally a part that carries the PIN turning in a bore of the base or of a part
+held to it — must be stopped in BOTH directions along the axis before it leaves its pin / guide, by
+the pin's / guide's own part (a screw head, a shoulder) or by a member held independently of it.
+This diagnostic names the connector, its partner and the direction, e.g. ``part #2 can slide off
+its pin / guide: its `pivot` with part #1 leaves it free to slide along (0.000, 0.000, 1.000) —
+nothing stops it from sliding off its pin / guide this way`` (the `LOOSE:` line reads `free to slide
+off its pin / guide`).
+
+Exit `1`. (Without OCCT the proof is `INDETERMINATE` — exit `3`, never a pass.)
+**Fix:** a nest — close something constrained over it (a bolted cover), key a non-round part, or
+bond it with `glue(...)`. A pin / guide — stop it on the named side: a head, shoulder or collar on
+the pin / guide, or a member held independently of it (a cap fixed to the frame).
 
 #### E0367 — `robot-plan` on located connectors (genuinely fires)
 The robot planner's motions are straight `−Z` inserts (+ a bayonet twist); a located connector seats
@@ -2707,6 +2718,7 @@ discharge results of §7; the only codes it attaches are the FEM ones of §4c.
 | `nest(…)` / `glue(…)` on an interface with no locator | E0358 | `provide(face, Sig { … }, locator)` on both sides |
 | 2nd bolt of a located lid "do not line up" | E0365 | move the hole (or its locator) so the mates coincide |
 | `datum assembly`: "not retained in its nest" | E0366 | close a constrained cover over it, or `glue` it |
+| `datum assembly`: "can slide off its pin / guide" | E0366 | stop it on that side: a head / shoulder on the pin, or a cap held independently of it |
 | `datum assembly -o x.stl` | E0501 | the assembled export is `.step` / `.stp` |
 | `datum export f.datum -o f.datum` / `-o part.stl` | E0508 | `export -o` names a DIRECTORY (created if missing) |
 | `process fdm { infill: 20 };` | E0702 | `infill` is a fraction in (0, 1]: `infill: 0.2` |

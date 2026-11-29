@@ -1640,6 +1640,9 @@ pub enum LooseReason {
     /// A `nest`'s lift or spin claim was DISPROVEN: nothing constrained blocks the
     /// part from lifting out (or turning) — `E0366`.
     Unretained,
+    /// A `pivot`'s / `slide`'s / `rail`'s slide-off claim was DISPROVEN: nothing
+    /// constrained stops the part sliding off its pin / guide along the axis — `E0366`.
+    SlidesOff,
 }
 
 impl LooseReason {
@@ -1650,6 +1653,7 @@ impl LooseReason {
             LooseReason::ResidualFreedom => "residual free motion",
             LooseReason::PendingRetention => "nest retention not yet proven",
             LooseReason::Unretained => "not retained in its nest",
+            LooseReason::SlidesOff => "free to slide off its pin / guide",
         }
     }
 }

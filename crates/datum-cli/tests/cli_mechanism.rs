@@ -120,6 +120,15 @@ fn a_lever_pinned_in_a_base_bore_must_be_stopped_both_ways() {
         out.contains("NOT RETAINED: part #1 on its pin / guide slide-off — nothing stops it from sliding off its pin / guide this way"),
         "nothing holds the lever down on its pin:\n{out}"
     );
+    // The E0366 and the loose line say the lever slides off its pin, not that a nest fails.
+    assert!(
+        out.contains(
+            "part #1 can slide off its pin / guide: its `pivot` with part #0 leaves it free to slide \
+             along (0.000, 0.000, 1.000) — nothing stops it from sliding off its pin / guide this way"
+        ) && out.contains("LOOSE: part #1 (free to slide off its pin / guide)"),
+        "{out}"
+    );
+    assert!(out.contains("[E0366]") && !out.contains("in its nest"), "{out}");
     let capped = write(
         &dir,
         "capped.datum",
@@ -186,6 +195,15 @@ fn a_lever_pinned_in_a_glued_bracket_must_be_stopped_both_ways() {
         "nothing holds the lever down on its pin:\n{out}"
     );
     assert!(out.contains("[E0366]"), "{out}");
+    // The E0366 and the loose line say the lever slides off its pin, not that a nest fails.
+    assert!(
+        out.contains(
+            "part #2 can slide off its pin / guide: its `pivot` with part #1 leaves it free to slide \
+             along (0.000, 0.000, 1.000) — nothing stops it from sliding off its pin / guide this way"
+        ) && out.contains("LOOSE: part #2 (free to slide off its pin / guide)"),
+        "{out}"
+    );
+    assert!(!out.contains("in its nest"), "{out}");
     assert!(!out.contains("no loose parts"), "{out}");
     let capped = write(
         &dir,

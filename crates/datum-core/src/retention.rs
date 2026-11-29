@@ -300,7 +300,9 @@ fn retention_fixpoint(
 
 /// Fold a [`RetentionReport`] into the loose report: a member whose every claim
 /// PASSED is removed (it is constrained); a member with a FAILED claim becomes
-/// [`LooseReason::Unretained`]; anything else stays pending (indeterminate).
+/// [`LooseReason::Unretained`] (a nest's lift / spin) or [`LooseReason::SlidesOff`] (a
+/// pivot's / slide's / rail's slide-off), by its first failed claim; anything else stays
+/// pending (indeterminate).
 pub fn apply_retention(loose: &mut LooseReport, report: &RetentionReport) {
     loose.loose.retain_mut(|lp| {
         if lp.reason != LooseReason::PendingRetention {
@@ -315,7 +317,11 @@ pub fn apply_retention(loose: &mut LooseReport, report: &RetentionReport) {
             return true;
         }
         if let Some(fail) = mine.iter().find(|r| r.status == Status::Fail) {
-            lp.reason = LooseReason::Unretained;
+            lp.reason = if fail.claim.kind == ClaimKind::Axial {
+                LooseReason::SlidesOff
+            } else {
+                LooseReason::Unretained
+            };
             lp.detail = Some(fail.detail.clone());
             return true;
         }
@@ -324,35 +330,45 @@ pub fn apply_retention(loose: &mut LooseReport, report: &RetentionReport) {
     });
 }
 
-/// One `E0366` per FAILED claim, at the `nest(...)` call, naming the free motion in
-/// world terms.
+/// One `E0366` per FAILED claim, at its connector, naming the free motion in world
+/// terms: a `nest`'s lift / spin claim says the part is not retained in its nest; a
+/// pivot's / slide's / rail's slide-off claim says the part can slide off its pin / guide
+/// along the axis and names that connector and its partner.
 pub fn retention_diagnostics(design: &Design, report: &RetentionReport) -> Vec<Diagnostic> {
     report
         .results
         .iter()
         .filter(|r| r.status == Status::Fail)
         .map(|r| {
-            let span = design
-                .connectors
-                .get(r.claim.connector)
-                .map(|c| c.span)
-                .unwrap_or(Span::new(0, 0));
+            let conn = design.connectors.get(r.claim.connector);
+            let span = conn.map(|c| c.span).unwrap_or(Span::new(0, 0));
             let [x, y, z] = r.claim.axis;
-            let motion = match r.claim.kind {
-                ClaimKind::Lift => format!("lifting out along ({x:.3}, {y:.3}, {z:.3})"),
-                ClaimKind::Axial => format!("sliding off along ({x:.3}, {y:.3}, {z:.3})"),
-                ClaimKind::Spin => format!("spinning about ({x:.3}, {y:.3}, {z:.3})"),
-            };
-            Diagnostic::error(
-                format!(
-                    "part #{} is not retained in its nest: it is free against {motion} — {}. \
-                     Close something constrained over it (a bolted cover), or bond it with \
-                     `glue(...)`",
-                    r.member, r.detail
+            let message = match r.claim.kind {
+                ClaimKind::Axial => format!(
+                    "part #{} can slide off its pin / guide: its `{}` with part #{} leaves it \
+                     free to slide along ({x:.3}, {y:.3}, {z:.3}) — {}. Stop it on that side: a \
+                     head, shoulder or collar on the pin / guide, or a member held independently \
+                     of it (a cap fixed to the frame)",
+                    r.member,
+                    conn.map(|c| c.kind.name()).unwrap_or("joint"),
+                    r.claim.partner,
+                    r.detail
                 ),
-                span,
-            )
-            .with_code("E0366")
+                ClaimKind::Lift | ClaimKind::Spin => {
+                    let motion = if r.claim.kind == ClaimKind::Lift {
+                        format!("lifting out along ({x:.3}, {y:.3}, {z:.3})")
+                    } else {
+                        format!("spinning about ({x:.3}, {y:.3}, {z:.3})")
+                    };
+                    format!(
+                        "part #{} is not retained in its nest: it is free against {motion} — {}. \
+                         Close something constrained over it (a bolted cover), or bond it with \
+                         `glue(...)`",
+                        r.member, r.detail
+                    )
+                }
+            };
+            Diagnostic::error(message, span).with_code("E0366")
         })
         .collect()
 }
@@ -988,6 +1004,91 @@ mod tests {
             b != p.member && r[b]
         });
         assert_eq!(retained, vec![true, true, true]);
+    }
+
+    /// A lever whose pin turns in a bore of the base (connector 0 is the pivot).
+    const PINNED: &str = r#"
+        struct Axle { d: Length }
+        fn main() {
+            process fdm;
+            let bore = move(cylinder(7.8mm, 10mm, datum_z()), 10mm, 15mm, 0mm);
+            let base = cut(box(40mm, 30mm, 10mm), bore);
+            let pin = move(cylinder(7mm, 16mm, datum_z()), 0mm, 0mm, -16mm);
+            let axle = fuse(move(cylinder(7mm, 0.2mm, datum_z()), 0mm, 0mm, -10mm), pin);
+            let lever = fuse(move(box(25mm, 10mm, 4mm), -5mm, -5mm, 0mm), pin);
+            pivot(provide(lever.pin, Axle { d: 7mm }, axle), provide(base.bore, Axle { d: 7.8mm }, bore));
+            let demo = assembly(base, lever);
+            emit demo;
+        }
+    "#;
+
+    /// A failed claim of `kind` on member 1 against member 0 through connector 0.
+    fn failed(kind: ClaimKind, detail: &str) -> RetentionReport {
+        RetentionReport {
+            results: vec![ClaimResult {
+                member: 1,
+                claim: RetentionClaim {
+                    connector: 0,
+                    kind,
+                    axis: [0.0, 0.0, 1.0],
+                    point: [0.0, 0.0, 0.0],
+                    partner: 0,
+                },
+                status: Status::Fail,
+                blockers: Vec::new(),
+                detail: detail.into(),
+            }],
+        }
+    }
+
+    // Value: protects=an E0366 says WHICH retention failed: a nest's lift says "not retained in
+    // its nest", a pin's / guide's slide-off says the part can slide off its pin / guide and names
+    // the connector, its partner and the axis (the loose line likewise); fails_when=every failed
+    // claim reads "not retained in its nest" (a pivoted lever has no nest); why_new=pin-side
+    // slide-off claims made E0366 fire on designs without any nest; seam=none; no_claim=which
+    // claims fail (the CLI tests prove that on the kernel)
+    #[test]
+    fn an_e0366_names_a_slide_off_apart_from_a_nest() {
+        let r = compile(PINNED);
+        assert!(r.accepted(), "{:?}", r.diagnostics);
+        let d = r.design.unwrap();
+        let slide = failed(ClaimKind::Axial, "nothing stops it from sliding off its pin / guide this way");
+        let msg = &retention_diagnostics(&d, &slide)[0].message;
+        assert!(
+            msg.starts_with(
+                "part #1 can slide off its pin / guide: its `pivot` with part #0 leaves it free to \
+                 slide along (0.000, 0.000, 1.000) — nothing stops it from sliding off its pin / \
+                 guide this way. Stop it on that side"
+            ),
+            "{msg}"
+        );
+        assert!(!msg.contains("nest"), "{msg}");
+        let mut loose = LooseReport {
+            loose: vec![LoosePart {
+                member: 1,
+                shape: crate::ir::ShapeId(0),
+                reason: LooseReason::PendingRetention,
+                residual: crate::ir::DofSet::EMPTY,
+                detail: None,
+                claims: vec![slide.results[0].claim],
+            }],
+        };
+        apply_retention(&mut loose, &slide);
+        assert_eq!(loose.loose[0].reason, LooseReason::SlidesOff);
+        assert_eq!(loose.loose[0].reason.label(), "free to slide off its pin / guide");
+
+        let r = compile(NESTED);
+        let d = r.design.unwrap();
+        let lift = failed(ClaimKind::Lift, "nothing blocks it from lifting out");
+        assert_eq!(
+            retention_diagnostics(&d, &lift)[0].message,
+            "part #1 is not retained in its nest: it is free against lifting out along (0.000, \
+             0.000, 1.000) — nothing blocks it from lifting out. Close something constrained over \
+             it (a bolted cover), or bond it with `glue(...)`"
+        );
+        loose.loose[0].reason = LooseReason::PendingRetention;
+        apply_retention(&mut loose, &lift);
+        assert_eq!(loose.loose[0].reason, LooseReason::Unretained);
     }
 
     #[test]
