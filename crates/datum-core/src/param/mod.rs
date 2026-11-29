@@ -1,9 +1,750 @@
 //! PARAMETRIC tracking (parametric export, Phase 1): which expression over the part
 //! function's parameters every number of an evaluation is.
 //!
-//! This module holds the expression graph ([`expr`]); the evaluator's shadow that
-//! builds it follows.
+//! The ordinary evaluator reduces every number to a plain [`Quantity`]; by the time the
+//! IR exists, "this 83 mm is `w * 2 + 3mm`" is gone. In PARAMETRIC mode
+//! ([`compile_parametric`]) the evaluator SHADOWS each number with a [`Sym`]: the value
+//! is either a constant, an expression node of an [`ExprArena`] over the parameters, or
+//! untracked. Booleans (the results of comparisons) carry the [`Cond`] they were
+//! decided by, and every control-flow decision that a parameter-dependent value made is
+//! recorded as a [`Guard`]. The result is the IR's [`ParamRecord`] sidecar
+//! ([`crate::ir::Design::param`]) — `None` on every ordinary compile, and read by
+//! nothing else yet.
+//!
+//! ## The correctness bar
+//!
+//! An expression is NEVER wrong: evaluated at the parameter values the evaluator ran
+//! with, it reproduces the evaluator's number BIT FOR BIT. That holds by construction —
+//! a node's value is recomputed by the very [`Quantity`] operation the evaluator ran —
+//! and is CHECKED on every node built: an operand whose recorded value is not the
+//! evaluator's operand, or a node whose value is not the evaluator's result, makes the
+//! value untracked instead ([`ParamRecord::dropped`] counts those; it is 0 unless the
+//! tracker has a bug). Whatever cannot be followed exactly is [`Sym::Untracked`], never
+//! an approximation.
+//!
+//! What is tracked: binary / unary arithmetic, the math builtins of [`Func`], `let`,
+//! user function calls (arguments → parameters → the returned value, defaults
+//! included), struct literal fields and `s.field` reads, lists, tuples, indexing,
+//! comprehension elements and `for` bodies. A loop variable over a range is a CONSTANT
+//! per iteration (`i * spacing` stays symbolic in `spacing`). A literal, a material
+//! property, a standard part's tabulated dimension, `standard_gravity()` and `len(xs)`
+//! are constants. Everything else a builtin computes (a joint's sized dimension, a
+//! process setting read, `center_distance`, `atan2`, `hypot`, …) is untracked.
+//!
+//! ## Validity: guards and structural parameters
+//!
+//! An expression describes its value for every parameter point at which the run takes
+//! the same decisions. Each decision is a [`Guard`]: an `if` condition, a `for` /
+//! comprehension range bound, a list index and a `require` / `ensure` whose operands
+//! depend on a parameter (or on an untracked value — then the guard has no condition:
+//! it may or may not depend on one). A constant decision records nothing. Under the
+//! recorded guards every constant really is constant: a list's length is fixed by the
+//! range bounds of the comprehensions that built it (each a guard when not constant),
+//! which is why `len(xs)` is a constant.
+//!
+//! A parameter that reaches a range bound or an index (directly, or through a
+//! `Dimensionless` / `Count` conversion such as `w / 5mm`) is STRUCTURAL
+//! ([`ParamDecl::structural`]): changing it changes how much geometry there is, not
+//! just its size.
+//!
+//! ## Cost
+//!
+//! Tracking is off on every ordinary compile (no node is ever built). In parametric
+//! mode every expression node created charges one step of evaluator fuel (as does every
+//! new guard) — a node is O(1) work — and an arena past [`MAX_EXPR_NODES`] nodes (or a
+//! record past [`MAX_GUARDS`] guards) is the localized error `E0901`, never an
+//! unbounded allocation.
 
 pub mod expr;
 
 pub use expr::{ExprArena, ExprError, ExprEval, ExprId, ExprNode, Func, Node, DISPLAY_LIMIT};
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::ast::Program;
+use crate::configure::{ArgModel, ConfigureTarget};
+use crate::diag::{Diagnostic, SourceFile};
+use crate::ir::{Design, ShapeId};
+use crate::pipeline::CompileInput;
+use crate::span::Span;
+use crate::units::{Dimension, Quantity};
+
+/// The most expression nodes one parametric evaluation may build (`E0901` past it).
+pub const MAX_EXPR_NODES: usize = 100_000;
+
+/// The most guards one parametric evaluation may record (`E0901` past it).
+pub const MAX_GUARDS: usize = 100_000;
+
+/// How the evaluator tracks one runtime value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sym<T> {
+    /// Not followed: the value may depend on a parameter in a way no expression records.
+    Untracked,
+    /// Independent of every parameter (under the recorded guards): its value is its own
+    /// expression.
+    Const,
+    /// Tracked: `T` reproduces the value from the parameters.
+    Tracked(T),
+}
+
+impl<T: Copy> Sym<T> {
+    /// The tracked payload, if any.
+    pub fn tracked(self) -> Option<T> {
+        match self {
+            Sym::Tracked(t) => Some(t),
+            _ => None,
+        }
+    }
+}
+
+/// A comparison operator of a [`Cond`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CmpOp {
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    /// datum's `==`: the tolerance band of [`crate::units::quantity_approx_eq`].
+    Eq,
+    /// Exact equality of the magnitudes: a value that fixed a structure (a range bound,
+    /// an index) must stay EXACTLY what it was.
+    Exact,
+}
+
+impl CmpOp {
+    /// The operator as written (`Exact` prints as `===`).
+    pub fn symbol(self) -> &'static str {
+        match self {
+            CmpOp::Lt => "<",
+            CmpOp::Le => "<=",
+            CmpOp::Gt => ">",
+            CmpOp::Ge => ">=",
+            CmpOp::Eq => "==",
+            CmpOp::Exact => "===",
+        }
+    }
+
+    /// `a op b` exactly as the evaluator decides it; `None` when the dimensions cannot
+    /// be compared (the evaluator's `E0306`).
+    pub fn holds(self, a: Quantity, b: Quantity) -> Option<bool> {
+        a.dim.add_sub(b.dim)?;
+        Some(match self {
+            CmpOp::Lt => a.value < b.value,
+            CmpOp::Le => a.value <= b.value,
+            CmpOp::Gt => a.value > b.value,
+            CmpOp::Ge => a.value >= b.value,
+            CmpOp::Eq => crate::units::quantity_approx_eq(a, b),
+            CmpOp::Exact => a.value == b.value,
+        })
+    }
+}
+
+/// A comparison of two expressions (a constant side is a [`Node::Const`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Cond {
+    pub op: CmpOp,
+    pub lhs: ExprId,
+    pub rhs: ExprId,
+}
+
+impl Cond {
+    /// Whether the comparison holds at the point `eval` evaluates.
+    pub fn evaluate(&self, eval: &mut ExprEval<'_>) -> Result<bool, ExprError> {
+        let a = eval.value(self.lhs)?;
+        let b = eval.value(self.rhs)?;
+        self.op.holds(a, b).ok_or_else(|| {
+            ExprError::Arithmetic(format!(
+                "cannot compare {} with {}: incompatible dimensions",
+                a.dim.type_name(),
+                b.dim.type_name()
+            ))
+        })
+    }
+
+    /// Whether it holds at the arena's recorded point.
+    fn holds_recorded(&self, arena: &ExprArena) -> Option<bool> {
+        self.op
+            .holds(arena.value(self.lhs)?, arena.value(self.rhs)?)
+    }
+
+    /// `lhs op rhs`, printed with [`ExprArena::display`].
+    pub fn display(&self, arena: &ExprArena) -> String {
+        format!(
+            "{} {} {}",
+            arena.display(self.lhs),
+            self.op.symbol(),
+            arena.display(self.rhs)
+        )
+    }
+}
+
+/// What a [`Guard`] decided.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum GuardKind {
+    /// An `if` condition: which branch ran.
+    IfBranch,
+    /// A `for` range bound (`lo` or `hi` of `lo..hi`).
+    LoopBound,
+    /// A list comprehension's range bound.
+    ComprehensionBound,
+    /// A list index `xs[i]`: which element was read.
+    Index,
+    /// A `require(...)` predicate.
+    Require,
+    /// An `ensure(...)` predicate.
+    Ensure,
+}
+
+impl GuardKind {
+    /// Whether a parameter reaching this decision is STRUCTURAL (fixes how many / which
+    /// elements there are).
+    pub fn is_structural(self) -> bool {
+        matches!(
+            self,
+            GuardKind::LoopBound | GuardKind::ComprehensionBound | GuardKind::Index
+        )
+    }
+}
+
+/// One decision of the run that depended on a parameter-dependent (or untracked) value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Guard {
+    pub kind: GuardKind,
+    /// The comparison that decided it — `outcome` is what it evaluated to. A range bound
+    /// or an index is `bound === value` (outcome `true`). `None`: the deciding value was
+    /// UNTRACKED, so the guard cannot be evaluated symbolically (it may or may not
+    /// depend on a parameter; only a re-run tells).
+    pub cond: Option<Cond>,
+    pub outcome: bool,
+    /// The deciding expression in the source.
+    pub span: Span,
+}
+
+/// How a part-function parameter was bound in the run.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ParamKind {
+    /// Given a value (pinned, or its constant default): its own [`Node::Param`] leaf.
+    Free { leaf: ExprId },
+    /// Unpinned, computed by its default formula from EARLIER parameters; `expr` is that
+    /// formula's tracking (a tracked expression over the free parameters, a constant, or
+    /// untracked).
+    Derived { expr: Sym<ExprId> },
+}
+
+/// One parameter of the part function.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParamDecl {
+    pub name: String,
+    /// The DECLARED dimension (`w: Length` → `Length`).
+    pub dim: Dimension,
+    /// The value the run bound it to. (A `Count` and a ratio are one scalar group: a
+    /// `Dimensionless` parameter with a bare-number default runs as a `Count`.)
+    pub value: Quantity,
+    /// Its declared default as [`crate::configure::discover_args`] const-evaluates it
+    /// (`None`: no default, or one that does not reduce to a constant).
+    pub default: Option<Quantity>,
+    pub kind: ParamKind,
+    /// Whether it reaches a range bound or an index (see the module docs).
+    pub structural: bool,
+}
+
+/// One IR number bound to its expression.
+///
+/// TODO(parametric export, Phase 2): a placeholder — Phase 2 binds an expression to
+/// every IR number and replaces `site` with a typed path to the IR field. Phase 1
+/// never creates one ([`ParamRecord::bindings`] is always empty).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Binding {
+    /// Which IR number (Phase 2 defines the path).
+    pub site: String,
+    /// Its expression; `None` when untracked.
+    pub expr: Option<ExprId>,
+}
+
+/// The parametric sidecar of a [`Design`] ([`crate::ir::Design::param`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParamRecord {
+    /// The part function the run evaluated (its flat-program symbol).
+    pub function: String,
+    /// Every expression node built, in topological order.
+    pub arena: ExprArena,
+    /// The function's parameters, in declaration order.
+    pub params: Vec<ParamDecl>,
+    /// Every decision a parameter-dependent or untracked value made, in evaluation
+    /// order, each recorded once.
+    pub guards: Vec<Guard>,
+    /// IR number → expression. ALWAYS EMPTY in Phase 1 (see [`Binding`]).
+    pub bindings: Vec<Binding>,
+    /// Values made untracked because their expression did not reproduce the
+    /// evaluator's number bit for bit — the safety net of the correctness bar. Always
+    /// 0 unless the tracker has a bug.
+    pub dropped: u64,
+}
+
+impl ParamRecord {
+    /// The parameter point of the run: every FREE parameter's value, by name — what
+    /// [`ExprArena::evaluate`] needs to reproduce the recorded values.
+    pub fn point(&self) -> BTreeMap<String, Quantity> {
+        self.params
+            .iter()
+            .filter(|p| matches!(p.kind, ParamKind::Free { .. }))
+            .map(|p| (p.name.clone(), p.value))
+            .collect()
+    }
+
+    /// The parameter `name`, if the function has one.
+    pub fn param(&self, name: &str) -> Option<&ParamDecl> {
+        self.params.iter().find(|p| p.name == name)
+    }
+}
+
+/// An operation the evaluator performed on numbers (what [`ParamState::combine`]
+/// records).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Op {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Neg,
+    Call(Func),
+    /// A function no node expresses (`atan2`, `hypot`): untracked unless constant.
+    Opaque,
+}
+
+/// The tracker's state during one parametric evaluation (owned by the evaluator).
+#[derive(Debug)]
+pub(crate) struct ParamState {
+    function: String,
+    arena: ExprArena,
+    params: Vec<ParamDecl>,
+    guards: Vec<Guard>,
+    guard_keys: BTreeSet<(GuardKind, Option<Cond>, bool, Span)>,
+    dropped: u64,
+}
+
+impl ParamState {
+    pub(crate) fn new(function: &str) -> Self {
+        ParamState {
+            function: function.to_string(),
+            arena: ExprArena::new(),
+            params: Vec::new(),
+            guards: Vec::new(),
+            guard_keys: BTreeSet::new(),
+            dropped: 0,
+        }
+    }
+
+    /// How many expression nodes exist.
+    pub(crate) fn nodes(&self) -> usize {
+        self.arena.len()
+    }
+
+    /// How many guards are recorded.
+    pub(crate) fn guard_count(&self) -> usize {
+        self.guards.len()
+    }
+
+    /// The `Param` leaf of a free parameter bound to `value`.
+    pub(crate) fn leaf(&mut self, name: &str, value: Quantity) -> Sym<ExprId> {
+        match self.arena.param(name, value) {
+            Ok(id) => Sym::Tracked(id),
+            Err(_) => {
+                self.dropped += 1;
+                Sym::Untracked
+            }
+        }
+    }
+
+    /// Record a parameter declaration (in declaration order).
+    pub(crate) fn declare(&mut self, name: &str, value: Quantity, kind: ParamKind) {
+        self.params.push(ParamDecl {
+            name: name.to_string(),
+            dim: value.dim,
+            value,
+            default: None,
+            kind,
+            structural: false,
+        });
+    }
+
+    /// The expression of an operand: its node when tracked (after checking the node
+    /// still holds the operand's value bit for bit), a constant node when constant,
+    /// `None` when untracked or stale.
+    fn operand(&mut self, q: Quantity, s: Sym<ExprId>) -> Option<ExprId> {
+        match s {
+            Sym::Untracked => None,
+            Sym::Const => self.arena.constant(q).ok(),
+            Sym::Tracked(id) => match self.arena.value(id) {
+                Some(v) if expr::same_quantity(v, q) => Some(id),
+                _ => {
+                    self.dropped += 1;
+                    None
+                }
+            },
+        }
+    }
+
+    /// The tracking of `op(args)`, which the evaluator computed as `result`. Untracked
+    /// if any operand is; constant if all are; otherwise the (interned) node — kept
+    /// only if its recomputed value is `result` exactly.
+    pub(crate) fn combine(
+        &mut self,
+        op: Op,
+        args: &[(Quantity, Sym<ExprId>)],
+        result: Quantity,
+    ) -> Sym<ExprId> {
+        match join(args.iter().map(|(_, s)| *s)) {
+            Some(s) => return s,
+            None if op == Op::Opaque => return Sym::Untracked,
+            None => {}
+        }
+        let mut ids = Vec::with_capacity(args.len());
+        for &(q, s) in args {
+            match self.operand(q, s) {
+                Some(id) => ids.push(id),
+                None => return Sym::Untracked,
+            }
+        }
+        let built = match (op, ids.as_slice()) {
+            (Op::Add, [a, b]) => self.arena.add(*a, *b),
+            (Op::Sub, [a, b]) => self.arena.sub(*a, *b),
+            (Op::Mul, [a, b]) => self.arena.mul(*a, *b),
+            (Op::Div, [a, b]) => self.arena.div(*a, *b),
+            (Op::Neg, [a]) => self.arena.neg(*a),
+            (Op::Call(f), args) if args.len() == f.arity() => self.arena.call(f, args),
+            _ => Err(ExprError::Arithmetic("operand count".to_string())),
+        };
+        match built {
+            Ok(id)
+                if self
+                    .arena
+                    .value(id)
+                    .is_some_and(|v| expr::same_quantity(v, result)) =>
+            {
+                Sym::Tracked(id)
+            }
+            _ => {
+                self.dropped += 1;
+                Sym::Untracked
+            }
+        }
+    }
+
+    /// The tracking of the comparison `a op b`, which the evaluator decided as
+    /// `outcome`.
+    pub(crate) fn condition(
+        &mut self,
+        op: CmpOp,
+        a: (Quantity, Sym<ExprId>),
+        b: (Quantity, Sym<ExprId>),
+        outcome: bool,
+    ) -> Sym<Cond> {
+        if let Some(s) = join([a.1, b.1]) {
+            return match s {
+                Sym::Const => Sym::Const,
+                _ => Sym::Untracked,
+            };
+        }
+        let (Some(lhs), Some(rhs)) = (self.operand(a.0, a.1), self.operand(b.0, b.1)) else {
+            return Sym::Untracked;
+        };
+        let cond = Cond { op, lhs, rhs };
+        if cond.holds_recorded(&self.arena) == Some(outcome) {
+            Sym::Tracked(cond)
+        } else {
+            self.dropped += 1;
+            Sym::Untracked
+        }
+    }
+
+    /// Record the decision `kind` taken by a boolean tracked as `cond` (nothing for a
+    /// constant one). Returns whether a NEW guard was recorded (an identical decision at
+    /// the same place is kept once).
+    pub(crate) fn guard(
+        &mut self,
+        kind: GuardKind,
+        cond: Sym<Cond>,
+        outcome: bool,
+        span: Span,
+    ) -> bool {
+        let cond = match cond {
+            Sym::Const => return false,
+            Sym::Untracked => None,
+            Sym::Tracked(c) => Some(c),
+        };
+        if !self.guard_keys.insert((kind, cond, outcome, span)) {
+            return false;
+        }
+        self.guards.push(Guard {
+            kind,
+            cond,
+            outcome,
+            span,
+        });
+        true
+    }
+
+    /// Record that the number `q` (tracked as `s`) FIXED a structure — a range bound or
+    /// an index: the guard `bound === q`.
+    pub(crate) fn pin(&mut self, kind: GuardKind, q: Quantity, s: Sym<ExprId>, span: Span) -> bool {
+        let cond = match s {
+            Sym::Const => return false,
+            Sym::Untracked => Sym::Untracked,
+            Sym::Tracked(_) => match (self.operand(q, s), self.arena.constant(q).ok()) {
+                (Some(lhs), Some(rhs)) => Sym::Tracked(Cond {
+                    op: CmpOp::Exact,
+                    lhs,
+                    rhs,
+                }),
+                _ => Sym::Untracked,
+            },
+        };
+        self.guard(kind, cond, true, span)
+    }
+
+    /// The finished record: the structural flags are the parameters (and derived
+    /// formulas) reachable from a structural guard's condition — one walk over the DAG.
+    pub(crate) fn finish(self) -> ParamRecord {
+        let mut seen = vec![false; self.arena.len()];
+        let mut stack: Vec<ExprId> = self
+            .guards
+            .iter()
+            .filter(|g| g.kind.is_structural())
+            .filter_map(|g| g.cond)
+            .flat_map(|c| [c.lhs, c.rhs])
+            .collect();
+        while let Some(id) = stack.pop() {
+            match seen.get_mut(id.index()) {
+                Some(s) if !*s => *s = true,
+                _ => continue,
+            }
+            if let Some(n) = self.arena.get(id) {
+                n.node.for_each_operand(|c| stack.push(c));
+            }
+        }
+        let reached = |id: ExprId| seen.get(id.index()).copied().unwrap_or(false);
+        let params = self
+            .params
+            .into_iter()
+            .map(|mut p| {
+                p.structural = match p.kind {
+                    ParamKind::Free { leaf } => reached(leaf),
+                    ParamKind::Derived {
+                        expr: Sym::Tracked(e),
+                    } => reached(e),
+                    ParamKind::Derived { .. } => false,
+                };
+                p
+            })
+            .collect();
+        ParamRecord {
+            function: self.function,
+            arena: self.arena,
+            params,
+            guards: self.guards,
+            bindings: Vec::new(),
+            dropped: self.dropped,
+        }
+    }
+}
+
+/// The tracking of a value computed from operands tracked as `syms` when no node is
+/// needed: untracked if any is, constant if all are; `None` when a node is needed (some
+/// operand is tracked, none untracked).
+pub(crate) fn join<T>(syms: impl IntoIterator<Item = Sym<T>>) -> Option<Sym<T>> {
+    let mut all_const = true;
+    for s in syms {
+        match s {
+            Sym::Untracked => return Some(Sym::Untracked),
+            Sym::Const => {}
+            Sym::Tracked(_) => all_const = false,
+        }
+    }
+    all_const.then_some(Sym::Const)
+}
+
+// ---------------------------------------------------------------------------
+// The entry point
+// ---------------------------------------------------------------------------
+
+/// The outcome of [`compile_parametric`].
+#[derive(Debug, Default)]
+pub struct ParametricCompile {
+    /// The evaluated IR, its [`Design::param`] set — present iff no hard error.
+    pub design: Option<Design>,
+    /// Every diagnostic, in production order (render against [`Self::source`] with
+    /// [`Self::files`]).
+    pub diagnostics: Vec<Diagnostic>,
+    /// The part function run.
+    pub target: Option<ConfigureTarget>,
+    /// Its tunable-argument model ([`crate::configure::discover_args`]).
+    pub model: Option<ArgModel>,
+    /// The values the parameters were pinned to: every free row's constant default,
+    /// overlaid with the caller's pins (exactly what `datum configure` pins).
+    pub pinned: BTreeMap<String, Quantity>,
+    /// Every parameter's final value (pinned or computed from its default).
+    pub resolved_args: BTreeMap<String, Quantity>,
+    /// The deliverable root: the function's returned solid / part, if it returned one.
+    pub root: Option<ShapeId>,
+    /// The (combined) source the diagnostics' spans index into.
+    pub source: String,
+    /// The file table of [`Self::source`] (empty for a single-source compile).
+    pub files: Vec<SourceFile>,
+    /// The numbers the function returned (a number, or those inside a returned tuple /
+    /// list / struct, depth-first in order) with their tracking — the test seam for
+    /// expression correctness before Phase 2 binds IR numbers.
+    pub(crate) returned: Vec<(Quantity, Sym<ExprId>)>,
+}
+
+impl ParametricCompile {
+    /// Whether any hard error was produced.
+    pub fn has_errors(&self) -> bool {
+        self.diagnostics
+            .iter()
+            .any(|d| d.severity == crate::diag::Severity::Error)
+    }
+
+    /// The parametric record of the design, if it compiled.
+    pub fn record(&self) -> Option<&ParamRecord> {
+        self.design.as_ref().and_then(|d| d.param.as_ref())
+    }
+}
+
+/// Compile one part function PARAMETRICALLY: load `input` (a source string, or a file /
+/// module directory through the module loader, imports included), type-check it, pick
+/// the function `target` names — `name`, `alias::name` for a `pub fn` of an imported
+/// module, or (`None`) the first `emit` of `fn main` — and run it with the parameters
+/// pinned exactly as `datum configure` pins them: every free row's constant default,
+/// overlaid with `pinned`. The returned design carries [`Design::param`].
+///
+/// Every value of the design equals the one `datum configure` evaluates at the same pins
+/// (the shadow changes nothing); only `param` is added. Re-running with other `pinned`
+/// values (`p + δ`) is how a caller checks a recorded expression against the evaluator.
+///
+/// Usage errors are the `datum configure` codes: `E0473` (no such function), `E0475` (a
+/// parameter that is not a number of a named dimension), `E0477` (a pinned value naming
+/// no parameter, of the wrong dimension or non-finite), `E0478` (a required parameter
+/// with no value).
+pub fn compile_parametric(
+    input: CompileInput<'_>,
+    target: Option<&str>,
+    pinned: &BTreeMap<String, Quantity>,
+) -> ParametricCompile {
+    let mut out = ParametricCompile::default();
+    let (program, imports): (Program, Vec<crate::module::EntryImport>) = match input {
+        CompileInput::Source(src) => {
+            let parsed = crate::pipeline::compile_up_to(src, crate::pipeline::Phase::Parse);
+            out.source = parsed.source;
+            out.diagnostics = parsed.diagnostics;
+            (parsed.program, Vec::new())
+        }
+        CompileInput::Path(path) => {
+            let loaded = crate::module::load(path);
+            out.source = loaded.source;
+            out.files = loaded.files;
+            out.diagnostics = loaded.diagnostics;
+            (loaded.program, loaded.entry_imports)
+        }
+    };
+    if out.has_errors() {
+        return out;
+    }
+    out.diagnostics
+        .extend(crate::typeck::check_program(&program).diagnostics);
+    if out.has_errors() {
+        return out;
+    }
+    let usage = |out: &mut ParametricCompile, code: &str, msg: String| {
+        out.diagnostics
+            .push(Diagnostic::error(msg, Span::new(0, 0)).with_code(code));
+    };
+    let resolved = match crate::configure::resolve_target(&program, &imports, target) {
+        Ok(t) => t,
+        Err(e) => {
+            usage(&mut out, e.code(), e.message());
+            return out;
+        }
+    };
+    let model = match crate::configure::discover_args(&program, &resolved.symbol) {
+        Ok(m) => m.for_target(&resolved),
+        Err(e) => {
+            usage(&mut out, e.code(), e.message());
+            return out;
+        }
+    };
+    // The `datum configure` pin set: free rows' constant defaults, then the caller's.
+    let mut pins = BTreeMap::new();
+    for row in model.rows.iter().filter(|r| !r.derived) {
+        if let Some(d) = row.default {
+            pins.insert(row.name.clone(), d);
+        }
+    }
+    for (name, q) in pinned {
+        let Some(row) = model.rows.iter().find(|r| &r.name == name) else {
+            usage(
+                &mut out,
+                "E0477",
+                format!("`{name}` is not a parameter of `{}`", model.fn_name),
+            );
+            continue;
+        };
+        // A `Count` and a ratio are one scalar group (a bare-number default of a
+        // `Dimensionless` parameter is a `Count`).
+        let dim_ok = q.dim == row.dim || (q.dim.is_scalar_like() && row.dim.is_scalar_like());
+        if !dim_ok || !q.value.is_finite() {
+            usage(
+                &mut out,
+                "E0477",
+                format!(
+                    "`{name}` is a {} — a pinned value must be a finite {} (got a {})",
+                    row.dim.type_name(),
+                    row.dim.type_name(),
+                    q.dim.type_name()
+                ),
+            );
+            continue;
+        }
+        pins.insert(name.clone(), *q);
+    }
+    for row in &model.rows {
+        if row.is_required() && !pins.contains_key(&row.name) {
+            usage(
+                &mut out,
+                "E0478",
+                format!(
+                    "required parameter `{}` of `{}` has no value — pin one",
+                    row.name, model.fn_name
+                ),
+            );
+        }
+    }
+    if out.has_errors() {
+        out.target = Some(resolved);
+        out.model = Some(model);
+        return out;
+    }
+    let mut ev = crate::eval::evaluate_parametric(&program, &resolved.symbol, &pins);
+    out.diagnostics.extend(ev.diagnostics);
+    if let Some(rec) = ev.design.param.as_mut() {
+        for p in &mut rec.params {
+            if let Some(row) = model.rows.iter().find(|r| r.name == p.name) {
+                p.dim = row.dim;
+                p.default = row.default;
+            }
+        }
+    }
+    out.root = ev.root;
+    out.resolved_args = ev.resolved_args;
+    out.returned = ev.returned;
+    out.pinned = pins;
+    out.target = Some(resolved);
+    out.model = Some(model);
+    if !out.has_errors() {
+        out.design = Some(ev.design);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests;

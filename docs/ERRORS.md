@@ -1812,6 +1812,32 @@ entry, a threaded clearance or joint range) could not be shown. Exit 3.
 **Fix:** usually more margin (a wider range, more clearance, more travel); with no kernel, run in
 an OCCT build.
 
+## 4e. Parametric tracking — the `E09xx` band (parametric export)
+
+A PARAMETRIC compile (`datum_core::param::compile_parametric`, the engine of the coming
+parametric CAD export — no CLI command yet) runs one part function with its parameters pinned
+exactly as `datum configure` pins them and records, for every number, the expression over the
+parameters it is (`Design::param`). Its usage errors are the `datum configure` codes: `E0473` (no
+such part function), `E0475` (a parameter that is not a number of a named dimension), `E0477` (a
+pinned value that names no parameter, has the wrong dimension or is not finite) and `E0478` (a
+required parameter with no value) — see §6. An ordinary compile (`check` / `build` / …) never
+tracks and never reports an `E09xx` code.
+
+#### E0901 — parametric expression too large
+Tracking the design's numbers over its parameters needed more than **100000** expression nodes,
+or recorded more than **100000** parameter-dependent decisions (guards). Every node and guard
+also costs one step of evaluation fuel, so a runaway is bounded either way; this cap keeps the
+parametric record itself small. Typical cause: a large comprehension whose every element is a
+fresh expression of a parameter.
+```datum
+fn probe(w: Length = 1mm) -> Count {
+    let xs = [w + i * 1mm for i in 0..90000];   // [E0901] two nodes per element
+    return len(xs);
+}
+```
+**Fix:** compute the repeated values from fewer parameter-dependent terms (build the list from
+constants and add the parameter once where the list is used), or use fewer elements.
+
 ## 5. Phase: module loader (`module.rs`) — imports & the sandbox
 
 These fire when resolving `import "…";` and `module::name` references. Note: a **missing _entry_

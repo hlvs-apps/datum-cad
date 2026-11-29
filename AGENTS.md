@@ -173,6 +173,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     units.rs types.rs        dimensions (f64 + exponent-vector Dimension, unit suffixes) and the type lattice
     typeck.rs                dimensioned type checker
     ir.rs eval.rs            fuel-limited evaluator → normalized design IR
+    param/ (mod.rs expr.rs)  parametric export, phase 1: the hash-consed expression graph over a part fn's parameters + the evaluator's symbolic shadow of every number, guards, structural params (`Design::param`, `compile_parametric`, E0901)
     gear.rs                  involute gear geometry helpers
     module.rs                Go-style module loader (import, pub visibility)
     geom.rs geom_stub.rs     geometry backend trait + OCCT-free stub
