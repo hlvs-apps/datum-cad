@@ -1581,9 +1581,6 @@ fn mechanism_closure_diagnostic(
     let wb = world_interface_frame(design, graph, solved, conn.b, edge.b)?;
     let want = wa.compose(&located_twist(design, conn, &solved.coords));
     let (off, ang) = crate::mechanism::closure_residual(conn.kind, &want, &wb);
-    if off <= 1e-3 && ang <= 1e-6 {
-        return None;
-    }
     let name = |i: usize| {
         design
             .interfaces
@@ -1591,6 +1588,9 @@ fn mechanism_closure_diagnostic(
             .map(|x| x.face.name.clone())
             .unwrap_or_default()
     };
+    if off <= 1e-3 && ang <= 1e-6 {
+        return driver_conflict_diagnostic(design, graph, solved, ci, &want, &wb);
+    }
     Some(
         Diagnostic::error(
             format!(
@@ -1607,6 +1607,128 @@ fn mechanism_closure_diagnostic(
         )
         .with_code("E0776"),
     )
+}
+
+/// `E0776` for a loop-closing pivot / slide / rail with a pose `at` (a DRIVER) that its
+/// loop does not let it reach: the loop closes in the directions the joint holds, but the
+/// joint sits at another coordinate than its `at` — the drivers conflict (two coaxial
+/// pivots between the same parts at 0° and 45°), and the build would use a pose that
+/// violates one of them. `want` = the first operand's frame turned / moved by the `at`,
+/// `wb` = the second operand's frame as placed. Names the loop's other drivers (else the
+/// connectors that place the loop). `None` when it sits at its `at` within 1 µm / 1e-6 rad.
+fn driver_conflict_diagnostic(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    ci: usize,
+    want: &Transform,
+    wb: &Transform,
+) -> Option<Diagnostic> {
+    use crate::ir::MechKind;
+    let conn = design.connectors.get(ci)?;
+    let edge = graph.edges.iter().find(|e| e.connector == ci)?;
+    let spec = design.mech_joints.get(conn.kind.mech_joint()?)?;
+    let at = spec.at?;
+    // The coordinate's error: `(W_a·K(at))⁻¹·W_b` is the joint's own motion past its `at`.
+    let e = want.inverse().compose(wb);
+    let (err, show): (f64, fn(f64) -> String) = match spec.kind {
+        MechKind::Pivot => (e.rot[1][0].atan2(e.rot[0][0]), |v| format!("{:.3}°", v.to_degrees())),
+        MechKind::Slide | MechKind::Rail => (e.trans[2], |v| format!("{v:.4}mm")),
+        // A rest's pose is not a driver.
+        MechKind::Rest => return None,
+    };
+    let tol = if spec.kind == MechKind::Pivot { 1e-6 } else { 1e-3 };
+    if !err.is_finite() || err.abs() <= tol {
+        return None;
+    }
+    let name = |i: usize| {
+        design
+            .interfaces
+            .get(i)
+            .map(|x| x.face.name.clone())
+            .unwrap_or_default()
+    };
+    // The loop: the walk's tree paths from both members to the ground, without their
+    // common part.
+    let (_, parent) = walk_with(design, graph, &solved.coords);
+    let to_ground = |mut m: usize| -> Vec<usize> {
+        let mut out = Vec::new();
+        while let Some(ei) = parent.get(m).copied().flatten() {
+            if out.contains(&ei) || out.len() > graph.edges.len() {
+                break;
+            }
+            out.push(ei);
+            let Some(pe) = graph.edges.get(ei) else { break };
+            m = if pe.a == m { pe.b } else { pe.a };
+        }
+        out
+    };
+    let (pa, pb) = (to_ground(edge.a), to_ground(edge.b));
+    let mut path: Vec<usize> = pa
+        .iter()
+        .filter(|x| !pb.contains(x))
+        .chain(pb.iter().filter(|x| !pa.contains(x)))
+        .filter_map(|&ei| graph.edges.get(ei).map(|pe| pe.connector))
+        .collect();
+    path.sort_unstable();
+    path.dedup();
+    let driver_of = |c: &Connector| {
+        let s = design.mech_joints.get(c.kind.mech_joint()?)?;
+        if s.kind == MechKind::Rest {
+            return None;
+        }
+        s.at.map(|a| (s.kind, a))
+    };
+    let drivers: Vec<usize> = path
+        .iter()
+        .copied()
+        .filter(|&c| design.connectors.get(c).and_then(driver_of).is_some())
+        .collect();
+    let others = if drivers.is_empty() { path } else { drivers };
+    let others: Vec<&Connector> = others.iter().filter_map(|&c| design.connectors.get(c)).take(3).collect();
+    let listed: Vec<String> = others
+        .iter()
+        .map(|c| match driver_of(c) {
+            Some((k, a)) => format!(
+                "the {} `{}` / `{}` (`at` {})",
+                c.kind.name(),
+                name(c.a),
+                name(c.b),
+                if k == MechKind::Pivot {
+                    format!("{:.3}°", a.to_degrees())
+                } else {
+                    format!("{a:.4}mm")
+                }
+            ),
+            None => format!("the {} `{}` / `{}`", c.kind.name(), name(c.a), name(c.b)),
+        })
+        .collect();
+    let by = match listed.len() {
+        0 => "the connectors of its loop place".to_string(),
+        1 => format!("{} places", listed[0]),
+        _ => format!("{} place", listed.join(", ")),
+    };
+    let mut d = Diagnostic::error(
+        format!(
+            "the pose (`at` {}) of this {} `{}` / `{}` conflicts with its loop: the loop closes \
+             only with it at {}, as {by} it — a build at that pose would violate this driver. \
+             Give the drivers of one loop poses that agree, or drop one `at`",
+            show(at),
+            conn.kind.name(),
+            name(conn.a),
+            name(conn.b),
+            show(at + err),
+        ),
+        conn.span,
+    )
+    .with_code("E0776");
+    for c in others {
+        d = d.with_label(crate::diag::Label::new(
+            c.span,
+            format!("this {} fixes the loop's pose", c.kind.name()),
+        ));
+    }
+    Some(d)
 }
 
 /// The intrinsic axial height (mm) of a member's solid, read from the IR — the stack
