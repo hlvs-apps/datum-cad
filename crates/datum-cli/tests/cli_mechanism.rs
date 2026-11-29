@@ -214,6 +214,89 @@ fn the_motion_sweep_finds_a_collision_inside_the_range() {
     assert!(out.contains("collide at driver"), "{out}");
 }
 
+/// The four-bar with every hub held: a cap glued on each pin's top keeps the hub on it, so
+/// nothing is loose, nothing collides and the order is found — only the MOTION can fail.
+/// `RANGE2` is the second crank's range (or nothing), `COUPLER2` where the coupler's second
+/// bore sits (40 mm: a parallelogram).
+const CAPPED_FOURBAR: &str = r#"
+struct Pin { d: Length }
+struct Cap { d: Length }
+fn crank() -> (Solid, Solid, Solid, Solid) {
+    let bore = move(cylinder(6.4mm, 5mm, datum_z()), 0mm, 0mm, -0.5mm);
+    let pin = move(rotate(cylinder(6mm, 5mm, datum_z()), 0, 0, 1, -90deg), 30mm, 0mm, 4mm);
+    let top = move(cylinder(6mm, 0.2mm, datum_z()), 30mm, 0mm, 9mm);
+    let bar = cut(move(box(40mm, 10mm, 4mm), -5mm, -5mm, 0mm), bore);
+    return (fuse(bar, pin), bore, pin, top);
+}
+fn main() {
+    process fdm;
+    let pin1 = rotate(cylinder(6mm, 9mm, datum_z()), 0, 0, 1, 90deg);
+    let pin2 = move(rotate(cylinder(6mm, 9mm, datum_z()), 0, 0, 1, 90deg), 40mm, 0mm, 0mm);
+    let top1 = move(cylinder(6mm, 0.2mm, datum_z()), 0mm, 0mm, 9mm);
+    let top2 = move(cylinder(6mm, 0.2mm, datum_z()), 40mm, 0mm, 9mm);
+    let base = fuse(move(box(60mm, 20mm, 3mm), -10mm, -10mm, -3mm), pin1, pin2);
+    let (k1, b1, p1, t1) = crank();
+    let (k2, b2, p2, t2) = crank();
+    let c1 = move(cylinder(6.4mm, 5mm, datum_z()), 0mm, 0mm, -0.5mm);
+    let c2 = move(cylinder(6.4mm, 5mm, datum_z()), COUPLER2, 0mm, -0.5mm);
+    let koppel = cut(cut(move(box(50mm, 10mm, 4mm), -5mm, -5mm, 0mm), c1), c2);
+    let a1 = cylinder(10mm, 1mm, datum_z());
+    let a2 = cylinder(10mm, 1mm, datum_z());
+    let a3 = cylinder(10mm, 1mm, datum_z());
+    let a4 = cylinder(10mm, 1mm, datum_z());
+    pivot(provide(base.pin1, Pin { d: 6mm }, pin1), provide(k1.bore, Pin { d: 6.4mm }, b1), -30deg, 60deg);
+    pivot(provide(base.pin2, Pin { d: 6mm }, pin2), provide(k2.bore, Pin { d: 6.4mm }, b2)RANGE2);
+    pivot(provide(k1.pin, Pin { d: 6mm }, p1), provide(koppel.b1, Pin { d: 6.4mm }, c1));
+    pivot(provide(k2.pin, Pin { d: 6mm }, p2), provide(koppel.b2, Pin { d: 6.4mm }, c2));
+    glue(provide(base.top1, Cap { d: 6mm }, top1), provide(a1.bottom, Cap { d: 6mm }, a1));
+    glue(provide(base.top2, Cap { d: 6mm }, top2), provide(a2.bottom, Cap { d: 6mm }, a2));
+    glue(provide(k1.top, Cap { d: 6mm }, t1), provide(a3.bottom, Cap { d: 6mm }, a3));
+    glue(provide(k2.top, Cap { d: 6mm }, t2), provide(a4.bottom, Cap { d: 6mm }, a4));
+    let linkage = assembly(base, k1, k2, koppel, a1, a2, a3, a4);
+    emit linkage;
+}
+"#;
+
+fn capped_fourbar(range2: &str, coupler2: &str) -> String {
+    CAPPED_FOURBAR.replace("RANGE2", range2).replace("COUPLER2", coupler2)
+}
+
+// Value: protects=a ranged joint the swept driver pushes out of its range fails `datum assembly`; fails_when=the sweep stops checking the joints it moves (or the CLI stops printing / exiting on it); why_new=no CLI test drove a coupled ranged joint out of its range; seam=none; no_claim=does not check the driver value of the first violation beyond the range end
+#[test]
+fn a_coupled_joint_pushed_past_its_range_fails_the_motion() {
+    let dir = scratch("coupled");
+    // The second crank turns with the first: wide enough, the mechanism passes.
+    let wide = write(&dir, "wide.datum", &capped_fourbar(", -40deg, 70deg", "40mm"));
+    let (code, out) = run(&["assembly", &wide]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("PASS: motion of pivot #0 from -30.00° to 60.00°"), "{out}");
+    assert!(out.contains("2 joint(s) moving with it"), "{out}");
+    // Ranged −10°..10°, the first crank's −30° takes it out of its range.
+    let narrow = write(&dir, "narrow.datum", &capped_fourbar(", -10deg, 10deg", "40mm"));
+    let (code, out) = run(&["assembly", &narrow]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("FAIL: motion of pivot #0 from -30.00° to 60.00°"), "{out}");
+    assert!(out.contains("FAIL: pivot #1 leaves its range at driver -30.00° (it reaches -30.00°)"), "{out}");
+    assert!(out.contains("error: the mechanism's motion fails"), "the motion alone fails it:\n{out}");
+    assert!(out.contains("no loose parts") && out.contains("0 colliding"), "{out}");
+}
+
+// Value: protects=a loop the driver cannot close at the end of its range fails `datum assembly`; fails_when=the sweep drops the samples whose loops do not close (or the CLI stops reporting them); why_new=no CLI test swept a loop that opens inside the range; seam=none; no_claim=does not pin where exactly between samples the loop opens
+#[test]
+fn a_loop_that_cannot_close_at_the_range_end_fails_the_motion() {
+    let dir = scratch("open_loop");
+    // A coupler 35 mm between its bores on cranks 40 mm apart closes at the modeled pose
+    // but not once the first crank turns past about 46°.
+    let f = write(&dir, "open.datum", &capped_fourbar("", "35mm"));
+    let (code, out) = run(&["assembly", &f]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("FAIL: motion of pivot #0 from -30.00° to 60.00°"), "{out}");
+    assert!(out.contains("FAIL: the loops do not close at driver 60.00°"), "{out}");
+    assert!(!out.contains("the loops do not close at driver 40.00°"), "{out}");
+    assert!(out.contains("error: the mechanism's motion fails"), "the motion alone fails it:\n{out}");
+    assert!(out.contains("no loose parts") && out.contains("0 colliding"), "{out}");
+}
+
 #[test]
 fn the_export_writes_the_global_step_and_each_distinct_part_once() {
     let dir = scratch("export");
