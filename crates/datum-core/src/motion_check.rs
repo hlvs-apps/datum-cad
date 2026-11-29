@@ -1680,14 +1680,22 @@ fn split_contacts<B: GeometryBackend>(
     // The touching stretch of the sweep.
     let a0 = contacts.iter().map(|c| c[0].q).fold(f64::INFINITY, f64::min);
     let b0 = contacts.iter().map(|c| c[2].q).fold(f64::NEG_INFINITY, f64::max);
-    let (Some((mi, si)), Some(r0)) = (mesh, first.rel) else {
+    // The plane is found on the meshes — also with the mesh judge switched off: which plane
+    // the bodies are split at decides nothing (the split holds at any plane); the two sides
+    // are then measured by the kernel.
+    let plane_meshes = match mesh {
+        Some(m) => Some(m.clone()),
+        None => backend.collision_mesh(t.m).zip(backend.collision_mesh(t.s)),
+    };
+    let (Some((mi, si)), Some(r0)) = (plane_meshes, first.rel) else {
         fail(&mut result, a0, b0, "no collision meshes to find the contact's plane");
         return result;
     };
-    let Some((n, c)) = crate::collide::contact_plane(&mi.moved(&r0), si) else {
+    let Some((n, c)) = crate::collide::contact_plane(&mi.moved(&r0), &si) else {
         fail(&mut result, a0, b0, "they touch in no flush plane");
         return result;
     };
+    let judged = mesh.is_some();
     // The plane in the moving body's frame at `r0`: `nm · p = cm`.
     let rt = r0.rot;
     let nm: [f64; 3] = std::array::from_fn(|k| rt[0][k] * n[0] + rt[1][k] * n[1] + rt[2][k] * n[2]);
@@ -1736,9 +1744,9 @@ fn split_contacts<B: GeometryBackend>(
         for (side, part) in [(0, upper.clone()), (1, lower.clone())] {
             let Some(part) = part else { continue };
             let (moving, still, drift) = if side == 0 {
-                ((t.m, Some(mi.clone())), (part.handle, part.mesh), None)
+                ((t.m, judged.then(|| mi.clone())), (part.handle, part.mesh), None)
             } else {
-                ((part.handle, part.mesh), (t.s, Some(si.clone())), Some((n, r0, 0.25 * eps)))
+                ((part.handle, part.mesh), (t.s, judged.then(|| si.clone())), Some((n, r0, 0.25 * eps)))
             };
             let mut sampler = SplitSampler {
                 backend: &mut *backend,

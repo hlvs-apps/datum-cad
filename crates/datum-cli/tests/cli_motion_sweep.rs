@@ -165,13 +165,22 @@ fn a_stop_between_two_samples_of_a_flush_carriage_is_found() {
     assert!(out.contains("FAIL: `base` / `sleeve` — `base` and `sleeve` collide at driver 20.0"), "{out}");
     assert_eq!(code, Some(1), "{out}");
     // The ledge out of the fin's way: the flush ride is certified clear on both sides of the
-    // wall's plane.
+    // wall's plane — with the mesh judge switched off too (the plane found on the meshes,
+    // both sides measured by the kernel).
     let f = write(&dir, "clear.datum", &FLUSH_RAIL.replace("LEDGE_Y", "12mm"));
-    let (_, out) = run(&["assembly", &f]);
-    assert!(
-        out.contains("PASS: motion of rail #0 from 0.000mm to 40.000mm (257 samples, 1 joint(s) moving with it): 2 moving pair(s) certified clear, 0 clear at every sample"),
-        "{out}"
-    );
+    for meshes in ["on", "off"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_datum"))
+            .args(["assembly", &f])
+            .env("NO_COLOR", "1")
+            .env("DATUM_MESH_COLLISION", meshes)
+            .output()
+            .expect("run datum");
+        let out = String::from_utf8_lossy(&out.stdout).to_string();
+        assert!(
+            out.contains("PASS: motion of rail #0 from 0.000mm to 40.000mm (257 samples, 1 joint(s) moving with it): 2 moving pair(s) certified clear, 0 clear at every sample"),
+            "meshes {meshes}:\n{out}"
+        );
+    }
 }
 
 /// A stud `panel_mount`ed through the base's plate with an M8 hex nut under it, and a sleeve
