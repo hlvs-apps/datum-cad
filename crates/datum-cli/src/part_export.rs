@@ -79,13 +79,26 @@ pub struct PlannedPart {
     /// STL is turned so it points `+Z` (see the module docs).
     pub print_up: [f64; 3],
     /// How many identical copies the deliverable holds (mechanism assemblies group
-    /// identical parts printed the same way up into one file; 1 otherwise).
+    /// identical parts made and printed the same way into one file; 1 otherwise).
     pub count: usize,
 }
 
 /// What makes two mechanism parts ONE print file: their geometry's content digest and their
-/// resolved `print_up` (the STL's frame).
-type PrintKey = ([u8; 32], [f64; 3]);
+/// whole RESOLVED manufacturing — the `print_up` that decides the STL's frame, the process
+/// and its settings, the material — so parts made or printed differently are separate files.
+type PrintKey = ([u8; 32], datum_core::ir::PartManufacturing);
+
+/// One mechanism deliverable's prints: each distinct print (its key — `None`: no digest, a
+/// file of its own) and how many copies the machine holds.
+type MachinePrints = Vec<(Option<PrintKey>, usize)>;
+
+/// Whether two deliverables are the SAME machine (another pose of it): the same prints, each
+/// as often. A print without a digest never matches (counted twice rather than lost).
+fn same_machine(a: &MachinePrints, b: &MachinePrints) -> bool {
+    a.len() == b.len()
+        && b.iter()
+            .all(|(k, n)| k.is_some() && a.iter().any(|(ka, na)| ka == k && na == n))
+}
 
 /// The GLOBAL STEP of one mechanism assembly deliverable (printed screws / mechanism
 /// joints, [`datum_core::mounting::applies`]): every member at its solved pose with its real
@@ -123,11 +136,10 @@ pub struct PartPlan {
 pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
     let mut plan = PartPlan::default();
     let mut named: Vec<(String, String, ShapeId)> = Vec::new();
-    // The copy count of each `named` entry (index-aligned), and where this emit's start.
+    // The copy count of each `named` entry (index-aligned).
     let mut counts: Vec<usize> = Vec::new();
-    let mut base_index = 0usize;
-    // The print-file keys (geometry digest + print orientation) earlier emits planned.
-    let mut planned_keys: Vec<Option<PrintKey>> = Vec::new();
+    // The prints of every mechanism deliverable planned so far (one per distinct machine).
+    let mut machines: Vec<MachinePrints> = Vec::new();
     let resolver = design.manufacturing_resolver();
     let mut seen: BTreeSet<ShapeId> = BTreeSet::new();
     for emit in emits {
@@ -143,14 +155,13 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
                 named.push((emit.name.clone(), emit.name.clone(), root));
                 counts.push(1);
             }
-            base_index = counts.len();
             continue;
         }
         let names = member_display_names(design, &graph);
         if datum_core::mounting::applies(design) {
             // A mechanism assembly: one file per DISTINCT print (identical geometry by its
-            // content digest AND the same resolved `print_up`, which decides the STL's
-            // frame; named by its source name without the copy number), counted;
+            // content digest AND the same resolved manufacturing — `print_up`, process,
+            // material; named by its source name without the copy number), counted;
             // environment geometry (`reference(…)`, imports) is not printed.
             let digests = datum_core::geom::memo::shape_digests(design);
             // The custom nut SOLIDS of its `panel_mount`s are printed too (`<part> nut`, the
@@ -173,36 +184,36 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
                 .into_iter()
                 .zip(names.iter().map(|n| base_name(n)))
                 .filter(|(shape, _)| !design.is_reference(*shape));
-            let mut groups: Vec<(Option<PrintKey>, String, ShapeId)> = Vec::new();
+            let mut groups: Vec<(Option<PrintKey>, String, ShapeId, usize)> = Vec::new();
             for (shape, name) in parts.chain(nuts) {
                 if !seen.insert(shape) {
                     continue;
                 }
-                // One print file = the same geometry printed the same way up: identical
-                // geometry with another `print_up` is turned differently in its STL, so it
-                // is another file (without a digest a part is always its own file).
+                // One print file = the same geometry made and printed the same way: identical
+                // geometry with another `print_up` (turned differently in its STL), process or
+                // material is another file (without a digest a part is always its own file).
                 let key = digests
                     .get(shape.0)
                     .copied()
                     .flatten()
-                    .map(|d| (d, resolver.part(shape).print_up));
-                // The same part in another pose of the machine (an earlier `emit`) is the
-                // same print file: counted there, not again.
-                if key.is_some() && planned_keys.contains(&key) && !groups.iter().any(|(k, _, _)| *k == key) {
-                    continue;
+                    .map(|d| (d, resolver.part(shape)));
+                match groups.iter_mut().find(|(k, ..)| k.is_some() && *k == key) {
+                    Some(g) => g.3 += 1,
+                    None => groups.push((key, name, shape, 1)),
                 }
-                if let Some(g) = groups.iter().position(|(k, _, _)| k.is_some() && *k == key) {
-                    counts[base_index + g] += 1;
-                    continue;
-                }
-                groups.push((key, name, shape));
-                counts.push(1);
             }
-            planned_keys.extend(groups.iter().map(|(k, _, _)| *k).filter(|k| k.is_some()));
-            for (_, name, shape) in groups {
+            // The SAME machine in another pose (an earlier `emit` with exactly these prints,
+            // each as often) is already counted: no file again. A different machine is
+            // counted in full, its prints shared with another machine its own files.
+            let prints: MachinePrints = groups.iter().map(|(k, _, _, n)| (*k, *n)).collect();
+            if machines.iter().any(|m| same_machine(m, &prints)) {
+                continue;
+            }
+            machines.push(prints);
+            for (_, name, shape, n) in groups {
                 named.push((name, emit.name.clone(), shape));
+                counts.push(n);
             }
-            base_index = counts.len();
             continue;
         }
         for (shape, name) in members.into_iter().zip(names) {
@@ -212,7 +223,6 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
             }
         }
         push_panel_nuts(design, &graph, &emit.name, &mut seen, &mut named, &mut counts);
-        base_index = counts.len();
     }
     let mut names: Vec<String> = named.iter().map(|(n, _, _)| n.clone()).collect();
     // A mechanism assembly also gets its GLOBAL STEP, named by its `emit` — `<emit>_assembly`
@@ -1092,6 +1102,102 @@ mod tests {
             "{plan:#?}"
         );
         assert!(plan.parts.iter().all(|p| p.deliverable == "a"), "{plan:#?}");
+    }
+
+    /// A mechanism `NAME()`: a table, a `rest`ed plate and the boxes `PARTS` (statements
+    /// binding `p1`, `p2`, …) — every box the same 20 × 10 × 4.
+    fn machine(name: &str, parts: &str, members: &str) -> String {
+        format!(
+            "fn {name}() -> Part {{
+                let z: Axis = datum_z();
+                let table = box(100.0mm, 100.0mm, 5.0mm);
+                let plate = box(30.0mm, 30.0mm, 3.0mm);
+                rest(provide(table.top, S {{ d: 1mm }}, move(cylinder(1mm, 0.2mm, z), 10.0mm, 30.0mm, 5.0mm)), provide(plate.foot, S {{ d: 1mm }}, cylinder(1mm, 0.2mm, z)));
+                {parts}
+                return assembly(table, plate, {members});
+            }}"
+        )
+    }
+
+    // Value: protects=identical mechanism geometry made of another MATERIAL (or process) is
+    // another print file, counted apart; fails_when=the grouping key ignores the resolved
+    // manufacturing beyond `print_up` (one `p1` × 2 in PLA, the PETG copy lost);
+    // why_new=the print_up test does not cover material / process; seam=none; no_claim=FDM
+    // setting overrides (the whole resolved manufacturing is the key).
+    #[test]
+    fn a_mechanism_groups_identical_parts_only_when_made_of_the_same_material() {
+        let src = format!(
+            "struct S {{ d: Length }}
+            {}
+            fn main() {{ process fdm; emit rig(); }}",
+            machine(
+                "rig",
+                "let p1 = box(20.0mm, 10.0mm, 4.0mm);
+                 p1.material = pla;
+                 let p2 = box(20.0mm, 10.0mm, 4.0mm);
+                 p2.material = pla;
+                 let p3 = box(20.0mm, 10.0mm, 4.0mm);
+                 p3.material = petg;",
+                "p1, p2, p3"
+            )
+        );
+        let plan = plan_of(&src);
+        let got: Vec<(&str, usize)> = plan.parts.iter().map(|p| (p.name.as_str(), p.count)).collect();
+        assert_eq!(got, [("table", 1), ("plate", 1), ("p1", 2), ("p3", 1)], "{plan:#?}");
+    }
+
+    // Value: protects=a SECOND, DIFFERENT machine emitted from the same file is counted (its
+    // parts shared with the first are its own files), while the same machine in another pose
+    // adds nothing; fails_when=a later emit skips every part whose digest an earlier emit
+    // planned (machine `b`'s boxes vanish from the export); why_new=every multi-emit test was
+    // one machine in two poses; seam=none; no_claim=merging the counts of two machines into
+    // one file.
+    #[test]
+    fn a_second_different_machine_is_counted_and_a_second_pose_is_not() {
+        let src = format!(
+            "struct S {{ d: Length }}
+            {}
+            {}
+            fn main() {{
+                process fdm;
+                let x = a();
+                let y = a();
+                let z = b();
+                emit x;
+                emit y;
+                emit z;
+            }}",
+            machine(
+                "a",
+                "let p1 = box(20.0mm, 10.0mm, 4.0mm);",
+                "p1"
+            ),
+            machine(
+                "b",
+                "let p1 = box(20.0mm, 10.0mm, 4.0mm);
+                 let p2 = box(20.0mm, 10.0mm, 4.0mm);
+                 let p3 = box(20.0mm, 10.0mm, 4.0mm);",
+                "p1, p2, p3"
+            )
+        );
+        let plan = plan_of(&src);
+        let got: Vec<(&str, &str, &str, usize)> = plan
+            .parts
+            .iter()
+            .map(|p| (p.name.as_str(), p.deliverable.as_str(), p.stem.as_str(), p.count))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("table", "x", "table", 1),
+                ("plate", "x", "plate", 1),
+                ("p1", "x", "p1", 1),
+                ("table", "z", "table-2", 1),
+                ("plate", "z", "plate-2", 1),
+                ("p1", "z", "p1-2", 3)
+            ],
+            "{plan:#?}"
+        );
     }
 
     /// A scratch directory holding `files` (name, content); `dirs` are sub-directories.
