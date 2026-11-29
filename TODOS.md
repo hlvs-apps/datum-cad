@@ -88,19 +88,6 @@
   workflow to build and publish it. Users cannot download a prebuilt binary.  
   _Noticed on: hlvs-apps/cad-dsl-compiler. Detected by /ship._
 
-- **[P3] The shaded-render tests need an X server (`xvfb-run`)**  
-  **Priority:** P3  
-  The OCCT shaded renderer behind `datum draw --color` is GLX-only, so the display-dependent
-  tests (the `--color` cases in `crates/datum-cli/tests/cli_build.rs`) fail on a headless machine
-  unless the suite runs under a virtual display:
-  `xvfb-run -a -s "-screen 0 1280x1024x24" cargo test --workspace` (documented in AGENTS.md /
-  README.md). Parallel runs that share an X namespace (containers on `--network host`) collide on
-  Xvfb's default `:99` — pass `-n <random display>`. A plain `cargo test --workspace` with no
-  display is therefore not a usable gate on CI or a fresh box.  
-  _Fix: build OCCT with EGL (an offscreen pbuffer surface, no X at all — see the `--color` entry
-  under Drawings), or make the display-dependent tests detect a missing display and report
-  themselves skipped (never silently pass) so the rest of the suite gates without Xvfb._  
-  _Source: conveyor-branch native/docker gate runs (2026-11)._
 
 ## Hardening
 
@@ -361,6 +348,8 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   transforms for repeated parts (three identical screws are three products).
 
 ## Completed
+- **[P3] The shaded-render tests need an X server (`xvfb-run`)** — **Completed:** v0.13.0.0 (2026-11-29). With no `DISPLAY`, datum starts its own private Xvfb (`datum-occt/src/display.rs`: `-displayfd`, `-nolisten tcp`, the cookie through a stdin pipe), so a plain `cargo test --workspace` renders headless.
+
 
 - **Assemblies with bonds, form-fit nests and panel mounts, exported as one STEP** — located
   interfaces (`provide(face, sig, locator)`), `glue` / `nest` / `panel_mount`, world-frame DOF, the
