@@ -1181,7 +1181,9 @@ pub fn turn_envelope_bands(
 ///   circle extrude its radius — anything else keeps nothing (an omission only shrinks a
 ///   subset);
 /// - `fuse` / `union`: every operand; `cut(a, b, …)`: `a`'s core minus the turn ENVELOPES
-///   of the tools; `intersect`, patterns, sweeps …: nothing;
+///   of the tools — nothing when a tool cannot be bounded; `bore_hole`: its blank's core
+///   minus the coaxial bore — nothing when the bore is not on the turn axis; `intersect`,
+///   patterns, sweeps …: nothing;
 /// - a fillet / chamfer of radius `r`: its base's bands shortened by `r` at both ends.
 pub fn turn_core_bands(
     design: &Design,
@@ -1244,19 +1246,46 @@ pub fn turn_core_bands(
                     stack.push((i, local, shrink));
                 }
             }
-            K::Cut | K::CutOpt | K::BoreHole { .. } => {
-                if let Some(&i) = inputs.first() {
+            K::Cut | K::CutOpt => {
+                // The tools' turn envelopes, in the same axis frame — checked BEFORE the
+                // base is traced: a tool we cannot bound could remove anything, so this
+                // subtree keeps nothing (its base is never pushed).
+                let tool_frame = local.inverse().compose(frame);
+                let mut tools = Vec::new();
+                let mut bounded = true;
+                for &tool in inputs.iter().skip(1) {
+                    match turn_envelope_bands(design, tool, &tool_frame) {
+                        Ok(b) => tools.extend(b),
+                        Err(_) => {
+                            bounded = false;
+                            break;
+                        }
+                    }
+                }
+                if let (true, Some(&i)) = (bounded, inputs.first()) {
+                    remove.extend(tools);
                     stack.push((i, local, shrink));
                 }
-                for &tool in inputs.iter().skip(1) {
-                    // The tool's turn envelope, in the same axis frame.
-                    let tool_frame = local.inverse().compose(frame);
-                    match turn_envelope_bands(design, tool, &tool_frame) {
-                        Ok(b) => remove.extend(b),
-                        // A tool we cannot bound could remove anything: keep nothing of
-                        // this subtree's core (clear what it added — conservative).
-                        Err(_) => keep.clear(),
-                    }
+            }
+            K::BoreHole { bore } => {
+                // `inputs[1]` is the bore's AXIS datum, not a cutter: the kernel drills a
+                // coaxial Ø`bore` along the blank's own `+Z` through its origin, over the
+                // blank's `+Z` extent plus a margin (`geom::lower_bore_hole`). Removed as that
+                // band when the bore axis IS the turn axis; otherwise (or with an unknown
+                // extent) this subtree keeps nothing.
+                let cutter = inputs.first().and_then(|&blank| {
+                    let (z0, z1) = crate::history::shape_z_interval(design, blank)?;
+                    let margin = 1.0_f64.max((z1 - z0) * 0.1);
+                    let (a, b) = coaxial_span(&g, z0 - margin, z1 + margin)?;
+                    Some((blank, a, b))
+                });
+                if let Some((blank, a, b)) = cutter {
+                    remove.push(EnvelopeBand {
+                        z0: a,
+                        z1: b,
+                        r: bore.value / 2.0,
+                    });
+                    stack.push((blank, local, shrink));
                 }
             }
             K::Fillet { radius } | K::FilletIn { radius } | K::FilletEdges { radius, .. } => {
