@@ -102,6 +102,34 @@ fn a_joint_pushed_past_its_range_is_e0777() {
     assert!(c.contains(&"E0777".to_string()), "{c:?}");
 }
 
+// Value: protects=a pose override on a LOOP-CLOSING (cut) joint drives the loop exactly like
+// that joint's own `at` (the motion sweep drives a ranged joint this way); fails_when=the
+// override reaches only the spanning-tree drivers, so a sweep of a ranged cut joint moves
+// nothing and every sample passes at the modeled pose; why_new=only `at` drivers and tree-joint
+// overrides were solved; seam=none; no_claim=the kernel collision sweep (motion_check) itself,
+// only the solved coordinates
+#[test]
+fn an_override_on_a_loop_closing_joint_drives_the_loop() {
+    // The walk reaches the coupler through crank 1 first, so the crank-2 / coupler pivot
+    // (joint 3) closes the loop. Its own `at` is the oracle for the override.
+    let free = fourbar("", "", "40mm");
+    let driven = free.replacen("c2));", "c2), -30deg, 30deg, 15deg);", 1);
+    assert_ne!(free, driven, "the fourth pivot got a pose");
+    let d = accepted(&driven);
+    let want = solve(&d, &build_graph(&d)).coords;
+    assert!(want[0][0].abs() > 0.1, "the cut joint's `at` turns the cranks: {want:?}");
+    let f = accepted(&free);
+    let got = datum_core::mechanism::solve_pose(&f, &build_graph(&f), &[(3, 0, 15f64.to_radians())]);
+    assert!(got.converged, "{got:?}");
+    for j in 0..4 {
+        assert!(
+            (got.coords[j][0] - want[j][0]).abs() < 1e-6,
+            "joint {j}: override {:?} vs `at` {want:?}",
+            got.coords
+        );
+    }
+}
+
 #[test]
 fn bad_ranges_and_poses_are_e0773() {
     for p1 in [", 10deg, -10deg", ", -10deg, 10deg, 30deg", ", 10deg, 20deg", ", -200deg, 200deg"] {

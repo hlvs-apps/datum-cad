@@ -299,7 +299,10 @@ struct CutEdge {
     f_b: Transform,
     /// A rigid connector's own twist (a bayonet's lock), inverted: `E = K⁻¹·W_a⁻¹·W_b`.
     k_inv: Transform,
-    /// A cut mechanism joint's driver value (`at`), checked as an extra equation.
+    /// The mechanism joint this cut is (index into [`Design::mech_joints`]), if any.
+    joint: Option<usize>,
+    /// A cut mechanism joint's driver value (its `at`, or the override that fixes it —
+    /// see [`solve_pose`]), checked as an extra equation.
     at: Option<f64>,
 }
 
@@ -403,6 +406,7 @@ impl FastWalk {
                 f_a,
                 f_b,
                 k_inv,
+                joint: conn.kind.mech_joint(),
                 at,
             });
         }
@@ -694,26 +698,44 @@ pub fn solve_pose(
         unknowns: unknowns.len(),
         ..PoseSolution::default()
     };
+    // A loop-closing (cut) joint is not a tree coordinate: its driver — its `at`, or the
+    // override that fixes it (the motion sweep drives a ranged joint that may close a
+    // loop) — is the extra equation of its cut. A rest has no driver.
+    let cut_driver: Vec<Option<f64>> = walk
+        .cuts
+        .iter()
+        .map(|cut| {
+            let j = cut.joint?;
+            if design.mech_joints.get(j)?.kind == MechKind::Rest {
+                return None;
+            }
+            match (fixed.get(j)?.first(), target.get(j)?.first()) {
+                (Some(true), Some(&v)) => Some(v),
+                _ => None,
+            }
+        })
+        .collect();
     let mut walk_cuts_at = walk.clone();
     let ramp = if target.iter().flatten().any(|v| *v != 0.0) { RAMP_STEPS } else { 1 };
     for step in 1..=ramp {
         let s = step as f64 / ramp as f64;
         set_drivers(&mut q, s);
-        // A cut joint's `at` is ramped as well.
-        for (c, cut) in walk_cuts_at.cuts.iter_mut().zip(walk.cuts.iter()) {
-            c.at = cut.at.map(|a| a * s);
+        // A cut joint's driver is ramped as well.
+        for (c, driver) in walk_cuts_at.cuts.iter_mut().zip(cut_driver.iter()) {
+            c.at = driver.map(|a| a * s);
         }
         if unknowns.is_empty() {
             continue;
         }
         levenberg_marquardt(design, &walk_cuts_at, &mut q, &unknowns);
     }
-    let r = walk.residuals(design, &q);
+    // Judged with every driver at its full value (the last ramp step's equations).
+    let r = walk_cuts_at.residuals(design, &q);
     sol.equations = r.len();
     sol.residual = r.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
     sol.converged = sol.residual <= CONVERGED_MM * 1e3;
     if !unknowns.is_empty() && !r.is_empty() {
-        let jac = jacobian(design, &walk, &q, &unknowns, &r);
+        let jac = jacobian(design, &walk_cuts_at, &q, &unknowns, &r);
         sol.rank = numeric_rank(&jac, r.len(), unknowns.len());
     }
     // Keep the overrides' / drivers' exact values (not ramped float noise).
