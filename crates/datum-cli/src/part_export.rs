@@ -79,9 +79,13 @@ pub struct PlannedPart {
     /// STL is turned so it points `+Z` (see the module docs).
     pub print_up: [f64; 3],
     /// How many identical copies the deliverable holds (mechanism assemblies group
-    /// identical parts into one file; 1 otherwise).
+    /// identical parts printed the same way up into one file; 1 otherwise).
     pub count: usize,
 }
+
+/// What makes two mechanism parts ONE print file: their geometry's content digest and their
+/// resolved `print_up` (the STL's frame).
+type PrintKey = ([u8; 32], [f64; 3]);
 
 /// The GLOBAL STEP of one mechanism assembly deliverable (printed screws / mechanism
 /// joints, [`datum_core::mounting::applies`]): every member at its solved pose with its real
@@ -122,7 +126,9 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
     // The copy count of each `named` entry (index-aligned), and where this emit's start.
     let mut counts: Vec<usize> = Vec::new();
     let mut base_index = 0usize;
-    let mut planned_digests: Vec<Option<[u8; 32]>> = Vec::new();
+    // The print-file keys (geometry digest + print orientation) earlier emits planned.
+    let mut planned_keys: Vec<Option<PrintKey>> = Vec::new();
+    let resolver = design.manufacturing_resolver();
     let mut seen: BTreeSet<ShapeId> = BTreeSet::new();
     for emit in emits {
         let Some(root) = emit.shape else {
@@ -142,8 +148,9 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
         }
         let names = member_display_names(design, &graph);
         if datum_core::mounting::applies(design) {
-            // A mechanism assembly: one file per DISTINCT part (identical geometry by its
-            // content digest, named by its source name without the copy number), counted;
+            // A mechanism assembly: one file per DISTINCT print (identical geometry by its
+            // content digest AND the same resolved `print_up`, which decides the STL's
+            // frame; named by its source name without the copy number), counted;
             // environment geometry (`reference(…)`, imports) is not printed.
             let digests = datum_core::geom::memo::shape_digests(design);
             // The custom nut SOLIDS of its `panel_mount`s are printed too (`<part> nut`, the
@@ -166,25 +173,32 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
                 .into_iter()
                 .zip(names.iter().map(|n| base_name(n)))
                 .filter(|(shape, _)| !design.is_reference(*shape));
-            let mut groups: Vec<(Option<[u8; 32]>, String, ShapeId)> = Vec::new();
+            let mut groups: Vec<(Option<PrintKey>, String, ShapeId)> = Vec::new();
             for (shape, name) in parts.chain(nuts) {
                 if !seen.insert(shape) {
                     continue;
                 }
-                let dg = digests.get(shape.0).copied().flatten();
+                // One print file = the same geometry printed the same way up: identical
+                // geometry with another `print_up` is turned differently in its STL, so it
+                // is another file (without a digest a part is always its own file).
+                let key = digests
+                    .get(shape.0)
+                    .copied()
+                    .flatten()
+                    .map(|d| (d, resolver.part(shape).print_up));
                 // The same part in another pose of the machine (an earlier `emit`) is the
                 // same print file: counted there, not again.
-                if dg.is_some() && planned_digests.contains(&dg) && !groups.iter().any(|(d, _, _)| *d == dg) {
+                if key.is_some() && planned_keys.contains(&key) && !groups.iter().any(|(k, _, _)| *k == key) {
                     continue;
                 }
-                if let Some(g) = groups.iter().position(|(d, _, _)| d.is_some() && *d == dg) {
+                if let Some(g) = groups.iter().position(|(k, _, _)| k.is_some() && *k == key) {
                     counts[base_index + g] += 1;
                     continue;
                 }
-                groups.push((dg, name, shape));
+                groups.push((key, name, shape));
                 counts.push(1);
             }
-            planned_digests.extend(groups.iter().map(|(d, _, _)| *d).filter(|d| d.is_some()));
+            planned_keys.extend(groups.iter().map(|(k, _, _)| *k).filter(|k| k.is_some()));
             for (_, name, shape) in groups {
                 named.push((name, emit.name.clone(), shape));
             }
@@ -223,7 +237,6 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
         .zip(assembly_stems)
         .map(|((name, root), stem)| PlannedAssembly { name, root, stem })
         .collect();
-    let resolver = design.manufacturing_resolver();
     for (k, ((name, deliverable, shape), stem)) in named.into_iter().zip(stems).enumerate() {
         plan.parts.push(PlannedPart {
             name,
@@ -1026,6 +1039,55 @@ mod tests {
                 ("plate", "plate", 1),
                 ("left", "left", 2),
                 ("left nut", "left_nut", 2)
+            ],
+            "{plan:#?}"
+        );
+        assert!(plan.parts.iter().all(|p| p.deliverable == "a"), "{plan:#?}");
+    }
+
+    // Value: protects=two mechanism parts of identical modeling geometry but different resolved
+    // `print_up` are two print files, each in its own orientation and counted apart (also
+    // across a second pose of the machine); fails_when=the grouping key is the geometry digest
+    // alone (one `left` × 2 in `left`'s orientation, the flipped `right` lost); why_new=no test
+    // planned identical mechanism parts printed differently; seam=none; no_claim=the STL bytes
+    // written (cli_export covers the print rotation).
+    #[test]
+    fn a_mechanism_groups_identical_parts_only_when_they_print_the_same_way() {
+        let plan = plan_of(
+            r#"
+            struct S { d: Length }
+            fn rig() -> Part {
+                let z: Axis = datum_z();
+                let table = box(100.0mm, 100.0mm, 5.0mm);
+                let left = box(20.0mm, 10.0mm, 4.0mm);
+                let mid = box(20.0mm, 10.0mm, 4.0mm);
+                let right = box(20.0mm, 10.0mm, 4.0mm);
+                right.print_up = (0, 0, -1);
+                rest(provide(table.top, S { d: 1mm }, move(cylinder(1mm, 0.2mm, z), 10.0mm, 30.0mm, 5.0mm)), provide(left.foot, S { d: 1mm }, cylinder(1mm, 0.2mm, z)));
+                rest(provide(table.top2, S { d: 1mm }, move(cylinder(1mm, 0.2mm, z), 40.0mm, 30.0mm, 5.0mm)), provide(mid.foot, S { d: 1mm }, cylinder(1mm, 0.2mm, z)));
+                rest(provide(table.top3, S { d: 1mm }, move(cylinder(1mm, 0.2mm, z), 70.0mm, 30.0mm, 5.0mm)), provide(right.foot, S { d: 1mm }, cylinder(1mm, 0.2mm, z)));
+                return assembly(table, left, mid, right);
+            }
+            fn main() {
+                process fdm;
+                let a = rig();
+                let b = rig();
+                emit a;
+                emit b;
+            }
+        "#,
+        );
+        let got: Vec<(&str, &str, usize, [f64; 3])> = plan
+            .parts
+            .iter()
+            .map(|p| (p.name.as_str(), p.stem.as_str(), p.count, p.print_up))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("table", "table", 1, [0.0, 0.0, 1.0]),
+                ("left", "left", 2, [0.0, 0.0, 1.0]),
+                ("right", "right", 1, [0.0, 0.0, -1.0])
             ],
             "{plan:#?}"
         );
