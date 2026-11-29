@@ -912,6 +912,110 @@ fn main() {
         assert_eq!(report.status(), Status::Indeterminate);
     }
 
+    /// Which measurement [`Unmeasurable`] refuses.
+    #[derive(Clone, Copy)]
+    enum Refuse {
+        /// `locate`: a member cannot be placed at a sample.
+        Place,
+        /// `separation` and `common_volume`: a placed sample cannot be measured.
+        Measure,
+    }
+
+    /// The stub with a box for every solid (one big box around the whole four-bar, so every
+    /// moving pair goes to the kernel at every sample), refusing one sample measurement.
+    struct Unmeasurable(StubBackend, Refuse);
+    impl GeometryBackend for Unmeasurable {
+        fn cylinder(&mut self, d: f64, h: f64) -> crate::geom::GeometryResult<Handle> {
+            self.0.cylinder(d, h)
+        }
+        fn cone(&mut self, base: f64, top: f64, h: f64) -> crate::geom::GeometryResult<Handle> {
+            self.0.cone(base, top, h)
+        }
+        fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> crate::geom::GeometryResult<Handle> {
+            self.0.box3(dx, dy, dz)
+        }
+        fn cut(&mut self, a: Handle, b: Handle) -> crate::geom::GeometryResult<Handle> {
+            self.0.cut(a, b)
+        }
+        fn fuse(&mut self, a: Handle, b: Handle) -> crate::geom::GeometryResult<Handle> {
+            self.0.fuse(a, b)
+        }
+        fn translate(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> crate::geom::GeometryResult<Handle> {
+            self.0.translate(h, dx, dy, dz)
+        }
+        fn rotate(&mut self, h: Handle, ax: f64, ay: f64, az: f64, angle: f64) -> crate::geom::GeometryResult<Handle> {
+            self.0.rotate(h, ax, ay, az, angle)
+        }
+        fn rotate_z(&mut self, h: Handle, angle: f64) -> crate::geom::GeometryResult<Handle> {
+            self.0.rotate_z(h, angle)
+        }
+        fn locate(&mut self, h: Handle, axis: [f64; 3], angle: f64, trans: [f64; 3]) -> crate::geom::GeometryResult<Handle> {
+            match self.1 {
+                Refuse::Place => Err(crate::geom::GeometryError::new("scripted: the solid cannot be located")),
+                Refuse::Measure => self.0.locate(h, axis, angle, trans),
+            }
+        }
+        fn compound(&mut self, parts: &[Handle]) -> crate::geom::GeometryResult<Handle> {
+            self.0.compound(parts)
+        }
+        fn measure_bbox(&mut self, _h: Handle) -> crate::geom::GeometryResult<BBox> {
+            Ok(BBox {
+                min: [-60.0; 3],
+                max: [60.0; 3],
+            })
+        }
+        fn distance(&mut self, _a: Handle, _b: Handle) -> crate::geom::GeometryResult<f64> {
+            Err(crate::geom::GeometryError::new("scripted: no distance"))
+        }
+        fn separation(&mut self, _a: Handle, _b: Handle) -> crate::geom::GeometryResult<f64> {
+            Err(crate::geom::GeometryError::new("scripted: no separation"))
+        }
+        fn common_volume(&mut self, _a: Handle, _b: Handle) -> crate::geom::GeometryResult<f64> {
+            Err(crate::geom::GeometryError::new("scripted: no common volume"))
+        }
+        fn volume(&mut self, h: Handle) -> crate::geom::GeometryResult<f64> {
+            self.0.volume(h)
+        }
+        fn bounding_extent(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> crate::geom::GeometryResult<f64> {
+            self.0.bounding_extent(h, dx, dy, dz)
+        }
+        fn write_step(&mut self, h: Handle, p: &std::path::Path) -> crate::geom::GeometryResult<()> {
+            self.0.write_step(h, p)
+        }
+        fn write_stl(&mut self, h: Handle, p: &std::path::Path, d: f64) -> crate::geom::GeometryResult<usize> {
+            self.0.write_stl(h, p, d)
+        }
+    }
+
+    // Value: protects=a sample of a moving pair that cannot be placed or measured (locate /
+    // separation / common_volume Err) makes the pair and the sweep INDETERMINATE; fails_when=
+    // sweep_one drops an unmeasured sample or reads the failed boolean as a contact (0 mm, a
+    // pass), so the sweep passes with samples never measured; why_new=only members with no box
+    // (fixed before any sample) were tested; seam=none; no_claim=the mesh path
+    // (resolve_mesh_samples) and the OCCT verdicts
+    #[test]
+    fn a_sample_that_cannot_be_measured_makes_the_pair_indeterminate() {
+        let design = crate::mechanism::check_view(&design_of(FOURBAR));
+        let graph = build_graph(&design);
+        for refuse in [Refuse::Place, Refuse::Measure] {
+            let report = check_motion(&design, &graph, &mut Unmeasurable(StubBackend::new(), refuse));
+            assert!(report.error.is_none(), "{:?}", report.error);
+            assert_eq!(report.sweeps.len(), 1);
+            let sweep = &report.sweeps[0];
+            // Every member boxed: the same six moving pairs as without boxes, now each
+            // swept sample by sample.
+            assert_eq!(sweep.pairs.len(), 6, "{:#?}", sweep.pairs);
+            for p in &sweep.pairs {
+                assert_eq!(p.status, Status::Indeterminate, "{p:?}");
+                assert_eq!(p.detail, "some samples could not be measured; not reported clear", "{p:?}");
+                assert!(!p.certified, "{p:?}");
+            }
+            assert!(sweep.out_of_range.is_empty() && sweep.unsolved.is_empty(), "{sweep:?}");
+            assert_eq!(sweep.status(), Status::Indeterminate);
+            assert_eq!(report.status(), Status::Indeterminate);
+        }
+    }
+
     // Value: protects=only the free pivots no sweep turns are listed as unchecked; fails_when=unswept_free lists every unranged pivot, including the loop's pivots the swept crank drives; why_new=no test read unswept_free; seam=none; no_claim=does not check the CLI note text
     #[test]
     fn only_free_pivots_no_sweep_turns_are_unswept() {
