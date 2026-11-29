@@ -350,12 +350,17 @@ pub fn check_motion(
             unsolved: Vec::new(),
         };
         // Loops that did not close, joints out of range, free pivots this sweep turns.
-        for (q, (pl, solved)) in qs.iter().zip(poses.iter()) {
-            if pl.is_none() {
+        let values: Vec<Option<Vec<Option<Vec<f64>>>>> = poses
+            .iter()
+            .map(|(pl, solved)| pl.as_ref().map(|_| crate::mechanism::joint_values(design, graph, solved)))
+            .collect();
+        let turns = continuous_turns(design, j, &qs, &values, &base_values);
+        for (s, (q, v)) in qs.iter().zip(values).enumerate() {
+            let Some(v) = v else {
                 sweep.unsolved.push(*q);
                 continue;
-            }
-            for (k, v) in crate::mechanism::joint_values(design, graph, solved).into_iter().enumerate() {
+            };
+            for (k, v) in v.into_iter().enumerate() {
                 if let (Some(v), Some(b)) = (&v, base_values.get(k).cloned().flatten()) {
                     if report.unswept_free.contains(&k) && turned(v[0], b[0]) {
                         free_turned[k] = true;
@@ -364,7 +369,8 @@ pub fn check_motion(
                 let (Some(v), Some((lo_k, hi_k))) = (v, design.mech_joints[k].range) else {
                     continue;
                 };
-                let x = v[0];
+                // A pivot's turn as it runs along the sweep (not wrapped into ±180°).
+                let x = turns.get(s).and_then(|t| t.get(k).copied().flatten()).unwrap_or(v[0]);
                 if (x < lo_k - 1e-6 || x > hi_k + 1e-6)
                     && !sweep.out_of_range.iter().any(|(kk, _, _)| *kk == k)
                 {
@@ -407,6 +413,88 @@ pub fn check_motion(
         eprintln!("[assembly-profile] motion: {}", crate::collide::stats::summary());
     }
     report
+}
+
+/// Every PIVOT's turn at each sample, CONTINUOUS along the sweep: the frames read a turn
+/// back wrapped into (−180°, 180°], which a range past half a turn (`0°..270°`) would read
+/// as out of range. The `driver`, when a pivot, is unwrapped to its driver value; every
+/// other pivot starts from its build-pose turn — taken inside its range nearest its declared
+/// pose (else nearest the range's middle, as the build-pose check `E0777` reads it) — at the
+/// solved sample nearest the driver's build-pose value, then runs outward sample by sample,
+/// each the turn nearest the last. `None`: not a pivot, or no turn at that sample.
+fn continuous_turns(
+    design: &Design,
+    driver: usize,
+    qs: &[f64],
+    values: &[Option<Vec<Option<Vec<f64>>>>],
+    base_values: &[Option<Vec<f64>>],
+) -> Vec<Vec<Option<f64>>> {
+    let tau = std::f64::consts::TAU;
+    let wrap = |a: f64| a - tau * (a / tau).round();
+    let nj = design.mech_joints.len();
+    let pivot = |k: usize| design.mech_joints.get(k).is_some_and(|m| m.kind == MechKind::Pivot);
+    let raw = |s: usize, k: usize| {
+        values
+            .get(s)
+            .and_then(|v| v.as_ref())
+            .and_then(|v| v.get(k).cloned().flatten())
+            .and_then(|v| v.first().copied())
+    };
+    let first = |v: Option<Vec<f64>>| v.and_then(|v| v.first().copied());
+    // A build-pose turn `b` of pivot `k`: inside its range nearest its declared pose, else
+    // nearest the range's middle.
+    let in_range = |k: usize, b: f64| -> f64 {
+        let Some((lo, hi)) = design.mech_joints[k].range else {
+            return b;
+        };
+        let pose = first(Some(crate::mechanism::pose_value(design, k))).unwrap_or(0.0);
+        (-2..=2)
+            .map(|n| b + tau * f64::from(n))
+            .filter(|x| *x >= lo - 1e-9 && *x <= hi + 1e-9)
+            .min_by(|a, c| (a - pose).abs().total_cmp(&(c - pose).abs()))
+            .unwrap_or_else(|| {
+                let mid = 0.5 * (lo + hi);
+                mid + wrap(b - mid)
+            })
+    };
+    let mut out = vec![vec![None; nj]; qs.len()];
+    let q0 = first(base_values.get(driver).cloned().flatten()).map(|b| if pivot(driver) { in_range(driver, b) } else { b });
+    let anchor = (0..qs.len())
+        .filter(|&s| values.get(s).is_some_and(Option::is_some))
+        .min_by(|&a, &b| match q0 {
+            Some(q0) => (qs[a] - q0).abs().total_cmp(&(qs[b] - q0).abs()),
+            None => a.cmp(&b),
+        });
+    for k in (0..nj).filter(|&k| pivot(k)) {
+        if k == driver {
+            for (s, row) in out.iter_mut().enumerate() {
+                row[k] = raw(s, k).map(|x| qs[s] + wrap(x - qs[s]));
+            }
+            continue;
+        }
+        let Some(a) = anchor else { continue };
+        let Some(xa) = raw(a, k) else { continue };
+        let start = match first(base_values.get(k).cloned().flatten()) {
+            Some(b) => {
+                let r = in_range(k, b);
+                r + wrap(xa - r)
+            }
+            None => in_range(k, xa),
+        };
+        out[a][k] = Some(start);
+        for dir in [1isize, -1] {
+            let mut prev = start;
+            let mut s = a as isize + dir;
+            while s >= 0 && (s as usize) < qs.len() {
+                if let Some(x) = raw(s as usize, k) {
+                    prev += wrap(x - prev);
+                    out[s as usize][k] = Some(prev);
+                }
+                s += dir;
+            }
+        }
+    }
+    out
 }
 
 /// The relative motion of `j` seen from `i`'s build pose at sample placements `p`:
@@ -1325,6 +1413,56 @@ fn main() {
         let arc = std::f64::consts::FRAC_PI_2 * (30.0f64.powi(2) + 1.0).sqrt();
         let bound = travel_bound(&b, &Transform::IDENTITY, &turn);
         assert!(bound >= arc - 1e-9 && bound > corner_travel(&b, &Transform::IDENTITY, &turn), "{bound} vs arc {arc}");
+    }
+
+    /// A link `a` turning 0°..`HI` on the base's pin, and a second link `b` glued on top of it
+    /// turning on the same pin (its pivot closes the loop: its turn is read back from its
+    /// frames), ranged 0°..`HI` too.
+    const TWO_LINKS: &str = r#"
+struct Pin { d: Length }
+struct Cap { d: Length }
+fn main() {
+    process fdm;
+    let pin = cylinder(6mm, 12mm, datum_z());
+    let base = fuse(move(box(60mm, 60mm, 3mm), -30mm, -30mm, -3mm), pin);
+    let upper = move(cylinder(6mm, 4mm, datum_z()), 0mm, 0mm, 4mm);
+    let ba = cylinder(6.4mm, 4mm, datum_z());
+    let a = cut(move(box(30mm, 10mm, 4mm), -5mm, -5mm, 0mm), ba);
+    let bb = move(cylinder(6.4mm, 4mm, datum_z()), 0mm, 0mm, 4mm);
+    let b = cut(move(box(30mm, 10mm, 4mm), -5mm, -5mm, 4mm), bb);
+    let g = move(cylinder(4mm, 0.2mm, datum_z()), 20mm, 0mm, 4mm);
+    pivot(provide(base.pin, Pin { d: 6mm }, pin), provide(a.bore, Pin { d: 6.4mm }, ba), 0deg, HI);
+    pivot(provide(base.upper, Pin { d: 6mm }, upper), provide(b.bore, Pin { d: 6.4mm }, bb), 0deg, HI);
+    glue(provide(a.top, Cap { d: 4mm }, g), provide(b.bottom, Cap { d: 4mm }, g));
+    let m = assembly(base, a, b);
+    emit m;
+}
+"#;
+
+    // Value: protects=a pivot ranged past half a turn is compared with its range by its continuous angle along the sweep, the driven one and a dependent one alike; fails_when=the sweep compares the frames' atan2 angle in (−180°, 180°] with the range directly, so a measured 200° reads −160° and is a false E0777 "leaves its range"; why_new=no test swept a pivot past 180°; seam=none; no_claim=does not check the pair verdicts (the stub boxes nothing)
+    #[test]
+    fn a_pivot_swept_past_half_a_turn_stays_in_its_range() {
+        for hi in ["180deg", "270deg"] {
+            let design = crate::mechanism::check_view(&design_of(&TWO_LINKS.replace("HI", hi)));
+            let graph = build_graph(&design);
+            let report = check_motion(&design, &graph, &mut StubBackend::new());
+            assert!(report.error.is_none(), "{:?}", report.error);
+            assert_eq!(report.sweeps.len(), 1, "{hi}: {:#?}", report.sweeps);
+            let sweep = &report.sweeps[0];
+            assert_eq!(sweep.moved_with, vec![0, 1], "{hi}: the glued link turns with the driven one");
+            assert!(sweep.unsolved.is_empty(), "{hi}: {sweep:?}");
+            assert!(sweep.out_of_range.is_empty(), "{hi}: {:?}", sweep.out_of_range);
+        }
+        // Past the stop it is still out of range: the driven link ranged 0°..270°, the glued
+        // one only 0°..200°.
+        let src = TWO_LINKS.replacen("0deg, HI);", "0deg, 270deg);", 1).replace("HI", "200deg");
+        let design = crate::mechanism::check_view(&design_of(&src));
+        let graph = build_graph(&design);
+        let report = check_motion(&design, &graph, &mut StubBackend::new());
+        let sweep = &report.sweeps[0];
+        let (k, q, v) = *sweep.out_of_range.first().expect("the glued link passes its 200° stop");
+        assert_eq!(k, 1, "{:?}", sweep.out_of_range);
+        assert!(q > 200f64.to_radians() && (v - q).abs() < 1e-6, "{:?}", sweep.out_of_range);
     }
 
     // Value: protects=only the free pivots no sweep turns are listed as unchecked; fails_when=unswept_free lists every unranged pivot, including the loop's pivots the swept crank drives; why_new=no test read unswept_free; seam=none; no_claim=does not check the CLI note text
