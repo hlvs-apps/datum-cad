@@ -1,6 +1,9 @@
 //! The X display OpenCascade's shaded render (`render_shaded`: `datum draw --color`, the
-//! `datum robot-plan` sheets) draws on. OCCT's OpenGL driver is GLX, so it needs an X server
-//! even though it renders offscreen into a framebuffer object and never shows a window.
+//! `datum robot-plan` sheets) draws on. On Linux and FreeBSD OCCT's OpenGL driver is GLX, so
+//! it needs an X server even though it renders offscreen into a framebuffer object and never
+//! shows a window. Where the shim does not render through X11 (`ffi::render_uses_x11`, the
+//! shim's `DATUM_RENDER_XW`; macOS draws through Cocoa / CGL) nothing here runs: no
+//! `DISPLAY` is needed and no Xvfb is started ([`for_render`]).
 //!
 //! - `DISPLAY` set: that display is used, as any X program would.
 //! - `DISPLAY` unset (a headless box, CI, `cargo test` over ssh): datum starts ONE private
@@ -39,9 +42,23 @@ use std::sync::OnceLock;
 /// This process's private server, or why it could not be started — decided once per process.
 static PRIVATE: OnceLock<Result<private::Server, String>> = OnceLock::new();
 
+/// The display name `render_shaded` hands the shim: an X display where the shim renders
+/// through X11 ([`render_display`]), else none (empty) — without asking for `DISPLAY` or an
+/// Xvfb, which a macOS session does not have.
+pub(crate) fn for_render() -> Result<String, String> {
+    display_if(crate::ffi::render_uses_x11())
+}
+
+fn display_if(uses_x11: bool) -> Result<String, String> {
+    if !uses_x11 {
+        return Ok(String::new());
+    }
+    render_display()
+}
+
 /// The X display name to render on: `DISPLAY` when set, else this process's private Xvfb
 /// (started on first use).
-pub(crate) fn render_display() -> Result<String, String> {
+fn render_display() -> Result<String, String> {
     if let Some(d) = std::env::var_os("DISPLAY").filter(|d| !d.is_empty()) {
         return Ok(d.to_string_lossy().into_owned());
     }
@@ -293,6 +310,22 @@ mod private {
 
     pub(super) fn start(_exe: &std::ffi::OsStr) -> Result<Server, String> {
         Err("no X display for the OpenCascade render: DISPLAY is not set".to_string())
+    }
+}
+
+#[cfg(test)]
+mod gate_tests {
+    // Value: protects=a renderer that does not draw through X11 (macOS) never needs DISPLAY or an Xvfb — the render reaches the shim; where it does (Linux, FreeBSD) the X bootstrap stays; fails_when=`render_shaded` starts the X display bootstrap unconditionally (a macOS session without DISPLAY / Xvfb fails `draw --color` and the robot-plan sheets before the shim's own renderer), or the Rust gate and the shim's `DATUM_RENDER_XW` (and build.rs's libX11 link) disagree; why_new=nothing checked where the X bootstrap runs; seam=the macOS branch is the same function called with false (no macOS runner here); no_claim=that the macOS render itself works.
+    #[test]
+    fn the_x_bootstrap_runs_only_where_the_shim_renders_through_x11() {
+        assert_eq!(
+            crate::ffi::render_uses_x11(),
+            cfg!(any(target_os = "linux", target_os = "freebsd")),
+            "the shim's DATUM_RENDER_XW disagrees with the targets build.rs links libX11 for"
+        );
+        // Without X11 no display is asked for: no DISPLAY lookup, no private Xvfb (an unset
+        // DISPLAY and a missing Xvfb would be an Err here).
+        assert_eq!(super::display_if(false), Ok(String::new()));
     }
 }
 

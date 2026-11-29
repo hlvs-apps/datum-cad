@@ -562,6 +562,9 @@ struct OcctCtx {
 
 std::unique_ptr<OcctCtx> new_ctx();
 rust::String occt_version();
+// Whether `render_shaded` draws through X11 / GLX (`DATUM_RENDER_XW`: Linux, FreeBSD) and so
+// needs an X display; false where OCCT's GL driver uses the platform's own (macOS: Cocoa).
+bool render_uses_x11();
 // The MIT-MAGIC-COOKIE-1 every later X connection of the process presents (Xlib's
 // XSetAuthorization): datum's private Xvfb requires it (`display.rs`). A no-op without Xlib.
 void set_x_authorization(rust::Slice<const std::uint8_t> cookie);

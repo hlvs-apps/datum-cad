@@ -2276,10 +2276,11 @@ disambiguation.
   typically no kernel / no GL in a headless run. A no-silent-failure guard: rather than silently degrade to
   a grayscale line drawing while reporting success, it errors, and the message carries the first
   shaded-render warning so you can see why. (A PARTIAL failure — ≥1 view rendered — is allowed; the dropped
-  views surface as `note:` lines.) **Fix:** the OCCT renderer is GLX (it renders offscreen into an FBO, but needs an X server):
+  views surface as `note:` lines.) **Fix:** on Linux / FreeBSD the OCCT renderer is GLX (it renders offscreen into an FBO, but needs an X server):
   with `DISPLAY` unset datum starts its own private Xvfb, so install it (`sudo apt install xvfb`), point
   `DATUM_XVFB` at an Xvfb executable, or set `DISPLAY` — or drop `--color` to emit the wireframe line
-  drawing.
+  drawing. (macOS renders through its own OpenGL and needs neither `DISPLAY` nor Xvfb; there the message
+  names the GL failure itself.)
 - **`E0484` (draw): a `--section` plane cannot produce a section view.** Fired by `datum draw --section
   <axis>=<offset>` (localized at the drawn part's `emit`), never a blank or silently-wrong view, when the plane
   `p[axis] = offset` (a) lies **outside** — or exactly on the boundary of — the part's measured extent along

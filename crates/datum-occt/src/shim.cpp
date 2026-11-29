@@ -2801,7 +2801,14 @@ std::size_t OcctCtx::offset_shape(std::size_t h, double dist) {
 static const Handle(Aspect_DisplayConnection)& render_display(const std::string& name) {
   static Handle(Aspect_DisplayConnection)* const disp = new Handle(Aspect_DisplayConnection)();
   if (disp->IsNull()) {
+#if defined(DATUM_RENDER_XW)
     *disp = new Aspect_DisplayConnection(TCollection_AsciiString(name.c_str()));
+#else
+    // No X11 here (macOS renders through Cocoa / CGL): OCCT's placeholder connection, and
+    // the Rust side passes no display name (`render_uses_x11`).
+    (void)name;
+    *disp = new Aspect_DisplayConnection();
+#endif
   }
   return *disp;
 }
@@ -9247,6 +9254,14 @@ static void install_kernel_signal_handlers() {
 }
 
 rust::String occt_version() { return rust::String(OCC_VERSION_COMPLETE); }
+
+bool render_uses_x11() {
+#if defined(DATUM_RENDER_XW)
+  return true;
+#else
+  return false;
+#endif
+}
 
 #if defined(DATUM_RENDER_XW)
 // Xlib's own declaration (<X11/Xlib.h> is not included: its macros — `None`, `Status`,

@@ -107,6 +107,10 @@ mod ffi {
         /// The linked OpenCascade's version (`OCC_VERSION_COMPLETE`, e.g. `7.9.1`).
         fn occt_version() -> String;
 
+        /// Whether `render_shaded` draws through X11 / GLX and so needs an X display (the
+        /// shim's `DATUM_RENDER_XW`: Linux, FreeBSD); false on macOS (Cocoa / CGL).
+        fn render_uses_x11() -> bool;
+
         /// The MIT-MAGIC-COOKIE-1 every later X connection of this process presents
         /// (Xlib's `XSetAuthorization`): the cookie of datum's private Xvfb
         /// (`display.rs`). A no-op where the render does not use Xlib.
@@ -1429,8 +1433,9 @@ impl GeometryBackend for OcctBackend {
         w: u32,
         hgt: u32,
     ) -> GeometryResult<Vec<u8>> {
-        // OCCT's GL driver is GLX: `DISPLAY`, else this process's private Xvfb.
-        let display = display::render_display().map_err(GeometryError::new)?;
+        // Where OCCT's GL driver is GLX: `DISPLAY`, else this process's private Xvfb. Where
+        // it is not (macOS), no X server is asked for at all.
+        let display = display::for_render().map_err(GeometryError::new)?;
         let rgb = self
             .ctx
             .pin_mut()
