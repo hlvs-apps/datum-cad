@@ -951,10 +951,11 @@ pub fn check_view(design: &Design) -> Design {
 
 /// The SUBSET check view for the RETENTION proofs (is a part STOPPED by another one?):
 /// supersets would be optimistic there, so every `printed_thread` lowers as its ROOT
-/// cylinder, every `printed_thread_hole` cutter as its MAJOR cylinder (one pitch outside
-/// the entry to the depth), and every screwed part as its TURN CORE (the material it keeps
-/// at every angle, [`turn_core_bands`]) — each a subset of the real part, so a part
-/// proven stopped by them is stopped by the real ones.
+/// cylinder up to where its tip chamfer cuts below the root, every `printed_thread_hole`
+/// cutter as its MAJOR cylinder (one pitch outside the entry to the depth) fused with its
+/// 45° entry countersink, and every screwed part as its TURN CORE (the material it keeps at
+/// every angle, [`turn_core_bands`]) — each a subset of the real part, so a part proven
+/// stopped by them is stopped by the real ones.
 pub fn retention_view(design: &Design) -> Design {
     view(design, true)
 }
@@ -977,23 +978,42 @@ fn view(design: &Design, subset: bool) -> Design {
         let q = crate::units::Quantity::mm;
         match t.kind {
             crate::ir::ThreadKind::Screw => {
-                let rr = if subset { r.bottom } else { r.major };
+                // The subset stops where the tip chamfer cuts below the root radius.
+                let (rr, len) = if subset {
+                    (r.bottom, screw_core_length(t))
+                } else {
+                    (r.major, t.length)
+                };
                 if let Some(s) = d.shapes.get_mut(t.shape.0) {
                     s.kind = crate::ir::ShapeKind::Cylinder {
                         diameter: q(2.0 * rr),
-                        height: q(t.length),
+                        height: q(len),
                     };
                     s.inputs.clear();
                 }
             }
             crate::ir::ThreadKind::Hole => {
+                if subset {
+                    // The real cutter less its groove: the major-diameter rod one pitch
+                    // outside the entry to the depth AND the 45° entry countersink —
+                    // a superset of the real cutter (the part keeps less).
+                    if let Some((rod, csk)) = hole_rod_and_countersink(&d, t, &r) {
+                        if let Some(s) = d.shapes.get_mut(t.shape.0) {
+                            s.inputs = vec![rod, csk];
+                        }
+                        continue;
+                    }
+                }
                 // Reuse the builder's first child (a smaller id: inputs stay ordered) as
                 // the cylinder, and turn the root into a translate one pitch outward.
                 let Some(child) = d.shapes.get(t.shape.0).and_then(|s| s.inputs.first().copied())
                 else {
                     continue;
                 };
-                let rr = if subset { r.major } else { r.bottom };
+                // A cutter whose construction is not the builder's: on the subset view one
+                // cylinder that holds the countersink too (its radius is at most major +
+                // pitch).
+                let rr = if subset { r.major + t.pitch } else { r.bottom };
                 if let Some(c) = d.shapes.get_mut(child.0) {
                     c.kind = crate::ir::ShapeKind::Cylinder {
                         diameter: q(2.0 * rr),
@@ -1013,6 +1033,55 @@ fn view(design: &Design, subset: bool) -> Design {
         }
     }
     d
+}
+
+/// How far along a printed SCREW thread (from its start, mm) its material reaches out to the
+/// root radius all around: up to where the 45° tip chamfer of `printed_thread::build` cuts
+/// below it (the tip face is `0.1 · pitch` inside the root, so the last `0.1 · pitch` is
+/// thinner). The subset views keep the root cylinder only this far.
+fn screw_core_length(t: &crate::ir::ThreadFeature) -> f64 {
+    (t.length - 0.1 * t.pitch).max(0.0)
+}
+
+/// The rod and the entry countersink of a printed HOLE cutter as `printed_thread::build`
+/// records it: `fuse(cut(rod, groove), countersink)`, the rod the major-diameter cylinder from
+/// one pitch outside the entry to the depth, the countersink the 45° cone from radius
+/// `major + pitch` one pitch outside the entry down into the hole. `None` when the IR is not
+/// that construction.
+fn hole_rod_and_countersink(
+    d: &Design,
+    t: &crate::ir::ThreadFeature,
+    r: &crate::printed_thread::Radii,
+) -> Option<(crate::ir::ShapeId, crate::ir::ShapeId)> {
+    use crate::ir::ShapeKind as K;
+    let near = |a: f64, b: f64| (a - b).abs() <= 1e-9 * (1.0 + b.abs());
+    let root = d.shapes.get(t.shape.0)?;
+    let (K::Fuse, [threaded, csk]) = (&root.kind, root.inputs.as_slice()) else {
+        return None;
+    };
+    let cut = d.shapes.get(threaded.0)?;
+    let (K::Cut, Some(&rod)) = (&cut.kind, cut.inputs.first()) else {
+        return None;
+    };
+    let lowered_from = |id: crate::ir::ShapeId| -> Option<&crate::ir::Shape> {
+        let s = d.shapes.get(id.0)?;
+        match s.kind {
+            K::Translate { dx, dy, dz } if dx.value == 0.0 && dy.value == 0.0 && near(dz.value, -t.pitch) => {
+                d.shapes.get(s.inputs.first()?.0)
+            }
+            _ => None,
+        }
+    };
+    match lowered_from(rod)?.kind {
+        K::Cylinder { diameter, height }
+            if near(diameter.value, 2.0 * r.major) && near(height.value, t.length + t.pitch) => {}
+        _ => return None,
+    }
+    match lowered_from(*csk)?.kind {
+        K::Cone { base_diameter, .. } if near(base_diameter.value, 2.0 * (r.major + t.pitch)) => {}
+        _ => return None,
+    }
+    Some((rod, *csk))
 }
 
 /// One coaxial band of a turn envelope, in the thread frame: radius `r` over `z0..z1`.
@@ -1036,7 +1105,8 @@ pub struct EnvelopeBand {
 /// - `cut` / `intersect` / `shell` / `bore_hole`: the base (they only remove material);
 ///   `fuse` / `union`: every operand; a fillet / chamfer: its base, each band grown by
 ///   the radius along the axis (a concave fillet adds material next to a step);
-/// - a `printed_thread`: its major cylinder.
+/// - a `printed_thread`: its major cylinder; a `printed_thread_hole` cutter: its major
+///   cylinder and, one pitch outside its entry, its countersink's widest radius.
 ///
 /// Anything else (a sweep, a loft, an import, a pattern, a mirror) cannot be bounded
 /// here: `Err` with the reason, and the caller reports the turn as unchecked.
@@ -1083,15 +1153,20 @@ fn envelope_bands(
                 r,
             })
         };
-        // A printed screw thread: its major cylinder (in its own builder frame).
+        // A printed screw thread: its major cylinder (in its own builder frame). A hole
+        // cutter: its major cylinder from one pitch outside the entry to the depth, and above
+        // the entry its 45° countersink (radius up to major + pitch).
         if let Some(t) = design.threads.iter().find(|t| t.shape == id) {
             let kind = match t.kind {
                 crate::ir::ThreadKind::Screw => crate::printed_thread::Kind::Screw,
                 crate::ir::ThreadKind::Hole => crate::printed_thread::Kind::Hole,
             };
             let r = crate::printed_thread::radii(kind, t.d, t.pitch).major;
-            let z0 = if t.kind == crate::ir::ThreadKind::Hole { -t.pitch } else { 0.0 };
-            let (a, b, rr) = disc_band(&g, r, z0, t.length);
+            if t.kind == crate::ir::ThreadKind::Hole {
+                let (a, b, rr) = disc_band(&g, r + t.pitch, -t.pitch, 0.0);
+                push_band(a, b, rr);
+            }
+            let (a, b, rr) = disc_band(&g, r, 0.0, t.length);
             push_band(a, b, rr);
             continue;
         }
@@ -1208,7 +1283,8 @@ fn envelope_bands(
 ///   of the tools — nothing when a tool cannot be bounded; `bore_hole`: its blank's core
 ///   minus the coaxial bore — nothing when the bore is not on the turn axis; `intersect`,
 ///   patterns, sweeps …: nothing;
-/// - a fillet / chamfer of radius `r`: its base's bands shortened by `r` at both ends.
+/// - a fillet / chamfer of radius `r`: its base's bands shortened by `r` at both ends;
+/// - a `printed_thread`: its root cylinder up to where its tip chamfer cuts below the root.
 pub fn turn_core_bands(
     design: &Design,
     member: crate::ir::ShapeId,
@@ -1238,7 +1314,7 @@ pub fn turn_core_bands(
         if let Some(t) = design.threads.iter().find(|t| t.shape == id) {
             if t.kind == crate::ir::ThreadKind::Screw {
                 let r = crate::printed_thread::radii(crate::printed_thread::Kind::Screw, t.d, t.pitch).bottom;
-                keep_disc(r, 0.0, t.length);
+                keep_disc(r, 0.0, screw_core_length(t));
             }
             continue;
         }
@@ -1770,6 +1846,90 @@ mod tests {
     // zone is built unrotated and a rigid loop with a garbage rotation reads 0 rad apart;
     // why_new=no test fed a non-orthonormal transform to either; seam=none; no_claim=how such a
     // transform arises (the solver keeps rotations orthonormal)
+    /// A hex-head bolt (`printed_thread(6mm, 1mm, 5mm)` under a shoulder) screwed into a
+    /// printed hole of a block (`mechanism_assembly.rs`' `SCREW`).
+    const SCREW: &str = r#"
+        struct Axle { d: Length }
+        fn main() {
+            process fdm;
+            let hole = move(rotate(printed_thread_hole(6mm, 1mm, 8mm), 1, 0, 0, 180deg), 10mm, 10mm, 12mm);
+            let block = cut(box(20mm, 20mm, 12mm), hole);
+            let thread = printed_thread(6mm, 1mm, 5mm);
+            let shoulder = move(cylinder(7mm, 4.2mm, datum_z()), 0mm, 0mm, -4.2mm);
+            let bolt = fuse(move(extrude(regular_profile(6, 10mm), 4mm, datum_z()), 0mm, 0mm, -8.2mm), shoulder, thread);
+            screw(hole, thread);
+            let demo = assembly(block, bolt);
+            emit demo;
+        }
+    "#;
+
+    /// The `(kind, translate dz, input)` of a translated primitive.
+    fn translated(d: &Design, id: crate::ir::ShapeId) -> (crate::ir::ShapeKind, f64) {
+        let s = &d.shapes[id.0];
+        let crate::ir::ShapeKind::Translate { dz, .. } = s.kind else {
+            panic!("not a translate: {:?}", s.kind);
+        };
+        (d.shapes[s.inputs[0].0].kind.clone(), dz.value)
+    }
+
+    // Value: protects=the retention (SUBSET) view keeps no material the real parts lack: a
+    // screw's root cylinder and core end where the 45° tip chamfer cuts below the root
+    // (length − 0.1·pitch), a hole cutter keeps its entry countersink, and a hole cutter's turn
+    // envelope holds that countersink; fails_when=the screw stays a root cylinder over its full
+    // length and the hole cutter a bare major cylinder (the countersink's ring of the part, out
+    // to major + pitch above the entry, stays material), so a stop can be credited on material
+    // the real parts do not have; why_new=the subset view was only checked to be thinner
+    // radially; seam=the cutter's IR (`printed_thread::build`); no_claim=the kernel booleans
+    #[test]
+    fn the_subset_view_keeps_neither_the_screw_tip_nor_the_hole_countersink() {
+        use crate::ir::{ShapeKind as K, ThreadKind};
+        let r = crate::pipeline::compile(SCREW);
+        assert!(r.accepted(), "{:?}", r.diagnostics);
+        let d = r.design.unwrap();
+        let screw = d.threads.iter().find(|t| t.kind == ThreadKind::Screw).unwrap().clone();
+        let hole = d.threads.iter().find(|t| t.kind == ThreadKind::Hole).unwrap().clone();
+        let rs = crate::printed_thread::radii(crate::printed_thread::Kind::Screw, screw.d, screw.pitch);
+        let rh = crate::printed_thread::radii(crate::printed_thread::Kind::Hole, hole.d, hole.pitch);
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+
+        let sub = retention_view(&d);
+        let K::Cylinder { diameter, height } = sub.shapes[screw.shape.0].kind else {
+            panic!("{:?}", sub.shapes[screw.shape.0].kind);
+        };
+        assert!(near(diameter.value, 2.0 * rs.bottom) && near(height.value, 4.9), "{diameter:?} {height:?}");
+        let root = &sub.shapes[hole.shape.0];
+        assert_eq!(root.kind, K::Fuse);
+        assert_eq!(root.inputs.len(), 2);
+        match translated(&sub, root.inputs[0]) {
+            (K::Cylinder { diameter, height }, dz) => {
+                assert!(near(diameter.value, 2.0 * rh.major) && near(height.value, 9.0) && near(dz, -1.0))
+            }
+            other => panic!("{other:?}"),
+        }
+        match translated(&sub, root.inputs[1]) {
+            (K::Cone { base_diameter, .. }, dz) => {
+                assert!(near(base_diameter.value, 2.0 * (rh.major + 1.0)) && near(dz, -1.0))
+            }
+            other => panic!("{other:?}"),
+        }
+        // The superset check view keeps the screw's full length.
+        let sup = check_view(&d);
+        let K::Cylinder { height, .. } = sup.shapes[screw.shape.0].kind else { panic!() };
+        assert!(near(height.value, 5.0));
+
+        // The bolt's turn core ends 0.1 mm before its thread does; the hole cutter's turn
+        // envelope holds the countersink above the entry.
+        let g = crate::assembly::build_graph(&d);
+        let (keep, _) = turn_core_bands(&d, g.parts[1].shape, &Transform::IDENTITY);
+        let top = keep.iter().map(|b| b.z1).fold(f64::NEG_INFINITY, f64::max);
+        assert!(near(top, 4.9), "{keep:?}");
+        let env = turn_envelope_bands(&d, hole.shape, &Transform::IDENTITY).expect("traceable");
+        assert!(
+            env.iter().any(|b| b.z0 <= -1.0 + 1e-9 && b.r >= rh.major + 1.0 - 1e-9),
+            "{env:?}"
+        );
+    }
+
     #[test]
     fn a_rotation_that_is_no_rotation_is_never_the_identity() {
         use crate::geom::{GeometryBackend, StubBackend};
