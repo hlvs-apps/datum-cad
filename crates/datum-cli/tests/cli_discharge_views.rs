@@ -44,9 +44,9 @@ fn main() {
 }
 "#;
 
-// Value: protects=an obligation between a `screw` connector's two parts is measured on the real printed threads, never on the check view's overlapping thread envelopes; fails_when=conservative_on_check_view sends `interference(bolt, block) <= 0` to the check view, where the screw is its major cylinder in the hole's minor bore, so a real printed pair (its flanks apart) FAILS with a thread artefact; why_new=no test put an obligation on a screw pair; seam=none; no_claim=does not pin the real pair's flank gap
+// Value: protects=an obligation between a `screw` connector's two parts never counts the engaged thread: on the check view the screwed part is measured outside the screw's thread exemption (as the collision check does); fails_when=`interference(bolt, block) <= 0` is measured on the check view as is, where the screw is its major cylinder in the hole's minor bore, so a real printed pair (its flanks apart) FAILS with a thread artefact; why_new=no test put an obligation on a screw pair; seam=none; no_claim=does not pin the real pair's flank gap
 #[test]
-fn an_obligation_on_a_screw_pair_is_measured_on_the_real_threads() {
+fn an_obligation_on_a_screw_pair_does_not_count_the_engaged_thread() {
     let dir = scratch("screw_pair");
     let f = write(&dir, "screwed.datum", SCREWED);
     let (code, out) = run(&["verify", &f]);

@@ -2381,16 +2381,22 @@ more than 0.025 mm apart it floats and is loose (`E0786`); a contact that cannot
   provide(kopf.auflage, Seat { d: 1mm }, marker_i);`); naming such a face is then ambiguous and the
   returned values are used (`E0332`).
 - **Check geometry.** The assembly checks and a mechanism design's conservative obligations (a
-  lower bound on a clearance, an upper bound on a pair's interference) run on a CHECK VIEW:
-  printed threads as their envelope cylinders, screwed parts as their turn envelopes (as
-  members and inside every union that holds them, the emitted root included) — supersets, so
-  every collision / clearance verdict is conservative; the retention proofs on the
-  SUBSET view (threads thinner, holes wider, screwed parts their turn cores). Every other
-  obligation — and one between a `screw`'s two parts, whose thread envelopes overlap on the view
-  — is measured on the real parts. Exports always use the real geometry.
-- **Obligations** of a mechanism design may read members of every emitted pose, a `union(...)` of
-  members (measured as the compound of their solved geometry), and shapes that belong to no
-  assembly (measured where they were built).
+  lower bound on a clearance, an upper bound on a pair's or a layout's interference) run on a
+  CHECK VIEW: printed threads as their envelope cylinders, screwed parts as their turn envelopes
+  (as members and inside every union that holds them, the emitted root included) — supersets,
+  so every collision / clearance verdict is conservative; the retention proofs on the SUBSET
+  view (threads thinner, holes wider, screwed parts their turn cores). A `screw`'s two parts
+  overlap on the view by construction, so there the screwed part counts only OUTSIDE the
+  screw's thread zone, as in the collision check (the engaged thread is the connector's own
+  proof); a clearance between them is also measured on the real parts (the thread's own gap),
+  the worse verdict reported. Every other obligation is measured on the real parts. Exports
+  always use the real geometry.
+- **Obligations** of a mechanism design are measured within ONE emitted pose, never a member of
+  one pose against a member of another. An operand stands in every pose that holds it (a
+  member, a part of one, a `union(...)` of members — measured as the compound of their solved
+  geometry); a shape that belongs to no assembly stands where it was built, in every pose. The
+  obligation is measured in each pose that holds its operands and the worst verdict is
+  reported; two operands that only different poses hold are INDETERMINATE.
 
 ```datum
 struct Axle { d: Length }

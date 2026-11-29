@@ -283,82 +283,14 @@ pub fn discharge_with(
         }
     }
 
-    // A mechanism design: every emitted deliverable is placed (each pose of the machine);
-    // an operand that is part of NO deliverable member stands where it was built.
-    if crate::mounting::applies(design) && !opts.roots.is_empty() {
-        let mut owned: Vec<bool> = vec![false; design.shapes.len()];
-        for &root in &opts.roots {
-            let scoped = design.scoped_to(root);
-            if let Ok(l) = crate::geom::lower_shape_to_with_warnings(&scoped, backend, root) {
-                for (id, h) in l.placements {
-                    if placement_of(&placements, id).is_none() {
-                        placements.push((id, h));
-                    }
-                }
-                // This pose's screwed parts the view could not turn (W0771), each once.
-                for u in l.untraced {
-                    let w = u.warning(&scoped);
-                    if !warnings.contains(&w) {
-                        warnings.push(w);
-                    }
-                    if !untraced.iter().any(|v| v.shape == u.shape) {
-                        untraced.push(u);
-                    }
-                }
-            }
-            let members = crate::assembly::leaf_members(design, root);
-            for (i, o) in crate::assembly::member_owner_map(design, &members).into_iter().enumerate() {
-                if o.is_some() {
-                    owned[i] = true;
-                }
-            }
-        }
-        for pred in design.obligations.iter().filter_map(|o| o.predicate.as_ref()) {
-            if pred.metric.is_physical() || pred.metric.fem_case().is_some() {
-                continue;
-            }
-            for id in [pred.a, pred.b] {
-                // A union of deliverable members is resolved below; any other unowned
-                // shape (a free-standing union included) is measured as built.
-                let is_member_union = matches!(design.shapes.get(id.0).map(|s| &s.kind), Some(crate::ir::ShapeKind::Union))
-                    && crate::assembly::leaf_members(design, id)
-                        .iter()
-                        .any(|l| owned.get(l.0).copied().unwrap_or(false));
-                if placement_of(&placements, id).is_none() && !owned.get(id.0).copied().unwrap_or(true) && !is_member_union {
-                    if let Ok((h, _)) = crate::geom::lower_shape_to(design, backend, id) {
-                        placements.push((id, h));
-                    }
-                }
-            }
-        }
-    }
-    // A mechanism design: an operand that is a `union(...)` of assembly MEMBERS (all the
-    // boards, everything but the motor) is the compound of their SOLVED geometry — a FLAT
-    // compound of its leaf members, named leaf by leaf ([`crate::step_names::flat_tree`]).
-    let mut flat: Vec<crate::ir::ShapeId> = Vec::new();
-    if crate::mounting::applies(design) {
-        for pred in design.obligations.iter().filter_map(|o| o.predicate.as_ref()) {
-            if pred.metric.is_physical() || pred.metric.fem_case().is_some() {
-                continue;
-            }
-            for id in [pred.a, pred.b] {
-                if placement_of(&placements, id).is_some() {
-                    continue;
-                }
-                if !matches!(design.shapes.get(id.0).map(|s| &s.kind), Some(crate::ir::ShapeKind::Union)) {
-                    continue;
-                }
-                let leaves = crate::assembly::leaf_members(design, id);
-                let handles: Option<Vec<_>> = leaves.iter().map(|&l| placement_of(&placements, l)).collect();
-                if let Some(hs) = handles.filter(|h| !h.is_empty()) {
-                    if let Ok(c) = backend.compound(&hs) {
-                        placements.push((id, c));
-                        flat.push(id);
-                    }
-                }
-            }
-        }
-    }
+    // A MECHANISM design: every emitted deliverable (each pose of the machine) is lowered
+    // on its own, and each obligation is measured within ONE pose's placements — never a
+    // member of one pose against a member of another ([`Poses`]).
+    let mut poses = if crate::mounting::applies(design) {
+        Some(Poses::lower(design, backend, opts, &placements, &mut warnings, &mut untraced))
+    } else {
+        None
+    };
 
     let mut fem_runs: std::collections::BTreeMap<FemCaseId, FemCaseRun> =
         std::collections::BTreeMap::new();
@@ -417,15 +349,13 @@ pub fn discharge_with(
                 });
                 fem_obligation_result(design, obligation, pred, run)
             }
-            (None, _)
-                if obligation
-                    .predicate
-                    .as_ref()
-                    .is_some_and(|p| p.metric == Metric::InterferenceWithin) =>
-            {
-                discharge_within(design, obligation, &placements, &flat, backend)
-            }
-            (None, _) => discharge_one(obligation, &placements, backend),
+            (None, _) => match (obligation.predicate.as_ref(), poses.as_mut()) {
+                (Some(pred), Some(poses)) => poses.discharge(design, obligation, pred, backend),
+                (Some(pred), None) if pred.metric == Metric::InterferenceWithin => {
+                    discharge_within(design, obligation, &placements, backend)
+                }
+                _ => discharge_one(obligation, &placements, backend),
+            },
         };
         results.push(result);
     }
@@ -440,6 +370,589 @@ pub fn discharge_with(
         warnings,
         notes,
     }
+}
+
+/// The detail of an obligation of a mechanism design whose two operands are members of
+/// different emitted deliverables and of no one deliverable together ([`Poses`]).
+pub const NO_COMMON_POSE: &str = "the two operands are members of different emitted deliverables and of no one deliverable together, so they never stand together: not measured; left indeterminate, never reported between two poses";
+
+/// One emitted deliverable of a MECHANISM design — one pose of the machine — lowered on
+/// its own ([`Poses`]).
+struct Pose {
+    /// The design scoped to the root (its assembly graph is the pose's).
+    scoped: Design,
+    /// The placed handle of every member (and of the root, nested unions, fit operands).
+    placements: Placements,
+    /// Every shape in the construction of one of the pose's members, and the root.
+    owned: Vec<bool>,
+    /// Why the pose's geometry could not be built.
+    error: Option<String>,
+    /// The assembly graph and its solution, built on first use (the thread exemptions).
+    solved: Option<(crate::assembly::AssemblyGraph, crate::assembly::SolveResult)>,
+    /// `(hole member, screwed member, connector)` of every `screw` of the pose.
+    screws: Vec<(crate::ir::ShapeId, crate::ir::ShapeId, usize)>,
+    /// The thread exemptions built so far, by connector (`None`: it cannot be built).
+    exemptions: std::collections::BTreeMap<usize, Option<crate::mechanism::ThreadExemption>>,
+    /// The flat member compounds built so far (`None`: a member does not resolve).
+    compounds: std::collections::BTreeMap<crate::ir::ShapeId, Option<Handle>>,
+}
+
+impl Pose {
+    fn new(
+        design: &Design,
+        scoped: Design,
+        root: Option<crate::ir::ShapeId>,
+        lowered: Result<Placements, String>,
+    ) -> Pose {
+        let mut owned = vec![false; design.shapes.len()];
+        if let Some(r) = root {
+            let members = crate::assembly::leaf_members(design, r);
+            for (i, o) in crate::assembly::member_owner_map(design, &members).into_iter().enumerate() {
+                if o.is_some() {
+                    owned[i] = true;
+                }
+            }
+            if let Some(slot) = owned.get_mut(r.0) {
+                *slot = true;
+            }
+        }
+        let mut screws = Vec::new();
+        if !design.screws.is_empty() {
+            let graph = crate::assembly::build_graph(&scoped);
+            for e in &graph.edges {
+                if !design.connectors.get(e.connector).is_some_and(|c| c.kind.screw().is_some()) {
+                    continue;
+                }
+                if let (Some(h), Some(s)) = (graph.parts.get(e.a), graph.parts.get(e.b)) {
+                    screws.push((h.shape, s.shape, e.connector));
+                }
+            }
+        }
+        let (placements, error) = match lowered {
+            Ok(p) => (p, None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
+        Pose {
+            scoped,
+            placements,
+            owned,
+            error,
+            solved: None,
+            screws,
+            exemptions: std::collections::BTreeMap::new(),
+            compounds: std::collections::BTreeMap::new(),
+        }
+    }
+
+    /// Whether `id` stands in this pose: the root, a shape in a member's construction, or a
+    /// `union` of (some of) its members.
+    fn holds(&self, design: &Design, id: crate::ir::ShapeId) -> bool {
+        let owned = |i: crate::ir::ShapeId| self.owned.get(i.0).copied().unwrap_or(false);
+        if owned(id) {
+            return true;
+        }
+        matches!(design.shapes.get(id.0).map(|s| &s.kind), Some(crate::ir::ShapeKind::Union))
+            && crate::assembly::leaf_members(design, id).into_iter().any(owned)
+    }
+
+    /// The thread exemption of `screw` connector `ci` in this pose (built once).
+    fn exemption(
+        &mut self,
+        ci: usize,
+        backend: &mut impl GeometryBackend,
+    ) -> Option<crate::mechanism::ThreadExemption> {
+        if let Some(ex) = self.exemptions.get(&ci) {
+            return ex.clone();
+        }
+        let scoped = &self.scoped;
+        let (graph, solved) = self.solved.get_or_insert_with(|| {
+            let graph = crate::assembly::build_graph(scoped);
+            let solved = crate::assembly::solve(scoped, &graph);
+            (graph, solved)
+        });
+        let ex = crate::mechanism::thread_exemption(scoped, graph, solved, backend, ci);
+        self.exemptions.insert(ci, ex.clone());
+        ex
+    }
+}
+
+/// The emitted deliverables of a MECHANISM design, each lowered on its own: every
+/// obligation is measured WITHIN one pose — a member of one deliverable is never measured
+/// against a member of another (`assembly(base, a, b)` and `assembly(a, base)` place `a`
+/// differently). An operand stands in each pose that [`Pose::holds`] it; one that stands in
+/// none (a reference, a free-standing union) is measured where it was built, in every pose.
+/// The obligation is measured in EVERY pose that holds both operands (one that holds only
+/// one of them and the other free counts), and the worst verdict is reported
+/// ([`worst_of`]); two operands held only by different poses are INDETERMINATE
+/// ([`NO_COMMON_POSE`]). On an assembly CHECK VIEW, the two parts of a `screw` are measured
+/// outside the screw's thread exemption ([`Poses::screw_pair_result`],
+/// [`Poses::within`]), as the collision check measures them.
+struct Poses {
+    poses: Vec<Pose>,
+    /// The shapes in no pose, lowered where they were built (`None`: they cannot be).
+    free: std::collections::BTreeMap<crate::ir::ShapeId, Option<Handle>>,
+}
+
+impl Poses {
+    /// Lower every emitted deliverable of `opts.roots` (the design's inferred root —
+    /// already lowered to `inferred` — when there are none), collecting each pose's
+    /// screwed parts its view could not turn (W0771) once into `warnings` / `untraced`.
+    fn lower(
+        design: &Design,
+        backend: &mut impl GeometryBackend,
+        opts: &DischargeOptions,
+        inferred: &Placements,
+        warnings: &mut Vec<crate::diag::Diagnostic>,
+        untraced: &mut Vec<crate::mechanism::UntracedTurn>,
+    ) -> Poses {
+        let mut poses = Vec::new();
+        if opts.roots.is_empty() {
+            let root = crate::history::assembly_root(design);
+            poses.push(Pose::new(design, design.clone(), root, Ok(inferred.clone())));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for &root in opts.roots.iter().filter(|r| seen.insert(**r)) {
+            let scoped = design.scoped_to(root);
+            let lowered = match crate::geom::lower_shape_to_with_warnings(&scoped, backend, root) {
+                Ok(l) => {
+                    for u in &l.untraced {
+                        let w = u.warning(&scoped);
+                        if !warnings.contains(&w) {
+                            warnings.push(w);
+                        }
+                        if !untraced.iter().any(|v| v.shape == u.shape) {
+                            untraced.push(u.clone());
+                        }
+                    }
+                    Ok(l.placements)
+                }
+                Err(diags) => Err(diags
+                    .first()
+                    .map(|d| d.message.clone())
+                    .unwrap_or_else(|| "it could not be lowered".to_string())),
+            };
+            poses.push(Pose::new(design, scoped, Some(root), lowered));
+        }
+        Poses {
+            poses,
+            free: std::collections::BTreeMap::new(),
+        }
+    }
+
+    /// Discharge one geometric obligation pose by pose (see [`Poses`]).
+    fn discharge(
+        &mut self,
+        design: &Design,
+        obligation: &Obligation,
+        pred: &ObligationPredicate,
+        backend: &mut impl GeometryBackend,
+    ) -> ObligationResult {
+        let within = pred.metric == Metric::InterferenceWithin;
+        let holding = |id: crate::ir::ShapeId| -> Vec<usize> {
+            (0..self.poses.len()).filter(|&i| self.poses[i].holds(design, id)).collect()
+        };
+        let in_a = holding(pred.a);
+        let in_b = if within { in_a.clone() } else { holding(pred.b) };
+        let candidates: Vec<Option<usize>> = match (in_a.is_empty(), in_b.is_empty()) {
+            (true, true) => vec![None],
+            (true, false) => in_b.into_iter().map(Some).collect(),
+            (false, true) => in_a.into_iter().map(Some).collect(),
+            (false, false) => {
+                let both: Vec<Option<usize>> =
+                    in_a.into_iter().filter(|i| in_b.contains(i)).map(Some).collect();
+                if both.is_empty() {
+                    return indeterminate_obligation(obligation, NO_COMMON_POSE);
+                }
+                both
+            }
+        };
+        let n = candidates.len();
+        let results: Vec<ObligationResult> = candidates
+            .into_iter()
+            .map(|pose| self.measure(design, obligation, pred, pose, backend))
+            .collect();
+        let note = format!(
+            "measured in each of the {n} emitted deliverables that hold the operands, the closest shown"
+        );
+        worst_of(results, obligation, pred, &note)
+    }
+
+    /// Measure the obligation in pose `pose` (`None`: both operands stand in no pose).
+    fn measure(
+        &mut self,
+        design: &Design,
+        obligation: &Obligation,
+        pred: &ObligationPredicate,
+        pose: Option<usize>,
+        backend: &mut impl GeometryBackend,
+    ) -> ObligationResult {
+        if let Some(e) = pose.and_then(|i| self.poses[i].error.clone()) {
+            return indeterminate_obligation(
+                obligation,
+                &format!("the deliverable's geometry could not be built: {e}; left indeterminate"),
+            );
+        }
+        if pred.metric == Metric::InterferenceWithin {
+            return self.within(design, obligation, pred, pose, backend);
+        }
+        if design.check_view {
+            if let Some(i) = pose {
+                if let Some(r) = self.screw_pair_result(design, obligation, pred, i, backend) {
+                    return r;
+                }
+            }
+        }
+        let mut mini: Placements = Vec::new();
+        for id in [pred.a, pred.b] {
+            if let Some(h) = self.resolve(design, pose, id, backend) {
+                mini.push((id, h));
+            }
+        }
+        discharge_one(obligation, &mini, backend)
+    }
+
+    /// `id`'s placed handle in pose `pose`: its own placement there, else (a `union` of
+    /// members) the FLAT compound of its leaf members; a shape no pose holds, where it was
+    /// built. `None` when it does not resolve.
+    fn resolve(
+        &mut self,
+        design: &Design,
+        pose: Option<usize>,
+        id: crate::ir::ShapeId,
+        backend: &mut impl GeometryBackend,
+    ) -> Option<Handle> {
+        if let Some(i) = pose {
+            if let Some(h) = placement_of(&self.poses[i].placements, id) {
+                return Some(h);
+            }
+            if self.poses[i].holds(design, id) {
+                return self.member_compound(design, i, id, backend);
+            }
+        }
+        self.free_handle(design, id, backend)
+    }
+
+    /// The flat compound of `union` `id`'s leaf members in pose `i` (built once).
+    fn member_compound(
+        &mut self,
+        design: &Design,
+        i: usize,
+        id: crate::ir::ShapeId,
+        backend: &mut impl GeometryBackend,
+    ) -> Option<Handle> {
+        if let Some(c) = self.poses[i].compounds.get(&id) {
+            return *c;
+        }
+        let c = if matches!(design.shapes.get(id.0).map(|s| &s.kind), Some(crate::ir::ShapeKind::Union)) {
+            self.leaf_handles(design, Some(i), id, backend)
+                .filter(|hs| !hs.is_empty())
+                .and_then(|hs| backend.compound(&hs).ok())
+        } else {
+            None
+        };
+        self.poses[i].compounds.insert(id, c);
+        c
+    }
+
+    /// The handles of `id`'s leaf members ([`crate::assembly::leaf_members`]) in pose
+    /// `pose`, in order (a leaf no pose holds, where it was built); `None` when one does
+    /// not resolve.
+    fn leaf_handles(
+        &mut self,
+        design: &Design,
+        pose: Option<usize>,
+        id: crate::ir::ShapeId,
+        backend: &mut impl GeometryBackend,
+    ) -> Option<Vec<Handle>> {
+        crate::assembly::leaf_members(design, id)
+            .into_iter()
+            .map(|l| match pose.and_then(|i| placement_of(&self.poses[i].placements, l)) {
+                Some(h) => Some(h),
+                None => self.free_handle(design, l, backend),
+            })
+            .collect()
+    }
+
+    /// A shape that stands in NO pose, lowered on its own where it was built (once).
+    fn free_handle(
+        &mut self,
+        design: &Design,
+        id: crate::ir::ShapeId,
+        backend: &mut impl GeometryBackend,
+    ) -> Option<Handle> {
+        if let Some(h) = self.free.get(&id) {
+            return *h;
+        }
+        let h = if self.poses.iter().any(|p| p.holds(design, id)) {
+            None
+        } else {
+            crate::geom::lower_shape_to(design, backend, id).ok().map(|(h, _)| h)
+        };
+        self.free.insert(id, h);
+        h
+    }
+
+    /// `interference(x)` in pose `pose`: a `union` as the FLAT compound of its leaf
+    /// members (named leaf by leaf, [`crate::step_names::flat_tree`]), any other shape as
+    /// its own handle. On an assembly check view a `screw`'s two parts among the leaves
+    /// count only their overlap OUTSIDE the screw's thread exemption (the region its thread
+    /// may engage, [`crate::mechanism::thread_exemption`]) — the engaged thread is the
+    /// connector's own proof — exactly as the collision check measures the pair.
+    fn within(
+        &mut self,
+        design: &Design,
+        obligation: &Obligation,
+        pred: &ObligationPredicate,
+        pose: Option<usize>,
+        backend: &mut impl GeometryBackend,
+    ) -> ObligationResult {
+        let x = pred.a;
+        let is_union = matches!(design.shapes.get(x.0).map(|s| &s.kind), Some(crate::ir::ShapeKind::Union));
+        let unmeasured = |why: String| indeterminate_obligation(obligation, &why);
+        let unresolved = "could not resolve a referenced part to built geometry; left indeterminate";
+        if !is_union {
+            let Some(h) = self.resolve(design, pose, x, backend) else {
+                return unmeasured(unresolved.to_string());
+            };
+            return match backend.interference_within(h) {
+                Ok(pairs) => {
+                    let tree = crate::step_names::named_tree(design, x, "");
+                    within_result(obligation, pred, &pairs, tree.as_ref(), None)
+                }
+                Err(e) => unmeasured(format!(
+                    "could not measure {}: {}; left indeterminate, not silently passed",
+                    pred.metric.name(),
+                    e.message
+                )),
+            };
+        }
+        let leaves = crate::assembly::leaf_members(design, x);
+        let Some(handles) = self.leaf_handles(design, pose, x, backend) else {
+            return unmeasured(unresolved.to_string());
+        };
+        let measured = (|| -> Result<(Vec<crate::geom::SolidOverlap>, Option<String>), String> {
+            let c = backend.compound(&handles).map_err(|e| e.message)?;
+            let mut pairs = backend.interference_within(c).map_err(|e| e.message)?;
+            let mut unproven = None;
+            let Some(i) = pose.filter(|_| design.check_view) else {
+                return Ok((pairs, unproven));
+            };
+            let screws = self.poses[i].screws.clone();
+            for (h, s, ci) in screws {
+                let (Some(li), Some(lj)) = (
+                    leaves.iter().position(|&l| l == h),
+                    leaves.iter().position(|&l| l == s),
+                ) else {
+                    continue;
+                };
+                let between = |p: &crate::geom::SolidOverlap| {
+                    let (a, b) = (p.a.first().copied(), p.b.first().copied());
+                    let (li, lj) = (Some(li as u32), Some(lj as u32));
+                    (a == li && b == lj) || (a == lj && b == li)
+                };
+                if !pairs.iter().any(between) {
+                    continue;
+                }
+                let ex = self.poses[i]
+                    .exemption(ci, backend)
+                    .ok_or_else(|| screw_zone_unbuilt(ci))?;
+                let outside = backend.cut(handles[lj], ex.region).map_err(|e| e.message)?;
+                let v = backend.common_volume(outside, handles[li]).map_err(|e| e.message)?;
+                let mut first = true;
+                for p in pairs.iter_mut().filter(|p| between(p)) {
+                    p.volume = if std::mem::take(&mut first) { v } else { 0.0 };
+                }
+                if let Some(why) = &ex.unbounded {
+                    unproven.get_or_insert_with(|| unbounded_screw(ci, why));
+                }
+            }
+            pairs.retain(|p| p.volume > 0.0);
+            Ok((pairs, unproven))
+        })();
+        match measured {
+            Ok((pairs, unproven)) => {
+                let tree = crate::step_names::flat_tree(design, x, "");
+                within_result(obligation, pred, &pairs, Some(&tree), unproven.as_deref())
+            }
+            Err(e) => unmeasured(format!(
+                "could not measure {}: {e}; left indeterminate, not silently passed",
+                pred.metric.name()
+            )),
+        }
+    }
+
+    /// On an assembly check view, `clearance(a, b)` / `interference(a, b)` where one operand
+    /// holds a `screw`'s hole part and the other its screwed part (`None` when none does):
+    /// the screwed part is its turn envelope OUTSIDE the screw's thread zone (clearance) /
+    /// exemption region (interference, as the collision check) — inside it the screw's
+    /// envelope cylinder overlaps its hole by construction — and that inside piece is still
+    /// measured against every OTHER part of the hole's side. The thread inside the zone is
+    /// the connector's own proof; a clearance is also measured on the real parts
+    /// ([`discharge_with_check_view`]: the thread's own gap, at every angle alike).
+    fn screw_pair_result(
+        &mut self,
+        design: &Design,
+        obligation: &Obligation,
+        pred: &ObligationPredicate,
+        i: usize,
+        backend: &mut impl GeometryBackend,
+    ) -> Option<ObligationResult> {
+        if !matches!(pred.metric, Metric::Clearance | Metric::Interference) {
+            return None;
+        }
+        let (la, lb) = (
+            crate::assembly::leaf_members(design, pred.a),
+            crate::assembly::leaf_members(design, pred.b),
+        );
+        let pairs: Vec<(crate::ir::ShapeId, crate::ir::ShapeId, usize)> = self.poses[i]
+            .screws
+            .iter()
+            .copied()
+            .filter(|(h, s, _)| (la.contains(h) && lb.contains(s)) || (la.contains(s) && lb.contains(h)))
+            .collect();
+        if pairs.is_empty() {
+            return None;
+        }
+        let clearance = pred.metric == Metric::Clearance;
+        let measured = (|| -> Result<(f64, Option<String>), String> {
+            let unresolved = || "could not resolve a referenced part to built geometry".to_string();
+            let mut ha = self.leaf_handles(design, Some(i), pred.a, backend).ok_or_else(unresolved)?;
+            let mut hb = self.leaf_handles(design, Some(i), pred.b, backend).ok_or_else(unresolved)?;
+            let (oa, ob) = (ha.clone(), hb.clone());
+            let mut pieces: Vec<(bool, usize, Handle)> = Vec::new();
+            let mut unproven = None;
+            for &(h, s, ci) in &pairs {
+                let ex = self.poses[i].exemption(ci, backend).ok_or_else(|| screw_zone_unbuilt(ci))?;
+                let keep_out = if clearance { ex.zone } else { ex.region };
+                if !clearance {
+                    if let Some(why) = &ex.unbounded {
+                        unproven.get_or_insert_with(|| unbounded_screw(ci, why));
+                    }
+                }
+                // The screwed part on its side, less the zone; its inside piece is measured
+                // against the hole side's other parts.
+                let s_on_a = la.contains(&s) && lb.contains(&h);
+                let (side, orig, leaves) = if s_on_a { (&mut ha, &oa, &la) } else { (&mut hb, &ob, &lb) };
+                let k = leaves.iter().position(|&l| l == s).ok_or_else(unresolved)?;
+                side[k] = backend.cut(side[k], keep_out).map_err(|e| e.message)?;
+                let inside = backend.intersect(orig[k], keep_out).map_err(|e| e.message)?;
+                let hole_leaves = if s_on_a { &lb } else { &la };
+                let hk = hole_leaves.iter().position(|&l| l == h).ok_or_else(unresolved)?;
+                pieces.push((s_on_a, hk, inside));
+            }
+            let a = if ha.len() == 1 { ha[0] } else { backend.compound(&ha).map_err(|e| e.message)? };
+            let b = if hb.len() == 1 { hb[0] } else { backend.compound(&hb).map_err(|e| e.message)? };
+            let mut v = measure(pred.metric, a, b, backend)?;
+            for (s_on_a, hk, inside) in pieces {
+                // Every part of the hole's side but the hole part itself.
+                let others: Vec<Handle> = if s_on_a { &hb } else { &ha }
+                    .iter()
+                    .enumerate()
+                    .filter(|(k, _)| *k != hk)
+                    .map(|(_, h)| *h)
+                    .collect();
+                if others.is_empty() {
+                    continue;
+                }
+                let o = backend.compound(&others).map_err(|e| e.message)?;
+                let w = measure(pred.metric, o, inside, backend)?;
+                v = if clearance { v.min(w) } else { v + w };
+            }
+            Ok((v, unproven))
+        })();
+        Some(match measured {
+            Ok((v, unproven)) => {
+                let mut status = evaluate_predicate(v, pred);
+                let mut detail = format!(
+                    "{}; the screwed part of {} `screw` pair{} measured as its turn envelope \
+                     outside the screw's thread {} (the engaged thread is the connector's own \
+                     proof)",
+                    verdict_detail(status, v, pred),
+                    pairs.len(),
+                    if pairs.len() == 1 { "" } else { "s" },
+                    if clearance { "zone" } else { "exemption" },
+                );
+                if let (Status::Pass, Some(why)) = (status, unproven) {
+                    status = Status::Indeterminate;
+                    detail = format!("{detail}; but {why}: not proven, left indeterminate");
+                }
+                ObligationResult {
+                    status,
+                    description: obligation.description.clone(),
+                    target: obligation.target.clone(),
+                    measured: Some(v),
+                    threshold: Some(pred.threshold.value),
+                    metric: Some(pred.metric),
+                    detail,
+                    span: pred.span,
+                    code: None,
+                }
+            }
+            Err(e) => indeterminate_obligation(
+                obligation,
+                &format!(
+                    "could not measure {}: {e}; left indeterminate, not silently passed",
+                    pred.metric.name()
+                ),
+            ),
+        })
+    }
+}
+
+/// Why a `screw`'s thread exemption is missing.
+fn screw_zone_unbuilt(ci: usize) -> String {
+    format!("the thread zone of `screw` connector #{ci} could not be built")
+}
+
+/// Why an overlap inside `screw` connector `ci`'s thread zone is not proven to be its thread's.
+fn unbounded_screw(ci: usize, why: &str) -> String {
+    format!(
+        "the screwed part of `screw` connector #{ci} overlaps its hole part inside the thread \
+         zone, and its material besides the thread cannot be bounded ({why}), so that overlap \
+         is not proven to be the thread's"
+    )
+}
+
+/// The WORST of the results of one obligation measured several times (in several poses,
+/// or on the check view and the real parts): a FAIL before an INDETERMINATE before a PASS,
+/// among equals the one with the least margin, the first on a tie. `note` is appended to
+/// its detail when there is more than one.
+fn worst_of(
+    mut results: Vec<ObligationResult>,
+    obligation: &Obligation,
+    pred: &ObligationPredicate,
+    note: &str,
+) -> ObligationResult {
+    if results.len() <= 1 {
+        return results
+            .pop()
+            .unwrap_or_else(|| indeterminate_obligation(obligation, "not measured; left indeterminate"));
+    }
+    let rank = |s: Status| match s {
+        Status::Fail => 0,
+        Status::Indeterminate => 1,
+        Status::Pass => 2,
+    };
+    let margin = |r: &ObligationResult| match (r.measured, pred.op) {
+        (Some(m), CompareOp::Ge | CompareOp::Gt) => m - pred.threshold.value,
+        (Some(m), CompareOp::Le | CompareOp::Lt) => pred.threshold.value - m,
+        (Some(m), _) => -(m - pred.threshold.value).abs(),
+        (None, _) => f64::INFINITY,
+    };
+    let mut best = 0;
+    for k in 1..results.len() {
+        let (a, b) = (&results[k], &results[best]);
+        let better = rank(a.status)
+            .cmp(&rank(b.status))
+            .then(margin(a).total_cmp(&margin(b)))
+            .is_lt();
+        if better {
+            best = k;
+        }
+    }
+    let mut r = results.swap_remove(best);
+    r.detail = format!("{}; {note}", r.detail);
+    r
 }
 
 /// The detail of an obligation of a design without connectors whose two operands the
@@ -519,23 +1032,41 @@ fn same_frame(frames: &[Frame], a: crate::ir::ShapeId, b: crate::ir::ShapeId) ->
 /// Whether obligation `o` is CONSERVATIVE when measured on a mechanism's assembly CHECK
 /// VIEW ([`crate::mechanism::check_view`]: printed threads as their major / root
 /// cylinders, screwed parts as their turn envelopes — never less material than the real
-/// parts). Exactly two forms are:
+/// parts, at every angle of a screwed part at once). Exactly three forms are:
 ///
 /// - a LOWER bound on a clearance, `clearance(a, b) >= x` (or `> x`): more material only
 ///   shrinks the gap, so a pass on the view is a pass on the real parts;
 /// - an UPPER bound on a PAIR's interference, `interference(a, b) <= v` (or `< v`): more
-///   material only grows the overlap.
+///   material only grows the overlap;
+/// - an UPPER bound on a layout's interference, `interference(x) <= v` (or `< v`): the same,
+///   pair by pair.
 ///
-/// Every other obligation — the opposite bounds, `==`, a layout's `interference(x)`,
-/// `volume` / `mass` / `weight` (they would measure the wrong solid), every FEM metric (a
-/// thread-less cylinder is stiffer than the real screw), an unstructured predicate — could
-/// pass on the view and fail on the real parts, so it is measured on the real design.
+/// A `screw`'s two parts overlap on the view by construction (the screw's envelope cylinder
+/// in its hole's minor bore): there they are measured outside the screw's thread exemption,
+/// as the collision check measures them ([`Poses`]). Every other obligation — the opposite
+/// bounds, `==`, `volume` / `mass` / `weight` (they would measure the wrong solid), every
+/// FEM metric (a thread-less cylinder is stiffer than the real screw), an unstructured
+/// predicate — could pass on the view and fail on the real parts, so it is measured on the
+/// real design.
 pub fn conservative_on_check_view(o: &Obligation) -> bool {
     o.predicate.as_ref().is_some_and(|p| match p.metric {
         Metric::Clearance => matches!(p.op, CompareOp::Ge | CompareOp::Gt),
-        Metric::Interference => matches!(p.op, CompareOp::Le | CompareOp::Lt),
+        Metric::Interference | Metric::InterferenceWithin => matches!(p.op, CompareOp::Le | CompareOp::Lt),
         _ => false,
     })
+}
+
+/// Where [`discharge_with_check_view`] measures an obligation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Side {
+    /// On the check view only.
+    View,
+    /// On the real parts only.
+    Real,
+    /// On both, the worse verdict reported: a `clearance(a, b) >= x` between a `screw`'s
+    /// two parts — the view measures the screwed part at every angle outside its thread
+    /// zone, the real parts the thread's own gap (the same at every angle).
+    Both,
 }
 
 /// The `(hole part, screwed part)` member shapes of every `screw` connector in the
@@ -568,9 +1099,9 @@ fn screw_member_pairs(design: &Design, roots: &[crate::ir::ShapeId]) -> Vec<(cra
 /// Whether obligation `o` measures a `screw` connector's two parts against each other (one
 /// operand holds the hole part, the other the screwed part; `pairs` from
 /// [`screw_member_pairs`]). On the check view the screw is its major cylinder and its hole
-/// the minor bore — they overlap by construction — so even a conservative form would FAIL
-/// a real printed pair (whose flanks keep a gap): such an obligation is measured on the
-/// real parts.
+/// the minor bore — they overlap by construction — so the view measures them outside the
+/// screw's thread zone, and a clearance between them is also measured on the real parts
+/// ([`Side::Both`]).
 fn reads_a_screw_pair(design: &Design, pairs: &[(crate::ir::ShapeId, crate::ir::ShapeId)], o: &Obligation) -> bool {
     let Some(p) = &o.predicate else {
         return false;
@@ -587,13 +1118,13 @@ fn reads_a_screw_pair(design: &Design, pairs: &[(crate::ir::ShapeId, crate::ir::
 /// [`discharge_with`] for any design, a MECHANISM design included
 /// ([`crate::mounting::applies`]: printed screws or mechanism joints). There, each
 /// obligation [`conservative_on_check_view`] is measured on the assembly CHECK VIEW (no
-/// helical thread booleaned, every angle of a screwed part at once) — but one that reads a
-/// `screw` connector's two parts against each other ([`reads_a_screw_pair`]: their thread
-/// envelopes overlap on the view) — and every other one on the REAL design — the same parts
-/// `datum simulate` measures. One report: the results in
-/// the obligations' IR order, the build warnings of both lowerings (each once) and the
-/// FEM notes. Any other design, or one whose check view is the design itself (no printed
-/// thread), is exactly [`discharge_with`].
+/// helical thread booleaned, every angle of a screwed part at once; a `screw`'s two parts
+/// outside its thread zone) — a clearance between a `screw` connector's two parts
+/// ([`reads_a_screw_pair`]) on the real parts as well, the worse verdict reported — and
+/// every other one on the REAL design — the same parts `datum simulate` measures. One
+/// report: the results in the obligations' IR order, the build warnings of both lowerings
+/// (each once) and the FEM notes. Any other design, or one whose check view is the design
+/// itself (no printed thread), is exactly [`discharge_with`].
 pub fn discharge_with_check_view(
     design: &Design,
     backend: &mut impl GeometryBackend,
@@ -607,50 +1138,73 @@ pub fn discharge_with_check_view(
         return discharge_with(design, backend, opts);
     }
     let screws = screw_member_pairs(design, &opts.roots);
-    let on_view: Vec<bool> = design
+    let sides: Vec<Side> = design
         .obligations
         .iter()
-        .map(|o| conservative_on_check_view(o) && !reads_a_screw_pair(design, &screws, o))
+        .map(|o| {
+            if !conservative_on_check_view(o) {
+                Side::Real
+            } else if o.predicate.as_ref().is_some_and(|p| p.metric == Metric::Clearance)
+                && reads_a_screw_pair(design, &screws, o)
+            {
+                Side::Both
+            } else {
+                Side::View
+            }
+        })
         .collect();
-    if on_view.iter().all(|&v| v) {
+    if sides.iter().all(|&v| v == Side::View) {
         return discharge_with(&view, backend, opts);
     }
-    if on_view.iter().all(|&v| !v) {
+    if sides.iter().all(|&v| v == Side::Real) {
         return discharge_with(design, backend, opts);
     }
-    let pick = |from: &Design, side: bool| -> Design {
+    let pick = |from: &Design, side: Side| -> Design {
         let mut d = from.clone();
         d.obligations = from
             .obligations
             .iter()
-            .zip(&on_view)
-            .filter(|(_, &v)| v == side)
+            .zip(&sides)
+            .filter(|(_, &v)| v == side || v == Side::Both)
             .map(|(o, _)| o.clone())
             .collect();
         d
     };
-    let viewed = discharge_with(&pick(&view, true), backend, opts);
-    let real = discharge_with(&pick(design, false), backend, opts);
-    merge_in_order(&on_view, viewed, real)
+    let viewed = discharge_with(&pick(&view, Side::View), backend, opts);
+    let real = discharge_with(&pick(design, Side::Real), backend, opts);
+    merge_in_order(design, &sides, viewed, real)
 }
 
 /// Merge the reports of [`discharge_with_check_view`]'s two halves back into one, in the
-/// original order: result `i` is the next one of `viewed` when `on_view[i]`, else of
-/// `real`. Warnings: the view's, then each of the real lowering's not already reported.
+/// original order: result `i` is the next one of `viewed` on [`Side::View`], of `real` on
+/// [`Side::Real`], and the worse of the next one of each on [`Side::Both`] ([`worst_of`]).
+/// Warnings: the view's, then each of the real lowering's not already reported.
 fn merge_in_order(
-    on_view: &[bool],
+    design: &Design,
+    sides: &[Side],
     viewed: DischargeReport,
     real: DischargeReport,
 ) -> DischargeReport {
     let mut from_view = viewed.results.into_iter();
     let mut from_real = real.results.into_iter();
-    let results = on_view
+    let results = sides
         .iter()
-        .filter_map(|&v| {
-            if v {
-                from_view.next()
-            } else {
-                from_real.next()
+        .zip(&design.obligations)
+        .filter_map(|(&v, o)| match v {
+            Side::View => from_view.next(),
+            Side::Real => from_real.next(),
+            Side::Both => {
+                let both: Vec<ObligationResult> = [from_view.next(), from_real.next()].into_iter().flatten().collect();
+                match &o.predicate {
+                    Some(pred) => Some(worst_of(
+                        both,
+                        o,
+                        pred,
+                        "the worse of the check view (the screwed part at every angle, outside its \
+                         thread zone) and the real parts (its thread)",
+                    )),
+                    None => both.into_iter().next(),
+                }
             }
         })
         .collect();
@@ -1145,12 +1699,12 @@ const WITHIN_PAIRS_LISTED: usize = 5;
 
 /// Discharge `interference(x) <op> threshold`: the volume the solids of `x` share pair by
 /// pair, and — when any do — the largest overlapping pairs BY NAME (the members of the
-/// union they lie in, [`crate::step_names`]) and where they meet.
+/// union they lie in, [`crate::step_names`]) and where they meet. `x`'s placed handle is
+/// the lowering's own compound (the union tree's nesting).
 fn discharge_within(
     design: &Design,
     obligation: &Obligation,
     placements: &Placements,
-    flat: &[crate::ir::ShapeId],
     backend: &mut impl GeometryBackend,
 ) -> ObligationResult {
     let Some(pred) = &obligation.predicate else {
@@ -1163,18 +1717,26 @@ fn discharge_within(
         Ok(p) => p,
         Err(_) => return discharge_one(obligation, placements, backend),
     };
+    let tree = crate::step_names::named_tree(design, pred.a, "");
+    within_result(obligation, pred, &pairs, tree.as_ref(), None)
+}
+
+/// The result of `interference(x) <op> threshold` from its overlapping solid pairs (`tree`
+/// names their compound paths; `None` numbers them). `unproven`: why a PASS is not proven
+/// (a screw's overlap inside its thread zone that cannot be shown to be its thread's) — the
+/// PASS is then INDETERMINATE.
+fn within_result(
+    obligation: &Obligation,
+    pred: &ObligationPredicate,
+    pairs: &[crate::geom::SolidOverlap],
+    tree: Option<&crate::step_names::NamedNode>,
+    unproven: Option<&str>,
+) -> ObligationResult {
     let measured: f64 = pairs.iter().map(|p| p.volume).sum();
-    let status = evaluate_predicate(measured, pred);
+    let mut status = evaluate_predicate(measured, pred);
     let mut detail = verdict_detail(status, measured, pred);
     if !pairs.is_empty() {
-        // The operand's compound as it was built: the flat compound of its leaf members, or
-        // the lowering's own (the union tree's nesting).
-        let tree = if flat.contains(&pred.a) {
-            Some(crate::step_names::flat_tree(design, pred.a, ""))
-        } else {
-            crate::step_names::named_tree(design, pred.a, "")
-        };
-        let name = |path: &[u32]| match &tree {
+        let name = |path: &[u32]| match tree {
             Some(t) => t.path_name(path),
             None => format!(
                 "solid {}",
@@ -1215,6 +1777,10 @@ fn discharge_within(
                 String::new()
             }
         );
+    }
+    if let (Status::Pass, Some(why)) = (status, unproven) {
+        status = Status::Indeterminate;
+        detail = format!("{detail}; but {why}: not proven, left indeterminate");
     }
     ObligationResult {
         status,
@@ -2113,11 +2679,13 @@ mod tests {
 
     // Value: protects=the rule of which obligations a mechanism may measure on its superset
     // check view; fails_when=an optimistic form (an upper-bound clearance, a lower-bound
-    // interference, a layout's interference, a physical property) is admitted to the view, or
-    // a conservative one dropped; why_new=the rule is new; seam=none; no_claim=the kernel
-    // measurements themselves (cli_mechanism_views)
+    // interference, a physical property) is admitted to the view, or a conservative one — a
+    // lower-bound clearance, an upper-bound pair or layout interference — dropped (a layout's
+    // interference on the real parts reads a screwed part at its modeled angle only);
+    // why_new=the rule is new; seam=none; no_claim=the kernel measurements themselves
+    // (cli_mechanism_views, cli_discharge_poses)
     #[test]
-    fn only_lower_bound_clearances_and_upper_bound_pair_interferences_use_the_check_view() {
+    fn only_lower_bound_clearances_and_upper_bound_interferences_use_the_check_view() {
         let d = design_of(&mass_program(
             "1.0",
             "let layout = union(b, c);
@@ -2139,7 +2707,7 @@ mod tests {
             .collect();
         assert_eq!(
             got,
-            [true, true, true, true, false, false, false, false, false, false],
+            [true, true, true, true, false, false, false, true, false, false],
             "{:?}",
             d.obligations
                 .iter()
