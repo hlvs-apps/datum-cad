@@ -172,7 +172,8 @@ use crate::assembly_collision::{
 };
 use crate::discharge::{Status, NEAR_BOUNDARY_EPSILON};
 use crate::geom::{
-    lower_with_placements, placement_of, BBox, GeometryBackend, GeometryResult, Handle, Placements,
+    lower_with_placements, placement_of, BBox, GeometryBackend, GeometryError, GeometryResult, Handle,
+    Placements,
 };
 use crate::ir::{ConnectorKind, Design};
 
@@ -1252,11 +1253,20 @@ fn solve_order_located(
         // Stuck: try a MANEUVER — move a free rigid cluster along its free joint direction
         // (lift a hung part off its rest, raise a carriage on its slide) so a part can come
         // out; one move, or a slide's carriage to its end then another move.
+        // A found maneuver the backend then cannot apply: why (the order is indeterminate).
+        let mut unapplied: Option<String> = None;
         if chain.is_empty() && maneuvers.len() < 4 * n {
             let t_mv = std::time::Instant::now();
             let hint = maneuvers.last().map(|m: &Maneuver| (m.axis, m.distance));
             let found = find_maneuver(design, graph, solved, backend, &geom, &present, &clusters, hint);
             crate::ride_assembly::note("  structure: maneuver search", t_mv);
+            let found = match found {
+                Ok(found) => found,
+                Err(why) => {
+                    unapplied = Some(format!("a maneuver could not be tried: {why}"));
+                    None
+                }
+            };
             if let Some(moves) = found {
                 let before = geom.cands.clone();
                 let mut moved = vec![false; n];
@@ -1269,7 +1279,15 @@ fn solve_order_located(
                             mv.axis.map(|x| (x * 100.0).round() / 100.0)
                         );
                     }
-                    apply_move(backend, &mut geom, &mv);
+                    if let Err(e) = apply_move(backend, &mut geom, &mv) {
+                        unapplied = Some(format!(
+                            "moving {} by {:.1}mm failed: {}",
+                            member_list(&mv.members),
+                            mv.distance,
+                            e.message
+                        ));
+                        break;
+                    }
                     for &m in &mv.members {
                         moved[m] = true;
                     }
@@ -1300,7 +1318,9 @@ fn solve_order_located(
                     }
                     pending.map.retain(|&(k, m, o), _| !stale(k, m, o));
                 }
-                continue;
+                if unapplied.is_none() {
+                    continue;
+                }
             }
         }
         // (Profiling only: time the chain's assembly anyway — its verdict is not used.)
@@ -1315,7 +1335,17 @@ fn solve_order_located(
         }
         // Only the ground is a confirmed prefix: the removed parts go in LAST.
         let order = vec![0usize];
-        let (outcome, detail) = if any_indeterminate {
+        let (outcome, detail) = if let Some(why) = unapplied {
+            (
+                OrderOutcome::Indeterminate,
+                format!(
+                    "insertion order is indeterminate: parts {} could only come out after a \
+                     maneuver that could not be applied ({why}); not silently reported as \
+                     assemblable",
+                    member_list(&remaining)
+                ),
+            )
+        } else if any_indeterminate {
             (
                 OrderOutcome::Indeterminate,
                 format!(
@@ -2939,29 +2969,42 @@ fn move_is_clear(
 
 /// Move a cluster's handles, boxes (and its hole parts' zone cuts) by `mv` and refresh
 /// every candidate's retraction (they span the whole assembly's extent).
-fn apply_move(backend: &mut impl GeometryBackend, geom: &mut LocatedGeom<'_>, mv: &Maneuver) {
+///
+/// All or nothing: every solid is located first, and only when each one moved are the
+/// handles and boxes replaced. A solid the backend cannot locate is an error and `geom`
+/// is left as it was — a moved box over an unmoved solid would let the box gate and the
+/// kernel judge two different poses.
+fn apply_move(backend: &mut impl GeometryBackend, geom: &mut LocatedGeom<'_>, mv: &Maneuver) -> GeometryResult<()> {
     let t = [mv.axis[0] * mv.distance, mv.axis[1] * mv.distance, mv.axis[2] * mv.distance];
+    // A location move (shared geometry, no copy): the same solid, moved.
+    let mut handles: Vec<(usize, Handle)> = Vec::with_capacity(mv.members.len());
+    let mut cuts: Vec<(usize, Handle)> = Vec::new();
     for &m in &mv.members {
-        // A location move (shared geometry, no copy): the same solid, moved.
-        if let Ok(h) = backend.locate(geom.handles[m], [0.0; 3], 0.0, t) {
-            geom.handles[m] = h;
+        let h = *geom
+            .handles
+            .get(m)
+            .ok_or_else(|| GeometryError::new(format!("the maneuver moves member #{m}, which has no solid")))?;
+        handles.push((m, backend.locate(h, [0.0; 3], 0.0, t)?));
+        for (i, sc) in geom.screw_cuts.iter().enumerate().filter(|(_, sc)| sc.0 == m) {
+            cuts.push((i, backend.locate(sc.2, [0.0; 3], 0.0, t)?));
         }
-        let b = &mut geom.boxes[m];
+    }
+    let shift = |b: &mut BBox| {
         for k in 0..3 {
             b.min[k] += t[k];
             b.max[k] += t[k];
         }
+    };
+    for (m, h) in handles {
+        geom.handles[m] = h;
+        shift(&mut geom.boxes[m]);
         geom.sboxes[m] = trusted_box(&geom.boxes[m]);
-        for sc in geom.screw_cuts.iter_mut().filter(|sc| sc.0 == m) {
-            if let Ok(h) = backend.locate(sc.2, [0.0; 3], 0.0, t) {
-                sc.2 = h;
-            }
-            if let Some(bx) = sc.3.as_mut() {
-                for k in 0..3 {
-                    bx.min[k] += t[k];
-                    bx.max[k] += t[k];
-                }
-            }
+    }
+    for (i, h) in cuts {
+        let sc = &mut geom.screw_cuts[i];
+        sc.2 = h;
+        if let Some(bx) = sc.3.as_mut() {
+            shift(bx);
         }
     }
     let project = |b: &BBox, d: [f64; 3]| -> (f64, f64) {
@@ -2993,6 +3036,7 @@ fn apply_move(backend: &mut impl GeometryBackend, geom: &mut LocatedGeom<'_>, mv
             c.retraction = (far - lo).max(0.0) + RETRACTION_MARGIN_MM;
         }
     }
+    Ok(())
 }
 
 /// Whether some member among `test` can be taken out with the geometry `geom` (a fresh
@@ -3019,6 +3063,10 @@ fn some_withdrawable(
 /// after which one of its members (or a part joined to it) comes out; else a slide's
 /// carriage moved to the end of its clear travel first, then such a move. Deterministic
 /// (cluster order, ladder order).
+///
+/// `Err` (why) when none was found but some trial move could not be applied by the
+/// backend: then "no maneuver" is not certain (the caller reports the order
+/// indeterminate, never a confident "no order").
 #[allow(clippy::too_many_arguments)]
 fn find_maneuver(
     design: &Design,
@@ -3029,11 +3077,25 @@ fn find_maneuver(
     present: &[bool],
     clusters: &[usize],
     hint: Option<([f64; 3], f64)>,
-) -> Option<Vec<Maneuver>> {
+) -> Result<Option<Vec<Maneuver>>, String> {
     let mut moves = free_moves(design, graph, solved, present, clusters);
     if moves.is_empty() {
-        return None;
+        return Ok(None);
     }
+    // The first trial move the backend could not apply (never half applied: that trial
+    // is skipped, and an empty result is then not certain).
+    let unapplied: std::cell::RefCell<Option<String>> = std::cell::RefCell::new(None);
+    let applied = |backend: &mut _, trial: &mut LocatedGeom<'_>, mv: &Maneuver| -> bool {
+        match apply_move(backend, trial, mv) {
+            Ok(()) => true,
+            Err(e) => {
+                unapplied.borrow_mut().get_or_insert_with(|| {
+                    format!("moving {} by {:.1}mm failed: {}", member_list(&mv.members), mv.distance, e.message)
+                });
+                false
+            }
+        }
+    };
     // The move that worked last time (one of sixteen identical boards): the same direction
     // and distance first, for every cluster that can take it.
     if let Some((ha, hd)) = hint {
@@ -3053,9 +3115,8 @@ fn find_maneuver(
                 connector: *c,
             };
             let mut trial = geom.clone();
-            apply_move(backend, &mut trial, &mv);
-            if some_withdrawable(backend, &trial, present, members) {
-                return Some(vec![mv]);
+            if applied(backend, &mut trial, &mv) && some_withdrawable(backend, &trial, present, members) {
+                return Ok(Some(vec![mv]));
             }
         }
     }
@@ -3069,7 +3130,6 @@ fn find_maneuver(
         after_removed: 0,
         connector: c,
     };
-    // One move.
     // One move: test the cluster's whole clear travel first (no unlock there — none
     // anywhere below, as a rule of thumb that only costs a missed shorter path), then the
     // smallest rung that unlocks.
@@ -3082,8 +3142,7 @@ fn find_maneuver(
             let unlocks = |backend: &mut _, d: f64| {
                 let mv = mk(members, *c, *axis, d);
                 let mut trial = g.clone();
-                apply_move(backend, &mut trial, &mv);
-                some_withdrawable(backend, &trial, present, members)
+                applied(backend, &mut trial, &mv) && some_withdrawable(backend, &trial, present, members)
             };
             let frees = unlocks(backend, reach);
             if insertion_debug() {
@@ -3097,7 +3156,9 @@ fn find_maneuver(
                 );
                 if !frees {
                     let mut trial = g.clone();
-                    apply_move(backend, &mut trial, &mk(members, *c, *axis, reach));
+                    if let Err(e) = apply_move(backend, &mut trial, &mk(members, *c, *axis, reach)) {
+                        eprintln!("[insertion-debug]     the move could not be applied: {}", e.message);
+                    }
                     for &m in members {
                         eprintln!(
                             "[insertion-debug]     moved #{m}: {}",
@@ -3122,7 +3183,7 @@ fn find_maneuver(
         None
     };
     if let Some(mv) = try_single(backend, geom) {
-        return Some(vec![mv]);
+        return Ok(Some(vec![mv]));
     }
     // A slide's carriage (or a part joined to nothing any more) to the end of its clear
     // travel, then one move.
@@ -3142,14 +3203,19 @@ fn find_maneuver(
         }
         let first = mk(members, *c, *axis, reach);
         let mut g = geom.clone();
-        apply_move(backend, &mut g, &first);
+        if !applied(backend, &mut g, &first) {
+            continue;
+        }
         if let Some(second) = try_single(backend, &g) {
             if second.members != first.members {
-                return Some(vec![first, second]);
+                return Ok(Some(vec![first, second]));
             }
         }
     }
-    None
+    match unapplied.into_inner() {
+        Some(why) => Err(why),
+        None => Ok(None),
+    }
 }
 
 /// The connector kinds a member may be withdrawn along in EITHER direction: straight mates
@@ -6768,5 +6834,119 @@ mod tests {
             },
         );
         assert_eq!((st, calls.len()), (Status::Fail, 3));
+    }
+
+    /// The stub, with `locate` failing (a kernel that cannot move a solid).
+    struct LocateFails(StubBackend);
+    impl GeometryBackend for LocateFails {
+        fn cylinder(&mut self, d: f64, h: f64) -> GeometryResult<Handle> {
+            self.0.cylinder(d, h)
+        }
+        fn cone(&mut self, base: f64, top: f64, h: f64) -> GeometryResult<Handle> {
+            self.0.cone(base, top, h)
+        }
+        fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+            self.0.box3(dx, dy, dz)
+        }
+        fn cut(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            self.0.cut(a, b)
+        }
+        fn fuse(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            self.0.fuse(a, b)
+        }
+        fn translate(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+            self.0.translate(h, dx, dy, dz)
+        }
+        fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
+            self.0.compound(parts)
+        }
+        fn distance(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+            self.0.distance(a, b)
+        }
+        fn common_volume(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+            self.0.common_volume(a, b)
+        }
+        fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
+            self.0.volume(h)
+        }
+        fn bounding_extent(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<f64> {
+            self.0.bounding_extent(h, dx, dy, dz)
+        }
+        fn write_step(&mut self, h: Handle, p: &std::path::Path) -> GeometryResult<()> {
+            self.0.write_step(h, p)
+        }
+        fn write_stl(&mut self, h: Handle, p: &std::path::Path, d: f64) -> GeometryResult<usize> {
+            self.0.write_stl(h, p, d)
+        }
+        fn locate(&mut self, _h: Handle, _axis: [f64; 3], _angle: f64, _trans: [f64; 3]) -> GeometryResult<Handle> {
+            Err(GeometryError::new("scripted: the solid cannot be located"))
+        }
+    }
+
+    /// A [`LocatedGeom`] over `design` with the given handles and boxes: one straight `+Z`
+    /// candidate per member, no joint motions, no screws.
+    fn bare_geom<'a>(design: &'a Design, graph: &'a AssemblyGraph, handles: Vec<Handle>, boxes: Vec<BBox>) -> LocatedGeom<'a> {
+        let n = handles.len();
+        LocatedGeom {
+            design,
+            graph,
+            sboxes: boxes.iter().map(trusted_box).collect(),
+            handles,
+            boxes,
+            cands: vec![
+                vec![Candidate {
+                    axis: [0.0, 0.0, 1.0],
+                    retraction: 30.0,
+                    pre: None,
+                }];
+                n
+            ],
+            diag_from: vec![1; n],
+            both_ways: vec![false; n],
+            motions: vec![JointMotion::Straight; n],
+            extra: vec![ExtraSnaps::default(); n],
+            coax: CoaxialPairs::new(design, graph),
+            screw_cuts: Vec::new(),
+        }
+    }
+
+    // Value: protects=a maneuver the backend cannot apply never moves a box without its solid; fails_when=apply_move shifts the member's box after a failed locate (the box gate and the kernel then judge different poses) or reports no error; why_new=no test applied a maneuver on a failing backend; seam=none; no_claim=does not drive the search loop to its indeterminate verdict
+    #[test]
+    fn a_maneuver_the_backend_cannot_apply_is_an_error_and_moves_nothing() {
+        let d = design_of(BOLTED);
+        let g = build_graph(&d);
+        let mut stub = StubBackend::new();
+        let a = stub.box3(10.0, 10.0, 10.0).expect("stub box");
+        let b = stub.box3(10.0, 10.0, 10.0).expect("stub box");
+        let boxes = vec![
+            BBox {
+                min: [0.0; 3],
+                max: [10.0; 3],
+            },
+            BBox {
+                min: [0.0, 0.0, 10.0],
+                max: [10.0, 10.0, 20.0],
+            },
+        ];
+        let mv = Maneuver {
+            members: vec![1],
+            axis: [0.0, 0.0, 1.0],
+            distance: 3.0,
+            after_removed: 0,
+            connector: 0,
+        };
+        let mut failing = LocateFails(stub);
+        let mut geom = bare_geom(&d, &g, vec![a, b], boxes.clone());
+        assert!(apply_move(&mut failing, &mut geom, &mv).is_err());
+        assert_eq!(geom.handles, vec![a, b], "no solid moved");
+        assert_eq!(geom.boxes, boxes, "no box moved");
+        assert_eq!(geom.sboxes[1], Some(boxes[1]));
+        // A backend that can locate moves the solid and its box together.
+        let mut geom = bare_geom(&d, &g, vec![a, b], boxes.clone());
+        assert!(apply_move(&mut failing.0, &mut geom, &mv).is_ok());
+        assert_ne!(geom.handles[1], b, "the solid moved");
+        assert_eq!(geom.boxes[1].min, [0.0, 0.0, 13.0]);
+        assert_eq!(geom.boxes[1].max, [10.0, 10.0, 23.0]);
+        assert_eq!(geom.boxes[0], boxes[0]);
     }
 }
