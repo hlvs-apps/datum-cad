@@ -1427,17 +1427,29 @@ fn joint_orders(
                 // The deliverable's own lowering: the design scoped to it.
                 let design = datum_core::joint::scoped_design(design, js.root);
                 let solved = datum_core::assembly::solve(&design, graph);
+                // Printed screws / mechanism joints: the order is searched on the CHECK
+                // VIEW (threads as cylinders, screwed parts as their turn envelopes), the
+                // very view `datum assembly`'s own search uses, so the gate, the assembly
+                // report and the cached verdict describe one view (the poses stay the
+                // real design's, as there).
+                let checked;
+                let view: &datum_core::ir::Design = if datum_core::mounting::applies(&design) {
+                    checked = datum_core::mechanism::check_view(&design);
+                    &checked
+                } else {
+                    &design
+                };
                 if std::env::var("DATUM_JOINT_KERNEL").is_ok_and(|v| v == "off") {
                     let mut backend = datum_core::geom::StubBackend::new();
                     datum_core::insertion::solve_order_with(
-                        &design,
+                        view,
                         graph,
                         &solved,
                         &mut backend,
                         &uncertified,
                     )
                 } else {
-                    insertion_order_with(&design, graph, &solved, &uncertified)
+                    insertion_order_with(view, graph, &solved, &uncertified)
                 }
             }
         };

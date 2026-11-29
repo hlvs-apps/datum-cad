@@ -23,12 +23,18 @@ fn write(dir: &Path, name: &str, src: &str) -> String {
 /// `datum <args>` with the gate cache off (a warm cache would skip proof output): exit code,
 /// stdout, stderr.
 fn run(args: &[&str]) -> (Option<i32>, String, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_datum"))
-        .args(args)
-        .env("NO_COLOR", "1")
-        .env("DATUM_GATE_CACHE", "off")
-        .output()
-        .expect("run datum");
+    run_cached(args, None)
+}
+
+/// `datum <args>` with the gate-verdict cache in `cache` (`None`: `off`).
+fn run_cached(args: &[&str], cache: Option<&Path>) -> (Option<i32>, String, String) {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_datum"));
+    c.args(args).env("NO_COLOR", "1");
+    match cache {
+        Some(dir) => c.env("DATUM_GATE_CACHE", dir),
+        None => c.env("DATUM_GATE_CACHE", "off"),
+    };
+    let out = c.output().expect("run datum");
     (
         out.status.code(),
         String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -182,4 +188,106 @@ fn a_mechanism_measures_only_the_conservative_forms_on_its_check_view() {
     let (code, export_out, stderr) = run(&["export", &src, "-o", out.to_str().unwrap()]);
     assert_eq!(code, Some(0), "{export_out}\n{stderr}");
     assert_eq!(summary(&export_out), summary(&stdout), "export");
+}
+
+/// A base holding a retained snap ball joint (the `hanger`) and a printed hex bolt screwed
+/// into its block — a design the pre-write gate solves the insertion order of. With
+/// `wall`, a wall rises 5.3 mm from the bolt's axis: clear of the real head's flats (5 mm)
+/// at its modeled angle, inside its turn envelope (5.77 mm, the across-corners circle).
+fn joint_and_screw(wall: bool) -> String {
+    let wall = if wall {
+        "move(box(2mm, 12mm, 6mm), 39.3mm, -6mm, 4mm), "
+    } else {
+        ""
+    };
+    format!(
+        "fn main() {{
+    process fdm;
+    let j = ball_joint(10mm, 20deg, 360deg, snap, pla);
+    let sock = move(j.socket, 10mm, 0mm, 4mm + j.receiver_bottom);
+    let hole = move(rotate(printed_thread_hole(6mm, 1mm, 8mm), 1, 0, 0, 180deg), 34mm, 0mm, 4mm);
+    let base = cut(fuse(move(box(42mm, 12mm, 4mm), 0mm, -6mm, 0mm), move(box(12mm, 12mm, 8mm), 28mm, -6mm, -4mm), {wall}sock), hole);
+    base.material = pla;
+    let ball = move(j.ball, 10mm, 0mm, 4mm + j.receiver_bottom);
+    let hanger = fuse(move(box(20mm, 12mm, 3mm), 0mm, -6mm, 4mm + j.receiver_bottom + j.mover_top), ball);
+    hanger.material = pla;
+    joint(sock, ball);
+    let thread = printed_thread(6mm, 1mm, 5mm);
+    let bolt = {};
+    bolt.material = pla;
+    screw(hole, thread);
+    emit assembly(base, hanger, bolt);
+}}",
+        BOLT.replace("THREAD", "thread")
+    )
+}
+
+/// The mounting-instruction block of a `datum assembly` report.
+fn mounting(stdout: &str) -> String {
+    stdout
+        .split("Mounting instructions (verified order):\n")
+        .nth(1)
+        .and_then(|rest| rest.split("Joint proofs").next())
+        .unwrap_or_else(|| panic!("no mounting instructions:\n{stdout}"))
+        .to_string()
+}
+
+// Value: protects=the gate's insertion order of a jointed design with a printed screw is
+// searched on the check view (the screwed part's turn envelope), like `datum assembly`'s own
+// search and its collision check; fails_when=the gate solves it on the real design again (the
+// head, clear only at its modeled angle, is reported ORDERED next to the colliding pair);
+// why_new=no test had a retained joint and a screw in one design; seam=none; no_claim=the
+// joint proofs themselves (cli_joints)
+#[test]
+fn a_jointed_design_orders_its_screwed_part_by_its_turn_envelope() {
+    let dir = scratch("gate_view");
+    let src = write(&dir, "wall.datum", &joint_and_screw(true));
+    let (code, stdout, stderr) = run(&["assembly", &src]);
+    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    // The collision check sees the envelope reach into the wall …
+    assert!(
+        stdout.contains("FAIL: parts #0 / #2") && stdout.contains("OUTSIDE the thread zone"),
+        "{stdout}"
+    );
+    // … and so does the insertion search: the bolt cannot be turned in next to it.
+    assert!(
+        stdout.contains("NO-ORDER: no insertion order: parts #2 are trapped"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("ORDERED: "), "{stdout}");
+}
+
+// Value: protects=the gate-verdict cache replays the check-view order the cold gate computed,
+// so a warm `datum assembly` prints the cold run's mounting instructions; fails_when=the
+// cached order and the recomputed one come from different views or the key misses;
+// why_new=the cache was only tested on a design without a screw; seam=none; no_claim=the
+// cache's trust model (cli_gate_cache)
+#[test]
+fn a_jointed_screw_mounts_identically_cold_and_from_the_gate_cache() {
+    let dir = scratch("gate_cache");
+    let cache = dir.join("cache");
+    let src = write(&dir, "pair.datum", &joint_and_screw(false));
+    let (code, cold, stderr) = run_cached(&["assembly", &src], Some(&cache));
+    assert_eq!(code, Some(0), "{cold}\n{stderr}");
+    assert!(
+        !stderr.contains("gate verdict reused from cache"),
+        "{stderr}"
+    );
+    let (code, warm, stderr) = run_cached(&["assembly", &src], Some(&cache));
+    assert_eq!(code, Some(0), "{warm}\n{stderr}");
+    assert!(
+        stderr.contains("gate verdict reused from cache"),
+        "{stderr}"
+    );
+    assert_eq!(mounting(&warm), mounting(&cold));
+    assert!(
+        mounting(&cold)
+            .contains("Screw `bolt` into `base` (M6 x 1, about 5 turns, until it seats)"),
+        "{cold}"
+    );
+    assert_eq!(warm, cold, "the whole report is the cold one");
+    // The cache off: the very same report.
+    let (code, off, _) = run(&["assembly", &src]);
+    assert_eq!(code, Some(0));
+    assert_eq!(off, cold);
 }
