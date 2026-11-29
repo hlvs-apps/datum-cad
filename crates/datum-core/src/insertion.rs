@@ -1258,7 +1258,9 @@ fn solve_order_located(
         if chain.is_empty() && maneuvers.len() < 4 * n {
             let t_mv = std::time::Instant::now();
             let hint = maneuvers.last().map(|m: &Maneuver| (m.axis, m.distance));
-            let found = find_maneuver(design, graph, solved, backend, &geom, &present, &clusters, &maneuvers, hint);
+            let known = pruned.as_ref().map(|(memos, _, _)| memos.as_slice());
+            let found =
+                find_maneuver(design, graph, solved, backend, &geom, known, &present, &clusters, &maneuvers, hint);
             crate::ride_assembly::note("  structure: maneuver search", t_mv);
             let found = match found {
                 Ok(found) => found,
@@ -2529,6 +2531,7 @@ fn worst(a: Status, b: Status) -> Status {
 /// The pruned search's per-PAIR verdict memo: `(moving member, other member)` →
 /// [`Status`]. A pair's verdict never depends on which other members are present (see
 /// the module docs), so it is computed once and reused by every later pass.
+#[derive(Clone)]
 struct PairMemo {
     n: usize,
     cells: Vec<Option<Status>>,
@@ -3055,24 +3058,59 @@ fn apply_move(backend: &mut impl GeometryBackend, geom: &mut LocatedGeom<'_>, mv
     Ok(())
 }
 
-/// Whether some member among `test` can be taken out with the geometry `geom` (a fresh
+/// Whether some member among `test` can be taken out with the geometry `geom` (its own
 /// memo: the trial must not pollute the search's).
+///
+/// `known`: the stalled geometry the trial was moved from and the verdicts known THERE
+/// (the pruned search's memos, plus what earlier trials judged of it). A pair's verdict
+/// depends on its two members and the candidate alone (rule 1 of the pruned search), so
+/// the verdict of a pair of two members the trial did not move, along a candidate it did
+/// not change, is the same at the stall and in every such trial — the rule that keeps it
+/// after an applied maneuver. Such verdicts seed the trial, and the ones the trial judged
+/// are added to `known`; only the pairs a trial moved are judged again.
 fn some_withdrawable(
     backend: &mut impl GeometryBackend,
     geom: &LocatedGeom<'_>,
+    known: Option<(&LocatedGeom<'_>, &std::cell::RefCell<Vec<PairMemo>>)>,
     present: &[bool],
     test: &[usize],
 ) -> bool {
     let n = present.len();
     let slots = geom.cands.iter().map(Vec::len).max().unwrap_or(1);
     let mut memos: Vec<PairMemo> = (0..slots).map(|_| PairMemo::new(n)).collect();
+    // The members the trial left where they were at the stall.
+    let unmoved: Vec<bool> = match known {
+        Some((stall, _)) => (0..n).map(|o| stall.handles.get(o) == geom.handles.get(o)).collect(),
+        None => Vec::new(),
+    };
+    // Copy every known cell of an unchanged pair (two unmoved members, the candidate as at
+    // the stall) from `from` into `to`.
+    let carry = |from: &[PairMemo], to: &mut [PairMemo]| {
+        let Some((stall, _)) = known else { return };
+        for (k, (src, dst)) in from.iter().zip(to.iter_mut()).enumerate() {
+            for m in (0..n).filter(|&m| unmoved[m] && stall.cands[m].get(k) == geom.cands[m].get(k)) {
+                for o in (0..n).filter(|&o| unmoved[o]) {
+                    if let Some(st) = src.get(m, o) {
+                        dst.set(m, o, st);
+                    }
+                }
+            }
+        }
+    };
+    if let Some((_, known)) = known {
+        carry(&known.borrow(), &mut memos);
+    }
     let mut movers: Vec<Option<Mover>> = vec![None; n];
     let mut pending = PendingPairs::new(n);
-    test.iter().any(|&m| {
+    let frees = test.iter().any(|&m| {
         present[m]
             && geom.status_pruned(backend, &mut memos, &mut movers, &mut pending, m, present)
                 == Status::Pass
-    })
+    });
+    if let Some((_, known)) = known {
+        carry(&memos, &mut known.borrow_mut());
+    }
+    frees
 }
 
 /// The members a trial maneuver (`trial`, moved from the stalled `stall`) may free, in the
@@ -3146,11 +3184,16 @@ fn find_maneuver(
     solved: &SolveResult,
     backend: &mut impl GeometryBackend,
     geom: &LocatedGeom<'_>,
+    known: Option<&[PairMemo]>,
     present: &[bool],
     clusters: &[usize],
     applied: &[Maneuver],
     hint: Option<([f64; 3], f64)>,
 ) -> Result<Option<Vec<Maneuver>>, String> {
+    // The verdicts known at the stall — the search's, then the trials' (see
+    // [`some_withdrawable`]); a copy: the trials never write to the search's memos.
+    let known = known.map(|memos| std::cell::RefCell::new(memos.to_vec()));
+    let known = known.as_ref().map(|memos| (geom, memos));
     let mut moves = free_moves(design, graph, solved, present, clusters, applied);
     if moves.is_empty() {
         return Ok(None);
@@ -3188,7 +3231,7 @@ fn find_maneuver(
                 connector: *c,
             };
             let mut trial = geom.clone();
-            if applied(backend, &mut trial, &mv) && some_withdrawable(backend, &trial, present, &maneuver_tests(geom, &trial, present, members)) {
+            if applied(backend, &mut trial, &mv) && some_withdrawable(backend, &trial, known, present, &maneuver_tests(geom, &trial, present, members)) {
                 return Ok(Some(vec![mv]));
             }
         }
@@ -3215,7 +3258,7 @@ fn find_maneuver(
             let unlocks = |backend: &mut _, d: f64| {
                 let mv = mk(members, *c, *axis, d);
                 let mut trial = g.clone();
-                applied(backend, &mut trial, &mv) && some_withdrawable(backend, &trial, present, &maneuver_tests(geom, &trial, present, members))
+                applied(backend, &mut trial, &mv) && some_withdrawable(backend, &trial, known, present, &maneuver_tests(geom, &trial, present, members))
             };
             let frees = unlocks(backend, reach);
             if insertion_debug() {
