@@ -149,6 +149,35 @@ fn interference_within_names_the_overlapping_pair() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// Value: protects=`interference(x) <= 0` FAILS on the overlap of an imported STL member and names the pair; fails_when=the per-solid split skips the mesh (an STL reads as triangle faces, no solid) and the obligation PASSES on a 500 mm³ overlap; why_new=the OVERLAP design holds solids only; seam=import_geometry .stl -> discharge_within; no_claim=open or hollow meshes (datum-occt tests/common_volume_overlap.rs).
+#[test]
+fn interference_within_counts_an_imported_stl_member() {
+    let dir = unique_tmp("within_stl");
+    let cube = write(
+        &dir,
+        "cube.datum",
+        "fn main() {\n    emit box(10mm, 10mm, 10mm);\n}\n",
+    );
+    let stl = dir.join("cube.stl");
+    let (code, _, stderr) = run(&["build", &cube, "-o", stl.to_str().expect("utf-8")]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let src = write(
+        &dir,
+        "layout.datum",
+        "import_geometry cube \"cube.stl\";\nfn main() {\n    process fdm;\n    let block = move(box(10mm, 10mm, 10mm), 5mm, 0mm, 0mm);\n    let layout = union(cube, block);\n    emit layout;\n    obligation(interference(layout) <= 0.0, fdm);\n}\n",
+    );
+    let (code, stdout, stderr) = run(&["verify", &src]);
+    let all = format!("{stdout}{stderr}");
+    assert_eq!(code, Some(1), "{all}");
+    assert!(
+        all.contains("FAIL: interference(layout) <= 0")
+            && all.contains("measured interference 500mm³")
+            && all.contains("cube <-> block: 500mm³"),
+        "{all}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn import_geometry_reads_one_named_product() {
     let dir = unique_tmp("product");

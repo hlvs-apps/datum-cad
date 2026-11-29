@@ -202,6 +202,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   surface inside two of the region's solids was counted once per solid, so `datum simulate`
   could report a false `W0806` (a region the mesh cannot resolve) and leave the case
   INDETERMINATE.
+- **An imported STL is measured as the solid it bounds.** An STL reads as triangle faces with
+  no solid. `interference(layout)` and the solid-by-solid `interference(a, b)` skipped it, so a
+  500 mm³ overlap with an STL member measured 0 and `interference(layout) <= 0` PASSED, and an
+  assembly collision of an STL member with a member of several solids passed the same way.
+  Against a single solid, a boolean of the faces measured 411.76 mm³ for that overlap and 0 for
+  a body wholly inside the mesh, and `clearance` read the 1 mm gap to the faces for that body.
+  The mesh is now closed into the solid it bounds and measured like any solid. A mesh that
+  bounds none (open, non-manifold, or with a closed surface inside another, such as a cavity)
+  makes every check where it meets another body INDETERMINATE, never a pass.
 
 ## [0.12.0.0] - 2026-11-25
 

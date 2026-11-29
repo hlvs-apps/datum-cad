@@ -4,8 +4,12 @@
 //! `union` compound's members may overlap, and counting their shared volume once per pair
 //! over-reports the common — a containment check (`lost = v - common`, the reseat check
 //! `common >= fraction * vol`) would then pass on lost material.
+//!
+//! An imported STL is a compound of triangle FACES, no solid: the solid-by-solid split must
+//! measure the volume such a mesh bounds, and refuse (an error, INDETERMINATE upstream) a
+//! mesh that bounds none where it meets another body — never skip it as if it were empty.
 
-use datum_core::geom::{GeometryBackend, Handle};
+use datum_core::geom::{GeometryBackend, GeometryError, Handle};
 use datum_occt::OcctBackend;
 
 fn block(b: &mut OcctBackend, at: [f64; 3], size: [f64; 3]) -> Handle {
@@ -60,4 +64,155 @@ fn touching_solids_still_sum_pair_by_pair() {
     let slab = block(&mut b, [5.0, 0.0, 0.0], [10.0, 10.0, 10.0]);
     let v = b.common_volume(pair, slab).expect("common");
     assert!((v - 1000.0).abs() < 1e-6, "common {v}");
+}
+
+/// `shape` written to STL (ASCII, a triangle mesh) — its text changed by `edit` — and read
+/// back: what `import_geometry` of an `.stl` lowers to, a compound of triangle faces with NO
+/// solid.
+fn as_stl(
+    b: &mut OcctBackend,
+    name: &str,
+    shape: Handle,
+    edit: impl FnOnce(String) -> String,
+) -> Handle {
+    let path =
+        std::env::temp_dir().join(format!("datum_occt_cv_{name}_{}.stl", std::process::id()));
+    b.write_stl(shape, &path, 0.1).expect("write stl");
+    let text = std::fs::read_to_string(&path).expect("read stl");
+    std::fs::write(&path, edit(text)).expect("rewrite stl");
+    let (h, _) = b.import_stl(&path).expect("import stl");
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(
+        b.survey(h).expect("survey").solids,
+        0,
+        "premise: an imported STL holds no solid"
+    );
+    h
+}
+
+fn stl_block(b: &mut OcctBackend, name: &str, at: [f64; 3], size: [f64; 3]) -> Handle {
+    let h = block(b, at, size);
+    as_stl(b, name, h, |t| t)
+}
+
+/// The ASCII STL `text` without the lines of its first facet: a mesh with a hole.
+fn drop_first_facet(text: String) -> String {
+    let at = text.find("facet normal").expect("a facet");
+    let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+    let close = at + text[at..].find("endfacet").expect("its end");
+    let end = close
+        + text[close..]
+            .find('\n')
+            .map_or(text.len() - close, |i| i + 1);
+    format!("{}{}", &text[..start], &text[end..])
+}
+
+// Value: protects=interference(x) measures the overlap of an imported STL member; fails_when=the per-solid split skips the mesh (it has no TopAbs_SOLID), reports no pair and `interference(x) <= 0` passes on a 500 mm³ overlap; why_new=no test gave the split a non-solid member; seam=import_stl reads a compound of triangle faces; no_claim=open or hollow meshes (below).
+#[test]
+fn interference_within_measures_an_stl_member() {
+    let mut b = OcctBackend::new();
+    let mesh = stl_block(&mut b, "within", [0.0, 0.0, 0.0], [10.0, 10.0, 10.0]);
+    let solid = block(&mut b, [5.0, 0.0, 0.0], [10.0, 10.0, 10.0]);
+    let layout = b.compound(&[mesh, solid]).expect("compound");
+    let pairs = b.interference_within(layout).expect("measured");
+    assert_eq!(pairs.len(), 1, "{pairs:?}");
+    assert!((pairs[0].volume - 500.0).abs() < 1e-6, "{pairs:?}");
+    assert_eq!((pairs[0].a.clone(), pairs[0].b.clone()), (vec![0], vec![1]));
+}
+
+// Value: protects=the solid-by-solid common_volume measures an STL operand; fails_when=the mesh contributes no solid to the pairwise sum and the common reads 0 (an assembly collision of an STL member with a multi-solid member passes); why_new=the compound tests above hold solids only; seam=common_volume's pairwise branch; no_claim=the shared volume's centre.
+#[test]
+fn common_volume_measures_an_stl_against_several_solids() {
+    let mut b = OcctBackend::new();
+    let mesh = stl_block(&mut b, "several", [0.0, 0.0, 0.0], [10.0, 10.0, 10.0]);
+    let half = block(&mut b, [5.0, 0.0, 0.0], [10.0, 10.0, 10.0]);
+    let far = block(&mut b, [30.0, 0.0, 0.0], [10.0, 10.0, 10.0]);
+    let two = b.compound(&[half, far]).expect("compound");
+    for (x, y) in [(mesh, two), (two, mesh)] {
+        let v = b.common_volume(x, y).expect("common");
+        assert!((v - 500.0).abs() < 1e-6, "common {v} (want 500)");
+    }
+}
+
+// Value: protects=the common of an STL and ONE solid is the volume they share; fails_when=the whole-shape boolean runs on the triangle faces: its result is faces, whose divergence integral is no volume (411.76 for a 500 mm³ overlap, 0 for a solid wholly inside the mesh); why_new=no test measured a mesh operand; seam=the single-solid shortcut of common_volume; no_claim=meshes of curved (faceted) surfaces.
+#[test]
+fn common_volume_of_an_stl_and_one_solid_is_the_shared_volume() {
+    let mut b = OcctBackend::new();
+    let mesh = stl_block(&mut b, "one", [0.0, 0.0, 0.0], [10.0, 10.0, 10.0]);
+    let half = block(&mut b, [5.0, 0.0, 0.0], [10.0, 10.0, 10.0]);
+    let inner = block(&mut b, [3.0, 2.0, 1.0], [4.0, 4.0, 4.0]);
+    for (x, y, want) in [
+        (mesh, half, 500.0),
+        (half, mesh, 500.0),
+        (mesh, inner, 64.0),
+    ] {
+        let v = b.common_volume(x, y).expect("common");
+        assert!((v - want).abs() < 1e-6, "common {v} (want {want})");
+    }
+    // Moved: the mesh's faces carry the compound's location.
+    let moved = b.translate(mesh, 100.0, 0.0, 0.0).expect("move");
+    let there = block(&mut b, [105.0, 0.0, 0.0], [10.0, 10.0, 10.0]);
+    let v = b.common_volume(moved, there).expect("common");
+    assert!((v - 500.0).abs() < 1e-6, "common {v} (want 500)");
+}
+
+// Value: protects=a solid wholly inside an STL has no clearance; fails_when=the inside test classifies against the mesh's solids only (it has none), so the 1 mm boundary gap reads as clearance; why_new=separation was tested on solids only; seam=holds_inside; no_claim=the gap of two bodies apart (unchanged).
+#[test]
+fn separation_is_zero_for_a_solid_inside_an_stl() {
+    let mut b = OcctBackend::new();
+    let mesh = stl_block(&mut b, "inside", [0.0, 0.0, 0.0], [10.0, 10.0, 10.0]);
+    let inner = block(&mut b, [3.0, 2.0, 1.0], [4.0, 4.0, 4.0]);
+    for (x, y) in [(mesh, inner), (inner, mesh)] {
+        let d = b.separation(x, y).expect("separation");
+        assert!(d == 0.0, "separation {d} (want 0: inside)");
+    }
+    let apart = block(&mut b, [20.0, 0.0, 0.0], [10.0, 10.0, 10.0]);
+    let d = b.separation(mesh, apart).expect("separation");
+    assert!((d - 10.0).abs() < 1e-6, "separation {d} (want 10)");
+}
+
+/// The measurement failed (INDETERMINATE upstream), naming why.
+fn refused<T: std::fmt::Debug>(r: Result<T, GeometryError>, why: &str) {
+    match r {
+        Err(e) => assert!(
+            e.message.contains(why),
+            "refused, but not for `{why}`: {e:?}"
+        ),
+        Ok(v) => panic!("measured {v:?}, want an error (`{why}`)"),
+    }
+}
+
+// Value: protects=an open mesh (it bounds no volume) is never measured as clear where it meets a body; fails_when=its faces are skipped or their divergence integral is taken as a volume; why_new=the closed-mesh tests above never reach the unmeasurable case; seam=a piece without a solid; no_claim=repairing the mesh.
+#[test]
+fn an_open_stl_is_never_measured_as_clear_where_it_meets_a_body() {
+    let mut b = OcctBackend::new();
+    let cube = block(&mut b, [0.0, 0.0, 0.0], [10.0, 10.0, 10.0]);
+    let open = as_stl(&mut b, "open", cube, drop_first_facet);
+    let half = block(&mut b, [5.0, 0.0, 0.0], [10.0, 10.0, 10.0]);
+    let inner = block(&mut b, [3.0, 2.0, 1.0], [4.0, 4.0, 4.0]);
+    let far = block(&mut b, [30.0, 0.0, 0.0], [10.0, 10.0, 10.0]);
+    for (x, y) in [(open, half), (half, open), (open, inner)] {
+        refused(b.common_volume(x, y), "bounds no volume");
+    }
+    let near = b.compound(&[open, half]).expect("compound");
+    refused(b.interference_within(near), "bounds no volume");
+    refused(b.separation(open, inner), "bounds no volume");
+    // Apart from every other body it still measures: nothing can be shared there.
+    assert_eq!(b.common_volume(open, far).expect("common"), 0.0);
+    let spread = b.compound(&[open, far]).expect("compound");
+    assert!(b.interference_within(spread).expect("measured").is_empty());
+    let d = b.separation(open, far).expect("separation");
+    assert!((d - 20.0).abs() < 1e-6, "separation {d} (want 20)");
+}
+
+// Value: protects=a hollow mesh's cavity is never counted as material; fails_when=each closed surface of the mesh becomes a solid of its own and a body in the cavity reads a 64 mm³ overlap (or, fused, a containment check passes on void); why_new=the other meshes are one closed surface; seam=nested surfaces of one mesh; no_claim=measuring hollow meshes (they are refused).
+#[test]
+fn a_hollow_stl_is_never_measured_with_its_cavity_as_material() {
+    let mut b = OcctBackend::new();
+    let outer = block(&mut b, [0.0, 0.0, 0.0], [20.0, 20.0, 20.0]);
+    let void = block(&mut b, [5.0, 5.0, 5.0], [10.0, 10.0, 10.0]);
+    let hollow = b.cut(outer, void).expect("hollow");
+    let hollow = as_stl(&mut b, "hollow", hollow, |t| t);
+    let in_cavity = block(&mut b, [8.0, 8.0, 8.0], [4.0, 4.0, 4.0]);
+    refused(b.common_volume(hollow, in_cavity), "a cavity");
 }

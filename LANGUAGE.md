@@ -470,7 +470,10 @@ must be `.step`/`.stp`/`.stl` (else `E0447`).
 
 - **Measurable** — the compiler measures it like any solid: it is a valid operand of the
   obligation metrics (`clearance`/`interference`, §8.2) and of the DFM / discharge machinery, and
-  its mate Ø is measured by `pocket_to_fit` (§8.1).
+  its mate Ø is measured by `pocket_to_fit` (§8.1). An STL (triangle faces, no solid) is
+  measured as the solid its mesh bounds; a mesh that bounds none (open, non-manifold, or with a
+  closed surface inside another, such as a cavity) makes `interference` / `clearance` wherever it
+  meets another body INDETERMINATE (exit `3`), never a pass.
 - **Boolean-able** — `union`/`bore_hole`/`cut` accept it as an operand; the foreign B-rep stays
   untouched and the *result* of the boolean is your own editable solid.
 - **Connectable** — it carries connectors and is placed by `connect`/`bolt` — by the connector
@@ -1446,7 +1449,7 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
 | `center_distance(a, b)` | `(Solid, Solid)` | `Length` | `E0312` if no derivable pitch diameter |
 | `clearance(a, b)` | `(Solid, Solid)` | `Length` | **only inside `obligation(...)`** — direct use is `E0313` |
 | `interference(a, b)` | `(Solid, Solid)` | `Count` | the volume (mm³) `a` and `b` share — solid by solid for compounds; same restriction as `clearance` (`E0313`) |
-| `interference(x)` | `(Solid)` | `Count` | the volume (mm³) the distinct SOLIDS of `x` share with ONE ANOTHER, every pair checked (a touching contact shares none): `obligation(interference(machine) <= 0.0, fdm)` proves no two parts of an assembled layout interpenetrate. A failing verdict names the largest overlapping pairs by their union member names (`schrauben/schraubensatz 3/gelenkschraube_2 <-> joch: 0.8mm³ at (x, y, z)`). Same restriction as `clearance` (`E0313`) |
+| `interference(x)` | `(Solid)` | `Count` | the volume (mm³) the distinct SOLIDS of `x` (an STL member: the solid its mesh bounds, §3.5) share with ONE ANOTHER, every pair checked (a touching contact shares none): `obligation(interference(machine) <= 0.0, fdm)` proves no two parts of an assembled layout interpenetrate. A failing verdict names the largest overlapping pairs by their union member names (`schrauben/schraubensatz 3/gelenkschraube_2 <-> joch: 0.8mm³ at (x, y, z)`). Same restriction as `clearance` (`E0313`) |
 | `volume(part)` | `(Part)` | `Volume` | the EXACT kernel volume (mm³); an assembly sums its leaf members — same restriction as `clearance` (`E0313`) |
 | `mass(part)` | `(Part)` | `Mass` | Σ density × volume over the leaf members, each with its RESOLVED material (none → `E0709`; datum never assumes one) — `E0313` outside an obligation |
 | `weight(part)` | `(Part)` | `Force` | `mass(part) × standard_gravity()`, in N — `E0313` outside an obligation |
