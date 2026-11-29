@@ -83,6 +83,9 @@ pub fn rot_z_transform(angle: f64) -> Transform {
 /// - `rail`: as `slide`, plus the turn about the axis;
 /// - `rest`: the offset ALONG the support normal (in-plane sliding is free) and the tilt
 ///   between the normals.
+///
+/// A relative rotation that is no proper rotation ([`Transform::axis_angle`] is `None`) has
+/// no angle to read: it is `f64::INFINITY` (the loop never reads closed), never `0`.
 pub fn closure_residual(kind: ConnectorKind, want: &Transform, got: &Transform) -> (f64, f64) {
     let d = [
         got.trans[0] - want.trans[0],
@@ -95,12 +98,9 @@ pub fn closure_residual(kind: ConnectorKind, want: &Transform, got: &Transform) 
     let lateral = (full * full - along * along).max(0.0).sqrt();
     let zg = got.z_axis();
     let tilt = (z[0] * zg[0] + z[1] * zg[1] + z[2] * zg[2]).clamp(-1.0, 1.0).acos();
-    let rel_angle = want
-        .inverse()
-        .compose(got)
-        .axis_angle()
-        .map(|(_, a)| a)
-        .unwrap_or(0.0);
+    let Some((_, rel_angle)) = want.inverse().compose(got).axis_angle() else {
+        return (full, f64::INFINITY);
+    };
     match kind {
         ConnectorKind::Pivot { .. } => (full, tilt),
         ConnectorKind::Slide { .. } => (lateral, tilt),
@@ -1586,13 +1586,20 @@ pub fn build_bands(
     place(backend, solid, world)
 }
 
-/// Place a handle by a rigid transform (rotation first, then translation).
+/// Place a handle by a rigid transform (rotation first, then translation). A transform whose
+/// rotation is no proper rotation ([`Transform::axis_angle`] is `None`: non-finite, not
+/// orthonormal, or a reflection — a half turn is a proper rotation and is placed) is an
+/// error, never placed unrotated.
 pub fn place(
     backend: &mut impl crate::geom::GeometryBackend,
     h: crate::geom::Handle,
     tf: &Transform,
 ) -> crate::geom::GeometryResult<crate::geom::Handle> {
-    let (axis, angle) = tf.axis_angle().unwrap_or(([0.0, 0.0, 1.0], 0.0));
+    let Some((axis, angle)) = tf.axis_angle() else {
+        return Err(crate::geom::GeometryError::new(
+            "a placement is not a proper rotation (non-finite or non-orthonormal matrix)",
+        ));
+    };
     backend.locate(h, axis, angle, tf.trans)
 }
 
@@ -1746,5 +1753,47 @@ mod tests {
         assert!((closure_residual(ConnectorKind::Rest { joint: 0 }, &want, &Transform::translation(0.0, 0.0, -0.2)).0 - 0.2).abs() < 1e-12);
         // A rigid connection compares everything.
         assert!(closure_residual(ConnectorKind::Screw { screw: 0 }, &want, &rot_z_transform(0.1)).1 > 0.09);
+    }
+
+    /// A transform whose rotation is no proper rotation (scaled: not orthonormal).
+    fn not_a_rotation() -> Transform {
+        Transform {
+            rot: [[2.0, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 1.0]],
+            trans: [1.0, 2.0, 3.0],
+        }
+    }
+
+    // Value: protects=a placement or a closure whose rotation is no proper rotation is never
+    // read as the identity — `place` refuses it and the closure residual is infinite (the loop
+    // never reads closed), while a half turn (axis read from the diagonal) is still placed;
+    // fails_when=`axis_angle() == None` falls back to `(+Z, 0)`, so an envelope / core / thread
+    // zone is built unrotated and a rigid loop with a garbage rotation reads 0 rad apart;
+    // why_new=no test fed a non-orthonormal transform to either; seam=none; no_claim=how such a
+    // transform arises (the solver keeps rotations orthonormal)
+    #[test]
+    fn a_rotation_that_is_no_rotation_is_never_the_identity() {
+        use crate::geom::{GeometryBackend, StubBackend};
+        let mut b = StubBackend::new();
+        let c = b.cylinder(4.0, 2.0).expect("stub cylinder");
+        let err = place(&mut b, c, &not_a_rotation()).expect_err("a scaled matrix is refused");
+        assert!(err.message.contains("not a proper rotation"), "{}", err.message);
+        let half = Transform::rotation(1.0, 0.0, 0.0, std::f64::consts::PI).expect("half turn");
+        assert!(half.axis_angle().is_some());
+        assert!(place(&mut b, c, &half).is_ok(), "a half turn is a proper rotation");
+        let want = Transform::IDENTITY;
+        for kind in [
+            ConnectorKind::Screw { screw: 0 },
+            ConnectorKind::Glued,
+            ConnectorKind::Pivot { joint: 0 },
+            ConnectorKind::Slide { joint: 0 },
+            ConnectorKind::Rail { joint: 0 },
+            ConnectorKind::Rest { joint: 0 },
+        ] {
+            let (_, ang) = closure_residual(kind, &want, &not_a_rotation());
+            assert!(ang.is_infinite(), "{kind:?}: {ang}");
+        }
+        // A real half turn keeps its angle.
+        let (_, ang) = closure_residual(ConnectorKind::Glued, &want, &half);
+        assert!((ang - std::f64::consts::PI).abs() < 1e-9, "{ang}");
     }
 }
