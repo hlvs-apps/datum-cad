@@ -8,22 +8,29 @@
 //!   `-displayfd`, so it picks a free display number itself and parallel processes never
 //!   collide — and renders on it. Nothing has to wrap the command in `xvfb-run`.
 //!
-//! The private server runs with `-terminate`: it exits when its last client disconnects. The
-//! render keeps its one display connection open for the life of the process (see
-//! `render_display` in the shim), so the server lives exactly as long as this process — and
-//! goes with it however the process ends, since the OS closes that connection. It never
-//! listens on TCP.
+//! The private server is private: it never listens on TCP (`-nolisten tcp`) and admits only
+//! clients that present a fresh random MIT-MAGIC-COOKIE-1 (`-auth`). The cookie goes to the
+//! server in a 0600 temporary file (the Xauthority format, written here — no `xauth`
+//! needed), which the server reads at its first connection; the file is deleted once that
+//! connection is made, and a server that loaded its cookie keeps it. The render's own
+//! connection presents the cookie through Xlib (`XSetAuthorization` in the shim), never
+//! through `XAUTHORITY`. No other local user can connect.
+//!
+//! The server lives exactly as long as this process. As soon as it reports its display this
+//! module connects to it and keeps that connection open for the life of the process, and the
+//! server runs with `-terminate`: it exits when its last client disconnects — when the OS
+//! closes this process's connections, however the process ends (a render refused by a guard
+//! before the shim ever connected, a panic, a signal). Before it reports its display it
+//! cannot outlive this process either: writing the display number into the closed pipe of a
+//! process that is gone is fatal to it.
 //!
 //! No Xvfb (and no `DISPLAY`) is an `Err` naming the fix (`apt install xvfb`), which the
 //! drawing reports as `E0471` — never a silent grey drawing.
 
-use std::io::{BufRead, BufReader};
-use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
-/// The private server's display (`":N"`), or why it could not be started — decided once per
-/// process.
-static PRIVATE: OnceLock<Result<String, String>> = OnceLock::new();
+/// This process's private server, or why it could not be started — decided once per process.
+static PRIVATE: OnceLock<Result<private::Server, String>> = OnceLock::new();
 
 /// The X display name to render on: `DISPLAY` when set, else this process's private Xvfb
 /// (started on first use).
@@ -31,60 +38,264 @@ pub(crate) fn render_display() -> Result<String, String> {
     if let Some(d) = std::env::var_os("DISPLAY").filter(|d| !d.is_empty()) {
         return Ok(d.to_string_lossy().into_owned());
     }
-    PRIVATE.get_or_init(start_private_xvfb).clone()
+    PRIVATE
+        .get_or_init(|| {
+            let exe = std::env::var_os("DATUM_XVFB")
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| "Xvfb".into());
+            let server = private::start(&exe)?;
+            crate::ffi::set_x_authorization(&server.cookie);
+            Ok(server)
+        })
+        .as_ref()
+        .map(|s| s.display.clone())
+        .map_err(Clone::clone)
 }
 
-/// Start `Xvfb -displayfd 1 …` and read the display number it prints once it accepts
-/// connections.
-fn start_private_xvfb() -> Result<String, String> {
-    let exe = std::env::var_os("DATUM_XVFB")
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| "Xvfb".into());
-    let shown = exe.to_string_lossy().into_owned();
-    let mut child = Command::new(&exe)
-        .args([
-            "-displayfd",
-            "1",
-            "-screen",
-            "0",
-            "1920x1080x24",
-            "-nolisten",
-            "tcp",
-            "-terminate",
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| {
-            format!(
-                "no X display for the OpenCascade render: DISPLAY is not set and `{shown}` could \
-                 not be started ({e}); install Xvfb (`sudo apt install xvfb`) — datum starts it \
-                 itself — or set DISPLAY / DATUM_XVFB"
-            )
-        })?;
-    let Some(stdout) = child.stdout.take() else {
-        let _ = child.kill();
-        return Err(format!("`{shown}` started without its display pipe"));
-    };
-    let mut reader = BufReader::new(stdout);
-    let mut line = String::new();
-    // Xvfb writes the number when it is ready, or exits (EOF) when it cannot start.
-    let read = reader.read_line(&mut line);
-    let number = match (read, line.trim().parse::<u32>()) {
-        (Ok(_), Ok(n)) => n,
-        _ => {
+#[cfg(unix)]
+mod private {
+    use std::ffi::OsStr;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::os::unix::net::UnixStream;
+    use std::process::{Child, ChildStdout, Command, Stdio};
+    use std::time::Duration;
+
+    /// The authorization protocol the cookie is for.
+    const COOKIE_NAME: &[u8] = b"MIT-MAGIC-COOKIE-1";
+
+    /// A started private server, kept for the life of the process (see the module docs).
+    pub(super) struct Server {
+        /// `":N"`.
+        pub(super) display: String,
+        /// The cookie it admits.
+        pub(super) cookie: [u8; 16],
+        /// The server process: never waited — it ends itself once this process is gone.
+        pub(super) _child: Child,
+        /// The connection that keeps the server alive exactly as long as this process.
+        _keepalive: UnixStream,
+        /// The read end of the server's display pipe, kept open so that a later write by
+        /// the server never meets a closed pipe.
+        _pipe: BufReader<ChildStdout>,
+    }
+
+    /// Start `exe -displayfd 1 … -auth <cookie file>`, read the display number it prints once
+    /// it accepts connections, and connect to it at once.
+    pub(super) fn start(exe: &OsStr) -> Result<Server, String> {
+        let shown = exe.to_string_lossy().into_owned();
+        let cookie = random_cookie()?;
+        // `tempfile` creates the file 0600 (owner only).
+        let auth = tempfile::Builder::new()
+            .prefix("datum-xvfb-auth-")
+            .tempfile()
+            .and_then(|mut f| {
+                f.write_all(&xauthority_entry(&cookie))?;
+                f.flush()?;
+                Ok(f)
+            })
+            .map_err(|e| format!("cannot write the private X server's cookie file ({e})"))?;
+        let mut child = Command::new(exe)
+            .args([
+                "-displayfd",
+                "1",
+                "-screen",
+                "0",
+                "1920x1080x24",
+                "-nolisten",
+                "tcp",
+                "-terminate",
+                "-auth",
+            ])
+            .arg(auth.path())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| {
+                format!(
+                    "no X display for the OpenCascade render: DISPLAY is not set and `{shown}` \
+                     could not be started ({e}); install Xvfb (`sudo apt install xvfb`) — datum \
+                     starts it itself — or set DISPLAY / DATUM_XVFB"
+                )
+            })?;
+        let Some(stdout) = child.stdout.take() else {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(format!(
-                "`{shown}` exited without opening a display (got {:?})",
-                line.trim()
-            ));
+            return Err(format!("`{shown}` started without its display pipe"));
+        };
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        // Xvfb writes the number when it is ready, or exits (EOF) when it cannot start.
+        let read = reader.read_line(&mut line);
+        let number = match (read, line.trim().parse::<u32>()) {
+            (Ok(_), Ok(n)) => n,
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "`{shown}` exited without opening a display (got {:?})",
+                    line.trim()
+                ));
+            }
+        };
+        // From this connection on, the server lives exactly as long as this process.
+        let keepalive = match connect(number, Some(&cookie)) {
+            Ok(s) => s,
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "`{shown}` opened display :{number} but datum could not connect to it ({e})"
+                ));
+            }
+        };
+        // The server read the cookie file at that first connection; it is no longer needed
+        // (a server that loaded its cookie keeps it when the file goes away).
+        drop(auth);
+        Ok(Server {
+            display: format!(":{number}"),
+            cookie,
+            _child: child,
+            _keepalive: keepalive,
+            _pipe: reader,
+        })
+    }
+
+    /// 16 random bytes from the OS.
+    fn random_cookie() -> Result<[u8; 16], String> {
+        let mut c = [0u8; 16];
+        std::fs::File::open("/dev/urandom")
+            .and_then(|mut f| f.read_exact(&mut c))
+            .map_err(|e| {
+                format!("no random bytes for the private X server's cookie (/dev/urandom: {e})")
+            })?;
+        Ok(c)
+    }
+
+    /// One Xauthority entry (the `Xau` file format: family, address, display number,
+    /// protocol name, data — each a big-endian `u16` length and its bytes). FamilyWild
+    /// (0xFFFF) with an empty address and number: the display number is not known before
+    /// the server runs (the server itself reads only the name and the data).
+    pub(super) fn xauthority_entry(cookie: &[u8]) -> Vec<u8> {
+        let mut out = 0xFFFFu16.to_be_bytes().to_vec();
+        for field in [&b""[..], &b""[..], COOKIE_NAME, cookie] {
+            out.extend_from_slice(&(field.len() as u16).to_be_bytes());
+            out.extend_from_slice(field);
         }
-    };
-    // Keep the pipe's read end open (a later write by the server must not raise SIGPIPE in
-    // it) and the child un-waited: the server ends itself with this process (`-terminate`).
-    std::mem::forget(reader);
-    std::mem::forget(child);
-    Ok(format!(":{number}"))
+        out
+    }
+
+    /// A completed X connection to local display `number`, presenting `cookie` (none:
+    /// no authorization), or why the server refused it.
+    pub(super) fn connect(number: u32, cookie: Option<&[u8]>) -> Result<UnixStream, String> {
+        let path = format!("/tmp/.X11-unix/X{number}");
+        let mut stream = UnixStream::connect(&path)
+            .or_else(|e| connect_abstract(&path).map_err(|_| e))
+            .map_err(|e| format!("{path}: {e}"))?;
+        let timeout = Some(Duration::from_secs(10));
+        stream
+            .set_read_timeout(timeout)
+            .and_then(|()| stream.set_write_timeout(timeout))
+            .map_err(|e| format!("{path}: {e}"))?;
+        setup(&mut stream, cookie)?;
+        Ok(stream)
+    }
+
+    /// Linux also has the server's abstract-namespace socket of the same name.
+    #[cfg(target_os = "linux")]
+    fn connect_abstract(path: &str) -> std::io::Result<UnixStream> {
+        use std::os::linux::net::SocketAddrExt;
+        let addr = std::os::unix::net::SocketAddr::from_abstract_name(path.as_bytes())?;
+        UnixStream::connect_addr(&addr)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn connect_abstract(_path: &str) -> std::io::Result<UnixStream> {
+        Err(std::io::ErrorKind::NotFound.into())
+    }
+
+    /// The X11 connection setup (protocol 11.0, little-endian), reading the whole reply.
+    fn setup(stream: &mut UnixStream, cookie: Option<&[u8]>) -> Result<(), String> {
+        let (name, data) = cookie.map_or((&b""[..], &b""[..]), |c| (COOKIE_NAME, c));
+        let pad = |n: usize| (4 - n % 4) % 4;
+        let mut req = vec![b'l', 0];
+        req.extend_from_slice(&11u16.to_le_bytes());
+        req.extend_from_slice(&0u16.to_le_bytes());
+        req.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        req.extend_from_slice(&(data.len() as u16).to_le_bytes());
+        req.extend_from_slice(&[0, 0]);
+        for field in [name, data] {
+            req.extend_from_slice(field);
+            req.resize(req.len() + pad(field.len()), 0);
+        }
+        let io = |e: std::io::Error| format!("the X connection setup failed ({e})");
+        stream.write_all(&req).map_err(io)?;
+        let mut head = [0u8; 8];
+        stream.read_exact(&mut head).map_err(io)?;
+        let mut rest = vec![0u8; 4 * u16::from_le_bytes([head[6], head[7]]) as usize];
+        stream.read_exact(&mut rest).map_err(io)?;
+        match head[0] {
+            1 => Ok(()),
+            0 => {
+                let n = (head[1] as usize).min(rest.len());
+                Err(format!(
+                    "the X server refused the connection: {}",
+                    String::from_utf8_lossy(&rest[..n]).trim()
+                ))
+            }
+            _ => Err("the X server asked for further authentication".to_string()),
+        }
+    }
+}
+
+#[cfg(not(unix))]
+mod private {
+    /// No private server off Unix (no Xvfb there).
+    pub(super) struct Server {
+        pub(super) display: String,
+        pub(super) cookie: [u8; 16],
+    }
+
+    pub(super) fn start(_exe: &std::ffi::OsStr) -> Result<Server, String> {
+        Err("no X display for the OpenCascade render: DISPLAY is not set".to_string())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::private;
+
+    // Value: protects=the private Xvfb admits only datum's own cookie and never listens on TCP, also after its cookie file is gone; fails_when=the server starts without -auth (any local user connects) or with TCP listening, or deleting the cookie file re-opens it; why_new=nothing checked who may connect to the private server; seam=none; no_claim=a server binary other than Xvfb (DATUM_XVFB).
+    #[test]
+    fn the_private_server_admits_only_its_own_cookie() {
+        let mut server = private::start("Xvfb".as_ref())
+            .unwrap_or_else(|e| panic!("{e} (the render tests need Xvfb: sudo apt install xvfb)"));
+        let number: u32 = server.display[1..].parse().expect("display number");
+        let admitted = private::connect(number, Some(&server.cookie));
+        let anonymous = private::connect(number, None);
+        let mut wrong = server.cookie;
+        wrong[0] ^= 1;
+        let forged = private::connect(number, Some(&wrong));
+        let tcp = std::net::TcpStream::connect(("127.0.0.1", (6000 + number) as u16));
+        // This test started the server: stop it before judging.
+        let _ = server._child.kill();
+        let _ = server._child.wait();
+        assert!(admitted.is_ok(), "{:?}", admitted.err());
+        assert!(
+            anonymous.is_err(),
+            "a client without the cookie was admitted"
+        );
+        assert!(forged.is_err(), "a client with another cookie was admitted");
+        assert!(tcp.is_err(), "the private server listens on TCP");
+    }
+
+    // Value: protects=the cookie file Xvfb's -auth reads is a well-formed Xau entry for any display; fails_when=a length is written little-endian or a field is missing, so the server loads no cookie and admits nobody (or, unloaded, everyone); why_new=the file is written by datum itself, without xauth; seam=none; no_claim=Xau files with several entries.
+    #[test]
+    fn the_cookie_file_is_one_wild_entry() {
+        let e = private::xauthority_entry(&[7u8; 16]);
+        let mut want = vec![0xFF, 0xFF, 0, 0, 0, 0, 0, 18];
+        want.extend_from_slice(b"MIT-MAGIC-COOKIE-1");
+        want.extend_from_slice(&[0, 16]);
+        want.extend_from_slice(&[7u8; 16]);
+        assert_eq!(e, want);
+    }
 }

@@ -107,6 +107,11 @@ mod ffi {
         /// The linked OpenCascade's version (`OCC_VERSION_COMPLETE`, e.g. `7.9.1`).
         fn occt_version() -> String;
 
+        /// The MIT-MAGIC-COOKIE-1 every later X connection of this process presents
+        /// (Xlib's `XSetAuthorization`): the cookie of datum's private Xvfb
+        /// (`display.rs`). A no-op where the render does not use Xlib.
+        fn set_x_authorization(cookie: &[u8]);
+
         fn cylinder(self: Pin<&mut OcctCtx>, diameter: f64, height: f64) -> Result<usize>;
         fn cone(
             self: Pin<&mut OcctCtx>,

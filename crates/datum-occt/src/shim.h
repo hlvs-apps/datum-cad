@@ -562,6 +562,9 @@ struct OcctCtx {
 
 std::unique_ptr<OcctCtx> new_ctx();
 rust::String occt_version();
+// The MIT-MAGIC-COOKIE-1 every later X connection of the process presents (Xlib's
+// XSetAuthorization): datum's private Xvfb requires it (`display.rs`). A no-op without Xlib.
+void set_x_authorization(rust::Slice<const std::uint8_t> cookie);
 
 // Import readers (Pillar 5) — FREE functions (see the note in `OcctCtx`). Read a
 // foreign B-rep from `path` into `ctx`'s arena, returning {handle, content_hash}:

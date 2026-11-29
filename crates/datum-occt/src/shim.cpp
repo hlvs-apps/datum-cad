@@ -2761,9 +2761,9 @@ std::size_t OcctCtx::offset_shape(std::size_t h, double dist) {
 // connect could land in that reset window and fail with "Can not connect to the server"
 // (the intermittent second-render failure of the parallel test run). A connection that
 // stays open never lets the server reset under us, and saves a connect per render.
-// It also keeps datum's PRIVATE Xvfb alive: the Rust side (`display.rs`) passes `name` —
-// `DISPLAY`, or the display of the Xvfb it started for this process with `-terminate` —
-// and that server exits when this, its only client, disconnects at process exit.
+// The Rust side (`display.rs`) passes `name` — `DISPLAY`, or the display of the private
+// Xvfb it started for this process (`-terminate`, `-auth`: this connection presents its
+// cookie, `set_x_authorization`), which `display.rs` itself keeps connected until exit.
 // If opening fails (no server), the handle stays null — that render reports the error
 // and the next one tries again. The handle is deliberately never destroyed: closing the
 // display from a static destructor during exit() would run the GL library's close-display
@@ -8379,6 +8379,25 @@ static void install_kernel_signal_handlers() {
 }
 
 rust::String occt_version() { return rust::String(OCC_VERSION_COMPLETE); }
+
+#if defined(DATUM_RENDER_XW)
+// Xlib's own declaration (<X11/Xlib.h> is not included: its macros — `None`, `Status`,
+// `Bool` … — collide with OpenCascade names). libX11 is linked by build.rs.
+extern "C" void XSetAuthorization(char* name, int namelen, char* data, int datalen);
+#endif
+
+void set_x_authorization(rust::Slice<const std::uint8_t> cookie) {
+#if defined(DATUM_RENDER_XW)
+  // Xlib copies both buffers; every later XOpenDisplay (the render's display connection,
+  // `render_display`) presents this cookie instead of looking one up in XAUTHORITY.
+  static char name[] = "MIT-MAGIC-COOKIE-1";
+  std::vector<char> data(cookie.begin(), cookie.end());
+  XSetAuthorization(name, static_cast<int>(sizeof(name) - 1), data.data(),
+                    static_cast<int>(data.size()));
+#else
+  (void)cookie;
+#endif
+}
 
 std::unique_ptr<OcctCtx> new_ctx() {
   // OCCT keeps PROCESS-GLOBAL singletons that are not thread-safe to touch

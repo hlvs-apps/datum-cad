@@ -249,6 +249,14 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=OpenGL");
         println!("cargo:rustc-link-lib=framework=Cocoa");
     }
+    // Where the render is GLX (the shim's `DATUM_RENDER_XW`: Linux, FreeBSD), the shim calls
+    // Xlib itself (`XSetAuthorization`, the private Xvfb's cookie — `src/display.rs`).
+    if matches!(
+        env::var("CARGO_CFG_TARGET_OS").as_deref(),
+        Ok("linux") | Ok("freebsd")
+    ) {
+        println!("cargo:rustc-link-lib=dylib=X11");
+    }
 
     // So the binary finds the OCCT dylibs at runtime without DYLD_LIBRARY_PATH.
     println!("cargo:rustc-link-arg=-Wl,-rpath,{libdir}");
