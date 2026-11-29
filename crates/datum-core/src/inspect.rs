@@ -761,7 +761,8 @@ fn ridge_width(prof: &[f64], pitch: f64, rho: f64) -> f64 {
 /// radius where the ridge is exactly half a pitch wide, `k (d/2 − 3H/8)` on a radially
 /// scaled ISO thread — so it rests on the crest and the straight flanks only, never on the
 /// root rounding (which differs between CAD exports by a few µm). The phase is then searched
-/// and the deviation from the scaled ISO profile reported.
+/// over the whole pitch (a flat root has no single deepest sample) and the deviation from the
+/// scaled ISO profile reported.
 pub fn iso_match(prof: &[f64], pitch: f64) -> IsoMatch {
     let rmax = prof.iter().copied().fold(f64::MIN, f64::max);
     let rmin = prof.iter().copied().fold(f64::MAX, f64::min);
@@ -789,13 +790,9 @@ pub fn iso_match(prof: &[f64], pitch: f64) -> IsoMatch {
         .filter(|s| (s - fit_nominal).abs() <= 0.02 * s);
     let nominal = standard.unwrap_or(fit_nominal);
     let k = 2.0 * rmax / nominal;
-    // the deviation at the best phase: the groove middle is near the deepest sample
-    let deepest = (0..n)
-        .min_by(|&a, &b| prof[a].total_cmp(&prof[b]))
-        .unwrap_or(0) as f64;
-    let mut best = (f64::MAX, 0.0);
-    for step in -100..=100 {
-        let phase = (deepest + f64::from(step) / 50.0) * pitch / n as f64;
+    // the deviation (rms, max) with the groove middle at `bin` (a fractional sample index)
+    let deviation = |bin: f64| -> (f64, f64) {
+        let phase = bin * pitch / n as f64;
         let (mut sq, mut mx) = (0.0, 0.0f64);
         for (b, &r) in prof.iter().enumerate() {
             let z = b as f64 * pitch / n as f64;
@@ -803,7 +800,21 @@ pub fn iso_match(prof: &[f64], pitch: f64) -> IsoMatch {
             sq += dev * dev;
             mx = mx.max(dev);
         }
-        let rms = (sq / n as f64).sqrt();
+        ((sq / n as f64).sqrt(), mx)
+    };
+    // the best phase: every sample first — never only near the deepest one, which on a flat
+    // root (a plateau of equally deep samples) can lie anywhere on it — then 1/50 of a
+    // sample within two samples of the best (the first best on a tie: deterministic)
+    let mut coarse = (f64::MAX, 0usize);
+    for b in 0..n {
+        let rms = deviation(b as f64).0;
+        if rms < coarse.0 {
+            coarse = (rms, b);
+        }
+    }
+    let mut best = (f64::MAX, 0.0);
+    for step in -100..=100 {
+        let (rms, mx) = deviation(coarse.1 as f64 + f64::from(step) / 50.0);
         if rms < best.0 {
             best = (rms, mx);
         }
@@ -1846,6 +1857,36 @@ mod tests {
         // periodic and symmetric
         assert!((iso_radius(d, p, 0.3) - iso_radius(d, p, -0.3)).abs() < 1e-12);
         assert!((iso_radius(d, p, 0.3) - iso_radius(d, p, 2.3)).abs() < 1e-12);
+    }
+
+    /// One pitch of the ISO profile of `M d × p` (scale 1) at [`PROFILE_BINS`] samples, the
+    /// groove middle at `phase` (mm), with the root cut FLAT `flat` mm above its bottom.
+    fn flat_root_profile(d: f64, p: f64, phase: f64, flat: f64) -> Vec<f64> {
+        let bottom = iso_radius(d, p, 0.0);
+        (0..PROFILE_BINS)
+            .map(|b| {
+                let z = b as f64 * p / PROFILE_BINS as f64;
+                iso_radius(d, p, z - phase).max(bottom + flat)
+            })
+            .collect()
+    }
+
+    // Value: protects=a thread whose root is a flat plateau (every sample there equally deep)
+    // is matched at the plateau's MIDDLE, so a matching profile stays matched;
+    // fails_when=the phase is searched only ±2 bins around the deepest sample (the plateau's
+    // first one): ~0.03 P off, rms several times the 1 % `NOT this profile` bar;
+    // why_new=every synthetic profile had a rounded root with one deepest sample; seam=none;
+    // no_claim=profiles that are not ISO-like (several equally good phases).
+    #[test]
+    fn a_flat_root_is_matched_at_the_middle_of_its_plateau() {
+        for (d, p, phase) in [(6.0, 1.0, 0.37), (12.0, 1.75, 1.1), (6.0, 1.0, 0.95)] {
+            // 5 µm per mm of pitch: a plateau ±0.038 P wide (±7 bins), 5 µm off the arc at most
+            let flat = 0.005 * p;
+            let m = iso_match(&flat_root_profile(d, p, phase, flat), p);
+            assert!(m.standard && m.nominal == d, "{m:?}");
+            assert!(m.max <= flat + 1e-9, "{m:?}");
+            assert!(m.rms < 0.002 * p, "{m:?}");
+        }
     }
 
     /// A synthetic threaded body about an axis along +Z through `(cx, cy)`, z in `[0, len]`:
