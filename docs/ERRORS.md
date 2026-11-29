@@ -601,7 +601,7 @@ nest(tray.pocket, disc.seat);                        // [E0358] `pocket` has no 
 `+Z` stack.
 
 #### E0364 — a mate frame cannot be carried into its assembly member (genuinely fires, `check`)
-The interface was provided on a shape inside a `union`/pattern or a `mirror` of the member, or on a
+The interface was provided on a shape inside a pattern or a `mirror` of the member, or on a
 shape reached through two operands with different transforms. **Fix:** provide the interface on the member's
 FINAL solid, with the locator transformed the same way (e.g. apply the part's final `rotate` to the
 locator too).

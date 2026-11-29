@@ -1111,9 +1111,9 @@ fn gear_params(sig: &Signature) -> Option<(f64, f64)> {
 /// `target` is `T ∘ F` in the member. Composes every `move`/`rotate` on the way
 /// down; frame-preserving ops pass through. Computed by a forward pass over shape
 /// ids (an input always has a smaller id than its consumer), so it is iterative and
-/// bounded. `Err` when `target` is reached only through a `union`/pattern (its
-/// members/copies sit at different poses), through two operands with DIFFERENT
-/// transforms (ambiguous), or not at all.
+/// bounded. `Err` when `target` is reached only through a pattern (its copies sit at
+/// different poses) or a `mirror` (it flips handedness), through two operands with
+/// DIFFERENT transforms (ambiguous), or not at all.
 pub(crate) fn path_transform(
     design: &Design,
     member: ShapeId,
@@ -1395,7 +1395,7 @@ pub fn interface_owner(design: &Design, iface: usize) -> Option<usize> {
 /// Kernel-free diagnostics for LOCATED connectors, in connector order:
 ///
 ///  - `E0364` — a located interface's frame cannot be carried into its member
-///    (the interface sits inside a `union`/pattern of the member, or is reached
+///    (the interface sits inside a pattern or a `mirror` of the member, or is reached
 ///    through two operands with different transforms);
 ///  - `E0365` — a REDUNDANT (loop-closing) located connector does not agree with the
 ///    placement the first connector path derived: its two mate frames are not
