@@ -79,17 +79,21 @@ fn a_failed_build_keeps_a_read_only_output_and_a_good_one_replaces_it() {
         std::fs::write(&out, &before).expect("seed output");
         set_readonly(&out, true);
         let enforced = std::fs::OpenOptions::new().write(true).open(&out).is_err();
-        let (code, stdout, stderr) = build(&src, &out);
-        let after = std::fs::read(&out).ok();
-        if out.exists() {
+        if !enforced {
+            // Root writes read-only files: there is no failed write to keep the file through.
+            eprintln!("skipped the read-only half for {name}: the read-only bit is not enforced for this user (root)");
             set_readonly(&out, false);
-        }
-        assert_eq!(
-            after.as_deref(),
-            Some(before.as_slice()),
-            "{name}: the existing output was lost or changed (exit {code:?})\nstdout:\n{stdout}\nstderr:\n{stderr}"
-        );
-        if enforced {
+        } else {
+            let (code, stdout, stderr) = build(&src, &out);
+            let after = std::fs::read(&out).ok();
+            if out.exists() {
+                set_readonly(&out, false);
+            }
+            assert_eq!(
+                after.as_deref(),
+                Some(before.as_slice()),
+                "{name}: the existing output was lost or changed (exit {code:?})\nstdout:\n{stdout}\nstderr:\n{stderr}"
+            );
             assert_eq!(
                 code,
                 Some(1),
