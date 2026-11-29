@@ -70,6 +70,10 @@ mod private {
     /// The authorization protocol the cookie is for.
     const COOKIE_NAME: &[u8] = b"MIT-MAGIC-COOKIE-1";
 
+    /// How long a started server may take to report its display (Xvfb needs well under a
+    /// second): past it, it is killed and the render is refused.
+    const DISPLAY_TIMEOUT: Duration = Duration::from_secs(10);
+
     /// A started private server, kept for the life of the process (see the module docs).
     pub(super) struct Server {
         /// `":N"`.
@@ -136,10 +140,31 @@ mod private {
             let _ = child.wait();
             return Err(format!("`{shown}` started without its display pipe"));
         };
-        let mut reader = BufReader::new(stdout);
-        let mut line = String::new();
-        // Xvfb writes the number when it is ready, or exits (EOF) when it cannot start.
-        let read = reader.read_line(&mut line);
+        // Xvfb writes the number when it is ready, or exits (EOF) when it cannot start — or,
+        // wedged (or a `DATUM_XVFB` that neither prints nor exits), does neither: the line is
+        // read on a thread and waited for at most `DISPLAY_TIMEOUT`, then the server is
+        // killed. Never a render that hangs.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut line = String::new();
+            let read = reader.read_line(&mut line).map(|_| ());
+            // The receiver is gone when the wait timed out: nothing to report.
+            let _ = tx.send((read, line, reader));
+        });
+        let (read, line, reader) = match rx.recv_timeout(DISPLAY_TIMEOUT) {
+            Ok(got) => got,
+            Err(_) => {
+                // Killing the server closes its end of the pipe: the reader thread ends.
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "`{shown}` did not open a display within {} s (no display number on its \
+                     -displayfd pipe); killed it",
+                    DISPLAY_TIMEOUT.as_secs()
+                ));
+            }
+        };
         let number = match (read, line.trim().parse::<u32>()) {
             (Ok(_), Ok(n)) => n,
             _ => {
