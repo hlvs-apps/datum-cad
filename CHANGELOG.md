@@ -211,6 +211,49 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   The mesh is now closed into the solid it bounds and measured like any solid. A mesh that
   bounds none (open, non-manifold, or with a closed surface inside another, such as a cavity)
   makes every check where it meets another body INDETERMINATE, never a pass.
+- **The motion check proves the travel between samples.** A part's travel between two samples is
+  bounded through a solved midpoint, not by the chord between the end poses, so a slider
+  reversing at a dead point or a coupler moved round a circle is no longer certified clear
+  through a stop between samples. An interval where the parts touch at both ends is split at the
+  plane they rest on and certified on both sides, so a narrow stop between two samples of a
+  carriage on its guide is found; an interval leaving a contact is certified only on a proven
+  bound, otherwise it is INDETERMINATE. A kernel common volume that is NaN, infinite, negative or
+  on the allowance leaves the sample unmeasured.
+- **The mesh judge no longer calls a flush overlap a contact, and never meshes an open surface.**
+  An overlap whose surfaces meet only flush or edge-on (a T-slot slider driven past its slot's
+  end) collides. A mesh whose edges do not all pair up is not built, so the kernel measures that
+  part and its contents are never judged apart.
+- **Retention proofs stand on the finished parts.** A slide's or rail's slide-off stop is bounded
+  by the finished guide (a rod inside the carriage's bore, or its tenon held in a groove); a stop
+  where the guide cannot be measured is INDETERMINATE. A printed screw withdrawn deeper through
+  its hole gets that way's thread exemption. A screwed part the view cannot turn (W0771) that
+  rides with a hub or carriage proves no stop (INDETERMINATE) and shows no `rest` contact
+  (W0786). The retention view drops a printed screw's tip chamfer and cuts the hole's entry
+  countersink, so it stays a subset of the real parts. A placement whose rotation is not a proper
+  rotation is an error, never the identity. A located design without printed screws or mechanism
+  joints mounts its imports again.
+- **Obligations read screwed parts at every angle, within one deliverable.** `interference(x) <= v`
+  and obligations between a screw's two parts, including one on an emitted root or any union of
+  members, read screwed parts as turn envelopes with the engaged thread exempt, like `datum
+  assembly`. `datum verify` measures an obligation within one emitted deliverable, never a member
+  of one pose against a member of another. A printed screw's engaged length (its three-turn
+  check, E0772, and its mounting turns) is bounded by the material its hole part holds along the
+  thread. `interference(x)` on a union of members names each overlapping solid by its members.
+- **No input can stall a check or exhaust memory.** The printed-thread process check after `main`
+  is linear; the named product tree of a union deliverable is bounded; a STEP whose shared
+  products expand to more than 100,000 instances, nest deeper than 64 levels, or contain
+  themselves is refused at once (E0446 on import). A failed STEP read or write no longer leaks its
+  XCAF document. `datum configure` no longer reports an E0499 that `datum build` does not.
+- **Exports keep the file's access and links.** Replacing an export keeps its ACL and extended
+  attributes, writes through a symlink (also a dangling one), keeps hard links, and overwrites a
+  writable file in a read-only directory; a failed write still never touches the existing file.
+  On macOS, `datum draw --color` and the robot-plan sheets no longer need `DISPLAY` or Xvfb.
+- **`datum export` and `datum inspect --thread` count and measure right.** A custom `panel_mount`
+  nut shared by several mounts is counted once per mount, and a mechanism design no longer writes
+  a STEP and STL for a standalone `reference(…)`. `--thread` searches the ISO phase over the whole
+  pitch (a flat root no longer reads `NOT this profile`), reports an unresolved flank or a failed
+  ray as `not measured (E0792)` with exit 3 instead of `NaN°` or `thread: none`, and knows M45,
+  M52, M56 and M60.
 
 ## [0.12.0.0] - 2026-11-25
 

@@ -2361,7 +2361,10 @@ more than 0.025 mm apart it floats and is loose (`E0786`); a contact that cannot
   (screwed, glued, attached) and only its partner's rigid body counts as a stop. The ENGAGED
   LENGTH is the extent of the two interfaces' locators along the axis — a pin's / guide's locator
   spans the length a hub / carriage rides on (fuse the marker disc that carries the frame to a
-  cylinder of that length). A part that can slide off is LOOSE (`E0366`).
+  cylinder of that length), bounded by the finished geometry: a pin inside the hub's bore, a rod
+  inside the carriage's bore, or the carriage's tenon held in a groove. A stop that lies inside the
+  locators' length where that guide cannot be measured is INDETERMINATE. A part that can slide off
+  is LOOSE (`E0366`).
 - **Motion.** Every ranged coordinate is swept over its range, the loops solved at every sample
   (refined until no part moves more than 0.25 mm between samples); every pair whose relative pose
   changes is measured (certified clear when the separation covers the travel between samples),
@@ -2375,7 +2378,8 @@ more than 0.025 mm apart it floats and is loose (`E0786`); a contact that cannot
   seats, lay on its pin, slide onto its guide, set down), parts held by hand until a later step,
   parts that go in displaced and the step that moves them home.
 - **Reference geometry.** `reference(solid)` marks environment geometry (the field, workpieces,
-  a plug's room); imports are references by default. References are assembled and checked like
+  a plug's room); in a design with printed screws or mechanism joints, imports are references by
+  default (elsewhere an import is mounted and is an obstacle in the insertion order). References are assembled and checked like
   every part, shown in the global STEP, never printed, never mounted. `attach(part, reference)`
   fixes one to a part (`E0782` when the second operand is not a reference).
 - **Repeated interfaces.** `provide(...)` returns the interface it registers. A face may carry
