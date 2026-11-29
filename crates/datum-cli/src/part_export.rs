@@ -5,13 +5,15 @@
 //! printing). What counts as a part:
 //!
 //! - a **single-part deliverable** (an `emit` of a solid / leaf part) is one part, named
-//!   by the deliverable (`machined_housing`);
+//!   by the deliverable (`machined_housing`) — in a mechanism design not when it is
+//!   environment geometry (`reference(…)`, an import), which is never printed;
 //! - an **assembly deliverable** (`assembly(...)` / `union(...)`) contributes each of its
 //!   LEAF members — a nested sub-assembly is flattened exactly the way the connector
 //!   graph flattens it (`assembly::leaf_members`) — named exactly like the assembled
 //!   STEP's products (`assembly::member_display_names`: the source binding `base` /
 //!   `br/a`, else `part-<i>`), plus every custom nut SOLID of a
-//!   `panel_mount(hole, part, nut)` (named `<part> nut`, like the assembled STEP);
+//!   `panel_mount(hole, part, nut)` (named `<part> nut`, like the assembled STEP; one nut
+//!   shape shared by several mounts is one file counted once per mount);
 //! - a **purchased deliverable** (a bare standard part) is not fabricated: it is SKIPPED
 //!   with a note (order it — `datum bom`; `datum build -o` writes its envelope). A design
 //!   with nothing to fabricate is `E0509`.
@@ -57,7 +59,7 @@ use datum_core::assembly::{build_graph_for, member_display_names};
 use datum_core::assembly_export::{panel_nut_name, panel_nut_sites};
 use datum_core::eval::EmittedDeliverable;
 use datum_core::ir::{Design, NutRef, ShapeId};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// The longest file stem (bytes, ASCII after sanitizing) — far below every file system's
@@ -137,8 +139,9 @@ pub struct PartPlan {
 /// Each emitted shape gets its own connector graph ([`build_graph_for`]) — the very
 /// graph the assembled STEP is planned from — so the members, their names
 /// ([`member_display_names`]: the binding, else `part-<i>`) and the panel nuts are
-/// exactly the assembled STEP's. A shape reached twice (two emits, a nut shared by two
-/// mounts) is exported once, under its first name.
+/// exactly the assembled STEP's. A shape reached twice is exported once, under its first
+/// name: reached again by a later emit it adds nothing, while a nut shared by two mounts of
+/// one deliverable is one file counted once per mount (each mount places its own copy).
 pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
     let mut plan = PartPlan::default();
     let mut named: Vec<(String, String, ShapeId)> = Vec::new();
@@ -156,7 +159,12 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
         let graph = build_graph_for(design, root);
         let members: Vec<ShapeId> = graph.parts.iter().map(|p| p.shape).collect();
         if members == [root] {
-            // A single-part deliverable is named by its `emit`.
+            // A single-part deliverable is named by its `emit`. In a mechanism design
+            // environment geometry (`reference(…)`, imports) is never printed — emitted on its
+            // own no more than as an assembly member.
+            if datum_core::mounting::applies(design) && design.is_reference(root) {
+                continue;
+            }
             if seen.insert(root) {
                 named.push((emit.name.clone(), emit.name.clone(), root));
                 counts.push(1);
@@ -191,19 +199,28 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
                 .zip(names.iter().map(|n| base_name(n)))
                 .filter(|(shape, _)| !design.is_reference(*shape));
             let mut groups: Vec<(Option<PrintKey>, String, ShapeId, usize)> = Vec::new();
+            // The shapes this deliverable placed so far: a nut shared by two mounts is placed
+            // under each (the assembled STEP holds both), so every occurrence is a copy.
+            let mut here: BTreeSet<ShapeId> = BTreeSet::new();
             for (shape, name) in parts.chain(nuts) {
-                if !seen.insert(shape) {
+                if !here.contains(&shape) && !seen.insert(shape) {
+                    // planned by an earlier deliverable
                     continue;
                 }
+                here.insert(shape);
                 // One print file = the same geometry made and printed the same way: identical
                 // geometry with another `print_up` (turned differently in its STL), process or
-                // material is another file (without a digest a part is always its own file).
+                // material is another file (without a digest a part is always its own file —
+                // the same shape again is that file's next copy).
                 let key = digests
                     .get(shape.0)
                     .copied()
                     .flatten()
                     .map(|d| (d, resolver.part(shape)));
-                match groups.iter_mut().find(|(k, ..)| k.is_some() && *k == key) {
+                match groups
+                    .iter_mut()
+                    .find(|(k, _, s, _)| (k.is_some() && *k == key) || *s == shape)
+                {
                     Some(g) => g.3 += 1,
                     None => groups.push((key, name, shape, 1)),
                 }
@@ -233,13 +250,23 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
             }
             continue;
         }
+        // The entry (index into `named`) of every shape this deliverable placed so far.
+        let mut here: BTreeMap<ShapeId, usize> = BTreeMap::new();
         for (shape, name) in members.into_iter().zip(names) {
             if seen.insert(shape) {
+                here.insert(shape, named.len());
                 named.push((name, emit.name.clone(), shape));
                 counts.push(1);
             }
         }
-        push_panel_nuts(design, &graph, &emit.name, &mut seen, &mut named, &mut counts);
+        push_panel_nuts(
+            design,
+            &graph,
+            &emit.name,
+            (&mut seen, &mut here),
+            &mut named,
+            &mut counts,
+        );
     }
     let mut names: Vec<String> = named.iter().map(|(n, _, _)| n.clone()).collect();
     // A mechanism assembly also gets its GLOBAL STEP, named by its `emit` — `<emit>_assembly`
@@ -298,18 +325,26 @@ fn assembly_targets(design: &Design, emits: &[EmittedDeliverable]) -> Vec<(Strin
 /// A custom nut SOLID of a `panel_mount(hole, part, nut)` is fabricated too (the assembled
 /// STEP's `<part> nut`); a norm nut is purchased. Every deliverable kind but a mechanism
 /// assembly (which groups its nuts with its parts by content digest) plans its nuts here.
+/// One nut shape shared by several mounts is one file holding a copy per mount (the
+/// assembled STEP places it under each); a shape an earlier deliverable planned is skipped.
+/// `here` maps each shape this deliverable placed so far to its entry in `named`.
 fn push_panel_nuts(
     design: &Design,
     graph: &datum_core::assembly::AssemblyGraph,
     deliverable: &str,
-    seen: &mut BTreeSet<ShapeId>,
+    (seen, here): (&mut BTreeSet<ShapeId>, &mut BTreeMap<ShapeId, usize>),
     named: &mut Vec<(String, String, ShapeId)>,
     counts: &mut Vec<usize>,
 ) {
     for site in panel_nut_sites(design, graph) {
         if let NutRef::Solid(nut) = site.nut.nut {
-            if seen.insert(nut) {
+            if let Some(&k) = here.get(&nut) {
+                if let Some(c) = counts.get_mut(k) {
+                    *c += 1;
+                }
+            } else if seen.insert(nut) {
                 let name = panel_nut_name(design, graph, &site);
+                here.insert(nut, named.len());
                 named.push((name, deliverable.to_string(), nut));
                 counts.push(1);
             }
@@ -984,7 +1019,8 @@ mod tests {
     fn a_custom_panel_nut_solid_is_a_part_and_a_shared_one_is_exported_once() {
         // `panel_mount(hole, part, nut)` with a custom nut SOLID: the nut is fabricated, so
         // it is a part (`<part> nut`, as in the assembled STEP); two mounts sharing ONE nut
-        // shape export it once. A norm `hex_nut(M8)` is purchased and is not a part.
+        // shape export it once, counted twice. A norm `hex_nut(M8)` is purchased and is not
+        // a part.
         let plan = plan_of(
             r#"
             struct Panel { d: Length, t: Length }
@@ -1016,6 +1052,122 @@ mod tests {
         assert_eq!(stems, ["plate", "left", "right", "left_nut"]);
         let shapes: BTreeSet<ShapeId> = plan.parts.iter().map(|p| p.shape).collect();
         assert_eq!(shapes.len(), plan.parts.len(), "no shape exported twice");
+        // One file, but the assembled STEP places that nut under BOTH mounts: two to print.
+        let counts: Vec<usize> = plan.parts.iter().map(|p| p.count).collect();
+        assert_eq!(counts, [1, 1, 1, 2], "{plan:#?}");
+    }
+
+    // Value: protects=a custom nut SOLID shared by two `panel_mount`s of a mechanism is counted
+    // once per mount — the assembled STEP places it under each — digested or not, while a
+    // second pose of the machine still adds nothing; fails_when=the planner skips a shape it
+    // already holds before counting it (`left nut` × 1 for two physical nuts); why_new=the
+    // mechanism nut test gave every mount its own nut shape; seam=none; no_claim=the files
+    // written (cli_export covers writing).
+    #[test]
+    fn a_mechanism_counts_a_nut_shared_by_two_mounts_twice() {
+        let src = |nut: &str| {
+            format!(
+                r#"
+            struct Panel {{ d: Length, t: Length }}
+            struct S {{ d: Length }}
+            fn stud() -> Solid {{
+                let z: Axis = datum_z();
+                let s = fuse(cylinder(14.0mm, 1.5mm, z), move(cylinder(8.0mm, 15.0mm, z), 0.0mm, 0.0mm, -15.0mm));
+                provide(s.flange, Panel {{ d: 8.4mm, t: 2.0mm }}, cylinder(14.0mm, 1.5mm, z));
+                return s;
+            }}
+            fn rig() -> Part {{
+                let z: Axis = datum_z();
+                let one = cut(box(80.0mm, 40.0mm, 2.0mm), move(cylinder(8.4mm, 4.0mm, z), 20.0mm, 20.0mm, -1.0mm));
+                let plate = cut(one, move(cylinder(8.4mm, 4.0mm, z), 60.0mm, 20.0mm, -1.0mm));
+                provide(plate.hole, Panel {{ d: 8.4mm, t: 2.0mm }}, move(cylinder(8.4mm, 1.0mm, z), 20.0mm, 20.0mm, 2.0mm));
+                provide(plate.hole2, Panel {{ d: 8.4mm, t: 2.0mm }}, move(cylinder(8.4mm, 1.0mm, z), 60.0mm, 20.0mm, 2.0mm));
+                let left = stud();
+                let right = stud();
+                let nut = {nut};
+                panel_mount(plate.hole, left.flange, nut);
+                panel_mount(plate.hole2, right.flange, nut);
+                let table = box(100.0mm, 100.0mm, 5.0mm);
+                rest(provide(table.top, S {{ d: 1mm }}, move(cylinder(1mm, 0.2mm, z), 10.0mm, 30.0mm, 5.0mm)), provide(plate.foot, S {{ d: 1mm }}, cylinder(1mm, 0.2mm, z)));
+                return assembly(table, plate, left, right);
+            }}
+            fn main() {{
+                process fdm;
+                let a = rig();
+                let b = rig();
+                emit a;
+                emit b;
+            }}
+        "#
+            )
+        };
+        // A digested nut, then one without a digest (`cut_opt`): each its own print file.
+        let digested = plan_of(&src("cylinder(14.0mm, 5.0mm, z)"));
+        let got: Vec<(&str, &str, usize)> = digested
+            .parts
+            .iter()
+            .map(|p| (p.name.as_str(), p.deliverable.as_str(), p.count))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("table", "a", 1),
+                ("plate", "a", 1),
+                ("left", "a", 2),
+                ("left nut", "a", 2)
+            ],
+            "{digested:#?}"
+        );
+        let undigested = plan_of(&src(
+            "cut_opt(cylinder(14.0mm, 5.0mm, z), cylinder(8.0mm, 5.0mm, z))",
+        ));
+        let got: Vec<(&str, &str, usize)> = undigested
+            .parts
+            .iter()
+            .map(|p| (p.name.as_str(), p.deliverable.as_str(), p.count))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("table", "a", 1),
+                ("plate", "a", 1),
+                ("left", "a", 2),
+                ("left nut", "a", 2),
+                ("left nut", "b", 2)
+            ],
+            "{undigested:#?}"
+        );
+    }
+
+    // Value: protects=a standalone `reference(…)` deliverable of a mechanism design is not a
+    // print file, like a reference member of its assembly; fails_when=the single-part branch
+    // plans the emitted root before asking `is_reference` (the fixture gets a STEP and a
+    // printable STL); why_new=only reference MEMBERS were tested; seam=none; no_claim=a
+    // reference emitted by a design that is no mechanism (no reference filter there).
+    #[test]
+    fn a_mechanism_never_prints_a_standalone_reference_deliverable() {
+        let src = format!(
+            "struct S {{ d: Length }}
+            {}
+            fn main() {{
+                process fdm;
+                let fixture = reference(box(50.0mm, 50.0mm, 10.0mm));
+                emit rig();
+                emit fixture;
+            }}",
+            machine("rig", "let p1 = box(20.0mm, 10.0mm, 4.0mm);", "p1")
+        );
+        let plan = plan_of(&src);
+        let got: Vec<(&str, &str)> = plan
+            .parts
+            .iter()
+            .map(|p| (p.name.as_str(), p.deliverable.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [("table", "rig"), ("plate", "rig"), ("p1", "rig")],
+            "{plan:#?}"
+        );
     }
 
     // Value: protects=a mechanism assembly's identical custom panel nuts are ONE counted print
