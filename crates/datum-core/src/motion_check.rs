@@ -436,10 +436,21 @@ pub fn check_motion(
         }
     }
     if crate::ride_assembly::profiling() {
-        eprintln!("[assembly-profile] motion: {}", crate::collide::stats::summary());
+        use std::sync::atomic::Ordering;
+        eprintln!(
+            "[assembly-profile] motion: {}; {} motion kernel probes, {:.1} s",
+            crate::collide::stats::summary(),
+            KERNEL_PROBES.load(Ordering::Relaxed),
+            KERNEL_PROBE_MICROS.load(Ordering::Relaxed) as f64 * 1e-6
+        );
     }
     report
 }
+
+/// Profiling counters (`DATUM_ASSEMBLY_PROFILE=1` prints them): the motion sweep's kernel
+/// probes ([`kernel_probe`]) and their time. Counters only — never read by a decision.
+static KERNEL_PROBES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static KERNEL_PROBE_MICROS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Refine a sweep's samples `qs` (with their `poses`, `pose_at` solving a new one) until no
 /// interval's `travel` exceeds [`MOTION_STEP_MM`] or there are [`MAX_SAMPLES`] of them,
@@ -959,6 +970,16 @@ fn quick_probe(
 /// The kernel's measurement of `moving` placed at `r` against `still`: the separation when
 /// positive, else the common volume (a collision above the allowance, else a contact).
 fn kernel_probe(backend: &mut impl GeometryBackend, moving: Handle, still: Handle, r: &Transform) -> Probe {
+    let started = std::time::Instant::now();
+    let probe = kernel_probe_untimed(backend, moving, still, r);
+    use std::sync::atomic::Ordering;
+    KERNEL_PROBES.fetch_add(1, Ordering::Relaxed);
+    KERNEL_PROBE_MICROS.fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
+    probe
+}
+
+/// [`kernel_probe`] without its profiling counters.
+fn kernel_probe_untimed(backend: &mut impl GeometryBackend, moving: Handle, still: Handle, r: &Transform) -> Probe {
     let mark = backend.arena_mark();
     let out = match crate::mechanism::place(backend, moving, r) {
         Err(_) => Probe::Unmeasured,
@@ -973,6 +994,18 @@ fn kernel_probe(backend: &mut impl GeometryBackend, moving: Handle, still: Handl
     };
     let _ = backend.arena_truncate(mark);
     out
+}
+
+/// The still body `s` clipped to the box `col`, and whether nothing of it is left there;
+/// `None` when the kernel could not cut it (the whole body is measured then).
+fn clip_still(backend: &mut impl GeometryBackend, s: Handle, col: &BBox) -> Option<(Handle, bool)> {
+    let c = backend
+        .box3(col.max[0] - col.min[0], col.max[1] - col.min[1], col.max[2] - col.min[2])
+        .and_then(|bx| backend.translate(bx, col.min[0], col.min[1], col.min[2]))
+        .and_then(|bx| backend.intersect(s, bx))
+        .ok()?;
+    let empty = backend.volume(c).is_ok_and(|v| v == 0.0);
+    Some((c, empty))
 }
 
 /// The kernel probe of `t`'s moving body at `r` against its still body — the `clip` of it
@@ -1005,8 +1038,8 @@ fn still_probe(backend: &mut impl GeometryBackend, t: &PairTask, clip: Option<(H
 /// there are some — `judged` — else by the kernel against the still body clipped to the
 /// space the moving one sweeps), the first collision a FAIL, an unmeasured sample
 /// INDETERMINATE, else the intervals [`certify`]d, subdividing with `pose_at`.
-fn resolve_pair(
-    backend: &mut impl GeometryBackend,
+fn resolve_pair<B: GeometryBackend>(
+    backend: &mut B,
     t: &PairTask,
     mesh: Option<&(crate::collide::MeshInstance, crate::collide::MeshInstance)>,
     judged: Option<Vec<MeshSample>>,
@@ -1040,30 +1073,37 @@ fn resolve_pair(
         );
         result
     };
-    // Without meshes, clip the still body to the swept box (+1 mm, + a coarse sweep's slack);
-    // every kernel probe against the clip is capped at its margin ([`still_probe`]).
+    // The kernel probes measure the still body clipped to the swept box (+1 mm, + a coarse
+    // sweep's slack), capped at its margin ([`still_probe`]). Without meshes the clip is cut
+    // here; with meshes only once a sample the meshes leave undecided needs the kernel (most
+    // pairs never do).
+    let m = 1.0 + t.slack;
+    let col = BBox {
+        min: std::array::from_fn(|k| t.swept.min[k] - m),
+        max: std::array::from_fn(|k| t.swept.max[k] + m),
+    };
+    let vol = |b: &BBox| (0..3).map(|k| (b.max[k] - b.min[k]).max(0.0)).product::<f64>();
+    let worth = vol(&t.sbox) > 2.0 * vol(&col);
     let mut clip: Option<(Handle, BBox)> = None;
-    if judged.is_none() {
-        let m = 1.0 + t.slack;
-        let col = BBox {
-            min: std::array::from_fn(|k| t.swept.min[k] - m),
-            max: std::array::from_fn(|k| t.swept.max[k] + m),
-        };
-        let vol = |b: &BBox| (0..3).map(|k| (b.max[k] - b.min[k]).max(0.0)).product::<f64>();
-        if vol(&t.sbox) > 2.0 * vol(&col) {
-            if let Ok(c) = backend
-                .box3(col.max[0] - col.min[0], col.max[1] - col.min[1], col.max[2] - col.min[2])
-                .and_then(|bx| backend.translate(bx, col.min[0], col.min[1], col.min[2]))
-                .and_then(|bx| backend.intersect(t.s, bx))
-            {
-                if backend.volume(c).is_ok_and(|v| v == 0.0) {
-                    let _ = backend.arena_truncate(mark);
-                    return result; // nothing of the still body where the other one moves
-                }
+    let mut clip_pending = worth && judged.is_some();
+    if worth && judged.is_none() {
+        if let Some((c, empty)) = clip_still(backend, t.s, &col) {
+            if empty {
+                let _ = backend.arena_truncate(mark);
+                return result; // nothing of the still body where the other one moves
+            }
+            clip = Some((c, col));
+        }
+    }
+    let mut kernel = |backend: &mut B, r: &Transform| -> Probe {
+        if std::mem::take(&mut clip_pending) {
+            // (An empty clip: the meshes judged the rest; the whole body is measured.)
+            if let Some((c, false)) = clip_still(backend, t.s, &col) {
                 clip = Some((c, col));
             }
         }
-    }
+        still_probe(backend, t, clip, r)
+    };
     let mut pts: Vec<Pt> = Vec::with_capacity(t.rel.len());
     let mut unmeasured = false;
     for (k, r) in t.rel.iter().enumerate() {
@@ -1072,10 +1112,10 @@ fn resolve_pair(
             (Some(_), Some(MeshSample::BoxApart(g))) => Probe::Clear { bound: g, seen: None },
             (Some(_), Some(MeshSample::Apart(d))) => Probe::Clear { bound: d, seen: Some(d) },
             (Some(_), Some(MeshSample::Touch)) => Probe::Clear { bound: 0.0, seen: Some(0.0) },
-            (Some(r), Some(MeshSample::Kernel)) => still_probe(backend, t, clip, r),
+            (Some(r), Some(MeshSample::Kernel)) => kernel(backend, r),
             (Some(r), None) => match quick_probe(t, None, r) {
                 Some(p) => p,
-                None => still_probe(backend, t, clip, r),
+                None => kernel(backend, r),
             },
         };
         if let Probe::Collide(v) = probe {
@@ -1135,7 +1175,7 @@ fn resolve_pair(
         };
         for (p, quick) in pts.iter_mut().zip(quick) {
             if let Some(r) = p.rel {
-                p.probe = quick.unwrap_or_else(|| still_probe(backend, t, clip, &r));
+                p.probe = quick.unwrap_or_else(|| kernel(backend, &r));
             }
         }
         pts
@@ -1680,6 +1720,12 @@ fn main() {
             self.probed.push(b);
             Ok(if Some(b) == self.clip { self.clip_sep } else { self.whole_sep })
         }
+        /// A clip of the still body: a fresh solid, from now on THE clip.
+        fn intersect(&mut self, _a: Handle, _b: Handle) -> crate::geom::GeometryResult<Handle> {
+            let c = self.inner.box3(3.0, 3.0, 3.0)?;
+            self.clip = Some(c);
+            Ok(c)
+        }
         fn common_volume(&mut self, a: Handle, b: Handle) -> crate::geom::GeometryResult<f64> {
             self.inner.common_volume(a, b)
         }
@@ -1775,5 +1821,67 @@ fn main() {
                 seen: Some(1.5)
             }
         );
+    }
+
+    // Value: protects=with collision meshes, the samples the meshes leave to the kernel are
+    // measured against the still body CLIPPED to the moving body's swept box (as without
+    // meshes), cut only when such a sample exists; fails_when=the mesh path probes the whole
+    // still body (every probe pays the full board: 2993 probes / 110 s on the formwork
+    // assembly) or cuts a clip for pairs the meshes decide alone; why_new=the mesh path's
+    // kernel body was never observed; seam=none; no_claim=the OCCT timings
+    #[test]
+    fn the_mesh_paths_kernel_probes_measure_the_clipped_still_body() {
+        let run = |judged: MeshSample| {
+            let mut b = ScriptedSeparation {
+                inner: StubBackend::new(),
+                clip: None,
+                clip_sep: 0.3,
+                whole_sep: 1.5,
+                probed: Vec::new(),
+            };
+            let s = b.box3(100.0, 100.0, 100.0).expect("still");
+            let m = b.box3(1.0, 1.0, 1.0).expect("moving");
+            let unit = BBox {
+                min: [0.0; 3],
+                max: [1.0; 3],
+            };
+            let t = PairTask {
+                i: 0,
+                j: 1,
+                s,
+                m,
+                sbox: BBox {
+                    min: [-50.0; 3],
+                    max: [50.0; 3],
+                },
+                mbox: unit,
+                swept: unit,
+                rel: vec![Some(Transform::IDENTITY)],
+                inv: false,
+                slack: 0.0,
+            };
+            let pose = vec![Some(Transform::IDENTITY), Some(Transform::IDENTITY)];
+            let names = ["a".to_string(), "b".to_string()];
+            let ctx = PairContext {
+                qs: &[0.0],
+                poses: &[&pose],
+                local_boxes: &[None, None],
+                base: &[Some(Transform::IDENTITY), Some(Transform::IDENTITY)],
+                names: &names,
+                carried: &[false, false],
+            };
+            let p = resolve_pair(&mut b, &t, None, Some(vec![judged]), &ctx, &mut |_| None);
+            (p, b.probed, b.clip, s)
+        };
+        // A sample the meshes leave undecided: measured against the clip (0.3 mm there).
+        let (p, probed, clip, s) = run(MeshSample::Kernel);
+        let clip = clip.expect("the clip was cut");
+        assert_ne!(clip, s);
+        assert_eq!(probed, vec![clip], "{p:?}");
+        assert_eq!(p.min_separation, Some(0.3), "{p:?}");
+        // The meshes decide every sample: no clip is cut, the kernel never runs.
+        let (p, probed, clip, _) = run(MeshSample::Apart(1.0));
+        assert!(clip.is_none() && probed.is_empty(), "{p:?}");
+        assert_eq!(p.min_separation, Some(1.0));
     }
 }
