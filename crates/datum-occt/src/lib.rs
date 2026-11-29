@@ -607,6 +607,15 @@ impl OcctBackend {
     pub fn geom_memo_stats(&self) -> MemoStats {
         self.memo.stats()
     }
+
+    /// Switch the lowering memo (`datum_core::geom::LoweringMemo`) on or off for later
+    /// lowerings, overriding the `DATUM_LOWERING_MEMO` environment default; the designs it
+    /// holds are dropped either way. Off, every lowering builds its design again — how the
+    /// P2 memo gate (`tests/geom_memo.rs`) makes each re-lowering reach the geometry memo.
+    /// Results are identical either way; only the kernel work differs.
+    pub fn set_lowering_memo(&mut self, enabled: bool) {
+        self.lowering = datum_core::geom::LoweringMemo::new(enabled);
+    }
 }
 
 impl Default for OcctBackend {

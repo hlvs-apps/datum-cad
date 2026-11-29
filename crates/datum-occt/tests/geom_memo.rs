@@ -30,7 +30,33 @@ fn backend(memo: bool) -> OcctBackend {
     // The persistent geometry cache would serve whole subtrees from disk and shift the
     // memo's counters; it has its own equivalence gate (tests/geom_cache.rs).
     b.set_geom_cache_dir(None);
+    // The lowering memo would serve the discharge / collision / channel re-lowerings whole,
+    // so they would never reach the P2 memo across lowerings; it has its own gate
+    // (cli_lowering_memo).
+    b.set_lowering_memo(false);
     b
+}
+
+// Value: protects=this gate's re-lowerings (discharge, collisions, channels, a second
+// lowering) build again on the P2 memo instead of being served whole by the lowering memo;
+// fails_when=backend() leaves the lowering memo on (the second lowering returns the first's
+// handle, the P2 memo is never hit across lowerings); why_new=the gate silently stopped
+// exercising the P2 memo when the lowering memo landed; seam=none; no_claim=the lowering
+// memo itself (cli_lowering_memo, geom::lowering_memo_tests).
+#[test]
+fn a_second_lowering_reaches_the_geometry_memo() {
+    let d = link_chain(4);
+    let mut b = backend(true);
+    let first = lower_with_placements_with_warnings(&d, &mut b).expect("lowers");
+    let hits = b.geom_memo_stats().hits;
+    let second = lower_with_placements_with_warnings(&d, &mut b).expect("lowers again");
+    assert_ne!(second.handle, first.handle, "built again, not served whole");
+    let s = b.geom_memo_stats();
+    assert!(s.hits >= hits + 4, "every link is a P2 memo instance: {s:?}");
+    assert_eq!(
+        b.volume(second.handle).expect("live").to_bits(),
+        b.volume(first.handle).expect("live").to_bits()
+    );
 }
 
 /// A process-unique scratch directory (never asserted on, removed at the end).
