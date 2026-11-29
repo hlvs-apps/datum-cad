@@ -192,7 +192,7 @@ type := Ident                              ; a named type
 | Solid | `Solid` | geometry builders, `union`, fn returns |
 | Part | `Part` | `assembly(...)`; or a `Solid`/`StandardPart` where `Part` is expected |
 | Axis | `Axis` | `datum_z()` |
-| Face | *(not writable as an annotation)* | field access on a Solid/Part (`body.inner`); `mesh(...)` |
+| Face | *(not writable as an annotation)* | field access on a Solid/Part (`body.inner`); `mesh(...)`; `provide(...)` (the interface it registers) |
 | FaceSet | *(not writable as an annotation)* | a `.face_<tag>` access on a Solid/Part (`b.face_top`) — a deterministic set of faces |
 | EdgeSet | *(not writable as an annotation)* | a `.edge_<tag>` access (`b.edge_vertical`) or `edge_between(...)` — a deterministic set of edges |
 | Profile | `Profile` | a `*_profile(...)` builtin (`rect_profile`, `circle_profile`, …) — an opaque closed 2D section |
@@ -209,7 +209,7 @@ type := Ident                              ; a named type
 | Joint | `Joint` | `ball_joint(…)` / `hinge_joint(…)` — a retained-joint spec; fields `ball`/`socket` or `pin`/`barrel` (`Solid`) and `mover_top`/`receiver_bottom`/`receiver_width` (`Length`) (§9.3) |
 | List | `[T]` | a list literal `[ … ]` |
 | Tuple | `(T1, T2, …)` | a tuple literal `( … )`; multi-value return |
-| Unit | *(shown as `()` in diagnostics)* | statement / void fn; `provide`/`connect`/`bolt`/`bayonet`/`require`/`ensure`/`obligation` all return Unit |
+| Unit | *(shown as `()` in diagnostics)* | statement / void fn; `connect`/`bolt`/`bayonet`/`require`/`ensure`/`obligation` all return Unit (`provide` returns the interface it registers, §9.5) |
 
 **Writable annotation names** (anywhere a `type` is required — `let`, params, struct fields,
 return position): `Length`, `Angle`, `Count`, `Dimensionless`, `Area`, `Volume`, `Force`,
@@ -470,7 +470,10 @@ must be `.step`/`.stp`/`.stl` (else `E0447`).
 
 - **Measurable** — the compiler measures it like any solid: it is a valid operand of the
   obligation metrics (`clearance`/`interference`, §8.2) and of the DFM / discharge machinery, and
-  its mate Ø is measured by `pocket_to_fit` (§8.1).
+  its mate Ø is measured by `pocket_to_fit` (§8.1). An STL (triangle faces, no solid) is
+  measured as the solid its mesh bounds; a mesh that bounds none (open, non-manifold, or with a
+  closed surface inside another, such as a cavity) makes `interference` / `clearance` wherever it
+  meets another body INDETERMINATE (exit `3`), never a pass.
 - **Boolean-able** — `union`/`bore_hole`/`cut` accept it as an operand; the foreign B-rep stays
   untouched and the *result* of the boolean is your own editable solid.
 - **Connectable** — it carries connectors and is placed by `connect`/`bolt` — by the connector
@@ -488,6 +491,26 @@ must be `.step`/`.stp`/`.stl` (else `E0447`).
 missing/unreadable file is `E0445`, a malformed file / no solid is `E0446`. The file bytes are
 pinned by a deterministic content hash each build (un-hashable ⇒ `E0457`), so *same source +
 same bytes ⇒ same geometry*.
+
+**One product of a STEP file: `"file.stp#name"`.** A `#` in the path selects a single PRODUCT or
+sub-assembly of a STEP file by its name — the instance name or the product name as a CAD browser
+shows it, matched exactly — and imports everything under it at its place in the file:
+
+```datum
+// the playing field of a customer's reference assembly, without the formwork it also holds
+import_geometry feld "vendor/verschalungsreferenz.stp#spielfeld_asm v8";
+```
+
+The sandbox rule (`E0389`) applies to the file part; the first match in the file's assembly order
+wins. A file with no product of that name is `E0498` (at build time, like `E0445`); a selector on an
+STL asset or on `import_assembly` is `E0447`.
+
+Which `#` is the selector is decided by what EXISTS on disk, never by extension, so a `#` in a
+directory (`proj#2/`) or file name (`bracket#2.step`) stays part of the path: the whole written
+path naming an existing file has no selector; otherwise the LAST `#` whose prefix names an
+existing file splits it (`"a#b.step#gross"` with `a#b.step` present; `"asm.step#bracket.stp"`
+selects product `bracket.stp` of `asm.step`); when nothing exists the FIRST `#` splits it, and the
+`E0447` / `E0445` that follows names the selector.
 
 ### 3.6 `import_assembly` (assembly-motion inference M0)
 
@@ -612,7 +635,7 @@ paren_or_tuple := '(' ( expr ( ',' expr )* ','? )? ')'
 - `(a, b)` and longer → a **tuple literal** (`Expr::Tuple`), arity ≥ 2.
 - `()` → parses to an empty tuple but is **rejected by typeck (`E0114`)**. Never generate it.
 
-A tuple element must be a value; a `Unit`-typed element (e.g. `provide(...)`) is rejected
+A tuple element must be a value; a `Unit`-typed element (e.g. `require(...)`) is rejected
 (`E0114`).
 
 ### 5.4 Field access
@@ -672,7 +695,7 @@ so `[Solid, Part]` joins to `[Part]`). Rules:
   empty list is not expressible in v2; produce at least one element, or build the list from a
   function whose return type is `[T]`.)
 - Elements that don't join (e.g. `[2.0mm, 20deg]`) → `E0114`.
-- A `Unit` element (e.g. `[provide(...)]`) → `E0114`.
+- A `Unit` element (e.g. `[require(...)]`) → `E0114`.
 
 ```datum
 let lengths: [Length] = [2.0mm, 3.0mm, 4.0mm];
@@ -719,7 +742,7 @@ list_comp := '[' expr 'for' Ident 'in' expr ( '..' expr )? ']'
   `elem` only (it does not leak).
 - The iterable follows the `for` rules: range bounds must be whole `Count`s (`E0111`; at eval a
   negative / non-whole / > 2^53 bound is `E0394`), a non-list non-range is `E0112`. A `()`
-  element (`[provide(...) for …]`) is `E0114`. Exactly one element expression (`[a, b for …]` is
+  element (`[require(...) for …]`) is `E0114`. Exactly one element expression (`[a, b for …]` is
   `E0002`).
 - **Bounded:** every element spends evaluation fuel (nested comprehensions that outrun the budget
   are `E0300`, never a hang), and one comprehension may produce at most **100000** elements —
@@ -998,6 +1021,8 @@ All take **positional arguments only**.
 | `insertion_channel_through(base, insert, entry_face, depth, clearance)` | `(Solid, Solid, FaceSet, Length, Length)` | `Solid` |
 | `spur_gear(module, teeth, pressure_angle, width)` | `(Length, Count, Angle, Length)` | `Solid` |
 | `helical_gear(module, teeth, pressure_angle, width, helix_angle)` | `(Length, Count, Angle, Length, Angle)` | `Solid` |
+| `printed_thread(diameter, pitch, length)` | `(Length, Length, Length)` | `Solid` |
+| `printed_thread_hole(diameter, pitch, depth)` | `(Length, Length, Length)` | `Solid` |
 | `union(a, …)` | variadic `Solid`, **min 1** | `Solid` |
 | `fuse(a, b, …)` | variadic `Solid`, **min 2** | `Solid` |
 | `cut(base, tool)` | `(Solid, Solid)` | `Solid` |
@@ -1075,6 +1100,18 @@ All take **positional arguments only**.
   physical part (a shaft + lugs + head); reach for `union` (or `assembly`) when the pieces stay
   distinct. A fuse of fewer than two solids, or one whose boolean result collapses to nothing, is
   rejected with `E0469`. Example: `fuse(cylinder(24.0mm, 22.0mm, datum_z()), box(10.0mm, 6.0mm, 5.0mm))`.
+- **A union deliverable exports as a NAMED, grouped STEP.** `datum build -o x.step` / `datum export`
+  of a deliverable that is a `union` (seen through `move` / `rotate` / `mirror`) writes one
+  sub-assembly per nested `union` and one named component per member, named the way the member was
+  WRITTEN: a binding (`union(kopf, joch)` → `kopf`, `joch`), a call of your own function
+  (`union(lib::head(0))` → `head`, seen through `move`/`rotate`/`mirror`; a builtin such as
+  `box(…)` names nothing), a spread's elements (`..bein` → `bein 1`, `bein 2`, …;
+  `..[brett(i) for i in 0..8]` → `brett 1` …); an unnamed member is `<parent> <i>`. Rigid copies
+  among the members are ONE product placed several times (named after the part without its
+  number), and every distinct product gets its own colour. So the names a CAD browser shows are the
+  `let` names of the source — name the members you want to see. `datum export` writes PRINT parts:
+  a bare `union` deliverable member by member (each member a part, named the same way), a placed
+  one (`move(union(…), …)`) as one named STEP.
 
 **Rigid-body transforms (re-frame an imported solid).** `move` and `rotate` apply a **rigid motion**
 to a `Solid` — a translation or a rotation that preserves its volume and shape exactly, changing only
@@ -1226,9 +1263,22 @@ holds); see the tag catalog in §8.3.
   differs from the point count; two consecutive `up`s more than 90° apart. Each call spends one
   step of fuel per point (and per-point `up`) it stores, so a loop of big paths ends in `E0300`.
 - `sweep(profile, path)` **drags** a `Profile` along a curved `Path` — a pipe/elbow/spring. The arc
-  is a true circular-arc edge (Pappus-correct swept volume), a helix a B-spline through fixed
-  samples. A self-intersecting sweep (the path bends tighter than the section) → `E0443`. Example:
+  is a true circular-arc edge (Pappus-correct swept volume). A self-intersecting sweep (the path
+  bends tighter than the section) → `E0443`. Example:
   `sweep(circle_profile(3.0mm), helix_path(20.0mm, 8.0mm, 5))` — a spring.
+  - **Along a helix** the profile is the helix's **axial section**, drawn like a `revolve_profile`
+    section or a thread profile on a drawing: its local `+X` points radially **outward** from the
+    helix axis, its local `+Y` along the axis (`+Z`), its origin ON the helix. The helix runs about
+    the axis through `(-radius, 0, 0)` parallel to `+Z`, starts at the origin (so local `+X` is world
+    `+X` there) and turns counter-clockwise seen from above while rising — a RIGHT-hand thread. Every
+    section stays in the plane through the axis, so the solid is the profile screwed along the axis:
+    its volume is exactly area × 2π · (centroid radius) × turns. The spine is an exact helix, so a
+    thread exports lean and booleans on it stay fast. A screw thread is a V profile on a core:
+    `fuse(core, move(sweep(polygon_profile([(0mm, -0.45mm), (0.6mm, -0.06mm), (0.6mm, 0.06mm),
+    (0mm, 0.45mm)]), helix_path(2.4mm, 1mm, 8)), 2.4mm, 0mm, 0mm))` — the `move` puts the axis on
+    `Z`; cut the same ridge (+ the core hole) from a part for the internal thread. A profile that
+    reaches the axis (local `x ≤ -radius`) or is taller along the axis than one `pitch` (each turn
+    would run into the next) → `E0443`.
   - **Along a point path** the frame is NOT Frenet: the profile's origin rides the spine, its local
     `+Z` along the tangent (each section is perpendicular to the path) and its local `+Y` along the
     `up` in force there (minus its along-path part); local `+X` is `Y × Z` (to the LEFT of travel for
@@ -1356,6 +1406,32 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
   addendum = module, dedendum = 1.25·module, tip radius = module·(teeth+2)/2). A non-zero helix
   angle twists the extrusion. Drill the bore with `bore_hole`; the pitch diameter (module·teeth)
   is what `center_distance`/`mesh` read.
+- `printed_thread(d, pitch, length)` / `printed_thread_hole(d, pitch, depth)` build a **3D-printed
+  (FDM) metric thread pair** with clearances taken from tested printable threads (M5×0.8 … M12×1.75).
+  Both are the ISO 68-1 external profile (crest flat P/8, root radius H/6, minor d3) scaled
+  radially. The hole cutter by a factor that falls with the size: 1.100 (M5), 1.083 (M6), 1.075
+  (M10) and 1.070 (M12) — the tested cutters — linear in between (M8: 1.079), 1.07 above M12. (The
+  tested M8 cutter, 1.060, is tighter than both neighbours and not used.) The screw: ISO × 0.9 (Ø5.4) for M6 and M7 (the
+  tested printed screw), the plain ISO profile from M8 on. Flank gap (measured with `datum inspect
+  --thread`, the screw centred): 0.24 mm (printed M6 screw), 0.13 mm (M8), 0.16 mm (M10), 0.18 mm
+  (M12), 0.24 mm (M16). A screw below M6 is not printable and a hole below M5 untested (`E0499`);
+  a design whose process is not `fdm` gets `E0499` too. Because the hole cutter scales the WHOLE
+  radius, a FINE pitch opens the hole's minor bore past the screw crest: both builders require a
+  radial engagement — the crest of the screw it may meet minus the hole's minor bore — of at least
+  0.1 mm, else `E0499` naming the engagement and suggesting only pitches that engage (the ISO coarse
+  pitch where it does). `printed_thread` judges its own crest (M6×1 +0.115 mm and M8×1 +0.346 mm
+  pass; M6×0.75 −0.051, M7×1 +0.030, M16×1 +0.096, M20×1 −0.044 and M30×1.5 −0.065 are refused);
+  `printed_thread_hole` alone a bought ISO screw (crest `d/2`: M7×1 +0.380 and M6×0.75 +0.249
+  pass, M6×0.5 +0.083 and from M8 the same sizes as the screw are refused); `screw(hole, thread)`
+  judges the printed pair with the printed crest again. A `printed_thread_hole` shallower than its
+  own entry chamfer (major minus minor radius: 0.664 mm at M6×1) is `E0499` too. Both run along `+Z` from `z = 0`: the screw to `length`, its end chamfered 45° so the
+  thread fades in; the hole cutter to `depth` (flat bottom) with a 45° entry chamfer from its major
+  diameter to its minor bore at `z = 0` (it never widens the hole, so a shoulder still bears on the face) and its thread continued one pitch outside the entry. `cut` the hole cutter from a part
+  (`move`/`rotate` it into place; a depth past the far face makes a through hole). A screw placed at
+  its hole cutter's origin sits centred in the hole (same helix phase). Right-hand only; give the
+  ISO pitch (coarse: M3 0.5, M4 0.7, M5 0.8, M6 1, M8 1.25, M10 1.5, M12 1.75). Impossible
+  dimensions are `E0499`. Example: `cut(block, move(printed_thread_hole(6mm, 1mm, 6mm), 0mm, 0mm,
+  -1mm))` and `fuse(head, move(printed_thread(6mm, 1mm, 10mm), 0mm, 0mm, 4mm))`.
 - **`union` combines** solids into one anonymous `Solid` as a **compound** of separable members
   (they stay distinct — many bodies, many colors); **`fuse` welds** solids into ONE connected body
   (one solid, one color). **`assembly` composes** members into a hierarchical `Part` whose member
@@ -1372,7 +1448,8 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
 | `mesh(part)` | `(Solid)` | `Face` | the `GearMesh` interface on the part (`E0311` if none provided) |
 | `center_distance(a, b)` | `(Solid, Solid)` | `Length` | `E0312` if no derivable pitch diameter |
 | `clearance(a, b)` | `(Solid, Solid)` | `Length` | **only inside `obligation(...)`** — direct use is `E0313` |
-| `interference(a, b)` | `(Solid, Solid)` | `Count` | same restriction as `clearance` (`E0313`) |
+| `interference(a, b)` | `(Solid, Solid)` | `Count` | the volume (mm³) `a` and `b` share — solid by solid for compounds; same restriction as `clearance` (`E0313`) |
+| `interference(x)` | `(Solid)` | `Count` | the volume (mm³) the distinct SOLIDS of `x` (an STL member: the solid its mesh bounds, §3.5) share with ONE ANOTHER, every pair checked (a touching contact shares none): `obligation(interference(machine) <= 0.0, fdm)` proves no two parts of an assembled layout interpenetrate. A failing verdict names the largest overlapping pairs by their union member names (`schrauben/schraubensatz 3/gelenkschraube_2 <-> joch: 0.8mm³ at (x, y, z)`). Same restriction as `clearance` (`E0313`) |
 | `volume(part)` | `(Part)` | `Volume` | the EXACT kernel volume (mm³); an assembly sums its leaf members — same restriction as `clearance` (`E0313`) |
 | `mass(part)` | `(Part)` | `Mass` | Σ density × volume over the leaf members, each with its RESOLVED material (none → `E0709`; datum never assumes one) — `E0313` outside an obligation |
 | `weight(part)` | `(Part)` | `Force` | `mass(part) × standard_gravity()`, in N — `E0313` outside an obligation |
@@ -1461,20 +1538,25 @@ parameter **defaults** (`inset: Length = h * tan(draft)`), `require`/`ensure`, l
 Results are plain `f64` std-library math (deterministic). A wrong dimension or arity is `E0100`.
 A user `fn` may **not** reuse a builtin's name (`fn sin(...)`, `fn mirror(...)`) — `E0100` "shadows
 the builtin": the builtin always wins at the call site, so such a function could never run.
+The exception is the forms added after user programs existed — `screw`, `pivot`, `slide`,
+`rail`, `rest`, `attach`, `reference`: a user function of one of those names takes precedence
+over the builtin, inside the module that declares it only (an imported module's own calls stay
+the builtin).
 
 ---
 
 ## 9. Contracts and connectors
 
 Reserved callee names, parsed as ordinary calls; **positional args only**; all return `Unit`
-(so they are written as statements).
+(so they are written as statements) except `provide`, which returns the interface it registers
+(`let seat = provide(...);`, §9.5) and may still be written as a statement.
 
 | Form | Arity | Argument types | Notes |
 |---|---|---|---|
 | `require(pred)` | 1 | `Bool` | build-time precondition (recorded as a requirement) |
 | `ensure(pred)` | 1 | `Bool` | build-time invariant; `==` uses tolerance-band equality (relative `1e-6`, `1e-6` absolute floor except for `Mass`/`Density`) |
 | `obligation(pred, process)` | 2 | `Bool`, process ident | a **post-build measured** predicate, checked under `process`: ONE measurement call (`clearance`, `interference`, `volume` / `mass` / `weight` — optionally scaled by constants —, `safety_factor`, `max_deflection`) compared, on either side, with ANY expression that evaluates to a number — a literal, a bound name, arithmetic, a call of a function or a module-qualified call (`<= core::chain_hold()`), evaluated exactly as if it were bound first |
-| `provide(face, signature [, locator])` | 2 or 3 | `Face`, `Struct(_)`, optional `Solid` | registers an interface on a face (one per face; duplicate → `E0332`); the optional `locator` makes it a **located** interface (its mate frame = the locator's construction frame, `E0356` if underivable) |
+| `provide(face, signature [, locator])` | 2 or 3 | `Face`, `Struct(_)`, optional `Solid` | registers an interface on a face and returns it (one per face, duplicate → `E0332` — except several LOCATED interfaces, each with its own locator, §9.5); the optional `locator` makes it a **located** interface (its mate frame = the locator's construction frame, `E0356` if underivable) |
 | `connect(a, b [, center_distance])` | 2 or 3 | `Face`, `Face`, optional `Length` | joins two **provided** interfaces; 3rd arg overrides the nominal gear-mesh center distance |
 | `bolt(a, b, fastener)` | 3 | `Face`, `Face`, `StandardPart` | joins two **provided** interfaces through a purchased fastener |
 | `bayonet(a, b, angle)` | 3 | `Face`, `Face`, `Angle` | joins two **provided** interfaces with a coaxial seat LOCKED by a twist of `angle`; `angle` must be in `(0, 2π]` (else `E0354`) |
@@ -1483,6 +1565,11 @@ Reserved callee names, parsed as ordinary calls; **positional args only**; all r
 | `glue(a, b)` | 2 | `Face`, `Face` (both **located**) | an ADHESIVE BOND: the mating faces coincide and are bonded — removes all 6 DOF; adhesive is a BOM consumable |
 | `nest(pocket, part)` | 2 | `Face`, `Face` (both **located**) | a FORM-FIT NEST: the part sits in its pocket, located in-plane and in tilt, NOT fastened — its lift-out and spin must be PROVEN retained by geometry (else `E0366`) |
 | `panel_mount(hole, part)` / `panel_mount(hole, part, nut)` | 2–3 | `Face`, `Face` (both **located**), optional nut: `StandardPart` (`hex_nut(M…)`) or `Solid` | a bought part seated on its flange through a panel hole and clamped by its OWN panel nut — removes all 6 DOF; the optional 3rd argument MODELS that nut |
+| `screw(hole, thread)` | 2 | `Solid`, `Solid` (the PLACED `printed_thread_hole` cutter and `printed_thread`, either order) | a PRINTED screw in a printed thread: the builder frames coincide (seated); removes all 6 DOF (§9.5) |
+| `pivot(axle, hub [, lo, hi [, at]])` | 2, 4, 5 | `Face`, `Face` (both **located**), `Angle`s | the hub turns on the axle's `+Z` — a joint COORDINATE (§9.5) |
+| `slide(guide, carriage, lo, hi [, at])` / `rail(…)` | 4–5 | `Face`, `Face` (both **located**), `Length`s | the carriage travels along the guide's `+Z`; a `slide` is round (spin free), a `rail` keyed (§9.5) |
+| `rest(support, part)` | 2 | `Face`, `Face` (both **located**) | SET DOWN, held by gravity: no sinking, no tilt; in-plane free (§9.5) |
+| `attach(part, reference)` | 2 | `Face`, `Face` (both **located**; the second on a `reference(…)` solid) | environment / space-claim geometry fixed to a part (a plug's room, a placeholder) — rigid, never mounted (§9.5) |
 
 Key semantics:
 
@@ -1493,6 +1580,14 @@ Key semantics:
   `clearance(a, b)` is the measured gap between the two solids — `0` when they touch, overlap
   or one lies wholly INSIDE the other (a pin buried in a block has no clearance, though its
   surface is apart from the block's).
+  An operand is measured where the emitted deliverable places it. In a design without
+  connectors (every shape stays where it was built) an operand that is not a member of the
+  emitted `union` — the layout inside `emit move(layout, …)`, a sub-group of a member — is
+  measured on its own geometry, where it was built — so only when the deliverable moves both
+  operands alike: one a `move` / `rotate` / `mirror` / pattern of the deliverable places
+  differently from the other (`emit union(move(a, …), b)` with `clearance(a, b)`) leaves the
+  obligation INDETERMINATE; with connectors it must be a member of the emitted deliverable,
+  else the obligation is INDETERMINATE.
 - The two `connect`/`bolt`/`bayonet` operands must each be a **face with a `provide`d interface**
   (typically `mesh(part)` or a `provide`d `part.field`). A face with no provided interface is
   rejected at eval. The optional 3rd arg of `connect` is a positive `Length` center distance
@@ -1557,8 +1652,10 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   top, local max `Z`, on the plane `−t` of the hole's mate frame), exports it in the assembled STEP
   as its own named solid (`ISO 4032 M8`, or `<part> nut` for a solid), collision-checks it against
   every member except its own part (the nut–part overlap is the intended thread engagement, like a
-  screw in its hole; the panel's nut room must clear it), and keeps it out of the straight-line
-  insertion sweep (it is threaded on from behind, as bolted fasteners are tightened). A nut that
+  screw in its hole; the panel's nut room must clear it), sweeps it with its panel in the motion
+  check (a carriage that passes the nut mid-stroke collides with the panel's body), and keeps it
+  out of the straight-line insertion sweep (it is threaded on from behind, as bolted fasteners are
+  tightened). A nut that
   cannot be placed in the export is `E0507`. A standard nut is listed by `datum bom`.
 - **`glue`** has no glue-line gap argument (arity 2): an intentional standoff is expressed exactly by
   the locator position.
@@ -2209,6 +2306,123 @@ links are checked against the structure, not against each other.
 
 ---
 
+### 9.5 Mechanism assemblies — printed screws, pivots, slides, rests, poses
+
+A MACHINE is written as parts in their own frames joined by connectors and composed with
+`assembly(...)` — never as solids moved into place and `union`ed (that only gets the clearances
+someone thought to write down). `datum assembly` then places every part, proves it held, proves
+the mechanism moves, proves it can be mounted and writes the mounting instructions; `datum export`
+writes one global STEP per emitted assembly and one print file per distinct part.
+
+**`screw(hole, thread)`** — a PRINTED screw in a printed thread. The operands are the PLACED
+features: the `printed_thread_hole(d, p, depth)` cutter that was cut from the receiving part and
+the `printed_thread(d, p, length)` fused into the screwed part (move / rotate only, like `joint`).
+Their builder frames coincide (the thread's `z = 0` on the hole's entry, the same helix phase):
+the seated pose. Tightened, the thread holds all six DOF. Kernel-free proofs: one hole and one
+screw thread (`E0770`), the same size and pitch (`E0771`), the printed screw's crest at least
+0.1 mm past the hole's minor bore (`E0499`, naming both), at least three turns engaged,
+`min(length, depth) ≥ 3 × pitch` — the engaged length also bounded by the material the part the
+hole is cut into holds along the thread (its primitives' axial extent; a 6 mm cutter through a
+2 mm plate engages 2 mm) (`E0772`). The collision check lets the two parts overlap ONLY
+inside the thread zone (the screw's major diameter, one pitch outside the entry to the depth): a
+shoulder too long for its cheek, a head sunk into the part or a thread running past a blind hole
+is a collision. A screwed part's final angle is not controlled: every check of it against OTHER
+parts uses its TURN ENVELOPE (traced from the IR — coaxial cylinders / cones exactly, a regular
+prism by its circumradius, anything else by the box of its corners; untraceable: `W0771`).
+
+**`pivot(axle, hub [, lo, hi [, at]])`** — the hub's part turns about the axle frame's `+Z`. At
+angle 0 the two frames coincide (the MODELED pose). Without a range it turns freely; `lo, hi`
+limit it. **`slide(guide, carriage, lo, hi [, at])`** — the carriage travels `s ∈ [lo, hi]` along
+the guide's `+Z`; a ROUND guide in a bore (the spin stays free unless other connectors hold it —
+three legs do). **`rail(…)`** — the same, keyed (a dovetail, a groove: no spin). **`rest(support,
+part)`** — the part is set down on the support: its frame's `+Z` points up out of the support
+(within 45° of the ground's `+Z`, else `E0775`); no sinking, no tilting; sliding in the plane and
+turning about the normal stay free unless other connectors hold them (reported as set down, not
+loose). The weight is assumed to keep the contact closed (forces are not analysed). The frames
+coinciding is not enough: `datum assembly` measures that the solved part TOUCHES its support —
+more than 0.025 mm apart it floats and is loose (`E0786`); a contact that cannot be measured is
+`W0786` (exit 3).
+
+- **Coordinates and poses.** Each joint has coordinates (a pivot's turn, a slide's / rail's
+  travel, a rest's in-plane `x, y, turn`); 0 is the modeled pose. `at` fixes a coordinate — a
+  DRIVER: write the machine as a function of its pose (`fn maschine(hub: Length)` with
+  `slide(guide, bush, 0mm, travel, hub)`) and emit each pose you want checked. A range must
+  hold the pose: `lo < hi`, `at` inside, the modeled pose inside when there is no `at`; a pivot
+  range is at most one turn (`E0773`).
+- **Loops are solved.** Joint coordinates inside a closed loop (a parallelogram linkage) are
+  solved so every loop-closing connector closes: damped Gauss-Newton from the modeled pose, the
+  drivers ramped in steps, bounded, deterministic. A loop that cannot close is `E0776` (naming the
+  connector and its residual); a ranged joint the drivers push past its range is `E0777`.
+- **Fits.** Interface diameters come from the signature's `d: Length` field (else the locator
+  cylinders): a hub / carriage bore not larger than its pin / guide is `E0774`; a radial play
+  below the process `running_clearance` is `W0770`.
+- **Held (no loose parts).** A pivot's hub and a slide's / rail's carriage must be STOPPED along
+  ±axis before it leaves its pin / guide: the part moves with everything rigidly fixed to it
+  (screwed, glued, attached) and only its partner's rigid body counts as a stop. The ENGAGED
+  LENGTH is the extent of the two interfaces' locators along the axis — a pin's / guide's locator
+  spans the length a hub / carriage rides on (fuse the marker disc that carries the frame to a
+  cylinder of that length), bounded by the finished geometry: a pin inside the hub's bore, a rod
+  inside the carriage's bore, or the carriage's tenon held in a groove. A stop that lies inside the
+  locators' length where that guide cannot be measured is INDETERMINATE. A part that can slide off
+  is LOOSE (`E0366`).
+- **Motion.** Every ranged coordinate is swept over its range, the loops solved at every sample
+  (refined until no part moves more than 0.25 mm between samples); every pair whose relative pose
+  changes is measured (certified clear when the separation covers the travel between samples),
+  every ranged joint checked against its range. Independent motions are each swept with the
+  others at their pose.
+- **Mounting.** The insertion search also uses L-shaped paths (out along a mate or world axis by
+  the part's own extent + 2 mm, then along a world axis) and MANEUVERS: a free rigid cluster (a
+  board with its hanging screw on its rest, a carriage on its slides, a part joined to nothing
+  any more) moved along its free direction so a part can come out. The mounting instructions are
+  written from the VERIFIED order: per step the motion, the action (screw in N turns until it
+  seats, lay on its pin, slide onto its guide, set down), parts held by hand until a later step,
+  parts that go in displaced and the step that moves them home.
+- **Reference geometry.** `reference(solid)` marks environment geometry (the field, workpieces,
+  a plug's room); in a design with printed screws or mechanism joints, imports are references by
+  default (elsewhere an import is mounted and is an obstacle in the insertion order). References are assembled and checked like
+  every part, shown in the global STEP, never printed, never mounted. `attach(part, reference)`
+  fixes one to a part (`E0782` when the second operand is not a reference).
+- **Repeated interfaces.** `provide(...)` returns the interface it registers. A face may carry
+  several LOCATED interfaces, each with its own locator (sixteen seats on one head: `let seat =
+  provide(kopf.auflage, Seat { d: 1mm }, marker_i);`); naming such a face is then ambiguous and the
+  returned values are used (`E0332`).
+- **Check geometry.** The assembly checks and a mechanism design's conservative obligations (a
+  lower bound on a clearance, an upper bound on a pair's or a layout's interference) run on a
+  CHECK VIEW: printed threads as their envelope cylinders, screwed parts as their turn envelopes
+  (as members and inside every union that holds them, the emitted root included) — supersets,
+  so every collision / clearance verdict is conservative; the retention proofs on the SUBSET
+  view (threads thinner, holes wider, screwed parts their turn cores). A `screw`'s two parts
+  overlap on the view by construction, so there the screwed part counts only OUTSIDE the
+  screw's thread zone, as in the collision check (the engaged thread is the connector's own
+  proof); a clearance between them is also measured on the real parts (the thread's own gap),
+  the worse verdict reported. Every other obligation is measured on the real parts. Exports
+  always use the real geometry.
+- **Obligations** of a mechanism design are measured within ONE emitted pose, never a member of
+  one pose against a member of another. An operand stands in every pose that holds it (a
+  member, a part of one, a `union(...)` of members — measured as the compound of their solved
+  geometry); a shape that belongs to no assembly stands where it was built, in every pose. The
+  obligation is measured in each pose that holds its operands and the worst verdict is
+  reported; two operands that only different poses hold are INDETERMINATE.
+
+```datum
+struct Axle { d: Length }
+
+fn main() {
+    process fdm;
+    let hole = move(rotate(printed_thread_hole(6mm, 1mm, 8mm), 1, 0, 0, 180deg), 10mm, 10mm, 12mm);
+    let block = cut(box(20mm, 20mm, 12mm), hole);
+    let thread = printed_thread(6mm, 1mm, 5mm);
+    let shoulder = move(cylinder(7mm, 4.2mm, datum_z()), 0mm, 0mm, -4.2mm);
+    let screw_part = fuse(move(extrude(regular_profile(6, 10mm), 4mm, datum_z()), 0mm, 0mm, -8.2mm), shoulder, thread);
+    screw(hole, thread);
+    let bore = cylinder(7.4mm, 4mm, datum_z());
+    let link = cut(move(box(30mm, 10mm, 4mm), -5mm, -5mm, 0mm), bore);
+    pivot(provide(screw_part.shoulder, Axle { d: 7mm }, shoulder), provide(link.bore, Axle { d: 7.4mm }, bore));
+    let demo = assembly(block, screw_part, link);
+    emit demo;
+}
+```
+
 ## 10. Standard (norm) parts
 
 Three builders take **bare norm-designation tokens** (an identifier like `M8`, or an integer
@@ -2616,10 +2830,10 @@ Subcommands (each accepts a `.datum` file or a module directory):
 
   **`--color` — OCCT shaded render.** Pass `--color` to render each view as a proper **shaded 3D
   solid** through OpenCascade's actual renderer (the V3d / OpenGl engine, offscreen via
-  `V3d_View::ToPixMap`, orthographic, white background) — **not** colored face fills. It needs an X
-  display (the OCCT renderer is GLX); on a headless machine run it under a virtual one,
-  e.g. `xvfb-run -a datum draw part.datum -o part.png --color` (with no display at all it is
-  `E0471`). You get real
+  `V3d_View::ToPixMap`, orthographic, white background) — **not** colored face fills. The OCCT
+  renderer is GLX, so it draws on an X server: `DISPLAY` when set, else a private Xvfb that datum
+  starts for the process itself (headless machines and CI need Xvfb installed, nothing else; no
+  `xvfb-run`; `DATUM_XVFB=<path>` names another executable). Without either it is `E0471`. You get real
   shading, correct **hidden-surface removal**, and **holes that are real holes** (a through-bore reads
   as an actual hole, not a black edge over a solid fill). Each SOLID is drawn in its own per-part
   palette color, so the two gears of a pair read as distinct parts while surfaces *within* a part read

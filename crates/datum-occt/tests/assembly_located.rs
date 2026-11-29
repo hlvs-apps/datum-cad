@@ -543,3 +543,31 @@ fn the_kernel_separation_of_a_solid_nested_in_a_boolean_result_is_zero() {
     assert!((d - 5.0).abs() < 1e-6, "5 mm from the void's floor: {d}");
     assert!(b.common_volume(in_void, hollow).unwrap().abs() < 1e-6);
 }
+
+/// `separation` measures the BOUNDARY gap without BRepExtrema's per-vertex inner solution
+/// (minutes on a swept B-spline body against a big compound) and decides nesting with one
+/// probe per piece instead: a bare solid inside a bare solid, and a loose FACE (no solid
+/// holds it) inside a solid, still read 0 — in either argument order — and a piece that
+/// is outside stays apart.
+#[test]
+fn the_kernel_separation_of_bare_nested_solids_and_loose_faces_is_zero() {
+    let mut b = OcctBackend::new();
+    let outer = b.box3(40.0, 40.0, 10.0).unwrap();
+    let chip = b.box3(10.0, 10.0, 0.5).unwrap();
+    let inside = b.translate(chip, 15.0, 15.0, 4.0).unwrap();
+    assert_eq!(b.separation(inside, outer).unwrap(), 0.0, "bare solid in bare solid");
+    assert_eq!(b.separation(outer, inside).unwrap(), 0.0, "either argument order");
+    // A compound of a far solid and a loose square face lifted into the box.
+    let face = b
+        .profile(&[(5.0, 5.0), (8.0, 5.0), (8.0, 8.0), (5.0, 8.0)])
+        .unwrap();
+    let face_in = b.translate(face, 0.0, 0.0, 5.0).unwrap();
+    let far = b.translate(chip, 100.0, 0.0, 0.0).unwrap();
+    let mixed = b.compound(&[far, face_in]).unwrap();
+    assert_eq!(b.separation(mixed, outer).unwrap(), 0.0, "a loose face inside the box");
+    assert_eq!(b.separation(outer, mixed).unwrap(), 0.0, "either argument order");
+    let face_out = b.translate(face, 0.0, 0.0, 13.0).unwrap();
+    let apart = b.compound(&[far, face_out]).unwrap();
+    let d = b.separation(apart, outer).unwrap();
+    assert!((d - 3.0).abs() < 1e-6, "the face 3 mm above the box: {d}");
+}

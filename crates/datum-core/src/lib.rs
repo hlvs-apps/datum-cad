@@ -107,6 +107,8 @@ pub mod placement;
 pub mod dfm;
 pub mod geom;
 pub mod geom_stub;
+/// The named product tree of a union deliverable (its STEP, `interference(x)` reports).
+pub mod step_names;
 // W3 modeling vocabulary: the evaluator/lowerer glue for `sphere`, the general
 // `revolve(profile, …)` and the point-path sweep — geometry-free validation and the
 // kernel-failure -> E-code mapping (E0492–E0496).
@@ -117,6 +119,11 @@ pub mod typeck;
 // the 2D cross-section polygon of a standard full-depth involute gear, which the
 // geometry backend extrudes (straight for a spur gear, twisted for a helical gear).
 pub mod gear;
+/// Printed (FDM) metric threads with tested clearances (`printed_thread`, `printed_thread_hole`).
+pub mod printed_thread;
+/// `datum inspect`: body survey, section curves, ray probes and thread / screw-pair fits of a
+/// geometry file or a design's built deliverables (the analysis, kernel-free).
+pub mod inspect;
 
 // Milestone 2: the obligation discharge engine (detail checkers). Kernel-agnostic
 // — generic over a `geom::GeometryBackend` — so it builds and tests with no OCCT.
@@ -151,10 +158,20 @@ pub mod accessibility;
 // generic over the `geom::GeometryBackend` trait, so it builds and tests with no OCCT
 // (the stub yields Indeterminate — never a silent "assemblable").
 pub mod insertion;
+// MESH COLLISION for the sweeps (insertion order, maneuvers, keyed turns, motion check):
+// each part triangulated once within a measured deviation, BVH queries per sample.
+pub mod collide;
 // NEST RETENTION: proves (or disproves) with real geometry that a form-fit `nest`
 // part cannot lift out of — or spin in — its pocket, discharging the
 // `PendingRetention` claims the kernel-free DOF check leaves (E0366).
 pub mod retention;
+// Mechanism joints (`pivot` / `slide` / `rail` / `rest`): joint coordinates, the loop
+// solver and the closure residuals.
+pub mod mechanism;
+// Mounting instructions written from a VERIFIED insertion order.
+pub mod mounting;
+// The motion check: every declared range swept, no collision anywhere along it.
+pub mod motion_check;
 // RETAINED JOINTS (W5): `ball_joint` / `hinge_joint` builders with process-derived
 // fits, and the assembleable / retained / free proofs (analytic, Lipschitz-sound) plus
 // the kernel cross-check that keep a jointed pair from ever falling apart.
@@ -263,3 +280,8 @@ pub use pipeline::{
     compile_with_overrides, CompileResult, Phase,
 };
 pub use span::{Span, Spanned};
+
+/// A build-time SHA-256 of every `datum-core/src` file (`build.rs`): part of the key of a
+/// cache of what this compiler computes (the OpenCascade backend's persistent geometry
+/// cache), so an entry is never reused across a change to the code that produced it.
+pub const SOURCE_HASH: &str = env!("DATUM_CORE_SOURCE_HASH");

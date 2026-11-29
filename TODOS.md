@@ -88,19 +88,6 @@
   workflow to build and publish it. Users cannot download a prebuilt binary.  
   _Noticed on: hlvs-apps/cad-dsl-compiler. Detected by /ship._
 
-- **[P3] The shaded-render tests need an X server (`xvfb-run`)**  
-  **Priority:** P3  
-  The OCCT shaded renderer behind `datum draw --color` is GLX-only, so the display-dependent
-  tests (the `--color` cases in `crates/datum-cli/tests/cli_build.rs`) fail on a headless machine
-  unless the suite runs under a virtual display:
-  `xvfb-run -a -s "-screen 0 1280x1024x24" cargo test --workspace` (documented in AGENTS.md /
-  README.md). Parallel runs that share an X namespace (containers on `--network host`) collide on
-  Xvfb's default `:99` — pass `-n <random display>`. A plain `cargo test --workspace` with no
-  display is therefore not a usable gate on CI or a fresh box.  
-  _Fix: build OCCT with EGL (an offscreen pbuffer surface, no X at all — see the `--color` entry
-  under Drawings), or make the display-dependent tests detect a missing display and report
-  themselves skipped (never silently pass) so the rest of the suite gates without Xvfb._  
-  _Source: conveyor-branch native/docker gate runs (2026-11)._
 
 ## Hardening
 
@@ -361,6 +348,10 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   transforms for repeated parts (three identical screws are three products).
 
 ## Completed
+- **[P2] Slides and rails: bound the slide-off limit by the real guide** — **Completed:** v0.13.0.0 (2026-11-29). A rod inside the carriage's bore and a tenon held in a groove bound the limit; an unmeasurable guide makes a stop inside the locators INDETERMINATE.
+- **[P2] Screw-pair obligations at every angle** — **Completed:** v0.13.0.0 (2026-11-29) for `interference(x) <= v` and the screw pair's own obligations (turn envelopes, the engaged thread exempt).
+- **[P3] The shaded-render tests need an X server (`xvfb-run`)** — **Completed:** v0.13.0.0 (2026-11-29). With no `DISPLAY`, datum starts its own private Xvfb (`datum-occt/src/display.rs`: `-displayfd`, `-nolisten tcp`, the cookie through a stdin pipe), so a plain `cargo test --workspace` renders headless.
+
 
 - **Assemblies with bonds, form-fit nests and panel mounts, exported as one STEP** — located
   interfaces (`provide(face, sig, locator)`), `glue` / `nest` / `panel_mount`, world-frame DOF, the
@@ -801,3 +792,77 @@ the summation order); a release-profile FEM test lane.
 **Effort:** S (smaller fixture) / M (solver)
 **Priority:** P3
 **Depends on:** W5c (`joint_lock.rs`), W7a (`joint_tension`)
+
+## Mechanism assemblies, inspect and caches (deferred from the 0.13.0.0 pre-landing review, 2026-11-29)
+
+### A lid with an unproven rest must not certify another part
+**What:** Exclude parts whose rest contact is not proven from `qualifies` and from the retention fixpoint's admission (`retention.rs` ~289).
+**Why:** A hinged lid (pivot plus a floating rest) can be re-admitted once its slide-off claims hold and then certify another part's claim while itself getting E0786.
+**Context:** Found by the final read-only review; the E0786 rest-contact check landed in 0.13.0.0.
+**Effort:** S
+**Priority:** P2
+**Depends on:** None
+
+### Motion: untraced screwed parts must not be box-skipped
+**What:** A moving pair that involves a W0771 (untraced) screwed part must be listed INDETERMINATE even when its modeled-angle box clears the sweep (`motion_check.rs` ~714).
+**Why:** Such a pair is skipped and never listed, so the motion line prints PASS although the part at another angle could reach the mover (the exit status stays 3 through the collision fold).
+**Context:** The W0771 fold landed in 0.13.0.0 for pairs already in the sweep.
+**Effort:** S
+**Priority:** P2
+**Depends on:** None
+
+### Obligations with an upper-bound clearance or a lower-bound interference at every screw angle
+**What:** `clearance <= x`, `interference >= v` and `==` obligations are still measured on the real parts with screwed parts at their modeled angle (`discharge.rs`).
+**Why:** The final angle of a screwed part is not controlled, so such a bound can hold at the modeled angle only.
+**Context:** 0.13.0.0 reads `interference(x) <= v` and screw-pair obligations on turn envelopes (the engaged thread exempt); the opposite bounds were left.
+**Effort:** M
+**Priority:** P3
+**Depends on:** None
+
+### Per-face mesh deviation for the collision judge
+**What:** Carry a deviation bound per face (or triangle) with each collision mesh instead of one worst-face figure.
+**Why:** Since the sound Apart / estimate rules of 0.13.0.0, a flat contact of a part with any curved face goes to the kernel; the owner's machine went from 1:27 to 2:31 for `datum assembly`. On a curved face the deviation is still the larger of BRepMesh's figure and four surface samples per triangle (`shim.cpp` ~8892), which is not a proven bound: a gap of a few micrometres there can read as Apart. A per-face bound should be a real one (an exact chord bound from the curvature of cylinders, cones, spheres and tori; a safety factor or the kernel for B-spline faces).
+**Context:** Needs an FFI change (`shim.h`, `datum-occt/src/lib.rs`); planar faces already get a proven bound (`perf(occt): a planar face's collision-mesh deviation is proven`).
+**Effort:** L
+**Priority:** P3
+**Depends on:** None
+
+### Smaller soundness and robustness items from the review
+**What:** (1) `collide.rs` ~1445: `MAX_CROSSINGS` truncation can credit a whole contained volume; ~252: NaN on an axis-aligned ray on a box plane reports a miss; ~1626: a wholly contained sliver component is not in the overlap bound. (2) `mechanism.rs` ~134: a signature's `d:` overrides the measured bore. (3) `insertion.rs` ~3495: the exhaustive reference search ignores `hole_cut` and L-paths; the test-only `solve_order_with_unseeded_trials` hook exists only for a test. (4) `accessibility.rs` ~521: panel nuts are not scanned as tool obstructions; the W0771 fold for fastener access has no test. (5) `motion_check.rs` ~1198: the capped-interval INDETERMINATE path has no end-to-end test. (6) W0786 and the rest-gap re-measure on the check view have no test.
+**Why:** Each can make a verdict, a test or a report less exact in an edge case; none was found to affect a real design.
+**Context:** Deferred from the 0.13.0.0 reviews (native adversarial, pass-4 readers, the final targeted reader).
+**Effort:** M
+**Priority:** P3
+**Depends on:** None
+
+### datum inspect and the OCCT shim: remaining edge cases
+**What:** A hollow externally threaded part reads "thread: none"; 7-11-start right-hand threads read left-hand; the `--section` E0792 path is untested; inspect drops loose faces; a BRepExtrema non-convergence makes a measurement INDETERMINATE; non-copy STEP products may share a name.
+**Why:** Wrong or missing measurements / reports in rare inputs.
+**Context:** Deferred from the 0.13.0.0 reviews.
+**Effort:** M
+**Priority:** P3
+**Depends on:** None
+
+### Geometry cache housekeeping
+**What:** Evict temporary files a killed process left behind, avoid rescanning the whole cache directory on every store, and remove old flat-layout entries from before `datum-geom-cache-v1/`; an edit to `fem.rs` still recompiles the C++ shim (FEM hash).
+**Why:** The cache can grow past its cap with orphans; build-time cost.
+**Context:** The cache moved into its own subdirectory in 0.13.0.0.
+**Effort:** S
+**Priority:** P4
+**Depends on:** None
+
+### Follow-ups from the last 0.13.0.0 fix round
+**What:** (1) A printed screw's engagement bound is traced from the hole part's construction: a hole part built by a sweep, import, pattern or mirror keeps `min(length, depth)`, and a slot cut through the thread is not seen; a kernel proof belongs in `assembly_collision.rs`. (2) A rail whose locators sit off the groove axis (the formwork's motor rail, 17 mm above its T-slot), or a T-slot whose neck fails the 16-ray rule, cannot be measured, so its closed-end stop is INDETERMINATE; measure grooves directly. (3) `named_tree` past 200,000 nodes collapses the rest of a union into one named leaf without a note. (4) The STEP instance pre-count does not see MAPPED_ITEM nesting inside one product (only the walk budget bounds it); the macOS render path is untested on macOS; a write through a symlink names the link in the STEP header. (5) `datum export` skips a standalone reference without a note line, and E0509's wording is wrong when a mechanism's only emitted deliverable is a reference. (6) The ISO 261 table lacks the fine-pitch-only sizes (M25, M26, M28, M32, M35, M38, M40, M50, M55, M58, M62); `--help` for `export` and `inspect` does not mention the new behavior. (7) The motion line's "clear at every sample" count is always 0 now (every interval is certified or INDETERMINATE); drop it from `print_motion` (`datum-cli/src/main.rs`). The midpoint travel bound assumes the samples resolve the motion (a body reversing twice within half an interval could escape).
+**Why:** Each is a limit of a fix that landed in 0.13.0.0; none changes a verdict on the owner's designs beyond the motor rail's INDETERMINATE.
+**Context:** Round-7 fix agents (2026-11-29).
+**Effort:** M
+**Priority:** P3
+**Depends on:** None
+
+### STL body split and multi-pose export: edge cases left by the last fixes
+**What:** (1) `inspect.rs` ~1518: the STL split welds corners within 1e-6 and drops zero-area facets "as the kernel does", but OCCT 7.9.2's STL reader merges only exactly equal nodes — weld exactly, or make the kernel sew to match; (2) ~1776: one undecided box-nested pair fails the whole split (the file is then measured as one body) — treat it as not contained and note it; (3) ~1743: closedness ignores zero-area filler facets at T-junctions, so such a hollow part reads as 2 bodies; (4) ~1794: a negatively wound component with no container can host a "cavity". (5) `part_export.rs` ~102: two machines that differ only in an undigested print (a `pocket_to_fit` clearance) are matched as two poses of one machine and under-counted — compare undigested prints by a structural fingerprint.
+**Why:** Wrong body lists / print counts in rare inputs.
+**Context:** Found by the fix-check of the last two regression fixes in 0.13.0.0.
+**Effort:** S
+**Priority:** P2
+**Depends on:** None

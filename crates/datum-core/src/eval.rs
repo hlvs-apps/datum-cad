@@ -210,12 +210,192 @@ pub fn evaluate_for_configure(
     ev.prov_active = true;
     ev.seed_imports();
     let root = ev.run_configure(fn_name, pinned);
+    if !ev.aborted {
+        let roots: Vec<ShapeId> = root.into_iter().collect();
+        ev.check_printed_thread_processes(&roots, true);
+        if !ev.aborted {
+            ev.check_screw_engagement();
+        }
+    }
     ConfigureEval {
         design: ev.design,
         root,
         diagnostics: ev.diagnostics,
         resolved_args: ev.resolved_args,
     }
+}
+
+/// Whether any function of `program` assigns a part's process (`x.process = …;`, at any
+/// block depth). `datum configure` runs only the configured function, so a part it did
+/// not name a process for may still be given one by such an assignment it never ran.
+/// Linear in the program text.
+fn program_assigns_process(program: &Program) -> bool {
+    fn block(b: &Block) -> bool {
+        b.stmts.iter().any(|s| match s {
+            Stmt::Assign {
+                target: Expr::Field { field, .. },
+                ..
+            } => field.node == "process",
+            Stmt::If {
+                then_block,
+                else_block,
+                ..
+            } => block(then_block) || else_block.as_ref().is_some_and(block),
+            Stmt::For { body, .. } => block(body),
+            _ => false,
+        })
+    }
+    program.iter().any(|item| match item {
+        Item::Fn(f) => block(&f.body),
+        _ => false,
+    })
+}
+
+/// An UPPER bound (mm) on how much of `[0, len]` along the `+Z` axis of `frame` (a transform
+/// in `base`'s coordinates: a printed hole's frame, `z = 0` at its entry, `+Z` into it) the
+/// solid `base` can hold material at: the union of the axial extents of its primitives
+/// (each the extent of its bounding box in the axis frame, grown by a fillet / chamfer), cut
+/// down to `[0, len]`. Traced from the IR like [`crate::mechanism::turn_envelope_bands`]:
+/// a `move` / `rotate` places its input, a `union` / `fuse` holds every operand, a `cut` /
+/// `cut_opt` / `intersect` / `bore_hole` / `shell` at most its first operand (material is
+/// only removed). `None` when the construction holds a shape this cannot bound (a sweep, a
+/// loft, an import, a pattern, a mirror …) or the trace takes more than `budget` steps —
+/// each step is one unit of it, so the caller charges the steps to fuel.
+fn material_along_axis(
+    design: &Design,
+    threads: &BTreeMap<ShapeId, usize>,
+    base: ShapeId,
+    frame: &crate::assembly::Transform,
+    len: f64,
+    budget: &mut u64,
+) -> Option<f64> {
+    use crate::assembly::Transform;
+    use crate::ir::ShapeKind as K;
+    let to_axis = frame.inverse();
+    let mut spans: Vec<(f64, f64)> = Vec::new();
+    let mut stack: Vec<(ShapeId, Transform, f64)> = vec![(base, Transform::IDENTITY, 0.0)];
+    while let Some((id, local, grow)) = stack.pop() {
+        if *budget == 0 {
+            return None;
+        }
+        *budget -= 1;
+        let shape = design.shapes.get(id.0)?;
+        let g = to_axis.compose(&local);
+        // The axial extent of the box `lo..hi` (local coordinates) in the axis frame.
+        let mut boxed = |lo: [f64; 3], hi: [f64; 3]| {
+            let (mut z0, mut z1) = (f64::INFINITY, f64::NEG_INFINITY);
+            for x in [lo[0], hi[0]] {
+                for y in [lo[1], hi[1]] {
+                    for z in [lo[2], hi[2]] {
+                        let w = g.apply([x, y, z]);
+                        z0 = z0.min(w[2]);
+                        z1 = z1.max(w[2]);
+                    }
+                }
+            }
+            spans.push((z0 - grow, z1 + grow));
+        };
+        if let Some(t) = threads.get(&id).and_then(|&i| design.threads.get(i)) {
+            let kind = match t.kind {
+                crate::ir::ThreadKind::Screw => crate::printed_thread::Kind::Screw,
+                crate::ir::ThreadKind::Hole => crate::printed_thread::Kind::Hole,
+            };
+            let r = crate::printed_thread::radii(kind, t.d, t.pitch).major;
+            let z0 = if t.kind == crate::ir::ThreadKind::Hole { -t.pitch } else { 0.0 };
+            boxed([-r, -r, z0], [r, r, t.length]);
+            continue;
+        }
+        let first = shape.inputs.first().copied();
+        match &shape.kind {
+            K::Translate { dx, dy, dz } => {
+                let t = local.compose(&Transform::translation(dx.value, dy.value, dz.value));
+                stack.push((first?, t, grow));
+            }
+            K::Rotate { ax, ay, az, angle } => {
+                let r = Transform::rotation(ax.value, ay.value, az.value, angle.value)?;
+                stack.push((first?, local.compose(&r), grow));
+            }
+            K::Cylinder { diameter, height } => {
+                let r = diameter.value / 2.0;
+                boxed([-r, -r, 0.0], [r, r, height.value]);
+            }
+            K::Cone {
+                base_diameter,
+                top_diameter,
+                height,
+            } => {
+                let r = base_diameter.value.max(top_diameter.value) / 2.0;
+                boxed([-r, -r, 0.0], [r, r, height.value]);
+            }
+            K::Sphere { diameter } => {
+                let c = g.apply([0.0, 0.0, 0.0]);
+                let r = diameter.value / 2.0;
+                spans.push((c[2] - r - grow, c[2] + r + grow));
+            }
+            K::Box { dx, dy, dz } => boxed([0.0, 0.0, 0.0], [dx.value, dy.value, dz.value]),
+            K::Extrude { profile, height } => {
+                let h = height.value;
+                match design.profiles.get(profile.0)? {
+                    crate::ir::Profile::Circle { d } => {
+                        let r = d.value / 2.0;
+                        boxed([-r, -r, 0.0], [r, r, h]);
+                    }
+                    prof @ (crate::ir::Profile::Rect { .. }
+                    | crate::ir::Profile::Regular { .. }
+                    | crate::ir::Profile::Polygon { .. }) => {
+                        let pts = crate::geom::profile_polygon(prof, shape.span).ok()?;
+                        *budget = budget.checked_sub(pts.len() as u64)?;
+                        let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+                        for (x, y) in pts {
+                            lo = [lo[0].min(x), lo[1].min(y)];
+                            hi = [hi[0].max(x), hi[1].max(y)];
+                        }
+                        boxed([lo[0], lo[1], 0.0], [hi[0], hi[1], h]);
+                    }
+                    _ => return None,
+                }
+            }
+            K::Union | K::Fuse => {
+                for &i in &shape.inputs {
+                    stack.push((i, local, grow));
+                }
+            }
+            K::Cut | K::CutOpt | K::Intersect | K::BoreHole { .. } | K::Shell { .. } => {
+                stack.push((first?, local, grow));
+            }
+            K::Fillet { radius } | K::FilletIn { radius } | K::FilletEdges { radius, .. } => {
+                stack.push((first?, local, grow + radius.value.abs()));
+            }
+            K::Chamfer { distance } | K::ChamferIn { distance } | K::ChamferEdges { distance, .. } => {
+                stack.push((first?, local, grow + distance.value.abs()));
+            }
+            _ => return None,
+        }
+    }
+    // The measure of the spans' union within `[0, len]`.
+    let mut clipped: Vec<(f64, f64)> = spans
+        .into_iter()
+        .filter(|(a, b)| a.is_finite() && b.is_finite())
+        .map(|(a, b)| (a.max(0.0), b.min(len)))
+        .filter(|(a, b)| b > a)
+        .collect();
+    clipped.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.total_cmp(&q.1)));
+    let mut total = 0.0;
+    let mut cur: Option<(f64, f64)> = None;
+    for (a, b) in clipped {
+        cur = match cur {
+            Some((c0, c1)) if a <= c1 => Some((c0, c1.max(b))),
+            Some((c0, c1)) => {
+                total += c1 - c0;
+                Some((a, b))
+            }
+            None => Some((a, b)),
+        };
+    }
+    if let Some((c0, c1)) = cur {
+        total += c1 - c0;
+    }
+    Some(total)
 }
 
 // ---------------------------------------------------------------------------
@@ -491,6 +671,14 @@ struct Evaluator<'a> {
     emits: Vec<EmittedDeliverable>,
     /// The build default process (from `process <ident>;` in `main`).
     default_process: Option<String>,
+    /// The process `fn main` declares — its last top-level `process <ident>;` — read
+    /// BEFORE evaluation: what a printed thread's part is judged by when nothing else
+    /// names its process (`datum configure` never runs `main`).
+    main_process: Option<String>,
+    /// Whether the code being evaluated is an IMPORTED module's (the running user
+    /// function is mangled `prefix·name`): there a builtin never yields to an entry
+    /// module's function of its name ([`crate::typeck::is_yielding_builtin`]).
+    in_imported_module: bool,
     /// The `part.process` / `part.material` writes to each part's geometry, per
     /// BINDING (W2 + W3a review): a write through another binding of the same geometry
     /// that disagrees is `E0707`, never a silent last-wins — whatever the bindings are
@@ -530,6 +718,12 @@ struct Evaluator<'a> {
     /// captured just before the builtin runs and consumed by it to fill
     /// [`Design::member_names`]. `None` when a spread makes the arity unknown.
     pending_assembly_names: Option<Vec<Option<String>>>,
+    /// Set while `provide` evaluates its FACE argument: a face access then yields the bare
+    /// face (it is about to get another interface), never an existing interface.
+    providing_face: bool,
+    /// The element names of an `assembly(...)` call that spreads a list (see
+    /// `Design::spread_names`), handed from the call site to the builtin.
+    pending_spread_names: Option<Vec<Option<String>>>,
     /// During `datum configure` ([`Evaluator::run_configure`]), the final bound
     /// value of each parameter of the configured function (V13) — including a param
     /// resolved via its DERIVED default. Read into [`ConfigureEval::resolved_args`].
@@ -567,6 +761,16 @@ impl<'a> Evaluator<'a> {
             targets: seed_targets(),
             ..Design::default()
         };
+        let main_process = fns.get("main").and_then(|m: &&FnDecl| {
+            m.body
+                .stmts
+                .iter()
+                .filter_map(|s| match s {
+                    Stmt::Process { process, .. } => Some(process.node.clone()),
+                    _ => None,
+                })
+                .next_back()
+        });
         Evaluator {
             program,
             overrides: BTreeMap::new(),
@@ -576,6 +780,8 @@ impl<'a> Evaluator<'a> {
             diagnostics: Vec::new(),
             emits: Vec::new(),
             default_process: None,
+            main_process,
+            in_imported_module: false,
             part_writers: BTreeMap::new(),
             overrides_applied: std::collections::BTreeSet::new(),
             fuel,
@@ -587,6 +793,8 @@ impl<'a> Evaluator<'a> {
             aborted: false,
             prov_active: false,
             pending_assembly_names: None,
+            providing_face: false,
+            pending_spread_names: None,
             resolved_args: BTreeMap::new(),
         }
     }
@@ -627,21 +835,48 @@ impl<'a> Evaluator<'a> {
             // ONE `ImportedSolid`, `import_assembly` binds one OPAQUE `ImportedAssembly`
             // (arity unknown until the kernel opens the file at lower time). Normalize both
             // to (name, path, root, span, keyword, is_assembly) and share the rest.
-            let (name, path, root, span, keyword, is_assembly) = match item {
-                Item::ImportGeometry(d) => {
-                    (&d.name.node, &d.path.node, &d.root, d.span, "import_geometry", false)
-                }
-                Item::ImportAssembly(d) => {
-                    (&d.name.node, &d.path.node, &d.root, d.span, "import_assembly", true)
-                }
+            let (name, path, product, root, span, keyword, is_assembly) = match item {
+                Item::ImportGeometry(d) => (
+                    &d.name.node,
+                    &d.path.node,
+                    &d.product,
+                    &d.root,
+                    d.span,
+                    "import_geometry",
+                    false,
+                ),
+                Item::ImportAssembly(d) => (
+                    &d.name.node,
+                    &d.path.node,
+                    &d.product,
+                    &d.root,
+                    d.span,
+                    "import_assembly",
+                    true,
+                ),
                 _ => continue,
             };
+            // `"file.stp#product"`: the asset is the file; the product (a STEP product or
+            // sub-assembly name) selects what of it is read. The module loader already
+            // split the two with the filesystem — `path` is the FILE and is never split
+            // here (a `#` in it belongs to a directory or file name). An empty selector is
+            // none.
+            let product = product.as_deref().filter(|p| !p.is_empty());
             let Some(format) = crate::ir::AssetFormat::from_path(path) else {
+                // Name the selector split when there was one: `bracket#2.step` that does
+                // not exist reads as file `bracket` + product `2.step`.
+                let selector = match product {
+                    Some(p) => format!(
+                        " (the text after `#`, `{p}`, was read as a product selector because \
+                         no file of the whole written name exists)"
+                    ),
+                    None => String::new(),
+                };
                 self.diagnostics.push(
                     Diagnostic::error(
                         format!(
                             "{keyword} asset `{path}` has an unsupported format: only \
-                             `.step`/`.stp` (STEP) and `.stl` (STL) assets are supported"
+                             `.step`/`.stp` (STEP) and `.stl` (STL) assets are supported{selector}"
                         ),
                         span,
                     )
@@ -651,6 +886,22 @@ impl<'a> Evaluator<'a> {
             };
             // Record the asset descriptor (path + format + span); the content hash is
             // filled at LOWER time (the evaluator never reads the file).
+            if let Some(product) = product {
+                if is_assembly || format != crate::ir::AssetFormat::Step {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            format!(
+                                "{keyword} asset `{path}#{product}`: a `#product` selector \
+                                 picks a product of a STEP file and is only supported by \
+                                 `import_geometry` of a `.step` / `.stp` asset"
+                            ),
+                            span,
+                        )
+                        .with_code("E0447"),
+                    );
+                    continue;
+                }
+            }
             let asset = self.design.add_imported_asset(crate::ir::ImportedAsset {
                 path: path.clone(),
                 format,
@@ -664,6 +915,11 @@ impl<'a> Evaluator<'a> {
             // The immutable OPAQUE LEAF (no solid inputs — like a `box`). An assembly
             // import's member arity is UNKNOWN here (no I/O in eval); it is separated at
             // lower time.
+            if let Some(product) = product {
+                self.design
+                    .asset_products
+                    .insert(asset, product.to_string());
+            }
             let kind = if is_assembly {
                 crate::ir::ShapeKind::ImportedAssembly { asset }
             } else {
@@ -707,6 +963,15 @@ impl<'a> Evaluator<'a> {
             return;
         }
         self.check_material_process_compatibility();
+        if self.aborted {
+            return;
+        }
+        let roots: Vec<ShapeId> = self.emits.iter().filter_map(|e| e.shape).collect();
+        self.check_printed_thread_processes(&roots, false);
+        if self.aborted {
+            return;
+        }
+        self.check_screw_engagement();
         if self.aborted {
             return;
         }
@@ -1393,6 +1658,268 @@ impl<'a> Evaluator<'a> {
             }
         }
         Ok(())
+    }
+
+    /// One `E0499` per `printed_thread` / `printed_thread_hole` that ends up in a part NOT
+    /// made by `fdm`, judged once the parts' processes are known (after `main`; after the
+    /// configured function for `datum configure`): each part of the deliverables `roots`
+    /// whose construction holds the thread, by its resolved process (its own
+    /// `.process`, its assembly's, the build default) — else, when nothing names one,
+    /// by the process `main` declares ([`Self::main_process`], read before evaluation:
+    /// configure never runs `main`, and a thread may be built before the statement). A
+    /// thread in no deliverable part is judged by the build default.
+    ///
+    /// Under `configure` (`main` never ran) a part whose process the configured run did
+    /// not name is NOT judged by `main`'s `process` statement when the program assigns a
+    /// `.process` anywhere ([`program_assigns_process`]): `main` (or a function it calls)
+    /// may make that very part `fdm`, so judging it would raise an `E0499` that `datum
+    /// build` does not.
+    ///
+    /// LINEAR in the IR: the parts are found by one walk over the roots' union trees and
+    /// each thread's owners by two walks DOWN from the parts, each with one visited set
+    /// shared by every part (the smallest-id non-`fdm` owner reaches a shape first) — never
+    /// a walk or an `n`-sized allocation per thread. Every shape and input edge walked was
+    /// paid for in fuel when it was built, so the pass is bounded by the fuel budget.
+    fn check_printed_thread_processes(&mut self, roots: &[ShapeId], configure: bool) {
+        if self.design.threads.is_empty() {
+            return;
+        }
+        let n = self.design.shapes.len();
+        // The deliverables' parts: every root's leaf members
+        // ([`crate::assembly::leaf_members`]), one visited set for all roots.
+        let mut is_part = vec![false; n];
+        let mut seen = vec![false; n];
+        let mut stack: Vec<usize> = roots.iter().rev().map(|r| r.0).collect();
+        while let Some(i) = stack.pop() {
+            let Some(slot) = seen.get_mut(i) else { continue };
+            if std::mem::replace(slot, true) {
+                continue;
+            }
+            match self.design.shapes.get(i) {
+                Some(s) if matches!(s.kind, crate::ir::ShapeKind::Union) => {
+                    stack.extend(s.inputs.iter().rev().map(|x| x.0));
+                }
+                Some(_) => is_part[i] = true,
+                None => {}
+            }
+        }
+        let resolver = self.design.manufacturing_resolver();
+        let fallback = self
+            .design
+            .manufacturing
+            .default_process
+            .clone()
+            .or_else(|| self.main_process.clone());
+        // Configure never ran `main`: a part it did not name a process for may be given
+        // one there.
+        let unknown = configure && program_assigns_process(self.program);
+        // `Ok(process)` — judged by it (`None` = not set); `Err(())` — fdm or not known.
+        let judge = |part: Option<usize>| -> Result<Option<String>, ()> {
+            let own = part.and_then(|p| resolver.part(ShapeId(p)).process).map(|b| b.ident().to_string());
+            let process = match own {
+                Some(p) => Some(p),
+                None if unknown => return Err(()),
+                None => fallback.clone(),
+            };
+            if process.as_deref() == Some("fdm") {
+                Err(())
+            } else {
+                Ok(process)
+            }
+        };
+        let parts: Vec<usize> = (0..n).filter(|&i| is_part[i]).collect();
+        // Every shape some part's construction holds.
+        let mut owned = vec![false; n];
+        // The smallest-id part NOT made by `fdm` whose construction holds the shape.
+        let mut bad_owner: Vec<Option<usize>> = vec![None; n];
+        let mut stack: Vec<usize> = Vec::new();
+        for &p in &parts {
+            stack.push(p);
+            while let Some(i) = stack.pop() {
+                let Some(slot) = owned.get_mut(i) else { continue };
+                if std::mem::replace(slot, true) {
+                    continue;
+                }
+                stack.extend(self.design.shapes[i].inputs.iter().map(|x| x.0));
+            }
+        }
+        for &p in &parts {
+            if judge(Some(p)).is_err() {
+                continue;
+            }
+            stack.push(p);
+            while let Some(i) = stack.pop() {
+                let Some(slot) = bad_owner.get_mut(i) else { continue };
+                if slot.is_some() {
+                    continue;
+                }
+                *slot = Some(p);
+                stack.extend(self.design.shapes[i].inputs.iter().map(|x| x.0));
+            }
+        }
+        let mut out = Vec::new();
+        for t in &self.design.threads {
+            let i = t.shape.0;
+            let owner = bad_owner.get(i).copied().flatten();
+            let verdict = match owner {
+                Some(p) => judge(Some(p)),
+                None if owned.get(i).copied().unwrap_or(false) => continue,
+                None => judge(None),
+            };
+            let Ok(process) = verdict else { continue };
+            let name = match t.kind {
+                crate::ir::ThreadKind::Screw => "printed_thread",
+                crate::ir::ThreadKind::Hole => "printed_thread_hole",
+            };
+            let process = process.unwrap_or_else(|| "not set".to_string());
+            let whose = if owner.is_some() {
+                "the part it ends up in is made by"
+            } else {
+                "this design's process is"
+            };
+            let mut d = Diagnostic::error(
+                format!(
+                    "`{name}` builds a 3D-printed (FDM) thread, but {whose} `{process}`; it is \
+                     only available in a part made by `fdm` (`process fdm;`, or \
+                     `part.process = fdm;`) — for other processes model the thread or use a \
+                     bought part"
+                ),
+                t.span,
+            )
+            .with_code("E0499");
+            if let Some(span) = owner.and_then(|o| self.design.shapes.get(o)).map(|s| s.span) {
+                d = d.with_label(crate::diag::Label::new(span, format!("this part is made by `{process}`")));
+            }
+            out.push(d);
+        }
+        if !out.is_empty() {
+            self.diagnostics.extend(out);
+            self.aborted = true;
+        }
+    }
+
+    /// The FINISHED material of every printed `screw`'s hole part (after `main`; after the
+    /// configured function for `datum configure`): `screw(hole, thread)` engages `min(thread
+    /// length, cutter depth)` — but a 6 mm cutter through a 2 mm plate leaves at most 2 mm of
+    /// thread. For every `cut` / `cut_opt` whose tool is the placed hole cutter (or a member of
+    /// a `union` / `fuse` of tools), the material its base can hold along the thread axis
+    /// within the engaged length is bounded from the IR ([`material_along_axis`], kernel-free);
+    /// the screw's engaged length becomes the largest bound over those bases (the mounting
+    /// instructions' turns follow it), and one below three turns is `E0772` — the screw would
+    /// otherwise be taken as rigid on threads the part cannot have. A base the bound cannot
+    /// trace (a sweep, an import, a pattern …) leaves the length as it was. Every trace step
+    /// is charged to fuel (a runaway is `E0300`, never a stall); the cuts are found in one pass.
+    fn check_screw_engagement(&mut self) {
+        if self.design.screws.is_empty() {
+            return;
+        }
+        use crate::ir::ShapeKind as K;
+        let wanted: std::collections::BTreeSet<ShapeId> =
+            self.design.screws.iter().map(|s| s.hole_shape).collect();
+        // Placed hole cutter -> the bases it is cut from (each pair paid one unit of fuel).
+        let mut bases_of: BTreeMap<ShapeId, Vec<ShapeId>> = BTreeMap::new();
+        let mut pairs: u64 = 0;
+        let mut tool_members: BTreeMap<ShapeId, Vec<ShapeId>> = BTreeMap::new();
+        for s in &self.design.shapes {
+            if !matches!(s.kind, K::Cut | K::CutOpt) {
+                continue;
+            }
+            let Some((&base, tools)) = s.inputs.split_first() else {
+                continue;
+            };
+            for &tool in tools {
+                if wanted.contains(&tool) {
+                    bases_of.entry(tool).or_default().push(base);
+                    pairs += 1;
+                }
+                let members = tool_members.entry(tool).or_insert_with(|| match self.design.shapes.get(tool.0) {
+                    Some(t) if matches!(t.kind, K::Union | K::Fuse) => {
+                        t.inputs.iter().copied().filter(|i| wanted.contains(i)).collect()
+                    }
+                    _ => Vec::new(),
+                });
+                for &m in members.iter() {
+                    bases_of.entry(m).or_default().push(base);
+                    pairs += 1;
+                }
+            }
+            if pairs > self.fuel {
+                break;
+            }
+        }
+        let first_span = self.design.screws[0].span;
+        if self.spend_n(pairs, first_span).is_err() {
+            return;
+        }
+        let threads: BTreeMap<ShapeId, usize> =
+            self.design.threads.iter().enumerate().map(|(i, t)| (t.shape, i)).collect();
+        for k in 0..self.design.screws.len() {
+            let spec = self.design.screws[k].clone();
+            let (Some(hole), Some(thread)) = (
+                self.design.threads.get(spec.hole).cloned(),
+                self.design.threads.get(spec.thread).cloned(),
+            ) else {
+                continue;
+            };
+            let Some(bases) = bases_of.get(&spec.hole_shape) else {
+                continue;
+            };
+            let Ok(frame) = crate::joint::placed_joint_frame(&self.design, hole.shape, spec.hole_shape) else {
+                continue;
+            };
+            // The largest bound over the bases (the hole part is one of them); none when
+            // one cannot be bounded.
+            let mut bound: Option<f64> = Some(0.0);
+            let mut budget = self.fuel;
+            for &base in bases {
+                match material_along_axis(&self.design, &threads, base, &frame, spec.engaged, &mut budget) {
+                    Some(u) => bound = bound.map(|b| b.max(u)),
+                    None => {
+                        bound = None;
+                        break;
+                    }
+                }
+            }
+            if self.spend_n(self.fuel - budget, spec.span).is_err() {
+                return;
+            }
+            let Some(u) = bound else { continue };
+            if u >= spec.engaged - 1e-9 {
+                continue;
+            }
+            self.design.screws[k].engaged = u;
+            if u < 3.0 * thread.pitch - 1e-9 {
+                let part_span = bases
+                    .first()
+                    .and_then(|b| self.design.shapes.get(b.0))
+                    .map(|s| s.span)
+                    .unwrap_or(hole.span);
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        format!(
+                            "only {}mm of thread engage ({} turns of M{} x {}): the part the hole \
+                             is cut into holds at most {}mm of material along the thread (the \
+                             cutter is {}mm deep, the screw thread {}mm long), and a printed \
+                             thread needs at least 3 turns ({}mm) to hold. Make the part thicker \
+                             around the hole, or put the hole where the part has the material",
+                            fmt_mm(u),
+                            fmt_mm(u / thread.pitch),
+                            fmt_mm(thread.d),
+                            fmt_mm(thread.pitch),
+                            fmt_mm(u),
+                            fmt_mm(hole.length),
+                            fmt_mm(thread.length),
+                            fmt_mm(3.0 * thread.pitch)
+                        ),
+                        spec.span,
+                    )
+                    .with_code("E0772")
+                    .with_label(crate::diag::Label::new(part_span, "the part the hole is cut into"))
+                    .with_label(crate::diag::Label::new(hole.span, "the printed hole")),
+                );
+                self.aborted = true;
+            }
+        }
     }
 
     /// After `main`, over ONE linear [`crate::ir::ManufacturingResolver`] pass (W2
@@ -2385,7 +2912,24 @@ impl<'a> Evaluator<'a> {
             shape,
             name: field.to_string(),
         };
-        if let Some(idx) = self.design.interfaces.iter().position(|i| i.face == face) {
+        if self.providing_face {
+            return Ok(Value::Face(face));
+        }
+        let mut on_face = self.design.interfaces.iter().enumerate().filter(|(_, i)| i.face == face);
+        if let Some((idx, _)) = on_face.next() {
+            if on_face.next().is_some() {
+                let n = self.design.interfaces.iter().filter(|i| i.face == face).count();
+                self.fatal(
+                    format!(
+                        "face `{}` carries {n} located interfaces (one per locator), so naming \
+                         the face is ambiguous: use the interface value `provide` returned",
+                        face.name
+                    ),
+                    span,
+                    "E0332",
+                );
+                return Err(Abort);
+            }
             return Ok(Value::Interface(idx));
         }
         Ok(Value::Face(face))
@@ -2689,9 +3233,17 @@ impl<'a> Evaluator<'a> {
             }
         };
 
+        // A user function named like a later-added form (`screw`, `rest`, …) wins — inside
+        // the module that declares it only. An unmangled user fn is the ENTRY module's (an
+        // imported module's are mangled `prefix·name`, and so are its calls of them), so a
+        // library's own call of the builtin keeps the builtin.
+        let user_shadows = crate::typeck::is_yielding_builtin(&name)
+            && !self.in_imported_module
+            && self.fns.contains_key(&name);
         // Reserved contract forms receive SOME arguments un-evaluated, and take
         // positional arguments only.
         match name.as_str() {
+            _ if user_shadows => {}
             "require" => return self.eval_require(args, span, scope),
             "ensure" => return self.eval_ensure(args, span, scope),
             "obligation" => return self.eval_obligation(args, span, scope),
@@ -2702,6 +3254,12 @@ impl<'a> Evaluator<'a> {
             "glue" => return self.eval_frame_connector("glue", ConnectorKind::Glued, args, span, scope),
             "nest" => return self.eval_frame_connector("nest", ConnectorKind::Nested, args, span, scope),
             "joint" => return self.eval_joint_connector(args, span, scope),
+            "screw" => return self.eval_screw(args, span, scope),
+            "pivot" => return self.eval_mech_joint(crate::ir::MechKind::Pivot, args, span, scope),
+            "slide" => return self.eval_mech_joint(crate::ir::MechKind::Slide, args, span, scope),
+            "rail" => return self.eval_mech_joint(crate::ir::MechKind::Rail, args, span, scope),
+            "rest" => return self.eval_mech_joint(crate::ir::MechKind::Rest, args, span, scope),
+            "attach" => return self.eval_attach(args, span, scope),
             "ride" => return self.eval_ride(args, span, scope),
             "tensioner" => return self.eval_tensioner(args, span, scope),
             "wheel" => return self.eval_wheel(args, span, scope),
@@ -2754,7 +3312,7 @@ impl<'a> Evaluator<'a> {
 
         // Built-in library builders / accessors win over a same-named user fn (as
         // in v1), and take POSITIONAL args only — evaluate the args, then dispatch.
-        if is_builtin(&name) {
+        if is_builtin(&name) && !user_shadows {
             // Capture per-arg provenance BEFORE evaluation (configure mode only); it
             // reads scope tags and is index-aligned with the evaluated `argv`.
             let argprov = self.classify_builtin_args(args, scope);
@@ -2768,6 +3326,22 @@ impl<'a> Evaluator<'a> {
                     .iter()
                     .any(|a| matches!(a.value, Expr::Spread { .. }))
                 {
+                    // A spread names its elements `name 1`, `name 2`, … (as `union` does) —
+                    // kept in a presentation table of its own (`Design::spread_names`), so
+                    // the recorded member names of every existing design stay as they were.
+                    let mut names: Vec<Option<String>> = Vec::new();
+                    for a in union_arg_names(args, &argv) {
+                        for i in 0..a.count {
+                            names.push(a.stem.as_ref().map(|s| {
+                                if a.spread {
+                                    format!("{s} {}", i + 1)
+                                } else {
+                                    s.clone()
+                                }
+                            }));
+                        }
+                    }
+                    self.pending_spread_names = Some(names);
                     None
                 } else {
                     Some(
@@ -2785,6 +3359,12 @@ impl<'a> Evaluator<'a> {
                 };
             }
             if let Some(v) = self.eval_builtin(&name, &argv, &argprov, span)? {
+                if name == "union" {
+                    if let Value::Shape(id) = &v {
+                        let names = union_arg_names(args, &argv);
+                        self.design.union_names.insert(*id, names);
+                    }
+                }
                 return Ok(v);
             }
         }
@@ -2931,6 +3511,8 @@ impl<'a> Evaluator<'a> {
         pinned: &BTreeMap<String, Quantity>,
     ) -> Option<ShapeId> {
         let f = self.fns.get(fn_name).copied()?;
+        // An imported module's function (`alias::part`) runs as that module's code.
+        self.in_imported_module = crate::module::is_imported_symbol(fn_name);
         let mut scope = Scope::new();
         for p in &f.params {
             let q = match pinned.get(&p.name.node).copied() {
@@ -3549,6 +4131,57 @@ impl<'a> Evaluator<'a> {
                 let id = geom_stub::gear(&mut self.design, module, teeth, pa, width, helix, span);
                 Ok(Some(Value::Shape(id)))
             }
+            // Printed (FDM) metric threads: the screw and the solid that cuts its hole,
+            // with the clearances of tested printable pairs (see `crate::printed_thread`).
+            // Built from ordinary IR nodes; a size outside the tested range or bad
+            // dimensions are E0499 here, at the call. A thread in a part that is not made
+            // by `fdm` is E0499 once the parts' processes are known
+            // ([`Self::check_printed_thread_processes`]).
+            "printed_thread" | "printed_thread_hole" => {
+                let kind = if name == "printed_thread" {
+                    crate::printed_thread::Kind::Screw
+                } else {
+                    crate::printed_thread::Kind::Hole
+                };
+                let d = self.arg_number(name, argv, 0, span)?;
+                let p = self.arg_number(name, argv, 1, span)?;
+                let len = self.arg_number(name, argv, 2, span)?;
+                if let Err(msg) = crate::printed_thread::validate(kind, d.value, p.value, len.value)
+                {
+                    self.fatal(msg, span, "E0499");
+                    return Err(Abort);
+                }
+                let id = crate::printed_thread::build(
+                    &mut self.design,
+                    kind,
+                    d.value,
+                    p.value,
+                    len.value,
+                    span,
+                );
+                // Recorded so `screw(hole, thread)` can trace a placed feature back here.
+                self.design.threads.push(crate::ir::ThreadFeature {
+                    kind: match kind {
+                        crate::printed_thread::Kind::Screw => crate::ir::ThreadKind::Screw,
+                        crate::printed_thread::Kind::Hole => crate::ir::ThreadKind::Hole,
+                    },
+                    d: d.value,
+                    pitch: p.value,
+                    length: len.value,
+                    shape: id,
+                    span,
+                });
+                Ok(Some(Value::Shape(id)))
+            }
+            // ENVIRONMENT geometry: the same shape, recorded so the export never prints it
+            // (the assembled STEP still shows it, every check still measures it).
+            "reference" => {
+                let id = self.arg_shape(name, argv, 0, span)?;
+                if !self.design.references.contains(&id) {
+                    self.design.references.push(id);
+                }
+                Ok(Some(Value::Shape(id)))
+            }
             "helical_gear" => {
                 let module = self.arg_number(name, argv, 0, span)?;
                 let teeth = self.arg_number(name, argv, 1, span)?;
@@ -3665,6 +4298,14 @@ impl<'a> Evaluator<'a> {
                     .take()
                     .filter(|n| n.len() == argv.len())
                     .unwrap_or_else(|| vec![None; argv.len()]);
+                if let Some(spread) = self.pending_spread_names.take().filter(|n| n.len() == argv.len()) {
+                    for ((v, _), name) in argv.iter().zip(spread) {
+                        let (Some(name), Value::Shape(id) | Value::Part { shape: id, part: None, .. }) = (name, v) else {
+                            continue;
+                        };
+                        self.design.spread_names.push((*id, name));
+                    }
+                }
                 // Record each member's source name: a leaf gets the binding name; a
                 // nested sub-assembly's leaves get it as a `outer/inner` prefix. The
                 // inner names are read BEFORE this call pushes any (a reused
@@ -3899,7 +4540,25 @@ impl<'a> Evaluator<'a> {
     /// evaluating `main`'s emitted calls, an OVERRIDE replaces a matching argument
     /// (Milestone 5). Arity / name / missing / duplicate errors are localized
     /// (never a panic).
+    ///
+    /// A call inside a `provide`'s FACE argument (`provide(part().seat, …)`) runs with
+    /// `providing_face` CLEARED — the bare-face rule is for that face access only, never
+    /// for the face accesses inside the called function — and restored on return.
     fn call_fn(
+        &mut self,
+        f: &'a FnDecl,
+        args: &[Arg],
+        span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<Value> {
+        let providing = std::mem::replace(&mut self.providing_face, false);
+        let out = self.call_fn_body(f, args, span, scope);
+        self.providing_face = providing;
+        out
+    }
+
+    /// [`Evaluator::call_fn`] with `providing_face` already cleared.
+    fn call_fn_body(
         &mut self,
         f: &'a FnDecl,
         args: &[Arg],
@@ -4050,11 +4709,14 @@ impl<'a> Evaluator<'a> {
                     // this signature: evaluate it against the PROGRESSIVELY-built
                     // `callee_scope` (params 0..i already bound below in this loop),
                     // left-to-right. Provenance stays `None` — the default's reads do
-                    // not leak into dim provenance.
-                    (
-                        self.eval_expr(expr, &mut callee_scope)?,
-                        crate::ir::Provenance::None,
-                    )
+                    // not leak into dim provenance. It is the CALLEE's module's code.
+                    let caller_module = std::mem::replace(
+                        &mut self.in_imported_module,
+                        crate::module::is_imported_symbol(&f.name.node),
+                    );
+                    let v = self.eval_expr(expr, &mut callee_scope);
+                    self.in_imported_module = caller_module;
+                    (v?, crate::ir::Provenance::None)
                 }
                 Source::Override(q) => (Value::Number(q), crate::ir::Provenance::None),
             };
@@ -4072,7 +4734,14 @@ impl<'a> Evaluator<'a> {
         // the count is balanced across the call boundary.
         let saved_nesting = self.block_nesting;
         self.block_nesting = 0;
+        // The body runs in the module that declares the function (an imported one's
+        // name is mangled): there its builtins never yield to the entry's functions.
+        let caller_module = std::mem::replace(
+            &mut self.in_imported_module,
+            crate::module::is_imported_symbol(&f.name.node),
+        );
         let result = self.eval_block(&f.body, &mut callee_scope);
+        self.in_imported_module = caller_module;
         self.block_nesting = saved_nesting;
         self.depth -= 1;
         // A `return <v>` yields its value; falling off the end yields `Unit`.
@@ -4471,6 +5140,11 @@ impl<'a> Evaluator<'a> {
         };
         let metric = match name.as_str() {
             "clearance" => Metric::Clearance,
+            // `interference(x)`: the solids of `x` against one another.
+            "interference" if args.len() == 1 => {
+                let x = self.const_shape(&args[0].value, scope)?;
+                return Some((Metric::InterferenceWithin, x, x));
+            }
             "interference" => Metric::Interference,
             // W4b: a SINGLE-PART FEM metric `safety_factor(part, case)` /
             // `max_deflection(part, case)` — `a` and `b` are both the part.
@@ -4626,7 +5300,12 @@ impl<'a> Evaluator<'a> {
             );
             return Err(Abort);
         }
-        let face_v = self.eval_expr(exprs[0], scope)?;
+        // Saved and restored (never reset to `false`): a `provide` reached while another
+        // one's face argument evaluates must hand the flag back as it found it.
+        let providing = std::mem::replace(&mut self.providing_face, true);
+        let face_v = self.eval_expr(exprs[0], scope);
+        self.providing_face = providing;
+        let face_v = face_v?;
         let face = match face_v {
             Value::Face(fr) => fr,
             Value::Interface(idx) => self.design.interfaces[idx].face.clone(),
@@ -4665,11 +5344,26 @@ impl<'a> Evaluator<'a> {
         // the only-open-interfaces invariant) and miscount ambiguity (a spurious
         // E0317). Reject the duplicate at the source so the index ⇔ face mapping
         // stays one-to-one everywhere downstream.
-        if self.design.interfaces.iter().any(|i| i.face == face) {
+        // A REPEATED feature (sixteen identical seats on one head) may carry several
+        // LOCATED interfaces on one face name, each with its own locator: they are told
+        // apart by the value `provide` returns (`let seat = provide(...)`), and naming
+        // the face then is ambiguous (E0332 at the access). Every other duplicate is the
+        // historical E0332.
+        let duplicate = self.design.interfaces.iter().any(|i| i.face == face);
+        let located_repeat = duplicate
+            && exprs.len() == 3
+            && self
+                .design
+                .interfaces
+                .iter()
+                .filter(|i| i.face == face)
+                .all(|i| i.locator.is_some());
+        if duplicate && !located_repeat {
             self.fatal(
                 format!(
                     "face `{}` already has an interface; a physical face carries at most one \
-                     interface — provide it once",
+                     interface — provide it once (several LOCATED interfaces may share a face, \
+                     each with its own locator: keep the value `provide` returns)",
                     face.name
                 ),
                 span,
@@ -4718,6 +5412,59 @@ impl<'a> Evaluator<'a> {
                 }
             }
         };
+        if located_repeat
+            && self
+                .design
+                .interfaces
+                .iter()
+                .any(|i| i.face == face && i.locator == locator)
+        {
+            self.fatal(
+                format!(
+                    "face `{}` already has an interface with this locator; give each repeated \
+                     interface its own locator solid",
+                    face.name
+                ),
+                span,
+                "E0332",
+            );
+            return Err(Abort);
+        }
+        // A located repeat is a DIFFERENT seat: each `move(cylinder(…))` is a new locator
+        // ShapeId, so the locator test above cannot see two locators at the SAME place —
+        // and a coincident twin would stay exposed when a connector consumes the other (the
+        // hole the E0332 duplicate rule closes). Compare the frames too.
+        if located_repeat {
+            let coincident = frame.and_then(|f| {
+                self.design
+                    .interfaces
+                    .iter()
+                    .filter(|i| i.face == face)
+                    .find_map(|i| i.frame.filter(|g| frames_coincide(&f, g)).map(|_| i.span))
+            });
+            if let Some(earlier) = coincident {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        format!(
+                            "face `{}` already has an interface at this exact place: this \
+                             locator's frame coincides with an earlier located interface's on \
+                             the same face; give each repeated interface its own location \
+                             (two coincident interfaces would let a connector consume one while \
+                             its twin stays exposed)",
+                            face.name
+                        ),
+                        span,
+                    )
+                    .with_code("E0332")
+                    .with_label(crate::diag::Label::new(
+                        earlier,
+                        "the earlier interface at the same place",
+                    )),
+                );
+                self.aborted = true;
+                return Err(Abort);
+            }
+        }
         self.design.interfaces.push(Interface {
             face,
             signature,
@@ -4725,7 +5472,7 @@ impl<'a> Evaluator<'a> {
             frame,
             locator,
         });
-        Ok(Value::Unit)
+        Ok(Value::Interface(self.design.interfaces.len() - 1))
     }
 
     fn eval_connect(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
@@ -6479,6 +7226,396 @@ impl<'a> Evaluator<'a> {
     /// closed form) — a mixed pair has no defined placement. `require_located` (the
     /// frame-only connectors `glue`/`nest`/`panel_mount`) demands both; `forbid`
     /// (a gear mesh, placed by its center distance) rejects any locator. `E0358`.
+    /// `screw(hole, thread)` — a PRINTED screw in a PRINTED thread. Both operands are
+    /// placed thread FEATURES (the `printed_thread_hole` cutter cut from the receiving
+    /// part, the `printed_thread` fused into the screwed part), traced through `move` /
+    /// `rotate` to their builders (either order). Their builder frames coincide: the
+    /// seated pose. Kernel-free proofs: one hole + one screw (`E0770`), the same size and
+    /// pitch (`E0771`), at least three turns engaged (`E0772`). (The printed crest engaging
+    /// the hole by 0.1 mm is the screw builder's own `E0499`, already passed.)
+    fn eval_screw(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
+        use crate::ir::ThreadKind;
+        let exprs = self.positional_exprs("screw", args)?;
+        if exprs.len() != 2 {
+            self.fatal(
+                format!(
+                    "`screw` takes 2 arguments (the placed `printed_thread_hole` cutter, then the \
+                     placed `printed_thread`), found {}",
+                    exprs.len()
+                ),
+                span,
+                "E0770",
+            );
+            return Err(Abort);
+        }
+        let mut traced: Vec<(ShapeId, usize, Span)> = Vec::new();
+        for e in &exprs {
+            let v = self.eval_expr(e, scope)?;
+            let shape = match v {
+                Value::Shape(id) | Value::Part { shape: id, part: None, .. } => id,
+                other => {
+                    self.fatal(
+                        format!(
+                            "`screw` operands are the placed thread features (solids such as \
+                             `move(printed_thread(6mm, 1mm, 5mm), …)`), found {}",
+                            other.kind_name()
+                        ),
+                        e.span(),
+                        "E0770",
+                    );
+                    return Err(Abort);
+                }
+            };
+            match crate::mechanism::trace_thread(&self.design, shape) {
+                Some(k) => traced.push((shape, k, e.span())),
+                None => {
+                    self.fatal(
+                        "`screw` operands must be a `printed_thread_hole(…)` cutter and a \
+                         `printed_thread(…)`, placed with `move` / `rotate` only — pass the placed \
+                         feature (the one you cut / fused), not the part it is in",
+                        e.span(),
+                        "E0770",
+                    );
+                    return Err(Abort);
+                }
+            }
+        }
+        let kind_of = |t: &(ShapeId, usize, Span), d: &Design| d.threads[t.1].kind;
+        let (hole, thread) = match (kind_of(&traced[0], &self.design), kind_of(&traced[1], &self.design)) {
+            (ThreadKind::Hole, ThreadKind::Screw) => (traced[0], traced[1]),
+            (ThreadKind::Screw, ThreadKind::Hole) => (traced[1], traced[0]),
+            (k, _) => {
+                let what = if k == ThreadKind::Hole { "hole cutters" } else { "screw threads" };
+                self.fatal(
+                    format!(
+                        "`screw` joins one `printed_thread_hole` cutter and one `printed_thread`; \
+                         both operands are {what}"
+                    ),
+                    span,
+                    "E0770",
+                );
+                return Err(Abort);
+            }
+        };
+        let (h, t) = (self.design.threads[hole.1].clone(), self.design.threads[thread.1].clone());
+        if (h.d - t.d).abs() > 1e-9 || (h.pitch - t.pitch).abs() > 1e-9 {
+            self.fatal(
+                format!(
+                    "the screw thread M{} x {} does not fit the threaded hole M{} x {}: size and \
+                     pitch must match",
+                    fmt_mm(t.d),
+                    fmt_mm(t.pitch),
+                    fmt_mm(h.d),
+                    fmt_mm(h.pitch)
+                ),
+                span,
+                "E0771",
+            );
+            return Err(Abort);
+        }
+        // A lone hole is judged with a bought ISO screw's crest; a PRINTED screw in it must
+        // engage with its own (thinner below M8) crest. A DEFENSIVE re-check only — it cannot
+        // fire today: every screw feature already passed `printed_thread::validate(Screw, …)`,
+        // the same printed-crest engagement check on the same `d` and pitch, and `E0771`
+        // above makes the hole's equal. Kept so the pair stays judged if a screw feature is
+        // ever recorded another way.
+        if let Err(msg) = crate::printed_thread::validate_pair(t.d, t.pitch) {
+            self.diagnostics.push(
+                Diagnostic::error(msg, span)
+                    .with_code("E0499")
+                    .with_label(crate::diag::Label::new(t.span, "the printed screw"))
+                    .with_label(crate::diag::Label::new(h.span, "the printed hole")),
+            );
+            self.aborted = true;
+            return Err(Abort);
+        }
+        let engaged = t.length.min(h.length);
+        if engaged < 3.0 * t.pitch - 1e-9 {
+            self.fatal(
+                format!(
+                    "only {}mm of thread engage ({} turns of M{} x {}): a printed thread needs at \
+                     least 3 turns ({}mm) to hold. Lengthen the screw thread (now {}mm) or the \
+                     hole (now {}mm deep)",
+                    fmt_mm(engaged),
+                    fmt_mm(engaged / t.pitch),
+                    fmt_mm(t.d),
+                    fmt_mm(t.pitch),
+                    fmt_mm(3.0 * t.pitch),
+                    fmt_mm(t.length),
+                    fmt_mm(h.length)
+                ),
+                span,
+                "E0772",
+            );
+            return Err(Abort);
+        }
+        let k = self.design.screws.len();
+        let mut ifaces = [0usize; 2];
+        for (slot, (shape, ti, sp), role) in [(0usize, hole, "hole"), (1, thread, "thread")] {
+            let base = self.design.threads[ti].shape;
+            let frame = match crate::joint::placed_joint_frame(&self.design, base, shape) {
+                Ok(tf) => tf.to_frame(),
+                Err(why) => {
+                    self.fatal(format!("cannot derive this thread feature's frame: {why}"), sp, "E0770");
+                    return Err(Abort);
+                }
+            };
+            if self
+                .design
+                .interfaces
+                .iter()
+                .any(|i| i.face.shape == shape && i.locator == Some(shape))
+            {
+                self.fatal(
+                    "this placed thread feature is already joined; each screw needs its own placed \
+                     `printed_thread` and each hole its own placed cutter",
+                    sp,
+                    "E0770",
+                );
+                return Err(Abort);
+            }
+            self.design.interfaces.push(Interface {
+                face: FaceRef {
+                    shape,
+                    name: format!("screw{k}_{role}"),
+                },
+                signature: Signature::Generic {
+                    struct_name: "PrintedThread".into(),
+                    fields: BTreeMap::new(),
+                },
+                span,
+                frame: Some(frame),
+                locator: Some(shape),
+            });
+            ifaces[slot] = self.design.interfaces.len() - 1;
+        }
+        self.design.screws.push(crate::ir::ScrewSpec {
+            hole: hole.1,
+            thread: thread.1,
+            hole_shape: hole.0,
+            thread_shape: thread.0,
+            engaged,
+            span,
+        });
+        self.design.add_connector(Connector::new(
+            ConnectorKind::Screw { screw: k },
+            ifaces[0],
+            ifaces[1],
+            span,
+        ));
+        Ok(Value::Unit)
+    }
+
+    /// `pivot(axle, hub [, lo, hi [, at]])`, `slide(guide, carriage, lo, hi [, at])`,
+    /// `rail(guide, carriage, lo, hi [, at])`, `rest(support, part)` — the MECHANISM joints
+    /// (`crate::mechanism`). Both operands are LOCATED provided interfaces. A pivot's range
+    /// and pose are angles, a slide's / rail's lengths; coordinate `0` is the modeled pose
+    /// (the two frames coincide). Kernel-free checks: a range with `lo < hi` holding the
+    /// pose (`E0773`), a bore larger than its pin / guide when both locators are cylinders
+    /// (`E0774`).
+    fn eval_mech_joint(
+        &mut self,
+        kind: crate::ir::MechKind,
+        args: &[Arg],
+        span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<Value> {
+        use crate::ir::MechKind;
+        use crate::units::Dimension;
+        let form = kind.form();
+        let exprs = self.positional_exprs(form, args)?;
+        let (arity_ok, shape) = match kind {
+            MechKind::Pivot => (
+                matches!(exprs.len(), 2 | 4 | 5),
+                "2, 4 or 5 arguments (axle, hub[, lo, hi[, at]])",
+            ),
+            MechKind::Slide | MechKind::Rail => (
+                matches!(exprs.len(), 4 | 5),
+                "4 or 5 arguments (guide, carriage, lo, hi[, at])",
+            ),
+            MechKind::Rest => (exprs.len() == 2, "2 arguments (support, part)"),
+        };
+        if !arity_ok {
+            self.fatal(
+                format!("`{form}` takes {shape}, found {}", exprs.len()),
+                span,
+                "E0773",
+            );
+            return Err(Abort);
+        }
+        let a = self.resolve_connect_operand(exprs[0], scope)?;
+        let b = self.resolve_connect_operand(exprs[1], scope)?;
+        self.check_located_pair(form, a, b, span, true, false)?;
+        let (dim, unit) = if kind == MechKind::Pivot {
+            (Dimension::Angle, "an angle")
+        } else {
+            (Dimension::Length, "a length")
+        };
+        let mut nums: Vec<f64> = Vec::new();
+        for e in exprs.iter().skip(2) {
+            match self.eval_expr(e, scope)? {
+                Value::Number(q) if q.dim == dim && q.value.is_finite() => nums.push(q.value),
+                other => {
+                    self.fatal(
+                        format!(
+                            "the range and pose of `{form}` are {unit} each, found {}",
+                            other.kind_name()
+                        ),
+                        e.span(),
+                        "E0773",
+                    );
+                    return Err(Abort);
+                }
+            }
+        }
+        let show = |v: f64| {
+            if kind == MechKind::Pivot {
+                format!("{}deg", fmt_mm(v.to_degrees()))
+            } else {
+                format!("{}mm", fmt_mm(v))
+            }
+        };
+        let range = if nums.len() >= 2 { Some((nums[0], nums[1])) } else { None };
+        let at = nums.get(2).copied();
+        if let Some((lo, hi)) = range {
+            if lo >= hi {
+                self.fatal(
+                    format!("the range of `{form}` must have lo < hi, found {} .. {}", show(lo), show(hi)),
+                    span,
+                    "E0773",
+                );
+                return Err(Abort);
+            }
+            if kind == MechKind::Pivot && hi - lo > std::f64::consts::TAU + 1e-12 {
+                self.fatal(
+                    format!(
+                        "a `pivot` range covers at most one full turn, found {} .. {}; leave the \
+                         range out for a pivot that turns freely",
+                        show(lo),
+                        show(hi)
+                    ),
+                    span,
+                    "E0773",
+                );
+                return Err(Abort);
+            }
+            match at {
+                Some(v) if v < lo - 1e-12 || v > hi + 1e-12 => {
+                    self.fatal(
+                        format!(
+                            "the pose `at` = {} of `{form}` lies outside its range {} .. {}",
+                            show(v),
+                            show(lo),
+                            show(hi)
+                        ),
+                        span,
+                        "E0773",
+                    );
+                    return Err(Abort);
+                }
+                None if lo > 1e-12 || hi < -1e-12 => {
+                    self.fatal(
+                        format!(
+                            "the modeled pose of `{form}` (its two frames coincident, coordinate 0) \
+                             lies outside its range {} .. {}; give the pose explicitly as the 5th \
+                             argument `at`",
+                            show(lo),
+                            show(hi)
+                        ),
+                        span,
+                        "E0773",
+                    );
+                    return Err(Abort);
+                }
+                _ => {}
+            }
+        }
+        // The fit: the outer member's bore against the inner member's pin / guide, when
+        // both locators are cylinders (diameters through move / rotate).
+        // A keyed rail (a dovetail) and a rest have no round fit to check.
+        let fit = match kind {
+            MechKind::Rest | MechKind::Rail => None,
+            _ => match (
+                crate::mechanism::interface_diameter(&self.design, b),
+                crate::mechanism::interface_diameter(&self.design, a),
+            ) {
+                (Some(outer), Some(inner)) => Some((outer, inner)),
+                _ => None,
+            },
+        };
+        if let Some((outer, inner)) = fit {
+            if outer <= inner + 1e-9 {
+                let (o, i) = match kind {
+                    MechKind::Pivot => ("hub bore", "axle"),
+                    _ => ("carriage bore", "guide"),
+                };
+                self.fatal(
+                    format!(
+                        "the {o} (Ø{}mm) is not larger than the {i} (Ø{}mm): the `{form}` would \
+                         bind. Give the {o} running clearance",
+                        fmt_mm(outer),
+                        fmt_mm(inner)
+                    ),
+                    span,
+                    "E0774",
+                );
+                return Err(Abort);
+            }
+        }
+        let j = self.design.mech_joints.len();
+        self.design.mech_joints.push(crate::ir::MechJoint {
+            kind,
+            range,
+            at,
+            fit,
+            span,
+        });
+        let ck = match kind {
+            MechKind::Pivot => ConnectorKind::Pivot { joint: j },
+            MechKind::Slide => ConnectorKind::Slide { joint: j },
+            MechKind::Rail => ConnectorKind::Rail { joint: j },
+            MechKind::Rest => ConnectorKind::Rest { joint: j },
+        };
+        self.design.add_connector(Connector::new(ck, a, b, span));
+        Ok(Value::Unit)
+    }
+
+    /// `attach(a, b)` — REFERENCE geometry fixed to a part: both LOCATED interfaces, and
+    /// `b` must live on a `reference(…)` solid (`E0782` otherwise — a made part is joined
+    /// by a real connector, never attached).
+    fn eval_attach(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
+        let exprs = self.positional_exprs("attach", args)?;
+        if exprs.len() != 2 {
+            self.fatal(
+                format!(
+                    "`attach` takes 2 arguments (the part's interface, then the reference's), \
+                     found {}",
+                    exprs.len()
+                ),
+                span,
+                "E0782",
+            );
+            return Err(Abort);
+        }
+        let a = self.resolve_connect_operand(exprs[0], scope)?;
+        let b = self.resolve_connect_operand(exprs[1], scope)?;
+        self.check_located_pair("attach", a, b, span, true, false)?;
+        let shape = self.design.interfaces[b].face.shape;
+        if !self.design.is_reference(shape) {
+            self.fatal(
+                "`attach` fixes REFERENCE geometry to a part: its second operand must be an \
+                 interface on a `reference(…)` solid (a plug's room, a placeholder). Join a made \
+                 part with a real connector (`screw`, `glue`, `nest`, …)",
+                exprs[1].span(),
+                "E0782",
+            );
+            return Err(Abort);
+        }
+        self.design
+            .add_connector(Connector::new(ConnectorKind::Attach, a, b, span));
+        Ok(Value::Unit)
+    }
+
     fn check_located_pair(
         &mut self,
         form: &str,
@@ -8266,6 +9403,19 @@ fn prov_join(a: crate::ir::Provenance, b: crate::ir::Provenance) -> crate::ir::P
     }
 }
 
+/// Whether two mate frames are the same frame: every rotation entry and origin coordinate
+/// within 1e-9 (two located interfaces at one place, E0332).
+fn frames_coincide(a: &crate::ir::MateFrame, b: &crate::ir::MateFrame) -> bool {
+    const TOL: f64 = 1e-9;
+    let rot = a
+        .rot
+        .iter()
+        .flatten()
+        .zip(b.rot.iter().flatten())
+        .all(|(x, y)| (x - y).abs() <= TOL);
+    rot && a.origin.iter().zip(&b.origin).all(|(x, y)| (x - y).abs() <= TOL)
+}
+
 /// A `(number, number, number)` tuple value's three quantities, else `None`.
 fn triple(v: &Value) -> Option<(Quantity, Quantity, Quantity)> {
     match v {
@@ -8325,6 +9475,9 @@ fn is_builtin(name: &str) -> bool {
             | "edge_between"
             | "spur_gear"
             | "helical_gear"
+            | "printed_thread"
+            | "printed_thread_hole"
+            | "reference"
             | "union"
             | "fuse"
             | "linear_pattern"
@@ -8439,6 +9592,70 @@ pub(crate) fn unmangle_name(name: &str) -> &str {
 /// predicate's message keeps the source's grouping (`(a + b) * 2`, not `a + b * 2`).
 fn describe_expr(expr: &Expr) -> String {
     crate::pretty::format_expr(expr)
+}
+
+/// The source name of each argument of a `union(...)` call (see
+/// [`crate::ir::UnionArgName`]), aligned with the evaluated `argv`: a spread's elements
+/// all carry the spread's span, a plain argument its own value's span.
+fn union_arg_names(args: &[Arg], argv: &[(Value, Span)]) -> Vec<crate::ir::UnionArgName> {
+    let mut out = Vec::with_capacity(args.len());
+    let mut at = 0usize;
+    for a in args {
+        if let Expr::Spread { list, span } = &a.value {
+            let n = argv[at.min(argv.len())..]
+                .iter()
+                .take_while(|(_, s)| s == span)
+                .count();
+            at += n;
+            out.push(crate::ir::UnionArgName {
+                stem: name_stem(list),
+                count: n,
+                spread: true,
+            });
+        } else {
+            at += 1;
+            out.push(crate::ir::UnionArgName {
+                stem: name_stem(&a.value),
+                count: 1,
+                spread: false,
+            });
+        }
+    }
+    out
+}
+
+/// The name an expression was written as, for a union member: a binding, a called USER
+/// function (through `move` / `rotate` / `mirror`, which only place a part; a builtin
+/// names nothing), a comprehension's element, an indexed list.
+fn name_stem(e: &Expr) -> Option<String> {
+    let mut e = e;
+    // Bounded: a source expression's nesting is bounded by the parser, and each step
+    // descends into a strictly smaller sub-expression.
+    loop {
+        match e {
+            Expr::Ident { name, .. } => return Some(unmangle_name(name).to_string()),
+            Expr::Path { name, .. } => return Some(name.node.clone()),
+            Expr::ListComp { elem, .. } => e = elem,
+            Expr::Index { base, .. } => e = base,
+            Expr::Call { callee, args, .. } => {
+                let callee_name = match callee.as_ref() {
+                    Expr::Ident { name, .. } => unmangle_name(name),
+                    Expr::Path { name, .. } => name.node.as_str(),
+                    _ => return None,
+                };
+                if matches!(callee_name, "move" | "rotate" | "mirror") {
+                    e = &args.first()?.value;
+                    continue;
+                }
+                // A builtin (`box`, `cylinder`, `fuse`, …) names no part.
+                if is_builtin(callee_name) {
+                    return None;
+                }
+                return Some(callee_name.to_string());
+            }
+            _ => return None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -9632,6 +10849,88 @@ mod tests {
             "the duplicate provide is rejected at the source (E0332), closing the \
              silent-exposure hole; got: {:?}",
             r.diagnostics.iter().map(|d| &d.code).collect::<Vec<_>>()
+        );
+    }
+
+    // Value: protects=two LOCATED interfaces at the same place on one face are E0332 (a
+    // connector consuming one would leave its coincident twin exposed); fails_when=the
+    // located-repeat guard compares only locator ShapeIds (each `move(cylinder(…))` is a
+    // new one); why_new=the duplicate tests cover un-located provides only; seam=none;
+    // no_claim=near-coincident frames (beyond 1e-9) are distinct seats here.
+    #[test]
+    fn a_located_repeat_at_the_same_place_is_rejected() {
+        let src = |second_x: &str| {
+            format!(
+                "struct S {{ d: Length }}\n\
+                 fn post() -> Solid {{ return cylinder(4mm, 10mm, datum_z()); }}\n\
+                 fn main() {{ process fdm;\n\
+                     let plate = box(60mm, 10mm, 3mm);\n\
+                     let p = post();\n\
+                     let a = provide(plate.seat, S {{ d: 1mm }}, move(cylinder(1mm, 0.2mm, datum_z()), 10mm, 5mm, 3mm));\n\
+                     let b = provide(plate.seat, S {{ d: 1mm }}, move(cylinder(1mm, 0.2mm, datum_z()), {second_x}, 5mm, 3mm));\n\
+                     rest(a, provide(p.foot, S {{ d: 1mm }}, cylinder(1mm, 0.2mm, datum_z())));\n\
+                     emit assembly(plate, p); }}\n"
+            )
+        };
+        let r = eval(&src("10mm"));
+        assert!(
+            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0332")
+                && d.message.contains("at this exact place")
+                && d.labels.len() == 1),
+            "{:?}",
+            r.diagnostics.iter().map(|d| &d.message).collect::<Vec<_>>()
+        );
+        // a distinct place on the same face is a legitimate repeat
+        let r = eval(&src("30mm"));
+        assert!(
+            !r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0332")),
+            "{:?}",
+            r.diagnostics.iter().map(|d| &d.message).collect::<Vec<_>>()
+        );
+    }
+
+    // Value: protects=the bare-face rule of a `provide`'s face argument applies to that
+    // access only — not inside a fn it calls, and not lost when that fn provides itself;
+    // fails_when=`providing_face` is a global set/reset flag (a nested provide resets it,
+    // a called fn inherits it); why_new=no test called a fn inside a provide's face;
+    // seam=none; no_claim=anything about the interfaces' frames.
+    #[test]
+    fn a_call_in_a_provides_face_argument_neither_inherits_nor_resets_the_bare_face_rule() {
+        let seat = |x: u32| {
+            format!("provide(plate.seat, S {{ d: 1mm }}, move(cylinder(1mm, 0.2mm, datum_z()), {x}mm, 5mm, 3mm));")
+        };
+        // (a) `seated()` provides two located seats itself; the outer provide's `.seat` must
+        // still be the BARE face (a third located seat), not the now-ambiguous face.
+        let nested = format!(
+            "struct S {{ d: Length }}\n\
+             fn seated() -> Solid {{ let plate = box(60mm, 10mm, 3mm); {} {} return plate; }}\n\
+             fn main() {{ process fdm;\n\
+                 let third = provide(seated().seat, S {{ d: 1mm }}, move(cylinder(1mm, 0.2mm, datum_z()), 50mm, 5mm, 3mm));\n\
+                 emit box(1mm, 1mm, 1mm); }}\n",
+            seat(10),
+            seat(30)
+        );
+        let r = eval(&nested);
+        assert!(
+            !r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0332")),
+            "{:?}",
+            r.diagnostics.iter().map(|d| &d.message).collect::<Vec<_>>()
+        );
+        // (b) inside a fn called from a provide's face argument, naming an ambiguous face is
+        // still E0332 (it used to read silently as the bare face).
+        let leaked = format!(
+            "struct S {{ d: Length }}\n\
+             fn named() -> Solid {{ let plate = box(60mm, 10mm, 3mm); {} {} let s = plate.seat; return plate; }}\n\
+             fn main() {{ process fdm; provide(named().top, S {{ d: 1mm }}); emit box(1mm, 1mm, 1mm); }}\n",
+            seat(10),
+            seat(30)
+        );
+        let r = eval(&leaked);
+        assert!(
+            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0332")
+                && d.message.contains("naming the face is ambiguous")),
+            "{:?}",
+            r.diagnostics.iter().map(|d| &d.message).collect::<Vec<_>>()
         );
     }
 
@@ -11890,4 +13189,11 @@ mod manufacturing_tests {
         assert!(crate::fem_run::describe_print(&res.part(r.design.shapes[0].id))
             .ends_with("printed up (0, -1, 0)"));
     }
+}
+
+/// A length / count for a diagnostic: up to 4 decimals, trailing zeros dropped.
+fn fmt_mm(v: f64) -> String {
+    let t = format!("{v:.4}");
+    let t = t.trim_end_matches('0').trim_end_matches('.');
+    if t == "-0" { "0".to_string() } else { t.to_string() }
 }

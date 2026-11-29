@@ -18,12 +18,17 @@
 //!   (all of `datum-core/src`, the `datum-occt` shim, this crate's `src` — `build.rs`):
 //!   any code change misses;
 //! - the OpenCascade version (or `stub` for the dependency-free backend);
-//! - the exact IR: SHA-256 of the `Debug` rendering of the [`Design`] AND of its
-//!   manufacturing record (which `Debug` omits for a pre-W2 design);
+//! - the exact IR: SHA-256 of the `Debug` rendering of the [`Design`] AND of what that
+//!   rendering omits but a cached verdict's text reads: its manufacturing record (omitted
+//!   for a pre-W2 design) and its member-name tables `union_names` / `spread_names` (the
+//!   order detail and the chain diagnostics name members by them, so a same-length rename
+//!   must miss);
 //! - the CONTENT (SHA-256) of every imported asset file the IR references;
 //! - the deliverable roots (the `emit`s' shapes, in order);
 //! - every switch the proofs read: `DATUM_JOINT_KERNEL`, `DATUM_JOINT_MEMO`,
-//!   `DATUM_INSERTION_EXHAUSTIVE`, `DATUM_GEOM_MEMO`. (`--allow-indeterminate` does not
+//!   `DATUM_INSERTION_EXHAUSTIVE`, `DATUM_GEOM_MEMO`, `DATUM_MESH_COLLISION`,
+//!   `DATUM_LOWERING_MEMO`, `DATUM_GEOM_CACHE` (a memo or cache switched off must not be
+//!   defeated by a warm entry stored with it on). (`--allow-indeterminate` does not
 //!   change a verdict — only whether an INDETERMINATE one may be written — so it is not
 //!   part of the key.)
 //!
@@ -54,7 +59,7 @@ use datum_core::joint::{KernelProof, ProofLine};
 use sha2::{Digest, Sha256};
 
 /// Bump when the stored format changes (the source hash covers every code change).
-pub const CACHE_FORMAT_VERSION: u32 = 1;
+pub const CACHE_FORMAT_VERSION: u32 = 2;
 
 /// Default size cap of the cache directory: 256 MiB.
 pub const DEFAULT_CACHE_MAX_BYTES: u64 = 256 * 1024 * 1024;
@@ -65,12 +70,17 @@ pub const SOURCE_HASH: &str = env!("DATUM_GATE_SOURCE_HASH");
 /// The datum version (the repository's `VERSION` file).
 const DATUM_VERSION: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../VERSION"));
 
-/// The proof switches read from the environment (part of the key).
-const SWITCHES: [&str; 4] = [
+/// The proof switches read from the environment (part of the key) — every memo and cache
+/// switch included: a run with one switched off must compute, never reuse an entry stored
+/// with it on.
+const SWITCHES: [&str; 7] = [
     "DATUM_JOINT_KERNEL",
     "DATUM_JOINT_MEMO",
     "DATUM_INSERTION_EXHAUSTIVE",
     "DATUM_GEOM_MEMO",
+    "DATUM_MESH_COLLISION",
+    datum_core::geom::LOWERING_MEMO_ENV,
+    "DATUM_GEOM_CACHE",
 ];
 
 /// A gate verdict: what the gate cannot recompute cheaply.
@@ -117,6 +127,10 @@ pub fn cache_key(design: &Design, roots: &[ShapeId], kernel_version: &str) -> Ca
         kernel_version: &'a str,
         ir_sha256: String,
         manufacturing_sha256: String,
+        /// The member-name tables the IR's `Debug` omits (presentation only — but the
+        /// cached order detail and chain diagnostics are written with them).
+        union_names_sha256: String,
+        spread_names_sha256: String,
         assets: Vec<(String, String)>,
         roots: Vec<usize>,
         switches: Vec<(&'a str, Option<String>)>,
@@ -139,6 +153,8 @@ pub fn cache_key(design: &Design, roots: &[ShapeId], kernel_version: &str) -> Ca
         kernel_version,
         ir_sha256: sha_hex(format!("{design:?}").as_bytes()),
         manufacturing_sha256: sha_hex(format!("{:?}", design.manufacturing).as_bytes()),
+        union_names_sha256: sha_hex(format!("{:?}", design.union_names).as_bytes()),
+        spread_names_sha256: sha_hex(format!("{:?}", design.spread_names).as_bytes()),
         assets,
         roots: roots.iter().map(|r| r.0).collect(),
         switches: SWITCHES
@@ -193,6 +209,23 @@ struct OrderRec {
     blocked: Vec<usize>,
     detail: String,
     chain_diagnostics: Vec<DiagRec>,
+    /// The certified withdrawal axis per member (the mounting instructions' directions),
+    /// every component `f64::to_bits` like [`LineRec::margin`].
+    withdrawals: Vec<Option<[u64; 3]>>,
+    /// The search's maneuvers (the instructions' "Move … together" steps).
+    maneuvers: Vec<ManeuverRec>,
+    /// An L-shaped withdrawal's first leg per member (axis, length), `f64::to_bits`.
+    withdrawal_pre: Vec<Option<([u64; 3], u64)>>,
+}
+
+/// One maneuver; its floats `f64::to_bits` like [`LineRec::margin`].
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ManeuverRec {
+    members: Vec<usize>,
+    axis: [u64; 3],
+    distance: u64,
+    after_removed: usize,
+    connector: usize,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -235,6 +268,16 @@ fn static_code(code: &str) -> &'static str {
     let leaked: &'static str = Box::leak(code.to_string().into_boxed_str());
     known.push(leaked);
     leaked
+}
+
+/// A vector stored bit-exactly (`f64::to_bits` per component).
+fn vec_bits(v: [f64; 3]) -> [u64; 3] {
+    v.map(f64::to_bits)
+}
+
+/// A vector stored by [`vec_bits`] back.
+fn vec_of_bits(b: [u64; 3]) -> [f64; 3] {
+    b.map(f64::from_bits)
 }
 
 fn line_rec(l: &ProofLine) -> LineRec {
@@ -325,13 +368,30 @@ fn entry_of(key: &CacheKey, v: &Verdict) -> Entry {
                 blocked: o.blocked.clone(),
                 detail: o.detail.clone(),
                 chain_diagnostics: o.chain_diagnostics.iter().map(diag_rec).collect(),
+                withdrawals: o.withdrawals.iter().map(|w| w.map(vec_bits)).collect(),
+                maneuvers: o
+                    .maneuvers
+                    .iter()
+                    .map(|m| ManeuverRec {
+                        members: m.members.clone(),
+                        axis: vec_bits(m.axis),
+                        distance: m.distance.to_bits(),
+                        after_removed: m.after_removed,
+                        connector: m.connector,
+                    })
+                    .collect(),
+                withdrawal_pre: o
+                    .withdrawal_pre
+                    .iter()
+                    .map(|w| w.map(|(axis, len)| (vec_bits(axis), len.to_bits())))
+                    .collect(),
             })
             .collect(),
     }
 }
 
 fn verdict_of(e: Entry) -> Option<Verdict> {
-    use datum_core::insertion::{InsertionOrder, OrderOutcome};
+    use datum_core::insertion::{InsertionOrder, Maneuver, OrderOutcome};
     let mut kernel = Vec::with_capacity(e.kernel.len());
     for k in e.kernel {
         kernel.push(KernelProof {
@@ -362,6 +422,23 @@ fn verdict_of(e: Entry) -> Option<Verdict> {
                 blocked: o.blocked,
                 detail: o.detail,
                 chain_diagnostics,
+                withdrawals: o.withdrawals.into_iter().map(|w| w.map(vec_of_bits)).collect(),
+                maneuvers: o
+                    .maneuvers
+                    .into_iter()
+                    .map(|m| Maneuver {
+                        members: m.members,
+                        axis: vec_of_bits(m.axis),
+                        distance: f64::from_bits(m.distance),
+                        after_removed: m.after_removed,
+                        connector: m.connector,
+                    })
+                    .collect(),
+                withdrawal_pre: o
+                    .withdrawal_pre
+                    .into_iter()
+                    .map(|w| w.map(|(axis, len)| (vec_of_bits(axis), f64::from_bits(len))))
+                    .collect(),
             },
         ));
     }
@@ -535,9 +612,63 @@ mod tests {
         assert_ne!(k.hex, cache_key(&c, &[], "7.9.1").hex, "process");
     }
 
+    // Value: protects=a same-length rename of a `union(...)` member or of an `assembly(..xs)`
+    // spread misses the gate cache (the cached order detail / chain diagnostics name members by
+    // `union_names` / `spread_names`, which the IR's `Debug` omits); fails_when=the key hashes
+    // only the `Debug` rendering (a warm cache prints the OLD names); why_new=both tables are new
+    // on this branch and no test renamed a member; seam=none; no_claim=the CLI's cache-hit path
+    #[test]
+    fn a_renamed_member_misses() {
+        for (src, from, to) in [
+            (
+                "fn main() { process fdm; let ab = box(1mm, 1mm, 1mm); let cd = move(box(1mm, 1mm, 1mm), 5mm, 0mm, 0mm); emit union(ab, cd); }",
+                "ab",
+                "xy",
+            ),
+            (
+                "fn main() { process fdm; let base = box(9mm, 9mm, 1mm); let pins = [move(box(1mm, 1mm, 1mm), 2mm * i, 0mm, 1mm) for i in 0..2]; emit assembly(base, ..pins); }",
+                "pins",
+                "bars",
+            ),
+        ] {
+            let a = design(src);
+            let b = design(&src.replace(from, to));
+            assert_eq!(format!("{a:?}"), format!("{b:?}"), "the rename is invisible to `Debug`: {src}");
+            assert_ne!(
+                (&a.union_names, &a.spread_names),
+                (&b.union_names, &b.spread_names),
+                "{src}"
+            );
+            assert_ne!(cache_key(&a, &[], "7.9.1").hex, cache_key(&b, &[], "7.9.1").hex, "{src}");
+        }
+    }
+
+    // Value: protects=switching the lowering memo or the geometry cache off changes the gate
+    // key (a run with it off computes instead of reusing a verdict stored with it on);
+    // fails_when=`DATUM_LOWERING_MEMO` / `DATUM_GEOM_CACHE` leave `SWITCHES`; why_new=both
+    // switches were added after the key; seam=none; no_claim=-
+    #[test]
+    fn every_memo_and_cache_switch_is_part_of_the_key() {
+        for v in ["DATUM_LOWERING_MEMO", "DATUM_GEOM_CACHE", "DATUM_GEOM_MEMO", "DATUM_JOINT_MEMO"] {
+            assert!(SWITCHES.contains(&v), "{v}");
+        }
+        let d = design("fn main() { process fdm; emit box(1mm, 1mm, 1mm); }");
+        let k = cache_key(&d, &[], "7.9.1");
+        for v in ["DATUM_LOWERING_MEMO", "DATUM_GEOM_CACHE"] {
+            assert!(k.material.contains(&format!("\"{v}\"")), "{v} in {}", k.material);
+        }
+    }
+
+    // Value: protects=a cached insertion order keeps its withdrawals, maneuvers and L-path
+    // legs BIT-EXACTLY, NaN / infinity included (the mounting instructions are written from
+    // them); fails_when=a field is dropped on store or load, or stored as a plain JSON number
+    // (serde_json without `float_roundtrip` reads 39.430133835633676 back 1 ULP off, writes
+    // NaN / infinity as null), so a warm-cache `datum assembly` differs from a cold one;
+    // why_new=the round trip only covered values serde_json happens to read back exactly;
+    // seam=none; no_claim=the CLI's cache-hit path (unit round trip only)
     #[test]
     fn a_verdict_round_trips_bit_exactly() {
-        use datum_core::insertion::{InsertionOrder, OrderOutcome};
+        use datum_core::insertion::{InsertionOrder, Maneuver, OrderOutcome};
         let line = |s: Status, m: Option<f64>, code: &'static str| ProofLine {
             status: s,
             margin: m,
@@ -545,6 +676,9 @@ mod tests {
             code,
             fix: "f".into(),
         };
+        // 17 significant digits that serde_json's default parser reads back 1 ULP off
+        let tight = f64::from_bits(0x4043_b70e_a022_798f);
+        assert_eq!(tight.to_string(), "39.430133835633676");
         let v = Verdict {
             kernel: vec![KernelProof {
                 connector: 3,
@@ -565,6 +699,34 @@ mod tests {
                         datum_core::Span::new(1, 4),
                     )
                     .with_code("E0763")],
+                    withdrawals: vec![
+                        None,
+                        Some([0.0, 0.0, -1.0]),
+                        Some([0.1 + 0.2, -0.5, tight]),
+                        Some([f64::NAN, f64::INFINITY, f64::NEG_INFINITY]),
+                    ],
+                    maneuvers: vec![
+                        Maneuver {
+                            members: vec![1, 2],
+                            axis: [0.0, 0.0, 1.0],
+                            distance: 2.5,
+                            after_removed: 1,
+                            connector: 7,
+                        },
+                        Maneuver {
+                            members: vec![0],
+                            axis: [tight, -0.0, f64::NAN],
+                            distance: tight,
+                            after_removed: 0,
+                            connector: 2,
+                        },
+                    ],
+                    withdrawal_pre: vec![
+                        None,
+                        Some(([0.0, 1.0, 0.0], 16.5)),
+                        Some(([tight, 0.0, 0.0], f64::NAN)),
+                        Some(([0.0, 0.0, 1.0], tight)),
+                    ],
                 },
             )],
         };
@@ -572,7 +734,25 @@ mod tests {
         let key = cache_key(&d, &[], "7.9.1");
         let json = serde_json::to_vec(&entry_of(&key, &v)).unwrap();
         let back = verdict_of(serde_json::from_slice(&json).unwrap()).unwrap();
-        assert_eq!(back, v);
+        // NaN != NaN, so compare every float bit for bit
+        let bits = |o: &InsertionOrder| {
+            let w: Vec<Option<[u64; 3]>> =
+                o.withdrawals.iter().map(|w| w.map(|a| a.map(f64::to_bits))).collect();
+            let m: Vec<([u64; 3], u64)> = o
+                .maneuvers
+                .iter()
+                .map(|m| (m.axis.map(f64::to_bits), m.distance.to_bits()))
+                .collect();
+            let p: Vec<Option<([u64; 3], u64)>> = o
+                .withdrawal_pre
+                .iter()
+                .map(|w| w.map(|(a, l)| (a.map(f64::to_bits), l.to_bits())))
+                .collect();
+            (w, m, p)
+        };
+        assert_eq!(bits(&back.orders[0].1), bits(&v.orders[0].1));
+        assert_eq!(format!("{back:?}"), format!("{v:?}"));
+        assert_eq!(back.kernel, v.kernel);
         assert_eq!(
             back.kernel[0].intact.margin.map(f64::to_bits),
             Some((0.1f64 + 0.2).to_bits())

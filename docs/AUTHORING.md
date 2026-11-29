@@ -132,6 +132,10 @@ fn main() {
 }
 ```
 
+A `#name` after the path imports only that PRODUCT (or sub-assembly) of a STEP file, at its place
+in the file — `import_geometry feld "vendor/ref.stp#spielfeld_asm v8";` (exact name; none of that
+name is `E0498`).
+
 You also place it like any part — a **connector**, never x/y/z:
 
 ```datum
@@ -391,7 +395,7 @@ parameters require `mm`-dimensioned values; `Angle` parameters require `deg`/`ra
 | `fillet_profile(p: Profile, r: Length \| [Length])` | `Profile` | `fillet_profile(rect_profile(40.0mm, 20.0mm), 3.0mm)` rounds every sharp corner; `fillet_profile(poly, [0.0mm, 2.0mm, 2.0mm, 0.0mm])` one radius **per corner** in order (polygon: authored order; rect: CCW from lower-left; `0mm` = sharp). A radius that does not fit, a wrong count, or a round base → `E0488` |
 | `extrude(profile: Profile, height: Length, axis: Axis)` | `Solid` | `extrude(regular_profile(6, 12.0mm), 25.0mm, datum_z())` — drag a 2D `profile` straight along `axis` (`+Z`) for `height` (a prism). height **positive** else `E0441`; a kernel build failure → `E0443` |
 | `arc_path(radius: Length, angle: Angle)` | `Path` | `arc_path(30.0mm, 90deg)` — a **circular-arc** sweep path of `radius` through `angle` (an elbow/bend). radius **positive**, angle in `(0, 2π]`, else `E0440` |
-| `helix_path(radius: Length, pitch: Length, turns: Count)` | `Path` | `helix_path(20.0mm, 8.0mm, 5)` — a **helical** sweep path of `radius`, axial rise `pitch` per turn, for `turns` revolutions (a spring/thread). radius/pitch/turns **positive** (and not a runaway turn count) else `E0440` |
+| `helix_path(radius: Length, pitch: Length, turns: Count)` | `Path` | `helix_path(20.0mm, 8.0mm, 5)` — a **helical** sweep path of `radius`, axial rise `pitch` per turn, for `turns` revolutions (a spring/thread). radius/pitch/turns **positive** (and not a runaway turn count) else `E0440`. `sweep` takes the profile as the helix's **axial section** (local `+X` radially outward, `+Y` along the axis, origin on the helix; the axis runs through `(-radius, 0, 0)`, a right-hand helix) — a V profile on a core is a screw thread; taller than `pitch` or reaching the axis → `E0443` |
 | `point_path(points: [(Length, Length, Length)], up)` / `closed_point_path(points, up)` | `Path` | `closed_point_path([(30mm * cos(i * 15deg), 20mm * sin(i * 15deg), 0mm) for i in 0..24], (0, 0, 1))` — a **smooth 3D spine through the points** (open, or a closed loop — do not repeat the first point). `up` keeps a swept profile upright: one unit-less direction `(x, y, z)`, or a `[(x, y, z)]` with **one per point** (for a path that climbs vertically or banks). < 2 (closed: 3) or > 10000 points, a repeated point, a collinear loop, a zero `up`, a wrong `up` count, or `up`s > 90° apart → `E0494` |
 | `sweep(profile: Profile, path: Path)` | `Solid` | `sweep(circle_profile(10.0mm), arc_path(30.0mm, 90deg))` — **drag** a 2D `profile` along a curved `path` (a pipe/elbow/spring). A degenerate profile → `E0439`; a degenerate path → `E0440`; a self-intersecting sweep (the path bends tighter than the section) → `E0443` |
 | `loft(profiles: [Profile], height: Length, axis: Axis)` | `Solid` | `loft([rect_profile(40.0mm, 20.0mm), circle_profile(15.0mm)], 30.0mm, datum_z())` — **blend** between 2+ `profiles` placed evenly along `axis` (`+Z`) over `height` (a square-to-round transition). Fewer than 2 (or more than 256) profiles → `E0442`; height **positive** else `E0441`; incompatible sections → `E0443` |
@@ -402,6 +406,7 @@ parameters require `mm`-dimensioned values; `Angle` parameters require `deg`/`ra
 | `chamfer_in(solid: Solid, distance: Length, region: Solid)` | `Solid` | `chamfer_in(part, 1.0mm, rim_region)` — bevel **only** the edges inside `region` (the region-selected chamfer). Same selection rule; `E0432` / `E0483` / `E0433` |
 | `edge_between(a: FaceSet, b: FaceSet)` | `EdgeSet` | `edge_between(b.face_top, b.face_xmin)` — the single edge **shared by two adjacent faces** (Approach C). The two faces must be **adjacent** and on the **same** solid (else `E0444`); pass the result to `fillet_edges`/`chamfer_edges` |
 | `spur_gear(module: Length, teeth: Count, pressure_angle: Angle, width: Length)` | `Solid` | `spur_gear(2.0mm, 17, 20deg, 6.0mm)` — real involute teeth |
+| `printed_thread(d: Length, pitch: Length, length: Length)` / `printed_thread_hole(d, pitch, depth)` | `Solid` | `printed_thread(6mm, 1mm, 10mm)` — a **3D-printable (FDM only) metric thread pair** with tested clearances: the screw (M6+; M6 printed thinner, Ø5.4, plain ISO from M8; along `+Z` from 0, tip chamfered) and the solid to `cut` its threaded hole (45° entry chamfer at `z = 0`, depth along `+Z`). Never hand-build a printed thread from `helix_path`. Holes from M5. A thread in a part not made by `fdm` (`process fdm;` or `part.process = fdm;`), a screw below M6 or impossible dimensions → `E0499` |
 | `helical_gear(module: Length, teeth: Count, pressure_angle: Angle, width: Length, helix_angle: Angle)` | `Solid` | `helical_gear(2.0mm, 17, 20deg, 6.0mm, 15deg)` |
 | `union(a: Solid, …)` (variadic, min 1) | `Solid` | `union(a, b)` — **compound** of separable solids (many bodies, exported as many solids — not welded) |
 | `fuse(a: Solid, b: Solid, …)` (variadic, min 2) | `Solid` | `fuse(shaft, lug, head)` — the **explicit variadic weld**: fold 2+ overlapping solids into ONE connected body (one solid); degenerate/empty → `E0480` |
@@ -426,6 +431,7 @@ All three accept the `..list` spread in their variadic slot (§7).
 | `center_distance(a: Solid, b: Solid)` | `Length` | `ensure(center_distance(g1, g2) == module*(z1+z2)/2)` |
 | `clearance(a: Solid, b: Solid)` | `Length` | **only inside `obligation(...)`** — `obligation(clearance(a,b) >= 0.2mm, fdm)`. Direct use is `E0313` |
 | `interference(a: Solid, b: Solid)` | `Count` | **only inside `obligation(...)`** — `obligation(interference(g1,g2) <= 0.0, fdm)`. Direct use is `E0313` |
+| `interference(x: Solid)` | `Count` | **only inside `obligation(...)`** — the solids of `x` against EACH OTHER, every pair: `obligation(interference(layout) <= 0.0, fdm)` (§6.13). Direct use is `E0313` |
 
 **Math functions** (pure numbers; usable in `let`, parameter defaults, `require`/`ensure`):
 
@@ -466,7 +472,7 @@ A `StandardPart` exposes named nominal dimensions via field access, each a `Leng
 `screw.key_size`, `screw.pitch`; `nut.width_across_flats`, `nut.thickness`,
 `nut.pitch`, `nut.nominal`; `bearing.bore`, `bearing.outer_diameter`, `bearing.width`.
 
-### 4.4 Contract forms (all return unit; positional args only)
+### 4.4 Contract forms (all return unit except `provide`, which returns the interface it registers; positional args only)
 
 | Form | Meaning | Use it like this |
 |---|---|---|
@@ -494,7 +500,8 @@ Notes:
 - A **face** is any `solid.fieldname` (the field name is arbitrary and symbolic —
   `body.inner`, `body.axis`, `seat.head` all yield a `Face`). It is not pre-declared.
 - A face carries **at most one** interface; a second `provide` on the same face is
-  `E0332`.
+  `E0332` — except several LOCATED interfaces, each with its own locator (repeated seats:
+  keep the value each `provide` returns, §6.13).
 - A **`.face_<tag>`** access is special (Pillar 2): it names a deterministic **set
   of kernel faces** (a `FaceSet`), not a construction-history interface. On a `box`
   the tags are `top` / `bottom` / `xmin` / `xmax` / `ymin` / `ymax` / `all`
@@ -1125,6 +1132,58 @@ where the channel is open (each link goes in there) — the open chain is then p
 path and certified clear of the structure (`E0765`) with every joint in range (`E0766`). A
 track open on one side takes `drop_in((x, y, z))` (the direction the links move in).
 
+### 6.13 A machine is an ASSEMBLY — never solids moved into place and `union`ed
+
+A machine (a mechanism, a frame with screwed parts, anything that is MOUNTED) is written as
+parts in their OWN frames joined by connectors and composed with `assembly(...)`. Datum then
+places every part, proves it is held, proves the mechanism moves over its ranges, finds a
+mounting order and writes the mounting instructions (`datum assembly`), and `datum export` writes
+one global STEP (every part at its solved pose, real threads) plus one print file per distinct
+part. A `union` of moved solids gets none of that — only the clearances someone thought to write
+down. If a connector the machine needs does not exist, say so and extend datum; never fall back
+to a union layout.
+
+- printed screws: `screw(placed_hole_cutter, placed_thread)` — keep the placed features;
+- turning / sliding / set-down parts: `pivot`, `slide`, `rail`, `rest` with LOCATED interfaces
+  (a marker disc carries the frame; fuse it to a cylinder spanning the pin's / guide's length);
+  a `rest`'s locators sit ON the touching faces — a part `datum assembly` measures more than
+  0.025 mm off its support is loose (`E0786`);
+- several identical seats on one part: keep the interface `provide` returns;
+- the field, workpieces, a plug's room: `reference(…)`, fixed to a part with `attach` or set down
+  with `rest`;
+- poses: write the machine as a function of its drivers (`fn maschine(hub: Length)` with
+  `slide(guide, bush, 0mm, travel, hub)`) and emit each pose to check;
+- groups for obligations: `union(..boards)` of members is measured where the assembly puts them.
+
+```datum
+struct Axle { d: Length }
+
+fn main() {
+    process fdm;
+    // a block with a printed M6 hole, a printed shoulder screw, a link turning on the shoulder
+    let hole = move(rotate(printed_thread_hole(6mm, 1mm, 8mm), 1, 0, 0, 180deg), 10mm, 10mm, 12mm);
+    let block = cut(box(20mm, 20mm, 12mm), hole);
+    let thread = printed_thread(6mm, 1mm, 5mm);
+    let shoulder = move(cylinder(7mm, 4.2mm, datum_z()), 0mm, 0mm, -4.2mm);
+    let bolt = fuse(move(extrude(regular_profile(6, 10mm), 4mm, datum_z()), 0mm, 0mm, -8.2mm), shoulder, thread);
+    screw(hole, thread);
+    let bore = cylinder(7.4mm, 4mm, datum_z());
+    let link = cut(move(box(30mm, 10mm, 4mm), -5mm, -5mm, 0mm), bore);
+    pivot(provide(bolt.shoulder, Axle { d: 7mm }, shoulder), provide(link.bore, Axle { d: 7.4mm }, bore));
+    let demo = assembly(block, bolt, link);
+    emit demo;
+}
+```
+
+`datum assembly` on it: the link is retained between block and screw head, and the order is
+block, link (held by hand), screw (≈ 5 turns until it seats). It also prints `W0770` for the
+0.2 mm radial play.
+
+For a loose COLLECTION of solids that is not mounted (a print bed, a kit of separate pieces), a
+`union` deliverable still exports as one named, grouped STEP, and `obligation(interference(x) <=
+0.0, fdm)` checks every pair of its solids; `import_geometry feld "vendor/ref.stp#product"`
+imports one product of a supplied STEP.
+
 ## 7. The `..` spread
 
 `..list` is valid **only as a call argument**, and only into a **variadic** builtin
@@ -1226,6 +1285,16 @@ is `E0119`. A spread anywhere else (`let x = ..xs;`, `[..xs]`) is a parse error
    thickness) the outside views hide. Read the PNG back — don't design blind. A plane
    exactly on a face (a slot floor) is cut 0.01 mm past it, and the label says so; a
    plane outside the part or through empty space is `E0484`: move it.
+7. **Measure it — or a part you were given.** `datum inspect <path>` reports, for a design's
+   built deliverables or any `.step` / `.stp` / `.stl` file, each body's volume, box and
+   topology; `--section y=0` lists the exact curves a plane cuts (lines with their angle, arcs
+   with their radius), `--ray x,y,z:dx,dy,dz` where a line enters and leaves, and `--thread`
+   the thread of each body (pitch, Ø, flank angles, hand, the ISO 68-1 profile it matches) plus
+   the flank gap and axial play of every screw / hole pair of the same pitch and hand. An STL's
+   bodies are its separate mesh pieces (a hollow part stays one body). A measurement the kernel
+   cannot make is `E0792` on stderr and exit `3` — check the file, not the source. Analysing a
+   supplier's or a tester's STEP is a `datum inspect` run — never a hand-written kernel or mesh
+   script.
 
 CLI exit codes: `0` accepted (and all obligations measured + passing); `1` rejected
 (hard errors) **or** a measured obligation/collision hard-FAILs; `2` usage/I/O (file
@@ -1249,7 +1318,9 @@ Repair-loop heuristics, most common first:
 - **`E0313`** — `clearance`/`interference` used outside `obligation(...)`; wrap it.
 - **`E0311`** — `mesh(...)` on a part with no `provide(...GearMesh...)`; add the
   `provide`.
-- **`E0332`** — two `provide`s on the same face; use a distinct face name.
+- **`E0332`** — two `provide`s on the same face; use a distinct face name (several LOCATED
+  interfaces on one face are allowed, each with its own locator: use the values `provide`
+  returns instead of the face name).
 - **`E0343`** — a standard part outside the modeled subset (bad screw size/length,
   bad bearing designation); pick a supported one (§4.3).
 - **`E0114`/`E0116`/`E0117`** — collection misuse: empty/mixed list, non-`Count`
@@ -1349,7 +1420,7 @@ region).
       `Solid`.
 - [ ] Standard parts within the modeled subset; `cap_screw` has a length, `hex_nut`
       does not.
-- [ ] Each face gets at most one `provide`.
+- [ ] Each face gets at most one `provide` (or several LOCATED ones, each with its own locator).
 
 ---
 

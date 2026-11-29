@@ -44,7 +44,7 @@
 
 use crate::assembly::AssemblyGraph;
 use crate::discharge::{Status, NEAR_BOUNDARY_EPSILON};
-use crate::geom::{lower_with_placements, placement_of, BBox, GeometryBackend, Handle};
+use crate::geom::{lower_with_placements_with_warnings, placement_of, BBox, GeometryBackend, Handle};
 use crate::ir::Design;
 
 /// The intended press-fit allowance (mm³). A common volume at or below this is
@@ -121,6 +121,9 @@ pub struct CollisionReport {
     /// Every panel nut against every member except its own part (connector order,
     /// then member order). Counted in the tallies and the verdict like a pair.
     pub nuts: Vec<NutCollision>,
+    /// The screwed parts the check view could not turn (`W0771`): measured at their
+    /// modeled angle only, so none of their pairs / nuts passes (INDETERMINATE).
+    pub untraced: Vec<crate::mechanism::UntracedTurn>,
 }
 
 impl CollisionReport {
@@ -159,7 +162,7 @@ impl CollisionReport {
 
 /// Measure pairwise assembly collision in the SOLVED positions.
 ///
-/// Lowers `design` ONCE with [`lower_with_placements`] (which applies the solved
+/// Lowers `design` ONCE with [`crate::geom::lower_with_placements`] (which applies the solved
 /// transforms in M4), then for every pair of distinct sub-parts measures the common
 /// volume of their placed handles and decides PASS / FAIL / INDETERMINATE against
 /// the [`PRESS_FIT_ALLOWANCE`] (with the [`NEAR_BOUNDARY_EPSILON`] determinism
@@ -189,10 +192,10 @@ pub fn check_collisions_with(
 ) -> CollisionReport {
     // Build the assembly once, capturing each member's placed handle.
     let t_lower = std::time::Instant::now();
-    let lowered = lower_with_placements(design, backend);
+    let lowered = lower_with_placements_with_warnings(design, backend);
     crate::ride_assembly::note("  collision: the geometry", t_lower);
-    let placements = match lowered {
-        Ok((_root, placements)) => placements,
+    let (placements, untraced) = match lowered {
+        Ok(l) => (l.placements, l.untraced),
         Err(diags) => {
             // The geometry could not be built: report every pair as indeterminate
             // (never a silent pass), attributing the lowering failure.
@@ -214,7 +217,11 @@ pub fn check_collisions_with(
                 }
             }
             let nuts = unmeasured_nuts(design, graph, &detail);
-            return CollisionReport { pairs, nuts };
+            return CollisionReport {
+                pairs,
+                nuts,
+                untraced: Vec::new(),
+            };
         }
     };
 
@@ -231,9 +238,27 @@ pub fn check_collisions_with(
             .collect(),
     };
     let coax = CoaxialPairs::new(design, graph);
+    // Printed screws: a screw and its hole part may overlap only inside the thread zone, by
+    // the screw's thread.
+    let zones = screw_zones(design, graph, backend);
     let mut pairs = Vec::new();
     for i in 0..n {
         for j in (i + 1)..n {
+            if let Some((hole_m, screw_m, ex)) =
+                zones.iter().find(|(h, s, _)| (*h == i && *s == j) || (*h == j && *s == i))
+            {
+                pairs.push(measure_screw_pair(
+                    graph,
+                    &placements,
+                    i,
+                    j,
+                    *hole_m,
+                    *screw_m,
+                    ex.clone(),
+                    backend,
+                ));
+                continue;
+            }
             // A pair directly mated by a COAXIAL connector (shaft seated INTO a bore)
             // legitimately overlaps — that overlap IS the intended seat, not a
             // collision. We mark such pairs so the decision treats overlap as an
@@ -288,8 +313,28 @@ pub fn check_collisions_with(
             }
         }
     }
-    let nuts = check_panel_nuts(design, graph, &placements, &boxes, backend);
-    CollisionReport { pairs, nuts }
+    let mut nuts = check_panel_nuts(design, graph, &placements, &boxes, backend);
+    // A screwed part the view could not turn stands at its modeled angle: clear there is
+    // not clear at every angle (a FAIL stands — the part at that angle lies inside its turn
+    // envelope, which would collide too).
+    for (members, status, detail) in pairs
+        .iter_mut()
+        .map(|p| ([p.a, p.b], &mut p.status, &mut p.detail))
+        .chain(nuts.iter_mut().map(|n| ([n.part, n.member], &mut n.status, &mut n.detail)))
+    {
+        if *status != Status::Pass {
+            continue;
+        }
+        if let Some(note) = crate::mechanism::untraced_note(&untraced, &members) {
+            *status = Status::Indeterminate;
+            *detail = format!("{detail}; but {note}: not proven clear at every angle, left indeterminate");
+        }
+    }
+    CollisionReport {
+        pairs,
+        nuts,
+        untraced,
+    }
 }
 
 /// A member's conservative bounding box, or `None` when it cannot be trusted as an
@@ -452,6 +497,7 @@ fn unmeasured_nuts(design: &Design, graph: &AssemblyGraph, detail: &str) -> Vec<
 /// member pairs, collected ONCE from the edge list (a per-pair edge scan made the pair
 /// loop `O(n²·edges)`). A `BTreeSet`, never a `HashMap`. Shared with the
 /// insertion-order search.
+#[derive(Clone)]
 pub(crate) struct CoaxialPairs(std::collections::BTreeSet<(usize, usize)>);
 
 impl CoaxialPairs {
@@ -474,6 +520,130 @@ impl CoaxialPairs {
     /// Whether members `i` and `j` are directly coaxially mated.
     pub(crate) fn contains(&self, i: usize, j: usize) -> bool {
         self.0.contains(&(i.min(j), i.max(j)))
+    }
+}
+
+/// Every `screw` connector's `(hole member, screw member, thread exemption)` (in world
+/// coordinates, `None` when it cannot be built — the pair is then indeterminate).
+fn screw_zones(
+    design: &Design,
+    graph: &AssemblyGraph,
+    backend: &mut impl GeometryBackend,
+) -> Vec<(usize, usize, Option<crate::mechanism::ThreadExemption>)> {
+    if design.screws.is_empty() {
+        return Vec::new();
+    }
+    let solved = crate::assembly::solve(design, graph);
+    let mut out = Vec::new();
+    for e in &graph.edges {
+        let is_screw = design
+            .connectors
+            .get(e.connector)
+            .is_some_and(|c| c.kind.screw().is_some());
+        if is_screw {
+            let ex = crate::mechanism::thread_exemption(design, graph, &solved, backend, e.connector);
+            out.push((e.a, e.b, ex));
+        }
+    }
+    out
+}
+
+/// A screw against its hole part: their overlap OUTSIDE the region the screw's THREAD may
+/// engage ([`crate::mechanism::thread_exemption`]: the thread zone without the thread's core
+/// and without every place the screw's other material takes) — inside it is the engaged
+/// thread (proven by the `screw` connector's own checks). An overlap there that cannot be
+/// shown to be the thread's (the screw's other material is unbounded) is indeterminate.
+#[allow(clippy::too_many_arguments)]
+fn measure_screw_pair(
+    graph: &AssemblyGraph,
+    placements: &crate::geom::Placements,
+    i: usize,
+    j: usize,
+    hole_m: usize,
+    screw_m: usize,
+    ex: Option<crate::mechanism::ThreadExemption>,
+    backend: &mut impl GeometryBackend,
+) -> PairCollision {
+    let unmeasured = |why: String| PairCollision {
+        a: i,
+        b: j,
+        measured: None,
+        status: Status::Indeterminate,
+        detail: why,
+    };
+    let (Some(hh), Some(hs), Some(ex)) = (
+        placement_of(placements, graph.parts[hole_m].shape),
+        placement_of(placements, graph.parts[screw_m].shape),
+        ex,
+    ) else {
+        return unmeasured(
+            "the screw, its hole part or its thread zone could not be built; left indeterminate"
+                .to_string(),
+        );
+    };
+    let outside = match backend.cut(hs, ex.region) {
+        Ok(h) => h,
+        Err(e) => {
+            return unmeasured(format!(
+                "could not cut the thread zone from the screw: {}; left indeterminate",
+                e.message
+            ))
+        }
+    };
+    let v = match backend.common_volume(outside, hh) {
+        Ok(v) => v,
+        Err(e) => {
+            return unmeasured(format!(
+                "could not measure common volume: {}; left indeterminate, not silently passed",
+                e.message
+            ))
+        }
+    };
+    let mut status = decide(v);
+    let detail = match status {
+        Status::Pass => match &ex.unbounded {
+            None => format!(
+                "screwed in: overlap only inside the thread zone (outside it {}mm³)",
+                crate::ir::format_value(round6(v))
+            ),
+            Some(why) => {
+                status = Status::Indeterminate;
+                format!(
+                    "the screw overlaps its hole part only inside the thread zone, but its \
+                     material besides the thread cannot be bounded ({why}): that overlap is not \
+                     proven to be the thread's; left indeterminate"
+                )
+            }
+        },
+        Status::Fail => {
+            // Outside the whole zone, or inside it by more than the thread?
+            let in_zone = backend
+                .cut(hs, ex.zone)
+                .and_then(|o| backend.common_volume(o, hh))
+                .map(decide);
+            if matches!(in_zone, Ok(Status::Fail)) {
+                format!(
+                    "{} — the screw overlaps its hole part OUTSIDE the thread zone (a shoulder \
+                     or head sunk into the part, or the thread running past a blind hole)",
+                    detail_line(status, v)
+                )
+            } else {
+                format!(
+                    "{} — inside the thread zone the screw meets its hole part with more than \
+                     its thread: material fused onto the thread or filling its grooves (it \
+                     reaches into the hole's thread), or material left in the hole's bore",
+                    detail_line(status, v)
+                )
+            }
+        }
+        Status::Indeterminate => detail_line(status, v),
+    };
+    PairCollision {
+        a: i,
+        b: j,
+        measured: Some(v),
+        status,
+        detail,
     }
 }
 
@@ -513,6 +683,27 @@ fn measure_pair(
     // as the boolean's `0`. A seated pair always takes the boolean (its verdict is the
     // seat's); an unmeasurable separation falls back to it.
     if prove_apart && !seated {
+        // The collision MESHES first ([`crate::collide`]): a gap wider than both meshes'
+        // deviations proves the real solids apart too — the same row, without the kernel.
+        // (An `Apart` distance is already the real solids' bound: the deviations are
+        // subtracted by the judge.)
+        if crate::collide::enabled() {
+            if let (Some(mi), Some(mj)) = (backend.collision_mesh(hi), backend.collision_mesh(hj)) {
+                if let crate::collide::Quick::Done(crate::collide::Verdict::Apart(d)) =
+                    crate::collide::judge_quick(&mi, &mj, PRESS_FIT_ALLOWANCE, 1.0)
+                {
+                    if d > APART_EPS {
+                        return PairCollision {
+                            a: i,
+                            b: j,
+                            measured: Some(0.0),
+                            status: Status::Pass,
+                            detail: detail_line(Status::Pass, 0.0),
+                        };
+                    }
+                }
+            }
+        }
         if let Ok(d) = backend.separation(hi, hj) {
             if d.is_finite() && d > APART_EPS {
                 return PairCollision {

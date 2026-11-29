@@ -975,6 +975,24 @@ pub trait GeometryBackend {
     /// Boolean union `a ∪ b`: the solids fused into one.
     fn fuse(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle>;
 
+    /// Boolean union of every part (at least two) in ONE operation. The default folds
+    /// [`Self::fuse`] (`acc = fuse(acc, next)`); the OCCT backend runs a single n-ary
+    /// General Fuse, which intersects each pair of overlapping faces once instead of
+    /// re-intersecting the growing accumulator against every later operand. Its result is
+    /// the same union the fold builds (nothing is checked or re-done afterwards): like any
+    /// boolean it relies on every operand declaring its real tolerances, which the OCCT
+    /// backend's sweeps do (their B-spline faces carry the approximation error).
+    fn fuse_many(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
+        let (first, rest) = parts
+            .split_first()
+            .ok_or_else(|| GeometryError::new("fuse_many: needs at least two parts"))?;
+        let mut acc = *first;
+        for &next in rest {
+            acc = self.fuse(acc, next)?;
+        }
+        Ok(acc)
+    }
+
     /// Boolean intersection `a ∩ b`: only the material inside both solids. The OCCT
     /// backend builds it with `BRepAlgoAPI_Common`, REQUIRING the operation report
     /// success and a non-null result. An EMPTY result is not an `Err` here — the
@@ -1352,6 +1370,30 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// The COLLISION MESH of solid `h` at its pose ([`crate::collide`]): meshed once at
+    /// [`crate::collide::MESH_DEFLECTION_MM`] with its MEASURED deviation, cached per
+    /// handle; a handle made by moving a meshed one (`translate`, `rotate`, `locate`)
+    /// reuses that mesh at the moved pose. `None` when the backend has no meshes, the
+    /// shape cannot be meshed, or its measured deviation exceeds
+    /// [`crate::collide::MAX_MESH_DEVIATION_MM`] — the caller then measures with the
+    /// exact kernel. Never changes the shape itself (a later export meshes as before).
+    fn collision_mesh(&mut self, _h: Handle) -> Option<crate::collide::MeshInstance> {
+        None
+    }
+
+    /// The backend's LOWERING MEMO ([`LoweringMemo`]): a design lowered on this backend
+    /// before is not lowered again while its shapes are still in the arena. `None` (the
+    /// default) lowers every time.
+    fn lowering_memo(&mut self) -> Option<&mut LoweringMemo> {
+        None
+    }
+
+    /// Whether every shape created before `mark` is still in the arena (no truncate has
+    /// released part of it since). The default `false` makes the [`LoweringMemo`] unusable.
+    fn arena_mark_live(&self, _mark: ArenaMark) -> bool {
+        false
+    }
+
     /// Grow solid `h` OUTWARD by a uniform 3D skin offset of `dist` (mm) — adds the
     /// fit clearance. The OCCT backend builds it with
     /// `BRepOffsetAPI_MakeOffsetShape::PerformByJoin` (a positive/outward skin
@@ -1610,6 +1652,21 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// Read ONE product of a STEP file (`import_geometry x "f.stp#name";`): the first
+    /// product or sub-assembly named `product` (an instance's name or its product's, in
+    /// the file's assembly order), with every solid under it at its place in the file,
+    /// plus the file's content hash like [`Self::import_step`]. A file with no such
+    /// product is an `Err` whose message holds `no product named`. The default errors.
+    fn import_step_product(
+        &mut self,
+        _path: &std::path::Path,
+        _product: &str,
+    ) -> GeometryResult<(Handle, String)> {
+        Err(GeometryError::new(
+            "this backend does not import a STEP product (import_step_product unimplemented)",
+        ))
+    }
+
     /// Read a foreign STL mesh from `path` (Pillar 5), returning the imported solid's
     /// [`Handle`] AND a deterministic content hash of the file BYTES (§4.2). The OCCT
     /// backend reads it with `RWStl::ReadFile` (gated on success), so a missing/
@@ -1825,6 +1882,60 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// `datum inspect`: every SOLID of a STEP file at its place in the file, in file order
+    /// (free shapes, then depth first through the assembly tree), each with the path of
+    /// instance / product names above it (`asm/part`; `part #2` for a product's second
+    /// solid). A surface model's faces come as one body. Measurement only. The default
+    /// errors.
+    fn import_step_bodies(
+        &mut self,
+        _path: &std::path::Path,
+    ) -> GeometryResult<Vec<(Handle, String)>> {
+        Err(GeometryError::new(
+            "this backend does not inspect STEP files (import_step_bodies unimplemented)",
+        ))
+    }
+
+    /// The solids of `h`, each as a fresh handle, in kernel order; a shape without a solid
+    /// (an imported STL shell) is itself. The default errors.
+    fn solids_of(&mut self, _h: Handle) -> GeometryResult<Vec<Handle>> {
+        Err(GeometryError::new(
+            "this backend does not list solids (solids_of unimplemented)",
+        ))
+    }
+
+    /// Mass properties (unit density), tight box, topology and face kinds of `h` — the
+    /// `datum inspect` body table ([`crate::inspect::Survey`]). The default errors.
+    fn survey(&mut self, _h: Handle) -> GeometryResult<crate::inspect::Survey> {
+        Err(GeometryError::new(
+            "this backend does not survey shapes (survey unimplemented)",
+        ))
+    }
+
+    /// For each ray `[ox, oy, oz, dx, dy, dz]` (direction non-zero) the ray parameters
+    /// `t >= 0` (mm along the normalised direction) of every crossing with a face of `h`,
+    /// exact (no mesh); a ray through an edge may report the crossing once per face. The
+    /// default errors.
+    fn ray_hits(&mut self, _h: Handle, _rays: &[[f64; 6]]) -> GeometryResult<Vec<Vec<f64>>> {
+        Err(GeometryError::new(
+            "this backend does not cast rays (ray_hits unimplemented)",
+        ))
+    }
+
+    /// The curves where the axis-aligned plane `p[axis] = offset` (0/1/2 = X/Y/Z) cuts `h`
+    /// ([`crate::inspect::SectionCurve`]: lines and circles exact, other curves sampled
+    /// within 1e-4 mm). A plane that misses `h` gives none. The default errors.
+    fn section_curves(
+        &mut self,
+        _h: Handle,
+        _axis: usize,
+        _offset: f64,
+    ) -> GeometryResult<Vec<crate::inspect::SectionCurve>> {
+        Err(GeometryError::new(
+            "this backend does not section shapes (section_curves unimplemented)",
+        ))
+    }
+
     /// Batch POINT-IN-SOLID classification (FEM load / fixture regions): classify every
     /// point of `points` (mm) against the region solid(s) `region` — `Inside`, `OnBoundary`
     /// (within `tolerance` mm of a region boundary), or `Outside` — returned in input order,
@@ -1949,6 +2060,44 @@ pub trait GeometryBackend {
         None
     }
 
+    /// P4 — whether this backend keeps a PERSISTENT geometry cache (on disk, across
+    /// processes) that the lowering should consult. When `true`, the lowering computes a
+    /// content digest of every cacheable shape ([`memo::GeomDigest`]), asks
+    /// [`geom_cache_load`](Self::geom_cache_load) BEFORE building one (a hit skips its
+    /// whole subtree), and hands every expensive shape it did build to
+    /// [`geom_cache_store`](Self::geom_cache_store). The default has none.
+    fn geom_cache_enabled(&self) -> bool {
+        false
+    }
+
+    /// P4 — the shortest build the geometry cache stores (default 40 ms: cheaper shapes are
+    /// simply rebuilt). A test sets it to zero so every cacheable shape is stored and read
+    /// back.
+    fn geom_cache_min_build(&self) -> std::time::Duration {
+        GEOM_CACHE_MIN_BUILD
+    }
+
+    /// P4 — the shape cached under `key`, read back as a fresh handle, or `None` (a miss,
+    /// a corrupt or foreign entry, a cache that cannot be read: the shape is built). Never
+    /// an error — the cache only ever saves work.
+    fn geom_cache_load(&mut self, _key: &memo::GeomDigest) -> Option<Handle> {
+        None
+    }
+
+    /// P4 — store shape `h` (just built, before any consumer saw it) under `key`. Best
+    /// effort: a failed store is ignored.
+    fn geom_cache_store(&mut self, _key: &memo::GeomDigest, _h: Handle) {}
+
+    /// The direct children of compound `h`, in order, each as a fresh handle — how a union
+    /// read back from the geometry cache hands out its members' placements (the compound a
+    /// union lowers to holds its placed members in input order). The default errors (the
+    /// union is then built instead).
+    fn compound_children(&mut self, _h: Handle) -> GeometryResult<Vec<Handle>> {
+        Err(GeometryError::new(
+            "this backend does not list compound children (compound_children unimplemented)",
+        ))
+    }
+
     /// P2 — KEEP a pristine deep copy of shape `h` OUTSIDE the truncatable shape arena
     /// and return its slot. The copy shares no kernel topology with `h`, and no
     /// [`arena_truncate`](Self::arena_truncate) ever releases it, so a memo slot can never
@@ -1988,6 +2137,31 @@ pub trait GeometryBackend {
     ) -> GeometryResult<()> {
         Err(GeometryError::new(
             "this backend cannot write an assembled STEP (write_step_assembly unimplemented)",
+        ))
+    }
+
+    /// Export a UNION deliverable `h` to ONE STEP whose product tree mirrors `tree`
+    /// ([`crate::step_names::named_tree`]): each nested union a named sub-assembly, each
+    /// other member a named component, rigid copies one product placed several times,
+    /// one colour per distinct product. The default writes the plain [`Self::write_step`].
+    fn write_step_named(
+        &mut self,
+        h: Handle,
+        _tree: &crate::step_names::NamedNode,
+        path: &std::path::Path,
+    ) -> GeometryResult<()> {
+        self.write_step(h, path)
+    }
+
+    /// `interference(x)`: every pair of distinct SOLIDS of `h` that share volume (a
+    /// touching contact is none), each with the common's volume and centre and the two
+    /// solids' compound paths (child indices from `h`, which
+    /// [`crate::step_names::NamedNode::path_name`] turns into member names), in pair order.
+    /// The default errors (the obligation is then INDETERMINATE, never a pass).
+    fn interference_within(&mut self, _h: Handle) -> GeometryResult<Vec<SolidOverlap>> {
+        Err(GeometryError::new(
+            "this backend does not measure interference within a shape (interference_within \
+             unimplemented)",
         ))
     }
 
@@ -2705,6 +2879,15 @@ impl GeometryBackend for StubBackend {
     }
 
     fn import_step(&mut self, path: &std::path::Path) -> GeometryResult<(Handle, String)> {
+        Ok(self.import_stub(path))
+    }
+
+    fn import_step_product(
+        &mut self,
+        path: &std::path::Path,
+        _product: &str,
+    ) -> GeometryResult<(Handle, String)> {
+        // No file read here (like `import_step`): one opaque import node.
         Ok(self.import_stub(path))
     }
 
@@ -3625,7 +3808,7 @@ fn outline_points(vertices: &[crate::ir::OutlineVertex]) -> Vec<OutlinePoint> {
 ///  - a `regular_profile` with `< 3` sides (a polygon needs at least a triangle) or
 ///    more than [`MAX_PROFILE_SIDES`] (the lowering runaway guard),
 ///  - a `rounded_rect_profile` whose corner radius does not fit (`2r > w` or `2r > h`).
-fn profile_polygon(profile: &Profile, span: Span) -> Result<Vec<(f64, f64)>, Diagnostic> {
+pub(crate) fn profile_polygon(profile: &Profile, span: Span) -> Result<Vec<(f64, f64)>, Diagnostic> {
     let degenerate = |what: &str| {
         Diagnostic::error(
             format!("a profile's {what} must be positive (a degenerate profile has no area)"),
@@ -4326,21 +4509,336 @@ pub fn lower_with_placements(
     lower_with_placements_with_warnings(design, backend).map(|l| (l.handle, l.placements))
 }
 
+/// The environment variable that switches the [`LoweringMemo`] off (`off` / `0` / `false`
+/// / `no`, case-insensitive): every lowering then builds its design again. Results are
+/// identical either way; only the kernel time differs. Read when a backend creates its
+/// memo ([`LoweringMemo::default`]) — never by the evaluator.
+pub const LOWERING_MEMO_ENV: &str = "DATUM_LOWERING_MEMO";
+
+/// A backend's memo of [`lower_with_placements`]: the designs lowered on it (compared by
+/// value — an identical design gives an identical lowering), each with the arena mark
+/// right after its lowering. A design is served from the memo only while that mark is
+/// live ([`GeometryBackend::arena_mark_live`]), i.e. its shapes are all still there — so
+/// the checks of one `datum assembly` that share a backend lower their view once. At most
+/// [`CAPACITY`](Self::CAPACITY) designs are kept (the oldest stored goes first). Off when
+/// [`LOWERING_MEMO_ENV`] says so.
+pub struct LoweringMemo {
+    enabled: bool,
+    entries: Vec<(Design, ArenaMark, Lowered)>,
+}
+
+impl Default for LoweringMemo {
+    /// The memo a backend creates: on unless [`LOWERING_MEMO_ENV`] switches it off
+    /// ([`LoweringMemo::from_env`]).
+    fn default() -> Self {
+        LoweringMemo::from_env()
+    }
+}
+
+impl LoweringMemo {
+    /// How many designs one memo keeps (the oldest goes first).
+    pub const CAPACITY: usize = 4;
+
+    /// An empty memo, on or off (off: nothing is kept, every lowering builds).
+    pub fn new(enabled: bool) -> Self {
+        LoweringMemo {
+            enabled,
+            entries: Vec::new(),
+        }
+    }
+
+    /// An empty memo that is ON unless [`LOWERING_MEMO_ENV`] says `off` / `0` / `false` /
+    /// `no` (case-insensitive).
+    pub fn from_env() -> Self {
+        LoweringMemo::from_env_value(std::env::var(LOWERING_MEMO_ENV).ok().as_deref())
+    }
+
+    /// [`from_env`](Self::from_env) for an explicit [`LOWERING_MEMO_ENV`] value (`None` =
+    /// unset).
+    pub fn from_env_value(value: Option<&str>) -> Self {
+        LoweringMemo::new(memo::env_enables(value))
+    }
+
+    /// Whether the lowering consults this memo.
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// How many designs the memo holds.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether the memo holds no design.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    fn find(&self, design: &Design) -> Option<(ArenaMark, Lowered)> {
+        if !self.enabled {
+            return None;
+        }
+        self.entries
+            .iter()
+            .find(|(d, _, _)| d == design)
+            .map(|(_, m, l)| (*m, l.clone()))
+    }
+
+    fn store(&mut self, design: &Design, mark: ArenaMark, lowered: &Lowered) {
+        if !self.enabled {
+            return;
+        }
+        self.entries.retain(|(d, _, _)| d != design);
+        if self.entries.len() >= Self::CAPACITY {
+            self.entries.remove(0);
+        }
+        self.entries.push((design.clone(), mark, lowered.clone()));
+    }
+}
+
+#[cfg(test)]
+mod lowering_memo_tests {
+    use super::*;
+
+    /// The stub backend with a [`LoweringMemo`] (the stub itself has none, so every other
+    /// test keeps its historical call sequence), counting the boxes it builds. Its marks are
+    /// live exactly when the stub's `arena_truncate` would accept them (no truncate has
+    /// released any part of the prefix they name).
+    struct MemoStub {
+        inner: StubBackend,
+        memo: LoweringMemo,
+        boxes: usize,
+    }
+
+    impl MemoStub {
+        fn new(memo: LoweringMemo) -> Self {
+            MemoStub {
+                inner: StubBackend::new(),
+                memo,
+                boxes: 0,
+            }
+        }
+    }
+
+    impl GeometryBackend for MemoStub {
+        fn cylinder(&mut self, diameter: f64, height: f64) -> GeometryResult<Handle> {
+            self.inner.cylinder(diameter, height)
+        }
+        fn cone(&mut self, base: f64, top: f64, height: f64) -> GeometryResult<Handle> {
+            self.inner.cone(base, top, height)
+        }
+        fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+            self.boxes += 1;
+            self.inner.box3(dx, dy, dz)
+        }
+        fn cut(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            self.inner.cut(a, b)
+        }
+        fn fuse(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            self.inner.fuse(a, b)
+        }
+        fn translate(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+            self.inner.translate(h, dx, dy, dz)
+        }
+        fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
+            self.inner.compound(parts)
+        }
+        fn distance(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+            self.inner.distance(a, b)
+        }
+        fn common_volume(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+            self.inner.common_volume(a, b)
+        }
+        fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
+            self.inner.volume(h)
+        }
+        fn bounding_extent(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<f64> {
+            self.inner.bounding_extent(h, dx, dy, dz)
+        }
+        fn write_step(&mut self, h: Handle, path: &std::path::Path) -> GeometryResult<()> {
+            self.inner.write_step(h, path)
+        }
+        fn write_stl(
+            &mut self,
+            h: Handle,
+            path: &std::path::Path,
+            d: f64,
+        ) -> GeometryResult<usize> {
+            self.inner.write_stl(h, path, d)
+        }
+        fn arena_mark(&self) -> ArenaMark {
+            self.inner.arena_mark()
+        }
+        fn arena_truncate(&mut self, mark: ArenaMark) -> GeometryResult<()> {
+            self.inner.arena_truncate(mark)
+        }
+        fn arena_len(&self) -> Option<usize> {
+            self.inner.arena_len()
+        }
+        fn lowering_memo(&mut self) -> Option<&mut LoweringMemo> {
+            Some(&mut self.memo)
+        }
+        fn arena_mark_live(&self, mark: ArenaMark) -> bool {
+            let s = &self.inner;
+            mark.epoch <= u64::from(s.epoch)
+                && mark.len <= s.nodes.len()
+                && (mark.len == 0 || u64::from(s.gens[mark.len - 1]) <= mark.epoch)
+        }
+    }
+
+    /// A one-box design, `x` mm long (distinct `x` = distinct designs).
+    fn design(x: u32) -> Design {
+        let r = crate::pipeline::compile(&format!(
+            "fn main() {{ let a = box({x}mm, 10mm, 10mm); emit a; }}"
+        ));
+        assert!(r.accepted(), "{:?}", r.diagnostics);
+        r.design.expect("an IR")
+    }
+
+    fn lower(b: &mut MemoStub, d: &Design) -> Handle {
+        lower_with_placements_with_warnings(d, b)
+            .expect("the stub lowers a box")
+            .handle
+    }
+
+    // Value: protects=an identical design lowered again on one backend is served from the
+    // memo (same handle, nothing built); fails_when=the memo stops being consulted or stored;
+    // why_new=no test covered a hit; seam=none; no_claim=the OCCT backend's own arena marks
+    #[test]
+    fn a_design_lowered_again_is_a_hit() {
+        let d = design(10);
+        let mut b = MemoStub::new(LoweringMemo::new(true));
+        let first = lower(&mut b, &d);
+        let (boxes, len) = (b.boxes, b.arena_len());
+        assert_eq!(boxes, 1);
+        assert_eq!(lower(&mut b, &d), first, "the same lowering");
+        assert_eq!(
+            (b.boxes, b.arena_len()),
+            (boxes, len),
+            "nothing built again"
+        );
+        assert_eq!(b.memo.len(), 1);
+        // A different design is not confused with it.
+        assert_ne!(lower(&mut b, &design(11)), first);
+        assert_eq!(b.boxes, 2);
+    }
+
+    // Value: protects=a design whose shapes an arena truncate released is lowered afresh,
+    // never served stale handles; fails_when=the memo ignores `arena_mark_live`;
+    // why_new=no test truncated under a memoized lowering; seam=none; no_claim=-
+    #[test]
+    fn a_truncate_below_the_lowering_makes_its_entry_stale() {
+        let d = design(10);
+        let mut b = MemoStub::new(LoweringMemo::new(true));
+        let before = b.arena_mark();
+        let first = lower(&mut b, &d);
+        // Shapes made AFTER the lowering are released: its own are intact, still a hit.
+        let after = b.arena_mark();
+        b.box3(1.0, 1.0, 1.0).expect("a scratch box");
+        b.arena_truncate(after).expect("truncate the scratch box");
+        assert_eq!(lower(&mut b, &d), first, "still a hit");
+        assert_eq!(b.boxes, 2, "only the scratch box was built");
+        // The lowering's own shapes are released: the stale entry is never served.
+        assert!(b.inner.node(first).is_some(), "live until the truncate");
+        b.arena_truncate(before).expect("truncate the lowering");
+        let again = lower(&mut b, &d);
+        assert_ne!(again, first, "a fresh lowering, not the released handle");
+        assert_eq!(b.boxes, 3, "built again");
+        // Staleness through the stub's slot / generation check (its `volume` always errs):
+        // the fresh lowering reuses the old slots under a new generation.
+        assert!(b.inner.node(first).is_none(), "the old handle is stale");
+        assert!(b.inner.node(again).is_some(), "the fresh handle is live");
+        // The fresh lowering is stored in its place.
+        assert_eq!(lower(&mut b, &d), again);
+        assert_eq!(b.memo.len(), 1);
+    }
+
+    // Value: protects=the memo keeps at most CAPACITY designs and evicts the oldest stored;
+    // fails_when=the capacity bound or the eviction order changes; why_new=no test filled the
+    // memo; seam=none; no_claim=-
+    #[test]
+    fn the_oldest_design_is_evicted_at_capacity() {
+        let mut b = MemoStub::new(LoweringMemo::new(true));
+        let designs: Vec<Design> = (0..=LoweringMemo::CAPACITY as u32)
+            .map(|i| design(10 + i))
+            .collect();
+        let handles: Vec<Handle> = designs.iter().map(|d| lower(&mut b, d)).collect();
+        assert_eq!(b.memo.len(), LoweringMemo::CAPACITY);
+        let built = b.boxes;
+        // The newest ones are still there …
+        for (d, h) in designs.iter().zip(&handles).skip(1) {
+            assert_eq!(lower(&mut b, d), *h);
+        }
+        assert_eq!(b.boxes, built);
+        // … the first one was evicted: lowered again.
+        assert_ne!(lower(&mut b, &designs[0]), handles[0]);
+        assert_eq!(b.boxes, built + 1);
+        assert_eq!(b.memo.len(), LoweringMemo::CAPACITY);
+    }
+
+    // Value: protects=`DATUM_LOWERING_MEMO=off` lowers every time and keeps nothing (the
+    // switch the gates compare against); fails_when=the off switch is ignored or misparsed;
+    // why_new=the memo could not be switched off; seam=none; no_claim=that the CLI reads the
+    // variable (cli_lowering_memo)
+    #[test]
+    fn the_memo_switched_off_lowers_every_time() {
+        for off in ["off", "OFF", "0", "false", "no", " No "] {
+            assert!(!LoweringMemo::from_env_value(Some(off)).enabled(), "{off}");
+        }
+        for on in [None, Some(""), Some("on"), Some("1"), Some("yes")] {
+            assert!(LoweringMemo::from_env_value(on).enabled(), "{on:?}");
+        }
+        let d = design(10);
+        let mut b = MemoStub::new(LoweringMemo::from_env_value(Some("off")));
+        let first = lower(&mut b, &d);
+        let second = lower(&mut b, &d);
+        assert_ne!(first, second);
+        assert_eq!(b.boxes, 2, "built twice");
+        assert!(b.memo.is_empty());
+    }
+}
+
 /// A successful lowering together with its NON-FATAL warnings.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Lowered {
     /// The lowered root's backend handle.
     pub handle: Handle,
     /// The placed handle of each top-level assembly member (see [`Placements`]).
     pub placements: Placements,
     /// Non-fatal diagnostics raised while lowering (`W0491` — a `cut_opt` whose tool
-    /// removed nothing), in lowering order. The geometry is valid; callers print these.
+    /// removed nothing; `W0771` — a screwed part an assembly view could not turn), in
+    /// lowering order. The geometry is valid; callers print these.
     pub warnings: Vec<Diagnostic>,
+    /// On an assembly view ([`crate::mechanism::check_view`] / `retention_view`): the
+    /// screwed parts left at their modeled angle (each one's `W0771` is in `warnings`).
+    /// Every analysis of the view reads them — a verdict that rests on one is
+    /// INDETERMINATE, never a pass. Empty off a view.
+    pub untraced: Vec<crate::mechanism::UntracedTurn>,
 }
 
 /// [`lower_with_placements`], also returning the lowering's non-fatal warnings (the
 /// discharge engine reports them, so `datum verify` never hides a no-op `cut_opt`).
 pub fn lower_with_placements_with_warnings(
+    design: &Design,
+    backend: &mut impl GeometryBackend,
+) -> Result<Lowered, Vec<Diagnostic>> {
+    // The same design lowered on this backend before, its shapes all still there: the
+    // same lowering (deterministic), not built again.
+    if let Some((mark, lowered)) = backend.lowering_memo().and_then(|m| m.find(design)) {
+        if backend.arena_mark_live(mark) {
+            return Ok(lowered);
+        }
+    }
+    let lowered = lower_with_placements_fresh(design, backend)?;
+    let mark = backend.arena_mark();
+    if let Some(memo) = backend.lowering_memo() {
+        memo.store(design, mark, &lowered);
+    }
+    Ok(lowered)
+}
+
+/// [`lower_with_placements_with_warnings`] without the memo.
+fn lower_with_placements_fresh(
     design: &Design,
     backend: &mut impl GeometryBackend,
 ) -> Result<Lowered, Vec<Diagnostic>> {
@@ -4363,6 +4861,7 @@ pub fn lower_with_placements_with_warnings(
                         handle,
                         placements: Vec::new(),
                         warnings: Vec::new(),
+                        untraced: Vec::new(),
                     })
                     .map_err(|e| vec![e.into_diagnostic(part.span)]);
             }
@@ -4432,10 +4931,31 @@ fn lower_root(
             // handle the discharge engine can measure. This is the load-bearing step that
             // turns the fit into a real COMPILER GATE — see `place_fit_obligation_operands`.
             lowerer.place_fit_obligation_operands();
+            let mut placements = lowerer.placements;
+            let mut warnings = lowerer.warnings;
+            // The assembly CHECK VIEW: every screwed part is checked as its turn
+            // envelope (its final angle is not controlled); the retention view: as its
+            // turn core. One it cannot turn stays at its modeled angle (W0771), and every
+            // analysis of the view reads that it did (`Lowered::untraced`).
+            let mut untraced = Vec::new();
+            let mut handle = h;
+            if design.check_view {
+                let before = placements.clone();
+                untraced =
+                    crate::mechanism::substitute_turn_envelopes(design, backend, &mut placements);
+                warnings.extend(untraced.iter().map(|u| u.warning(design)));
+                // The unions that hold a turned part — the root among them — are rebuilt
+                // from it, so `clearance(machine, x)` reads the envelope too.
+                recompose_turned_unions(design, backend, &before, &mut placements);
+                if let Some(r) = placement_of(&placements, root) {
+                    handle = r;
+                }
+            }
             Ok(Lowered {
-                handle: h,
-                placements: lowerer.placements,
-                warnings: lowerer.warnings,
+                handle,
+                placements,
+                warnings,
+                untraced,
             })
         }
         Ok(None) => Err(vec![Diagnostic::error(
@@ -4449,6 +4969,79 @@ fn lower_root(
         .with_code("E0401")]),
         Err(d) => Err(vec![d]),
     }
+}
+
+/// After [`crate::mechanism::substitute_turn_envelopes`] replaced the SCREWED members'
+/// entries of an assembly view (`before` = the entries it started from, same order): every
+/// other placed shape BUILT FROM a replaced one still holds the real part at its modeled
+/// angle — the deliverable root's compound, a nested union of members. Each such `union`
+/// is rebuilt as the compound of its members' current handles (the lowering's own
+/// structure: member `i` is child `i`); any other such entry (a `fuse` of members, a union
+/// whose member cannot be resolved) is DROPPED, so nothing reads the part at one angle on
+/// a view that claims every angle (an obligation on it cannot resolve its operand:
+/// INDETERMINATE, never a pass). The entries are in bottom-up order (a union's members are
+/// recorded while it is lowered, before it is), so one forward pass rebuilds nested unions
+/// before the unions that hold them.
+fn recompose_turned_unions(
+    design: &Design,
+    backend: &mut impl GeometryBackend,
+    before: &[(ShapeId, Handle)],
+    placements: &mut Placements,
+) {
+    let mut changed: std::collections::BTreeSet<ShapeId> = before
+        .iter()
+        .zip(placements.iter())
+        .filter(|(b, a)| b.1 != a.1)
+        .map(|(_, a)| a.0)
+        .collect();
+    if changed.is_empty() {
+        return;
+    }
+    let mut dropped: std::collections::BTreeSet<ShapeId> = std::collections::BTreeSet::new();
+    for k in 0..placements.len() {
+        let id = placements[k].0;
+        if changed.contains(&id) {
+            continue;
+        }
+        let Some(shape) = design.shapes.get(id.0) else {
+            continue;
+        };
+        if !shape.inputs.iter().any(|i| changed.contains(i)) {
+            continue;
+        }
+        changed.insert(id);
+        let rebuilt = if matches!(shape.kind, crate::ir::ShapeKind::Union) {
+            let members: Option<Vec<Handle>> = shape
+                .inputs
+                .iter()
+                .map(|i| {
+                    if dropped.contains(i) {
+                        None
+                    } else {
+                        placement_of(placements, *i)
+                    }
+                })
+                .collect();
+            match members {
+                Some(hs) if hs.len() == 1 => Some(hs[0]),
+                Some(hs) if !hs.is_empty() => backend.compound(&hs).ok(),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        match rebuilt {
+            Some(h) => {
+                for slot in placements.iter_mut().filter(|(s, _)| *s == id) {
+                    slot.1 = h;
+                }
+            }
+            None => {
+                dropped.insert(id);
+            }
+        }
+    }
+    placements.retain(|(s, _)| !dropped.contains(s));
 }
 
 // ---------------------------------------------------------------------------
@@ -4596,6 +5189,50 @@ fn positive_geom(value: f64, what: &str) -> GeometryResult<()> {
     }
 }
 
+/// One overlapping pair of solids found by [`GeometryBackend::interference_within`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct SolidOverlap {
+    /// The common's volume (mm³).
+    pub volume: f64,
+    /// The common's centre of mass (mm).
+    pub at: [f64; 3],
+    /// The first solid's compound path (child indices from the measured shape).
+    pub a: Vec<u32>,
+    /// The second solid's compound path.
+    pub b: Vec<u32>,
+}
+
+/// P4: the shortest build the persistent geometry cache stores — reading a shape back
+/// costs about a millisecond per hundred kilobytes, so cheaper shapes are simply rebuilt.
+pub const GEOM_CACHE_MIN_BUILD: std::time::Duration = std::time::Duration::from_millis(40);
+
+/// Whether every shape of `design` stays where it was built: no connectors, connections,
+/// assemblies, joints, rides or FEM cases — so a shape's placed geometry is its own
+/// geometry, lowered anywhere.
+pub fn design_is_unplaced(design: &Design) -> bool {
+    design.connectors.is_empty()
+        && design.connections.is_empty()
+        && design.parts.is_empty()
+        && design.joints.is_empty()
+        && design.rides.is_empty()
+        && design.fem_cases.is_empty()
+}
+
+/// P4: whether a `fuse` / `union` may be served by the persistent geometry cache.
+/// Lowering one places each member by the design-wide connector solve and RECORDS its
+/// placement, which the discharge (obligation operands) and the assembly analyses read; a
+/// compound read back from the cache records none. So only one in a design without
+/// connectors, assemblies, joints, rides or FEM cases (every member stays where it was
+/// built) whose members no obligation measures.
+fn cacheable_compound(design: &Design, compound: &crate::ir::Shape) -> bool {
+    design_is_unplaced(design)
+        && !design.obligations.iter().any(|o| {
+            o.predicate
+                .as_ref()
+                .is_some_and(|p| compound.inputs.iter().any(|&i| i == p.a || i == p.b))
+        })
+}
+
 /// The walker that lowers one shape (and, recursively, its inputs).
 struct Lowerer<'a, B: GeometryBackend> {
     design: &'a Design,
@@ -4610,6 +5247,9 @@ struct Lowerer<'a, B: GeometryBackend> {
     /// P2: this lowering's structural memo plan ([`memo`]) — `None` when the backend
     /// does not memoize (or its memo is switched off), and then every shape is built.
     memo: Option<memo::MemoPlan>,
+    /// P4: the content digest of every shape the backend's persistent geometry cache may
+    /// serve ([`memo::content_digests`]) — `None` when the backend has no cache switched on.
+    digests: Option<Vec<Option<memo::GeomDigest>>>,
     /// The deliverable this lowering builds ([`lower_root`]'s `root`): its assembly is
     /// PLACED by its own connector graph ([`Self::assembly_graph`]) — an emitted
     /// deliverable that is not the design's last-built shape is still solved, never
@@ -4625,6 +5265,9 @@ impl<'a, B: GeometryBackend> Lowerer<'a, B> {
             .geom_memo()
             .filter(|m| m.enabled())
             .map(|m| m.plan(design));
+        let digests = backend
+            .geom_cache_enabled()
+            .then(|| memo::content_digests(design, &|c| cacheable_compound(design, c)));
         Lowerer {
             design,
             backend,
@@ -4633,6 +5276,7 @@ impl<'a, B: GeometryBackend> Lowerer<'a, B> {
             placements: Vec::new(),
             warnings: Vec::new(),
             memo,
+            digests,
             root: None,
         }
     }
@@ -4656,7 +5300,30 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             }
             return Ok(Some(h));
         }
+        // P4: the persistent geometry cache — a hit is read back instead of building the
+        // whole subtree (the inputs are built later only if something else needs them).
+        let digest = self
+            .digests
+            .as_ref()
+            .and_then(|d| d.get(id.0).copied().flatten());
+        if let Some(key) = digest {
+            if let Some(h) = self.backend.geom_cache_load(&key) {
+                // A union records its members' placements (the assembly analyses read
+                // them); one read back records the same ones from its compound's children.
+                // A compound that does not match is built instead.
+                if self.record_cached_union(id, h) {
+                    if let Some(slot) = self.cache.get_mut(id.0) {
+                        *slot = Some(h);
+                    }
+                    if let Some(sid) = sid {
+                        self.memo_keep(sid, h);
+                    }
+                    return Ok(Some(h));
+                }
+            }
+        }
         let side_effects = (self.warnings.len(), self.placements.len());
+        let started = digest.map(|_| std::time::Instant::now());
         let built = self.build_shape(id)?;
         if let (Some(sid), Some(h)) = (sid, built) {
             // Belt and braces: an eligible kind's only product is its handle. A build that
@@ -4666,7 +5333,69 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 self.memo_keep(sid, h);
             }
         }
+        if let (Some(key), Some(h), Some(t0)) = (digest, built, started) {
+            // Only a build worth reading back is stored, and only one that raised no
+            // warning (a hit could not replay it). The placements a cacheable subtree
+            // records belong to its `fuse` / `union` members, which nothing reads
+            // ([`cacheable_compound`]).
+            if self.warnings.len() == side_effects.0
+                && t0.elapsed() >= self.backend.geom_cache_min_build()
+            {
+                self.backend.geom_cache_store(&key, h);
+            }
+        }
         Ok(built)
+    }
+
+    /// P4: for a `union` served by the geometry cache as `h`, record the placements its
+    /// lowering would have recorded — each member's handle (here: the compound's child), in
+    /// the same order (a nested union's members before the member itself) — and cache the
+    /// member handles. `true` for any other kind (nothing to record), `false` (nothing
+    /// recorded) when the compound does not match the union's members.
+    fn record_cached_union(&mut self, id: ShapeId, h: Handle) -> bool {
+        let mut recorded: Placements = Vec::new();
+        if !self.cached_union_placements(id, h, &mut recorded, 0) {
+            return false;
+        }
+        for &(member, child) in &recorded {
+            if let Some(slot @ None) = self.cache.get_mut(member.0) {
+                *slot = Some(child);
+            }
+        }
+        self.placements.extend(recorded);
+        true
+    }
+
+    fn cached_union_placements(
+        &mut self,
+        id: ShapeId,
+        h: Handle,
+        out: &mut Placements,
+        depth: usize,
+    ) -> bool {
+        let Some(shape) = self.design.shapes.get(id.0) else {
+            return false;
+        };
+        if !matches!(shape.kind, ShapeKind::Union) {
+            return true;
+        }
+        if depth > 256 {
+            return false;
+        }
+        let inputs = shape.inputs.clone();
+        let Ok(children) = self.backend.compound_children(h) else {
+            return false;
+        };
+        if children.len() != inputs.len() {
+            return false;
+        }
+        for (input, child) in inputs.into_iter().zip(children) {
+            if !self.cached_union_placements(input, child, out, depth + 1) {
+                return false;
+            }
+            out.push((input, child));
+        }
+        true
     }
 
     /// P2: a fresh private copy of the kept shape of structure `sid`, or `None` (build it)
@@ -5159,6 +5888,38 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         let (path, format, desc_path) = self.asset_read_path(asset, span)?;
         // Read the B-rep via the format-appropriate backend reader. A present file
         // that the reader rejects (malformed STEP / empty STL / no solid) is E0446.
+        // A `#product` selector reads only that STEP product (E0498 when none has the
+        // name).
+        if let Some(product) = self.design.asset_products.get(&asset) {
+            let (handle, hash) = self
+                .backend
+                .import_step_product(&path, product)
+                .map_err(|e| {
+                    let span = e.span.unwrap_or(span);
+                    let missing = e.message.contains("no product named");
+                    Diagnostic::error(
+                        if missing {
+                            format!(
+                                "imported geometry `{desc_path}` has no product named `{product}` \
+                                 (kernel: {})",
+                                e.message
+                            )
+                        } else {
+                            format!(
+                                "could not read imported geometry `{desc_path}#{product}`: the \
+                                 file is malformed or the product holds no solid (kernel: {})",
+                                e.message
+                            )
+                        },
+                        span,
+                    )
+                    .with_code(if missing { "E0498" } else { "E0446" })
+                })?;
+            if hash.is_empty() {
+                return Err(hash_guard_diag(&desc_path, span));
+            }
+            return Ok(handle);
+        }
         let result = match format {
             crate::ir::AssetFormat::Step => self.backend.import_step(&path),
             crate::ir::AssetFormat::Stl => self.backend.import_stl(&path),
@@ -7528,11 +8289,11 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             )
             .with_code("E0480"));
         }
-        // Fold with the boolean fuse: acc = fuse(acc, next). One welded body results.
-        let mut acc = placed[0];
-        for &next in &placed[1..] {
-            acc = self.backend.fuse(acc, next).map_err(|e| e.into_diagnostic(span))?;
-        }
+        // One welded body: a single n-ary boolean union (the stub folds binary fuses).
+        let acc = self
+            .backend
+            .fuse_many(&placed)
+            .map_err(|e| e.into_diagnostic(span))?;
         // A fuse that measures empty collapsed to nothing — a degenerate weld. On the
         // OCCT-free stub `volume` is unmeasurable (`Err`), so the guard is skipped.
         if let Ok(vol) = self.backend.volume(acc) {

@@ -78,6 +78,7 @@ Each command takes a `.datum` FILE or a module DIRECTORY (`<PATH>`).
 | `datum assembly <PATH>`          | Solve the connector graph: assembly instructions, no-loose-parts, collision, and fastener tool-accessibility. Exit `1` on a loose/colliding/obstructed part or no insertion order; exit `3` if a collision / accessibility / insertion result could not be MEASURED (indeterminate). |
 | `datum optimize <PATH> ...`      | Choose a design parameter (`--var`/`--range`/`--minimize`/`--maximize`) or a material (`--material <g>`) from declared constraints. |
 | `datum bom <PATH>`               | Emit a deterministic **bill of materials** of the design's purchasable standard parts — identical parts grouped into counted, sorted line items (`Qty \| Norm \| Designation \| Kind`) with a total. A design with no standard parts prints an empty-BOM line (still exit `0`); exit `1` if rejected at compile time, `2` on a missing file. |
+| `datum inspect <PATH>`           | Measure a `.step` / `.stp` / `.stl` file or a design's built deliverables: per-body volume, box, topology; `--section` curves, `--ray` crossings, `--thread` fits (pitch, diameters, matching ISO 68-1 profile) and screw / hole pairs (flank gap, axial play, engagement). See `AGENTS.md`. |
 | `datum lex <PATH>`               | Print the token stream (front-end debugging).                                         |
 
 Exit codes:
@@ -211,8 +212,10 @@ artifacts/            built STL + STEP outputs committed for reference
 `datum` builds natively against an installed **OpenCASCADE ≥ 7.9** (the
 `datum-occt` crate). The full test suite also needs **gmsh** and **CalculiX
 `ccx`** — the FEM tests **fail, not skip,** without them, so a green run proves
-FEM ran — and an X display for the shaded-render tests (`xvfb-run` on a headless
-box). `datum-core` builds with zero OCCT — the geometry kernel stays behind a trait.
+FEM ran — and **Xvfb** for the shaded renders (`draw --color`, robot-plan sheets): OCCT's
+renderer is GLX, so with no `DISPLAY` datum starts a private Xvfb by itself (no `xvfb-run`
+needed; without Xvfb those renders are `E0471`). `datum-core` builds with zero OCCT — the
+geometry kernel stays behind a trait.
 
 - **Ubuntu 26.04** (OCCT 7.9.2 from apt — found automatically under `/usr`):
   `sudo apt install 'libocct-*-dev' gmsh calculix-ccx xvfb`
@@ -225,8 +228,7 @@ box). `datum-core` builds with zero OCCT — the geometry kernel stays behind a 
 
 ```sh
 cargo build --workspace
-# headless box: the shaded-render tests need an X display, so wrap in xvfb-run
-xvfb-run -a -s "-screen 0 1280x1024x24" cargo test --workspace
+cargo test --workspace     # headless is fine: datum starts its own Xvfb for the renders
 cargo clippy --all-targets -- -D warnings
 ```
 

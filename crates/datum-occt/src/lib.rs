@@ -11,14 +11,28 @@
 
 use std::path::Path;
 
+use datum_core::geom::memo::GeomDigest;
 use datum_core::geom::{
     canonicalize_segments, validate_point_path, validate_revolve_profile, ArenaMark, BBox, EdgeKey,
     EdgeKind, FaceKey, FemCase, FemOutcome, GeomMemo, GeometryBackend, GeometryError,
     GeometryResult, Handle, MateMeasurement, MemoSlot, MemoStats, PathSpec, PathSpecKind, PathUp,
-    PointClass, PointPathSpec, ProfileAxis, RegionFace, SectionCut, Segment2D, SpineSample, TriMesh,
+    PointClass, PointPathSpec, ProfileAxis, RegionFace, SectionCut, Segment2D, SolidOverlap,
+    SpineSample, TriMesh,
 };
 
+mod display;
 mod fem;
+mod geom_cache;
+
+pub use geom_cache::{geom_source_hash, GeomCacheStats, GEOM_CACHE_ENTRY_DIR};
+
+/// The XCAF documents open in this process's OCCT application session. Every STEP inspect,
+/// `#product` import and named / assembly STEP write opens one and closes it again, also
+/// when it fails — the leak check of `tests/xcaf_documents_close.rs`.
+#[doc(hidden)]
+pub fn xcaf_open_documents() -> usize {
+    ffi::xcaf_open_documents()
+}
 
 /// The linked OpenCascade's version (`OCC_VERSION_COMPLETE`, e.g. `7.9.1`) — part of
 /// every cache key whose verdicts the kernel computes (the CLI's gate-verdict cache).
@@ -101,6 +115,18 @@ mod ffi {
         /// The linked OpenCascade's version (`OCC_VERSION_COMPLETE`, e.g. `7.9.1`).
         fn occt_version() -> String;
 
+        /// Whether `render_shaded` draws through X11 / GLX and so needs an X display (the
+        /// shim's `DATUM_RENDER_XW`: Linux, FreeBSD); false on macOS (Cocoa / CGL).
+        fn render_uses_x11() -> bool;
+
+        /// The XCAF documents open in the process-wide OCCT application session.
+        fn xcaf_open_documents() -> usize;
+
+        /// The MIT-MAGIC-COOKIE-1 every later X connection of this process presents
+        /// (Xlib's `XSetAuthorization`): the cookie of datum's private Xvfb
+        /// (`display.rs`). A no-op where the render does not use Xlib.
+        fn set_x_authorization(cookie: &[u8]);
+
         fn cylinder(self: Pin<&mut OcctCtx>, diameter: f64, height: f64) -> Result<usize>;
         fn cone(
             self: Pin<&mut OcctCtx>,
@@ -133,6 +159,7 @@ mod ffi {
         ) -> Result<usize>;
         fn cut(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<usize>;
         fn fuse(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<usize>;
+        fn fuse_many(self: Pin<&mut OcctCtx>, parts: &[usize]) -> Result<usize>;
         fn intersect(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<usize>;
         fn mirror(self: Pin<&mut OcctCtx>, h: usize, nx: f64, ny: f64, nz: f64) -> Result<usize>;
         fn translate(
@@ -226,6 +253,7 @@ mod ffi {
             uz: f64,
             w: usize,
             hgt: usize,
+            display: &str,
         ) -> Result<Vec<u8>>;
         fn shell(
             self: Pin<&mut OcctCtx>,
@@ -283,6 +311,8 @@ mod ffi {
             kind: usize,
             radius: f64,
             angle: f64,
+            pitch: f64,
+            turns: f64,
             path_pts: &[f64],
         ) -> Result<usize>;
         fn sweep_point_path(
@@ -335,10 +365,23 @@ mod ffi {
         fn arena_len(self: &OcctCtx) -> usize;
         fn arena_epoch(self: &OcctCtx) -> u64;
         fn arena_truncate(self: Pin<&mut OcctCtx>, len: usize, epoch: u64) -> Result<()>;
+        // Whether a mark (len, epoch) still names live shapes (no truncate released any).
+        fn arena_mark_live(self: &OcctCtx, len: usize, epoch: u64) -> bool;
         // Geometry memo (P2): kept shapes live OUTSIDE the truncatable arena.
         fn memo_keep(self: Pin<&mut OcctCtx>, h: usize) -> Result<usize>;
         fn memo_instance(self: Pin<&mut OcctCtx>, slot: usize) -> Result<usize>;
+        fn brep_bytes(self: Pin<&mut OcctCtx>, h: usize) -> Result<Vec<u8>>;
+        fn brep_load(self: Pin<&mut OcctCtx>, bytes: &[u8]) -> Result<usize>;
         fn compound(self: Pin<&mut OcctCtx>, parts: &[usize]) -> Result<usize>;
+        fn interference_within(self: Pin<&mut OcctCtx>, h: usize) -> Result<Vec<f64>>;
+        fn compound_children(self: Pin<&mut OcctCtx>, h: usize) -> Result<Vec<usize>>;
+        fn write_step_named(
+            self: Pin<&mut OcctCtx>,
+            h: usize,
+            counts: &[u32],
+            names: &str,
+            path: &str,
+        ) -> Result<()>;
         fn distance(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
         fn separation(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
         fn common_volume(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
@@ -358,6 +401,11 @@ mod ffi {
         // include-ordering issue a member method declared in `shim.h` would hit
         // (shim.h is included before the shared struct is defined).
         fn import_step(ctx: Pin<&mut OcctCtx>, path: &str) -> Result<ImportResult>;
+        fn import_step_product(
+            ctx: Pin<&mut OcctCtx>,
+            path: &str,
+            product: &str,
+        ) -> Result<ImportResult>;
         fn import_stl(ctx: Pin<&mut OcctCtx>, path: &str) -> Result<ImportResult>;
         // Resolve + measure a mate feature (Pillar 5 Phase 3). A FREE function (like the
         // importers) because it returns the shared `MateResult` struct. `mate_code` is 0
@@ -382,6 +430,21 @@ mod ffi {
         // `ImportResult` struct). 0 separable solids -> Err (E0448); symmetric twins that
         // cannot be ordered -> Err (E0466); a malformed read -> Err.
         fn import_assembly(self: Pin<&mut OcctCtx>, path: &str) -> Result<Vec<usize>>;
+        // `datum inspect`: measurements only (see shim.h).
+        fn inspect_step(
+            self: Pin<&mut OcctCtx>,
+            path: &str,
+            out_handles: &mut Vec<usize>,
+        ) -> Result<Vec<String>>;
+        fn solids_of(self: Pin<&mut OcctCtx>, h: usize) -> Result<Vec<usize>>;
+        fn survey(self: Pin<&mut OcctCtx>, h: usize) -> Result<Vec<f64>>;
+        fn ray_hits(self: Pin<&mut OcctCtx>, h: usize, rays: &[f64]) -> Result<Vec<f64>>;
+        fn section_curves(
+            self: Pin<&mut OcctCtx>,
+            h: usize,
+            axis: u8,
+            offset: f64,
+        ) -> Result<Vec<f64>>;
         fn write_step(self: Pin<&mut OcctCtx>, h: usize, path: &str) -> Result<()>;
         // One assembled STEP (XCAF): a named, coloured product per handle (names
         // '\n'-joined, 3 RGB doubles per handle) under a `top_name` assembly product;
@@ -414,6 +477,17 @@ mod ffi {
             out_positions: &mut Vec<f64>,
             out_indices: &mut Vec<u32>,
         ) -> Result<()>;
+        // The COLLISION MESH of shape `h` (datum_core::collide): a copy meshed at
+        // `deflection`, the triangles in the shape's own frame, `out_pose` its location
+        // (row-major 3x4); returns the measured deviation (mm).
+        fn collision_mesh(
+            self: Pin<&mut OcctCtx>,
+            h: usize,
+            deflection: f64,
+            out_positions: &mut Vec<f64>,
+            out_indices: &mut Vec<u32>,
+            out_pose: &mut Vec<f64>,
+        ) -> Result<f64>;
     }
 }
 
@@ -426,6 +500,17 @@ pub struct OcctBackend {
     /// when the backend is created; the kept shapes themselves live in the shim, outside
     /// the truncatable arena.
     memo: GeomMemo,
+    /// The P4 persistent geometry cache (`src/geom_cache.rs`): on unless
+    /// `DATUM_GEOM_CACHE=off` when the backend is created.
+    geom_cache: geom_cache::GeomCache,
+    /// The shortest build the geometry cache stores (`GEOM_CACHE_MIN_BUILD` unless a test
+    /// lowers it).
+    geom_cache_min_build: std::time::Duration,
+    /// The collision meshes (`datum_core::collide`) by handle: `None` for a handle that
+    /// could not be meshed (not retried). A handle moved from a meshed one shares its mesh.
+    meshes: std::collections::BTreeMap<usize, Option<datum_core::collide::MeshInstance>>,
+    /// The designs lowered on this backend (`datum_core::geom::LoweringMemo`).
+    lowering: datum_core::geom::LoweringMemo,
 }
 
 impl OcctBackend {
@@ -436,7 +521,94 @@ impl OcctBackend {
             ctx: ffi::new_ctx(),
             fem: fem::FemState::default(),
             memo: GeomMemo::from_env(),
+            geom_cache: geom_cache::GeomCache::from_env(&ffi::occt_version()),
+            geom_cache_min_build: datum_core::geom::GEOM_CACHE_MIN_BUILD,
+            meshes: std::collections::BTreeMap::new(),
+            lowering: datum_core::geom::LoweringMemo::default(),
         }
+    }
+
+    /// Record that handle `to` is handle `from` moved by `t`: a meshed `from` lends `to`
+    /// its mesh at the moved pose (no new meshing).
+    fn alias_mesh(&mut self, from: Handle, to: Handle, t: Option<datum_core::assembly::Transform>) {
+        let Some(t) = t else { return };
+        if let Some(Some(inst)) = self.meshes.get(&from.0) {
+            let moved = inst.moved(&t);
+            self.meshes.insert(to.0, Some(moved));
+        }
+    }
+
+    /// Mesh handle `h` for collision queries (see `GeometryBackend::collision_mesh`).
+    fn build_collision_mesh(&mut self, h: Handle) -> Option<datum_core::collide::MeshInstance> {
+        let mut positions: Vec<f64> = Vec::new();
+        let mut indices: Vec<u32> = Vec::new();
+        let mut pose: Vec<f64> = Vec::new();
+        let debug = std::env::var("DATUM_MESH_DEBUG").is_ok_and(|v| v == "1");
+        let t0 = std::time::Instant::now();
+        let deviation = match self.ctx.pin_mut().collision_mesh(
+            h.0,
+            datum_core::collide::MESH_DEFLECTION_MM,
+            &mut positions,
+            &mut indices,
+            &mut pose,
+        ) {
+            Ok(d) => d,
+            Err(e) => {
+                if debug {
+                    eprintln!("[mesh-debug] handle {}: not meshed: {e}", h.0);
+                }
+                return None;
+            }
+        };
+        if debug {
+            eprintln!(
+                "[mesh-debug] handle {}: {} triangles, deviation {:.5} mm, {:.3} s",
+                h.0,
+                indices.len() / 3,
+                deviation,
+                t0.elapsed().as_secs_f64()
+            );
+        }
+        if !(deviation.is_finite() && deviation <= datum_core::collide::MAX_MESH_DEVIATION_MM)
+            || !positions.len().is_multiple_of(3)
+            || !indices.len().is_multiple_of(3)
+            || pose.len() != 12
+        {
+            return None;
+        }
+        let pts: Vec<[f64; 3]> = positions.as_chunks::<3>().0.to_vec();
+        let tris: Vec<[u32; 3]> = indices.as_chunks::<3>().0.to_vec();
+        let mesh = datum_core::collide::CollisionMesh::new(&pts, &tris, deviation)?;
+        let pose = datum_core::assembly::Transform {
+            rot: [
+                [pose[0], pose[1], pose[2]],
+                [pose[4], pose[5], pose[6]],
+                [pose[8], pose[9], pose[10]],
+            ],
+            trans: [pose[3], pose[7], pose[11]],
+        };
+        Some(datum_core::collide::MeshInstance {
+            mesh: std::sync::Arc::new(mesh),
+            pose,
+        })
+    }
+
+    /// Point the persistent geometry cache at `dir` for later lowerings (`None` switches it
+    /// off), overriding `DATUM_GEOM_CACHE`. Results are identical either way; only the
+    /// kernel work differs.
+    pub fn set_geom_cache_dir(&mut self, dir: Option<std::path::PathBuf>) {
+        self.geom_cache.set_dir(dir);
+    }
+
+    /// The shortest build the geometry cache stores (default 40 ms). Zero stores every
+    /// cacheable shape — how the equivalence tests exercise every read-back path.
+    pub fn set_geom_cache_min_build(&mut self, min: std::time::Duration) {
+        self.geom_cache_min_build = min;
+    }
+
+    /// The persistent geometry cache's counters so far (hits, misses, stores).
+    pub fn geom_cache_stats(&self) -> GeomCacheStats {
+        self.geom_cache.stats()
     }
 
     /// Switch the P2 geometry memo on or off for later lowerings (overrides the
@@ -449,6 +621,15 @@ impl OcctBackend {
     /// The geometry memo's counters so far (hits, kept shapes, fallbacks).
     pub fn geom_memo_stats(&self) -> MemoStats {
         self.memo.stats()
+    }
+
+    /// Switch the lowering memo (`datum_core::geom::LoweringMemo`) on or off for later
+    /// lowerings, overriding the `DATUM_LOWERING_MEMO` environment default; the designs it
+    /// holds are dropped either way. Off, every lowering builds its design again — how the
+    /// P2 memo gate (`tests/geom_memo.rs`) makes each re-lowering reach the geometry memo.
+    /// Results are identical either way; only the kernel work differs.
+    pub fn set_lowering_memo(&mut self, enabled: bool) {
+        self.lowering = datum_core::geom::LoweringMemo::new(enabled);
     }
 }
 
@@ -569,6 +750,376 @@ fn path_str(path: &Path) -> GeometryResult<&str> {
         .ok_or_else(|| GeometryError::new(format!("non-UTF-8 path: {}", path.display())))
 }
 
+/// Write the export file `path` through `write` without ever losing, truncating or exposing
+/// the file already there. THE REPLACE POLICY of every kernel writer (STEP, named STEP,
+/// assembly STEP, STL):
+///
+/// 1. **Which file.** A symlinked `path` writes the file at the end of its link chain
+///    (followed link by link, a relative target against its link's directory, at most 40
+///    links); the links stay links. A dangling chain creates the file it ends at — its
+///    directory must exist (none is created), as for any new file. The kernel output is
+///    named after `path` itself (the STEP header and products): the name the caller asked
+///    for, as a direct write names it.
+/// 2. **Staged first.** `write` writes a file of that name inside a fresh private directory
+///    (`.datum-write-*`, mode 0700) next to the target — or, when no directory can be made
+///    there and the target already exists, in the system temp directory. Nothing at the
+///    target changes until `write` succeeded; a failed write removes the staging directory
+///    with whatever half a file the kernel left in it.
+/// 3. **A new file** is renamed into place.
+/// 4. **An existing file** must be a regular file this user may write, else the write is
+///    refused and it keeps its bytes. It is REPLACED by a rename (atomic) only when the new
+///    inode grants exactly the access the old one did: staged next to it, its only link, the
+///    same owner and group (set where they differ — if that is not allowed, no rename), the
+///    same mode, and exactly its extended attributes — the POSIX ACL
+///    (`system.posix_acl_access`), `security.*`, `user.*` — copied, and any the staged file
+///    inherited that the target lacks (a directory's default ACL) removed, then read back.
+///    The attributes are read through Linux's xattr calls; elsewhere (macOS keeps ACLs
+///    outside the listable attributes) an existing file is never renamed over.
+/// 5. **Otherwise it is overwritten in place** — the same inode, so its ACL, attributes,
+///    owner, mode and other hard links all stay, and a read-only directory needs no file in
+///    it. Carefully: its old bytes are read first (a file this user cannot read is refused:
+///    it could not be restored), the room for a longer file is reserved before the first
+///    byte changes (a full disk fails with the file unchanged), and an overwrite that fails
+///    half-way writes the old bytes back.
+fn write_atomically<T>(
+    path: &Path,
+    write: impl FnOnce(&Path) -> GeometryResult<T>,
+) -> GeometryResult<T> {
+    let fail = |what: &str, e: &dyn std::fmt::Display| {
+        GeometryError::new(format!("{what} {}: {e}", path.display()))
+    };
+    let name = path.file_name().ok_or_else(|| {
+        GeometryError::new(format!("output path has no file name: {}", path.display()))
+    })?;
+    let target =
+        replace::output_target(path).map_err(|e| fail("cannot resolve the output path", &e))?;
+    let existing = match std::fs::metadata(&target) {
+        Ok(m) if !m.is_file() => {
+            return Err(GeometryError::new(format!(
+                "cannot write {}: it exists and is not a regular file",
+                path.display()
+            )));
+        }
+        Ok(m) => {
+            // Opening for writing WITHOUT truncation changes nothing; it asks the OS whether
+            // this user may write the file at all.
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&target)
+                .map_err(|e| fail("cannot write", &e))?;
+            Some(m)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(fail("cannot write", &e)),
+    };
+    let dir = match target.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let staging = || {
+        let mut b = tempfile::Builder::new();
+        b.prefix(".datum-write-");
+        b
+    };
+    let (tmp, beside) = match staging().tempdir_in(dir) {
+        Ok(t) => (t, true),
+        Err(e) if existing.is_none() => return Err(fail("cannot create", &e)),
+        // An existing file in a directory this user cannot write: staged elsewhere, then
+        // overwritten in place (rule 5).
+        Err(_) => (
+            staging()
+                .tempdir()
+                .map_err(|e| fail("cannot create a temporary directory to write", &e))?,
+            false,
+        ),
+    };
+    let staged = tmp.path().join(name);
+    let out = write(&staged)?;
+    let committed = match &existing {
+        None => std::fs::rename(&staged, &target)
+            .map_err(|e| fail("cannot move the written file to", &e)),
+        Some(meta) => {
+            let renamed = beside
+                && replace::grant_same_access(&staged, &target, meta).is_ok()
+                && std::fs::rename(&staged, &target).is_ok();
+            if renamed {
+                Ok(())
+            } else {
+                replace::overwrite_in_place(&staged, &target)
+                    .map_err(|e| fail("cannot overwrite", &e))
+            }
+        }
+    };
+    // The private directory (empty after a rename) is removed best effort: a failure there
+    // does not make the written file wrong.
+    let _ = tmp.close();
+    committed.map(|()| out)
+}
+
+/// The pieces of `write_atomically`'s replace policy.
+mod replace {
+    use std::fs::{File, Metadata, OpenOptions};
+    use std::io::{self, Read, Seek, SeekFrom, Write};
+    use std::path::{Path, PathBuf};
+
+    /// The longest symlink chain followed (Linux's own limit).
+    const MAX_LINKS: usize = 40;
+
+    /// The file a write to `path` lands on: `path`, or the end of its symlink chain — also
+    /// when that end does not exist yet (a dangling link: the write creates it).
+    pub(super) fn output_target(path: &Path) -> io::Result<PathBuf> {
+        let mut at = path.to_path_buf();
+        for _ in 0..MAX_LINKS {
+            match std::fs::symlink_metadata(&at) {
+                Ok(m) if m.file_type().is_symlink() => {
+                    let to = std::fs::read_link(&at)?;
+                    at = match at.parent() {
+                        Some(dir) if to.is_relative() => dir.join(to),
+                        _ => to,
+                    };
+                }
+                Ok(_) => return Ok(at),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(at),
+                Err(e) => return Err(e),
+            }
+        }
+        Err(io::Error::other(format!(
+            "more than {MAX_LINKS} symbolic links in a chain"
+        )))
+    }
+
+    /// Give the `staged` file exactly the access the existing `target` (`meta`) grants —
+    /// owner, group, mode and every extended attribute (rule 4) — or say why it cannot be
+    /// (then the caller overwrites `target` in place instead).
+    #[cfg(target_os = "linux")]
+    pub(super) fn grant_same_access(
+        staged: &Path,
+        target: &Path,
+        meta: &Metadata,
+    ) -> io::Result<()> {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if meta.nlink() != 1 {
+            return Err(io::Error::other("it has other hard links"));
+        }
+        let access = |m: &Metadata| (m.uid(), m.gid(), m.mode() & 0o7777);
+        let mine = std::fs::symlink_metadata(staged)?;
+        if (mine.uid(), mine.gid()) != (meta.uid(), meta.gid()) {
+            std::os::unix::fs::lchown(staged, Some(meta.uid()), Some(meta.gid()))?;
+        }
+        // After the owner (a chown clears the set-id bits), before the ACL (which sets the
+        // group bits to its mask — the target's mode already shows its own).
+        std::fs::set_permissions(
+            staged,
+            std::fs::Permissions::from_mode(meta.mode() & 0o7777),
+        )?;
+        xattr::mirror(target, staged)?;
+        if access(&std::fs::symlink_metadata(staged)?) != access(meta) {
+            return Err(io::Error::other("the owner or mode did not carry over"));
+        }
+        Ok(())
+    }
+
+    /// Off Linux an ACL may live outside the listable attributes: never renamed over.
+    #[cfg(not(target_os = "linux"))]
+    pub(super) fn grant_same_access(_: &Path, _: &Path, _: &Metadata) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "the access of an existing file is carried over only on Linux",
+        ))
+    }
+
+    /// Overwrite `target`'s own bytes with the `staged` file's (rule 5): the old bytes are
+    /// read first, a longer file's room is reserved before the first byte changes, and a
+    /// failed overwrite writes the old bytes back. The message says what state the file is
+    /// left in.
+    pub(super) fn overwrite_in_place(staged: &Path, target: &Path) -> Result<(), String> {
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(target)
+            .map_err(|e| {
+                format!("cannot open it to overwrite it in place ({e}); it is unchanged")
+            })?;
+        let mut old = Vec::new();
+        file.read_to_end(&mut old).map_err(|e| {
+            format!(
+                "cannot read its current bytes, kept to restore it should the overwrite fail \
+                 ({e}); it is unchanged"
+            )
+        })?;
+        let mut new = File::open(staged)
+            .map_err(|e| format!("cannot read the written file back ({e}); it is unchanged"))?;
+        let new_len = new
+            .metadata()
+            .map_err(|e| format!("cannot read the written file back ({e}); it is unchanged"))?
+            .len();
+        let old_len = old.len() as u64;
+        if let Err(e) = reserve(&file, old_len, new_len) {
+            let _ = file.set_len(old_len);
+            return Err(format!(
+                "no room for its new {new_len} bytes ({e}); it is unchanged"
+            ));
+        }
+        let copied = (|| -> io::Result<()> {
+            file.seek(SeekFrom::Start(0))?;
+            let n = io::copy(&mut new, &mut file)?;
+            if n != new_len {
+                return Err(io::Error::other(format!("copied {n} of {new_len} bytes")));
+            }
+            file.set_len(new_len)?;
+            file.sync_all()
+        })();
+        let Err(e) = copied else {
+            return Ok(());
+        };
+        let restored = (|| -> io::Result<()> {
+            file.seek(SeekFrom::Start(0))?;
+            file.write_all(&old)?;
+            file.set_len(old_len)?;
+            file.sync_all()
+        })();
+        Err(match restored {
+            Ok(()) => format!("the overwrite failed ({e}); its previous bytes were written back"),
+            Err(r) => format!(
+                "the overwrite failed ({e}) and writing its previous bytes back failed too ({r})"
+            ),
+        })
+    }
+
+    /// Reserve the disk space a file growing from `old_len` to `new_len` bytes needs, before
+    /// any of its bytes change (only the new tail is allocated). A filesystem that cannot
+    /// reserve ahead is not an error: the copy itself then finds out.
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
+    fn reserve(file: &File, old_len: u64, new_len: u64) -> io::Result<()> {
+        use std::os::fd::AsRawFd;
+        if new_len <= old_len {
+            return Ok(());
+        }
+        let (Ok(at), Ok(len)) = (
+            libc::off_t::try_from(old_len),
+            libc::off_t::try_from(new_len - old_len),
+        ) else {
+            return Err(io::Error::other("the file is too large"));
+        };
+        // SAFETY: a plain syscall on a descriptor `file` owns for the whole call.
+        match unsafe { libc::posix_fallocate(file.as_raw_fd(), at, len) } {
+            0 => Ok(()),
+            libc::EOPNOTSUPP | libc::EINVAL => Ok(()),
+            e => Err(io::Error::from_raw_os_error(e)),
+        }
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd")))]
+    fn reserve(_: &File, _: u64, _: u64) -> io::Result<()> {
+        Ok(())
+    }
+
+    /// Linux extended attributes, on paths that are not symlinks (the `l*` calls never
+    /// follow one).
+    #[cfg(target_os = "linux")]
+    mod xattr {
+        use std::ffi::{CStr, CString};
+        use std::io;
+        use std::os::unix::ffi::OsStrExt;
+        use std::path::Path;
+
+        fn c_path(p: &Path) -> io::Result<CString> {
+            CString::new(p.as_os_str().as_bytes())
+                .map_err(|_| io::Error::other("a path with a NUL byte"))
+        }
+
+        /// The xattr size protocol: ask for the size, then read into a buffer of it; a value
+        /// that grew in between (ERANGE) is asked for again, a few times at most.
+        fn read_sized(mut call: impl FnMut(*mut u8, usize) -> isize) -> io::Result<Vec<u8>> {
+            for _ in 0..8 {
+                let size = call(std::ptr::null_mut(), 0);
+                if size < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                let mut buf = vec![0u8; size as usize];
+                if buf.is_empty() {
+                    return Ok(buf);
+                }
+                let got = call(buf.as_mut_ptr(), buf.len());
+                if got >= 0 {
+                    buf.truncate(got as usize);
+                    return Ok(buf);
+                }
+                let e = io::Error::last_os_error();
+                if e.raw_os_error() != Some(libc::ERANGE) {
+                    return Err(e);
+                }
+            }
+            Err(io::Error::other("an extended attribute kept changing size"))
+        }
+
+        /// The attribute names this user can list on `p`, sorted (none where the filesystem
+        /// has no attributes).
+        fn names(p: &CStr) -> io::Result<Vec<CString>> {
+            // SAFETY: `p` is NUL-terminated; `buf` is null with `len` 0, or `len` writable
+            // bytes.
+            let raw = match read_sized(|buf, len| unsafe {
+                libc::llistxattr(p.as_ptr(), buf.cast(), len)
+            }) {
+                Ok(raw) => raw,
+                Err(e) if e.raw_os_error() == Some(libc::ENOTSUP) => Vec::new(),
+                Err(e) => return Err(e),
+            };
+            let mut out: Vec<CString> = raw
+                .split(|b| *b == 0)
+                .filter(|n| !n.is_empty())
+                .filter_map(|n| CString::new(n).ok())
+                .collect();
+            out.sort();
+            out.dedup();
+            Ok(out)
+        }
+
+        fn value(p: &CStr, name: &CStr) -> io::Result<Vec<u8>> {
+            // SAFETY: as in `names`; `name` is NUL-terminated.
+            read_sized(|buf, len| unsafe {
+                libc::lgetxattr(p.as_ptr(), name.as_ptr(), buf.cast(), len)
+            })
+        }
+
+        /// Give `to` exactly `from`'s extended attributes: every one copied, every other one
+        /// removed, then read back and compared.
+        pub(super) fn mirror(from: &Path, to: &Path) -> io::Result<()> {
+            let (from, to) = (c_path(from)?, c_path(to)?);
+            let want = names(&from)?;
+            for extra in names(&to)? {
+                if want.binary_search(&extra).is_err() {
+                    // SAFETY: both NUL-terminated.
+                    if unsafe { libc::lremovexattr(to.as_ptr(), extra.as_ptr()) } != 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                }
+            }
+            for name in &want {
+                let v = value(&from, name)?;
+                // SAFETY: both NUL-terminated; `v` holds `v.len()` readable bytes.
+                if unsafe {
+                    libc::lsetxattr(to.as_ptr(), name.as_ptr(), v.as_ptr().cast(), v.len(), 0)
+                } != 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+            if names(&to)? != want {
+                return Err(io::Error::other(
+                    "the extended attributes did not carry over",
+                ));
+            }
+            for name in &want {
+                if value(&to, name)? != value(&from, name)? {
+                    return Err(io::Error::other("an extended attribute did not carry over"));
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
 impl GeometryBackend for OcctBackend {
     fn cylinder(&mut self, diameter: f64, height: f64) -> GeometryResult<Handle> {
         self.ctx
@@ -654,6 +1205,14 @@ impl GeometryBackend for OcctBackend {
         self.ctx.pin_mut().fuse(a.0, b.0).map(Handle).map_err(err)
     }
 
+    fn fuse_many(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
+        if parts.len() == 2 {
+            return self.fuse(parts[0], parts[1]);
+        }
+        let idx: Vec<usize> = parts.iter().map(|h| h.0).collect();
+        self.ctx.pin_mut().fuse_many(&idx).map(Handle).map_err(err)
+    }
+
     fn intersect(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
         self.ctx.pin_mut().intersect(a.0, b.0).map(Handle).map_err(err)
     }
@@ -667,15 +1226,20 @@ impl GeometryBackend for OcctBackend {
     }
 
     fn translate(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
-        self.ctx
+        let out = self
+            .ctx
             .pin_mut()
             .translate(h.0, dx, dy, dz)
             .map(Handle)
-            .map_err(err)
+            .map_err(err)?;
+        self.alias_mesh(h, out, Some(datum_core::assembly::Transform::translation(dx, dy, dz)));
+        Ok(out)
     }
 
     fn rotate_z(&mut self, h: Handle, angle: f64) -> GeometryResult<Handle> {
-        self.ctx.pin_mut().rotate_z(h.0, angle).map(Handle).map_err(err)
+        let out = self.ctx.pin_mut().rotate_z(h.0, angle).map(Handle).map_err(err)?;
+        self.alias_mesh(h, out, datum_core::assembly::Transform::rotation(0.0, 0.0, 1.0, angle));
+        Ok(out)
     }
 
     fn locate(
@@ -685,13 +1249,24 @@ impl GeometryBackend for OcctBackend {
         angle: f64,
         trans: [f64; 3],
     ) -> GeometryResult<Handle> {
-        self.ctx
+        let out = self
+            .ctx
             .pin_mut()
             .locate(
                 h.0, axis[0], axis[1], axis[2], angle, trans[0], trans[1], trans[2],
             )
             .map(Handle)
-            .map_err(err)
+            .map_err(err)?;
+        let rot = if angle != 0.0 {
+            datum_core::assembly::Transform::rotation(axis[0], axis[1], axis[2], angle)
+        } else {
+            Some(datum_core::assembly::Transform::IDENTITY)
+        };
+        let t = rot.map(|r| {
+            datum_core::assembly::Transform::translation(trans[0], trans[1], trans[2]).compose(&r)
+        });
+        self.alias_mesh(h, out, t);
+        Ok(out)
     }
 
     fn rotate(
@@ -702,11 +1277,14 @@ impl GeometryBackend for OcctBackend {
         az: f64,
         angle: f64,
     ) -> GeometryResult<Handle> {
-        self.ctx
+        let out = self
+            .ctx
             .pin_mut()
             .rotate(h.0, ax, ay, az, angle)
             .map(Handle)
-            .map_err(err)
+            .map_err(err)?;
+        self.alias_mesh(h, out, datum_core::assembly::Transform::rotation(ax, ay, az, angle));
+        Ok(out)
     }
 
     fn fillet(&mut self, h: Handle, radius: f64) -> GeometryResult<Handle> {
@@ -866,11 +1444,23 @@ impl GeometryBackend for OcctBackend {
         w: u32,
         hgt: u32,
     ) -> GeometryResult<Vec<u8>> {
+        // Where OCCT's GL driver is GLX: `DISPLAY`, else this process's private Xvfb. Where
+        // it is not (macOS), no X server is asked for at all.
+        let display = display::for_render().map_err(GeometryError::new)?;
         let rgb = self
             .ctx
             .pin_mut()
             .render_shaded(
-                h.0, dx, dy, dz, ux, uy, uz, w as usize, hgt as usize,
+                h.0,
+                dx,
+                dy,
+                dz,
+                ux,
+                uy,
+                uz,
+                w as usize,
+                hgt as usize,
+                &display,
             )
             .map_err(err)?;
         // The shim contract is exactly w*hgt*3 RGB bytes; a short/over buffer is a bug,
@@ -1013,13 +1603,17 @@ impl GeometryBackend for OcctBackend {
 
     fn sweep(&mut self, h: Handle, path: &PathSpec) -> GeometryResult<Handle> {
         // Pass the EXACT spine parameters the lowerer resolved: an arc (kind 0) builds
-        // a true circular-arc edge from `radius`/`angle`; a helix (kind 1) builds a
-        // B-spline through the §3 fixed-resolution sample points. Both are fully
-        // determined by datum-core (no kernel-order freedom); the shim only builds the
-        // precise curve and runs the kernel sweep.
-        let (kind, radius, angle) = match path.kind {
-            PathSpecKind::Arc { radius, angle } => (0usize, radius, angle),
-            PathSpecKind::Helix { .. } => (1usize, 0.0, 0.0),
+        // a true circular-arc edge from `radius`/`angle`; a helix (kind 1) builds an
+        // exact helix from `radius`/`pitch`/`turns` and sweeps the profile as its axial
+        // section. Both are fully determined by datum-core (no kernel-order freedom); the
+        // shim only builds the precise curve and runs the kernel sweep.
+        let (kind, radius, angle, pitch, turns) = match path.kind {
+            PathSpecKind::Arc { radius, angle } => (0usize, radius, angle, 0.0, 0.0),
+            PathSpecKind::Helix {
+                radius,
+                pitch,
+                turns,
+            } => (1usize, radius, 0.0, pitch, turns),
         };
         let mut flat = Vec::with_capacity(path.points.len() * 3);
         for (x, y, z) in &path.points {
@@ -1029,7 +1623,7 @@ impl GeometryBackend for OcctBackend {
         }
         self.ctx
             .pin_mut()
-            .sweep(h.0, kind, radius, angle, &flat)
+            .sweep(h.0, kind, radius, angle, pitch, turns, &flat)
             .map(Handle)
             .map_err(err)
     }
@@ -1152,7 +1746,37 @@ impl GeometryBackend for OcctBackend {
         self.ctx
             .pin_mut()
             .arena_truncate(mark.len, mark.epoch)
-            .map_err(err)
+            .map_err(err)?;
+        // Released slots: their meshes go too (a reused slot has a new generation, so a
+        // stale entry could never be hit — this only frees the memory).
+        self.meshes.retain(|&h, _| (h & 0xFFFF_FFFF) < mark.len);
+        Ok(())
+    }
+
+    fn lowering_memo(&mut self) -> Option<&mut datum_core::geom::LoweringMemo> {
+        Some(&mut self.lowering)
+    }
+
+    fn arena_mark_live(&self, mark: ArenaMark) -> bool {
+        self.ctx.arena_mark_live(mark.len, mark.epoch)
+    }
+
+    fn collision_mesh(&mut self, h: Handle) -> Option<datum_core::collide::MeshInstance> {
+        if let Some(e) = self.meshes.get(&h.0) {
+            return e.clone();
+        }
+        let t0 = std::time::Instant::now();
+        let built = self.build_collision_mesh(h);
+        use std::sync::atomic::Ordering;
+        datum_core::collide::stats::MESH_MICROS
+            .fetch_add(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
+        if let Some(b) = &built {
+            datum_core::collide::stats::MESHED.fetch_add(1, Ordering::Relaxed);
+            datum_core::collide::stats::TRIANGLES
+                .fetch_add(b.mesh.triangle_count() as u64, Ordering::Relaxed);
+        }
+        self.meshes.insert(h.0, built.clone());
+        built
     }
 
     fn arena_len(&self) -> Option<usize> {
@@ -1165,6 +1789,38 @@ impl GeometryBackend for OcctBackend {
 
     fn memo_keep(&mut self, h: Handle) -> GeometryResult<MemoSlot> {
         self.ctx.pin_mut().memo_keep(h.0).map(MemoSlot).map_err(err)
+    }
+
+    fn geom_cache_enabled(&self) -> bool {
+        self.geom_cache.enabled()
+    }
+
+    fn geom_cache_min_build(&self) -> std::time::Duration {
+        self.geom_cache_min_build
+    }
+
+    fn geom_cache_load(&mut self, key: &GeomDigest) -> Option<Handle> {
+        let payload = self.geom_cache.load(key)?;
+        match self.ctx.pin_mut().brep_load(&payload) {
+            Ok(h) => Some(Handle(h)),
+            Err(_) => {
+                self.geom_cache.unread(payload.len());
+                None
+            }
+        }
+    }
+
+    fn compound_children(&mut self, h: Handle) -> GeometryResult<Vec<Handle>> {
+        let v = self.ctx.pin_mut().compound_children(h.0).map_err(err)?;
+        Ok(v.into_iter().map(Handle).collect())
+    }
+
+    fn geom_cache_store(&mut self, key: &GeomDigest, h: Handle) {
+        // A shape that does not read back EXACTLY is refused by the shim (`brep_bytes`):
+        // it is simply rebuilt every time — never served inexact.
+        if let Ok(bytes) = self.ctx.pin_mut().brep_bytes(h.0) {
+            self.geom_cache.store(key, &bytes);
+        }
     }
 
     fn memo_instance(&mut self, slot: MemoSlot) -> GeometryResult<Handle> {
@@ -1180,6 +1836,52 @@ impl GeometryBackend for OcctBackend {
         // only blends them. Pass the section handles through.
         let idx: Vec<usize> = sections.iter().map(|h| h.0).collect();
         self.ctx.pin_mut().loft(&idx).map(Handle).map_err(err)
+    }
+
+    fn write_step_named(
+        &mut self,
+        h: Handle,
+        tree: &datum_core::step_names::NamedNode,
+        path: &Path,
+    ) -> GeometryResult<()> {
+        let (names, counts) = tree.preorder();
+        // A name never holds a newline (identifiers), but a stray one must not shift
+        // the list: it would only mis-name, never mis-place — replace it anyway.
+        let names: Vec<String> = names.into_iter().map(|n| n.replace('\n', " ")).collect();
+        path.to_str()
+            .ok_or_else(|| GeometryError::new("STEP path is not valid UTF-8"))?;
+        write_atomically(path, |staged| {
+            self.ctx
+                .pin_mut()
+                .write_step_named(h.0, &counts, &names.join("\n"), path_str(staged)?)
+                .map_err(err)
+        })
+    }
+
+    fn interference_within(&mut self, h: Handle) -> GeometryResult<Vec<SolidOverlap>> {
+        let flat = self.ctx.pin_mut().interference_within(h.0).map_err(err)?;
+        let bad = || GeometryError::new("interference: malformed pair list from the kernel");
+        let mut out = Vec::new();
+        let mut i = 0;
+        let next = |i: &mut usize| -> GeometryResult<f64> {
+            let v = *flat.get(*i).ok_or_else(bad)?;
+            *i += 1;
+            Ok(v)
+        };
+        while i < flat.len() {
+            let volume = next(&mut i)?;
+            let at = [next(&mut i)?, next(&mut i)?, next(&mut i)?];
+            let mut paths: [Vec<u32>; 2] = [Vec::new(), Vec::new()];
+            for p in &mut paths {
+                let n = next(&mut i)? as usize;
+                for _ in 0..n {
+                    p.push(next(&mut i)? as u32);
+                }
+            }
+            let [a, b] = paths;
+            out.push(SolidOverlap { volume, at, a, b });
+        }
+        Ok(out)
     }
 
     fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
@@ -1221,6 +1923,16 @@ impl GeometryBackend for OcctBackend {
         Ok((Handle(r.handle), r.hash))
     }
 
+    fn import_step_product(
+        &mut self,
+        path: &Path,
+        product: &str,
+    ) -> GeometryResult<(Handle, String)> {
+        let p = path_str(path)?;
+        let r = ffi::import_step_product(self.ctx.pin_mut(), p, product).map_err(err)?;
+        Ok((Handle(r.handle), r.hash))
+    }
+
     fn import_stl(&mut self, path: &Path) -> GeometryResult<(Handle, String)> {
         let p = path_str(path)?;
         let r = ffi::import_stl(self.ctx.pin_mut(), p).map_err(err)?;
@@ -1250,6 +1962,121 @@ impl GeometryBackend for OcctBackend {
         })?;
         let hash = datum_core::geom::fnv1a_hex(&bytes);
         Ok((handles.into_iter().map(Handle).collect(), hash))
+    }
+
+    fn import_step_bodies(&mut self, path: &Path) -> GeometryResult<Vec<(Handle, String)>> {
+        let p = path_str(path)?;
+        let mut handles = Vec::new();
+        let names = self
+            .ctx
+            .pin_mut()
+            .inspect_step(p, &mut handles)
+            .map_err(err)?;
+        Ok(handles
+            .into_iter()
+            .zip(names)
+            .map(|(h, n)| (Handle(h), n))
+            .collect())
+    }
+
+    fn solids_of(&mut self, h: Handle) -> GeometryResult<Vec<Handle>> {
+        let v = self.ctx.pin_mut().solids_of(h.0).map_err(err)?;
+        Ok(v.into_iter().map(Handle).collect())
+    }
+
+    fn survey(&mut self, h: Handle) -> GeometryResult<datum_core::inspect::Survey> {
+        let v = self.ctx.pin_mut().survey(h.0).map_err(err)?;
+        if v.len() != 42 {
+            return Err(GeometryError::new("survey: the kernel answered a malformed record"));
+        }
+        let p3 = |i: usize| [v[i], v[i + 1], v[i + 2]];
+        let mut face_kinds = [0usize; 11];
+        for (k, slot) in face_kinds.iter_mut().enumerate() {
+            *slot = v[27 + k] as usize;
+        }
+        Ok(datum_core::inspect::Survey {
+            volume: v[0],
+            area: v[1],
+            centroid: p3(2),
+            moments: p3(5),
+            axes: [p3(8), p3(11), p3(14)],
+            bbox_min: p3(17),
+            bbox_max: p3(20),
+            solids: v[23] as usize,
+            shells: v[24] as usize,
+            faces: v[25] as usize,
+            edges: v[26] as usize,
+            face_kinds,
+            open: datum_core::inspect::OpenParts {
+                shells: v[38] as usize,
+                loose_faces: v[39] as usize,
+                free_edges: v[40] as usize,
+                unbalanced_edges: v[41] as usize,
+            },
+        })
+    }
+
+    fn ray_hits(&mut self, h: Handle, rays: &[[f64; 6]]) -> GeometryResult<Vec<Vec<f64>>> {
+        let flat: Vec<f64> = rays.iter().flatten().copied().collect();
+        let v = self.ctx.pin_mut().ray_hits(h.0, &flat).map_err(err)?;
+        let mut out = Vec::with_capacity(rays.len());
+        let mut i = 0;
+        while i < v.len() {
+            let n = v[i] as usize;
+            let hits = v
+                .get(i + 1..i + 1 + n)
+                .ok_or_else(|| GeometryError::new("ray_hits: a malformed record"))?;
+            out.push(hits.to_vec());
+            i += 1 + n;
+        }
+        if out.len() != rays.len() {
+            return Err(GeometryError::new("ray_hits: a malformed record"));
+        }
+        Ok(out)
+    }
+
+    fn section_curves(
+        &mut self,
+        h: Handle,
+        axis: usize,
+        offset: f64,
+    ) -> GeometryResult<Vec<datum_core::inspect::SectionCurve>> {
+        use datum_core::inspect::{CurveKind, SectionCurve};
+        let axis = u8::try_from(axis)
+            .map_err(|_| GeometryError::new("section_curves: the axis is 0, 1 or 2"))?;
+        let v = self
+            .ctx
+            .pin_mut()
+            .section_curves(h.0, axis, offset)
+            .map_err(err)?;
+        let bad = || GeometryError::new("section_curves: a malformed record");
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < v.len() {
+            let kind = match v[i] as u8 {
+                0 => CurveKind::Line,
+                1 => CurveKind::Circle,
+                _ => CurveKind::Other,
+            };
+            i += 1;
+            let circle = if kind == CurveKind::Circle {
+                let c = v.get(i..i + 4).ok_or_else(bad)?;
+                i += 4;
+                Some(([c[0], c[1], c[2]], c[3]))
+            } else {
+                None
+            };
+            let n = *v.get(i).ok_or_else(bad)? as usize;
+            i += 1;
+            let pts = v.get(i..i + 3 * n).ok_or_else(bad)?;
+            i += 3 * n;
+            out.push(SectionCurve {
+                kind,
+                points: pts.chunks(3).map(|c| [c[0], c[1], c[2]]).collect(),
+                circle,
+            });
+        }
+        Ok(out)
     }
 
     fn measure_mate(&mut self, h: Handle, mate_code: u8) -> GeometryResult<MateMeasurement> {
@@ -1284,8 +2111,13 @@ impl GeometryBackend for OcctBackend {
     }
 
     fn write_step(&mut self, h: Handle, path: &Path) -> GeometryResult<()> {
-        let p = path_str(path)?;
-        self.ctx.pin_mut().write_step(h.0, p).map_err(err)
+        path_str(path)?;
+        write_atomically(path, |staged| {
+            self.ctx
+                .pin_mut()
+                .write_step(h.0, path_str(staged)?)
+                .map_err(err)
+        })
     }
 
     fn write_step_assembly(
@@ -1294,7 +2126,7 @@ impl GeometryBackend for OcctBackend {
         top_name: &str,
         path: &Path,
     ) -> GeometryResult<()> {
-        let p = path_str(path)?;
+        path_str(path)?;
         let handles: Vec<usize> = items.iter().map(|i| i.handle.0).collect();
         // A name never carries a newline (the FFI separator) — flatten defensively.
         let names: Vec<String> = items
@@ -1302,28 +2134,38 @@ impl GeometryBackend for OcctBackend {
             .map(|i| i.name.replace(['\n', '\r'], " "))
             .collect();
         let rgb: Vec<f64> = items.iter().flat_map(|i| i.rgb).collect();
-        self.ctx
-            .pin_mut()
-            .write_step_assembly(&handles, &names.join("\n"), &rgb, top_name, p)
-            .map_err(err)?;
-        // The XCAF writer lists colour styles in a memory-address order; rewrite that
-        // block canonically so the file is byte-deterministic.
-        let text = std::fs::read_to_string(path)
-            .map_err(|e| GeometryError::new(format!("could not re-read the STEP: {e}")))?;
-        let canonical = datum_core::assembly_export::canonicalize_step_styles(&text);
-        if canonical != text {
-            std::fs::write(path, canonical)
-                .map_err(|e| GeometryError::new(format!("could not rewrite the STEP: {e}")))?;
-        }
-        Ok(())
+        write_atomically(path, |staged| {
+            self.ctx
+                .pin_mut()
+                .write_step_assembly(
+                    &handles,
+                    &names.join("\n"),
+                    &rgb,
+                    top_name,
+                    path_str(staged)?,
+                )
+                .map_err(err)?;
+            // The XCAF writer lists colour styles in a memory-address order; rewrite that
+            // block canonically so the file is byte-deterministic.
+            let text = std::fs::read_to_string(staged)
+                .map_err(|e| GeometryError::new(format!("could not re-read the STEP: {e}")))?;
+            let canonical = datum_core::assembly_export::canonicalize_step_styles(&text);
+            if canonical != text {
+                std::fs::write(staged, canonical)
+                    .map_err(|e| GeometryError::new(format!("could not rewrite the STEP: {e}")))?;
+            }
+            Ok(())
+        })
     }
 
     fn write_stl(&mut self, h: Handle, path: &Path, linear_deflection: f64) -> GeometryResult<usize> {
-        let p = path_str(path)?;
-        self.ctx
-            .pin_mut()
-            .write_stl(h.0, p, linear_deflection)
-            .map_err(err)
+        path_str(path)?;
+        write_atomically(path, |staged| {
+            self.ctx
+                .pin_mut()
+                .write_stl(h.0, path_str(staged)?, linear_deflection)
+                .map_err(err)
+        })
     }
 
     /// Triangulate solid `h` into a [`TriMesh`] for in-process 3D preview ("Lane A" of
@@ -1388,6 +2230,116 @@ mod tests {
 
     fn tmp(name: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!("datum_occt_test_{name}"))
+    }
+
+    /// The exact BRep bytes of `h` (the geometry cache's entry format: every tolerance,
+    /// curve representation and frame).
+    fn exact_bytes(b: &mut OcctBackend, h: Handle) -> Vec<u8> {
+        b.ctx.pin_mut().brep_bytes(h.0).expect("exact bytes")
+    }
+
+    // Value: protects=the geometry cache's trust model (a measured or swept operand reads back exactly as built: common_volume's common, prism_solid's fuses and wall prisms, connected_pieces' fuse never touch their inputs); fails_when=one of them runs destructively (or sweeps the input's own faces) and bumps an operand's tolerances or adds pcurves to its edges in place; why_new=only cut / fuse / fuse_many / intersect were known non-destructive, nothing checked the operands; seam=none; no_claim=region_overlap and section_curves (made non-destructive too, but no operand change was reproduced for them).
+    #[test]
+    fn measurements_and_sweeps_never_modify_their_operands() {
+        let mut b = OcctBackend::new();
+        let ball = b.sphere(20.0).expect("sphere");
+        let ball = b.translate(ball, 5.0, 0.0, 0.0).expect("move");
+        let rod = b.cylinder(10.0, 40.0).expect("cylinder");
+        let rod = b.translate(rod, 0.0, 0.0, -20.0).expect("move");
+        let tilted = b.cylinder(8.0, 40.0).expect("cylinder");
+        let tilted = b.rotate(tilted, 1.0, 0.3, 0.0, 77.0).expect("turn");
+        let tilted = b.translate(tilted, 1.1, 2.0, 0.3).expect("move");
+        let post = b.cylinder(10.0, 10.0).expect("cylinder");
+        let cube = b.box3(10.0, 10.0, 10.0).expect("box");
+        let rounded = b.fillet(cube, 2.0).expect("fillet");
+        let pair = b.compound(&[ball, rod]).expect("compound");
+        let crossed = b.compound(&[rod, tilted]).expect("compound");
+        // Adding a shape to a compound clears its TShape's `Free` flag, which the bytes carry;
+        // every operand is in a compound before its bytes are taken, so only a real change
+        // (a tolerance, a curve representation) can differ.
+        for h in [post, rounded, tilted] {
+            b.compound(&[h]).expect("compound");
+        }
+        let all = [ball, rod, tilted, post, rounded, pair, crossed];
+        let before: Vec<Vec<u8>> = all.iter().map(|&h| exact_bytes(&mut b, h)).collect();
+
+        b.common_volume(ball, rod)
+            .expect("common sphere / cylinder");
+        b.common_volume(rod, tilted)
+            .expect("common cylinder / cylinder");
+        b.prism_solid(post, 3.0, 2.0, 5.0)
+            .expect("sweep a cylinder");
+        b.prism_solid(rounded, 3.0, 2.0, 5.0)
+            .expect("sweep a filleted box");
+        b.connected_pieces(pair).expect("pieces sphere / cylinder");
+        b.connected_pieces(crossed)
+            .expect("pieces cylinder / cylinder");
+
+        let names = [
+            "ball", "rod", "tilted", "post", "rounded", "pair", "crossed",
+        ];
+        for ((name, &h), was) in names.iter().zip(&all).zip(&before) {
+            assert!(
+                exact_bytes(&mut b, h) == *was,
+                "operand `{name}` was modified in place"
+            );
+        }
+    }
+
+    // Value: protects=the geometry cache's trust model for the blends and the shell (fillet, chamfer, fillet_edges, chamfer_edges, fillet_in, chamfer_in, shell are cached without the memo's closed-subtree rule, so a shared input is built without them on a warm run); fails_when=one of them runs on the arena shape itself and the kernel raises a tolerance or adds a pcurve on its input in place, so whatever else uses that input writes other bytes cold than warm; why_new=the operand test above covered only the measurements and the sweeps; seam=none; no_claim=every OCCT blend / offset path (only these inputs: a box, a cylinder, a drilled block).
+    #[test]
+    fn blends_and_shells_never_modify_their_operands() {
+        let mut b = OcctBackend::new();
+        let block = b.box3(10.0, 10.0, 10.0).expect("box");
+        let rod = b.cylinder(10.0, 20.0).expect("cylinder");
+        let blank = b.box3(20.0, 20.0, 10.0).expect("box");
+        let drill = b.cylinder(6.0, 12.0).expect("cylinder");
+        let drill = b.translate(drill, 10.0, 10.0, -1.0).expect("move");
+        let drilled = b.cut(blank, drill).expect("drill");
+        let region = b.box3(30.0, 30.0, 4.0).expect("box");
+        let region = b.translate(region, -5.0, -5.0, 8.0).expect("move");
+        for h in [block, rod, drilled, region] {
+            b.compound(&[h]).expect("compound");
+        }
+        let all = [block, rod, drilled, region];
+        let before: Vec<Vec<u8>> = all.iter().map(|&h| exact_bytes(&mut b, h)).collect();
+
+        let bottom_edge = EdgeKey {
+            point: (5.0, 0.0, 0.0),
+            length: 10.0,
+        };
+        let top = FaceKey {
+            point: (5.0, 5.0, 10.0),
+            normal: (0.0, 0.0, 1.0),
+        };
+        let drilled_top = FaceKey {
+            point: (10.0, 10.0, 10.0),
+            normal: (0.0, 0.0, 1.0),
+        };
+        b.fillet(block, 1.0).expect("fillet a box");
+        b.fillet(rod, 1.0).expect("fillet a cylinder");
+        b.chamfer(block, 1.0).expect("chamfer a box");
+        b.chamfer(drilled, 0.5).expect("chamfer a drilled block");
+        b.fillet_edges(block, &[bottom_edge], 2.0)
+            .expect("fillet one edge");
+        b.chamfer_edges(block, &[bottom_edge], 2.0)
+            .expect("chamfer one edge");
+        b.fillet_in(drilled, region, 0.5).expect("fillet the top edges");
+        b.chamfer_in(drilled, region, 0.5).expect("chamfer the top edges");
+        b.shell(block, &[top], 1.0).expect("shell a box");
+        b.shell(drilled, &[drilled_top], 1.0)
+            .expect("shell a drilled block");
+
+        for ((name, &h), was) in ["block", "rod", "drilled", "region"]
+            .iter()
+            .zip(&all)
+            .zip(&before)
+        {
+            assert!(
+                exact_bytes(&mut b, h) == *was,
+                "operand `{name}` was modified in place"
+            );
+        }
     }
 
     #[test]
@@ -1791,6 +2743,32 @@ mod tests {
                 .is_err(),
             "a zero-width raster is a clean Err, not a crash"
         );
+    }
+
+    // Value: protects=a part whose flat faces are skewed bilinear B-spline patches (a tapered loft's trapezoid sides) keeps its collision mesh, with a deviation still bounded by the measured surface; fails_when=collision_mesh takes BRepMesh's figure for a provably planar face, whose in-plane parametric offset rejects the whole mesh (every sweep of the part then runs the kernel); why_new=the formwork's ruled panels lost their meshes when BRepMesh's figure was added; seam=none; no_claim=does not prove a curved face's figure (kept as before).
+    #[test]
+    fn a_tapered_loft_keeps_its_collision_mesh() {
+        use datum_core::geom::GeometryBackend;
+        let mut b = OcctBackend::new();
+        // A 40 x 20 rectangle lofted to an offset 10 x 4 one 25 mm up: four flat trapezoid
+        // sides, each a bilinear 2 x 2-pole patch with a skewed parametrization.
+        let lo = b
+            .profile(&[(-20.0, -10.0), (20.0, -10.0), (20.0, 10.0), (-20.0, 10.0)])
+            .expect("profile");
+        let hi = b.profile(&[(-1.0, -2.0), (9.0, -2.0), (9.0, 2.0), (-1.0, 2.0)]).expect("profile");
+        let hi = b.translate(hi, 0.0, 0.0, 25.0).expect("move");
+        let horn = b.loft(&[lo, hi]).expect("loft");
+        let inst = b.collision_mesh(horn).expect("a planar-sided loft keeps its collision mesh");
+        assert!(
+            inst.mesh.deviation <= datum_core::collide::MESH_DEFLECTION_MM + 1e-3,
+            "its deviation stays at the meshing deflection: {}",
+            inst.mesh.deviation
+        );
+        // A curved body keeps BRepMesh's figure: a sphere's mesh deviates by about the
+        // deflection, never 0.
+        let ball = b.sphere(10.0).expect("sphere");
+        let m = b.collision_mesh(ball).expect("a sphere mesh");
+        assert!(m.mesh.deviation > 1e-4, "a sphere's deviation is real: {}", m.mesh.deviation);
     }
 
     // ---- Lane A: triangulate — the in-process triangle-mesh getter for the GUI ----

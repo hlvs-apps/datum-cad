@@ -91,7 +91,7 @@
 use crate::assembly::{AssemblyGraph, SolveResult, Transform};
 use crate::assembly_collision::{box_separation, member_box, PairFilter, PRESS_FIT_ALLOWANCE};
 use crate::discharge::{Status, NEAR_BOUNDARY_EPSILON};
-use crate::geom::{lower_with_placements, placement_of, BBox, GeometryBackend, Handle, Placements};
+use crate::geom::{lower_with_placements_with_warnings, placement_of, BBox, GeometryBackend, Handle, Placements};
 use crate::ir::{ConnectorKind, Design, ShapeId, StandardPart};
 
 /// The fixed tool STICK-OUT (mm) added beyond the screw length when sweeping the
@@ -223,7 +223,7 @@ impl AccessibilityReport {
 /// sub-part (excluding the two the joint clamps) in its solved position. A positive
 /// overlap => OBSTRUCTED (naming the lowest-indexed blocking member); zero => REACHABLE.
 ///
-/// Lowers the design ONCE with [`lower_with_placements`] (the SOLVED transforms),
+/// Lowers the design ONCE with [`crate::geom::lower_with_placements`] (the SOLVED transforms),
 /// reusing the same placed handles the assembly-collision check measures. Generic
 /// over any [`GeometryBackend`]; with the dependency-free [`crate::geom::StubBackend`]
 /// every overlap measurement is a backend error => every fastener `Indeterminate`
@@ -259,8 +259,8 @@ pub fn check_accessibility_with(
 
     // Build the assembly once, capturing each member's placed handle (same lowering
     // the collision check uses, so geometry and positions agree by construction).
-    let placements = match lower_with_placements(design, backend) {
-        Ok((_root, placements)) => placements,
+    let (placements, untraced) = match lower_with_placements_with_warnings(design, backend) {
+        Ok(l) => (l.placements, l.untraced),
         Err(diags) => {
             // The geometry could not be built: every fastener is indeterminate
             // (never a silent pass), attributing the lowering failure.
@@ -305,6 +305,19 @@ pub fn check_accessibility_with(
             f,
             backend,
         ));
+    }
+    // A screwed part the view could not turn (W0771) was scanned at its modeled angle only:
+    // a tool clear of it there is not clear of it at every angle.
+    for f in out.iter_mut().filter(|f| f.status == Status::Pass) {
+        let scanned: Vec<usize> = untraced
+            .iter()
+            .map(|u| u.member)
+            .filter(|&m| m != f.joined.0 && m != f.joined.1)
+            .collect();
+        if let Some(note) = crate::mechanism::untraced_note(&untraced, &scanned) {
+            f.status = Status::Indeterminate;
+            f.detail = format!("{}; but {note}: not proven clear at every angle, left indeterminate", f.detail);
+        }
     }
     AccessibilityReport { fasteners: out }
 }

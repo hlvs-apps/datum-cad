@@ -177,6 +177,42 @@ fn fem_source_hash(manifest: &str) -> String {
         .collect()
 }
 
+/// The files of this crate whose change reruns this build script anyway (it compiles
+/// `src/shim.cpp` with the `src/lib.rs` bridge and hashes `src/fem.rs` for the FEM cache):
+/// the part of the geometry cache's source hash computed HERE
+/// (`DATUM_OCCT_SHIM_SOURCE_HASH`). A rerun of this script recompiles the whole C++ shim,
+/// so it must not rerun for the other sources that hash covers: `datum-core/src` is hashed
+/// by datum-core's own build script (`datum_core::SOURCE_HASH`) and the rest of `src/` is
+/// embedded by `src/geom_cache.rs` (whose test checks every `src/` file is covered).
+const SHIM_SOURCES: &[&str] = &[
+    "build.rs",
+    "src/fem.rs",
+    "src/lib.rs",
+    "src/shim.cpp",
+    "src/shim.h",
+];
+
+/// SHA-256 (hex) over [`SHIM_SOURCES`], in that order, each as (name length, name, content
+/// length, content).
+fn shim_source_hash(manifest: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    for name in SHIM_SOURCES {
+        let path = Path::new(manifest).join(name);
+        let bytes = std::fs::read(&path)
+            .unwrap_or_else(|e| panic!("datum-occt build: read {}: {e}", path.display()));
+        hasher.update((name.len() as u64).to_le_bytes());
+        hasher.update(name.as_bytes());
+        hasher.update((bytes.len() as u64).to_le_bytes());
+        hasher.update(&bytes);
+    }
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 fn main() {
     let prefix = occt_prefix();
     let include = format!("{prefix}/include/opencascade");
@@ -213,6 +249,14 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=OpenGL");
         println!("cargo:rustc-link-lib=framework=Cocoa");
     }
+    // Where the render is GLX (the shim's `DATUM_RENDER_XW`: Linux, FreeBSD), the shim calls
+    // Xlib itself (`XSetAuthorization`, the private Xvfb's cookie — `src/display.rs`).
+    if matches!(
+        env::var("CARGO_CFG_TARGET_OS").as_deref(),
+        Ok("linux") | Ok("freebsd")
+    ) {
+        println!("cargo:rustc-link-lib=dylib=X11");
+    }
 
     // So the binary finds the OCCT dylibs at runtime without DYLD_LIBRARY_PATH.
     println!("cargo:rustc-link-arg=-Wl,-rpath,{libdir}");
@@ -225,6 +269,14 @@ fn main() {
         fem_source_hash(&manifest)
     );
     println!("cargo:rerun-if-changed=src/fem.rs");
+    println!(
+        "cargo:rustc-env=DATUM_OCCT_SHIM_SOURCE_HASH={}",
+        shim_source_hash(&manifest)
+    );
+    println!(
+        "cargo:rustc-env=DATUM_OCCT_SHIM_SOURCES={}",
+        SHIM_SOURCES.join(",")
+    );
 
     println!("cargo:rerun-if-changed=src/shim.cpp");
     println!("cargo:rerun-if-changed=src/shim.h");

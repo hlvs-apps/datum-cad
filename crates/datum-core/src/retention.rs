@@ -47,7 +47,7 @@ use crate::assembly::{
 use crate::assembly_collision::PRESS_FIT_ALLOWANCE;
 use crate::diag::Diagnostic;
 use crate::discharge::{Status, NEAR_BOUNDARY_EPSILON};
-use crate::geom::{lower_with_placements, placement_of, BBox, GeometryBackend, Handle};
+use crate::geom::{lower_with_placements_with_warnings, placement_of, BBox, GeometryBackend, Handle};
 use crate::insertion::MOTION_CLEARANCE_ALLOWANCE;
 use crate::ir::Design;
 use crate::span::Span;
@@ -90,6 +90,37 @@ pub struct ClaimResult {
 pub struct RetentionReport {
     /// One result per claim.
     pub results: Vec<ClaimResult>,
+    /// Every `rest`'s contact proof, in edge order ([`rest_contact`]).
+    pub rests: Vec<RestContact>,
+    /// The screwed parts the retention view could not reduce to their turn core
+    /// (`W0771`): never counted as a stop, and a claim they make or would hold is not
+    /// proven (INDETERMINATE).
+    pub untraced: Vec<crate::mechanism::UntracedTurn>,
+}
+
+/// How close (mm) a part only set down on a `rest` must come to its support: the contact
+/// tolerance of the collision meshes.
+pub const REST_CONTACT_MM: f64 = crate::collide::CONTACT_TOLERANCE_MM;
+
+/// Whether a `rest` really sets its part DOWN on its support: a rest holds the part by its
+/// weight only, and the locators' frames say nothing about where the solids are (a locator
+/// drawn above the support's face leaves the part floating). The solved bodies must touch.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RestContact {
+    /// The `rest` connector.
+    pub connector: usize,
+    /// The support's member.
+    pub support: usize,
+    /// The member set down on it.
+    pub member: usize,
+    /// That member's shape (for its loose entry).
+    pub shape: crate::ir::ShapeId,
+    /// Pass (it touches), Fail (a measured gap), Indeterminate (not measured).
+    pub status: Status,
+    /// The measured separation (mm).
+    pub gap: Option<f64>,
+    /// A human detail line.
+    pub detail: String,
 }
 
 /// The raw measurement of one claim before the constrained-blocker fixpoint.
@@ -102,6 +133,9 @@ struct Probe {
     hits: Vec<usize>,
     /// Some measurement could not be made.
     tainted: bool,
+    /// Why the claim is not proven although something is in the way (it is then tainted):
+    /// the detail line of its INDETERMINATE verdict.
+    unproven: Option<String>,
 }
 
 /// PROVE (or disprove) every [`LooseReason::PendingRetention`] claim in `loose`
@@ -119,10 +153,28 @@ pub fn prove_retention(
         .iter()
         .filter(|l| l.reason == LooseReason::PendingRetention)
         .collect();
-    if pending.is_empty() {
+    // Every `rest` (support member, member set down): its contact is proven whether or not
+    // a claim is pending.
+    let rests: Vec<(usize, usize, usize)> = graph
+        .edges
+        .iter()
+        .filter(|e| {
+            design
+                .connectors
+                .get(e.connector)
+                .is_some_and(|c| matches!(c.kind, crate::ir::ConnectorKind::Rest { .. }))
+        })
+        .map(|e| {
+            // The part is the second operand; a ground part sets its support down instead.
+            let (support, member) = if e.b == 0 { (e.b, e.a) } else { (e.a, e.b) };
+            (e.connector, support, member)
+        })
+        .collect();
+    if pending.is_empty() && rests.is_empty() {
         return RetentionReport::default();
     }
     let n = graph.parts.len();
+    let shape_of = |m: usize| graph.parts.get(m).map(|p| p.shape).unwrap_or(crate::ir::ShapeId(0));
     let indeterminate_all = |why: &str| RetentionReport {
         results: pending
             .iter()
@@ -136,9 +188,24 @@ pub fn prove_retention(
                 })
             })
             .collect(),
+        rests: rests
+            .iter()
+            .map(|&(connector, support, member)| RestContact {
+                connector,
+                support,
+                member,
+                shape: shape_of(member),
+                status: Status::Indeterminate,
+                gap: None,
+                detail: why.to_string(),
+            })
+            .collect(),
+        untraced: Vec::new(),
     };
-    let placements = match lower_with_placements(design, backend) {
-        Ok((_, p)) => p,
+    // A screwed part the view could not reduce to its turn core (W0771) stands at its
+    // modeled angle: never a stop, and no claim of its own passes.
+    let (placements, untraced) = match lower_with_placements_with_warnings(design, backend) {
+        Ok(l) => (l.placements, l.untraced),
         Err(d) => {
             let why = d
                 .first()
@@ -156,16 +223,61 @@ pub fn prove_retention(
         .iter()
         .map(|h| h.and_then(|h| backend.measure_bbox(h).ok()))
         .collect();
+    let mut rests: Vec<RestContact> = rests
+        .iter()
+        .map(|&(connector, support, member)| {
+            rest_contact(design, graph, backend, &handles, &untraced, connector, support, member, shape_of(member))
+        })
+        .collect();
+    confirm_rest_gaps(design, graph, backend, &mut rests);
+    if pending.is_empty() {
+        return RetentionReport {
+            results: Vec::new(),
+            rests,
+            untraced,
+        };
+    }
 
-    // The constrained base set: ground + every member not flagged at all.
+    // The constrained base set: ground + every member not flagged at all — but never a
+    // part set down on a `rest` it is not shown to touch.
     let flagged: Vec<usize> = loose.loose.iter().map(|l| l.member).collect();
     let mut retained: Vec<bool> = (0..n).map(|m| m == 0 || !flagged.contains(&m)).collect();
+    for r in rests.iter().filter(|r| r.status != Status::Pass) {
+        if let Some(x) = retained.get_mut(r.member) {
+            *x = false;
+        }
+    }
 
+    // RIGID CLUSTERS: parts screwed / glued / attached together move as one body. A hub
+    // or carriage (an `Axial` claim) moves with its own cluster and is captured only by its
+    // joint partner's cluster (the fork that holds the pin, the legs and the head that
+    // hold a slide) — never by a part that merely moves with the mechanism.
+    let cluster = rigid_clusters(design, graph);
+    let mut shared = AxialShared::default();
     let mut probes: Vec<Probe> = Vec::new();
     for lp in &pending {
         for claim in &lp.claims {
             let probe = match claim.kind {
                 ClaimKind::Lift => probe_lift(backend, &handles, &bboxes, lp.member, claim),
+                ClaimKind::Axial => {
+                    let own: Vec<usize> = (0..n).filter(|&m| cluster[m] == cluster[lp.member]).collect();
+                    let theirs: Vec<usize> = (0..n)
+                        .filter(|&m| cluster[m] == cluster[claim.partner] && cluster[m] != cluster[lp.member])
+                        .collect();
+                    // Only a stop BEFORE the hub / carriage leaves its pin / guide holds it.
+                    let limit =
+                        axial_limit(design, graph, _solved, backend, &mut shared, &handles, &bboxes, lp.member, claim);
+                    probe_axial(
+                        backend,
+                        &mut shared,
+                        &handles,
+                        &bboxes,
+                        (lp.member, claim),
+                        (&own, &theirs),
+                        limit,
+                        &untraced,
+                    )
+                }
                 ClaimKind::Spin => probe_spin(backend, &handles, lp.member, claim),
             };
             probes.push(probe);
@@ -174,10 +286,20 @@ pub fn prove_retention(
 
     // Ground reachability with each claimant removed (a blocker must not depend on it).
     let reach_without: Vec<Vec<bool>> = (0..n).map(|m| reach_avoiding(graph, m)).collect();
-    let qualifies = |probe: &Probe, b: usize, retained: &[bool]| {
+    let qualifies_at_its_angle = |probe: &Probe, b: usize, retained: &[bool]| {
+        // An axial claim's hits are its partner's cluster by construction.
+        if probe.claim.kind == ClaimKind::Axial {
+            return b != probe.member;
+        }
         b != probe.member
             && retained.get(b).copied().unwrap_or(false)
             && reach_without[probe.member].get(b).copied().unwrap_or(false)
+    };
+    // A screwed part the view could not turn (W0771) is at its modeled angle only: it
+    // stops nothing, and nothing is proven to stop it (at another angle it may pass).
+    let untraced_member = |m: usize| untraced.iter().any(|u| u.member == m);
+    let qualifies = |probe: &Probe, b: usize, retained: &[bool]| {
+        !untraced_member(b) && !untraced_member(probe.member) && qualifies_at_its_angle(probe, b, retained)
     };
     // Deterministic fixpoint: at most n rounds, each admitting newly-retained members.
     let pending_members: Vec<usize> = pending.iter().map(|l| l.member).collect();
@@ -200,9 +322,22 @@ pub fn prove_retention(
             } else if let Some(&b) = holding.first() {
                 let what = match p.claim.kind {
                     ClaimKind::Lift => "retained by",
+                    ClaimKind::Axial => "stopped by",
                     ClaimKind::Spin => "form-locked against spin by",
                 };
                 (Status::Pass, format!("{what} part #{b}"))
+            } else if let Some(note) = p
+                .hits
+                .iter()
+                .find(|&&b| qualifies_at_its_angle(p, b, &retained))
+                .and_then(|&b| crate::mechanism::untraced_note(&untraced, &[p.member, b]))
+            {
+                (
+                    Status::Indeterminate,
+                    format!("{note}, so it proves no stop at every angle; not reported retained"),
+                )
+            } else if let (true, Some(why)) = (p.tainted, &p.unproven) {
+                (Status::Indeterminate, why.clone())
             } else if p.tainted {
                 (
                     Status::Indeterminate,
@@ -223,6 +358,14 @@ pub fn prove_retention(
                     ClaimKind::Spin => "it is free to spin in its nest (not axisymmetric, and \
                                          nothing constrained form-locks it)"
                         .to_string(),
+                    ClaimKind::Axial if p.hits.is_empty() => {
+                        "nothing stops it from sliding off its pin / guide this way".to_string()
+                    }
+                    ClaimKind::Axial => format!(
+                        "only parts {} are in the way, and none of them is held independently \
+                         of it",
+                        list(&p.hits)
+                    ),
                 };
                 (Status::Fail, why)
             };
@@ -235,7 +378,11 @@ pub fn prove_retention(
             }
         })
         .collect();
-    RetentionReport { results }
+    RetentionReport {
+        results,
+        rests,
+        untraced,
+    }
 }
 
 /// The deterministic constrained-blocker fixpoint: at most `retained.len()` rounds, in
@@ -273,7 +420,9 @@ fn retention_fixpoint(
 
 /// Fold a [`RetentionReport`] into the loose report: a member whose every claim
 /// PASSED is removed (it is constrained); a member with a FAILED claim becomes
-/// [`LooseReason::Unretained`]; anything else stays pending (indeterminate).
+/// [`LooseReason::Unretained`] (a nest's lift / spin) or [`LooseReason::SlidesOff`] (a
+/// pivot's / slide's / rail's slide-off), by its first failed claim; anything else stays
+/// pending (indeterminate).
 pub fn apply_retention(loose: &mut LooseReport, report: &RetentionReport) {
     loose.loose.retain_mut(|lp| {
         if lp.reason != LooseReason::PendingRetention {
@@ -288,45 +437,834 @@ pub fn apply_retention(loose: &mut LooseReport, report: &RetentionReport) {
             return true;
         }
         if let Some(fail) = mine.iter().find(|r| r.status == Status::Fail) {
-            lp.reason = LooseReason::Unretained;
+            lp.reason = if fail.claim.kind == ClaimKind::Axial {
+                LooseReason::SlidesOff
+            } else {
+                LooseReason::Unretained
+            };
             lp.detail = Some(fail.detail.clone());
             return true;
         }
         // Every claim passed: constrained, drop it; else it stays pending.
         !mine.iter().all(|r| r.status == Status::Pass)
     });
+    // A part set down on a `rest` it does not touch is loose (nothing holds it where it is
+    // drawn); one whose contact was not measured is not proven constrained (pending).
+    for r in report.rests.iter().filter(|r| r.status != Status::Pass) {
+        let detail = format!(
+            "it is not shown to be set down on its `rest` support (part #{}): {}",
+            r.support, r.detail
+        );
+        match loose.loose.iter_mut().find(|l| l.member == r.member) {
+            Some(lp) => {
+                if r.status == Status::Fail && lp.reason == LooseReason::PendingRetention {
+                    lp.reason = LooseReason::ResidualFreedom;
+                    lp.detail = Some(detail);
+                }
+            }
+            None => loose.loose.push(LoosePart {
+                member: r.member,
+                shape: r.shape,
+                reason: if r.status == Status::Fail {
+                    LooseReason::ResidualFreedom
+                } else {
+                    LooseReason::PendingRetention
+                },
+                residual: crate::ir::DofSet::EMPTY,
+                detail: Some(detail),
+                claims: Vec::new(),
+            }),
+        }
+    }
+    loose.loose.sort_by_key(|l| l.member);
 }
 
-/// One `E0366` per FAILED claim, at the `nest(...)` call, naming the free motion in
-/// world terms.
+/// One `E0366` per FAILED claim, at its connector, naming the free motion in world
+/// terms: a `nest`'s lift / spin claim says the part is not retained in its nest; a
+/// pivot's / slide's / rail's slide-off claim says the part can slide off its pin / guide
+/// along the axis and names that connector and its partner. Then one `E0786` per `rest` its
+/// part is measured not to touch, one `W0786` per `rest` whose contact was not measured, and
+/// one `W0771` per screwed part the retention view could not reduce to its turn core.
 pub fn retention_diagnostics(design: &Design, report: &RetentionReport) -> Vec<Diagnostic> {
-    report
+    let rest_span = |c: usize| design.connectors.get(c).map(|c| c.span).unwrap_or(Span::new(0, 0));
+    let rests = report.rests.iter().filter(|r| r.status != Status::Pass).map(|r| {
+        if r.status == Status::Fail {
+            Diagnostic::error(
+                format!(
+                    "this `rest` does not set part #{} down on part #{}: {}. A part only set down \
+                     must touch what it rests on (within {}mm). Put the support's locator on the \
+                     support's face (its +Z out of it) and the part's on the face it stands on",
+                    r.member,
+                    r.support,
+                    r.detail,
+                    crate::ir::format_value(REST_CONTACT_MM)
+                ),
+                rest_span(r.connector),
+            )
+            .with_code("E0786")
+        } else {
+            Diagnostic::warning(
+                format!(
+                    "the contact of this `rest` (part #{} on part #{}) is not proven: {}",
+                    r.member, r.support, r.detail
+                ),
+                rest_span(r.connector),
+            )
+            .with_code("W0786")
+        }
+    });
+    let claims: Vec<Diagnostic> = report
         .results
         .iter()
         .filter(|r| r.status == Status::Fail)
         .map(|r| {
-            let span = design
-                .connectors
-                .get(r.claim.connector)
-                .map(|c| c.span)
-                .unwrap_or(Span::new(0, 0));
+            let conn = design.connectors.get(r.claim.connector);
+            let span = conn.map(|c| c.span).unwrap_or(Span::new(0, 0));
             let [x, y, z] = r.claim.axis;
-            let motion = match r.claim.kind {
-                ClaimKind::Lift => format!("lifting out along ({x:.3}, {y:.3}, {z:.3})"),
-                ClaimKind::Spin => format!("spinning about ({x:.3}, {y:.3}, {z:.3})"),
-            };
-            Diagnostic::error(
-                format!(
-                    "part #{} is not retained in its nest: it is free against {motion} — {}. \
-                     Close something constrained over it (a bolted cover), or bond it with \
-                     `glue(...)`",
-                    r.member, r.detail
+            let message = match r.claim.kind {
+                ClaimKind::Axial => format!(
+                    "part #{} can slide off its pin / guide: its `{}` with part #{} leaves it \
+                     free to slide along ({x:.3}, {y:.3}, {z:.3}) — {}. Stop it on that side: a \
+                     head, shoulder or collar on the pin / guide, or a member held independently \
+                     of it (a cap fixed to the frame)",
+                    r.member,
+                    conn.map(|c| c.kind.name()).unwrap_or("joint"),
+                    r.claim.partner,
+                    r.detail
                 ),
-                span,
-            )
-            .with_code("E0366")
+                ClaimKind::Lift | ClaimKind::Spin => {
+                    let motion = if r.claim.kind == ClaimKind::Lift {
+                        format!("lifting out along ({x:.3}, {y:.3}, {z:.3})")
+                    } else {
+                        format!("spinning about ({x:.3}, {y:.3}, {z:.3})")
+                    };
+                    format!(
+                        "part #{} is not retained in its nest: it is free against {motion} — {}. \
+                         Close something constrained over it (a bolted cover), or bond it with \
+                         `glue(...)`",
+                        r.member, r.detail
+                    )
+                }
+            };
+            Diagnostic::error(message, span).with_code("E0366")
         })
-        .collect()
+        .collect();
+    let turns = report.untraced.iter().map(|u| u.warning(design));
+    claims.into_iter().chain(rests).chain(turns).collect()
+}
+
+/// Whether member `m` is its REAL geometry in `design`: always outside an assembly view; on
+/// one ([`crate::mechanism::retention_view`] / `check_view`) only when it is no screwed part
+/// and holds no printed thread (the views thin / widen exactly those).
+fn exact_in_view(design: &Design, graph: &AssemblyGraph, m: usize) -> bool {
+    if !design.check_view {
+        return true;
+    }
+    if crate::mechanism::screwed_members(design, graph)
+        .iter()
+        .any(|&(member, _, _)| member == m)
+    {
+        return false;
+    }
+    let Some(part) = graph.parts.get(m) else {
+        return false;
+    };
+    let mut seen = vec![false; design.shapes.len()];
+    let mut stack = vec![part.shape];
+    while let Some(id) = stack.pop() {
+        let Some(slot) = seen.get_mut(id.0) else {
+            return false;
+        };
+        if *slot {
+            continue;
+        }
+        *slot = true;
+        if design.threads.iter().any(|t| t.shape == id) {
+            return false;
+        }
+        if let Some(s) = design.shapes.get(id.0) {
+            stack.extend(s.inputs.iter().copied());
+        }
+    }
+    true
+}
+
+/// The contact proof of one `rest` ([`RestContact`]): the kernel SEPARATION of the solved
+/// support and part. Within [`REST_CONTACT_MM`] it touches (on a subset view the real parts
+/// are closer still) — unless one of them is a screwed part the view could not turn
+/// (`W0771`, `untraced`): it is measured at its modeled angle only, and at another angle it
+/// may float, so that contact is indeterminate. A larger gap is a FAIL when both are their
+/// real geometry, else indeterminate (the view may have thinned what touches); unmeasured is
+/// indeterminate.
+#[allow(clippy::too_many_arguments)]
+fn rest_contact(
+    design: &Design,
+    graph: &AssemblyGraph,
+    backend: &mut impl GeometryBackend,
+    handles: &[Option<Handle>],
+    untraced: &[crate::mechanism::UntracedTurn],
+    connector: usize,
+    support: usize,
+    member: usize,
+    shape: crate::ir::ShapeId,
+) -> RestContact {
+    let mut out = RestContact {
+        connector,
+        support,
+        member,
+        shape,
+        status: Status::Indeterminate,
+        gap: None,
+        detail: String::new(),
+    };
+    let (Some(a), Some(b)) = (
+        handles.get(support).copied().flatten(),
+        handles.get(member).copied().flatten(),
+    ) else {
+        out.detail = "a part could not be built, so the contact was not measured".into();
+        return out;
+    };
+    let gap = match backend.separation(a, b) {
+        Ok(g) if g.is_finite() => g.max(0.0),
+        Ok(_) => {
+            out.detail = "the separation measured is not finite".into();
+            return out;
+        }
+        Err(e) => {
+            out.detail = format!("the separation could not be measured: {}", e.message);
+            return out;
+        }
+    };
+    out.gap = Some(gap);
+    let shown = crate::ir::format_value(round4(gap));
+    let at_its_angle = crate::mechanism::untraced_note(untraced, &[support, member]);
+    if let (true, Some(note)) = (gap <= REST_CONTACT_MM, &at_its_angle) {
+        out.detail = format!(
+            "a {shown}mm gap, but {note}, so it is not shown to touch at every angle"
+        );
+    } else if gap <= REST_CONTACT_MM {
+        out.status = Status::Pass;
+        out.detail = format!("it touches its support (gap {shown}mm)");
+    } else if exact_in_view(design, graph, support) && exact_in_view(design, graph, member) {
+        out.status = Status::Fail;
+        out.detail = format!("it floats {shown}mm away from its support (measured separation)");
+    } else {
+        out.detail = format!(
+            "a {shown}mm gap on the check geometry, which thins printed threads and screwed parts \
+             — the real parts may touch"
+        );
+    }
+    out
+}
+
+/// A gap measured on the SUBSET view (the retention view thins printed threads and screwed
+/// parts) proves nothing about the real parts: measure those rests again on the SUPERSET
+/// check view ([`crate::mechanism::check_view`] — threads at their major cylinders, screwed
+/// parts as their turn envelopes); a gap there is a real gap at least as large (FAIL). Built
+/// only when such a rest exists; otherwise the rest stays indeterminate.
+fn confirm_rest_gaps(
+    design: &Design,
+    graph: &AssemblyGraph,
+    backend: &mut impl GeometryBackend,
+    rests: &mut [RestContact],
+) {
+    let unsure = |r: &RestContact| r.status == Status::Indeterminate && r.gap.is_some_and(|g| g > REST_CONTACT_MM);
+    if !design.view_subset || !rests.iter().any(unsure) {
+        return;
+    }
+    let sup = crate::mechanism::check_view(design);
+    let Ok(lowered) = lower_with_placements_with_warnings(&sup, backend) else {
+        return;
+    };
+    let placements = lowered.placements;
+    let handle = |m: usize| graph.parts.get(m).and_then(|p| placement_of(&placements, p.shape));
+    for r in rests.iter_mut().filter(|r| unsure(r)) {
+        // A screwed part the view could not grow to its turn envelope (W0771) is no
+        // superset there: its gap proves nothing about the real one.
+        if crate::mechanism::untraced_note(&lowered.untraced, &[r.support, r.member]).is_some() {
+            continue;
+        }
+        let (Some(a), Some(b)) = (handle(r.support), handle(r.member)) else {
+            continue;
+        };
+        if let Ok(g) = backend.separation(a, b) {
+            if g.is_finite() && g > REST_CONTACT_MM {
+                r.status = Status::Fail;
+                r.gap = Some(g);
+                r.detail = format!(
+                    "it floats {}mm away from its support (measured separation on geometry that \
+                     only grows printed threads and screwed parts: the real gap is no smaller)",
+                    crate::ir::format_value(round4(g))
+                );
+            }
+        }
+    }
+}
+
+/// `v` rounded to 4 decimals (display only).
+fn round4(v: f64) -> f64 {
+    (v * 1e4).round() / 1e4
+}
+
+/// The members joined by RIGID connectors (a printed screw, a bond, an attached reference,
+/// a bolt, a panel mount, a locked bayonet / peg / collar) as cluster ids (the smallest
+/// member of each cluster). Deterministic union-find in member order.
+pub fn rigid_clusters(design: &Design, graph: &AssemblyGraph) -> Vec<usize> {
+    use crate::ir::ConnectorKind as K;
+    let n = graph.parts.len();
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn find(p: &mut [usize], mut x: usize) -> usize {
+        while p[x] != x {
+            p[x] = p[p[x]];
+            x = p[x];
+        }
+        x
+    }
+    for e in &graph.edges {
+        let rigid = design.connectors.get(e.connector).is_some_and(|c| {
+            matches!(
+                c.kind,
+                K::Screw { .. }
+                    | K::Glued
+                    | K::Attach
+                    | K::Bolted { .. }
+                    | K::PanelMount
+                    | K::Bayonet { .. }
+                    | K::Peg { .. }
+                    | K::Lock { .. }
+            )
+        });
+        if rigid && e.a < n && e.b < n {
+            let (ra, rb) = (find(&mut parent, e.a), find(&mut parent, e.b));
+            let (lo, hi) = (ra.min(rb), ra.max(rb));
+            parent[hi] = lo;
+        }
+    }
+    (0..n).map(|m| find(&mut parent, m)).collect()
+}
+
+/// How far an axial claimant may slide before it leaves its pin / guide ([`axial_limit`]).
+#[derive(Clone, Debug, PartialEq)]
+enum AxialLimit {
+    /// Proven by the finished geometry (mm): a stop within it holds the part, nothing within
+    /// it lets the part slide off.
+    Proven(f64),
+    /// Only DECLARED by the locators (mm): the finished guide cannot be measured (`why`), so a
+    /// stop within it proves nothing, while nothing within it still lets the part slide off.
+    Declared { travel: f64, why: String },
+    /// Unknown: nothing is proven either way.
+    Unknown,
+}
+
+/// How far (mm) the axial claimant `member` may slide along the claim axis before it leaves
+/// its pin / guide. The DECLARED length is `crate::mechanism::disengage_travel` at the solved
+/// coordinate (the locators' engaged spans); `disengage_travel` measures the hub / carriage
+/// (the connector's second operand) moving: a claimant on the PIN / GUIDE side moving along
+/// the axis is the hub / carriage moving against it.
+///
+/// The locators only say where the joint is, not how long the real pin or guide is — a 20 mm
+/// locator on a guide a later cut shortened to 5 mm would let a stop the carriage never
+/// reaches on it (it is off the guide before) count. So the limit is bounded by the FINISHED
+/// pin / guide and bore ([`rod_engagement`]: a pivot's pin in its hub, a slide's or a rail's
+/// guide inside the carriage's bore; for a rail also [`groove_engagement`]: its carriage's
+/// tenon in a groove of the guide). A pivot whose engagement cannot be measured has no limit
+/// (its claims stay unproven); a slide or rail whose guide cannot be measured (a rail's frame
+/// off its groove, a groove open to its tenon) keeps its declared length only to show that
+/// nothing is in the way ([`AxialLimit::Declared`]).
+#[allow(clippy::too_many_arguments)]
+fn axial_limit(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    backend: &mut impl GeometryBackend,
+    shared: &mut AxialShared,
+    handles: &[Option<Handle>],
+    bboxes: &[Option<BBox>],
+    member: usize,
+    claim: &RetentionClaim,
+) -> AxialLimit {
+    let Some(conn) = design.connectors.get(claim.connector) else {
+        return AxialLimit::Unknown;
+    };
+    let (Some(j), Some(e)) = (
+        conn.kind.mech_joint(),
+        graph.edges.iter().find(|e| e.connector == claim.connector),
+    ) else {
+        return AxialLimit::Unknown;
+    };
+    let Some(wa) = crate::assembly::world_interface_frame(design, graph, solved, conn.a, e.a) else {
+        return AxialLimit::Unknown;
+    };
+    let z = wa.z_axis();
+    let along = z[0] * claim.axis[0] + z[1] * claim.axis[1] + z[2] * claim.axis[2];
+    let dir = if member == e.a && member != e.b { -along } else { along };
+    let q = crate::mechanism::joint_values(design, graph, solved)
+        .get(j)
+        .cloned()
+        .flatten()
+        .and_then(|v| v.first().copied())
+        .unwrap_or(0.0);
+    let declared = crate::mechanism::disengage_travel(design, claim.connector, q, dir);
+    let rail = matches!(conn.kind, crate::ir::ConnectorKind::Rail { .. });
+    let measured = *shared.engagement.entry(claim.connector).or_insert_with(|| {
+        rod_engagement(design, graph, solved, backend, handles, bboxes, claim.connector).or_else(|| {
+            rail.then(|| groove_engagement(design, graph, solved, backend, handles, bboxes, claim.connector))
+                .flatten()
+        })
+    });
+    match (measured, declared) {
+        (Some((against, along_pin)), _) => {
+            let real = if dir > 0.0 { along_pin } else { against };
+            AxialLimit::Proven(declared.map_or(real, |d| d.min(real)))
+        }
+        (None, _) if matches!(conn.kind, crate::ir::ConnectorKind::Pivot { .. }) => AxialLimit::Unknown,
+        (None, Some(travel)) => AxialLimit::Declared {
+            travel,
+            why: if rail {
+                "the finished geometry does not show the `rail`'s guide inside its carriage's bore \
+                 nor its carriage's tenon held in a groove of its guide (rays along the axis, on \
+                 the interfaces' diameters)"
+                    .to_string()
+            } else {
+                "the finished geometry does not show the `slide`'s guide inside its carriage's \
+                 bore (rays along the axis find no guide material within the guide's diameter, \
+                 or no carriage material all around just outside its own)"
+                    .to_string()
+            },
+        },
+        (None, None) => AxialLimit::Unknown,
+    }
+}
+
+/// How far outside a hub's / carriage's bore radius (mm) [`rod_engagement`] samples its
+/// material.
+const BORE_RING_MM: f64 = 0.3;
+/// Rays per ring of [`rod_engagement`].
+const RING_RAYS: usize = 8;
+
+/// The ENGAGEMENT of mechanism connector `ci`'s hub / carriage (its second operand) on its
+/// pin / guide (its first) in the FINISHED (solved) geometry — a pivot's pin in its hub, a
+/// slide's round guide in its carriage's bore, a rail's guide inside its carriage's keyed
+/// bore: how far (mm) the hub may move `(against, along)` the pin frame's `+Z`, relative to
+/// the pin, before it is off the pin. Read with exact rays parallel to the axis over the whole
+/// assembly:
+///
+/// - the PIN: every stretch of the pin member's material within the pin's radius of the axis
+///   (a ray on the axis and two rings of rays inside the pin) — material there sits inside
+///   the hub's bore, so it keeps the hub from leaving sideways;
+/// - the BORE: every stretch where the hub member has material ALL AROUND the axis just
+///   outside its bore (a ring of rays at the bore radius + [`BORE_RING_MM`], intersected);
+/// - the hub is engaged while some stretch of its bore overlaps some stretch of the pin;
+///   the engagement is the one connected range of relative positions around the solved pose
+///   (a gap in the pin — a pin that ends below a roof, a guide a later cut shortened — is
+///   where the hub escapes).
+///
+/// The radii are the interfaces' diameters (their signatures' `d`, else their locator
+/// cylinders). `None` when it cannot be measured (no kernel rays, a diameter or a box
+/// unknown, no pin or bore found on the axis — a groove around a rail's carriage has no
+/// material on the axis —, or the hub not on the pin at the solved pose). Every ray misses
+/// material between the samples, so the engagement can only be under-read — a stop beyond it
+/// is not counted (the safe direction).
+fn rod_engagement(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    backend: &mut impl GeometryBackend,
+    handles: &[Option<Handle>],
+    bboxes: &[Option<BBox>],
+    ci: usize,
+) -> Option<(f64, f64)> {
+    let conn = design.connectors.get(ci)?;
+    let e = graph.edges.iter().find(|e| e.connector == ci)?;
+    let wa = crate::assembly::world_interface_frame(design, graph, solved, conn.a, e.a)?;
+    let r_pin = crate::mechanism::interface_diameter(design, conn.a)? / 2.0;
+    let r_bore = crate::mechanism::interface_diameter(design, conn.b)? / 2.0;
+    let (pin, hub) = (handles.get(e.a).copied().flatten()?, handles.get(e.b).copied().flatten()?);
+    // Both boxes known: the rays start outside every solid.
+    bboxes.get(e.a).copied().flatten()?;
+    bboxes.get(e.b).copied().flatten()?;
+    let (z, x, y, o) = (wa.z_axis(), wa.apply_dir([1.0, 0.0, 0.0]), wa.apply_dir([0.0, 1.0, 0.0]), wa.trans);
+    let oz = o[0] * z[0] + o[1] * z[1] + o[2] * z[2];
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for b in bboxes.iter().flatten() {
+        let (a, c) = project(b, z);
+        lo = lo.min(a);
+        hi = hi.max(c);
+    }
+    // Axial positions are measured from the pin frame's origin.
+    let u0 = lo - oz - 1.0;
+    let len = hi - lo + 2.0;
+    if !(u0.is_finite() && len.is_finite() && len > 0.0 && r_pin > 0.0 && r_bore > 0.0) {
+        return None;
+    }
+    let ray_at = |rad: f64, k: usize| -> [f64; 6] {
+        let (s, c) = (std::f64::consts::TAU * k as f64 / RING_RAYS as f64).sin_cos();
+        let p: [f64; 3] = std::array::from_fn(|i| o[i] + x[i] * rad * c + y[i] * rad * s + z[i] * u0);
+        [p[0], p[1], p[2], z[0], z[1], z[2]]
+    };
+    let rp = r_pin.min(r_bore);
+    let mut pin_rays = vec![ray_at(0.0, 0)];
+    for f in [0.45, 0.9] {
+        pin_rays.extend((0..RING_RAYS).map(|k| ray_at(f * rp, k)));
+    }
+    let hub_rays: Vec<[f64; 6]> = (0..RING_RAYS).map(|k| ray_at(r_bore + BORE_RING_MM, k)).collect();
+    // A ray's inside stretches (axial positions); `None` when its crossings do not pair up
+    // (it grazed an edge) — that ray is not used.
+    let stretches = |hits: &[f64]| -> Option<Vec<(f64, f64)>> {
+        let mut t: Vec<f64> = hits.iter().copied().filter(|t| t.is_finite() && *t >= 0.0).collect();
+        t.sort_by(f64::total_cmp);
+        t.dedup_by(|b, a| (*b - *a).abs() <= 1e-7);
+        if t.len() % 2 == 1 {
+            return None;
+        }
+        Some(t.chunks(2).map(|p| (u0 + p[0], u0 + p[1])).collect())
+    };
+    let mut pin_set = Vec::new();
+    for h in backend.ray_hits(pin, &pin_rays).ok()? {
+        pin_set.extend(stretches(&h).unwrap_or_default());
+    }
+    let pin_set = merge_spans(pin_set);
+    let mut ring: Option<Vec<(f64, f64)>> = None;
+    for h in backend.ray_hits(hub, &hub_rays).ok()? {
+        if let Some(s) = stretches(&h) {
+            let s = merge_spans(s);
+            ring = Some(match ring {
+                None => s,
+                Some(r) => intersect_spans(&r, &s),
+            });
+        }
+    }
+    let ring = ring?;
+    // Relative positions `t` of the hub (along +Z) at which a bore stretch overlaps a pin one.
+    let mut engaged = Vec::new();
+    for &(a, b) in &pin_set {
+        for &(p, q) in &ring {
+            if b - p > a - q {
+                engaged.push((a - q, b - p));
+            }
+        }
+    }
+    let &(t0, t1) = merge_spans(engaged).iter().find(|&&(t0, t1)| t0 < 0.0 && t1 > 0.0)?;
+    Some((-t0, t1))
+}
+
+/// Rays around a rail's groove in [`groove_engagement`].
+const GROOVE_RAYS: usize = 16;
+
+/// The ENGAGEMENT of rail connector `ci`'s carriage in its guide's GROOVE in the FINISHED
+/// (solved) geometry — the carriage's keyed tenon inside the guide (a T-slot, a dovetail),
+/// the rail's frame on the tenon's axis — read like [`rod_engagement`] reads a hub on its pin,
+/// the roles turned:
+///
+/// - the TENON: every stretch where the carriage member has material at all of a ring of
+///   [`RING_RAYS`] rays at 0.9 × the smaller of the two radii — its section there spans that
+///   ring, at least `2 · r · cos(π/8)` across in every direction;
+/// - the GROOVE: every stretch where the guide member has material at all but at most one of
+///   [`GROOVE_RAYS`] rays at the guide's radius + [`BORE_RING_MM`]. One missing ray is the
+///   groove's neck (the opening the tenon reaches its carriage through): its neighbours have
+///   material, so it is under `2 · R · sin(2π / GROOVE_RAYS)` wide — accepted only when the
+///   tenon is wider than that, so it cannot leave through it;
+/// - the carriage is engaged while some tenon stretch overlaps some groove stretch: the one
+///   connected range of relative positions around the solved pose.
+///
+/// `None` when it cannot be measured (no kernel rays, a diameter or a box unknown, a tenon too
+/// narrow for the opening, no tenon or groove found on the axis — an open groove the tenon can
+/// lift out of has more than one missing ray —, or the carriage not in the groove at the solved
+/// pose). A ray that grazes an edge counts as missing.
+fn groove_engagement(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    backend: &mut impl GeometryBackend,
+    handles: &[Option<Handle>],
+    bboxes: &[Option<BBox>],
+    ci: usize,
+) -> Option<(f64, f64)> {
+    let conn = design.connectors.get(ci)?;
+    let e = graph.edges.iter().find(|e| e.connector == ci)?;
+    let wa = crate::assembly::world_interface_frame(design, graph, solved, conn.a, e.a)?;
+    let r_guide = crate::mechanism::interface_diameter(design, conn.a)? / 2.0;
+    let r_carriage = crate::mechanism::interface_diameter(design, conn.b)? / 2.0;
+    let (guide, carriage) = (handles.get(e.a).copied().flatten()?, handles.get(e.b).copied().flatten()?);
+    bboxes.get(e.a).copied().flatten()?;
+    bboxes.get(e.b).copied().flatten()?;
+    let (z, x, y, o) = (wa.z_axis(), wa.apply_dir([1.0, 0.0, 0.0]), wa.apply_dir([0.0, 1.0, 0.0]), wa.trans);
+    let oz = o[0] * z[0] + o[1] * z[1] + o[2] * z[2];
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for b in bboxes.iter().flatten() {
+        let (a, c) = project(b, z);
+        lo = lo.min(a);
+        hi = hi.max(c);
+    }
+    let u0 = lo - oz - 1.0;
+    let len = hi - lo + 2.0;
+    let rt = 0.9 * r_carriage.min(r_guide);
+    let rg = r_guide + BORE_RING_MM;
+    let opening = 2.0 * rg * (std::f64::consts::TAU / GROOVE_RAYS as f64).sin();
+    let across = 2.0 * rt * (std::f64::consts::PI / RING_RAYS as f64).cos();
+    if !(u0.is_finite() && len.is_finite() && len > 0.0 && rt > 0.0 && across > opening) {
+        return None;
+    }
+    let ray_at = |rad: f64, k: usize, of: usize| -> [f64; 6] {
+        let (s, c) = (std::f64::consts::TAU * k as f64 / of as f64).sin_cos();
+        let p: [f64; 3] = std::array::from_fn(|i| o[i] + x[i] * rad * c + y[i] * rad * s + z[i] * u0);
+        [p[0], p[1], p[2], z[0], z[1], z[2]]
+    };
+    // A ray's inside stretches (axial positions); none when its crossings do not pair up.
+    let stretches = |hits: &[f64]| -> Vec<(f64, f64)> {
+        let mut t: Vec<f64> = hits.iter().copied().filter(|t| t.is_finite() && *t >= 0.0).collect();
+        t.sort_by(f64::total_cmp);
+        t.dedup_by(|b, a| (*b - *a).abs() <= 1e-7);
+        if t.len() % 2 == 1 {
+            return Vec::new();
+        }
+        merge_spans(t.chunks(2).map(|p| (u0 + p[0], u0 + p[1])).collect())
+    };
+    let tenon_rays: Vec<[f64; 6]> = (0..RING_RAYS).map(|k| ray_at(rt, k, RING_RAYS)).collect();
+    let groove_rays: Vec<[f64; 6]> = (0..GROOVE_RAYS).map(|k| ray_at(rg, k, GROOVE_RAYS)).collect();
+    let tenon_sets: Vec<Vec<(f64, f64)>> =
+        backend.ray_hits(carriage, &tenon_rays).ok()?.iter().map(|h| stretches(h)).collect();
+    let groove_sets: Vec<Vec<(f64, f64)>> =
+        backend.ray_hits(guide, &groove_rays).ok()?.iter().map(|h| stretches(h)).collect();
+    if tenon_sets.len() != RING_RAYS || groove_sets.len() != GROOVE_RAYS {
+        return None;
+    }
+    let tenon = covered_by(&tenon_sets, RING_RAYS);
+    let groove = covered_by(&groove_sets, GROOVE_RAYS - 1);
+    // Relative positions `t` of the carriage (along +Z) at which a tenon stretch overlaps a
+    // groove one.
+    let mut engaged = Vec::new();
+    for &(a, b) in &groove {
+        for &(p, q) in &tenon {
+            if b - p > a - q {
+                engaged.push((a - q, b - p));
+            }
+        }
+    }
+    let &(t0, t1) = merge_spans(engaged).iter().find(|&&(t0, t1)| t0 < 0.0 && t1 > 0.0)?;
+    Some((-t0, t1))
+}
+
+/// The positions covered by at least `need` of the merged interval lists `sets`.
+fn covered_by(sets: &[Vec<(f64, f64)>], need: usize) -> Vec<(f64, f64)> {
+    let mut cuts: Vec<f64> = sets.iter().flatten().flat_map(|&(a, b)| [a, b]).collect();
+    cuts.sort_by(f64::total_cmp);
+    cuts.dedup();
+    let mut out = Vec::new();
+    for w in cuts.windows(2) {
+        let m = 0.5 * (w[0] + w[1]);
+        let n = sets.iter().filter(|s| s.iter().any(|&(a, b)| a <= m && m <= b)).count();
+        if n >= need {
+            out.push((w[0], w[1]));
+        }
+    }
+    merge_spans(out)
+}
+
+/// Intervals sorted and merged where they overlap or touch (within 1e-6 mm).
+fn merge_spans(mut v: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
+    v.retain(|(a, b)| a.is_finite() && b.is_finite() && b > a);
+    v.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.total_cmp(&q.1)));
+    let mut out: Vec<(f64, f64)> = Vec::with_capacity(v.len());
+    for (a, b) in v {
+        match out.last_mut() {
+            Some(last) if a <= last.1 + 1e-6 => last.1 = last.1.max(b),
+            _ => out.push((a, b)),
+        }
+    }
+    out
+}
+
+/// The intersection of two merged interval lists.
+fn intersect_spans(a: &[(f64, f64)], b: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let mut out = Vec::new();
+    for &(a0, a1) in a {
+        for &(b0, b1) in b {
+            let (lo, hi) = (a0.max(b0), a1.min(b1));
+            if hi > lo {
+                out.push((lo, hi));
+            }
+        }
+    }
+    merge_spans(out)
+}
+
+/// What the axial probes of one [`prove_retention`] share. Every member of a rigid cluster
+/// slides as the SAME body — one compound of its members, built (and so collision-meshed)
+/// once, however many of its pins / carriages prove claims (a frame of 33 parts carrying
+/// 32 pins, each with two slide-off claims, is one compound, not 64) — and a (moving body,
+/// candidate) pair's overlap at rest is measured once. Pure reuse: the same shapes and
+/// the same measurements as building each probe's own (booleans leave their operands
+/// untouched).
+#[derive(Default)]
+struct AxialShared {
+    /// A cluster's members' handles → its compound (`Err`: it could not be built).
+    compounds: std::collections::BTreeMap<Vec<Handle>, Result<Handle, ()>>,
+    /// (moving body, candidate) → their common volume at rest (`Err`: not measured).
+    rest: std::collections::BTreeMap<(Handle, Handle), Result<f64, ()>>,
+    /// Mechanism connector → its finished engagement ([`rod_engagement`]), measured once for
+    /// both of its claims.
+    engagement: std::collections::BTreeMap<usize, Option<(f64, f64)>>,
+}
+
+/// An AXIAL claim: the claimant's whole rigid cluster (`own`) slides along the claim axis
+/// and the first member of the partner's cluster (`theirs`) it runs into WITHIN the proven
+/// engagement ([`AxialLimit::Proven`]: before it leaves its pin / guide) stops it; nothing
+/// within it is a FAIL. Within an engagement only DECLARED by the locators
+/// ([`AxialLimit::Declared`]: the finished guide cannot be measured) a stop proves nothing
+/// (INDETERMINATE, with the reason) and nothing in the way is a FAIL as before. An unknown
+/// limit sweeps nothing: the claim is then not proven (tainted), never passed.
+///
+/// The moving body leaves out every OTHER screwed part of the cluster the view could not turn
+/// (`W0771`, `untraced`): it stands at its modeled angle, so its material proves no stop at
+/// every angle (a stop of the rest of the cluster is one of the real body at any angle). When
+/// only the cluster WITH those parts runs into something, the claim is not proven
+/// (INDETERMINATE, naming them). The claimant itself always moves (its own verdict is never
+/// passed when it is untraced — `prove_retention`'s `qualifies`).
+#[allow(clippy::too_many_arguments)]
+fn probe_axial(
+    backend: &mut impl GeometryBackend,
+    shared: &mut AxialShared,
+    handles: &[Option<Handle>],
+    bboxes: &[Option<BBox>],
+    (member, claim): (usize, &RetentionClaim),
+    (own, theirs): (&[usize], &[usize]),
+    limit: AxialLimit,
+    untraced: &[crate::mechanism::UntracedTurn],
+) -> Probe {
+    let mut probe = Probe {
+        member,
+        claim: *claim,
+        symmetric: false,
+        hits: Vec::new(),
+        tainted: false,
+        unproven: None,
+    };
+    let (limit, declared_only) = match &limit {
+        AxialLimit::Proven(l) => (Some(*l), None),
+        AxialLimit::Declared { travel, why } => (Some(*travel), Some(why.as_str())),
+        AxialLimit::Unknown => (None, None),
+    };
+    let untraced_rider = |m: usize| m != member && untraced.iter().any(|u| u.member == m);
+    let traced: Vec<usize> = own.iter().copied().filter(|&m| !untraced_rider(m)).collect();
+    let (hits, tainted) = axial_sweep(backend, shared, handles, bboxes, &traced, theirs, claim.axis, limit);
+    probe.hits = hits;
+    probe.tainted = tainted;
+    if let (Some(&b), Some(why)) = (probe.hits.first(), declared_only) {
+        probe.hits.clear();
+        probe.tainted = true;
+        probe.unproven = Some(format!(
+            "it runs into part #{b} within the engaged length its locators declare, but {why}, so \
+             that stop is not proven to be met before it leaves its guide; not reported retained"
+        ));
+        return probe;
+    }
+    if probe.hits.is_empty() && traced.len() < own.len() && limit.is_some() {
+        let riders: Vec<usize> = own.iter().copied().filter(|&m| untraced_rider(m)).collect();
+        let (with_riders, tainted) = axial_sweep(backend, shared, handles, bboxes, own, theirs, claim.axis, limit);
+        match (with_riders.first(), crate::mechanism::untraced_note(untraced, &riders)) {
+            (Some(&b), Some(note)) => {
+                probe.tainted = true;
+                probe.unproven = Some(format!(
+                    "only a part moving with it runs into part #{b}: {note}, so it proves no stop \
+                     at every angle; not reported retained"
+                ));
+            }
+            _ => probe.tainted |= tainted,
+        }
+    }
+    probe
+}
+
+/// The sweep of [`probe_axial`]: the compound of the `moving` members slides along the unit
+/// `d` up to `limit` mm (an unknown limit sweeps nothing: tainted); returns the first member of
+/// `theirs` it runs into (a part of it already overlapping the body at rest is no stop) and
+/// whether a sample or a body could not be measured.
+#[allow(clippy::too_many_arguments)]
+fn axial_sweep(
+    backend: &mut impl GeometryBackend,
+    shared: &mut AxialShared,
+    handles: &[Option<Handle>],
+    bboxes: &[Option<BBox>],
+    moving: &[usize],
+    theirs: &[usize],
+    d: [f64; 3],
+    limit: Option<f64>,
+) -> (Vec<usize>, bool) {
+    let mut tainted = false;
+    let mut parts = Vec::new();
+    let mut bb: Option<BBox> = None;
+    for &m in moving {
+        match (handles.get(m).copied().flatten(), bboxes.get(m).copied().flatten()) {
+            (Some(h), Some(b)) => {
+                parts.push(h);
+                bb = Some(match bb {
+                    Some(x) => BBox {
+                        min: std::array::from_fn(|k| x.min[k].min(b.min[k])),
+                        max: std::array::from_fn(|k| x.max[k].max(b.max[k])),
+                    },
+                    None => b,
+                });
+            }
+            _ => tainted = true,
+        }
+    }
+    let (Some(bb), false) = (bb, parts.is_empty()) else {
+        return (Vec::new(), true);
+    };
+    let h = if parts.len() == 1 {
+        parts[0]
+    } else {
+        let built = *shared
+            .compounds
+            .entry(parts.clone())
+            .or_insert_with(|| backend.compound(&parts).map_err(|_| ()));
+        match built {
+            Ok(h) => h,
+            Err(()) => return (Vec::new(), true),
+        }
+    };
+    let (lo, hi) = project(&bb, d);
+    let mut far = hi;
+    for &m in theirs {
+        if let Some(b) = bboxes.get(m).copied().flatten() {
+            far = far.max(project(&b, d).1);
+        }
+    }
+    let Some(limit) = limit else {
+        return (Vec::new(), true);
+    };
+    let travel = (far - lo + CLEAR_MARGIN_MM).min(limit);
+    // Fine steps: a stop within the engaged length is the whole question.
+    let step = (travel / 8.0).clamp(0.02, 0.5);
+    if !(travel.is_finite() && step.is_finite() && step > 0.0) {
+        return (Vec::new(), true);
+    }
+    let mut candidates: Vec<(usize, Handle, BBox)> = Vec::new();
+    for &c in theirs {
+        let (Some(ch), Some(cb)) = (handles.get(c).copied().flatten(), bboxes.get(c).copied().flatten()) else {
+            tainted = true;
+            continue;
+        };
+        // A part of the partner that already overlaps the cluster at rest is not a stop.
+        if boxes_overlap(&bb, &cb) {
+            let at_rest = *shared
+                .rest
+                .entry((h, ch))
+                .or_insert_with(|| backend.common_volume(h, ch).map_err(|_| ()));
+            match at_rest {
+                Ok(v) if v.is_finite() && v <= MOTION_CLEARANCE_ALLOWANCE => {}
+                Ok(v) if v.is_finite() => continue,
+                _ => {
+                    tainted = true;
+                    continue;
+                }
+            }
+        }
+        candidates.push((c, ch, cb));
+    }
+    let (hits, swept_tainted) = mesh_lift_sweep(backend, h, &bb, d, &candidates, LIFT_EPSILON_MM, travel, step, true);
+    (hits, tainted || swept_tainted)
 }
 
 /// Sweep the member out along a lift claim and collect every member it hits.
@@ -343,6 +1281,7 @@ fn probe_lift(
         symmetric: false,
         hits: Vec::new(),
         tainted: false,
+        unproven: None,
     };
     let (Some(h), Some(bb)) = (
         handles.get(member).copied().flatten(),
@@ -376,7 +1315,9 @@ fn probe_lift(
     // overlaps the seated part (an interference would read as a block everywhere).
     let mut candidates: Vec<usize> = Vec::new();
     for (c, (ch, cb)) in handles.iter().zip(bboxes.iter()).enumerate() {
-        if c == member || c == claim.partner {
+        // A nest's own pocket never retains (it is open toward the lift); a pin's part
+        // may stop its hub (a shoulder screw's head does).
+        if c == member || (c == claim.partner && claim.kind != ClaimKind::Axial) {
             continue;
         }
         let (Some(ch), Some(cb)) = (*ch, *cb) else {
@@ -399,7 +1340,7 @@ fn probe_lift(
         .iter()
         .filter_map(|&c| Some((c, handles[c]?, bboxes[c]?)))
         .collect();
-    let (hits, tainted) = lift_sweep(backend, h, &bb, d, &cands, LIFT_EPSILON_MM, travel, step, false);
+    let (hits, tainted) = mesh_lift_sweep(backend, h, &bb, d, &cands, LIFT_EPSILON_MM, travel, step, false);
     probe.hits = hits;
     probe.tainted |= tainted;
     probe.hits.sort_unstable();
@@ -469,6 +1410,89 @@ pub(crate) fn lift_sweep(
     (hits, tainted)
 }
 
+/// [`lift_sweep`] for the retention proof, judged on the COLLISION MESHES
+/// ([`crate::collide`]) first: the same offsets, candidates and hit order; a pose whose
+/// meshes are apart or only in contact is clear, a proven overlap above the press-fit
+/// allowance is a block, and an undecided one is measured by the kernel as before. Without
+/// meshes (or with [`crate::collide::MESH_ENV`] off) it is exactly [`lift_sweep`].
+#[allow(clippy::too_many_arguments)]
+fn mesh_lift_sweep(
+    backend: &mut impl GeometryBackend,
+    h: Handle,
+    bb: &BBox,
+    axis: [f64; 3],
+    candidates: &[(usize, Handle, BBox)],
+    start: f64,
+    travel: f64,
+    step: f64,
+    first_hit: bool,
+) -> (Vec<usize>, bool) {
+    use crate::collide::Verdict;
+    let mesh = if crate::collide::enabled() { backend.collision_mesh(h) } else { None };
+    let Some(mesh) = mesh else {
+        return lift_sweep(backend, h, bb, axis, candidates, start, travel, step, first_hit);
+    };
+    let meshes: Vec<Option<crate::collide::MeshInstance>> =
+        candidates.iter().map(|(_, ch, _)| backend.collision_mesh(*ch)).collect();
+    let d = axis;
+    let mut hits = Vec::new();
+    let mut tainted = false;
+    let mut remaining: Vec<usize> = (0..candidates.len()).collect();
+    if !(step.is_finite() && step > 0.0 && travel.is_finite()) {
+        return (hits, true);
+    }
+    let mut offset = start;
+    while offset <= travel + 1e-9 && !remaining.is_empty() {
+        let shift = [d[0] * offset, d[1] * offset, d[2] * offset];
+        let moved_bb = BBox {
+            min: [bb.min[0] + shift[0], bb.min[1] + shift[1], bb.min[2] + shift[2]],
+            max: [bb.max[0] + shift[0], bb.max[1] + shift[1], bb.max[2] + shift[2]],
+        };
+        let touching: Vec<usize> = remaining
+            .iter()
+            .copied()
+            .filter(|&k| boxes_overlap(&moved_bb, &candidates[k].2))
+            .collect();
+        let moved_mesh = mesh.moved(&crate::assembly::Transform::translation(shift[0], shift[1], shift[2]));
+        let mut kernel_moved: Option<Result<Handle, ()>> = None;
+        for k in touching {
+            let (c, ch, _) = candidates[k];
+            let verdict = meshes[k]
+                .as_ref()
+                .map(|cm| crate::collide::judge_verdict(&moved_mesh, cm, PRESS_FIT_ALLOWANCE, 1.0));
+            let status = match verdict {
+                Some(Verdict::Apart(_) | Verdict::Touch) => Status::Pass,
+                Some(Verdict::Collide) => Status::Fail,
+                Some(Verdict::Unsure) | None => {
+                    let moved = *kernel_moved.get_or_insert_with(|| {
+                        backend.locate(h, [0.0; 3], 0.0, shift).map_err(|_| ())
+                    });
+                    match moved {
+                        Ok(m) => match backend.common_volume(m, ch).map(decide_block) {
+                            Ok(st) => st,
+                            Err(_) => Status::Indeterminate,
+                        },
+                        Err(()) => Status::Indeterminate,
+                    }
+                }
+            };
+            match status {
+                Status::Fail => {
+                    hits.push(c);
+                    remaining.retain(|&x| x != k);
+                    if first_hit {
+                        return (hits, tainted);
+                    }
+                }
+                Status::Pass => {}
+                Status::Indeterminate => tainted = true,
+            }
+        }
+        offset += step;
+    }
+    (hits, tainted)
+}
+
 /// Turn the member ±10° about a spin claim's axis: axisymmetric, or form-locked.
 fn probe_spin(
     backend: &mut impl GeometryBackend,
@@ -482,6 +1506,7 @@ fn probe_spin(
         symmetric: false,
         hits: Vec::new(),
         tainted: false,
+        unproven: None,
     };
     let Some(h) = handles.get(member).copied().flatten() else {
         probe.tainted = true;
@@ -693,6 +1718,7 @@ mod tests {
             symmetric: false,
             hits: vec![1],
             tainted: false,
+            unproven: None,
         }];
         let mut retained = vec![true, false, false];
         retention_fixpoint(&[1, 2], &probes, &mut retained, |p, b, r| {
@@ -707,12 +1733,100 @@ mod tests {
             symmetric: true,
             hits: Vec::new(),
             tainted: false,
+            unproven: None,
         });
         let mut retained = vec![true, false, false];
         retention_fixpoint(&[1, 2], &probes, &mut retained, |p, b, r| {
             b != p.member && r[b]
         });
         assert_eq!(retained, vec![true, true, true]);
+    }
+
+    /// A lever whose pin turns in a bore of the base (connector 0 is the pivot).
+    const PINNED: &str = r#"
+        struct Axle { d: Length }
+        fn main() {
+            process fdm;
+            let bore = move(cylinder(7.8mm, 10mm, datum_z()), 10mm, 15mm, 0mm);
+            let base = cut(box(40mm, 30mm, 10mm), bore);
+            let pin = move(cylinder(7mm, 16mm, datum_z()), 0mm, 0mm, -16mm);
+            let axle = fuse(move(cylinder(7mm, 0.2mm, datum_z()), 0mm, 0mm, -10mm), pin);
+            let lever = fuse(move(box(25mm, 10mm, 4mm), -5mm, -5mm, 0mm), pin);
+            pivot(provide(lever.pin, Axle { d: 7mm }, axle), provide(base.bore, Axle { d: 7.8mm }, bore));
+            let demo = assembly(base, lever);
+            emit demo;
+        }
+    "#;
+
+    /// A failed claim of `kind` on member 1 against member 0 through connector 0.
+    fn failed(kind: ClaimKind, detail: &str) -> RetentionReport {
+        RetentionReport {
+            results: vec![ClaimResult {
+                member: 1,
+                claim: RetentionClaim {
+                    connector: 0,
+                    kind,
+                    axis: [0.0, 0.0, 1.0],
+                    point: [0.0, 0.0, 0.0],
+                    partner: 0,
+                },
+                status: Status::Fail,
+                blockers: Vec::new(),
+                detail: detail.into(),
+            }],
+            rests: Vec::new(),
+            untraced: Vec::new(),
+        }
+    }
+
+    // Value: protects=an E0366 says WHICH retention failed: a nest's lift says "not retained in
+    // its nest", a pin's / guide's slide-off says the part can slide off its pin / guide and names
+    // the connector, its partner and the axis (the loose line likewise); fails_when=every failed
+    // claim reads "not retained in its nest" (a pivoted lever has no nest); why_new=pin-side
+    // slide-off claims made E0366 fire on designs without any nest; seam=none; no_claim=which
+    // claims fail (the CLI tests prove that on the kernel)
+    #[test]
+    fn an_e0366_names_a_slide_off_apart_from_a_nest() {
+        let r = compile(PINNED);
+        assert!(r.accepted(), "{:?}", r.diagnostics);
+        let d = r.design.unwrap();
+        let slide = failed(ClaimKind::Axial, "nothing stops it from sliding off its pin / guide this way");
+        let msg = &retention_diagnostics(&d, &slide)[0].message;
+        assert!(
+            msg.starts_with(
+                "part #1 can slide off its pin / guide: its `pivot` with part #0 leaves it free to \
+                 slide along (0.000, 0.000, 1.000) — nothing stops it from sliding off its pin / \
+                 guide this way. Stop it on that side"
+            ),
+            "{msg}"
+        );
+        assert!(!msg.contains("nest"), "{msg}");
+        let mut loose = LooseReport {
+            loose: vec![LoosePart {
+                member: 1,
+                shape: crate::ir::ShapeId(0),
+                reason: LooseReason::PendingRetention,
+                residual: crate::ir::DofSet::EMPTY,
+                detail: None,
+                claims: vec![slide.results[0].claim],
+            }],
+        };
+        apply_retention(&mut loose, &slide);
+        assert_eq!(loose.loose[0].reason, LooseReason::SlidesOff);
+        assert_eq!(loose.loose[0].reason.label(), "free to slide off its pin / guide");
+
+        let r = compile(NESTED);
+        let d = r.design.unwrap();
+        let lift = failed(ClaimKind::Lift, "nothing blocks it from lifting out");
+        assert_eq!(
+            retention_diagnostics(&d, &lift)[0].message,
+            "part #1 is not retained in its nest: it is free against lifting out along (0.000, \
+             0.000, 1.000) — nothing blocks it from lifting out. Close something constrained over \
+             it (a bolted cover), or bond it with `glue(...)`"
+        );
+        loose.loose[0].reason = LooseReason::PendingRetention;
+        apply_retention(&mut loose, &lift);
+        assert_eq!(loose.loose[0].reason, LooseReason::Unretained);
     }
 
     #[test]

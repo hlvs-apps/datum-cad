@@ -17,6 +17,8 @@
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Shape.hxx>
 
+class IntCurvesFace_ShapeIntersector;
+
 namespace datum_occt {
 
 // The shared `ImportResult` struct (handle + content hash) is DEFINED by the cxx
@@ -49,6 +51,10 @@ struct OcctCtx {
   // (an earlier truncate already released part of the prefix it names) throws.
   std::size_t arena_len() const;
   std::uint64_t arena_epoch() const;
+  // Whether a mark (len, epoch) taken earlier still names live shapes: no truncate has
+  // released part of the arena below it since (the same rule `arena_truncate` refuses a
+  // stale mark by).
+  bool arena_mark_live(std::size_t len, std::uint64_t mark_epoch) const;
   void arena_truncate(std::size_t len, std::uint64_t epoch);
 
   // Geometry memo (P2 — reuse structurally identical unplaced geometry). Kept shapes live
@@ -60,6 +66,9 @@ struct OcctCtx {
   std::vector<TopoDS_Shape> memo_shapes;
   std::size_t memo_keep(std::size_t h);
   std::size_t memo_instance(std::size_t slot);
+  // The persistent geometry cache: a shape as binary BRep bytes (no mesh) and back.
+  rust::Vec<std::uint8_t> brep_bytes(std::size_t h);
+  std::size_t brep_load(rust::Slice<const std::uint8_t> bytes);
 
   // Primitives.
   std::size_t cylinder(double diameter, double height);
@@ -108,6 +117,7 @@ struct OcctCtx {
   // positive volume (an inside-out solid is re-oriented); throws otherwise.
   std::size_t mirror(std::size_t h, double nx, double ny, double nz);
   std::size_t fuse(std::size_t a, std::size_t b);
+  std::size_t fuse_many(rust::Slice<const std::size_t> parts);
 
   // Placement.
   std::size_t translate(std::size_t h, double dx, double dy, double dz);
@@ -266,7 +276,7 @@ struct OcctCtx {
   // OCCT measurements already accept (tests assert structure, never cross-platform bytes).
   rust::Vec<std::uint8_t> render_shaded(std::size_t h, double dx, double dy,
                                         double dz, double ux, double uy, double uz,
-                                        std::size_t w, std::size_t hgt);
+                                        std::size_t w, std::size_t hgt, rust::Str display);
 
   // HOLLOW solid `h` to a uniform wall `thickness` (mm), removing the faces named by
   // `open_faces` so the cavity opens. `open_faces` is interleaved
@@ -371,17 +381,19 @@ struct OcctCtx {
   //   `kind` 0 = ARC: a true circular-arc edge of `radius` swept through `angle`
   //     (rad), in the X-Z plane, starting at the origin tangent to +Z, centre at
   //     (radius, 0, 0). Built as one Geom_Circle arc edge (a true torus segment — a
-  //     polyline spine would mis-measure on the kinks).
-  //   `kind` 1 = HELIX: a B-spline interpolated through `path_pts` (interleaved
-  //     [x0,y0,z0, …] mm, the §3 fixed-resolution sampling computed in datum-core),
-  //     the first AT the origin. A helix is not a single OCCT edge primitive, but its
-  //     sampling is exact + deterministic.
-  // Runs BRepOffsetAPI_MakePipeShell (with SetMode(IsFrenet) for a smooth frame and
-  // MakeSolid), REQUIRING IsDone() (and a non-null solid) before returning. A
-  // self-intersecting sweep, or a kernel failure, throws (-> a Rust Err), never a
-  // crash.
+  //     polyline spine would mis-measure on the kinks); Frenet frame.
+  //   `kind` 1 = HELIX of `radius` about the axis through (-radius, 0, 0) parallel to
+  //     +Z, rising `pitch` per turn for `turns` turns from the origin: an EXACT helix (a
+  //     line on the cylinder's parameter plane). The profile is its AXIAL section — local
+  //     +X radially outward, local +Y along the axis — held in the plane through the axis
+  //     (fixed +Z binormal), so a V profile sweeps a true screw thread. A profile reaching
+  //     the axis or taller than the pitch (turns would overlap) throws. `path_pts` is the
+  //     §3 sampling; it must hold at least two points (the PathSpec contract).
+  // Runs BRepOffsetAPI_MakePipeShell + MakeSolid, REQUIRING IsDone() (and a non-null,
+  // for the helix a valid positive-volume, solid) before returning. A self-intersecting
+  // sweep, or a kernel failure, throws (-> a Rust Err), never a crash.
   std::size_t sweep(std::size_t h, std::size_t kind, double radius, double angle,
-                    rust::Slice<const double> path_pts);
+                    double pitch, double turns, rust::Slice<const double> path_pts);
 
   // POINT-PATH sweep (W3): drag the planar z = 0 profile FACE `h` (one outline, no holes)
   // along a smooth spine through `path_pts` (interleaved [x0,y0,z0, …] mm, the first
@@ -423,6 +435,15 @@ struct OcctCtx {
 
   // Assembly.
   std::size_t compound(rust::Slice<const std::size_t> parts);
+  // `interference(x)`: every pair of distinct solids of `h` that share volume (flat: per
+  // pair volume, centre, the two compound paths).
+  rust::Vec<double> interference_within(std::size_t h);
+  // The direct children of compound `h`, in order, each pushed as a fresh arena shape.
+  rust::Vec<std::size_t> compound_children(std::size_t h);
+  // A union deliverable as one named, grouped, coloured STEP (XCAF), its product tree in
+  // pre-order (child counts, names); the plain export when the tree does not match.
+  void write_step_named(std::size_t h, rust::Slice<const std::uint32_t> counts, rust::Str names,
+                        rust::Str path);
 
   // Read a foreign MULTI-BODY STEP from `path` and EXPLODE it into its N DISTINCT,
   // NON-FUSED solids (assembly-motion inference M0), pushing each into the arena and
@@ -438,6 +459,24 @@ struct OcctCtx {
   // (-> a Rust Err), never a crash. Returns the member handles (a `rust::Vec`, which a
   // member method may return); the content hash is computed Rust-side.
   rust::Vec<std::size_t> import_assembly(rust::Str path);
+
+  // `datum inspect` (measurements only, nothing is built).
+  // Every solid of a STEP file at its place in the file, pushed in file order (free shapes,
+  // then depth first); returns one name per pushed handle: the path of instance / product
+  // names above it (`asm/part`, `part #2` for the second solid of one product).
+  rust::Vec<rust::String> inspect_step(rust::Str path, rust::Vec<std::size_t>& out_handles);
+  // The solids of `h`, each pushed; a shape without a solid (an STL shell) is pushed whole.
+  rust::Vec<std::size_t> solids_of(std::size_t h);
+  // Mass properties (unit density), tight box, topology counts and face kinds of `h` (flat,
+  // see the definition).
+  rust::Vec<double> survey(std::size_t h);
+  // Boundary crossings of rays `[ox, oy, oz, dx, dy, dz]*` with `h`: per ray its count, then
+  // the ray parameters (t >= 0). The intersector of the last shape is kept (`ray_shape`).
+  rust::Vec<double> ray_hits(std::size_t h, rust::Slice<const double> rays);
+  // The curves where the plane `p[axis] = offset` cuts `h` (flat, see the definition).
+  rust::Vec<double> section_curves(std::size_t h, std::uint8_t axis, double offset);
+  TopoDS_Shape ray_shape;
+  std::shared_ptr<IntCurvesFace_ShapeIntersector> ray_isect;
 
   // Measurement (M2 detail checkers).
   // Minimal distance between two solids (0 when touching/overlapping).
@@ -502,6 +541,16 @@ struct OcctCtx {
                    rust::Vec<double>& out_positions,
                    rust::Vec<std::uint32_t>& out_indices);
 
+  // The COLLISION MESH of shape `h` (datum_core::collide): a COPY of the shape at the
+  // identity location is meshed (the arena shape gets no triangulation, so a later STL
+  // export meshes exactly as before), its triangles come back in the shape's OWN frame
+  // (outward winding), `out_pose` receives the shape's location as a row-major 3x4
+  // matrix, and the result is the MEASURED deviation (mm) of the mesh from the surface.
+  double collision_mesh(std::size_t h, double deflection,
+                        rust::Vec<double>& out_positions,
+                        rust::Vec<std::uint32_t>& out_indices,
+                        rust::Vec<double>& out_pose);
+
   // Bounds- and generation-checked arena access (throws std::runtime_error if the
   // handle is out of range or stale).
   const TopoDS_Shape& at(std::size_t h) const;
@@ -513,6 +562,15 @@ struct OcctCtx {
 
 std::unique_ptr<OcctCtx> new_ctx();
 rust::String occt_version();
+// Whether `render_shaded` draws through X11 / GLX (`DATUM_RENDER_XW`: Linux, FreeBSD) and so
+// needs an X display; false where OCCT's GL driver uses the platform's own (macOS: Cocoa).
+bool render_uses_x11();
+// The XCAF documents open in the process-wide application session (the tests' leak check:
+// every STEP read / named or assembly write closes its document, also when it throws).
+std::size_t xcaf_open_documents();
+// The MIT-MAGIC-COOKIE-1 every later X connection of the process presents (Xlib's
+// XSetAuthorization): datum's private Xvfb requires it (`display.rs`). A no-op without Xlib.
+void set_x_authorization(rust::Slice<const std::uint8_t> cookie);
 
 // Import readers (Pillar 5) — FREE functions (see the note in `OcctCtx`). Read a
 // foreign B-rep from `path` into `ctx`'s arena, returning {handle, content_hash}:
@@ -522,6 +580,8 @@ rust::String occt_version();
 // malformed file, or a reader yielding no solid, throws (-> a Rust Err), never a
 // crash or half/null shape.
 ImportResult import_step(OcctCtx& ctx, rust::Str path);
+// One product / sub-assembly of a STEP file, by name (`import_geometry x "f.stp#name";`).
+ImportResult import_step_product(OcctCtx& ctx, rust::Str path, rust::Str product);
 ImportResult import_stl(OcctCtx& ctx, rust::Str path);
 
 // Resolve + measure a foreign part's dominant MATE feature (Pillar 5 Phase 3). A FREE

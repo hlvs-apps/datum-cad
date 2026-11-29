@@ -1440,6 +1440,47 @@ pub enum ConnectorKind {
         /// The link's position in the ride's chain order.
         link: usize,
     },
+    /// A PRINTED SCREW in a PRINTED THREAD (`screw(hole, thread)`): interface `a` is the
+    /// placed `printed_thread_hole` cutter on the receiving part, `b` the placed
+    /// `printed_thread` on the screwed part; their builder frames coincide (the seated
+    /// pose, the same helix phase). Tightened, the thread holds by preload: all six DOF.
+    /// `screw` indexes [`Design::screws`].
+    Screw {
+        /// Index into [`Design::screws`].
+        screw: usize,
+    },
+    /// A HUB TURNING ON A PIN (`pivot(axle, hub [, lo, hi [, at]])`): the hub's part
+    /// turns about the axle frame's `+Z`; everything else is held. The turn is a JOINT
+    /// COORDINATE (index into [`Design::mech_joints`]).
+    Pivot {
+        /// Index into [`Design::mech_joints`].
+        joint: usize,
+    },
+    /// A ROUND SLIDE (`slide(guide, carriage, lo, hi [, at])`): the carriage moves along
+    /// the guide frame's `+Z` (the travel is a joint coordinate) and may spin about it
+    /// (a round guide in a bore holds no spin — other connectors must).
+    Slide {
+        /// Index into [`Design::mech_joints`].
+        joint: usize,
+    },
+    /// A KEYED RAIL (`rail(guide, carriage, lo, hi [, at])`): a slide whose profile also
+    /// holds the spin (a dovetail, a groove) — only the travel along `+Z` is free.
+    Rail {
+        /// Index into [`Design::mech_joints`].
+        joint: usize,
+    },
+    /// SET DOWN, held by gravity (`rest(support, part)`): the part's face lies on the
+    /// support face (its `+Z` up): no sinking in, no tilting; it may slide in the plane
+    /// and turn about the normal (its in-plane coordinates) unless other connectors
+    /// hold it.
+    Rest {
+        /// Index into [`Design::mech_joints`].
+        joint: usize,
+    },
+    /// REFERENCE geometry fixed to a part (`attach(a, b)`): `b`'s part is environment or
+    /// space-claim geometry (`reference(…)` — a plug's room, a placeholder) that moves
+    /// with `a`'s part. Rigid; never a mounting step, never in the BOM.
+    Attach,
 }
 
 impl ConnectorKind {
@@ -1459,6 +1500,32 @@ impl ConnectorKind {
             ConnectorKind::Peg { .. } => "snap peg",
             ConnectorKind::Lock { .. } => "joint lock",
             ConnectorKind::Ride { .. } => "ride",
+            ConnectorKind::Screw { .. } => "printed screw",
+            ConnectorKind::Pivot { .. } => "pivot",
+            ConnectorKind::Slide { .. } => "slide",
+            ConnectorKind::Rail { .. } => "rail",
+            ConnectorKind::Rest { .. } => "rest",
+            ConnectorKind::Attach => "attached reference",
+        }
+    }
+
+    /// The MECHANISM joint this connector realizes (index into [`Design::mech_joints`]):
+    /// a `pivot`, `slide`, `rail` or `rest`, each with its own joint coordinates.
+    pub fn mech_joint(self) -> Option<usize> {
+        match self {
+            ConnectorKind::Pivot { joint }
+            | ConnectorKind::Slide { joint }
+            | ConnectorKind::Rail { joint }
+            | ConnectorKind::Rest { joint } => Some(joint),
+            _ => None,
+        }
+    }
+
+    /// The printed-screw record this connector realizes (index into [`Design::screws`]).
+    pub fn screw(self) -> Option<usize> {
+        match self {
+            ConnectorKind::Screw { screw } => Some(screw),
+            _ => None,
         }
     }
 
@@ -1505,6 +1572,11 @@ impl ConnectorKind {
     /// | panel     | Tx Ty Tz Rx Ry Rz       | — (flange + panel nut clamp) |
     /// | ball      | Tx Ty Tz                | Rx Ry Rz — INTENTIONAL (proven retained) |
     /// | hinge     | Tx Ty Tz Ry Rz          | Rx — INTENTIONAL (proven retained)   |
+    /// | screw     | Tx Ty Tz Rx Ry Rz       | — (tightened thread)         |
+    /// | pivot     | Tx Ty Tz Rx Ry          | Rz — the turn (axial hold PROVEN)    |
+    /// | slide     | Tx Ty Rx Ry             | Tz — the travel; Rz spin (held by others) |
+    /// | rail      | Tx Ty Rx Ry Rz          | Tz — the travel              |
+    /// | rest      | Tz Rx Ry                | Tx Ty Rz — set down, in-plane |
     pub fn removed_dof(self) -> DofSet {
         match self {
             ConnectorKind::Coaxial => {
@@ -1541,6 +1613,22 @@ impl ConnectorKind {
             ConnectorKind::Hinge { .. } => {
                 DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Tz, Dof::Ry, Dof::Rz])
             }
+            // A tightened printed thread holds the screwed part completely; an attached
+            // reference moves with its part.
+            ConnectorKind::Screw { .. } | ConnectorKind::Attach => DofSet::ALL,
+            // A pivot holds the hub on its axis (the axial hold is a retention claim the
+            // geometry must prove, `crate::retention`); the turn about +Z is free.
+            ConnectorKind::Pivot { .. } => {
+                DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Tz, Dof::Rx, Dof::Ry])
+            }
+            // A round slide holds the carriage on the axis; travel and spin stay free.
+            ConnectorKind::Slide { .. } => DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Rx, Dof::Ry]),
+            // A keyed rail also holds the spin.
+            ConnectorKind::Rail { .. } => {
+                DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Rx, Dof::Ry, Dof::Rz])
+            }
+            // A rest holds the part ON its support: no sinking, no tilt.
+            ConnectorKind::Rest { .. } => DofSet::from_slice(&[Dof::Tz, Dof::Rx, Dof::Ry]),
         }
     }
 }
@@ -1620,6 +1708,14 @@ impl Connector {
             // because the joint proofs show the parts cannot come apart.
             ConnectorKind::Ball { .. } => DofSet::from_slice(&[Dof::Rx, Dof::Ry, Dof::Rz]),
             ConnectorKind::Hinge { .. } => DofSet::from_slice(&[Dof::Rx]),
+            // A mechanism joint's coordinates are its purpose: the pivot's turn, the
+            // travel of a slide / rail (NOT a round slide's spin), a rest's in-plane
+            // freedom (set down — reported as such, not loose).
+            ConnectorKind::Pivot { .. } => DofSet::from_slice(&[Dof::Rz]),
+            ConnectorKind::Slide { .. } | ConnectorKind::Rail { .. } => {
+                DofSet::from_slice(&[Dof::Tz])
+            }
+            ConnectorKind::Rest { .. } => DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Rz]),
             // A bayonet's spin is LOCKED by the twist, not an intended freedom — so,
             // like every non-gear kind, it declares nothing intentionally free.
             ConnectorKind::Coaxial
@@ -1631,7 +1727,9 @@ impl Connector {
             | ConnectorKind::PanelMount
             | ConnectorKind::Ride { .. }
             | ConnectorKind::Peg { .. }
-            | ConnectorKind::Lock { .. } => DofSet::EMPTY,
+            | ConnectorKind::Lock { .. }
+            | ConnectorKind::Screw { .. }
+            | ConnectorKind::Attach => DofSet::EMPTY,
         }
     }
 
@@ -1704,6 +1802,93 @@ impl Connector {
             _ => None,
         }
     }
+}
+
+/// Which side of a printed thread a [`ThreadFeature`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThreadKind {
+    /// `printed_thread(d, p, length)` — the external thread of a screw.
+    Screw,
+    /// `printed_thread_hole(d, p, depth)` — the cutter of a threaded hole.
+    Hole,
+}
+
+/// A printed metric thread feature as its builder made it: along `+Z` from its entry at
+/// `z = 0` (the screw's thread start / the hole's entry face) to `length` (the screw's
+/// thread length / the hole's depth). Placed with `move` / `rotate`, the builder frame is
+/// carried with it; `screw(hole, thread)` makes the two placed frames coincide.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThreadFeature {
+    pub kind: ThreadKind,
+    /// Nominal (ISO) diameter, mm.
+    pub d: f64,
+    /// Pitch, mm.
+    pub pitch: f64,
+    /// Thread length (screw) or hole depth (hole), mm.
+    pub length: f64,
+    /// The builder's result (the unplaced feature).
+    pub shape: ShapeId,
+    /// The call site.
+    pub span: Span,
+}
+
+/// One `screw(hole, thread)` connection: the two traced thread features and the engaged
+/// length the kernel-free proof computed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScrewSpec {
+    /// Index of the hole feature in [`Design::threads`].
+    pub hole: usize,
+    /// Index of the screw-thread feature in [`Design::threads`].
+    pub thread: usize,
+    /// The placed hole cutter (the operand).
+    pub hole_shape: ShapeId,
+    /// The placed screw thread (the operand).
+    pub thread_shape: ShapeId,
+    /// Engaged thread length `min(length, depth)`, mm.
+    pub engaged: f64,
+    pub span: Span,
+}
+
+/// The kind of a [`MechJoint`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MechKind {
+    Pivot,
+    Slide,
+    Rail,
+    Rest,
+}
+
+impl MechKind {
+    /// The source form (`pivot`, `slide`, …).
+    pub fn form(self) -> &'static str {
+        match self {
+            MechKind::Pivot => "pivot",
+            MechKind::Slide => "slide",
+            MechKind::Rail => "rail",
+            MechKind::Rest => "rest",
+        }
+    }
+}
+
+/// A MECHANISM joint (`pivot` / `slide` / `rail` / `rest`): its declared range and its
+/// pose. Coordinate `0` is the MODELED pose (the two mate frames coincide). A pivot's
+/// coordinate is the hub's turn about the axle's `+Z` (radians); a slide's / rail's the
+/// carriage's travel along the guide's `+Z` (mm); a rest has three in-plane coordinates
+/// and no range.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MechJoint {
+    pub kind: MechKind,
+    /// The declared range `(lo, hi)` (radians for a pivot, mm otherwise); `None` = free
+    /// (a pivot without a range turns freely; a rest is never ranged).
+    pub range: Option<(f64, f64)>,
+    /// The pose (`at`): the coordinate this build is placed at — a DRIVER of the
+    /// mechanism. `None` = solved in a loop, else the modeled pose `0` (or `lo` when `0`
+    /// lies outside the range — rejected, `E0773`).
+    pub at: Option<f64>,
+    /// Bore and pin diameters read from the two locators, when both trace to cylinders
+    /// (mm): `(outer member, inner member)` = (hub / carriage bore, axle / guide).
+    pub fit: Option<(f64, f64)>,
+    pub span: Span,
 }
 
 /// A stable index into [`Design::parts`]. Newtyped so it cannot be confused with a
@@ -1869,6 +2054,13 @@ pub enum Metric {
     /// solids; `0` when they do not interpenetrate. Measured by
     /// [`crate::geom::GeometryBackend::common_volume`].
     Interference,
+    /// `interference(x)` — the total volume (mm³) that the distinct SOLIDS of `x`
+    /// share with one another, pair by pair (a touching contact is no overlap):
+    /// `interference(machine) <= 0.0` proves no two parts of an assembled layout
+    /// interpenetrate. Measured by
+    /// [`crate::geom::GeometryBackend::interference_within`]; a single-shape predicate
+    /// (`a` and `b` are both `x`). A failing report names the overlapping pairs.
+    InterferenceWithin,
     /// `safety_factor(part, case)` (W4b) — the governing FEM safety factor
     /// (dimensionless) of `part` under the load case, measured by
     /// [`crate::geom::GeometryBackend::structural`]. A SINGLE-PART predicate: the
@@ -1896,7 +2088,7 @@ impl Metric {
     pub fn name(self) -> &'static str {
         match self {
             Metric::Clearance => "clearance",
-            Metric::Interference => "interference",
+            Metric::Interference | Metric::InterferenceWithin => "interference",
             Metric::SafetyFactor(_) => "safety factor",
             Metric::MaxDeflection(_) => "max deflection",
             Metric::Volume => "volume",
@@ -1916,7 +2108,7 @@ impl Metric {
     pub fn unit(self) -> &'static str {
         match self {
             Metric::Clearance | Metric::MaxDeflection(_) => "mm",
-            Metric::Interference | Metric::Volume => "mm³",
+            Metric::Interference | Metric::InterferenceWithin | Metric::Volume => "mm³",
             Metric::SafetyFactor(_) => "",
             Metric::Mass => "t",
             Metric::Weight => "N",
@@ -1931,6 +2123,7 @@ impl Metric {
             Metric::SafetyFactor(c) | Metric::MaxDeflection(c) => Some(c),
             Metric::Clearance
             | Metric::Interference
+            | Metric::InterferenceWithin
             | Metric::Volume
             | Metric::Mass
             | Metric::Weight => None,
@@ -2243,9 +2436,93 @@ pub struct Design {
     /// through a copy scoped to that deliverable's shape. Not rendered by `Debug` while
     /// `None`.
     pub scope_root: Option<ShapeId>,
+    /// The SOURCE names of each `union(...)`'s members, keyed by the union's
+    /// [`ShapeId`], one entry per source ARGUMENT in order (see [`UnionArgName`]): the
+    /// names of the named, grouped STEP a union deliverable exports as
+    /// ([`crate::step_names`]) and of the solids an `interference(x)` obligation reports.
+    /// Presentation metadata only — never read by the lowering — and therefore not
+    /// rendered by `Debug` (the golden IR dumps are unchanged).
+    pub union_names: BTreeMap<ShapeId, Vec<UnionArgName>>,
+    /// The PRODUCT an `import_geometry` asset selects (`"field.stp#spielfeld_asm v8"`):
+    /// the lowering reads only the STEP product / sub-assembly of that name, at its place
+    /// in the file. Keyed by the asset; absent = the whole file.
+    pub asset_products: BTreeMap<AssetId, String>,
+
+    /// Every PRINTED THREAD feature built (`printed_thread` / `printed_thread_hole`), in
+    /// build order, so `screw(hole, thread)` can trace a placed feature to its builder.
+    /// Rendered only when non-empty.
+    pub threads: Vec<ThreadFeature>,
+    /// Every `screw(hole, thread)` connection (index of [`ConnectorKind::Screw`]).
+    /// Rendered only when non-empty.
+    pub screws: Vec<ScrewSpec>,
+    /// Every mechanism joint (`pivot` / `slide` / `rail` / `rest`): its range and pose.
+    /// Rendered only when non-empty.
+    pub mech_joints: Vec<MechJoint>,
+    /// Set only on the assembly CHECK VIEW ([`crate::mechanism::check_view`]): printed
+    /// threads are conservative cylinders and screwed parts their turn envelopes. Never
+    /// set by the compiler; not rendered.
+    pub check_view: bool,
+    /// On a check view: the SUBSET flavour (the retention proofs) — threads thinner, holes
+    /// wider, screwed parts their turn CORES — instead of the superset one.
+    pub view_subset: bool,
+    /// Shapes marked `reference(…)`: ENVIRONMENT geometry (a field, a fixture), assembled
+    /// and checked but never exported as a print part. Rendered only when non-empty.
+    pub references: Vec<ShapeId>,
+    /// The names of the elements an `assembly(...)` spread brings in (`brett 3`): a
+    /// presentation table (the mechanism designs' instructions, reports and STEP names read
+    /// it); not rendered.
+    pub spread_names: Vec<(ShapeId, String)>,
+}
+
+/// The source name of one `union(...)` argument: the binding it was written as (`kopf`
+/// for `union(kopf, …)`), the callee for a call of a user function (`head` for
+/// `union(lib::head(0), …)`, seen through `move` / `rotate` / `mirror`; a builtin names
+/// nothing), and for a spread `..xs` / `..[f(i) for …]` the
+/// list's name (`xs` / `f`) — its `count` elements are then `xs 1`, `xs 2`, … `None` when
+/// the argument names nothing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UnionArgName {
+    pub stem: Option<String>,
+    /// How many union members this argument produced (1, or a spread's length).
+    pub count: usize,
+    /// Whether the argument was a spread (its members are numbered).
+    pub spread: bool,
 }
 
 impl Design {
+    /// The source name of every member of union `id`, in input order (`None` = unnamed),
+    /// or `None` when `id` is not a union with recorded names.
+    pub fn union_member_names(&self, id: ShapeId) -> Option<Vec<Option<String>>> {
+        let args = self.union_names.get(&id)?;
+        let mut out = Vec::new();
+        for a in args {
+            if a.spread {
+                for i in 0..a.count {
+                    out.push(a.stem.as_ref().map(|s| format!("{s} {}", i + 1)));
+                }
+            } else {
+                for _ in 0..a.count {
+                    out.push(a.stem.clone());
+                }
+            }
+        }
+        Some(out)
+    }
+
+    /// Whether member shape `id` is ENVIRONMENT geometry — marked `reference(…)` or an
+    /// imported solid (moved / rotated): assembled and checked, never a print part.
+    pub fn is_reference(&self, id: ShapeId) -> bool {
+        if self.references.contains(&id) {
+            return true;
+        }
+        let base = crate::history::strip_rigid_transforms(self, id);
+        self.references.contains(&base)
+            || matches!(
+                self.shapes.get(base.0).map(|s| &s.kind),
+                Some(ShapeKind::ImportedSolid { .. })
+            )
+    }
+
     /// A copy of this design whose single-root analyses (the assembly graph, the
     /// inferred lowering, the insertion order) are about the deliverable `root` — an
     /// `emit`'s shape — instead of the last unconsumed shape. The IR is otherwise
@@ -2283,6 +2560,17 @@ impl std::fmt::Debug for Design {
             fem_cases,
             rides,
             scope_root,
+            // Presentation metadata (STEP product names), never read by the lowering:
+            // not rendered, so the golden IR dumps stay byte-identical.
+            union_names: _,
+            asset_products,
+            threads,
+            screws,
+            mech_joints,
+            check_view: _,
+            view_subset: _,
+            references,
+            spread_names: _,
         } = self;
         let mut d = f.debug_struct("Design");
         d.field("shapes", shapes)
@@ -2306,6 +2594,10 @@ impl std::fmt::Debug for Design {
         if manufacturing.uses_settings_or_materials() {
             d.field("manufacturing", manufacturing);
         }
+        // Omitted while empty: only a design that selects a STEP product renders it.
+        if !asset_products.is_empty() {
+            d.field("asset_products", asset_products);
+        }
         // Omitted while empty, so every joint-free design's IR dump is unchanged.
         if !joints.is_empty() {
             d.field("joints", joints);
@@ -2318,6 +2610,20 @@ impl std::fmt::Debug for Design {
         // Omitted while empty (W6b): every ride-free design's IR dump is unchanged.
         if !rides.is_empty() {
             d.field("rides", rides);
+        }
+        // Omitted while empty: only a design with printed threads / mechanism
+        // connectors renders them, so every other IR dump is unchanged (D9).
+        if !threads.is_empty() {
+            d.field("threads", threads);
+        }
+        if !screws.is_empty() {
+            d.field("screws", screws);
+        }
+        if !mech_joints.is_empty() {
+            d.field("mech_joints", mech_joints);
+        }
+        if !references.is_empty() {
+            d.field("references", references);
         }
         // Never set by the compiler (only on an analysis copy, `Design::scoped_to`).
         if let Some(root) = scope_root {

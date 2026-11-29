@@ -24,6 +24,9 @@
 //! - `datum bom <FILE>` — emit a deterministic BILL OF MATERIALS of the design's
 //!   purchasable standard parts (grouped, counted, sorted). Exit 0 on success (an
 //!   empty BOM is still success); 1 if rejected at compile time; 2 on a missing file.
+//! - `datum inspect <PATH>` — measure a geometry file (STEP / STL) or a design's built
+//!   deliverables: bodies, `--section` curves, `--ray` crossings, `--thread` fits and
+//!   screw / hole pairs (see [`inspect`]).
 //! - `datum lex <FILE>` — print the token stream (front-end debugging).
 //!
 //! Exit codes:
@@ -46,6 +49,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 mod gate_cache;
+mod inspect;
 mod motion;
 mod part_export;
 mod simulate;
@@ -360,6 +364,47 @@ enum Command {
         section: Vec<String>,
     },
 
+    /// Measure what a geometry file or a design contains: bodies, sections, rays, threads.
+    ///
+    /// `<PATH>` is a `.step` / `.stp` file (every solid, named by its product path), an `.stl`
+    /// mesh, or a .datum file / module directory (its emitted deliverables, built). Prints per
+    /// body its volume, area, centroid, tight box, topology and face kinds, then whatever the
+    /// options ask for — all measured on the exact geometry, deterministic text. Use it instead
+    /// of writing a kernel or mesh script to analyse a supplied part.
+    Inspect {
+        /// The geometry file (.step/.stp/.stl) or .datum design to inspect.
+        path: PathBuf,
+
+        /// The curves the plane `<axis>=<offset>` cuts from each body (lines, arcs, other
+        /// curves), in the plane's coordinates (`x=c` → (y, z), `y=c` → (x, z), `z=c` → (x, y)).
+        /// Repeatable.
+        #[arg(long = "section", value_name = "AXIS=OFFSET")]
+        section: Vec<String>,
+
+        /// Where the line through `x,y,z` along `dx,dy,dz` (mm) enters and leaves each body.
+        /// Repeatable.
+        #[arg(long = "ray", value_name = "X,Y,Z:DX,DY,DZ")]
+        ray: Vec<String>,
+
+        /// Measure the thread of each body (pitch, diameters, flanks, matching ISO 68-1 profile)
+        /// and every screw / hole pair of one pitch (flank gap, axial play, engagement).
+        #[arg(long)]
+        thread: bool,
+
+        /// The thread axis (a point near it and its direction) for every body — else each body's
+        /// symmetry axis of inertia. Only with --thread.
+        #[arg(long, value_name = "X,Y,Z:DX,DY,DZ")]
+        axis: Option<String>,
+
+        /// Only these bodies (1-based, as numbered in the report). Repeatable.
+        #[arg(long = "body", value_name = "N")]
+        body: Vec<usize>,
+
+        /// List every sample point of a section curve that is not a line or an arc.
+        #[arg(long)]
+        points: bool,
+    },
+
     /// Plan a ROBOT assembly of the design and write a plan folder (manifest + per-part sheets).
     ///
     /// Compiles + solves the assembly (the `assembly` path), then builds the deterministic
@@ -517,6 +562,23 @@ fn main() -> ExitCode {
             color,
             section,
         } => run_draw(&file, &output, color, &section),
+        Command::Inspect {
+            path,
+            section,
+            ray,
+            thread,
+            axis,
+            body,
+            points,
+        } => inspect::run_inspect(&inspect::InspectArgs {
+            path: &path,
+            sections: &section,
+            rays: &ray,
+            thread,
+            axis: axis.as_deref(),
+            bodies: &body,
+            points,
+        }),
         Command::RobotPlan {
             file,
             output,
@@ -1177,7 +1239,7 @@ fn run_build(
             // export already reported the build warnings, so discharge must not
             // repeat them.
             if check_obligations {
-                joint_exit(discharge_obligations(design, &source, false, fem))
+                joint_exit(discharge_obligations(design, &source, false, fem, &emit_roots(&result)))
             } else {
                 let n = result.deferred_obligations;
                 let plural = if n == 1 { "" } else { "s" };
@@ -1365,17 +1427,29 @@ fn joint_orders(
                 // The deliverable's own lowering: the design scoped to it.
                 let design = datum_core::joint::scoped_design(design, js.root);
                 let solved = datum_core::assembly::solve(&design, graph);
+                // Printed screws / mechanism joints: the order is searched on the CHECK
+                // VIEW (threads as cylinders, screwed parts as their turn envelopes), the
+                // very view `datum assembly`'s own search uses, so the gate, the assembly
+                // report and the cached verdict describe one view (the poses stay the
+                // real design's, as there).
+                let checked;
+                let view: &datum_core::ir::Design = if datum_core::mounting::applies(&design) {
+                    checked = datum_core::mechanism::check_view(&design);
+                    &checked
+                } else {
+                    &design
+                };
                 if std::env::var("DATUM_JOINT_KERNEL").is_ok_and(|v| v == "off") {
                     let mut backend = datum_core::geom::StubBackend::new();
                     datum_core::insertion::solve_order_with(
-                        &design,
+                        view,
                         graph,
                         &solved,
                         &mut backend,
                         &uncertified,
                     )
                 } else {
-                    insertion_order_with(&design, graph, &solved, &uncertified)
+                    insertion_order_with(view, graph, &solved, &uncertified)
                 }
             }
         };
@@ -1573,7 +1647,11 @@ fn joint_gate(
     match joined {
         Status::Pass => Ok(()),
         Status::Fail => {
-            if orders.iter().any(|(_, o)| !o.chain_diagnostics.is_empty()) {
+            if orders.iter().any(|(_, o)| {
+                o.chain_diagnostics
+                    .iter()
+                    .any(|d| d.severity == datum_core::Severity::Error)
+            }) {
                 eprintln!(
                     "error: a ride's chain cannot be put together — nothing was written (see \
                      the errors above)"
@@ -1734,13 +1812,32 @@ fn run_export(
                         )
                     })
                     .unwrap_or_default();
+                // The file's own count: two mechanism files can share a part name.
+                let copies = p.count;
+                let times = if copies > 1 {
+                    format!(" × {copies}")
+                } else {
+                    String::new()
+                };
                 println!(
-                    "part `{}` (deliverable `{}`): {} + {} ({} triangles{oriented})",
+                    "part `{}`{times} (deliverable `{}`): {} + {} ({} triangles{oriented})",
                     p.name,
                     p.deliverable,
                     p.step.display(),
                     p.stl.display(),
                     p.triangles
+                );
+            }
+            // A mechanism assembly also gets its GLOBAL STEP (every part at its solved
+            // pose, real threads, identical parts one product placed many times), planned
+            // and committed together with the parts.
+            for a in &exported.assemblies {
+                println!(
+                    "assembly `{}`: {} ({} parts at their solved poses, {})",
+                    a.name,
+                    a.step.display(),
+                    a.members,
+                    file_size(&a.step)
                 );
             }
             let n = exported.parts.len();
@@ -1751,7 +1848,7 @@ fn run_export(
             );
             let t_dis = std::time::Instant::now();
             let code = if check_obligations {
-                joint_exit(discharge_obligations(design, &source, false, fem))
+                joint_exit(discharge_obligations(design, &source, false, fem, &emit_roots(&result)))
             } else {
                 let n = result.deferred_obligations;
                 let plural = if n == 1 { "" } else { "s" };
@@ -1831,7 +1928,7 @@ fn run_verify(file: &Path, fem: bool) -> ExitCode {
         }
         Some(datum_core::joint::worst(joints.status(), order_status))
     };
-    let discharged = discharge_obligations(design, &source, true, fem);
+    let discharged = discharge_obligations(design, &source, true, fem, &emit_roots(&result));
     match joint_verdict {
         Some(datum_core::discharge::Status::Fail) => {
             eprintln!("error: a retained joint failed its proofs");
@@ -2182,6 +2279,10 @@ fn assemble_deliverable(
     }
 
     let solved = solve(design, &graph);
+    // The assembly CHECK VIEW (printed threads as conservative cylinders, screwed parts
+    // as their turn envelopes) for collision / access / insertion; the design itself for
+    // the retention proofs and the export. Identical to `design` without printed threads.
+    let check = datum_core::mechanism::check_view(design);
 
     // (4) Deterministic, ordered assembly instructions.
     let steps = instructions(design, &graph);
@@ -2221,19 +2322,28 @@ fn assemble_deliverable(
     // form-fit `nest` (lift out / spin) the DOF tally could not settle by itself.
     let mut loose = loose_parts(design, &graph, &solved);
     let t_phase = std::time::Instant::now();
-    let retention = retention_report(design, &graph, &solved, &loose);
+    // The retention proofs run on the SUBSET view (threads thinner, holes wider, screwed
+    // parts their turn cores): a part stopped there is stopped by the real parts.
+    let retention_design = datum_core::mechanism::retention_view(design);
+    let retention = retention_report(&retention_design, &graph, &solved, &loose);
     datum_core::ride_assembly::note("assembly: retention", t_phase);
     for r in &retention.results {
         let what = match r.claim.kind {
             datum_core::assembly::ClaimKind::Lift => "lift-out",
             datum_core::assembly::ClaimKind::Spin => "spin",
+            datum_core::assembly::ClaimKind::Axial => "slide-off",
         };
         let tag = match r.status {
             datum_core::discharge::Status::Pass => "RETAINED",
             datum_core::discharge::Status::Fail => "NOT RETAINED",
             datum_core::discharge::Status::Indeterminate => "INDETERMINATE",
         };
-        println!("{tag}: part #{} nest {what} — {}", r.member, r.detail);
+        let on = if r.claim.kind == datum_core::assembly::ClaimKind::Axial {
+            "on its pin / guide"
+        } else {
+            "nest"
+        };
+        println!("{tag}: part #{} {on} {what} — {}", r.member, r.detail);
     }
     datum_core::retention::apply_retention(&mut loose, &retention);
     let retention_diags = datum_core::retention::retention_diagnostics(design, &retention);
@@ -2264,7 +2374,7 @@ fn assemble_deliverable(
 
     // (3) Assembly collision in the solved positions.
     let t_phase = std::time::Instant::now();
-    let collision = collision_report(design, &graph);
+    let collision = collision_report(&check, &graph);
     datum_core::ride_assembly::note("assembly: collision", t_phase);
     for p in &collision.pairs {
         println!(
@@ -2291,12 +2401,31 @@ fn assemble_deliverable(
         collision.failed(),
         collision.indeterminate()
     );
+    // The screwed parts the check view could not turn (W0771): every check below that reads
+    // them is left INDETERMINATE.
+    let turn_warnings: Vec<datum_core::Diagnostic> =
+        collision.untraced.iter().map(|u| u.warning(design)).collect();
+    if !turn_warnings.is_empty() {
+        eprint!("{}", render_all_mapped(&turn_warnings, source));
+    }
+
+    // (MECHANISMS) The motion check: every declared range swept with the loops solved at
+    // every sample; no two parts may collide anywhere along it, no joint leave its range.
+    let motion = if design.mech_joints.is_empty() {
+        None
+    } else {
+        let t_phase = std::time::Instant::now();
+        let r = motion_report(&check, &graph);
+        datum_core::ride_assembly::note("assembly: motion", t_phase);
+        print_motion(design, &graph, &r);
+        Some(r)
+    };
 
     // (BUILD 1) Fastener / tool ACCESSIBILITY in the solved positions: per bolted
     // fastener, can a tool reach the head along the fastener axis from outside
     // without hitting another part? REACHABLE / OBSTRUCTED-by-part / indeterminate.
     let t_phase = std::time::Instant::now();
-    let access = accessibility_report(design, &graph, &solved);
+    let access = accessibility_report(&check, &graph, &solved);
     datum_core::ride_assembly::note("assembly: accessibility", t_phase);
     if access.fasteners.is_empty() {
         println!("accessibility: no bolted fasteners to check");
@@ -2335,18 +2464,32 @@ fn assemble_deliverable(
     let t_phase = std::time::Instant::now();
     let order = match gate_order {
         Some(o) => o,
-        None => insertion_order_with(design, &graph, &solved, &uncertified_joints(&joints)),
+        None => insertion_order_with(&check, &graph, &solved, &uncertified_joints(&joints)),
     };
     datum_core::ride_assembly::note("assembly: insertion order", t_phase);
     let joint_orders = gate_orders.to_vec();
     println!("{}: {}", order.outcome.label(), order.detail);
     if order.is_ordered() {
         println!("insertion order: {}", render_insertion_order(&order.order));
+        // Printed screws / mechanism joints: the mounting instructions are written from
+        // the VERIFIED order (each step was swept along its recorded direction).
+        if datum_core::mounting::applies(design) {
+            let m = datum_core::mounting::instructions(design, &graph, &solved, &order);
+            println!("Mounting instructions (verified order):");
+            print!("{}", m.render());
+        }
     }
     // (W6b) A ride's chain that cannot be assembled: its localized E0763–E0767 (with `-o`
     // the pre-write gate reports them, below).
-    if output.is_none() && !order.chain_diagnostics.is_empty() {
-        eprint!("{}", render_all_mapped(&order.chain_diagnostics, source));
+    // (Its W0771s, a screwed part the view could not turn, were printed with the collisions.)
+    let chain: Vec<datum_core::Diagnostic> = order
+        .chain_diagnostics
+        .iter()
+        .filter(|d| !turn_warnings.contains(d))
+        .cloned()
+        .collect();
+    if output.is_none() && !chain.is_empty() {
+        eprint!("{}", render_all_mapped(&chain, source));
     }
 
     // (BUILD 3) INSERTION-CHANNEL verification: for every `insertion_channel` node, the
@@ -2428,6 +2571,15 @@ fn assemble_deliverable(
     } else if collision.has_collision() {
         eprintln!("error: the assembly has colliding part(s)");
         ExitCode::FAILURE
+    } else if motion
+        .as_ref()
+        .is_some_and(|m| m.status() == datum_core::discharge::Status::Fail)
+    {
+        eprintln!(
+            "error: the mechanism's motion fails (parts collide along it, a joint leaves its \
+             range, or a loop does not close)"
+        );
+        ExitCode::FAILURE
     } else if access.has_obstruction() {
         eprintln!("error: the assembly has OBSTRUCTED fastener(s) (a tool cannot reach the head)");
         ExitCode::FAILURE
@@ -2446,6 +2598,9 @@ fn assemble_deliverable(
             || order.is_indeterminate()
             || channels.indeterminate() > 0
             || loose.has_pending()
+            || motion
+                .as_ref()
+                .is_some_and(|m| m.status() == datum_core::discharge::Status::Indeterminate)
             || joints.status() == datum_core::discharge::Status::Indeterminate;
         if indeterminate {
             if loose.has_pending() {
@@ -3371,6 +3526,7 @@ fn robot_plan_infer(
         placements: vec![Some(Transform::IDENTITY), Some(Transform::IDENTITY)],
         disconnected: Vec::new(),
         redundant_connectors: Vec::new(),
+        coords: Vec::new(),
     };
 
     // Build the manifest: grasp boxes MEASURED on the canonical-frame members, motion paths
@@ -3906,9 +4062,152 @@ fn collision_report(
     design: &datum_core::ir::Design,
     graph: &datum_core::assembly::AssemblyGraph,
 ) -> datum_core::assembly_collision::CollisionReport {
-    use datum_occt::OcctBackend;
-    let mut backend = OcctBackend::new();
-    datum_core::assembly_collision::check_collisions(design, graph, &mut backend)
+    with_check_backend(|backend| datum_core::assembly_collision::check_collisions(design, graph, backend))
+}
+
+#[cfg(feature = "occt")]
+thread_local! {
+    /// The ONE kernel backend the checks of `datum assembly` share: each lowers its view
+    /// through it, so a view lowered once is reused (`datum_core::geom::LoweringMemo`) and
+    /// so are its collision meshes — the results are those of a fresh backend per check.
+    static CHECK_BACKEND: std::cell::RefCell<Option<datum_occt::OcctBackend>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run `f` on the shared check backend ([`CHECK_BACKEND`]).
+#[cfg(feature = "occt")]
+fn with_check_backend<R>(f: impl FnOnce(&mut datum_occt::OcctBackend) -> R) -> R {
+    CHECK_BACKEND.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        f(slot.get_or_insert_with(datum_occt::OcctBackend::new))
+    })
+}
+
+/// Write a mechanism assembly's global named STEP with the real kernel.
+#[cfg(feature = "occt")]
+fn named_assembly_step(
+    design: &datum_core::ir::Design,
+    graph: &datum_core::assembly::AssemblyGraph,
+    top: &str,
+    out: &Path,
+) -> Result<usize, Vec<datum_core::Diagnostic>> {
+    let mut backend = datum_occt::OcctBackend::new();
+    datum_core::assembly_export::write_named_assembly(design, graph, top, out, &mut backend)
+}
+
+#[cfg(not(feature = "occt"))]
+fn named_assembly_step(
+    _design: &datum_core::ir::Design,
+    _graph: &datum_core::assembly::AssemblyGraph,
+    _top: &str,
+    _out: &Path,
+) -> Result<usize, Vec<datum_core::Diagnostic>> {
+    Err(vec![datum_core::Diagnostic::error(
+        "this `datum` was built without OCCT; the assembled STEP needs the `occt` feature",
+        datum_core::Span::new(0, 0),
+    )
+    .with_code("E0502")])
+}
+
+/// The motion check (see `datum_core::motion_check`) with the real kernel.
+#[cfg(feature = "occt")]
+fn motion_report(
+    design: &datum_core::ir::Design,
+    graph: &datum_core::assembly::AssemblyGraph,
+) -> datum_core::motion_check::MotionReport {
+    with_check_backend(|backend| datum_core::motion_check::check_motion(design, graph, backend))
+}
+
+/// Without OCCT the motion cannot be measured: indeterminate, never a silent pass.
+#[cfg(not(feature = "occt"))]
+fn motion_report(
+    design: &datum_core::ir::Design,
+    graph: &datum_core::assembly::AssemblyGraph,
+) -> datum_core::motion_check::MotionReport {
+    let mut backend = datum_core::geom::StubBackend::new();
+    datum_core::motion_check::check_motion(design, graph, &mut backend)
+}
+
+/// Print the motion report: one line per swept motion, then every pair that collides or
+/// could not be measured, every joint pushed out of range.
+fn print_motion(
+    design: &datum_core::ir::Design,
+    graph: &datum_core::assembly::AssemblyGraph,
+    r: &datum_core::motion_check::MotionReport,
+) {
+    use datum_core::discharge::Status;
+    let names = datum_core::assembly::member_display_names(design, graph);
+    let nm = |m: usize| names.get(m).cloned().unwrap_or_else(|| format!("part #{m}"));
+    if let Some(e) = &r.error {
+        println!("INDETERMINATE: motion — {e}");
+        return;
+    }
+    for s in &r.sweeps {
+        let spec = &design.mech_joints[s.joint];
+        let unit = |v: f64| {
+            if spec.kind == datum_core::ir::MechKind::Pivot {
+                format!("{:.2}°", v.to_degrees())
+            } else {
+                format!("{v:.3}mm")
+            }
+        };
+        let certified = s.pairs.iter().filter(|p| p.status == Status::Pass && p.certified).count();
+        let sampled = s.pairs.iter().filter(|p| p.status == Status::Pass && !p.certified).count();
+        println!(
+            "{}: motion of {} #{} from {} to {} ({} samples, {} joint(s) moving with it): {} moving pair(s) certified clear, {} clear at every sample",
+            s.status().tag(),
+            spec.kind.form(),
+            s.joint,
+            unit(s.lo),
+            unit(s.hi),
+            s.samples,
+            s.moved_with.len(),
+            certified,
+            sampled
+        );
+        for p in &s.pairs {
+            if p.status != Status::Pass {
+                println!("  {}: `{}` / `{}` — {}", p.status.tag(), nm(p.a), nm(p.b), p.detail);
+            }
+        }
+        for (k, q, v) in &s.out_of_range {
+            let kspec = &design.mech_joints[*k];
+            println!(
+                "  FAIL: {} #{k} leaves its range at driver {} (it reaches {})",
+                kspec.kind.form(),
+                unit(*q),
+                if kspec.kind == datum_core::ir::MechKind::Pivot {
+                    format!("{:.2}°", v.to_degrees())
+                } else {
+                    format!("{v:.3}mm")
+                }
+            );
+        }
+        for q in &s.unsolved {
+            println!("  FAIL: the loops do not close at driver {}", unit(*q));
+        }
+    }
+    if r.sweeps.len() > 1 {
+        println!(
+            "note: {} independent motions, each swept with the others at their pose (their combinations are not swept)",
+            r.sweeps.len()
+        );
+    }
+    // A free pivot no sweep turns (one a loop drives turns with the swept joint and is
+    // checked with it): its turn is not checked, which the report says once per pivot. Each
+    // side is named by its role (`pivot(axle, hub)`: `a` carries the pin, `b` the bore),
+    // whichever of them is the fixed one.
+    for &j in &r.unswept_free {
+        let parts = graph
+            .edges
+            .iter()
+            .find(|e| design.connectors.get(e.connector).and_then(|c| c.kind.mech_joint()) == Some(j))
+            .map(|e| format!(" (the pin of `{}` in the bore of `{}`)", nm(e.a), nm(e.b)))
+            .unwrap_or_default();
+        println!(
+            "note: pivot #{j}{parts} turns freely and no swept motion turns it: its turn is not checked for collisions (give it a range to sweep it)"
+        );
+    }
 }
 
 /// Without OCCT there is no kernel to measure overlap, so every pair is
@@ -3983,9 +4282,7 @@ fn retention_report(
     solved: &datum_core::assembly::SolveResult,
     loose: &datum_core::assembly::LooseReport,
 ) -> datum_core::retention::RetentionReport {
-    use datum_occt::OcctBackend;
-    let mut backend = OcctBackend::new();
-    datum_core::retention::prove_retention(design, graph, solved, loose, &mut backend)
+    with_check_backend(|backend| datum_core::retention::prove_retention(design, graph, solved, loose, backend))
 }
 
 /// Without OCCT a nest retention claim cannot be measured: indeterminate, never a pass.
@@ -4010,9 +4307,7 @@ fn accessibility_report(
     graph: &datum_core::assembly::AssemblyGraph,
     solved: &datum_core::assembly::SolveResult,
 ) -> datum_core::accessibility::AccessibilityReport {
-    use datum_occt::OcctBackend;
-    let mut backend = OcctBackend::new();
-    datum_core::accessibility::check_accessibility(design, graph, solved, &mut backend)
+    with_check_backend(|backend| datum_core::accessibility::check_accessibility(design, graph, solved, backend))
 }
 
 /// Without OCCT there is no kernel to measure the tool-clearance overlap, so a
@@ -4041,9 +4336,7 @@ fn insertion_order_with(
     solved: &datum_core::assembly::SolveResult,
     uncertified: &[usize],
 ) -> datum_core::insertion::InsertionOrder {
-    use datum_occt::OcctBackend;
-    let mut backend = OcctBackend::new();
-    datum_core::insertion::solve_order_with(design, graph, solved, &mut backend, uncertified)
+    with_check_backend(|backend| datum_core::insertion::solve_order_with(design, graph, solved, backend, uncertified))
 }
 
 /// Without OCCT there is no kernel to clear the insertion samples, so an order
@@ -4163,7 +4456,18 @@ fn export(
             Ok((message, warnings))
         }
         "step" | "stp" => {
-            backend.write_step(handle, output).map_err(to_diag)?;
+            // A union deliverable is written as a named, grouped STEP (one sub-assembly
+            // per nested union, one named component per member).
+            let stem = output
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("part")
+                .to_string();
+            match emitted.and_then(|root| datum_core::step_names::named_tree(design, root, &stem)) {
+                Some(tree) => backend.write_step_named(handle, &tree, output),
+                None => backend.write_step(handle, output),
+            }
+            .map_err(to_diag)?;
             let message = format!(
                 "OK: wrote {} (STEP, {})",
                 output.display(),
@@ -4237,6 +4541,7 @@ fn discharge_obligations(
     source: &SourceMap,
     print_build_warnings: bool,
     fem: bool,
+    roots: &[datum_core::ir::ShapeId],
 ) -> ExitCode {
     use datum_occt::OcctBackend;
 
@@ -4250,8 +4555,16 @@ fn discharge_obligations(
     // INDETERMINATE "FEM obligations not run (datum simulate or --fem)".
     let opts = datum_core::discharge::DischargeOptions {
         fem: fem.then(datum_core::fem_run::FemRunOptions::default),
+        roots: roots.to_vec(),
     };
-    let report = datum_core::discharge::discharge_with(design, &mut backend, &opts);
+    // A mechanism design measures only the forms that are CONSERVATIVE on its check view
+    // there (printed threads as their envelope cylinders, screwed parts as their turn
+    // envelopes — supersets of the real parts): `clearance(a, b) >= x` and a pair's
+    // `interference(a, b) <= v`, without booleaning hundreds of helical threads. Every
+    // other obligation (volume / mass / weight, FEM, the opposite bounds) is measured on
+    // the REAL parts, as `datum simulate` does. Thread engagement is the `screw`
+    // connector's own proof. One report, in the obligations' order.
+    let report = datum_core::discharge::discharge_with_check_view(design, &mut backend, &opts);
     // A FEM result that could not be cached still stands (best effort).
     for note in &report.notes {
         eprintln!("note: {note}");
@@ -4260,6 +4573,17 @@ fn discharge_obligations(
     // here; `build -o` already printed them from the export.
     if print_build_warnings {
         render_warnings(&report.warnings, source);
+    } else {
+        // A screwed part the obligations' CHECK VIEW could not turn (W0771) is no warning of
+        // the export (which builds the real parts): reported here, with the obligations it
+        // leaves indeterminate.
+        let turns: Vec<datum_core::Diagnostic> = report
+            .warnings
+            .iter()
+            .filter(|w| w.code.as_deref() == Some("W0771"))
+            .cloned()
+            .collect();
+        render_warnings(&turns, source);
     }
 
     // Render each obligation result as a localized diagnostic (caret at the
@@ -4366,6 +4690,7 @@ fn discharge_obligations(
     _source: &SourceMap,
     _print_build_warnings: bool,
     _fem: bool,
+    _roots: &[datum_core::ir::ShapeId],
 ) -> ExitCode {
     let n = design.obligations.len();
     if n == 0 {

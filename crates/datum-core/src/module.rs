@@ -966,6 +966,12 @@ struct Symbol {
     decl_span: Span,
 }
 
+/// Whether a top-level name of the flat program was declared in an IMPORTED module (it
+/// is mangled `prefix·name`); the entry module's names are unmangled.
+pub(crate) fn is_imported_symbol(name: &str) -> bool {
+    name.contains(MANGLE_SEP)
+}
+
 /// Mangle a top-level name with its module prefix. The entry module's prefix is
 /// empty, so its names are returned unchanged (keeping `fn main` callable).
 fn mangle(prefix: &str, name: &str) -> String {
@@ -1126,6 +1132,38 @@ fn resolve_asset_within_root(dir: &Path, root: Option<&Path>, asset_path: &str) 
     }
 }
 
+/// Split a WRITTEN asset string (`"file.stp#product"`) into its file path and STEP
+/// product selector, deciding with the filesystem (relative to the importing module's
+/// `dir`), never by extension — a product name may itself look like a file name
+/// (`asm.step#bracket.stp`), and a `#` may be part of a directory (`proj#2/`) or file
+/// name (`bracket#2.step`):
+///
+/// 1. the WHOLE written path names an existing file → no product;
+/// 2. else the LAST `#` whose prefix names an existing file splits it;
+/// 3. else (nothing exists) the FIRST `#` splits it, so a missing file still reports
+///    clearly (the selector is named in the E0447 / E0445 that follows).
+///
+/// An empty selector (`"file.stp#"`) is no selector. Only existence is probed (no file is
+/// read); a path that escapes the root is rejected by the sandbox check right after.
+fn split_asset_product(dir: &Path, written: &str) -> (String, Option<String>) {
+    let names_file = |rel: &str| dir.join(rel).is_file();
+    let split_at = |i: usize| {
+        let product = &written[i + 1..];
+        (
+            written[..i].to_string(),
+            (!product.is_empty()).then(|| product.to_string()),
+        )
+    };
+    let hashes: Vec<usize> = written.match_indices('#').map(|(i, _)| i).collect();
+    if hashes.is_empty() || names_file(written) {
+        return (written.to_string(), None);
+    }
+    match hashes.iter().rev().find(|&&i| names_file(&written[..i])) {
+        Some(&i) => split_at(i),
+        None => split_at(hashes[0]),
+    }
+}
+
 /// Whether the REAL (symlink-resolved) `real_path` ESCAPES the project `root` — the
 /// build-time TOCTOU guard (E0458) the lowerer reuses (`crate::geom`). The asset path
 /// is sandbox-checked at module-load time, but the file is only READ at build time
@@ -1239,13 +1277,19 @@ impl Rewriter<'_> {
         let path_span = self.sp(d.path.span);
         let item_span = self.sp(d.span);
 
+        // `"file.stp#product"`: the sandbox rule applies to the file; the product selector
+        // is carried in its OWN field (the evaluator never splits a path), decided here
+        // with the filesystem so a `#` in a directory or file name stays in the path.
+        let written = d.written();
+        let (file, product) = split_asset_product(self.dir, &written);
         // Validate + resolve against the E0389 sandbox (reusing `import`'s rule).
-        match resolve_asset_within_root(self.dir, self.root, &d.path.node) {
+        match resolve_asset_within_root(self.dir, self.root, &file) {
             Ok(abs) => Some(crate::ast::ImportGeometryDecl {
                 name: Spanned::new(mangle(self.prefix, &d.name.node), name_span),
                 // Record the validated ABSOLUTE path; the raw written path was only
                 // ever needed for resolution + the sandbox check, both done now.
                 path: Spanned::new(abs, path_span),
+                product,
                 // Capture the project root so the lowerer can RE-VALIDATE the asset
                 // path against this boundary at build time (E0458, the TOCTOU guard):
                 // a missing in-tree intermediate dir swapped for an out-of-tree
@@ -1259,7 +1303,7 @@ impl Rewriter<'_> {
                         "import_geometry asset `{}` escapes the project root: an asset path must \
                          resolve to a file INSIDE the project tree (no absolute paths, no `..` \
                          that climbs out, no symlink out of the tree)",
-                        d.path.node
+                        written
                     ),
                     path_span,
                     "E0389",
@@ -1282,10 +1326,15 @@ impl Rewriter<'_> {
         let path_span = self.sp(d.path.span);
         let item_span = self.sp(d.span);
 
-        match resolve_asset_within_root(self.dir, self.root, &d.path.node) {
+        // The same filesystem-decided `#product` split as `import_geometry`; a selector
+        // that survives it is rejected by the evaluator (E0447).
+        let written = d.written();
+        let (file, product) = split_asset_product(self.dir, &written);
+        match resolve_asset_within_root(self.dir, self.root, &file) {
             Ok(abs) => Some(crate::ast::ImportAssemblyDecl {
                 name: Spanned::new(mangle(self.prefix, &d.name.node), name_span),
                 path: Spanned::new(abs, path_span),
+                product,
                 root: self.root.map(|r| r.to_string_lossy().into_owned()),
                 span: item_span,
             }),
@@ -1295,7 +1344,7 @@ impl Rewriter<'_> {
                         "import_assembly asset `{}` escapes the project root: an asset path must \
                          resolve to a file INSIDE the project tree (no absolute paths, no `..` \
                          that climbs out, no symlink out of the tree)",
-                        d.path.node
+                        written
                     ),
                     path_span,
                     "E0389",
@@ -2503,5 +2552,120 @@ mod tests {
             .map(|o| o.predicate.as_ref().map(|p| p.threshold.value))
             .collect();
         assert_eq!(th, [Some(13.0), Some(6.5)]);
+    }
+
+    /// Compile `entry` and return (error messages, every imported asset as
+    /// `(file path, product)`), the product read from the design's `asset_products`.
+    fn compiled_assets(entry: &Path) -> (Vec<String>, Vec<(String, Option<String>)>) {
+        let r = crate::pipeline::compile_path(entry);
+        let errors = r
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == crate::diag::Severity::Error)
+            .map(|d| format!("[{}] {}", d.code.clone().unwrap_or_default(), d.message))
+            .collect();
+        let assets = r
+            .design
+            .as_ref()
+            .map(|d| {
+                d.imported_assets
+                    .iter()
+                    .enumerate()
+                    .map(|(i, a)| {
+                        let product = d.asset_products.get(&crate::ir::AssetId(i)).cloned();
+                        (a.path.clone(), product)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        (errors, assets)
+    }
+
+    // Value: protects=an import_geometry / import_assembly in a project directory whose
+    // name holds `#` (`proj#2/`); fails_when=the evaluator splits the resolved ABSOLUTE
+    // path at its first `#` (false E0447 on `/…/proj`); why_new=no test put a `#` in the
+    // project path; seam=none; no_claim=that the asset file is readable (check reads none).
+    #[test]
+    fn a_hash_in_the_project_directory_is_part_of_the_asset_path() {
+        let t = TempTree::new();
+        t.write("proj#2/part.stl", "solid x\nendsolid x\n");
+        t.write("proj#2/asm.step", "ISO-10303-21;\n");
+        t.write(
+            "proj#2/main.datum",
+            "import_geometry part \"part.stl\";\nimport_assembly asm \"asm.step\";\n\
+             fn main() { process fdm; emit part; emit asm; }\n",
+        );
+        let (errors, assets) = compiled_assets(&t.path("proj#2/main.datum"));
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(assets.len(), 2, "{assets:?}");
+        assert!(assets[0].0.ends_with("proj#2/part.stl"), "{assets:?}");
+        assert!(assets[1].0.ends_with("proj#2/asm.step"), "{assets:?}");
+        assert_eq!((&assets[0].1, &assets[1].1), (&None, &None));
+    }
+
+    // Value: protects=an asset FILE named with `#` (`bracket#2.step`), and the LAST-`#`
+    // rule (`a#b.step#gross` with `a#b.step` on disk); fails_when=the loader splits the
+    // written path at its first `#` regardless of the filesystem; why_new=no test named a
+    // file with `#`; seam=none; no_claim=the product is in the file (E0498 is build time).
+    #[test]
+    fn a_hash_in_the_asset_file_name_is_decided_by_the_filesystem() {
+        let t = TempTree::new();
+        t.write("m/bracket#2.step", "ISO-10303-21;\n");
+        t.write("m/a#b.step", "ISO-10303-21;\n");
+        t.write("m/asm.step", "ISO-10303-21;\n");
+        t.write(
+            "m/main.datum",
+            "import_geometry b \"bracket#2.step\";\n\
+             import_geometry g \"a#b.step#gross\";\n\
+             import_geometry p \"asm.step#bracket.stp\";\n\
+             import_geometry v \"vendor.step#klein\";\n\
+             fn main() { process fdm; emit b; emit g; emit p; emit v; }\n",
+        );
+        let (errors, assets) = compiled_assets(&t.path("m/main.datum"));
+        assert!(errors.is_empty(), "{errors:?}");
+        let tails: Vec<(String, Option<String>)> = assets
+            .iter()
+            .map(|(path, product)| {
+                let file = Path::new(path).file_name().unwrap().to_string_lossy().into_owned();
+                (file, product.clone())
+            })
+            .collect();
+        assert_eq!(
+            tails,
+            [
+                ("bracket#2.step".to_string(), None),
+                ("a#b.step".to_string(), Some("gross".to_string())),
+                // A product named like a file: decided by what exists, never by extension.
+                ("asm.step".to_string(), Some("bracket.stp".to_string())),
+                // Nothing exists: the first-`#` rule (the missing file is E0445 at build).
+                ("vendor.step".to_string(), Some("klein".to_string())),
+            ]
+        );
+    }
+
+    // Value: protects=a missing `bracket#2.step` still fails clearly at check (first-`#`
+    // rule: file `bracket`, product `2.step`) and a selector on import_assembly stays
+    // E0447; fails_when=the fallback drops the selector or the message hides the split;
+    // why_new=the E0447 note naming the selector is new; seam=none; no_claim=E0445.
+    #[test]
+    fn a_missing_hash_named_asset_reports_the_selector_split() {
+        let t = TempTree::new();
+        t.write("m/asm.step", "ISO-10303-21;\n");
+        t.write(
+            "m/main.datum",
+            "import_geometry b \"bracket#2.step\";\nimport_assembly a \"asm.step#top\";\n\
+             fn main() { process fdm; emit b; emit a; }\n",
+        );
+        let (errors, _) = compiled_assets(&t.path("m/main.datum"));
+        assert!(
+            errors.iter().any(|e| e.starts_with("[E0447]")
+                && e.contains("/m/bracket`")
+                && e.contains("`2.step`, was read as a product selector")),
+            "{errors:?}"
+        );
+        assert!(
+            errors.iter().any(|e| e.starts_with("[E0447]") && e.contains("asm.step#top")),
+            "{errors:?}"
+        );
     }
 }

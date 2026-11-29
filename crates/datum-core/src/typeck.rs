@@ -149,6 +149,10 @@ struct Checker {
     /// Set once the expression-depth guard fires, so the cascade of follow-on
     /// "too deep" errors is suppressed to a single diagnostic.
     depth_exceeded: bool,
+    /// Whether the function being checked is an IMPORTED module's (mangled
+    /// `prefix·name`): there a yielding builtin ([`is_yielding_builtin`]) stays the
+    /// builtin — an unmangled user function of its name is the ENTRY module's.
+    in_imported_module: bool,
 }
 
 impl Checker {
@@ -163,6 +167,7 @@ impl Checker {
             diagnostics: Vec::new(),
             expr_depth: 0,
             depth_exceeded: false,
+            in_imported_module: false,
         }
     }
 
@@ -361,6 +366,7 @@ impl Checker {
     }
 
     fn check_fn(&mut self, f: &FnDecl) {
+        self.in_imported_module = crate::module::is_imported_symbol(&f.name.node);
         let ret = self.fns.get(&f.name.node).map(|s| s.ret.clone());
         let ret = ret.unwrap_or(Type::Unit);
         let is_main = f.is_main();
@@ -370,7 +376,9 @@ impl Checker {
         // and then run the builtin instead. Reject the declaration loudly. (Imported
         // modules' names are mangled `prefix·name`, so only entry-module fns can hit
         // this.)
-        if shadows_builtin(&f.name.node) {
+        // (The forms added after user programs existed — `screw`, `rest`, … — YIELD to a
+        // user function of that name at every call site instead, so declaring one is fine.)
+        if shadows_builtin(&f.name.node) && !is_yielding_builtin(&f.name.node) {
             self.error(
                 format!(
                     "`fn {}` shadows the builtin `{}` (builtins always win at the call \
@@ -1663,6 +1671,17 @@ impl Checker {
             return self.check_fillet_profile(&name, args, span, scope);
         }
 
+        // The mechanism-assembly forms (`screw`, `pivot`, …) and `reference` came later
+        // than the user programs that may already define functions with those names: a
+        // user function of that name wins — in the module that declares it (the entry:
+        // an imported module's functions are mangled), never inside an imported one.
+        if is_yielding_builtin(&name) && !self.in_imported_module {
+            if let Some(sig) = self.fns.get(&name).cloned() {
+                self.check_call_args(&name, &sig.params, args, span, scope);
+                return sig.ret;
+            }
+        }
+
         // Reserved contract forms get bespoke handling.
         if is_reserved_callee(&name) {
             return self.check_reserved(&name, args, span, scope);
@@ -1678,8 +1697,14 @@ impl Checker {
             return self.check_joint_builder(&name, args, span, scope);
         }
 
-        // User function?
-        if let Some(sig) = self.fns.get(&name).cloned() {
+        // User function? (Never the entry's function of a yielding builtin's name inside
+        // an imported module: there the builtin stands, above.)
+        if let Some(sig) = self
+            .fns
+            .get(&name)
+            .filter(|_| !(is_yielding_builtin(&name) && self.in_imported_module))
+            .cloned()
+        {
             self.check_call_args(&name, &sig.params, args, span, scope);
             return sig.ret;
         }
@@ -2315,7 +2340,86 @@ impl Checker {
                     }
                 }
             }
-            "glue" | "nest" => {
+            "screw" => {
+                // `screw(hole, thread)`: the two PLACED printed-thread features (traced and
+                // validated at eval, E0770–E0772).
+                if arg_types.len() != 2 {
+                    self.error_code(
+                        format!(
+                            "`screw` takes 2 arguments (the placed `printed_thread_hole` cutter, \
+                             then the placed `printed_thread`), found {}",
+                            arg_types.len()
+                        ),
+                        span,
+                        "E0770",
+                    );
+                }
+                for (t, s) in arg_types.iter().take(2) {
+                    if !matches!(t, Type::Solid | Type::Part | Type::Error) {
+                        self.error_code(
+                            format!(
+                                "`screw` operands are the placed thread features (solids such as \
+                                 `move(printed_thread(6mm, 1mm, 5mm), …)`), found `{}`",
+                                t.display()
+                            ),
+                            *s,
+                            "E0770",
+                        );
+                    }
+                }
+            }
+            "pivot" | "slide" | "rail" | "rest" => {
+                // Mechanism joints: two LOCATED provided interfaces, then (pivot: optional)
+                // the range `lo, hi` and the optional pose `at` — angles for a pivot,
+                // lengths for a slide / rail; a rest takes no numbers.
+                let (ok, takes) = match name {
+                    "pivot" => (
+                        matches!(arg_types.len(), 2 | 4 | 5),
+                        "2, 4 or 5 arguments (axle, hub[, lo, hi[, at]])",
+                    ),
+                    "rest" => (arg_types.len() == 2, "2 arguments (support, part)"),
+                    _ => (
+                        matches!(arg_types.len(), 4 | 5),
+                        "4 or 5 arguments (guide, carriage, lo, hi[, at])",
+                    ),
+                };
+                if !ok {
+                    self.error_code(
+                        format!("`{name}` takes {takes}, found {}", arg_types.len()),
+                        span,
+                        "E0773",
+                    );
+                }
+                for (t, s) in arg_types.iter().take(2) {
+                    if !matches!(t, Type::Face | Type::Error) {
+                        self.error(
+                            format!(
+                                "`{name}` operands must be provided interfaces, found `{}`",
+                                t.display()
+                            ),
+                            *s,
+                        );
+                    }
+                }
+                let (want, unit) = if name == "pivot" {
+                    (Dimension::Angle, "an angle")
+                } else {
+                    (Dimension::Length, "a length")
+                };
+                for (t, s) in arg_types.iter().skip(2) {
+                    if !(matches!(t, Type::Error) || *t == Type::Scalar(want)) {
+                        self.error_code(
+                            format!(
+                                "the range and pose of `{name}` are {unit} each, found `{}`",
+                                t.display()
+                            ),
+                            *s,
+                            "E0773",
+                        );
+                    }
+                }
+            }
+            "glue" | "nest" | "attach" => {
                 self.expect_arity(name, 2, &arg_types, span);
                 // Both operands are provided (and, checked at eval, LOCATED) interfaces.
                 for (t, s) in arg_types.iter().take(2) {
@@ -2473,6 +2577,11 @@ impl Checker {
                 }
             }
             _ => unreachable!("is_reserved_callee gate is exhaustive"),
+        }
+        // `provide(...)` returns the interface it registers (`let seat = provide(...);`),
+        // so a face that carries several LOCATED interfaces can name each one.
+        if name == "provide" {
+            return Type::Face;
         }
         Type::Unit
     }
@@ -3055,6 +3164,15 @@ impl Scope {
 // Built-in tables
 // ---------------------------------------------------------------------------
 
+/// The forms added after user programs existed (the mechanism connectors and
+/// `reference`): a user function of the same name takes precedence over them.
+pub fn is_yielding_builtin(name: &str) -> bool {
+    matches!(
+        name,
+        "screw" | "pivot" | "slide" | "rail" | "rest" | "attach" | "reference"
+    )
+}
+
 /// Whether `name` is a reserved contract form handled by [`Checker::check_reserved`].
 fn is_reserved_callee(name: &str) -> bool {
     matches!(
@@ -3071,6 +3189,12 @@ fn is_reserved_callee(name: &str) -> bool {
             | "panel_mount"
             | "joint"
             | "ride"
+            | "screw"
+            | "pivot"
+            | "slide"
+            | "rail"
+            | "rest"
+            | "attach"
     )
 }
 
@@ -3364,6 +3488,16 @@ fn builtin(name: &str) -> Option<Builtin> {
             vec![Type::length(), Type::count(), Type::angle(), Type::length()],
             Type::Solid,
         ),
+        // Printed metric threads (diameter, pitch, length / depth) -> a Solid: the screw
+        // and the solid that cuts its threaded hole. Bad dimensions are the evaluator's
+        // E0499.
+        "printed_thread" | "printed_thread_hole" => b(
+            vec![Type::length(), Type::length(), Type::length()],
+            Type::Solid,
+        ),
+        // `reference(solid)` -> the same Solid, marked as ENVIRONMENT geometry (a field,
+        // a fixture, a workpiece): assembled and checked, never printed or listed.
+        "reference" => b(vec![Type::Solid], Type::Solid),
         "helical_gear" => b(
             vec![
                 Type::length(),
@@ -3609,6 +3743,8 @@ fn resolve_overload(name: &str, args: &[(Type, Span)], table: Builtin) -> Builti
                 None,
             )
         }
+        // `interference(x)`: the solids of `x` against one another (B-within).
+        "interference" if args.len() == 1 => fixed(vec![Type::Solid], Type::count(), None),
         "hypot" | "min" | "max" => {
             // The dimension comes from the first NUMBER argument (so a non-number in
             // slot 1 is reported there, without cascading into the caller).
@@ -3913,14 +4049,14 @@ mod tests {
 
     #[test]
     fn list_of_unit_rejected() {
-        // `[provide(a)]` — provide(..) types as Unit; a Unit element is E0114
+        // `[require(..)]` — a contract form types as Unit; a Unit element is E0114
         // ("a list element must be a value, found `()`").
         let bad = r#"
             struct Bore { d: Length, fit: FitClass }
             fn f() {
                 let axis: Axis = datum_z();
                 let body = cylinder(2.0mm, 1.0mm, axis);
-                let xs = [provide(body.inner, Bore { d: 2.0mm, fit: H7 })];
+                let xs = [require(2.0mm > 1.0mm)];
             }
         "#;
         let r = typeck(bad);
@@ -4021,14 +4157,14 @@ mod tests {
 
     #[test]
     fn tuple_of_unit_rejected() {
-        // `(provide(...), x)` — a tuple element that types as Unit is E0114
+        // `(require(...), x)` — a tuple element that types as Unit is E0114
         // ("a tuple element must be a value, found `()`").
         let bad = r#"
             struct Bore { d: Length, fit: FitClass }
             fn f() {
                 let axis: Axis = datum_z();
                 let body = cylinder(2.0mm, 1.0mm, axis);
-                let t = (provide(body.inner, Bore { d: 2.0mm, fit: H7 }), body);
+                let t = (require(2.0mm > 1.0mm), body);
             }
         "#;
         let r = typeck(bad);

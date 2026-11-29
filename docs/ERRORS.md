@@ -203,7 +203,7 @@ are `[Length]` ``.
 
 **Fix:** lists are homogeneous — all elements must join to one type (`[Solid, Part]` joins to
 `[Part]` by covariance; `[Length, Angle]` does not join). A tuple needs ≥ 2 elements and no
-`()`-typed element (so never put a `provide(...)`/`connect(...)` call, which returns `()`, in a
+`()`-typed element (so never put a `connect(...)`/`require(...)` call, which returns `()`, in a
 list/tuple). For an empty list, give a type annotation: `let xs: [Solid] = [];`.
 
 ### E0116 — index is not a `Count`
@@ -439,7 +439,7 @@ takes 1 argument(s)`). The eval codes below are the authoritative semantics; you
 | E0326 | `connect` | 3rd arg not a `Length`; OR an operand names a face with no provided interface | mixed |
 | E0327 | `connect`/`bolt` | an operand is not a provided interface (and not a `Face`) | mixed |
 | E0331 | `connect` | explicit center distance `<= 0` or non-finite — **genuinely fires** | no |
-| E0332 | `provide` | the face already has an interface (provided twice) — **genuinely fires** | no |
+| E0332 | `provide` | the face already has an interface (provided twice), or a located repeat with the same locator / a frame coinciding with an earlier one on that face — **genuinely fires** | no |
 
 **`E0331` example (genuinely fires):**
 ```
@@ -468,6 +468,14 @@ fn main() {
 ```
 **Fix (E0332):** a physical face carries **at most one** interface. Provide each face once; use a
 different face for a second interface.
+
+A REPEATED feature may carry several **located** interfaces on one face (`let seat = provide(face,
+sig, locator)`, one locator each); E0332 then fires for naming that face (ambiguous — use the value
+`provide` returned), for a repeat with the SAME locator solid, and for a repeat whose locator's frame
+COINCIDES with an earlier interface's on that face (every rotation entry and origin coordinate
+within 1e-9 — a second `move(cylinder(…), 10mm, 5mm, 3mm)` at the same place is a new solid but the
+same seat; a connector consuming one would leave its twin exposed). **Fix:** give each repeated
+interface its own place.
 
 **General contract fixes:** `require(pred)` / `ensure(pred)` take exactly one `Bool`.
 `obligation(pred, process)` takes a comparison predicate and a process ident.
@@ -601,7 +609,7 @@ nest(tray.pocket, disc.seat);                        // [E0358] `pocket` has no 
 `+Z` stack.
 
 #### E0364 — a mate frame cannot be carried into its assembly member (genuinely fires, `check`)
-The interface was provided on a shape inside a `union`/pattern or a `mirror` of the member, or on a
+The interface was provided on a shape inside a pattern or a `mirror` of the member, or on a
 shape reached through two operands with different transforms. **Fix:** provide the interface on the member's
 FINAL solid, with the locator transformed the same way (e.g. apply the part's final `rotate` to the
 locator too).
@@ -618,16 +626,27 @@ bolt(base.h2, lid.h2, cap_screw(M3, 10));   // [E0365] `h2` / `h2` … 0.5000mm 
 ```
 **Fix:** move the feature (or its locator) so the mates coincide.
 
-#### E0366 — a nested part is not retained (genuinely fires, `datum assembly`)
+#### E0366 — a nested part is not retained, or a part can slide off its pin / guide (genuinely fires, `datum assembly`)
 `nest(pocket, part)` does not hold the part against lifting OUT of its pocket or spinning in it.
 `datum assembly` proves both with real geometry: the part, swept out along the nest axis, must hit a
 member that is ground or anchored to ground WITHOUT the part (never the pocket's own body); and it
 must be axisymmetric about the axis (a round coil) or form-locked by its pocket (a square board).
-The diagnostic names the free motion in world terms, e.g. `free against lifting out along
-(0.000, 0.000, 1.000) — nothing blocks it from lifting out`. Exit `1`. (Without OCCT the proof is
-`INDETERMINATE` — exit `3`, never a pass.)
-**Fix:** close something constrained over it (a bolted cover), key a non-round part, or bond it with
-`glue(...)`.
+The diagnostic names the free motion in world terms, e.g. `part #1 is not retained in its nest: it
+is free against lifting out along (0.000, 0.000, 1.000) — nothing blocks it from lifting out`.
+
+Likewise a `pivot` / `slide` / `rail` does not hold its parts along the axis: each part on it — the
+hub / carriage, and equally a part that carries the PIN turning in a bore of the base or of a part
+held to it — must be stopped in BOTH directions along the axis before it leaves its pin / guide, by
+the pin's / guide's own part (a screw head, a shoulder) or by a member held independently of it.
+This diagnostic names the connector, its partner and the direction, e.g. ``part #2 can slide off
+its pin / guide: its `pivot` with part #1 leaves it free to slide along (0.000, 0.000, 1.000) —
+nothing stops it from sliding off its pin / guide this way`` (the `LOOSE:` line reads `free to slide
+off its pin / guide`).
+
+Exit `1`. (Without OCCT the proof is `INDETERMINATE` — exit `3`, never a pass.)
+**Fix:** a nest — close something constrained over it (a bolted cover), key a non-round part, or
+bond it with `glue(...)`. A pin / guide — stop it on the named side: a head, shoulder or collar on
+the pin / guide, or a member held independently of it (a cap fixed to the frame).
 
 #### E0367 — `robot-plan` on located connectors (genuinely fires)
 The robot planner's motions are straight `−Z` inserts (+ a bayonet twist); a located connector seats
@@ -1104,6 +1123,97 @@ proof table never read PASS while the write is refused. A ride's chain that cann
 together is reported by its OWN code instead (`E0763`–`E0767`, §4d), in the gate and on the
 joints' proof lines alike. **Fix:** clear the joint's assembly path, or reorder / split the
 parts.
+
+#### E0770 — `screw` operands are not a printed screw and its hole (eval)
+`screw(hole, thread)` takes the PLACED `printed_thread_hole(…)` cutter (the one cut from the
+receiving part) and the PLACED `printed_thread(…)` (the one fused into the screwed part), moved /
+rotated only; two holes, two threads, a part instead of its feature, a feature joined twice or a
+wrong arity is `E0770`. **Fix:** keep the placed features in variables and pass those.
+
+#### E0771 — the screw thread does not fit its hole (eval)
+Size or pitch of the two printed threads differ (`M6 x 1` into `M8 x 1.25`). **Fix:** build both
+with the same `d` and pitch.
+
+#### E0772 — too little thread engaged (eval)
+`min(thread length, hole depth) < 3 × pitch`: a printed thread needs three turns to hold. The
+engaged length is also bounded by the part the hole is cut into: after `main` (and after the
+configured function of `datum configure`), the material that part can hold along the thread axis
+within that length is bounded from its construction (the axial extent of its primitives, kernel-free
+— a 6 mm cutter through a 2 mm plate engages at most 2 mm); the screw's engaged length (and the turns
+of its mounting instructions) is that bound, and below three turns it is `E0772` too, labelling the
+part and the hole. A part whose construction the bound cannot trace (a sweep, a loft, an import, a
+pattern, a mirror) keeps `min(length, depth)`. **Fix:** a longer screw thread or a deeper hole — in a
+part thick enough around it.
+
+#### E0773 — bad mechanism-joint range or pose (eval)
+`pivot` / `slide` / `rail` / `rest` got the wrong arity, a range with `lo ≥ hi`, a pivot range
+over one turn, a pose `at` outside its range, a number of the wrong dimension, or a range that
+does not hold the modeled pose (coordinate 0) while no `at` is given. **Fix:** give `lo < hi`
+around the pose, or the pose as `at`.
+
+#### E0774 — a bore is not larger than its pin / guide (eval)
+The hub / carriage interface's diameter (its signature's `d`, else its locator cylinder) is not
+larger than the axle / guide's: the joint would bind. **Fix:** give the bore running clearance.
+
+#### E0775 — a `rest` support does not face up (check)
+The support's frame `+Z` points more than 45° away from the ground's `+Z`: nothing keeps a part
+that is only set down on it. **Fix:** fasten the part, or turn the support locator so its `+Z`
+points up out of the support.
+
+#### E0776 — a loop does not close (check)
+A loop-closing printed screw or mechanism joint is apart (offset / angle in the directions it
+holds) after the loop solver: the poses (`at`) or the feature positions are inconsistent, or the
+linkage cannot reach that pose. **Fix:** check the feature positions and the drivers' values.
+
+#### E0777 — a joint is pushed out of its range (check)
+In the solved pose a ranged joint the drivers move through its loop lies outside its range.
+**Fix:** widen the range or change the drivers.
+
+#### E0782 — `attach` to something that is not a reference (eval)
+`attach(part, reference)` fixes ENVIRONMENT geometry to a part; its second operand must be an
+interface on a `reference(…)` solid. **Fix:** join made parts with a real connector.
+
+#### E0786 — a `rest` does not set its part down on its support (assembly)
+`datum assembly` measures the kernel separation of the solved support and the part set down on
+it: more than 0.025 mm apart, the part floats (the locators' frames coincide, the solids do
+not) — it is loose. Measured on the retention view, a gap that only a thinned printed thread or
+screwed part could cause is measured again on the check view (threads at their major cylinders,
+screwed parts as their turn envelopes): a gap there is a real one. **Fix:** put the support's
+locator on the support's face (its `+Z` out of it) and the part's on the face it stands on.
+
+#### E0792 — a requested `datum inspect` measurement failed (CLI)
+The kernel could not measure something `datum inspect` was asked for: a body's table (e.g. an
+STL sliver facet the kernel reads as flat, so it has no extent), a `--section`, a `--ray` (its crossings, or which
+stretches of the line are in material), or a `--thread` (a kernel ray query failed: `thread: not measured (E0792)`; or a
+flank the sampled profile does not resolve, e.g. a square thread's step: `flanks not measured (E0792)`, the rest of the
+thread still reported). A body without a thread is no failure (`thread: none — <why>`). The line on stderr names the input, the body and the
+option (`` [E0792] Error: `part.stl` body 2 `part #2`: --ray 0,0,0:1,0,0: … ``); the report on
+stdout marks the place `not measured (E0792)` and goes on; the exit is `3`. **Not a source bug.**
+**Fix:** check the geometry file (repair or drop the degenerate facets), or measure the body
+with another option; select the bodies that can be measured with `--body`.
+
+#### W0770 — radial play below the running clearance (warning)
+A pivot's / slide's bore is larger than its pin / guide by less than twice the process
+`running_clearance`: printed, it may bind. **Fix:** open the bore, or calibrate the clearance.
+
+#### W0771 — a screwed part's turn envelope cannot be bounded (warning; exit 3)
+A screwed part's final angle is not controlled, so the assembly checks turn it: the check view
+grows it to its TURN ENVELOPE, the retention view thins it to its TURN CORE. The part contains
+geometry the tracer cannot bound (a sweep, a loft, an import, a pattern — a `circular_pattern`
+knurl fused onto its head, or grooves cut into it), or its thread's frame cannot be derived: it
+stays at its modeled angle, and nothing that rests on it passes. On the check view its collision
+pairs, its moving pairs, the insertion order (also the pre-write gate's of `build -o` / `export`),
+the fastener accesses and the obligations measured there that read it are INDETERMINATE; on the
+retention view it is no stop, and a slide-off / lift claim it would hold is INDETERMINATE.
+Printed by `datum assembly`, by the gate, and with the obligations of `verify` / `build -o` /
+`export`; the command exits `3`. **Fix:** build the screwed part from coaxial primitives
+(cylinders, a regular-profile head, cuts of those).
+
+#### W0786 — a `rest`'s contact is not proven (warning; exit 3)
+The separation of a `rest`'s support and part could not be measured (no kernel, an unbuilt part),
+or a gap was measured only on geometry the views thin and not confirmed on the real-or-larger
+one: the part is not shown to be set down, so it counts as not proven constrained (exit `3`).
+Not a source bug when the kernel is missing; otherwise check that the part touches its support.
 
 #### W0720 — keyed retention is conditional (warning)
 Every keyed joint that passes (or cannot decide) its proofs is retained only INSIDE its
@@ -1838,7 +1948,7 @@ disambiguation.
 | E0444 | — | `edge_between(.face_…, .face_…) does not name exactly one edge` (two faces share zero or >1 edge, or are on different solids) |
 | E0445 | — | `cannot read imported geometry … : the asset file is missing or unreadable at build time` (an `import_geometry` whose resolved, sandbox-OK path has no readable file) |
 | E0446 | — | `could not read imported geometry … : the file is malformed or contains no solid` (the reader fails the IsDone/TransferRoots gate, or yields no/null solid) |
-| E0447 | — | `import_geometry asset … has an unsupported format` (the extension is not `.step`/`.stp`/`.stl`) — caught in the evaluator before any file read |
+| E0447 | — | `import_geometry asset … has an unsupported format` (the extension is not `.step`/`.stp`/`.stl`), or a `#product` selector on an STL asset / on `import_assembly` — caught in the evaluator before any file read |
 | E0448 | — | `.mate_…` on an imported solid with no clean analytic mate feature (chiefly an STL mesh — a facet soup has no nameable cylindrical/planar mate) |
 | E0449 | — | `.face_…/.edge_… names a construction face/edge of an IMPORTED solid` (a tagged in-place edit — `shell`, selective `fillet_edges`/`chamfer_edges` — of a bought part with no construction history; `union`/`bore_hole`/`cut` and the all-edges `fillet`/`chamfer` via `.edge_all` are fine) |
 | E0450 | — | `.mate_outer/.mate_bore/.mate_face` resolves to **zero** mate features on the imported solid (the import analogue of E0434) |
@@ -1870,6 +1980,8 @@ disambiguation.
 | E0495 | — | (geom) `cannot sweep the profile along the point path: the path runs parallel to `up` near (x, y, z) …` / `… the `up` directions turn too fast near …` — the sweep frame degenerates where the path runs along `up` |
 | E0496 | — | (geom) `cannot sweep the profile along the point path: the sweep folds on itself near …` / `… the swept solid intersects itself near …` / `… the spine has a cusp …` — the swept solid would self-intersect |
 | E0497 | — | (eval) `a list comprehension may produce at most 100000 elements …` — see §4 *Collections at eval* |
+| E0498 | — | `imported geometry … has no product named …` — an `import_geometry` `"file.stp#name"` selector names no product or sub-assembly of the STEP file (build time) |
+| E0499 | — | (eval) `` `printed_thread` builds a 3D-printed (FDM) thread, but the part it ends up in is made by … `` / `` … but this design's process is … `` / `… is too small to print …` / `no tested printed thread below M5 …` / `… needs a positive diameter, pitch and length …` / `… a pitch of … mm is too coarse …` / `… screw in its printed hole does not engage …` / `… screw in this printed hole does not engage …` / `` `screw`: the printed … screw … in the printed … hole … does not engage … `` / `… is shallower than … its 45 deg entry chamfer …` / `… a length of … mm is too short …` / `… more than 2000 turns` — a `printed_thread` / `printed_thread_hole` outside its FDM use, its tested sizes or with impossible dimensions, or a printed pair that does not engage |
 | W0491 | — | (**warning**) `cut_opt removed no material`: the tool does not reach the base, so the base is used **unchanged** — the build still succeeds (exit code unaffected). Printed by `build -o`, `draw` and `verify` |
 | E0469 | — | **degenerate `cone`** — its `height` is non-positive, a diameter is negative, both diameters are zero (no volume), or the two diameters are **equal** (an equal-Ø cone is a cylinder — use `cylinder`) |
 
@@ -1968,8 +2080,10 @@ disambiguation.
   that drives a non-fuel-limited lowering loop). **Fix:** give the loft 2 to 256 profiles to blend.
 - **`E0443` (geom): extrude/sweep/loft kernel build failed.** The profile face, prism, swept pipe, or
   lofted solid could not be formed by the kernel (e.g. a self-touching profile wire, a sweep whose path
-  bends tighter than the section, or incompatible loft sections). **Fix:** simplify the profile / widen the
-  bend relative to the section / make the loft sections compatible so the kernel can build a clean solid.
+  bends tighter than the section, a `helix_path` sweep whose profile reaches the helix axis or is taller
+  along the axis than one pitch, or incompatible loft sections). **Fix:** simplify the profile / widen the
+  bend relative to the section / keep a helix profile within `x > -radius` and under one pitch tall /
+  make the loft sections compatible so the kernel can build a clean solid.
 - **`E0444` (geom): `edge_between` does not name exactly one edge.** An `edge_between(a, b)` whose two
   FACE sets share **zero** edges (they are opposite faces, e.g. `top` + `bottom`) or **more than one**, or
   whose two faces are on **different solids**. An edge is the intersection of exactly two ADJACENT faces.
@@ -1983,11 +2097,53 @@ disambiguation.
 - **`E0446` (geom): imported geometry is malformed or has no solid.** The asset file is present but the
   kernel reader rejects it (a malformed STEP — the `IsDone`/`TransferRoots` gate fails — or a read that
   yields no/null solid). **Fix:** re-export the asset from its source CAD as a clean STEP/STL; a truncated
-  or corrupt file cannot be imported.
+  or corrupt file cannot be imported. A STEP whose product tree is deeper than 64 levels, contains a
+  product inside itself, or expands to more than 100000 product instances (a product instanced again
+  and again — counted before the kernel transfers the file, which would expand every instance) is
+  refused with the same code, the kernel message naming the bound (`datum inspect` of such a file is a
+  `cannot read … as STEP` error naming it; a `#name` search walks each shared product once). Export
+  only the sub-assembly you need from its CAD.
 - **`E0447` (geom): unsupported asset format.** The `import_geometry` path's extension is not
   `.step`/`.stp` (STEP) or `.stl` (STL). This is caught in the evaluator (a pure path-string check, no file
   read), so even `datum check` reports it. **Fix:** export the part as STEP (preferred — a true B-rep with
   nameable features) or STL (a mesh; measure/boolean only), and give the file the matching extension.
+  The same code rejects a `#product` selector (`"file.stl#name"`) on an STL asset or on `import_assembly`:
+  a selector picks a product of a STEP file and only `import_geometry` of a `.step`/`.stp` takes one.
+  The selector is split off with the filesystem: a written path that names an existing file has none
+  (a `#` in `proj#2/` or `bracket#2.step` is part of the name), else the last `#` whose prefix names
+  an existing file splits it, else the first `#`. So a MISSING `bracket#2.step` reads as file
+  `bracket` + product `2.step` and the message says so — fix the path (or create the file).
+- **`E0498` (geom): the STEP file has no product of that name.** An `import_geometry x "file.stp#name";`
+  selector is matched EXACTLY against every instance and product name of the file's assembly tree (in
+  the file's order); none is `name`. Raised at build time, when the file is read. **Fix:** copy the name
+  from the CAD browser's assembly tree (it includes suffixes such as ` v8` or ` (1)`), or drop the
+  `#name` to import the whole file. A product that exists but holds no solid is `E0446`.
+- **`E0499` (eval): a printed thread that cannot be built.** `printed_thread(d, pitch, length)` /
+  `printed_thread_hole(d, pitch, depth)` ends up in a part not made by `fdm` (judged once the parts are
+  known: the part's own `.process`, its assembly's, else the build default — a `process` statement
+  anywhere in `main`, which `datum configure` reads too (configure never runs `main`: when the program
+  assigns a `.process` anywhere, a part the configured function names no process for is not judged there,
+  since that assignment may make it `fdm`); a thread in no deliverable part by the build
+  default; the label marks the part); asked for a
+  printed screw below M6 (not printable) or a hole below M5 (nothing tested); or got a non-positive or
+  non-finite value, a pitch coarser than a quarter of the diameter, a pitch so FINE that the threads do
+  not engage (the screw crest reaches less than 0.1 mm past the printed hole's minor bore: the hole
+  cutter scales the whole radius, so a fine pitch opens the bore past the crest). Each builder judges the
+  screw it may meet: a `printed_thread` its own crest (ISO x 0.9 at M6 / M7, so M6 x 0.75 and the ISO
+  coarse M7 x 1 are refused), a `printed_thread_hole` alone a bought ISO screw (crest `d/2`, so the
+  M7 x 1 and M6 x 0.75 holes pass, M6 x 0.5, M16 x 1, M20 x 1, M30 x 1.5 do not); `screw(hole, thread)`
+  judges the printed pair again with the printed crest (the message names both). The message names the
+  engagement and suggests only pitches that engage: the ISO coarse pitch where it does, else the finest
+  pitch that does, and for the printed M6 / M7 screw a bought ISO coarse screw in the printed hole. A
+  hole shallower than its own 45 deg entry chamfer (0.664 mm at M6 x 1), a screw shorter than its 45 deg
+  tip chamfer plus 1 mm, or more than 2000 turns is E0499 too. Raised in the evaluator, so `datum check`
+  reports it.
+  **Fix:** make the part that holds the thread by `fdm` (`process fdm;`, or `part.process = fdm;`); for
+  M5 and smaller put a bought screw into a
+  `printed_thread_hole` (from M5); pass the nominal diameter and the ISO coarse pitch
+  (`printed_thread(6mm, 1mm, 10mm)` for M6; coarse pitches: M5 0.8, M6 1, M8 1.25, M10 1.5, M12 1.75,
+  M16 2, M20 2.5, M30 3.5 — a printed M7 screw needs at least 1.11 mm, or put a bought M7 x 1 screw into
+  the printed M7 x 1 hole) and a length / depth of a few pitches.
 - **`E0448` (geom): no clean analytic feature to separate (an STL mesh / a solid-free STEP).** Two cases,
   same root cause — a facet mesh has no analytic geometry to name. (1) A `.mate_outer`/`.mate_bore` was used
   on an imported solid that has **no analytic cylindrical face** — chiefly an **STL** mesh, a triangle soup
@@ -2134,9 +2290,11 @@ disambiguation.
   typically no kernel / no GL in a headless run. A no-silent-failure guard: rather than silently degrade to
   a grayscale line drawing while reporting success, it errors, and the message carries the first
   shaded-render warning so you can see why. (A PARTIAL failure — ≥1 view rendered — is allowed; the dropped
-  views surface as `note:` lines.) **Fix:** run where an X display is available — on a headless machine
-  under a virtual one (`xvfb-run -a datum draw … --color`; the OCCT renderer is GLX and renders offscreen
-  into an FBO behind a hidden window) — or drop `--color` to emit the wireframe line drawing.
+  views surface as `note:` lines.) **Fix:** on Linux / FreeBSD the OCCT renderer is GLX (it renders offscreen into an FBO, but needs an X server):
+  with `DISPLAY` unset datum starts its own private Xvfb, so install it (`sudo apt install xvfb`), point
+  `DATUM_XVFB` at an Xvfb executable, or set `DISPLAY` — or drop `--color` to emit the wireframe line
+  drawing. (macOS renders through its own OpenGL and needs neither `DISPLAY` nor Xvfb; there the message
+  names the GL failure itself.)
 - **`E0484` (draw): a `--section` plane cannot produce a section view.** Fired by `datum draw --section
   <axis>=<offset>` (localized at the drawn part's `emit`), never a blank or silently-wrong view, when the plane
   `p[axis] = offset` (a) lies **outside** — or exactly on the boundary of — the part's measured extent along
@@ -2612,6 +2770,7 @@ discharge results of §7; the only codes it attaches are the FEM ones of §4c.
 | `nest(…)` / `glue(…)` on an interface with no locator | E0358 | `provide(face, Sig { … }, locator)` on both sides |
 | 2nd bolt of a located lid "do not line up" | E0365 | move the hole (or its locator) so the mates coincide |
 | `datum assembly`: "not retained in its nest" | E0366 | close a constrained cover over it, or `glue` it |
+| `datum assembly`: "can slide off its pin / guide" | E0366 | stop it on that side: a head / shoulder on the pin, or a cap held independently of it |
 | `datum assembly -o x.stl` | E0501 | the assembled export is `.step` / `.stp` |
 | `datum export f.datum -o f.datum` / `-o part.stl` | E0508 | `export -o` names a DIRECTORY (created if missing) |
 | `process fdm { infill: 20 };` | E0702 | `infill` is a fraction in (0, 1]: `infill: 0.2` |

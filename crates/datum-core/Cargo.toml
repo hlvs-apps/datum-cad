@@ -11,6 +11,12 @@ logos.workspace = true
 chumsky.workspace = true
 ariadne.workspace = true
 serde.workspace = true
+sha2 = "0.11.1"
+rayon.workspace = true
+
+# build.rs: the build-time SHA-256 of `src/` (`SOURCE_HASH`).
+[build-dependencies]
+sha2 = "0.11.1"
 
 # docs/ERRORS.md sync test (tests/errors_doc_sync.rs): proc-macro2 tokenizes the
 # production sources (comments and doc comments drop out; `#[cfg(test)]` items are

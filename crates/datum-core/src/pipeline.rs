@@ -244,6 +244,10 @@ fn run_semantic_phases(
         // Each joint is proven inside the EMITTED deliverable that holds it (B4: a
         // second `emit` made the inferred root — the last unconsumed shape — the only
         // graph, and every joint of an earlier deliverable read unjoined).
+        // Mechanism joints (pivot / slide / rail / rest): the kernel-free fit warnings.
+        result
+            .diagnostics
+            .extend(crate::mechanism::check_diagnostics(&eval.design));
         if !eval.design.joints.is_empty() {
             let graphs = crate::joint::deliverable_graphs(&eval.design, &roots);
             result

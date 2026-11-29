@@ -1,0 +1,2027 @@
+//! MECHANISM joints — `pivot`, `slide`, `rail`, `rest` — and their joint coordinates.
+//!
+//! A mechanism joint is a located connector (two mate frames, like `glue` / `nest`) that
+//! leaves a MOTION free on purpose. The motion is described by JOINT COORDINATES; at
+//! coordinate `0` the two mate frames coincide (the MODELED pose — how the parts were
+//! drawn):
+//!
+//! | kind    | coordinates | motion `K(q)` of the second operand's frame in the first's |
+//! |---------|-------------|-------------------------------------------------------------|
+//! | `pivot` | `θ` (rad)   | `Rz(θ)` — the hub turns about the axle's `+Z`              |
+//! | `slide` | `s` (mm)    | `Tz(s)` — the carriage travels along the guide's `+Z`      |
+//! | `rail`  | `s` (mm)    | `Tz(s)`                                                     |
+//! | `rest`  | `x, y, θ`   | `Tx(x) · Ty(y) · Rz(θ)` — sliding on / turning on the support |
+//!
+//! A joint's pose is its `at` value (a DRIVER of the mechanism) or, without one, `0`;
+//! the loop solver (`solve_coordinates`) moves the coordinates of the joints inside a
+//! closed loop so every loop-closing connector is satisfied.
+//!
+//! Everything here is kernel-free, deterministic (fixed operation order, `Vec`s only)
+//! and total (every loop is bounded).
+
+use crate::assembly::Transform;
+use crate::ir::{ConnectorKind, Design, MechKind};
+
+/// The number of joint coordinates of a mechanism joint kind.
+pub fn coordinate_count(kind: MechKind) -> usize {
+    match kind {
+        MechKind::Pivot | MechKind::Slide | MechKind::Rail => 1,
+        MechKind::Rest => 3,
+    }
+}
+
+/// The POSE coordinates of mechanism joint `j`: its `at` value, else `0` (the modeled
+/// pose). A rest is always at its modeled in-plane pose.
+pub fn pose_value(design: &Design, j: usize) -> Vec<f64> {
+    let Some(spec) = design.mech_joints.get(j) else {
+        return Vec::new();
+    };
+    let n = coordinate_count(spec.kind);
+    let mut q = vec![0.0; n];
+    if let (Some(at), Some(slot)) = (spec.at, q.first_mut()) {
+        if spec.kind != MechKind::Rest {
+            *slot = at;
+        }
+    }
+    q
+}
+
+/// The motion `K(q)` of mechanism joint `j` at coordinates `q`: the transform from the
+/// first operand's mate frame to the second's (see the module table). A missing or
+/// short coordinate vector reads as `0` (the modeled pose).
+pub fn joint_motion(design: &Design, j: usize, q: &[f64]) -> Transform {
+    let Some(spec) = design.mech_joints.get(j) else {
+        return Transform::IDENTITY;
+    };
+    let at = |i: usize| q.get(i).copied().unwrap_or(0.0);
+    match spec.kind {
+        MechKind::Pivot => rot_z_transform(at(0)),
+        MechKind::Slide | MechKind::Rail => Transform::translation(0.0, 0.0, at(0)),
+        MechKind::Rest => Transform::translation(at(0), at(1), 0.0).compose(&rot_z_transform(at(2))),
+    }
+}
+
+/// A pure rotation by `angle` radians about `+Z`.
+pub fn rot_z_transform(angle: f64) -> Transform {
+    let (s, c) = angle.sin_cos();
+    Transform {
+        rot: [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]],
+        trans: [0.0, 0.0, 0.0],
+    }
+}
+
+/// How far a loop-closing connector is from closed: the second operand's WORLD mate frame
+/// `got` against the frame the first operand's side demands, `want = W_a ∘ K` (`K` the
+/// connector's own motion — identity for a rigid kind; for a mechanism joint the free
+/// motion is excluded by comparing only the CONSTRAINED directions).
+///
+/// Returns `(offset_mm, angle_rad)`:
+/// - rigid kinds (a printed screw, a bond): the full origin offset and the full relative
+///   rotation angle;
+/// - `pivot`: the origin offset and the tilt between the two `+Z` axes (the turn is free);
+/// - `slide`: the offset PERPENDICULAR to the axis (the travel is free) and the axis tilt;
+/// - `rail`: as `slide`, plus the turn about the axis;
+/// - `rest`: the offset ALONG the support normal (in-plane sliding is free) and the tilt
+///   between the normals.
+///
+/// A relative rotation that is no proper rotation ([`Transform::axis_angle`] is `None`) has
+/// no angle to read: it is `f64::INFINITY` (the loop never reads closed), never `0`.
+pub fn closure_residual(kind: ConnectorKind, want: &Transform, got: &Transform) -> (f64, f64) {
+    let d = [
+        got.trans[0] - want.trans[0],
+        got.trans[1] - want.trans[1],
+        got.trans[2] - want.trans[2],
+    ];
+    let z = want.z_axis();
+    let along = d[0] * z[0] + d[1] * z[1] + d[2] * z[2];
+    let full = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    let lateral = (full * full - along * along).max(0.0).sqrt();
+    let zg = got.z_axis();
+    let tilt = (z[0] * zg[0] + z[1] * zg[1] + z[2] * zg[2]).clamp(-1.0, 1.0).acos();
+    let Some((_, rel_angle)) = want.inverse().compose(got).axis_angle() else {
+        return (full, f64::INFINITY);
+    };
+    match kind {
+        ConnectorKind::Pivot { .. } => (full, tilt),
+        ConnectorKind::Slide { .. } => (lateral, tilt),
+        ConnectorKind::Rail { .. } => (lateral, tilt.max(rel_angle)),
+        ConnectorKind::Rest { .. } => (along.abs(), tilt),
+        _ => (full, rel_angle),
+    }
+}
+
+/// Trace a `screw(...)` operand back to the printed-thread feature it was placed from,
+/// through `move` / `rotate` only: its index in [`Design::threads`].
+pub fn trace_thread(design: &Design, shape: crate::ir::ShapeId) -> Option<usize> {
+    let mut cur = shape;
+    for _ in 0..=design.shapes.len() {
+        if let Some(k) = design.threads.iter().position(|t| t.shape == cur) {
+            return Some(k);
+        }
+        let s = design.shapes.get(cur.0)?;
+        match s.kind {
+            crate::ir::ShapeKind::Translate { .. } | crate::ir::ShapeKind::Rotate { .. } => {
+                cur = *s.inputs.first()?;
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// The diameter (mm) of interface `iface` for a fit check: its signature's `d: Length` field
+/// when it has one (`Sitz { d: 7mm }`), else its locator's when that is a cylinder.
+pub fn interface_diameter(design: &Design, iface: usize) -> Option<f64> {
+    let i = design.interfaces.get(iface)?;
+    if let crate::ir::Signature::Generic { fields, .. } = &i.signature {
+        if let Some(q) = fields.get("d") {
+            if q.dim == crate::units::Dimension::Length {
+                return Some(q.value);
+            }
+        }
+    }
+    locator_diameter(design, iface)
+}
+
+/// The diameter (mm) of interface `iface`'s LOCATOR when it is a cylinder (through
+/// `move` / `rotate`): a bore cutter, a pin, a guide rod. `None` otherwise.
+pub fn locator_diameter(design: &Design, iface: usize) -> Option<f64> {
+    let loc = design.interfaces.get(iface)?.locator?;
+    let base = crate::history::strip_rigid_transforms(design, loc);
+    match &design.shapes.get(base.0)?.kind {
+        crate::ir::ShapeKind::Cylinder { diameter, .. } => Some(diameter.value),
+        _ => None,
+    }
+}
+
+/// The ENGAGED LENGTH of interface `iface` along its own frame's `+Z`: the axial extent
+/// (`z0, z1`) of its LOCATOR solid in the frame (a pin's / guide's locator spans the
+/// length a hub / carriage can ride on — a marker disc fused to a longer cylinder keeps the
+/// disc's frame). `None` when the locator cannot be traced. This is the DECLARED length: the
+/// slide-off proofs also bound it by the finished pin / guide and bore
+/// (`retention::rod_engagement`), since a locator longer than the real pin proves nothing.
+pub fn engaged_span(design: &Design, iface: usize) -> Option<(f64, f64)> {
+    let i = design.interfaces.get(iface)?;
+    let loc = i.locator?;
+    let f = Transform::from_frame(&i.frame?);
+    let bands = turn_envelope_bands(design, loc, &f).ok()?;
+    let z0 = bands.iter().map(|b| b.z0).fold(f64::INFINITY, f64::min);
+    let z1 = bands.iter().map(|b| b.z1).fold(f64::NEG_INFINITY, f64::max);
+    (z0.is_finite() && z1.is_finite()).then_some((z0, z1))
+}
+
+/// How far (mm) the second operand of mechanism connector `ci` (the hub / carriage) can slide
+/// along `dir` (`+1` = along the guide's `+Z`, `-1` = against it) before it leaves its pin /
+/// guide: the overlap of the two locators' engaged spans, at the joint's coordinate `q` (a
+/// slide's / rail's travel shifts the carriage). `None` when a span is unknown.
+pub fn disengage_travel(design: &Design, ci: usize, q: f64, dir: f64) -> Option<f64> {
+    let conn = design.connectors.get(ci)?;
+    let (g0, g1) = engaged_span(design, conn.a)?;
+    let (c0, c1) = engaged_span(design, conn.b)?;
+    let shift = match conn.kind {
+        ConnectorKind::Slide { .. } | ConnectorKind::Rail { .. } => q,
+        _ => 0.0,
+    };
+    let (c0, c1) = (c0 + shift, c1 + shift);
+    Some(if dir > 0.0 { g1 - c0 } else { c1 - g0 }.max(0.0))
+}
+
+/// The kernel-free CHECK-phase diagnostics of the mechanism joints: `W0770` for a pivot /
+/// slide / rail whose radial play (half the diameter difference of its two locator
+/// cylinders) is below the process's `running_clearance` (it may bind when printed).
+pub fn check_diagnostics(design: &Design) -> Vec<crate::diag::Diagnostic> {
+    let mut out = Vec::new();
+    if design.mech_joints.is_empty() {
+        return out;
+    }
+    let m = &design.manufacturing;
+    let mut fdm = crate::process::FdmSettings::defaults();
+    if m.default_process.as_deref() == Some("fdm") {
+        fdm.apply(&m.default_settings);
+    } else {
+        return out;
+    }
+    let rc = fdm.running_clearance.value;
+    for spec in &design.mech_joints {
+        let Some((outer, inner)) = spec.fit else {
+            continue;
+        };
+        let play = (outer - inner) / 2.0;
+        if play + 1e-9 < rc {
+            out.push(
+                crate::diag::Diagnostic::warning(
+                    format!(
+                        "this `{}` has {:.3}mm radial play (bore Ø{:.3}mm on Ø{:.3}mm), below \
+                         the process running clearance {:.3}mm: printed, it may bind. Open the \
+                         bore or calibrate `running_clearance` with a coupon",
+                        spec.kind.form(),
+                        play,
+                        outer,
+                        inner,
+                        rc
+                    ),
+                    spec.span,
+                )
+                .with_code("W0770"),
+            );
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// The loop solver: joint coordinates that close every loop
+// ---------------------------------------------------------------------------
+
+/// The characteristic length (mm) that weighs a rotation residual against a position
+/// residual (an angle error of 1e-3 rad counts like 0.01 mm).
+const ROT_SCALE_MM: f64 = 10.0;
+/// Driver ramp: the drivers move from the modeled pose to their `at` in this many steps
+/// (continuation, so the solver follows the mechanism instead of jumping branches).
+const RAMP_STEPS: usize = 8;
+/// Gauss-Newton / Levenberg-Marquardt iterations per ramp step (a hard bound: total).
+const MAX_ITERATIONS: usize = 60;
+/// Converged when every position residual is below this (mm) and every scaled rotation
+/// residual too.
+const CONVERGED_MM: f64 = 1e-9;
+/// Finite-difference step of the Jacobian (mm or rad).
+const FD_STEP: f64 = 1e-7;
+
+/// A pose override for one joint coordinate: `(joint, component, value)` — the motion
+/// sweep fixes a driver at each sampled value this way.
+pub type CoordOverride = (usize, usize, f64);
+
+/// The result of [`solve_pose`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PoseSolution {
+    /// The coordinates per mechanism joint (see [`crate::assembly::SolveResult::coords`]).
+    pub coords: Vec<Vec<f64>>,
+    /// The number of free (solved) coordinates.
+    pub unknowns: usize,
+    /// The number of closure equations.
+    pub equations: usize,
+    /// The rank of the closure Jacobian at the solution (`unknowns − rank` free motions
+    /// remain with every driver fixed).
+    pub rank: usize,
+    /// The largest residual left (mm; rotations scaled by `ROT_SCALE_MM`).
+    pub residual: f64,
+    /// Whether the solver converged (`residual` below `CONVERGED_MM`·10³). A loop that
+    /// does not close is reported by `frame_diagnostics` (E0776) from the placement.
+    pub converged: bool,
+}
+
+/// One tree edge of the fast walk.
+#[derive(Clone, Debug)]
+struct TreeEdge {
+    parent: usize,
+    child: usize,
+    /// For a mechanism joint: `(joint, from_is_a, F_parent, F_child)`; otherwise the fixed
+    /// relative transform the regular walk derived.
+    motion: EdgeMotion,
+}
+
+#[derive(Clone, Debug)]
+enum EdgeMotion {
+    Joint {
+        joint: usize,
+        from_is_a: bool,
+        f_from: Transform,
+        f_to: Transform,
+    },
+    Fixed(Transform),
+}
+
+/// One loop-closing connector of the fast walk.
+#[derive(Clone, Debug)]
+struct CutEdge {
+    kind: ConnectorKind,
+    member_a: usize,
+    member_b: usize,
+    f_a: Transform,
+    f_b: Transform,
+    /// A rigid connector's own twist (a bayonet's lock), inverted: `E = K⁻¹·W_a⁻¹·W_b`.
+    k_inv: Transform,
+    /// The mechanism joint this cut is (index into [`Design::mech_joints`]), if any.
+    joint: Option<usize>,
+    /// A cut mechanism joint's driver value (its `at`, or the override that fixes it —
+    /// see [`solve_pose`]), checked as an extra equation.
+    at: Option<f64>,
+}
+
+/// The precomputed walk of one assembly graph: tree edges in visit order and the cuts.
+#[derive(Clone, Debug)]
+struct FastWalk {
+    n: usize,
+    tree: Vec<TreeEdge>,
+    cuts: Vec<CutEdge>,
+}
+
+impl FastWalk {
+    fn build(design: &Design, graph: &crate::assembly::AssemblyGraph, base: &[Vec<f64>]) -> FastWalk {
+        let n = graph.parts.len();
+        let (solved, parent) = crate::assembly::walk_with(design, graph, base);
+        // Visit order = BFS order of the regular walk: a member after its parent. Derive
+        // it by depth (the parent chain length), ties in member order.
+        let mut depth = vec![usize::MAX; n];
+        if n > 0 {
+            depth[0] = 0;
+        }
+        for _ in 0..n {
+            let mut changed = false;
+            for m in 0..n {
+                if depth[m] != usize::MAX {
+                    continue;
+                }
+                let Some(ei) = parent[m] else { continue };
+                let e = &graph.edges[ei];
+                let p = if e.a == m { e.b } else { e.a };
+                if depth[p] != usize::MAX {
+                    depth[m] = depth[p] + 1;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        let mut order: Vec<usize> = (1..n).filter(|&m| depth[m] != usize::MAX).collect();
+        order.sort_by_key(|&m| (depth[m], m));
+        let mut tree = Vec::new();
+        for m in order {
+            let Some(ei) = parent[m] else { continue };
+            let e = &graph.edges[ei];
+            let p = if e.a == m { e.b } else { e.a };
+            let conn = &design.connectors[e.connector];
+            let motion = match conn.kind.mech_joint() {
+                Some(j) => {
+                    let from_is_a = e.a == p;
+                    let (i_from, i_to) = if from_is_a { (conn.a, conn.b) } else { (conn.b, conn.a) };
+                    let f_from = crate::assembly::interface_member_frame(design, i_from, graph.parts[p].shape);
+                    let f_to = crate::assembly::interface_member_frame(design, i_to, graph.parts[m].shape);
+                    match (f_from, f_to) {
+                        (Ok(Some(f_from)), Ok(Some(f_to))) => EdgeMotion::Joint {
+                            joint: j,
+                            from_is_a,
+                            f_from,
+                            f_to,
+                        },
+                        _ => EdgeMotion::Fixed(relative(&solved, p, m)),
+                    }
+                }
+                None => EdgeMotion::Fixed(relative(&solved, p, m)),
+            };
+            tree.push(TreeEdge {
+                parent: p,
+                child: m,
+                motion,
+            });
+        }
+        let mut cuts = Vec::new();
+        for &ci in &solved.redundant_connectors {
+            let conn = &design.connectors[ci];
+            if !crate::assembly::connector_is_located(design, conn) || conn.kind.ride().is_some() {
+                continue;
+            }
+            let Some(e) = graph.edges.iter().find(|e| e.connector == ci) else {
+                continue;
+            };
+            let fa = crate::assembly::interface_member_frame(design, conn.a, graph.parts[e.a].shape);
+            let fb = crate::assembly::interface_member_frame(design, conn.b, graph.parts[e.b].shape);
+            let (Ok(Some(f_a)), Ok(Some(f_b))) = (fa, fb) else {
+                continue;
+            };
+            let k_inv = if conn.kind.mech_joint().is_some() {
+                Transform::IDENTITY
+            } else {
+                crate::assembly::located_twist(design, conn, &[]).inverse()
+            };
+            let at = conn
+                .kind
+                .mech_joint()
+                .and_then(|j| design.mech_joints.get(j))
+                .filter(|m| m.kind != MechKind::Rest)
+                .and_then(|m| m.at);
+            cuts.push(CutEdge {
+                kind: conn.kind,
+                member_a: e.a,
+                member_b: e.b,
+                f_a,
+                f_b,
+                k_inv,
+                joint: conn.kind.mech_joint(),
+                at,
+            });
+        }
+        FastWalk { n, tree, cuts }
+    }
+
+    /// Member placements at coordinates `q`.
+    fn place(&self, design: &Design, q: &[Vec<f64>]) -> Vec<Option<Transform>> {
+        let mut p: Vec<Option<Transform>> = vec![None; self.n];
+        if self.n > 0 {
+            p[0] = Some(Transform::IDENTITY);
+        }
+        for e in &self.tree {
+            let Some(pp) = p[e.parent] else { continue };
+            let rel = match &e.motion {
+                EdgeMotion::Fixed(t) => *t,
+                EdgeMotion::Joint {
+                    joint,
+                    from_is_a,
+                    f_from,
+                    f_to,
+                } => {
+                    let k = joint_motion(design, *joint, q.get(*joint).map(|v| v.as_slice()).unwrap_or(&[]));
+                    let k = if *from_is_a { k } else { k.inverse() };
+                    f_from.compose(&k).compose(&f_to.inverse())
+                }
+            };
+            p[e.child] = Some(pp.compose(&rel));
+        }
+        p
+    }
+
+    /// The closure residual vector at coordinates `q` (mm; rotations scaled).
+    fn residuals(&self, design: &Design, q: &[Vec<f64>]) -> Vec<f64> {
+        let p = self.place(design, q);
+        let mut r = Vec::new();
+        for c in &self.cuts {
+            let (Some(pa), Some(pb)) = (p[c.member_a], p[c.member_b]) else {
+                continue;
+            };
+            let wa = pa.compose(&c.f_a);
+            let wb = pb.compose(&c.f_b);
+            let e = c.k_inv.compose(&wa.inverse()).compose(&wb);
+            constrained_components(c.kind, &e, c.at, &mut r);
+        }
+        r
+    }
+}
+
+/// The relative transform `P[a]⁻¹·P[b]` of two placed members (identity if unplaced).
+fn relative(solved: &crate::assembly::SolveResult, a: usize, b: usize) -> Transform {
+    match (solved.placement(a), solved.placement(b)) {
+        (Some(pa), Some(pb)) => pa.inverse().compose(&pb),
+        _ => Transform::IDENTITY,
+    }
+}
+
+/// Append the constrained components of a closure error `e = W_a⁻¹·W_b` (the second
+/// frame seen from the first) for a connector of `kind`: what must be zero for the loop
+/// to close (positions in mm, rotations × `ROT_SCALE_MM`). A cut joint with a pose `at`
+/// also pins its coordinate.
+fn constrained_components(kind: ConnectorKind, e: &Transform, at: Option<f64>, out: &mut Vec<f64>) {
+    let p = e.trans;
+    let m = &e.rot;
+    let l = ROT_SCALE_MM;
+    let tilt = [m[0][2] * l, m[1][2] * l];
+    let spin = (m[1][0] - m[0][1]) / 2.0 * l;
+    match kind {
+        ConnectorKind::Pivot { .. } => {
+            out.extend_from_slice(&[p[0], p[1], p[2], tilt[0], tilt[1]]);
+            if let Some(a) = at {
+                let th = m[1][0].atan2(m[0][0]);
+                out.push(wrap_angle(th - a) * l);
+            }
+        }
+        ConnectorKind::Slide { .. } => {
+            out.extend_from_slice(&[p[0], p[1], tilt[0], tilt[1]]);
+            if let Some(a) = at {
+                out.push(p[2] - a);
+            }
+        }
+        ConnectorKind::Rail { .. } => {
+            out.extend_from_slice(&[p[0], p[1], tilt[0], tilt[1], spin]);
+            if let Some(a) = at {
+                out.push(p[2] - a);
+            }
+        }
+        ConnectorKind::Rest { .. } => out.extend_from_slice(&[p[2], tilt[0], tilt[1]]),
+        _ => {
+            let rv = [
+                (m[2][1] - m[1][2]) / 2.0 * l,
+                (m[0][2] - m[2][0]) / 2.0 * l,
+                (m[1][0] - m[0][1]) / 2.0 * l,
+            ];
+            out.extend_from_slice(&[p[0], p[1], p[2], rv[0], rv[1], rv[2]]);
+        }
+    }
+}
+
+/// An angle wrapped into `(−π, π]`.
+fn wrap_angle(a: f64) -> f64 {
+    let t = std::f64::consts::TAU;
+    let mut x = a % t;
+    if x <= -std::f64::consts::PI {
+        x += t;
+    } else if x > std::f64::consts::PI {
+        x -= t;
+    }
+    x
+}
+
+/// The ACTUAL coordinate values of every mechanism joint in a solved placement: a tree
+/// joint's from `solved.coords`; a loop-closing (cut) joint's read back from its two
+/// world frames (`E = W_a⁻¹·W_b`: a pivot's turn `atan2(E₁₀, E₀₀)`, a slide's / rail's
+/// travel `E.z`, a rest's `(x, y, turn)`). `None` for a joint whose frames are unplaced.
+pub fn joint_values(
+    design: &Design,
+    graph: &crate::assembly::AssemblyGraph,
+    solved: &crate::assembly::SolveResult,
+) -> Vec<Option<Vec<f64>>> {
+    let mut out: Vec<Option<Vec<f64>>> = vec![None; design.mech_joints.len()];
+    for e in &graph.edges {
+        let Some(conn) = design.connectors.get(e.connector) else {
+            continue;
+        };
+        let Some(j) = conn.kind.mech_joint() else {
+            continue;
+        };
+        let (Some(wa), Some(wb)) = (
+            crate::assembly::world_interface_frame(design, graph, solved, conn.a, e.a),
+            crate::assembly::world_interface_frame(design, graph, solved, conn.b, e.b),
+        ) else {
+            continue;
+        };
+        let m = wa.inverse().compose(&wb);
+        let th = m.rot[1][0].atan2(m.rot[0][0]);
+        out[j] = Some(match design.mech_joints[j].kind {
+            MechKind::Pivot => vec![th],
+            MechKind::Slide | MechKind::Rail => vec![m.trans[2]],
+            MechKind::Rest => vec![m.trans[0], m.trans[1], th],
+        });
+    }
+    out
+}
+
+/// `E0777` for every ranged joint whose solved coordinate lies outside its range (a
+/// dependent joint the drivers push past its stop), with the value.
+pub fn range_diagnostics(
+    design: &Design,
+    graph: &crate::assembly::AssemblyGraph,
+    solved: &crate::assembly::SolveResult,
+) -> Vec<crate::diag::Diagnostic> {
+    let mut out = Vec::new();
+    if design.mech_joints.is_empty() {
+        return out;
+    }
+    // A rest holds by the part's weight: its support must face UP (the ground's +Z) within
+    // 45°, else nothing keeps the part on it. That the solved part really TOUCHES its
+    // support is measured with the kernel (`retention::prove_retention`, E0786): coincident
+    // locator frames say nothing about where the solids are.
+    for e in &graph.edges {
+        let Some(conn) = design.connectors.get(e.connector) else { continue };
+        let ConnectorKind::Rest { joint } = conn.kind else { continue };
+        let Some(w) = crate::assembly::world_interface_frame(design, graph, solved, conn.a, e.a) else {
+            continue;
+        };
+        let up = w.z_axis()[2];
+        if up < std::f64::consts::FRAC_1_SQRT_2 - 1e-9 {
+            if let Some(spec) = design.mech_joints.get(joint) {
+                out.push(
+                    crate::diag::Diagnostic::error(
+                        format!(
+                            "this `rest` support faces {:.1}° away from up (the ground's +Z): \
+                             a part only set down stays on a support that faces up within 45°. \
+                             Fasten it (`screw`, `glue`, …) or turn the support's locator so its \
+                             +Z points up out of the support",
+                            up.clamp(-1.0, 1.0).acos().to_degrees()
+                        ),
+                        spec.span,
+                    )
+                    .with_code("E0775"),
+                );
+            }
+        }
+    }
+    for (j, v) in joint_values(design, graph, solved).into_iter().enumerate() {
+        let spec = &design.mech_joints[j];
+        let (Some(v), Some((lo, hi))) = (v, spec.range) else {
+            continue;
+        };
+        let x = v[0];
+        // A pivot's turn is compared modulo a full turn, nearest to the range.
+        let x = if spec.kind == MechKind::Pivot {
+            let mid = (lo + hi) / 2.0;
+            mid + wrap_angle(x - mid)
+        } else {
+            x
+        };
+        if x < lo - 1e-7 || x > hi + 1e-7 {
+            let show = |v: f64| {
+                if spec.kind == MechKind::Pivot {
+                    format!("{:.3}°", v.to_degrees())
+                } else {
+                    format!("{v:.4}mm")
+                }
+            };
+            out.push(
+                crate::diag::Diagnostic::error(
+                    format!(
+                        "in this pose the `{}` is at {}, outside its range {} .. {}: the other \
+                         joints of its loop push it past its stop",
+                        spec.kind.form(),
+                        show(x),
+                        show(lo),
+                        show(hi)
+                    ),
+                    spec.span,
+                )
+                .with_code("E0777"),
+            );
+        }
+    }
+    out
+}
+
+/// Every mechanism joint's coordinates, filled from `coords` where given and the pose
+/// value otherwise.
+pub fn full_coords(design: &Design, coords: &[Vec<f64>]) -> Vec<Vec<f64>> {
+    (0..design.mech_joints.len())
+        .map(|j| match coords.get(j) {
+            Some(q) if q.len() == coordinate_count(design.mech_joints[j].kind) => q.clone(),
+            _ => pose_value(design, j),
+        })
+        .collect()
+}
+
+/// SOLVE the mechanism's joint coordinates for one pose: every joint with an `at` (and
+/// every `overrides` entry) is a DRIVER held at its value; every other coordinate of a
+/// spanning-tree joint is moved so every loop-closing connector closes. The drivers are
+/// ramped from the modeled pose in `RAMP_STEPS` steps (continuation); each step runs a
+/// damped Gauss-Newton (Levenberg-Marquardt) with a finite-difference Jacobian and a
+/// dense in-crate solver. Bounded (`MAX_ITERATIONS` per step), deterministic.
+pub fn solve_pose(
+    design: &Design,
+    graph: &crate::assembly::AssemblyGraph,
+    overrides: &[CoordOverride],
+) -> PoseSolution {
+    let nj = design.mech_joints.len();
+    // The target pose of the drivers; the start = the modeled pose (0).
+    let mut target = full_coords(design, &[]);
+    let mut fixed: Vec<Vec<bool>> = (0..nj)
+        .map(|j| {
+            let spec = &design.mech_joints[j];
+            let n = coordinate_count(spec.kind);
+            vec![spec.at.is_some() && spec.kind != MechKind::Rest; n]
+        })
+        .collect();
+    for &(j, c, v) in overrides {
+        if let (Some(t), Some(f)) = (target.get_mut(j).and_then(|q| q.get_mut(c)), fixed.get_mut(j).and_then(|q| q.get_mut(c))) {
+            *t = v;
+            *f = true;
+        }
+    }
+    let zero: Vec<Vec<f64>> = (0..nj)
+        .map(|j| vec![0.0; coordinate_count(design.mech_joints[j].kind)])
+        .collect();
+    let walk = FastWalk::build(design, graph, &zero);
+    // The unknowns: every not-fixed coordinate of a TREE mechanism joint.
+    let mut unknowns: Vec<(usize, usize)> = Vec::new();
+    for e in &walk.tree {
+        if let EdgeMotion::Joint { joint, .. } = e.motion {
+            for (c, &is_fixed) in fixed[joint].iter().enumerate() {
+                if !is_fixed && !unknowns.contains(&(joint, c)) {
+                    unknowns.push((joint, c));
+                }
+            }
+        }
+    }
+    let mut q = zero.clone();
+    // Cut joints with an `at` read it from their own equation; pin the fixed tree ones.
+    let set_drivers = |q: &mut Vec<Vec<f64>>, s: f64| {
+        for j in 0..nj {
+            for c in 0..q[j].len() {
+                if fixed[j][c] {
+                    q[j][c] = target[j][c] * s;
+                }
+            }
+        }
+    };
+    let mut sol = PoseSolution {
+        unknowns: unknowns.len(),
+        ..PoseSolution::default()
+    };
+    // A loop-closing (cut) joint is not a tree coordinate: its driver — its `at`, or the
+    // override that fixes it (the motion sweep drives a ranged joint that may close a
+    // loop) — is the extra equation of its cut. A rest has no driver.
+    let cut_driver: Vec<Option<f64>> = walk
+        .cuts
+        .iter()
+        .map(|cut| {
+            let j = cut.joint?;
+            if design.mech_joints.get(j)?.kind == MechKind::Rest {
+                return None;
+            }
+            match (fixed.get(j)?.first(), target.get(j)?.first()) {
+                (Some(true), Some(&v)) => Some(v),
+                _ => None,
+            }
+        })
+        .collect();
+    let mut walk_cuts_at = walk.clone();
+    let ramp = if target.iter().flatten().any(|v| *v != 0.0) { RAMP_STEPS } else { 1 };
+    for step in 1..=ramp {
+        let s = step as f64 / ramp as f64;
+        set_drivers(&mut q, s);
+        // A cut joint's driver is ramped as well.
+        for (c, driver) in walk_cuts_at.cuts.iter_mut().zip(cut_driver.iter()) {
+            c.at = driver.map(|a| a * s);
+        }
+        if unknowns.is_empty() {
+            continue;
+        }
+        levenberg_marquardt(design, &walk_cuts_at, &mut q, &unknowns);
+    }
+    // Judged with every driver at its full value (the last ramp step's equations).
+    let r = walk_cuts_at.residuals(design, &q);
+    sol.equations = r.len();
+    sol.residual = r.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+    sol.converged = sol.residual <= CONVERGED_MM * 1e3;
+    if !unknowns.is_empty() && !r.is_empty() {
+        let jac = jacobian(design, &walk_cuts_at, &q, &unknowns, &r);
+        sol.rank = numeric_rank(&jac, r.len(), unknowns.len());
+    }
+    // Keep the overrides' / drivers' exact values (not ramped float noise).
+    set_drivers(&mut q, 1.0);
+    let _ = &mut target;
+    sol.coords = q;
+    sol
+}
+
+/// The forward-difference Jacobian (row-major, `m × n`) of the residuals at `q`.
+fn jacobian(
+    design: &Design,
+    walk: &FastWalk,
+    q: &[Vec<f64>],
+    unknowns: &[(usize, usize)],
+    r0: &[f64],
+) -> Vec<f64> {
+    let (m, n) = (r0.len(), unknowns.len());
+    let mut jac = vec![0.0; m * n];
+    let mut qq = q.to_vec();
+    for (k, &(j, c)) in unknowns.iter().enumerate() {
+        let saved = qq[j][c];
+        qq[j][c] = saved + FD_STEP;
+        let r1 = walk.residuals(design, &qq);
+        qq[j][c] = saved;
+        for i in 0..m.min(r1.len()) {
+            jac[i * n + k] = (r1[i] - r0[i]) / FD_STEP;
+        }
+    }
+    jac
+}
+
+/// Damped Gauss-Newton on the unknown coordinates (in place). Bounded.
+fn levenberg_marquardt(design: &Design, walk: &FastWalk, q: &mut [Vec<f64>], unknowns: &[(usize, usize)]) {
+    let n = unknowns.len();
+    let mut r = walk.residuals(design, q);
+    let mut cost: f64 = r.iter().map(|v| v * v).sum();
+    let mut lambda = 1e-6;
+    for _ in 0..MAX_ITERATIONS {
+        if r.iter().all(|v| v.abs() <= CONVERGED_MM) {
+            return;
+        }
+        let m = r.len();
+        let jac = jacobian(design, walk, q, unknowns, &r);
+        // Normal equations: (JᵀJ + λ·diag(JᵀJ) + ε) Δ = −Jᵀr.
+        let mut jtj = vec![0.0; n * n];
+        let mut jtr = vec![0.0; n];
+        for i in 0..m {
+            let row = &jac[i * n..(i + 1) * n];
+            for a in 0..n {
+                if row[a] == 0.0 {
+                    continue;
+                }
+                jtr[a] += row[a] * r[i];
+                for b in 0..n {
+                    jtj[a * n + b] += row[a] * row[b];
+                }
+            }
+        }
+        let mut improved = false;
+        for _ in 0..12 {
+            let mut a = jtj.clone();
+            for d in 0..n {
+                a[d * n + d] += lambda * jtj[d * n + d] + 1e-12;
+            }
+            let rhs: Vec<f64> = jtr.iter().map(|v| -v).collect();
+            let Some(delta) = solve_dense(&a, &rhs, n) else {
+                lambda *= 10.0;
+                continue;
+            };
+            let mut trial = q.to_vec();
+            for (k, &(j, c)) in unknowns.iter().enumerate() {
+                trial[j][c] += delta[k];
+            }
+            let rt = walk.residuals(design, &trial);
+            let ct: f64 = rt.iter().map(|v| v * v).sum();
+            if ct.is_finite() && ct < cost {
+                for (dst, src) in q.iter_mut().zip(trial) {
+                    *dst = src;
+                }
+                r = rt;
+                cost = ct;
+                lambda = (lambda / 10.0).max(1e-12);
+                improved = true;
+                break;
+            }
+            lambda *= 10.0;
+        }
+        if !improved {
+            return;
+        }
+    }
+}
+
+/// Solve the dense `n × n` system `a·x = b` (Gaussian elimination, partial pivoting).
+/// `None` when singular.
+fn solve_dense(a: &[f64], b: &[f64], n: usize) -> Option<Vec<f64>> {
+    let mut m = a.to_vec();
+    let mut x = b.to_vec();
+    for col in 0..n {
+        let mut piv = col;
+        for row in (col + 1)..n {
+            if m[row * n + col].abs() > m[piv * n + col].abs() {
+                piv = row;
+            }
+        }
+        if m[piv * n + col].abs() < 1e-300 {
+            return None;
+        }
+        if piv != col {
+            for k in 0..n {
+                m.swap(col * n + k, piv * n + k);
+            }
+            x.swap(col, piv);
+        }
+        let d = m[col * n + col];
+        for row in (col + 1)..n {
+            let f = m[row * n + col] / d;
+            if f == 0.0 {
+                continue;
+            }
+            for k in col..n {
+                m[row * n + k] -= f * m[col * n + k];
+            }
+            x[row] -= f * x[col];
+        }
+    }
+    for col in (0..n).rev() {
+        let mut v = x[col];
+        for k in (col + 1)..n {
+            v -= m[col * n + k] * x[k];
+        }
+        x[col] = v / m[col * n + col];
+        if !x[col].is_finite() {
+            return None;
+        }
+    }
+    Some(x)
+}
+
+/// The numeric rank of a row-major `m × n` matrix (Gaussian elimination with full
+/// column pivot search per step; tolerance relative to the largest entry).
+fn numeric_rank(a: &[f64], m: usize, n: usize) -> usize {
+    let mut w = a.to_vec();
+    let scale = w.iter().fold(0.0_f64, |s, v| s.max(v.abs()));
+    if scale == 0.0 {
+        return 0;
+    }
+    let tol = scale * 1e-7;
+    let mut rank = 0;
+    let mut used = vec![false; m];
+    for col in 0..n {
+        let mut best = None;
+        let mut best_v = tol;
+        for row in 0..m {
+            if !used[row] && w[row * n + col].abs() > best_v {
+                best_v = w[row * n + col].abs();
+                best = Some(row);
+            }
+        }
+        let Some(p) = best else { continue };
+        used[p] = true;
+        rank += 1;
+        for row in 0..m {
+            if row == p {
+                continue;
+            }
+            let f = w[row * n + col] / w[p * n + col];
+            if f == 0.0 {
+                continue;
+            }
+            for k in col..n {
+                w[row * n + k] -= f * w[p * n + k];
+            }
+        }
+    }
+    rank
+}
+
+// ---------------------------------------------------------------------------
+// The CHECK VIEW: conservative, cheap geometry for the assembly checks
+// ---------------------------------------------------------------------------
+
+/// The design the assembly CHECKS run on (collision, insertion, motion, access) when it
+/// has printed threads or screws — the same IR with:
+///
+/// - every `printed_thread` lowered as its MAJOR-diameter cylinder and every
+///   `printed_thread_hole` cutter as its ROOT-diameter cylinder (one pitch outside the
+///   entry to the depth). Both make the parts SUPERSETS of their real material (the
+///   screw is never thinner, the hole never wider), so every collision / clearance
+///   verdict is conservative — and helical B-splines are not booleaned hundreds of times.
+///   A screw's engagement is proven analytically (`screw`), not by these cylinders.
+/// - every SCREWED part (the thread side of a `screw`) replaced, after lowering, by its
+///   TURN ENVELOPE (`turn_envelope_bands`): its final angle is not controlled (a hex
+///   head stops anywhere), so it is checked at every angle at once.
+///
+/// The view keeps its deliverable explicit (`scope_root`), since rewritten thread
+/// subtrees leave unreferenced nodes behind. Real geometry (exports, the retention
+/// proofs) never uses it. Of the obligations, only the two forms a superset cannot pass
+/// optimistically are measured on it — a lower bound on a clearance (`clearance(a, b) >=
+/// x`) and an upper bound on a pair's interference (`interference(a, b) <= v`),
+/// [`crate::discharge::conservative_on_check_view`]; every other obligation (volume /
+/// mass / weight, FEM, the opposite bounds) is measured on the real parts
+/// ([`crate::discharge::discharge_with_check_view`]). A design with no printed thread is
+/// returned unchanged (byte-identical checks).
+pub fn check_view(design: &Design) -> Design {
+    view(design, false)
+}
+
+/// The SUBSET check view for the RETENTION proofs (is a part STOPPED by another one?):
+/// supersets would be optimistic there, so every `printed_thread` lowers as its ROOT
+/// cylinder up to where its tip chamfer cuts below the root, every `printed_thread_hole`
+/// cutter as its MAJOR cylinder (one pitch outside the entry to the depth) fused with its
+/// 45° entry countersink, and every screwed part as its TURN CORE (the material it keeps at
+/// every angle, [`turn_core_bands`]) — each a subset of the real part, so a part proven
+/// stopped by them is stopped by the real ones.
+pub fn retention_view(design: &Design) -> Design {
+    view(design, true)
+}
+
+fn view(design: &Design, subset: bool) -> Design {
+    if design.threads.is_empty() {
+        return design.clone();
+    }
+    let root = crate::history::assembly_root(design);
+    let mut d = design.clone();
+    d.scope_root = d.scope_root.or(root);
+    d.check_view = true;
+    d.view_subset = subset;
+    for t in &design.threads {
+        let kind = match t.kind {
+            crate::ir::ThreadKind::Screw => crate::printed_thread::Kind::Screw,
+            crate::ir::ThreadKind::Hole => crate::printed_thread::Kind::Hole,
+        };
+        let r = crate::printed_thread::radii(kind, t.d, t.pitch);
+        let q = crate::units::Quantity::mm;
+        match t.kind {
+            crate::ir::ThreadKind::Screw => {
+                // The subset stops where the tip chamfer cuts below the root radius.
+                let (rr, len) = if subset {
+                    (r.bottom, screw_core_length(t))
+                } else {
+                    (r.major, t.length)
+                };
+                if let Some(s) = d.shapes.get_mut(t.shape.0) {
+                    s.kind = crate::ir::ShapeKind::Cylinder {
+                        diameter: q(2.0 * rr),
+                        height: q(len),
+                    };
+                    s.inputs.clear();
+                }
+            }
+            crate::ir::ThreadKind::Hole => {
+                if subset {
+                    // The real cutter less its groove: the major-diameter rod one pitch
+                    // outside the entry to the depth AND the 45° entry countersink —
+                    // a superset of the real cutter (the part keeps less).
+                    if let Some((rod, csk)) = hole_rod_and_countersink(&d, t, &r) {
+                        if let Some(s) = d.shapes.get_mut(t.shape.0) {
+                            s.inputs = vec![rod, csk];
+                        }
+                        continue;
+                    }
+                }
+                // Reuse the builder's first child (a smaller id: inputs stay ordered) as
+                // the cylinder, and turn the root into a translate one pitch outward.
+                let Some(child) = d.shapes.get(t.shape.0).and_then(|s| s.inputs.first().copied())
+                else {
+                    continue;
+                };
+                // A cutter whose construction is not the builder's: on the subset view one
+                // cylinder that holds the countersink too (its radius is at most major +
+                // pitch).
+                let rr = if subset { r.major + t.pitch } else { r.bottom };
+                if let Some(c) = d.shapes.get_mut(child.0) {
+                    c.kind = crate::ir::ShapeKind::Cylinder {
+                        diameter: q(2.0 * rr),
+                        height: q(t.length + t.pitch),
+                    };
+                    c.inputs.clear();
+                }
+                if let Some(s) = d.shapes.get_mut(t.shape.0) {
+                    s.kind = crate::ir::ShapeKind::Translate {
+                        dx: q(0.0),
+                        dy: q(0.0),
+                        dz: q(-t.pitch),
+                    };
+                    s.inputs = vec![child];
+                }
+            }
+        }
+    }
+    d
+}
+
+/// How far along a printed SCREW thread (from its start, mm) its material reaches out to the
+/// root radius all around: up to where the 45° tip chamfer of `printed_thread::build` cuts
+/// below it (the tip face is `0.1 · pitch` inside the root, so the last `0.1 · pitch` is
+/// thinner). The subset views keep the root cylinder only this far.
+fn screw_core_length(t: &crate::ir::ThreadFeature) -> f64 {
+    (t.length - 0.1 * t.pitch).max(0.0)
+}
+
+/// The rod and the entry countersink of a printed HOLE cutter as `printed_thread::build`
+/// records it: `fuse(cut(rod, groove), countersink)`, the rod the major-diameter cylinder from
+/// one pitch outside the entry to the depth, the countersink the 45° cone from radius
+/// `major + pitch` one pitch outside the entry down into the hole. `None` when the IR is not
+/// that construction.
+fn hole_rod_and_countersink(
+    d: &Design,
+    t: &crate::ir::ThreadFeature,
+    r: &crate::printed_thread::Radii,
+) -> Option<(crate::ir::ShapeId, crate::ir::ShapeId)> {
+    use crate::ir::ShapeKind as K;
+    let near = |a: f64, b: f64| (a - b).abs() <= 1e-9 * (1.0 + b.abs());
+    let root = d.shapes.get(t.shape.0)?;
+    let (K::Fuse, [threaded, csk]) = (&root.kind, root.inputs.as_slice()) else {
+        return None;
+    };
+    let cut = d.shapes.get(threaded.0)?;
+    let (K::Cut, Some(&rod)) = (&cut.kind, cut.inputs.first()) else {
+        return None;
+    };
+    let lowered_from = |id: crate::ir::ShapeId| -> Option<&crate::ir::Shape> {
+        let s = d.shapes.get(id.0)?;
+        match s.kind {
+            K::Translate { dx, dy, dz } if dx.value == 0.0 && dy.value == 0.0 && near(dz.value, -t.pitch) => {
+                d.shapes.get(s.inputs.first()?.0)
+            }
+            _ => None,
+        }
+    };
+    match lowered_from(rod)?.kind {
+        K::Cylinder { diameter, height }
+            if near(diameter.value, 2.0 * r.major) && near(height.value, t.length + t.pitch) => {}
+        _ => return None,
+    }
+    match lowered_from(*csk)?.kind {
+        K::Cone { base_diameter, .. } if near(base_diameter.value, 2.0 * (r.major + t.pitch)) => {}
+        _ => return None,
+    }
+    Some((rod, *csk))
+}
+
+/// One coaxial band of a turn envelope, in the thread frame: radius `r` over `z0..z1`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EnvelopeBand {
+    pub z0: f64,
+    pub z1: f64,
+    pub r: f64,
+}
+
+/// The TURN ENVELOPE of the solid `member` about the axis `frame` (a transform in the
+/// member's own coordinates whose `+Z` is the turn axis): coaxial bands that together
+/// contain every point the solid sweeps when it turns about that axis. Traced from the IR,
+/// conservatively:
+///
+/// - `cylinder` / `cone` / `sphere` / an `extrude` of a rect, regular or polygon profile
+///   whose axis is parallel to the turn axis: exactly its largest distance from the axis
+///   (a vertex of the polygon, the rim of the disc) over its axial extent;
+/// - any other placement of those, and a `box`: the box of its corners (the radial
+///   distance is convex, so its maximum over a box is at a corner);
+/// - `cut` / `intersect` / `shell` / `bore_hole`: the base (they only remove material);
+///   `fuse` / `union`: every operand; a fillet / chamfer: its base, each band grown by
+///   the radius along the axis (a concave fillet adds material next to a step);
+/// - a `printed_thread`: its major cylinder; a `printed_thread_hole` cutter: its major
+///   cylinder and, one pitch outside its entry, its countersink's widest radius.
+///
+/// Anything else (a sweep, a loft, an import, a pattern, a mirror) cannot be bounded
+/// here: `Err` with the reason, and the caller reports the turn as unchecked.
+pub fn turn_envelope_bands(
+    design: &Design,
+    member: crate::ir::ShapeId,
+    frame: &Transform,
+) -> Result<Vec<EnvelopeBand>, String> {
+    let bands = envelope_bands(design, member, frame, None)?;
+    if bands.is_empty() {
+        return Err("it has no solid primitive".into());
+    }
+    Ok(bands)
+}
+
+/// [`turn_envelope_bands`] with the subtree `exclude` (every occurrence of that shape in
+/// the construction) left out — empty when nothing else is left.
+fn envelope_bands(
+    design: &Design,
+    member: crate::ir::ShapeId,
+    frame: &Transform,
+    exclude: Option<crate::ir::ShapeId>,
+) -> Result<Vec<EnvelopeBand>, String> {
+    use crate::ir::ShapeKind as K;
+    let to_axis = frame.inverse();
+    let mut bands: Vec<EnvelopeBand> = Vec::new();
+    // (shape, its transform into member coordinates, the axial growth from fillets)
+    let mut stack: Vec<(crate::ir::ShapeId, Transform, f64)> = vec![(member, Transform::IDENTITY, 0.0)];
+    let mut budget = 4 * design.shapes.len() + 16;
+    while let Some((id, local, grow)) = stack.pop() {
+        if budget == 0 {
+            return Err("the construction tree is too large to trace".into());
+        }
+        budget -= 1;
+        if Some(id) == exclude {
+            continue;
+        }
+        let shape = design.shapes.get(id.0).ok_or("a shape that was never built")?;
+        let g = to_axis.compose(&local);
+        let mut push_band = |z0: f64, z1: f64, r: f64| {
+            bands.push(EnvelopeBand {
+                z0: z0.min(z1) - grow,
+                z1: z0.max(z1) + grow,
+                r,
+            })
+        };
+        // A printed screw thread: its major cylinder (in its own builder frame). A hole
+        // cutter: its major cylinder from one pitch outside the entry to the depth, and above
+        // the entry its 45° countersink (radius up to major + pitch).
+        if let Some(t) = design.threads.iter().find(|t| t.shape == id) {
+            let kind = match t.kind {
+                crate::ir::ThreadKind::Screw => crate::printed_thread::Kind::Screw,
+                crate::ir::ThreadKind::Hole => crate::printed_thread::Kind::Hole,
+            };
+            let r = crate::printed_thread::radii(kind, t.d, t.pitch).major;
+            if t.kind == crate::ir::ThreadKind::Hole {
+                let (a, b, rr) = disc_band(&g, r + t.pitch, -t.pitch, 0.0);
+                push_band(a, b, rr);
+            }
+            let (a, b, rr) = disc_band(&g, r, 0.0, t.length);
+            push_band(a, b, rr);
+            continue;
+        }
+        let inputs = &shape.inputs;
+        match &shape.kind {
+            K::Translate { dx, dy, dz } => {
+                let t = local.compose(&Transform::translation(dx.value, dy.value, dz.value));
+                if let Some(&i) = inputs.first() {
+                    stack.push((i, t, grow));
+                }
+            }
+            K::Rotate { ax, ay, az, angle } => {
+                let r = Transform::rotation(ax.value, ay.value, az.value, angle.value)
+                    .ok_or("a rotate with a zero axis")?;
+                if let Some(&i) = inputs.first() {
+                    stack.push((i, local.compose(&r), grow));
+                }
+            }
+            K::Cylinder { diameter, height } => {
+                let (a, b, r) = disc_band(&g, diameter.value / 2.0, 0.0, height.value);
+                push_band(a, b, r);
+            }
+            K::Cone {
+                base_diameter,
+                top_diameter,
+                height,
+            } => {
+                let r = base_diameter.value.max(top_diameter.value) / 2.0;
+                let (a, b, rr) = disc_band(&g, r, 0.0, height.value);
+                push_band(a, b, rr);
+            }
+            K::Sphere { diameter } => {
+                let c = g.apply([0.0, 0.0, 0.0]);
+                let r = diameter.value / 2.0;
+                push_band(c[2] - r, c[2] + r, (c[0] * c[0] + c[1] * c[1]).sqrt() + r);
+            }
+            K::Box { dx, dy, dz } => {
+                let (x, y, z) = (dx.value, dy.value, dz.value);
+                let (a, b, r) = corner_band(&g, &box_corners([0.0, 0.0, 0.0], [x, y, z]));
+                push_band(a, b, r);
+            }
+            K::Extrude { profile, height } => {
+                let h = height.value;
+                let prof = design.profiles.get(profile.0).ok_or("a profile that was never built")?;
+                match prof {
+                    crate::ir::Profile::Circle { d } => {
+                        let (a, b, r) = disc_band(&g, d.value / 2.0, 0.0, h);
+                        push_band(a, b, r);
+                    }
+                    crate::ir::Profile::Rect { .. }
+                    | crate::ir::Profile::Regular { .. }
+                    | crate::ir::Profile::Polygon { .. } => {
+                        let pts = crate::geom::profile_polygon(prof, shape.span)
+                            .map_err(|d| d.message)?;
+                        let mut corners = Vec::with_capacity(2 * pts.len());
+                        for (x, y) in pts {
+                            corners.push([x, y, 0.0]);
+                            corners.push([x, y, h]);
+                        }
+                        let (a, b, r) = corner_band(&g, &corners);
+                        push_band(a, b, r);
+                    }
+                    _ => return Err("an extrude of a profile whose outline is not traced".into()),
+                }
+            }
+            K::Union | K::Fuse => {
+                for &i in inputs {
+                    stack.push((i, local, grow));
+                }
+            }
+            K::Cut | K::CutOpt | K::Intersect | K::BoreHole { .. } | K::Shell { .. } => {
+                if let Some(&i) = inputs.first() {
+                    stack.push((i, local, grow));
+                }
+            }
+            K::Fillet { radius } | K::FilletIn { radius } | K::FilletEdges { radius, .. } => {
+                if let Some(&i) = inputs.first() {
+                    stack.push((i, local, grow + radius.value));
+                }
+            }
+            K::Chamfer { distance } | K::ChamferIn { distance } | K::ChamferEdges { distance, .. } => {
+                if let Some(&i) = inputs.first() {
+                    stack.push((i, local, grow + distance.value));
+                }
+            }
+            other => {
+                return Err(format!(
+                    "it contains a `{}` the envelope tracer cannot bound",
+                    shape_kind_label(other)
+                ))
+            }
+        }
+    }
+    // Deterministic order (by z, then radius) — the trace order is a stack's.
+    bands.sort_by(|a, b| {
+        a.z0.total_cmp(&b.z0)
+            .then(a.z1.total_cmp(&b.z1))
+            .then(a.r.total_cmp(&b.r))
+    });
+    Ok(bands)
+}
+
+/// The TURN CORE of the solid `member` about the axis `frame`: material it keeps at EVERY
+/// angle of a turn about that axis — a subset of the solid (the retention proofs use it: a
+/// part stopped by the core is stopped by the solid at any angle). Returned as `(keep,
+/// remove)`: the core is the union of the `keep` bands minus the union of the `remove`
+/// bands. Traced from the IR:
+///
+/// - a coaxial `cylinder` keeps its radius; a coaxial, centred `extrude` of a regular
+///   profile its inscribed radius (a hex head: half its width across flats); a coaxial
+///   circle extrude its radius — anything else keeps nothing (an omission only shrinks a
+///   subset);
+/// - `fuse` / `union`: every operand; `cut(a, b, …)`: `a`'s core minus the turn ENVELOPES
+///   of the tools — nothing when a tool cannot be bounded; `bore_hole`: its blank's core
+///   minus the coaxial bore — nothing when the bore is not on the turn axis; `intersect`,
+///   patterns, sweeps …: nothing;
+/// - a fillet / chamfer of radius `r`: its base's bands shortened by `r` at both ends;
+/// - a `printed_thread`: its root cylinder up to where its tip chamfer cuts below the root.
+pub fn turn_core_bands(
+    design: &Design,
+    member: crate::ir::ShapeId,
+    frame: &Transform,
+) -> (Vec<EnvelopeBand>, Vec<EnvelopeBand>) {
+    use crate::ir::ShapeKind as K;
+    let to_axis = frame.inverse();
+    let mut keep: Vec<EnvelopeBand> = Vec::new();
+    let mut remove: Vec<EnvelopeBand> = Vec::new();
+    let mut stack: Vec<(crate::ir::ShapeId, Transform, f64)> = vec![(member, Transform::IDENTITY, 0.0)];
+    let mut budget = 4 * design.shapes.len() + 16;
+    while let Some((id, local, shrink)) = stack.pop() {
+        if budget == 0 {
+            break;
+        }
+        budget -= 1;
+        let Some(shape) = design.shapes.get(id.0) else { continue };
+        let g = to_axis.compose(&local);
+        let mut keep_disc = |r: f64, z0: f64, z1: f64| {
+            if let Some((a, b)) = coaxial_span(&g, z0, z1) {
+                let (a, b) = (a + shrink, b - shrink);
+                if b > a {
+                    keep.push(EnvelopeBand { z0: a, z1: b, r });
+                }
+            }
+        };
+        if let Some(t) = design.threads.iter().find(|t| t.shape == id) {
+            if t.kind == crate::ir::ThreadKind::Screw {
+                let r = crate::printed_thread::radii(crate::printed_thread::Kind::Screw, t.d, t.pitch).bottom;
+                keep_disc(r, 0.0, screw_core_length(t));
+            }
+            continue;
+        }
+        let inputs = &shape.inputs;
+        match &shape.kind {
+            K::Translate { dx, dy, dz } => {
+                if let Some(&i) = inputs.first() {
+                    stack.push((i, local.compose(&Transform::translation(dx.value, dy.value, dz.value)), shrink));
+                }
+            }
+            K::Rotate { ax, ay, az, angle } => {
+                if let (Some(r), Some(&i)) = (Transform::rotation(ax.value, ay.value, az.value, angle.value), inputs.first()) {
+                    stack.push((i, local.compose(&r), shrink));
+                }
+            }
+            K::Cylinder { diameter, height } => keep_disc(diameter.value / 2.0, 0.0, height.value),
+            K::Extrude { profile, height } => {
+                let r = match design.profiles.get(profile.0) {
+                    Some(crate::ir::Profile::Circle { d }) => Some(d.value / 2.0),
+                    Some(crate::ir::Profile::Regular { across_flats, .. }) => Some(across_flats.value / 2.0),
+                    _ => None,
+                };
+                if let Some(r) = r {
+                    keep_disc(r, 0.0, height.value);
+                }
+            }
+            K::Union | K::Fuse => {
+                for &i in inputs {
+                    stack.push((i, local, shrink));
+                }
+            }
+            K::Cut | K::CutOpt => {
+                // The tools' turn envelopes, in the same axis frame — checked BEFORE the
+                // base is traced: a tool we cannot bound could remove anything, so this
+                // subtree keeps nothing (its base is never pushed).
+                let tool_frame = local.inverse().compose(frame);
+                let mut tools = Vec::new();
+                let mut bounded = true;
+                for &tool in inputs.iter().skip(1) {
+                    match turn_envelope_bands(design, tool, &tool_frame) {
+                        Ok(b) => tools.extend(b),
+                        Err(_) => {
+                            bounded = false;
+                            break;
+                        }
+                    }
+                }
+                if let (true, Some(&i)) = (bounded, inputs.first()) {
+                    remove.extend(tools);
+                    stack.push((i, local, shrink));
+                }
+            }
+            K::BoreHole { bore } => {
+                // `inputs[1]` is the bore's AXIS datum, not a cutter: the kernel drills a
+                // coaxial Ø`bore` along the blank's own `+Z` through its origin, over the
+                // blank's `+Z` extent plus a margin (`geom::lower_bore_hole`). Removed as that
+                // band when the bore axis IS the turn axis; otherwise (or with an unknown
+                // extent) this subtree keeps nothing.
+                let cutter = inputs.first().and_then(|&blank| {
+                    let (z0, z1) = crate::history::shape_z_interval(design, blank)?;
+                    let margin = 1.0_f64.max((z1 - z0) * 0.1);
+                    let (a, b) = coaxial_span(&g, z0 - margin, z1 + margin)?;
+                    Some((blank, a, b))
+                });
+                if let Some((blank, a, b)) = cutter {
+                    remove.push(EnvelopeBand {
+                        z0: a,
+                        z1: b,
+                        r: bore.value / 2.0,
+                    });
+                    stack.push((blank, local, shrink));
+                }
+            }
+            K::Fillet { radius } | K::FilletIn { radius } | K::FilletEdges { radius, .. } => {
+                if let Some(&i) = inputs.first() {
+                    stack.push((i, local, shrink + radius.value));
+                }
+            }
+            K::Chamfer { distance } | K::ChamferIn { distance } | K::ChamferEdges { distance, .. } => {
+                if let Some(&i) = inputs.first() {
+                    stack.push((i, local, shrink + distance.value));
+                }
+            }
+            // anything else keeps nothing (a subset by omission)
+            _ => {}
+        }
+    }
+    let ord = |a: &EnvelopeBand, b: &EnvelopeBand| {
+        a.z0.total_cmp(&b.z0).then(a.z1.total_cmp(&b.z1)).then(a.r.total_cmp(&b.r))
+    };
+    keep.sort_by(ord);
+    remove.sort_by(ord);
+    (keep, remove)
+}
+
+/// The axial span `z0..z1` (local `+Z`) of a placement `g` in the axis frame, when its axis
+/// IS the turn axis (parallel and through it); `None` otherwise.
+fn coaxial_span(g: &Transform, z0: f64, z1: f64) -> Option<(f64, f64)> {
+    let dir = g.apply_dir([0.0, 0.0, 1.0]);
+    if dir[2].abs() < 1.0 - 1e-9 {
+        return None;
+    }
+    let c0 = g.apply([0.0, 0.0, z0]);
+    let c1 = g.apply([0.0, 0.0, z1]);
+    if (c0[0] * c0[0] + c0[1] * c0[1]).sqrt() > 1e-6 {
+        return None;
+    }
+    Some((c0[2].min(c1[2]), c0[2].max(c1[2])))
+}
+
+/// A short label of a shape kind for a diagnostic.
+fn shape_kind_label(k: &crate::ir::ShapeKind) -> String {
+    let dbg = format!("{k:?}");
+    dbg.split([' ', '{', '(']).next().unwrap_or("shape").to_lowercase()
+}
+
+/// The band of a disc of radius `r` swept along its local `+Z` from `z0` to `z1`, placed
+/// by `g` into the axis frame: exact when its axis is parallel to the turn axis (radius
+/// = the centre's offset + `r`), else the band of its bounding box's corners.
+fn disc_band(g: &Transform, r: f64, z0: f64, z1: f64) -> (f64, f64, f64) {
+    let dir = g.apply_dir([0.0, 0.0, 1.0]);
+    if dir[2].abs() >= 1.0 - 1e-9 {
+        let c0 = g.apply([0.0, 0.0, z0]);
+        let c1 = g.apply([0.0, 0.0, z1]);
+        let off = (c0[0] * c0[0] + c0[1] * c0[1]).sqrt();
+        return (c0[2].min(c1[2]), c0[2].max(c1[2]), off + r);
+    }
+    corner_band(g, &box_corners([-r, -r, z0], [r, r, z1]))
+}
+
+/// The 8 corners of the axis-aligned box `lo..hi`.
+fn box_corners(lo: [f64; 3], hi: [f64; 3]) -> Vec<[f64; 3]> {
+    let mut v = Vec::with_capacity(8);
+    for &x in &[lo[0], hi[0]] {
+        for &y in &[lo[1], hi[1]] {
+            for &z in &[lo[2], hi[2]] {
+                v.push([x, y, z]);
+            }
+        }
+    }
+    v
+}
+
+/// The band containing the convex hull of `points` (local coordinates) placed by `g`:
+/// the largest radial distance of a point and the axial extent.
+fn corner_band(g: &Transform, points: &[[f64; 3]]) -> (f64, f64, f64) {
+    let mut z0 = f64::INFINITY;
+    let mut z1 = f64::NEG_INFINITY;
+    let mut r: f64 = 0.0;
+    for p in points {
+        let w = g.apply(*p);
+        z0 = z0.min(w[2]);
+        z1 = z1.max(w[2]);
+        r = r.max((w[0] * w[0] + w[1] * w[1]).sqrt());
+    }
+    (z0, z1, r)
+}
+
+/// The screwed parts of a design: `(member index, thread interface)` per `screw`
+/// connector whose thread side is an assembly member.
+pub fn screwed_members(design: &Design, graph: &crate::assembly::AssemblyGraph) -> Vec<(usize, usize, usize)> {
+    let mut out = Vec::new();
+    for e in &graph.edges {
+        let Some(conn) = design.connectors.get(e.connector) else {
+            continue;
+        };
+        if conn.kind.screw().is_none() {
+            continue;
+        }
+        // `conn.b` is the thread interface; `e.b` its member (edges keep operand order).
+        out.push((e.b, conn.b, e.connector));
+    }
+    out
+}
+
+/// A SCREWED part an assembly view could not turn (`W0771`): the check view could not
+/// bound its turn envelope, or the retention view could not build its turn core. Its placed
+/// handle stays the real part at its modeled angle — neither a superset nor a subset of
+/// the part at every angle — so no verdict of the view that reads it may pass on it: its
+/// collision / motion pairs, the insertion order, its retention claims (and the claims it
+/// would stop), the fastener accesses and the obligations that read it are INDETERMINATE.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UntracedTurn {
+    /// The screwed part's member index (of the view's assembly graph).
+    pub member: usize,
+    /// Its shape.
+    pub shape: crate::ir::ShapeId,
+    /// Its display name ([`crate::assembly::member_display_names`]).
+    pub name: String,
+    /// Why it could not be turned.
+    pub why: String,
+    /// `true` on the retention (subset) view: its turn CORE; else its turn ENVELOPE.
+    pub core: bool,
+}
+
+impl UntracedTurn {
+    /// How the part was measured, for a verdict's detail line (names the part and `W0771`).
+    pub fn note(&self) -> String {
+        let what = if self.core { "turn core" } else { "turn envelope" };
+        format!(
+            "screwed part #{} `{}` stands at its modeled angle only (its {what} cannot be built: \
+             {}; W0771)",
+            self.member, self.name, self.why
+        )
+    }
+
+    /// The `W0771` warning, at the screwed part's construction.
+    pub fn warning(&self, design: &Design) -> crate::diag::Diagnostic {
+        let consequence = if self.core {
+            "it is not counted as a stop, and neither its own retention nor a claim it would \
+             hold is proven (INDETERMINATE)"
+        } else {
+            "its collisions, its moving pairs, the insertion order, the fastener accesses and \
+             the obligations that read it are checked at the modeled angle only and left \
+             INDETERMINATE, never passed"
+        };
+        let what = if self.core { "turn core" } else { "turn envelope" };
+        crate::diag::Diagnostic::warning(
+            format!(
+                "the {what} of screwed part #{} `{}` cannot be built ({}): {consequence}",
+                self.member, self.name, self.why
+            ),
+            design
+                .shapes
+                .get(self.shape.0)
+                .map(|s| s.span)
+                .unwrap_or(crate::span::Span::new(0, 0)),
+        )
+        .with_code("W0771")
+    }
+}
+
+/// The [`UntracedTurn`] note of whichever of `members` is untraced (the first), if any.
+pub fn untraced_note(untraced: &[UntracedTurn], members: &[usize]) -> Option<String> {
+    untraced
+        .iter()
+        .find(|u| members.contains(&u.member))
+        .map(UntracedTurn::note)
+}
+
+/// Replace every SCREWED member's placed handle by its turn envelope (`check_view`
+/// designs only; its turn core on the retention view). Returns the members whose envelope
+/// / core could not be traced — they stay at their modeled angle (`W0771`, see
+/// [`UntracedTurn`]).
+pub fn substitute_turn_envelopes(
+    design: &Design,
+    backend: &mut impl crate::geom::GeometryBackend,
+    placements: &mut crate::geom::Placements,
+) -> Vec<UntracedTurn> {
+    let mut untraced = Vec::new();
+    if !design.check_view || design.screws.is_empty() {
+        return untraced;
+    }
+    let graph = crate::assembly::build_graph(design);
+    let solved = crate::assembly::solve(design, &graph);
+    let names = crate::assembly::member_display_names(design, &graph);
+    let core = design.view_subset;
+    for (member, iface, _) in screwed_members(design, &graph) {
+        let Some(part) = graph.parts.get(member) else {
+            continue;
+        };
+        let skip = |why: String| UntracedTurn {
+            member,
+            shape: part.shape,
+            name: names.get(member).cloned().unwrap_or_else(|| format!("part #{member}")),
+            why,
+            core,
+        };
+        let frame = match crate::assembly::interface_member_frame(design, iface, part.shape) {
+            Ok(Some(f)) => f,
+            _ => {
+                untraced.push(skip("its thread frame cannot be derived".into()));
+                continue;
+            }
+        };
+        let Some(world) = crate::assembly::world_interface_frame(design, &graph, &solved, iface, member)
+        else {
+            untraced.push(skip("its thread's solved world frame cannot be derived".into()));
+            continue;
+        };
+        if design.view_subset {
+            // The retention view: the turn CORE (a subset).
+            let (keep, remove) = turn_core_bands(design, part.shape, &frame);
+            let built = (|| -> crate::geom::GeometryResult<Option<crate::geom::Handle>> {
+                if keep.is_empty() {
+                    return Ok(None);
+                }
+                let k = build_bands(backend, &keep, &world)?;
+                if remove.is_empty() {
+                    return Ok(Some(k));
+                }
+                let r = build_bands(backend, &remove, &world)?;
+                Ok(Some(backend.cut(k, r)?))
+            })();
+            match built {
+                Ok(Some(h)) => {
+                    for slot in placements.iter_mut().filter(|(s, _)| *s == part.shape) {
+                        slot.1 = h;
+                    }
+                }
+                // Nothing kept at every angle: the part's own geometry stays — at its modeled
+                // angle it may stop what the part at another angle would not, so the
+                // retention proofs never count it (W0771).
+                Ok(None) => untraced.push(skip("nothing of it is kept at every angle".into())),
+                Err(e) => untraced.push(skip(format!("the kernel failed: {}", e.message))),
+            }
+            continue;
+        }
+        let bands = match turn_envelope_bands(design, part.shape, &frame) {
+            Ok(b) => b,
+            Err(why) => {
+                untraced.push(skip(why));
+                continue;
+            }
+        };
+        match build_bands(backend, &bands, &world) {
+            Ok(h) => {
+                for slot in placements.iter_mut().filter(|(s, _)| *s == part.shape) {
+                    slot.1 = h;
+                }
+            }
+            Err(e) => untraced.push(skip(format!("the kernel failed: {}", e.message))),
+        }
+    }
+    untraced
+}
+
+/// Build envelope `bands` (in an axis frame) as one solid placed at `world`.
+pub fn build_bands(
+    backend: &mut impl crate::geom::GeometryBackend,
+    bands: &[EnvelopeBand],
+    world: &Transform,
+) -> crate::geom::GeometryResult<crate::geom::Handle> {
+    let mut parts = Vec::with_capacity(bands.len());
+    for b in bands {
+        let h = (b.z1 - b.z0).max(1e-3);
+        let c = backend.cylinder(2.0 * b.r.max(1e-3), h)?;
+        parts.push(backend.translate(c, 0.0, 0.0, b.z0)?);
+    }
+    let solid = if parts.len() == 1 {
+        parts[0]
+    } else {
+        backend.fuse_many(&parts)?
+    };
+    place(backend, solid, world)
+}
+
+/// Place a handle by a rigid transform (rotation first, then translation). A transform whose
+/// rotation is no proper rotation ([`Transform::axis_angle`] is `None`: non-finite, not
+/// orthonormal, or a reflection — a half turn is a proper rotation and is placed) is an
+/// error, never placed unrotated.
+pub fn place(
+    backend: &mut impl crate::geom::GeometryBackend,
+    h: crate::geom::Handle,
+    tf: &Transform,
+) -> crate::geom::GeometryResult<crate::geom::Handle> {
+    let Some((axis, angle)) = tf.axis_angle() else {
+        return Err(crate::geom::GeometryError::new(
+            "a placement is not a proper rotation (non-finite or non-orthonormal matrix)",
+        ));
+    };
+    backend.locate(h, axis, angle, tf.trans)
+}
+
+/// The THREAD ZONE of `screw` connector `ci` in world coordinates: a cylinder on the
+/// screw's major diameter (+0.05 mm) from one pitch outside the hole's entry to its
+/// depth. A screw and its hole part may overlap ONLY inside it (the engaged threads), and
+/// there only by the screw's thread ([`thread_exemption`]); anything outside is a collision
+/// (a shoulder too long, a head sunk into the part).
+pub fn thread_zone(
+    design: &Design,
+    graph: &crate::assembly::AssemblyGraph,
+    solved: &crate::assembly::SolveResult,
+    backend: &mut impl crate::geom::GeometryBackend,
+    ci: usize,
+) -> Option<crate::geom::Handle> {
+    let conn = design.connectors.get(ci)?;
+    let spec = design.screws.get(conn.kind.screw()?)?;
+    let hole = design.threads.get(spec.hole)?;
+    let edge = graph.edges.iter().find(|e| e.connector == ci)?;
+    let world = crate::assembly::world_interface_frame(design, graph, solved, conn.a, edge.a)?;
+    let r = thread_zone_radius(design, ci)?;
+    let c = backend.cylinder(2.0 * r, hole.length + hole.pitch).ok()?;
+    let c = backend.translate(c, 0.0, 0.0, -hole.pitch).ok()?;
+    place(backend, c, &world).ok()
+}
+
+/// How far (mm) inside the hole's minor bore the [`thread_exemption`] stops: the thread's
+/// core within it is checked against the hole part like any material.
+const THREAD_CORE_MARGIN_MM: f64 = 0.05;
+/// The radial margin (mm) around the screw's other material that the [`thread_exemption`]
+/// leaves out.
+const REST_MARGIN_MM: f64 = 0.05;
+
+/// The material of the SCREWED part of `screw` connector `ci` besides its thread feature:
+/// the part's turn-envelope bands ([`turn_envelope_bands`]) in its thread frame (`+Z` into
+/// the hole, `z = 0` at the hole's entry once screwed in), with the placed thread operand
+/// left out — empty when the part is its thread alone. `Err` when it cannot be bounded.
+pub fn screw_rest_bands(
+    design: &Design,
+    graph: &crate::assembly::AssemblyGraph,
+    ci: usize,
+) -> Result<Vec<EnvelopeBand>, String> {
+    let conn = design.connectors.get(ci).ok_or("no such connector")?;
+    let spec = conn
+        .kind
+        .screw()
+        .and_then(|k| design.screws.get(k))
+        .ok_or("not a printed screw")?;
+    let edge = graph
+        .edges
+        .iter()
+        .find(|e| e.connector == ci)
+        .ok_or("the screw joins no assembly member")?;
+    let part = graph.parts.get(edge.b).ok_or("the screwed part is no assembly member")?;
+    let frame = match crate::assembly::interface_member_frame(design, conn.b, part.shape) {
+        Ok(Some(f)) => f,
+        _ => return Err("its thread frame cannot be derived".into()),
+    };
+    envelope_bands(design, part.shape, &frame, Some(spec.thread_shape))
+}
+
+/// Where a `screw` connector's screw and hole part may overlap ([`thread_exemption`]).
+#[derive(Clone, Debug)]
+pub struct ThreadExemption {
+    /// The [`thread_zone`] (world).
+    pub zone: crate::geom::Handle,
+    /// The zone without the thread's core (inside the hole's minor bore, less
+    /// [`THREAD_CORE_MARGIN_MM`]) and without every place the screw's other material
+    /// ([`screw_rest_bands`]) takes on its way in along the axis (world, fixed to the hole
+    /// part): only the screw's THREAD teeth meet the hole's thread there.
+    pub region: crate::geom::Handle,
+    /// `Some(why)` when the screw's other material cannot be bounded: `region` then keeps
+    /// the whole zone ring, and an overlap inside it is NOT proven to be the thread's.
+    pub unbounded: Option<String>,
+    /// `region` is the screw's way OUT (and across): its other material passes everything
+    /// below its top. Moving DEEPER into the hole it passes everything above its bottom
+    /// instead — this is the zone without the core and without those places (world, fixed to
+    /// the hole part; `region` itself when the screw has no other material). `None`: nothing
+    /// of the zone is exempt that way (that material covers the whole zone ring, or the
+    /// region could not be built) — the screw is judged against the whole hole part.
+    pub deeper: Option<crate::geom::Handle>,
+}
+
+/// The overlap a `screw` connector `ci` justifies: its screw and hole part may overlap only
+/// where the screw's THREAD feature meets the hole's thread — inside the [`thread_zone`],
+/// outside the hole's minor bore (the thread's core meets nothing of a hole that is really
+/// bored), and never where the screw's OTHER material is (a groove filled up, a collar fused
+/// onto the thread) or passes on its way in along the axis. `None` when it cannot be built.
+/// A screw withdrawn DEEPER through its hole has its own region ([`ThreadExemption::deeper`]):
+/// its other material then passes the zone above it, not below it.
+pub fn thread_exemption(
+    design: &Design,
+    graph: &crate::assembly::AssemblyGraph,
+    solved: &crate::assembly::SolveResult,
+    backend: &mut impl crate::geom::GeometryBackend,
+    ci: usize,
+) -> Option<ThreadExemption> {
+    let conn = design.connectors.get(ci)?;
+    let spec = design.screws.get(conn.kind.screw()?)?;
+    let hole = design.threads.get(spec.hole)?;
+    let edge = graph.edges.iter().find(|e| e.connector == ci)?;
+    let hole_frame = crate::assembly::world_interface_frame(design, graph, solved, conn.a, edge.a)?;
+    let zone = thread_zone(design, graph, solved, backend, ci)?;
+    // The zone spans `-pitch .. depth`; every tool reaches 1 mm past it at the entry.
+    let start = -hole.pitch - 1.0;
+    let r_in = (crate::printed_thread::radii(crate::printed_thread::Kind::Hole, hole.d, hole.pitch).bottom
+        - THREAD_CORE_MARGIN_MM)
+        .max(1e-3);
+    let core = backend.cylinder(2.0 * r_in, hole.length + hole.pitch + 2.0).ok()?;
+    let core = backend.translate(core, 0.0, 0.0, start).ok()?;
+    let core = place(backend, core, &hole_frame).ok()?;
+    let mut tools = vec![core];
+    let end = hole.length + 1.0;
+    // The deeper way: `Ok(spans)` of the other material's passage (radius, from z), `Err(())`
+    // when it covers the whole zone ring.
+    let mut deeper: Result<Vec<(f64, f64)>, ()> = Ok(Vec::new());
+    let mut thread_frame = None;
+    let unbounded = match screw_rest_bands(design, graph, ci) {
+        Ok(bands) => {
+            // The rest is placed where the screw is (its own thread frame).
+            let frame = crate::assembly::world_interface_frame(design, graph, solved, conn.b, edge.b)?;
+            let mut rest = Vec::new();
+            for b in bands.iter().filter(|b| b.z1 > -hole.pitch + 1e-6) {
+                // It goes in along +Z: it passes everything below its top.
+                let top = b.z1.min(end);
+                let c = backend.cylinder(2.0 * (b.r + REST_MARGIN_MM), top - start).ok()?;
+                rest.push(backend.translate(c, 0.0, 0.0, start).ok()?);
+            }
+            if !rest.is_empty() {
+                let r = if rest.len() == 1 { rest[0] } else { backend.fuse_many(&rest).ok()? };
+                tools.push(place(backend, r, &frame).ok()?);
+            }
+            // Deeper (+Z) it passes everything above its bottom, up to the zone's end.
+            let zone_r = thread_zone_radius(design, ci).unwrap_or(f64::INFINITY);
+            let coincide = frames_coincide(&frame, &hole_frame);
+            for b in &bands {
+                let from = b.z0.max(start);
+                if from >= end {
+                    continue;
+                }
+                let r = b.r + REST_MARGIN_MM;
+                if coincide && r >= zone_r && from <= -hole.pitch {
+                    deeper = Err(());
+                    break;
+                }
+                if let Ok(spans) = deeper.as_mut() {
+                    spans.push((r, from));
+                }
+            }
+            thread_frame = Some(frame);
+            None
+        }
+        Err(why) => Some(why),
+    };
+    let tool = if tools.len() == 1 { tools[0] } else { backend.fuse_many(&tools).ok()? };
+    let region = backend.cut(zone, tool).ok()?;
+    let deeper = match (deeper, thread_frame) {
+        // No other material (or it cannot be bounded: `region` keeps the whole ring).
+        (Ok(spans), _) if spans.is_empty() => Some(region),
+        (Ok(spans), Some(frame)) => (|| -> crate::geom::GeometryResult<crate::geom::Handle> {
+            let mut rest = Vec::with_capacity(spans.len());
+            for (r, from) in spans {
+                let c = backend.cylinder(2.0 * r, end - from)?;
+                rest.push(backend.translate(c, 0.0, 0.0, from)?);
+            }
+            let r = if rest.len() == 1 { rest[0] } else { backend.fuse_many(&rest)? };
+            let r = place(backend, r, &frame)?;
+            let tool = backend.fuse_many(&[core, r])?;
+            backend.cut(zone, tool)
+        })()
+        .ok(),
+        _ => None,
+    };
+    Some(ThreadExemption {
+        zone,
+        region,
+        unbounded,
+        deeper,
+    })
+}
+
+/// The radius (mm) of `screw` connector `ci`'s [`thread_zone`].
+fn thread_zone_radius(design: &Design, ci: usize) -> Option<f64> {
+    let spec = design.screws.get(design.connectors.get(ci)?.kind.screw()?)?;
+    let (hole, thread) = (design.threads.get(spec.hole)?, design.threads.get(spec.thread)?);
+    Some(
+        crate::printed_thread::radii(crate::printed_thread::Kind::Screw, thread.d, thread.pitch)
+            .major
+            .max(crate::printed_thread::radii(crate::printed_thread::Kind::Hole, hole.d, hole.pitch).bottom)
+            + 0.05,
+    )
+}
+
+/// Whether two placed frames are the same (within 1 nm and 1e-9 per rotation entry).
+fn frames_coincide(a: &Transform, b: &Transform) -> bool {
+    (0..3).all(|i| (a.trans[i] - b.trans[i]).abs() <= 1e-6 && (0..3).all(|j| (a.rot[i][j] - b.rot[i][j]).abs() <= 1e-9))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn residual_ignores_each_joints_free_motion() {
+        let want = Transform::IDENTITY;
+        // A slide's travel and spin are free; a lateral shift is not.
+        let travelled = Transform::translation(0.0, 0.0, 7.0).compose(&rot_z_transform(0.4));
+        assert!(closure_residual(ConnectorKind::Slide { joint: 0 }, &want, &travelled).0 < 1e-12);
+        let shifted = Transform::translation(0.5, 0.0, 7.0);
+        assert!((closure_residual(ConnectorKind::Slide { joint: 0 }, &want, &shifted).0 - 0.5).abs() < 1e-12);
+        // A rail also holds the spin.
+        assert!(closure_residual(ConnectorKind::Rail { joint: 0 }, &want, &travelled).1 > 0.39);
+        // A pivot's turn is free, its axial position is not.
+        assert!(closure_residual(ConnectorKind::Pivot { joint: 0 }, &want, &rot_z_transform(1.0)).0 < 1e-12);
+        assert!((closure_residual(ConnectorKind::Pivot { joint: 0 }, &want, &travelled).0 - 7.0).abs() < 1e-12);
+        // A rest may slide and turn in its plane, not sink.
+        let moved = Transform::translation(3.0, -2.0, 0.0).compose(&rot_z_transform(0.3));
+        assert!(closure_residual(ConnectorKind::Rest { joint: 0 }, &want, &moved).0 < 1e-12);
+        assert!((closure_residual(ConnectorKind::Rest { joint: 0 }, &want, &Transform::translation(0.0, 0.0, -0.2)).0 - 0.2).abs() < 1e-12);
+        // A rigid connection compares everything.
+        assert!(closure_residual(ConnectorKind::Screw { screw: 0 }, &want, &rot_z_transform(0.1)).1 > 0.09);
+    }
+
+    /// A transform whose rotation is no proper rotation (scaled: not orthonormal).
+    fn not_a_rotation() -> Transform {
+        Transform {
+            rot: [[2.0, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 1.0]],
+            trans: [1.0, 2.0, 3.0],
+        }
+    }
+
+    // Value: protects=a placement or a closure whose rotation is no proper rotation is never
+    // read as the identity — `place` refuses it and the closure residual is infinite (the loop
+    // never reads closed), while a half turn (axis read from the diagonal) is still placed;
+    // fails_when=`axis_angle() == None` falls back to `(+Z, 0)`, so an envelope / core / thread
+    // zone is built unrotated and a rigid loop with a garbage rotation reads 0 rad apart;
+    // why_new=no test fed a non-orthonormal transform to either; seam=none; no_claim=how such a
+    // transform arises (the solver keeps rotations orthonormal)
+    /// A hex-head bolt (`printed_thread(6mm, 1mm, 5mm)` under a shoulder) screwed into a
+    /// printed hole of a block (`mechanism_assembly.rs`' `SCREW`).
+    const SCREW: &str = r#"
+        struct Axle { d: Length }
+        fn main() {
+            process fdm;
+            let hole = move(rotate(printed_thread_hole(6mm, 1mm, 8mm), 1, 0, 0, 180deg), 10mm, 10mm, 12mm);
+            let block = cut(box(20mm, 20mm, 12mm), hole);
+            let thread = printed_thread(6mm, 1mm, 5mm);
+            let shoulder = move(cylinder(7mm, 4.2mm, datum_z()), 0mm, 0mm, -4.2mm);
+            let bolt = fuse(move(extrude(regular_profile(6, 10mm), 4mm, datum_z()), 0mm, 0mm, -8.2mm), shoulder, thread);
+            screw(hole, thread);
+            let demo = assembly(block, bolt);
+            emit demo;
+        }
+    "#;
+
+    /// The `(kind, translate dz, input)` of a translated primitive.
+    fn translated(d: &Design, id: crate::ir::ShapeId) -> (crate::ir::ShapeKind, f64) {
+        let s = &d.shapes[id.0];
+        let crate::ir::ShapeKind::Translate { dz, .. } = s.kind else {
+            panic!("not a translate: {:?}", s.kind);
+        };
+        (d.shapes[s.inputs[0].0].kind.clone(), dz.value)
+    }
+
+    // Value: protects=the retention (SUBSET) view keeps no material the real parts lack: a
+    // screw's root cylinder and core end where the 45° tip chamfer cuts below the root
+    // (length − 0.1·pitch), a hole cutter keeps its entry countersink, and a hole cutter's turn
+    // envelope holds that countersink; fails_when=the screw stays a root cylinder over its full
+    // length and the hole cutter a bare major cylinder (the countersink's ring of the part, out
+    // to major + pitch above the entry, stays material), so a stop can be credited on material
+    // the real parts do not have; why_new=the subset view was only checked to be thinner
+    // radially; seam=the cutter's IR (`printed_thread::build`); no_claim=the kernel booleans
+    #[test]
+    fn the_subset_view_keeps_neither_the_screw_tip_nor_the_hole_countersink() {
+        use crate::ir::{ShapeKind as K, ThreadKind};
+        let r = crate::pipeline::compile(SCREW);
+        assert!(r.accepted(), "{:?}", r.diagnostics);
+        let d = r.design.unwrap();
+        let screw = d.threads.iter().find(|t| t.kind == ThreadKind::Screw).unwrap().clone();
+        let hole = d.threads.iter().find(|t| t.kind == ThreadKind::Hole).unwrap().clone();
+        let rs = crate::printed_thread::radii(crate::printed_thread::Kind::Screw, screw.d, screw.pitch);
+        let rh = crate::printed_thread::radii(crate::printed_thread::Kind::Hole, hole.d, hole.pitch);
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+
+        let sub = retention_view(&d);
+        let K::Cylinder { diameter, height } = sub.shapes[screw.shape.0].kind else {
+            panic!("{:?}", sub.shapes[screw.shape.0].kind);
+        };
+        assert!(near(diameter.value, 2.0 * rs.bottom) && near(height.value, 4.9), "{diameter:?} {height:?}");
+        let root = &sub.shapes[hole.shape.0];
+        assert_eq!(root.kind, K::Fuse);
+        assert_eq!(root.inputs.len(), 2);
+        match translated(&sub, root.inputs[0]) {
+            (K::Cylinder { diameter, height }, dz) => {
+                assert!(near(diameter.value, 2.0 * rh.major) && near(height.value, 9.0) && near(dz, -1.0))
+            }
+            other => panic!("{other:?}"),
+        }
+        match translated(&sub, root.inputs[1]) {
+            (K::Cone { base_diameter, .. }, dz) => {
+                assert!(near(base_diameter.value, 2.0 * (rh.major + 1.0)) && near(dz, -1.0))
+            }
+            other => panic!("{other:?}"),
+        }
+        // The superset check view keeps the screw's full length.
+        let sup = check_view(&d);
+        let K::Cylinder { height, .. } = sup.shapes[screw.shape.0].kind else { panic!() };
+        assert!(near(height.value, 5.0));
+
+        // The bolt's turn core ends 0.1 mm before its thread does; the hole cutter's turn
+        // envelope holds the countersink above the entry.
+        let g = crate::assembly::build_graph(&d);
+        let (keep, _) = turn_core_bands(&d, g.parts[1].shape, &Transform::IDENTITY);
+        let top = keep.iter().map(|b| b.z1).fold(f64::NEG_INFINITY, f64::max);
+        assert!(near(top, 4.9), "{keep:?}");
+        let env = turn_envelope_bands(&d, hole.shape, &Transform::IDENTITY).expect("traceable");
+        assert!(
+            env.iter().any(|b| b.z0 <= -1.0 + 1e-9 && b.r >= rh.major + 1.0 - 1e-9),
+            "{env:?}"
+        );
+    }
+
+    #[test]
+    fn a_rotation_that_is_no_rotation_is_never_the_identity() {
+        use crate::geom::{GeometryBackend, StubBackend};
+        let mut b = StubBackend::new();
+        let c = b.cylinder(4.0, 2.0).expect("stub cylinder");
+        let err = place(&mut b, c, &not_a_rotation()).expect_err("a scaled matrix is refused");
+        assert!(err.message.contains("not a proper rotation"), "{}", err.message);
+        let half = Transform::rotation(1.0, 0.0, 0.0, std::f64::consts::PI).expect("half turn");
+        assert!(half.axis_angle().is_some());
+        assert!(place(&mut b, c, &half).is_ok(), "a half turn is a proper rotation");
+        let want = Transform::IDENTITY;
+        for kind in [
+            ConnectorKind::Screw { screw: 0 },
+            ConnectorKind::Glued,
+            ConnectorKind::Pivot { joint: 0 },
+            ConnectorKind::Slide { joint: 0 },
+            ConnectorKind::Rail { joint: 0 },
+            ConnectorKind::Rest { joint: 0 },
+        ] {
+            let (_, ang) = closure_residual(kind, &want, &not_a_rotation());
+            assert!(ang.is_infinite(), "{kind:?}: {ang}");
+        }
+        // A real half turn keeps its angle.
+        let (_, ang) = closure_residual(ConnectorKind::Glued, &want, &half);
+        assert!((ang - std::f64::consts::PI).abs() < 1e-9, "{ang}");
+    }
+}
