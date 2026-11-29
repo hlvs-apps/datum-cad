@@ -406,8 +406,9 @@ impl MeshInstance {
 impl CollisionMesh {
     /// Build a collision mesh from raw per-face triangles (`positions`, `tris` wound
     /// counter-clockwise seen from outside) and the measured `deviation` (mm). Coincident
-    /// vertices are welded, degenerate triangles dropped. `None` for an empty mesh or
-    /// non-finite input.
+    /// vertices are welded, degenerate triangles dropped. `None` for an empty mesh,
+    /// non-finite input or an OPEN surface (an edge not crossed as often one way as the
+    /// other: no inside to judge — the kernel measures such a part).
     pub fn new(positions: &[V], tris: &[[u32; 3]], deviation: f64) -> Option<CollisionMesh> {
         if positions.is_empty()
             || tris.is_empty()
@@ -435,12 +436,40 @@ impl CollisionMesh {
             }
             remap[i as usize] = (verts.len() - 1) as u32;
         }
+        if tris.iter().any(|t| t.iter().any(|&i| i as usize >= positions.len())) {
+            return None;
+        }
+        // The surface must be CLOSED: every edge crossed as often one way as the other (each
+        // shell's edges pair up; touching member shells of a union may share an edge four
+        // times). An open surface (a tray without its lid) has no inside — its winding number
+        // reads the tray's contents as outside, so a pose would be judged apart without the
+        // kernel: it is not meshed at all (the kernel measures it).
+        let mut edges: Vec<(u32, u32, i8)> = Vec::with_capacity(3 * tris.len());
+        for t in tris {
+            let w = [remap[t[0] as usize], remap[t[1] as usize], remap[t[2] as usize]];
+            for k in 0..3 {
+                let (u, v) = (w[k], w[(k + 1) % 3]);
+                if u != v {
+                    edges.push((u.min(v), u.max(v), if u < v { 1 } else { -1 }));
+                }
+            }
+        }
+        edges.sort_unstable();
+        let mut k = 0;
+        while k < edges.len() {
+            let (u, v) = (edges[k].0, edges[k].1);
+            let mut balance = 0i64;
+            while k < edges.len() && (edges[k].0, edges[k].1) == (u, v) {
+                balance += i64::from(edges[k].2);
+                k += 1;
+            }
+            if balance != 0 {
+                return None;
+            }
+        }
         let mut out_tris: Vec<[u32; 3]> = Vec::with_capacity(tris.len());
         let mut normals: Vec<V> = Vec::with_capacity(tris.len());
         for t in tris {
-            if t.iter().any(|&i| i as usize >= positions.len()) {
-                return None;
-            }
             let w = [remap[t[0] as usize], remap[t[1] as usize], remap[t[2] as usize]];
             if w[0] == w[1] || w[1] == w[2] || w[0] == w[2] {
                 continue;
@@ -2387,6 +2416,30 @@ mod tests {
         assert_eq!(judge(&a, &block, 1.0, 100.0), Verdict::Collide);
         assert_eq!(judge(&block, &a, 1.0, 100.0), Verdict::Collide);
         assert_ne!(judge_verdict(&a, &block, 1.0, 100.0), Verdict::Apart(1.0));
+    }
+
+    // Value: protects=an OPEN surface (a tray without its lid) is never meshed, so the mesh
+    // path cannot judge its contents apart; fails_when=CollisionMesh::new accepts a surface
+    // with unpaired edges: the winding number reads a block lying in the tray as outside and
+    // judge returns Apart (sweeps and the static pre-check skip the kernel); why_new=every mesh
+    // so far was closed; seam=the backend's collision_mesh returns None for it (the kernel
+    // measures the part); no_claim=does not check how the kernel then measures it
+    #[test]
+    fn an_open_tray_is_not_meshed() {
+        let closed = boxm([0.0, 0.0, 0.0], [100.0, 100.0, 10.0]);
+        // The same box without its lid (the two z = hi triangles): a shallow tray.
+        let lid: Vec<[u32; 3]> = closed.tris.iter().zip(&closed.normals).filter(|(_, n)| n[2] < 0.5).map(|(t, _)| *t).collect();
+        assert_eq!(lid.len(), closed.tris.len() - 2);
+        assert!(CollisionMesh::new(&closed.verts, &lid, 0.0).is_none(), "an open tray has no inside");
+        assert!(CollisionMesh::new(&closed.verts, &closed.tris, 0.0).is_some());
+        // Read as closed, its lidless winding would put a block lying in it outside: apart.
+        let block = boxm([45.0, 45.0, 1.0], [55.0, 55.0, 2.0]);
+        assert_eq!(judge(&inst(closed), &inst(block.clone()), 1.0, 100.0), Verdict::Collide);
+        // Two closed boxes sharing a face (a union's touching members): every edge still
+        // pairs up, so the union is meshed.
+        let u = union_mesh(&[boxm([0.0; 3], [10.0; 3]), boxm([10.0, 0.0, 0.0], [20.0, 10.0, 10.0])]);
+        assert_eq!(u.comps.len(), 1, "welded into one surface");
+        assert_eq!(u.inside([15.0, 5.0, 5.0]), Some(true));
     }
 
     #[test]
