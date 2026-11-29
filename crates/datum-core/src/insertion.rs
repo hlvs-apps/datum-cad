@@ -135,8 +135,9 @@
 //!     tries the preferred parts first and stops at the first clear one, so a pass costs
 //!     `O(candidates tried)`, not `O(remaining)`. Only a stalled pass (nothing clear)
 //!     scans everything — which it must, to tell `Blocked` from `Indeterminate`.
-//!  4. Constant per-member tables (handles, boxes, candidate axes + retractions, the
-//!     coaxial-seat pairs, the dependency counts) are built once instead of once per pass.
+//!  4. Per-member tables (handles, boxes, candidate axes + retractions, the coaxial-seat
+//!     pairs, the dependency counts) are built once instead of once per pass; a maneuver
+//!     moves its cluster's handles and boxes and refreshes the retractions.
 //!
 //! THE ONE DIFFERENCE from the exhaustive reference ([`OrderSearch::Exhaustive`], kept
 //! behind [`INSERTION_EXHAUSTIVE_ENV`]): a sample whose boolean would FAIL TO MEASURE (a
@@ -907,9 +908,10 @@ fn solve_order_located(
         }
         (lo, hi)
     };
-    // Each member's retraction: the whole assembly's extent along its axis + the margin.
-    // Constant for the whole search (the extent is over EVERY member's box, present or
-    // not), so it is computed once.
+    // Each member's retraction: the whole assembly's extent along its axis + the margin
+    // (over EVERY member's box, present or not). A maneuver that moves a cluster changes
+    // the extent: [`apply_move`] refreshes it then — every member's but a lock collar's,
+    // whose retraction is its slide travel (constant).
     let mut retractions: Vec<f64> = (0..n)
         .map(|m| {
             let d = axes[m];
@@ -1069,6 +1071,7 @@ fn solve_order_located(
         handles,
         boxes,
         cands,
+        slid,
         diag_from,
         both_ways,
         motions,
@@ -2709,10 +2712,14 @@ struct LocatedGeom<'a> {
     boxes: Vec<BBox>,
     /// The same boxes where they can be trusted as enclosures (`None` gates nothing).
     sboxes: Vec<Option<BBox>>,
-    /// Each member's candidate withdrawals (axis + retraction, constant for the whole
-    /// search), in their canonical order: one for a member with a single parent axis,
-    /// every direction of [`both_ways_axes`] otherwise.
+    /// Each member's candidate withdrawals (axis + retraction), in their canonical order: one
+    /// for a member with a single parent axis, every direction of [`both_ways_axes`]
+    /// otherwise. The axes are constant for the whole search; the retractions span the
+    /// assembly's extent, so a maneuver refreshes them ([`apply_move`]) — all but a lock
+    /// collar's slide travel.
     cands: Vec<Vec<Candidate>>,
+    /// Whether the member's retraction is a lock collar's slide travel (constant).
+    slid: Vec<bool>,
     /// Where each member's DIAGONAL second legs start in `cands` (its length when it has
     /// none): the prefill batches never cross into them, so a part that leaves on an
     /// axis-aligned candidate never has its diagonal ones judged.
@@ -2987,7 +2994,10 @@ fn move_is_clear(
 }
 
 /// Move a cluster's handles, boxes (and its hole parts' zone cuts) by `mv` and refresh
-/// every candidate's retraction (they span the whole assembly's extent).
+/// every candidate's retraction (they span the whole assembly's extent) — of every member,
+/// a single-axis one (a snap / keyed joint, a `+Z` drop) as much as a both-ways one, so its
+/// withdrawal still reaches past a cluster moved beyond the old extent; only a lock
+/// collar's slide travel stays as it is.
 ///
 /// All or nothing: every solid is located first, and only when each one moved are the
 /// handles and boxes replaced. A solid the backend cannot locate is an error and `geom`
@@ -3042,7 +3052,7 @@ fn apply_move(backend: &mut impl GeometryBackend, geom: &mut LocatedGeom<'_>, mv
     };
     let boxes = geom.boxes.clone();
     for (m, cands) in geom.cands.iter_mut().enumerate() {
-        if !geom.both_ways[m] {
+        if geom.slid.get(m).copied().unwrap_or(false) {
             continue;
         }
         for c in cands.iter_mut() {
@@ -7023,6 +7033,7 @@ mod tests {
                 }];
                 n
             ],
+            slid: vec![false; n],
             diag_from: vec![1; n],
             both_ways: vec![false; n],
             motions: vec![JointMotion::Straight; n],
@@ -7070,6 +7081,46 @@ mod tests {
         assert_eq!(geom.boxes[1].min, [0.0, 0.0, 13.0]);
         assert_eq!(geom.boxes[1].max, [10.0, 10.0, 23.0]);
         assert_eq!(geom.boxes[0], boxes[0]);
+    }
+
+    // Value: protects=after a maneuver every single-axis member's withdrawal still reaches past the moved cluster; fails_when=apply_move refreshes the extent-based retraction of both-ways members only, so a snap / keyed / `+Z`-drop member keeps the retraction from before the move and its sweep ends short of a cluster raised above the old extent; why_new=no test read a single-axis member's retraction after a move; seam=none; no_claim=does not run the search loop
+    #[test]
+    fn a_maneuver_refreshes_every_retraction_but_a_lock_collars() {
+        let d = design_of(BOLTED);
+        let g = build_graph(&d);
+        let mut stub = StubBackend::new();
+        let h: Vec<Handle> = (0..3).map(|_| stub.box3(10.0, 10.0, 10.0).expect("stub box")).collect();
+        let boxes = vec![
+            BBox {
+                min: [0.0; 3],
+                max: [10.0; 3],
+            },
+            BBox {
+                min: [0.0, 0.0, 10.0],
+                max: [10.0, 10.0, 20.0],
+            },
+            BBox {
+                min: [20.0, 0.0, 0.0],
+                max: [30.0, 10.0, 10.0],
+            },
+        ];
+        // Member #1 raised 50 mm: the assembly now reaches z = 70.
+        let mv = Maneuver {
+            members: vec![1],
+            axis: [0.0, 0.0, 1.0],
+            distance: 50.0,
+            after_removed: 0,
+            connector: 0,
+        };
+        let mut geom = bare_geom(&d, &g, h.clone(), boxes.clone());
+        apply_move(&mut stub, &mut geom, &mv).expect("the stub locates");
+        // #2 leaves along +Z on its one parent axis: out past the raised #1.
+        assert_eq!(geom.cands[2][0].retraction, 70.0 + RETRACTION_MARGIN_MM, "{:?}", geom.cands[2]);
+        // A lock collar keeps its slide travel.
+        let mut geom = bare_geom(&d, &g, h, boxes);
+        geom.slid[2] = true;
+        apply_move(&mut stub, &mut geom, &mv).expect("the stub locates");
+        assert_eq!(geom.cands[2][0].retraction, 30.0, "{:?}", geom.cands[2]);
     }
 
     /// A sleeve on a rod, `slide`d over 0..60 mm and built at 25 mm.
