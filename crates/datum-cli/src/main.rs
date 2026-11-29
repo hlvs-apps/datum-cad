@@ -4179,9 +4179,18 @@ fn print_motion(
             r.sweeps.len()
         );
     }
-    for j in &r.unswept_free {
-        // Only report a free pivot that is not driven through a loop.
-        let _ = j;
+    // A free pivot no sweep turns (one a loop drives turns with the swept joint and is
+    // checked with it): its turn is not checked, which the report says once per pivot.
+    for &j in &r.unswept_free {
+        let parts = graph
+            .edges
+            .iter()
+            .find(|e| design.connectors.get(e.connector).and_then(|c| c.kind.mech_joint()) == Some(j))
+            .map(|e| format!(" (`{}` on `{}`)", nm(e.b), nm(e.a)))
+            .unwrap_or_default();
+        println!(
+            "note: pivot #{j}{parts} turns freely and no swept motion turns it: its turn is not checked for collisions (give it a range to sweep it)"
+        );
     }
 }
 

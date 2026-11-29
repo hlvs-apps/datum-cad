@@ -9,7 +9,9 @@
 //! joint that moves WITH an earlier one (the second and third slide of a yoke on three
 //! legs) is covered by that sweep and not swept again. The other ranged joints stay at
 //! their pose. Several INDEPENDENT motions are each swept with the others at their pose;
-//! their combinations are not (the report says so).
+//! their combinations are not (the report says so). A FREE (unranged) pivot is never swept
+//! on its own: one a sweep turns (driven through a loop) is checked with that sweep; one no
+//! sweep turns is listed ([`MotionReport::unswept_free`], a note each).
 //!
 //! ## Samples
 //!
@@ -110,7 +112,9 @@ pub struct MotionReport {
     pub sweeps: Vec<Sweep>,
     /// Several independent motions: each was swept with the others at their pose.
     pub independent: usize,
-    /// Free (unranged) tree pivots: their turn is not swept.
+    /// Free (unranged) pivots that NO sweep turns — their angle is the same at every
+    /// sample of every sweep (a pivot a loop drives with the swept joint, a link pivot
+    /// of a swept yoke, is not one): their turn is not checked. Joint indices, ascending.
     pub unswept_free: Vec<usize>,
     /// A failure that prevented the check (geometry could not be built).
     pub error: Option<String>,
@@ -242,6 +246,13 @@ pub fn check_motion(
         })
         .collect();
     let mut covered: Vec<usize> = Vec::new();
+    // The free pivots some sweep turns (their angle differs from the build pose's at a
+    // sample): moved with a swept joint, so their turn is checked with it.
+    let mut free_turned = vec![false; design.mech_joints.len()];
+    let turned = |a: f64, b: f64| {
+        let d = (a - b).rem_euclid(std::f64::consts::TAU);
+        d.min(std::f64::consts::TAU - d) > 1e-6
+    };
     for &j in &ranged {
         if covered.contains(&j) {
             continue;
@@ -328,13 +339,18 @@ pub fn check_motion(
             out_of_range: Vec::new(),
             unsolved: Vec::new(),
         };
-        // Loops that did not close, joints out of range.
+        // Loops that did not close, joints out of range, free pivots this sweep turns.
         for (q, (pl, solved)) in qs.iter().zip(poses.iter()) {
             if pl.is_none() {
                 sweep.unsolved.push(*q);
                 continue;
             }
             for (k, v) in crate::mechanism::joint_values(design, graph, solved).into_iter().enumerate() {
+                if let (Some(v), Some(b)) = (&v, base_values.get(k).cloned().flatten()) {
+                    if report.unswept_free.contains(&k) && turned(v[0], b[0]) {
+                        free_turned[k] = true;
+                    }
+                }
                 let (Some(v), Some((lo_k, hi_k))) = (v, design.mech_joints[k].range) else {
                     continue;
                 };
@@ -358,6 +374,8 @@ pub fn check_motion(
         }
         report.sweeps.push(sweep);
     }
+    // Only the free pivots no sweep turned stay unchecked.
+    report.unswept_free.retain(|&k| !free_turned[k]);
     report.independent = report.sweeps.len();
     if crate::ride_assembly::profiling() {
         eprintln!("[assembly-profile] motion: {}", crate::collide::stats::summary());
@@ -892,5 +910,36 @@ fn main() {
         }
         assert_eq!(sweep.status(), Status::Indeterminate);
         assert_eq!(report.status(), Status::Indeterminate);
+    }
+
+    // Value: protects=only the free pivots no sweep turns are listed as unchecked; fails_when=unswept_free lists every unranged pivot, including the loop's pivots the swept crank drives; why_new=no test read unswept_free; seam=none; no_claim=does not check the CLI note text
+    #[test]
+    fn only_free_pivots_no_sweep_turns_are_unswept() {
+        // The four-bar plus a flag turning freely on a third pin of the base, outside the
+        // loop: the sweep of pivot #0 turns pivots #1, #2 and #3, never the flag's #4.
+        let src = FOURBAR
+            .replace(
+                "let base = fuse(move(box(60mm, 20mm, 3mm), -10mm, -10mm, -3mm), pin1, pin2);",
+                "let pin3 = move(cylinder(6mm, 9mm, datum_z()), 20mm, -30mm, 0mm);\n    \
+                 let base = fuse(move(box(60mm, 50mm, 3mm), -10mm, -40mm, -3mm), pin1, pin2, pin3);\n    \
+                 let fbore = move(cylinder(6.4mm, 5mm, datum_z()), 0mm, 0mm, -0.5mm);\n    \
+                 let flag = cut(move(box(20mm, 8mm, 4mm), -4mm, -4mm, 0mm), fbore);",
+            )
+            .replace(
+                "    let linkage = assembly(base, k1, k2, koppel);",
+                "    pivot(provide(base.pin3, Pin { d: 6mm }, pin3), provide(flag.bore, Pin { d: 6.4mm }, fbore));\n    \
+                 let linkage = assembly(base, k1, k2, koppel, flag);",
+            );
+        let design = crate::mechanism::check_view(&design_of(&src));
+        let graph = build_graph(&design);
+        let report = check_motion(&design, &graph, &mut StubBackend::new());
+        assert_eq!(report.sweeps.len(), 1);
+        assert_eq!(report.sweeps[0].moved_with, vec![0]);
+        assert_eq!(report.unswept_free, vec![4]);
+        // Without it, every free pivot is turned by the sweep.
+        let design = crate::mechanism::check_view(&design_of(FOURBAR));
+        let graph = build_graph(&design);
+        let report = check_motion(&design, &graph, &mut StubBackend::new());
+        assert!(report.unswept_free.is_empty(), "{:?}", report.unswept_free);
     }
 }

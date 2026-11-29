@@ -63,6 +63,12 @@ fn a_screwed_link_mounts_in_a_verified_order() {
     assert!(out.contains("2. Put `link` in place"), "{out}");
     assert!(out.contains("3. Screw `bolt` into `block` (M6 x 1, about 5 turns, until it seats)"), "{out}");
     assert!(out.contains("`bolt` is also the pivot pin of `link`"), "{out}");
+    // Its free pivot turns in no sweep (nothing is ranged): said once, never silently.
+    assert_eq!(
+        out.matches("note: pivot #0 (`link` on `bolt`) turns freely and no swept motion turns it").count(),
+        1,
+        "{out}"
+    );
 }
 
 #[test]
@@ -206,6 +212,8 @@ fn the_motion_sweep_finds_a_collision_inside_the_range() {
     let clear = write(&dir, "clear.datum", &FOURBAR.replace(", POST", ""));
     let (_, out) = run(&["assembly", &clear]);
     assert!(out.contains("PASS: motion of pivot #0 from -30.00° to 60.00°"), "{out}");
+    // Its three free pivots turn with the swept crank (the loop drives them): no note.
+    assert!(!out.contains("note: pivot #"), "{out}");
     // A post the crank only reaches at about 45°.
     let post = write(&dir, "post.datum", &FOURBAR.replace("POST", "move(box(4mm, 4mm, 12mm), -27mm, 16mm, 0mm)"));
     let (code, out) = run(&["assembly", &post]);
