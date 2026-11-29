@@ -4180,13 +4180,15 @@ fn print_motion(
         );
     }
     // A free pivot no sweep turns (one a loop drives turns with the swept joint and is
-    // checked with it): its turn is not checked, which the report says once per pivot.
+    // checked with it): its turn is not checked, which the report says once per pivot. Each
+    // side is named by its role (`pivot(axle, hub)`: `a` carries the pin, `b` the bore),
+    // whichever of them is the fixed one.
     for &j in &r.unswept_free {
         let parts = graph
             .edges
             .iter()
             .find(|e| design.connectors.get(e.connector).and_then(|c| c.kind.mech_joint()) == Some(j))
-            .map(|e| format!(" (`{}` on `{}`)", nm(e.b), nm(e.a)))
+            .map(|e| format!(" (the pin of `{}` in the bore of `{}`)", nm(e.a), nm(e.b)))
             .unwrap_or_default();
         println!(
             "note: pivot #{j}{parts} turns freely and no swept motion turns it: its turn is not checked for collisions (give it a range to sweep it)"

@@ -65,7 +65,7 @@ fn a_screwed_link_mounts_in_a_verified_order() {
     assert!(out.contains("`bolt` is also the pivot pin of `link`"), "{out}");
     // Its free pivot turns in no sweep (nothing is ranged): said once, never silently.
     assert_eq!(
-        out.matches("note: pivot #0 (`link` on `bolt`) turns freely and no swept motion turns it").count(),
+        out.matches("note: pivot #0 (the pin of `bolt` in the bore of `link`) turns freely and no swept motion turns it").count(),
         1,
         "{out}"
     );
@@ -226,6 +226,12 @@ fn a_lever_pinned_in_a_glued_bracket_must_be_stopped_both_ways() {
         "the base holds the lever down, the glued cap holds it on its pin:\n{out}"
     );
     assert!(out.contains("no loose parts"), "{out}");
+    // The lever carries the pin and turns in the bracket's bore: each side named by its role.
+    assert!(
+        out.contains("note: pivot #0 (the pin of `lever` in the bore of `bracket`) turns freely"),
+        "{out}"
+    );
+    assert!(!out.contains("`bracket` on `lever`"), "{out}");
     assert_eq!(code, Some(0), "{out}");
 }
 
