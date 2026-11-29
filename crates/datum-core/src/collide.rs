@@ -25,21 +25,22 @@
 //!   within it apart (a rigid motion moving no point farther than the distance cannot
 //!   close the gap). Meshes closer than their deviations prove nothing (two nearly tangent
 //!   cylinders: disjoint inscribed meshes, overlapping real surfaces) — [`Verdict::Unsure`].
-//! - [`Verdict::Touch`] — the surfaces meet or cross, but nowhere does one surface reach
-//!   deeper than [`CONTACT_TOLERANCE_MM`] into the other: a contact (a face resting on a
-//!   face, a shaft in a bore without clearance), within the tolerance band — and the
-//!   overlap the crossings bound is below the allowance (two near-coincident bodies cross
-//!   only within the band too, yet overlap almost wholly). A component lying wholly within
-//!   the band of the other surface (a part nested in another with a gap of a few
-//!   hundredths) cannot be told inside from outside: [`Verdict::Unsure`].
+//! - [`Verdict::Touch`] — the surfaces meet or cross, the region the meshes' overlap is
+//!   confined to is bounded, and the PROVEN bound of the REAL solids' overlap is within the
+//!   allowance: that region grown by the deviations plus the deviation band of every
+//!   triangle within both deviations of the other mesh (exact meshes — flat parts — add
+//!   nothing; two near-coincident bodies cross only within the contact band too, yet
+//!   overlap almost wholly). A component lying wholly within the band of the other surface
+//!   (a part nested in another with a gap of a few hundredths) cannot be told inside from
+//!   outside: [`Verdict::Unsure`].
 //! - [`Verdict::Collide`] — PROVEN overlap above the allowance: disjoint balls, each
 //!   inside both meshes by more than their deviation, whose volume exceeds the allowance
 //!   (or a whole closed component inside the other body).
 //! - When neither is proven, the overlap VOLUME of the meshes is estimated (parallel rays
 //!   through the region the overlap is confined to, each adding its length inside both):
-//!   at least twice the allowance is a [`Verdict::Collide`], at most half of it a pass
-//!   ([`Verdict::Touch`]) — a wide, thin overlap (a thread sitting in its proxy, a grazing
-//!   scrape) is decided without the kernel.
+//!   at least twice the allowance is a [`Verdict::Collide`] (a wide, thin overlap — a
+//!   thread sitting in its proxy, a grazing scrape — is failed without the kernel). An
+//!   estimate is no bound: it never passes a pose.
 //! - [`Verdict::Unsure`] — none of these: the caller decides that sample with the exact
 //!   kernel boolean, as before.
 //!
@@ -1177,7 +1178,7 @@ fn crossings(a: &CollisionMesh, b: &CollisionMesh, rel: &Transform) -> (Vec<Cros
     (out, cofaces)
 }
 
-/// The rays [`overlap_estimate`] integrates over (at most).
+/// The rays [`estimate_in`] integrates over (at most).
 const ESTIMATE_RAYS: usize = 4096;
 
 /// How far the estimated overlap volume must clear the allowance — above it by this
@@ -1306,16 +1307,11 @@ fn box_volume(b: &Aabb) -> f64 {
     (0..3).map(|k| (b.max[k] - b.min[k]).max(0.0)).product()
 }
 
-/// An ESTIMATE of the volume of `a ∩ b` (the meshes): parallel rays through the
-/// [`overlap_region`] along its thinnest axis, each adding its length inside both meshes ×
-/// its cell. `None` when the region cannot be bounded or too many rays graze an edge.
-fn overlap_estimate(ma: &CollisionMesh, mb: &CollisionMesh, rel: &Transform, inv: &Transform, xs: &[Crossing]) -> Option<f64> {
-    let region = overlap_region(ma, mb, rel, inv, xs)?;
-    estimate_in(ma, mb, inv, &region)
-}
-
-/// [`overlap_estimate`] over a region (frame of `a`, clipped) already known to hold all
-/// of `a ∩ b`.
+/// An ESTIMATE of the volume of `a ∩ b` (the meshes) over a region (frame of `a`, clipped,
+/// e.g. the [`overlap_region`]) already known to hold all of it: parallel rays along its
+/// thinnest axis, each adding its length inside both meshes × its cell. Not a bound — it
+/// may only call a far larger overlap a collision ([`real_overlap_bound`] passes a pose).
+/// `None` when too many rays graze an edge.
 fn estimate_in(ma: &CollisionMesh, mb: &CollisionMesh, inv: &Transform, region: &Aabb) -> Option<f64> {
     let region = *region;
     let ext: V = std::array::from_fn(|k| region.max[k] - region.min[k]);
@@ -1584,27 +1580,26 @@ fn judge_inner(a: &MeshInstance, b: &MeshInstance, allowance: f64, cap: f64, qui
     if shallow && !unknown && !flood_unknown {
         // Nothing reaches deeper than the band — but two near-coincident bodies (two
         // spheres a hundredth apart) cross only within the band too, and overlap almost
-        // wholly. The flood ran to its end, so its region holds all of the overlap: a
-        // region below the allowance is a contact at once; a larger one is decided by the
-        // ESTIMATED overlap volume, else by the kernel.
-        if xs.is_empty() {
+        // wholly. The flood ran to its end, so its region holds all of the meshes' overlap
+        // (none without a crossing): a contact only when the PROVEN bound of the real
+        // overlap is within the allowance; a far larger ESTIMATE is a collision, anything
+        // else the kernel's.
+        let region = if xs.is_empty() { Aabb::EMPTY } else { clip_to_both(ma, mb, &rel, &region) };
+        let bound = real_overlap_bound(ma, mb, &rel, &region);
+        if bound <= allowance {
             return Done(Verdict::Touch);
         }
-        let region = clip_to_both(ma, mb, &rel, &region);
-        if box_volume(&region) <= allowance / ESTIMATE_MARGIN {
-            return Done(Verdict::Touch);
+        if xs.is_empty() {
+            unsure_note(|| format!("contact without a crossing, real overlap bound {bound:.4} mm³ over {allowance} mm³"));
+            return Done(Verdict::Unsure);
         }
         return Done(match estimate_in(ma, mb, &inv, &region) {
             Some(est) if est > ESTIMATE_MARGIN * (allowance + crate::discharge::NEAR_BOUNDARY_EPSILON) => {
                 stats::bump(&stats::ESTIMATED);
                 Verdict::Collide
             }
-            Some(est) if est < allowance / ESTIMATE_MARGIN => {
-                stats::bump(&stats::ESTIMATED);
-                Verdict::Touch
-            }
             est => {
-                unsure_note(|| format!("shallow contact, estimate {est:?} mm³ within the margin of {allowance} mm³"));
+                unsure_note(|| format!("shallow contact, estimate {est:?} mm³, bound {bound:.4} mm³, allowance {allowance} mm³"));
                 Verdict::Unsure
             }
         });
@@ -1618,24 +1613,116 @@ fn judge_inner(a: &MeshInstance, b: &MeshInstance, allowance: f64, cap: f64, qui
     if v != Verdict::Unsure || !cofaces.is_empty() || contained_volume > 0.0 {
         return Done(v);
     }
-    // No proof either way: the ESTIMATED overlap volume decides when it clears the
-    // allowance by a wide margin (a wide, thin overlap — a thread sitting in its proxy, a
-    // grazing scrape), else the kernel. The estimate covers the crossing surfaces only: a
-    // component whose side is undecided may add to it, so then it never passes.
-    match overlap_estimate(ma, mb, &rel, &inv, &xs) {
+    // No proof either way. The overlap's region (when it can be bounded) passes the pose
+    // only by the PROVEN bound of the real overlap; an ESTIMATED overlap volume far above
+    // the allowance (a wide, thin overlap — a thread sitting in its proxy, a grazing
+    // scrape) is a collision; anything else is the kernel's. The region covers the
+    // crossing surfaces only: a component whose side is undecided may add to it, so then
+    // it never passes.
+    let Some(region) = overlap_region(ma, mb, &rel, &inv, &xs) else {
+        unsure_note(|| "deep contact, the overlap region cannot be bounded".to_string());
+        return Done(Verdict::Unsure);
+    };
+    let bound = if unknown { f64::INFINITY } else { real_overlap_bound(ma, mb, &rel, &region) };
+    if bound <= allowance {
+        return Done(Verdict::Touch);
+    }
+    match estimate_in(ma, mb, &inv, &region) {
         Some(est) if est > ESTIMATE_MARGIN * (allowance + crate::discharge::NEAR_BOUNDARY_EPSILON) => {
             stats::bump(&stats::ESTIMATED);
             Done(Verdict::Collide)
         }
-        Some(est) if est < allowance / ESTIMATE_MARGIN && !unknown => {
-            stats::bump(&stats::ESTIMATED);
-            Done(Verdict::Touch)
-        }
         est => {
-            unsure_note(|| format!("estimate {est:?} mm³ within the margin of {allowance} mm³"));
+            unsure_note(|| format!("estimate {est:?} mm³, bound {bound:.4} mm³, allowance {allowance} mm³"));
             Done(Verdict::Unsure)
         }
     }
+}
+
+/// At most this many triangle pairs are tested by one [`real_overlap_bound`] (a bound
+/// that would need more is not proven: [`f64::INFINITY`]).
+const MAX_BAND_PAIRS: usize = 1 << 20;
+
+/// A PROVEN upper bound (mm³) of the REAL solids' common volume, given `region` (frame of
+/// `a`, clipped) that holds all of the MESHES' common volume (empty when they share none).
+///
+/// Each real solid lies within its mesh grown by the mesh's deviation, so a real common
+/// point outside one mesh lies within that mesh's deviation of a point of its surface
+/// which is either inside the other mesh — on the meshes' overlap, so in `region` — or
+/// within both deviations of the other mesh's surface. The bound is therefore the region
+/// grown by the larger deviation (clipped to both meshes' boxes grown by theirs), plus
+/// the deviation band (Steiner volume) of every triangle within both deviations of the
+/// other mesh. Exact meshes (deviation 0) add nothing. [`f64::INFINITY`] when the near
+/// triangle pairs are too many to enumerate.
+fn real_overlap_bound(ma: &CollisionMesh, mb: &CollisionMesh, rel: &Transform, region: &Aabb) -> f64 {
+    let (ea, eb) = (ma.deviation, mb.deviation);
+    let grow = ea.max(eb);
+    let held = if box_volume(region) > 0.0 {
+        let bb = mb.bb.moved(rel);
+        let grown = Aabb {
+            min: std::array::from_fn(|k| (region.min[k] - grow).max(ma.bb.min[k] - ea).max(bb.min[k] - eb)),
+            max: std::array::from_fn(|k| (region.max[k] + grow).min(ma.bb.max[k] + ea).min(bb.max[k] + eb)),
+        };
+        box_volume(&grown)
+    } else {
+        0.0
+    };
+    let reach = ea + eb;
+    if reach <= 0.0 {
+        return held;
+    }
+    // Every triangle of either mesh within `reach` of the other: a dual BVH descent.
+    let (mut near_a, mut near_b) = (vec![false; ma.tris.len()], vec![false; mb.tris.len()]);
+    let reach2 = reach * reach;
+    let mut tested = 0usize;
+    let mut stack: Vec<(u32, u32)> = vec![(0, 0)];
+    while let Some((ia, ib)) = stack.pop() {
+        let na = ma.bvh.nodes[ia as usize];
+        let nb = mb.bvh.nodes[ib as usize];
+        let bbb = nb.bb.moved(rel);
+        if na.bb.dist2(&bbb) > reach2 {
+            continue;
+        }
+        match (na.count > 0, nb.count > 0) {
+            (true, true) => {
+                for &tb in &mb.bvh.idx[nb.start as usize..(nb.start + nb.count) as usize] {
+                    let tbw = moved_tri(rel, mb.tri(tb));
+                    for &ta in &ma.bvh.idx[na.start as usize..(na.start + na.count) as usize] {
+                        if near_a[ta as usize] && near_b[tb as usize] {
+                            continue;
+                        }
+                        tested += 1;
+                        if tested > MAX_BAND_PAIRS {
+                            return f64::INFINITY;
+                        }
+                        if tri_tri_dist2(&ma.tri(ta), &tbw) <= reach2 {
+                            near_a[ta as usize] = true;
+                            near_b[tb as usize] = true;
+                        }
+                    }
+                }
+            }
+            (a_leaf, b_leaf) => {
+                if !a_leaf && (b_leaf || na.bb.surface() >= bbb.surface()) {
+                    stack.push((na.start, ib));
+                    stack.push((na.start + 1, ib));
+                } else {
+                    stack.push((ia, nb.start));
+                    stack.push((ia, nb.start + 1));
+                }
+            }
+        }
+    }
+    // The Steiner volume of a flat triangle grown by `r`: 2·r·area + π/2·r²·perimeter +
+    // 4/3·π·r³.
+    let steiner = |t: [V; 3], r: f64| {
+        let area = 0.5 * norm2(cross(sub(t[1], t[0]), sub(t[2], t[0]))).sqrt();
+        let perimeter = (0..3).map(|i| norm2(sub(t[(i + 1) % 3], t[i])).sqrt()).sum::<f64>();
+        2.0 * r * area + std::f64::consts::FRAC_PI_2 * r * r * perimeter + 4.0 / 3.0 * std::f64::consts::PI * r * r * r
+    };
+    let band_a: f64 = (0..ma.tris.len()).filter(|&t| near_a[t]).map(|t| steiner(ma.tri(t as u32), ea)).sum();
+    let band_b: f64 = (0..mb.tris.len()).filter(|&t| near_b[t]).map(|t| steiner(mb.tri(t as u32), eb)).sum();
+    held + band_a + band_b
 }
 
 /// Flood the surface of each mesh from its crossing triangles into the other mesh:
@@ -1982,14 +2069,17 @@ mod tests {
     }
 
     #[test]
-    fn a_tiny_deep_poke_passes_on_its_estimated_volume() {
+    fn a_tiny_deep_poke_passes_on_its_proven_volume() {
         // A 0.2 mm cube 0.1 mm deep into a face: deeper than the band, no ball proves an
-        // overlap, and its volume (0.004 mm³) is far below the allowance (1 mm³).
+        // overlap, and its volume (0.004 mm³, proven: exact meshes, the overlap's region is
+        // the overlap) is far below the allowance (1 mm³) — and still within 0.005 mm³.
         let a = inst(boxm([0.0; 3], [10.0; 3]));
         let b = inst(boxm([4.9, 4.9, 9.9], [5.1, 5.1, 10.1]));
         assert_eq!(judge(&a, &b, 1.0, 100.0), Verdict::Touch);
-        // Against an allowance it does not clear by the margin, it is the kernel's.
-        assert_eq!(judge(&a, &b, 0.005, 100.0), Verdict::Unsure);
+        assert_eq!(judge(&a, &b, 0.005, 100.0), Verdict::Touch);
+        // Against an allowance below its bound (and not far below its estimate), it is the
+        // kernel's.
+        assert_eq!(judge(&a, &b, 0.003, 100.0), Verdict::Unsure);
     }
 
     #[test]
@@ -2243,6 +2333,28 @@ mod tests {
             Verdict::Apart(d) => assert!((d - (raw + 0.1 - band)).abs() < 1e-9, "{d}"),
             v => panic!("{v:?}"),
         }
+    }
+
+    // Value: protects=a long shallow contact of curved solids whose real overlap exceeds the allowance is never passed on an estimate; fails_when=a ray-grid estimate of the MESHES' overlap below half the allowance passes the pose (Touch) although the real surfaces, up to both deviations outside the inscribed meshes, overlap far more; why_new=every estimate test used exact box meshes; seam=none; no_claim=does not check what the kernel then decides
+    #[test]
+    fn a_long_shallow_curved_contact_is_not_passed_on_an_estimate() {
+        let (r, h, n) = (5.0, 2000.0, 64);
+        // Axes 0.0125 mm closer than tangent: the inscribed meshes cross by only ~0.0005 mm
+        // (their overlap ~0.45 mm³ over the whole height), the real solids by 0.0125 mm
+        // (~8 mm³) — far above the 1 mm³ allowance.
+        // (B is raised 0.5 mm: no end cap shares a plane with the other's.)
+        let gap = 2.0 * r - 0.0125;
+        let up = Transform::translation(0.0, 0.0, 0.5);
+        let a = inst(cylinder_mesh(0.0, r, h, n));
+        let b = inst(cylinder_mesh(gap, r, h, n)).moved(&up);
+        assert_eq!(mesh_distance(&a.mesh, &b.mesh, &up, 100.0, 0.0), 0.0, "the meshes cross");
+        let lens = 2.0 * r * r * (gap / (2.0 * r)).acos() - 0.5 * gap * (4.0 * r * r - gap * gap).sqrt();
+        assert!(lens * h > 4.0, "{}", lens * h);
+        assert_eq!(judge(&a, &b, 1.0, 100.0), Verdict::Unsure);
+        assert_eq!(judge_verdict(&b, &a, 1.0, 100.0), Verdict::Unsure);
+        // The same contact over 2 mm (~0.008 mm³ real overlap) is proven within 1 mm³.
+        let (sa, sb) = (inst(cylinder_mesh(0.0, r, 2.0, n)), inst(cylinder_mesh(gap, r, 2.0, n)).moved(&up));
+        assert_eq!(judge(&sa, &sb, 1.0, 100.0), Verdict::Touch);
     }
 
     /// One mesh of several closed shells (a `union`'s members, overlapping or not).

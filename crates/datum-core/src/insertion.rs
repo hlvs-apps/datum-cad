@@ -4517,6 +4517,8 @@ fn mesh_sweep_plan(
         ));
         match crate::collide::judge_quick(&moved, si, allowance, MESH_DISTANCE_CAP_MM) {
             Quick::Done(Verdict::Apart(d)) => {
+                // `d` is the REAL solids' gap (the judge subtracts both meshes' deviations
+                // from the meshes' gap): a translation shorter than it cannot close it.
                 if d > SWEEP_CLEAR_EPS {
                     clear = Some((offset - d, offset + d));
                 }
