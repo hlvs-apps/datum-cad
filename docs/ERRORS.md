@@ -203,7 +203,7 @@ are `[Length]` ``.
 
 **Fix:** lists are homogeneous — all elements must join to one type (`[Solid, Part]` joins to
 `[Part]` by covariance; `[Length, Angle]` does not join). A tuple needs ≥ 2 elements and no
-`()`-typed element (so never put a `provide(...)`/`connect(...)` call, which returns `()`, in a
+`()`-typed element (so never put a `connect(...)`/`require(...)` call, which returns `()`, in a
 list/tuple). For an empty list, give a type annotation: `let xs: [Solid] = [];`.
 
 ### E0116 — index is not a `Count`
@@ -1175,8 +1175,8 @@ screwed parts as their turn envelopes): a gap there is a real one. **Fix:** put 
 locator on the support's face (its `+Z` out of it) and the part's on the face it stands on.
 
 #### E0792 — a requested `datum inspect` measurement failed (CLI)
-The kernel could not measure something `datum inspect` was asked for: a body's table (e.g. a
-zero-area STL facet that has no extent), a `--section`, or a `--ray` (its crossings, or which
+The kernel could not measure something `datum inspect` was asked for: a body's table (e.g. an
+STL sliver facet the kernel reads as flat, so it has no extent), a `--section`, or a `--ray` (its crossings, or which
 stretches of the line are in material). The line on stderr names the input, the body and the
 option (`` [E0792] Error: `part.stl` body 2 `part #2`: --ray 0,0,0:1,0,0: … ``); the report on
 stdout marks the place `not measured (E0792)` and goes on; the exit is `3`. **Not a source bug.**
