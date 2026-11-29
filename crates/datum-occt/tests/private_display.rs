@@ -76,7 +76,7 @@ fn wrapper(dir: &Path) -> PathBuf {
     path
 }
 
-// Value: protects=the private Xvfb ends with its process even when no render ever connected to it, and is started private (-auth with a cookie file that is gone afterwards, -nolisten tcp); fails_when=the server is spawned before anything connects to it (a refused render orphans one Xvfb per run) or is started without -auth; why_new=the existing render tests only cover a render that connects; seam=none; no_claim=a process killed in the microseconds between the server reporting its display and datum connecting.
+// Value: protects=the private Xvfb ends with its process even when no render ever connected to it, and is started private (-auth reading the cookie from the server's own stdin — no cookie file anyone could plant again — and -nolisten tcp); fails_when=the server is spawned before anything connects to it (a refused render orphans one Xvfb per run), is started without -auth, or reads its cookie from a path in a shared directory; why_new=the existing render tests only cover a render that connects; seam=none; no_claim=a process killed in the microseconds between the server reporting its display and datum connecting.
 #[test]
 fn a_refused_render_leaves_no_private_xvfb_behind() {
     let dir = scratch();
@@ -128,10 +128,9 @@ fn a_refused_render_leaves_no_private_xvfb_behind() {
             .cloned()
     };
     assert_eq!(after("-nolisten").as_deref(), Some("tcp"), "{args:?}");
+    // The cookie never reaches the filesystem: `-auth` names the server's own stdin (a pipe
+    // only it reads), not a path in a shared directory that anyone could create again.
     let auth = after("-auth").unwrap_or_else(|| panic!("no -auth: {args:?}"));
-    assert!(
-        !Path::new(&auth).exists(),
-        "the cookie file {auth} is left behind"
-    );
+    assert_eq!(auth, "/proc/self/fd/0", "{args:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }

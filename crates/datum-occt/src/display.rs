@@ -10,11 +10,18 @@
 //!
 //! The private server is private: it never listens on TCP (`-nolisten tcp`) and admits only
 //! clients that present a fresh random MIT-MAGIC-COOKIE-1 (`-auth`). The cookie goes to the
-//! server in a 0600 temporary file (the Xauthority format, written here — no `xauth`
-//! needed), which the server reads at its first connection; the file is deleted once that
-//! connection is made, and a server that loaded its cookie keeps it. The render's own
-//! connection presents the cookie through Xlib (`XSetAuthorization` in the shim), never
-//! through `XAUTHORITY`. No other local user can connect.
+//! server through its OWN STDIN — a pipe holding one Xauthority entry (the format written
+//! here, no `xauth` needed) whose write end is closed before the server starts — and `-auth`
+//! names that stdin (`/proc/self/fd/0`; `/dev/fd/0` off Linux), never a file. The server
+//! stats its `-auth` path at EVERY connection and reloads it when it changed (an empty or
+//! missing-then-recreated file with no entry enables local access for everyone; one with
+//! another cookie admits its owner), so the path must be one nobody else can ever create or
+//! change while it runs: a cookie FILE in the shared temp directory, deleted after the first
+//! connection while its path stays visible in the server's argv, could be planted again by
+//! any local user. A pipe nobody holds a write end of never changes, resolves to the
+//! server's own descriptor, and leaves nothing on disk. The render's own connection
+//! presents the cookie through Xlib (`XSetAuthorization` in the shim), never through
+//! `XAUTHORITY`. No other local user can connect.
 //!
 //! The server lives exactly as long as this process. As soon as it reports its display this
 //! module connects to it and keeps that connection open for the life of the process, and the
@@ -78,21 +85,28 @@ mod private {
         _pipe: BufReader<ChildStdout>,
     }
 
-    /// Start `exe -displayfd 1 … -auth <cookie file>`, read the display number it prints once
-    /// it accepts connections, and connect to it at once.
+    /// The server's `-auth` path: its own standard input, resolved by the server itself.
+    #[cfg(target_os = "linux")]
+    pub(super) const AUTH_PATH: &str = "/proc/self/fd/0";
+    #[cfg(not(target_os = "linux"))]
+    pub(super) const AUTH_PATH: &str = "/dev/fd/0";
+
+    /// Start `exe -displayfd 1 … -auth <its stdin>` with the cookie in its stdin pipe, read
+    /// the display number it prints once it accepts connections, and connect to it at once.
     pub(super) fn start(exe: &OsStr) -> Result<Server, String> {
         let shown = exe.to_string_lossy().into_owned();
         let cookie = random_cookie()?;
-        // `tempfile` creates the file 0600 (owner only).
-        let auth = tempfile::Builder::new()
-            .prefix("datum-xvfb-auth-")
-            .tempfile()
-            .and_then(|mut f| {
-                f.write_all(&xauthority_entry(&cookie))?;
-                f.flush()?;
-                Ok(f)
+        // The whole entry is written and the write end closed BEFORE the server starts: the
+        // pipe (and its stat) never changes again, so the server loads the cookie exactly
+        // once (at its first connection) and never reloads it. The entry is far below the
+        // pipe's capacity, so the write never waits for a reader.
+        let auth = std::io::pipe()
+            .and_then(|(reader, mut writer)| {
+                writer.write_all(&xauthority_entry(&cookie))?;
+                drop(writer);
+                Ok(reader)
             })
-            .map_err(|e| format!("cannot write the private X server's cookie file ({e})"))?;
+            .map_err(|e| format!("cannot hand the private X server its cookie ({e})"))?;
         let mut child = Command::new(exe)
             .args([
                 "-displayfd",
@@ -104,9 +118,9 @@ mod private {
                 "tcp",
                 "-terminate",
                 "-auth",
+                AUTH_PATH,
             ])
-            .arg(auth.path())
-            .stdin(Stdio::null())
+            .stdin(auth)
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
@@ -148,9 +162,6 @@ mod private {
                 ));
             }
         };
-        // The server read the cookie file at that first connection; it is no longer needed
-        // (a server that loaded its cookie keeps it when the file goes away).
-        drop(auth);
         Ok(Server {
             display: format!(":{number}"),
             cookie,
@@ -264,7 +275,7 @@ mod private {
 mod tests {
     use super::private;
 
-    // Value: protects=the private Xvfb admits only datum's own cookie and never listens on TCP, also after its cookie file is gone; fails_when=the server starts without -auth (any local user connects) or with TCP listening, or deleting the cookie file re-opens it; why_new=nothing checked who may connect to the private server; seam=none; no_claim=a server binary other than Xvfb (DATUM_XVFB).
+    // Value: protects=the private Xvfb admits only datum's own cookie and never listens on TCP, also after its first connection loaded the cookie; fails_when=the server starts without -auth (any local user connects) or with TCP listening, or a later reload of its auth source re-opens it; why_new=nothing checked who may connect to the private server; seam=none; no_claim=a server binary other than Xvfb (DATUM_XVFB).
     #[test]
     fn the_private_server_admits_only_its_own_cookie() {
         let mut server = private::start("Xvfb".as_ref())
@@ -288,7 +299,7 @@ mod tests {
         assert!(tcp.is_err(), "the private server listens on TCP");
     }
 
-    // Value: protects=the cookie file Xvfb's -auth reads is a well-formed Xau entry for any display; fails_when=a length is written little-endian or a field is missing, so the server loads no cookie and admits nobody (or, unloaded, everyone); why_new=the file is written by datum itself, without xauth; seam=none; no_claim=Xau files with several entries.
+    // Value: protects=the cookie entry Xvfb's -auth reads (from its stdin) is a well-formed Xau entry for any display; fails_when=a length is written little-endian or a field is missing, so the server loads no cookie and admits nobody (or, unloaded, everyone); why_new=the entry is written by datum itself, without xauth; seam=none; no_claim=Xau files with several entries.
     #[test]
     fn the_cookie_file_is_one_wild_entry() {
         let e = private::xauthority_entry(&[7u8; 16]);
@@ -297,5 +308,52 @@ mod tests {
         want.extend_from_slice(&[0, 16]);
         want.extend_from_slice(&[7u8; 16]);
         assert_eq!(e, want);
+    }
+
+    // Value: protects=no local user can open the running private Xvfb by planting a file at the `-auth` path its argv shows (the server re-stats that path at every connection and reloads it when it changes: an EMPTY file enables local access for everyone, one with another cookie admits its owner); fails_when=the cookie path can be re-created while the server runs (the cookie file deleted from the shared temp directory after the first connection, its path still in argv); why_new=the cookie test above never touched the path after datum let go of it; seam=none; no_claim=a local attacker running as the same user (who can read the cookie anyway).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_auth_path_cannot_be_planted_while_the_server_runs() {
+        let mut server = private::start("Xvfb".as_ref())
+            .unwrap_or_else(|e| panic!("{e} (the render tests need Xvfb: sudo apt install xvfb)"));
+        let number: u32 = server.display[1..].parse().expect("display number");
+        // The `-auth` path as any local user sees it (`ps`).
+        let argv = std::fs::read(format!("/proc/{}/cmdline", server._child.id()))
+            .expect("the server's argv");
+        let argv: Vec<String> = argv
+            .split(|b| *b == 0)
+            .map(|a| String::from_utf8_lossy(a).into_owned())
+            .collect();
+        let auth = argv
+            .iter()
+            .position(|a| a == "-auth")
+            .and_then(|i| argv.get(i + 1))
+            .cloned()
+            .unwrap_or_else(|| panic!("no -auth: {argv:?}"));
+        // A connection attempt now (the server re-stats its auth path), then an EMPTY file
+        // created at that path where the filesystem lets anyone create one, then another
+        // attempt a second later (the server compares whole-second mtimes; a changed path
+        // would be reloaded and found without a cookie).
+        let before = private::connect(number, None);
+        let planted = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&auth)
+            .is_ok();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        let after = private::connect(number, None);
+        let still_ours = private::connect(number, Some(&server.cookie));
+        if planted {
+            let _ = std::fs::remove_file(&auth);
+        }
+        let _ = server._child.kill();
+        let _ = server._child.wait();
+        assert!(before.is_err(), "a client without the cookie was admitted");
+        assert!(
+            after.is_err(),
+            "an empty file planted at the -auth path {auth} (planted: {planted}) opened the \
+             server to every local client"
+        );
+        assert!(still_ours.is_ok(), "{:?}", still_ours.err());
     }
 }
