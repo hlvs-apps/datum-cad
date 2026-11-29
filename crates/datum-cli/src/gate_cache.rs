@@ -194,19 +194,21 @@ struct OrderRec {
     blocked: Vec<usize>,
     detail: String,
     chain_diagnostics: Vec<DiagRec>,
-    /// The certified withdrawal axis per member (the mounting instructions' directions).
-    withdrawals: Vec<Option<[f64; 3]>>,
+    /// The certified withdrawal axis per member (the mounting instructions' directions),
+    /// every component `f64::to_bits` like [`LineRec::margin`].
+    withdrawals: Vec<Option<[u64; 3]>>,
     /// The search's maneuvers (the instructions' "Move … together" steps).
     maneuvers: Vec<ManeuverRec>,
-    /// An L-shaped withdrawal's first leg per member.
-    withdrawal_pre: Vec<Option<([f64; 3], f64)>>,
+    /// An L-shaped withdrawal's first leg per member (axis, length), `f64::to_bits`.
+    withdrawal_pre: Vec<Option<([u64; 3], u64)>>,
 }
 
+/// One maneuver; its floats `f64::to_bits` like [`LineRec::margin`].
 #[derive(serde::Serialize, serde::Deserialize)]
 struct ManeuverRec {
     members: Vec<usize>,
-    axis: [f64; 3],
-    distance: f64,
+    axis: [u64; 3],
+    distance: u64,
     after_removed: usize,
     connector: usize,
 }
@@ -251,6 +253,16 @@ fn static_code(code: &str) -> &'static str {
     let leaked: &'static str = Box::leak(code.to_string().into_boxed_str());
     known.push(leaked);
     leaked
+}
+
+/// A vector stored bit-exactly (`f64::to_bits` per component).
+fn vec_bits(v: [f64; 3]) -> [u64; 3] {
+    v.map(f64::to_bits)
+}
+
+/// A vector stored by [`vec_bits`] back.
+fn vec_of_bits(b: [u64; 3]) -> [f64; 3] {
+    b.map(f64::from_bits)
 }
 
 fn line_rec(l: &ProofLine) -> LineRec {
@@ -341,19 +353,23 @@ fn entry_of(key: &CacheKey, v: &Verdict) -> Entry {
                 blocked: o.blocked.clone(),
                 detail: o.detail.clone(),
                 chain_diagnostics: o.chain_diagnostics.iter().map(diag_rec).collect(),
-                withdrawals: o.withdrawals.clone(),
+                withdrawals: o.withdrawals.iter().map(|w| w.map(vec_bits)).collect(),
                 maneuvers: o
                     .maneuvers
                     .iter()
                     .map(|m| ManeuverRec {
                         members: m.members.clone(),
-                        axis: m.axis,
-                        distance: m.distance,
+                        axis: vec_bits(m.axis),
+                        distance: m.distance.to_bits(),
                         after_removed: m.after_removed,
                         connector: m.connector,
                     })
                     .collect(),
-                withdrawal_pre: o.withdrawal_pre.clone(),
+                withdrawal_pre: o
+                    .withdrawal_pre
+                    .iter()
+                    .map(|w| w.map(|(axis, len)| (vec_bits(axis), len.to_bits())))
+                    .collect(),
             })
             .collect(),
     }
@@ -391,19 +407,23 @@ fn verdict_of(e: Entry) -> Option<Verdict> {
                 blocked: o.blocked,
                 detail: o.detail,
                 chain_diagnostics,
-                withdrawals: o.withdrawals,
+                withdrawals: o.withdrawals.into_iter().map(|w| w.map(vec_of_bits)).collect(),
                 maneuvers: o
                     .maneuvers
                     .into_iter()
                     .map(|m| Maneuver {
                         members: m.members,
-                        axis: m.axis,
-                        distance: m.distance,
+                        axis: vec_of_bits(m.axis),
+                        distance: f64::from_bits(m.distance),
                         after_removed: m.after_removed,
                         connector: m.connector,
                     })
                     .collect(),
-                withdrawal_pre: o.withdrawal_pre,
+                withdrawal_pre: o
+                    .withdrawal_pre
+                    .into_iter()
+                    .map(|w| w.map(|(axis, len)| (vec_of_bits(axis), f64::from_bits(len))))
+                    .collect(),
             },
         ));
     }
@@ -578,10 +598,12 @@ mod tests {
     }
 
     // Value: protects=a cached insertion order keeps its withdrawals, maneuvers and L-path
-    // legs (the mounting instructions are written from them); fails_when=a field is dropped
-    // on store or load, so a warm-cache `datum assembly` prints other instructions than a
-    // cold one; why_new=the round trip only covered empty fields; seam=none; no_claim=the
-    // CLI's cache-hit path (unit round trip only)
+    // legs BIT-EXACTLY, NaN / infinity included (the mounting instructions are written from
+    // them); fails_when=a field is dropped on store or load, or stored as a plain JSON number
+    // (serde_json without `float_roundtrip` reads 39.430133835633676 back 1 ULP off, writes
+    // NaN / infinity as null), so a warm-cache `datum assembly` differs from a cold one;
+    // why_new=the round trip only covered values serde_json happens to read back exactly;
+    // seam=none; no_claim=the CLI's cache-hit path (unit round trip only)
     #[test]
     fn a_verdict_round_trips_bit_exactly() {
         use datum_core::insertion::{InsertionOrder, Maneuver, OrderOutcome};
@@ -592,6 +614,9 @@ mod tests {
             code,
             fix: "f".into(),
         };
+        // 17 significant digits that serde_json's default parser reads back 1 ULP off
+        let tight = f64::from_bits(0x4043_b70e_a022_798f);
+        assert_eq!(tight.to_string(), "39.430133835633676");
         let v = Verdict {
             kernel: vec![KernelProof {
                 connector: 3,
@@ -612,15 +637,34 @@ mod tests {
                         datum_core::Span::new(1, 4),
                     )
                     .with_code("E0763")],
-                    withdrawals: vec![None, Some([0.0, 0.0, -1.0]), Some([0.1 + 0.2, -0.5, 0.0])],
-                    maneuvers: vec![Maneuver {
-                        members: vec![1, 2],
-                        axis: [0.0, 0.0, 1.0],
-                        distance: 2.5,
-                        after_removed: 1,
-                        connector: 7,
-                    }],
-                    withdrawal_pre: vec![None, Some(([0.0, 1.0, 0.0], 16.5)), None],
+                    withdrawals: vec![
+                        None,
+                        Some([0.0, 0.0, -1.0]),
+                        Some([0.1 + 0.2, -0.5, tight]),
+                        Some([f64::NAN, f64::INFINITY, f64::NEG_INFINITY]),
+                    ],
+                    maneuvers: vec![
+                        Maneuver {
+                            members: vec![1, 2],
+                            axis: [0.0, 0.0, 1.0],
+                            distance: 2.5,
+                            after_removed: 1,
+                            connector: 7,
+                        },
+                        Maneuver {
+                            members: vec![0],
+                            axis: [tight, -0.0, f64::NAN],
+                            distance: tight,
+                            after_removed: 0,
+                            connector: 2,
+                        },
+                    ],
+                    withdrawal_pre: vec![
+                        None,
+                        Some(([0.0, 1.0, 0.0], 16.5)),
+                        Some(([tight, 0.0, 0.0], f64::NAN)),
+                        Some(([0.0, 0.0, 1.0], tight)),
+                    ],
                 },
             )],
         };
@@ -628,7 +672,25 @@ mod tests {
         let key = cache_key(&d, &[], "7.9.1");
         let json = serde_json::to_vec(&entry_of(&key, &v)).unwrap();
         let back = verdict_of(serde_json::from_slice(&json).unwrap()).unwrap();
-        assert_eq!(back, v);
+        // NaN != NaN, so compare every float bit for bit
+        let bits = |o: &InsertionOrder| {
+            let w: Vec<Option<[u64; 3]>> =
+                o.withdrawals.iter().map(|w| w.map(|a| a.map(f64::to_bits))).collect();
+            let m: Vec<([u64; 3], u64)> = o
+                .maneuvers
+                .iter()
+                .map(|m| (m.axis.map(f64::to_bits), m.distance.to_bits()))
+                .collect();
+            let p: Vec<Option<([u64; 3], u64)>> = o
+                .withdrawal_pre
+                .iter()
+                .map(|w| w.map(|(a, l)| (a.map(f64::to_bits), l.to_bits())))
+                .collect();
+            (w, m, p)
+        };
+        assert_eq!(bits(&back.orders[0].1), bits(&v.orders[0].1));
+        assert_eq!(format!("{back:?}"), format!("{v:?}"));
+        assert_eq!(back.kernel, v.kernel);
         assert_eq!(
             back.kernel[0].intact.margin.map(f64::to_bits),
             Some((0.1f64 + 0.2).to_bits())
