@@ -630,9 +630,10 @@ impl CollisionMesh {
         best2.sqrt()
     }
 
-    /// Whether `p` (mesh frame) lies inside the closed mesh: the parity of ray crossings,
-    /// voted over several directions (a ray grazing an edge is discarded). `None` when no
-    /// clear majority.
+    /// Whether `p` (mesh frame) lies inside the closed mesh: the WINDING number of ray
+    /// crossings (exits minus entries — a union's overlapping member shells count twice,
+    /// never cancel out as a crossing parity would), voted over several directions (a ray
+    /// grazing an edge is discarded). `None` when no clear majority.
     fn inside(&self, p: V) -> Option<bool> {
         // Directions off every axis and diagonal (a ray along a face or an edge of an
         // axis-aligned part would graze), normalized below.
@@ -649,7 +650,7 @@ impl CollisionMesh {
         let (mut yes, mut no) = (0, 0);
         for d in DIRS {
             let Some(d) = unit(d) else { continue };
-            match self.ray_parity(p, d) {
+            match self.ray_winding(p, d) {
                 Some(true) => yes += 1,
                 Some(false) => no += 1,
                 None => {}
@@ -670,15 +671,17 @@ impl CollisionMesh {
         }
     }
 
-    /// The parity of the crossings of the ray from `o` along `d`; `None` when it grazes an
-    /// edge or vertex (ambiguous).
-    fn ray_parity(&self, o: V, d: V) -> Option<bool> {
+    /// Whether the WINDING number of the ray from `o` along `d` is positive (`o` inside):
+    /// every exit through an outward-wound triangle counts +1, every entry −1. `None` when
+    /// it grazes an edge or vertex (ambiguous) or the winding is negative (no closed,
+    /// outward-wound shell around `o`).
+    fn ray_winding(&self, o: V, d: V) -> Option<bool> {
         let inv: V = std::array::from_fn(|k| 1.0 / d[k]);
         let reach = {
             let far: V = std::array::from_fn(|k| (self.bb.max[k] - o[k]).abs().max((self.bb.min[k] - o[k]).abs()));
             norm2(far).sqrt() + 1.0
         };
-        let mut count = 0usize;
+        let mut winding = 0i64;
         let mut stack = vec![0u32];
         while let Some(ni) = stack.pop() {
             let node = self.bvh.nodes[ni as usize];
@@ -690,7 +693,7 @@ impl CollisionMesh {
                     let [a, b, c] = self.tri(t);
                     match ray_tri(o, d, a, b, c) {
                         RayHit::Miss => {}
-                        RayHit::Hit(_) => count += 1,
+                        RayHit::Hit(_, sign) => winding += i64::from(sign),
                         RayHit::Graze => return None,
                     }
                 }
@@ -699,7 +702,11 @@ impl CollisionMesh {
                 stack.push(node.start + 1);
             }
         }
-        Some(count % 2 == 1)
+        match winding {
+            w if w > 0 => Some(true),
+            0 => Some(false),
+            _ => None,
+        }
     }
 
     /// The depth (mm) of `p` (mesh frame) inside the mesh: its distance to the surface
@@ -714,8 +721,9 @@ impl CollisionMesh {
 
 enum RayHit {
     Miss,
-    /// A clean crossing at this ray parameter.
-    Hit(f64),
+    /// A clean crossing at this ray parameter: `+1` leaving the triangle's (outward-wound)
+    /// solid, `−1` entering it.
+    Hit(f64, i8),
     Graze,
 }
 
@@ -751,7 +759,9 @@ fn ray_tri(o: V, d: V, a: V, b: V, c: V) -> RayHit {
     if t <= E || u <= E || v <= E || u + v >= 1.0 - E {
         return RayHit::Graze;
     }
-    RayHit::Hit(t)
+    // `det = e1 · (d × e2) = −d · (e1 × e2)`: negative when the ray runs along the outward
+    // normal, i.e. leaves the solid.
+    RayHit::Hit(t, if det < 0.0 { 1 } else { -1 })
 }
 
 /// The closest point of triangle `abc` to `p` (Ericson, Real-Time Collision Detection 5.1.5).
@@ -1175,15 +1185,17 @@ const ESTIMATE_RAYS: usize = 4096;
 const ESTIMATE_MARGIN: f64 = 2.0;
 
 impl CollisionMesh {
-    /// Every parameter `t` at which the LINE `o + t d` (unit `d`, any sign of `t`) crosses
-    /// the mesh, ascending; `None` when it grazes an edge or vertex. For a closed mesh the
-    /// crossings alternate entry, exit.
-    fn line_hits(&self, o: V, d: V) -> Option<Vec<f64>> {
+    /// The intervals `[t0, t1]` (ascending, disjoint) in which the LINE `o + t d` (unit `d`,
+    /// any sign of `t`) lies inside the mesh — where its winding number is positive, so a
+    /// union's overlapping member shells are inside once, not cancelled; `None` when it
+    /// grazes an edge or vertex, or the crossings do not close (a negative or non-zero
+    /// final winding).
+    fn line_inside(&self, o: V, d: V) -> Option<Vec<[f64; 2]>> {
         let far: V = std::array::from_fn(|k| (self.bb.max[k] - o[k]).abs().max((self.bb.min[k] - o[k]).abs()));
         let back = norm2(far).sqrt() + 1.0;
         let start = sub(o, scale(d, back));
         let inv: V = std::array::from_fn(|k| 1.0 / d[k]);
-        let mut ts: Vec<f64> = Vec::new();
+        let mut ts: Vec<(f64, i8)> = Vec::new();
         let mut stack = vec![0u32];
         while let Some(ni) = stack.pop() {
             let node = self.bvh.nodes[ni as usize];
@@ -1195,7 +1207,7 @@ impl CollisionMesh {
                     let [a, b, c] = self.tri(t);
                     match ray_tri(start, d, a, b, c) {
                         RayHit::Miss => {}
-                        RayHit::Hit(t) => ts.push(t - back),
+                        RayHit::Hit(t, sign) => ts.push((t - back, sign)),
                         RayHit::Graze => return None,
                     }
                 }
@@ -1204,8 +1216,25 @@ impl CollisionMesh {
                 stack.push(node.start + 1);
             }
         }
-        ts.sort_by(f64::total_cmp);
-        ts.len().is_multiple_of(2).then_some(ts)
+        // An exit and an entry at the same parameter (two shells touching) leave the
+        // winding unchanged either way: exits first keep it from ever reading negative.
+        ts.sort_by(|x, y| x.0.total_cmp(&y.0).then(y.1.cmp(&x.1)));
+        let mut out: Vec<[f64; 2]> = Vec::new();
+        let (mut winding, mut start) = (0i64, 0.0_f64);
+        for (t, sign) in ts {
+            // The line starts outside the mesh's box: an exit before an entry is no shell.
+            let next = winding - i64::from(sign);
+            if next < 0 {
+                return None;
+            }
+            if winding == 0 && next > 0 {
+                start = t;
+            } else if winding > 0 && next == 0 {
+                out.push([start, t]);
+            }
+            winding = next;
+        }
+        (winding == 0).then_some(out)
     }
 }
 
@@ -1315,7 +1344,7 @@ fn estimate_in(ma: &CollisionMesh, mb: &CollisionMesh, inv: &Transform, region: 
             o[k] = region.min[k];
             o[u] = region.min[u] + (i as f64 + 0.5) * du;
             o[w] = region.min[w] + (j as f64 + 0.5) * dw;
-            let (Some(ta), Some(tb)) = (ma.line_hits(o, d), mb.line_hits(inv.apply(o), db)) else {
+            let (Some(ta), Some(tb)) = (ma.line_inside(o, d), mb.line_inside(inv.apply(o), db)) else {
                 grazed += 1;
                 continue;
             };
@@ -1323,8 +1352,8 @@ fn estimate_in(ma: &CollisionMesh, mb: &CollisionMesh, inv: &Transform, region: 
             // Both lines share the parameter (a rigid map keeps lengths): intersect the
             // inside intervals, clipped to the region.
             let mut len = 0.0;
-            for a in ta.chunks(2) {
-                for b in tb.chunks(2) {
+            for a in &ta {
+                for b in &tb {
                     let lo = a[0].max(b[0]).max(0.0);
                     let hi = a[1].min(b[1]).min(ext[k]);
                     if hi > lo {
@@ -2216,11 +2245,43 @@ mod tests {
         }
     }
 
+    /// One mesh of several closed shells (a `union`'s members, overlapping or not).
+    fn union_mesh(parts: &[CollisionMesh]) -> CollisionMesh {
+        let (mut pos, mut tris): (Vec<V>, Vec<[u32; 3]>) = (Vec::new(), Vec::new());
+        for m in parts {
+            let base = pos.len() as u32;
+            pos.extend_from_slice(&m.verts);
+            tris.extend(m.tris.iter().map(|t| t.map(|v| v + base)));
+        }
+        CollisionMesh::new(&pos, &tris, 0.0).expect("union mesh")
+    }
+
+    // Value: protects=a point inside two overlapping member shells of one mesh (a union) reads inside; fails_when=the inside test counts ray crossings by parity, so the doubly covered region reads outside and a part lying wholly in it is judged Apart; why_new=every mesh so far was one shell per solid; seam=none; no_claim=does not check the kernel's own union handling
+    #[test]
+    fn a_part_inside_two_overlapping_union_members_collides() {
+        // Two boxes overlapping in x ∈ [5, 10], one mesh; a block wholly inside the overlap.
+        let u = union_mesh(&[boxm([0.0; 3], [10.0; 3]), boxm([5.0, 0.0, 0.0], [15.0, 10.0, 10.0])]);
+        assert_eq!(u.comps.len(), 2);
+        assert_eq!(u.inside([7.5, 5.0, 5.0]), Some(true), "the doubly covered region is inside");
+        assert_eq!(u.inside([2.0, 5.0, 5.0]), Some(true));
+        assert_eq!(u.inside([20.0, 5.0, 5.0]), Some(false));
+        let hits = u.line_inside([7.5, 5.0, -5.0], [1.0, 0.0, 0.0]).map(|h| h.len());
+        assert_eq!(hits, Some(0), "a line beside both boxes is inside nowhere");
+        let along = u.line_inside([-5.0, 4.0, 3.0], [1.0, 0.0, 0.0]).expect("clean line");
+        assert_eq!(along.len(), 1, "{along:?}");
+        assert!((along[0][0] - 5.0).abs() < 1e-9 && (along[0][1] - 20.0).abs() < 1e-9, "{along:?}");
+        let a = inst(u);
+        let block = inst(boxm([6.0, 2.0, 2.0], [9.0, 8.0, 8.0]));
+        assert_eq!(judge(&a, &block, 1.0, 100.0), Verdict::Collide);
+        assert_eq!(judge(&block, &a, 1.0, 100.0), Verdict::Collide);
+        assert_ne!(judge_verdict(&a, &block, 1.0, 100.0), Verdict::Apart(1.0));
+    }
+
     #[test]
     fn the_line_hits_of_a_box_pair_up() {
         let m = boxm([0.0; 3], [10.0; 3]);
-        let hits = m.line_hits([3.3, 4.4, -5.0], [0.0, 0.0, 1.0]).expect("clean line");
-        assert_eq!(hits.len(), 2);
-        assert!((hits[0] - 5.0).abs() < 1e-9 && (hits[1] - 15.0).abs() < 1e-9, "{hits:?}");
+        let hits = m.line_inside([3.3, 4.4, -5.0], [0.0, 0.0, 1.0]).expect("clean line");
+        assert_eq!(hits.len(), 1);
+        assert!((hits[0][0] - 5.0).abs() < 1e-9 && (hits[0][1] - 15.0).abs() < 1e-9, "{hits:?}");
     }
 }
