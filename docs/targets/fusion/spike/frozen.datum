@@ -1,0 +1,10 @@
+// Frozen-body probe (docs/targets/FUSION.md, item 11): the smallest datum STEP
+// (a moved block) that 11-frozen-body.ts embeds and imports as a base feature.
+fn main() {
+    process fdm;
+    emit frozen_block();
+}
+
+fn frozen_block() -> Solid {
+    return move(box(12.0mm, 8.0mm, 5.0mm), 3.0mm, 4.0mm, 0.0mm);
+}

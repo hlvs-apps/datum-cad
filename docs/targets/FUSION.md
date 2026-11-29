@@ -1,0 +1,408 @@
+# Fusion 360 target — proven TypeScript recipes (Phase 0 spike)
+
+For the agent who implements the Rust → Fusion TypeScript writer. Every recipe here was
+RUN against real Fusion (cloud/headless, Fusion MCP `MCP.ExecuteTypeScript`, engine build
+**2706.1.14** = `Latest`, plus **2705.1.5** for the import check), and measured. The
+runnable scripts are in [`fusion/spike/`](fusion/spike/) — one standalone script per
+feature kind; copy from them, do not re-derive. Each script creates its own document,
+builds, MEASURES, changes user parameters, recomputes and measures again; its
+`adsk.result` JSON is the proof.
+
+| Script | Proves |
+| --- | --- |
+| `01-parameters.ts` | user parameters, expressions, the function table, units, names, `createByString` vs `createByReal` |
+| `02-sketches.ts` | sketches on XY / offset / angled planes, lines, 3-point arc, circle, dimensions = expressions, polygon with expression vertices, negative dimensions |
+| `03-extrude-revolve-sweep-loft.ts` | extrude new/join/cut/intersect, revolve by angle, sweep along an arc and along a 3D fitted spline, loft |
+| `04-primitives.ts` | box / cylinder / cone / point cone / sphere as sketch + extrude / revolve |
+| `05-fillet-chamfer.ts` | fillet / chamfer on edges picked by geometric key, all-edges fillet, fillet on cut-born edges, recompute |
+| `06-shell.ts` | shell with open faces picked by face key |
+| `07-combine-move-mirror.ts` | combine cut/join/intersect, move (translate, rotate about Z, rotate about an arbitrary direction, free move), mirror + remove |
+| `08-patterns.ts` | rectangular / circular body patterns and a circular FEATURE pattern, counts and spacing as expressions |
+| `09-holes.ts` | hole feature: simple blind (flat bottom), counterbore through all, countersink |
+| `10-components-joints.ts` | components, occurrences, transforms, rigid + revolute joints with expression offset/angle |
+| `11-frozen-body.ts` | frozen geometry: exact B-rep built in the script (`BRepBodyDefinition`) in a base feature, mesh body; file import status |
+| `12-roundtrip.ts` + `probe.datum` | the acceptance round trip against datum (item 12) |
+| `14-profile-extras.ts` | `fillet_profile`, `offset_profile`, `regular_profile`, coil probe |
+| `frozen.datum` | the tiny STEP source used for the import checks |
+
+## 1. Status per feature kind
+
+| datum construct | Fusion recipe | Status |
+| --- | --- | --- |
+| named `Length`/`Angle`/`Count`/`Dimensionless` arguments | `userParameters.add(name, createByString(expr), unit, comment)` | **works** (names: §3.3) |
+| derived defaults (`a = b * 2 + 3mm`) | expression user parameter | **works**, dependents follow |
+| `box` | rectangle sketch on XY + extrude | **works**, exact |
+| `cylinder` | circle on XY + extrude | **works**, exact |
+| `cone` (frustum and point-tipped) | half-section on XZ + revolve 360° | **works**, exact |
+| `sphere` | half disc on XZ + revolve 360° | **works**, exact |
+| `extrude(profile, h, z)` | sketch + `extrudeFeatures` | **works** |
+| `revolve(profile, angle[, offset])` / `revolve(w, h, angle, axis)` | sketch on XZ + `revolveFeatures` about `zConstructionAxis` | **works** |
+| `sweep(profile, arc_path)` | path sketch + profile on `setByDistanceOnPath` plane + `sweepFeatures` | **works** |
+| `sweep(profile, point_path)` | 3D `sketchFittedSplines` path | **works** (spline through the points; not expression-driven) |
+| `sweep(…, helix_path)` | — | **not possible parametrically**: `coilFeatures` has no `createInput`/`add`; freeze |
+| `loft([profiles], h, z)` | profiles on offset planes + `loftFeatures` | **works** |
+| `rect/circle/polygon_profile` | sketch lines/circles pinned by dimensions | **works** (pinning recipe §4.2 — with the perturbation caveat) |
+| `regular_profile(n, af)` | `addScribedPolygon` + construction circle Ø `af` | **works**, `n` fixed at export (not a parameter) |
+| `rounded_rect_profile` / `fillet_profile` | sketch `addFillet` + radial dimension | **works** |
+| `offset_profile` | `sketch.offset` + its auto dimension, source → construction | **works** |
+| `cut` / `fuse` / `intersect` | `combineFeatures` (or an extrude with Cut/Join/Intersect operation) | **works** |
+| `union` | separate bodies (NewBody) | **works** |
+| `move` | `moveFeatures` `defineAsTranslateXYZ` with expressions | **works**, parametric |
+| `rotate(s, ax, ay, az, a)` | `defineAsRotate(axis, expr)`; arbitrary axis = construction axis through origin + a SKETCH point | **works**, angle parametric (axis direction fixed) |
+| `mirror(s, nx, ny, nz)` | `mirrorFeatures` + `removeFeatures` on the source | **works-with-caveat**: proven on the origin planes; another normal needs a construction plane through the origin (e.g. `setByThreePoints` on sketch points — untested) |
+| `fillet` (all edges) | all `body.edges` into one constant-radius edge set | **works** |
+| `fillet_edges` / `chamfer_edges` / `fillet_in` / `chamfer_in` / `edge_between` | edges picked by geometric key (§5) | **works**, survives recompute |
+| `shell(s, faces, t)` | `shellFeatures` with faces picked by key | **works** |
+| `bore_hole` / through holes | `holeFeatures` at a pinned sketch point | **works** (`tipAngle = 180 deg` for flat bottoms) |
+| `linear_pattern` / `circular_pattern` | `rectangularPatternFeatures` / `circularPatternFeatures` on bodies | **works-with-caveat** (rect pattern needs an explicit direction two) |
+| `assembly` + connectors | components + occurrences + joints (rigid / revolute) | **works** (probe only; offsets/angles parametric) |
+| `spur_gear`, `helical_gear`, `printed_thread*`, `import_geometry`, `helix_path` sweeps | — | **freeze** (§7) |
+| frozen geometry | exact `BRepBodyDefinition` in a `BaseFeature` | **works**; STEP file import: **not possible on 2706** (§7) |
+
+## 2. The script contract (MCP.ExecuteTypeScript, inline)
+
+- **No top-level `import`/`export`, no top-level `await`** (compile error: "not a module").
+  `adsk` is ambient. Types: `type Design = import('@adsk/fusion').adsk.fusion.Design;`.
+- Wrap the work in `function run() { … } run();`. Return data with
+  `adsk.result = JSON.stringify(...)` and progress with `adsk.log(...)` — the capture
+  is a TEXTUAL rewrite of exactly those spellings (no aliasing).
+- **`const` enums cannot be aliased**: `const OP = adsk.fusion.FeatureOperations;` is a
+  compile error. Write `adsk.fusion.FeatureOperations.CutFeatureOperation` in full
+  (enum MEMBER values may be stored: `const H = adsk.fusion.DimensionOrientations.HorizontalDimensionOrientation;`).
+- Out-parameters come back as tuples: `const [ok, s, e] = edge.evaluator.getParameterExtents();`.
+- Start every script with `app.documents.add(FusionDesignDocumentType)` and
+  `design.designType = adsk.fusion.DesignTypes.ParametricDesignType` (the default
+  in the cloud session is already parametric, `designType == 1`).
+- **Never touch `fs`.** The runtime exposes a global `fs` with only `fs.promises`; ANY
+  call (`writeFile` to `/tmp` or `.`) hung the engine — "Fusion crashed or hangs", the
+  session went to `error` (reproduced twice; relaunch ≈ 1–2 min). There is no `require`.
+  A script is a pure, synchronous API program — which also matches datum's sandbox
+  stance.
+- Construction geometry from fixed coordinates is **direct-modeling only** ("Environment
+  is not supported" in a parametric design): `constructionAxes … setByLine(InfiniteLine3D)`,
+  `constructionPoints … setByPoint(Point3D)`. Use a SKETCH point/line instead (sketch
+  points may have any z: a sketch on XY accepts `Point3D(x, y, z)`).
+- After a body goes through `baseFeature.startEdit() / bRepBodies.add / finishEdit()`
+  the returned `BRepBody` is STALE (a later Combine fails
+  `ALL_TOOL_BODY_REFERENCE_LOST`): re-read `baseFeature.bodies` after `finishEdit()`.
+- Check health after `design.computeAll()`: every `design.timeline.item(i).healthState`
+  must be `HealthyFeatureHealthState`; warnings do not throw (a fractional pattern count
+  only WARNS and rounds). `12-roundtrip.ts` `checkHealth` throws with the item name.
+- Calls that outlive ~40 s come back `status='working'` + `callId` → collect with
+  `fusion_call_result`, never re-send.
+
+## 3. Parameters, units, expressions
+
+### 3.1 Units
+
+- API internal units: **length cm, angle rad** (volume cm³, area cm², force
+  kg·cm/s² = 0.01 N, stress → `30 MPa` evaluates to 300000). `Point3D`, `value`,
+  `radius`, `BRepBody.volume`, physical properties: all internal. Multiply by 10 / 100 /
+  1000 for mm / mm² / mm³. The design's display unit is `mm`.
+- `ValueInput.createByString('…')` — the expression is kept **verbatim, full
+  precision** (`12.345678901234567 mm` → `12.345678901234569 mm`, value exact). A bare
+  number takes the PARAMETER's unit (`'4'` with unit `mm` → `4 mm`; `'w * 2 + 3'` →
+  `w * 2 + 3 mm`; in an angle context bare numbers are DEGREES).
+- `ValueInput.createByReal(x)` — `x` is internal (cm/rad) and the stored expression
+  AND value are **rounded to display precision**: `createByReal(1/3)` → `3.3333333 mm`,
+  value `0.33333333000000004`; `param.value = x` rounds the same way.
+  **The writer emits `createByString` only**, with a unit on every literal.
+- Trig functions take an ANGLE: a unitless argument is read as **degrees**
+  (`sin(30)` → `sin(30 deg)`, `cos(PI / 3)` → `cos((PI / 3) * 1 deg)`). datum works in
+  rad: emit `sin(x * 1 rad)` for a bare number, or keep the argument angle-typed.
+- `Length * Angle` is a unit error (`w * lean` invalid); arc lengths need
+  `w * lean / 1 rad`. `lean / 1 rad` / `lean / 1 deg` give unitless numbers.
+- `floor/ceil/round` of a LENGTH work on the internal cm value (`floor(40 mm)` = 4 cm =
+  40 mm, but `floor(42 mm)` = 4 cm): emit `floor(x / 1 mm) * 1 mm`.
+- `asin(1 mm)` is ACCEPTED (uses the cm number 0.1): the writer must only pass
+  dimensionless arguments to `asin/acos/atan`.
+
+### 3.2 Expression support (measured, `01-parameters.ts`)
+
+Argument separator is **`;`**, never `,`.
+
+| Expression | Result |
+| --- | --- |
+| `sin cos tan` | yes (angle argument) |
+| `asin acos atan` | yes, return an angle |
+| `atan2(y; x)` | **no** (invalid) → `if(x > 0 mm; atan(y / x); if(x < 0 mm; atan(y / x) + 180 deg; 90 deg))` was validated (correct mod 360°); datum's (−180°, 180°] range needs a `y` sign branch inside — same constructs, not run separately |
+| `sqrt` | yes; `sqrt(w * w)` with unit mm ok, `sqrt(w)` invalid |
+| `abs` | yes |
+| `min(a; b)` / `max(a; b)` | yes, **2 arguments only** (nest for more), same dimension |
+| `floor ceil round` | yes (`round(2.5)` = 3); see the cm caveat |
+| `hypot` | **no** → `sqrt(a * a + b * b)` |
+| `PI` | yes; `pi` **no** |
+| `E`, `exp`, `ln`, `log` (base 10), `pow(a; b)`, `a ^ b` | yes |
+| `sign` | **broken**: `sign(-2)` = 0 — never emit |
+| `%` | modulo, yes (`mod` no) |
+| `if(cond; a; b)` with `> >= < <= ==` | yes (`?:`, `iff` no) |
+| unit mixing | `in + mm` ok, `deg + rad` ok, `mm + deg` invalid, `mm * mm` needs unit `mm^2` |
+| `1e-9 mm`, `1.5e-1 mm` | yes (rewritten `1E-09 mm`) |
+| `um` | **no** — `micron` yes |
+| `w * tan(90 deg)` | evaluates to 6.5e16 (no error) |
+| `w / 0`, `sqrt(-1)` | invalid |
+
+**Silent zero:** for a UNITLESS parameter (`units ''`) an invalid expression (`pi`,
+`hypot(…)`, `sqrt(-1)`, `sin(1 mm)`, `?:`) is ACCEPTED with value 0 — no error. Length/
+angle parameters throw `Invalid expression`. The writer validates every expression with
+`design.unitsManager.isValidExpression(expr, unit)` before `add` (done in
+`12-roundtrip.ts` `param`).
+
+### 3.3 Parameter names
+
+Rejected with `param name is not valid` (from `01-parameters.ts`): unit names and
+symbols (`c f g l m r s A C F H J K N R S T V W pl cd in ft yd mi mil nm mm cm km dm
+rad deg grad min hr kg Pa psi bar atm kN MPa GPa J ml gal pt qt dl`), functions and
+constants (`cos sin tan sqrt abs floor ceil round PI E if`), `and or not`, and dotted
+names. Accepted: `w d h t x y z n a b ch fr px pd pw dd hole_d pocket_depth w_2 _x r_
+true false sec rev hz` and non-ASCII. The unit table is Fusion's, so the writer must not
+hard-code it: **resolve names at run time** — try the datum name, on `param name is not
+valid` retry `name_`, `name__` — and build every expression from a lookup `N('<datum
+name>')` (`12-roundtrip.ts`: datum `r` became `r_`). Put the datum name in the
+parameter comment.
+
+A driver change re-evaluates dependents at once (`w` 40 → 50 mm: `dd = w * 2 + 3 mm`
+8.3 → 10.3 cm). Dimension parameters created by features are model parameters
+(`d8`, `d9`, …) whose `.expression` the writer sets to user-parameter expressions.
+
+## 4. Sketches
+
+### 4.1 Planes and the sketch frame
+
+- `root.xYConstructionPlane` — sketch x/y = model X/Y.
+- `root.xZConstructionPlane` — **sketch +y = model −Z** (`sketch.transform` rows
+  `[1,0,0,0] [0,0,1,0] [0,-1,0,0]`): a revolve profile at height h is drawn at sketch
+  y = −h, and a path drawn at sketch y > 0 goes to model z < 0.
+- Offset plane: `constructionPlanes.createInput().setByOffset(root.xYConstructionPlane,
+  createByString('off * 2'))` — parametric.
+- Angled plane: `setByAngle(root.xConstructionAxis, createByString('ang'),
+  root.xYConstructionPlane)` — rotation about +X, normal (0, −sin a, cos a).
+- Plane normal to a path start: `setByDistanceOnPath(path, createByString('0'))`
+  (proportional 0…1).
+- Sketch on a construction plane, not on a face: faces are topology, planes are
+  parameters (all recipes here do that).
+
+### 4.2 Pinning geometry to expressions
+
+- **Point at (xExpr, yExpr):** horizontal + vertical distance dimensions from
+  `sketch.originPoint`. The dimension value is SIGNED RELATIVE TO THE SIDE THE POINT IS
+  DRAWN ON (a horizontal dimension set to `-(5 mm)` moved the end from x = +5 to −5).
+  So draw the point at its evaluated position and write `sign(default) × expr`:
+  `x > 0 ? xExpr : '-(' + xExpr + ')'`; that stays correct when a parameter change
+  carries the coordinate through 0. A STRUCTURALLY zero coordinate is
+  `addVerticalPoints(origin, p)` / `addHorizontalPoints(origin, p)` (a dimension that
+  merely evaluates to 0 is accepted too).
+- **Perturbation gotcha:** drawn EXACTLY at the target, a polygon whose two vertices
+  share an x (or y) fails the next origin dimension with
+  `VCS_SKETCH_OVER_CONSTRAINTS` (a 30×20 rectangle of lines: the second x-dimension).
+  Draw each vertex slightly off (`04-primitives.ts` `jit`: `c * (1 + 0.01 k)` per vertex
+  and axis, zeros at `0.1 k`), add the constraints, and the solver lands exactly on the
+  target (volumes exact to 1e-12).
+- **Rectangle:** `addTwoPointRectangle` + `addHorizontal`/`addVertical` on its four lines
+  + the min corner pinned + one horizontal and one vertical size dimension on the
+  corner's two lines (`03`, `05`, `12` `rect`). Drawn exactly is fine here.
+- Circle: `addByCenterRadius` + centre pinned + `addDiameterDimension(c, textPt)
+  .parameter.expression = 'dia'`.
+- Three-point arc: `sketchArcs.addByThreePoints(p1, p2, p3)`; radius by
+  `addRadialDimension`. A D-shape (chord + arc, centre on the origin) is fully
+  constrained by centre coincident + radius + horizontal chord + origin ON the chord
+  (`addCoincident(origin, chord)`; `addMidPoint` there is over-constrained).
+- `fillet_profile`: `sketchArcs.addFillet(l0, l0.end, l1, l1.start, r)` +
+  `addRadialDimension(arc).parameter.expression = 'pr'` (fully constrained).
+- `offset_profile`: `sketch.offset(ObjectCollection([curves]), directionPoint, d)`
+  creates ONE `SketchOffsetCurvesDimension`: set its expression; make the source curves
+  `isConstruction = true` so only the offset loop is a profile.
+- `regular_profile(n, af)`: `sketchLines.addScribedPolygon(centre, n, angle, r, false)`
+  makes the lines + a `PolygonConstraint` (no dimension). Pin `PolygonConstraint
+  .centerPoint`, add a construction circle on that centre with diameter `af`, tangent to
+  one edge, that edge horizontal → fully constrained, across-flats parametric. `n` is
+  baked in at export (changing the count needs a re-export).
+- `sketch.isFullyConstrained` is readable — assert it in debug output.
+- Profiles: `sketch.profiles.item(i)`; `profile.areaProperties()` for checks.
+
+## 5. References by geometric key
+
+The writer resolves datum's selections (edge sets, `fillet_in` regions, face tags) on
+its OWN geometry at export time and emits KEYS — a point on the entity plus a
+direction / normal. In the script:
+
+- **Edge** (`05`, `12` `edgeByKey`): scan `body.edges`; keep edges whose tangent at the
+  parameter midpoint is parallel to the key direction (|dot| > 0.9999); take the one
+  whose midpoint is nearest the key point; fail loudly when the distance is > 1e-3 cm.
+  `component.findBRepUsingPoint(point, BRepEdgeEntityType, 1e-4, false)` + the direction
+  filter returned the SAME edges (4/4) — either works.
+- **Face** (`06`): `findBRepUsingPoint(point, BRepFaceEntityType, 1e-4, false)`, keep the
+  face whose `face.evaluator.getNormalAtPoint(point)` matches the key's OUTWARD normal
+  (the face evaluator honours face orientation).
+- Keys are evaluated ONCE, on the default geometry, while the script builds. After
+  that Fusion's own topological naming carries the selection: in `05` the vertical-edge
+  fillet stayed on the four corners after `w` 40 → 60, `h` 20 → 25, `fr` 3 → 4 (fillet
+  cylinders moved to (56, 4) / (56, 26) …), and the fillet on the four edges of a CUT
+  pocket followed the pocket when its position and size changed; volumes matched the
+  analytic values to 1e-11 relative. Not tested: a change that splits/merges the keyed
+  edge (topology change) — expect a timeline error there, not a silent re-pick.
+
+## 6. Feature recipes (all expression-driven, all measured)
+
+| Feature | Recipe (see the script) | Measured |
+| --- | --- | --- |
+| Extrude new body | `extrudeFeatures.createInput(profile, NewBody)`, `setDistanceExtent(false, V('t'))` | plate 40×30×10 → 50×30×12 exact |
+| Extrude join / cut / intersect | same with Join / Cut / Intersect, `input.participantBodies = [body]`; downward cut: `setOneSideExtent(DistanceExtentDefinition.create(V('pocket')), NegativeExtentDirection)`; `addSimple(profile, V('-4 mm'), …)` also extrudes downward | exact |
+| Revolve | `revolveFeatures.createInput(profile, root.zConstructionAxis, NewBody)`, `setAngleExtent(false, V('ang'))` | 270° → 180° exact |
+| Sweep | `F.createPath(sketchCurve)`; profile on `setByDistanceOnPath(path, V('0'))` plane, centre = `modelToSketchSpace(start.worldGeometry)`; `sweepFeatures.createInput(profile, path, NewBody)` | π·r²·L exact, before and after `bend_r`/`pipe_d` change |
+| Sweep along points | `sketchFittedSplines.add(ObjectCollection of Point3D with z)` as the path | works (not parametric) |
+| Loft | `loftFeatures.createInput(NewBody)`, `loftSections.add(profile)` ×2 | works, height parametric |
+| box / cylinder / cone / sphere | `04` `box` / `cylinder` / `cone` / `sphere` | volumes exact (6000, 2827.4334, 1828.4069, 1206.3716, 1436.7550 mm³) before and after |
+| Fillet | `filletFeatures.createInput()`, `edgeSetInputs.addConstantRadiusEdgeSet(edges, V('fr'), tangentChain)` | exact |
+| Chamfer | `chamferFeatures.createInput2()`, `chamferEdgeSets.addEqualDistanceChamferEdgeSet(edges, V('ch'), false)` | exact |
+| Shell | `shellFeatures.createInput([faces], false)`, `insideThickness = V('wall')` | exact (open top; open top + x-min) |
+| Combine | `combineFeatures.createInput(target, ObjectCollection([tool]))`, `operation = Cut/Join/Intersect`, `isKeepToolBodies = false` | exact |
+| Move translate | `moveFeatures.createInput2([body])`, `defineAsTranslateXYZ(V('mx'), V('0 mm'), V('mz'), true)` | parametric: moved with the parameters |
+| Move rotate | `defineAsRotate(root.zConstructionAxis, V('rot'))`; arbitrary direction: `constructionAxes … setByTwoPoints(root.originConstructionPoint, sketchPoint)` | parametric angle (30° → 60° centroid exact) |
+| Free move | `defineAsFreeMove(Matrix3D)` | works, NOT parametric |
+| Mirror | `mirrorFeatures.createInput([body], root.yZConstructionPlane)` then `removeFeatures.add(source)` | mirrored copy follows the source's parameters |
+| Rectangular pattern | `rectangularPatternFeatures.createInput([body], axis, V('n'), V('pitch'), SpacingPatternDistanceType)` **+ `setDirectionTwo(otherAxis, V('1'), V('0 mm'))`** | 4 → 6 copies, pitch 10 → 7 mm |
+| Circular pattern | `circularPatternFeatures.createInput([body or feature], root.zConstructionAxis)`, `quantity = V('n')`, `totalAngle = V('360 deg')`, `isSymmetric = false` | 6 → 8 bodies; feature pattern of a cut 5 → 7 holes, volume exact |
+| Hole | `holeFeatures.createSimpleInput(V('hole_d'))` / `createCounterboreInput(d, cb_d, cb_depth)` / `createCountersinkInput(d, cs_d, cs_angle)`; `setPositionBySketchPoint(p)` (point on a construction plane at the top, pinned); `setDistanceExtent(V('depth'))` or `setAllExtent(PositiveExtentDirection)`; `tipAngle = V('180 deg')` for a flat bottom (default 118° drill point); `participantBodies` | all three exact before and after |
+| Components | `root.occurrences.addNewComponent(Matrix3D)`, geometry in `occ.component`; second instance `addExistingComponent(comp, matrix)`; user parameters are design-wide | works |
+| Joints | `JointGeometry.createByPlanarFace(proxyFace, null, CenterKeyPoint)` on the occurrences' body faces; `joints.createInput(g1, g2)`; `setAsRigidJointMotion()` or `setAsRevoluteJointMotion(ZAxisJointDirection)`; `offset = V('gap')`, `angle = V('swing')` | rigid: cap at z = base_h + gap, followed 12 → 20 mm; revolute: angle 30° → 45° followed |
+
+Notes:
+- `participantBodies` on every Cut/Join/Intersect and hole — otherwise Fusion picks the
+  bodies it touches.
+- Rectangular pattern without an explicit direction two made a SECOND direction of 3
+  coincident copies (12 bodies for n = 4) — always call `setDirectionTwo(…, V('1'), …)`.
+- A non-integer count only warns ("does not evaluate to an exact integer value") and
+  rounds — health check.
+- Pattern copies get renumbered names on recompute (`lin (12)`): never key bodies by
+  pattern-copy name.
+- Occurrence `transform` is a fixed matrix (not parametric); joints are the parametric
+  placement. `occ.transform2` reads the solved pose.
+- datum's primitive frames (matching datum, checked by the round trip): `box` corner at
+  the origin; `cylinder`/`cone` base on XY at z = 0, axis +Z; `sphere` centred on the
+  origin; `circular_pattern` = the solid moved +X by the radius, then patterned about Z.
+
+## 7. Frozen bodies (geometry that cannot be parametric)
+
+What was tried, in order:
+
+1. **MCP.IO `mode=import`** (download a STEP from an http(s) URL, into the current
+   design). On **2706.1.14 (`Latest`) it fails for every URL** — even a signed URL of
+   Fusion's own STEP export — with `UNKNOWN: Invalid path, access restricted to . path.`
+   (the worker cannot write the download). `data:` URLs are refused (`downloadUrl must be
+   an http(s) URL`). **On 2705.1.5 (`version: 2705_00`) it works**: the STEP becomes a new
+   occurrence (component named after the STEP product) holding a Base Feature with the
+   body, grouped in the timeline (`Group1`). Needs a public http(s) URL for datum's STEP
+   — nothing in the MCP tool set uploads a local file.
+2. **A temp file + `TemporaryBRepManager.createFromFile` / `importManager`** — impossible:
+   the only file API is `fs.promises`, and calling it crashes the engine (§2).
+3. **Exact B-rep in the script — WORKS (`11-frozen-body.ts`)**:
+   `BRepBodyDefinition.create()` → `lumpDefinitions.add().shellDefinitions.add()`;
+   `createVertexDefinition(Point3D)`; `createEdgeDefinitionByCurve(v0, v1, Line3D |
+   Circle3D | …)` (a closed circle: `v0 == v1`); `faceDefinitions.add(Plane | Cylinder
+   | …, isParamReversed)`; per loop `bRepCoEdgeDefinitions.add(edge, isOpposedToEdge)`;
+   `doFullHealing = true`; `createBody()`. Then
+   `const bf = root.features.baseFeatures.add(); bf.startEdit();
+   root.bRepBodies.add(body, bf); bf.finishEdit();` and re-read `bf.bodies`. A 12×8×5
+   box (volume 480, area 392) and a Ø6×5 cylinder (141.3717 mm³, 3 faces: two planes
+   with one circular edge each + a periodic cylinder face bounded by both circles) came
+   out solid and exact; a Combine Join of the frozen block onto a parametric plate
+   recomputed correctly when the plate thickness changed (2280 → 4080 mm³). No file, no
+   network, deterministic.
+4. **Mesh body**: `root.meshBodies.addByTriangleMeshData(coords_cm, indices, [], [])`
+   inside a base feature — works (12 triangles); a mesh cannot take part in B-rep
+   booleans.
+
+**Plan impact:** the frozen-body fallback is route 3 — the writer must walk datum's OCCT
+B-rep (vertices, edges with their exact curves, faces with their exact surfaces,
+loops/coedges with orientation) and emit `BRepBodyDefinition` code. Planes, cylinders and
+circles are proven; cones, spheres, tori, ellipses and NURBS surfaces/curves
+(`NurbsSurface.create…`, `NurbsCurve3D.create…`) are the same API but UNTESTED — prove
+them in the writer phase (gears, threads and sweeps are B-spline heavy). Route 1 is a
+fallback only with engine 2705 pinned plus a host for the STEP. Script size: inline
+code goes through the MCP call; the ~10 KB scripts here were fine — measure the limit
+before embedding a large B-rep.
+
+## 8. Round trip vs datum (item 12 — the acceptance method)
+
+1. `probe.datum` (plate 60×40×8, 4 vertical edges rounded r = 4, Ø10 through hole at
+   (w/4, d/2), 18×20×3 pocket at x = w/2) — `datum check` OK.
+2. `cargo run -p datum-cli -- export docs/targets/fusion/spike/probe.datum -o <dir>`.
+3. `12-roundtrip.ts` in Fusion → `MCP.IO {mode: export, format: step}` → `curl` the
+   signed URL into a NEW EMPTY directory (the body is BASE64 text: `base64 -d`) →
+   `datum inspect` both.
+4. Change user parameters in the SAME Fusion design (`w = 72 mm`, `r_ = 5 mm`,
+   `hole_d = 12 mm`, `pocket_depth = 4.5 mm`; `computeAll`; health check), export again;
+   datum side: `datum configure probe.datum --headless --set w=72mm --set r=5mm --set
+   hole_d=12mm --set pocket_depth=4.5mm -o probe.gen.datum` next to a copy of the probe
+   whose `main` emits `probe_plate_configured()`, then `datum export <that dir>`.
+
+| | datum | Fusion | deviation |
+| --- | --- | --- | --- |
+| defaults: volume | 17381.8053 mm³ | 17381.8053 mm³ | 0 (< 5e-5) |
+| area | 6639.8407 mm² | 6639.8407 mm² | 0 |
+| centroid | (29.9830, 20.0000, 3.8447) | (29.9830, 20.0000, 3.8447) | 0 |
+| box | 60 × 40 × 8 | 60 × 40 × 8 | 0 |
+| topology | 16 faces (11 plane, 5 cyl), 39 edges | 16 faces (11 plane, 5 cyl), 39 edges | same |
+| changed: volume | 20343.5398 mm³ | 20343.5398 mm³ | 0 |
+| area | 7857.8053 mm² | 7857.8053 mm² | 0 |
+| centroid | (36.0839, 20.0000, 3.8606) | (36.0839, 20.0000, 3.8606) | 0 |
+| box | 72 × 40 × 8 | 72 × 40 × 8 | 0 |
+
+Fusion's own measurement in the script agrees too (17381.8053 / 20343.53984648406 mm³).
+Inside Fusion the body has 38 edges (no seam on the hole cylinder); its exported STEP
+reads 39 in `datum inspect`, like datum's. The exported product/body is named after the
+document (`(Unsaved)`) — name components (and save) if names must survive.
+
+## 9. Desktop Fusion
+
+What the shipped API declarations (`@adsk/fusion` d.ts in `fusion_api_index`) say:
+`adsk.core.ProgrammingLanguages` = `PythonProgrammingLanguage`, `CPPProgramminglanguage`,
+**`TypeScriptProgrammingLanguage`** — "the various languages supported for Fusion scripts
+and add-ins" — and `adsk.core.Scripts` ("equivalent functionality of the Scripts and
+Add-Ins dialog") has `createScriptInput(name, programmingLanguage, isAddIn)`, with
+`OperatingSystems` Windows / Mac. So the 2706 API itself lists TypeScript as a
+script/add-in language of the Scripts and Add-Ins machinery. UI classes are tagged
+`@permissions ui` (e.g. `Command`, `TableCommandInput`). The curated samples carry a
+classification `standalone` / `fixture-required` / `desktop-only`; every sample read here
+was `standalone` and the index returned no `desktop-only` sample for the query.
+
+What is NOT shown: that desktop Fusion runs THESE files unchanged. The inline contract is
+MCP-specific — `adsk.result` / `adsk.log` are captured by a textual rewrite of the MCP
+wrapper, and the samples' header says the scripts are written for "the MCP.ExecuteTypeScript
+capture wrapper". A desktop TypeScript script presumably needs Fusion's script project
+layout (manifest, `run` entry) and would ignore `adsk.result`. No desktop was available to
+test. Recommendation: keep the generated script a pure `run()` over the API with output
+behind one tiny `report(json)` function, so a desktop wrapper (or a Python port) can be
+added once a desktop run is verified.
+
+## 10. Timings (cloud, engine 2706)
+
+- `start_fusion`: ~10 s (fresh); relaunch after a crash ≈ 1–2 min.
+- One `MCP.ExecuteTypeScript` round trip: a few seconds end to end (MCP + compile). Time
+  inside Fusion (`Date.now()` in the script): build 0.1–0.6 s, recompute after a
+  parameter change 0.03–0.33 s for the spike designs (03: 515 / 254 ms, 05: 356 / 323 ms,
+  07: 568 / 285 ms, 12: 383 ms build, 117 ms change).
+- `MCP.IO` STEP export: a few seconds; the download is base64 text.
+
+## 11. Gotchas (checklist for the writer)
+
+1. Units: internal cm/rad; `createByString` with explicit units ONLY (`createByReal`
+   rounds). Unitless trig arguments are degrees.
+2. Names: resolve at run time (`r`, `pl`, `cd`, `m`, `s`, `T`, … are rejected).
+3. Validate every expression with `isValidExpression` — unitless invalid → silent 0.
+4. `;` separates function arguments; no `atan2`, `hypot`, `pi`; `sign` is broken;
+   `min/max` take two arguments.
+5. XZ sketch: +y is model −Z.
+6. Pinned points: sign relative to the drawn side; perturb vertices that share a
+   coordinate; zeros are point constraints.
+7. Never alias a `const enum`; no top-level `await`; never call `fs`.
+8. Fixed-coordinate construction points/axes/lines are direct-modeling only — use
+   sketch points.
+9. Base-feature bodies are stale after `finishEdit()` — re-read `bf.bodies`.
+10. `participantBodies` on every Cut/Join/Intersect/Hole; `setDirectionTwo` on every
+    rectangular pattern; `tipAngle = 180 deg` for flat holes.
+11. Health-check after `computeAll()` — warnings (fractional counts) do not throw.
+12. Coil / helix sweeps are not creatable; gears, threads, imported geometry: freeze
+    (exact `BRepBodyDefinition`).
+13. MCP.IO import is broken on `Latest` (2706.1.14); works on 2705_00.

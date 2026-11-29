@@ -1,0 +1,29 @@
+// Fusion round-trip probe (docs/targets/FUSION.md, item 12): a plate with a
+// through hole, a pocket from the top, and rounded vertical corners. Every size is
+// a named `Length` argument so `datum configure --set` and the Fusion user
+// parameters of `12-roundtrip.ts` describe the same family.
+fn main() {
+    process cnc_mill;
+    emit probe_plate();
+}
+
+fn probe_plate(
+    w: Length = 60.0mm,          // plate size along X
+    d: Length = 40.0mm,          // plate size along Y
+    t: Length = 8.0mm,           // plate thickness along Z
+    r: Length = 4.0mm,           // radius of the four vertical corner edges
+    hole_d: Length = 10.0mm,     // through hole, centred at (w / 4, d / 2)
+    pocket_l: Length = 18.0mm,   // pocket size along X, starting at x = w / 2
+    pocket_w: Length = 20.0mm,   // pocket size along Y, centred on d / 2
+    pocket_depth: Length = 3.0mm,
+) -> Solid {
+    require(hole_d < d);
+    require(pocket_w < d);
+    require(pocket_depth < t);
+    let plate = box(w, d, t);
+    let rounded = fillet_edges(plate.edge_vertical, r);
+    let hole = move(cylinder(hole_d, t + 2.0mm, datum_z()), w / 4, d / 2, -1.0mm);
+    let pocket = move(box(pocket_l, pocket_w, pocket_depth + 1.0mm),
+                      w / 2, (d - pocket_w) / 2, t - pocket_depth);
+    return cut(cut(rounded, hole), pocket);
+}
