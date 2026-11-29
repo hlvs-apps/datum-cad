@@ -88,16 +88,22 @@ pub struct PlannedPart {
 /// and its settings, the material — so parts made or printed differently are separate files.
 type PrintKey = ([u8; 32], datum_core::ir::PartManufacturing);
 
-/// One mechanism deliverable's prints: each distinct print (its key — `None`: no digest, a
-/// file of its own) and how many copies the machine holds.
-type MachinePrints = Vec<(Option<PrintKey>, usize)>;
+/// One mechanism deliverable's prints: each distinct DIGESTED print (its key) with how many
+/// copies the machine holds, and how many prints have no digest (each a file of its own).
+struct MachinePrints {
+    digested: Vec<(PrintKey, usize)>,
+    undigested: usize,
+}
 
-/// Whether two deliverables are the SAME machine (another pose of it): the same prints, each
-/// as often. A print without a digest never matches (counted twice rather than lost).
+/// Whether two deliverables are the SAME machine (another pose of it): the same digested
+/// prints, each as often, and as many prints without a digest. Those cannot be compared, so
+/// a matching pose still plans them again (an extra file rather than a lost part).
 fn same_machine(a: &MachinePrints, b: &MachinePrints) -> bool {
-    a.len() == b.len()
-        && b.iter()
-            .all(|(k, n)| k.is_some() && a.iter().any(|(ka, na)| ka == k && na == n))
+    a.undigested == b.undigested
+        && a.digested.len() == b.digested.len()
+        && b.digested
+            .iter()
+            .all(|(k, n)| a.digested.iter().any(|(ka, na)| ka == k && na == n))
 }
 
 /// The GLOBAL STEP of one mechanism assembly deliverable (printed screws / mechanism
@@ -202,15 +208,26 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
                     None => groups.push((key, name, shape, 1)),
                 }
             }
-            // The SAME machine in another pose (an earlier `emit` with exactly these prints,
-            // each as often) is already counted: no file again. A different machine is
-            // counted in full, its prints shared with another machine its own files.
-            let prints: MachinePrints = groups.iter().map(|(k, _, _, n)| (*k, *n)).collect();
-            if machines.iter().any(|m| same_machine(m, &prints)) {
-                continue;
+            // The SAME machine in another pose (an earlier `emit` with exactly these digested
+            // prints, each as often, and as many without a digest) is already counted: its
+            // digested prints get no file again; a print without a digest cannot be proven
+            // the same part, so it is planned again (its own file, never lost). A different
+            // machine is counted in full, its prints shared with another machine its own files.
+            let prints = MachinePrints {
+                digested: groups
+                    .iter()
+                    .filter_map(|(k, _, _, n)| k.map(|k| (k, *n)))
+                    .collect(),
+                undigested: groups.iter().filter(|(k, ..)| k.is_none()).count(),
+            };
+            let same_pose = machines.iter().any(|m| same_machine(m, &prints));
+            if !same_pose {
+                machines.push(prints);
             }
-            machines.push(prints);
-            for (_, name, shape, n) in groups {
+            for (key, name, shape, n) in groups {
+                if same_pose && key.is_some() {
+                    continue;
+                }
                 named.push((name, emit.name.clone(), shape));
                 counts.push(n);
             }
@@ -1199,6 +1216,51 @@ mod tests {
                 ("table", "z", "table-2", 1),
                 ("plate", "z", "plate-2", 1),
                 ("p1", "z", "p1-2", 3)
+            ],
+            "{plan:#?}"
+        );
+    }
+
+    // Value: protects=a second pose of the same machine holding a print WITHOUT a digest
+    // (`cut_opt`) adds only that print again, not the whole machine; fails_when=a machine is
+    // the same pose only when every print has a digest (table, plate and the boxes doubled
+    // as `-2` files, each with its own count); why_new=every pose test had digested prints
+    // only; seam=none; no_claim=counting the undigested print once (it cannot be proven the
+    // same part).
+    #[test]
+    fn a_second_pose_with_an_undigested_print_doubles_only_that_print() {
+        let src = format!(
+            "struct S {{ d: Length }}
+            {}
+            fn main() {{
+                process fdm;
+                let x = a();
+                let y = a();
+                emit x;
+                emit y;
+            }}",
+            machine(
+                "a",
+                "let p1 = box(20.0mm, 10.0mm, 4.0mm);
+                 let p2 = box(20.0mm, 10.0mm, 4.0mm);
+                 let q = cut_opt(box(20.0mm, 10.0mm, 4.0mm), move(cylinder(1mm, 10.0mm, z), 5.0mm, 5.0mm, -1.0mm));",
+                "p1, p2, q"
+            )
+        );
+        let plan = plan_of(&src);
+        let got: Vec<(&str, &str, &str, usize)> = plan
+            .parts
+            .iter()
+            .map(|p| (p.name.as_str(), p.deliverable.as_str(), p.stem.as_str(), p.count))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("table", "x", "table", 1),
+                ("plate", "x", "plate", 1),
+                ("p1", "x", "p1", 2),
+                ("q", "x", "q", 1),
+                ("q", "y", "q-2", 1)
             ],
             "{plan:#?}"
         );
