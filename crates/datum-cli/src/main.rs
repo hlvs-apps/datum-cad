@@ -4544,18 +4544,14 @@ fn discharge_obligations(
         fem: fem.then(datum_core::fem_run::FemRunOptions::default),
         roots: roots.to_vec(),
     };
-    // A mechanism design is measured on its CHECK VIEW: printed threads as their envelope
-    // cylinders and screwed parts as their turn envelopes — supersets of the real parts, so
-    // every clearance reads no larger than the real one (conservative), without booleaning
-    // hundreds of helical threads. Thread engagement is the `screw` connector's own proof.
-    let checked;
-    let design = if datum_core::mounting::applies(design) {
-        checked = datum_core::mechanism::check_view(design);
-        &checked
-    } else {
-        design
-    };
-    let report = datum_core::discharge::discharge_with(design, &mut backend, &opts);
+    // A mechanism design measures only the forms that are CONSERVATIVE on its check view
+    // there (printed threads as their envelope cylinders, screwed parts as their turn
+    // envelopes — supersets of the real parts): `clearance(a, b) >= x` and a pair's
+    // `interference(a, b) <= v`, without booleaning hundreds of helical threads. Every
+    // other obligation (volume / mass / weight, FEM, the opposite bounds) is measured on
+    // the REAL parts, as `datum simulate` does. Thread engagement is the `screw`
+    // connector's own proof. One report, in the obligations' order.
+    let report = datum_core::discharge::discharge_with_check_view(design, &mut backend, &opts);
     // A FEM result that could not be cached still stands (best effort).
     for note in &report.notes {
         eprintln!("note: {note}");

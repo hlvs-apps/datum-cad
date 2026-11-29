@@ -934,8 +934,13 @@ fn numeric_rank(a: &[f64], m: usize, n: usize) -> usize {
 ///
 /// The view keeps its deliverable explicit (`scope_root`), since rewritten thread
 /// subtrees leave unreferenced nodes behind. Real geometry (exports, the retention
-/// proofs, obligations) never uses it. A design with no printed thread is returned
-/// unchanged (byte-identical checks).
+/// proofs) never uses it. Of the obligations, only the two forms a superset cannot pass
+/// optimistically are measured on it — a lower bound on a clearance (`clearance(a, b) >=
+/// x`) and an upper bound on a pair's interference (`interference(a, b) <= v`),
+/// [`crate::discharge::conservative_on_check_view`]; every other obligation (volume /
+/// mass / weight, FEM, the opposite bounds) is measured on the real parts
+/// ([`crate::discharge::discharge_with_check_view`]). A design with no printed thread is
+/// returned unchanged (byte-identical checks).
 pub fn check_view(design: &Design) -> Design {
     view(design, false)
 }

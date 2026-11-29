@@ -386,6 +386,110 @@ pub fn discharge_with(
     }
 }
 
+/// Whether obligation `o` is CONSERVATIVE when measured on a mechanism's assembly CHECK
+/// VIEW ([`crate::mechanism::check_view`]: printed threads as their major / root
+/// cylinders, screwed parts as their turn envelopes — never less material than the real
+/// parts). Exactly two forms are:
+///
+/// - a LOWER bound on a clearance, `clearance(a, b) >= x` (or `> x`): more material only
+///   shrinks the gap, so a pass on the view is a pass on the real parts;
+/// - an UPPER bound on a PAIR's interference, `interference(a, b) <= v` (or `< v`): more
+///   material only grows the overlap.
+///
+/// Every other obligation — the opposite bounds, `==`, a layout's `interference(x)`,
+/// `volume` / `mass` / `weight` (they would measure the wrong solid), every FEM metric (a
+/// thread-less cylinder is stiffer than the real screw), an unstructured predicate — could
+/// pass on the view and fail on the real parts, so it is measured on the real design.
+pub fn conservative_on_check_view(o: &Obligation) -> bool {
+    o.predicate.as_ref().is_some_and(|p| match p.metric {
+        Metric::Clearance => matches!(p.op, CompareOp::Ge | CompareOp::Gt),
+        Metric::Interference => matches!(p.op, CompareOp::Le | CompareOp::Lt),
+        _ => false,
+    })
+}
+
+/// [`discharge_with`] for any design, a MECHANISM design included
+/// ([`crate::mounting::applies`]: printed screws or mechanism joints). There, each
+/// obligation [`conservative_on_check_view`] is measured on the assembly CHECK VIEW (no
+/// helical thread booleaned, every angle of a screwed part at once) and every other one on
+/// the REAL design — the same parts `datum simulate` measures. One report: the results in
+/// the obligations' IR order, the build warnings of both lowerings (each once) and the
+/// FEM notes. Any other design, or one whose check view is the design itself (no printed
+/// thread), is exactly [`discharge_with`].
+pub fn discharge_with_check_view(
+    design: &Design,
+    backend: &mut impl GeometryBackend,
+    opts: &DischargeOptions,
+) -> DischargeReport {
+    if !crate::mounting::applies(design) {
+        return discharge_with(design, backend, opts);
+    }
+    let view = crate::mechanism::check_view(design);
+    if view == *design {
+        return discharge_with(design, backend, opts);
+    }
+    let on_view: Vec<bool> = design
+        .obligations
+        .iter()
+        .map(conservative_on_check_view)
+        .collect();
+    if on_view.iter().all(|&v| v) {
+        return discharge_with(&view, backend, opts);
+    }
+    if on_view.iter().all(|&v| !v) {
+        return discharge_with(design, backend, opts);
+    }
+    let pick = |from: &Design, side: bool| -> Design {
+        let mut d = from.clone();
+        d.obligations = from
+            .obligations
+            .iter()
+            .zip(&on_view)
+            .filter(|(_, &v)| v == side)
+            .map(|(o, _)| o.clone())
+            .collect();
+        d
+    };
+    let viewed = discharge_with(&pick(&view, true), backend, opts);
+    let real = discharge_with(&pick(design, false), backend, opts);
+    merge_in_order(&on_view, viewed, real)
+}
+
+/// Merge the reports of [`discharge_with_check_view`]'s two halves back into one, in the
+/// original order: result `i` is the next one of `viewed` when `on_view[i]`, else of
+/// `real`. Warnings: the view's, then each of the real lowering's not already reported.
+fn merge_in_order(
+    on_view: &[bool],
+    viewed: DischargeReport,
+    real: DischargeReport,
+) -> DischargeReport {
+    let mut from_view = viewed.results.into_iter();
+    let mut from_real = real.results.into_iter();
+    let results = on_view
+        .iter()
+        .filter_map(|&v| {
+            if v {
+                from_view.next()
+            } else {
+                from_real.next()
+            }
+        })
+        .collect();
+    let mut warnings = viewed.warnings;
+    for w in real.warnings {
+        if !warnings.contains(&w) {
+            warnings.push(w);
+        }
+    }
+    let mut notes = viewed.notes;
+    notes.extend(real.notes);
+    DischargeReport {
+        results,
+        warnings,
+        notes,
+    }
+}
+
 /// The result-cache warning of a FEM run (best effort: never a failure).
 fn fem_cache_note(run: &FemCaseRun) -> Option<&str> {
     match &run.outcome {
@@ -1819,5 +1923,42 @@ mod tests {
         ));
         let report = discharge(&d, &mut FakeBackend::with_volume(1000.0004));
         assert_eq!(report.results[0].status, Status::Indeterminate);
+    }
+
+    // Value: protects=the rule of which obligations a mechanism may measure on its superset
+    // check view; fails_when=an optimistic form (an upper-bound clearance, a lower-bound
+    // interference, a layout's interference, a physical property) is admitted to the view, or
+    // a conservative one dropped; why_new=the rule is new; seam=none; no_claim=the kernel
+    // measurements themselves (cli_mechanism_views)
+    #[test]
+    fn only_lower_bound_clearances_and_upper_bound_pair_interferences_use_the_check_view() {
+        let d = design_of(&mass_program(
+            "1.0",
+            "let layout = union(b, c);
+             obligation(clearance(b, c) >= 0.2mm, fdm);
+             obligation(clearance(b, c) > 0.2mm, fdm);
+             obligation(interference(b, c) <= 0.0, fdm);
+             obligation(interference(b, c) < 1.0, fdm);
+             obligation(clearance(b, c) <= 5mm, fdm);
+             obligation(clearance(b, c) == 5mm, fdm);
+             obligation(interference(b, c) >= 1.0, fdm);
+             obligation(interference(layout) <= 0.0, fdm);
+             obligation(volume(b) <= 2000 * 1mm * 1mm * 1mm, fdm);
+             obligation(mass(b) <= hold / standard_gravity(), fdm);",
+        ));
+        let got: Vec<bool> = d
+            .obligations
+            .iter()
+            .map(conservative_on_check_view)
+            .collect();
+        assert_eq!(
+            got,
+            [true, true, true, true, false, false, false, false, false, false],
+            "{:?}",
+            d.obligations
+                .iter()
+                .map(|o| &o.description)
+                .collect::<Vec<_>>()
+        );
     }
 }
