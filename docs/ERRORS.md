@@ -1187,10 +1187,18 @@ with another option; select the bodies that can be measured with `--body`.
 A pivot's / slide's bore is larger than its pin / guide by less than twice the process
 `running_clearance`: printed, it may bind. **Fix:** open the bore, or calibrate the clearance.
 
-#### W0771 — a screwed part's turn envelope cannot be bounded (warning)
-The part contains geometry the envelope tracer cannot bound (a sweep, a loft, an import, a
-pattern): its collisions are checked at the modeled angle only. **Fix:** build the screwed part
-from coaxial primitives, or accept the check at the drawn angle.
+#### W0771 — a screwed part's turn envelope cannot be bounded (warning; exit 3)
+A screwed part's final angle is not controlled, so the assembly checks turn it: the check view
+grows it to its TURN ENVELOPE, the retention view thins it to its TURN CORE. The part contains
+geometry the tracer cannot bound (a sweep, a loft, an import, a pattern — a `circular_pattern`
+knurl fused onto its head, or grooves cut into it), or its thread's frame cannot be derived: it
+stays at its modeled angle, and nothing that rests on it passes. On the check view its collision
+pairs, its moving pairs, the insertion order (also the pre-write gate's of `build -o` / `export`),
+the fastener accesses and the obligations measured there that read it are INDETERMINATE; on the
+retention view it is no stop, and a slide-off / lift claim it would hold is INDETERMINATE.
+Printed by `datum assembly`, by the gate, and with the obligations of `verify` / `build -o` /
+`export`; the command exits `3`. **Fix:** build the screwed part from coaxial primitives
+(cylinders, a regular-profile head, cuts of those).
 
 #### W0786 — a `rest`'s contact is not proven (warning; exit 3)
 The separation of a `rest`'s support and part could not be measured (no kernel, an unbuilt part),

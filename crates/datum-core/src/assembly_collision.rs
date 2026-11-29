@@ -44,7 +44,7 @@
 
 use crate::assembly::AssemblyGraph;
 use crate::discharge::{Status, NEAR_BOUNDARY_EPSILON};
-use crate::geom::{lower_with_placements, placement_of, BBox, GeometryBackend, Handle};
+use crate::geom::{lower_with_placements_with_warnings, placement_of, BBox, GeometryBackend, Handle};
 use crate::ir::Design;
 
 /// The intended press-fit allowance (mm³). A common volume at or below this is
@@ -121,6 +121,9 @@ pub struct CollisionReport {
     /// Every panel nut against every member except its own part (connector order,
     /// then member order). Counted in the tallies and the verdict like a pair.
     pub nuts: Vec<NutCollision>,
+    /// The screwed parts the check view could not turn (`W0771`): measured at their
+    /// modeled angle only, so none of their pairs / nuts passes (INDETERMINATE).
+    pub untraced: Vec<crate::mechanism::UntracedTurn>,
 }
 
 impl CollisionReport {
@@ -159,7 +162,7 @@ impl CollisionReport {
 
 /// Measure pairwise assembly collision in the SOLVED positions.
 ///
-/// Lowers `design` ONCE with [`lower_with_placements`] (which applies the solved
+/// Lowers `design` ONCE with [`crate::geom::lower_with_placements`] (which applies the solved
 /// transforms in M4), then for every pair of distinct sub-parts measures the common
 /// volume of their placed handles and decides PASS / FAIL / INDETERMINATE against
 /// the [`PRESS_FIT_ALLOWANCE`] (with the [`NEAR_BOUNDARY_EPSILON`] determinism
@@ -189,10 +192,10 @@ pub fn check_collisions_with(
 ) -> CollisionReport {
     // Build the assembly once, capturing each member's placed handle.
     let t_lower = std::time::Instant::now();
-    let lowered = lower_with_placements(design, backend);
+    let lowered = lower_with_placements_with_warnings(design, backend);
     crate::ride_assembly::note("  collision: the geometry", t_lower);
-    let placements = match lowered {
-        Ok((_root, placements)) => placements,
+    let (placements, untraced) = match lowered {
+        Ok(l) => (l.placements, l.untraced),
         Err(diags) => {
             // The geometry could not be built: report every pair as indeterminate
             // (never a silent pass), attributing the lowering failure.
@@ -214,7 +217,11 @@ pub fn check_collisions_with(
                 }
             }
             let nuts = unmeasured_nuts(design, graph, &detail);
-            return CollisionReport { pairs, nuts };
+            return CollisionReport {
+                pairs,
+                nuts,
+                untraced: Vec::new(),
+            };
         }
     };
 
@@ -306,8 +313,28 @@ pub fn check_collisions_with(
             }
         }
     }
-    let nuts = check_panel_nuts(design, graph, &placements, &boxes, backend);
-    CollisionReport { pairs, nuts }
+    let mut nuts = check_panel_nuts(design, graph, &placements, &boxes, backend);
+    // A screwed part the view could not turn stands at its modeled angle: clear there is
+    // not clear at every angle (a FAIL stands — the part at that angle lies inside its turn
+    // envelope, which would collide too).
+    for (members, status, detail) in pairs
+        .iter_mut()
+        .map(|p| ([p.a, p.b], &mut p.status, &mut p.detail))
+        .chain(nuts.iter_mut().map(|n| ([n.part, n.member], &mut n.status, &mut n.detail)))
+    {
+        if *status != Status::Pass {
+            continue;
+        }
+        if let Some(note) = crate::mechanism::untraced_note(&untraced, &members) {
+            *status = Status::Indeterminate;
+            *detail = format!("{detail}; but {note}: not proven clear at every angle, left indeterminate");
+        }
+    }
+    CollisionReport {
+        pairs,
+        nuts,
+        untraced,
+    }
 }
 
 /// A member's conservative bounding box, or `None` when it cannot be trusted as an

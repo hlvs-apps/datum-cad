@@ -1414,33 +1414,109 @@ pub fn screwed_members(design: &Design, graph: &crate::assembly::AssemblyGraph) 
     out
 }
 
+/// A SCREWED part an assembly view could not turn (`W0771`): the check view could not
+/// bound its turn envelope, or the retention view could not build its turn core. Its placed
+/// handle stays the real part at its modeled angle — neither a superset nor a subset of
+/// the part at every angle — so no verdict of the view that reads it may pass on it: its
+/// collision / motion pairs, the insertion order, its retention claims (and the claims it
+/// would stop), the fastener accesses and the obligations that read it are INDETERMINATE.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UntracedTurn {
+    /// The screwed part's member index (of the view's assembly graph).
+    pub member: usize,
+    /// Its shape.
+    pub shape: crate::ir::ShapeId,
+    /// Its display name ([`crate::assembly::member_display_names`]).
+    pub name: String,
+    /// Why it could not be turned.
+    pub why: String,
+    /// `true` on the retention (subset) view: its turn CORE; else its turn ENVELOPE.
+    pub core: bool,
+}
+
+impl UntracedTurn {
+    /// How the part was measured, for a verdict's detail line (names the part and `W0771`).
+    pub fn note(&self) -> String {
+        let what = if self.core { "turn core" } else { "turn envelope" };
+        format!(
+            "screwed part #{} `{}` stands at its modeled angle only (its {what} cannot be built: \
+             {}; W0771)",
+            self.member, self.name, self.why
+        )
+    }
+
+    /// The `W0771` warning, at the screwed part's construction.
+    pub fn warning(&self, design: &Design) -> crate::diag::Diagnostic {
+        let consequence = if self.core {
+            "it is not counted as a stop, and neither its own retention nor a claim it would \
+             hold is proven (INDETERMINATE)"
+        } else {
+            "its collisions, its moving pairs, the insertion order, the fastener accesses and \
+             the obligations that read it are checked at the modeled angle only and left \
+             INDETERMINATE, never passed"
+        };
+        let what = if self.core { "turn core" } else { "turn envelope" };
+        crate::diag::Diagnostic::warning(
+            format!(
+                "the {what} of screwed part #{} `{}` cannot be built ({}): {consequence}",
+                self.member, self.name, self.why
+            ),
+            design
+                .shapes
+                .get(self.shape.0)
+                .map(|s| s.span)
+                .unwrap_or(crate::span::Span::new(0, 0)),
+        )
+        .with_code("W0771")
+    }
+}
+
+/// The [`UntracedTurn`] note of whichever of `members` is untraced (the first), if any.
+pub fn untraced_note(untraced: &[UntracedTurn], members: &[usize]) -> Option<String> {
+    untraced
+        .iter()
+        .find(|u| members.contains(&u.member))
+        .map(UntracedTurn::note)
+}
+
 /// Replace every SCREWED member's placed handle by its turn envelope (`check_view`
-/// designs only). Returns the members whose envelope could not be traced, with the reason
-/// — their collisions are then measured at the modeled angle only (`W0771`).
+/// designs only; its turn core on the retention view). Returns the members whose envelope
+/// / core could not be traced — they stay at their modeled angle (`W0771`, see
+/// [`UntracedTurn`]).
 pub fn substitute_turn_envelopes(
     design: &Design,
     backend: &mut impl crate::geom::GeometryBackend,
     placements: &mut crate::geom::Placements,
-) -> Vec<(usize, String)> {
+) -> Vec<UntracedTurn> {
     let mut untraced = Vec::new();
     if !design.check_view || design.screws.is_empty() {
         return untraced;
     }
     let graph = crate::assembly::build_graph(design);
     let solved = crate::assembly::solve(design, &graph);
+    let names = crate::assembly::member_display_names(design, &graph);
+    let core = design.view_subset;
     for (member, iface, _) in screwed_members(design, &graph) {
         let Some(part) = graph.parts.get(member) else {
             continue;
         };
+        let skip = |why: String| UntracedTurn {
+            member,
+            shape: part.shape,
+            name: names.get(member).cloned().unwrap_or_else(|| format!("part #{member}")),
+            why,
+            core,
+        };
         let frame = match crate::assembly::interface_member_frame(design, iface, part.shape) {
             Ok(Some(f)) => f,
             _ => {
-                untraced.push((member, "its thread frame cannot be derived".into()));
+                untraced.push(skip("its thread frame cannot be derived".into()));
                 continue;
             }
         };
         let Some(world) = crate::assembly::world_interface_frame(design, &graph, &solved, iface, member)
         else {
+            untraced.push(skip("its thread's solved world frame cannot be derived".into()));
             continue;
         };
         if design.view_subset {
@@ -1463,17 +1539,18 @@ pub fn substitute_turn_envelopes(
                         slot.1 = h;
                     }
                 }
-                // Nothing kept at every angle: the part's own geometry stays (it can only
-                // fail to stop something it would stop at its modeled angle — reported).
-                Ok(None) => untraced.push((member, "its turn core is empty".into())),
-                Err(e) => untraced.push((member, format!("its turn core could not be built: {e:?}"))),
+                // Nothing kept at every angle: the part's own geometry stays — at its modeled
+                // angle it may stop what the part at another angle would not, so the
+                // retention proofs never count it (W0771).
+                Ok(None) => untraced.push(skip("nothing of it is kept at every angle".into())),
+                Err(e) => untraced.push(skip(format!("the kernel failed: {}", e.message))),
             }
             continue;
         }
         let bands = match turn_envelope_bands(design, part.shape, &frame) {
             Ok(b) => b,
             Err(why) => {
-                untraced.push((member, why));
+                untraced.push(skip(why));
                 continue;
             }
         };
@@ -1483,7 +1560,7 @@ pub fn substitute_turn_envelopes(
                     slot.1 = h;
                 }
             }
-            Err(e) => untraced.push((member, format!("its envelope could not be built: {e:?}"))),
+            Err(e) => untraced.push(skip(format!("the kernel failed: {}", e.message))),
         }
     }
     untraced

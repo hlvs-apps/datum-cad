@@ -59,7 +59,7 @@
 
 use crate::assembly::{AssemblyGraph, Transform};
 use crate::discharge::Status;
-use crate::geom::{lower_with_placements, placement_of, BBox, GeometryBackend, Handle};
+use crate::geom::{lower_with_placements_with_warnings, placement_of, BBox, GeometryBackend, Handle};
 use crate::ir::{Design, MechKind};
 
 /// The largest displacement (mm) of any part between two neighbouring samples.
@@ -229,8 +229,10 @@ pub fn check_motion(
     let base_sol = crate::mechanism::solve_pose(design, graph, &[]);
     let (base_solved, _) = crate::assembly::walk_with(design, graph, &base_sol.coords);
     let base_values = crate::mechanism::joint_values(design, graph, &base_solved);
-    let lowered = match lower_with_placements(design, backend) {
-        Ok((_, p)) => p,
+    // A screwed part the view could not turn (W0771) stands at its modeled angle: none of
+    // its moving pairs passes on it (folded in at the end).
+    let (lowered, untraced) = match lower_with_placements_with_warnings(design, backend) {
+        Ok(l) => (l.placements, l.untraced),
         Err(d) => {
             report.error = Some(
                 d.first()
@@ -423,6 +425,16 @@ pub fn check_motion(
     // Only the free pivots no sweep turned stay unchecked.
     report.unswept_free.retain(|&k| !free_turned[k]);
     report.independent = report.sweeps.len();
+    for p in report.sweeps.iter_mut().flat_map(|s| s.pairs.iter_mut()) {
+        if p.status != Status::Pass {
+            continue;
+        }
+        if let Some(note) = crate::mechanism::untraced_note(&untraced, &[p.a, p.b]) {
+            p.status = Status::Indeterminate;
+            p.certified = false;
+            p.detail = format!("{}; but {note}: not proven clear at every angle, left indeterminate", p.detail);
+        }
+    }
     if crate::ride_assembly::profiling() {
         eprintln!("[assembly-profile] motion: {}", crate::collide::stats::summary());
     }

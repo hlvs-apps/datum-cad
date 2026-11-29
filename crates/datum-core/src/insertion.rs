@@ -173,7 +173,7 @@ use crate::assembly_collision::{
 };
 use crate::discharge::{Status, NEAR_BOUNDARY_EPSILON};
 use crate::geom::{
-    lower_with_placements, placement_of, BBox, GeometryBackend, GeometryError, GeometryResult, Handle,
+    lower_with_placements_with_warnings, placement_of, BBox, GeometryBackend, GeometryError, GeometryResult, Handle,
     Placements,
 };
 use crate::ir::{ConnectorKind, Design};
@@ -349,7 +349,8 @@ pub struct InsertionOrder {
     pub detail: String,
     /// When a ride's chain decided the outcome (the rest of the assembly ordered): its
     /// localized diagnostics (`E0763`–`E0767`, `W0750`), to report INSTEAD of a generic
-    /// "no order" — empty otherwise.
+    /// "no order"; when a screwed part the view could not turn left it INDETERMINATE: its
+    /// `W0771` — empty otherwise.
     pub chain_diagnostics: Vec<crate::diag::Diagnostic>,
     /// For an ordered result of the located search: each member's CERTIFIED withdrawal
     /// direction (a unit world vector — it goes IN along the opposite), by member index
@@ -416,7 +417,7 @@ impl InsertionOrder {
 /// found) or no remaining member can be confidently inserted (no order — naming the
 /// blocked parts, or indeterminate if a measurement was missing).
 ///
-/// Lowers the design ONCE with [`lower_with_placements`] (the SOLVED transforms),
+/// Lowers the design ONCE with [`crate::geom::lower_with_placements`] (the SOLVED transforms),
 /// reusing the same placed handles the assembly-collision / accessibility checks
 /// measure. Generic over any [`GeometryBackend`]; with the dependency-free
 /// [`crate::geom::StubBackend`] every overlap measurement is a backend error, so no
@@ -490,6 +491,54 @@ pub fn solve_order_with_search(
     uncertified: &[usize],
     search: OrderSearch,
 ) -> InsertionOrder {
+    let mut untraced = Vec::new();
+    let order = solve_order_legacy(design, graph, solved, backend, uncertified, search, &mut untraced);
+    fold_untraced(design, graph.parts.len(), order, &untraced)
+}
+
+/// A search outcome on a view with screwed parts it could not turn (`untraced`, `W0771`):
+/// they were swept at their modeled angle only — a found order may not exist at another
+/// angle, and a trap may be the missing envelope's (no thread-zone exemption) — so the
+/// outcome is INDETERMINATE, naming them; their `W0771`s are its localized diagnostics.
+fn fold_untraced(
+    design: &Design,
+    n: usize,
+    order: InsertionOrder,
+    untraced: &[crate::mechanism::UntracedTurn],
+) -> InsertionOrder {
+    let Some(first) = untraced.first() else {
+        return order;
+    };
+    let mut chain_diagnostics = order.chain_diagnostics;
+    chain_diagnostics.extend(untraced.iter().map(|u| u.warning(design)));
+    InsertionOrder {
+        outcome: OrderOutcome::Indeterminate,
+        order: Vec::new(),
+        blocked: (0..n).collect(),
+        detail: format!(
+            "insertion order is indeterminate: {}, and a search at that angle alone decides \
+             nothing ({}); not reported as decided",
+            first.note(),
+            order.detail
+        ),
+        chain_diagnostics,
+        withdrawals: Vec::new(),
+        maneuvers: Vec::new(),
+        withdrawal_pre: Vec::new(),
+    }
+}
+
+/// [`solve_order_with_search`] before its [`fold_untraced`]: the legacy `+Z` lowering
+/// records the screwed parts its view could not turn in `untraced`.
+fn solve_order_legacy(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    backend: &mut impl GeometryBackend,
+    uncertified: &[usize],
+    search: OrderSearch,
+    untraced: &mut Vec<crate::mechanism::UntracedTurn>,
+) -> InsertionOrder {
     let n = graph.parts.len();
     if n == 0 {
         return InsertionOrder {
@@ -518,8 +567,11 @@ pub fn solve_order_with_search(
     // Build the assembly once, capturing each member's placed (SEATED) handle — the
     // same lowering the collision / accessibility checks use, so geometry and
     // positions agree by construction.
-    let placements = match lower_with_placements(design, backend) {
-        Ok((_root, placements)) => placements,
+    let placements = match lower_with_placements_with_warnings(design, backend) {
+        Ok(l) => {
+            *untraced = l.untraced;
+            l.placements
+        }
         Err(diags) => {
             let detail = diags
                 .first()
@@ -752,6 +804,9 @@ pub fn solve_order_with_search(
 /// is verified step by step. Retraction per member = the whole assembly's measured
 /// extent along its axis + [`RETRACTION_MARGIN_MM`]; an unmeasurable box (no kernel)
 /// is `Indeterminate`, never a pass.
+///
+/// A screwed part the view could not turn (`W0771`) makes the outcome INDETERMINATE
+/// ([`fold_untraced`]).
 fn solve_order_located(
     design: &Design,
     graph: &AssemblyGraph,
@@ -760,6 +815,30 @@ fn solve_order_located(
     uncertified: &[usize],
     search: OrderSearch,
     seed_trials: bool,
+) -> InsertionOrder {
+    let mut untraced = Vec::new();
+    let order = solve_order_located_on(
+        design,
+        graph,
+        solved,
+        backend,
+        uncertified,
+        (search, seed_trials),
+        &mut untraced,
+    );
+    fold_untraced(design, graph.parts.len(), order, &untraced)
+}
+
+/// [`solve_order_located`] before its [`fold_untraced`]: its lowering records the screwed
+/// parts the view could not turn in `untraced`.
+fn solve_order_located_on(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    backend: &mut impl GeometryBackend,
+    uncertified: &[usize],
+    (search, seed_trials): (OrderSearch, bool),
+    untraced: &mut Vec<crate::mechanism::UntracedTurn>,
 ) -> InsertionOrder {
     let n = graph.parts.len();
     let indeterminate = |detail: String| InsertionOrder {
@@ -772,8 +851,11 @@ fn solve_order_located(
         maneuvers: Vec::new(),
         withdrawal_pre: Vec::new(),
     };
-    let placements = match lower_with_placements(design, backend) {
-        Ok((_root, placements)) => placements,
+    let placements = match lower_with_placements_with_warnings(design, backend) {
+        Ok(l) => {
+            *untraced = l.untraced;
+            l.placements
+        }
         Err(diags) => {
             return indeterminate(
                 diags
@@ -6158,7 +6240,7 @@ mod tests {
         // same as before the imported-part fix; lower once to supply the placements/backend.
         let mut b0 = FakeBackend::with_common_volume(0.0);
         let (_root, placements) =
-            lower_with_placements(&d, &mut b0).expect("BOLTED lowers on the stub");
+            crate::geom::lower_with_placements(&d, &mut b0).expect("BOLTED lowers on the stub");
         let retraction = retraction_offset(&d, &g, &s, &placements, &mut b0)
             .expect("every BOLTED member has an exact IR height");
         // The coarse (fixed 8-sample) step exceeds the band width; the bounded step

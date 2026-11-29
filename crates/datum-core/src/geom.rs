@@ -4806,8 +4806,14 @@ pub struct Lowered {
     /// The placed handle of each top-level assembly member (see [`Placements`]).
     pub placements: Placements,
     /// Non-fatal diagnostics raised while lowering (`W0491` — a `cut_opt` whose tool
-    /// removed nothing), in lowering order. The geometry is valid; callers print these.
+    /// removed nothing; `W0771` — a screwed part an assembly view could not turn), in
+    /// lowering order. The geometry is valid; callers print these.
     pub warnings: Vec<Diagnostic>,
+    /// On an assembly view ([`crate::mechanism::check_view`] / `retention_view`): the
+    /// screwed parts left at their modeled angle (each one's `W0771` is in `warnings`).
+    /// Every analysis of the view reads them — a verdict that rests on one is
+    /// INDETERMINATE, never a pass. Empty off a view.
+    pub untraced: Vec<crate::mechanism::UntracedTurn>,
 }
 
 /// [`lower_with_placements`], also returning the lowering's non-fatal warnings (the
@@ -4855,6 +4861,7 @@ fn lower_with_placements_fresh(
                         handle,
                         placements: Vec::new(),
                         warnings: Vec::new(),
+                        untraced: Vec::new(),
                     })
                     .map_err(|e| vec![e.into_diagnostic(part.span)]);
             }
@@ -4927,31 +4934,20 @@ fn lower_root(
             let mut placements = lowerer.placements;
             let mut warnings = lowerer.warnings;
             // The assembly CHECK VIEW: every screwed part is checked as its turn
-            // envelope (its final angle is not controlled).
+            // envelope (its final angle is not controlled); the retention view: as its
+            // turn core. One it cannot turn stays at its modeled angle (W0771), and every
+            // analysis of the view reads that it did (`Lowered::untraced`).
+            let mut untraced = Vec::new();
             if design.check_view {
-                for (member, why) in
-                    crate::mechanism::substitute_turn_envelopes(design, backend, &mut placements)
-                {
-                    warnings.push(
-                        Diagnostic::warning(
-                            format!(
-                                "the turn envelope of screwed part #{member} cannot be bounded \
-                                 ({why}): its collisions are checked at the modeled angle only"
-                            ),
-                            design
-                                .shapes
-                                .get(root.0)
-                                .map(|s| s.span)
-                                .unwrap_or(Span::new(0, 0)),
-                        )
-                        .with_code("W0771"),
-                    );
-                }
+                untraced =
+                    crate::mechanism::substitute_turn_envelopes(design, backend, &mut placements);
+                warnings.extend(untraced.iter().map(|u| u.warning(design)));
             }
             Ok(Lowered {
                 handle: h,
                 placements,
                 warnings,
+                untraced,
             })
         }
         Ok(None) => Err(vec![Diagnostic::error(

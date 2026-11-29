@@ -47,7 +47,7 @@ use crate::assembly::{
 use crate::assembly_collision::PRESS_FIT_ALLOWANCE;
 use crate::diag::Diagnostic;
 use crate::discharge::{Status, NEAR_BOUNDARY_EPSILON};
-use crate::geom::{lower_with_placements, placement_of, BBox, GeometryBackend, Handle};
+use crate::geom::{lower_with_placements_with_warnings, placement_of, BBox, GeometryBackend, Handle};
 use crate::insertion::MOTION_CLEARANCE_ALLOWANCE;
 use crate::ir::Design;
 use crate::span::Span;
@@ -92,6 +92,10 @@ pub struct RetentionReport {
     pub results: Vec<ClaimResult>,
     /// Every `rest`'s contact proof, in edge order ([`rest_contact`]).
     pub rests: Vec<RestContact>,
+    /// The screwed parts the retention view could not reduce to their turn core
+    /// (`W0771`): never counted as a stop, and a claim they make or would hold is not
+    /// proven (INDETERMINATE).
+    pub untraced: Vec<crate::mechanism::UntracedTurn>,
 }
 
 /// How close (mm) a part only set down on a `rest` must come to its support: the contact
@@ -193,9 +197,12 @@ pub fn prove_retention(
                 detail: why.to_string(),
             })
             .collect(),
+        untraced: Vec::new(),
     };
-    let placements = match lower_with_placements(design, backend) {
-        Ok((_, p)) => p,
+    // A screwed part the view could not reduce to its turn core (W0771) stands at its
+    // modeled angle: never a stop, and no claim of its own passes.
+    let (placements, untraced) = match lower_with_placements_with_warnings(design, backend) {
+        Ok(l) => (l.placements, l.untraced),
         Err(d) => {
             let why = d
                 .first()
@@ -224,6 +231,7 @@ pub fn prove_retention(
         return RetentionReport {
             results: Vec::new(),
             rests,
+            untraced,
         };
     }
 
@@ -265,7 +273,7 @@ pub fn prove_retention(
 
     // Ground reachability with each claimant removed (a blocker must not depend on it).
     let reach_without: Vec<Vec<bool>> = (0..n).map(|m| reach_avoiding(graph, m)).collect();
-    let qualifies = |probe: &Probe, b: usize, retained: &[bool]| {
+    let qualifies_at_its_angle = |probe: &Probe, b: usize, retained: &[bool]| {
         // An axial claim's hits are its partner's cluster by construction.
         if probe.claim.kind == ClaimKind::Axial {
             return b != probe.member;
@@ -273,6 +281,12 @@ pub fn prove_retention(
         b != probe.member
             && retained.get(b).copied().unwrap_or(false)
             && reach_without[probe.member].get(b).copied().unwrap_or(false)
+    };
+    // A screwed part the view could not turn (W0771) is at its modeled angle only: it
+    // stops nothing, and nothing is proven to stop it (at another angle it may pass).
+    let untraced_member = |m: usize| untraced.iter().any(|u| u.member == m);
+    let qualifies = |probe: &Probe, b: usize, retained: &[bool]| {
+        !untraced_member(b) && !untraced_member(probe.member) && qualifies_at_its_angle(probe, b, retained)
     };
     // Deterministic fixpoint: at most n rounds, each admitting newly-retained members.
     let pending_members: Vec<usize> = pending.iter().map(|l| l.member).collect();
@@ -299,6 +313,16 @@ pub fn prove_retention(
                     ClaimKind::Spin => "form-locked against spin by",
                 };
                 (Status::Pass, format!("{what} part #{b}"))
+            } else if let Some(note) = p
+                .hits
+                .iter()
+                .find(|&&b| qualifies_at_its_angle(p, b, &retained))
+                .and_then(|&b| crate::mechanism::untraced_note(&untraced, &[p.member, b]))
+            {
+                (
+                    Status::Indeterminate,
+                    format!("{note}, so it proves no stop at every angle; not reported retained"),
+                )
             } else if p.tainted {
                 (
                     Status::Indeterminate,
@@ -339,7 +363,11 @@ pub fn prove_retention(
             }
         })
         .collect();
-    RetentionReport { results, rests }
+    RetentionReport {
+        results,
+        rests,
+        untraced,
+    }
 }
 
 /// The deterministic constrained-blocker fixpoint: at most `retained.len()` rounds, in
@@ -440,7 +468,8 @@ pub fn apply_retention(loose: &mut LooseReport, report: &RetentionReport) {
 /// terms: a `nest`'s lift / spin claim says the part is not retained in its nest; a
 /// pivot's / slide's / rail's slide-off claim says the part can slide off its pin / guide
 /// along the axis and names that connector and its partner. Then one `E0786` per `rest` its
-/// part is measured not to touch, and one `W0786` per `rest` whose contact was not measured.
+/// part is measured not to touch, one `W0786` per `rest` whose contact was not measured, and
+/// one `W0771` per screwed part the retention view could not reduce to its turn core.
 pub fn retention_diagnostics(design: &Design, report: &RetentionReport) -> Vec<Diagnostic> {
     let rest_span = |c: usize| design.connectors.get(c).map(|c| c.span).unwrap_or(Span::new(0, 0));
     let rests = report.rests.iter().filter(|r| r.status != Status::Pass).map(|r| {
@@ -505,7 +534,8 @@ pub fn retention_diagnostics(design: &Design, report: &RetentionReport) -> Vec<D
             Diagnostic::error(message, span).with_code("E0366")
         })
         .collect();
-    claims.into_iter().chain(rests).collect()
+    let turns = report.untraced.iter().map(|u| u.warning(design));
+    claims.into_iter().chain(rests).chain(turns).collect()
 }
 
 /// Whether member `m` is its REAL geometry in `design`: always outside an assembly view; on
@@ -619,11 +649,17 @@ fn confirm_rest_gaps(
         return;
     }
     let sup = crate::mechanism::check_view(design);
-    let Ok((_, placements)) = lower_with_placements(&sup, backend) else {
+    let Ok(lowered) = lower_with_placements_with_warnings(&sup, backend) else {
         return;
     };
+    let placements = lowered.placements;
     let handle = |m: usize| graph.parts.get(m).and_then(|p| placement_of(&placements, p.shape));
     for r in rests.iter_mut().filter(|r| unsure(r)) {
+        // A screwed part the view could not grow to its turn envelope (W0771) is no
+        // superset there: its gap proves nothing about the real one.
+        if crate::mechanism::untraced_note(&lowered.untraced, &[r.support, r.member]).is_some() {
+            continue;
+        }
         let (Some(a), Some(b)) = (handle(r.support), handle(r.member)) else {
             continue;
         };
@@ -1485,6 +1521,7 @@ mod tests {
                 detail: detail.into(),
             }],
             rests: Vec::new(),
+            untraced: Vec::new(),
         }
     }
 

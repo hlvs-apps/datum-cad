@@ -219,8 +219,8 @@ pub fn discharge_with(
 ) -> DischargeReport {
     // Build the assembly once, capturing each member's placed handle so parts are
     // measured in their assembled positions.
-    let (placements, warnings) = match lower_with_placements_with_warnings(design, backend) {
-        Ok(lowered) => (Some(lowered.placements), lowered.warnings),
+    let (placements, mut warnings, mut untraced) = match lower_with_placements_with_warnings(design, backend) {
+        Ok(lowered) => (Some(lowered.placements), lowered.warnings, lowered.untraced),
         Err(diags) => {
             // The geometry could not be built. We still emit one result per
             // obligation (never a silent pass): every one is indeterminate,
@@ -289,10 +289,20 @@ pub fn discharge_with(
         let mut owned: Vec<bool> = vec![false; design.shapes.len()];
         for &root in &opts.roots {
             let scoped = design.scoped_to(root);
-            if let Ok((_, p)) = crate::geom::lower_shape_to(&scoped, backend, root) {
-                for (id, h) in p {
+            if let Ok(l) = crate::geom::lower_shape_to_with_warnings(&scoped, backend, root) {
+                for (id, h) in l.placements {
                     if placement_of(&placements, id).is_none() {
                         placements.push((id, h));
+                    }
+                }
+                // This pose's screwed parts the view could not turn (W0771), each once.
+                for u in l.untraced {
+                    let w = u.warning(&scoped);
+                    if !warnings.contains(&w) {
+                        warnings.push(w);
+                    }
+                    if !untraced.iter().any(|v| v.shape == u.shape) {
+                        untraced.push(u);
                     }
                 }
             }
@@ -356,6 +366,23 @@ pub fn discharge_with(
     for (i, obligation) in design.obligations.iter().enumerate() {
         if unframed.get(i).copied().unwrap_or(false) {
             results.push(indeterminate_obligation(obligation, UNFRAMED_OPERANDS));
+            continue;
+        }
+        // An assembly view's screwed part it could not turn (W0771) stands at its modeled
+        // angle only: an obligation measured on it is not measured at every angle.
+        let on_untraced = obligation
+            .predicate
+            .as_ref()
+            .filter(|p| !p.metric.is_physical() && p.metric.fem_case().is_none())
+            .and_then(|p| {
+                let reads = |id: crate::ir::ShapeId, s: crate::ir::ShapeId| {
+                    id == s || crate::assembly::leaf_members(design, id).contains(&s)
+                };
+                untraced.iter().find(|u| reads(p.a, u.shape) || reads(p.b, u.shape))
+            });
+        if let Some(u) = on_untraced {
+            let detail = format!("{}: not measured at every angle; left indeterminate", u.note());
+            results.push(indeterminate_obligation(obligation, &detail));
             continue;
         }
         // B14: a physical property is measured part by part, not on the placements.

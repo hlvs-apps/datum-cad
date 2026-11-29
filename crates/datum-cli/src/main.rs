@@ -1647,7 +1647,11 @@ fn joint_gate(
     match joined {
         Status::Pass => Ok(()),
         Status::Fail => {
-            if orders.iter().any(|(_, o)| !o.chain_diagnostics.is_empty()) {
+            if orders.iter().any(|(_, o)| {
+                o.chain_diagnostics
+                    .iter()
+                    .any(|d| d.severity == datum_core::Severity::Error)
+            }) {
                 eprintln!(
                     "error: a ride's chain cannot be put together — nothing was written (see \
                      the errors above)"
@@ -2397,6 +2401,13 @@ fn assemble_deliverable(
         collision.failed(),
         collision.indeterminate()
     );
+    // The screwed parts the check view could not turn (W0771): every check below that reads
+    // them is left INDETERMINATE.
+    let turn_warnings: Vec<datum_core::Diagnostic> =
+        collision.untraced.iter().map(|u| u.warning(design)).collect();
+    if !turn_warnings.is_empty() {
+        eprint!("{}", render_all_mapped(&turn_warnings, source));
+    }
 
     // (MECHANISMS) The motion check: every declared range swept with the loops solved at
     // every sample; no two parts may collide anywhere along it, no joint leave its range.
@@ -2470,8 +2481,15 @@ fn assemble_deliverable(
     }
     // (W6b) A ride's chain that cannot be assembled: its localized E0763–E0767 (with `-o`
     // the pre-write gate reports them, below).
-    if output.is_none() && !order.chain_diagnostics.is_empty() {
-        eprint!("{}", render_all_mapped(&order.chain_diagnostics, source));
+    // (Its W0771s, a screwed part the view could not turn, were printed with the collisions.)
+    let chain: Vec<datum_core::Diagnostic> = order
+        .chain_diagnostics
+        .iter()
+        .filter(|d| !turn_warnings.contains(d))
+        .cloned()
+        .collect();
+    if output.is_none() && !chain.is_empty() {
+        eprint!("{}", render_all_mapped(&chain, source));
     }
 
     // (BUILD 3) INSERTION-CHANNEL verification: for every `insertion_channel` node, the
@@ -4555,6 +4573,17 @@ fn discharge_obligations(
     // here; `build -o` already printed them from the export.
     if print_build_warnings {
         render_warnings(&report.warnings, source);
+    } else {
+        // A screwed part the obligations' CHECK VIEW could not turn (W0771) is no warning of
+        // the export (which builds the real parts): reported here, with the obligations it
+        // leaves indeterminate.
+        let turns: Vec<datum_core::Diagnostic> = report
+            .warnings
+            .iter()
+            .filter(|w| w.code.as_deref() == Some("W0771"))
+            .cloned()
+            .collect();
+        render_warnings(&turns, source);
     }
 
     // Render each obligation result as a localized diagnostic (caret at the
