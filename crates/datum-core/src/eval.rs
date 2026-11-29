@@ -635,29 +635,48 @@ impl<'a> Evaluator<'a> {
             // ONE `ImportedSolid`, `import_assembly` binds one OPAQUE `ImportedAssembly`
             // (arity unknown until the kernel opens the file at lower time). Normalize both
             // to (name, path, root, span, keyword, is_assembly) and share the rest.
-            let (name, path, root, span, keyword, is_assembly) = match item {
-                Item::ImportGeometry(d) => {
-                    (&d.name.node, &d.path.node, &d.root, d.span, "import_geometry", false)
-                }
-                Item::ImportAssembly(d) => {
-                    (&d.name.node, &d.path.node, &d.root, d.span, "import_assembly", true)
-                }
+            let (name, path, product, root, span, keyword, is_assembly) = match item {
+                Item::ImportGeometry(d) => (
+                    &d.name.node,
+                    &d.path.node,
+                    &d.product,
+                    &d.root,
+                    d.span,
+                    "import_geometry",
+                    false,
+                ),
+                Item::ImportAssembly(d) => (
+                    &d.name.node,
+                    &d.path.node,
+                    &d.product,
+                    &d.root,
+                    d.span,
+                    "import_assembly",
+                    true,
+                ),
                 _ => continue,
             };
             // `"file.stp#product"`: the asset is the file; the product (a STEP product or
-            // sub-assembly name) selects what of it is read.
-            let (path, product) = match path.split_once('#') {
-                Some((file, product)) if !product.is_empty() => (file, Some(product)),
-                Some((file, _)) => (file, None),
-                None => (path.as_str(), None),
-            };
-            let path = &path.to_string();
+            // sub-assembly name) selects what of it is read. The module loader already
+            // split the two with the filesystem — `path` is the FILE and is never split
+            // here (a `#` in it belongs to a directory or file name). An empty selector is
+            // none.
+            let product = product.as_deref().filter(|p| !p.is_empty());
             let Some(format) = crate::ir::AssetFormat::from_path(path) else {
+                // Name the selector split when there was one: `bracket#2.step` that does
+                // not exist reads as file `bracket` + product `2.step`.
+                let selector = match product {
+                    Some(p) => format!(
+                        " (the text after `#`, `{p}`, was read as a product selector because \
+                         no file of the whole written name exists)"
+                    ),
+                    None => String::new(),
+                };
                 self.diagnostics.push(
                     Diagnostic::error(
                         format!(
                             "{keyword} asset `{path}` has an unsupported format: only \
-                             `.step`/`.stp` (STEP) and `.stl` (STL) assets are supported"
+                             `.step`/`.stp` (STEP) and `.stl` (STL) assets are supported{selector}"
                         ),
                         span,
                     )

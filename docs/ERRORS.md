@@ -2045,6 +2045,10 @@ disambiguation.
   nameable features) or STL (a mesh; measure/boolean only), and give the file the matching extension.
   The same code rejects a `#product` selector (`"file.stl#name"`) on an STL asset or on `import_assembly`:
   a selector picks a product of a STEP file and only `import_geometry` of a `.step`/`.stp` takes one.
+  The selector is split off with the filesystem: a written path that names an existing file has none
+  (a `#` in `proj#2/` or `bracket#2.step` is part of the name), else the last `#` whose prefix names
+  an existing file splits it, else the first `#`. So a MISSING `bracket#2.step` reads as file
+  `bracket` + product `2.step` and the message says so — fix the path (or create the file).
 - **`E0498` (geom): the STEP file has no product of that name.** An `import_geometry x "file.stp#name";`
   selector is matched EXACTLY against every instance and product name of the file's assembly tree (in
   the file's order); none is `name`. Raised at build time, when the file is read. **Fix:** copy the name

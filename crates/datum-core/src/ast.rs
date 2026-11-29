@@ -136,11 +136,21 @@ pub struct ImportDecl {
 pub struct ImportGeometryDecl {
     /// The module-scoped name the imported solid binds to.
     pub name: Spanned<String>,
-    /// The asset path. As parsed it is the raw project-relative path exactly as
-    /// written; the module loader REWRITES it in place to the sandbox-validated
-    /// canonical (absolute) path, so the lowerer can read it at build time without
-    /// re-resolving the project root.
+    /// The asset FILE path. As parsed it is the written project-relative path up to
+    /// its first `#` (see [`ImportGeometryDecl::product`]); the module loader decides
+    /// the file / product split with the filesystem and REWRITES it in place to the
+    /// sandbox-validated canonical (absolute) FILE path, so the lowerer can read it at
+    /// build time without re-resolving the project root. Never re-split: a `#` in it
+    /// (a project directory `proj#2/`, a file `bracket#2.step`) is part of the name.
     pub path: Spanned<String>,
+    /// The STEP product selector (`"file.stp#product"`), carried apart from the path.
+    /// The parser splits the written string at its FIRST `#` (lossless: `path#product`
+    /// is the written string; `Some("")` for a trailing `#`). The module loader then
+    /// re-decides with the filesystem ([`ImportGeometryDecl::written`]): no product when
+    /// the whole written path names an existing file, else the LAST `#` whose prefix
+    /// names one, else (nothing exists) the parser's first-`#` split; an empty selector
+    /// is `None`.
+    pub product: Option<String>,
     /// The PROJECT ROOT (canonical, absolute) the asset must stay inside, captured at
     /// module-load time so the lowerer can RE-VALIDATE the (now-existing) asset path
     /// against it at build time — closing the TOCTOU window where a missing in-tree
@@ -149,6 +159,23 @@ pub struct ImportGeometryDecl {
     /// the loader always sets the root before any item is rewritten.
     pub root: Option<String>,
     pub span: Span,
+}
+
+impl ImportGeometryDecl {
+    /// The asset string as WRITTEN (`path#product`), before the module loader rewrote
+    /// the path — what the loader re-splits with the filesystem and what its
+    /// diagnostics quote. After the rewrite it is the resolved `file#product`.
+    pub fn written(&self) -> String {
+        written_asset(&self.path.node, self.product.as_deref())
+    }
+}
+
+/// `path#product` (or `path`): the inverse of the parser's first-`#` split.
+fn written_asset(path: &str, product: Option<&str>) -> String {
+    match product {
+        Some(p) => format!("{path}#{p}"),
+        None => path.to_string(),
+    }
 }
 
 /// `import_assembly <name> "relative/path.step";`
@@ -165,14 +192,25 @@ pub struct ImportGeometryDecl {
 pub struct ImportAssemblyDecl {
     /// The module-scoped name the imported assembly binds to.
     pub name: Spanned<String>,
-    /// The asset path. As parsed it is the raw project-relative path; the module loader
-    /// REWRITES it in place to the sandbox-validated canonical (absolute) path.
+    /// The asset FILE path. As parsed it is the written project-relative path up to its
+    /// first `#`; the module loader REWRITES it in place to the sandbox-validated
+    /// canonical (absolute) FILE path (never re-split — see [`ImportGeometryDecl::path`]).
     pub path: Spanned<String>,
+    /// A `#product` selector, split exactly as [`ImportGeometryDecl::product`]. An
+    /// `import_assembly` takes none: the evaluator rejects a `Some` (E0447).
+    pub product: Option<String>,
     /// The PROJECT ROOT (canonical, absolute) the asset must stay inside, captured at
     /// module-load time for the build-time TOCTOU re-validation (E0458). `None` only for a
     /// not-yet-rooted loader.
     pub root: Option<String>,
     pub span: Span,
+}
+
+impl ImportAssemblyDecl {
+    /// The asset string as WRITTEN (`path#product`) — see [`ImportGeometryDecl::written`].
+    pub fn written(&self) -> String {
+        written_asset(&self.path.node, self.product.as_deref())
+    }
 }
 
 /// `pub? struct Name { field: Type, ... }`

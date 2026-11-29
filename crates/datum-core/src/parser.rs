@@ -269,6 +269,21 @@ fn module_alias(path: &str) -> String {
     last.strip_suffix(".datum").unwrap_or(last).to_string()
 }
 
+/// Split a written asset string at its FIRST `#` into (file path, product selector) —
+/// the filesystem-free default (`"f.stp#name"` → `f.stp` + `name`). Lossless:
+/// `path#product` is the written string again (`Some("")` for a trailing `#`), so the
+/// module loader can re-decide the split with the filesystem (a `#` in a directory or
+/// file name) via `ImportGeometryDecl::written`.
+fn split_asset_selector(path: Spanned<String>) -> (Spanned<String>, Option<String>) {
+    match path.node.split_once('#') {
+        Some((file, product)) => {
+            let product = product.to_string();
+            (Spanned::new(file.to_string(), path.span), Some(product))
+        }
+        None => (path, None),
+    }
+}
+
 /// The full program parser: a sequence of items until end of input.
 fn program_parser() -> impl Parser<Token, Program, Error = PErr> {
     item_parser().repeated().then_ignore(end())
@@ -301,9 +316,11 @@ fn item_parser() -> impl Parser<Token, Item, Error = PErr> + Clone {
         .then(string_lit())
         .then_ignore(just(Token::Semi))
         .map_with_span(|(name, path), span: std::ops::Range<usize>| {
+            let (path, product) = split_asset_selector(path);
             Item::ImportGeometry(ImportGeometryDecl {
                 name,
                 path,
+                product,
                 // The project root is filled by the module loader (which knows the
                 // sandbox boundary); the bare parser cannot, so it starts `None`.
                 root: None,
@@ -323,9 +340,11 @@ fn item_parser() -> impl Parser<Token, Item, Error = PErr> + Clone {
         .then(string_lit())
         .then_ignore(just(Token::Semi))
         .map_with_span(|(name, path), span: std::ops::Range<usize>| {
+            let (path, product) = split_asset_selector(path);
             Item::ImportAssembly(ImportAssemblyDecl {
                 name,
                 path,
+                product,
                 // Filled by the module loader (which knows the sandbox boundary).
                 root: None,
                 span: span.into(),

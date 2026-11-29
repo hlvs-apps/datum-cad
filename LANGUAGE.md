@@ -502,6 +502,13 @@ The sandbox rule (`E0389`) applies to the file part; the first match in the file
 wins. A file with no product of that name is `E0498` (at build time, like `E0445`); a selector on an
 STL asset or on `import_assembly` is `E0447`.
 
+Which `#` is the selector is decided by what EXISTS on disk, never by extension, so a `#` in a
+directory (`proj#2/`) or file name (`bracket#2.step`) stays part of the path: the whole written
+path naming an existing file has no selector; otherwise the LAST `#` whose prefix names an
+existing file splits it (`"a#b.step#gross"` with `a#b.step` present; `"asm.step#bracket.stp"`
+selects product `bracket.stp` of `asm.step`); when nothing exists the FIRST `#` splits it, and the
+`E0447` / `E0445` that follows names the selector.
+
 ### 3.6 `import_assembly` (assembly-motion inference M0)
 
 ```ebnf
