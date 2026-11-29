@@ -133,6 +133,9 @@ struct Probe {
     hits: Vec<usize>,
     /// Some measurement could not be made.
     tainted: bool,
+    /// Why the claim is not proven although something is in the way (it is then tainted):
+    /// the detail line of its INDETERMINATE verdict.
+    unproven: Option<String>,
 }
 
 /// PROVE (or disprove) every [`LooseReason::PendingRetention`] claim in `loose`
@@ -223,7 +226,7 @@ pub fn prove_retention(
     let mut rests: Vec<RestContact> = rests
         .iter()
         .map(|&(connector, support, member)| {
-            rest_contact(design, graph, backend, &handles, connector, support, member, shape_of(member))
+            rest_contact(design, graph, backend, &handles, &untraced, connector, support, member, shape_of(member))
         })
         .collect();
     confirm_rest_gaps(design, graph, backend, &mut rests);
@@ -263,7 +266,16 @@ pub fn prove_retention(
                         .collect();
                     // Only a stop BEFORE the hub / carriage leaves its pin / guide holds it.
                     let limit = axial_limit(design, graph, _solved, backend, &handles, &bboxes, lp.member, claim);
-                    probe_axial(backend, &mut shared, &handles, &bboxes, lp.member, claim, &own, &theirs, limit)
+                    probe_axial(
+                        backend,
+                        &mut shared,
+                        &handles,
+                        &bboxes,
+                        (lp.member, claim),
+                        (&own, &theirs),
+                        limit,
+                        &untraced,
+                    )
                 }
                 ClaimKind::Spin => probe_spin(backend, &handles, lp.member, claim),
             };
@@ -323,6 +335,8 @@ pub fn prove_retention(
                     Status::Indeterminate,
                     format!("{note}, so it proves no stop at every angle; not reported retained"),
                 )
+            } else if let (true, Some(why)) = (p.tainted, &p.unproven) {
+                (Status::Indeterminate, why.clone())
             } else if p.tainted {
                 (
                     Status::Indeterminate,
@@ -576,14 +590,18 @@ fn exact_in_view(design: &Design, graph: &AssemblyGraph, m: usize) -> bool {
 
 /// The contact proof of one `rest` ([`RestContact`]): the kernel SEPARATION of the solved
 /// support and part. Within [`REST_CONTACT_MM`] it touches (on a subset view the real parts
-/// are closer still); a larger gap is a FAIL when both are their real geometry, else
-/// indeterminate (the view may have thinned what touches); unmeasured is indeterminate.
+/// are closer still) — unless one of them is a screwed part the view could not turn
+/// (`W0771`, `untraced`): it is measured at its modeled angle only, and at another angle it
+/// may float, so that contact is indeterminate. A larger gap is a FAIL when both are their
+/// real geometry, else indeterminate (the view may have thinned what touches); unmeasured is
+/// indeterminate.
 #[allow(clippy::too_many_arguments)]
 fn rest_contact(
     design: &Design,
     graph: &AssemblyGraph,
     backend: &mut impl GeometryBackend,
     handles: &[Option<Handle>],
+    untraced: &[crate::mechanism::UntracedTurn],
     connector: usize,
     support: usize,
     member: usize,
@@ -618,7 +636,12 @@ fn rest_contact(
     };
     out.gap = Some(gap);
     let shown = crate::ir::format_value(round4(gap));
-    if gap <= REST_CONTACT_MM {
+    let at_its_angle = crate::mechanism::untraced_note(untraced, &[support, member]);
+    if let (true, Some(note)) = (gap <= REST_CONTACT_MM, &at_its_angle) {
+        out.detail = format!(
+            "a {shown}mm gap, but {note}, so it is not shown to touch at every angle"
+        );
+    } else if gap <= REST_CONTACT_MM {
         out.status = Status::Pass;
         out.detail = format!("it touches its support (gap {shown}mm)");
     } else if exact_in_view(design, graph, support) && exact_in_view(design, graph, member) {
@@ -914,17 +937,23 @@ struct AxialShared {
 /// and the first member of the partner's cluster (`theirs`) it runs into WITHIN `limit` mm
 /// (before it leaves its pin / guide) stops it. An unknown limit sweeps nothing: the claim
 /// is then not proven (tainted), never passed.
+///
+/// The moving body leaves out every OTHER screwed part of the cluster the view could not turn
+/// (`W0771`, `untraced`): it stands at its modeled angle, so its material proves no stop at
+/// every angle (a stop of the rest of the cluster is one of the real body at any angle). When
+/// only the cluster WITH those parts runs into something, the claim is not proven
+/// (INDETERMINATE, naming them). The claimant itself always moves (its own verdict is never
+/// passed when it is untraced — `prove_retention`'s `qualifies`).
 #[allow(clippy::too_many_arguments)]
 fn probe_axial(
     backend: &mut impl GeometryBackend,
     shared: &mut AxialShared,
     handles: &[Option<Handle>],
     bboxes: &[Option<BBox>],
-    member: usize,
-    claim: &RetentionClaim,
-    own: &[usize],
-    theirs: &[usize],
+    (member, claim): (usize, &RetentionClaim),
+    (own, theirs): (&[usize], &[usize]),
     limit: Option<f64>,
+    untraced: &[crate::mechanism::UntracedTurn],
 ) -> Probe {
     let mut probe = Probe {
         member,
@@ -932,10 +961,49 @@ fn probe_axial(
         symmetric: false,
         hits: Vec::new(),
         tainted: false,
+        unproven: None,
     };
+    let untraced_rider = |m: usize| m != member && untraced.iter().any(|u| u.member == m);
+    let traced: Vec<usize> = own.iter().copied().filter(|&m| !untraced_rider(m)).collect();
+    let (hits, tainted) = axial_sweep(backend, shared, handles, bboxes, &traced, theirs, claim.axis, limit);
+    probe.hits = hits;
+    probe.tainted = tainted;
+    if probe.hits.is_empty() && traced.len() < own.len() && limit.is_some() {
+        let riders: Vec<usize> = own.iter().copied().filter(|&m| untraced_rider(m)).collect();
+        let (with_riders, tainted) = axial_sweep(backend, shared, handles, bboxes, own, theirs, claim.axis, limit);
+        match (with_riders.first(), crate::mechanism::untraced_note(untraced, &riders)) {
+            (Some(&b), Some(note)) => {
+                probe.tainted = true;
+                probe.unproven = Some(format!(
+                    "only a part moving with it runs into part #{b}: {note}, so it proves no stop \
+                     at every angle; not reported retained"
+                ));
+            }
+            _ => probe.tainted |= tainted,
+        }
+    }
+    probe
+}
+
+/// The sweep of [`probe_axial`]: the compound of the `moving` members slides along the unit
+/// `d` up to `limit` mm (an unknown limit sweeps nothing: tainted); returns the first member of
+/// `theirs` it runs into (a part of it already overlapping the body at rest is no stop) and
+/// whether a sample or a body could not be measured.
+#[allow(clippy::too_many_arguments)]
+fn axial_sweep(
+    backend: &mut impl GeometryBackend,
+    shared: &mut AxialShared,
+    handles: &[Option<Handle>],
+    bboxes: &[Option<BBox>],
+    moving: &[usize],
+    theirs: &[usize],
+    d: [f64; 3],
+    limit: Option<f64>,
+) -> (Vec<usize>, bool) {
+    let mut tainted = false;
     let mut parts = Vec::new();
     let mut bb: Option<BBox> = None;
-    for &m in own {
+    for &m in moving {
         match (handles.get(m).copied().flatten(), bboxes.get(m).copied().flatten()) {
             (Some(h), Some(b)) => {
                 parts.push(h);
@@ -947,12 +1015,11 @@ fn probe_axial(
                     None => b,
                 });
             }
-            _ => probe.tainted = true,
+            _ => tainted = true,
         }
     }
     let (Some(bb), false) = (bb, parts.is_empty()) else {
-        probe.tainted = true;
-        return probe;
+        return (Vec::new(), true);
     };
     let h = if parts.len() == 1 {
         parts[0]
@@ -963,13 +1030,9 @@ fn probe_axial(
             .or_insert_with(|| backend.compound(&parts).map_err(|_| ()));
         match built {
             Ok(h) => h,
-            Err(()) => {
-                probe.tainted = true;
-                return probe;
-            }
+            Err(()) => return (Vec::new(), true),
         }
     };
-    let d = claim.axis;
     let (lo, hi) = project(&bb, d);
     let mut far = hi;
     for &m in theirs {
@@ -978,20 +1041,18 @@ fn probe_axial(
         }
     }
     let Some(limit) = limit else {
-        probe.tainted = true;
-        return probe;
+        return (Vec::new(), true);
     };
     let travel = (far - lo + CLEAR_MARGIN_MM).min(limit);
     // Fine steps: a stop within the engaged length is the whole question.
     let step = (travel / 8.0).clamp(0.02, 0.5);
     if !(travel.is_finite() && step.is_finite() && step > 0.0) {
-        probe.tainted = true;
-        return probe;
+        return (Vec::new(), true);
     }
     let mut candidates: Vec<(usize, Handle, BBox)> = Vec::new();
     for &c in theirs {
         let (Some(ch), Some(cb)) = (handles.get(c).copied().flatten(), bboxes.get(c).copied().flatten()) else {
-            probe.tainted = true;
+            tainted = true;
             continue;
         };
         // A part of the partner that already overlaps the cluster at rest is not a stop.
@@ -1004,17 +1065,15 @@ fn probe_axial(
                 Ok(v) if v.is_finite() && v <= MOTION_CLEARANCE_ALLOWANCE => {}
                 Ok(v) if v.is_finite() => continue,
                 _ => {
-                    probe.tainted = true;
+                    tainted = true;
                     continue;
                 }
             }
         }
         candidates.push((c, ch, cb));
     }
-    let (hits, tainted) = mesh_lift_sweep(backend, h, &bb, d, &candidates, LIFT_EPSILON_MM, travel, step, true);
-    probe.hits = hits;
-    probe.tainted |= tainted;
-    probe
+    let (hits, swept_tainted) = mesh_lift_sweep(backend, h, &bb, d, &candidates, LIFT_EPSILON_MM, travel, step, true);
+    (hits, tainted || swept_tainted)
 }
 
 /// Sweep the member out along a lift claim and collect every member it hits.
@@ -1031,6 +1090,7 @@ fn probe_lift(
         symmetric: false,
         hits: Vec::new(),
         tainted: false,
+        unproven: None,
     };
     let (Some(h), Some(bb)) = (
         handles.get(member).copied().flatten(),
@@ -1255,6 +1315,7 @@ fn probe_spin(
         symmetric: false,
         hits: Vec::new(),
         tainted: false,
+        unproven: None,
     };
     let Some(h) = handles.get(member).copied().flatten() else {
         probe.tainted = true;
@@ -1466,6 +1527,7 @@ mod tests {
             symmetric: false,
             hits: vec![1],
             tainted: false,
+            unproven: None,
         }];
         let mut retained = vec![true, false, false];
         retention_fixpoint(&[1, 2], &probes, &mut retained, |p, b, r| {
@@ -1480,6 +1542,7 @@ mod tests {
             symmetric: true,
             hits: Vec::new(),
             tainted: false,
+            unproven: None,
         });
         let mut retained = vec![true, false, false];
         retention_fixpoint(&[1, 2], &probes, &mut retained, |p, b, r| {
