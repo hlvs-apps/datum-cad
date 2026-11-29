@@ -2114,7 +2114,9 @@ disambiguation.
 - **`E0499` (eval): a printed thread that cannot be built.** `printed_thread(d, pitch, length)` /
   `printed_thread_hole(d, pitch, depth)` ends up in a part not made by `fdm` (judged once the parts are
   known: the part's own `.process`, its assembly's, else the build default — a `process` statement
-  anywhere in `main`, which `datum configure` reads too; a thread in no deliverable part by the build
+  anywhere in `main`, which `datum configure` reads too (configure never runs `main`: when the program
+  assigns a `.process` anywhere, a part the configured function names no process for is not judged there,
+  since that assignment may make it `fdm`); a thread in no deliverable part by the build
   default; the label marks the part); asked for a
   printed screw below M6 (not printable) or a hole below M5 (nothing tested); or got a non-positive or
   non-finite value, a pitch coarser than a quarter of the diameter, a pitch so FINE that the threads do

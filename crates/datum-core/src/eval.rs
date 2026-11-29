@@ -212,7 +212,7 @@ pub fn evaluate_for_configure(
     let root = ev.run_configure(fn_name, pinned);
     if !ev.aborted {
         let roots: Vec<ShapeId> = root.into_iter().collect();
-        ev.check_printed_thread_processes(&roots);
+        ev.check_printed_thread_processes(&roots, true);
     }
     ConfigureEval {
         design: ev.design,
@@ -220,6 +220,32 @@ pub fn evaluate_for_configure(
         diagnostics: ev.diagnostics,
         resolved_args: ev.resolved_args,
     }
+}
+
+/// Whether any function of `program` assigns a part's process (`x.process = …;`, at any
+/// block depth). `datum configure` runs only the configured function, so a part it did
+/// not name a process for may still be given one by such an assignment it never ran.
+/// Linear in the program text.
+fn program_assigns_process(program: &Program) -> bool {
+    fn block(b: &Block) -> bool {
+        b.stmts.iter().any(|s| match s {
+            Stmt::Assign {
+                target: Expr::Field { field, .. },
+                ..
+            } => field.node == "process",
+            Stmt::If {
+                then_block,
+                else_block,
+                ..
+            } => block(then_block) || else_block.as_ref().is_some_and(block),
+            Stmt::For { body, .. } => block(body),
+            _ => false,
+        })
+    }
+    program.iter().any(|item| match item {
+        Item::Fn(f) => block(&f.body),
+        _ => false,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -791,7 +817,7 @@ impl<'a> Evaluator<'a> {
             return;
         }
         let roots: Vec<ShapeId> = self.emits.iter().filter_map(|e| e.shape).collect();
-        self.check_printed_thread_processes(&roots);
+        self.check_printed_thread_processes(&roots, false);
         if self.aborted {
             return;
         }
@@ -1488,25 +1514,39 @@ impl<'a> Evaluator<'a> {
     /// by the process `main` declares ([`Self::main_process`], read before evaluation:
     /// configure never runs `main`, and a thread may be built before the statement). A
     /// thread in no deliverable part is judged by the build default.
-    fn check_printed_thread_processes(&mut self, roots: &[ShapeId]) {
+    ///
+    /// Under `configure` (`main` never ran) a part whose process the configured run did
+    /// not name is NOT judged by `main`'s `process` statement when the program assigns a
+    /// `.process` anywhere ([`program_assigns_process`]): `main` (or a function it calls)
+    /// may make that very part `fdm`, so judging it would raise an `E0499` that `datum
+    /// build` does not.
+    ///
+    /// LINEAR in the IR: the parts are found by one walk over the roots' union trees and
+    /// each thread's owners by two walks DOWN from the parts, each with one visited set
+    /// shared by every part (the smallest-id non-`fdm` owner reaches a shape first) — never
+    /// a walk or an `n`-sized allocation per thread. Every shape and input edge walked was
+    /// paid for in fuel when it was built, so the pass is bounded by the fuel budget.
+    fn check_printed_thread_processes(&mut self, roots: &[ShapeId], configure: bool) {
         if self.design.threads.is_empty() {
             return;
         }
         let n = self.design.shapes.len();
+        // The deliverables' parts: every root's leaf members
+        // ([`crate::assembly::leaf_members`]), one visited set for all roots.
         let mut is_part = vec![false; n];
-        for &r in roots {
-            for leaf in crate::assembly::leaf_members(&self.design, r) {
-                if let Some(slot) = is_part.get_mut(leaf.0) {
-                    *slot = true;
-                }
+        let mut seen = vec![false; n];
+        let mut stack: Vec<usize> = roots.iter().rev().map(|r| r.0).collect();
+        while let Some(i) = stack.pop() {
+            let Some(slot) = seen.get_mut(i) else { continue };
+            if std::mem::replace(slot, true) {
+                continue;
             }
-        }
-        let mut parents: Vec<Vec<usize>> = vec![Vec::new(); n];
-        for (i, s) in self.design.shapes.iter().enumerate() {
-            for input in &s.inputs {
-                if let Some(p) = parents.get_mut(input.0) {
-                    p.push(i);
+            match self.design.shapes.get(i) {
+                Some(s) if matches!(s.kind, crate::ir::ShapeKind::Union) => {
+                    stack.extend(s.inputs.iter().rev().map(|x| x.0));
                 }
+                Some(_) => is_part[i] = true,
+                None => {}
             }
         }
         let resolver = self.design.manufacturing_resolver();
@@ -1516,40 +1556,63 @@ impl<'a> Evaluator<'a> {
             .default_process
             .clone()
             .or_else(|| self.main_process.clone());
-        let process_of = |part: Option<ShapeId>| -> Option<String> {
-            part.and_then(|p| resolver.part(p).process)
-                .map(|b| b.ident().to_string())
-                .or_else(|| fallback.clone())
+        // Configure never ran `main`: a part it did not name a process for may be given
+        // one there.
+        let unknown = configure && program_assigns_process(self.program);
+        // `Ok(process)` — judged by it (`None` = not set); `Err(())` — fdm or not known.
+        let judge = |part: Option<usize>| -> Result<Option<String>, ()> {
+            let own = part.and_then(|p| resolver.part(ShapeId(p)).process).map(|b| b.ident().to_string());
+            let process = match own {
+                Some(p) => Some(p),
+                None if unknown => return Err(()),
+                None => fallback.clone(),
+            };
+            if process.as_deref() == Some("fdm") {
+                Err(())
+            } else {
+                Ok(process)
+            }
         };
-        let mut out = Vec::new();
-        for t in &self.design.threads {
-            // The deliverable parts whose construction holds the thread (walked up).
-            let mut owners: Vec<usize> = Vec::new();
-            let mut seen = vec![false; n];
-            let mut stack = vec![t.shape.0];
+        let parts: Vec<usize> = (0..n).filter(|&i| is_part[i]).collect();
+        // Every shape some part's construction holds.
+        let mut owned = vec![false; n];
+        // The smallest-id part NOT made by `fdm` whose construction holds the shape.
+        let mut bad_owner: Vec<Option<usize>> = vec![None; n];
+        let mut stack: Vec<usize> = Vec::new();
+        for &p in &parts {
+            stack.push(p);
             while let Some(i) = stack.pop() {
-                let Some(slot) = seen.get_mut(i) else { continue };
+                let Some(slot) = owned.get_mut(i) else { continue };
                 if std::mem::replace(slot, true) {
                     continue;
                 }
-                if is_part.get(i).copied().unwrap_or(false) {
-                    owners.push(i);
-                }
-                stack.extend(parents.get(i).into_iter().flatten().copied());
+                stack.extend(self.design.shapes[i].inputs.iter().map(|x| x.0));
             }
-            owners.sort_unstable();
-            let judged: Vec<Option<usize>> = if owners.is_empty() {
-                vec![None]
-            } else {
-                owners.into_iter().map(Some).collect()
-            };
-            let Some((owner, process)) = judged
-                .into_iter()
-                .map(|o| (o, process_of(o.map(ShapeId))))
-                .find(|(_, p)| p.as_deref() != Some("fdm"))
-            else {
+        }
+        for &p in &parts {
+            if judge(Some(p)).is_err() {
                 continue;
+            }
+            stack.push(p);
+            while let Some(i) = stack.pop() {
+                let Some(slot) = bad_owner.get_mut(i) else { continue };
+                if slot.is_some() {
+                    continue;
+                }
+                *slot = Some(p);
+                stack.extend(self.design.shapes[i].inputs.iter().map(|x| x.0));
+            }
+        }
+        let mut out = Vec::new();
+        for t in &self.design.threads {
+            let i = t.shape.0;
+            let owner = bad_owner.get(i).copied().flatten();
+            let verdict = match owner {
+                Some(p) => judge(Some(p)),
+                None if owned.get(i).copied().unwrap_or(false) => continue,
+                None => judge(None),
             };
+            let Ok(process) = verdict else { continue };
             let name = match t.kind {
                 crate::ir::ThreadKind::Screw => "printed_thread",
                 crate::ir::ThreadKind::Hole => "printed_thread_hole",

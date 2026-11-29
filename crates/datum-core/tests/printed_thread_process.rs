@@ -89,3 +89,69 @@ fn a_printed_thread_is_judged_by_the_part_it_ends_up_in() {
     assert_eq!(configure(&format!("fn main() {{ process fdm; emit bolt(); }}\n{part}")), 0);
     assert_eq!(configure(&format!("fn main() {{ process cnc_mill; emit bolt(); }}\n{part}")), 1);
 }
+
+/// The `E0499` count of `datum configure` evaluating `fn_name` of `src` alone.
+fn configure_e0499(src: &str, fn_name: &str) -> usize {
+    let lexed = lex(src);
+    assert!(lexed.errors.is_empty(), "{:?}", lexed.errors);
+    let parsed = parse(lexed.tokens, src.len());
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let c = evaluate_for_configure(&parsed.program, fn_name, &BTreeMap::new());
+    c.diagnostics
+        .iter()
+        .filter(|d| d.code.as_deref() == Some("E0499"))
+        .count()
+}
+
+// Value: protects=`datum configure` raises no E0499 that `datum build` does not: a part
+// function whose thread `main` (or a function it calls) makes `fdm` with `.process = fdm`
+// is not judged by `main`'s `process` statement, which configure reads without running
+// `main`; fails_when=configure judges the part by `main`'s declared process (none, or
+// `cnc_mill`) although `main` assigns `fdm` to it (a false E0499 in configure only);
+// why_new=the configure test only covered `main`'s `process` statement; seam=none;
+// no_claim=a program that assigns a process somewhere is not judged by configure for a
+// part whose process the configured function does not name (build still judges it)
+#[test]
+fn configure_does_not_judge_a_part_main_makes_fdm() {
+    let part = "fn stud(l: Length = 10mm) -> Solid { return printed_thread(6mm, 1mm, l); }";
+    for main in [
+        "fn main() { let b = stud(); b.process = fdm; emit b; }",
+        "fn main() { process cnc_mill; let b = stud(); b.process = fdm; emit b; }",
+        "fn printed(s: Solid) -> Solid { s.process = fdm; return s; }\nfn main() { emit printed(stud()); }",
+    ] {
+        let src = format!("{main}\n{part}");
+        assert!(accepted(&src), "{src}");
+        assert_eq!(configure_e0499(&src, "stud"), 0, "{src}");
+    }
+    // Nothing assigns a process: still judged by `main`'s statement.
+    assert_eq!(
+        configure_e0499(&format!("fn main() {{ process cnc_mill; emit stud(); }}\n{part}"), "stud"),
+        1
+    );
+    // The configured function's own `.process` still judges its part.
+    let own = "fn stud(l: Length = 10mm) -> Solid { let t = printed_thread(6mm, 1mm, l); t.process = cnc_mill; return t; }";
+    assert_eq!(configure_e0499(&format!("fn main() {{ process fdm; emit stud(); }}\n{own}"), "stud"), 1);
+}
+
+// Value: protects=the printed-thread process check after `main` is linear in the IR, so a
+// short design within its fuel cannot stall `datum check` (the sandbox property);
+// fails_when=each thread walks up through every shared ancestor with its own visited
+// vector (`O(threads × shapes)` outside the fuel budget — here 50 000 threads under 50 000
+// copies of their union, 2.5e9 steps); why_new=no test had many threads under shared
+// ancestors; seam=none; no_claim=does not bound the evaluator's own time (fuel does)
+#[test]
+fn many_threads_under_shared_ancestors_are_judged_in_linear_time() {
+    let src = "fn main() {
+        process fdm;
+        let hs = [printed_thread_hole(6mm, 1mm, 8mm + i * 0.0001mm) for i in 0..50000];
+        let u = union(..hs);
+        let ms = [move(u, i * 1mm, 0mm, 0mm) for i in 0..50000];
+        emit box(10mm, 10mm, 10mm);
+    }";
+    let t = std::time::Instant::now();
+    let r = compile(src);
+    assert!(r.accepted(), "{:?}", r.diagnostics);
+    // Generous: the linear pass takes milliseconds; the quadratic one took minutes in a
+    // debug build.
+    assert!(t.elapsed().as_secs() < 60, "took {:?}", t.elapsed());
+}
