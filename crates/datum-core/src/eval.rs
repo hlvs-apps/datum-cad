@@ -6754,7 +6754,8 @@ impl<'a> Evaluator<'a> {
     /// part, the `printed_thread` fused into the screwed part), traced through `move` /
     /// `rotate` to their builders (either order). Their builder frames coincide: the
     /// seated pose. Kernel-free proofs: one hole + one screw (`E0770`), the same size and
-    /// pitch (`E0771`), at least three turns engaged (`E0772`).
+    /// pitch (`E0771`), the printed crest engaging the hole by 0.1 mm (`E0499`), at least
+    /// three turns engaged (`E0772`).
     fn eval_screw(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
         use crate::ir::ThreadKind;
         let exprs = self.positional_exprs("screw", args)?;
@@ -6833,6 +6834,18 @@ impl<'a> Evaluator<'a> {
                 span,
                 "E0771",
             );
+            return Err(Abort);
+        }
+        // A lone hole is judged with a bought ISO screw's crest; a PRINTED screw in it must
+        // engage with its own (thinner below M8) crest.
+        if let Err(msg) = crate::printed_thread::validate_pair(t.d, t.pitch) {
+            self.diagnostics.push(
+                Diagnostic::error(msg, span)
+                    .with_code("E0499")
+                    .with_label(crate::diag::Label::new(t.span, "the printed screw"))
+                    .with_label(crate::diag::Label::new(h.span, "the printed hole")),
+            );
+            self.aborted = true;
             return Err(Abort);
         }
         let engaged = t.length.min(h.length);

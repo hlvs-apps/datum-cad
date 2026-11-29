@@ -1414,10 +1414,13 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
   (M12), 0.24 mm (M16). A screw below M6 is not printable and a hole below M5 untested (`E0499`);
   a design whose process is not `fdm` gets `E0499` too. Because the hole cutter scales the WHOLE
   radius, a FINE pitch opens the hole's minor bore past the screw crest: both builders require a
-  radial engagement — the screw crest (the printed screw from M6, a bought ISO screw `d/2` below)
-  minus the hole's minor bore — of at least 0.1 mm, else `E0499` naming the engagement and the ISO
-  coarse pitch (M6×1 +0.115 mm and M8×1 +0.346 mm pass; M6×0.75 −0.051, M7×1 +0.030, M16×1
-  +0.096, M20×1 −0.044 and M30×1.5 −0.065 are refused). A `printed_thread_hole` shallower than its
+  radial engagement — the crest of the screw it may meet minus the hole's minor bore — of at least
+  0.1 mm, else `E0499` naming the engagement and suggesting only pitches that engage (the ISO coarse
+  pitch where it does). `printed_thread` judges its own crest (M6×1 +0.115 mm and M8×1 +0.346 mm
+  pass; M6×0.75 −0.051, M7×1 +0.030, M16×1 +0.096, M20×1 −0.044 and M30×1.5 −0.065 are refused);
+  `printed_thread_hole` alone a bought ISO screw (crest `d/2`: M7×1 +0.380 and M6×0.75 +0.249
+  pass, M6×0.5 +0.083 and from M8 the same sizes as the screw are refused); `screw(hole, thread)`
+  judges the printed pair with the printed crest again. A `printed_thread_hole` shallower than its
   own entry chamfer (major minus minor radius: 0.664 mm at M6×1) is `E0499` too. Both run along `+Z` from `z = 0`: the screw to `length`, its end chamfered 45° so the
   thread fades in; the hole cutter to `depth` (flat bottom) with a 45° entry chamfer from its major
   diameter to its minor bore at `z = 0` (it never widens the hole, so a shoulder still bears on the face) and its thread continued one pitch outside the entry. `cut` the hole cutter from a part
@@ -2303,7 +2306,8 @@ features: the `printed_thread_hole(d, p, depth)` cutter that was cut from the re
 the `printed_thread(d, p, length)` fused into the screwed part (move / rotate only, like `joint`).
 Their builder frames coincide (the thread's `z = 0` on the hole's entry, the same helix phase):
 the seated pose. Tightened, the thread holds all six DOF. Kernel-free proofs: one hole and one
-screw thread (`E0770`), the same size and pitch (`E0771`), at least three turns engaged,
+screw thread (`E0770`), the same size and pitch (`E0771`), the printed screw's crest at least
+0.1 mm past the hole's minor bore (`E0499`, naming both), at least three turns engaged,
 `min(length, depth) ≥ 3 × pitch` (`E0772`). The collision check lets the two parts overlap ONLY
 inside the thread zone (the screw's major diameter, one pitch outside the entry to the depth): a
 shoulder too long for its cheek, a head sunk into the part or a thread running past a blind hole

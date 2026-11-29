@@ -1930,7 +1930,7 @@ disambiguation.
 | E0496 | — | (geom) `cannot sweep the profile along the point path: the sweep folds on itself near …` / `… the swept solid intersects itself near …` / `… the spine has a cusp …` — the swept solid would self-intersect |
 | E0497 | — | (eval) `a list comprehension may produce at most 100000 elements …` — see §4 *Collections at eval* |
 | E0498 | — | `imported geometry … has no product named …` — an `import_geometry` `"file.stp#name"` selector names no product or sub-assembly of the STEP file (build time) |
-| E0499 | — | (eval) `` `printed_thread` builds a 3D-printed (FDM) thread, but this design's process is … `` / `… is too small to print …` / `no tested printed thread below M5 …` / `… needs a positive diameter, pitch and length …` / `… a pitch of … mm is too coarse …` / `… pair does not engage …` / `… is shallower than … its 45 deg entry chamfer …` / `… a length of … mm is too short …` / `… more than 2000 turns` — a `printed_thread` / `printed_thread_hole` outside its FDM use, its tested sizes or with impossible dimensions |
+| E0499 | — | (eval) `` `printed_thread` builds a 3D-printed (FDM) thread, but this design's process is … `` / `… is too small to print …` / `no tested printed thread below M5 …` / `… needs a positive diameter, pitch and length …` / `… a pitch of … mm is too coarse …` / `… screw in its printed hole does not engage …` / `… screw in this printed hole does not engage …` / `` `screw`: the printed … screw … in the printed … hole … does not engage … `` / `… is shallower than … its 45 deg entry chamfer …` / `… a length of … mm is too short …` / `… more than 2000 turns` — a `printed_thread` / `printed_thread_hole` outside its FDM use, its tested sizes or with impossible dimensions, or a printed pair that does not engage |
 | W0491 | — | (**warning**) `cut_opt removed no material`: the tool does not reach the base, so the base is used **unchanged** — the build still succeeds (exit code unaffected). Printed by `build -o`, `draw` and `verify` |
 | E0469 | — | **degenerate `cone`** — its `height` is non-positive, a diameter is negative, both diameters are zero (no volume), or the two diameters are **equal** (an equal-Ø cone is a cylinder — use `cylinder`) |
 
@@ -2066,16 +2066,22 @@ disambiguation.
   `printed_thread_hole(d, pitch, depth)` was called in a design whose process is not `fdm`; asked for a
   printed screw below M6 (not printable) or a hole below M5 (nothing tested); or got a non-positive or
   non-finite value, a pitch coarser than a quarter of the diameter, a pitch so FINE that the threads do
-  not engage (the screw crest — the printed screw from M6, a bought ISO screw below — reaches less than
-  0.1 mm past the printed hole's minor bore: the hole cutter scales the whole radius, so a fine pitch
-  opens the bore past the crest; e.g. M6 x 0.75, M16 x 1, M20 x 1, M30 x 1.5 — the message names the
-  engagement and the ISO coarse pitch), a hole shallower than its own 45 deg entry chamfer (0.664 mm at
-  M6 x 1), a screw shorter than its 45 deg tip chamfer plus 1 mm, or more than 2000 turns. Raised in the
-  evaluator, so `datum check` reports it.
+  not engage (the screw crest reaches less than 0.1 mm past the printed hole's minor bore: the hole
+  cutter scales the whole radius, so a fine pitch opens the bore past the crest). Each builder judges the
+  screw it may meet: a `printed_thread` its own crest (ISO x 0.9 at M6 / M7, so M6 x 0.75 and the ISO
+  coarse M7 x 1 are refused), a `printed_thread_hole` alone a bought ISO screw (crest `d/2`, so the
+  M7 x 1 and M6 x 0.75 holes pass, M6 x 0.5, M16 x 1, M20 x 1, M30 x 1.5 do not); `screw(hole, thread)`
+  judges the printed pair again with the printed crest (the message names both). The message names the
+  engagement and suggests only pitches that engage: the ISO coarse pitch where it does, else the finest
+  pitch that does, and for the printed M6 / M7 screw a bought ISO coarse screw in the printed hole. A
+  hole shallower than its own 45 deg entry chamfer (0.664 mm at M6 x 1), a screw shorter than its 45 deg
+  tip chamfer plus 1 mm, or more than 2000 turns is E0499 too. Raised in the evaluator, so `datum check`
+  reports it.
   **Fix:** use the builders only after `process fdm;`; for M5 and smaller put a bought screw into a
   `printed_thread_hole` (from M5); pass the nominal diameter and the ISO coarse pitch
   (`printed_thread(6mm, 1mm, 10mm)` for M6; coarse pitches: M5 0.8, M6 1, M8 1.25, M10 1.5, M12 1.75,
-  M16 2, M20 2.5, M30 3.5 — M7 needs at least 1.11 mm) and a length / depth of a few pitches.
+  M16 2, M20 2.5, M30 3.5 — a printed M7 screw needs at least 1.11 mm, or put a bought M7 x 1 screw into
+  the printed M7 x 1 hole) and a length / depth of a few pitches.
 - **`E0448` (geom): no clean analytic feature to separate (an STL mesh / a solid-free STEP).** Two cases,
   same root cause — a facet mesh has no analytic geometry to name. (1) A `.mate_outer`/`.mate_bore` was used
   on an imported solid that has **no analytic cylindrical face** — chiefly an **STL** mesh, a triangle soup
