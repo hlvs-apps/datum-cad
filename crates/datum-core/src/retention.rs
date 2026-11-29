@@ -254,7 +254,7 @@ pub fn prove_retention(
                         .filter(|&m| cluster[m] == cluster[claim.partner] && cluster[m] != cluster[lp.member])
                         .collect();
                     // Only a stop BEFORE the hub / carriage leaves its pin / guide holds it.
-                    let limit = axial_limit(design, graph, _solved, lp.member, claim);
+                    let limit = axial_limit(design, graph, _solved, backend, &handles, &bboxes, lp.member, claim);
                     probe_axial(backend, &mut shared, &handles, &bboxes, lp.member, claim, &own, &theirs, limit)
                 }
                 ClaimKind::Spin => probe_spin(backend, &handles, lp.member, claim),
@@ -687,10 +687,18 @@ pub fn rigid_clusters(design: &Design, graph: &AssemblyGraph) -> Vec<usize> {
 /// its pin / guide (`crate::mechanism::disengage_travel` at the solved coordinate); `None` =
 /// unknown. `disengage_travel` measures the hub / carriage (the connector's second operand)
 /// moving: a claimant on the PIN side moving along the axis is the hub moving against it.
+/// A PIVOT's limit is also bounded by its finished pin and bore ([`pivot_engagement`]): the
+/// locators only say where the joint is, not how long the real pin is — a 20 mm locator on a
+/// 4 mm pin would let a stop the hub never reaches (it is off the pin before) count; a pivot
+/// whose engagement cannot be measured has no limit (its claims stay unproven).
+#[allow(clippy::too_many_arguments)]
 fn axial_limit(
     design: &Design,
     graph: &AssemblyGraph,
     solved: &SolveResult,
+    backend: &mut impl GeometryBackend,
+    handles: &[Option<Handle>],
+    bboxes: &[Option<BBox>],
     member: usize,
     claim: &RetentionClaim,
 ) -> Option<f64> {
@@ -707,7 +715,148 @@ fn axial_limit(
         .flatten()
         .and_then(|v| v.first().copied())
         .unwrap_or(0.0);
-    crate::mechanism::disengage_travel(design, claim.connector, q, dir)
+    let declared = crate::mechanism::disengage_travel(design, claim.connector, q, dir);
+    if !matches!(conn.kind, crate::ir::ConnectorKind::Pivot { .. }) {
+        return declared;
+    }
+    let (against, along_pin) = pivot_engagement(design, graph, solved, backend, handles, bboxes, claim.connector)?;
+    let real = if dir > 0.0 { along_pin } else { against };
+    Some(declared.map_or(real, |d| d.min(real)))
+}
+
+/// How far outside a pivot bore's radius (mm) [`pivot_engagement`] samples the hub's
+/// material.
+const BORE_RING_MM: f64 = 0.3;
+/// Rays per ring of [`pivot_engagement`].
+const RING_RAYS: usize = 8;
+
+/// The ENGAGEMENT of pivot connector `ci`'s hub on its pin in the FINISHED (solved) geometry:
+/// how far (mm) the hub may move `(against, along)` the pin frame's `+Z`, relative to the
+/// pin, before it is off the pin. Read with exact rays parallel to the axis over the whole
+/// assembly:
+///
+/// - the PIN: every stretch of the pin member's material within the pin's radius of the axis
+///   (a ray on the axis and two rings of rays inside the pin) — material there sits inside
+///   the hub's bore, so it keeps the hub from leaving sideways;
+/// - the BORE: every stretch where the hub member has material ALL AROUND the axis just
+///   outside its bore (a ring of rays at the bore radius + [`BORE_RING_MM`], intersected);
+/// - the hub is engaged while some stretch of its bore overlaps some stretch of the pin;
+///   the engagement is the one connected range of relative positions around the solved pose
+///   (a gap in the pin — a pin that ends below a roof — is where the hub escapes).
+///
+/// `None` when it cannot be measured (no kernel rays, a diameter or a box unknown, no pin
+/// or bore found on the axis, or the hub not on the pin at the solved pose). Every ray
+/// misses material between the samples, so the engagement can only be under-read — a stop
+/// beyond it is not counted (the safe direction).
+fn pivot_engagement(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    backend: &mut impl GeometryBackend,
+    handles: &[Option<Handle>],
+    bboxes: &[Option<BBox>],
+    ci: usize,
+) -> Option<(f64, f64)> {
+    let conn = design.connectors.get(ci)?;
+    let e = graph.edges.iter().find(|e| e.connector == ci)?;
+    let wa = crate::assembly::world_interface_frame(design, graph, solved, conn.a, e.a)?;
+    let r_pin = crate::mechanism::interface_diameter(design, conn.a)? / 2.0;
+    let r_bore = crate::mechanism::interface_diameter(design, conn.b)? / 2.0;
+    let (pin, hub) = (handles.get(e.a).copied().flatten()?, handles.get(e.b).copied().flatten()?);
+    // Both boxes known: the rays start outside every solid.
+    bboxes.get(e.a).copied().flatten()?;
+    bboxes.get(e.b).copied().flatten()?;
+    let (z, x, y, o) = (wa.z_axis(), wa.apply_dir([1.0, 0.0, 0.0]), wa.apply_dir([0.0, 1.0, 0.0]), wa.trans);
+    let oz = o[0] * z[0] + o[1] * z[1] + o[2] * z[2];
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for b in bboxes.iter().flatten() {
+        let (a, c) = project(b, z);
+        lo = lo.min(a);
+        hi = hi.max(c);
+    }
+    // Axial positions are measured from the pin frame's origin.
+    let u0 = lo - oz - 1.0;
+    let len = hi - lo + 2.0;
+    if !(u0.is_finite() && len.is_finite() && len > 0.0 && r_pin > 0.0 && r_bore > 0.0) {
+        return None;
+    }
+    let ray_at = |rad: f64, k: usize| -> [f64; 6] {
+        let (s, c) = (std::f64::consts::TAU * k as f64 / RING_RAYS as f64).sin_cos();
+        let p: [f64; 3] = std::array::from_fn(|i| o[i] + x[i] * rad * c + y[i] * rad * s + z[i] * u0);
+        [p[0], p[1], p[2], z[0], z[1], z[2]]
+    };
+    let rp = r_pin.min(r_bore);
+    let mut pin_rays = vec![ray_at(0.0, 0)];
+    for f in [0.45, 0.9] {
+        pin_rays.extend((0..RING_RAYS).map(|k| ray_at(f * rp, k)));
+    }
+    let hub_rays: Vec<[f64; 6]> = (0..RING_RAYS).map(|k| ray_at(r_bore + BORE_RING_MM, k)).collect();
+    // A ray's inside stretches (axial positions); `None` when its crossings do not pair up
+    // (it grazed an edge) — that ray is not used.
+    let stretches = |hits: &[f64]| -> Option<Vec<(f64, f64)>> {
+        let mut t: Vec<f64> = hits.iter().copied().filter(|t| t.is_finite() && *t >= 0.0).collect();
+        t.sort_by(f64::total_cmp);
+        t.dedup_by(|b, a| (*b - *a).abs() <= 1e-7);
+        if t.len() % 2 == 1 {
+            return None;
+        }
+        Some(t.chunks(2).map(|p| (u0 + p[0], u0 + p[1])).collect())
+    };
+    let mut pin_set = Vec::new();
+    for h in backend.ray_hits(pin, &pin_rays).ok()? {
+        pin_set.extend(stretches(&h).unwrap_or_default());
+    }
+    let pin_set = merge_spans(pin_set);
+    let mut ring: Option<Vec<(f64, f64)>> = None;
+    for h in backend.ray_hits(hub, &hub_rays).ok()? {
+        if let Some(s) = stretches(&h) {
+            let s = merge_spans(s);
+            ring = Some(match ring {
+                None => s,
+                Some(r) => intersect_spans(&r, &s),
+            });
+        }
+    }
+    let ring = ring?;
+    // Relative positions `t` of the hub (along +Z) at which a bore stretch overlaps a pin one.
+    let mut engaged = Vec::new();
+    for &(a, b) in &pin_set {
+        for &(p, q) in &ring {
+            if b - p > a - q {
+                engaged.push((a - q, b - p));
+            }
+        }
+    }
+    let &(t0, t1) = merge_spans(engaged).iter().find(|&&(t0, t1)| t0 < 0.0 && t1 > 0.0)?;
+    Some((-t0, t1))
+}
+
+/// Intervals sorted and merged where they overlap or touch (within 1e-6 mm).
+fn merge_spans(mut v: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
+    v.retain(|(a, b)| a.is_finite() && b.is_finite() && b > a);
+    v.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.total_cmp(&q.1)));
+    let mut out: Vec<(f64, f64)> = Vec::with_capacity(v.len());
+    for (a, b) in v {
+        match out.last_mut() {
+            Some(last) if a <= last.1 + 1e-6 => last.1 = last.1.max(b),
+            _ => out.push((a, b)),
+        }
+    }
+    out
+}
+
+/// The intersection of two merged interval lists.
+fn intersect_spans(a: &[(f64, f64)], b: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let mut out = Vec::new();
+    for &(a0, a1) in a {
+        for &(b0, b1) in b {
+            let (lo, hi) = (a0.max(b0), a1.min(b1));
+            if hi > lo {
+                out.push((lo, hi));
+            }
+        }
+    }
+    merge_spans(out)
 }
 
 /// What the axial probes of one [`prove_retention`] share. Every member of a rigid cluster

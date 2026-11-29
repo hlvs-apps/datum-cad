@@ -157,7 +157,9 @@ pub fn locator_diameter(design: &Design, iface: usize) -> Option<f64> {
 /// The ENGAGED LENGTH of interface `iface` along its own frame's `+Z`: the axial extent
 /// (`z0, z1`) of its LOCATOR solid in the frame (a pin's / guide's locator spans the
 /// length a hub / carriage can ride on — a marker disc fused to a longer cylinder keeps the
-/// disc's frame). `None` when the locator cannot be traced.
+/// disc's frame). `None` when the locator cannot be traced. This is the DECLARED length: a
+/// pivot's slide-off proof also bounds it by the finished pin and bore
+/// (`retention::pivot_engagement`), since a locator longer than the real pin proves nothing.
 pub fn engaged_span(design: &Design, iface: usize) -> Option<(f64, f64)> {
     let i = design.interfaces.get(iface)?;
     let loc = i.locator?;
