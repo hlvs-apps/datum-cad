@@ -59,8 +59,15 @@ use crate::ir::{
 };
 use crate::span::Span;
 
+pub mod brep;
 pub mod fem;
 pub mod memo;
+
+pub use brep::{
+    BSplineCurve2, BSplineCurve3, BSplineSurface, BrepCoedge, BrepCurve, BrepCurve2d, BrepDesc,
+    BrepEdge, BrepFace, BrepFrame, BrepLoop, BrepPcurve, BrepShell, BrepSolid, BrepSurface,
+    BrepVertex,
+};
 
 pub use fem::{
     FemBound, FemCase, FemChanges, FemExtremum, FemFixture, FemFixtureReport, FemForce,
@@ -1367,6 +1374,23 @@ pub trait GeometryBackend {
     fn triangulate(&mut self, _h: Handle, _deflection: f64) -> GeometryResult<TriMesh> {
         Err(GeometryError::new(
             "this backend does not triangulate solids (triangulate unimplemented)",
+        ))
+    }
+
+    /// The EXACT boundary representation of shape `h` as kernel-neutral data
+    /// ([`BrepDesc`]): every vertex, edge (exact curve + range), face (exact surface +
+    /// orientation + loops of coedges with their pcurves), shell and solid, with shared
+    /// edges and vertices referenced by index. A frozen body of a parametric export (a
+    /// gear, a printed thread, an imported part) is rebuilt from it in the target
+    /// (`docs/targets/FUSION.md`). Deterministic for a given shape (kernel traversal
+    /// order). A surface or curve kind with no exact description is an error with code
+    /// `E0511` naming the kind — never an approximation.
+    ///
+    /// The default errors (the [`StubBackend`] has no B-rep); the OCCT backend implements
+    /// it.
+    fn describe_brep(&mut self, _h: Handle) -> GeometryResult<BrepDesc> {
+        Err(GeometryError::new(
+            "this backend does not describe B-reps (describe_brep unimplemented)",
         ))
     }
 

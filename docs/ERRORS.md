@@ -2539,6 +2539,25 @@ re-run. A bad `--deflection` (not a positive, finite mm value) is a usage error 
 anything runs. Obligations are discharged after the export exactly as for `build` (D0001 → 1, D0002 →
 3); like `build -o`, the parts stay written when an obligation fails.
 
+### The parametric-export band (frozen bodies)
+
+A parametric export to another CAD program (`docs/targets/FUSION.md`) carries geometry that cannot
+be parametric — gears, printed threads, helix and point-path sweeps, imported parts — as a FROZEN
+body: the exact B-rep the kernel built, described as plain data (`GeometryBackend::describe_brep`)
+and rebuilt by the target.
+
+| code | meaning | exit |
+|---|---|---|
+| E0511 | a built shape has no exact kernel-neutral B-rep description: a face lies on a surface kind with no exact plane / cylinder / cone / sphere / torus / B-spline form (an offset of a B-spline surface, a foreign kind), an edge or pcurve on a curve with no exact line / conic / B-spline form (an offset curve), an internal / external face or edge, an edge without a 3D curve or end vertices, a face without a surface (a mesh-only face) — the message names the kind | 1 |
+
+- **`E0511` (export): no exact B-rep description.** datum never approximates a frozen body silently:
+  every surface and curve is described exactly (a trimmed surface by its basis, a Bézier as a B-spline,
+  an offset of a plane / cylinder / cone / sphere / torus as that surface, a surface of extrusion or
+  revolution as its exact rational B-spline), and any other kind is refused with its name. **Fix:**
+  build the part without the named construction (an `offset_shape` of a swept / lofted B-spline body
+  makes an offset B-spline surface), or re-export an imported part from its source CAD program with
+  plain B-spline surfaces.
+
 ---
 
 ## 6c. Phase: robot-plan — the assembly-plan `E06xx` band

@@ -470,6 +470,16 @@ struct OcctCtx {
   // Mass properties (unit density), tight box, topology counts and face kinds of `h` (flat,
   // see the definition).
   rust::Vec<double> survey(std::size_t h);
+  // The EXACT B-rep of `h` as kernel-neutral data (`datum_core::geom::BrepDesc`), flat — the
+  // record layout is documented at the definition and decoded by `lib.rs`
+  // (`decode_brep`). Every surface / curve kind is described exactly or converted by an
+  // exact conversion; any other kind throws "E0511: …" naming it. Measurement only.
+  rust::Vec<double> describe_brep(std::size_t h);
+  // Build a shape from the same flat record (`lib.rs` `encode_brep`) — the completeness
+  // self-check: the rebuilt solid must measure like the one described. Pushes it.
+  std::size_t brep_rebuild(rust::Slice<const double> data);
+  // Whether `h` passes `BRepCheck_Analyzer` (a measurement).
+  bool brep_check_valid(std::size_t h);
   // Boundary crossings of rays `[ox, oy, oz, dx, dy, dz]*` with `h`: per ray its count, then
   // the ray parameters (t >= 0). The intersector of the last shape is kept (`ray_shape`).
   rust::Vec<double> ray_hits(std::size_t h, rust::Slice<const double> rays);

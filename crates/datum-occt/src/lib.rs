@@ -13,13 +13,14 @@ use std::path::Path;
 
 use datum_core::geom::memo::GeomDigest;
 use datum_core::geom::{
-    canonicalize_segments, validate_point_path, validate_revolve_profile, ArenaMark, BBox, EdgeKey,
-    EdgeKind, FaceKey, FemCase, FemOutcome, GeomMemo, GeometryBackend, GeometryError,
-    GeometryResult, Handle, MateMeasurement, MemoSlot, MemoStats, PathSpec, PathSpecKind, PathUp,
-    PointClass, PointPathSpec, ProfileAxis, RegionFace, SectionCut, Segment2D, SolidOverlap,
-    SpineSample, TriMesh,
+    canonicalize_segments, validate_point_path, validate_revolve_profile, ArenaMark, BBox,
+    BrepDesc, EdgeKey, EdgeKind, FaceKey, FemCase, FemOutcome, GeomMemo, GeometryBackend,
+    GeometryError, GeometryResult, Handle, MateMeasurement, MemoSlot, MemoStats, PathSpec,
+    PathSpecKind, PathUp, PointClass, PointPathSpec, ProfileAxis, RegionFace, SectionCut,
+    Segment2D, SolidOverlap, SpineSample, TriMesh,
 };
 
+mod brep;
 mod display;
 mod fem;
 mod geom_cache;
@@ -438,6 +439,12 @@ mod ffi {
         ) -> Result<Vec<String>>;
         fn solids_of(self: Pin<&mut OcctCtx>, h: usize) -> Result<Vec<usize>>;
         fn survey(self: Pin<&mut OcctCtx>, h: usize) -> Result<Vec<f64>>;
+        // The exact B-rep of `h` as the flat record `brep::decode` reads (`E0511: …` for a
+        // kind with no exact description), its rebuild (the completeness self-check), and
+        // `BRepCheck_Analyzer` validity.
+        fn describe_brep(self: Pin<&mut OcctCtx>, h: usize) -> Result<Vec<f64>>;
+        fn brep_rebuild(self: Pin<&mut OcctCtx>, data: &[f64]) -> Result<usize>;
+        fn brep_check_valid(self: Pin<&mut OcctCtx>, h: usize) -> Result<bool>;
         fn ray_hits(self: Pin<&mut OcctCtx>, h: usize, rays: &[f64]) -> Result<Vec<f64>>;
         fn section_curves(
             self: Pin<&mut OcctCtx>,
@@ -689,6 +696,28 @@ fn coded_err(e: cxx::Exception, codes: &[&str]) -> GeometryError {
 }
 
 impl OcctBackend {
+    /// Build a shape from a B-rep description — the completeness self-check of
+    /// [`GeometryBackend::describe_brep`]: a description is complete when the shape rebuilt
+    /// from it measures like the one described (`tests/brep_desc.rs`). The topology is
+    /// rebuilt as described (shared edges and vertices, seams with both pcurves, the
+    /// tolerances); a face whose pcurves were dropped gets them projected again. A
+    /// description that fails [`BrepDesc::validate`] is an `Err` before the kernel sees it.
+    pub fn brep_rebuild(&mut self, desc: &BrepDesc) -> GeometryResult<Handle> {
+        desc.validate()
+            .map_err(|m| GeometryError::new(format!("an invalid B-rep description: {m}")))?;
+        let flat = brep::encode(desc);
+        self.ctx
+            .pin_mut()
+            .brep_rebuild(&flat)
+            .map(Handle)
+            .map_err(err)
+    }
+
+    /// Whether `h` passes OpenCascade's `BRepCheck_Analyzer` (a measurement).
+    pub fn brep_check_valid(&mut self, h: Handle) -> GeometryResult<bool> {
+        self.ctx.pin_mut().brep_check_valid(h.0).map_err(err)
+    }
+
     /// How many edges of `h` a `fillet_in`/`chamfer_in` with `region` would select (the
     /// containment rule documented on [`GeometryBackend::fillet_in`]) — a measurement for
     /// tests and diagnostics; it builds nothing. An empty/non-solid region is an `Err`.
@@ -2013,6 +2042,18 @@ impl GeometryBackend for OcctBackend {
                 free_edges: v[40] as usize,
                 unbalanced_edges: v[41] as usize,
             },
+        })
+    }
+
+    fn describe_brep(&mut self, h: Handle) -> GeometryResult<BrepDesc> {
+        let flat = self
+            .ctx
+            .pin_mut()
+            .describe_brep(h.0)
+            .map_err(|e| coded_err(e, &["E0511"]))?;
+        brep::decode(&flat).map_err(|m| {
+            GeometryError::new(format!("the kernel described a malformed B-rep: {m}"))
+                .with_code("E0511")
         })
     }
 
