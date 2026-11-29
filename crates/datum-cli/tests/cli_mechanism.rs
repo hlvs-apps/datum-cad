@@ -637,3 +637,29 @@ fn the_export_writes_the_global_step_and_each_distinct_part_once() {
     assert!(outdir.join("linkage.step").exists());
     assert!(!outdir.join("k2.step").exists());
 }
+
+// Value: protects=a maneuver trial seeded with the pair verdicts known at the stall finds exactly what an unseeded trial finds — and a pair with a member the trial moved is judged again, never carried over; fails_when=some_withdrawable carries the stall verdict of a pair whose member the trial moved (or whose candidate the move changed), so lifting the board leaves the block under it "blocked by the board" (UNDER_THE_BOARD) or the lifted board still "on its peg" (HUNG_BOARD) and the seeded search finds no maneuver or another one; why_new=the trials' seeding (find_maneuver's `known`) had no test against unseeded trials; seam=solve_order_with_unseeded_trials (the pruned search with `known = None`); no_claim=does not compare run times, nor the exhaustive reference (on UNDER_THE_BOARD it differs by its documented unmeasurable-sample rule)
+#[cfg(feature = "occt")]
+#[test]
+fn a_seeded_maneuver_trial_finds_what_an_unseeded_one_finds() {
+    use datum_core::insertion::{solve_order_with_search, solve_order_with_unseeded_trials, OrderOutcome, OrderSearch};
+    for (name, src) in [
+        // The lifted board comes out itself: the moved member's pairs are judged again.
+        ("hung board", HUNG_BOARD),
+        // Lifting the board frees the block: the pair block / board has the moved board.
+        ("under the board", UNDER_THE_BOARD),
+    ] {
+        let design = datum_core::pipeline::compile(src).design.expect("the fixture compiles");
+        let graph = datum_core::assembly::build_graph(&design);
+        let solved = datum_core::assembly::solve(&design, &graph);
+        let view = datum_core::mechanism::check_view(&design);
+        let mut backend = datum_occt::OcctBackend::new();
+        let seeded = solve_order_with_search(&view, &graph, &solved, &mut backend, &[], OrderSearch::Pruned);
+        let mut backend = datum_occt::OcctBackend::new();
+        let unseeded = solve_order_with_unseeded_trials(&view, &graph, &solved, &mut backend, &[]);
+        assert_eq!(seeded.outcome, OrderOutcome::Ordered, "{name}: {}", seeded.detail);
+        assert!(!seeded.maneuvers.is_empty(), "{name}: a maneuver is needed");
+        assert_eq!(seeded, unseeded, "{name}: the seeded trials must find what the unseeded ones find");
+    }
+}
+

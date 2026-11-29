@@ -456,6 +456,30 @@ pub fn solve_order_with(
     )
 }
 
+/// The pruned search ([`solve_order_with_search`]) with every maneuver trial started
+/// UNSEEDED: no pair verdict known at the stall is carried into a trial, each judges every
+/// pair again. The reference the trials' seeding is tested against (the two must agree);
+/// never used by the checks.
+#[doc(hidden)]
+pub fn solve_order_with_unseeded_trials(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    backend: &mut impl GeometryBackend,
+    uncertified: &[usize],
+) -> InsertionOrder {
+    if graph.parts.is_empty()
+        || !design
+            .connectors
+            .iter()
+            .any(|c| crate::assembly::connector_is_located(design, c))
+    {
+        // No located connector: no maneuver, nothing seeded.
+        return solve_order_with_search(design, graph, solved, backend, uncertified, OrderSearch::Pruned);
+    }
+    solve_order_located(design, graph, solved, backend, uncertified, OrderSearch::Pruned, false)
+}
+
 /// [`solve_order_with`] with an explicit [`OrderSearch`] (no environment lookup): the
 /// equivalence tests run both searches on the same design.
 pub fn solve_order_with_search(
@@ -488,7 +512,7 @@ pub fn solve_order_with_search(
         .iter()
         .any(|c| crate::assembly::connector_is_located(design, c))
     {
-        return solve_order_located(design, graph, solved, backend, uncertified, search);
+        return solve_order_located(design, graph, solved, backend, uncertified, search, true);
     }
 
     // Build the assembly once, capturing each member's placed (SEATED) handle — the
@@ -735,6 +759,7 @@ fn solve_order_located(
     backend: &mut impl GeometryBackend,
     uncertified: &[usize],
     search: OrderSearch,
+    seed_trials: bool,
 ) -> InsertionOrder {
     let n = graph.parts.len();
     let indeterminate = |detail: String| InsertionOrder {
@@ -1261,7 +1286,10 @@ fn solve_order_located(
         if chain.is_empty() && maneuvers.len() < 4 * n {
             let t_mv = std::time::Instant::now();
             let hint = maneuvers.last().map(|m: &Maneuver| (m.axis, m.distance));
-            let known = pruned.as_ref().map(|(memos, _, _)| memos.as_slice());
+            let known = pruned
+                .as_ref()
+                .filter(|_| seed_trials)
+                .map(|(memos, _, _)| memos.as_slice());
             let found =
                 find_maneuver(design, graph, solved, backend, &geom, known, &present, &clusters, &maneuvers, hint);
             crate::ride_assembly::note("  structure: maneuver search", t_mv);
