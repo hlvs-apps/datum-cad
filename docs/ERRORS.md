@@ -439,7 +439,7 @@ takes 1 argument(s)`). The eval codes below are the authoritative semantics; you
 | E0326 | `connect` | 3rd arg not a `Length`; OR an operand names a face with no provided interface | mixed |
 | E0327 | `connect`/`bolt` | an operand is not a provided interface (and not a `Face`) | mixed |
 | E0331 | `connect` | explicit center distance `<= 0` or non-finite — **genuinely fires** | no |
-| E0332 | `provide` | the face already has an interface (provided twice) — **genuinely fires** | no |
+| E0332 | `provide` | the face already has an interface (provided twice), or a located repeat with the same locator / a frame coinciding with an earlier one on that face — **genuinely fires** | no |
 
 **`E0331` example (genuinely fires):**
 ```
@@ -468,6 +468,14 @@ fn main() {
 ```
 **Fix (E0332):** a physical face carries **at most one** interface. Provide each face once; use a
 different face for a second interface.
+
+A REPEATED feature may carry several **located** interfaces on one face (`let seat = provide(face,
+sig, locator)`, one locator each); E0332 then fires for naming that face (ambiguous — use the value
+`provide` returned), for a repeat with the SAME locator solid, and for a repeat whose locator's frame
+COINCIDES with an earlier interface's on that face (every rotation entry and origin coordinate
+within 1e-9 — a second `move(cylinder(…), 10mm, 5mm, 3mm)` at the same place is a new solid but the
+same seat; a connector consuming one would leave its twin exposed). **Fix:** give each repeated
+interface its own place.
 
 **General contract fixes:** `require(pred)` / `ensure(pred)` take exactly one `Bool`.
 `obligation(pred, process)` takes a comparison predicate and a process ident.

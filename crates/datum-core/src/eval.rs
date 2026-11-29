@@ -4953,6 +4953,41 @@ impl<'a> Evaluator<'a> {
             );
             return Err(Abort);
         }
+        // A located repeat is a DIFFERENT seat: each `move(cylinder(…))` is a new locator
+        // ShapeId, so the locator test above cannot see two locators at the SAME place —
+        // and a coincident twin would stay exposed when a connector consumes the other (the
+        // hole the E0332 duplicate rule closes). Compare the frames too.
+        if located_repeat {
+            let coincident = frame.and_then(|f| {
+                self.design
+                    .interfaces
+                    .iter()
+                    .filter(|i| i.face == face)
+                    .find_map(|i| i.frame.filter(|g| frames_coincide(&f, g)).map(|_| i.span))
+            });
+            if let Some(earlier) = coincident {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        format!(
+                            "face `{}` already has an interface at this exact place: this \
+                             locator's frame coincides with an earlier located interface's on \
+                             the same face; give each repeated interface its own location \
+                             (two coincident interfaces would let a connector consume one while \
+                             its twin stays exposed)",
+                            face.name
+                        ),
+                        span,
+                    )
+                    .with_code("E0332")
+                    .with_label(crate::diag::Label::new(
+                        earlier,
+                        "the earlier interface at the same place",
+                    )),
+                );
+                self.aborted = true;
+                return Err(Abort);
+            }
+        }
         self.design.interfaces.push(Interface {
             face,
             signature,
@@ -8874,6 +8909,19 @@ fn prov_join(a: crate::ir::Provenance, b: crate::ir::Provenance) -> crate::ir::P
     }
 }
 
+/// Whether two mate frames are the same frame: every rotation entry and origin coordinate
+/// within 1e-9 (two located interfaces at one place, E0332).
+fn frames_coincide(a: &crate::ir::MateFrame, b: &crate::ir::MateFrame) -> bool {
+    const TOL: f64 = 1e-9;
+    let rot = a
+        .rot
+        .iter()
+        .flatten()
+        .zip(b.rot.iter().flatten())
+        .all(|(x, y)| (x - y).abs() <= TOL);
+    rot && a.origin.iter().zip(&b.origin).all(|(x, y)| (x - y).abs() <= TOL)
+}
+
 /// A `(number, number, number)` tuple value's three quantities, else `None`.
 fn triple(v: &Value) -> Option<(Quantity, Quantity, Quantity)> {
     match v {
@@ -10307,6 +10355,43 @@ mod tests {
             "the duplicate provide is rejected at the source (E0332), closing the \
              silent-exposure hole; got: {:?}",
             r.diagnostics.iter().map(|d| &d.code).collect::<Vec<_>>()
+        );
+    }
+
+    // Value: protects=two LOCATED interfaces at the same place on one face are E0332 (a
+    // connector consuming one would leave its coincident twin exposed); fails_when=the
+    // located-repeat guard compares only locator ShapeIds (each `move(cylinder(…))` is a
+    // new one); why_new=the duplicate tests cover un-located provides only; seam=none;
+    // no_claim=near-coincident frames (beyond 1e-9) are distinct seats here.
+    #[test]
+    fn a_located_repeat_at_the_same_place_is_rejected() {
+        let src = |second_x: &str| {
+            format!(
+                "struct S {{ d: Length }}\n\
+                 fn post() -> Solid {{ return cylinder(4mm, 10mm, datum_z()); }}\n\
+                 fn main() {{ process fdm;\n\
+                     let plate = box(60mm, 10mm, 3mm);\n\
+                     let p = post();\n\
+                     let a = provide(plate.seat, S {{ d: 1mm }}, move(cylinder(1mm, 0.2mm, datum_z()), 10mm, 5mm, 3mm));\n\
+                     let b = provide(plate.seat, S {{ d: 1mm }}, move(cylinder(1mm, 0.2mm, datum_z()), {second_x}, 5mm, 3mm));\n\
+                     rest(a, provide(p.foot, S {{ d: 1mm }}, cylinder(1mm, 0.2mm, datum_z())));\n\
+                     emit assembly(plate, p); }}\n"
+            )
+        };
+        let r = eval(&src("10mm"));
+        assert!(
+            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0332")
+                && d.message.contains("at this exact place")
+                && d.labels.len() == 1),
+            "{:?}",
+            r.diagnostics.iter().map(|d| &d.message).collect::<Vec<_>>()
+        );
+        // a distinct place on the same face is a legitimate repeat
+        let r = eval(&src("30mm"));
+        assert!(
+            !r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0332")),
+            "{:?}",
+            r.diagnostics.iter().map(|d| &d.message).collect::<Vec<_>>()
         );
     }
 
