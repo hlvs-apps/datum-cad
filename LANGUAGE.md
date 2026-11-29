@@ -1412,7 +1412,13 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
   tested printed screw), the plain ISO profile from M8 on. Flank gap (measured with `datum inspect
   --thread`, the screw centred): 0.24 mm (printed M6 screw), 0.13 mm (M8), 0.16 mm (M10), 0.18 mm
   (M12), 0.24 mm (M16). A screw below M6 is not printable and a hole below M5 untested (`E0499`);
-  a design whose process is not `fdm` gets `E0499` too. Both run along `+Z` from `z = 0`: the screw to `length`, its end chamfered 45° so the
+  a design whose process is not `fdm` gets `E0499` too. Because the hole cutter scales the WHOLE
+  radius, a FINE pitch opens the hole's minor bore past the screw crest: both builders require a
+  radial engagement — the screw crest (the printed screw from M6, a bought ISO screw `d/2` below)
+  minus the hole's minor bore — of at least 0.1 mm, else `E0499` naming the engagement and the ISO
+  coarse pitch (M6×1 +0.115 mm and M8×1 +0.346 mm pass; M6×0.75 −0.051, M7×1 +0.030, M16×1
+  +0.096, M20×1 −0.044 and M30×1.5 −0.065 are refused). A `printed_thread_hole` shallower than its
+  own entry chamfer (major minus minor radius: 0.664 mm at M6×1) is `E0499` too. Both run along `+Z` from `z = 0`: the screw to `length`, its end chamfered 45° so the
   thread fades in; the hole cutter to `depth` (flat bottom) with a 45° entry chamfer from its major
   diameter to its minor bore at `z = 0` (it never widens the hole, so a shoulder still bears on the face) and its thread continued one pitch outside the entry. `cut` the hole cutter from a part
   (`move`/`rotate` it into place; a depth past the far face makes a through hole). A screw placed at

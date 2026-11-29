@@ -123,6 +123,9 @@ fn impossible_threads_are_e0499_at_check() {
         "printed_thread_hole(6mm, 1mm, -5mm)",
         "printed_thread(5mm, 0.8mm, 10mm)", // a printed M5 screw is not printable
         "printed_thread_hole(4mm, 0.7mm, 6mm)", // nothing tested below M5
+        "printed_thread(6mm, 0.75mm, 10mm)",    // fine pitch: the threads do not engage
+        "printed_thread_hole(20mm, 1mm, 10mm)", // … nor at M20 x 1
+        "printed_thread_hole(6mm, 1mm, 0.5mm)", // shallower than its entry chamfer
     ] {
         let src = format!(
             "fn main() {{ process fdm; emit t(); }}\nfn t() -> Solid {{ return {expr}; }}\n"

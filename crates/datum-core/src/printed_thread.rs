@@ -20,6 +20,12 @@
 //!   there. Below M6 a printed screw is not printable (an M5 at 0.9 has no engagement left):
 //!   E0499 — use a bought screw in a `printed_thread_hole`.
 //!
+//! The cutter scales the WHOLE radius, so the hole's minor bore grows with the size and falls
+//! with the pitch: at a fine pitch it opens past the screw crest and the threads never touch.
+//! Both builders therefore demand a radial [`engagement`] (screw crest minus the hole's minor
+//! bore) of at least [`MIN_ENGAGEMENT`] = 0.1 mm — the tested M6 x 1 set has 0.115 mm —, else
+//! E0499 with the ISO coarse pitch. A hole shallower than its own entry chamfer is E0499 too.
+//!
 //! Flank gap (the smallest distance between screw and hole in the axial section, the screw
 //! centred; measured with `datum inspect --thread`): 0.24 mm for the printed M6 screw (the
 //! tested set: 0.24), 0.10 mm for an ISO screw in the M5 / M6 holes, 0.13 mm at M8 (its
@@ -149,6 +155,72 @@ pub fn radii(kind: Kind, d: f64, p: f64) -> Radii {
     }
 }
 
+/// The least radial ENGAGEMENT (mm) a printed pair must have: the screw crest reaching at
+/// least this far past the printed hole's minor bore.
+pub const MIN_ENGAGEMENT: f64 = 0.1;
+
+/// ISO 261 coarse pitches (nominal diameter mm, pitch mm) from M5 — the printable range —
+/// to M64: the pitch the E0499 engagement message suggests.
+const ISO_COARSE: [(f64, f64); 24] = [
+    (5.0, 0.8),
+    (6.0, 1.0),
+    (7.0, 1.0),
+    (8.0, 1.25),
+    (10.0, 1.5),
+    (12.0, 1.75),
+    (14.0, 2.0),
+    (16.0, 2.0),
+    (18.0, 2.5),
+    (20.0, 2.5),
+    (22.0, 2.5),
+    (24.0, 3.0),
+    (27.0, 3.0),
+    (30.0, 3.5),
+    (33.0, 3.5),
+    (36.0, 4.0),
+    (39.0, 4.0),
+    (42.0, 4.5),
+    (45.0, 4.5),
+    (48.0, 5.0),
+    (52.0, 5.0),
+    (56.0, 5.5),
+    (60.0, 5.5),
+    (64.0, 6.0),
+];
+
+/// The ISO 261 coarse pitch of nominal diameter `d` (mm), if `d` is one of [`ISO_COARSE`].
+fn iso_coarse_pitch(d: f64) -> Option<f64> {
+    ISO_COARSE
+        .iter()
+        .find(|(n, _)| (n - d).abs() < 1e-6)
+        .map(|&(_, p)| p)
+}
+
+/// The radius (mm) of the screw crest that goes into a printed `d` thread: the printed
+/// screw ([`screw_scale`]) from [`MIN_SCREW`] on, below it a bought ISO screw (`d / 2`).
+pub fn screw_crest(d: f64) -> f64 {
+    if d >= MIN_SCREW {
+        screw_scale(d) * d / 2.0
+    } else {
+        d / 2.0
+    }
+}
+
+/// The radial ENGAGEMENT (mm) of a printed `d` x `p` pair: the screw crest ([`screw_crest`])
+/// minus the printed hole's minor bore (`radii(Kind::Hole, d, p).bottom`). The hole cutter
+/// scales the WHOLE radius, so at a fine pitch the bore grows past the crest (negative: the
+/// threads never touch).
+pub fn engagement(d: f64, p: f64) -> f64 {
+    screw_crest(d) - radii(Kind::Hole, d, p).bottom
+}
+
+/// The finest pitch (mm) with [`MIN_ENGAGEMENT`] at nominal diameter `d`: [`engagement`] is
+/// linear in the pitch (the hole's bore falls by `scale * 17/24 * H` per unit pitch).
+fn min_engaging_pitch(d: f64) -> f64 {
+    let k = hole_scale(d);
+    (MIN_ENGAGEMENT - screw_crest(d) + k * d / 2.0) / (k * 17.0 * H_PER_P / 24.0)
+}
+
 /// Check the three arguments (mm). `Err` carries the E0499 message.
 pub fn validate(kind: Kind, d: f64, p: f64, len: f64) -> Result<(), String> {
     let name = kind.builtin();
@@ -184,7 +256,47 @@ pub fn validate(kind: Kind, d: f64, p: f64, len: f64) -> Result<(), String> {
              of the diameter; ISO coarse M6 is 1 mm, M12 1.75 mm)"
         ));
     }
+    // The hole cutter scales the WHOLE radius, so a fine pitch opens the hole's minor bore
+    // past the screw crest: both builders refuse a pair whose threads would not engage (the
+    // same `d` x `p` is what `screw(hole, thread)` pairs, E0771).
+    let e = engagement(d, p);
+    if e < MIN_ENGAGEMENT {
+        let up = |v: f64, k: f64| (v * k).ceil() / k;
+        let fix = match iso_coarse_pitch(d) {
+            Some(c) if c <= d / 4.0 && engagement(d, c) >= MIN_ENGAGEMENT => format!(
+                "use the ISO coarse pitch, M{d} x {c} (engagement {:.3} mm)",
+                engagement(d, c)
+            ),
+            _ if min_engaging_pitch(d) <= d / 4.0 => format!(
+                "use a pitch of at least {} mm (the ISO coarse pitch of this size does not \
+                 engage either)",
+                up(min_engaging_pitch(d), 100.0)
+            ),
+            _ => "no pitch up to a quarter of the diameter engages: use another diameter"
+                .to_string(),
+        };
+        let screw = if d >= MIN_SCREW { "printed screw's" } else { "bought ISO screw's" };
+        return Err(format!(
+            "`{name}`: a printed M{d} x {p} pair does not engage: the {screw} crest (Ø{:.3} mm) \
+             reaches {e:.3} mm past the hole's minor bore (Ø{:.3} mm), at least \
+             {MIN_ENGAGEMENT} mm is needed (the hole cutter scales the whole radius, so a fine \
+             pitch opens its bore past the crest); {fix}",
+            2.0 * screw_crest(d),
+            2.0 * radii(Kind::Hole, d, p).bottom
+        ));
+    }
     let r = radii(kind, d, p);
+    // The hole's 45 deg entry chamfer runs from its major radius at the entry down to its
+    // minor bore `r.major - r.bottom` deep: a shallower hole would be cut deeper than asked.
+    let chamfer = r.major - r.bottom;
+    if kind == Kind::Hole && len < chamfer {
+        return Err(format!(
+            "`printed_thread_hole`: a depth of {len} mm is shallower than the {chamfer:.3} mm its \
+             45 deg entry chamfer reaches for a {d} x {p} thread (the chamfer would cut deeper \
+             than asked); give a depth of at least {} mm",
+            (chamfer * 1000.0).ceil() / 1000.0
+        ));
+    }
     if kind == Kind::Screw && len < (r.major - r.bottom) + 0.1 * p + 1.0 {
         return Err(format!(
             "`printed_thread`: a length of {len} mm is too short for a {d} x {p} thread (its \
@@ -404,5 +516,68 @@ mod tests {
         assert!(validate(Kind::Screw, 5.0, 0.8, 10.0).is_err()); // M5 screw: not printable
         assert!(validate(Kind::Hole, 5.0, 0.8, 10.0).is_ok()); // … its hole is
         assert!(validate(Kind::Hole, 4.0, 0.7, 10.0).is_err()); // untested below M5
+    }
+
+    // Value: protects=a printed pair whose hole bore opens past the screw crest (fine pitch)
+    // is E0499, the tested sets still pass; fails_when=validate checks only too-coarse
+    // pitches (M6 x 0.75 passed); why_new=no test bounded the fine side; seam=none;
+    // no_claim=that 0.1 mm holds a load (the tested sets are the evidence).
+    #[test]
+    fn a_pair_whose_threads_do_not_engage_is_refused() {
+        // (d, pitch, radial engagement mm, passes): crest minus the hole's minor bore
+        for (d, p, want, ok) in [
+            (5.0, 0.8, 0.290, true), // a bought ISO M5 screw in the tested M5 hole
+            (6.0, 1.0, 0.115, true), // the tested printed M6 set
+            (8.0, 1.0, 0.346, true),
+            (8.0, 1.25, 0.511, true),
+            (10.0, 1.5, 0.614, true),
+            (12.0, 1.75, 0.729, true),
+            (6.0, 0.75, -0.051, false),
+            (7.0, 1.0, 0.030, false), // the 0.9 screw: M7 coarse does not engage
+            (16.0, 1.0, 0.096, false),
+            (20.0, 1.0, -0.044, false),
+            (30.0, 1.5, -0.065, false),
+        ] {
+            let e = engagement(d, p);
+            assert!((e - want).abs() < 5e-4, "M{d} x {p}: {e}");
+            for kind in [Kind::Screw, Kind::Hole] {
+                if kind == Kind::Screw && d < MIN_SCREW {
+                    continue;
+                }
+                let r = validate(kind, d, p, 20.0);
+                assert_eq!(r.is_ok(), ok, "{kind:?} M{d} x {p}: {r:?}");
+                if let Err(msg) = r {
+                    assert!(msg.contains("does not engage") && msg.contains(&format!("{e:.3}")), "{msg}");
+                }
+            }
+        }
+        // the message suggests the ISO coarse pitch when it engages, else the finest one that does
+        let msg = validate(Kind::Screw, 6.0, 0.75, 20.0).unwrap_err();
+        assert!(msg.contains("ISO coarse pitch, M6 x 1 (engagement 0.115 mm)"), "{msg}");
+        let msg = validate(Kind::Hole, 30.0, 1.5, 20.0).unwrap_err();
+        assert!(msg.contains("M30 x 3.5"), "{msg}");
+        let msg = validate(Kind::Screw, 7.0, 1.0, 20.0).unwrap_err();
+        assert!(msg.contains("at least 1.11 mm"), "{msg}");
+        assert!(validate(Kind::Screw, 7.0, 1.11, 20.0).is_ok());
+        // every ISO coarse pitch this table suggests engages, except M7 (said so above)
+        for &(d, c) in &ISO_COARSE {
+            assert_eq!(engagement(d, c) >= MIN_ENGAGEMENT, d != 7.0, "M{d} x {c}");
+            assert_eq!(crate::norms::coarse_pitch_mm(d).unwrap_or(c), c, "M{d}");
+        }
+    }
+
+    // Value: protects=a printed hole shallower than its own entry chamfer is E0499 (the cone
+    // would cut past the flat bottom); fails_when=validate lets any positive depth through;
+    // why_new=no test bounded the hole depth from below; seam=none; no_claim=the screw side.
+    #[test]
+    fn a_hole_shallower_than_its_entry_chamfer_is_refused() {
+        let r = radii(Kind::Hole, 6.0, 1.0);
+        assert!((r.major - r.bottom - 0.664).abs() < 5e-4, "{r:?}");
+        assert!(validate(Kind::Hole, 6.0, 1.0, 0.6).is_err());
+        assert!(validate(Kind::Hole, 6.0, 1.0, 0.665).is_ok());
+        let msg = validate(Kind::Hole, 6.0, 1.0, 0.5).unwrap_err();
+        assert!(msg.contains("entry chamfer") && msg.contains("at least 0.665 mm"), "{msg}");
+        // a short screw is still judged by its own tip-chamfer rule only
+        assert!(validate(Kind::Screw, 6.0, 1.0, 0.6).is_err());
     }
 }

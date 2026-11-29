@@ -1922,7 +1922,7 @@ disambiguation.
 | E0496 | — | (geom) `cannot sweep the profile along the point path: the sweep folds on itself near …` / `… the swept solid intersects itself near …` / `… the spine has a cusp …` — the swept solid would self-intersect |
 | E0497 | — | (eval) `a list comprehension may produce at most 100000 elements …` — see §4 *Collections at eval* |
 | E0498 | — | `imported geometry … has no product named …` — an `import_geometry` `"file.stp#name"` selector names no product or sub-assembly of the STEP file (build time) |
-| E0499 | — | (eval) `` `printed_thread` builds a 3D-printed (FDM) thread, but this design's process is … `` / `… is too small to print …` / `no tested printed thread below M5 …` / `… needs a positive diameter, pitch and length …` / `… a pitch of … mm is too coarse …` / `… a length of … mm is too short …` / `… more than 2000 turns` — a `printed_thread` / `printed_thread_hole` outside its FDM use, its tested sizes or with impossible dimensions |
+| E0499 | — | (eval) `` `printed_thread` builds a 3D-printed (FDM) thread, but this design's process is … `` / `… is too small to print …` / `no tested printed thread below M5 …` / `… needs a positive diameter, pitch and length …` / `… a pitch of … mm is too coarse …` / `… pair does not engage …` / `… is shallower than … its 45 deg entry chamfer …` / `… a length of … mm is too short …` / `… more than 2000 turns` — a `printed_thread` / `printed_thread_hole` outside its FDM use, its tested sizes or with impossible dimensions |
 | W0491 | — | (**warning**) `cut_opt removed no material`: the tool does not reach the base, so the base is used **unchanged** — the build still succeeds (exit code unaffected). Printed by `build -o`, `draw` and `verify` |
 | E0469 | — | **degenerate `cone`** — its `height` is non-positive, a diameter is negative, both diameters are zero (no volume), or the two diameters are **equal** (an equal-Ø cone is a cylinder — use `cylinder`) |
 
@@ -2057,12 +2057,17 @@ disambiguation.
 - **`E0499` (eval): a printed thread that cannot be built.** `printed_thread(d, pitch, length)` /
   `printed_thread_hole(d, pitch, depth)` was called in a design whose process is not `fdm`; asked for a
   printed screw below M6 (not printable) or a hole below M5 (nothing tested); or got a non-positive or
-  non-finite value, a pitch coarser than a quarter of the diameter, a screw shorter than its 45 deg tip
-  chamfer plus 1 mm, or more than 2000 turns. Raised in the evaluator, so `datum check` reports it.
+  non-finite value, a pitch coarser than a quarter of the diameter, a pitch so FINE that the threads do
+  not engage (the screw crest — the printed screw from M6, a bought ISO screw below — reaches less than
+  0.1 mm past the printed hole's minor bore: the hole cutter scales the whole radius, so a fine pitch
+  opens the bore past the crest; e.g. M6 x 0.75, M16 x 1, M20 x 1, M30 x 1.5 — the message names the
+  engagement and the ISO coarse pitch), a hole shallower than its own 45 deg entry chamfer (0.664 mm at
+  M6 x 1), a screw shorter than its 45 deg tip chamfer plus 1 mm, or more than 2000 turns. Raised in the
+  evaluator, so `datum check` reports it.
   **Fix:** use the builders only after `process fdm;`; for M5 and smaller put a bought screw into a
-  `printed_thread_hole` (from M5); pass the nominal diameter and the ISO pitch
-  (`printed_thread(6mm, 1mm, 10mm)` for M6; coarse pitches: M5 0.8, M6 1, M8 1.25, M10 1.5, M12 1.75)
-  and a length of a few pitches.
+  `printed_thread_hole` (from M5); pass the nominal diameter and the ISO coarse pitch
+  (`printed_thread(6mm, 1mm, 10mm)` for M6; coarse pitches: M5 0.8, M6 1, M8 1.25, M10 1.5, M12 1.75,
+  M16 2, M20 2.5, M30 3.5 — M7 needs at least 1.11 mm) and a length / depth of a few pitches.
 - **`E0448` (geom): no clean analytic feature to separate (an STL mesh / a solid-free STEP).** Two cases,
   same root cause — a facet mesh has no analytic geometry to name. (1) A `.mate_outer`/`.mate_bore` was used
   on an imported solid that has **no analytic cylindrical face** — chiefly an **STL** mesh, a triangle soup
