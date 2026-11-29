@@ -284,15 +284,25 @@ fn also(
             "`{who}` is also the pivot pin of `{onto}` ({})",
             range_words(design, joint)
         ),
-        Some(ConnectorKind::Slide { joint } | ConnectorKind::Rail { joint }) => format!(
+        // `slide(guide, carriage)` / `rail(guide, carriage)`: the second operand slides.
+        Some(ConnectorKind::Slide { joint } | ConnectorKind::Rail { joint }) if m_is_second => format!(
             "`{who}` now also slides on `{onto}` ({})",
+            range_words(design, joint)
+        ),
+        Some(ConnectorKind::Slide { joint } | ConnectorKind::Rail { joint }) => format!(
+            "`{who}` is also the guide of `{onto}` ({})",
             range_words(design, joint)
         ),
         // `rest(support, part)`: the second operand is the one that rests.
         Some(ConnectorKind::Rest { .. }) if m_is_second => format!("`{who}` now also rests on `{onto}`"),
         Some(ConnectorKind::Rest { .. }) => format!("`{onto}` now also rests on `{who}`"),
+        // A screw connector's first operand is the hole part, its second the screw (in
+        // either source order).
+        Some(ConnectorKind::Screw { .. }) if m_is_second => format!(
+            "`{who}` is also screwed into `{onto}`: turn it in as well until it seats"
+        ),
         Some(ConnectorKind::Screw { .. }) => format!(
-            "`{who}` is also screwed to `{onto}`: turn it in as well until it seats"
+            "`{who}` is also screwed onto the thread of `{onto}`: turn it on as well until it seats"
         ),
         Some(k) => format!("`{who}` is also joined to `{onto}` ({})", k.name()),
         None => format!("`{who}` is also joined to `{onto}`"),
@@ -398,5 +408,98 @@ fn fmt(v: f64) -> String {
         "0".into()
     } else {
         t.into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::assembly::build_graph;
+
+    fn design_of(src: &str) -> Design {
+        let r = crate::pipeline::compile(src);
+        let errors: Vec<String> = r
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == crate::diag::Severity::Error)
+            .map(|d| format!("{:?} {}", d.code, d.message))
+            .collect();
+        assert!(errors.is_empty(), "the design must compile: {errors:?}");
+        r.design.expect("a design")
+    }
+
+    /// The secondary line of connector 0 for member `m` placed against `o`.
+    fn also_line(src: &str, m: usize, o: usize) -> String {
+        let d = design_of(src);
+        let g = build_graph(&d);
+        let names = crate::assembly::member_display_names(&d, &g);
+        let name = |k: usize| names[k].clone();
+        also(&d, &g, 0, m, o, &name)
+    }
+
+    /// A sleeve on a rod: `KIND(guide, carriage, 0mm, 60mm)`.
+    const SLEEVE: &str = r#"
+struct S { d: Length }
+fn main() {
+    process fdm;
+    let rod = cylinder(10mm, 80mm, datum_z());
+    let sleeve = cut(cylinder(20mm, 10mm, datum_z()), cylinder(10.8mm, 30mm, datum_z()));
+    let g = provide(rod.guide, S { d: 10mm }, fuse(cylinder(10mm, 0.2mm, datum_z()), cylinder(10mm, 80mm, datum_z())));
+    let c = provide(sleeve.bore, S { d: 10.8mm }, cylinder(10.8mm, 10mm, datum_z()));
+    KIND(g, c, 0mm, 60mm);
+    let demo = assembly(rod, sleeve);
+    emit demo;
+}
+"#;
+
+    /// A printed screw in a block: `screw(OPS)`.
+    const SCREW: &str = r#"
+fn main() {
+    process fdm;
+    let hole = move(rotate(printed_thread_hole(6mm, 1mm, 8mm), 1, 0, 0, 180deg), 10mm, 10mm, 12mm);
+    let block = cut(box(20mm, 20mm, 12mm), hole);
+    let thread = printed_thread(6mm, 1mm, 5mm);
+    let bolt = fuse(move(extrude(regular_profile(6, 10mm), 4mm, datum_z()), 0mm, 0mm, -4mm), thread);
+    screw(OPS);
+    let demo = assembly(block, bolt);
+    emit demo;
+}
+"#;
+
+    // Value: protects=a secondary mounting line names each side of a slide / rail / screw by
+    // its role; fails_when=`also` ignores which operand the placed part is, so a guide placed
+    // after its carriage "now also slides on" it and a hole part placed after its screw is told
+    // to turn itself "in"; why_new=only the pivot and rest lines branched on the operand;
+    // seam=none; no_claim=that the insertion search ever places a guide after its carriage
+    // (the line alone, kernel-free)
+    #[test]
+    fn a_secondary_line_names_each_side_of_a_slide_and_a_screw() {
+        for kind in ["slide", "rail"] {
+            let src = SLEEVE.replace("KIND", kind);
+            assert_eq!(
+                also_line(&src, 1, 0),
+                "`sleeve` now also slides on `rod` (it travels from 0mm to 60mm)",
+                "{kind}"
+            );
+            assert_eq!(
+                also_line(&src, 0, 1),
+                "`rod` is also the guide of `sleeve` (it travels from 0mm to 60mm)",
+                "{kind}"
+            );
+        }
+        // The hole part is the connector's first operand in either source order.
+        for ops in ["hole, thread", "thread, hole"] {
+            let src = SCREW.replace("OPS", ops);
+            assert_eq!(
+                also_line(&src, 1, 0),
+                "`bolt` is also screwed into `block`: turn it in as well until it seats",
+                "{ops}"
+            );
+            assert_eq!(
+                also_line(&src, 0, 1),
+                "`block` is also screwed onto the thread of `bolt`: turn it on as well until it seats",
+                "{ops}"
+            );
+        }
     }
 }
