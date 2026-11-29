@@ -621,13 +621,14 @@ fn measure_pair(
     if prove_apart && !seated {
         // The collision MESHES first ([`crate::collide`]): a gap wider than both meshes'
         // deviations proves the real solids apart too — the same row, without the kernel.
+        // (An `Apart` distance is already the real solids' bound: the deviations are
+        // subtracted by the judge.)
         if crate::collide::enabled() {
             if let (Some(mi), Some(mj)) = (backend.collision_mesh(hi), backend.collision_mesh(hj)) {
-                let margin = mi.mesh.deviation + mj.mesh.deviation + APART_EPS;
                 if let crate::collide::Quick::Done(crate::collide::Verdict::Apart(d)) =
                     crate::collide::judge_quick(&mi, &mj, PRESS_FIT_ALLOWANCE, 1.0)
                 {
-                    if d > margin {
+                    if d > APART_EPS {
                         return PairCollision {
                             a: i,
                             b: j,

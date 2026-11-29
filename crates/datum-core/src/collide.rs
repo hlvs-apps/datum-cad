@@ -19,9 +19,12 @@
 //! surfaces within about twice the deviation of each other — a fit no printed part
 //! achieves (the process clearances are tenths of a millimetre). Each sample is judged:
 //!
-//! - [`Verdict::Apart`] — the meshes are a positive distance apart and neither lies inside
-//!   the other: no common volume. The distance also proves every pose within it apart
-//!   (a rigid motion moving no point farther than the distance cannot close the gap).
+//! - [`Verdict::Apart`] — the meshes are farther apart than both deviations together and
+//!   neither lies inside the other: no common volume. The distance reported is the REAL
+//!   solids' lower bound, the meshes' gap minus both deviations; it also proves every pose
+//!   within it apart (a rigid motion moving no point farther than the distance cannot
+//!   close the gap). Meshes closer than their deviations prove nothing (two nearly tangent
+//!   cylinders: disjoint inscribed meshes, overlapping real surfaces) — [`Verdict::Unsure`].
 //! - [`Verdict::Touch`] — the surfaces meet or cross, but nowhere does one surface reach
 //!   deeper than [`CONTACT_TOLERANCE_MM`] into the other: a contact (a face resting on a
 //!   face, a shaft in a bore without clearance), within the tolerance band — and the
@@ -1342,7 +1345,8 @@ fn estimate_in(ma: &CollisionMesh, mb: &CollisionMesh, inv: &Transform, region: 
 /// The verdict on one pose of two meshes (see the module docs).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Verdict {
-    /// Apart by at least this distance (mm; the query's cap when farther).
+    /// The REAL solids are apart by at least this distance (mm): the meshes' gap (the
+    /// query's cap when farther) minus both meshes' deviations.
     Apart(f64),
     /// In contact within [`CONTACT_TOLERANCE_MM`].
     Touch,
@@ -1509,7 +1513,17 @@ fn judge_inner(a: &MeshInstance, b: &MeshInstance, allowance: f64, cap: f64, qui
                 unsure_note(|| format!("apart by {d:.4} but a component's side is undecided"));
                 return Done(Verdict::Unsure);
             }
-            return Done(Verdict::Apart(d));
+            // Each mesh lies within its deviation of the real surface, so the real solids
+            // are at least `d − (dev_a + dev_b)` apart — and only a gap wider than both
+            // proves them apart at all: two nearly tangent cylinders have disjoint
+            // inscribed meshes while their real surfaces overlap, by a volume that grows
+            // with their length. A closer pair is the kernel's.
+            let band = ma.deviation + mb.deviation;
+            if d <= band {
+                unsure_note(|| format!("meshes apart by {d:.5}, within the deviation band {band:.5}"));
+                return Done(Verdict::Unsure);
+            }
+            return Done(Verdict::Apart(d - band));
         }
         if quick && contained_volume <= allowance {
             return Quick::Deep(depth_of(&deep, 0.0));
@@ -2146,6 +2160,60 @@ mod tests {
         let plate = inst(boxm([-20.0, -20.0, -10.0], [20.0, 20.0, 0.0]));
         let resting = inst(sphere([0.0, 0.0, 9.999], 10.0, 4));
         assert_eq!(judge_quick(&plate, &resting, 1.0, 100.0), Quick::Done(Verdict::Touch));
+    }
+
+    /// A cylinder of radius `r` about the z axis through `(cx, 0)`, `z ∈ [0, h]`, meshed as
+    /// an `n`-gon prism INSCRIBED in it (every vertex on the real surface, a flat facing
+    /// ±x), with its true deviation `r·(1 − cos(π/n))` — as the kernel meshes a cylinder.
+    fn cylinder_mesh(cx: f64, r: f64, h: f64, n: usize) -> CollisionMesh {
+        let mut pos: Vec<V> = Vec::new();
+        for z in [0.0, h] {
+            for k in 0..n {
+                let a = (k as f64 + 0.5) * std::f64::consts::TAU / n as f64;
+                pos.push([cx + r * a.cos(), r * a.sin(), z]);
+            }
+        }
+        pos.push([cx, 0.0, 0.0]);
+        pos.push([cx, 0.0, h]);
+        let (n32, lo, hi) = (n as u32, 2 * n as u32, 2 * n as u32 + 1);
+        let mut tris: Vec<[u32; 3]> = Vec::new();
+        for k in 0..n32 {
+            let k1 = (k + 1) % n32;
+            tris.push([k, k1, n32 + k1]);
+            tris.push([k, n32 + k1, n32 + k]);
+            tris.push([lo, k1, k]);
+            tris.push([hi, n32 + k, n32 + k1]);
+        }
+        let dev = r * (1.0 - (std::f64::consts::PI / n as f64).cos());
+        CollisionMesh::new(&pos, &tris, dev).expect("cylinder mesh")
+    }
+
+    // Value: protects=two nearly tangent curved solids whose real surfaces overlap are never judged apart; fails_when=judge_inner returns the raw mesh gap as Apart without subtracting both meshes' deviations; why_new=every Apart test used exact (zero-deviation) box meshes; seam=none; no_claim=does not check what the kernel then decides
+    #[test]
+    fn nearly_tangent_tall_cylinders_are_not_apart() {
+        let (r, h, n) = (5.0, 2000.0, 64);
+        // Axes 0.008 mm closer than tangent: the real solids overlap 0.008 mm deep over the
+        // whole height, while the inscribed meshes (flats facing each other, each 0.006 mm
+        // inside its surface) stay 0.004 mm apart.
+        let gap = 2.0 * r - 0.008;
+        let a = inst(cylinder_mesh(0.0, r, h, n));
+        let b = inst(cylinder_mesh(gap, r, h, n));
+        let band = a.mesh.deviation + b.mesh.deviation;
+        assert!(band < 2.0 * MAX_MESH_DEVIATION_MM, "{band}");
+        let raw = mesh_distance(&a.mesh, &b.mesh, &Transform::IDENTITY, 100.0, 0.0);
+        assert!(raw > 0.0 && raw < band, "the meshes are apart, within their deviations: {raw}");
+        // The exact overlap: the lens of two circles, times the height — far above 1 mm³.
+        let lens = 2.0 * r * r * (gap / (2.0 * r)).acos() - 0.5 * gap * (4.0 * r * r - gap * gap).sqrt();
+        assert!(lens * h > 2.0, "{}", lens * h);
+        assert_eq!(judge(&a, &b, 1.0, 100.0), Verdict::Unsure);
+        assert_eq!(judge_quick(&a, &b, 1.0, 100.0), Quick::Done(Verdict::Unsure));
+        assert_eq!(judge_verdict(&b, &a, 1.0, 100.0), Verdict::Unsure);
+        // Moved 0.1 mm apart they are proven apart, by the gap less both deviations.
+        let far = inst(cylinder_mesh(gap + 0.1, r, h, n));
+        match judge(&a, &far, 1.0, 100.0) {
+            Verdict::Apart(d) => assert!((d - (raw + 0.1 - band)).abs() < 1e-9, "{d}"),
+            v => panic!("{v:?}"),
+        }
     }
 
     #[test]
