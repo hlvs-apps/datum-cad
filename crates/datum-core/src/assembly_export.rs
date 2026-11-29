@@ -235,7 +235,33 @@ pub fn plan_assembly_export(
         });
     }
     let members = items.len();
-    let mut used: Vec<String> = names;
+    let (fasteners, nuts) = place_hardware(design, graph, solved, &placements, names, backend)?;
+    let (n_fasteners, n_nuts) = (fasteners.len(), nuts.len());
+    items.extend(fasteners);
+    items.extend(nuts);
+    Ok(ExportPlan {
+        items,
+        members,
+        fasteners: n_fasteners,
+        nuts: n_nuts,
+    })
+}
+
+/// The HARDWARE of an assembly at its solved pose: every bolted fastener's norm envelope
+/// (connector order) and every `panel_mount`'s nut (connector order), each named — a
+/// fastener by its designation, a nut by [`panel_nut_name`] — and de-duplicated (`-2`, `-3`
+/// …) against `used` (the members' names) and each other, steel grey. The one placement both
+/// assembled STEPs write ([`plan_assembly_export`], [`write_named_assembly`]). A fastener that
+/// cannot be placed is `E0504`, a nut `E0507`.
+fn place_hardware(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    placements: &crate::geom::Placements,
+    mut used: Vec<String>,
+    backend: &mut impl GeometryBackend,
+) -> Result<(Vec<AssemblyStepItem>, Vec<AssemblyStepItem>), Vec<Diagnostic>> {
+    let mut fasteners: Vec<AssemblyStepItem> = Vec::new();
     for e in &graph.edges {
         let Some(conn) = design.connectors.get(e.connector) else {
             continue;
@@ -270,7 +296,7 @@ pub fn plan_assembly_export(
             let Some(b_handle) = graph
                 .parts
                 .get(e.b)
-                .and_then(|p| placement_of(&placements, p.shape))
+                .and_then(|p| placement_of(placements, p.shape))
             else {
                 return Err(fail("the clamped part did not build".into()));
             };
@@ -320,13 +346,13 @@ pub fn plan_assembly_export(
             k += 1;
         }
         used.push(name.clone());
-        items.push(AssemblyStepItem {
+        fasteners.push(AssemblyStepItem {
             handle: placed,
             name,
             rgb: FASTENER_RGB,
         });
     }
-    let fasteners = items.len() - members;
+    let mut nuts: Vec<AssemblyStepItem> = Vec::new();
     // Every panel mount's own nut, as its own named solid (connector order).
     for site in panel_nut_sites(design, graph) {
         let span = design
@@ -349,19 +375,13 @@ pub fn plan_assembly_export(
             k += 1;
         }
         used.push(name.clone());
-        items.push(AssemblyStepItem {
+        nuts.push(AssemblyStepItem {
             handle: placed,
             name,
             rgb: FASTENER_RGB,
         });
     }
-    let nuts = items.len() - members - fasteners;
-    Ok(ExportPlan {
-        items,
-        members,
-        fasteners,
-        nuts,
-    })
+    Ok((fasteners, nuts))
 }
 
 /// Plan the export and WRITE it to `path` as one STEP whose top product is
@@ -640,7 +660,10 @@ fn place(backend: &mut impl GeometryBackend, h: Handle, tf: &Transform) -> Geome
 /// The GLOBAL STEP of a mechanism assembly (`datum export`): every member at its SOLVED
 /// pose with its REAL geometry (threads included), named by its source binding, grouped
 /// by the `/` of nested assemblies, identical parts ONE product placed several times
-/// (`write_step_named`). Returns the number of members written.
+/// (`write_step_named`) — then its HARDWARE ([`place_hardware`]: every bolted fastener's
+/// envelope and every `panel_mount` nut, the same placement and names as
+/// [`plan_assembly_export`]), so a custom nut exported as its own print file is in the
+/// machine too. Returns the number of members written (the hardware comes on top).
 pub fn write_named_assembly(
     design: &Design,
     graph: &AssemblyGraph,
@@ -690,6 +713,16 @@ pub fn write_named_assembly(
         g.leaves.push((segs[segs.len() - 1].to_string(), h));
         let i = g.leaves.len() - 1;
         g.order.push((false, i));
+    }
+    // The hardware the export does not print but the machine holds — the bolted fasteners'
+    // envelopes and the `panel_mount` nuts — at its solved pose, placed exactly as the
+    // assembled STEP of `datum assembly -o` places it, each a product of the top assembly
+    // under its full name (never split at a `/`).
+    let solved = crate::assembly::solve(design, graph);
+    let (fasteners, nuts) = place_hardware(design, graph, &solved, &placements, names, backend)?;
+    for item in fasteners.into_iter().chain(nuts) {
+        root.leaves.push((item.name, item.handle));
+        root.order.push((false, root.leaves.len() - 1));
     }
     fn build(
         g: &Group,
