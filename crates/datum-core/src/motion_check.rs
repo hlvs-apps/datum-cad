@@ -986,14 +986,29 @@ fn kernel_probe_untimed(backend: &mut impl GeometryBackend, moving: Handle, stil
         Ok(placed) => match backend.separation(placed, still).ok().filter(|d| d.is_finite()) {
             Some(d) if d > 1e-6 => Probe::Clear { bound: d, seen: Some(d) },
             _ => match backend.common_volume(placed, still) {
-                Ok(v) if v > MOTION_ALLOWANCE_MM3 => Probe::Collide(v),
-                Ok(_) => Probe::Clear { bound: 0.0, seen: Some(0.0) },
+                Ok(v) => volume_probe(v),
                 Err(_) => Probe::Unmeasured,
             },
         },
     };
     let _ = backend.arena_truncate(mark);
     out
+}
+
+/// A kernel common volume `v` (mm³) read as a probe, decided as the retention proof decides a
+/// block: a value that is no measurement (not finite, or negative beyond round-off) or that
+/// lies within [`crate::discharge::NEAR_BOUNDARY_EPSILON`] of the allowance (a knife-edge the
+/// kernel's float noise could flip) is UNMEASURED — never a contact; above the allowance a
+/// collision; else a contact (bound 0).
+fn volume_probe(v: f64) -> Probe {
+    let eps = crate::discharge::NEAR_BOUNDARY_EPSILON;
+    if !v.is_finite() || v < -eps || (v - MOTION_ALLOWANCE_MM3).abs() <= eps {
+        Probe::Unmeasured
+    } else if v > MOTION_ALLOWANCE_MM3 {
+        Probe::Collide(v)
+    } else {
+        Probe::Clear { bound: 0.0, seen: Some(0.0) }
+    }
 }
 
 /// The still body `s` clipped to the box `col`, and whether nothing of it is left there;
@@ -1883,5 +1898,91 @@ fn main() {
         let (p, probed, clip, _) = run(MeshSample::Apart(1.0));
         assert!(clip.is_none() && probed.is_empty(), "{p:?}");
         assert_eq!(p.min_separation, Some(1.0));
+    }
+
+    /// The stub with a kernel that finds every pair in contact (separation 0) and reports
+    /// the scripted common volume `v`.
+    struct ScriptedVolume {
+        inner: StubBackend,
+        v: f64,
+    }
+
+    impl GeometryBackend for ScriptedVolume {
+        fn cylinder(&mut self, d: f64, h: f64) -> crate::geom::GeometryResult<Handle> {
+            self.inner.cylinder(d, h)
+        }
+        fn cone(&mut self, base: f64, top: f64, h: f64) -> crate::geom::GeometryResult<Handle> {
+            self.inner.cone(base, top, h)
+        }
+        fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> crate::geom::GeometryResult<Handle> {
+            self.inner.box3(dx, dy, dz)
+        }
+        fn cut(&mut self, a: Handle, b: Handle) -> crate::geom::GeometryResult<Handle> {
+            self.inner.cut(a, b)
+        }
+        fn fuse(&mut self, a: Handle, b: Handle) -> crate::geom::GeometryResult<Handle> {
+            self.inner.fuse(a, b)
+        }
+        fn translate(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> crate::geom::GeometryResult<Handle> {
+            self.inner.translate(h, dx, dy, dz)
+        }
+        fn locate(&mut self, h: Handle, axis: [f64; 3], angle: f64, trans: [f64; 3]) -> crate::geom::GeometryResult<Handle> {
+            self.inner.locate(h, axis, angle, trans)
+        }
+        fn compound(&mut self, parts: &[Handle]) -> crate::geom::GeometryResult<Handle> {
+            self.inner.compound(parts)
+        }
+        fn distance(&mut self, _a: Handle, _b: Handle) -> crate::geom::GeometryResult<f64> {
+            Ok(0.0)
+        }
+        fn separation(&mut self, _a: Handle, _b: Handle) -> crate::geom::GeometryResult<f64> {
+            Ok(0.0)
+        }
+        fn common_volume(&mut self, _a: Handle, _b: Handle) -> crate::geom::GeometryResult<f64> {
+            Ok(self.v)
+        }
+        fn volume(&mut self, h: Handle) -> crate::geom::GeometryResult<f64> {
+            self.inner.volume(h)
+        }
+        fn bounding_extent(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> crate::geom::GeometryResult<f64> {
+            self.inner.bounding_extent(h, dx, dy, dz)
+        }
+        fn write_step(&mut self, h: Handle, p: &std::path::Path) -> crate::geom::GeometryResult<()> {
+            self.inner.write_step(h, p)
+        }
+        fn write_stl(&mut self, h: Handle, p: &std::path::Path, d: f64) -> crate::geom::GeometryResult<usize> {
+            self.inner.write_stl(h, p, d)
+        }
+    }
+
+    // Value: protects=a kernel common volume that is no measurement (NaN, infinite, negative
+    // beyond round-off) or that lies within the near-boundary band of the allowance is
+    // UNMEASURED (the pair INDETERMINATE), as retention's decide_block reads it; fails_when=
+    // kernel_probe compares `v > allowance` only, so a NaN or a negative volume — and a value a
+    // hair under the allowance — reads as a contact and the sample passes; why_new=no test fed
+    // the probe a volume that is no measurement; seam=none; no_claim=what OCCT returns
+    #[test]
+    fn a_volume_that_is_no_measurement_or_on_the_allowance_is_unmeasured() {
+        let eps = crate::discharge::NEAR_BOUNDARY_EPSILON;
+        let contact = Probe::Clear { bound: 0.0, seen: Some(0.0) };
+        for (v, want) in [
+            (f64::NAN, Probe::Unmeasured),
+            (f64::INFINITY, Probe::Unmeasured),
+            (-1.0, Probe::Unmeasured),
+            (-2.0 * eps, Probe::Unmeasured),
+            (MOTION_ALLOWANCE_MM3, Probe::Unmeasured),
+            (MOTION_ALLOWANCE_MM3 - 0.5 * eps, Probe::Unmeasured),
+            (MOTION_ALLOWANCE_MM3 + 0.5 * eps, Probe::Unmeasured),
+            (MOTION_ALLOWANCE_MM3 + 2.0 * eps, Probe::Collide(MOTION_ALLOWANCE_MM3 + 2.0 * eps)),
+            (1.0, Probe::Collide(1.0)),
+            (0.0, contact),
+            (-1e-12, contact),
+            (MOTION_ALLOWANCE_MM3 - 2.0 * eps, contact),
+        ] {
+            let mut b = ScriptedVolume { inner: StubBackend::new(), v };
+            let s = b.box3(10.0, 10.0, 10.0).expect("still");
+            let m = b.box3(1.0, 1.0, 1.0).expect("moving");
+            assert_eq!(kernel_probe_untimed(&mut b, m, s, &Transform::IDENTITY), want, "common volume {v}");
+        }
     }
 }
