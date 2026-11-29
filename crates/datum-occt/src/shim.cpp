@@ -7544,6 +7544,34 @@ static void name_step_products(const Handle(StepData_StepModel)& model, const st
   }
 }
 
+// The NEXT_ASSEMBLY_USAGE_OCCURRENCE ids of an XCAF-written assembly (the named and the
+// assembled STEP) come from a PROCESS-GLOBAL counter (`STEPConstruct_Assembly`): the second
+// file written in one process (`datum export` writes every part in one) numbered its links
+// '5'..'8' where a fresh process — a separate `datum build -o` — writes '1'..'4'. Shift them
+// back so this file's first link is '1', keeping their order: the bytes a fresh process
+// writes, whatever was written before.
+static void renumber_assembly_links(const Handle(StepData_StepModel)& model) {
+  if (model.IsNull()) {
+    return;
+  }
+  std::vector<std::pair<Standard_Integer, Handle(StepRepr_NextAssemblyUsageOccurrence)>> links;
+  Standard_Integer lowest = 0;
+  const Standard_Integer n = model->NbEntities();
+  for (Standard_Integer i = 1; i <= n; ++i) {
+    Handle(StepRepr_NextAssemblyUsageOccurrence) occ =
+        Handle(StepRepr_NextAssemblyUsageOccurrence)::DownCast(model->Value(i));
+    if (occ.IsNull() || occ->Id().IsNull() || !occ->Id()->IsIntegerValue()) {
+      continue;
+    }
+    const Standard_Integer id = occ->Id()->IntegerValue();
+    lowest = links.empty() ? id : std::min(lowest, id);
+    links.emplace_back(id, occ);
+  }
+  for (auto& link : links) {
+    link.second->SetId(new TCollection_HAsciiString(link.first - lowest + 1));
+  }
+}
+
 // The first few distinct failures the STEP writer recorded on its last run, as
 // " (Entity: message; …)" — empty when it recorded none.
 static std::string step_write_failures(STEPControl_Writer& writer) {
@@ -8383,6 +8411,7 @@ void OcctCtx::write_step_named(std::size_t h, rust::Slice<const std::uint32_t> c
       }
     }
     const std::string p = to_std(path);
+    renumber_assembly_links(writer.ChangeWriter().Model());
     pin_step_header(writer.ChangeWriter().Model(), step_file_base_name(p));
     const IFSelect_ReturnStatus st = writer.Write(p.c_str());
     app->Close(doc);
@@ -8471,6 +8500,7 @@ void OcctCtx::write_step_assembly(rust::Slice<const std::size_t> handles, rust::
       throw std::runtime_error("STEP assembly transfer failed");
     }
     // Pin the header so the bytes depend only on the assembly.
+    renumber_assembly_links(writer.ChangeWriter().Model());
     pin_step_header(writer.ChangeWriter().Model(), top);
     const IFSelect_ReturnStatus st = writer.Write(to_std(path).c_str());
     app->Close(doc);
