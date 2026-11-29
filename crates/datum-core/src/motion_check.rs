@@ -975,6 +975,32 @@ fn kernel_probe(backend: &mut impl GeometryBackend, moving: Handle, still: Handl
     out
 }
 
+/// The kernel probe of `t`'s moving body at `r` against its still body — the `clip` of it
+/// (the clipped solid and the box it was clipped to) when the moving body's box lies inside
+/// that box at `r`, else the whole still body. A separation from the clip proves only what
+/// the clip holds: still material outside the box is at least the gap from the moving body's
+/// box to the clip box's nearest face (`reach`) away, so the bound is capped at `reach` and a
+/// farther separation is no measured nearest one. (Any overlap lies inside the moving body's
+/// box, so inside the clip: the common volume is the whole body's.)
+fn still_probe(backend: &mut impl GeometryBackend, t: &PairTask, clip: Option<(Handle, BBox)>, r: &Transform) -> Probe {
+    if let Some((c, col)) = clip {
+        let mb = moved_box(&t.mbox, r);
+        let reach = (0..3)
+            .map(|k| (mb.min[k] - col.min[k]).min(col.max[k] - mb.max[k]))
+            .fold(f64::INFINITY, f64::min);
+        if reach > 0.0 {
+            return match kernel_probe(backend, t.m, c, r) {
+                Probe::Clear { bound, seen } => Probe::Clear {
+                    bound: bound.min(reach),
+                    seen: seen.filter(|&s| s <= reach),
+                },
+                p => p,
+            };
+        }
+    }
+    kernel_probe(backend, t.m, t.s, r)
+}
+
 /// One moving pair's verdict over the sweep: every sample measured (on the meshes when
 /// there are some — `judged` — else by the kernel against the still body clipped to the
 /// space the moving one sweeps), the first collision a FAIL, an unmeasured sample
@@ -1014,8 +1040,9 @@ fn resolve_pair(
         );
         result
     };
-    // Without meshes, clip the still body to the swept box (+1 mm, + a coarse sweep's slack).
-    let mut still = t.s;
+    // Without meshes, clip the still body to the swept box (+1 mm, + a coarse sweep's slack);
+    // every kernel probe against the clip is capped at its margin ([`still_probe`]).
+    let mut clip: Option<(Handle, BBox)> = None;
     if judged.is_none() {
         let m = 1.0 + t.slack;
         let col = BBox {
@@ -1027,13 +1054,13 @@ fn resolve_pair(
             if let Ok(c) = backend
                 .box3(col.max[0] - col.min[0], col.max[1] - col.min[1], col.max[2] - col.min[2])
                 .and_then(|bx| backend.translate(bx, col.min[0], col.min[1], col.min[2]))
-                .and_then(|bx| backend.intersect(still, bx))
+                .and_then(|bx| backend.intersect(t.s, bx))
             {
                 if backend.volume(c).is_ok_and(|v| v == 0.0) {
                     let _ = backend.arena_truncate(mark);
                     return result; // nothing of the still body where the other one moves
                 }
-                still = c;
+                clip = Some((c, col));
             }
         }
     }
@@ -1045,10 +1072,10 @@ fn resolve_pair(
             (Some(_), Some(MeshSample::BoxApart(g))) => Probe::Clear { bound: g, seen: None },
             (Some(_), Some(MeshSample::Apart(d))) => Probe::Clear { bound: d, seen: Some(d) },
             (Some(_), Some(MeshSample::Touch)) => Probe::Clear { bound: 0.0, seen: Some(0.0) },
-            (Some(r), Some(MeshSample::Kernel)) => kernel_probe(backend, t.m, still, r),
+            (Some(r), Some(MeshSample::Kernel)) => still_probe(backend, t, clip, r),
             (Some(r), None) => match quick_probe(t, None, r) {
                 Some(p) => p,
-                None => kernel_probe(backend, t.m, still, r),
+                None => still_probe(backend, t, clip, r),
             },
         };
         if let Probe::Collide(v) = probe {
@@ -1108,7 +1135,7 @@ fn resolve_pair(
         };
         for (p, quick) in pts.iter_mut().zip(quick) {
             if let Some(r) = p.rel {
-                p.probe = quick.unwrap_or_else(|| kernel_probe(backend, t.m, still, &r));
+                p.probe = quick.unwrap_or_else(|| still_probe(backend, t, clip, &r));
             }
         }
         pts
@@ -1609,5 +1636,144 @@ fn main() {
         let graph = build_graph(&design);
         let report = check_motion(&design, &graph, &mut StubBackend::new());
         assert!(report.unswept_free.is_empty(), "{:?}", report.unswept_free);
+    }
+
+    /// The stub with a scripted kernel separation: `clip_sep` from the `clip` handle,
+    /// `whole_sep` from any other; the bodies each probe measured against, in order.
+    struct ScriptedSeparation {
+        inner: StubBackend,
+        clip: Option<Handle>,
+        clip_sep: f64,
+        whole_sep: f64,
+        probed: Vec<Handle>,
+    }
+
+    impl GeometryBackend for ScriptedSeparation {
+        fn cylinder(&mut self, d: f64, h: f64) -> crate::geom::GeometryResult<Handle> {
+            self.inner.cylinder(d, h)
+        }
+        fn cone(&mut self, base: f64, top: f64, h: f64) -> crate::geom::GeometryResult<Handle> {
+            self.inner.cone(base, top, h)
+        }
+        fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> crate::geom::GeometryResult<Handle> {
+            self.inner.box3(dx, dy, dz)
+        }
+        fn cut(&mut self, a: Handle, b: Handle) -> crate::geom::GeometryResult<Handle> {
+            self.inner.cut(a, b)
+        }
+        fn fuse(&mut self, a: Handle, b: Handle) -> crate::geom::GeometryResult<Handle> {
+            self.inner.fuse(a, b)
+        }
+        fn translate(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> crate::geom::GeometryResult<Handle> {
+            self.inner.translate(h, dx, dy, dz)
+        }
+        fn locate(&mut self, h: Handle, axis: [f64; 3], angle: f64, trans: [f64; 3]) -> crate::geom::GeometryResult<Handle> {
+            self.inner.locate(h, axis, angle, trans)
+        }
+        fn compound(&mut self, parts: &[Handle]) -> crate::geom::GeometryResult<Handle> {
+            self.inner.compound(parts)
+        }
+        fn distance(&mut self, a: Handle, b: Handle) -> crate::geom::GeometryResult<f64> {
+            self.inner.distance(a, b)
+        }
+        fn separation(&mut self, _a: Handle, b: Handle) -> crate::geom::GeometryResult<f64> {
+            self.probed.push(b);
+            Ok(if Some(b) == self.clip { self.clip_sep } else { self.whole_sep })
+        }
+        fn common_volume(&mut self, a: Handle, b: Handle) -> crate::geom::GeometryResult<f64> {
+            self.inner.common_volume(a, b)
+        }
+        fn volume(&mut self, h: Handle) -> crate::geom::GeometryResult<f64> {
+            self.inner.volume(h)
+        }
+        fn bounding_extent(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> crate::geom::GeometryResult<f64> {
+            self.inner.bounding_extent(h, dx, dy, dz)
+        }
+        fn write_step(&mut self, h: Handle, p: &std::path::Path) -> crate::geom::GeometryResult<()> {
+            self.inner.write_step(h, p)
+        }
+        fn write_stl(&mut self, h: Handle, p: &std::path::Path, d: f64) -> crate::geom::GeometryResult<usize> {
+            self.inner.write_stl(h, p, d)
+        }
+    }
+
+    // Value: protects=a kernel probe against the CLIPPED still body is a lower bound on the
+    // separation from the WHOLE body only up to the clip margin (material outside the clip box
+    // can be as near as the gap from the moving box to the box's face): its bound is capped
+    // there, a farther distance is no measured nearest, and a pose that leaves the clip box is
+    // probed against the whole body; fails_when=the clipped distance is taken as the bound (4 mm
+    // where the whole body may be 1 mm away: intervals certified clear on an overstated
+    // clearance); why_new=no test separated the clip's distance from the body's; seam=none;
+    // no_claim=the OCCT clip itself (a boolean of the still body with the box)
+    #[test]
+    fn a_clipped_probe_is_capped_at_the_clip_margin() {
+        let mut b = ScriptedSeparation {
+            inner: StubBackend::new(),
+            clip: None,
+            clip_sep: 4.0,
+            whole_sep: 1.5,
+            probed: Vec::new(),
+        };
+        let s = b.box3(100.0, 100.0, 100.0).expect("still");
+        let m = b.box3(1.0, 1.0, 1.0).expect("moving");
+        let c = b.box3(3.0, 3.0, 3.0).expect("clip");
+        b.clip = Some(c);
+        let unit = BBox {
+            min: [0.0; 3],
+            max: [1.0; 3],
+        };
+        let t = PairTask {
+            i: 0,
+            j: 1,
+            s,
+            m,
+            sbox: BBox {
+                min: [-50.0; 3],
+                max: [50.0; 3],
+            },
+            mbox: unit,
+            swept: unit,
+            rel: Vec::new(),
+            inv: false,
+            slack: 0.0,
+        };
+        // Clipped to the swept box + 1 mm.
+        let col = BBox {
+            min: [-1.0; 3],
+            max: [2.0; 3],
+        };
+        let clip = Some((c, col));
+        let at = |x: f64| Transform::translation(x, 0.0, 0.0);
+        // 1 mm inside the clip box on every side: capped at 1 mm, not the clip's 4 mm.
+        assert_eq!(still_probe(&mut b, &t, clip, &at(0.0)), Probe::Clear { bound: 1.0, seen: None });
+        // Half a millimetre from its +x face: capped at that.
+        assert_eq!(still_probe(&mut b, &t, clip, &at(0.5)), Probe::Clear { bound: 0.5, seen: None });
+        // A separation within the margin is the measured one.
+        b.clip_sep = 0.3;
+        assert_eq!(
+            still_probe(&mut b, &t, clip, &at(0.0)),
+            Probe::Clear {
+                bound: 0.3,
+                seen: Some(0.3)
+            }
+        );
+        assert_eq!(b.probed, vec![c, c, c]);
+        // A pose outside the clip box: the whole still body is measured.
+        assert_eq!(
+            still_probe(&mut b, &t, clip, &at(5.0)),
+            Probe::Clear {
+                bound: 1.5,
+                seen: Some(1.5)
+            }
+        );
+        assert_eq!(b.probed.last(), Some(&s));
+        // No clip: the whole body.
+        assert_eq!(
+            still_probe(&mut b, &t, None, &at(0.0)),
+            Probe::Clear {
+                bound: 1.5,
+                seen: Some(1.5)
+            }
+        );
     }
 }
