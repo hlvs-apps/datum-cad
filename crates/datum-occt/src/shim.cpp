@@ -3859,6 +3859,84 @@ static bool face_inside_region(const TopoDS_Face& face, RegionSolid& rs) {
   return true;
 }
 
+// Defined with `common_volume` below.
+static bool provably_apart(const TopoDS_Shape& a, const TopoDS_Shape& b);
+static std::size_t group_root(std::vector<std::size_t>& parent, std::size_t i);
+
+// The solids of a region to measure the part's surface against one by one, so that no
+// surface lies in two of them: every group of region solids that overlap, nest or touch
+// (whose boxes meet and that are not `provably_apart`) is replaced by the solids of its union
+// (one non-destructive n-ary General Fuse), in the order of the groups' first members; the
+// solids apart from every other stay as they are. Summed solid by solid, the surface inside
+// two overlapping solids — or ON the face two touching solids share — would count twice,
+// while the mesh selection (a facet inside or on ANY region solid) counts it once.
+static std::vector<TopoDS_Shape> disjoint_region_solids(const std::vector<RegionSolid>& rsolids) {
+  const std::size_t n = rsolids.size();
+  std::vector<std::size_t> parent(n);
+  for (std::size_t i = 0; i < n; ++i) {
+    parent[i] = i;
+  }
+  bool grouped = false;
+  for (std::size_t i = 0; i < n; ++i) {
+    for (std::size_t j = i + 1; j < n; ++j) {
+      if (group_root(parent, i) == group_root(parent, j) ||
+          rsolids[i].box.IsOut(rsolids[j].box) ||
+          provably_apart(rsolids[i].shape, rsolids[j].shape)) {
+        continue;
+      }
+      parent[group_root(parent, j)] = group_root(parent, i);
+      grouped = true;
+    }
+  }
+  std::vector<TopoDS_Shape> out;
+  if (!grouped) {
+    for (const RegionSolid& rs : rsolids) {
+      out.push_back(rs.shape);
+    }
+    return out;
+  }
+  // The groups in the order of their first (lowest-index) member.
+  std::vector<std::size_t> slot(n, n);
+  std::vector<std::vector<std::size_t>> groups;
+  for (std::size_t i = 0; i < n; ++i) {
+    const std::size_t r = group_root(parent, i);
+    if (slot[r] == n) {
+      slot[r] = groups.size();
+      groups.emplace_back();
+    }
+    groups[slot[r]].push_back(i);
+  }
+  for (const std::vector<std::size_t>& g : groups) {
+    if (g.size() == 1) {
+      out.push_back(rsolids[g[0]].shape);
+      continue;
+    }
+    TopTools_ListOfShape objects, tools;
+    objects.Append(rsolids[g[0]].shape);
+    for (std::size_t k = 1; k < g.size(); ++k) {
+      tools.Append(rsolids[g[k]].shape);
+    }
+    BRepAlgoAPI_Fuse op;
+    op.SetArguments(objects);
+    op.SetTools(tools);
+    op.SetNonDestructive(Standard_True);
+    op.SetRunParallel(Standard_False);
+    op.Build();
+    if (!op.IsDone() || op.HasErrors() || op.Shape().IsNull()) {
+      throw std::runtime_error("the union of the region's overlapping solids failed");
+    }
+    bool any = false;
+    for (TopExp_Explorer ex(op.Shape(), TopAbs_SOLID); ex.More(); ex.Next()) {
+      out.push_back(ex.Current());
+      any = true;
+    }
+    if (!any) {
+      throw std::runtime_error("the union of the region's overlapping solids has no solid");
+    }
+  }
+  return out;
+}
+
 void OcctCtx::region_overlap(std::size_t h, std::size_t region, rust::Vec<double>& out) {
   try {
     const TopoDS_Shape& part = at(h);
@@ -3877,16 +3955,18 @@ void OcctCtx::region_overlap(std::size_t h, std::size_t region, rust::Vec<double
     if (nfaces == 0) {
       throw std::runtime_error("the part has no faces");
     }
-    std::vector<RegionSolid> rsolids = load_region_solids(reg, "", REGION_TOL);
+    const std::vector<RegionSolid> rsolids = load_region_solids(reg, "", REGION_TOL);
+    // The area inside the region's UNION, solid by solid over solids that share no surface.
+    const std::vector<TopoDS_Shape> solids = disjoint_region_solids(rsolids);
     double area = 0.0;
     Bnd_Box box;
-    for (RegionSolid& rs : rsolids) {
+    for (const TopoDS_Shape& rsolid : solids) {
       // Non-destructive: `faces` are the part's own faces.
       BRepAlgoAPI_Common common;
       {
         TopTools_ListOfShape objects, tools;
         objects.Append(faces);
-        tools.Append(rs.shape);
+        tools.Append(rsolid);
         common.SetArguments(objects);
         common.SetTools(tools);
       }
