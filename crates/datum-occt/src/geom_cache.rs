@@ -30,6 +30,12 @@
 //! set) — never the source tree. `DATUM_GEOM_CACHE_MAX_MB` caps it (default 1024 MiB): after
 //! a store the least recently used entries (a hit refreshes an entry's time) are deleted
 //! until it fits.
+//!
+//! The entries live in the cache's OWN subdirectory, [`GEOM_CACHE_ENTRY_DIR`] inside that
+//! directory, so pointing `DATUM_GEOM_CACHE` at a folder that already holds files (B-rep
+//! models among them) never touches them: nothing outside the subdirectory is read or
+//! deleted, and inside it eviction deletes only a regular file with an entry's name (64 hex
+//! digits + `.brep`) that starts with the entry header.
 
 use std::path::{Path, PathBuf};
 
@@ -80,6 +86,11 @@ const MAGIC: &[u8] = b"DATUM-GEOM-CACHE 1\n";
 
 /// The file extension of an entry.
 const EXT: &str = "brep";
+
+/// The subdirectory of the cache directory that holds the entries (and nothing else the
+/// cache writes): its own namespace, so the cache never reads or deletes a file it did not
+/// create. Versioned with the entry format.
+pub const GEOM_CACHE_ENTRY_DIR: &str = "datum-geom-cache-v1";
 
 /// Counters of one backend's geometry cache, for tests and timing reports.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -180,7 +191,7 @@ impl GeomCache {
 
     /// Store `payload` under `key` (best effort), then evict down to the size cap.
     pub(crate) fn store(&mut self, key: &[u8; 32], payload: &[u8]) {
-        let (Some(dir), Some(path)) = (self.dir.clone(), self.entry_path(key)) else {
+        let (Some(dir), Some(path)) = (self.entry_dir(), self.entry_path(key)) else {
             return;
         };
         if std::fs::create_dir_all(&dir).is_err() {
@@ -205,8 +216,13 @@ impl GeomCache {
         }
     }
 
+    /// The cache's own subdirectory ([`GEOM_CACHE_ENTRY_DIR`]) of the configured directory.
+    fn entry_dir(&self) -> Option<PathBuf> {
+        self.dir.as_ref().map(|d| d.join(GEOM_CACHE_ENTRY_DIR))
+    }
+
     fn entry_path(&self, key: &[u8; 32]) -> Option<PathBuf> {
-        let dir = self.dir.as_ref()?;
+        let dir = self.entry_dir()?;
         let mut h = Sha256::new();
         h.update(self.salt.as_bytes());
         h.update([0u8]);
@@ -241,15 +257,45 @@ fn parse_entry(bytes: &[u8]) -> Option<Vec<u8>> {
     Some(payload.to_vec())
 }
 
-/// Delete the least recently used entries of `dir` until the entries fit in `max_bytes`
-/// (ties broken by name, so eviction is deterministic for equal times).
+/// Whether `name` is an entry's file name: 64 lowercase hex digits (the SHA-256 of
+/// [`GeomCache::entry_path`]) and the entry extension.
+fn is_entry_name(name: &std::ffi::OsStr) -> bool {
+    let Some(name) = name.to_str() else {
+        return false;
+    };
+    name.strip_suffix(EXT)
+        .and_then(|stem| stem.strip_suffix('.'))
+        .is_some_and(|hex| {
+            hex.len() == 64
+                && hex
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+}
+
+/// Whether the file at `path` starts with the entry header ([`MAGIC`]).
+fn has_entry_header(path: &Path) -> bool {
+    use std::io::Read as _;
+    let mut head = [0u8; MAGIC.len()];
+    std::fs::File::open(path)
+        .and_then(|mut f| f.read_exact(&mut head))
+        .is_ok()
+        && head == MAGIC
+}
+
+/// Delete the least recently used entries of `dir` (the cache's own subdirectory) until
+/// the entries fit in `max_bytes` (ties broken by name, so eviction is deterministic for
+/// equal times). Only a regular file (never a symlink or a directory) with an entry's name
+/// counts, and one is deleted only after its header proved it an entry: any other file —
+/// a store's temporary file, something a user put there — is never deleted.
 fn evict(dir: &Path, max_bytes: u64) {
     let Ok(read) = std::fs::read_dir(dir) else {
         return;
     };
     let mut entries: Vec<(std::time::SystemTime, PathBuf, u64)> = read
         .filter_map(|e| e.ok())
-        .filter(|e| e.path().extension().is_some_and(|x| x == EXT))
+        .filter(|e| is_entry_name(&e.file_name()))
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
         .filter_map(|e| {
             let meta = e.metadata().ok()?;
             Some((meta.modified().ok()?, e.path(), meta.len()))
@@ -263,6 +309,11 @@ fn evict(dir: &Path, max_bytes: u64) {
     for (_, path, n) in entries {
         if total <= max_bytes {
             break;
+        }
+        // Not an entry after all: not the cache's to count or to delete.
+        if !has_entry_header(&path) {
+            total = total.saturating_sub(n);
+            continue;
         }
         if std::fs::remove_file(&path).is_ok() {
             total = total.saturating_sub(n);
@@ -400,6 +451,71 @@ mod tests {
                 "`{rel}` is in no part of the geometry cache's source hash: add it to \
                  OTHER_SOURCES (src/geom_cache.rs)"
             );
+        }
+    }
+
+    // Value: protects=the cache never deletes (or reads) a file it did not create, wherever DATUM_GEOM_CACHE points; fails_when=eviction counts every `.brep` of the directory as an entry (the user's oldest B-rep model deleted once the cache exceeds its cap), or a file in the cache's own subdirectory is deleted without an entry's name AND header; why_new=the eviction test above only ever saw the cache's own entries; seam=none; no_claim=a foreign file forged with an entry's name and header inside the cache's own subdirectory.
+    #[test]
+    fn eviction_never_deletes_a_file_the_cache_did_not_create() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().to_path_buf();
+        let own = root.join(GEOM_CACHE_ENTRY_DIR);
+        std::fs::create_dir_all(&own).expect("mkdir");
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1000);
+        let hex_name = format!("{}.{EXT}", "ab".repeat(32));
+        // The user's files: older and bigger than any entry, so first in line for eviction.
+        let foreign = [
+            root.join("model.brep"),
+            root.join(&hex_name),
+            own.join("model.brep"),
+            own.join(&hex_name),
+        ];
+        for (i, path) in foreign.iter().enumerate() {
+            std::fs::write(path, format!("user B-rep {i}\n").repeat(500)).expect("write");
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .expect("open")
+                .set_modified(old)
+                .expect("mtime");
+        }
+        // Room for one entry only: every store evicts the older entries.
+        let payload = vec![0u8; 1000];
+        let one = MAGIC.len() as u64 + 40 + 1000;
+        let mut c = GeomCache::new(Some(root.clone()), one, "test");
+        for k in 0..4u8 {
+            c.store(&[k; 32], &payload);
+        }
+        for (i, path) in foreign.iter().enumerate() {
+            assert_eq!(
+                std::fs::read_to_string(path).ok(),
+                Some(format!("user B-rep {i}\n").repeat(500)),
+                "{} was deleted or changed by the cache",
+                path.display()
+            );
+        }
+        // The cache's own entries were evicted down to the cap all the same.
+        assert!(c.load(&[3; 32]).is_some());
+        for k in 0..3u8 {
+            assert!(c.load(&[k; 32]).is_none(), "entry {k} was not evicted");
+        }
+        // And a lookup never reads a file outside the cache's subdirectory.
+        assert!(c.entry_path(&[0; 32]).expect("path").starts_with(&own));
+    }
+
+    #[test]
+    fn entry_names_are_exactly_sixty_four_hex_digits_and_the_extension() {
+        let ok = format!("{}.brep", "0123456789abcdef".repeat(4));
+        assert!(is_entry_name(ok.as_ref()));
+        for bad in [
+            "model.brep".to_string(),
+            format!("{}.brep", "0123456789ABCDEF".repeat(4)),
+            format!("{}.brep", "a".repeat(63)),
+            format!("{}.step", "a".repeat(64)),
+            format!("{}brep", "a".repeat(64)),
+            format!(".{}.brep", "a".repeat(64)),
+        ] {
+            assert!(!is_entry_name(bad.as_ref()), "{bad}");
         }
     }
 

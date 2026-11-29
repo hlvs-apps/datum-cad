@@ -16,7 +16,7 @@ use datum_core::geom::{
 };
 use datum_core::ir::{Design, ShapeId, ShapeKind};
 use datum_core::pipeline::{compile, compile_path};
-use datum_occt::{GeomCacheStats, OcctBackend};
+use datum_occt::{GeomCacheStats, OcctBackend, GEOM_CACHE_ENTRY_DIR};
 
 fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -297,7 +297,7 @@ fn damaged_entries_are_misses_never_wrong_shapes() {
     let (_, cold) = observe(&design, Some(&cache), &base.join("cold"));
     assert!(cold.stores > 0, "the cold build stored nothing: {cold:?}");
     // Flip one byte in the middle of every entry, and truncate one entry entirely.
-    let mut entries: Vec<PathBuf> = std::fs::read_dir(&cache)
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(cache.join(GEOM_CACHE_ENTRY_DIR))
         .expect("cache dir")
         .map(|e| e.expect("entry").path())
         .collect();
