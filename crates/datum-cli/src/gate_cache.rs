@@ -18,12 +18,17 @@
 //!   (all of `datum-core/src`, the `datum-occt` shim, this crate's `src` — `build.rs`):
 //!   any code change misses;
 //! - the OpenCascade version (or `stub` for the dependency-free backend);
-//! - the exact IR: SHA-256 of the `Debug` rendering of the [`Design`] AND of its
-//!   manufacturing record (which `Debug` omits for a pre-W2 design);
+//! - the exact IR: SHA-256 of the `Debug` rendering of the [`Design`] AND of what that
+//!   rendering omits but a cached verdict's text reads: its manufacturing record (omitted
+//!   for a pre-W2 design) and its member-name tables `union_names` / `spread_names` (the
+//!   order detail and the chain diagnostics name members by them, so a same-length rename
+//!   must miss);
 //! - the CONTENT (SHA-256) of every imported asset file the IR references;
 //! - the deliverable roots (the `emit`s' shapes, in order);
 //! - every switch the proofs read: `DATUM_JOINT_KERNEL`, `DATUM_JOINT_MEMO`,
-//!   `DATUM_INSERTION_EXHAUSTIVE`, `DATUM_GEOM_MEMO`, `DATUM_MESH_COLLISION`. (`--allow-indeterminate` does not
+//!   `DATUM_INSERTION_EXHAUSTIVE`, `DATUM_GEOM_MEMO`, `DATUM_MESH_COLLISION`,
+//!   `DATUM_LOWERING_MEMO`, `DATUM_GEOM_CACHE` (a memo or cache switched off must not be
+//!   defeated by a warm entry stored with it on). (`--allow-indeterminate` does not
 //!   change a verdict — only whether an INDETERMINATE one may be written — so it is not
 //!   part of the key.)
 //!
@@ -65,13 +70,17 @@ pub const SOURCE_HASH: &str = env!("DATUM_GATE_SOURCE_HASH");
 /// The datum version (the repository's `VERSION` file).
 const DATUM_VERSION: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../VERSION"));
 
-/// The proof switches read from the environment (part of the key).
-const SWITCHES: [&str; 5] = [
+/// The proof switches read from the environment (part of the key) — every memo and cache
+/// switch included: a run with one switched off must compute, never reuse an entry stored
+/// with it on.
+const SWITCHES: [&str; 7] = [
     "DATUM_JOINT_KERNEL",
     "DATUM_JOINT_MEMO",
     "DATUM_INSERTION_EXHAUSTIVE",
     "DATUM_GEOM_MEMO",
     "DATUM_MESH_COLLISION",
+    datum_core::geom::LOWERING_MEMO_ENV,
+    "DATUM_GEOM_CACHE",
 ];
 
 /// A gate verdict: what the gate cannot recompute cheaply.
@@ -118,6 +127,10 @@ pub fn cache_key(design: &Design, roots: &[ShapeId], kernel_version: &str) -> Ca
         kernel_version: &'a str,
         ir_sha256: String,
         manufacturing_sha256: String,
+        /// The member-name tables the IR's `Debug` omits (presentation only — but the
+        /// cached order detail and chain diagnostics are written with them).
+        union_names_sha256: String,
+        spread_names_sha256: String,
         assets: Vec<(String, String)>,
         roots: Vec<usize>,
         switches: Vec<(&'a str, Option<String>)>,
@@ -140,6 +153,8 @@ pub fn cache_key(design: &Design, roots: &[ShapeId], kernel_version: &str) -> Ca
         kernel_version,
         ir_sha256: sha_hex(format!("{design:?}").as_bytes()),
         manufacturing_sha256: sha_hex(format!("{:?}", design.manufacturing).as_bytes()),
+        union_names_sha256: sha_hex(format!("{:?}", design.union_names).as_bytes()),
+        spread_names_sha256: sha_hex(format!("{:?}", design.spread_names).as_bytes()),
         assets,
         roots: roots.iter().map(|r| r.0).collect(),
         switches: SWITCHES
@@ -595,6 +610,53 @@ mod tests {
         // A manufacturing-only change `Debug` does not render (a pre-W2 process).
         let c = design("fn main() { process sla; emit box(1mm, 1mm, 1mm); }");
         assert_ne!(k.hex, cache_key(&c, &[], "7.9.1").hex, "process");
+    }
+
+    // Value: protects=a same-length rename of a `union(...)` member or of an `assembly(..xs)`
+    // spread misses the gate cache (the cached order detail / chain diagnostics name members by
+    // `union_names` / `spread_names`, which the IR's `Debug` omits); fails_when=the key hashes
+    // only the `Debug` rendering (a warm cache prints the OLD names); why_new=both tables are new
+    // on this branch and no test renamed a member; seam=none; no_claim=the CLI's cache-hit path
+    #[test]
+    fn a_renamed_member_misses() {
+        for (src, from, to) in [
+            (
+                "fn main() { process fdm; let ab = box(1mm, 1mm, 1mm); let cd = move(box(1mm, 1mm, 1mm), 5mm, 0mm, 0mm); emit union(ab, cd); }",
+                "ab",
+                "xy",
+            ),
+            (
+                "fn main() { process fdm; let base = box(9mm, 9mm, 1mm); let pins = [move(box(1mm, 1mm, 1mm), 2mm * i, 0mm, 1mm) for i in 0..2]; emit assembly(base, ..pins); }",
+                "pins",
+                "bars",
+            ),
+        ] {
+            let a = design(src);
+            let b = design(&src.replace(from, to));
+            assert_eq!(format!("{a:?}"), format!("{b:?}"), "the rename is invisible to `Debug`: {src}");
+            assert_ne!(
+                (&a.union_names, &a.spread_names),
+                (&b.union_names, &b.spread_names),
+                "{src}"
+            );
+            assert_ne!(cache_key(&a, &[], "7.9.1").hex, cache_key(&b, &[], "7.9.1").hex, "{src}");
+        }
+    }
+
+    // Value: protects=switching the lowering memo or the geometry cache off changes the gate
+    // key (a run with it off computes instead of reusing a verdict stored with it on);
+    // fails_when=`DATUM_LOWERING_MEMO` / `DATUM_GEOM_CACHE` leave `SWITCHES`; why_new=both
+    // switches were added after the key; seam=none; no_claim=-
+    #[test]
+    fn every_memo_and_cache_switch_is_part_of_the_key() {
+        for v in ["DATUM_LOWERING_MEMO", "DATUM_GEOM_CACHE", "DATUM_GEOM_MEMO", "DATUM_JOINT_MEMO"] {
+            assert!(SWITCHES.contains(&v), "{v}");
+        }
+        let d = design("fn main() { process fdm; emit box(1mm, 1mm, 1mm); }");
+        let k = cache_key(&d, &[], "7.9.1");
+        for v in ["DATUM_LOWERING_MEMO", "DATUM_GEOM_CACHE"] {
+            assert!(k.material.contains(&format!("\"{v}\"")), "{v} in {}", k.material);
+        }
     }
 
     // Value: protects=a cached insertion order keeps its withdrawals, maneuvers and L-path
