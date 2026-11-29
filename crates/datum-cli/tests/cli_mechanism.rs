@@ -259,6 +259,9 @@ fn lifting_a_board_frees_the_block_under_it() {
         "{out}"
     );
     assert!(out.contains("3. Set `block` down on `frame` (it rests there by its weight), moving toward −Y."), "{out}");
+    // `rest(block.top, board.foot)`: the board rests on the block, never the other way.
+    assert!(out.contains("`board` now also rests on `block`"), "{out}");
+    assert!(!out.contains("`block` now also rests on `board`"), "{out}");
     assert!(out.contains("4. Move `board` together 3 mm down (−Z) until it rests on `block`."), "{out}");
 }
 

@@ -288,7 +288,9 @@ fn also(
             "`{who}` now also slides on `{onto}` ({})",
             range_words(design, joint)
         ),
-        Some(ConnectorKind::Rest { .. }) => format!("`{who}` now also rests on `{onto}`"),
+        // `rest(support, part)`: the second operand is the one that rests.
+        Some(ConnectorKind::Rest { .. }) if m_is_second => format!("`{who}` now also rests on `{onto}`"),
+        Some(ConnectorKind::Rest { .. }) => format!("`{onto}` now also rests on `{who}`"),
         Some(ConnectorKind::Screw { .. }) => format!(
             "`{who}` is also screwed to `{onto}`: turn it in as well until it seats"
         ),
