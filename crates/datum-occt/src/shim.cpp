@@ -5859,6 +5859,129 @@ static bool provably_apart(const TopoDS_Shape& a, const TopoDS_Shape& b) {
   return boundary_gap(a, b) > 1.0e-6 && !holds_inside(a, b) && !holds_inside(b, a);
 }
 
+// The sum of the verified commons of every solid of `as` with every solid of `bs` whose boxes
+// overlap and that are not provably apart. `a_hits[j]` / `b_hits[i]` (when given) receive the
+// indices of the solids of `as` sharing volume with `bs[j]` / of `bs` sharing volume with
+// `as[i]`.
+static double pairwise_common(const std::vector<PathSolid>& as, const std::vector<PathSolid>& bs,
+                              std::vector<std::vector<std::size_t>>* a_hits,
+                              std::vector<std::vector<std::size_t>>* b_hits) {
+  double total = 0.0;
+  for (std::size_t i = 0; i < as.size(); ++i) {
+    for (std::size_t j = 0; j < bs.size(); ++j) {
+      const PathSolid& x = as[i];
+      const PathSolid& y = bs[j];
+      if (x.box.IsOut(y.box) || provably_apart(x.solid, y.solid)) {
+        continue;
+      }
+      const double v = checked_common(x.solid, y.solid, nullptr);
+      total += v;
+      if (v > 1e-6) {
+        if (a_hits != nullptr) {
+          (*a_hits)[j].push_back(i);
+        }
+        if (b_hits != nullptr) {
+          (*b_hits)[i].push_back(j);
+        }
+      }
+    }
+  }
+  return total;
+}
+
+static std::size_t group_root(std::vector<std::size_t>& parent, std::size_t i) {
+  while (parent[i] != i) {
+    parent[i] = parent[parent[i]];
+    i = parent[i];
+  }
+  return i;
+}
+
+// Group the solids of `side` that OVERLAP INSIDE the other operand: every two solids that
+// both share volume with one solid of the other operand (`partners[k]`, from
+// `pairwise_common`) and share volume with each other land in one group (`parent`, a
+// union-find over the indices of `side`). Whether any group of two or more was formed.
+static bool group_overlaps(const std::vector<PathSolid>& side,
+                           const std::vector<std::vector<std::size_t>>& partners,
+                           std::vector<std::size_t>& parent) {
+  parent.resize(side.size());
+  for (std::size_t i = 0; i < side.size(); ++i) {
+    parent[i] = i;
+  }
+  std::set<std::pair<std::size_t, std::size_t>> tried;
+  bool grouped = false;
+  for (const std::vector<std::size_t>& list : partners) {
+    for (std::size_t p = 0; p < list.size(); ++p) {
+      for (std::size_t q = p + 1; q < list.size(); ++q) {
+        const std::size_t i = std::min(list[p], list[q]);
+        const std::size_t j = std::max(list[p], list[q]);
+        if (group_root(parent, i) == group_root(parent, j) || !tried.insert({i, j}).second) {
+          continue;
+        }
+        const PathSolid& x = side[i];
+        const PathSolid& y = side[j];
+        if (x.box.IsOut(y.box) || provably_apart(x.solid, y.solid)) {
+          continue;
+        }
+        if (checked_common(x.solid, y.solid, nullptr) > 1e-6) {
+          parent[group_root(parent, j)] = group_root(parent, i);
+          grouped = true;
+        }
+      }
+    }
+  }
+  return grouped;
+}
+
+// `side` with each group of `parent` (`group_overlaps`) replaced by the solids of its n-ary
+// union (one General Fuse, the operands untouched), in the order of the groups' first
+// members; the other solids as they are.
+static std::vector<PathSolid> fuse_groups(const std::vector<PathSolid>& side,
+                                          std::vector<std::size_t>& parent) {
+  std::vector<std::vector<std::size_t>> groups(side.size());
+  for (std::size_t i = 0; i < side.size(); ++i) {
+    groups[group_root(parent, i)].push_back(i);
+  }
+  std::sort(groups.begin(), groups.end(),
+            [](const std::vector<std::size_t>& x, const std::vector<std::size_t>& y) {
+              return !x.empty() && (y.empty() || x[0] < y[0]);
+            });
+  std::vector<PathSolid> out;
+  for (const std::vector<std::size_t>& g : groups) {
+    if (g.empty()) {
+      continue;
+    }
+    if (g.size() == 1) {
+      out.push_back(side[g[0]]);
+      continue;
+    }
+    TopTools_ListOfShape objects, tools;
+    objects.Append(side[g[0]].solid);
+    for (std::size_t k = 1; k < g.size(); ++k) {
+      tools.Append(side[g[k]].solid);
+    }
+    BRepAlgoAPI_Fuse op;
+    op.SetArguments(objects);
+    op.SetTools(tools);
+    op.SetNonDestructive(Standard_True);
+    op.SetRunParallel(Standard_False);
+    op.Build();
+    if (!op.IsDone() || op.Shape().IsNull()) {
+      throw std::runtime_error(
+          "common_volume: the union of an operand's overlapping solids failed");
+    }
+    for (TopExp_Explorer ex(op.Shape(), TopAbs_SOLID); ex.More(); ex.Next()) {
+      PathSolid p;
+      p.path = side[g[0]].path;
+      p.solid = ex.Current();
+      BRepBndLib::Add(p.solid, p.box);
+      p.box.Enlarge(1e-7);
+      out.push_back(p);
+    }
+  }
+  return out;
+}
+
 double OcctCtx::common_volume(std::size_t a, std::size_t b) {
   try {
     // Boolean intersection (common part), then measure its volume. A failed or
@@ -5867,24 +5990,30 @@ double OcctCtx::common_volume(std::size_t a, std::size_t b) {
     const TopoDS_Shape& sb = at(b);
     // Two compounds (80 screws against a yoke): SOLID BY SOLID, each pair whose boxes
     // overlap — one boolean of the whole compounds intersects every face pair at once
-    // and ran out of memory. The sum equals the compounds' common when each operand's
-    // own solids do not overlap one another (else an overlap is counted once per pair:
-    // never less).
+    // and ran out of memory.
     std::vector<PathSolid> as = path_solids(sa);
     std::vector<PathSolid> bs = path_solids(sb);
     if (as.size() <= 1 && bs.size() <= 1) {
       return checked_common(sa, sb, nullptr);
     }
-    double total = 0.0;
-    for (const PathSolid& x : as) {
-      for (const PathSolid& y : bs) {
-        if (x.box.IsOut(y.box) || provably_apart(x.solid, y.solid)) {
-          continue;
-        }
-        total += checked_common(x.solid, y.solid, nullptr);
-      }
+    std::vector<std::vector<std::size_t>> a_hits(bs.size()), b_hits(as.size());
+    const double total = pairwise_common(as, bs, &a_hits, &b_hits);
+    // The sum equals the compounds' common only when no two solids of one operand overlap
+    // each other INSIDE the other operand (a `union` compound's members may overlap): such
+    // an overlap would count once per pair — a containment check (`v - common`) could then
+    // pass on lost material. Two solids can only overlap inside a solid of the other operand
+    // both of them share volume with, so only those pairs are measured; every group that
+    // does overlap is fused first (an n-ary General Fuse treats its operands' overlaps
+    // exactly) and the pieces are summed again — now disjoint inside the other operand.
+    std::vector<std::size_t> pa, pb;
+    const bool grouped_a = group_overlaps(as, a_hits, pa);
+    const bool grouped_b = group_overlaps(bs, b_hits, pb);
+    if (!grouped_a && !grouped_b) {
+      return total;
     }
-    return total;
+    const std::vector<PathSolid> fa = grouped_a ? fuse_groups(as, pa) : as;
+    const std::vector<PathSolid> fb = grouped_b ? fuse_groups(bs, pb) : bs;
+    return pairwise_common(fa, fb, nullptr, nullptr);
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT common_volume: ") +
                              e.GetMessageString());
