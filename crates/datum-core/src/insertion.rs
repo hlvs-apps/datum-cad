@@ -3075,10 +3075,66 @@ fn some_withdrawable(
     })
 }
 
+/// The members a trial maneuver (`trial`, moved from the stalled `stall`) may free, in the
+/// order they are tried: the moved cluster's own `members` first, then every other present
+/// member in ascending order that the move can matter to.
+///
+/// At a stall every remaining member was judged stuck on every candidate. A pair's verdict
+/// depends on its two members and the candidate alone, so a member none of whose candidate
+/// sweeps comes near the ORIGINAL box of a moved member was not blocked by it and stays
+/// stuck — the move took nothing out of its way. Kept whenever that cannot be shown: a
+/// changed candidate, a joint motion or snap of its own, an untrusted box.
+fn maneuver_tests(stall: &LocatedGeom<'_>, trial: &LocatedGeom<'_>, present: &[bool], members: &[usize]) -> Vec<usize> {
+    let n = present.len();
+    let moved: Vec<usize> = (0..n)
+        .filter(|&o| stall.handles.get(o) != trial.handles.get(o))
+        .collect();
+    let union = |a: &BBox, b: &BBox| BBox {
+        min: std::array::from_fn(|k| a.min[k].min(b.min[k])),
+        max: std::array::from_fn(|k| a.max[k].max(b.max[k])),
+    };
+    let near = |a: &BBox, b: &BBox| {
+        let margin = PREFILTER_MARGIN_MM + 1.0;
+        (0..3).all(|k| a.min[k] - margin <= b.max[k] && b.min[k] - margin <= a.max[k])
+    };
+    let mut out: Vec<usize> = members.to_vec();
+    for m in 1..n {
+        if !present[m] || members.contains(&m) {
+            continue;
+        }
+        let e = &stall.extra[m];
+        let plain = matches!(stall.motions[m], JointMotion::Straight)
+            && e.partners.is_empty()
+            && e.carved_self.is_none()
+            && !e.unbuilt
+            && e.press.is_empty()
+            && e.locked_by.is_empty()
+            && stall.cands.get(m) == trial.cands.get(m);
+        let matters = match stall.sboxes[m] {
+            Some(b) if plain => stall.cands[m].iter().any(|c| {
+                let swept = match c.pre {
+                    Some((a, l)) => {
+                        let corner = shifted_box(&b, a, l);
+                        union(&union(&b, &corner), &shifted_box(&corner, c.axis, c.retraction))
+                    }
+                    None => union(&b, &shifted_box(&b, c.axis, c.retraction)),
+                };
+                moved.iter().any(|&o| stall.sboxes[o].is_none_or(|ob| near(&swept, &ob)))
+            }),
+            _ => true,
+        };
+        if matters {
+            out.push(m);
+        }
+    }
+    out
+}
+
 /// The MANEUVER search (see the call site): the smallest clear move of one free cluster
-/// after which one of its members (or a part joined to it) comes out; else a slide's
-/// carriage moved to the end of its clear travel first, then such a move. Deterministic
-/// (cluster order, ladder order).
+/// after which some remaining part comes out — one of its members, or any other present
+/// part the move took something out of the way of ([`maneuver_tests`]: raising a carriage
+/// frees the part under it); else a slide's carriage moved to the end of its clear travel
+/// first, then such a move. Deterministic (cluster order, ladder order, member order).
 ///
 /// `Err` (why) when none was found but some trial move could not be applied by the
 /// backend: then "no maneuver" is not certain (the caller reports the order
@@ -3132,7 +3188,7 @@ fn find_maneuver(
                 connector: *c,
             };
             let mut trial = geom.clone();
-            if applied(backend, &mut trial, &mv) && some_withdrawable(backend, &trial, present, members) {
+            if applied(backend, &mut trial, &mv) && some_withdrawable(backend, &trial, present, &maneuver_tests(geom, &trial, present, members)) {
                 return Ok(Some(vec![mv]));
             }
         }
@@ -3159,7 +3215,7 @@ fn find_maneuver(
             let unlocks = |backend: &mut _, d: f64| {
                 let mv = mk(members, *c, *axis, d);
                 let mut trial = g.clone();
-                applied(backend, &mut trial, &mv) && some_withdrawable(backend, &trial, present, members)
+                applied(backend, &mut trial, &mv) && some_withdrawable(backend, &trial, present, &maneuver_tests(geom, &trial, present, members))
             };
             let frees = unlocks(backend, reach);
             if insertion_debug() {

@@ -218,6 +218,50 @@ fn a_hung_board_is_lifted_off_its_rest_to_come_out() {
     assert!(out.contains("3. Move `board` together 3 mm down (−Z) until it rests on `frame`."), "{out}");
 }
 
+/// A block set down on the floor of a closed frame, a board resting on it with the block's
+/// pin in its hole. Neither comes out as it sits (the pin locks both sideways, the roof and
+/// the walls keep the board in); only the opening in the front wall below the board's level
+/// lets a part out. Lifting the board frees the BLOCK under it (out through the opening);
+/// then the board drops and leaves the same way.
+const UNDER_THE_BOARD: &str = r#"
+struct S { d: Length }
+fn main() {
+    process fdm;
+    let floor = box(60mm, 50mm, 4mm);
+    let wl = move(box(5mm, 50mm, 30mm), 0mm, 0mm, 4mm);
+    let wr = move(box(5mm, 50mm, 30mm), 55mm, 0mm, 4mm);
+    let wb = move(box(60mm, 5mm, 30mm), 0mm, 0mm, 4mm);
+    let lip = move(box(60mm, 5mm, 18.5mm), 0mm, 45mm, 15.5mm);
+    let roof = move(box(60mm, 50mm, 4mm), 0mm, 0mm, 34mm);
+    let frame = fuse(floor, wl, wr, wb, lip, roof);
+    let pin = move(cylinder(4mm, 3mm, datum_z()), 0mm, 0mm, 8mm);
+    let block = fuse(move(box(20mm, 25mm, 8mm), -10mm, -12.5mm, 0mm), pin);
+    let board = cut(move(box(40mm, 30mm, 4mm), -20mm, -15mm, 0mm), move(cylinder(5mm, 6mm, datum_z()), 0mm, 0mm, -1mm));
+    rest(provide(frame.seat, S { d: 1mm }, move(cylinder(1mm, 0.2mm, datum_z()), 30mm, 22.5mm, 4mm)), provide(block.foot, S { d: 1mm }, cylinder(1mm, 0.2mm, datum_z())));
+    rest(provide(block.top, S { d: 1mm }, move(cylinder(1mm, 0.2mm, datum_z()), 0mm, 0mm, 8mm)), provide(board.foot, S { d: 1mm }, cylinder(1mm, 0.2mm, datum_z())));
+    let demo = assembly(frame, block, board);
+    emit demo;
+}
+"#;
+
+// Value: protects=a maneuver that frees a part OTHER than the moved one is found; fails_when=find_maneuver tests only the moved cluster's members after each trial move, so lifting the board never counts as freeing the block under it (a false no-order); why_new=no test needed a maneuver whose freed part is not the moved one; seam=none; no_claim=does not pin the search's run time
+#[test]
+fn lifting_a_board_frees_the_block_under_it() {
+    let dir = scratch("under");
+    let f = write(&dir, "under.datum", UNDER_THE_BOARD);
+    let (code, out) = run(&["assembly", &f]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("insertion order: part #0 (ground) -> part #2 -> part #1"), "{out}");
+    // The board goes in first, held lifted until the block is under it (step 3), then is
+    // lowered onto the block in its own step.
+    assert!(
+        out.contains("2. Put `board` in place, moving toward −Y, then 6 mm up (+Z) into place, and hold it there: nothing holds it until step 3. It goes in 3 mm above its final place (it is moved there in a later step)."),
+        "{out}"
+    );
+    assert!(out.contains("3. Set `block` down on `frame` (it rests there by its weight), moving toward −Y."), "{out}");
+    assert!(out.contains("4. Move `board` together 3 mm down (−Z) until it rests on `block`."), "{out}");
+}
+
 const FOURBAR: &str = r#"
 struct Pin { d: Length }
 fn crank() -> (Solid, Solid, Solid) {
