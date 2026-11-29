@@ -1663,6 +1663,103 @@ pub fn judge_overlap(a: &MeshInstance, b: &MeshInstance, allowance: f64, cap: f6
     (v, if v == Verdict::Touch { touch } else { 0.0 })
 }
 
+/// The plane a moving body rests on a still one in: of the still mesh's triangles within
+/// both deviations of the moving mesh (its contact), the plane holding the most area — a
+/// flat face the moving body lies, stands or rolls on (a shoulder's cylinder resting on a
+/// support touches it in a line only) — as `(n, c)` in the world frame of the instances, `n`
+/// the still mesh's outward normal there and `n · x = c` the plane. `None` when nothing of
+/// the still mesh is that near (or the near triangle pairs are too many to enumerate).
+pub fn contact_plane(moving: &MeshInstance, still: &MeshInstance) -> Option<([f64; 3], f64)> {
+    let rel = still.pose.inverse().compose(&moving.pose); // moving's frame → still's frame
+    let (ms, mm) = (&*still.mesh, &*moving.mesh);
+    let near = near_triangles(ms, mm, &rel, ms.deviation + mm.deviation + PLANE_EPS)?;
+    // The near triangles grouped by their plane (normal and offset), in triangle order.
+    let mut planes: Vec<(V, f64, f64)> = Vec::new();
+    for t in (0..ms.tris.len()).filter(|&t| near[t]) {
+        let (n, tri) = (ms.normals[t], ms.tri(t as u32));
+        let off = dot(n, tri[0]);
+        let area = 0.5 * norm2(cross(sub(tri[1], tri[0]), sub(tri[2], tri[0]))).sqrt();
+        match planes.iter_mut().find(|(m, o, _)| dot(*m, n) > 1.0 - 1e-9 && (*o - off).abs() <= PLANE_EPS) {
+            Some(p) => p.2 += area,
+            None => planes.push((n, off, area)),
+        }
+    }
+    let (n, off, _) = planes
+        .into_iter()
+        .fold(None, |best: Option<(V, f64, f64)>, p| match best {
+            Some(b) if b.2 >= p.2 => Some(b),
+            _ => Some(p),
+        })?;
+    // Into the world frame.
+    let nw = still.pose.apply_dir(n);
+    let p = still.pose.apply(scale(n, off));
+    Some((nw, dot(nw, p)))
+}
+
+/// Which triangles of `ma` lie within `reach` mm of `mb` (placed in `ma`'s frame by `rel`):
+/// a dual BVH descent; `None` when the near triangle pairs are too many to enumerate.
+fn near_triangles(ma: &CollisionMesh, mb: &CollisionMesh, rel: &Transform, reach: f64) -> Option<Vec<bool>> {
+    let r2 = reach * reach;
+    let mut near = vec![false; ma.tris.len()];
+    let mut tested = 0usize;
+    let mut stack: Vec<(u32, u32)> = vec![(0, 0)];
+    while let Some((ia, ib)) = stack.pop() {
+        let na = ma.bvh.nodes[ia as usize];
+        let nb = mb.bvh.nodes[ib as usize];
+        let bbb = nb.bb.moved(rel);
+        if na.bb.dist2(&bbb) > r2 {
+            continue;
+        }
+        match (na.count > 0, nb.count > 0) {
+            (true, true) => {
+                for &tb in &mb.bvh.idx[nb.start as usize..(nb.start + nb.count) as usize] {
+                    let tbw = moved_tri(rel, mb.tri(tb));
+                    for &ta in &ma.bvh.idx[na.start as usize..(na.start + na.count) as usize] {
+                        if near[ta as usize] {
+                            continue;
+                        }
+                        tested += 1;
+                        if tested > MAX_BAND_PAIRS {
+                            return None;
+                        }
+                        if tri_tri_dist2(&ma.tri(ta), &tbw) <= r2 {
+                            near[ta as usize] = true;
+                        }
+                    }
+                }
+            }
+            (a_leaf, b_leaf) => {
+                if !a_leaf && (b_leaf || na.bb.surface() >= bbb.surface()) {
+                    stack.push((na.start, ib));
+                    stack.push((na.start + 1, ib));
+                } else {
+                    stack.push((ia, nb.start));
+                    stack.push((ia, nb.start + 1));
+                }
+            }
+        }
+    }
+    Some(near)
+}
+
+/// A bound (mm²) on the area of the REAL surface of `a` within `reach` mm of the real solid
+/// `b`: the area of `a`'s triangles within `reach` plus both deviations of `b`'s, doubled (a
+/// curved surface meshed within its deviation has about its mesh's area). `None` when the
+/// near triangle pairs are too many to enumerate.
+pub fn near_area(a: &MeshInstance, b: &MeshInstance, reach: f64) -> Option<f64> {
+    let rel = a.pose.inverse().compose(&b.pose); // b's frame → a's frame
+    let ma = &*a.mesh;
+    let near = near_triangles(ma, &b.mesh, &rel, reach.max(0.0) + ma.deviation + b.mesh.deviation + PLANE_EPS)?;
+    let area: f64 = (0..ma.tris.len())
+        .filter(|&t| near[t])
+        .map(|t| {
+            let [p, q, s] = ma.tri(t as u32);
+            0.5 * norm2(cross(sub(q, p), sub(s, p))).sqrt()
+        })
+        .sum();
+    Some(2.0 * area)
+}
+
 /// A pose judged by [`judge_quick`]: decided, or deeper than the contact band with the
 /// proof of an overlap not yet tried.
 #[derive(Clone, Copy, Debug, PartialEq)]

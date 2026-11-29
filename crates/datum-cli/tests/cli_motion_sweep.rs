@@ -123,6 +123,57 @@ fn two_apart_samples_never_certify_a_crossing_between_them() {
     assert_eq!(code, Some(1), "{out}");
 }
 
+/// A sleeve keyed (`rail`) on a rod over 0..40 mm (built at 5 mm, started on a glued cap),
+/// with an arm whose face rides FLUSH on a wall of the base: the pair touches at every
+/// sample. A 0.02 mm fin on the arm (also flush on the wall) passes a 0.03 mm ledge standing
+/// 1.5 mm off the wall (LEDGE_Y its y range): with the ledge in the fin's path they overlap
+/// while the rail is between 20.03 and 20.08 mm — between two of the sweep's samples
+/// (0.15625 mm apart: 20.0 and 20.15625).
+const FLUSH_RAIL: &str = r#"
+struct S { d: Length }
+struct Cap { d: Length }
+fn main() {
+    process fdm;
+    let rod = cylinder(10mm, 100mm, datum_z());
+    let top = move(box(50mm, 6mm, 10mm), -45mm, -3mm, 100mm);
+    let wall = move(box(10mm, 40mm, 100mm), -45mm, -20mm, 0mm);
+    let ledge = move(box(1.5mm, 4mm, 0.03mm), -35mm, LEDGE_Y, 24.05mm);
+    let base = fuse(rod, top, wall, ledge);
+    let foot = cylinder(10mm, 0.2mm, datum_z());
+    let cap = move(cylinder(30mm, 3mm, datum_z()), 0mm, 0mm, -3mm);
+    let seat = cylinder(30mm, 0.2mm, datum_z());
+    let ring = cut(cylinder(20mm, 10mm, datum_z()), cylinder(10.8mm, 30mm, datum_z()));
+    let arm = move(box(27mm, 10mm, 10mm), -35mm, -5mm, 0mm);
+    let fin = move(box(2mm, 4.5mm, 0.02mm), -35mm, 4.5mm, 4mm);
+    let sleeve = fuse(ring, arm, fin);
+    let g = provide(base.guide, S { d: 10mm }, fuse(cylinder(10mm, 0.2mm, datum_z()), cylinder(10mm, 100mm, datum_z())));
+    let c = provide(sleeve.bore, S { d: 10.8mm }, cylinder(10.8mm, 10mm, datum_z()));
+    rail(g, c, 0mm, 40mm, 5mm);
+    glue(provide(base.foot, Cap { d: 10mm }, foot), provide(cap.top, Cap { d: 10mm }, seat));
+    let demo = assembly(base, sleeve, cap);
+    emit demo;
+}
+"#;
+
+// Value: protects=a carriage riding FLUSH on its guide (touching at every sample) is certified only by splitting the contact at the plane it rides on, so a narrow stop between two samples is found and a clear ride is certified; fails_when=an interval whose two ends touch is a sampled PASS without subdivision, so the fin passing through the ledge between the samples at 20.0 and 20.15625 mm exits PASS ("clear at every sample"); why_new=no test had a sliding contact with a collision between two samples; seam=collide::contact_plane finds the wall's plane, the kernel cuts the base above it; no_claim=does not pin the subdivision's sample count
+#[test]
+fn a_stop_between_two_samples_of_a_flush_carriage_is_found() {
+    let dir = scratch("flush_rail");
+    let f = write(&dir, "flush.datum", &FLUSH_RAIL.replace("LEDGE_Y", "6mm"));
+    let (code, out) = run(&["assembly", &f]);
+    assert!(out.contains("FAIL: motion of rail #0 from 0.000mm to 40.000mm (257 samples"), "{out}");
+    assert!(out.contains("FAIL: `base` / `sleeve` — `base` and `sleeve` collide at driver 20.0"), "{out}");
+    assert_eq!(code, Some(1), "{out}");
+    // The ledge out of the fin's way: the flush ride is certified clear on both sides of the
+    // wall's plane.
+    let f = write(&dir, "clear.datum", &FLUSH_RAIL.replace("LEDGE_Y", "12mm"));
+    let (_, out) = run(&["assembly", &f]);
+    assert!(
+        out.contains("PASS: motion of rail #0 from 0.000mm to 40.000mm (257 samples, 1 joint(s) moving with it): 2 moving pair(s) certified clear, 0 clear at every sample"),
+        "{out}"
+    );
+}
+
 /// A stud `panel_mount`ed through the base's plate with an M8 hex nut under it, and a sleeve
 /// on a rod under the plate, keyed over 0..130 mm (built at 10 mm, stopped by a post and a
 /// glued cap). A finger on the sleeve passes 1.5 mm beside the stud's shank but through the
