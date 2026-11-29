@@ -226,10 +226,8 @@ install hint — they never skip** (decision D10), so a green gate proves the FE
 code actually ran. The shaded-render tests (`draw --color`, the robot-plan sheets) need
 **Xvfb** installed but NO display: OCCT's GL driver is GLX, so with `DISPLAY` unset datum
 starts its own private Xvfb for the process (`datum-occt/src/display.rs`: `-displayfd`
-picks a free display, `-terminate` ends it with the process, `-nolisten tcp`, and a fresh
-cookie goes to it through a pipe on its stdin, `-auth /proc/self/fd/0`, never a file; a
-server that reports no display within 10 s is killed; `DATUM_XVFB=<path>` names another
-executable). No `xvfb-run` wrapper. Without Xvfb those renders are `E0471`, which
+picks a free display, `-terminate` ends it with the process, `-nolisten tcp`, a fresh cookie through a pipe on its stdin (`-auth /proc/self/fd/0`, never a file), killed when no display comes within 10 s; `DATUM_XVFB=<path>` names
+another executable). No `xvfb-run` wrapper. Without Xvfb those renders are `E0471`, which
 names the install.
 
 Everything builds and tests **natively** — no container:
@@ -263,10 +261,9 @@ of `datum assembly` / `verify` / `build -o` / `export` on a jointed design — i
 `~/.cache/datum/gate`), capped at `DATUM_GATE_CACHE_MAX_MB` MiB (default 256, least recently
 used evicted), so a command on an UNCHANGED design (an export after an assembly, a re-run)
 reuses it and says so on stderr: `note: gate verdict reused from cache (key …)`. The trust
-model is the FEM cache's — the key is the exact IR (+ its manufacturing record and its
-member-name tables), the deliverable roots, the imported assets' contents, every proof, memo
-and cache switch (`DATUM_JOINT_KERNEL`, `DATUM_JOINT_MEMO`, `DATUM_INSERTION_EXHAUSTIVE`,
-`DATUM_GEOM_MEMO`, `DATUM_MESH_COLLISION`, `DATUM_LOWERING_MEMO`, `DATUM_GEOM_CACHE`), a build-time SHA-256
+model is the FEM cache's — the key is the exact IR (+ its manufacturing record and member-name tables), the
+deliverable roots, the imported assets' contents, every proof switch (`DATUM_JOINT_KERNEL`,
+`DATUM_JOINT_MEMO`, `DATUM_INSERTION_EXHAUSTIVE`, `DATUM_GEOM_MEMO`, `DATUM_MESH_COLLISION`, `DATUM_LOWERING_MEMO`, `DATUM_GEOM_CACHE`), a build-time SHA-256
 of the compiler sources (`datum-core/src`, the `datum-occt` shim, `datum-cli/src` —
 `crates/datum-cli/build.rs`), the OpenCascade version and the datum version; anything else
 is a miss. FAIL and INDETERMINATE verdicts are cached too (`--allow-indeterminate` only
@@ -324,14 +321,10 @@ kinds without its closed-subtree rule, plus `fuse` / `union` in a design without
 assemblies, joints, rides or FEM cases whose members no obligation measures —
 `geom::cacheable_compound`), asks the cache BEFORE building one (a hit skips the subtree) and
 stores every shape that took ≥ 40 ms. `DATUM_GEOM_CACHE` is the directory (`off` / empty
-disables it; default `$XDG_CACHE_HOME/datum/geom` or `~/.cache/datum/geom`); the entries live
-in its own subdirectory `<dir>/datum-geom-cache-v1/`, so nothing else in the directory is read
-or deleted. Capped at `DATUM_GEOM_CACHE_MAX_MB` MiB (default 1024, least recently used
-evicted). Trust model: the entry name hashes the digest with a build-time SHA-256 of
-`datum-core/src` + `datum-occt/src` (`geom_cache::geom_source_hash()`: `datum-core`'s own
-build script hashes its `src` into `datum_core::SOURCE_HASH`, `datum-occt`'s hashes the shim
-sources into `DATUM_OCCT_SHIM_SOURCE_HASH`, and the rest of its `src/` is embedded, so a
-`datum-core` edit never recompiles the C++ shim), the OpenCascade and the datum version; an entry carries its
+disables it; default `$XDG_CACHE_HOME/datum/geom` or `~/.cache/datum/geom`; entries live in its own subdirectory `<dir>/datum-geom-cache-v1/`, nothing else there is read or deleted), capped at
+`DATUM_GEOM_CACHE_MAX_MB` MiB (default 1024, least recently used evicted). Trust model: the
+entry name hashes the digest with a build-time SHA-256 of `datum-core/src` + `datum-occt/src`
+(`geom_cache::geom_source_hash()`; a `datum-core` edit never recompiles the C++ shim), the OpenCascade and the datum version; an entry carries its
 length and SHA-256 (a damaged or foreign file is a miss); the booleans never modify their
 operands (`SetNonDestructive`). Entries are EXACT: the shim writes the binary BRep plus the
 exact location transforms, analytic frames and pcurve end points the BRep reader would
