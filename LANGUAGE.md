@@ -2364,11 +2364,13 @@ loose). The weight is assumed to keep the contact closed (forces are not analyse
   several LOCATED interfaces, each with its own locator (sixteen seats on one head: `let seat =
   provide(kopf.auflage, Seat { d: 1mm }, marker_i);`); naming such a face is then ambiguous and the
   returned values are used (`E0332`).
-- **Check geometry.** The assembly checks and a mechanism design's obligations run on a CHECK
-  VIEW: printed threads as their envelope cylinders, screwed parts as their turn envelopes —
+- **Check geometry.** The assembly checks and a mechanism design's conservative obligations (a
+  lower bound on a clearance, an upper bound on a pair's interference) run on a CHECK VIEW:
+  printed threads as their envelope cylinders, screwed parts as their turn envelopes —
   supersets, so every collision / clearance verdict is conservative; the retention proofs on the
-  SUBSET view (threads thinner, holes wider, screwed parts their turn cores). Exports always use
-  the real geometry.
+  SUBSET view (threads thinner, holes wider, screwed parts their turn cores). Every other
+  obligation — and one between a `screw`'s two parts, whose thread envelopes overlap on the view
+  — is measured on the real parts. Exports always use the real geometry.
 - **Obligations** of a mechanism design may read members of every emitted pose, a `union(...)` of
   members (measured as the compound of their solved geometry), and shapes that belong to no
   assembly (measured where they were built).

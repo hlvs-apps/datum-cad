@@ -408,11 +408,59 @@ pub fn conservative_on_check_view(o: &Obligation) -> bool {
     })
 }
 
+/// The `(hole part, screwed part)` member shapes of every `screw` connector in the
+/// deliverables `roots` (the design's one inferred root when empty), deduplicated.
+fn screw_member_pairs(design: &Design, roots: &[crate::ir::ShapeId]) -> Vec<(crate::ir::ShapeId, crate::ir::ShapeId)> {
+    let graphs: Vec<crate::assembly::AssemblyGraph> = if roots.is_empty() {
+        vec![crate::assembly::build_graph(design)]
+    } else {
+        roots
+            .iter()
+            .map(|&r| crate::assembly::build_graph(&design.scoped_to(r)))
+            .collect()
+    };
+    let mut out: Vec<(crate::ir::ShapeId, crate::ir::ShapeId)> = Vec::new();
+    for g in &graphs {
+        for e in &g.edges {
+            if !design.connectors.get(e.connector).is_some_and(|c| c.kind.screw().is_some()) {
+                continue;
+            }
+            if let (Some(a), Some(b)) = (g.parts.get(e.a), g.parts.get(e.b)) {
+                if !out.contains(&(a.shape, b.shape)) {
+                    out.push((a.shape, b.shape));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Whether obligation `o` measures a `screw` connector's two parts against each other (one
+/// operand holds the hole part, the other the screwed part; `pairs` from
+/// [`screw_member_pairs`]). On the check view the screw is its major cylinder and its hole
+/// the minor bore — they overlap by construction — so even a conservative form would FAIL
+/// a real printed pair (whose flanks keep a gap): such an obligation is measured on the
+/// real parts.
+fn reads_a_screw_pair(design: &Design, pairs: &[(crate::ir::ShapeId, crate::ir::ShapeId)], o: &Obligation) -> bool {
+    let Some(p) = &o.predicate else {
+        return false;
+    };
+    let (la, lb) = (
+        crate::assembly::leaf_members(design, p.a),
+        crate::assembly::leaf_members(design, p.b),
+    );
+    pairs
+        .iter()
+        .any(|(h, s)| (la.contains(h) && lb.contains(s)) || (la.contains(s) && lb.contains(h)))
+}
+
 /// [`discharge_with`] for any design, a MECHANISM design included
 /// ([`crate::mounting::applies`]: printed screws or mechanism joints). There, each
 /// obligation [`conservative_on_check_view`] is measured on the assembly CHECK VIEW (no
-/// helical thread booleaned, every angle of a screwed part at once) and every other one on
-/// the REAL design — the same parts `datum simulate` measures. One report: the results in
+/// helical thread booleaned, every angle of a screwed part at once) — but one that reads a
+/// `screw` connector's two parts against each other ([`reads_a_screw_pair`]: their thread
+/// envelopes overlap on the view) — and every other one on the REAL design — the same parts
+/// `datum simulate` measures. One report: the results in
 /// the obligations' IR order, the build warnings of both lowerings (each once) and the
 /// FEM notes. Any other design, or one whose check view is the design itself (no printed
 /// thread), is exactly [`discharge_with`].
@@ -428,10 +476,11 @@ pub fn discharge_with_check_view(
     if view == *design {
         return discharge_with(design, backend, opts);
     }
+    let screws = screw_member_pairs(design, &opts.roots);
     let on_view: Vec<bool> = design
         .obligations
         .iter()
-        .map(conservative_on_check_view)
+        .map(|o| conservative_on_check_view(o) && !reads_a_screw_pair(design, &screws, o))
         .collect();
     if on_view.iter().all(|&v| v) {
         return discharge_with(&view, backend, opts);
