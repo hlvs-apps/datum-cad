@@ -38,14 +38,38 @@ pub const SURFACE_KINDS: [&str; 11] = [
     "other",
 ];
 
+/// What of a body bounds NO volume and so is left out of [`Survey::volume`] (its faces count
+/// to the area only) — all zero for a closed body.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OpenParts {
+    /// Shells whose faces do not bound a volume (open, or not coherently oriented).
+    pub shells: usize,
+    /// Faces outside any shell (a mesh read as loose triangles) that together bound no
+    /// volume; 0 when they do.
+    pub loose_faces: usize,
+    /// Over those: edges used by one face only (unshared — the boundary of an open surface).
+    pub free_edges: usize,
+    /// Over those: edges used by several faces whose orientations do not cancel (a flipped
+    /// face, a non-manifold edge).
+    pub unbalanced_edges: usize,
+}
+
+impl OpenParts {
+    /// Whether nothing was left out (a closed body).
+    pub fn is_empty(&self) -> bool {
+        self.shells == 0 && self.loose_faces == 0
+    }
+}
+
 /// What one body is: its mass properties (unit density) and its topology.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Survey {
-    /// Volume (mm³) — 0 for an open shell.
+    /// Volume (mm³) of the shells (and loose faces) that bound one — 0 when none does;
+    /// [`Survey::open`] says what was left out.
     pub volume: f64,
     /// Total face area (mm²).
     pub area: f64,
-    /// Volumetric centroid (mm).
+    /// Volumetric centroid (mm) — the area centroid when the volume is 0.
     pub centroid: [f64; 3],
     /// Principal moments of inertia about the centroid (mm⁵, unit density), ascending.
     pub moments: [f64; 3],
@@ -65,6 +89,8 @@ pub struct Survey {
     pub edges: usize,
     /// Faces per surface kind ([`SURFACE_KINDS`] order).
     pub face_kinds: [usize; 11],
+    /// What bounds no volume and is left out of [`Survey::volume`].
+    pub open: OpenParts,
 }
 
 /// The kernel's type of a section curve.
@@ -1372,6 +1398,7 @@ mod tests {
                 faces: 1,
                 edges: 1,
                 face_kinds: [0; 11],
+                open: OpenParts::default(),
             }
         }
 

@@ -95,14 +95,64 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// The body block of the report.
+/// What of a body bounds no volume and why: `1 open shell (4 unshared edges)`.
+fn open_parts_text(o: &datum_core::inspect::OpenParts) -> String {
+    let mut what = Vec::new();
+    if o.shells > 0 {
+        what.push(plural(o.shells, "open shell", "open shells"));
+    }
+    if o.loose_faces > 0 {
+        what.push(format!(
+            "an open surface of {}",
+            plural(o.loose_faces, "loose face", "loose faces")
+        ));
+    }
+    let mut why = Vec::new();
+    if o.free_edges > 0 {
+        why.push(plural(o.free_edges, "unshared edge", "unshared edges"));
+    }
+    if o.unbalanced_edges > 0 {
+        why.push(plural(
+            o.unbalanced_edges,
+            "misoriented / non-manifold edge",
+            "misoriented / non-manifold edges",
+        ));
+    }
+    let mut text = what.join(", ");
+    if !why.is_empty() {
+        text.push_str(&format!(" ({})", why.join(", ")));
+    }
+    text
+}
+
+/// The body block of the report. A body none of whose shells bounds a volume says so —
+/// `volume none — 1 open shell (4 unshared edges)`, its centroid the area's — instead of a
+/// bare 0; open shells next to closed ones are named on their own line, left out of the
+/// volume.
 pub(crate) fn survey_lines(s: &datum_core::inspect::Survey) -> Vec<String> {
-    let mut out = vec![format!(
-        "  volume {} mm³   area {} mm²   centroid {}",
-        f4(s.volume),
-        f4(s.area),
-        p3(s.centroid)
-    )];
+    // The kernel's own threshold for "no volume" (the centroid then comes from the area).
+    let no_volume = s.volume.abs() <= 1e-12;
+    let mut out = if no_volume && !s.open.is_empty() {
+        vec![format!(
+            "  volume none — {}   area {} mm²   area centroid {}",
+            open_parts_text(&s.open),
+            f4(s.area),
+            p3(s.centroid)
+        )]
+    } else {
+        vec![format!(
+            "  volume {} mm³   area {} mm²   centroid {}",
+            f4(s.volume),
+            f4(s.area),
+            p3(s.centroid)
+        )]
+    };
+    if !no_volume && !s.open.is_empty() {
+        out.push(format!(
+            "  left out of the volume (bounds none, area counted): {}",
+            open_parts_text(&s.open)
+        ));
+    }
     let (a, b) = (s.bbox_min, s.bbox_max);
     out.push(format!(
         "  box x {}..{}  y {}..{}  z {}..{}  ({} × {} × {})",
@@ -623,5 +673,58 @@ mod tests {
     fn numbers_never_print_negative_zero() {
         assert_eq!(f4(-0.00001), "0.0000");
         assert_eq!(f4(-1.5), "-1.5000");
+    }
+
+    // Value: protects=the body line names what bounds no volume — `volume none — …` when
+    // nothing does, a `left out of the volume` line when open shells sit next to closed ones —
+    // and a closed body's line is unchanged; fails_when=an open body prints a bare
+    // `volume 0.0000`, a partly open one hides the shells it left out, or a closed one gains a
+    // note; why_new=the CLI test covers only the all-open and all-closed kernel cases;
+    // seam=none; no_claim=the kernel's counts (survey_volume.rs).
+    #[test]
+    fn the_body_line_names_what_bounds_no_volume() {
+        use datum_core::inspect::{OpenParts, Survey};
+        let body = |volume: f64, open: OpenParts| Survey {
+            volume,
+            area: 6.0,
+            centroid: [0.5, 0.5, 0.5],
+            moments: [1.0, 1.0, 1.0],
+            axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            bbox_min: [0.0; 3],
+            bbox_max: [1.0; 3],
+            solids: 1,
+            shells: 2,
+            faces: 6,
+            edges: 12,
+            face_kinds: [6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            open,
+        };
+        let closed = survey_lines(&body(1.0, OpenParts::default()));
+        assert_eq!(
+            closed[0],
+            "  volume 1.0000 mm³   area 6.0000 mm²   centroid (0.5000, 0.5000, 0.5000)"
+        );
+        assert_eq!(closed.len(), 3, "{closed:?}");
+        let one_open = OpenParts {
+            shells: 1,
+            loose_faces: 0,
+            free_edges: 1,
+            unbalanced_edges: 2,
+        };
+        let open = survey_lines(&body(0.0, one_open));
+        assert_eq!(
+            open[0],
+            "  volume none — 1 open shell (1 unshared edge, 2 misoriented / non-manifold \
+             edges)   area 6.0000 mm²   area centroid (0.5000, 0.5000, 0.5000)"
+        );
+        assert_eq!(open.len(), 3, "{open:?}");
+        let partly = survey_lines(&body(1.0, one_open));
+        assert_eq!(partly[0], closed[0]);
+        assert_eq!(
+            partly[1],
+            "  left out of the volume (bounds none, area counted): 1 open shell (1 unshared \
+             edge, 2 misoriented / non-manifold edges)"
+        );
+        assert_eq!(partly.len(), 4, "{partly:?}");
     }
 }

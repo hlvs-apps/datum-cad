@@ -6513,15 +6513,21 @@ rust::Vec<std::size_t> OcctCtx::solids_of(std::size_t h) {
   }
 }
 
-// Whether the faces of `faces` BOUND a volume: their boundaries run through every edge as
-// often forward as reversed (degenerated, INTERNAL and EXTERNAL edges aside), i.e. the
-// oriented surface has no boundary — closed AND coherently oriented. Only then is the
-// divergence integral `BRepGProp::VolumeProperties` computes a volume; for an open or
-// incoherent surface it changes with the origin. A topological test, not the shell's
-// Closed flag (which a mesh reader never sets) — a seam edge balances within its face.
-static bool bounds_volume(const TopoDS_Shape& faces) {
+// How the oriented boundaries of the faces of `faces` meet on their edges (degenerated,
+// INTERNAL and EXTERNAL edges aside): an edge whose uses run as often forward as reversed is
+// balanced; an unbalanced edge used by ONE face is free (an unshared edge: the boundary of
+// an open surface), any other unbalanced edge is used several times without cancelling (a
+// flipped face, a non-manifold edge).
+struct EdgeBalance {
+  bool any = false;            // at least one edge was counted
+  std::size_t free = 0;        // unbalanced edges used once
+  std::size_t unbalanced = 0;  // unbalanced edges used more than once
+};
+
+static EdgeBalance edge_balance(const TopoDS_Shape& faces) {
   TopTools_IndexedMapOfShape edges;
   std::vector<int> balance;
+  std::vector<int> uses;
   for (TopExp_Explorer ex(faces, TopAbs_EDGE); ex.More(); ex.Next()) {
     const TopoDS_Edge& e = TopoDS::Edge(ex.Current());
     const TopAbs_Orientation o = e.Orientation();
@@ -6531,23 +6537,43 @@ static bool bounds_volume(const TopoDS_Shape& faces) {
     const Standard_Integer i = edges.Add(e);
     if (static_cast<std::size_t>(i) > balance.size()) {
       balance.push_back(0);
+      uses.push_back(0);
     }
     balance[static_cast<std::size_t>(i) - 1] += (o == TopAbs_FORWARD) ? 1 : -1;
+    uses[static_cast<std::size_t>(i) - 1] += 1;
   }
-  if (balance.empty()) {
-    return false;
-  }
-  for (int b : balance) {
-    if (b != 0) {
-      return false;
+  EdgeBalance r;
+  r.any = !balance.empty();
+  for (std::size_t k = 0; k < balance.size(); ++k) {
+    if (balance[k] == 0) {
+      continue;
+    }
+    if (uses[k] == 1) {
+      ++r.free;
+    } else {
+      ++r.unbalanced;
     }
   }
-  return true;
+  return r;
+}
+
+// Whether faces with this `edge_balance` BOUND a volume: their boundaries run through every
+// edge as often forward as reversed, i.e. the oriented surface has no boundary — closed AND
+// coherently oriented. Only then is the divergence integral `BRepGProp::VolumeProperties`
+// computes a volume; for an open or incoherent surface it changes with the origin. A
+// topological test, not the shell's Closed flag (which a mesh reader never sets) — a seam
+// edge balances within its face.
+static bool bounds_volume(const EdgeBalance& b) {
+  return b.any && b.free == 0 && b.unbalanced == 0;
 }
 
 // [volume, area, centroid(3), moments(3) ascending, their axes(3 x 3), box min(3), box max(3),
-//  solids, shells, faces, edges, faces per GeomAbs_SurfaceType (11)] — 38 values. Unit density;
-// a shape without volume (an open shell) takes its centroid and inertia from its area.
+//  solids, shells, faces, edges, faces per GeomAbs_SurfaceType (11), open shells, open loose
+//  faces, free edges, other unbalanced edges] — 42 values. Unit density; a shape without
+// volume (an open shell) takes its centroid and inertia from its area. The last four say what
+// was LEFT OUT of the volume because it bounds none: the shells, the faces outside any shell
+// (when together they bound none, else 0) and, over those, the free and the other unbalanced
+// edges (`edge_balance`) — so a report never shows a bare 0 for an open body.
 rust::Vec<double> OcctCtx::survey(std::size_t h) {
   try {
     const TopoDS_Shape& s = at(h);
@@ -6558,28 +6584,42 @@ rust::Vec<double> OcctCtx::survey(std::size_t h) {
     // any shell when they bound one together — an STL mesh reads as a COMPOUND of triangle
     // faces sharing their edges, no shell. An open surface (a surface model, an open mesh)
     // contributes nothing, so a shape without a closed part measures 0 and takes the area
-    // path below — never an origin-dependent "volume".
+    // path below — never an origin-dependent "volume". What was left out is counted, so the
+    // report can name it.
     GProp_GProps vp, sp;
+    std::size_t open_shells = 0, open_loose = 0, free_edges = 0, unbalanced_edges = 0;
     for (TopExp_Explorer ex(s, TopAbs_SHELL); ex.More(); ex.Next()) {
-      if (bounds_volume(ex.Current())) {
+      const EdgeBalance b = edge_balance(ex.Current());
+      if (bounds_volume(b)) {
         GProp_GProps part;
         BRepGProp::VolumeProperties(ex.Current(), part);
         vp.Add(part);
+      } else {
+        ++open_shells;
+        free_edges += b.free;
+        unbalanced_edges += b.unbalanced;
       }
     }
     {
       BRep_Builder bb;
       TopoDS_Compound loose;
       bb.MakeCompound(loose);
-      bool any = false;
+      std::size_t nloose = 0;
       for (TopExp_Explorer ex(s, TopAbs_FACE, TopAbs_SHELL); ex.More(); ex.Next()) {
         bb.Add(loose, ex.Current());
-        any = true;
+        ++nloose;
       }
-      if (any && bounds_volume(loose)) {
-        GProp_GProps part;
-        BRepGProp::VolumeProperties(loose, part);
-        vp.Add(part);
+      if (nloose > 0) {
+        const EdgeBalance b = edge_balance(loose);
+        if (bounds_volume(b)) {
+          GProp_GProps part;
+          BRepGProp::VolumeProperties(loose, part);
+          vp.Add(part);
+        } else {
+          open_loose = nloose;
+          free_edges += b.free;
+          unbalanced_edges += b.unbalanced;
+        }
       }
     }
     BRepGProp::SurfaceProperties(s, sp);
@@ -6637,6 +6677,9 @@ rust::Vec<double> OcctCtx::survey(std::size_t h) {
     }
     for (double k : kinds) {
       out.push_back(k);
+    }
+    for (std::size_t n : {open_shells, open_loose, free_edges, unbalanced_edges}) {
+      out.push_back(static_cast<double>(n));
     }
     return out;
   } catch (const Standard_Failure& e) {

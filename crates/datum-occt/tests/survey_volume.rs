@@ -153,3 +153,90 @@ fn a_solid_keeps_its_volume() {
         assert!((c - want).abs() < 1e-6, "centroid {:?}", s.centroid);
     }
 }
+
+/// `step` with the last face of its first `CLOSED_SHELL` dropped (a solid with a hole in its
+/// skin, as a defective export hands it over). Panics when the file holds no such shell.
+fn drop_one_face(step: &str) -> String {
+    let i = step.find("CLOSED_SHELL(").expect("a closed shell");
+    let close = i + step[i..].find("))").expect("the shell's face list ends");
+    let last_comma = step[i..close].rfind(',').expect("more than one face") + i;
+    format!("{}{}", &step[..last_comma], &step[close..])
+}
+
+// Value: protects=a body whose shells bound no volume says what is open (`Survey::open`: open shells / loose faces and their unshared or misoriented edges) instead of a bare 0, and a closed body says nothing is open; fails_when=an imported solid with one missing face reports volume 0 with nothing left out, an open STL mesh is not named open, or a closed solid / STL reports open parts; why_new=the closed-shell rule had no way to say why a body measured 0 (a `1 solid` STEP printed `volume 0` unexplained); seam=none; no_claim=which faces are missing, non-manifold STL meshes.
+#[test]
+fn an_open_body_names_what_bounds_no_volume() {
+    use datum_core::inspect::OpenParts;
+    let dir = scratch("open");
+    let (lo, hi) = ([100.0, 200.0, 300.0], [110.0, 220.0, 330.0]);
+
+    // An STL with its top missing: the top square's four edges are used by one triangle each.
+    let open = dir.join("open.stl");
+    box_stl(&open, lo, hi, &["top"]);
+    let s = surveys(&open);
+    assert_eq!(s.len(), 1, "one body");
+    assert_eq!(s[0].volume, 0.0);
+    assert!(
+        !s[0].open.is_empty(),
+        "the open mesh is named open: {:?}",
+        s[0]
+    );
+    assert_eq!(s[0].open.free_edges, 4, "{:?}", s[0].open);
+    assert_eq!(s[0].open.unbalanced_edges, 0, "{:?}", s[0].open);
+    let closed = dir.join("closed.stl");
+    box_stl(&closed, lo, hi, &[]);
+    let s = surveys(&closed);
+    assert_eq!(s[0].open, OpenParts::default(), "a watertight mesh is closed");
+    // The same mesh with its first triangle wound inward: closed, but its three edges run
+    // the same way in both triangles that share them.
+    let text = std::fs::read_to_string(&closed).expect("read STL");
+    let mut lines: Vec<&str> = text.lines().collect();
+    let v = lines
+        .iter()
+        .position(|l| l.trim_start().starts_with("vertex"))
+        .expect("a vertex");
+    lines.swap(v + 1, v + 2);
+    let flipped = dir.join("flipped.stl");
+    std::fs::write(&flipped, lines.join("\n") + "\n").expect("write STL");
+    let s = surveys(&flipped);
+    assert_eq!(s[0].volume, 0.0, "an incoherent shell bounds no volume");
+    assert_eq!(
+        (s[0].open.free_edges, s[0].open.unbalanced_edges),
+        (0, 3),
+        "{:?}",
+        s[0].open
+    );
+
+    // A STEP solid one of whose six faces is missing: the reader hands it over as its open
+    // shell (a solid needs a closed one).
+    let mut b = OcctBackend::new();
+    let block = b.box3(40.0, 30.0, 20.0).expect("block");
+    let good = dir.join("good.step");
+    b.write_step(block, &good).expect("write STEP");
+    let text = std::fs::read_to_string(&good).expect("read STEP");
+    let bad = dir.join("bad.step");
+    std::fs::write(&bad, drop_one_face(&text)).expect("write defective STEP");
+
+    let bodies = b.import_step_bodies(&good).expect("import the good STEP");
+    assert_eq!(bodies.len(), 1);
+    let s = b.survey(bodies[0].0).expect("survey");
+    assert!((s.volume - 24000.0).abs() < 1e-6, "volume {}", s.volume);
+    assert_eq!(s.open, OpenParts::default(), "a closed solid: {:?}", s.open);
+
+    let bodies = b.import_step_bodies(&bad).expect("import the defective STEP");
+    assert_eq!(bodies.len(), 1);
+    let s = b.survey(bodies[0].0).expect("survey");
+    assert_eq!((s.shells, s.faces), (1, 5), "the five faces left: {s:?}");
+    assert_eq!(s.volume, 0.0, "an open shell bounds no volume");
+    assert_eq!(
+        s.open,
+        OpenParts {
+            shells: 1,
+            loose_faces: 0,
+            free_edges: 4,
+            unbalanced_edges: 0,
+        },
+        "{s:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
