@@ -1176,8 +1176,10 @@ locator on the support's face (its `+Z` out of it) and the part's on the face it
 
 #### E0792 — a requested `datum inspect` measurement failed (CLI)
 The kernel could not measure something `datum inspect` was asked for: a body's table (e.g. an
-STL sliver facet the kernel reads as flat, so it has no extent), a `--section`, or a `--ray` (its crossings, or which
-stretches of the line are in material). The line on stderr names the input, the body and the
+STL sliver facet the kernel reads as flat, so it has no extent), a `--section`, a `--ray` (its crossings, or which
+stretches of the line are in material), or a `--thread` (a kernel ray query failed: `thread: not measured (E0792)`; or a
+flank the sampled profile does not resolve, e.g. a square thread's step: `flanks not measured (E0792)`, the rest of the
+thread still reported). A body without a thread is no failure (`thread: none — <why>`). The line on stderr names the input, the body and the
 option (`` [E0792] Error: `part.stl` body 2 `part #2`: --ray 0,0,0:1,0,0: … ``); the report on
 stdout marks the place `not measured (E0792)` and goes on; the exit is `3`. **Not a source bug.**
 **Fix:** check the geometry file (repair or drop the degenerate facets), or measure the body

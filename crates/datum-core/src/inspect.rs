@@ -479,8 +479,9 @@ pub struct ThreadFit {
     /// Minor diameter (mm): twice the smallest profile radius.
     pub minor: f64,
     /// Angle of each flank to the plane normal to the axis (deg; 30° for an unscaled ISO
-    /// thread), the rising flank first.
-    pub flanks: (f64, f64),
+    /// thread), the rising flank first. `Err` (a sentence naming the flank) when the profile
+    /// does not resolve a flank (a square thread's step): not measured, never a NaN.
+    pub flanks: Result<(f64, f64), String>,
     /// How far the crest radius varies around the axis after centring (mm, max − min).
     pub roundness: f64,
     /// The matching ISO 68-1 profile.
@@ -492,6 +493,16 @@ pub struct ThreadFit {
     /// ±[`HAND_ANGLE`] about the axis; `None` when the shift does not tell (annular
     /// grooves, six or more starts, a profile that differs around the axis).
     pub hand: Option<Hand>,
+}
+
+/// Why [`fit_thread`] measured no thread.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ThreadMiss {
+    /// The body carries no measurable thread (a sentence: the report's `thread: none — …`).
+    NoThread(String),
+    /// The measurement itself failed — a kernel ray query answered an error: a requested
+    /// measurement that failed (`E0792` in `datum inspect`), not a body without a thread.
+    Failed(String),
 }
 
 /// Which way a thread's helix winds.
@@ -645,6 +656,9 @@ fn transverse(u: [f64; 3]) -> ([f64; 3], [f64; 3]) {
 /// The rays per kernel call (keeps each FFI batch bounded).
 const RAY_BATCH: usize = 4096;
 
+/// Why a measured profile is no thread: some phase of it saw no surface.
+const GAPS: &str = "the profile has gaps (rays that meet nothing)";
+
 struct Prober<'a, 'b> {
     cast: &'a mut RayCaster<'b>,
     internal: bool,
@@ -652,20 +666,23 @@ struct Prober<'a, 'b> {
 }
 
 impl Prober<'_, '_> {
-    /// The crossings (merged, `t >= 0`) of the rays along `d` from `o + z u`, `z` in `a`.
+    /// The crossings (merged, `t >= 0`) of the rays along `d` from `o + z u`, `z` in `a`. A
+    /// kernel that fails (or answers another number of rays) is [`ThreadMiss::Failed`].
     fn hits(
         &mut self,
         o: [f64; 3],
         u: [f64; 3],
         d: [f64; 3],
         a: &[f64],
-    ) -> Result<Vec<Vec<f64>>, String> {
+    ) -> Result<Vec<Vec<f64>>, ThreadMiss> {
         let mut out = Vec::with_capacity(a.len());
         for chunk in a.chunks(RAY_BATCH) {
             let rays: Vec<[f64; 6]> = chunk.iter().map(|&z| ray(add(o, scale(u, z)), d)).collect();
-            let hits = (self.cast)(&rays)?;
+            let hits = (self.cast)(&rays).map_err(ThreadMiss::Failed)?;
             if hits.len() != rays.len() {
-                return Err("the kernel answered a different number of rays".to_string());
+                return Err(ThreadMiss::Failed(
+                    "the kernel answered a different number of rays".to_string(),
+                ));
             }
             self.rays_cast += rays.len();
             out.extend(
@@ -685,7 +702,7 @@ impl Prober<'_, '_> {
         u: [f64; 3],
         d: [f64; 3],
         a: &[f64],
-    ) -> Result<Vec<Option<f64>>, String> {
+    ) -> Result<Vec<Option<f64>>, ThreadMiss> {
         let internal = self.internal;
         Ok(self
             .hits(o, u, d, a)?
@@ -832,8 +849,10 @@ pub fn iso_match(prof: &[f64], pitch: f64) -> IsoMatch {
 }
 
 /// The flank angles (deg, to the plane normal to the axis) of one measured pitch: a line
-/// fitted to each flank between 20 % and 80 % of the depth, the rising flank first.
-fn flank_angles(prof: &[f64], pitch: f64) -> (f64, f64) {
+/// fitted to each flank between 20 % and 80 % of the depth, the rising flank first. `Err`
+/// names a flank with fewer than two samples there (steeper than the samples resolve) or
+/// whose samples give no line.
+fn flank_angles(prof: &[f64], pitch: f64) -> Result<(f64, f64), String> {
     let n = prof.len();
     let rmax = prof.iter().copied().fold(f64::MIN, f64::max);
     let rmin = prof.iter().copied().fold(f64::MAX, f64::min);
@@ -859,9 +878,16 @@ fn flank_angles(prof: &[f64], pitch: f64) -> (f64, f64) {
             falling.push((r, z));
         }
     }
-    let angle = |pts: &[(f64, f64)]| -> f64 {
+    let angle = |pts: &[(f64, f64)], which: &str| -> Result<f64, String> {
         if pts.len() < 2 {
-            return f64::NAN;
+            return Err(format!(
+                "the {which} flank has {} between 20 % and 80 % of the depth (steeper than \
+                 {n} samples per pitch resolve)",
+                match pts.len() {
+                    1 => "1 sample".to_string(),
+                    k => format!("{k} samples"),
+                }
+            ));
         }
         let m = pts.len() as f64;
         let (mr, mz) = (
@@ -873,32 +899,40 @@ fn flank_angles(prof: &[f64], pitch: f64) -> (f64, f64) {
             srr += (r - mr) * (r - mr);
             srz += (r - mr) * (z - mz);
         }
-        (srz / srr).abs().atan().to_degrees()
+        let deg = (srz / srr).abs().atan().to_degrees();
+        if deg.is_finite() {
+            Ok(deg)
+        } else {
+            Err(format!("the {which} flank's samples give no line"))
+        }
     };
-    (angle(&rising), angle(&falling))
+    Ok((angle(&rising, "rising")?, angle(&falling, "falling")?))
 }
 
 /// Measure the thread on body `h`. `axis` (else the body's symmetry axis of inertia) gives
 /// its direction and an approximate position; the position is re-centred on the crest.
 /// The sampled window is the middle half of the body's extent along the axis (at most
-/// 16 mm), clear of chamfered ends and heads. `Err` (a sentence) when the body carries no
-/// measurable thread.
+/// 16 mm), clear of chamfered ends and heads. `Err`: [`ThreadMiss::NoThread`] (a sentence)
+/// when the body carries no measurable thread, [`ThreadMiss::Failed`] when a kernel ray query
+/// fails. A flank the profile does not resolve leaves the fit with [`ThreadFit::flanks`] `Err`.
 pub fn fit_thread(
     cast: &mut RayCaster,
     survey: &Survey,
     axis: Option<Axis>,
-) -> Result<(ThreadFit, usize), String> {
+) -> Result<(ThreadFit, usize), ThreadMiss> {
     let ax = match axis {
         Some(a) => {
             if norm(a.dir).is_nan() || norm(a.dir) <= 1e-12 {
-                return Err("the axis direction is zero".to_string());
+                return Err(ThreadMiss::NoThread(
+                    "the axis direction is zero".to_string(),
+                ));
             }
             Axis {
                 point: a.point,
                 dir: unit(a.dir),
             }
         }
-        None => symmetry_axis(survey)?,
+        None => symmetry_axis(survey).map_err(ThreadMiss::NoThread)?,
     };
     let mut u = ax.dir;
     let (mut ex, mut ey) = transverse(u);
@@ -917,7 +951,9 @@ pub fn fit_thread(
     }
     let len = a1 - a0;
     if len.is_nan() || len <= 0.0 {
-        return Err("the body has no extent along the axis".to_string());
+        return Err(ThreadMiss::NoThread(
+            "the body has no extent along the axis".to_string(),
+        ));
     }
     let mut pr = Prober {
         cast,
@@ -933,7 +969,9 @@ pub fn fit_thread(
     let odd = counts.iter().filter(|&&c| c % 2 == 1).count();
     let none = counts.iter().filter(|&&c| c == 0).count();
     if none == counts.len() {
-        return Err("no surface around the axis (is the axis outside the body?)".to_string());
+        return Err(ThreadMiss::NoThread(
+            "no surface around the axis (is the axis outside the body?)".to_string(),
+        ));
     }
     pr.internal = odd * 2 < counts.len();
 
@@ -945,7 +983,7 @@ pub fn fit_thread(
         .map(|i| a0 + len * (0.005 + 0.99 * i as f64 / (n_scan - 1) as f64))
         .collect();
     let rs = pr.radii(base, u, ex, &scan)?;
-    let (t0, t1) = thread_run(&scan, &rs, pr.internal)?;
+    let (t0, t1) = thread_run(&scan, &rs, pr.internal).map_err(ThreadMiss::NoThread)?;
     let half = (0.5 * (t1 - t0)).min(8.0);
     let mut o = add(base, scale(u, 0.5 * (t0 + t1)));
     let (w0, w1) = (-half, half);
@@ -956,7 +994,7 @@ pub fn fit_thread(
         .map(|i| w0 + (w1 - w0) * i as f64 / (n0 - 1) as f64)
         .collect();
     let rs = pr.radii(o, u, ex, &zs)?;
-    let p0 = pitch_of(&zs, &rs, pr.internal, w1 - w0)?;
+    let p0 = pitch_of(&zs, &rs, pr.internal, w1 - w0).map_err(ThreadMiss::NoThread)?;
 
     // centre on the crest: the crest / root radius at 8 angles around the axis, fitted to
     // R + e·d, at two stations along it (position AND direction: a helical body's axis of
@@ -982,7 +1020,9 @@ pub fn fit_thread(
                 let d = add(scale(ex, th.cos()), scale(ey, th.sin()));
                 let v: Vec<f64> = pr.radii(o, u, d, &za)?.into_iter().flatten().collect();
                 if v.is_empty() {
-                    return Err("a ray around the axis meets nothing".to_string());
+                    return Err(ThreadMiss::NoThread(
+                        "a ray around the axis meets nothing".to_string(),
+                    ));
                 }
                 crest[j] = v.iter().copied().fold(f64::MIN, f64::max);
                 root[j] = v.iter().copied().fold(f64::MAX, f64::min);
@@ -1024,7 +1064,7 @@ pub fn fit_thread(
         .collect();
     let r = pr.radii(o, u, ex, &za)?;
     let pitch = if pitches >= 2 {
-        pitch_of(&za, &r, pr.internal, pitches as f64 * p0)?
+        pitch_of(&za, &r, pr.internal, pitches as f64 * p0).map_err(ThreadMiss::NoThread)?
     } else {
         p0
     };
@@ -1038,7 +1078,7 @@ pub fn fit_thread(
         }
     }
     if num.iter().filter(|&&n| n > 0).count() * 10 < PROFILE_BINS * 9 {
-        return Err("the profile has gaps (rays that meet nothing)".to_string());
+        return Err(ThreadMiss::NoThread(GAPS.to_string()));
     }
     // a phase no sample fell into: the mean of its nearest filled neighbours
     let mut profile: Vec<f64> = vec![0.0; PROFILE_BINS];
@@ -1054,7 +1094,7 @@ pub fn fit_thread(
             };
             match (find(-1), find(1)) {
                 (Some(x), Some(y)) => 0.5 * (x + y),
-                _ => return Err("the profile has gaps (rays that meet nothing)".to_string()),
+                _ => return Err(ThreadMiss::NoThread(GAPS.to_string())),
             }
         };
     }
@@ -2025,16 +2065,9 @@ mod tests {
             assert!(fit.iso.rms < 5e-3, "rms {}", fit.iso.rms);
             assert_eq!(fit.hand, Some(Hand::Right));
             let want = ((30f64).to_radians().tan() / k).atan().to_degrees();
-            assert!(
-                (fit.flanks.0 - want).abs() < 0.5,
-                "{:?} vs {want}",
-                fit.flanks
-            );
-            assert!(
-                (fit.flanks.1 - want).abs() < 0.5,
-                "{:?} vs {want}",
-                fit.flanks
-            );
+            let flanks = fit.flanks.clone().expect("both flanks resolved");
+            assert!((flanks.0 - want).abs() < 0.5, "{flanks:?} vs {want}");
+            assert!((flanks.1 - want).abs() < 0.5, "{flanks:?} vs {want}");
             // re-centred onto the true axis
             assert!((fit.axis.point[0] - 1.25).abs() < 2e-3, "{:?}", fit.axis);
             assert!((fit.axis.point[1] + 0.5).abs() < 2e-3, "{:?}", fit.axis);
@@ -2171,7 +2204,60 @@ mod tests {
             Ok(rays.iter().map(|_| vec![3.0]).collect())
         };
         let err = fit_thread(&mut cast, &M6_PRINTED.survey(), None).unwrap_err();
-        assert!(err.contains("does not vary"), "{err}");
+        assert!(
+            matches!(&err, ThreadMiss::NoThread(why) if why.contains("does not vary")),
+            "{err:?}"
+        );
+    }
+
+    // Value: protects=a kernel ray query that fails while `--thread` measures is a FAILED
+    // measurement (`ThreadMiss::Failed`, the CLI's E0792 / exit 3), whether the first rays or
+    // a later batch fail, while a body without a thread stays `NoThread`; fails_when=the
+    // kernel's error comes back as the same plain sentence as "no thread" (the CLI prints
+    // `thread: none — …`, exit 0); why_new=no test fed fit_thread a failing caster;
+    // seam=the CLI's thread block (inspect.rs tests); no_claim=which OCCT calls fail.
+    #[test]
+    fn a_failing_ray_query_is_a_failed_measurement_not_no_thread() {
+        for after in [0usize, 16, 2000] {
+            let rod = M6_PRINTED;
+            let mut cast_so_far = 0usize;
+            let mut cast = |rays: &[[f64; 6]]| -> Result<Vec<Vec<f64>>, String> {
+                if cast_so_far + rays.len() > after {
+                    return Err("ray_hits: the kernel failed".to_string());
+                }
+                cast_so_far += rays.len();
+                Ok(rod.cast(rays))
+            };
+            let err = fit_thread(&mut cast, &rod.survey(), None).unwrap_err();
+            assert_eq!(
+                err,
+                ThreadMiss::Failed("ray_hits: the kernel failed".to_string()),
+                "after {after} rays"
+            );
+        }
+    }
+
+    // Value: protects=a flank the profile does not resolve (fewer than two samples between
+    // 20 % and 80 % of the depth: a square thread's vertical step) is an error naming the
+    // flank, never a NaN angle; fails_when=flank_angles returns NaN (printed `NaN° / NaN°`,
+    // exit 0); why_new=every tested profile had 60°-like flanks; seam=the CLI marks it
+    // `not measured (E0792)`; no_claim=buttress threads (one steep flank still resolved).
+    #[test]
+    fn an_unresolved_flank_is_an_error_never_nan() {
+        let n = PROFILE_BINS;
+        // a square thread: half a pitch at the crest, half at the root, a step between
+        let square: Vec<f64> = (0..n).map(|b| if b < n / 2 { 3.0 } else { 2.5 }).collect();
+        let err = flank_angles(&square, 1.0).unwrap_err();
+        assert!(
+            err.contains("rising flank") && err.contains("0 samples"),
+            "{err}"
+        );
+        // a resolved ISO profile still reads 30° each side
+        let iso: Vec<f64> = (0..n)
+            .map(|b| iso_radius(6.0, 1.0, b as f64 / n as f64 - 0.3))
+            .collect();
+        let (a, b) = flank_angles(&iso, 1.0).expect("both flanks");
+        assert!((a - 30.0).abs() < 0.5 && (b - 30.0).abs() < 0.5, "{a} {b}");
     }
 
     #[test]

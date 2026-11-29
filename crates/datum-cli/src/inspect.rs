@@ -269,6 +269,10 @@ pub(crate) fn thread_lines(f: &datum_core::inspect::ThreadFit, rays: usize) -> V
     let want = ((30f64).to_radians().tan() / f.iso.scale)
         .atan()
         .to_degrees();
+    let flanks = match f.flanks {
+        Ok((a, b)) => format!("flanks {a:.2}° / {b:.2}° (ISO {want:.2}° at this scale)"),
+        Err(_) => "flanks not measured (E0792)".to_string(),
+    };
     vec![
         format!(
             "  thread: {}, {}, axis {} through {}",
@@ -282,14 +286,10 @@ pub(crate) fn thread_lines(f: &datum_core::inspect::ThreadFit, rays: usize) -> V
             p3(f.axis.point)
         ),
         format!(
-            "    pitch {}   major Ø{}   minor Ø{}   flanks {:.2}° / {:.2}° (ISO {:.2}° at this scale)   \
-             roundness {}",
+            "    pitch {}   major Ø{}   minor Ø{}   {flanks}   roundness {}",
             f4(f.pitch),
             f4(f.major),
             f4(f.minor),
-            f.flanks.0,
-            f.flanks.1,
-            want,
             f4(f.roundness)
         ),
         format!(
@@ -327,6 +327,31 @@ pub(crate) fn thread_lines(f: &datum_core::inspect::ThreadFit, rays: usize) -> V
             rays
         ),
     ]
+}
+
+/// The `--thread` block of one body from what [`datum_core::inspect::fit_thread`] returned:
+/// the report lines, and the reason of the `E0792` when the requested measurement failed —
+/// wholly (a kernel ray query: `thread: not measured (E0792)`) or in part (a flank the
+/// profile does not resolve: its place in the report marked). A body without a thread is a
+/// `thread: none — …` line and no failure.
+pub(crate) fn thread_block(
+    fit: &Result<(datum_core::inspect::ThreadFit, usize), datum_core::inspect::ThreadMiss>,
+) -> (Vec<String>, Option<String>) {
+    use datum_core::inspect::ThreadMiss;
+    match fit {
+        Ok((f, rays)) => (
+            thread_lines(f, *rays),
+            f.flanks
+                .as_ref()
+                .err()
+                .map(|why| format!("the flank angles: {why}")),
+        ),
+        Err(ThreadMiss::NoThread(why)) => (vec![format!("  thread: none — {why}")], None),
+        Err(ThreadMiss::Failed(why)) => (
+            vec!["  thread: not measured (E0792)".to_string()],
+            Some(why.clone()),
+        ),
+    }
 }
 
 /// `datum inspect`.
@@ -742,14 +767,17 @@ fn inspect(
         }
         if a.thread {
             let mut cast = |r: &[[f64; 6]]| backend.ray_hits(*h, r).map_err(|e| e.message);
-            match fit_thread(&mut cast, &survey, axis) {
-                Ok((fit, count)) => {
-                    for l in thread_lines(&fit, count) {
-                        println!("{l}");
-                    }
-                    fits.push((n, fit));
-                }
-                Err(why) => println!("  thread: none — {why}"),
+            let result = fit_thread(&mut cast, &survey, axis);
+            let (lines, failure) = thread_block(&result);
+            for l in lines {
+                println!("{l}");
+            }
+            if let Some(why) = failure {
+                measurement_failed(&shown, n, shown_name, "--thread", &why);
+                failed += 1;
+            }
+            if let Ok((fit, _)) = result {
+                fits.push((n, fit));
             }
         }
     }
@@ -862,6 +890,66 @@ mod tests {
         }
         assert!(parse_line("1e7,-1e7,0:1e300,0,0", "--ray").is_ok());
         assert!(parse_line("1e300,0,0:0,0,1", "--axis").is_err());
+    }
+
+    // Value: protects=a `--thread` measurement that FAILED — a kernel ray query, or a flank
+    // the profile does not resolve — is reported as `not measured (E0792)` with the reason for
+    // stderr (the caller's E0792, exit 3), while a body without a thread stays a plain
+    // `thread: none — …` line and a measured thread prints exactly as before;
+    // fails_when=the kernel error is printed as `thread: none — …` (exit 0) or an unresolved
+    // flank as `NaN° / NaN°`; why_new=no test drove the thread block's failure paths (OCCT has
+    // no deterministic ray failure); seam=fit_thread's ThreadMiss (datum-core tests);
+    // no_claim=the exit code itself (the shared `failed` counter, cli_inspect_failures.rs).
+    #[test]
+    fn a_failed_thread_measurement_is_marked_and_named_for_e0792() {
+        use datum_core::inspect::{Axis, IsoMatch, ThreadFit, ThreadMiss};
+        let (lines, failure) = thread_block(&Err(ThreadMiss::Failed("ray_hits: boom".into())));
+        assert_eq!(lines, ["  thread: not measured (E0792)"]);
+        assert_eq!(failure.as_deref(), Some("ray_hits: boom"));
+        let (lines, failure) = thread_block(&Err(ThreadMiss::NoThread("a plain rod".into())));
+        assert_eq!(lines, ["  thread: none — a plain rod"]);
+        assert_eq!(failure, None);
+        let fit = |flanks: Result<(f64, f64), String>| ThreadFit {
+            axis: Axis {
+                point: [0.0; 3],
+                dir: [0.0, 0.0, 1.0],
+            },
+            internal: false,
+            window: (-2.0, 2.0),
+            pitch: 1.0,
+            major: 6.0,
+            minor: 4.8,
+            flanks,
+            roundness: 0.0,
+            iso: IsoMatch {
+                nominal: 6.0,
+                standard: true,
+                scale: 1.0,
+                fit_nominal: 6.0,
+                fit_scale: 1.0,
+                pitch_diameter: 5.35,
+                rms: 0.001,
+                max: 0.002,
+            },
+            profile: Vec::new(),
+            hand: None,
+        };
+        let (lines, failure) = thread_block(&Ok((fit(Ok((30.0, 30.0))), 3000)));
+        assert_eq!(failure, None);
+        assert_eq!(
+            lines[1],
+            "    pitch 1.0000   major Ø6.0000   minor Ø4.8000   flanks 30.00° / 30.00° (ISO \
+             30.00° at this scale)   roundness 0.0000"
+        );
+        let why = "the rising flank has 0 samples between 20 % and 80 % of the depth";
+        let (lines, failure) = thread_block(&Ok((fit(Err(why.into())), 3000)));
+        assert_eq!(
+            lines[1],
+            "    pitch 1.0000   major Ø6.0000   minor Ø4.8000   flanks not measured (E0792)   \
+             roundness 0.0000"
+        );
+        assert!(lines.iter().all(|l| !l.contains("NaN")), "{lines:?}");
+        assert_eq!(failure, Some(format!("the flank angles: {why}")));
     }
 
     #[test]
