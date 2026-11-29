@@ -2999,6 +2999,11 @@ fn move_is_clear(
 /// withdrawal still reaches past a cluster moved beyond the old extent; only a lock
 /// collar's slide travel stays as it is.
 ///
+/// Every body the sweeps judge in place of a member moves with that member: a snap
+/// partner carved for its mover (the joint's `carved_partner`, an extra snap's partner) with
+/// the partner, a member carved for itself (`carved_self`) with the member, and a keyed
+/// joint's turn centre with its member — never a stale body at the pose before the move.
+///
 /// All or nothing: every solid is located first, and only when each one moved are the
 /// handles and boxes replaced. A solid the backend cannot locate is an error and `geom`
 /// is left as it was — a moved box over an unmoved solid would let the box gate and the
@@ -3018,6 +3023,41 @@ fn apply_move(backend: &mut impl GeometryBackend, geom: &mut LocatedGeom<'_>, mv
             cuts.push((i, backend.locate(sc.2, [0.0; 3], 0.0, t)?));
         }
     }
+    let moves = |m: usize| mv.members.contains(&m);
+    // The carved bodies: `(member, its joint's carved partner, its joint's carved self)`
+    // relocated, `(member, extra partner slot, relocated)`, `(member, relocated carved self)`.
+    let mut snaps: Vec<(usize, Option<Handle>, Option<Handle>)> = Vec::new();
+    let mut partners: Vec<(usize, usize, Handle)> = Vec::new();
+    let mut selves: Vec<(usize, Handle)> = Vec::new();
+    for x in 0..geom.motions.len() {
+        if let JointMotion::Snap {
+            partner,
+            carved_partner,
+            carved_self,
+        } = geom.motions[x]
+        {
+            let mut relocate = |h: Option<Handle>, follows: usize| -> GeometryResult<Option<Handle>> {
+                match h {
+                    Some(h) if moves(follows) => backend.locate(h, [0.0; 3], 0.0, t).map(Some),
+                    other => Ok(other),
+                }
+            };
+            let cp = relocate(carved_partner, partner)?;
+            let cs = relocate(carved_self, x)?;
+            if (cp, cs) != (carved_partner, carved_self) {
+                snaps.push((x, cp, cs));
+            }
+        }
+        let Some(e) = geom.extra.get(x) else { continue };
+        for (i, (p, h, _)) in e.partners.iter().enumerate() {
+            if moves(*p) {
+                partners.push((x, i, backend.locate(*h, [0.0; 3], 0.0, t)?));
+            }
+        }
+        if let (Some(h), true) = (e.carved_self, moves(x)) {
+            selves.push((x, backend.locate(h, [0.0; 3], 0.0, t)?));
+        }
+    }
     let shift = |b: &mut BBox| {
         for k in 0..3 {
             b.min[k] += t[k];
@@ -3034,6 +3074,34 @@ fn apply_move(backend: &mut impl GeometryBackend, geom: &mut LocatedGeom<'_>, mv
         sc.2 = h;
         if let Some(bx) = sc.3.as_mut() {
             shift(bx);
+        }
+    }
+    for (x, cp, cs) in snaps {
+        if let JointMotion::Snap {
+            carved_partner,
+            carved_self,
+            ..
+        } = &mut geom.motions[x]
+        {
+            *carved_partner = cp;
+            *carved_self = cs;
+        }
+    }
+    for (x, i, h) in partners {
+        let slot = &mut geom.extra[x].partners[i];
+        slot.1 = h;
+        if let Some(bx) = slot.2.as_mut() {
+            shift(bx);
+        }
+    }
+    for (x, h) in selves {
+        geom.extra[x].carved_self = Some(h);
+    }
+    for &m in &mv.members {
+        if let Some(JointMotion::Keyed { loc, .. }) = geom.motions.get_mut(m) {
+            for (l, d) in loc.iter_mut().zip(t) {
+                *l += d;
+            }
         }
     }
     let project = |b: &BBox, d: [f64; 3]| -> (f64, f64) {
@@ -7121,6 +7189,75 @@ mod tests {
         geom.slid[2] = true;
         apply_move(&mut stub, &mut geom, &mv).expect("the stub locates");
         assert_eq!(geom.cands[2][0].retraction, 30.0, "{:?}", geom.cands[2]);
+    }
+
+    // Value: protects=a maneuver moves every body the sweeps judge in place of a moved member — the carved snap partner, the extra snaps' carved partners, a member carved for itself, a keyed joint's turn centre; fails_when=apply_move moves handles, boxes and screw cuts only, so later sweeps judge the carved bodies (and turn the keyed member) at the pose before the move; why_new=no test applied a maneuver to a cluster with retained joints; seam=none; no_claim=does not run the search loop or the kernel sweeps
+    #[test]
+    fn a_maneuver_moves_the_carved_bodies_and_turn_centres_with_their_members() {
+        let d = design_of(BOLTED);
+        let g = build_graph(&d);
+        let mut stub = StubBackend::new();
+        let h: Vec<Handle> = (0..7).map(|_| stub.box3(10.0, 10.0, 10.0).expect("stub box")).collect();
+        let boxes = vec![
+            BBox {
+                min: [0.0; 3],
+                max: [10.0; 3],
+            };
+            3
+        ];
+        let geom_with = |h: &[Handle]| {
+            let mut geom = bare_geom(&d, &g, h[..3].to_vec(), boxes.clone());
+            // #1 turns on a keyed joint; #2 snaps onto #1 (its carved partner and its own
+            // carved body) and passes another snap of #1 (an extra partner); #1 is carved for
+            // a joint it receives.
+            geom.motions[1] = JointMotion::Keyed {
+                axis: [0.0, 0.0, 1.0],
+                loc: [5.0, 5.0, 5.0],
+                angle: 0.5,
+            };
+            geom.motions[2] = JointMotion::Snap {
+                partner: 1,
+                carved_partner: Some(h[3]),
+                carved_self: Some(h[4]),
+            };
+            geom.extra[2].partners = vec![(1, h[5], Some(boxes[1]))];
+            geom.extra[1].carved_self = Some(h[6]);
+            geom
+        };
+        let mv = Maneuver {
+            members: vec![1],
+            axis: [0.0, 0.0, 1.0],
+            distance: 50.0,
+            after_removed: 0,
+            connector: 0,
+        };
+        let mut geom = geom_with(&h);
+        apply_move(&mut stub, &mut geom, &mv).expect("the stub locates");
+        let JointMotion::Keyed { loc, .. } = geom.motions[1] else { panic!("keyed") };
+        assert_eq!(loc, [5.0, 5.0, 55.0], "the turn centre moves with #1");
+        let JointMotion::Snap {
+            carved_partner,
+            carved_self,
+            ..
+        } = geom.motions[2]
+        else {
+            panic!("snap")
+        };
+        assert!(carved_partner.is_some_and(|c| c != h[3]), "#1's carved body moves with #1");
+        assert_eq!(carved_self, Some(h[4]), "#2 did not move: its own carved body stays");
+        let (p, c, bx) = geom.extra[2].partners[0];
+        assert!(p == 1 && c != h[5], "the extra partner's carved body moves with #1");
+        assert_eq!(bx.map(|b| (b.min[2], b.max[2])), Some((50.0, 60.0)));
+        assert!(geom.extra[1].carved_self.is_some_and(|c| c != h[6]), "#1 carved for itself moves");
+        // A backend that cannot locate moves none of it.
+        let mut failing = LocateFails(stub);
+        let mut geom = geom_with(&h);
+        assert!(apply_move(&mut failing, &mut geom, &mv).is_err());
+        let JointMotion::Keyed { loc, .. } = geom.motions[1] else { panic!("keyed") };
+        assert_eq!(loc, [5.0, 5.0, 5.0]);
+        assert!(matches!(geom.motions[2], JointMotion::Snap { carved_partner: Some(c), .. } if c == h[3]));
+        assert_eq!(geom.extra[2].partners[0].1, h[5]);
+        assert_eq!(geom.extra[1].carved_self, Some(h[6]));
     }
 
     /// A sleeve on a rod, `slide`d over 0..60 mm and built at 25 mm.
