@@ -1693,13 +1693,10 @@ pub fn thread_zone(
 ) -> Option<crate::geom::Handle> {
     let conn = design.connectors.get(ci)?;
     let spec = design.screws.get(conn.kind.screw()?)?;
-    let (hole, thread) = (design.threads.get(spec.hole)?, design.threads.get(spec.thread)?);
+    let hole = design.threads.get(spec.hole)?;
     let edge = graph.edges.iter().find(|e| e.connector == ci)?;
     let world = crate::assembly::world_interface_frame(design, graph, solved, conn.a, edge.a)?;
-    let r = crate::printed_thread::radii(crate::printed_thread::Kind::Screw, thread.d, thread.pitch)
-        .major
-        .max(crate::printed_thread::radii(crate::printed_thread::Kind::Hole, hole.d, hole.pitch).bottom)
-        + 0.05;
+    let r = thread_zone_radius(design, ci)?;
     let c = backend.cylinder(2.0 * r, hole.length + hole.pitch).ok()?;
     let c = backend.translate(c, 0.0, 0.0, -hole.pitch).ok()?;
     place(backend, c, &world).ok()
@@ -1753,6 +1750,13 @@ pub struct ThreadExemption {
     /// `Some(why)` when the screw's other material cannot be bounded: `region` then keeps
     /// the whole zone ring, and an overlap inside it is NOT proven to be the thread's.
     pub unbounded: Option<String>,
+    /// `region` is the screw's way OUT (and across): its other material passes everything
+    /// below its top. Moving DEEPER into the hole it passes everything above its bottom
+    /// instead — this is the zone without the core and without those places (world, fixed to
+    /// the hole part; `region` itself when the screw has no other material). `None`: nothing
+    /// of the zone is exempt that way (that material covers the whole zone ring, or the
+    /// region could not be built) — the screw is judged against the whole hole part.
+    pub deeper: Option<crate::geom::Handle>,
 }
 
 /// The overlap a `screw` connector `ci` justifies: its screw and hole part may overlap only
@@ -1760,6 +1764,8 @@ pub struct ThreadExemption {
 /// outside the hole's minor bore (the thread's core meets nothing of a hole that is really
 /// bored), and never where the screw's OTHER material is (a groove filled up, a collar fused
 /// onto the thread) or passes on its way in along the axis. `None` when it cannot be built.
+/// A screw withdrawn DEEPER through its hole has its own region ([`ThreadExemption::deeper`]):
+/// its other material then passes the zone above it, not below it.
 pub fn thread_exemption(
     design: &Design,
     graph: &crate::assembly::AssemblyGraph,
@@ -1780,30 +1786,92 @@ pub fn thread_exemption(
         .max(1e-3);
     let core = backend.cylinder(2.0 * r_in, hole.length + hole.pitch + 2.0).ok()?;
     let core = backend.translate(core, 0.0, 0.0, start).ok()?;
-    let mut tools = vec![place(backend, core, &hole_frame).ok()?];
+    let core = place(backend, core, &hole_frame).ok()?;
+    let mut tools = vec![core];
+    let end = hole.length + 1.0;
+    // The deeper way: `Ok(spans)` of the other material's passage (radius, from z), `Err(())`
+    // when it covers the whole zone ring.
+    let mut deeper: Result<Vec<(f64, f64)>, ()> = Ok(Vec::new());
+    let mut thread_frame = None;
     let unbounded = match screw_rest_bands(design, graph, ci) {
         Ok(bands) => {
             // The rest is placed where the screw is (its own thread frame).
-            let thread_frame =
-                crate::assembly::world_interface_frame(design, graph, solved, conn.b, edge.b)?;
+            let frame = crate::assembly::world_interface_frame(design, graph, solved, conn.b, edge.b)?;
             let mut rest = Vec::new();
             for b in bands.iter().filter(|b| b.z1 > -hole.pitch + 1e-6) {
                 // It goes in along +Z: it passes everything below its top.
-                let top = b.z1.min(hole.length + 1.0);
+                let top = b.z1.min(end);
                 let c = backend.cylinder(2.0 * (b.r + REST_MARGIN_MM), top - start).ok()?;
                 rest.push(backend.translate(c, 0.0, 0.0, start).ok()?);
             }
             if !rest.is_empty() {
                 let r = if rest.len() == 1 { rest[0] } else { backend.fuse_many(&rest).ok()? };
-                tools.push(place(backend, r, &thread_frame).ok()?);
+                tools.push(place(backend, r, &frame).ok()?);
             }
+            // Deeper (+Z) it passes everything above its bottom, up to the zone's end.
+            let zone_r = thread_zone_radius(design, ci).unwrap_or(f64::INFINITY);
+            let coincide = frames_coincide(&frame, &hole_frame);
+            for b in &bands {
+                let from = b.z0.max(start);
+                if from >= end {
+                    continue;
+                }
+                let r = b.r + REST_MARGIN_MM;
+                if coincide && r >= zone_r && from <= -hole.pitch {
+                    deeper = Err(());
+                    break;
+                }
+                if let Ok(spans) = deeper.as_mut() {
+                    spans.push((r, from));
+                }
+            }
+            thread_frame = Some(frame);
             None
         }
         Err(why) => Some(why),
     };
     let tool = if tools.len() == 1 { tools[0] } else { backend.fuse_many(&tools).ok()? };
     let region = backend.cut(zone, tool).ok()?;
-    Some(ThreadExemption { zone, region, unbounded })
+    let deeper = match (deeper, thread_frame) {
+        // No other material (or it cannot be bounded: `region` keeps the whole ring).
+        (Ok(spans), _) if spans.is_empty() => Some(region),
+        (Ok(spans), Some(frame)) => (|| -> crate::geom::GeometryResult<crate::geom::Handle> {
+            let mut rest = Vec::with_capacity(spans.len());
+            for (r, from) in spans {
+                let c = backend.cylinder(2.0 * r, end - from)?;
+                rest.push(backend.translate(c, 0.0, 0.0, from)?);
+            }
+            let r = if rest.len() == 1 { rest[0] } else { backend.fuse_many(&rest)? };
+            let r = place(backend, r, &frame)?;
+            let tool = backend.fuse_many(&[core, r])?;
+            backend.cut(zone, tool)
+        })()
+        .ok(),
+        _ => None,
+    };
+    Some(ThreadExemption {
+        zone,
+        region,
+        unbounded,
+        deeper,
+    })
+}
+
+/// The radius (mm) of `screw` connector `ci`'s [`thread_zone`].
+fn thread_zone_radius(design: &Design, ci: usize) -> Option<f64> {
+    let spec = design.screws.get(design.connectors.get(ci)?.kind.screw()?)?;
+    let (hole, thread) = (design.threads.get(spec.hole)?, design.threads.get(spec.thread)?);
+    Some(
+        crate::printed_thread::radii(crate::printed_thread::Kind::Screw, thread.d, thread.pitch)
+            .major
+            .max(crate::printed_thread::radii(crate::printed_thread::Kind::Hole, hole.d, hole.pitch).bottom)
+            + 0.05,
+    )
+}
+
+/// Whether two placed frames are the same (within 1 nm and 1e-9 per rotation entry).
+fn frames_coincide(a: &Transform, b: &Transform) -> bool {
+    (0..3).all(|i| (a.trans[i] - b.trans[i]).abs() <= 1e-6 && (0..3).all(|j| (a.rot[i][j] - b.rot[i][j]).abs() <= 1e-9))
 }
 
 #[cfg(test)]

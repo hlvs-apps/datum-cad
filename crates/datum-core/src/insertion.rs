@@ -1082,10 +1082,12 @@ fn solve_order_located_on(
     // Printed screws: each hole part with the region its screw's THREAD engages cut away
     // (the thread turns in through it; the region is fixed to the hole part, so the same
     // cut serves either one moving). Only the thread: the region leaves out every place the
-    // screw's other material takes on its way in (`mechanism::thread_exemption`), so a
-    // groove filled up still meets the hole's thread. When that material cannot be bounded
-    // nothing is exempted (the pair is judged against the whole hole part — never an
-    // order passed on an overlap not proven to be the thread's).
+    // screw's other material takes on its way (`mechanism::thread_exemption`), so a groove
+    // filled up still meets the hole's thread — on the way OUT that is below its top, on the
+    // way DEEPER through the hole above its bottom (its own cut; none when that material
+    // covers the whole zone). When that material cannot be bounded nothing is exempted (the
+    // pair is judged against the whole hole part — never an order passed on an overlap not
+    // proven to be the thread's).
     let mut screw_cuts = Vec::new();
     for e in &graph.edges {
         let is_screw = design
@@ -1102,10 +1104,30 @@ fn solve_order_located_on(
         if ex.unbounded.is_some() {
             continue;
         }
-        if let Ok(c) = backend.cut(handles[e.a], ex.region) {
-            let bx = member_box(backend, c);
-            screw_cuts.push((e.a, e.b, c, bx));
-        }
+        let Some(axis) = design
+            .connectors
+            .get(e.connector)
+            .and_then(|c| crate::assembly::world_interface_frame(design, graph, solved, c.a, e.a))
+            .map(|f| f.z_axis())
+        else {
+            continue;
+        };
+        let Ok(c) = backend.cut(handles[e.a], ex.region) else {
+            continue;
+        };
+        let out = (c, member_box(backend, c));
+        let deeper = match ex.deeper {
+            Some(r) if r == ex.region => Some(out),
+            Some(r) => backend.cut(handles[e.a], r).ok().map(|c| (c, member_box(backend, c))),
+            None => None,
+        };
+        screw_cuts.push(ScrewCut {
+            hole: e.a,
+            screw: e.b,
+            axis,
+            out,
+            deeper,
+        });
     }
     // Mechanism designs: every both-ways member may also leave on an L-shaped path — first
     // along one of its mate axes by its own extent + 2 mm (out of what it sits in), then
@@ -2854,20 +2876,46 @@ struct LocatedGeom<'a> {
     /// Each member's OTHER coaxial snap joints (W6b closed chains, [`extra_snaps`]).
     extra: Vec<ExtraSnaps>,
     coax: CoaxialPairs,
-    /// Printed screws: `(hole member, screw member, the hole part with the thread zone
-    /// cut away, its box)`. The screw and its hole part may overlap inside the zone (the
-    /// engaged thread turning in); anything outside it still collides.
-    screw_cuts: Vec<(usize, usize, Handle, Option<BBox>)>,
+    /// Printed screws: each hole part with its thread zone cut away ([`ScrewCut`]). The
+    /// screw and its hole part may overlap inside the zone (the engaged thread turning in);
+    /// anything outside it still collides.
+    screw_cuts: Vec<ScrewCut>,
+}
+
+/// A printed screw's hole part with the region its THREAD may engage cut away
+/// ([`crate::mechanism::thread_exemption`]), for each way the screw can leave along its axis.
+#[derive(Clone, Copy, Debug)]
+struct ScrewCut {
+    hole: usize,
+    screw: usize,
+    /// The hole frame's `+Z` (into the hole, world).
+    axis: [f64; 3],
+    /// The screw leaving OUT of the hole (or across it): the cut hole part and its box.
+    out: (Handle, Option<BBox>),
+    /// The screw going DEEPER through the hole; `None`: nothing is exempt that way (the
+    /// whole hole part is judged).
+    deeper: Option<(Handle, Option<BBox>)>,
 }
 
 impl LocatedGeom<'_> {
     /// The hole part with its thread zone cut away, when `(a, b)` is a screw pair and `a`
-    /// is its hole part.
-    fn hole_cut(&self, a: usize, b: usize) -> Option<(Handle, Option<BBox>)> {
-        self.screw_cuts
-            .iter()
-            .find(|(h, s, _, _)| *h == a && *s == b)
-            .map(|&(_, _, c, bx)| (c, bx))
+    /// is its hole part, for the screw moving along `rel` relative to it (deeper into the
+    /// hole: the deeper cut, else the way-out one). `None`: no exemption (the whole part).
+    fn hole_cut(&self, a: usize, b: usize, rel: [f64; 3]) -> Option<(Handle, Option<BBox>)> {
+        let sc = self.screw_cuts.iter().find(|sc| sc.hole == a && sc.screw == b)?;
+        let into = sc.axis[0] * rel[0] + sc.axis[1] * rel[1] + sc.axis[2] * rel[2];
+        if into > 1e-9 {
+            sc.deeper
+        } else {
+            Some(sc.out)
+        }
+    }
+
+    /// The direction member `m` leaves its seat in along candidate slot `k`: an L-shaped
+    /// withdrawal's first leg, else its axis.
+    fn first_leg(&self, m: usize, k: usize) -> [f64; 3] {
+        let c = self.cands[m][k];
+        c.pre.map_or(c.axis, |(a, _)| a)
     }
 }
 
@@ -3134,15 +3182,21 @@ fn apply_move(backend: &mut impl GeometryBackend, geom: &mut LocatedGeom<'_>, mv
     let t = [mv.axis[0] * mv.distance, mv.axis[1] * mv.distance, mv.axis[2] * mv.distance];
     // A location move (shared geometry, no copy): the same solid, moved.
     let mut handles: Vec<(usize, Handle)> = Vec::with_capacity(mv.members.len());
-    let mut cuts: Vec<(usize, Handle)> = Vec::new();
+    let mut cuts: Vec<(usize, Handle, Option<Handle>)> = Vec::new();
     for &m in &mv.members {
         let h = *geom
             .handles
             .get(m)
             .ok_or_else(|| GeometryError::new(format!("the maneuver moves member #{m}, which has no solid")))?;
         handles.push((m, backend.locate(h, [0.0; 3], 0.0, t)?));
-        for (i, sc) in geom.screw_cuts.iter().enumerate().filter(|(_, sc)| sc.0 == m) {
-            cuts.push((i, backend.locate(sc.2, [0.0; 3], 0.0, t)?));
+        for (i, sc) in geom.screw_cuts.iter().enumerate().filter(|(_, sc)| sc.hole == m) {
+            let out = backend.locate(sc.out.0, [0.0; 3], 0.0, t)?;
+            let deeper = match sc.deeper {
+                Some((h, _)) if h == sc.out.0 => Some(out),
+                Some((h, _)) => Some(backend.locate(h, [0.0; 3], 0.0, t)?),
+                None => None,
+            };
+            cuts.push((i, out, deeper));
         }
     }
     let moves = |m: usize| mv.members.contains(&m);
@@ -3191,11 +3245,17 @@ fn apply_move(backend: &mut impl GeometryBackend, geom: &mut LocatedGeom<'_>, mv
         shift(&mut geom.boxes[m]);
         geom.sboxes[m] = trusted_box(&geom.boxes[m]);
     }
-    for (i, h) in cuts {
+    for (i, out, deeper) in cuts {
         let sc = &mut geom.screw_cuts[i];
-        sc.2 = h;
-        if let Some(bx) = sc.3.as_mut() {
+        sc.out.0 = out;
+        if let Some(bx) = sc.out.1.as_mut() {
             shift(bx);
+        }
+        if let (Some(d), Some(h)) = (sc.deeper.as_mut(), deeper) {
+            d.0 = h;
+            if let Some(bx) = d.1.as_mut() {
+                shift(bx);
+            }
         }
     }
     for (x, cp, cs) in snaps {
@@ -3973,16 +4033,10 @@ impl LocatedGeom<'_> {
         k: usize,
         o: usize,
     ) -> Status {
-        let (stat, sbox) = match mv.carved_partner {
-            Some((p, c, b)) if p == o => (c, b),
-            _ => self
-                .hole_cut(o, m)
-                .or_else(|| self.extra[m].partner(o))
-                .unwrap_or((self.handles[o], self.sboxes[o])),
-        };
+        let (stat, sbox) = self.static_of(mv, m, k, o);
         // A hole part withdrawn from its own (seated) screw carries its thread zone along.
         let mv_local;
-        let mv = match self.hole_cut(m, o) {
+        let mv = match self.hole_cut(m, o, self.first_leg(m, k).map(|x| -x)) {
             Some((c, b)) => {
                 mv_local = Mover {
                     moving: c,
@@ -4117,24 +4171,25 @@ impl LocatedGeom<'_> {
 }
 
 impl LocatedGeom<'_> {
-    /// The static body `m` meets as `o` and its box (a snap partner's carved static, a hole
-    /// part with `m`'s thread zone cut, an extra snap partner, else `o` itself) — the same
-    /// choice as [`Self::pair_pruned`].
-    fn static_of(&self, mv: &Mover, m: usize, o: usize) -> (Handle, Option<BBox>) {
+    /// The static body `m` meets as `o` along candidate slot `k` and its box (a snap
+    /// partner's carved static, a hole part with `m`'s thread zone cut for the way `m`
+    /// leaves, an extra snap partner, else `o` itself) — the choice of [`Self::pair_pruned`].
+    fn static_of(&self, mv: &Mover, m: usize, k: usize, o: usize) -> (Handle, Option<BBox>) {
         match mv.carved_partner {
             Some((p, c, b)) if p == o => (c, b),
             _ => self
-                .hole_cut(o, m)
+                .hole_cut(o, m, self.first_leg(m, k))
                 .or_else(|| self.extra[m].partner(o))
                 .unwrap_or((self.handles[o], self.sboxes[o])),
         }
     }
 
-    /// The body `m` moves as against `o` and its box: its own (a hole part withdrawn from
-    /// its seated screw carries its thread zone along) — the same choice as
-    /// [`Self::pair_pruned`].
-    fn moving_of(&self, mv: &Mover, m: usize, o: usize) -> (Handle, Option<BBox>) {
-        self.hole_cut(m, o).unwrap_or((mv.moving, mv.bbox))
+    /// The body `m` moves as against `o` along candidate slot `k` and its box: its own (a
+    /// hole part withdrawn from its seated screw carries its thread zone along — the screw
+    /// moves the opposite way relative to it) — the same choice as [`Self::pair_pruned`].
+    fn moving_of(&self, mv: &Mover, m: usize, k: usize, o: usize) -> (Handle, Option<BBox>) {
+        self.hole_cut(m, o, self.first_leg(m, k).map(|x| -x))
+            .unwrap_or((mv.moving, mv.bbox))
     }
 
     /// The MESH half of [`Self::pair_pruned`] — PURE, so a member's pairs are judged in
@@ -4154,8 +4209,8 @@ impl LocatedGeom<'_> {
         if mv.twist.is_some() {
             return PairEval::Exact;
         }
-        let (stat, sbox) = self.static_of(mv, m, o);
-        let (moving, mbox) = self.moving_of(mv, m, o);
+        let (stat, sbox) = self.static_of(mv, m, k, o);
+        let (moving, mbox) = self.moving_of(mv, m, k, o);
         let (Some(mi), Some(si)) = (table.get(&moving.0), table.get(&stat.0)) else {
             return PairEval::Exact;
         };
@@ -4318,9 +4373,9 @@ impl LocatedGeom<'_> {
         // The meshes (the backend, in a fixed order), then the pure part in parallel.
         let mut table: std::collections::BTreeMap<usize, crate::collide::MeshInstance> = Default::default();
         let mut want: Vec<Handle> = Vec::new();
-        for &(_, o) in &tasks {
-            want.push(self.static_of(mv, m, o).0);
-            want.push(self.moving_of(mv, m, o).0);
+        for &(k, o) in &tasks {
+            want.push(self.static_of(mv, m, k, o).0);
+            want.push(self.moving_of(mv, m, k, o).0);
         }
         want.sort_by_key(|h| h.0);
         want.dedup();
