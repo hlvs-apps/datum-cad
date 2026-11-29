@@ -89,6 +89,9 @@ pub mod standard;
 pub mod check;
 pub mod configure;
 pub mod eval;
+// Parametric export, Phase 1: the expression graph over a part function's parameters
+// and the evaluator's symbolic shadow of every number (`Design::param`). Pure, no OCCT.
+pub mod param;
 pub mod fit;
 
 // `datum configure` GUI backend: driven 2D dimensioning. `placement` is the tiny,

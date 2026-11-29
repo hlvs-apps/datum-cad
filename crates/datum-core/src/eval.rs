@@ -37,6 +37,7 @@ use crate::ir::{
     NutRef, PanelNut, ProfileId, ShapeId, ShapeKind, Signature, StandardPartKind, SubShapeKind,
     SubShapeRef,
 };
+use crate::param::{CmpOp, Cond, ExprId, GuardKind, Op, ParamKind, ParamState, Sym};
 use crate::process::{is_process, seed_targets, BuiltinProcess, FdmSettings, SettingError};
 use crate::span::{Span, Spanned};
 use crate::units::Quantity;
@@ -222,6 +223,62 @@ pub fn evaluate_for_configure(
         root,
         diagnostics: ev.diagnostics,
         resolved_args: ev.resolved_args,
+    }
+}
+
+/// The result of a PARAMETRIC evaluation ([`evaluate_parametric`]): the design (its
+/// [`Design::param`] set), the deliverable root, the diagnostics and every parameter's
+/// final value — and, as the test seam, the numbers the function returned with their
+/// tracking.
+pub(crate) struct ParametricEval {
+    pub design: Design,
+    pub root: Option<ShapeId>,
+    pub diagnostics: Vec<Diagnostic>,
+    pub resolved_args: BTreeMap<String, Quantity>,
+    pub returned: Vec<(Quantity, Sym<ExprId>)>,
+}
+
+/// Evaluate one part FUNCTION directly with `pinned` argument values — exactly as
+/// [`evaluate_for_configure`] does (a parameter absent from `pinned` falls back to its
+/// default, the same post-run checks) — with the PARAMETRIC shadow on: every pinned
+/// parameter is a `Param` leaf, every number carries its expression over them, and every
+/// parameter-dependent decision is a guard ([`crate::param`]). The record lands on
+/// [`Design::param`]; every other field of the design is what the configure evaluation
+/// computes. The single public entry is [`crate::param::compile_parametric`].
+pub(crate) fn evaluate_parametric(
+    program: &Program,
+    fn_name: &str,
+    pinned: &BTreeMap<String, Quantity>,
+) -> ParametricEval {
+    let mut ev = Evaluator::new(program, DEFAULT_FUEL);
+    ev.param = Some(ParamState::new(fn_name));
+    ev.seed_imports();
+    let ret = ev.run_parametric(fn_name, pinned);
+    let root = ret.as_ref().and_then(Value::as_shape);
+    if !ev.aborted {
+        let roots: Vec<ShapeId> = root.into_iter().collect();
+        ev.check_printed_thread_processes(&roots, true);
+        if !ev.aborted {
+            ev.check_screw_engagement();
+        }
+    }
+    let mut returned = Vec::new();
+    let mut stack: Vec<&Value> = ret.iter().collect();
+    while let Some(v) = stack.pop() {
+        match v {
+            Value::Number(q, sym) => returned.push((*q, *sym)),
+            Value::List(xs) | Value::Tuple(xs) => stack.extend(xs.iter().rev()),
+            Value::Signature(_, fields) => stack.extend(fields.values().rev()),
+            _ => {}
+        }
+    }
+    ev.design.param = ev.param.take().map(ParamState::finish);
+    ParametricEval {
+        design: ev.design,
+        root,
+        diagnostics: ev.diagnostics,
+        resolved_args: ev.resolved_args,
+        returned,
     }
 }
 
@@ -501,10 +558,13 @@ fn describe_process(ident: &str, settings: &BTreeMap<String, Quantity>) -> Strin
 /// one of these (or to a diagnostic).
 #[derive(Clone, Debug)]
 enum Value {
-    /// A dimensioned scalar (`Length`/`Angle`/`Count`/`Dimensionless`).
-    Number(Quantity),
-    /// A boolean.
-    Bool(bool),
+    /// A dimensioned scalar (`Length`/`Angle`/`Count`/`Dimensionless`) and how the
+    /// parametric shadow tracks it ([`crate::param`]): a constant, an expression over the
+    /// part function's parameters, or untracked. Only a parametric evaluation ever
+    /// builds an expression; the tag never changes a value.
+    Number(Quantity, Sym<ExprId>),
+    /// A boolean and the comparison that decided it (its parametric tracking).
+    Bool(bool, Sym<Cond>),
     /// A symbolic shape (solid or axis), by id into [`Design::shapes`].
     Shape(ShapeId),
     /// A PART (LANGUAGE v2): a solid carrying an optional per-part fabrication
@@ -604,8 +664,8 @@ impl Value {
     /// A short type name for diagnostics.
     fn kind_name(&self) -> &'static str {
         match self {
-            Value::Number(_) => "number",
-            Value::Bool(_) => "boolean",
+            Value::Number(..) => "number",
+            Value::Bool(..) => "boolean",
             Value::Shape(_) => "solid",
             Value::Part { .. } => "part",
             Value::Profile(_) => "profile",
@@ -631,6 +691,17 @@ impl Value {
             Value::Tuple(_) => "tuple",
             Value::Unit => "()",
         }
+    }
+
+    /// A number independent of every parameter (a literal, a loop index, a tabulated
+    /// constant).
+    fn konst(q: Quantity) -> Value {
+        Value::Number(q, Sym::Const)
+    }
+
+    /// A number the parametric shadow does not follow (a builtin's derived result).
+    fn opaque(q: Quantity) -> Value {
+        Value::Number(q, Sym::Untracked)
     }
 
     /// The underlying solid shape of a value that is a solid or a part, if any.
@@ -729,6 +800,10 @@ struct Evaluator<'a> {
     /// resolved via its DERIVED default. Read into [`ConfigureEval::resolved_args`].
     /// Empty on every ordinary compile.
     resolved_args: BTreeMap<String, Quantity>,
+    /// The PARAMETRIC shadow ([`evaluate_parametric`]): the expression arena, the
+    /// parameter declarations and the guards. `None` (the default) on every other
+    /// evaluation ⇒ no expression node is ever built and nothing changes.
+    param: Option<ParamState>,
 }
 
 /// A non-recoverable evaluation failure (the carried diagnostic was already
@@ -796,6 +871,7 @@ impl<'a> Evaluator<'a> {
             providing_face: false,
             pending_spread_names: None,
             resolved_args: BTreeMap::new(),
+            param: None,
         }
     }
 
@@ -1088,6 +1164,105 @@ impl<'a> Evaluator<'a> {
         self.aborted = true;
     }
 
+    // -- the parametric shadow ----------------------------------------------
+
+    /// Charge what the parametric shadow just created — one step of fuel per new
+    /// expression node and per new guard (each is O(1) work, at most a few per
+    /// operation) — and enforce the record's size caps (`E0901`). `nodes0` / `guards0`
+    /// are the counts before the operation. A no-op outside parametric mode.
+    fn charge_param(&mut self, nodes0: usize, guards0: usize, span: Span) -> EvalOut<()> {
+        let Some(st) = self.param.as_ref() else {
+            return Ok(());
+        };
+        let (nodes, guards) = (st.nodes(), st.guard_count());
+        let created = nodes.saturating_sub(nodes0) + guards.saturating_sub(guards0);
+        self.spend_n(created as u64, span)?;
+        let max_nodes = crate::param::MAX_EXPR_NODES;
+        let max_guards = crate::param::MAX_GUARDS;
+        if nodes > max_nodes || guards > max_guards {
+            let what = if nodes > max_nodes {
+                format!("more than {max_nodes} expression nodes")
+            } else {
+                format!("more than {max_guards} parameter-dependent decisions")
+            };
+            self.fatal(
+                format!(
+                    "parametric expression too large: tracking this design's numbers over its                      parameters needs {what}; compute the repeated values from fewer                      parameter-dependent terms (or fewer elements)"
+                ),
+                span,
+                "E0901",
+            );
+            return Err(Abort);
+        }
+        Ok(())
+    }
+
+    /// The tracking of `op(args)`, which evaluated to `result`. Outside parametric mode
+    /// no node is built (a value is then only ever constant or untracked).
+    fn track(
+        &mut self,
+        op: Op,
+        args: &[(Quantity, Sym<ExprId>)],
+        result: Quantity,
+        span: Span,
+    ) -> EvalOut<Sym<ExprId>> {
+        let Some(st) = self.param.as_mut() else {
+            return Ok(crate::param::join(args.iter().map(|a| a.1)).unwrap_or(Sym::Untracked));
+        };
+        let (n0, g0) = (st.nodes(), st.guard_count());
+        let sym = st.combine(op, args, result);
+        self.charge_param(n0, g0, span)?;
+        Ok(sym)
+    }
+
+    /// The tracking of the comparison `a op b`, decided as `outcome`.
+    fn track_cond(
+        &mut self,
+        op: CmpOp,
+        a: (Quantity, Sym<ExprId>),
+        b: (Quantity, Sym<ExprId>),
+        outcome: bool,
+        span: Span,
+    ) -> EvalOut<Sym<Cond>> {
+        let Some(st) = self.param.as_mut() else {
+            return Ok(match crate::param::join([a.1, b.1]) {
+                Some(Sym::Const) => Sym::Const,
+                _ => Sym::Untracked,
+            });
+        };
+        let (n0, g0) = (st.nodes(), st.guard_count());
+        let sym = st.condition(op, a, b, outcome);
+        self.charge_param(n0, g0, span)?;
+        Ok(sym)
+    }
+
+    /// Record the decision `kind` a boolean tracked as `cond` took (parametric mode).
+    fn guard(
+        &mut self,
+        kind: GuardKind,
+        cond: Sym<Cond>,
+        outcome: bool,
+        span: Span,
+    ) -> EvalOut<()> {
+        let Some(st) = self.param.as_mut() else {
+            return Ok(());
+        };
+        let (n0, g0) = (st.nodes(), st.guard_count());
+        st.guard(kind, cond, outcome, span);
+        self.charge_param(n0, g0, span)
+    }
+
+    /// Record that the number `q` (tracked as `sym`) fixed a structure — a range bound
+    /// or an index (parametric mode).
+    fn pin(&mut self, kind: GuardKind, q: Quantity, sym: Sym<ExprId>, span: Span) -> EvalOut<()> {
+        let Some(st) = self.param.as_mut() else {
+            return Ok(());
+        };
+        let (n0, g0) = (st.nodes(), st.guard_count());
+        st.pin(kind, q, sym, span);
+        self.charge_param(n0, g0, span)
+    }
+
     // -- statements ---------------------------------------------------------
 
     /// Evaluate a block. Returns [`BlockOutcome::Returned`] with the value of a
@@ -1205,7 +1380,10 @@ impl<'a> Evaluator<'a> {
     ) -> EvalOut<BlockOutcome> {
         let c = self.eval_expr(cond, scope)?;
         let take_then = match c {
-            Value::Bool(b) => b,
+            Value::Bool(b, sym) => {
+                self.guard(GuardKind::IfBranch, sym, b, cond.span())?;
+                b
+            }
             other => {
                 self.fatal(
                     format!(
@@ -1253,13 +1431,15 @@ impl<'a> Evaluator<'a> {
             // Vec (a 10^18 bound would OOM before fuel runs out). Spend fuel FIRST
             // each step; the 1M cap bounds total iterations regardless of n.
             ForIter::Range { start, end } => {
-                let lo = self.eval_count(start, scope)?;
-                let hi = self.eval_count(end, scope)?;
+                let lo = self.eval_count_bound(start, GuardKind::LoopBound, scope)?;
+                let hi = self.eval_count_bound(end, GuardKind::LoopBound, scope)?;
                 let mut i = lo;
                 while i < hi {
                     self.spend(span)?; // <-- MANDATORY per-iteration fuel
                     let mark = scope.bindings.len();
-                    scope.bind(var.node.clone(), Value::Number(Quantity::count(i as f64)));
+                    // The loop variable is a CONSTANT per iteration (the bounds that
+                    // decide how many there are are guards).
+                    scope.bind(var.node.clone(), Value::konst(Quantity::count(i as f64)));
                     self.block_nesting += 1; // override gate: nested => ineligible
                     let outcome = self.eval_block(body, scope);
                     self.block_nesting -= 1; // restore BEFORE `?` propagates an abort
@@ -1338,8 +1518,8 @@ impl<'a> Evaluator<'a> {
         let mut out = Vec::new();
         match iter {
             ForIter::Range { start, end } => {
-                let lo = self.eval_count(start, scope)?;
-                let hi = self.eval_count(end, scope)?;
+                let lo = self.eval_count_bound(start, GuardKind::ComprehensionBound, scope)?;
+                let hi = self.eval_count_bound(end, GuardKind::ComprehensionBound, scope)?;
                 let n = u64::try_from(hi.saturating_sub(lo)).unwrap_or(0);
                 if n > MAX_COMPREHENSION_LEN {
                     return too_long(self, n);
@@ -1349,7 +1529,7 @@ impl<'a> Evaluator<'a> {
                 let mut i = lo;
                 while i < hi {
                     self.spend(span)?; // <-- MANDATORY per-element fuel, FIRST
-                    let item = Value::Number(Quantity::count(i as f64));
+                    let item = Value::konst(Quantity::count(i as f64));
                     out.push(self.eval_comp_elem(elem, var, item, scope)?);
                     i += 1;
                 }
@@ -1405,17 +1585,21 @@ impl<'a> Evaluator<'a> {
     /// local binding `n`. A bound above 2^53 cannot round-trip through f64 (the
     /// `i < hi` comparison and `i as f64` rebind become lossy), so it is rejected
     /// up front with a precise diagnostic rather than a silently-wrong count.
-    fn eval_count(&mut self, e: &Expr, scope: &mut Scope) -> EvalOut<i64> {
+    ///
+    /// A bound that depends on a parameter (or is untracked) FIXES the structure: it is
+    /// recorded as a `kind` guard (parametric mode).
+    fn eval_count_bound(&mut self, e: &Expr, kind: GuardKind, scope: &mut Scope) -> EvalOut<i64> {
         match self.eval_expr(e, scope)? {
-            Value::Number(q)
+            Value::Number(q, sym)
                 if q.dim.is_scalar_like()
                     && q.value.fract() == 0.0
                     && q.value >= 0.0
                     && q.value <= 9_007_199_254_740_992.0 /* 2^53 */ =>
             {
+                self.pin(kind, q, sym, e.span())?;
                 Ok(q.value as i64)
             }
-            Value::Number(q) if q.dim.is_scalar_like() && q.value > 9_007_199_254_740_992.0 => {
+            Value::Number(q, _) if q.dim.is_scalar_like() && q.value > 9_007_199_254_740_992.0 => {
                 self.fatal(
                     "range bound exceeds the 2^53 integer-precision ceiling",
                     e.span(),
@@ -1423,7 +1607,7 @@ impl<'a> Evaluator<'a> {
                 );
                 Err(Abort)
             }
-            Value::Number(_) => {
+            Value::Number(..) => {
                 self.fatal(
                     "range bound must be a non-negative whole Count",
                     e.span(),
@@ -1513,7 +1697,7 @@ impl<'a> Evaluator<'a> {
                 return Err(Abort);
             };
             let q = match v {
-                Value::Number(q) => q,
+                Value::Number(q, _) => q,
                 other => {
                     self.fatal(
                         format!(
@@ -2296,7 +2480,7 @@ impl<'a> Evaluator<'a> {
                 let mut ok = true;
                 for (slot, x) in v.iter_mut().zip(xs) {
                     match x {
-                        Value::Number(q) if q.dim.is_scalar_like() => *slot = q.value,
+                        Value::Number(q, _) if q.dim.is_scalar_like() => *slot = q.value,
                         _ => ok = false,
                     }
                 }
@@ -2382,7 +2566,7 @@ impl<'a> Evaluator<'a> {
         }
         let result = match expr {
             Expr::Number { value, unit, span } => self.eval_number(*value, unit, *span),
-            Expr::Int { value, .. } => Ok(Value::Number(Quantity::count(*value as f64))),
+            Expr::Int { value, .. } => Ok(Value::konst(Quantity::count(*value as f64))),
             Expr::Ident { name, span } => self.eval_ident(name, *span, scope),
             Expr::Path {
                 module, name, span, ..
@@ -2467,7 +2651,7 @@ impl<'a> Evaluator<'a> {
 
     fn eval_number(&mut self, value: f64, unit: &str, span: Span) -> EvalOut<Value> {
         match crate::units::quantity_from_literal(value, unit) {
-            Ok(q) => Ok(Value::Number(q)),
+            Ok(q) => Ok(Value::konst(q)),
             Err(e) => {
                 self.fatal(e.message, span, "E0301");
                 Err(Abort)
@@ -2553,9 +2737,11 @@ impl<'a> Evaluator<'a> {
         // 3. The index.
         let idx_v = self.eval_expr(index, scope)?;
         let i = match idx_v {
-            Value::Number(q)
+            Value::Number(q, sym)
                 if q.dim.is_scalar_like() && q.value.fract() == 0.0 && q.value >= 0.0 =>
             {
+                // A parameter-dependent index selects WHICH element: a structural guard.
+                self.pin(GuardKind::Index, q, sym, index.span())?;
                 q.value as usize
             }
             _ => {
@@ -2631,7 +2817,11 @@ impl<'a> Evaluator<'a> {
         let v = self.eval_expr(operand, scope)?;
         match op {
             UnOp::Neg => match v {
-                Value::Number(q) => Ok(Value::Number(Quantity::new(-q.value, q.dim))),
+                Value::Number(q, sym) => {
+                    let r = Quantity::new(-q.value, q.dim);
+                    let sym = self.track(Op::Neg, &[(q, sym)], r, span)?;
+                    Ok(Value::Number(r, sym))
+                }
                 other => {
                     self.fatal(
                         format!("cannot negate a {}", other.kind_name()),
@@ -2655,7 +2845,7 @@ impl<'a> Evaluator<'a> {
         let lv = self.eval_expr(lhs, scope)?;
         let rv = self.eval_expr(rhs, scope)?;
         let (a, b) = match (lv, rv) {
-            (Value::Number(a), Value::Number(b)) => (a, b),
+            (Value::Number(a, sa), Value::Number(b, sb)) => ((a, sa), (b, sb)),
             (l, r) => {
                 self.fatal(
                     format!(
@@ -2671,17 +2861,20 @@ impl<'a> Evaluator<'a> {
             }
         };
 
-        let result = match op {
-            BinOp::Add => a.checked_add(b).map(Value::Number),
-            BinOp::Sub => a.checked_sub(b).map(Value::Number),
-            BinOp::Mul => a.checked_mul(b).map(Value::Number),
-            BinOp::Div => a.checked_div(b).map(Value::Number),
+        let (result, kind) = match op {
+            BinOp::Add => (a.0.checked_add(b.0), Op::Add),
+            BinOp::Sub => (a.0.checked_sub(b.0), Op::Sub),
+            BinOp::Mul => (a.0.checked_mul(b.0), Op::Mul),
+            BinOp::Div => (a.0.checked_div(b.0), Op::Div),
             BinOp::Ge | BinOp::Gt | BinOp::Le | BinOp::Lt | BinOp::Eq => {
                 return self.eval_comparison(op, a, b, span);
             }
         };
         match result {
-            Ok(v) => Ok(v),
+            Ok(r) => {
+                let sym = self.track(kind, &[a, b], r, span)?;
+                Ok(Value::Number(r, sym))
+            }
             Err(e) => {
                 self.fatal(e.message, span, "E0305");
                 Err(Abort)
@@ -2692,8 +2885,8 @@ impl<'a> Evaluator<'a> {
     fn eval_comparison(
         &mut self,
         op: BinOp,
-        a: Quantity,
-        b: Quantity,
+        (a, sa): (Quantity, Sym<ExprId>),
+        (b, sb): (Quantity, Sym<ExprId>),
         span: Span,
     ) -> EvalOut<Value> {
         if a.dim.add_sub(b.dim).is_none() {
@@ -2708,15 +2901,16 @@ impl<'a> Evaluator<'a> {
             );
             return Err(Abort);
         }
-        let r = match op {
-            BinOp::Ge => a.value >= b.value,
-            BinOp::Gt => a.value > b.value,
-            BinOp::Le => a.value <= b.value,
-            BinOp::Lt => a.value < b.value,
-            BinOp::Eq => crate::units::quantity_approx_eq(a, b),
+        let (r, cmp) = match op {
+            BinOp::Ge => (a.value >= b.value, CmpOp::Ge),
+            BinOp::Gt => (a.value > b.value, CmpOp::Gt),
+            BinOp::Le => (a.value <= b.value, CmpOp::Le),
+            BinOp::Lt => (a.value < b.value, CmpOp::Lt),
+            BinOp::Eq => (crate::units::quantity_approx_eq(a, b), CmpOp::Eq),
             _ => unreachable!("eval_comparison only handles comparisons"),
         };
-        Ok(Value::Bool(r))
+        let sym = self.track_cond(cmp, (a, sa), (b, sb), r, span)?;
+        Ok(Value::Bool(r, sym))
     }
 
     fn eval_field(
@@ -2802,7 +2996,8 @@ impl<'a> Evaluator<'a> {
         if let Value::Material(m) = &base_v {
             let m = *m;
             return match m.property(field) {
-                crate::material::PropertyValue::Known(q) => Ok(Value::Number(q)),
+                // A tabulated constant.
+                crate::material::PropertyValue::Known(q) => Ok(Value::konst(q)),
                 crate::material::PropertyValue::NotTabulated => {
                     self.fatal(
                         format!(
@@ -2838,7 +3033,9 @@ impl<'a> Evaluator<'a> {
             let process = BuiltinProcess::from_ident(&ident);
             if let Some(p) = process.filter(|p| p.setting(field).is_some()) {
                 if let Some(q) = self.resolved_settings(p, &overrides).get(field) {
-                    return Ok(Value::Number(q));
+                    // Resolved through settings literals whose fields may be computed:
+                    // not followed.
+                    return Ok(Value::opaque(q));
                 }
             }
             self.fatal(
@@ -3070,7 +3267,8 @@ impl<'a> Evaluator<'a> {
             }
         };
         match part.dimensions.get(field) {
-            Some(q) => Ok(Value::Number(*q)),
+            // Tabulated by the norm for a designation the source names literally.
+            Some(q) => Ok(Value::konst(*q)),
             None => {
                 let available: Vec<&str> =
                     part.dimensions.keys().map(String::as_str).collect();
@@ -3130,7 +3328,7 @@ impl<'a> Evaluator<'a> {
     ) -> EvalOut<Signature> {
         let get_q = |this: &mut Self, key: &str| -> EvalOut<Quantity> {
             match values.get(key) {
-                Some((Value::Number(q), _)) => Ok(*q),
+                Some((Value::Number(q, _), _)) => Ok(*q),
                 Some((other, fspan)) => {
                     this.fatal(
                         format!(
@@ -3191,7 +3389,7 @@ impl<'a> Evaluator<'a> {
             other => {
                 let mut generic = BTreeMap::new();
                 for (k, (v, _)) in values {
-                    if let Value::Number(q) = v {
+                    if let Value::Number(q, _) = v {
                         generic.insert(k.clone(), *q);
                     }
                 }
@@ -3305,7 +3503,9 @@ impl<'a> Evaluator<'a> {
                     let n = xs.len();
                     self.enter_expr_in_place(*at)?;
                     self.expr_depth -= 1;
-                    return Ok(Value::Number(Quantity::count(n as f64)));
+                    // A list's length is fixed by the (guarded) comprehension bounds
+                    // that built it: a constant.
+                    return Ok(Value::konst(Quantity::count(n as f64)));
                 }
             }
         }
@@ -3524,7 +3724,7 @@ impl<'a> Evaluator<'a> {
                 // evaluator (so a runaway default is E0300, never a hang).
                 None => match &p.default {
                     Some(default) => match self.eval_expr(default, &mut scope) {
-                        Ok(Value::Number(q)) => q,
+                        Ok(Value::Number(q, _)) => q,
                         _ => continue,
                     },
                     None => continue,
@@ -3536,7 +3736,7 @@ impl<'a> Evaluator<'a> {
             // (it IS that param), so a derived param's dimension stays editable.
             scope.bind_prov(
                 p.name.node.clone(),
-                Value::Number(q),
+                Value::konst(q),
                 crate::ir::Provenance::Direct {
                     param: p.name.node.clone(),
                 },
@@ -3545,6 +3745,63 @@ impl<'a> Evaluator<'a> {
         match self.eval_block(&f.body, &mut scope) {
             Ok(BlockOutcome::Returned(v)) => v.as_shape(),
             Ok(BlockOutcome::Fell) => None,
+            Err(Abort) => None,
+        }
+    }
+
+    /// [`Self::run_configure`] for the PARAMETRIC shadow: a pinned parameter is its own
+    /// `Param` leaf, an unpinned one takes its default (evaluated, and tracked, against
+    /// the earlier parameters exactly as configure does), each is declared in the record.
+    /// Returns the function's value (`Unit` when it falls off its end), or `None` if the
+    /// function is absent or evaluation aborts.
+    fn run_parametric(
+        &mut self,
+        fn_name: &str,
+        pinned: &BTreeMap<String, Quantity>,
+    ) -> Option<Value> {
+        let f = self.fns.get(fn_name).copied()?;
+        self.in_imported_module = crate::module::is_imported_symbol(fn_name);
+        let mut scope = Scope::new();
+        for p in &f.params {
+            let name = p.name.node.as_str();
+            let (q, sym, kind) = match pinned.get(name).copied() {
+                Some(q) => {
+                    let (n0, g0) = self
+                        .param
+                        .as_ref()
+                        .map_or((0, 0), |st| (st.nodes(), st.guard_count()));
+                    let sym = self
+                        .param
+                        .as_mut()
+                        .map_or(Sym::Const, |st| st.leaf(name, q));
+                    if self.charge_param(n0, g0, p.name.span).is_err() {
+                        return None;
+                    }
+                    let kind = match sym {
+                        Sym::Tracked(leaf) => ParamKind::Free { leaf },
+                        other => ParamKind::Derived { expr: other },
+                    };
+                    (q, sym, kind)
+                }
+                // As in `run_configure`: the default, against the progressively-built
+                // scope (an earlier parameter's final value — and its expression).
+                None => match &p.default {
+                    Some(default) => match self.eval_expr(default, &mut scope) {
+                        Ok(Value::Number(q, sym)) => (q, sym, ParamKind::Derived { expr: sym }),
+                        _ => continue,
+                    },
+                    None => continue,
+                },
+            };
+            self.resolved_args.insert(p.name.node.clone(), q);
+            if let Some(st) = self.param.as_mut() {
+                st.declare(name, q, kind);
+            }
+            scope.bind(p.name.node.clone(), Value::Number(q, sym));
+        }
+        match self.eval_block(&f.body, &mut scope) {
+            Ok(BlockOutcome::Returned(v)) => Some(v),
+            Ok(BlockOutcome::Fell) => Some(Value::Unit),
             Err(Abort) => None,
         }
     }
@@ -3576,7 +3833,21 @@ impl<'a> Evaluator<'a> {
                     qs.push(self.arg_number(name, argv, i, span)?);
                 }
                 match crate::units::math_builtin(name, &qs) {
-                    Some(Ok(q)) => Ok(Some(Value::Number(q))),
+                    Some(Ok(q)) => {
+                        // A call of a function every target CAD can express is a node;
+                        // `atan2` / `hypot` are not (untracked unless constant).
+                        let op =
+                            crate::param::Func::from_builtin(name).map_or(Op::Opaque, Op::Call);
+                        let args: Vec<(Quantity, Sym<ExprId>)> = argv
+                            .iter()
+                            .filter_map(|(v, _)| match v {
+                                Value::Number(q, sym) => Some((*q, *sym)),
+                                _ => None,
+                            })
+                            .collect();
+                        let sym = self.track(op, &args, q, span)?;
+                        Ok(Some(Value::Number(q, sym)))
+                    }
                     Some(Err(crate::units::MathError::Domain(m))) => {
                         self.fatal(m, span, "E0485");
                         Err(Abort)
@@ -4468,7 +4739,7 @@ impl<'a> Evaluator<'a> {
                 let a = self.arg_shape(name, argv, 0, span)?;
                 let b = self.arg_shape(name, argv, 1, span)?;
                 match geom_stub::center_distance(&self.design, a, b) {
-                    Some(q) => Ok(Some(Value::Number(q))),
+                    Some(q) => Ok(Some(Value::opaque(q))),
                     None => {
                         self.fatal(
                             "center_distance(...): the parts have no derivable pitch diameter",
@@ -4510,15 +4781,16 @@ impl<'a> Evaluator<'a> {
                 Err(Abort)
             }
             // Standard gravity g₀ = 9.80665 m/s² (exact), in mm/s².
-            "standard_gravity" => Ok(Some(Value::Number(Quantity::new(
+            "standard_gravity" => Ok(Some(Value::konst(Quantity::new(
                 crate::units::STANDARD_GRAVITY,
                 crate::units::ACCELERATION,
             )))),
             "len" => {
                 // Read in place: copying the list just to count it is wasted work.
                 let (kind, vspan) = match argv.first() {
+                    // Fixed by the guarded comprehension bounds that built it: a constant.
                     Some((Value::List(xs), _)) => {
-                        return Ok(Some(Value::Number(Quantity::count(xs.len() as f64))))
+                        return Ok(Some(Value::konst(Quantity::count(xs.len() as f64))))
                     }
                     Some((other, vspan)) => (other.kind_name(), *vspan),
                     None => (Value::Unit.kind_name(), span),
@@ -4718,7 +4990,7 @@ impl<'a> Evaluator<'a> {
                     self.in_imported_module = caller_module;
                     (v?, crate::ir::Provenance::None)
                 }
-                Source::Override(q) => (Value::Number(q), crate::ir::Provenance::None),
+                Source::Override(q) => (Value::konst(q), crate::ir::Provenance::None),
             };
             if self.prov_active {
                 callee_scope.bind_prov(param_name, v, prov);
@@ -4829,7 +5101,8 @@ impl<'a> Evaluator<'a> {
         };
         let v = self.eval_expr(arg, scope)?;
         match v {
-            Value::Bool(b) => {
+            Value::Bool(b, sym) => {
+                self.guard(GuardKind::Require, sym, b, arg.span())?;
                 self.design.requirements.push(crate::ir::Requirement {
                     holds: b,
                     description: describe_expr(arg),
@@ -4859,7 +5132,8 @@ impl<'a> Evaluator<'a> {
         };
         let v = self.eval_expr(arg, scope)?;
         match v {
-            Value::Bool(b) => {
+            Value::Bool(b, sym) => {
+                self.guard(GuardKind::Ensure, sym, b, arg.span())?;
                 self.design.ensures.push(crate::ir::Ensure {
                     holds: b,
                     description: describe_expr(arg),
@@ -5089,7 +5363,7 @@ impl<'a> Evaluator<'a> {
             return Ok(None);
         }
         Ok(match self.eval_expr(expr, scope)? {
-            Value::Number(q) => Some(q),
+            Value::Number(q, _) => Some(q),
             _ => None,
         })
     }
@@ -5249,7 +5523,7 @@ impl<'a> Evaluator<'a> {
             }
             Expr::Int { value, .. } => Some(Quantity::count(*value as f64)),
             Expr::Ident { name, .. } => match scope.lookup(name) {
-                Some(Value::Number(q)) => Some(*q),
+                Some(Value::Number(q, _)) => Some(*q),
                 _ => None,
             },
             Expr::Unary {
@@ -5500,7 +5774,7 @@ impl<'a> Evaluator<'a> {
                 // millimetre center distance, so an Angle (stored in radians) or a
                 // bare Count would silently mis-place the gear — reject any other
                 // dimension here, making E0326 reachable for a wrong-dimension value.
-                Value::Number(q) if q.dim == crate::units::Dimension::Length => {
+                Value::Number(q, _) if q.dim == crate::units::Dimension::Length => {
                     // A center distance is a strictly positive, finite separation; a
                     // non-positive value would place the gear coincident with (0) or
                     // behind (<0) its mate — never a valid mesh, and a negative value
@@ -5519,7 +5793,7 @@ impl<'a> Evaluator<'a> {
                     }
                     Some(q.value)
                 }
-                Value::Number(q) => {
+                Value::Number(q, _) => {
                     self.fatal(
                         format!(
                             "the 3rd argument of `connect` (center distance) must be a length, \
@@ -5617,7 +5891,7 @@ impl<'a> Evaluator<'a> {
             // Must be an ANGLE (stored in radians). A Length/Count here would be
             // consumed verbatim as radians and silently mis-lock the joint — reject
             // any other dimension (defensive; typeck pre-empts a wrong dimension).
-            Value::Number(q) if q.dim == crate::units::Dimension::Angle => {
+            Value::Number(q, _) if q.dim == crate::units::Dimension::Angle => {
                 // The locking twist must lie in (0, 2π]: 0 (or a non-finite value)
                 // does not lock, and more than a full turn over-winds. This is the
                 // new range guard, mirroring revolve's runtime E0428.
@@ -5634,7 +5908,7 @@ impl<'a> Evaluator<'a> {
                 }
                 q.value
             }
-            Value::Number(q) => {
+            Value::Number(q, _) => {
                 self.fatal(
                     format!(
                         "the 3rd argument of `bayonet` (lock angle) must be an angle, found a {}",
@@ -5712,7 +5986,7 @@ impl<'a> Evaluator<'a> {
                 crate::units::Dimension::Angle
             };
             match self.eval_expr(e, scope)? {
-                Value::Number(q) if q.dim == want => nums.push(q.value),
+                Value::Number(q, _) if q.dim == want => nums.push(q.value),
                 other => {
                     self.fatal(
                         format!(
@@ -5791,7 +6065,7 @@ impl<'a> Evaluator<'a> {
         let hold = match exprs.get(style_at + 2) {
             None => None,
             Some(e) => match self.eval_expr(e, scope)? {
-                Value::Number(q) if q.dim == crate::units::Dimension::Force => Some(q.value),
+                Value::Number(q, _) if q.dim == crate::units::Dimension::Force => Some(q.value),
                 other => {
                     self.fatal(
                         format!(
@@ -5810,7 +6084,7 @@ impl<'a> Evaluator<'a> {
         let max_insert = match exprs.get(style_at + 3) {
             None => None,
             Some(e) => match self.eval_expr(e, scope)? {
-                Value::Number(q) if q.dim == crate::units::Dimension::Force => Some(q.value),
+                Value::Number(q, _) if q.dim == crate::units::Dimension::Force => Some(q.value),
                 other => {
                     self.fatal(
                         format!(
@@ -5980,7 +6254,9 @@ impl<'a> Evaluator<'a> {
         let mut nums: Vec<f64> = Vec::new();
         for (i, e) in exprs.iter().enumerate().take(style_at) {
             match self.eval_expr(e, scope)? {
-                Value::Number(q) if q.dim == crate::units::Dimension::Length => nums.push(q.value),
+                Value::Number(q, _) if q.dim == crate::units::Dimension::Length => {
+                    nums.push(q.value)
+                }
                 other => {
                     self.fatal(
                         format!(
@@ -6035,7 +6311,7 @@ impl<'a> Evaluator<'a> {
         for (slot, idx) in [(0usize, style_at + 2), (1, style_at + 3)] {
             if let Some(e) = exprs.get(idx) {
                 match self.eval_expr(e, scope)? {
-                    Value::Number(q) if q.dim == crate::units::Dimension::Force => {
+                    Value::Number(q, _) if q.dim == crate::units::Dimension::Force => {
                         forces[slot] = Some(q.value)
                     }
                     other => {
@@ -6139,11 +6415,12 @@ impl<'a> Evaluator<'a> {
             f if f == m => Value::Shape(views.map_or(spec.mover, |v| v[0])),
             f if f == r => Value::Shape(views.map_or(spec.receiver, |v| v[1])),
             "slot" if views.is_some() => Value::Shape(views.map_or(spec.receiver, |v| v[2])),
-            "receiver_length" if views.is_some() => Value::Number(Quantity::mm(spec.dims.length)),
+            // A joint's sized dimensions come out of a search over its inputs: untracked.
+            "receiver_length" if views.is_some() => Value::opaque(Quantity::mm(spec.dims.length)),
             "lock" if lock.is_some() => Value::Shape(lock.unwrap_or(spec.receiver)),
-            "mover_top" => Value::Number(Quantity::mm(spec.dims.mover_top)),
-            "receiver_bottom" => Value::Number(Quantity::mm(spec.dims.receiver_bottom)),
-            "receiver_width" => Value::Number(Quantity::mm(spec.dims.receiver_width)),
+            "mover_top" => Value::opaque(Quantity::mm(spec.dims.mover_top)),
+            "receiver_bottom" => Value::opaque(Quantity::mm(spec.dims.receiver_bottom)),
+            "receiver_width" => Value::opaque(Quantity::mm(spec.dims.receiver_width)),
             _ if views.is_some() => {
                 self.fatal(
                     format!(
@@ -6414,7 +6691,7 @@ impl<'a> Evaluator<'a> {
             Value::List(items) if !items.is_empty() => {
                 for it in items {
                     let ok = match it {
-                        Value::Number(q)
+                        Value::Number(q, _)
                             if q.dim.is_scalar_like()
                                 && q.value.is_finite()
                                 && q.value >= 0.0
@@ -6464,7 +6741,7 @@ impl<'a> Evaluator<'a> {
             Value::Tuple(xs) if xs.len() == 3 => {
                 for (k, x) in xs.iter().enumerate() {
                     match x {
-                        Value::Number(q) if q.dim.is_scalar_like() && q.value.is_finite() => {
+                        Value::Number(q, _) if q.dim.is_scalar_like() && q.value.is_finite() => {
                             direction[k] = q.value
                         }
                         _ => {
@@ -6498,7 +6775,7 @@ impl<'a> Evaluator<'a> {
         for (k, slot) in travel.iter_mut().enumerate() {
             let (v, at) = &argv[2 + k];
             match v {
-                Value::Number(q)
+                Value::Number(q, _)
                     if q.dim == crate::units::Dimension::Length && q.value.is_finite() =>
                 {
                     *slot = q.value
@@ -6703,7 +6980,9 @@ impl<'a> Evaluator<'a> {
             );
         }
         let phase = match &argv[3].0 {
-            Value::Number(q) if q.dim == crate::units::Dimension::Length && q.value.is_finite() => {
+            Value::Number(q, _)
+                if q.dim == crate::units::Dimension::Length && q.value.is_finite() =>
+            {
                 q.value
             }
             other => {
@@ -6907,7 +7186,7 @@ impl<'a> Evaluator<'a> {
             let mut out = [0.0; 3];
             for (k, x) in xs.iter().enumerate() {
                 match x {
-                    Value::Number(q) if q.value.is_finite() && q.dim.is_scalar_like() => {
+                    Value::Number(q, _) if q.value.is_finite() && q.dim.is_scalar_like() => {
                         out[k] = q.value
                     }
                     _ => return None,
@@ -6952,7 +7231,9 @@ impl<'a> Evaluator<'a> {
             );
         }
         let entry = match &argv[0].0 {
-            Value::Number(q) if q.dim == crate::units::Dimension::Length && q.value.is_finite() => {
+            Value::Number(q, _)
+                if q.dim == crate::units::Dimension::Length && q.value.is_finite() =>
+            {
                 q.value
             }
             other => {
@@ -7027,7 +7308,7 @@ impl<'a> Evaluator<'a> {
             let mut out = [0.0; 3];
             for (k, x) in xs.iter().enumerate() {
                 match x {
-                    Value::Number(q)
+                    Value::Number(q, _)
                         if q.value.is_finite()
                             && if length {
                                 q.dim == crate::units::Dimension::Length
@@ -7062,7 +7343,7 @@ impl<'a> Evaluator<'a> {
             }
         };
         let pitch_radius = match &argv[3].0 {
-            Value::Number(q)
+            Value::Number(q, _)
                 if q.dim == crate::units::Dimension::Length
                     && q.value.is_finite()
                     && q.value > 0.0 =>
@@ -7075,7 +7356,7 @@ impl<'a> Evaluator<'a> {
                     format!(
                         "the wheel's pitch radius is a positive length, found {}",
                         match other {
-                            Value::Number(q) => crate::ir::format_value(q.value),
+                            Value::Number(q, _) => crate::ir::format_value(q.value),
                             v => v.kind_name().to_string(),
                         }
                     ),
@@ -7454,7 +7735,7 @@ impl<'a> Evaluator<'a> {
         let mut nums: Vec<f64> = Vec::new();
         for e in exprs.iter().skip(2) {
             match self.eval_expr(e, scope)? {
-                Value::Number(q) if q.dim == dim && q.value.is_finite() => nums.push(q.value),
+                Value::Number(q, _) if q.dim == dim && q.value.is_finite() => nums.push(q.value),
                 other => {
                     self.fatal(
                         format!(
@@ -7830,7 +8111,7 @@ impl<'a> Evaluator<'a> {
         span: Span,
     ) -> EvalOut<Quantity> {
         match argv.get(i) {
-            Some((Value::Number(q), _)) => Ok(*q),
+            Some((Value::Number(q, _), _)) => Ok(*q),
             Some((other, aspan)) => {
                 self.fatal(
                     format!(
@@ -8052,7 +8333,7 @@ impl<'a> Evaluator<'a> {
                 for v in items {
                     match v {
                         Value::Tuple(xy) => match xy.as_slice() {
-                            [Value::Number(x), Value::Number(y)]
+                            [Value::Number(x, _), Value::Number(y, _)]
                                 if x.dim == crate::units::Dimension::Length
                                     && y.dim == crate::units::Dimension::Length =>
                             {
@@ -8186,12 +8467,12 @@ impl<'a> Evaluator<'a> {
     ) -> EvalOut<crate::ir::FilletRadii> {
         use crate::ir::FilletRadii;
         match argv.get(i) {
-            Some((Value::Number(q), _)) => Ok(FilletRadii::Uniform(*q)),
+            Some((Value::Number(q, _), _)) => Ok(FilletRadii::Uniform(*q)),
             Some((Value::List(items), aspan)) => {
                 let mut out = Vec::with_capacity(items.len());
                 for v in items {
                     match v {
-                        Value::Number(q) => out.push(*q),
+                        Value::Number(q, _) => out.push(*q),
                         other => {
                             self.fatal(
                                 format!(
@@ -8586,7 +8867,7 @@ impl<'a> Evaluator<'a> {
                         let mut f = [0.0; 3];
                         for (k, x) in xs.iter().enumerate() {
                             match x {
-                                Value::Number(q) if q.dim == crate::units::Dimension::Force => {
+                                Value::Number(q, _) if q.dim == crate::units::Dimension::Force => {
                                     f[k] = q.value
                                 }
                                 other => {
@@ -8597,7 +8878,8 @@ impl<'a> Evaluator<'a> {
                                              is a {}",
                                             k + 1,
                                             match other {
-                                                Value::Number(q) => q.dim.type_name().to_string(),
+                                                Value::Number(q, _) =>
+                                                    q.dim.type_name().to_string(),
                                                 v => v.kind_name().to_string(),
                                             }
                                         ),
@@ -8721,7 +9003,7 @@ impl<'a> Evaluator<'a> {
         let (a, a_at) = feature(self, 1)?;
         let (b, b_at) = feature(self, 2)?;
         let (tension, t_at) = match &argv[3] {
-            (Value::Number(q), at) if q.dim == crate::units::Dimension::Force => (q.value, *at),
+            (Value::Number(q, _), at) if q.dim == crate::units::Dimension::Force => (q.value, *at),
             (other, at) => {
                 return self.fem_bad(
                     format!(
@@ -8735,7 +9017,7 @@ impl<'a> Evaluator<'a> {
         };
         let mesh_size = match argv.get(4) {
             None => None,
-            Some((Value::Number(q), _)) if q.dim == crate::units::Dimension::Length => {
+            Some((Value::Number(q, _), _)) if q.dim == crate::units::Dimension::Length => {
                 Some(q.value)
             }
             Some((other, at)) => {
@@ -8877,7 +9159,7 @@ impl<'a> Evaluator<'a> {
         }
         let mesh_size = match argv.get(3) {
             None => None,
-            Some((Value::Number(q), _)) if q.dim == crate::units::Dimension::Length => {
+            Some((Value::Number(q, _), _)) if q.dim == crate::units::Dimension::Length => {
                 Some(q.value)
             }
             Some((other, at)) => {
@@ -9420,7 +9702,7 @@ fn frames_coincide(a: &crate::ir::MateFrame, b: &crate::ir::MateFrame) -> bool {
 fn triple(v: &Value) -> Option<(Quantity, Quantity, Quantity)> {
     match v {
         Value::Tuple(xs) => match xs.as_slice() {
-            [Value::Number(x), Value::Number(y), Value::Number(z)] => Some((*x, *y, *z)),
+            [Value::Number(x, _), Value::Number(y, _), Value::Number(z, _)] => Some((*x, *y, *z)),
             _ => None,
         },
         _ => None,
