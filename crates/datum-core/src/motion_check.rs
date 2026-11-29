@@ -268,20 +268,27 @@ pub fn check_motion(
             continue;
         }
         let (lo, hi) = design.mech_joints[j].range.unwrap_or((0.0, 0.0));
-        // Which ranged joints move with this one: probe the far end with the others free.
-        let probe = |v: f64| placements_at(design, graph, &[(j, 0, v)]).1;
-        let at_hi = probe(hi);
-        let vals_hi = crate::mechanism::joint_values(design, graph, &at_hi);
-        let at_lo = probe(lo);
-        let vals_lo = crate::mechanism::joint_values(design, graph, &at_lo);
+        // Which ranged joints move with this one: probe it at the sweep's 17 starting samples
+        // with the others free — a joint that comes back to where it was at the far end (a
+        // slider-crank's slide over a symmetric crank range, a pivot turned a full turn) still
+        // moves with it in between. A pivot's turn is compared modulo a full turn.
+        let probes: Vec<Vec<Option<Vec<f64>>>> = (0..=16)
+            .map(|i| {
+                let v = lo + (hi - lo) * i as f64 / 16.0;
+                crate::mechanism::joint_values(design, graph, &placements_at(design, graph, &[(j, 0, v)]).1)
+            })
+            .collect();
         let moved_with: Vec<usize> = ranged
             .iter()
             .copied()
             .filter(|&k| {
                 k == j || {
-                    let a = vals_hi.get(k).cloned().flatten().and_then(|v| v.first().copied());
-                    let b = vals_lo.get(k).cloned().flatten().and_then(|v| v.first().copied());
-                    matches!((a, b), (Some(a), Some(b)) if (a - b).abs() > 1e-6)
+                    let at: Vec<f64> = probes
+                        .iter()
+                        .filter_map(|p| p.get(k).cloned().flatten().and_then(|v| v.first().copied()))
+                        .collect();
+                    let pivot = design.mech_joints[k].kind == MechKind::Pivot;
+                    at.iter().any(|&b| at.first().is_some_and(|&a| if pivot { turned(a, b) } else { (a - b).abs() > 1e-6 }))
                 }
             })
             .collect();
@@ -1463,6 +1470,20 @@ fn main() {
         let (k, q, v) = *sweep.out_of_range.first().expect("the glued link passes its 200° stop");
         assert_eq!(k, 1, "{:?}", sweep.out_of_range);
         assert!(q > 200f64.to_radians() && (v - q).abs() < 1e-6, "{:?}", sweep.out_of_range);
+    }
+
+    // Value: protects=a joint that is back where it started at the far end of the driver's range still moves with the driver; fails_when=moved_with compares a coupled joint only at the two range ends, so the glued link of a full-turn sweep (0° = 360°) is pinned at its pose, its loop cannot close and every sample reads "the loops do not close" (a false FAIL); why_new=no test had a coupled joint at the same value at both range ends; seam=none; no_claim=does not check the pair verdicts (the stub boxes nothing)
+    #[test]
+    fn a_joint_back_at_its_start_at_the_range_end_still_moves_with_the_driver() {
+        let design = crate::mechanism::check_view(&design_of(&TWO_LINKS.replace("HI", "360deg")));
+        let graph = build_graph(&design);
+        let report = check_motion(&design, &graph, &mut StubBackend::new());
+        assert!(report.error.is_none(), "{:?}", report.error);
+        assert_eq!(report.sweeps.len(), 1, "{:#?}", report.sweeps);
+        let sweep = &report.sweeps[0];
+        assert_eq!(sweep.moved_with, vec![0, 1]);
+        assert!(sweep.unsolved.is_empty(), "{:?}", sweep.unsolved);
+        assert!(sweep.out_of_range.is_empty(), "{:?}", sweep.out_of_range);
     }
 
     // Value: protects=only the free pivots no sweep turns are listed as unchecked; fails_when=unswept_free lists every unranged pivot, including the loop's pivots the swept crank drives; why_new=no test read unswept_free; seam=none; no_claim=does not check the CLI note text
