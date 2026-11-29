@@ -7782,8 +7782,9 @@ void OcctCtx::write_step(std::size_t h, rust::Str path) {
     name_step_products(writer.Model(), dot == std::string::npos ? base : base.substr(0, dot));
     if (writer.Write(p.c_str()) != IFSelect_RetDone) {
       // The writer may have written a file with invalid (null-reference) entities before
-      // reporting the failure: never leave that behind, and say which entities failed.
-      std::remove(p.c_str());
+      // reporting the failure: say which entities failed. `p` is never deleted here — the
+      // caller passes a staged path in a private directory and discards it on failure
+      // (lib.rs `write_atomically`), so a failed write never removes the user's file.
       throw std::runtime_error("STEP write failed" + step_write_failures(writer));
     }
   } catch (const Standard_Failure& e) {
@@ -8054,7 +8055,7 @@ void OcctCtx::write_step_named(std::size_t h, rust::Slice<const std::uint32_t> c
     const IFSelect_ReturnStatus st = writer.Write(p.c_str());
     app->Close(doc);
     if (st != IFSelect_RetDone) {
-      std::remove(p.c_str());
+      // Never delete `p`: the caller's staged path is discarded on failure (`write_step`).
       throw std::runtime_error("named STEP write failed");
     }
   } catch (const Standard_Failure& e) {

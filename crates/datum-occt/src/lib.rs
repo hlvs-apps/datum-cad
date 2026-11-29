@@ -735,6 +735,71 @@ fn path_str(path: &Path) -> GeometryResult<&str> {
         .ok_or_else(|| GeometryError::new(format!("non-UTF-8 path: {}", path.display())))
 }
 
+/// Write the export file `path` through `write` without ever losing the file already there.
+///
+/// `write` gets a path of the SAME file name inside a fresh private directory next to the
+/// destination (`.datum-write-*`, so the STEP header and products — named after the file —
+/// come out byte-identical); only after it succeeded is that file renamed over the
+/// destination (atomic on one filesystem). A failed write leaves the destination untouched
+/// and removes the temporary directory with whatever half a file the kernel left in it.
+/// A destination the user cannot write (read-only) is refused before anything is written —
+/// a rename would replace it — and keeps its bytes; an existing destination's permissions
+/// carry over to the new file. A symlinked destination writes the file it points to.
+fn write_atomically<T>(
+    path: &Path,
+    write: impl FnOnce(&Path) -> GeometryResult<T>,
+) -> GeometryResult<T> {
+    let fail = |what: &str, e: std::io::Error| {
+        GeometryError::new(format!("{what} {}: {e}", path.display()))
+    };
+    let dest = match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => std::fs::canonicalize(path)
+            .map_err(|e| fail("cannot resolve the output symlink", e))?,
+        _ => path.to_path_buf(),
+    };
+    let existing = match std::fs::metadata(&dest) {
+        Ok(m) if !m.is_file() => {
+            return Err(GeometryError::new(format!(
+                "cannot write {}: it exists and is not a regular file",
+                path.display()
+            )));
+        }
+        Ok(m) => {
+            // Opening for writing WITHOUT truncation changes nothing; it asks the OS whether
+            // this user may write the file at all.
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&dest)
+                .map_err(|e| fail("cannot write", e))?;
+            Some(m.permissions())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(fail("cannot write", e)),
+    };
+    let name = dest.file_name().ok_or_else(|| {
+        GeometryError::new(format!("output path has no file name: {}", path.display()))
+    })?;
+    let parent = match dest.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let tmp = tempfile::Builder::new()
+        .prefix(".datum-write-")
+        .tempdir_in(parent)
+        .map_err(|e| fail("cannot create a temporary directory next to", e))?;
+    let staged = tmp.path().join(name);
+    let out = write(&staged)?;
+    if let Some(perm) = existing {
+        std::fs::set_permissions(&staged, perm)
+            .map_err(|e| fail("cannot carry the permissions over to", e))?;
+    }
+    std::fs::rename(&staged, &dest).map_err(|e| fail("cannot move the written file to", e))?;
+    // The destination is written; the now-empty private directory is removed best effort
+    // (a failure there does not make the written file wrong).
+    let _ = tmp.close();
+    Ok(out)
+}
+
 impl GeometryBackend for OcctBackend {
     fn cylinder(&mut self, diameter: f64, height: f64) -> GeometryResult<Handle> {
         self.ctx
@@ -1462,13 +1527,14 @@ impl GeometryBackend for OcctBackend {
         // A name never holds a newline (identifiers), but a stray one must not shift
         // the list: it would only mis-name, never mis-place — replace it anyway.
         let names: Vec<String> = names.into_iter().map(|n| n.replace('\n', " ")).collect();
-        let p = path
-            .to_str()
+        path.to_str()
             .ok_or_else(|| GeometryError::new("STEP path is not valid UTF-8"))?;
-        self.ctx
-            .pin_mut()
-            .write_step_named(h.0, &counts, &names.join("\n"), p)
-            .map_err(err)
+        write_atomically(path, |staged| {
+            self.ctx
+                .pin_mut()
+                .write_step_named(h.0, &counts, &names.join("\n"), path_str(staged)?)
+                .map_err(err)
+        })
     }
 
     fn interference_within(&mut self, h: Handle) -> GeometryResult<Vec<SolidOverlap>> {
@@ -1724,8 +1790,13 @@ impl GeometryBackend for OcctBackend {
     }
 
     fn write_step(&mut self, h: Handle, path: &Path) -> GeometryResult<()> {
-        let p = path_str(path)?;
-        self.ctx.pin_mut().write_step(h.0, p).map_err(err)
+        path_str(path)?;
+        write_atomically(path, |staged| {
+            self.ctx
+                .pin_mut()
+                .write_step(h.0, path_str(staged)?)
+                .map_err(err)
+        })
     }
 
     fn write_step_assembly(
@@ -1734,7 +1805,7 @@ impl GeometryBackend for OcctBackend {
         top_name: &str,
         path: &Path,
     ) -> GeometryResult<()> {
-        let p = path_str(path)?;
+        path_str(path)?;
         let handles: Vec<usize> = items.iter().map(|i| i.handle.0).collect();
         // A name never carries a newline (the FFI separator) — flatten defensively.
         let names: Vec<String> = items
@@ -1742,28 +1813,38 @@ impl GeometryBackend for OcctBackend {
             .map(|i| i.name.replace(['\n', '\r'], " "))
             .collect();
         let rgb: Vec<f64> = items.iter().flat_map(|i| i.rgb).collect();
-        self.ctx
-            .pin_mut()
-            .write_step_assembly(&handles, &names.join("\n"), &rgb, top_name, p)
-            .map_err(err)?;
-        // The XCAF writer lists colour styles in a memory-address order; rewrite that
-        // block canonically so the file is byte-deterministic.
-        let text = std::fs::read_to_string(path)
-            .map_err(|e| GeometryError::new(format!("could not re-read the STEP: {e}")))?;
-        let canonical = datum_core::assembly_export::canonicalize_step_styles(&text);
-        if canonical != text {
-            std::fs::write(path, canonical)
-                .map_err(|e| GeometryError::new(format!("could not rewrite the STEP: {e}")))?;
-        }
-        Ok(())
+        write_atomically(path, |staged| {
+            self.ctx
+                .pin_mut()
+                .write_step_assembly(
+                    &handles,
+                    &names.join("\n"),
+                    &rgb,
+                    top_name,
+                    path_str(staged)?,
+                )
+                .map_err(err)?;
+            // The XCAF writer lists colour styles in a memory-address order; rewrite that
+            // block canonically so the file is byte-deterministic.
+            let text = std::fs::read_to_string(staged)
+                .map_err(|e| GeometryError::new(format!("could not re-read the STEP: {e}")))?;
+            let canonical = datum_core::assembly_export::canonicalize_step_styles(&text);
+            if canonical != text {
+                std::fs::write(staged, canonical)
+                    .map_err(|e| GeometryError::new(format!("could not rewrite the STEP: {e}")))?;
+            }
+            Ok(())
+        })
     }
 
     fn write_stl(&mut self, h: Handle, path: &Path, linear_deflection: f64) -> GeometryResult<usize> {
-        let p = path_str(path)?;
-        self.ctx
-            .pin_mut()
-            .write_stl(h.0, p, linear_deflection)
-            .map_err(err)
+        path_str(path)?;
+        write_atomically(path, |staged| {
+            self.ctx
+                .pin_mut()
+                .write_stl(h.0, path_str(staged)?, linear_deflection)
+                .map_err(err)
+        })
     }
 
     /// Triangulate solid `h` into a [`TriMesh`] for in-process 3D preview ("Lane A" of
