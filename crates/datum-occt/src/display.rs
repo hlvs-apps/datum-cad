@@ -340,6 +340,7 @@ mod tests {
             .create_new(true)
             .open(&auth)
             .is_ok();
+        // gstack-timing-ok: the X server compares whole-second mtimes of the auth path, so the plant must age past one second before the next connection would reload it (a lower bound, not a wait for a state — nothing to poll).
         std::thread::sleep(std::time::Duration::from_millis(1100));
         let after = private::connect(number, None);
         let still_ours = private::connect(number, Some(&server.cookie));
