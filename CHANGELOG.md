@@ -4,102 +4,121 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [Unreleased]
-
-### Changed
-
-- **`datum assembly` is about 17× faster on a machine** (the formwork with its assembled STEP:
-  43 min → 2.5 min; without `-o` 1.1 min; the same report line for line and a byte-identical
-  STEP). The sweeps — insertion order, maneuvers, keyed turns, retention
-  lifts, the motion check — are judged on triangle meshes (`collide.rs`) with a measured
-  deviation from the real surface (≤ 0.0125 mm): apart, a contact within 0.025 mm, a proven
-  overlap, or an estimated overlap volume clearly above or below the allowance; only what that
-  leaves open goes to the kernel boolean, now on bodies clipped to where they can meet. A
-  member's pairs are judged in parallel; the checks share one backend and one lowering of
-  their view. `DATUM_MESH_COLLISION=off` restores the kernel per sample.
-- **The mounting search finds a part that only gets clear at 45°.** In a mechanism, an
-  L-shaped withdrawal's second leg may also run along the four horizontal diagonals, tried
-  after every axis-aligned one (a part that already left on one keeps its path). A screw under
-  two overhanging funnel walls, with a flange tower beyond each straight way out, was reported
-  trapped; the formwork's 5 such hanging screws (and so their boards and the yoke) now mount in
-  a verified order. The mounting instructions name the move (`moving diagonally toward +X −Y`).
-  After a maneuver the search keeps every pair verdict the move did not touch (it used to
-  recompute them all); `DATUM_INSERTION_DEBUG=1` also lists the maneuvers tried and applied,
-  with every blocker of a moved part.
+## [0.13.0.0] - 2026-11-29
 
 ### Added
 
-- **Mechanism assemblies: a machine is parts + connectors + `assembly`, and datum proves it
-  mounts and moves.** New connectors:
-  - `screw(hole, thread)`: a printed screw in a printed thread, placed by the two builders'
-    frames, at least 3 turns engaged (`E0770`–`E0772`). It may overlap its hole part only inside
-    the thread zone, and its unknown final angle is checked through its turn envelope.
+- **Machines with moving parts.** Write a machine as parts, connectors and `assembly(...)`, and
+  datum proves that it mounts, that every part is held and that it moves freely. New connectors:
+  - `screw(hole, thread)` puts a printed screw in a printed thread, placed by the two builders'
+    frames, with the same size and pitch and at least 3 turns engaged (`E0770`–`E0772`). The
+    screw may overlap its hole part only with its thread, and since its final angle is not
+    controlled it is checked at every angle at once.
   - `pivot(axle, hub [, lo, hi [, at]])`, `slide(guide, carriage, lo, hi [, at])`, `rail(…)` and
-    `rest(support, part)`: joints with coordinates. Bore fits are checked (`E0774`, `W0770`), as
-    are ranges and poses (`E0773`) and that a rest's support faces up (`E0775`).
-  - `attach(part, reference)` and `reference(solid)`: environment and space-claim geometry.
+    `rest(support, part)` are joints with coordinates. Datum checks the bore fits (`E0774`,
+    `W0770`), the ranges and poses (`E0773`), that a rest's support faces up (`E0775`) and that
+    the part really sits on it (`E0786`, or `W0786` when the contact cannot be measured).
+  - `reference(solid)` and `attach(part, reference)` add environment and space-claim geometry
+    (`E0782` when the target is no reference).
+  - A function of your own with one of these names replaces the connector only in the module
+    that declares it, never inside an imported library.
 
   What datum now does with them:
-  - **Loops:** closed loops (parallelogram linkages) are solved at each pose (`E0776`), and joints
-    pushed out of their range are reported (`E0777`).
+  - **Loops:** closed loops (parallelogram linkages) are solved at each pose. A loop that does
+    not close, or a driven joint whose `at` its loop cannot reach, is `E0776`, and a joint pushed
+    out of its range is `E0777`.
   - **Held:** every hub and carriage is proven captive within its engaged length, together with
-    whatever is rigidly fixed to it.
-  - **Motion:** `datum assembly` sweeps every declared range and checks every moving pair.
-  - **Mounting:** the insertion search also uses L-shaped paths and maneuvers (lift a hung
-    part, raise a carriage). The mounting instructions are written from the verified order,
-    with the motion, the action, the parts held by hand and the moves back home.
-  - **Export:** `datum export` of a mechanism writes one global STEP per emitted pose (real
-    threads, references included) and one print file per distinct part, with its count.
+    whatever is rigidly fixed to it. A pin that turns in a bore of the base, or of a part held to
+    the base, is proven against sliding off too, and a pivot's engagement is measured on the
+    finished pin and bore. A part that can come off is `E0366`, which for these joints says it
+    "can slide off its pin / guide".
+  - **Motion:** `datum assembly` sweeps every declared range and checks every moving pair, panel
+    nuts included. Where the samples lie far apart it proves the gap between them or adds
+    samples, and a pair it still cannot certify, or a part it cannot measure, is INDETERMINATE,
+    never a pass. A free pivot that no sweep turns gets a note.
+  - **Mounting:** the insertion search also tries L-shaped paths, whose second leg may run along
+    a horizontal diagonal, and maneuvers (lift a part off its rest, move a carriage within what
+    is left of its range), also to free a different part. On a 141-part formwork machine, five
+    screws under two overhanging walls get clear only at 45°, and they, their boards and the
+    yoke now mount in a verified order. The mounting instructions are written from that order,
+    with each move (`moving diagonally toward +X −Y`), the action, the parts held by hand and the
+    moves back home. A maneuver datum cannot apply leaves the order INDETERMINATE.
+  - **Parts datum cannot turn:** a screwed part with a pattern, sweep, loft or import in it
+    cannot be checked at every angle (`W0771`). Its pairs, the insertion order and the claims and
+    obligations that read it are INDETERMINATE (exit 3), never passed at the modeled angle.
+  - **Obligations:** the checks run on a fast view (threads as plain cylinders, screwed parts at
+    every angle), so the 141-part machine checks in minutes. There, only
+    `clearance(a, b) >= x` and `interference(a, b) <= v` between two parts that are not one
+    screw's pair are measured, since extra material can only make those fail. FEM, volume and
+    mass, `clearance <=`, `interference >=`, a whole layout's `interference(x)` and any
+    obligation on a screw's own two parts are measured on the real parts, as `datum simulate`
+    sees them.
+  - **Export:** `datum export` of a mechanism writes one assembled STEP per `emit` (real threads,
+    references, fasteners and panel nuts included) and one print file per distinct print with its
+    own count. Parts share a print file only when they have the same geometry, print
+    orientation, process and material, and a second machine in the same file gets its own files.
+    The assembled STEP is written together with the parts, so a failed write keeps the previous
+    files.
   - **Interfaces:** `provide` returns its interface, and a face may carry several located
-    interfaces.
-  - **Speed:** the checks run on a conservative check view (threads as cylinders), so a
-    141-part machine checks in minutes.
+    interfaces. One at the same place as an earlier one on that face is `E0332`.
 
-  Designs without these connectors keep their output byte for byte.
+  None of these checks apply to a design without these connectors, and its mounting search makes
+  no maneuvers.
 
 - **`printed_thread(d, pitch, length)` and `printed_thread_hole(d, pitch, depth)`: 3D-printable
   metric threads, FDM only.** The clearances come from tested printable threads (M5×0.8 to
   M12×1.75). Both parts are the ISO 68-1 external profile scaled radially. The hole cutter's
   factor falls with the size through the tested cutters (1.100 for M5, 1.083 for M6, 1.075 for
-  M10, 1.070 for M12; linear in between, 1.07 above). M8 is interpolated (1.079): its tested
-  cutter (1.060) was tighter than both neighbours, and a factor that rises again from M8 to M10
-  is no rule. The screw is the tested M6 printed screw (ISO × 0.9, Ø5.4)
-  for M6 and M7, and the plain ISO profile from M8 on. Both reproduce the tested bodies to
-  0.002 mm. The screw's tip is chamfered and the hole's entry is chamfered down to its minor bore,
-  so the screw finds the hole. Impossible dimensions are the new `E0499`.
+  M10, 1.070 for M12; linear in between, 1.07 above). M8 is interpolated (1.079), since its
+  tested cutter (1.060) was tighter than both neighbours. The screw is the tested M6 printed
+  screw (ISO × 0.9, Ø5.4) for M6 and M7, and the plain ISO profile from M8 on. Both reproduce the
+  tested bodies to 0.002 mm. The screw's tip is chamfered and the hole's entry is chamfered down
+  to its minor bore, so the screw finds the hole. A screw and its hole must engage by at least
+  0.1 mm radially, or `E0499` suggests a pitch that does. A hole on its own is judged with a
+  bought ISO screw, so an ISO coarse M7 hole passes. Impossible dimensions, a hole shallower than
+  its entry chamfer and a thread in a part not made by `fdm` are `E0499` too. The process is read
+  from the part the thread ends up in, so `.process = fdm` and `datum configure` work.
 - **Shaded renders work without a display.** `datum draw --color` and the `datum robot-plan`
-  sheets render through OpenCascade, whose GL driver needs an X server. When `DISPLAY` is not set,
-  datum now starts its own private Xvfb for the process and stops it when the process ends, so a
-  headless machine or CI only needs Xvfb installed. No `xvfb-run` wrapper is needed, and `cargo
-  test --workspace` passes headless. Without Xvfb the render is `E0471`, whose message names the
-  install. `DATUM_XVFB=<path>` names a different Xvfb executable.
+  sheets render through OpenCascade, whose GL driver needs an X server. When `DISPLAY` is not
+  set, datum now starts its own private Xvfb and stops it when the process ends, however it
+  ends, so a headless machine or CI only needs Xvfb installed. No `xvfb-run` wrapper is needed,
+  and `cargo test --workspace` passes headless. The server listens on no network port and admits
+  only datum, which hands it its key through a pipe, never a file. Without Xvfb the render is
+  `E0471`, whose message names the install, and a server that does not start within 10 s is
+  stopped with `E0471` too. `DATUM_XVFB=<path>` names a different Xvfb executable.
 - **`datum inspect <PATH>` measures a geometry file or a design.** It reads a STEP file (every
-  solid, named by its product path), an STL or a datum design, and reports each body's volume,
-  area, centroid, box and topology. `--section x=0` lists the exact curves a plane cuts: lines
-  with their angle, arcs with their radius, and fitted lines and arcs for B-spline curves.
-  `--ray` shows where a line enters and leaves each body. `--thread` measures each body's thread
-  from exact rays: axis, pitch, diameters, flank angles and the ISO 68-1 profile it matches
-  (nominal size and radial scale). It then lists every screw / hole pair with its flank gap,
-  axial play and engagement. On the tested M6 thread set this gives pitch 1.0000, majors
-  Ø5.4000 / Ø6.0000 / Ø6.4980 and a flank gap of 0.24 mm for the printed screw in its cutter.
+  solid, named by its product path), an STL (each separate piece of the mesh is its own body; a hollow part stays one body)
+  or a datum design, and reports each body's volume, area, centroid, box and topology. A body
+  whose faces bound no volume says so instead of printing 0, `--body N` picks one body, and a
+  design also prints its build notes and warnings. `--section x=0` lists the exact curves a plane
+  cuts, with each line's angle, each arc's radius, and fitted lines and arcs for B-spline curves.
+  `--ray` shows where a line enters and leaves each body and reports a tangency as a touch.
+  `--thread` measures each body's thread from exact rays (axis, pitch, diameters, flank angles,
+  handedness and the ISO 68-1 profile it matches, with nominal size and radial scale). It then
+  lists every screw / hole pair of the same hand with its flank gap, axial play and engagement.
+  On the tested M6 thread set this gives pitch 1.0000, majors Ø5.4000 / Ø6.0000 / Ø6.4980 and a
+  flank gap of 0.24 mm for the printed screw in its cutter. A requested measurement that fails
+  is `E0792` (exit 3), and a `--ray` / `--axis` point beyond 10 km is a usage error (exit 2).
   Measuring a supplied part no longer needs a hand-written OCCT or mesh script.
 - **Built shapes are cached on disk across runs.** Datum now keeps every shape that took at
-  least 40 ms to build in `~/.cache/datum/geom`, keyed by a content hash of what built it. A
+  least 40 ms to build, keyed by a content hash of what built it, in its own
+  `datum-geom-cache-v1/` folder under `~/.cache/datum/geom` (or `$XDG_CACHE_HOME/datum/geom`). A
   re-run reads unchanged parts back instead of rebuilding them, and a repeated construction in
   one run is read back too, such as the same thread cut into twelve identical fork cheeks. On a
-  formwork machine with printed M6/M12 threads, the threaded yoke now builds in 0.8 s instead of
-  32 s when unchanged, and re-running `datum export` on the unchanged design takes about 9 s
-  instead of 79 s. Results are byte-identical whether a shape comes from the cache or is built. A
-  shape is stored only if it reads back exactly, and a damaged or foreign entry is rebuilt, never
-  served.
-  `DATUM_GEOM_CACHE=off` switches the cache off; `DATUM_GEOM_CACHE=<dir>` and
-  `DATUM_GEOM_CACHE_MAX_MB` (default 1024) move and cap it.
+  formwork machine with printed M6/M12 threads, the threaded yoke reads back in 0.8 s when
+  unchanged, and re-running `datum export` on the unchanged design takes about 9 s instead of
+  79 s. Results are byte-identical whether a shape comes from the cache or is built, since no
+  boolean, fillet, chamfer or shell changes the shape it is given. A shape is stored only if it
+  reads back exactly, a damaged or foreign entry is rebuilt, never served, and the cache never
+  deletes a file it did not create. `DATUM_GEOM_CACHE=off` switches the cache off;
+  `DATUM_GEOM_CACHE=<dir>` and `DATUM_GEOM_CACHE_MAX_MB` (default 1024) move and cap it.
 - **A union deliverable exports as a named, grouped STEP.** Each nested `union` becomes a
   sub-assembly, and each member is a component named the way it was written in the source: the
   `let` binding, the called function, or `name 1`, `name 2`, … for a spread. Identical parts are
   one product placed several times, and each distinct part gets its own colour. An assembled
   layout opens in a CAD program with readable names, with no extra combining tool. `datum export`
-  also names the members of a bare `union` deliverable this way instead of `part-<i>`.
+  also names the members of a bare `union` deliverable this way instead of `part-<i>`, and each
+  file is byte-identical to the one a separate `datum build -o` writes.
 - **`interference(x)` checks every pair of parts.** `obligation(interference(layout) <= 0.0,
   fdm)` measures the volume that the solids of `layout` share with each other, pair by pair. A
   failure names the largest overlapping pairs and where they meet, for example
@@ -108,56 +127,81 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **`import_geometry` can import one product of a STEP file.** Writing
   `import_geometry feld "ref.stp#spielfeld_asm v8";` reads only the product or sub-assembly with
   that name, at its position in the file. This takes a customer's playing field without the old
-  formwork that the same file holds. A name the file does not contain is `E0498`.
+  formwork that the same file holds. A name the file does not contain is `E0498`, and a selector
+  on an STL or on `import_assembly` is `E0447`. A `#` that is part of a folder or file name
+  (`proj#2/`) still reads as part of the path, and product names with non-ASCII letters match as
+  written.
 
 ### Changed
 
+- **`datum assembly` is about 17 times faster on a big machine.** On a 141-part formwork machine
+  it takes about 2.5 minutes instead of about 43. The sweeps (insertion order, maneuvers, keyed
+  turns, retention lifts, the motion check) are judged on triangle meshes whose distance from
+  the real surface is measured, at most 0.0125 mm (a part whose mesh is farther off keeps the
+  exact kernel). A sample counts as apart only when the meshes' gap is wider than both
+  deviations, as a contact (within 0.025 mm) only when a proven bound keeps the real overlap
+  within the allowance, and as a collision when the overlap is proven or estimated well above
+  it. Every other sample goes to the exact boolean, on bodies clipped to where they can meet. A
+  member's pairs are judged in parallel, and the checks build each view of the design once and
+  share it. The report is the same with the meshes switched off (`DATUM_MESH_COLLISION=off`) and
+  with the shared views switched off (`DATUM_LOWERING_MEMO=off`). `DATUM_MESH_DEBUG=1` lists what
+  the meshes leave to the kernel, and `DATUM_INSERTION_DEBUG=1` lists each stuck part's candidate
+  withdrawals with their blockers and the maneuvers tried and applied.
+- **Repeated parts are written once in STEP.** When several members of an exported shape are
+  rigid copies of each other (a union of moved copies, 32 identical levers, 80 screws), the STEP
+  file stores the geometry once and places each copy. A machine layout dropped from 31 MB to
+  15 MB. A part counts as a copy only when its topology and every curve and surface match the
+  first one under one rigid transform, cylinders included; anything else is written in full, as
+  before. Reading the file back gives the same solids in the same order.
 - **`fuse(a, b, c, …)` runs as one boolean.** Before, datum fused the operands one at a time, so
   every later operand was intersected again against all the thread flanks already fused in. A
   yoke with 32 threaded cheeks now builds in 15 s instead of 32 s without the cache, and a head
-  with four M12 threads in 7 s instead of 15 s. Booleans also no longer change their operands.
-  There is no check of the result and no step-by-step fallback: the one boolean is exact.
-- **Swept solids declare their real accuracy.** A `sweep` (helical, along a point path or an
-  arc) is built of B-spline faces that lie up to about 3e-5 mm off the exact sweep, but OCCT
-  left them claiming 1e-7 mm. A shape built to touch the exact sweep, such as a countersink
-  cone whose top circle lies on a thread ridge's inner face, then made every boolean with it
-  drop material: the ridge fused with that cone measured 0 mm³, and the n-ary fuse of a ridge,
-  its core and the cone came back as the bare core. Each swept solid now carries its real
-  surface error as its face tolerance, and those fuses come out whole.
+  with four M12 threads in 7 s instead of 15 s. The one boolean is exact, so there is no
+  step-by-step fallback.
 - **`interference(a, b)` between two compounds works solid by solid.** Each pair of solids whose
   bounding boxes overlap is tested, and a pair that is provably apart is skipped without a
-  boolean. 80 screws against a yoke used to run out of memory and now takes seconds.
+  boolean. 80 screws against a yoke used to run out of memory and now takes seconds. Where two
+  solids of one side overlap each other, their shared volume is counted once.
 - **An obligation can measure a shape that is not a member of the emitted union**, provided the
-  design has no connectors. Such a shape stays where it was built, so it is measured on its own
-  geometry instead of being reported INDETERMINATE.
-- **STEP instancing also finds copies with fewer than three vertices.** A cylinder has only two,
-  so the rigid-copy fit now also uses edge midpoints.
+  design has no connectors. Such a shape is measured on its own geometry, where it was built,
+  instead of being reported INDETERMINATE. When the emitted deliverable moves the two operands
+  differently (`emit union(move(a, …), b)` with `clearance(a, b)`), the obligation is
+  INDETERMINATE instead of measuring a distance the deliverable does not have.
 
 ### Fixed
 
 - **`helix_path` sweeps build real springs and threads.** The profile used to stay flat in the
   plane the helix starts along, so `sweep(circle_profile(3mm), helix_path(20mm, 8mm, 3))` came
   out as a flat ribbon of 169 mm³ instead of a 2660 mm³ spring. The profile is now the helix's
-  axial section: local `+X` points radially outward, `+Y` along the axis. The spine is an exact
-  helix, so a V profile on a core is a true screw thread whose volume matches Pappus. A profile
-  that reaches the axis, or is taller than one pitch, is now `E0443`. An M6 thread now builds in
-  about 0.07 s (a hand-sampled `point_path` took 7 s) and writes about a third of the STEP size.
+  axial section, with local `+X` pointing radially outward and `+Y` along the axis. The spine is
+  an exact helix, so a V profile on a core is a true screw thread whose volume matches Pappus. A
+  profile that reaches the axis, or is taller than one pitch, is now `E0443`. An M6 thread now
+  builds in about 0.07 s (a hand-sampled `point_path` took 7 s) and writes about a third of the
+  STEP size.
+- **Booleans with swept solids keep all their material.** A `sweep` (helical, along a point path
+  or an arc) is built of B-spline faces that lie up to about 3e-5 mm off the exact sweep, but
+  OCCT left them claiming 1e-7 mm. A shape built to touch the exact sweep, such as a countersink
+  cone whose top circle lies on a thread ridge's inner face, then made every boolean with it drop
+  material. The ridge fused with that cone measured 0 mm³, and the fuse of a ridge, its core and
+  the cone came back as the bare core. Each swept solid now carries its real surface error as
+  its face tolerance, and those fuses come out whole.
 - **`clearance` no longer takes minutes against swept bodies.** Measuring a swept B-spline body
   (a 2 mm cord routed through a machine) against a large compound took 11 minutes and 2.5 GB,
   because OCCT tested every vertex of the compound for lying inside the sweep. Datum already
-  settles nesting with one probe per piece, so that per-vertex pass is skipped. The same check now
-  takes seconds, and a 16-obligation `datum verify` went from 28 minutes to 34 seconds. The
+  settles nesting with one probe per piece, so that per-vertex pass is skipped. The same check
+  now takes seconds, and a 16-obligation `datum verify` went from 28 minutes to 34 seconds. The
   measured values are unchanged. The speedup also applies to assembly collisions, insertion
   sweeps and the joint proofs.
-
-### Changed
-
-- **Repeated parts are written once in STEP.** When several members of an exported shape are
-  rigid copies of each other (a union of moved copies: 32 identical levers, 80 screws), the STEP
-  file stores the geometry once and places each copy. A machine layout dropped from 31 MB to
-  15 MB. Reading the file back gives the same solids in the same order. A copy only counts as one
-  when its vertices, edge midpoints and face midpoints all match under one rigid transform;
-  anything else is written in full, as before.
+- **A failed write never deletes the file already at the output path.** When a STEP write
+  failed, `datum build -o`, `datum export` and `datum assembly -o` deleted the file at the output
+  path, even a read-only one, and the STL and assembled-STEP writers cut it short before they
+  could fail. Each file is now written beside its target and moved into place only once it is
+  complete. A target you cannot write is refused before anything is written, and an existing
+  file keeps its permissions.
+- **A FEM region made of overlapping or touching solids is measured correctly.** The part's
+  surface inside two of the region's solids was counted once per solid, so `datum simulate`
+  could report a false `W0806` (a region the mesh cannot resolve) and leave the case
+  INDETERMINATE.
 
 ## [0.12.0.0] - 2026-11-25
 

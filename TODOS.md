@@ -801,3 +801,77 @@ the summation order); a release-profile FEM test lane.
 **Effort:** S (smaller fixture) / M (solver)
 **Priority:** P3
 **Depends on:** W5c (`joint_lock.rs`), W7a (`joint_tension`)
+
+## Mechanism assemblies, inspect and caches (deferred from the 0.13.0.0 pre-landing review, 2026-11-29)
+
+### Slides and rails: bound the slide-off limit by the real guide
+**What:** Take a slide's / rail's slide-off limit from the finished rod / groove geometry, as pivots now take it from the finished pin and bore (`retention.rs` ~755).
+**Why:** A carriage on a rod shorter than its locator can still read RETAINED from a stop it only meets after leaving the rod.
+**Context:** Pivots were fixed in 0.13.0.0 (`fix(retention): bound a pivot's slide-off limit by its finished pin and bore`); measure rod-type guides by rays along the axis, leave groove guides INDETERMINATE.
+**Effort:** M
+**Priority:** P2
+**Depends on:** None
+
+### A lid with an unproven rest must not certify another part
+**What:** Exclude parts whose rest contact is not proven from `qualifies` and from the retention fixpoint's admission (`retention.rs` ~289).
+**Why:** A hinged lid (pivot plus a floating rest) can be re-admitted once its slide-off claims hold and then certify another part's claim while itself getting E0786.
+**Context:** Found by the final read-only review; the E0786 rest-contact check landed in 0.13.0.0.
+**Effort:** S
+**Priority:** P2
+**Depends on:** None
+
+### Motion: untraced screwed parts must not be box-skipped
+**What:** A moving pair that involves a W0771 (untraced) screwed part must be listed INDETERMINATE even when its modeled-angle box clears the sweep (`motion_check.rs` ~714).
+**Why:** Such a pair is skipped and never listed, so the motion line prints PASS although the part at another angle could reach the mover (the exit status stays 3 through the collision fold).
+**Context:** The W0771 fold landed in 0.13.0.0 for pairs already in the sweep.
+**Effort:** S
+**Priority:** P2
+**Depends on:** None
+
+### Screw-pair obligations: check the screw's material outside its thread at every angle
+**What:** For an obligation on a screw pair (now measured on the real parts), check the screw's material outside its thread region on the check view (turn envelope), or report INDETERMINATE (`discharge.rs` ~610).
+**Why:** On the real design the screwed part stands at its modeled angle; a non-round head's uncontrolled final angle could collide while `interference <= 0` passes.
+**Context:** 0.13.0.0 moved screw-pair obligations off the check view because its thread cylinders always failed them.
+**Effort:** M
+**Priority:** P2
+**Depends on:** None
+
+### Per-face mesh deviation for the collision judge
+**What:** Carry a deviation bound per face (or triangle) with each collision mesh instead of one worst-face figure.
+**Why:** Since the sound Apart / estimate rules of 0.13.0.0, a flat contact of a part with any curved face goes to the kernel; the owner's machine went from 1:27 to 2:31 for `datum assembly`.
+**Context:** Needs an FFI change (`shim.h`, `datum-occt/src/lib.rs`); planar faces already get a proven bound (`perf(occt): a planar face's collision-mesh deviation is proven`).
+**Effort:** L
+**Priority:** P3
+**Depends on:** None
+
+### Smaller soundness and robustness items from the review
+**What:** (1) `collide.rs` ~1445: `MAX_CROSSINGS` truncation can credit a whole contained volume; ~252: NaN on an axis-aligned ray on a box plane reports a miss; ~1626: a wholly contained sliver component is not in the overlap bound. (2) `mechanism.rs` ~134: a signature's `d:` overrides the measured bore; ~976/1222: the retention subset cylinder overhangs the screw tip chamfer by up to 0.1 p. (3) `insertion.rs` ~3495: the exhaustive reference search ignores `hole_cut` and L-paths; the test-only `solve_order_with_unseeded_trials` hook exists only for a test. (4) `accessibility.rs` ~521: panel nuts are not scanned as tool obstructions; the W0771 fold for fastener access has no test. (5) `motion_check.rs` ~1198: the capped-interval INDETERMINATE path has no end-to-end test. (6) W0786 and the rest-gap re-measure on the check view have no test.
+**Why:** Each can make a verdict, a test or a report less exact in an edge case; none was found to affect a real design.
+**Context:** Deferred from the 0.13.0.0 reviews (native adversarial, pass-4 readers).
+**Effort:** M
+**Priority:** P3
+**Depends on:** None
+
+### datum inspect and the OCCT shim: remaining edge cases
+**What:** A hollow externally threaded part reads "thread: none"; 7-11-start right-hand threads read left-hand; a failed `--thread` ray cast prints "thread: none" with exit 0 (route it through E0792); the `--section` E0792 path is untested; the shim does not close an XCAF document on exception paths (~6484 / ~6945 / ~7962); inspect drops assembly levels deeper than 64 and loose faces; a BRepExtrema non-convergence makes a measurement INDETERMINATE; non-copy STEP products may share a name.
+**Why:** Wrong or missing measurements / reports in rare inputs; a leak on exceptions.
+**Context:** Deferred from the 0.13.0.0 reviews.
+**Effort:** M
+**Priority:** P3
+**Depends on:** None
+
+### Geometry cache housekeeping
+**What:** Evict temporary files a killed process left behind, avoid rescanning the whole cache directory on every store, and remove old flat-layout entries from before `datum-geom-cache-v1/`; an edit to `fem.rs` still recompiles the C++ shim (FEM hash).
+**Why:** The cache can grow past its cap with orphans; build-time cost.
+**Context:** The cache moved into its own subdirectory in 0.13.0.0.
+**Effort:** S
+**Priority:** P4
+**Depends on:** None
+
+### STL body split and multi-pose export: edge cases left by the last fixes
+**What:** (1) `inspect.rs` ~1518: the STL split welds corners within 1e-6 and drops zero-area facets "as the kernel does", but OCCT 7.9.2's STL reader merges only exactly equal nodes — weld exactly, or make the kernel sew to match; (2) ~1776: one undecided box-nested pair fails the whole split (the file is then measured as one body) — treat it as not contained and note it; (3) ~1743: closedness ignores zero-area filler facets at T-junctions, so such a hollow part reads as 2 bodies; (4) ~1794: a negatively wound component with no container can host a "cavity". (5) `part_export.rs` ~102: two machines that differ only in an undigested print (a `pocket_to_fit` clearance) are matched as two poses of one machine and under-counted — compare undigested prints by a structural fingerprint.
+**Why:** Wrong body lists / print counts in rare inputs.
+**Context:** Found by the fix-check of the last two regression fixes in 0.13.0.0.
+**Effort:** S
+**Priority:** P2
+**Depends on:** None
