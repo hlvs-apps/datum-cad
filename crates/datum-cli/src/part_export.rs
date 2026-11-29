@@ -38,11 +38,17 @@
 //! solid; STL meshing is deterministic for a fixed deflection. Every STEP is written
 //! BEFORE any STL, so each is taken from the unmeshed solid, exactly as `build -o` does.
 //!
+//! **Mechanism assemblies** (printed screws / mechanism joints) also get one GLOBAL STEP per
+//! assembly deliverable ([`PlannedAssembly`]: every member at its solved pose, real
+//! threads), named by the `emit` (`<emit>_assembly` when a part already has that name).
+//! Its stem is planned in the SAME [`file_stems`] call as the parts' (after them), so it
+//! never overwrites a part's file or another assembly's, whatever the case or sanitizing.
+//!
 //! **Nothing half-written, nothing lost.** Every part is lowered BEFORE anything touches
-//! the disk (a build failure writes nothing); every file is then written by
-//! [`write_part_files`], the one writer, which first passes the shared pre-write gate
-//! ([`crate::pre_write_gate`] — where the D13 joint proofs will run), stages all files in
-//! a uniquely named temporary directory and only then moves them into place
+//! the disk (a build failure writes nothing); every file — the assemblies' STEPs included —
+//! is then written by [`write_part_files`], the one writer, which first passes the shared
+//! pre-write gate ([`crate::pre_write_gate`] — where the D13 joint proofs will run), stages
+//! all files in a uniquely named temporary directory and only then moves them into place
 //! ([`commit_staged`]: preflight, move replaced files aside, roll back on failure). A
 //! failure (`E0510`) keeps nothing from the export and leaves the user's previous files
 //! as they were.
@@ -77,11 +83,27 @@ pub struct PlannedPart {
     pub count: usize,
 }
 
+/// The GLOBAL STEP of one mechanism assembly deliverable (printed screws / mechanism
+/// joints, [`datum_core::mounting::applies`]): every member at its solved pose with its real
+/// geometry, written as `<stem>.step` in the same transaction as the parts.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlannedAssembly {
+    /// The `emit` deliverable's name (the STEP's top product).
+    pub name: String,
+    /// The deliverable's shape (the design is scoped to it for the write).
+    pub root: ShapeId,
+    /// Its collision-free file stem, planned together with every part's: never a part's
+    /// stem (nor another assembly's), whatever the case or the sanitizing.
+    pub stem: String,
+}
+
 /// Everything the export writes, plus the purchased deliverables it skips.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PartPlan {
     /// The parts, in emit order, then member order.
     pub parts: Vec<PlannedPart>,
+    /// The mechanism assemblies' global STEPs, in emit order (empty for any other design).
+    pub assemblies: Vec<PlannedAssembly>,
     /// The names of PURCHASED deliverables (bare standard parts) — not fabricated, so not
     /// exported.
     pub purchased: Vec<String>,
@@ -159,9 +181,31 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
         push_panel_nuts(design, &graph, &emit.name, &mut seen, &mut named, &mut counts);
         base_index = counts.len();
     }
-    let names: Vec<String> = named.iter().map(|(n, _, _)| n.clone()).collect();
+    let mut names: Vec<String> = named.iter().map(|(n, _, _)| n.clone()).collect();
+    // A mechanism assembly also gets its GLOBAL STEP, named by its `emit` — `<emit>_assembly`
+    // when that is already a part's name. ONE `file_stems` call over the parts' and the
+    // assemblies' names makes every stem distinct (parts first, so theirs are unchanged).
+    let assemblies = assembly_targets(design, emits);
+    let part_stems: BTreeSet<String> = names
+        .iter()
+        .map(|n| sanitize(n).to_ascii_lowercase())
+        .collect();
+    for (name, _) in &assemblies {
+        if part_stems.contains(&sanitize(name).to_ascii_lowercase()) {
+            names.push(format!("{name}_assembly"));
+        } else {
+            names.push(name.clone());
+        }
+    }
+    let mut stems = file_stems(&names);
+    let assembly_stems = stems.split_off(named.len());
+    plan.assemblies = assemblies
+        .into_iter()
+        .zip(assembly_stems)
+        .map(|((name, root), stem)| PlannedAssembly { name, root, stem })
+        .collect();
     let resolver = design.manufacturing_resolver();
-    for (k, ((name, deliverable, shape), stem)) in named.into_iter().zip(file_stems(&names)).enumerate() {
+    for (k, ((name, deliverable, shape), stem)) in named.into_iter().zip(stems).enumerate() {
         plan.parts.push(PlannedPart {
             name,
             deliverable,
@@ -172,6 +216,24 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
         });
     }
     plan
+}
+
+/// The emits that get a mechanism assembly's global STEP (`name`, `root`), in emit order:
+/// in a mechanism design ([`datum_core::mounting::applies`]) every emitted deliverable
+/// whose own graph (the design scoped to it) has at least two parts.
+fn assembly_targets(design: &Design, emits: &[EmittedDeliverable]) -> Vec<(String, ShapeId)> {
+    if !datum_core::mounting::applies(design) {
+        return Vec::new();
+    }
+    emits
+        .iter()
+        .filter_map(|e| e.shape.map(|root| (e, root)))
+        .filter(|(_, root)| {
+            let scoped = design.scoped_to(*root);
+            build_graph_for(&scoped, *root).parts.len() >= 2
+        })
+        .map(|(e, root)| (e.name.clone(), root))
+        .collect()
 }
 
 /// A member's display name without its copy number and group path: `hebel/hebel 12` →
@@ -289,11 +351,24 @@ pub struct WrittenPart {
     pub print_up: Option<[f64; 3]>,
 }
 
+/// One written mechanism assembly STEP.
+#[cfg_attr(not(feature = "occt"), allow(dead_code))]
+pub struct WrittenAssembly {
+    /// The deliverable's name.
+    pub name: String,
+    /// The STEP file.
+    pub step: PathBuf,
+    /// How many members it places.
+    pub members: usize,
+}
+
 /// A successful export: the written parts and the lowering's non-fatal warnings.
 #[cfg_attr(not(feature = "occt"), allow(dead_code))]
 pub struct Exported {
     /// Every written part, in plan order.
     pub parts: Vec<WrittenPart>,
+    /// Every written mechanism assembly STEP, in plan order.
+    pub assemblies: Vec<WrittenAssembly>,
     /// Non-fatal lowering warnings (`W0491`), rendered by the caller.
     pub warnings: Vec<datum_core::Diagnostic>,
 }
@@ -355,16 +430,20 @@ pub fn export_parts(
             }
         }
     }
-    let parts = write_part_files(
+    let (parts, assemblies) = write_part_files(
         &mut backend,
         design,
         roots,
         source,
-        &lowered,
+        (&lowered, &plan.assemblies),
         dir,
         deflection,
     )?;
-    Ok(Exported { parts, warnings })
+    Ok(Exported {
+        parts,
+        assemblies,
+        warnings,
+    })
 }
 
 /// `DATUM_EXPORT_PROFILE=1`: print how long each export step took (stderr; a diagnostic
@@ -403,26 +482,31 @@ pub fn export_parts(
 /// 1. The shared PRE-WRITE GATE ([`crate::pre_write_gate`]) — the single place the D13
 ///    joint proofs will refuse a design — runs before anything touches the disk.
 /// 2. `dir` is created if missing (`E0508` if it cannot be).
-/// 3. Every part's STEP, then STL, is written into a fresh, uniquely named staging
-///    directory inside `dir` (`tempfile`; same file system), under its FINAL file name —
-///    so the STEP header / product name is exactly what `build -o <stem>.step` writes.
-/// 4. [`commit_staged`] moves them into place: every target is preflighted first (absent
-///    or a plain file), a file it replaces is first moved aside into the staging
-///    directory, and on any failure everything is rolled back.
+/// 3. Every part's STEP, then STL, then every mechanism assembly's global STEP
+///    ([`PlannedAssembly`]) is written into a fresh, uniquely named staging directory
+///    inside `dir` (`tempfile`; same file system), under its FINAL file name — so the STEP
+///    header / product name is exactly what `build -o <stem>.step` writes.
+/// 4. [`commit_staged`] moves them ALL into place in one transaction: every target is
+///    preflighted first (absent or a plain file), a file it replaces is first moved aside
+///    into the staging directory, and on any failure everything is rolled back.
 ///
-/// A failure is `E0510`, exit 1: nothing from this export is kept, the user's previous
-/// files in `dir` are left (or put back) exactly as they were, and a `dir` this call
-/// created is removed again when left empty.
+/// A failure is `E0510`, exit 1 (an assembly STEP that cannot be written carries its own
+/// diagnostics): nothing from this export is kept, the user's previous files in `dir` are
+/// left (or put back) exactly as they were, and a `dir` this call created is removed again
+/// when left empty.
 #[cfg(feature = "occt")]
 fn write_part_files(
     backend: &mut impl datum_core::geom::GeometryBackend,
     design: &Design,
     roots: &[ShapeId],
     source: &datum_core::diag::SourceMap,
-    lowered: &[(&PlannedPart, datum_core::geom::Handle)],
+    (lowered, assemblies): (
+        &[(&PlannedPart, datum_core::geom::Handle)],
+        &[PlannedAssembly],
+    ),
     dir: &Path,
     deflection: f64,
-) -> Result<Vec<WrittenPart>, ExportError> {
+) -> Result<(Vec<WrittenPart>, Vec<WrittenAssembly>), ExportError> {
     // D13 — nothing may be written before the gate admits the design.
     let t0 = std::time::Instant::now();
     let gate = crate::pre_write_gate(design, roots, source);
@@ -441,12 +525,13 @@ fn write_part_files(
         ),
         code: std::process::ExitCode::from(2),
     })?;
-    let e0510 = |what: String| ExportError {
-        diags: Vec::new(),
-        message: format!("[E0510] Error: {what}"),
+    let e0510 = |e: StageError| ExportError {
+        diags: e.diags,
+        message: format!("[E0510] Error: {}", e.why),
         code: std::process::ExitCode::FAILURE,
     };
-    let result = stage_and_commit(backend, design, lowered, dir, deflection).map_err(e0510);
+    let result =
+        stage_and_commit(backend, design, (lowered, assemblies), dir, deflection).map_err(e0510);
     if result.is_err() && created {
         // Only succeeds when the directory is empty again — never removes user files.
         let _ = std::fs::remove_dir(dir);
@@ -454,17 +539,39 @@ fn write_part_files(
     result
 }
 
-/// Stage every file in a fresh staging directory, then [`commit_staged`] them. `Err`
-/// carries the E0510 reason. The staging directory is removed on return (the `TempDir`
-/// drop), unless a rollback could not put a user's file back — then it is kept and named.
+/// Why staging / committing the export failed: the E0510 reason, plus the diagnostics of an
+/// assembly STEP that could not be written (empty otherwise).
+#[cfg(feature = "occt")]
+struct StageError {
+    why: String,
+    diags: Vec<datum_core::Diagnostic>,
+}
+
+#[cfg(feature = "occt")]
+impl From<String> for StageError {
+    fn from(why: String) -> Self {
+        StageError {
+            why,
+            diags: Vec::new(),
+        }
+    }
+}
+
+/// Stage every file — each part's STEP + STL, then each mechanism assembly's global STEP —
+/// in a fresh staging directory, then [`commit_staged`] them all at once. `Err` carries the
+/// E0510 reason. The staging directory is removed on return (the `TempDir` drop), unless a
+/// rollback could not put a user's file back — then it is kept and named.
 #[cfg(feature = "occt")]
 fn stage_and_commit(
     backend: &mut impl datum_core::geom::GeometryBackend,
     design: &Design,
-    lowered: &[(&PlannedPart, datum_core::geom::Handle)],
+    (lowered, assemblies): (
+        &[(&PlannedPart, datum_core::geom::Handle)],
+        &[PlannedAssembly],
+    ),
     dir: &Path,
     deflection: f64,
-) -> Result<Vec<WrittenPart>, String> {
+) -> Result<(Vec<WrittenPart>, Vec<WrittenAssembly>), StageError> {
     let staging = tempfile::Builder::new()
         .prefix(".datum-export-")
         .tempdir_in(dir)
@@ -540,18 +647,44 @@ fn stage_and_commit(
             print_up: rotation.map(|_| part.print_up),
         });
     }
+    // Each mechanism assembly's global STEP: its own fresh backend (as before), the design
+    // scoped to the deliverable, staged under its planned stem like a part's STEP.
+    let mut written_assemblies = Vec::with_capacity(assemblies.len());
+    for a in assemblies {
+        let staged = new_dir.join(format!("{}.step", a.stem));
+        let scoped = design.scoped_to(a.root);
+        let graph = build_graph_for(&scoped, a.root);
+        let t0 = std::time::Instant::now();
+        let written = crate::named_assembly_step(&scoped, &graph, &a.name, &staged);
+        export_profile(&format!("assembly STEP `{}`", a.name), t0);
+        let members = written.map_err(|diags| StageError {
+            why: format!(
+                "could not write the assembled STEP of `{}` — {}",
+                a.name,
+                untouched()
+            ),
+            diags,
+        })?;
+        written_assemblies.push(WrittenAssembly {
+            name: a.name.clone(),
+            step: dir.join(format!("{}.step", a.stem)),
+            members,
+        });
+    }
     let targets: Vec<PathBuf> = parts
         .iter()
         .flat_map(|p| [p.step.clone(), p.stl.clone()])
+        .chain(written_assemblies.iter().map(|a| a.step.clone()))
         .collect();
     match commit_staged(&new_dir, &old_dir, &targets) {
-        Ok(()) => Ok(parts),
-        Err(CommitError::Refused(why)) => Err(format!("{why} — {}", untouched())),
+        Ok(()) => Ok((parts, written_assemblies)),
+        Err(CommitError::Refused(why)) => Err(format!("{why} — {}", untouched()).into()),
         Err(CommitError::RolledBack(why)) => Err(format!(
             "{why} — rolled back: nothing from this export was kept and the previous files in \
              `{}` are unchanged",
             dir.display()
-        )),
+        )
+        .into()),
         Err(CommitError::RestoreFailed(why)) => {
             // Keep the staging directory: it holds the user's original files.
             let kept = staging.keep();
@@ -559,7 +692,8 @@ fn stage_and_commit(
                 "{why} — and some of the previous files could not be put back; they are kept \
                  in `{}`",
                 kept.join("old").display()
-            ))
+            )
+            .into())
         }
     }
 }

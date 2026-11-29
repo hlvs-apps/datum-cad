@@ -1828,41 +1828,17 @@ fn run_export(
                     p.triangles
                 );
             }
-            // A mechanism assembly also gets its GLOBAL STEP: every part at its solved
-            // pose, real threads, identical parts one product placed many times.
-            if datum_core::mounting::applies(design) {
-                for e in &result.emits {
-                    let Some(root) = e.shape else { continue };
-                    let scoped = design.scoped_to(root);
-                    let graph = datum_core::assembly::build_graph_for(&scoped, root);
-                    if graph.parts.len() < 2 {
-                        continue;
-                    }
-                    let stems: Vec<String> = exported
-                        .parts
-                        .iter()
-                        .filter_map(|p| p.step.file_stem().map(|s| s.to_string_lossy().to_string()))
-                        .collect();
-                    let mut stem = part_export::file_stems(std::slice::from_ref(&e.name))
-                        .pop()
-                        .unwrap_or_else(|| "assembly".into());
-                    if stems.iter().any(|s| s.eq_ignore_ascii_case(&stem)) {
-                        stem.push_str("_assembly");
-                    }
-                    let path = output.join(format!("{stem}.step"));
-                    match named_assembly_step(&scoped, &graph, &e.name, &path) {
-                        Ok(n) => println!(
-                            "assembly `{}`: {} ({n} parts at their solved poses, {})",
-                            e.name,
-                            path.display(),
-                            file_size(&path)
-                        ),
-                        Err(diags) => {
-                            eprint!("{}", render_all_mapped(&diags, &source));
-                            return ExitCode::FAILURE;
-                        }
-                    }
-                }
+            // A mechanism assembly also gets its GLOBAL STEP (every part at its solved
+            // pose, real threads, identical parts one product placed many times), planned
+            // and committed together with the parts.
+            for a in &exported.assemblies {
+                println!(
+                    "assembly `{}`: {} ({} parts at their solved poses, {})",
+                    a.name,
+                    a.step.display(),
+                    a.members,
+                    file_size(&a.step)
+                );
             }
             let n = exported.parts.len();
             println!(
