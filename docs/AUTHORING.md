@@ -472,7 +472,7 @@ A `StandardPart` exposes named nominal dimensions via field access, each a `Leng
 `screw.key_size`, `screw.pitch`; `nut.width_across_flats`, `nut.thickness`,
 `nut.pitch`, `nut.nominal`; `bearing.bore`, `bearing.outer_diameter`, `bearing.width`.
 
-### 4.4 Contract forms (all return unit; positional args only)
+### 4.4 Contract forms (all return unit except `provide`, which returns the interface it registers; positional args only)
 
 | Form | Meaning | Use it like this |
 |---|---|---|
@@ -500,7 +500,8 @@ Notes:
 - A **face** is any `solid.fieldname` (the field name is arbitrary and symbolic —
   `body.inner`, `body.axis`, `seat.head` all yield a `Face`). It is not pre-declared.
 - A face carries **at most one** interface; a second `provide` on the same face is
-  `E0332`.
+  `E0332` — except several LOCATED interfaces, each with its own locator (repeated seats:
+  keep the value each `provide` returns, §6.13).
 - A **`.face_<tag>`** access is special (Pillar 2): it names a deterministic **set
   of kernel faces** (a `FaceSet`), not a construction-history interface. On a `box`
   the tags are `top` / `bottom` / `xmin` / `xmax` / `ymin` / `ymax` / `all`
@@ -1145,6 +1146,8 @@ to a union layout.
 - printed screws: `screw(placed_hole_cutter, placed_thread)` — keep the placed features;
 - turning / sliding / set-down parts: `pivot`, `slide`, `rail`, `rest` with LOCATED interfaces
   (a marker disc carries the frame; fuse it to a cylinder spanning the pin's / guide's length);
+  a `rest`'s locators sit ON the touching faces — a part `datum assembly` measures more than
+  0.025 mm off its support is loose (`E0786`);
 - several identical seats on one part: keep the interface `provide` returns;
 - the field, workpieces, a plug's room: `reference(…)`, fixed to a part with `attach` or set down
   with `rest`;
@@ -1286,9 +1289,12 @@ is `E0119`. A spread anywhere else (`let x = ..xs;`, `[..xs]`) is a parse error
    built deliverables or any `.step` / `.stp` / `.stl` file, each body's volume, box and
    topology; `--section y=0` lists the exact curves a plane cuts (lines with their angle, arcs
    with their radius), `--ray x,y,z:dx,dy,dz` where a line enters and leaves, and `--thread`
-   the thread of each body (pitch, Ø, flank angles, the ISO 68-1 profile it matches) plus the
-   flank gap and axial play of every screw / hole pair. Analysing a supplier's or a tester's
-   STEP is a `datum inspect` run — never a hand-written kernel or mesh script.
+   the thread of each body (pitch, Ø, flank angles, hand, the ISO 68-1 profile it matches) plus
+   the flank gap and axial play of every screw / hole pair of the same pitch and hand. An STL's
+   bodies are its separate mesh pieces (a hollow part stays one body). A measurement the kernel
+   cannot make is `E0792` on stderr and exit `3` — check the file, not the source. Analysing a
+   supplier's or a tester's STEP is a `datum inspect` run — never a hand-written kernel or mesh
+   script.
 
 CLI exit codes: `0` accepted (and all obligations measured + passing); `1` rejected
 (hard errors) **or** a measured obligation/collision hard-FAILs; `2` usage/I/O (file
@@ -1312,7 +1318,9 @@ Repair-loop heuristics, most common first:
 - **`E0313`** — `clearance`/`interference` used outside `obligation(...)`; wrap it.
 - **`E0311`** — `mesh(...)` on a part with no `provide(...GearMesh...)`; add the
   `provide`.
-- **`E0332`** — two `provide`s on the same face; use a distinct face name.
+- **`E0332`** — two `provide`s on the same face; use a distinct face name (several LOCATED
+  interfaces on one face are allowed, each with its own locator: use the values `provide`
+  returns instead of the face name).
 - **`E0343`** — a standard part outside the modeled subset (bad screw size/length,
   bad bearing designation); pick a supported one (§4.3).
 - **`E0114`/`E0116`/`E0117`** — collection misuse: empty/mixed list, non-`Count`
@@ -1412,7 +1420,7 @@ region).
       `Solid`.
 - [ ] Standard parts within the modeled subset; `cap_screw` has a length, `hex_nut`
       does not.
-- [ ] Each face gets at most one `provide`.
+- [ ] Each face gets at most one `provide` (or several LOCATED ones, each with its own locator).
 
 ---
 

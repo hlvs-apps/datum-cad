@@ -192,7 +192,7 @@ type := Ident                              ; a named type
 | Solid | `Solid` | geometry builders, `union`, fn returns |
 | Part | `Part` | `assembly(...)`; or a `Solid`/`StandardPart` where `Part` is expected |
 | Axis | `Axis` | `datum_z()` |
-| Face | *(not writable as an annotation)* | field access on a Solid/Part (`body.inner`); `mesh(...)` |
+| Face | *(not writable as an annotation)* | field access on a Solid/Part (`body.inner`); `mesh(...)`; `provide(...)` (the interface it registers) |
 | FaceSet | *(not writable as an annotation)* | a `.face_<tag>` access on a Solid/Part (`b.face_top`) — a deterministic set of faces |
 | EdgeSet | *(not writable as an annotation)* | a `.edge_<tag>` access (`b.edge_vertical`) or `edge_between(...)` — a deterministic set of edges |
 | Profile | `Profile` | a `*_profile(...)` builtin (`rect_profile`, `circle_profile`, …) — an opaque closed 2D section |
@@ -209,7 +209,7 @@ type := Ident                              ; a named type
 | Joint | `Joint` | `ball_joint(…)` / `hinge_joint(…)` — a retained-joint spec; fields `ball`/`socket` or `pin`/`barrel` (`Solid`) and `mover_top`/`receiver_bottom`/`receiver_width` (`Length`) (§9.3) |
 | List | `[T]` | a list literal `[ … ]` |
 | Tuple | `(T1, T2, …)` | a tuple literal `( … )`; multi-value return |
-| Unit | *(shown as `()` in diagnostics)* | statement / void fn; `provide`/`connect`/`bolt`/`bayonet`/`require`/`ensure`/`obligation` all return Unit |
+| Unit | *(shown as `()` in diagnostics)* | statement / void fn; `connect`/`bolt`/`bayonet`/`require`/`ensure`/`obligation` all return Unit (`provide` returns the interface it registers, §9.5) |
 
 **Writable annotation names** (anywhere a `type` is required — `let`, params, struct fields,
 return position): `Length`, `Angle`, `Count`, `Dimensionless`, `Area`, `Volume`, `Force`,
@@ -632,7 +632,7 @@ paren_or_tuple := '(' ( expr ( ',' expr )* ','? )? ')'
 - `(a, b)` and longer → a **tuple literal** (`Expr::Tuple`), arity ≥ 2.
 - `()` → parses to an empty tuple but is **rejected by typeck (`E0114`)**. Never generate it.
 
-A tuple element must be a value; a `Unit`-typed element (e.g. `provide(...)`) is rejected
+A tuple element must be a value; a `Unit`-typed element (e.g. `require(...)`) is rejected
 (`E0114`).
 
 ### 5.4 Field access
@@ -692,7 +692,7 @@ so `[Solid, Part]` joins to `[Part]`). Rules:
   empty list is not expressible in v2; produce at least one element, or build the list from a
   function whose return type is `[T]`.)
 - Elements that don't join (e.g. `[2.0mm, 20deg]`) → `E0114`.
-- A `Unit` element (e.g. `[provide(...)]`) → `E0114`.
+- A `Unit` element (e.g. `[require(...)]`) → `E0114`.
 
 ```datum
 let lengths: [Length] = [2.0mm, 3.0mm, 4.0mm];
@@ -739,7 +739,7 @@ list_comp := '[' expr 'for' Ident 'in' expr ( '..' expr )? ']'
   `elem` only (it does not leak).
 - The iterable follows the `for` rules: range bounds must be whole `Count`s (`E0111`; at eval a
   negative / non-whole / > 2^53 bound is `E0394`), a non-list non-range is `E0112`. A `()`
-  element (`[provide(...) for …]`) is `E0114`. Exactly one element expression (`[a, b for …]` is
+  element (`[require(...) for …]`) is `E0114`. Exactly one element expression (`[a, b for …]` is
   `E0002`).
 - **Bounded:** every element spends evaluation fuel (nested comprehensions that outrun the budget
   are `E0300`, never a hang), and one comprehension may produce at most **100000** elements —
@@ -1535,20 +1535,25 @@ parameter **defaults** (`inset: Length = h * tan(draft)`), `require`/`ensure`, l
 Results are plain `f64` std-library math (deterministic). A wrong dimension or arity is `E0100`.
 A user `fn` may **not** reuse a builtin's name (`fn sin(...)`, `fn mirror(...)`) — `E0100` "shadows
 the builtin": the builtin always wins at the call site, so such a function could never run.
+The exception is the forms added after user programs existed — `screw`, `pivot`, `slide`,
+`rail`, `rest`, `attach`, `reference`: a user function of one of those names takes precedence
+over the builtin, inside the module that declares it only (an imported module's own calls stay
+the builtin).
 
 ---
 
 ## 9. Contracts and connectors
 
 Reserved callee names, parsed as ordinary calls; **positional args only**; all return `Unit`
-(so they are written as statements).
+(so they are written as statements) except `provide`, which returns the interface it registers
+(`let seat = provide(...);`, §9.5) and may still be written as a statement.
 
 | Form | Arity | Argument types | Notes |
 |---|---|---|---|
 | `require(pred)` | 1 | `Bool` | build-time precondition (recorded as a requirement) |
 | `ensure(pred)` | 1 | `Bool` | build-time invariant; `==` uses tolerance-band equality (relative `1e-6`, `1e-6` absolute floor except for `Mass`/`Density`) |
 | `obligation(pred, process)` | 2 | `Bool`, process ident | a **post-build measured** predicate, checked under `process`: ONE measurement call (`clearance`, `interference`, `volume` / `mass` / `weight` — optionally scaled by constants —, `safety_factor`, `max_deflection`) compared, on either side, with ANY expression that evaluates to a number — a literal, a bound name, arithmetic, a call of a function or a module-qualified call (`<= core::chain_hold()`), evaluated exactly as if it were bound first |
-| `provide(face, signature [, locator])` | 2 or 3 | `Face`, `Struct(_)`, optional `Solid` | registers an interface on a face (one per face; duplicate → `E0332`); the optional `locator` makes it a **located** interface (its mate frame = the locator's construction frame, `E0356` if underivable) |
+| `provide(face, signature [, locator])` | 2 or 3 | `Face`, `Struct(_)`, optional `Solid` | registers an interface on a face and returns it (one per face, duplicate → `E0332` — except several LOCATED interfaces, each with its own locator, §9.5); the optional `locator` makes it a **located** interface (its mate frame = the locator's construction frame, `E0356` if underivable) |
 | `connect(a, b [, center_distance])` | 2 or 3 | `Face`, `Face`, optional `Length` | joins two **provided** interfaces; 3rd arg overrides the nominal gear-mesh center distance |
 | `bolt(a, b, fastener)` | 3 | `Face`, `Face`, `StandardPart` | joins two **provided** interfaces through a purchased fastener |
 | `bayonet(a, b, angle)` | 3 | `Face`, `Face`, `Angle` | joins two **provided** interfaces with a coaxial seat LOCKED by a twist of `angle`; `angle` must be in `(0, 2π]` (else `E0354`) |
@@ -2328,7 +2333,10 @@ three legs do). **`rail(…)`** — the same, keyed (a dovetail, a groove: no sp
 part)`** — the part is set down on the support: its frame's `+Z` points up out of the support
 (within 45° of the ground's `+Z`, else `E0775`); no sinking, no tilting; sliding in the plane and
 turning about the normal stay free unless other connectors hold them (reported as set down, not
-loose). The weight is assumed to keep the contact closed (forces are not analysed).
+loose). The weight is assumed to keep the contact closed (forces are not analysed). The frames
+coinciding is not enough: `datum assembly` measures that the solved part TOUCHES its support —
+more than 0.025 mm apart it floats and is loose (`E0786`); a contact that cannot be measured is
+`W0786` (exit 3).
 
 - **Coordinates and poses.** Each joint has coordinates (a pivot's turn, a slide's / rail's
   travel, a rest's in-plane `x, y, turn`); 0 is the modeled pose. `at` fixes a coordinate — a
