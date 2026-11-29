@@ -186,3 +186,149 @@ fn usage_errors_are_exit_2() {
     assert_eq!(code, Some(1), "{err}");
     assert!(err.contains("cannot read"), "{err}");
 }
+
+// Value: protects=`--thread --axis` measures about the GIVEN line (re-centred on the crest)
+// and an axis that misses the body says so; fails_when=`--axis` is parsed but ignored (the
+// symmetry axis used instead) or not re-centred; why_new=only `--axis` without `--thread`
+// (a usage error) was tested; seam=none; no_claim=a tilted axis is re-aimed (core tests).
+#[test]
+fn a_given_thread_axis_is_used_and_re_centred_on_the_crest() {
+    let dir = unique_tmp("axis");
+    let src = write(
+        &dir,
+        "cutter.datum",
+        "fn main() { process fdm; emit move(printed_thread_hole(6mm, 1mm, 12mm), 10mm, 0mm, 0mm); }\n",
+    );
+    // 0.05 mm off the thread's axis and pointing down: re-centred, reported along +Z
+    let (code, out, err) = run(&["inspect", &src, "--thread", "--axis", "10.05,0,6:0,0,-1"]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(out.contains("axis (0.0000, 0.0000, 1.0000) through ("), "{out}");
+    assert!((number_after(&out, "through (") - 10.0).abs() < 1e-3, "{out}");
+    assert!((number_after(&out, "major Ø") - 6.498).abs() < 2e-3, "{out}");
+    assert!((number_after(&out, "pitch ") - 1.0).abs() < 2e-4, "{out}");
+    // an axis beside the body is measured as given (the symmetry axis would find the thread)
+    let (code, out, err) = run(&["inspect", &src, "--thread", "--axis", "40,0,0:0,0,1"]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(
+        out.contains("thread: none — no surface around the axis (is the axis outside the body?)"),
+        "{out}"
+    );
+}
+
+// Value: protects=an `.stl` input is read as its mesh (the triangles, named by the file stem,
+// the exact box, a ray through the facets); fails_when=the STL branch misreads the file or
+// names / measures it wrongly; why_new=only `.datum` and `.step` inputs were tested;
+// seam=none; no_claim=a multi-shell STL is split into bodies.
+#[test]
+fn an_stl_file_is_measured_as_its_mesh() {
+    let dir = unique_tmp("stl");
+    let src = write(&dir, "block.datum", BLOCK);
+    let stl = dir.join("block.stl");
+    let stl = stl.to_str().expect("utf-8");
+    let (code, out, err) = run(&["build", &src, "-o", stl]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    let (code, out, err) = run(&["inspect", stl, "--ray", "0,5,3:1,0,0"]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(out.contains("1 body (STL)") && out.contains("body 1: block"), "{out}");
+    assert!(out.contains("(20.0000 × 10.0000 × 6.0000)"), "{out}");
+    // the faceted bore is a little smaller than the true one (its chords lie inside it)
+    let exact = 20.0 * 10.0 * 6.0 - std::f64::consts::PI * 4.0 * 6.0;
+    let vol = number_after(&out, "volume ");
+    assert!(vol >= exact && vol < exact * 1.002, "{vol} vs {exact}\n{out}");
+    // a triangle mesh: plane faces only
+    assert!(out.contains(" plane)") && !out.contains("cylinder"), "{out}");
+    assert!(
+        out.contains("in material: 0.0000..8.0000 (8.0000), 12.0000..20.0000 (8.0000)"),
+        "{out}"
+    );
+}
+
+// Value: protects=a STEP with several solids lists each at its place, named by its product
+// path, and `--body` selects among them; fails_when=only the first solid is read, names
+// are lost, or `--body` reports the wrong body; why_new=every STEP test held one body;
+// seam=none; no_claim=the STEP colours.
+#[test]
+fn a_step_file_with_several_bodies_lists_each_and_body_selects() {
+    let dir = unique_tmp("bodies");
+    let src = write(
+        &dir,
+        "asm.datum",
+        "fn main() {\n    let klein = box(2mm, 2mm, 2mm);\n    let gross = move(box(10mm, 10mm, 10mm), 20mm, 0mm, 0mm);\n    emit union(klein, gross);\n}\n",
+    );
+    let step = dir.join("asm.step");
+    let step = step.to_str().expect("utf-8");
+    let (code, out, err) = run(&["build", &src, "-o", step]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    let (code, out, err) = run(&["inspect", step]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(out.contains("2 bodies (STEP)"), "{out}");
+    let (b1, b2) = (
+        &out[out.find("body 1: asm/klein").expect("body 1")..out.find("body 2:").expect("2")],
+        &out[out.find("body 2: asm/gross").expect("body 2")..],
+    );
+    assert!((number_after(b1, "volume ") - 8.0).abs() < 1e-6, "{b1}");
+    assert!((number_after(b2, "volume ") - 1000.0).abs() < 1e-6, "{b2}");
+    assert!(b2.contains("box x 20.0000..30.0000"), "{b2}");
+    // `--body 2`: the header still counts both, only body 2 is measured
+    let (code, out, err) = run(&["inspect", step, "--body", "2"]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(out.contains("2 bodies (STEP)") && out.contains("body 2: asm/gross"), "{out}");
+    assert!(!out.contains("body 1:"), "{out}");
+    assert!((number_after(&out, "volume ") - 1000.0).abs() < 1e-6, "{out}");
+    // past the last body: a usage error naming the count
+    let (code, _, err) = run(&["inspect", step, "--body", "3"]);
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("has 2 bodies"), "{err}");
+}
+
+// Value: protects=`--points` lists every sample of a section `curve` (and only with it), on
+// the true curve; fails_when=the flag is ignored, prints a different count than the curve
+// line says, or wrong coordinates; why_new=`--points` was never exercised; seam=none;
+// no_claim=how many samples a curve gets.
+#[test]
+fn points_lists_every_sample_of_a_section_curve() {
+    let dir = unique_tmp("points");
+    // Ø10 → Ø4 over 10 mm: the plane x = 1 cuts the cone in two hyperbola branches
+    let src = write(
+        &dir,
+        "cone.datum",
+        "fn main() { process fdm; emit cone(10mm, 4mm, 10mm, datum_z()); }\n",
+    );
+    let (code, plain, err) = run(&["inspect", &src, "--section", "x=1"]);
+    assert_eq!(code, Some(0), "stdout:\n{plain}\nstderr:\n{err}");
+    assert!(plain.contains("section x=1 (y, z): 4 curves"), "{plain}");
+    assert_eq!(plain.matches("    curve  ").count(), 2, "{plain}");
+    assert!(!plain.lines().any(|l| l.starts_with("      ")), "{plain}");
+    let (code, out, err) = run(&["inspect", &src, "--section", "x=1", "--points"]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    let lines: Vec<&str> = out.lines().collect();
+    let mut curves = 0;
+    for (i, l) in lines.iter().enumerate() {
+        let Some(rest) = l.strip_prefix("    curve  ") else {
+            continue;
+        };
+        curves += 1;
+        let n: usize = rest
+            .split_whitespace()
+            .next()
+            .and_then(|t| t.parse().ok())
+            .unwrap_or_else(|| panic!("a count in `{l}`"));
+        let samples: Vec<&str> = lines[i + 1..]
+            .iter()
+            .take_while(|s| s.starts_with("      "))
+            .copied()
+            .collect();
+        assert_eq!(samples.len(), n, "{out}");
+        for s in samples {
+            let v: Vec<f64> = s
+                .split_whitespace()
+                .map(|t| t.parse().expect("a number"))
+                .collect();
+            let (y, z) = (v[0], v[1]);
+            // on the cone: x² + y² = r(z)², r = 5 - 0.3 z, at x = 1
+            let r = 5.0 - 0.3 * z;
+            assert!((1.0 + y * y - r * r).abs() < 2e-3, "({y}, {z}) off the cone\n{out}");
+        }
+    }
+    assert_eq!(curves, 2, "{out}");
+}
