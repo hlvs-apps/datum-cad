@@ -735,29 +735,50 @@ fn path_str(path: &Path) -> GeometryResult<&str> {
         .ok_or_else(|| GeometryError::new(format!("non-UTF-8 path: {}", path.display())))
 }
 
-/// Write the export file `path` through `write` without ever losing the file already there.
+/// Write the export file `path` through `write` without ever losing, truncating or exposing
+/// the file already there. THE REPLACE POLICY of every kernel writer (STEP, named STEP,
+/// assembly STEP, STL):
 ///
-/// `write` gets a path of the SAME file name inside a fresh private directory next to the
-/// destination (`.datum-write-*`, so the STEP header and products — named after the file —
-/// come out byte-identical); only after it succeeded is that file renamed over the
-/// destination (atomic on one filesystem). A failed write leaves the destination untouched
-/// and removes the temporary directory with whatever half a file the kernel left in it.
-/// A destination the user cannot write (read-only) is refused before anything is written —
-/// a rename would replace it — and keeps its bytes; an existing destination's permissions
-/// carry over to the new file. A symlinked destination writes the file it points to.
+/// 1. **Which file.** A symlinked `path` writes the file at the end of its link chain
+///    (followed link by link, a relative target against its link's directory, at most 40
+///    links); the links stay links. A dangling chain creates the file it ends at — its
+///    directory must exist (none is created), as for any new file. The kernel output is
+///    named after `path` itself (the STEP header and products): the name the caller asked
+///    for, as a direct write names it.
+/// 2. **Staged first.** `write` writes a file of that name inside a fresh private directory
+///    (`.datum-write-*`, mode 0700) next to the target — or, when no directory can be made
+///    there and the target already exists, in the system temp directory. Nothing at the
+///    target changes until `write` succeeded; a failed write removes the staging directory
+///    with whatever half a file the kernel left in it.
+/// 3. **A new file** is renamed into place.
+/// 4. **An existing file** must be a regular file this user may write, else the write is
+///    refused and it keeps its bytes. It is REPLACED by a rename (atomic) only when the new
+///    inode grants exactly the access the old one did: staged next to it, its only link, the
+///    same owner and group (set where they differ — if that is not allowed, no rename), the
+///    same mode, and exactly its extended attributes — the POSIX ACL
+///    (`system.posix_acl_access`), `security.*`, `user.*` — copied, and any the staged file
+///    inherited that the target lacks (a directory's default ACL) removed, then read back.
+///    The attributes are read through Linux's xattr calls; elsewhere (macOS keeps ACLs
+///    outside the listable attributes) an existing file is never renamed over.
+/// 5. **Otherwise it is overwritten in place** — the same inode, so its ACL, attributes,
+///    owner, mode and other hard links all stay, and a read-only directory needs no file in
+///    it. Carefully: its old bytes are read first (a file this user cannot read is refused:
+///    it could not be restored), the room for a longer file is reserved before the first
+///    byte changes (a full disk fails with the file unchanged), and an overwrite that fails
+///    half-way writes the old bytes back.
 fn write_atomically<T>(
     path: &Path,
     write: impl FnOnce(&Path) -> GeometryResult<T>,
 ) -> GeometryResult<T> {
-    let fail = |what: &str, e: std::io::Error| {
+    let fail = |what: &str, e: &dyn std::fmt::Display| {
         GeometryError::new(format!("{what} {}: {e}", path.display()))
     };
-    let dest = match std::fs::symlink_metadata(path) {
-        Ok(m) if m.file_type().is_symlink() => std::fs::canonicalize(path)
-            .map_err(|e| fail("cannot resolve the output symlink", e))?,
-        _ => path.to_path_buf(),
-    };
-    let existing = match std::fs::metadata(&dest) {
+    let name = path.file_name().ok_or_else(|| {
+        GeometryError::new(format!("output path has no file name: {}", path.display()))
+    })?;
+    let target =
+        replace::output_target(path).map_err(|e| fail("cannot resolve the output path", &e))?;
+    let existing = match std::fs::metadata(&target) {
         Ok(m) if !m.is_file() => {
             return Err(GeometryError::new(format!(
                 "cannot write {}: it exists and is not a regular file",
@@ -769,35 +790,319 @@ fn write_atomically<T>(
             // this user may write the file at all.
             std::fs::OpenOptions::new()
                 .write(true)
-                .open(&dest)
-                .map_err(|e| fail("cannot write", e))?;
-            Some(m.permissions())
+                .open(&target)
+                .map_err(|e| fail("cannot write", &e))?;
+            Some(m)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(fail("cannot write", e)),
+        Err(e) => return Err(fail("cannot write", &e)),
     };
-    let name = dest.file_name().ok_or_else(|| {
-        GeometryError::new(format!("output path has no file name: {}", path.display()))
-    })?;
-    let parent = match dest.parent() {
+    let dir = match target.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
     };
-    let tmp = tempfile::Builder::new()
-        .prefix(".datum-write-")
-        .tempdir_in(parent)
-        .map_err(|e| fail("cannot create a temporary directory next to", e))?;
+    let staging = || {
+        let mut b = tempfile::Builder::new();
+        b.prefix(".datum-write-");
+        b
+    };
+    let (tmp, beside) = match staging().tempdir_in(dir) {
+        Ok(t) => (t, true),
+        Err(e) if existing.is_none() => return Err(fail("cannot create", &e)),
+        // An existing file in a directory this user cannot write: staged elsewhere, then
+        // overwritten in place (rule 5).
+        Err(_) => (
+            staging()
+                .tempdir()
+                .map_err(|e| fail("cannot create a temporary directory to write", &e))?,
+            false,
+        ),
+    };
     let staged = tmp.path().join(name);
     let out = write(&staged)?;
-    if let Some(perm) = existing {
-        std::fs::set_permissions(&staged, perm)
-            .map_err(|e| fail("cannot carry the permissions over to", e))?;
-    }
-    std::fs::rename(&staged, &dest).map_err(|e| fail("cannot move the written file to", e))?;
-    // The destination is written; the now-empty private directory is removed best effort
-    // (a failure there does not make the written file wrong).
+    let committed = match &existing {
+        None => std::fs::rename(&staged, &target)
+            .map_err(|e| fail("cannot move the written file to", &e)),
+        Some(meta) => {
+            let renamed = beside
+                && replace::grant_same_access(&staged, &target, meta).is_ok()
+                && std::fs::rename(&staged, &target).is_ok();
+            if renamed {
+                Ok(())
+            } else {
+                replace::overwrite_in_place(&staged, &target)
+                    .map_err(|e| fail("cannot overwrite", &e))
+            }
+        }
+    };
+    // The private directory (empty after a rename) is removed best effort: a failure there
+    // does not make the written file wrong.
     let _ = tmp.close();
-    Ok(out)
+    committed.map(|()| out)
+}
+
+/// The pieces of `write_atomically`'s replace policy.
+mod replace {
+    use std::fs::{File, Metadata, OpenOptions};
+    use std::io::{self, Read, Seek, SeekFrom, Write};
+    use std::path::{Path, PathBuf};
+
+    /// The longest symlink chain followed (Linux's own limit).
+    const MAX_LINKS: usize = 40;
+
+    /// The file a write to `path` lands on: `path`, or the end of its symlink chain — also
+    /// when that end does not exist yet (a dangling link: the write creates it).
+    pub(super) fn output_target(path: &Path) -> io::Result<PathBuf> {
+        let mut at = path.to_path_buf();
+        for _ in 0..MAX_LINKS {
+            match std::fs::symlink_metadata(&at) {
+                Ok(m) if m.file_type().is_symlink() => {
+                    let to = std::fs::read_link(&at)?;
+                    at = match at.parent() {
+                        Some(dir) if to.is_relative() => dir.join(to),
+                        _ => to,
+                    };
+                }
+                Ok(_) => return Ok(at),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(at),
+                Err(e) => return Err(e),
+            }
+        }
+        Err(io::Error::other(format!(
+            "more than {MAX_LINKS} symbolic links in a chain"
+        )))
+    }
+
+    /// Give the `staged` file exactly the access the existing `target` (`meta`) grants —
+    /// owner, group, mode and every extended attribute (rule 4) — or say why it cannot be
+    /// (then the caller overwrites `target` in place instead).
+    #[cfg(target_os = "linux")]
+    pub(super) fn grant_same_access(
+        staged: &Path,
+        target: &Path,
+        meta: &Metadata,
+    ) -> io::Result<()> {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if meta.nlink() != 1 {
+            return Err(io::Error::other("it has other hard links"));
+        }
+        let access = |m: &Metadata| (m.uid(), m.gid(), m.mode() & 0o7777);
+        let mine = std::fs::symlink_metadata(staged)?;
+        if (mine.uid(), mine.gid()) != (meta.uid(), meta.gid()) {
+            std::os::unix::fs::lchown(staged, Some(meta.uid()), Some(meta.gid()))?;
+        }
+        // After the owner (a chown clears the set-id bits), before the ACL (which sets the
+        // group bits to its mask — the target's mode already shows its own).
+        std::fs::set_permissions(
+            staged,
+            std::fs::Permissions::from_mode(meta.mode() & 0o7777),
+        )?;
+        xattr::mirror(target, staged)?;
+        if access(&std::fs::symlink_metadata(staged)?) != access(meta) {
+            return Err(io::Error::other("the owner or mode did not carry over"));
+        }
+        Ok(())
+    }
+
+    /// Off Linux an ACL may live outside the listable attributes: never renamed over.
+    #[cfg(not(target_os = "linux"))]
+    pub(super) fn grant_same_access(_: &Path, _: &Path, _: &Metadata) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "the access of an existing file is carried over only on Linux",
+        ))
+    }
+
+    /// Overwrite `target`'s own bytes with the `staged` file's (rule 5): the old bytes are
+    /// read first, a longer file's room is reserved before the first byte changes, and a
+    /// failed overwrite writes the old bytes back. The message says what state the file is
+    /// left in.
+    pub(super) fn overwrite_in_place(staged: &Path, target: &Path) -> Result<(), String> {
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(target)
+            .map_err(|e| {
+                format!("cannot open it to overwrite it in place ({e}); it is unchanged")
+            })?;
+        let mut old = Vec::new();
+        file.read_to_end(&mut old).map_err(|e| {
+            format!(
+                "cannot read its current bytes, kept to restore it should the overwrite fail \
+                 ({e}); it is unchanged"
+            )
+        })?;
+        let mut new = File::open(staged)
+            .map_err(|e| format!("cannot read the written file back ({e}); it is unchanged"))?;
+        let new_len = new
+            .metadata()
+            .map_err(|e| format!("cannot read the written file back ({e}); it is unchanged"))?
+            .len();
+        let old_len = old.len() as u64;
+        if let Err(e) = reserve(&file, old_len, new_len) {
+            let _ = file.set_len(old_len);
+            return Err(format!(
+                "no room for its new {new_len} bytes ({e}); it is unchanged"
+            ));
+        }
+        let copied = (|| -> io::Result<()> {
+            file.seek(SeekFrom::Start(0))?;
+            let n = io::copy(&mut new, &mut file)?;
+            if n != new_len {
+                return Err(io::Error::other(format!("copied {n} of {new_len} bytes")));
+            }
+            file.set_len(new_len)?;
+            file.sync_all()
+        })();
+        let Err(e) = copied else {
+            return Ok(());
+        };
+        let restored = (|| -> io::Result<()> {
+            file.seek(SeekFrom::Start(0))?;
+            file.write_all(&old)?;
+            file.set_len(old_len)?;
+            file.sync_all()
+        })();
+        Err(match restored {
+            Ok(()) => format!("the overwrite failed ({e}); its previous bytes were written back"),
+            Err(r) => format!(
+                "the overwrite failed ({e}) and writing its previous bytes back failed too ({r})"
+            ),
+        })
+    }
+
+    /// Reserve the disk space a file growing from `old_len` to `new_len` bytes needs, before
+    /// any of its bytes change (only the new tail is allocated). A filesystem that cannot
+    /// reserve ahead is not an error: the copy itself then finds out.
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
+    fn reserve(file: &File, old_len: u64, new_len: u64) -> io::Result<()> {
+        use std::os::fd::AsRawFd;
+        if new_len <= old_len {
+            return Ok(());
+        }
+        let (Ok(at), Ok(len)) = (
+            libc::off_t::try_from(old_len),
+            libc::off_t::try_from(new_len - old_len),
+        ) else {
+            return Err(io::Error::other("the file is too large"));
+        };
+        // SAFETY: a plain syscall on a descriptor `file` owns for the whole call.
+        match unsafe { libc::posix_fallocate(file.as_raw_fd(), at, len) } {
+            0 => Ok(()),
+            libc::EOPNOTSUPP | libc::EINVAL => Ok(()),
+            e => Err(io::Error::from_raw_os_error(e)),
+        }
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd")))]
+    fn reserve(_: &File, _: u64, _: u64) -> io::Result<()> {
+        Ok(())
+    }
+
+    /// Linux extended attributes, on paths that are not symlinks (the `l*` calls never
+    /// follow one).
+    #[cfg(target_os = "linux")]
+    mod xattr {
+        use std::ffi::{CStr, CString};
+        use std::io;
+        use std::os::unix::ffi::OsStrExt;
+        use std::path::Path;
+
+        fn c_path(p: &Path) -> io::Result<CString> {
+            CString::new(p.as_os_str().as_bytes())
+                .map_err(|_| io::Error::other("a path with a NUL byte"))
+        }
+
+        /// The xattr size protocol: ask for the size, then read into a buffer of it; a value
+        /// that grew in between (ERANGE) is asked for again, a few times at most.
+        fn read_sized(mut call: impl FnMut(*mut u8, usize) -> isize) -> io::Result<Vec<u8>> {
+            for _ in 0..8 {
+                let size = call(std::ptr::null_mut(), 0);
+                if size < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                let mut buf = vec![0u8; size as usize];
+                if buf.is_empty() {
+                    return Ok(buf);
+                }
+                let got = call(buf.as_mut_ptr(), buf.len());
+                if got >= 0 {
+                    buf.truncate(got as usize);
+                    return Ok(buf);
+                }
+                let e = io::Error::last_os_error();
+                if e.raw_os_error() != Some(libc::ERANGE) {
+                    return Err(e);
+                }
+            }
+            Err(io::Error::other("an extended attribute kept changing size"))
+        }
+
+        /// The attribute names this user can list on `p`, sorted (none where the filesystem
+        /// has no attributes).
+        fn names(p: &CStr) -> io::Result<Vec<CString>> {
+            // SAFETY: `p` is NUL-terminated; `buf` is null with `len` 0, or `len` writable
+            // bytes.
+            let raw = match read_sized(|buf, len| unsafe {
+                libc::llistxattr(p.as_ptr(), buf.cast(), len)
+            }) {
+                Ok(raw) => raw,
+                Err(e) if e.raw_os_error() == Some(libc::ENOTSUP) => Vec::new(),
+                Err(e) => return Err(e),
+            };
+            let mut out: Vec<CString> = raw
+                .split(|b| *b == 0)
+                .filter(|n| !n.is_empty())
+                .filter_map(|n| CString::new(n).ok())
+                .collect();
+            out.sort();
+            out.dedup();
+            Ok(out)
+        }
+
+        fn value(p: &CStr, name: &CStr) -> io::Result<Vec<u8>> {
+            // SAFETY: as in `names`; `name` is NUL-terminated.
+            read_sized(|buf, len| unsafe {
+                libc::lgetxattr(p.as_ptr(), name.as_ptr(), buf.cast(), len)
+            })
+        }
+
+        /// Give `to` exactly `from`'s extended attributes: every one copied, every other one
+        /// removed, then read back and compared.
+        pub(super) fn mirror(from: &Path, to: &Path) -> io::Result<()> {
+            let (from, to) = (c_path(from)?, c_path(to)?);
+            let want = names(&from)?;
+            for extra in names(&to)? {
+                if want.binary_search(&extra).is_err() {
+                    // SAFETY: both NUL-terminated.
+                    if unsafe { libc::lremovexattr(to.as_ptr(), extra.as_ptr()) } != 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                }
+            }
+            for name in &want {
+                let v = value(&from, name)?;
+                // SAFETY: both NUL-terminated; `v` holds `v.len()` readable bytes.
+                if unsafe {
+                    libc::lsetxattr(to.as_ptr(), name.as_ptr(), v.as_ptr().cast(), v.len(), 0)
+                } != 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+            if names(&to)? != want {
+                return Err(io::Error::other(
+                    "the extended attributes did not carry over",
+                ));
+            }
+            for name in &want {
+                if value(&to, name)? != value(&from, name)? {
+                    return Err(io::Error::other("an extended attribute did not carry over"));
+                }
+            }
+            Ok(())
+        }
+    }
 }
 
 impl GeometryBackend for OcctBackend {
