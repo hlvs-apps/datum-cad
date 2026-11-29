@@ -4055,9 +4055,13 @@ impl LocatedGeom<'_> {
         }
         // Stage 1: each slot's likeliest blockers (the parts that blocked most often so far,
         // then the biggest) — one failing pair decides a slot. Stage 2: every other pair of
-        // the slots stage 1 left undecided.
+        // the slots stage 1 left undecided. A slot a memoized failing pair already decides
+        // needs neither (the replay returns that `Fail` before reading any other pair).
         let open = |k: usize, o: usize, memos: &[PairMemo], pending: &PendingPairs| {
             o != m && present[o] && memos[k].get(m, o).is_none() && !pending.map.contains_key(&(k, m, o))
+        };
+        let decided = |k: usize, memos: &[PairMemo]| {
+            (0..present.len()).any(|o| o != m && present[o] && memos[k].get(m, o) == Some(Status::Fail))
         };
         let vol = |b: &BBox| (0..3).map(|i| (b.max[i] - b.min[i]).max(0.0)).product::<f64>();
         let mut likely: Vec<usize> = (0..present.len()).filter(|&o| o != m && present[o]).collect();
@@ -4069,7 +4073,7 @@ impl LocatedGeom<'_> {
                 .then(vol(&self.boxes[y]).total_cmp(&vol(&self.boxes[x])))
                 .then(x.cmp(&y))
         });
-        let ks: Vec<usize> = ks.collect();
+        let ks: Vec<usize> = ks.filter(|&k| !decided(k, memos)).collect();
         let first: Vec<(usize, usize)> = ks
             .iter()
             .flat_map(|&k| {
@@ -4086,7 +4090,7 @@ impl LocatedGeom<'_> {
         let rest: Vec<(usize, usize)> = ks
             .iter()
             .copied()
-            .filter(|&k| !(0..present.len()).any(|o| o != m && present[o] && memos[k].get(m, o) == Some(Status::Fail)))
+            .filter(|&k| !decided(k, memos))
             .flat_map(|k| {
                 (0..present.len())
                     .filter(|&o| open(k, o, memos, pending))
