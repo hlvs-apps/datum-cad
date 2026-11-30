@@ -104,12 +104,19 @@ impl Measures {
         out
     }
 
-    /// The largest relative difference of [`Self::differences`].
+    /// The largest relative difference of [`Self::differences`] — NaN when any quantity is
+    /// not a number (a NaN measure is never a match: `f64::max` would drop it).
     pub fn max_difference(&self, replay: &Measures) -> f64 {
         self.differences(replay)
             .into_iter()
             .map(|(_, _, _, r)| r)
-            .fold(0.0, f64::max)
+            .fold(0.0, |worst, r| {
+                if r.is_nan() || worst.is_nan() {
+                    f64::NAN
+                } else {
+                    worst.max(r)
+                }
+            })
     }
 }
 

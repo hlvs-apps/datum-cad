@@ -230,3 +230,30 @@ fn poses_compose_and_convert_to_axis_angle() {
     let flip = Pose::from_columns([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0], [0.0; 3]);
     assert!(flip.axis_angle().is_none());
 }
+
+#[test]
+fn a_nan_measure_is_never_a_match() {
+    let m = Measures {
+        volume: 1000.0,
+        area: 600.0,
+        bbox_min: [0.0; 3],
+        bbox_max: [10.0; 3],
+        centroid: [5.0; 3],
+    };
+    assert_eq!(m.max_difference(&m), 0.0);
+    for i in 0..11 {
+        let mut r = m;
+        match i {
+            0 => r.volume = f64::NAN,
+            1 => r.area = f64::NAN,
+            2..=4 => r.bbox_min[i - 2] = f64::NAN,
+            5..=7 => r.bbox_max[i - 5] = f64::NAN,
+            _ => r.centroid[i - 8] = f64::NAN,
+        }
+        let d = m.max_difference(&r);
+        assert!(d.is_nan(), "quantity {i}: {d}");
+        assert!(!(d <= REPLAY_TOLERANCE), "quantity {i} reads as a match");
+        // Also when datum's own measure is the NaN.
+        assert!(r.max_difference(&m).is_nan(), "quantity {i} (datum's)");
+    }
+}
