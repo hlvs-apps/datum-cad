@@ -570,3 +570,97 @@ fn every_example_part_lowers_to_a_model_that_reproduces_datum() {
         assert!(parts > 30, "only {parts} parts lowered");
     }
 }
+
+/// The real-Fusion acceptance cases: (case, example, function, the changed parameters).
+fn fusion_cases() -> Vec<(
+    &'static str,
+    &'static str,
+    &'static str,
+    Vec<(&'static str, Quantity)>,
+)> {
+    vec![
+        (
+            "cleat",
+            "examples/profiles_trig_mirror.datum",
+            "right_cleat",
+            vec![
+                ("lean", Quantity::rad(15f64.to_radians())),
+                ("r", Quantity::mm(4.0)),
+                ("depth", Quantity::mm(18.0)),
+            ],
+        ),
+        (
+            "bosses",
+            "examples/circular_pattern.datum",
+            "boss_circle",
+            vec![
+                ("count", Quantity::count(8.0)),
+                ("radius", Quantity::mm(30.0)),
+            ],
+        ),
+        (
+            "bushing",
+            "examples/bushing.datum",
+            "bushing",
+            vec![
+                ("outer_d", Quantity::mm(24.0)),
+                ("bore_d", Quantity::mm(10.0)),
+                ("height", Quantity::mm(15.0)),
+            ],
+        ),
+        (
+            "uprights",
+            "examples/fillet_edges_box.datum",
+            "rounded_uprights",
+            vec![("width", Quantity::mm(50.0)), ("radius", Quantity::mm(4.0))],
+        ),
+    ]
+}
+
+/// Writes, per real-Fusion acceptance case, into `$DATUM_FUSION_OUT`: `<case>.ts` (the
+/// lowered model's build script), `<case>.set.ts` (the changed parameters), and datum's
+/// own STEP of the part at the default point and at the changed values
+/// (`<case>.datum.step`, `<case>.datum.set.step`) — measured with `datum inspect` against
+/// Fusion's STEP exports (docs/targets/MODEL.md §6).
+#[test]
+#[ignore = "writes the Fusion acceptance scripts into $DATUM_FUSION_OUT"]
+fn write_the_lowered_fusion_acceptance_scripts() {
+    use datum_core::geom::GeometryBackend;
+    use datum_param::target::{EmitOptions, ParamTarget, Scope};
+    let out = PathBuf::from(std::env::var("DATUM_FUSION_OUT").expect("set DATUM_FUSION_OUT"));
+    std::fs::create_dir_all(&out).expect("create the output directory");
+    for (case, rel, f, changes) in fusion_cases() {
+        let path = workspace().join(rel);
+        let input = CompileInput::Path(&path);
+        let c = compile_parametric(input, Some(f), &BTreeMap::new());
+        let r = check_bindings(input, Some(f), &BTreeMap::new());
+        let low = lower(&c, &r, f).unwrap_or_else(|e| panic!("{case}: {e}"));
+        let scope = Scope::Component(ComponentId(0));
+        let options = EmitOptions {
+            stem: case.to_string(),
+            scope: scope.clone(),
+            report: true,
+        };
+        let files = datum_param::targets::fusion::FusionTarget
+            .emit(&low.model, &options)
+            .unwrap_or_else(|e| panic!("{case}: {e}"));
+        for file in files {
+            std::fs::write(out.join(&file.path), &file.contents).expect("write the script");
+            println!("{case}: {} ({} bytes)", file.path, file.contents.len());
+        }
+        let values: BTreeMap<String, Quantity> =
+            changes.iter().map(|(n, q)| (n.to_string(), *q)).collect();
+        let set = datum_param::targets::fusion::set_parameters_script(&low.model, &values, &scope)
+            .unwrap_or_else(|e| panic!("{case}: {e}"));
+        std::fs::write(out.join(format!("{case}.set.ts")), set).expect("write the set script");
+        for (suffix, point) in [("datum", BTreeMap::new()), ("datum.set", values.clone())] {
+            let pc = compile_parametric(input, Some(f), &point);
+            let design = pc.design.as_ref().expect("compiles");
+            let mut b = backend();
+            let (h, _) = datum_core::geom::lower_shape_to(design, &mut b, pc.root.expect("root"))
+                .expect("lowers");
+            b.write_step(h, &out.join(format!("{case}.{suffix}.step")))
+                .expect("write the STEP");
+        }
+    }
+}

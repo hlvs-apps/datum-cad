@@ -216,6 +216,7 @@ crates/datum-occt/    OpenCASCADE FFI (C++ shim + Rust bindings)
   tests/                     discharge, export, optimize, assembly, structural (FEM) tests
 crates/datum-fem/     approximate print-aware FEM: gmsh + CalculiX as subprocesses (no datum-core dependency)
 crates/datum-param/   parametric export to other CAD programs (no OCCT; depends on datum-core only): the neutral ParamModel (src/model/: parameters, components, features, occurrences, connectors, evaluate), the ParamTarget trait (src/target.rs) and the writers; contract + capability table in docs/targets/MODEL.md
+  src/lower/                 the IR → ParamModel lowering: cx.rs (LowerCx: parameters, guards, every IR number's expression, frozen bodies), part.rs (lower_part: one part's shape tree as features, mirroring geom.rs) — MODEL.md §7; corpus check crates/datum-occt/tests/param_lower.rs
   src/targets/fusion/writer.rs  the Fusion 360 writer: a ParamModel as one parametric TypeScript script (runtime in prelude.rs)
   src/targets/fusion/brep.rs  Fusion frozen bodies: a BrepDesc as BRepBodyDefinition TypeScript (docs/targets/FUSION.md §7.1)
   tests/fusion_golden.rs     byte-exact golden scripts (tests/golden/fusion/) of the hand-built models (tests/models/), matching .datum sources in tests/acceptance/

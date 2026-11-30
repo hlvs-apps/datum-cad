@@ -1789,28 +1789,129 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
         self.c(Quantity::mm(v))
     }
 
+    // The constructions below fold what is exact (a constant operation is its value, `x ± 0`
+    // is `x`, `x · 1` and `x / 1` are `x`, `0 · x` is 0): the same numbers, shorter
+    // expressions — every target prints each coordinate in full.
+
+    /// The constant `id` is, if it is one.
+    fn konst(&self, id: ExprId) -> Option<Quantity> {
+        match self.cx.builder.model().arena.get(id).map(|n| &n.node) {
+            Some(Node::Const(q)) => Some(*q),
+            _ => None,
+        }
+    }
+
+    /// `op(args)`, folded to a constant when every operand is one.
+    fn fold(
+        &mut self,
+        args: &[ExprId],
+        f: impl FnOnce(&mut ExprArena) -> Result<ExprId, ExprError>,
+    ) -> R<ExprId> {
+        let id = self.op(f)?;
+        if args.iter().all(|a| self.konst(*a).is_some()) {
+            let q = self
+                .cx
+                .builder
+                .model()
+                .arena
+                .value(id)
+                .ok_or_else(|| Fail::from(internal("a folded constant", Span::new(0, 0))))?;
+            return self.c(q);
+        }
+        Ok(id)
+    }
+
+    fn is_value(&self, id: ExprId, v: f64) -> bool {
+        self.konst(id).is_some_and(|q| q.value == v)
+    }
+
     fn add(&mut self, a: ExprId, b: ExprId) -> R<ExprId> {
-        self.op(|x| x.add(a, b))
+        let same = |s: &Self| {
+            s.cx.builder.model().arena.value(a).map(|q| q.dim)
+                == s.cx.builder.model().arena.value(b).map(|q| q.dim)
+        };
+        if self.is_value(b, 0.0) && same(self) {
+            return Ok(a);
+        }
+        if self.is_value(a, 0.0) && same(self) {
+            return Ok(b);
+        }
+        self.fold(&[a, b], |x| x.add(a, b))
     }
 
     fn sub(&mut self, a: ExprId, b: ExprId) -> R<ExprId> {
-        self.op(|x| x.sub(a, b))
+        let same = |s: &Self| {
+            s.cx.builder.model().arena.value(a).map(|q| q.dim)
+                == s.cx.builder.model().arena.value(b).map(|q| q.dim)
+        };
+        if self.is_value(b, 0.0) && same(self) {
+            return Ok(a);
+        }
+        if self.is_value(a, 0.0) && same(self) && self.konst(b).is_none() {
+            return self.neg(b);
+        }
+        self.fold(&[a, b], |x| x.sub(a, b))
     }
 
     fn mul(&mut self, a: ExprId, b: ExprId) -> R<ExprId> {
-        self.op(|x| x.mul(a, b))
+        let scalar = |s: &Self, id: ExprId| {
+            s.cx.builder
+                .model()
+                .arena
+                .value(id)
+                .is_some_and(|q| q.dim.is_scalar_like())
+        };
+        if self.is_value(b, 1.0) && scalar(self, b) {
+            return Ok(a);
+        }
+        if self.is_value(a, 1.0) && scalar(self, a) {
+            return Ok(b);
+        }
+        if self.is_value(a, 0.0) || self.is_value(b, 0.0) {
+            let dim = self.op(|x| x.mul(a, b))?;
+            let q = self
+                .cx
+                .builder
+                .model()
+                .arena
+                .value(dim)
+                .ok_or_else(|| Fail::from(internal("a product", Span::new(0, 0))))?;
+            return self.c(Quantity::new(0.0, q.dim));
+        }
+        self.fold(&[a, b], |x| x.mul(a, b))
     }
 
     fn div(&mut self, a: ExprId, b: ExprId) -> R<ExprId> {
-        self.op(|x| x.div(a, b))
+        let scalar = self
+            .cx
+            .builder
+            .model()
+            .arena
+            .value(b)
+            .is_some_and(|q| q.dim.is_scalar_like());
+        if self.is_value(b, 1.0) && scalar {
+            return Ok(a);
+        }
+        if self.is_value(a, 0.0) && self.val(b) != 0.0 {
+            let q = self.op(|x| x.div(a, b))?;
+            let dim = self
+                .cx
+                .builder
+                .model()
+                .arena
+                .value(q)
+                .ok_or_else(|| Fail::from(internal("a quotient", Span::new(0, 0))))?;
+            return self.c(Quantity::new(0.0, dim.dim));
+        }
+        self.fold(&[a, b], |x| x.div(a, b))
     }
 
     fn neg(&mut self, a: ExprId) -> R<ExprId> {
-        self.op(|x| x.neg(a))
+        self.fold(&[a], |x| x.neg(a))
     }
 
     fn call(&mut self, f: Func, args: &[ExprId]) -> R<ExprId> {
-        self.op(|x| x.call(f, args))
+        self.fold(args, |x| x.call(f, args))
     }
 
     /// `sqrt(x² + y²)`.
