@@ -3094,9 +3094,15 @@ impl<'a> Evaluator<'a> {
             let process = BuiltinProcess::from_ident(&ident);
             if let Some(p) = process.filter(|p| p.setting(field).is_some()) {
                 if let Some(q) = self.resolved_settings(p, &overrides).get(field) {
-                    // Resolved through settings literals whose fields may be computed:
-                    // not followed.
-                    return Ok(Value::opaque(q));
+                    // A field the settings LITERAL sets may be computed (its tracking is
+                    // not kept): not followed. Otherwise it is the built-in default or
+                    // the design-level block `fn main` declares — evaluated in `main`'s
+                    // scope, which has no parameters: a constant.
+                    return Ok(if overrides.contains_key(field) {
+                        Value::opaque(q)
+                    } else {
+                        Value::konst(q)
+                    });
                 }
             }
             self.fatal(

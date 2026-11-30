@@ -27,9 +27,20 @@
 //! included), struct literal fields and `s.field` reads, lists, tuples, indexing,
 //! comprehension elements and `for` bodies. A loop variable over a range is a CONSTANT
 //! per iteration (`i * spacing` stays symbolic in `spacing`). A literal, a material
-//! property, a standard part's tabulated dimension, `standard_gravity()` and `len(xs)`
-//! are constants. Everything else a builtin computes (a joint's sized dimension, a
-//! process setting read, `center_distance`, `atan2`, `hypot`, …) is untracked.
+//! property, a standard part's tabulated dimension, `standard_gravity()`, `len(xs)` and a
+//! process setting read (`fdm.running_clearance`) are constants — unless a settings
+//! literal sets that field, then the read is untracked. Everything else a builtin
+//! computes (a joint's sized dimension, `center_distance`, `atan2`, `hypot`, …) is
+//! untracked.
+//!
+//! ## IR numbers: bindings and the perturbation check
+//!
+//! Every geometry-defining number the IR stores is a [`Slot`] ([`slots`]); the builtin
+//! that stores it records a [`Binding`] of its tracking at that point — exactly one per
+//! slot ([`coverage`]). [`check_bindings`] re-runs the evaluator with each free
+//! parameter moved and reports the structural parameters, the FROZEN numbers (they
+//! move with a parameter but are not tracked, `W0901`) and any wrong expression (an
+//! internal error, `E0902`) in a [`DependencyReport`].
 //!
 //! ## Validity: guards and structural parameters
 //!
@@ -55,9 +66,11 @@
 //! record past [`MAX_GUARDS`] guards) is the localized error `E0901`, never an
 //! unbounded allocation.
 
+pub mod check;
 pub mod expr;
 pub mod slots;
 
+pub use check::{check_bindings, DependencyReport};
 pub use expr::{ExprArena, ExprError, ExprEval, ExprId, ExprNode, Func, Node, DISPLAY_LIMIT};
 pub use slots::{ir_numbers, Slot};
 

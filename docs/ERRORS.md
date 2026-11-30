@@ -1838,6 +1838,43 @@ fn probe(w: Length = 1mm) -> Count {
 **Fix:** compute the repeated values from fewer parameter-dependent terms (build the list from
 constants and add the parameter once where the list is used), or use fewer elements.
 
+### The perturbation check (`datum_core::param::check_bindings`)
+
+Every geometry-defining number of the IR (a shape's dimensions, a profile's points, a path's
+spine, a gear mesh's module, a located interface's frame, …) is BOUND to its tracking: an
+expression over the parameters, a constant, or untracked. The check re-runs the evaluator with
+each free parameter moved by a small step that keeps every decision of the run, and holds each
+binding against the re-run.
+
+#### W0901 — a value depends on a parameter but is not expressible (warning)
+A number moved when parameter `p` moved, but no expression over the parameters records how: the
+builtin that stored it DERIVES it (a `center_distance` placement, an `atan2` / `hypot` result, a
+printed thread's or a joint's sized features, a located interface's mate frame read from its
+locator, a panel mount's panel thickness), or it was computed from such a value. A parametric
+export can only carry it as a FROZEN number (right at the checked parameter values, stale once
+`p` changes). Message: ``value translate #2 dx (= 48mm) depends on parameter `m` but is not
+expressible: …``.
+```datum
+fn probe(m: Length = 2mm) -> Solid {
+    let g1 = spur_gear(m, 17, 20deg, 5mm);
+    let g2 = spur_gear(m, 31, 20deg, 5mm);
+    return union(g1, move(g2, center_distance(g1, g2), 0mm, 0mm));   // [W0901] the move's dx
+}
+```
+**Fix:** none needed to build. To keep the value parametric, compute it in the source from the
+parameters (`move(g2, m * (17 + 31) / 2, 0mm, 0mm)` instead of `center_distance`, `sin` / `cos` /
+`sqrt` instead of `atan2` / `hypot`).
+
+#### E0902 — a parametric expression did not predict the re-run (internal error)
+A number's recorded expression, evaluated with parameter `p` moved, differs from what the
+evaluator computed there (beyond `1e-9` relative). The tracker must never record a wrong
+expression, so this is a compiler bug, never a source error. **Fix:** report it with the source.
+
+#### E0903 — an IR number without exactly one parametric binding (internal error)
+An IR number has no binding, is bound twice, or a binding names a number the IR does not hold —
+a builtin did not record what it stored. A compiler bug, never a source error. **Fix:** report it
+with the source.
+
 ## 5. Phase: module loader (`module.rs`) — imports & the sandbox
 
 These fire when resolving `import "…";` and `module::name` references. Note: a **missing _entry_
