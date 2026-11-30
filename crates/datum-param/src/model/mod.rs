@@ -65,6 +65,21 @@ pub struct ParamModel {
     pub occurrences: Vec<Occurrence>,
     /// The connectors between occurrences, in source order.
     pub connectors: Vec<Connector>,
+    /// Numbers that DEPEND on parameters but are no expression (datum's frozen numbers,
+    /// `W0901`): the model holds them as constants at the default point; every target
+    /// states them as fixed at export.
+    pub fixed: Vec<FixedNumber>,
+}
+
+/// A number held constant although it depends on parameters (see [`ParamModel::fixed`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FixedNumber {
+    /// Where it sits (`component/feature:path`, or datum's IR slot name).
+    pub site: String,
+    /// The parameters it depends on but does not follow.
+    pub depends_on: Vec<String>,
+    /// Why (`computed by hypot`, `a joint's sized dimension`, …).
+    pub note: String,
 }
 
 /// One parameter.
@@ -717,28 +732,28 @@ impl ParamModel {
 
 /// What dimension an expression slot of the model must have.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Slot {
+pub enum ValueKind {
     Length,
     Angle,
     /// A count or a dimensionless number (a direction component).
     Scalar,
 }
 
-impl Slot {
+impl ValueKind {
     /// Whether a value of dimension `dim` may fill the slot.
     pub fn accepts(self, dim: Dimension) -> bool {
         match self {
-            Slot::Length => dim == Dimension::Length,
-            Slot::Angle => dim == Dimension::Angle,
-            Slot::Scalar => dim.is_scalar_like(),
+            ValueKind::Length => dim == Dimension::Length,
+            ValueKind::Angle => dim == Dimension::Angle,
+            ValueKind::Scalar => dim.is_scalar_like(),
         }
     }
 
     pub fn name(self) -> &'static str {
         match self {
-            Slot::Length => "Length",
-            Slot::Angle => "Angle",
-            Slot::Scalar => "dimensionless number",
+            ValueKind::Length => "Length",
+            ValueKind::Angle => "Angle",
+            ValueKind::Scalar => "dimensionless number",
         }
     }
 }
@@ -747,18 +762,18 @@ impl Slot {
 /// enumeration evaluation, validation and the writers share.
 pub(crate) struct Walk<'f> {
     path: Vec<String>,
-    f: &'f mut dyn FnMut(&str, ExprId, Slot),
+    f: &'f mut dyn FnMut(&str, ExprId, ValueKind),
 }
 
 impl<'f> Walk<'f> {
-    pub(crate) fn new(f: &'f mut dyn FnMut(&str, ExprId, Slot)) -> Self {
+    pub(crate) fn new(f: &'f mut dyn FnMut(&str, ExprId, ValueKind)) -> Self {
         Walk {
             path: Vec::new(),
             f,
         }
     }
 
-    fn at(&mut self, name: &str, id: ExprId, slot: Slot) {
+    fn at(&mut self, name: &str, id: ExprId, slot: ValueKind) {
         self.path.push(name.to_string());
         let p = self.path.join(".");
         self.path.pop();
@@ -773,12 +788,12 @@ impl<'f> Walk<'f> {
 
     fn p2(&mut self, name: &str, p: P2) {
         self.scope(name.to_string(), |w| {
-            w.at("u", p.u, Slot::Length);
-            w.at("v", p.v, Slot::Length);
+            w.at("u", p.u, ValueKind::Length);
+            w.at("v", p.v, ValueKind::Length);
         });
     }
 
-    fn v3(&mut self, name: &str, v: V3, slot: Slot) {
+    fn v3(&mut self, name: &str, v: V3, slot: ValueKind) {
         self.scope(name.to_string(), |w| {
             for (c, id) in ["x", "y", "z"].iter().zip(v) {
                 w.at(c, id, slot);
@@ -790,9 +805,9 @@ impl<'f> Walk<'f> {
         match plane {
             SketchPlane::Base(_) | SketchPlane::PathStart { .. } => {}
             SketchPlane::Offset { distance, .. } => {
-                self.at("plane.offset", *distance, Slot::Length)
+                self.at("plane.offset", *distance, ValueKind::Length)
             }
-            SketchPlane::Angled { angle, .. } => self.at("plane.angle", *angle, Slot::Angle),
+            SketchPlane::Angled { angle, .. } => self.at("plane.angle", *angle, ValueKind::Angle),
         }
     }
 
@@ -804,7 +819,7 @@ impl<'f> Walk<'f> {
                     w.p2("mid", *mid);
                     w.p2("to", *to);
                     if let Some(r) = radius {
-                        w.at("radius", *r, Slot::Length);
+                        w.at("radius", *r, ValueKind::Length);
                     }
                 }
             });
@@ -815,7 +830,7 @@ impl<'f> Walk<'f> {
         match c {
             Curve::Circle { center, diameter } => {
                 self.p2("center", *center);
-                self.at("diameter", *diameter, Slot::Length);
+                self.at("diameter", *diameter, ValueKind::Length);
             }
             Curve::Rect {
                 corner,
@@ -823,8 +838,8 @@ impl<'f> Walk<'f> {
                 height,
             } => {
                 self.p2("corner", *corner);
-                self.at("width", *width, Slot::Length);
-                self.at("height", *height, Slot::Length);
+                self.at("width", *width, ValueKind::Length);
+                self.at("height", *height, ValueKind::Length);
             }
             Curve::Polygon { vertices } => {
                 for (i, v) in vertices.iter().enumerate() {
@@ -837,7 +852,7 @@ impl<'f> Walk<'f> {
             }
             Curve::Spline { points } => {
                 for (i, p) in points.iter().enumerate() {
-                    self.v3(&format!("points[{i}]"), *p, Slot::Length);
+                    self.v3(&format!("points[{i}]"), *p, ValueKind::Length);
                 }
             }
         }
@@ -847,8 +862,8 @@ impl<'f> Walk<'f> {
         if let EdgeSelection::Keys(keys) = e {
             for (i, k) in keys.iter().enumerate() {
                 self.scope(format!("edges[{i}]"), |w| {
-                    w.v3("point", k.point, Slot::Length);
-                    w.v3("direction", k.direction, Slot::Scalar);
+                    w.v3("point", k.point, ValueKind::Length);
+                    w.v3("direction", k.direction, ValueKind::Scalar);
                 });
             }
         }
@@ -862,90 +877,92 @@ impl<'f> Walk<'f> {
                     self.scope(format!("curves[{i}]"), |w| w.curve(c));
                 }
             }
-            FeatureKind::Extrude { distance, .. } => self.at("distance", *distance, Slot::Length),
-            FeatureKind::Revolve { angle, .. } => self.at("angle", *angle, Slot::Angle),
+            FeatureKind::Extrude { distance, .. } => {
+                self.at("distance", *distance, ValueKind::Length)
+            }
+            FeatureKind::Revolve { angle, .. } => self.at("angle", *angle, ValueKind::Angle),
             FeatureKind::Sweep { .. } | FeatureKind::Loft { .. } => {}
             FeatureKind::Primitive { shape, .. } => match shape {
                 Primitive::Box { x, y, z } => {
-                    self.at("x", *x, Slot::Length);
-                    self.at("y", *y, Slot::Length);
-                    self.at("z", *z, Slot::Length);
+                    self.at("x", *x, ValueKind::Length);
+                    self.at("y", *y, ValueKind::Length);
+                    self.at("z", *z, ValueKind::Length);
                 }
                 Primitive::Cylinder { diameter, height } => {
-                    self.at("diameter", *diameter, Slot::Length);
-                    self.at("height", *height, Slot::Length);
+                    self.at("diameter", *diameter, ValueKind::Length);
+                    self.at("height", *height, ValueKind::Length);
                 }
                 Primitive::Cone {
                     base_diameter,
                     top_diameter,
                     height,
                 } => {
-                    self.at("base_diameter", *base_diameter, Slot::Length);
-                    self.at("top_diameter", *top_diameter, Slot::Length);
-                    self.at("height", *height, Slot::Length);
+                    self.at("base_diameter", *base_diameter, ValueKind::Length);
+                    self.at("top_diameter", *top_diameter, ValueKind::Length);
+                    self.at("height", *height, ValueKind::Length);
                 }
-                Primitive::Sphere { diameter } => self.at("diameter", *diameter, Slot::Length),
+                Primitive::Sphere { diameter } => self.at("diameter", *diameter, ValueKind::Length),
             },
             FeatureKind::Fillet { edges, radius, .. } => {
                 self.edges(edges);
-                self.at("radius", *radius, Slot::Length);
+                self.at("radius", *radius, ValueKind::Length);
             }
             FeatureKind::Chamfer {
                 edges, distance, ..
             } => {
                 self.edges(edges);
-                self.at("distance", *distance, Slot::Length);
+                self.at("distance", *distance, ValueKind::Length);
             }
             FeatureKind::Shell {
                 open, thickness, ..
             } => {
                 for (i, k) in open.iter().enumerate() {
                     self.scope(format!("open[{i}]"), |w| {
-                        w.v3("point", k.point, Slot::Length);
-                        w.v3("normal", k.normal, Slot::Scalar);
+                        w.v3("point", k.point, ValueKind::Length);
+                        w.v3("normal", k.normal, ValueKind::Scalar);
                     });
                 }
-                self.at("thickness", *thickness, Slot::Length);
+                self.at("thickness", *thickness, ValueKind::Length);
             }
             FeatureKind::Combine { .. } => {}
             FeatureKind::Move { motion, .. } => match motion {
-                Motion::Translate { offset } => self.v3("offset", *offset, Slot::Length),
+                Motion::Translate { offset } => self.v3("offset", *offset, ValueKind::Length),
                 Motion::Rotate { axis, angle } => {
-                    self.v3("axis", *axis, Slot::Scalar);
-                    self.at("angle", *angle, Slot::Angle);
+                    self.v3("axis", *axis, ValueKind::Scalar);
+                    self.at("angle", *angle, ValueKind::Angle);
                 }
             },
-            FeatureKind::Mirror { normal, .. } => self.v3("normal", *normal, Slot::Scalar),
+            FeatureKind::Mirror { normal, .. } => self.v3("normal", *normal, ValueKind::Scalar),
             FeatureKind::Pattern { layout, .. } => match layout {
                 PatternLayout::Linear { count, spacing, .. } => {
-                    self.at("count", *count, Slot::Scalar);
-                    self.at("spacing", *spacing, Slot::Length);
+                    self.at("count", *count, ValueKind::Scalar);
+                    self.at("spacing", *spacing, ValueKind::Length);
                 }
                 PatternLayout::Circular { count, angle, .. } => {
-                    self.at("count", *count, Slot::Scalar);
-                    self.at("angle", *angle, Slot::Angle);
+                    self.at("count", *count, ValueKind::Scalar);
+                    self.at("angle", *angle, ValueKind::Angle);
                 }
             },
             FeatureKind::Hole(h) => {
                 self.plane(&h.plane);
                 self.p2("at", h.at);
-                self.at("diameter", h.diameter, Slot::Length);
+                self.at("diameter", h.diameter, ValueKind::Length);
                 if let HoleExtent::Blind(d) = h.extent {
-                    self.at("depth", d, Slot::Length);
+                    self.at("depth", d, ValueKind::Length);
                 }
                 match h.kind {
                     HoleKind::Simple => {}
                     HoleKind::Counterbore { diameter, depth } => {
-                        self.at("counterbore.diameter", diameter, Slot::Length);
-                        self.at("counterbore.depth", depth, Slot::Length);
+                        self.at("counterbore.diameter", diameter, ValueKind::Length);
+                        self.at("counterbore.depth", depth, ValueKind::Length);
                     }
                     HoleKind::Countersink { diameter, angle } => {
-                        self.at("countersink.diameter", diameter, Slot::Length);
-                        self.at("countersink.angle", angle, Slot::Angle);
+                        self.at("countersink.diameter", diameter, ValueKind::Length);
+                        self.at("countersink.angle", angle, ValueKind::Angle);
                     }
                 }
                 if let Some(t) = h.tip_angle {
-                    self.at("tip_angle", t, Slot::Angle);
+                    self.at("tip_angle", t, ValueKind::Angle);
                 }
             }
             FeatureKind::Frozen(_) => {}
@@ -956,47 +973,47 @@ impl<'f> Walk<'f> {
         match p.rotation {
             Rotation::Identity => {}
             Rotation::AxisAngle { axis, angle } => {
-                self.v3("rotation.axis", axis, Slot::Scalar);
-                self.at("rotation.angle", angle, Slot::Angle);
+                self.v3("rotation.axis", axis, ValueKind::Scalar);
+                self.at("rotation.angle", angle, ValueKind::Angle);
             }
             Rotation::Basis { x, y, z } => {
-                self.v3("rotation.x", x, Slot::Scalar);
-                self.v3("rotation.y", y, Slot::Scalar);
-                self.v3("rotation.z", z, Slot::Scalar);
+                self.v3("rotation.x", x, ValueKind::Scalar);
+                self.v3("rotation.y", y, ValueKind::Scalar);
+                self.v3("rotation.z", z, ValueKind::Scalar);
             }
         }
-        self.v3("translation", p.translation, Slot::Length);
+        self.v3("translation", p.translation, ValueKind::Length);
     }
 
     pub(crate) fn mate(&mut self, name: &str, m: &MateFrame) {
         self.scope(name.to_string(), |w| {
-            w.v3("origin", m.origin, Slot::Length);
-            w.v3("z", m.z, Slot::Scalar);
-            w.v3("x", m.x, Slot::Scalar);
+            w.v3("origin", m.origin, ValueKind::Length);
+            w.v3("z", m.z, ValueKind::Scalar);
+            w.v3("x", m.x, ValueKind::Scalar);
         });
     }
 }
 
 /// Every expression of `kind`, with its site path and slot, in a fixed order.
-pub fn feature_exprs(kind: &FeatureKind) -> Vec<(String, ExprId, Slot)> {
+pub fn feature_exprs(kind: &FeatureKind) -> Vec<(String, ExprId, ValueKind)> {
     let mut out = Vec::new();
-    let mut f = |p: &str, id: ExprId, s: Slot| out.push((p.to_string(), id, s));
+    let mut f = |p: &str, id: ExprId, s: ValueKind| out.push((p.to_string(), id, s));
     Walk::new(&mut f).feature(kind);
     out
 }
 
 /// Every expression of a placement (`rotation.*`, `translation.*`).
-pub fn placement_exprs(p: &Placement) -> Vec<(String, ExprId, Slot)> {
+pub fn placement_exprs(p: &Placement) -> Vec<(String, ExprId, ValueKind)> {
     let mut out = Vec::new();
-    let mut f = |path: &str, id: ExprId, s: Slot| out.push((path.to_string(), id, s));
+    let mut f = |path: &str, id: ExprId, s: ValueKind| out.push((path.to_string(), id, s));
     Walk::new(&mut f).placement(p);
     out
 }
 
 /// Every expression of a connector's two mate frames.
-pub fn connector_exprs(c: &Connector) -> Vec<(String, ExprId, Slot)> {
+pub fn connector_exprs(c: &Connector) -> Vec<(String, ExprId, ValueKind)> {
     let mut out = Vec::new();
-    let mut f = |path: &str, id: ExprId, s: Slot| out.push((path.to_string(), id, s));
+    let mut f = |path: &str, id: ExprId, s: ValueKind| out.push((path.to_string(), id, s));
     let mut w = Walk::new(&mut f);
     w.mate("frame_a", &c.frame_a);
     w.mate("frame_b", &c.frame_b);

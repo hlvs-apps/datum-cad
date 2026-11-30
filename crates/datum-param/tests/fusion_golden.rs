@@ -190,6 +190,57 @@ fn a_construct_fusion_cannot_build_is_reported_never_dropped() {
 }
 
 #[test]
+fn structural_parameters_are_built_in_and_fixed_numbers_are_stated() {
+    let mut b = ModelBuilder::new("row");
+    b.param("n", Quantity::count(4.0)).unwrap();
+    b.param("pitch", Quantity::mm(10.0)).unwrap();
+    b.structural("n").unwrap();
+    let c = b.component("row", ComponentRole::Made);
+    let body = b.body(c, "peg");
+    let shape = Primitive::Cylinder {
+        diameter: b.e("pitch / 2").unwrap(),
+        height: b.e("5mm").unwrap(),
+    };
+    b.feature(c, "peg", FeatureKind::Primitive { shape, body });
+    let layout = PatternLayout::Linear {
+        direction: Axis::X,
+        count: b.e("n").unwrap(),
+        spacing: b.e("pitch * n / 4").unwrap(),
+    };
+    b.feature(
+        c,
+        "row",
+        FeatureKind::Pattern {
+            of: PatternOf::Bodies(body),
+            layout,
+        },
+    );
+    b.fixed("row/peg:height", &["pitch"], "computed by hypot");
+    let id = b.identity().unwrap();
+    b.occurrence(None, "row", c, id);
+    let m = b.finish().unwrap();
+    let ts = emit(&m, "row", Scope::Assembly);
+    // `n` is no user parameter; its uses are its value at export.
+    assert!(!ts.contains("param('n'"), "{ts}");
+    assert!(
+        ts.contains("linPattern(root, b0_0, 0, '4', '{pitch} * 4 / 4');"),
+        "{ts}"
+    );
+    assert!(ts.contains("parameter n = 4 is STRUCTURAL"), "{ts}");
+    assert!(
+        ts.contains("row/peg:height: held at its value at export although it depends on pitch"),
+        "{ts}"
+    );
+    let values = [("n".to_string(), Quantity::count(5.0))]
+        .into_iter()
+        .collect();
+    assert!(matches!(
+        set_parameters_script(&m, &values, &Scope::Assembly),
+        Err(EmitError::Options(_))
+    ));
+}
+
+#[test]
 fn the_capability_table_covers_every_construct() {
     let caps = FusionTarget.capabilities();
     assert_eq!(caps.target, "fusion");

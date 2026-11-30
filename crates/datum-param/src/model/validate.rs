@@ -41,7 +41,7 @@ impl<'m> Check<'m> {
         });
     }
 
-    fn expr(&mut self, site: &str, id: ExprId, slot: Slot) {
+    fn expr(&mut self, site: &str, id: ExprId, slot: ValueKind) {
         match self.model.arena.get(id) {
             None => self.err(site, format!("no expression node #{}", id.index())),
             Some(n) if !slot.accepts(n.dim) => self.err(

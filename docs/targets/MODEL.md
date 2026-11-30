@@ -1,0 +1,242 @@
+# The neutral parametric model — contract and target capabilities
+
+`crates/datum-param` (OCCT-free, depends on `datum-core` only) holds the layer between
+datum's evaluator expressions and the CAD target writers:
+
+```text
+evaluator expressions (Phase 1)  →  an expression per IR number (Phase 2)
+  →  ParamModel (this document)  →  ParamTarget writers (Fusion 360 first)
+```
+
+The model is TARGET-NEUTRAL: nothing in it is a Fusion-ism. A writer decides how to build
+each construct, and a construct it cannot build is REPORTED (every one of them at once,
+`EmitError::Unsupported`) so the caller can replace it by a `Frozen` body and emit again —
+never dropped. Code: `src/model/` (types, `ModelBuilder`, `validate`, `evaluate`),
+`src/target.rs` (the trait), `src/targets/fusion/` (the Fusion writer). The Fusion recipes
+it follows: [`FUSION.md`](FUSION.md).
+
+## 1. Parameters and expressions
+
+- Every number of the model is an `ExprId` of the model's own `ExprArena` (datum's
+  hash-consed expression graph): a constant, a parameter leaf, or an expression over the
+  parameters (`+ − × ÷`, unary `−`, `sin cos tan asin acos sqrt min max`). The arena's
+  recorded values are the **default point**.
+- `Parameter { name, dim, default, role, structural, range, comment }`:
+  - `role` = `Free { leaf }` (a `Node::Param` of the arena) or `Derived { expr }` (an
+    expression over EARLIER free parameters — `validate` enforces the order).
+  - `structural`: it fixes HOW MUCH geometry there is (a loop bound, an index). No CAD
+    parameter can follow it: a writer builds its value at export in and states it (Fusion:
+    no user parameter, a header note, `set_parameters_script` refuses it).
+  - `range`: the constant bounds of the guards of the form `parameter op constant`
+    (`ParamModel::derive_ranges`, tightest bound kept).
+- `guards: Vec<ModelGuard>`: every condition (`cond`, `outcome`) the parameters must
+  satisfy for the model to describe the design (datum's `require`s and decisions).
+  `evaluate` reports each as `Holds` / `Violated` / `Error`.
+- `fixed: Vec<FixedNumber>`: numbers that DEPEND on parameters but are no expression
+  (Phase 2's frozen numbers, `W0901`). They are constants in the model; every target
+  states them as fixed at export.
+- Value kinds: every expression slot is a `Length` (mm), an `Angle` (rad) or a dimensionless
+  scalar (a count, a direction component) — `validate` checks each one.
+
+## 2. Components, frames and the timeline
+
+- **One `Component` per distinct part**, built in the part's OWN modeling frame — the frame
+  `datum export` writes that part's STEP in. `role`: `Made`, `Purchased { designation }`
+  (a standard part: its features are its simplified envelope, usually one `Frozen` body,
+  or none — then it is only marked) or `Reference` (environment geometry: placed, never
+  fabricated).
+- **Body slots** (`bodies`, by `BodyId`): named results the features create and modify. A
+  slot is made once (`BodyOp::New`, `Primitive`, `Frozen`), then modified in place (join /
+  cut / intersect, fillet, shell, move, mirror). A `Combine` CONSUMES its tool slots unless
+  `keep_tools`; a body pattern turns its slot into a GROUP (the original and every copy).
+  `validate` checks the def-use order. A recomputing target (Grasshopper) renames the
+  slots SSA-style; a timeline target (Fusion) keeps the bodies.
+- **Planes** (`SketchPlane`), each with a right-handed `(u, v)` frame, normal `u × v`:
+  - `Base(XY)`: u = +X, v = +Y (normal +Z); `Base(XZ)`: u = +X, v = +Z (normal −Y) —
+    datum's revolve section (u = radius, v = height); `Base(YZ)`: u = +Y, v = +Z (+X).
+  - `Offset { base, distance }`: moved along the base normal; `Angled { base, axis, angle }`:
+    turned right-handed about a coordinate axis in the base plane.
+  - `PathStart { path }`: normal to a path sketch at its start; its in-plane axes are not
+    defined, so it holds only a circle centred on (0, 0) (a pipe section).
+- **Curves** (`Curve`), coordinates as expressions in the plane's `(u, v)`: `Circle`
+  (centre + diameter), `Rect` (corner + width, height), `Polygon` (closed polyline),
+  `Outline` (closed chain of `Line` / three-point `Arc` segments — an arc may carry its
+  radius expression), `Chain` (open chain: a sweep path), `Spline` (open, through model
+  points). A PROFILE sketch holds closed curves only (the first is the outer boundary, the
+  rest holes); a PATH sketch exactly one open curve.
+- **Features** (`FeatureKind`), in timeline order:
+
+| Feature | Neutral meaning |
+| --- | --- |
+| `Sketch` | curves on a plane (above) |
+| `Extrude` | the profile moved `distance` along (`Positive`) / against (`Negative`) the plane normal; `op` New / Join / Cut / Intersect a body slot |
+| `Revolve` | about a coordinate axis by `angle`, right-handed (datum: CCW about +Z from the X-Z half-plane) |
+| `Sweep` | profile along a path sketch |
+| `Loft` | through 2+ profile sketches, in order |
+| `Primitive` | kept as primitives in datum's frames: `Box` corner at the origin in +X+Y+Z; `Cylinder` / `Cone` base disc on XY centred, axis +Z (a cone's top may be 0); `Sphere` centred |
+| `Fillet` / `Chamfer` | `EdgeSelection::All` or edge KEYS |
+| `Shell` | inwards by `thickness`, the FACE KEYS open |
+| `Combine` | tools merged into the target (Join / Cut / Intersect) |
+| `Move` | `Translate { offset }` or `Rotate { axis, angle }` about an axis through the origin, right-handed |
+| `Mirror` | the slot's body replaced by its reflection across the origin plane with `normal` (datum's mirror: the reflected copy only) |
+| `Pattern` | `Bodies(slot)` or `Features([...])`; `Linear { direction, count, spacing }`: copy k at k·spacing along +axis; `Circular { axis, count, angle }`: copy k at k·angle/count (a full turn spaces evenly); counts are parametric integers |
+| `Hole` | at `at` on `plane`, along −normal; `Blind(depth)` / `Through`; `Simple` / `Counterbore` / `Countersink`; `tip_angle` `None` = flat |
+| `Frozen` | an exact fixed body (`FrozenRef`, to carry the `BrepDesc` of the frozen-body writer) and the parameters it does NOT follow (`ignores`) |
+
+- **References**: `EdgeKey { point, direction }` (the edge through `point` whose tangent
+  is parallel to `direction`) and `FaceKey { point, normal }` (the face through `point`
+  with that OUTWARD normal), as expressions — a recomputing target can re-select them at
+  every solve; a timeline target selects once on the default geometry and keeps its own
+  topological naming.
+
+## 3. Assemblies
+
+- **Copies share one definition.** Identical copies of a part (datum `export`'s distinct
+  print rule: identical geometry + `print_up` + process / settings + material) are ONE
+  component with several `Occurrence`s, so a change of the definition reaches every copy.
+- `Occurrence { name, component, placement }`: `placement` = rotate (`Identity`,
+  `AxisAngle`, or `Basis { x, y, z }` — the images of the component's axes, the form a
+  solved pose comes in), then translate. The pose is datum's SOLVED pose (what
+  `datum assembly -o` writes) and is a FIXED transform for now. `name` is the member
+  name segment from `Design::member_names`.
+- **Sub-assemblies** are components with child occurrences (`Component::occurrences`,
+  placed in that component's frame): datum's `br/a` member nesting is the occurrence path
+  `br` → `a`. `walk_occurrences` lists every occurrence depth-first with its `/`-joined
+  member name and its index path (`OccPath`).
+- **Connectors** stay in the model as data: `Connector { kind, a, b, frame_a, frame_b,
+  free, note }` — datum's connector kind, the two occurrences (by `OccPath`), their mate
+  frames in each occurrence's component frame, the degrees of freedom left free. A later
+  phase maps them onto target joints (the spike proved rigid / revolute joints with
+  parameter-driven offset / angle); until then positions are the fixed poses.
+- **Purchased / standard parts** are `Purchased` components (envelope as `Frozen`, or
+  marked only); **environment geometry** is `Reference`. Neither is ever dropped.
+- `EmitOptions.scope`: `Scope::Assembly` (every component and occurrence) or
+  `Scope::Component(id)` (one part alone, built at the document origin in its own frame;
+  its child occurrences, if any, under it).
+
+## 4. Evaluation
+
+`ParamModel::evaluate(&point) -> EvaluatedModel`: every number of every feature (`site`
+`component/feature`, `path` like `curves[0].corner.u`), every occurrence placement and
+every connector frame, plus every parameter's value and every guard's status, with the
+FREE parameters at `point` (missing → default). Setting a derived parameter or an unknown
+name is an `issue`, never a silent value. Later phases compare it with datum's IR at
+perturbed points.
+
+## 5. Targets — `ParamTarget`
+
+```rust
+pub trait ParamTarget {
+    fn name(&self) -> &'static str;
+    fn capabilities(&self) -> Capabilities; // one row per Construct: Support + proven
+    fn emit(&self, model: &ParamModel, options: &EmitOptions)
+        -> Result<Vec<OutputFile>, EmitError>; // Invalid / Unsupported(all) / Options
+}
+```
+
+Output is deterministic: the same model and options give the same bytes.
+
+### Capability table
+
+`P` parametric, `p` built with something fixed at export, `—` reported unsupported.
+Fusion is PROVEN (spike + this crate's acceptance runs, §6); the other targets are what
+their documented feature sets lead us to EXPECT — **unverified**, no writer exists.
+
+| Construct | Fusion 360 (proven) | Grasshopper / Rhino 8 (expected, unverified) | CATIA V5 Part Design (expected, unverified) | Creo (expected, unverified) |
+| --- | --- | --- | --- | --- |
+| parameter / derived / range | P (ranges as comments; structural built in) | P (number sliders + Expression) | P (parameters + formulas, ranges) | P (parameters + relations) |
+| sketch: line / 3-pt arc / circle / rect / polygon | P (fully dimensioned) | P (curve components, recomputed) | P (sketcher constraints) | P (sketcher) |
+| spline path | p (fixed points) | P | p | p |
+| extrude | P | P | P (Pad / Pocket) | P |
+| revolve | P | P | P (Shaft / Groove) | P |
+| sweep | P (arc chain), p (spline) | P (Sweep1) | P (Rib / Slot) | P |
+| loft | P (Fusion's loft surface) | P | P (Multi-sections solid) | P (Blend) |
+| primitive box / cylinder / cone / sphere | P (sketch + extrude / revolve) | P (native) | P (sketch-based) | P (sketch-based) |
+| fillet / chamfer (keys) | p (picked once) | P (re-picked by key) | p | p |
+| shell (face keys) | p (picked once) | expected (Rhino 8 shell) | p | p |
+| combine | P | P (solid booleans) | P (Boolean ops) | P (bodies, Creo 7+) |
+| move / rotate | P / p (axis fixed) | P | P (Translate / Rotate) | P |
+| mirror | p (origin planes only) | P | P (Symmetry) | P |
+| pattern linear / circular | P (full turn only) | P (arrays) | P | P |
+| hole | P | p (as a cut cylinder) | P | P |
+| frozen | — (B-rep writer not wired yet) | P (internalised Brep) | P (isolated body) | P (imported) |
+| component / occurrence | P / p (pose fixed) | P / P (block definition / instances) | P (Product / instances) | P |
+| sub-assembly | p (proven nesting, poses fixed) | P (nested blocks) | P | P |
+| purchased | p (marked component; envelope needs frozen) | P | P | P |
+| connector → joint | data only (header) | — | later | later |
+
+## 6. The Fusion writer
+
+`FusionTarget` writes ONE inline TypeScript script for the Fusion MCP's
+`MCP.ExecuteTypeScript` (and `set_parameters_script` writes the second script that sets
+free parameters of the open document, recomputes and reports again). It follows
+FUSION.md: `createByString` with a unit on every literal (cm / rad internal, `PI`, `;`
+separators, two-argument `min` / `max`, no `atan2`, trig arguments angle-typed);
+parameter names sanitized statically (`r` → `r_`) and resolved at run time (`name`,
+`name_`, `name__`); every expression validated (`isValidExpression`, unitless: or
+`evaluateExpression`) and every parameter's value checked against the writer's;
+construction planes for offset / angled planes, whose orientation is CHECKED at run time;
+every sketch's `(u, v)` frame mapped onto Fusion's sketch axes at run time; points drawn
+slightly off target and pinned by signed dimensions; rectangular patterns with an
+explicit second direction; mirror + remove source; `participantBodies` on every
+join / cut / intersect / hole; no `fs`, no top-level `import` / `export` / `await`; a
+health check of every timeline item; `adsk.result` = the parameters, every body (world)
+and every component's own bodies. A single unplaced component is built in the root;
+otherwise every distinct part is its own component (`addNewComponent` once,
+`addExistingComponent` per further copy).
+
+### Acceptance in real Fusion (engine `Latest` 2706, one MCP session)
+
+Each golden script (`crates/datum-param/tests/golden/fusion/<case>.ts`, comment lines
+stripped when sent) was run with `MCP.ExecuteTypeScript`, exported with
+`MCP.IO {mode: export, format: step}`, downloaded into a new empty directory and measured
+with `datum inspect` against datum's own STEP of the matching source
+(`crates/datum-param/tests/acceptance/*.datum`, the probe:
+`docs/targets/fusion/spike/probe.datum`); then `<case>.set.ts` changed the parameters in
+the same document, and datum was built at the same values (`datum configure --headless
+--set …` wrapper + `datum export`). Δ = Fusion vs datum.
+
+| Case | default: volume Δ / area Δ | after the change: volume Δ / area Δ | notes |
+| --- | --- | --- | --- |
+| probe (sketch, keyed fillets, Hole, pocket cut) | 0 / 0 | 0 / 0 (w 72, r 5, hole 12, depth 4.5) | centroid, box, 16 faces (11 plane, 5 cyl), 39 edges identical |
+| probe as primitives + move + combine | 0 / 0 | 0 / 0 | same body |
+| revolve 270° | 0 / 0 | 0 / 0 (ro 20, h 8, a 180°) | turn sense matches datum (CCW about +Z) |
+| sweep (arc path, pipe) | +0.161 % / +0.047 % | +0.161 % / +0.046 % (pipe 8, r 40, 120°) | box identical, centroid ≤ 1e-4 mm; Fusion = exact torus (π·r²·L), datum's sweep is 64 cone faces |
+| loft rect → circle | +1.93 % / +0.19 % | +3.29 % / +0.28 % (lw 50, ld 20, h 35) | box identical; different loft surfaces (datum 65 B-spline faces, Fusion 4) |
+| shell (open top) | 0 / 0 | 0 / 0 (w 50, h 26, wall 3) | |
+| bolt circle (feature pattern) | 0 / 0 | 0 / 0 (n 5 → 7, r 32) | the count follows |
+| pegs (linear body pattern) | 0 / 0 (4 bodies) | 0 / 0 (n 4 → 6, pitch 7) | every copy's centroid / box identical |
+| derived parameters | 0 / 0 | 0 / 0 (w 60: d, h follow) | `d = w / 2`, `h = w / 4 + 2 mm` live in Fusion |
+| pegboard ASSEMBLY (2 parts, the peg twice) | 0 / 0 per component vs `datum export`; occurrences vs `datum assembly -o`: identical | bodies 0 / 0 (w 80, peg_h 15); poses FIXED: pegs stay at x 15 / 45, datum moves them to 20 / 60 | 2 components, 3 occurrences (`base:1`, `peg:1`, `peg:2`); both pegs follow the one definition |
+| nested (golden only) | structure | — | `bracket:1+plate:1/2`, `lid:1`, purchased `cap_screw_M8x40:1/2` with its part number |
+
+## 7. What the IR → model lowering needs
+
+The lowering (not implemented) maps a compiled design plus its Phase 2 record onto a
+`ParamModel`:
+
+- **Numbers**: every IR number has a binding (`param::slots::Slot` + `Sym`): `Tracked`
+  → its `ExprId` (the arena carries over); `Const` → a constant node; `Untracked` that
+  depends on a parameter (a FROZEN number, `W0901`) → a constant at the default plus a
+  `FixedNumber` naming the slot and the parameters; `Untracked` independent → a constant.
+- **Parameters**: `ParamRecord::params` → `Parameter` (Free / Derived, `structural` from
+  the record / `DependencyReport::structural`), `guards` → `ModelGuard`, then
+  `derive_ranges`. Counts (pattern, teeth, polygon sides) are parametric integers.
+- **Parts**: one `Component` per distinct print (`datum export`'s key), built from the
+  part's shape tree in its own frame; members → `Occurrence`s with the solved pose
+  (`Rotation::Basis`) and the `member_names` segment; nested assemblies → components with
+  child occurrences; standard parts → `Purchased`, `reference(…)` / imports →
+  `Reference`; connectors → `Connector` (kind, the two members' `OccPath`, the located
+  interfaces' mate frames).
+- **Shapes → features**: primitives map 1:1; `move` / `rotate` / `mirror` / `cut` /
+  `fuse` / `intersect` / `fillet*` / `chamfer*` / `shell` / patterns / `extrude` /
+  `revolve` / `sweep` / `loft` map to the feature of the same meaning (§2); a builtin's
+  face / edge tags resolve to `FaceKey` / `EdgeKey` on the default geometry.
+- **Numbers that exist only at lowering have NO slot** (the `bore_hole` cutter, the
+  `pocket_to_fit` pocket, the insertion bevel, the channel cutter, resolved edge sets):
+  they must become features relative to their inputs — a through-all `Hole` exists —
+  or a `Frozen` body. Not in the model yet: an OFFSET curve (`offset_profile`; the spike's
+  `14-profile-extras.ts` proved `sketch.offset` + its dimension), a fillet of a profile
+  corner, a regular polygon — until they are added the lowering freezes those.
+- Anything a target reports unsupported (helix sweeps, gears, threads — FUSION.md §1) is
+  re-emitted as `Frozen`.

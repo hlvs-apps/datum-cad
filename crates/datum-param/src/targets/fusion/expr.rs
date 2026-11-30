@@ -131,21 +131,41 @@ pub(crate) struct Printer<'a> {
     /// node → (declaration index, datum name): free leaves and derived formulas (the
     /// first parameter wins a shared formula).
     named: BTreeMap<ExprId, (usize, &'a str, bool)>,
+    /// STRUCTURAL parameters' nodes → their default: no CAD parameter can follow them
+    /// (they fix how much geometry there is), so they print as the literal at export.
+    fixed: BTreeMap<ExprId, Quantity>,
 }
 
 impl<'a> Printer<'a> {
     pub(crate) fn new(model: &'a ParamModel) -> Self {
         let mut named = BTreeMap::new();
+        let mut fixed = BTreeMap::new();
         for (i, p) in model.params.iter().enumerate() {
             let (id, free) = match p.role {
                 ParamRole::Free { leaf } => (leaf, true),
                 ParamRole::Derived { expr } => (expr, false),
             };
+            if p.structural {
+                fixed.entry(id).or_insert(p.default);
+                continue;
+            }
             named.entry(id).or_insert((i, p.name.as_str(), free));
         }
         Printer {
             arena: &model.arena,
             named,
+            fixed,
+        }
+    }
+
+    /// The constant `id` prints as: a literal, or a structural parameter's default.
+    fn constant(&self, id: ExprId) -> Option<Quantity> {
+        if let Some(q) = self.fixed.get(&id) {
+            return Some(*q);
+        }
+        match self.arena.get(id).map(|n| &n.node) {
+            Some(Node::Const(q)) => Some(*q),
+            _ => None,
         }
     }
 
@@ -163,20 +183,23 @@ impl<'a> Printer<'a> {
         if self.name(id, limit).is_some() {
             return 4;
         }
+        if let Some(q) = self.constant(id) {
+            return if q.value < 0.0 { 3 } else { 4 };
+        }
         match self.arena.get(id).map(|n| &n.node) {
             Some(Node::Add(..) | Node::Sub(..)) => 1,
             Some(Node::Mul(..) | Node::Div(..)) => 2,
             Some(Node::Neg(_)) => 3,
-            Some(Node::Const(q)) if q.value < 0.0 => 3,
             _ => 4,
         }
     }
 
-    /// Whether node `id` is a literal with a unit.
+    /// Whether node `id` prints as a literal with a unit.
     fn unit_literal(&self, id: ExprId, limit: usize) -> bool {
         self.name(id, limit).is_none()
-            && matches!(self.arena.get(id).map(|n| &n.node), Some(Node::Const(q))
-                if q.dim == Dimension::Length || q.dim == Dimension::Angle)
+            && self
+                .constant(id)
+                .is_some_and(|q| q.dim == Dimension::Length || q.dim == Dimension::Angle)
     }
 
     /// `id` as Fusion text, naming parameters `0..limit` (derived ones) and every free
@@ -207,6 +230,10 @@ impl<'a> Printer<'a> {
                 out.push('{');
                 out.push_str(n);
                 out.push('}');
+                continue;
+            }
+            if let Some(q) = self.fixed.get(&id) {
+                out.push_str(&literal(*q)?.0);
                 continue;
             }
             let node = self

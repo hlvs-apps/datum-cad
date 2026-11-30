@@ -132,7 +132,7 @@ impl ParamModel {
         let mut features = Vec::new();
         let mut record = |site: String,
                           construct: Construct,
-                          exprs: Vec<(String, ExprId, Slot)>,
+                          exprs: Vec<(String, ExprId, ValueKind)>,
                           ev: &mut ExprEval<'_>,
                           issues: &mut Vec<EvalIssue>| {
             let mut numbers = Vec::with_capacity(exprs.len());

@@ -213,6 +213,8 @@ crates/datum-occt/    OpenCASCADE FFI (C++ shim + Rust bindings)
   src/fem.rs                 structural(): part/region STEP + facet-centroid region classification → datum-fem
   tests/                     discharge, export, optimize, assembly, structural (FEM) tests
 crates/datum-fem/     approximate print-aware FEM: gmsh + CalculiX as subprocesses (no datum-core dependency)
+crates/datum-param/   parametric export (OCCT-free, datum-core only): the neutral ParamModel (src/model/: parameters, components, features, occurrences, connectors, evaluate), the ParamTarget trait (src/target.rs) and the writers (src/targets/fusion/: Fusion 360 TypeScript); contract + capability table in docs/targets/MODEL.md
+  tests/fusion_golden.rs     byte-exact golden scripts (tests/golden/fusion/) of the hand-built models (tests/models/), matching .datum sources in tests/acceptance/
 examples/             example programs (single-file + directory modules)
 artifacts/            built STL + STEP outputs committed for reference
 ```

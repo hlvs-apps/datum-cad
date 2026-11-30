@@ -72,8 +72,18 @@ impl ModelBuilder {
                 components: Vec::new(),
                 occurrences: Vec::new(),
                 connectors: Vec::new(),
+                fixed: Vec::new(),
             },
         }
+    }
+
+    /// Record a number held fixed although it depends on `depends_on`.
+    pub fn fixed(&mut self, site: &str, depends_on: &[&str], note: &str) {
+        self.m.fixed.push(FixedNumber {
+            site: site.to_string(),
+            depends_on: depends_on.iter().map(|s| s.to_string()).collect(),
+            note: note.to_string(),
+        });
     }
 
     /// The model's arena (to build expression nodes directly).

@@ -8,6 +8,9 @@ feature kind; copy from them, do not re-derive. Each script creates its own docu
 builds, MEASURES, changes user parameters, recomputes and measures again; its
 `adsk.result` JSON is the proof.
 
+The writer is implemented: `crates/datum-param/src/targets/fusion/` (the neutral model it
+reads and the writer's acceptance results: [`MODEL.md`](MODEL.md)).
+
 | Script | Proves |
 | --- | --- |
 | `01-parameters.ts` | user parameters, expressions, the function table, units, names, `createByString` vs `createByReal` |
@@ -147,6 +150,14 @@ Argument separator is **`;`**, never `,`.
 angle parameters throw `Invalid expression`. The writer validates every expression with
 `design.unitsManager.isValidExpression(expr, unit)` before `add` (done in
 `12-roundtrip.ts` `param`).
+
+**`isValidExpression` rejects a BARE unitless parameter** (found by the writer's
+bolt-circle acceptance run, 2706): with a user parameter `n = 5` (unit `''`),
+`isValidExpression('n', '')` is `false` while `evaluateExpression('n', '')` is `5` and
+`'n * 1'`, `'5 * n'` are valid. Invalid unitless text (`pi`, `sqrt(-1)`, an unknown
+name) makes `evaluateExpression` throw. So a unitless expression is valid when
+`isValidExpression` says so OR `evaluateExpression` does not throw — the writer's `X()`
+(`crates/datum-param/src/targets/fusion/prelude.rs`).
 
 ### 3.3 Parameter names
 

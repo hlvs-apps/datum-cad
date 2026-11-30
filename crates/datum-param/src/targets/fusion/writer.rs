@@ -58,7 +58,7 @@ pub fn capabilities() -> Capabilities {
     Capabilities {
         target: "fusion",
         rows: vec![
-            row(C::Parameter, Partial("Length / Angle / Count / ratio (and Area, Volume, Force, Stress, Mass, Time); names resolved at run time; ranges and the structural flag are comments"), true),
+            row(C::Parameter, Partial("Length / Angle / Count / ratio (and Area, Volume, Force, Stress, Mass, Time); names resolved at run time; ranges are comments; a structural parameter is built in at export (no user parameter)"), true),
             row(C::Sketch, Partial("base / offset / angled planes and the plane normal to a path start; lines, three-point arcs, circles, rectangles, polygons fully dimensioned; a spline path runs through FIXED points"), true),
             row(C::Extrude, Parametric, true),
             row(C::Revolve, Parametric, true),
@@ -76,8 +76,8 @@ pub fn capabilities() -> Capabilities {
             row(C::Frozen, Unsupported("the exact B-rep writer is not wired into this writer yet"), false),
             row(C::Component, Parametric, true),
             row(C::Occurrence, Partial("the pose is a fixed transform at export (joints are a later phase)"), true),
-            row(C::SubAssembly, Partial("nested components; poses fixed"), false),
-            row(C::Purchased, Partial("an empty component marked with its designation, or its frozen envelope"), false),
+            row(C::SubAssembly, Partial("nested components; poses fixed"), true),
+            row(C::Purchased, Partial("an empty component marked with its designation, or its frozen envelope"), true),
             row(C::Connector, Partial("kept as data in the script header; not mapped to joints yet"), false),
         ],
     }
@@ -274,6 +274,20 @@ impl<'m> Writer<'m> {
         let model = self.model;
         for (i, p) in model.params.iter().enumerate() {
             let site = format!("parameter {}", p.name);
+            if p.structural {
+                // It fixes HOW MUCH geometry there is: no CAD parameter can follow it, so
+                // its uses are its value at export (Printer) and it is no user parameter.
+                let value = literal(p.default).map(|l| l.0).unwrap_or_default();
+                self.line(&format!(
+                    "// {} = {value}: structural — fixed at export, not a user parameter",
+                    comment(&p.name)
+                ));
+                self.note(format!(
+                    "parameter {} = {value} is STRUCTURAL (it fixes how much geometry there is): its value at export is built in; re-export to change it",
+                    p.name
+                ));
+                continue;
+            }
             let Some((unit, factor)) = param_unit(p.dim) else {
                 self.unsupported(
                     &site,
@@ -314,10 +328,6 @@ impl<'m> Writer<'m> {
                         hi.unwrap_or_else(|| "+inf".to_string())
                     );
                 }
-            }
-            if p.structural {
-                note.push_str("; structural: re-export to change");
-                self.note(format!("parameter {} is STRUCTURAL: changing it changes how much geometry there is — re-export", p.name));
             }
             let fname = fusion
                 .get(&p.name)
@@ -1385,6 +1395,14 @@ fn build_script(model: &ParamModel, options: &EmitOptions) -> Result<String, Emi
     w.line("DESIGN.designType = adsk.fusion.DesignTypes.ParametricDesignType;");
     w.line("const root = DESIGN.rootComponent;");
     w.params(&fusion);
+    for f in &model.fixed {
+        w.note(format!(
+            "{}: held at its value at export although it depends on {} ({})",
+            f.site,
+            f.depends_on.join(", "),
+            f.note
+        ));
+    }
     match flatten {
         Some(ci) => {
             w.line(&format!(
@@ -1439,6 +1457,11 @@ pub fn set_parameters_script(
         let p = model
             .param(name)
             .ok_or_else(|| EmitError::Options(format!("`{name}` is not a parameter")))?;
+        if p.structural {
+            return Err(EmitError::Options(format!(
+                "`{name}` is structural — it is built in at export; re-export to change it"
+            )));
+        }
         if !matches!(p.role, ParamRole::Free { .. }) {
             return Err(EmitError::Options(format!(
                 "`{name}` is derived — set its drivers"
