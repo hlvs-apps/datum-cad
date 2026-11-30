@@ -475,8 +475,10 @@ fn build<B: GeometryBackend>(sx: &mut Sx<'_, '_, B>, mut spec: Spec) -> Result<J
     let ka = k.apply_dir(a);
     let about_axis = (0..3).all(|i| (ka[i] - a[i]).abs() <= 1e-9);
     let scale = k.trans.iter().fold(1.0f64, |m, v| m.max(v.abs()));
-    let (angle, offset) = if about_axis {
-        // A perpendicular unit `u`, `v = a × u`: the turn is the angle of `K u` in (u, v).
+    let dot = |p: [f64; 3], q: [f64; 3]| p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+    // The turn about the axis and the travel along it, when `K` is such a motion: a
+    // perpendicular unit `u`, `v = a × u`, the turn the angle of `K u` in (u, v).
+    let coordinates = about_axis.then(|| {
         let u = match spec.kind.axis() {
             Axis::X => [0.0, 1.0, 0.0],
             Axis::Y => [0.0, 0.0, 1.0],
@@ -488,35 +490,50 @@ fn build<B: GeometryBackend>(sx: &mut Sx<'_, '_, B>, mut spec: Spec) -> Result<J
             a[0] * u[1] - a[1] * u[0],
         ];
         let ku = k.apply_dir(u);
-        let dot = |p: [f64; 3], q: [f64; 3]| p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
-        let theta = clean(dot(ku, v).atan2(dot(ku, u)), 1.0);
-        let along = dot(k.trans, a);
-        let perp = [
-            clean(k.trans[0] - along * a[0], scale),
-            clean(k.trans[1] - along * a[1], scale),
-            clean(k.trans[2] - along * a[2], scale),
-        ];
-        if perp != [0.0; 3] {
-            // A travel across the axis (a rest's in-plane pose, a member off the legacy
-            // stack axis) belongs to the base frame: a constant shift in it.
-            let shift = sx.constant_frame(&Transform::translation(perp[0], perp[1], perp[2]))?;
-            spec.fb = sx.compose(&spec.fb, &shift)?;
-        }
-        (theta, clean(along, scale))
-    } else {
-        // A twist that is no motion of this kind: held in the base frame as a constant.
-        let mut kk = k;
-        for (row, t) in kk.rot.iter_mut().zip(kk.trans.iter_mut()) {
-            for v in row.iter_mut() {
-                *v = clean(*v, 1.0);
+        (clean(dot(ku, v).atan2(dot(ku, u)), 1.0), dot(k.trans, a))
+    });
+    let (angle, offset) = match coordinates {
+        // About z (every target's joint turns about / moves along its frames' z): the turn
+        // and travel are the joint's; a travel across the axis (a rest's in-plane pose, a
+        // member off the legacy stack axis) belongs to the base frame, a constant shift.
+        Some((theta, along)) if spec.kind.axis() == Axis::Z => {
+            let perp = [
+                clean(k.trans[0] - along * a[0], scale),
+                clean(k.trans[1] - along * a[1], scale),
+                clean(k.trans[2] - along * a[2], scale),
+            ];
+            if perp != [0.0; 3] {
+                let shift =
+                    sx.constant_frame(&Transform::translation(perp[0], perp[1], perp[2]))?;
+                spec.fb = sx.compose(&spec.fb, &shift)?;
             }
-            *t = clean(*t, scale);
+            (theta, clean(along, scale))
         }
-        let twist = sx.constant_frame(&kk)?;
-        spec.fb = sx.compose(&spec.fb, &twist)?;
-        spec.note
-            .push_str("; its fixed twist is held in the base frame");
-        (0.0, 0.0)
+        // Another axis (a hinge turns about x), or a twist that is no motion of this kind:
+        // the whole twist is held in the base frame as a constant, the joint's coordinate
+        // 0 at the exported pose (its range moved with it).
+        _ => {
+            let mut kk = k;
+            for (row, t) in kk.rot.iter_mut().zip(kk.trans.iter_mut()) {
+                for v in row.iter_mut() {
+                    *v = clean(*v, 1.0);
+                }
+                *t = clean(*t, scale);
+            }
+            let twist = sx.constant_frame(&kk)?;
+            spec.fb = sx.compose(&spec.fb, &twist)?;
+            spec.note
+                .push_str("; its twist at the pose is held in the base frame");
+            if let (Some((theta, along)), Some((lo, hi))) = (coordinates, spec.limits) {
+                let at = match spec.kind {
+                    JointKind::Revolute { .. } => theta,
+                    _ => along,
+                };
+                spec.limits = Some((lo - at, hi - at));
+            }
+            spec.angle = None;
+            (0.0, 0.0)
+        }
     };
     let angle = match spec.angle {
         Some((e, v)) if (v - angle).abs() <= 1e-9 => e,

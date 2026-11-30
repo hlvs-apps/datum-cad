@@ -363,3 +363,49 @@ fn bolted_plates_and_the_hinge_follow_every_parameter() {
     ));
     assert!(dev.is_empty(), "{dev:#?}");
 }
+
+// Value: protects=a retained hinge (`joint(barrel, pin)`, turning about its frames' +X) is a
+// REVOLUTE joint about x whose twist at the pose sits in the base frame (a target's joint
+// angle turns about z), its range moved with it, and the replay puts the arm where datum does;
+// fails_when=the hinge is exported rigid, about z, or its pose drifts; why_new=Phase 6, the
+// joint kinds of the retained joints; seam=the replay (OCCT); no_claim=real Fusion
+#[test]
+fn a_retained_hinge_is_a_revolute_joint_about_x() {
+    let src = r#"
+        fn main() { process fdm; emit rig(); }
+        fn rig() -> Part {
+            let k = hinge_joint(8mm, 12mm, -30deg, 30deg, keyed);
+            let barrel = move(k.barrel, 0mm, 0mm, k.receiver_bottom);
+            let base = fuse(move(box(14mm, 30mm, 4mm), -7mm, -15mm, -4mm), barrel);
+            let pin = move(k.pin, 0mm, 0mm, k.receiver_bottom);
+            let arm = fuse(move(box(30mm, 14mm, 3mm), -15mm, -7mm, k.receiver_bottom + k.mover_top), pin);
+            joint(barrel, pin);
+            return assembly(base, arm);
+        }
+    "#;
+    let prepared = prepare(CompileInput::Source(src), None, &BTreeMap::new()).expect("prepared");
+    let mut b = backend();
+    let l = lower(&prepared, &mut b, &LowerOptions::default()).expect("lowered");
+    let m = &l.model;
+    assert_eq!(m.joints.len(), 1, "{:#?}", m.joints);
+    assert_eq!(
+        m.joints[0].kind,
+        datum_param::model::JointKind::Revolute {
+            axis: datum_param::model::Axis::X
+        }
+    );
+    let angle = m.default_value(m.joints[0].angle).expect("angle").value;
+    assert_eq!(angle, 0.0, "the twist is in the base frame");
+    let mut b = backend();
+    let dev = deviations(&check_against_datum(
+        m,
+        DatumSource {
+            input: CompileInput::Source(src),
+            function: None,
+        },
+        &mapping(&l),
+        &[m.default_point()],
+        &mut b,
+    ));
+    assert!(dev.is_empty(), "{dev:#?}");
+}
