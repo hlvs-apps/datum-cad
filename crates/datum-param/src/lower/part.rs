@@ -11,8 +11,8 @@
 //! - **profiles** → closed sketch curves of the section datum's kernel builds:
 //!   `rect_profile` a rectangle, `circle_profile` the exact circle (datum builds the same
 //!   exact circle), `regular_profile` / `polygon_profile` polygons with datum's vertices,
-//!   `rounded_rect_profile` its exact lines and quarter arcs (datum's kernel builds its
-//!   polygon), a builder outline its exact lines and arcs, and `offset_profile` /
+//!   `rounded_rect_profile` its exact lines and quarter arcs (datum's kernel builds the
+//!   same exact outline), a builder outline its exact lines and arcs, and `offset_profile` /
 //!   `fillet_profile` the exact outline the kernel's offset (round joins) / 2D fillet
 //!   makes, as expressions of the base's vertices;
 //! - **transforms** → `Move` / `Mirror` (a mirror off the origin planes is frozen);
@@ -1055,7 +1055,7 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
                 })
             }
             // The exact rounded rectangle (four lines, four quarter arcs) — datum's
-            // kernel builds its polygon.
+            // kernel builds the same exact outline (`geom::rounded_rect_outline`).
             Profile::RoundedRect { .. } => {
                 let w = self.pf(pid, ProfileField::W)?;
                 let h = self.pf(pid, ProfileField::H)?;

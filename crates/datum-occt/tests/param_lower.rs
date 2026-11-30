@@ -10,7 +10,9 @@
 //! - the model's geometry (`datum_param::replay`) equals datum's own build of the part
 //!   (volume, area, tight box, centroid within 1e-6 relative) at the default point and at
 //!   a point that moves every parameter the model follows. No construct has an allowance:
-//!   a `circle_profile` is the exact circle in datum and in the model alike.
+//!   a `circle_profile` is the exact circle and a `rounded_rect_profile` its exact lines
+//!   and quarter arcs in datum and in the model alike (the rounded rectangle, which no
+//!   example uses parametrically, has its own inline cases).
 //!
 //! `--nocapture` prints the per-case table and the totals.
 
@@ -231,6 +233,89 @@ fn model_counts(m: &ParamModel) -> (usize, usize, usize) {
     (features, frozen, m.fixed.len())
 }
 
+/// The model's geometry (`datum_param::replay`) against datum's own build of `f` at the
+/// default point and at a point that moves every parameter the model follows (by its
+/// checked step, else against it — a point datum itself must build), 1e-6 relative; a
+/// difference or a failed comparison is a problem. Returns the comparisons made.
+#[allow(clippy::too_many_arguments)]
+fn check_geometry(
+    input: CompileInput<'_>,
+    f: &str,
+    c: &ParametricCompile,
+    r: &DependencyReport,
+    low: &Lowered,
+    root: datum_core::ir::ShapeId,
+    case: &str,
+    problems: &mut Vec<String>,
+) -> usize {
+    let default = c.record().map(|r| r.point()).unwrap_or_default();
+    let follow = followed(&low.model);
+    let mut points = vec![default.clone()];
+    let moved: Vec<(String, BTreeMap<String, Quantity>)> = moved_points(c, r)
+        .into_iter()
+        .filter(|(p, _)| follow.contains(p))
+        .collect();
+    // Candidates: all at once (with, then against the steps), then one at a time — the
+    // first inside the model's region (its guards hold) that datum builds.
+    let mut candidates = Vec::new();
+    for sign in [1.0, -1.0] {
+        if moved.is_empty() {
+            break;
+        }
+        let mut all = default.clone();
+        for (p, pt) in &moved {
+            let (d, m) = (default[p], pt[p]);
+            all.insert(
+                p.clone(),
+                Quantity::new(d.value + sign * (m.value - d.value), d.dim),
+            );
+        }
+        candidates.push(all);
+    }
+    candidates.extend(moved.iter().map(|(_, pt)| pt.clone()));
+    if let Some(pt) = candidates
+        .into_iter()
+        .find(|pt| low.model.evaluate(pt).is_valid() && datum_builds(input, f, pt))
+    {
+        points.push(pt);
+    }
+    let mapping = DatumMapping {
+        components: vec![(ComponentId(0), root)],
+        occurrences: Vec::new(),
+        ..DatumMapping::default()
+    };
+    let mut b = backend();
+    let source = DatumSource {
+        input,
+        function: Some(f),
+    };
+    let mut geometry = 0;
+    for cmp in check_against_datum(&low.model, source, &mapping, &points, &mut b) {
+        match &cmp.outcome {
+            Ok((d, m)) => {
+                geometry += 1;
+                let diffs = differences(d, m);
+                if !diffs.is_empty() {
+                    problems.push(format!(
+                        "{case}: point {} {}: {}",
+                        cmp.point,
+                        cmp.site,
+                        diffs.join("; ")
+                    ));
+                }
+            }
+            Err(e) if cmp.point > 0 && e.contains("structural") => {}
+            // A design whose own shape datum cannot measure (an empty compound of a
+            // rejected assembly) is no part to compare.
+            Err(e) if e.starts_with("measuring datum's shape") => {
+                println!("{case}: skipped: {e}");
+            }
+            Err(e) => problems.push(format!("{case}: point {} {}: {e}", cmp.point, cmp.site)),
+        }
+    }
+    geometry
+}
+
 #[test]
 fn every_example_part_lowers_to_a_model_that_reproduces_datum() {
     let mut problems: Vec<String> = Vec::new();
@@ -327,74 +412,8 @@ fn every_example_part_lowers_to_a_model_that_reproduces_datum() {
                     problems.push(format!("{case}: `{p}` moved: {e}"));
                 }
             }
-            // Geometry: the default point, and every followed parameter moved at once (by
-            // its checked step, else against it — a point datum itself must build).
             let follow = followed(&low.model);
-            let mut points = vec![default.clone()];
-            let moved: Vec<(String, BTreeMap<String, Quantity>)> = moved_points(&c, &r)
-                .into_iter()
-                .filter(|(p, _)| follow.contains(p))
-                .collect();
-            // Candidates: all at once (with, then against the steps), then one at a time —
-            // the first inside the model's region (its guards hold) that datum builds.
-            let mut candidates = Vec::new();
-            for sign in [1.0, -1.0] {
-                if moved.is_empty() {
-                    break;
-                }
-                let mut all = default.clone();
-                for (p, pt) in &moved {
-                    let (d, m) = (default[p], pt[p]);
-                    all.insert(
-                        p.clone(),
-                        Quantity::new(d.value + sign * (m.value - d.value), d.dim),
-                    );
-                }
-                candidates.push(all);
-            }
-            candidates.extend(moved.iter().map(|(_, pt)| pt.clone()));
-            if let Some(pt) = candidates
-                .into_iter()
-                .find(|pt| low.model.evaluate(pt).is_valid() && datum_builds(input, &f, pt))
-            {
-                points.push(pt);
-            }
-            let mapping = DatumMapping {
-                components: vec![(ComponentId(0), root)],
-                occurrences: Vec::new(),
-                ..DatumMapping::default()
-            };
-            let mut b = backend();
-            let source = DatumSource {
-                input,
-                function: Some(&f),
-            };
-            let comparisons = check_against_datum(&low.model, source, &mapping, &points, &mut b);
-            for cmp in comparisons {
-                match &cmp.outcome {
-                    Ok((d, m)) => {
-                        geometry += 1;
-                        let diffs = differences(d, m);
-                        if !diffs.is_empty() {
-                            problems.push(format!(
-                                "{case}: point {} {}: {}",
-                                cmp.point,
-                                cmp.site,
-                                diffs.join("; ")
-                            ));
-                        }
-                    }
-                    Err(e) if cmp.point > 0 && e.contains("structural") => {}
-                    // A design whose own shape datum cannot measure (an empty compound
-                    // of a rejected assembly) is no part to compare.
-                    Err(e) if e.starts_with("measuring datum's shape") => {
-                        println!("{case}: skipped: {e}");
-                    }
-                    Err(e) => {
-                        problems.push(format!("{case}: point {} {}: {e}", cmp.point, cmp.site))
-                    }
-                }
-            }
+            geometry += check_geometry(input, &f, &c, &r, &low, root, &case, &mut problems);
             let why: Vec<&str> = low
                 .diagnostics
                 .iter()
@@ -422,6 +441,58 @@ fn every_example_part_lowers_to_a_model_that_reproduces_datum() {
     if only.is_none() {
         assert!(parts > 30, "only {parts} parts lowered");
     }
+}
+
+/// `rounded_rect_profile` through every consumer the lowering makes parametric — the
+/// model sketches the exact lines and quarter arcs and datum's kernel builds the same
+/// exact outline, so they agree within the plain 1e-6 at the default point and at a moved
+/// one (no example in the corpus uses one parametrically).
+#[test]
+fn a_rounded_rect_profile_lowers_to_the_exact_outline_datum_builds() {
+    const SOURCES: &[(&str, &str)] = &[
+        (
+            "slot",
+            "fn slot(w: Length = 40mm, h: Length = 20mm, r: Length = 9mm, t: Length = 10mm) \
+             -> Solid { return extrude(rounded_rect_profile(w, h, r), t, datum_z()); }",
+        ),
+        (
+            "stadium",
+            "fn stadium(w: Length = 40mm, h: Length = 20mm, t: Length = 4mm) -> Solid { \
+             return extrude(rounded_rect_profile(w, h, h / 2), t, datum_z()); }",
+        ),
+        (
+            "grown",
+            "fn grown(w: Length = 40mm, r: Length = 3mm, d: Length = 1.5mm) -> Solid { \
+             return extrude(offset_profile(rounded_rect_profile(w, 20mm, r), d), 2mm, \
+             datum_z()); }",
+        ),
+        (
+            "ring",
+            "fn ring(w: Length = 10mm, r: Length = 2mm, off: Length = 20mm) -> Solid { \
+             return revolve(rounded_rect_profile(w, 6mm, r), 360deg, off); }",
+        ),
+        (
+            "elbow",
+            "fn elbow(w: Length = 6mm, bend: Length = 30mm) -> Solid { \
+             return sweep(rounded_rect_profile(w, 3mm, 1mm), arc_path(bend, 90deg)); }",
+        ),
+    ];
+    let mut problems = Vec::new();
+    for (f, body) in SOURCES {
+        let src = format!("fn main() {{ process fdm; emit {f}(); }}\n{body}\n");
+        let input = CompileInput::Source(&src);
+        let c = compile_parametric(input, Some(f), &BTreeMap::new());
+        let root = c
+            .root
+            .unwrap_or_else(|| panic!("{f}: no root: {:?}", c.diagnostics));
+        let r = check_bindings(input, Some(f), &BTreeMap::new());
+        let low = lower(&c, &r, f).unwrap_or_else(|e| panic!("{f}: lowering failed: {e}"));
+        assert_eq!(model_counts(&low.model).1, 0, "{f}: a frozen body");
+        assert!(!followed(&low.model).is_empty(), "{f}: follows no parameter");
+        let n = check_geometry(input, f, &c, &r, &low, root, f, &mut problems);
+        assert_eq!(n, 2, "{f}: the default and a moved point are compared");
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
 /// One real-Fusion acceptance case: (case, example, function, the changed parameters).

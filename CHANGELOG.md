@@ -65,6 +65,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   circle blends different surfaces (`examples/loft_transition.datum` about +0.7 %). The
   parametric export's equivalence checks no longer carry a 64-gon allowance: datum and the
   exported model agree within 1e-6 for circles too, lofts included.
+- **`rounded_rect_profile(w, h, r)` builds exact corner arcs.** Each corner used to be a
+  16-segment polygon (the whole outline a 68-gon); the kernel now builds four straight sides
+  and four true quarter arcs for every consumer (`2r == h` is a stadium, `2r == w == h` the
+  circle), so the corners are real cylinder / torus faces. A small geometry change: a solid
+  built from a rounded rect grows by the polygon's missing corner area, e.g.
+  `extrude(rounded_rect_profile(40mm, 20mm, 9mm), 10mm)` 7300.60 → 7304.69 mm³ (the exact
+  `(w·h − (4−π)·r²)·height`, +0.056 %). The parametric export's rounded rectangle now
+  matches datum within 1e-6.
+- **A `fillet_profile` of an offset round profile says "already round" again.**
+  `fillet_profile(offset_profile(circle_profile(d), -1mm), 0.5mm)` built before the circle
+  became exact (the offset 64-gon had corners) and then failed in the kernel with a vague
+  "no sharp corner to round". `datum check` now rejects it with the `E0488` "base is already
+  round" message — likewise an offset of a `rounded_rect_profile` whose corners stay round;
+  an inward offset deeper than the corner radius leaves sharp corners, which a fillet rounds
+  as before.
 
 ## [0.14.0.0] - 2026-11-30
 
