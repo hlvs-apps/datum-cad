@@ -146,6 +146,8 @@ pub struct ModelGuard {
     pub structural: bool,
     /// Where it comes from (e.g. `require(hole_d < d)`).
     pub note: String,
+    /// The deciding expression in the datum source (`None`: a hand-built model).
+    pub span: Option<datum_core::span::Span>,
 }
 
 /// An index into [`ParamModel::components`].

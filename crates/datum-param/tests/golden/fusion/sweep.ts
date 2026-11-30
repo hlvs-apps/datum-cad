@@ -16,13 +16,15 @@ type Profile = import('@adsk/fusion').adsk.fusion.Profile;
 
 const MM = 0.1; // the API's lengths are centimetres
 let DESIGN: Design;
-const NAMES: { [datum: string]: string } = {};
+// Name maps have no prototype: a parameter named `constructor` / `toString` is no inherited entry.
+const NAMES: { [datum: string]: string } = Object.create(null);
 
 function P(x: number, y: number, z = 0) { return adsk.core.Point3D.create(x * MM, y * MM, z * MM); }
+// Whether map `m` has its OWN entry `k` (never an inherited one).
+function has(m: any, k: string): boolean { return Object.prototype.hasOwnProperty.call(m, k); }
 function N(datum: string): string {
-  const n = NAMES[datum];
-  if (n === undefined) throw new Error('undeclared parameter ' + datum);
-  return n;
+  if (!has(NAMES, datum)) throw new Error('undeclared parameter ' + datum);
+  return NAMES[datum];
 }
 // An expression template: `{name}` is the datum parameter `name`.
 function E(t: string): string { return t.replace(/\{([^{}]+)\}/g, (_m: string, n: string) => N(n)); }
@@ -260,7 +262,7 @@ function run() {
   app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType);
   DESIGN = app.activeProduct as Design;
   DESIGN.designType = adsk.fusion.DesignTypes.ParametricDesignType;
-  DESIGN.attributes.add('datum', 'export', 'sweep a4abf410a072538b');
+  DESIGN.attributes.add('datum', 'export', 'sweep (assembly) 6150b9ae79841bb3');
   const root = DESIGN.rootComponent;
   // ---- parameters (datum name, Fusion name, expression, unit, note, expected internal value)
   param('pipe_d', 'pipe_d', '6 mm', 'mm', '', 0.6000000000000001);

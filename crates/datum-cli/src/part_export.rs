@@ -817,7 +817,7 @@ pub(crate) fn write_files(
             let entry = entry.map_err(|e| format!("could not list `{}`: {e}", dir.display()))?;
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
-            if stale(name) && !files.iter().any(|(n, _)| n == name) {
+            if !files.iter().any(|(n, _)| n == name) && stale(name) {
                 removed.push(entry.path());
             }
         }

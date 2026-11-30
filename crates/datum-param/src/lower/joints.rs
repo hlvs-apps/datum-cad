@@ -457,6 +457,10 @@ struct Spec {
     angle: Option<(ExprId, f64)>,
     /// The free coordinate's range `(lo, hi)` in the joint's orientation.
     limits: Option<(f64, f64)>,
+    /// A turning joint's coordinate at the pose as datum declared / solved it (the driver's
+    /// `at`, the loop solver's value), in the joint's orientation: the turn read off the
+    /// pose is only its principal angle (a full-turn pivot at 360° reads 0°).
+    turn: Option<f64>,
     connector: Option<usize>,
     note: String,
 }
@@ -491,6 +495,21 @@ fn build<B: GeometryBackend>(sx: &mut Sx<'_, '_, B>, mut spec: Spec) -> Result<J
         ];
         let ku = k.apply_dir(u);
         (clean(dot(ku, v).atan2(dot(ku, u)), 1.0), dot(k.trans, a))
+    });
+    // The turn datum placed the joint at, when the pose's principal angle is it (up to
+    // whole turns): the range is relative to THAT turn (360° in 0° … 360° is at the upper
+    // stop, never at 0°).
+    let coordinates = coordinates.map(|(theta, along)| match spec.turn {
+        Some(t) if matches!(spec.kind, JointKind::Revolute { .. }) && t.is_finite() => {
+            let k = ((t - theta) / std::f64::consts::TAU).round();
+            let lifted = theta + k * std::f64::consts::TAU;
+            if (lifted - t).abs() <= 1e-9 * t.abs().max(1.0) {
+                (t, along)
+            } else {
+                (theta, along)
+            }
+        }
+        _ => (theta, along),
     });
     let (angle, offset) = match coordinates {
         // About z (every target's joint turns about / moves along its frames' z): the turn
@@ -817,6 +836,13 @@ fn member_joint<B: GeometryBackend>(
         .and_then(|j| design.mech_joints.get(j))
         .and_then(|j| j.range)
         .map(|(lo, hi)| if from_is_a { (lo, hi) } else { (-hi, -lo) });
+    // The coordinate datum placed a mechanism joint at, in the joint's orientation.
+    let turn = conn
+        .kind
+        .mech_joint()
+        .and_then(|j| s.solved.coords.get(j))
+        .and_then(|q| q.first())
+        .map(|&q| if from_is_a { q } else { -q });
     if let Some(j) = conn.kind.mech_joint() {
         let at = design.mech_joints.get(j).and_then(|j| j.at);
         if let Some(q) = s.solved.coords.get(j).and_then(|q| q.first()) {
@@ -845,6 +871,7 @@ fn member_joint<B: GeometryBackend>(
             fp,
             angle,
             limits,
+            turn,
             connector: Some(ei),
             note,
         },
@@ -922,6 +949,7 @@ fn fastener_joint<B: GeometryBackend>(
             fp,
             angle: None,
             limits: None,
+            turn: None,
             connector: None,
             note,
         },
@@ -982,6 +1010,7 @@ fn nut_joint<B: GeometryBackend>(
             fp,
             angle: None,
             limits: None,
+            turn: None,
             connector: None,
             note,
         },

@@ -47,25 +47,42 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   - A script too large for one MCP call (~30 KB) moves its frozen bodies' data into
     `<design>.fusion.data-01.ts`, `-02`, … (a fixed two-digit width), run first in the order
     the main script's header lists by name; a file still over the limit is warned (`W0923`).
+    Every data script stores a mark with the export's identity, and the main script checks
+    them all before it builds: data an older export left in the document under the same body
+    names is refused, never built.
   - **datum's conditions are checked in Fusion.** The design's `require` / `ensure`
-    predicates, `if` decisions and ranges are written as Fusion expressions: the parameters
-    script checks them with the new values BEFORE it changes any parameter and refuses (naming
+    predicates, `if` decisions and ranges are written as Fusion expressions over the same live
+    parameters the geometry follows (editing a derived parameter directly is checked too): the
+    parameters script checks them with ALL the new values together (a value that refers to
+    another parameter sees its new value) BEFORE it changes any parameter and refuses (naming
     the condition) a value datum would decide otherwise; both scripts check them again after
-    the recompute. A condition Fusion cannot evaluate is warned (`W0922`).
+    the recompute, and a failure there puts every parameter back before the script fails. A
+    condition that is a tie at export (`require(a + b <= c)` at 1 + 2 = 3 mm, which Fusion's
+    centimetres evaluate as 0.30000000000000004 > 0.3) keeps its outcome; only a clear
+    difference counts. A comparison with a count on either side is exact, as in datum. A
+    parameter named `constructor` works. A condition Fusion cannot evaluate is warned
+    (`W0922`, pointing at its `require` / `if`).
   - **The parameters script only changes its own export.** The build script stamps the design
-    with the export's identity; the parameters script refuses another open design and
-    changes nothing unless every parameter it sets exists.
+    with the export's identity (its file name, its scope — the assembly or the `--part`
+    component — and a hash of the model); the parameters script refuses another open design
+    and changes nothing unless every parameter it sets exists.
   - **The export builds the design first.** datum's own geometry build of the design at the
     exported values runs before anything is written: `--set width=0mm` on a box is `E0422`,
-    exit 1, nothing written.
+    exit 1, nothing written. With `--part` the name is checked first (a wrong one is `E0923`,
+    exit 2) and only the parts it exports are built.
   - **A re-export cleans up after the previous one.** Files of an earlier export of the same
     design into the same directory that this export no longer writes (an old data script, a
-    parameters script) are removed in the same transaction; nothing else is touched.
+    parameters script) are removed in the same transaction — only files the export wrote and
+    nobody edited since: every file starts with a `// datum export <name> <hash>` line. A file
+    that is only named like one (your own, an edited parameters script) is kept and reported.
   - `--strict` also refuses a feature held in its form at export (`W0913`: a `cut_opt` whose
-    tool misses, a zero offset), a condition Fusion cannot check (`W0922`) and a file over the
+    tool misses — also a fixed tool beside a plate whose size is a parameter —, a zero offset), a condition Fusion cannot check (`W0922`) and a file over the
     size of one call (`W0923`); without `--strict` each is a warning.
   - A `pivot` whose range does not contain the principal angle of its pose (limits
     250° … 290° at 270°) is limited to −20° … 20° about the exported pose, not 340° … 380°.
+    A pivot is exported at the turn datum placed it at: a full-turn pivot at its upper stop
+    (`at = 360°`, range 0° … 360°) turns −360° … 0° from there, and a turn already inside a
+    range wider than a turn stays where it is.
   - Checked in Fusion: a plate, the `sub_assembly` and the `bolted_assembly` examples and a
     hinge match datum's STEPs body for body, before and after a parameter change — the moved
     plate, the screws and the lever where datum puts them, the hinge's revolute joint limited
@@ -99,7 +116,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   "no sharp corner to round". `datum check` now rejects it with the `E0488` "base is already
   round" message — likewise an offset of a `rounded_rect_profile` whose corners stay round;
   an inward offset deeper than the corner radius leaves sharp corners, which a fillet rounds
-  as before.
+  as before. An offset that collapses the profile (`offset_profile(circle_profile(10mm),
+  -6mm)`) is not called round: its own `E0487` is reported. The chain walk of this check is
+  charged to the evaluation fuel.
+- **A rounded rect whose side is shorter than 1e-7 mm builds.** A side of `rounded_rect_profile`
+  between 1e-9 and 1e-7 mm long (`w − 2r = 5e-8 mm`) was kept as an edge the kernel refuses
+  (`E0443`); it is dropped like a stadium's, in datum and in the parametric export.
 
 ## [0.14.0.0] - 2026-11-30
 

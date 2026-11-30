@@ -280,6 +280,7 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
                     cond.display(&record.arena),
                     if g.outcome { "" } else { " is false" }
                 ),
+                span: Some(g.span),
             });
         }
         if let Some(first) = untracked.first() {
@@ -482,7 +483,16 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
     /// parameter a tracked number under it reads, and every one a frozen number under it
     /// moved with.
     pub fn subtree_params(&self, root: ShapeId) -> Vec<String> {
-        let objects = subtree_objects(self.design, root);
+        self.subtrees_params(&[root])
+    }
+
+    /// [`LowerCx::subtree_params`] of several subtrees together (each free parameter once,
+    /// in declaration order).
+    pub fn subtrees_params(&self, roots: &[ShapeId]) -> Vec<String> {
+        let mut objects = BTreeSet::new();
+        for &root in roots {
+            objects.extend(subtree_objects(self.design, root));
+        }
         let binding = &self.bindings;
         let arena = &self.record.arena;
         let mut names: BTreeSet<String> = BTreeSet::new();

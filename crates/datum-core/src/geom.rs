@@ -3414,11 +3414,13 @@ pub fn circle_outline(c: (f64, f64), r: f64) -> [OutlinePoint; 2] {
     ]
 }
 
-/// The straight run (mm) below which a `rounded_rect_profile`'s side is no edge at all:
+/// The straight run (mm) up to which a `rounded_rect_profile`'s side is no edge at all:
 /// at `2r == w` (or `h`) the two corner arcs meet tangentially and the outline drops that
-/// side (a stadium; a circle at `2r == w == h`). The parametric export drops the same
-/// sides at the same threshold.
-const ROUNDED_RECT_MIN_SIDE: f64 = 1e-9;
+/// side (a stadium; a circle at `2r == w == h`). It is the kernel's `Precision::Confusion`
+/// (1e-7 mm): OCCT's outline builder refuses two consecutive vertices closer than that, so
+/// a shorter side kept as an edge would be `E0443` on a valid profile. The parametric
+/// export drops the same sides at the same threshold.
+pub const ROUNDED_RECT_MIN_SIDE: f64 = 1e-7;
 
 /// The EXACT outline of a `rounded_rect_profile(w, h, r)` (validated by the caller: `r > 0`,
 /// `2r <= w`, `2r <= h`), centred on the origin, CCW from the bottom side's right end: per
@@ -3895,9 +3897,12 @@ pub fn fillet_corners(
 /// offset …) of a `circle_profile` (a concentric circle) or of a `rounded_rect_profile`
 /// whose corner radius stays positive (each offset `d` turns the corner radius `ρ` into
 /// `max(ρ + d, 0)`: an inward offset past the radius leaves sharp corners, an outward one
-/// rounds them again). `None` — the kernel finds the corners — for any other base, or a
-/// chain through a `fillet_profile`. Bounded by the arena size (a malformed cycle cannot
-/// loop).
+/// rounds them again). Only when every offset of the chain leaves a profile at all: an
+/// inward offset that collapses it (a circle's radius, a rounded rectangle's half-width
+/// down to `0`) is `None`, so the offset's own `E0487` surfaces at lowering, never a
+/// misleading "already round". `None` — the kernel finds the corners — for any other base,
+/// or a chain through a `fillet_profile`. Bounded by the arena size (a malformed cycle
+/// cannot loop); the evaluator charges the walk to fuel ([`offset_chain_len`]).
 fn round_offset_chain(design: &Design, pid: ProfileId) -> Option<&'static str> {
     let mut offsets = Vec::new();
     let mut cur = pid;
@@ -3907,14 +3912,26 @@ fn round_offset_chain(design: &Design, pid: ProfileId) -> Option<&'static str> {
                 offsets.push(distance.value);
                 cur = *base;
             }
-            Profile::Circle { .. } => {
+            Profile::Circle { d } => {
+                // Innermost first: the radius after every offset stays positive.
+                let mut rho = d.value / 2.0;
+                for dd in offsets.iter().rev() {
+                    rho += dd;
+                    if rho.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+                        return None;
+                    }
+                }
                 return Some("an offset_profile of a circle_profile is a circle");
             }
-            Profile::RoundedRect { r, .. } => {
-                let rho = offsets
-                    .iter()
-                    .rev()
-                    .fold(r.value, |rho, d| (rho + d).max(0.0));
+            Profile::RoundedRect { w, h, r } => {
+                let (mut half, mut rho) = (w.value.min(h.value) / 2.0, r.value);
+                for dd in offsets.iter().rev() {
+                    half += dd;
+                    if half.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+                        return None;
+                    }
+                    rho = (rho + dd).max(0.0);
+                }
                 return (rho > ROUNDED_RECT_MIN_SIDE).then_some(
                     "an offset_profile of a rounded_rect_profile keeps its corners round",
                 );
@@ -3923,6 +3940,25 @@ fn round_offset_chain(design: &Design, pid: ProfileId) -> Option<&'static str> {
         }
     }
     None
+}
+
+/// How many `offset_profile` links a [`fillet_corners`] call on `pid` walks
+/// ([`round_offset_chain`]): `0` for any other base, else the offsets down to the profile
+/// the chain ends at (at most the arena size). The evaluator charges them to fuel, so
+/// repeated fillets of one deep chain cannot outrun the budget.
+pub fn offset_chain_len(design: &Design, pid: ProfileId) -> u64 {
+    let mut n = 0u64;
+    let mut cur = pid;
+    for _ in 0..design.profiles.len() {
+        match design.profiles.get(cur.0) {
+            Some(Profile::Offset { base, .. }) => {
+                n += 1;
+                cur = *base;
+            }
+            _ => break,
+        }
+    }
+    n
 }
 
 /// A `circle_profile`'s radius, its diameter validated: a non-finite or non-positive
@@ -10515,11 +10551,15 @@ mod tests {
         };
         // (w, h, r, outline vertices): 4 arcs + 4 sides; a stadium drops the two sides
         // its arcs meet across; 2r == w == h is a circle of four quarter arcs.
+        // A side within the kernel's confusion distance (1e-7 mm) is dropped too: OCCT
+        // refuses two vertices that close (E0443 on a valid profile); a longer one is kept.
         for (w, h, r, n) in [
             (40.0, 20.0, 9.0, 8),
             (40.0, 20.0, 10.0, 6),
             (20.0, 40.0, 10.0, 6),
             (20.0, 20.0, 10.0, 4),
+            (20.0 + 5e-8, 40.0, 10.0, 6),
+            (20.0 + 1e-6, 40.0, 10.0, 8),
         ] {
             let outline = rounded_rect_outline(w, h, r);
             assert_eq!(outline.len(), n, "{w}x{h} r{r}");
@@ -11400,6 +11440,17 @@ mod tests {
             assert!(e.message.contains("already round"), "{}", e.message);
         }
         for base in [rr_sharp, rr_flat] {
+            assert_eq!(fillet_corners(&d, base, &uniform, sp).unwrap(), None);
+        }
+        // An inward offset that COLLAPSES the profile is no "already round": the kernel's
+        // E0487 for that offset surfaces at lowering (a circle of radius 5 offset −6, a
+        // 40×20 rounded rect offset −10; a later outward offset does not resurrect it).
+        let gone = d.add_profile(Profile::Offset { base: circle, distance: mm(-6.0) });
+        let gone_regrown = d.add_profile(Profile::Offset { base: gone, distance: mm(8.0) });
+        let at_zero = d.add_profile(Profile::Offset { base: circle, distance: mm(-5.0) });
+        let rr_gone = d.add_profile(Profile::Offset { base: rr, distance: mm(-10.0) });
+        let rr_gone_regrown = d.add_profile(Profile::Offset { base: rr_gone, distance: mm(12.0) });
+        for base in [gone, gone_regrown, at_zero, rr_gone, rr_gone_regrown] {
             assert_eq!(fillet_corners(&d, base, &uniform, sp).unwrap(), None);
         }
         // A fillet anywhere in the chain leaves the decision to the kernel.

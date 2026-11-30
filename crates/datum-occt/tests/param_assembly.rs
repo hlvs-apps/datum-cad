@@ -409,3 +409,79 @@ fn a_retained_hinge_is_a_revolute_joint_about_x() {
     ));
     assert!(dev.is_empty(), "{dev:#?}");
 }
+
+// Value: protects=a full-turn pivot placed at its UPPER stop (`at = 360°`, range 0° … 360°) is
+// exported at the turn datum placed it at (the pose's principal angle reads 0°), so the
+// Fusion joint's limits run −360° … 0° from the pose — never 0° … 360°, the wrong way — and
+// the replay still puts the lever where datum does; fails_when=the lowering reads the turn
+// off the pose (atan2) again; why_new=review finding eval.rs:374; seam=the lowering's joint
+// turn + the replay (OCCT); no_claim=real Fusion
+#[test]
+fn a_full_turn_pivot_at_its_upper_stop_is_exported_at_that_turn() {
+    let src =
+        std::fs::read_to_string(repo().join("crates/datum-param/tests/acceptance/hinge.datum"))
+            .expect("the hinge")
+            .replace("-30.0deg, 60.0deg);", "0.0deg, 360.0deg, 360.0deg);");
+    assert!(src.contains("0.0deg, 360.0deg, 360.0deg);"), "{src}");
+    let prepared = prepare(CompileInput::Source(&src), None, &BTreeMap::new()).expect("prepared");
+    let mut b = backend();
+    let l = lower(&prepared, &mut b, &LowerOptions::default()).expect("lowered");
+    let m = &l.model;
+    let lever = m
+        .joints
+        .iter()
+        .find(|j| matches!(j.kind, datum_param::model::JointKind::Revolute { .. }))
+        .unwrap_or_else(|| panic!("a revolute joint: {:#?}", m.joints));
+    let value = |id| m.default_value(id).expect("a value").value;
+    let limits = lever.limits.expect("limited");
+    let (angle, lo, hi) = (value(lever.angle), value(limits.lo), value(limits.hi));
+    let tau = std::f64::consts::TAU;
+    assert!(
+        (angle.abs() - tau).abs() < 1e-9,
+        "the turn datum placed it at, not the principal 0: {angle} in {lo} … {hi}"
+    );
+    // The Fusion limits, relative to the pose: the whole range lies on one side.
+    let ts = datum_param::target::ParamTarget::emit(
+        &datum_param::targets::fusion::FusionTarget,
+        m,
+        &datum_param::target::EmitOptions::default(),
+    )
+    .expect("emitted")
+    .remove(0)
+    .contents;
+    let line = ts
+        .lines()
+        .find(|l| l.contains("rotationLimits"))
+        .unwrap_or_else(|| panic!("{ts}"));
+    let num = |key: &str| -> f64 {
+        let at = line.find(key).unwrap() + key.len();
+        line[at..]
+            .split(';')
+            .next()
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    };
+    let (min, max) = (num("minimumValue = "), num("maximumValue = "));
+    assert!(
+        (max - min - tau).abs() < 1e-9 && (min.abs() < 1e-9 || max.abs() < 1e-9) && min < max,
+        "{line}"
+    );
+    assert!(
+        (lo - angle - min).abs() < 1e-9 && (hi - angle - max).abs() < 1e-9,
+        "{line}"
+    );
+    let mut b = backend();
+    let dev = deviations(&check_against_datum(
+        m,
+        DatumSource {
+            input: CompileInput::Source(&src),
+            function: None,
+        },
+        &mapping(&l),
+        &[m.default_point()],
+        &mut b,
+    ));
+    assert!(dev.is_empty(), "{dev:#?}");
+}

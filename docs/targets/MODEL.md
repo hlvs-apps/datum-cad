@@ -306,10 +306,23 @@ opens the document; each stores slices as design attributes, `brep::frozen_data_
 the main script's header lists them by name, in run order) and the parametric script reads
 them back (`brep::frozen_body_reader`) in that active document; a file still over the limit is
 `W0923`. The model's guards (datum's `require` / `ensure` / `if` decisions and ranges) are a
-table of Fusion expressions every script checks after its recompute — the parameters script
-also BEFORE it assigns, with the new values substituted; one Fusion cannot evaluate is `W0922`.
-The build script stamps the design with the export's identity (`export_identity`: the file
-stem + a content hash of the model), which the parameters script requires.
+table of Fusion expressions over the live Fusion parameters (a derived one named as itself) every
+script checks after its recompute — the parameters script also BEFORE it assigns, with all the
+new values substituted together (`subst`: every parameter of the export as its expression, the
+set ones as their new values, resolved through each other); one Fusion cannot evaluate is
+`W0922`. Two sides within datum's band (`1e-6 · max(|a|, |b|, floor)`, absolute when either side
+is a count — `quantity_approx_eq`) are a tie that keeps the outcome recorded at export: Fusion
+evaluates in centimetres and cannot decide a tie as datum's millimetres did. A failure after the
+parameters script assigned (health or a condition after the recompute) restores every
+parameter's previous expression and recomputes before it fails. The build script stamps the
+design with the export's identity (`export_identity`: the file stem, the scope — `assembly` or
+the `--part` component's unsanitized name and index — and a content hash of the model and
+scope), which the parameters script requires; in a split export every data script also stores
+`datum_data` / `part <k>` = `<identity> <k>/<n>` and the main script checks all `n` marks
+(`checkData`) before it stamps or builds. Name maps in the scripts have no prototype (a
+parameter named `constructor` is no inherited entry). The CLI writes every file with a first
+MARK line (`// datum export <stem> <FNV-1a of the rest>`) and removes a stale file of an earlier
+export only when its mark is intact.
 
 ### Acceptance in real Fusion (engine `Latest` 2706)
 

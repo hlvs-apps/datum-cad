@@ -16,12 +16,14 @@ type Profile = import('@adsk/fusion').adsk.fusion.Profile;
 
 const MM = 0.1; // the API's lengths are centimetres
 let DESIGN: Design;
-const NAMES: { [datum: string]: string } = {};
+// Name maps have no prototype: a parameter named `constructor` / `toString` is no inherited entry.
+const NAMES: { [datum: string]: string } = Object.create(null);
 
+// Whether map `m` has its OWN entry `k` (never an inherited one).
+function has(m: any, k: string): boolean { return Object.prototype.hasOwnProperty.call(m, k); }
 function N(datum: string): string {
-  const n = NAMES[datum];
-  if (n === undefined) throw new Error('undeclared parameter ' + datum);
-  return n;
+  if (!has(NAMES, datum)) throw new Error('undeclared parameter ' + datum);
+  return NAMES[datum];
 }
 // An expression template: `{name}` is the datum parameter `name`.
 function E(t: string): string { return t.replace(/\{([^{}]+)\}/g, (_m: string, n: string) => N(n)); }
@@ -110,7 +112,7 @@ const MEMBERS: [string, number[]][] = [];
 function run() {
   const t0 = Date.now();
   DESIGN = adsk.core.Application.get().activeProduct as Design;
-  const ID = 'loft f705441830fd1c81';
+  const ID = 'loft (assembly) 8b41f9e14b83e029';
   const mark = DESIGN ? DESIGN.attributes.itemByName('datum', 'export') : null;
   if (!mark || mark.value !== ID) throw new Error('the active design is not the datum export ' + ID + ' (it is ' + (mark ? mark.value : 'no datum export') + '): open the document its build script made — nothing was changed');
   const ups = DESIGN.userParameters;
@@ -121,13 +123,23 @@ function run() {
   }
   const SET: [string, string, string][] = [['ld', '20 mm', 'mm'], ['loft_h', '35 mm', 'mm'], ['lw', '50 mm', 'mm']];
   // Every parameter and value first: nothing is assigned unless all are valid.
-  const missing = SET.filter(([d]) => NAMES[d] === undefined || !ups.itemByName(NAMES[d])).map(([d]) => d);
+  const missing = SET.filter(([d]) => !has(NAMES, d) || !ups.itemByName(NAMES[d])).map(([d]) => d);
   if (missing.length) throw new Error('no user parameter for ' + missing.join(', ') + ' in the active design — nothing was changed');
-  const NEW: { [datum: string]: string } = {};
-  for (const [d, e, u] of SET) NEW[d] = X(e, u);
-  for (const [d] of SET) ups.itemByName(N(d))!.expression = NEW[d];
-  DESIGN.computeAll();
-  checkHealth();
+  // Every parameter's expression now (Fusion name -> expression), and the new values.
+  const OLD: any = Object.create(null), NEW: any = Object.create(null), AT: any = Object.create(null);
+  for (const d of Object.keys(NAMES)) OLD[NAMES[d]] = ups.itemByName(NAMES[d])!.expression;
+  for (const [d, e, u] of SET) NEW[N(d)] = X(e, u);
+  try {
+    for (const [d] of SET) ups.itemByName(N(d))!.expression = NEW[N(d)];
+    DESIGN.computeAll();
+    checkHealth();
+  } catch (err) {
+    // Put EVERY parameter back as it was, recompute, then fail.
+    const stuck: string[] = [];
+    for (const n of Object.keys(OLD)) { try { const p = ups.itemByName(n)!; if (p.expression !== OLD[n]) p.expression = OLD[n]; } catch (e2) { stuck.push(n); } }
+    try { DESIGN.computeAll(); } catch (e3) { stuck.push('the recompute (' + e3 + ')'); }
+    throw new Error(String(err) + (stuck.length ? ' — and ' + stuck.join(', ') + ' could not be restored' : ' — every parameter was restored to its previous value'));
+  }
   report({ model: 'transition', ms: Date.now() - t0, params: paramReport(), bodies: measureAll(MEMBERS), parts: measureParts() });
 }
 

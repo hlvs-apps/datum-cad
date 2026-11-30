@@ -16,12 +16,14 @@ type Profile = import('@adsk/fusion').adsk.fusion.Profile;
 
 const MM = 0.1; // the API's lengths are centimetres
 let DESIGN: Design;
-const NAMES: { [datum: string]: string } = {};
+// Name maps have no prototype: a parameter named `constructor` / `toString` is no inherited entry.
+const NAMES: { [datum: string]: string } = Object.create(null);
 
+// Whether map `m` has its OWN entry `k` (never an inherited one).
+function has(m: any, k: string): boolean { return Object.prototype.hasOwnProperty.call(m, k); }
 function N(datum: string): string {
-  const n = NAMES[datum];
-  if (n === undefined) throw new Error('undeclared parameter ' + datum);
-  return n;
+  if (!has(NAMES, datum)) throw new Error('undeclared parameter ' + datum);
+  return NAMES[datum];
 }
 // An expression template: `{name}` is the datum parameter `name`.
 function E(t: string): string { return t.replace(/\{([^{}]+)\}/g, (_m: string, n: string) => N(n)); }
@@ -38,17 +40,37 @@ function X(t: string, unit: string): string {
 }
 function report(r: any) { adsk.result = JSON.stringify(r); }
 
+// Fusion expression text `e` with every parameter `sub` names (Fusion name -> its expression)
+// replaced by that expression in parentheses, until none is left: the conditions are decided
+// on the values about to be set, a value that refers to another parameter seeing ITS new value.
+// A number (its exponent too) is no name.
+function subst(e: string, sub: any): string {
+  const limit = Object.keys(sub).length + 1;
+  for (let depth = 0; depth <= limit && e.length <= 1000000; depth++) {
+    let hit = false;
+    e = e.replace(/[0-9.]+(?:[eE][-+]?[0-9]+)?|[A-Za-z_][A-Za-z0-9_]*/g, (w: string) => {
+      if (!has(sub, w)) return w;
+      hit = true;
+      return '(' + sub[w] + ')';
+    });
+    if (!hit) return e;
+  }
+  throw new Error('the parameters\' expressions do not resolve (they refer to each other in a cycle): ' + e.slice(0, 200));
+}
 // datum's conditions on the parameters (`require` / `ensure` / `if` decisions, ranges): rows
 // [lhs, op, rhs, unit, factor, floor, outcome, note] — each must decide as it did at export,
-// else the model no longer describes the datum design. `sub` evaluates parameters (datum
-// names) as these expressions instead of their current values: values about to be set.
-function checkGuards(gs: any[][], sub: { [datum: string]: string }, when: string) {
+// else the model no longer describes the datum design. `sub` (Fusion name -> expression, see
+// subst) evaluates those parameters as these expressions instead of their current values.
+// Two sides within datum's tolerance band (1e-6 * max(|a|, |b|, floor); floor < 0: absolute)
+// are a TIE: Fusion's centimetre floats cannot decide it as datum's millimetres did (1 + 2 <= 3
+// mm is 0.1 + 0.2 > 0.3 cm), so `==` holds and an order keeps the outcome recorded at export.
+function checkGuards(gs: any[][], sub: any, when: string) {
   const um = DESIGN.unitsManager, bad: string[] = [];
-  const T = (t: string) => t.replace(/\{([^{}]+)\}/g, (_m: string, n: string) => sub[n] !== undefined ? '(' + sub[n] + ')' : N(n));
   for (const [l, op, r, unit, factor, floor, outcome, note] of gs) {
-    const a = um.evaluateExpression(T(l), unit) / factor, b = um.evaluateExpression(T(r), unit) / factor;
-    const eq = Math.abs(a - b) <= 1e-6 * (floor < 0 ? 1 : Math.max(Math.abs(a), Math.abs(b), floor));
-    const holds = op === '<' ? a < b : op === '<=' ? a <= b : op === '>' ? a > b : op === '>=' ? a >= b : eq;
+    const a = um.evaluateExpression(subst(E(l), sub), unit) / factor, b = um.evaluateExpression(subst(E(r), sub), unit) / factor;
+    const tie = Math.abs(a - b) <= 1e-6 * (floor < 0 ? 1 : Math.max(Math.abs(a), Math.abs(b), floor));
+    const holds = op === '==' || op === '===' ? tie : tie ? outcome
+      : op === '<' ? a < b : op === '<=' ? a <= b : op === '>' ? a > b : a >= b;
     if (holds !== outcome) bad.push(note + ' [' + a + ' ' + op + ' ' + b + (outcome ? ' must hold' : ' must not hold') + ']');
   }
   if (bad.length) throw new Error(when + ': ' + bad.length + ' of datum\'s conditions decide otherwise than at export, so the model no longer describes the datum design (re-export from datum at these values): ' + bad.join('; '));
@@ -125,7 +147,7 @@ const MEMBERS: [string, number[]][] = [];
 function run() {
   const t0 = Date.now();
   DESIGN = adsk.core.Application.get().activeProduct as Design;
-  const ID = 'shell 2f822e0972524dd3';
+  const ID = 'shell (assembly) 2e52364f9d5ef48f';
   const mark = DESIGN ? DESIGN.attributes.itemByName('datum', 'export') : null;
   if (!mark || mark.value !== ID) throw new Error('the active design is not the datum export ' + ID + ' (it is ' + (mark ? mark.value : 'no datum export') + '): open the document its build script made — nothing was changed');
   const ups = DESIGN.userParameters;
@@ -136,16 +158,28 @@ function run() {
   }
   const SET: [string, string, string][] = [['h', '26 mm', 'mm'], ['w', '50 mm', 'mm'], ['wall', '3 mm', 'mm']];
   // Every parameter and value first: nothing is assigned unless all are valid.
-  const missing = SET.filter(([d]) => NAMES[d] === undefined || !ups.itemByName(NAMES[d])).map(([d]) => d);
+  const missing = SET.filter(([d]) => !has(NAMES, d) || !ups.itemByName(NAMES[d])).map(([d]) => d);
   if (missing.length) throw new Error('no user parameter for ' + missing.join(', ') + ' in the active design — nothing was changed');
-  const NEW: { [datum: string]: string } = {};
-  for (const [d, e, u] of SET) NEW[d] = X(e, u);
+  // Every parameter's expression now (Fusion name -> expression), and the new values.
+  const OLD: any = Object.create(null), NEW: any = Object.create(null), AT: any = Object.create(null);
+  for (const d of Object.keys(NAMES)) OLD[NAMES[d]] = ups.itemByName(NAMES[d])!.expression;
+  for (const [d, e, u] of SET) NEW[N(d)] = X(e, u);
   const GUARDS: any[][] = [['2 * {wall}', '<', '{d}', 'mm', 0.1, 1, true, '2 * wall < d']];
-  checkGuards(GUARDS, NEW, 'the new values (nothing was changed)');
-  for (const [d] of SET) ups.itemByName(N(d))!.expression = NEW[d];
-  DESIGN.computeAll();
-  checkHealth();
-  checkGuards(GUARDS, {}, 'after the recompute');
+  // Decided on ALL the new values together (a value or a derived parameter that refers to another one sees its new value).
+  for (const n of Object.keys(OLD)) AT[n] = has(NEW, n) ? NEW[n] : OLD[n];
+  checkGuards(GUARDS, AT, 'the new values (nothing was changed)');
+  try {
+    for (const [d] of SET) ups.itemByName(N(d))!.expression = NEW[N(d)];
+    DESIGN.computeAll();
+    checkHealth();
+    checkGuards(GUARDS, {}, 'after the recompute');
+  } catch (err) {
+    // Put EVERY parameter back as it was, recompute, then fail.
+    const stuck: string[] = [];
+    for (const n of Object.keys(OLD)) { try { const p = ups.itemByName(n)!; if (p.expression !== OLD[n]) p.expression = OLD[n]; } catch (e2) { stuck.push(n); } }
+    try { DESIGN.computeAll(); } catch (e3) { stuck.push('the recompute (' + e3 + ')'); }
+    throw new Error(String(err) + (stuck.length ? ' — and ' + stuck.join(', ') + ' could not be restored' : ' — every parameter was restored to its previous value'));
+  }
   report({ model: 'cup', ms: Date.now() - t0, params: paramReport(), bodies: measureAll(MEMBERS), parts: measureParts() });
 }
 

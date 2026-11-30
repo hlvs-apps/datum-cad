@@ -378,8 +378,15 @@ pub fn frozen_body_reader(
 /// slice stored as a design attribute (`datum_frozen`, `<name>#<k>`), packed into scripts of
 /// at most about `max_bytes` each (one slice per script at least). The FIRST opens a new
 /// parametric design — the one the parametric script then builds in. Run them in order, in
-/// one session, before that script.
-pub fn frozen_data_scripts(bodies: &[(String, Vec<String>)], max_bytes: usize) -> Vec<String> {
+/// one session, before that script. Script `k` of `n` also stores its MARK (`datum_data`,
+/// `part <k>` = `<identity> <k>/<n>`, written with its slices): the parametric script
+/// checks every mark (`checkData`) before it builds, so data an older export stored under
+/// the same body names is never read.
+pub fn frozen_data_scripts(
+    bodies: &[(String, Vec<String>)],
+    max_bytes: usize,
+    identity: &str,
+) -> Vec<String> {
     let mut stores: Vec<Vec<String>> = vec![Vec::new()];
     let mut bytes = 0;
     for (name, slices) in bodies {
@@ -427,6 +434,12 @@ pub fn frozen_data_scripts(bodies: &[(String, Vec<String>)], max_bytes: usize) -
             for l in lines {
                 s.push_str(l);
             }
+            let _ = writeln!(
+                s,
+                "  design.attributes.add('datum_data', {}, {});",
+                js_string(&format!("part {}", k + 1)),
+                js_string(&format!("{identity} {}/{n}", k + 1))
+            );
             let _ = writeln!(
                 s,
                 "  adsk.result = JSON.stringify({{ data: {}, of: {n}, stored: {} }});\n}}\n\nrun();",

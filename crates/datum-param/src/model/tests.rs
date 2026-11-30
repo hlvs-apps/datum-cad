@@ -431,3 +431,51 @@ fn turn_limits_are_relative_to_the_pose_inside_the_range() {
     assert!(close(value("minimumValue = "), deg(-20.0)), "{line}");
     assert!(close(value("maximumValue = "), deg(20.0)), "{line}");
 }
+
+// Value: protects=a turn already inside its range is never moved (a range wider than a turn:
+// 400° in 0° … 720° stays 400°; a full-turn pivot at its upper stop, 360° in 0° … 360°, stays
+// there, so its Fusion limits are −360° … 0°, never 0° … 360°); fails_when=turn_within shifts
+// to the lowest whole-turn copy again; why_new=review finding eval.rs:374; seam=turn_within +
+// the writer's limits; no_claim=the lowering's turn (datum-occt tests/param_assembly.rs)
+#[test]
+fn a_turn_inside_its_range_stays_where_it_is() {
+    let deg = |d: f64| d.to_radians();
+    let close = |a: f64, b: f64| (a - b).abs() < 1e-12;
+    assert!(close(
+        turn_within(deg(400.0), deg(0.0), deg(720.0)),
+        deg(400.0)
+    ));
+    assert!(close(
+        turn_within(deg(360.0), deg(0.0), deg(360.0)),
+        deg(360.0)
+    ));
+    assert!(close(turn_within(deg(0.0), deg(0.0), deg(360.0)), deg(0.0)));
+    // Float noise past an end is still inside.
+    let noisy = deg(360.0) + 1e-12;
+    assert!(close(turn_within(noisy, deg(0.0), deg(360.0)), noisy));
+    let m = hinged_at("360deg", "0deg", "360deg");
+    let script = crate::target::ParamTarget::emit(
+        &crate::targets::fusion::FusionTarget,
+        &m,
+        &crate::target::EmitOptions::default(),
+    )
+    .unwrap()
+    .remove(0)
+    .contents;
+    let line = script
+        .lines()
+        .find(|l| l.contains("rotationLimits"))
+        .expect("a limited revolute joint");
+    let value = |key: &str| -> f64 {
+        let at = line.find(key).unwrap() + key.len();
+        line[at..]
+            .split(';')
+            .next()
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    };
+    assert!(close(value("minimumValue = "), deg(-360.0)), "{line}");
+    assert!(close(value("maximumValue = "), 0.0), "{line}");
+}

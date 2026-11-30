@@ -16,13 +16,15 @@ type Profile = import('@adsk/fusion').adsk.fusion.Profile;
 
 const MM = 0.1; // the API's lengths are centimetres
 let DESIGN: Design;
-const NAMES: { [datum: string]: string } = {};
+// Name maps have no prototype: a parameter named `constructor` / `toString` is no inherited entry.
+const NAMES: { [datum: string]: string } = Object.create(null);
 
 function P(x: number, y: number, z = 0) { return adsk.core.Point3D.create(x * MM, y * MM, z * MM); }
+// Whether map `m` has its OWN entry `k` (never an inherited one).
+function has(m: any, k: string): boolean { return Object.prototype.hasOwnProperty.call(m, k); }
 function N(datum: string): string {
-  const n = NAMES[datum];
-  if (n === undefined) throw new Error('undeclared parameter ' + datum);
-  return n;
+  if (!has(NAMES, datum)) throw new Error('undeclared parameter ' + datum);
+  return NAMES[datum];
 }
 // An expression template: `{name}` is the datum parameter `name`.
 function E(t: string): string { return t.replace(/\{([^{}]+)\}/g, (_m: string, n: string) => N(n)); }
@@ -59,17 +61,37 @@ function param(datum: string, fusion: string, t: string, unit: string, note: str
   }
   throw new Error('parameter ' + datum + ': no valid Fusion name');
 }
+// Fusion expression text `e` with every parameter `sub` names (Fusion name -> its expression)
+// replaced by that expression in parentheses, until none is left: the conditions are decided
+// on the values about to be set, a value that refers to another parameter seeing ITS new value.
+// A number (its exponent too) is no name.
+function subst(e: string, sub: any): string {
+  const limit = Object.keys(sub).length + 1;
+  for (let depth = 0; depth <= limit && e.length <= 1000000; depth++) {
+    let hit = false;
+    e = e.replace(/[0-9.]+(?:[eE][-+]?[0-9]+)?|[A-Za-z_][A-Za-z0-9_]*/g, (w: string) => {
+      if (!has(sub, w)) return w;
+      hit = true;
+      return '(' + sub[w] + ')';
+    });
+    if (!hit) return e;
+  }
+  throw new Error('the parameters\' expressions do not resolve (they refer to each other in a cycle): ' + e.slice(0, 200));
+}
 // datum's conditions on the parameters (`require` / `ensure` / `if` decisions, ranges): rows
 // [lhs, op, rhs, unit, factor, floor, outcome, note] — each must decide as it did at export,
-// else the model no longer describes the datum design. `sub` evaluates parameters (datum
-// names) as these expressions instead of their current values: values about to be set.
-function checkGuards(gs: any[][], sub: { [datum: string]: string }, when: string) {
+// else the model no longer describes the datum design. `sub` (Fusion name -> expression, see
+// subst) evaluates those parameters as these expressions instead of their current values.
+// Two sides within datum's tolerance band (1e-6 * max(|a|, |b|, floor); floor < 0: absolute)
+// are a TIE: Fusion's centimetre floats cannot decide it as datum's millimetres did (1 + 2 <= 3
+// mm is 0.1 + 0.2 > 0.3 cm), so `==` holds and an order keeps the outcome recorded at export.
+function checkGuards(gs: any[][], sub: any, when: string) {
   const um = DESIGN.unitsManager, bad: string[] = [];
-  const T = (t: string) => t.replace(/\{([^{}]+)\}/g, (_m: string, n: string) => sub[n] !== undefined ? '(' + sub[n] + ')' : N(n));
   for (const [l, op, r, unit, factor, floor, outcome, note] of gs) {
-    const a = um.evaluateExpression(T(l), unit) / factor, b = um.evaluateExpression(T(r), unit) / factor;
-    const eq = Math.abs(a - b) <= 1e-6 * (floor < 0 ? 1 : Math.max(Math.abs(a), Math.abs(b), floor));
-    const holds = op === '<' ? a < b : op === '<=' ? a <= b : op === '>' ? a > b : op === '>=' ? a >= b : eq;
+    const a = um.evaluateExpression(subst(E(l), sub), unit) / factor, b = um.evaluateExpression(subst(E(r), sub), unit) / factor;
+    const tie = Math.abs(a - b) <= 1e-6 * (floor < 0 ? 1 : Math.max(Math.abs(a), Math.abs(b), floor));
+    const holds = op === '==' || op === '===' ? tie : tie ? outcome
+      : op === '<' ? a < b : op === '<=' ? a <= b : op === '>' ? a > b : a >= b;
     if (holds !== outcome) bad.push(note + ' [' + a + ' ' + op + ' ' + b + (outcome ? ' must hold' : ' must not hold') + ']');
   }
   if (bad.length) throw new Error(when + ': ' + bad.length + ' of datum\'s conditions decide otherwise than at export, so the model no longer describes the datum design (re-export from datum at these values): ' + bad.join('; '));
@@ -232,7 +254,7 @@ function run() {
   app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType);
   DESIGN = app.activeProduct as Design;
   DESIGN.designType = adsk.fusion.DesignTypes.ParametricDesignType;
-  DESIGN.attributes.add('datum', 'export', 'revolve 4bd1fcc89154a27c');
+  DESIGN.attributes.add('datum', 'export', 'revolve (assembly) ec91e83a72275348');
   const root = DESIGN.rootComponent;
   // ---- parameters (datum name, Fusion name, expression, unit, note, expected internal value)
   param('ri', 'ri', '10 mm', 'mm', '', 1);

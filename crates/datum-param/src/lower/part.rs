@@ -542,8 +542,10 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
             ShapeKind::CutOpt => {
                 let (base, tool) = (input(0)?, input(1)?);
                 if !self.cut_opt_hits(base, tool, span)? {
-                    // datum keeps the base unchanged (W0491): the tool is not built.
-                    let deps = self.cx.subtree_params(tool);
+                    // datum keeps the base unchanged (W0491): the tool is not built. Whether
+                    // it misses moves with the base's parameters as much as the tool's (a
+                    // fixed cutter beside a parameterised plate).
+                    let deps = self.cx.subtrees_params(&[base, tool]);
                     let deps: Vec<&str> = deps.iter().map(String::as_str).collect();
                     self.fixed_feature(
                         &format!("cut_opt #{}", id.0),
@@ -1332,7 +1334,9 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
             });
             let gap =
                 (self.val(line_to.u) - self.val(to.u)).hypot(self.val(line_to.v) - self.val(to.v));
-            if gap > 1e-9 {
+            // datum's own threshold (the kernel's Precision::Confusion): a shorter side is
+            // dropped there too.
+            if gap > datum_core::geom::ROUNDED_RECT_MIN_SIDE {
                 segments.push(Segment::Line { to: line_to });
             }
         }

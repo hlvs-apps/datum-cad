@@ -4465,6 +4465,9 @@ impl<'a> Evaluator<'a> {
             "fillet_profile" => {
                 let base = self.arg_profile(name, argv, 0, span)?;
                 let radii = self.arg_fillet_radii(name, argv, 1, span)?;
+                // The check walks the base's offset_profile chain: one unit of fuel per
+                // link (a deep chain filleted again and again stays bounded).
+                self.spend_n(crate::geom::offset_chain_len(&self.design, base), span)?;
                 if let Err(d) = crate::geom::fillet_corners(&self.design, base, &radii, span) {
                     if d.code.as_deref() == Some("E0488") {
                         self.diagnostics.push(d);
@@ -13690,6 +13693,54 @@ mod tests {
                 .unwrap_or_else(|| panic!("{pts}: expected E0486, got {:?}", r.diagnostics));
             assert!(d.message.contains(why), "{pts}: `{}`", d.message);
         }
+    }
+
+    #[test]
+    fn a_fillet_s_offset_chain_walk_is_charged_to_fuel() {
+        // `fillet_profile`'s "already round" check walks its base's offset_profile chain:
+        // one unit of fuel per link, so filleting a deep chain again and again stays inside
+        // the budget (E0300, never an unbounded compile). The MINIMUM budget of one more
+        // fillet of a D-link chain is (its call's cost + D): from D = 40 to D = 80 that
+        // grows by exactly 40.
+        fn src(depth: usize, fillets: usize) -> String {
+            let mut p = "rect_profile(20.0mm, 10.0mm)".to_string();
+            for _ in 0..depth {
+                p = format!("offset_profile({p}, 0.01mm)");
+            }
+            let extra: String = (1..fillets)
+                .map(|i| format!("    let f{i} = fillet_profile(p, 0.5mm);\n"))
+                .collect();
+            format!(
+                "fn main() {{ process fdm; emit part(); }}\n\
+                 fn part() -> Solid {{\n    let p = {p};\n{extra}    \
+                 return extrude(fillet_profile(p, 0.5mm), 1.0mm, datum_z());\n}}"
+            )
+        }
+        let min_fuel = |depth: usize, fillets: usize| {
+            let s = src(depth, fillets);
+            assert!(!eval(&s).has_errors(), "{s}: {:?}", eval(&s).diagnostics);
+            let (mut lo, mut hi) = (1u64, DEFAULT_FUEL);
+            while lo < hi {
+                let mid = (lo + hi) / 2;
+                if eval_fuel(&s, mid).has_errors() {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            assert!(eval_fuel(&s, lo - 1)
+                .diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E0300")));
+            lo as i64
+        };
+        let one_more = |depth: usize| min_fuel(depth, 2) - min_fuel(depth, 1);
+        let (short, long) = (one_more(40), one_more(80));
+        assert_eq!(
+            long - short,
+            40,
+            "one more fillet: {short} at 40 links, {long} at 80"
+        );
     }
 
     #[test]

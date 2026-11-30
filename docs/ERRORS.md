@@ -1969,21 +1969,37 @@ anything is lowered or written (a FAIL → exit 1, INDETERMINATE → exit 3, not
 other usage codes are `datum configure`'s (`E0473`, `E0475`, `E0477`, `E0478`, §6) and the
 per-part export's (`E0508`, `E0509`, `E0510`, §6b) — exit 2 / 2 / 1 as there. Before anything is
 lowered or written the export also runs datum's OWN geometry build of every deliverable at the
-exported values (the lowering `datum build` runs): a value the compile accepts but the kernel
-cannot build (`--set width=0mm` on a box → `E0422`) is that build's error, exit 1, nothing
-written.
+exported values (the lowering `datum build` runs) — with `--part`, of the parts it covers, after
+the name is resolved (a bogus name is `E0923`, exit 2, before any geometry is built): a value the
+compile accepts but the kernel cannot build (`--set width=0mm` on a box → `E0422`) is that
+build's error, exit 1, nothing written.
 
 The written scripts carry the design's CONDITIONS on the parameters (its `require` / `ensure`
 predicates, `if` decisions and range bounds — every guard of the model a parameter Fusion can
-move reaches) as a table of Fusion expressions: the build script checks them after its
-recompute; the parameters script (`<design>.fusion.params.ts`) checks them with the new values
-substituted BEFORE it assigns any, and again after its recompute — a value that decides one
-otherwise than at export changes nothing and names the condition (re-export from datum at
-those values). The build script also stamps the design with the export's IDENTITY (the file
-stem and a content hash of the model); the parameters script refuses any other design, and
-assigns nothing unless every parameter it sets exists. A re-export into the same `-o` removes
-the earlier export's files of the same stem it no longer writes (`<design>.fusion.params.ts`, a
-data script `<design>.fusion.data-NN.ts`) in the same transaction; nothing else is touched.
+move reaches) as a table of Fusion expressions over the LIVE Fusion parameters the geometry
+follows (a derived parameter as itself, so a direct edit of it is checked too): the build
+script checks them after its recompute; the parameters script (`<design>.fusion.params.ts`)
+checks them with ALL the new values substituted together (a value or a derived parameter that
+refers to another parameter sees its new value) BEFORE it assigns any, and again after its
+recompute — a value that decides one otherwise than at export changes nothing and names the
+condition (re-export from datum at those values); a failure after the assignment (the
+recompute's health or a condition) puts every parameter back to its previous expression and
+recomputes before it fails. Two sides within datum's tolerance band (`1e-6 · max(|a|, |b|, 1)`,
+absolute when either side is a count) are a TIE: `==` holds and an order keeps the outcome
+recorded at export (Fusion's centimetre floats cannot decide `1 + 2 <= 3` mm as datum did);
+only a clear difference flips a condition. The build script also stamps the design with the
+export's IDENTITY (the file stem, the scope — the assembly, or the `--part` component by its
+unsanitized name — and a content hash of the model and scope); the parameters script refuses
+any other design, and assigns nothing unless every parameter it sets exists. A split export's
+data scripts each store a mark with that identity and their index / count, and the main script
+checks every one before it stamps or builds anything (data an older export stored under the
+same body names is refused). Every written file starts with the export's MARK line, `// datum
+export <stem> <hash of the rest>`: a re-export into the same `-o` removes an earlier export's
+files of the same stem it no longer writes (`<design>.fusion.params.ts`, a data script
+`<design>.fusion.data-NN.ts`) in the same transaction — only a file whose mark is intact (it
+wrote it, nobody edited it since); a file merely NAMED like one (yours, a hand-edited
+parameters script, one from before the mark) is kept and reported (`note: kept …`). Nothing
+else is touched.
 
 #### W0920 — an assembly pose depends on a parameter but its joint does not follow it (warning)
 Every occurrence is placed by a JOINT (`docs/targets/JOINTS.md`): the connector that placed it in
@@ -2015,7 +2031,7 @@ has no unit for (a torque, a stiffness, …) or an expression too long to print.
 check every other condition; this one is stated in their headers as NOT checked. A parameter
 change in Fusion that decides it otherwise builds geometry datum would not build. Message:
 ``the design's condition `require: w * 2N > 10N·mm` (no Fusion unit for a Torque) is not checked
-in Fusion: …``. **Fix:** none needed to export; check such values in datum and re-export, or
+in Fusion: …``, its caret on the `require` / `if` that decided it. **Fix:** none needed to export; check such values in datum and re-export, or
 state the condition over lengths / angles / counts (`require(w > 5mm)`).
 
 #### W0923 — a script is larger than one Fusion call (warning)
@@ -2072,8 +2088,9 @@ one axis, a plane's two travels and its turn, three turns).
 
 #### E0923 — `--part` names no component
 `--part <name>` must name a component of the exported model (`datum export --target` lists them:
-``component `plate` (made): …``) or a member (`br/a`, whose component is emitted). Exit 2. **Fix:**
-pass one of the listed names.
+``component `plate` (made): …``; a sub-assembly `br` is one) or a member (`br/a`, whose component
+is emitted). It is resolved before datum's geometry build, so a bogus name is this usage error
+even at values the kernel refuses. Exit 2. **Fix:** pass one of the listed names.
 
 #### E0924 — the parametric compile does not build what datum builds
 Before anything is lowered or written, the parametric compile's design is held against datum's

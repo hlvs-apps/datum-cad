@@ -343,3 +343,191 @@ fn the_capability_table_covers_every_construct() {
     let listed: Vec<Construct> = caps.rows.iter().map(|r| r.construct).collect();
     assert_eq!(listed, Construct::ALL.to_vec());
 }
+
+/// The GUARDS row of a script (the line after `const GUARDS`).
+fn guards_line(ts: &str) -> &str {
+    ts.lines()
+        .find(|l| l.trim_start().starts_with("const GUARDS"))
+        .unwrap_or_else(|| panic!("no GUARDS: {ts}"))
+}
+
+// Value: protects=a guard over a DERIVED parameter names that live Fusion parameter (the one
+// the geometry follows), so a direct edit of it in Fusion is checked; a comparison with a
+// Count on EITHER side is decided in datum's absolute band (`quantity_approx_eq`), not a
+// relative one; fails_when=the guard inlines the derived formula again or the floor reads
+// only the left side; why_new=review findings writer.rs:1830 / writer.rs:1837; seam=the
+// writer's guard table; no_claim=Fusion evaluates it (the acceptance)
+#[test]
+fn guards_name_live_derived_parameters_and_counts_compare_absolutely() {
+    let mut b = ModelBuilder::new("g");
+    b.param("w", Quantity::mm(40.0)).unwrap();
+    b.derived("dd", "w * 2 + 3mm").unwrap();
+    b.param("n", Quantity::count(4.0)).unwrap();
+    b.param("k", Quantity::ratio(4.0)).unwrap();
+    b.guard("dd", CmpOp::Lt, "100mm").unwrap();
+    b.guard("k", CmpOp::Eq, "n").unwrap();
+    let c = b.component("g", ComponentRole::Made);
+    let body = b.body(c, "g");
+    let shape = Primitive::Box {
+        x: b.e("w").unwrap(),
+        y: b.e("dd").unwrap(),
+        z: b.e("k * 1mm").unwrap(),
+    };
+    b.feature(c, "box", FeatureKind::Primitive { shape, body });
+    let id = b.identity().unwrap();
+    b.occurrence(None, "g", c, id);
+    let m = b.finish().unwrap();
+    let ts = emit(&m, "g", Scope::Assembly);
+    let row = guards_line(&ts);
+    assert!(
+        row.contains("['{dd}', '<', '100 mm', 'mm', 0.1, 1, true, 'dd < 100mm']"),
+        "{row}"
+    );
+    assert!(
+        !row.contains("{w} * 2"),
+        "the formula is not inlined: {row}"
+    );
+    assert!(
+        row.contains("['{k}', '==', '{n}', '', 1, -1, true, 'k == n']"),
+        "{row}"
+    );
+}
+
+// Value: protects=the parameters script decides the conditions on ALL its new values
+// together (every parameter of the export substituted by its new value / live expression,
+// resolved through each other) and, when the recompute's health or conditions fail, puts
+// EVERY parameter back, recomputes, then fails; a tie within datum's band keeps the
+// outcome recorded at export; name maps have no prototype (a parameter named `constructor`);
+// fails_when=the preflight evaluates against the old values, a post-check failure leaves the
+// new values assigned, or `constructor` resolves to Object's; why_new=review findings
+// writer.rs:2268 / prelude.rs:76 / prelude.rs:72; seam=the generated text (the logic was run
+// under bun against a mocked unitsManager in review); no_claim=real Fusion
+#[test]
+fn the_parameters_script_decides_together_restores_on_failure_and_has_no_prototype_names() {
+    let mut b = ModelBuilder::new("c");
+    b.param("constructor", Quantity::mm(10.0)).unwrap();
+    b.param("w", Quantity::mm(20.0)).unwrap();
+    b.guard("constructor", CmpOp::Le, "w").unwrap();
+    let c = b.component("c", ComponentRole::Made);
+    let body = b.body(c, "c");
+    let shape = Primitive::Box {
+        x: b.e("w").unwrap(),
+        y: b.e("constructor").unwrap(),
+        z: b.e("w").unwrap(),
+    };
+    b.feature(c, "box", FeatureKind::Primitive { shape, body });
+    let id = b.identity().unwrap();
+    b.occurrence(None, "c", c, id);
+    let m = b.finish().unwrap();
+    let ts = emit(&m, "c", Scope::Assembly);
+    assert!(
+        ts.contains("param('constructor', 'constructor', '10 mm', 'mm'"),
+        "{ts}"
+    );
+    let set = set_parameters_script(
+        &m,
+        &[("w".to_string(), Quantity::mm(30.0))].into(),
+        &Scope::Assembly,
+        "c",
+    )
+    .expect("set script");
+    for script in [&ts, &set] {
+        assert!(
+            script.contains("const NAMES: { [datum: string]: string } = Object.create(null);"),
+            "{script}"
+        );
+        assert!(script.contains("if (!has(NAMES, datum)) throw"), "{script}");
+        assert!(
+            script.contains("Object.prototype.hasOwnProperty.call(m, k)"),
+            "{script}"
+        );
+        // A tie keeps the recorded outcome; only a clear difference flips.
+        assert!(
+            script.contains("const holds = op === '==' || op === '===' ? tie : tie ? outcome"),
+            "{script}"
+        );
+    }
+    let at = |needle: &str| {
+        set.find(needle)
+            .unwrap_or_else(|| panic!("`{needle}` in {set}"))
+    };
+    // Every parameter's expression, the new values over them, resolved through each other.
+    let old = at(
+        "for (const d of Object.keys(NAMES)) OLD[NAMES[d]] = ups.itemByName(NAMES[d])!.expression;",
+    );
+    let merged = at("for (const n of Object.keys(OLD)) AT[n] = has(NEW, n) ? NEW[n] : OLD[n];");
+    let pre = at("checkGuards(GUARDS, AT, 'the new values (nothing was changed)');");
+    assert!(set.contains("subst(E(l), sub)"), "{set}");
+    // Assigned, recomputed and checked inside the rollback.
+    let try_ =
+        at("  try {\n    for (const [d] of SET) ups.itemByName(N(d))!.expression = NEW[N(d)];");
+    let post = at("    checkGuards(GUARDS, {}, 'after the recompute');\n  } catch (err) {");
+    let restore = at("if (p.expression !== OLD[n]) p.expression = OLD[n];");
+    let recompute = at("try { DESIGN.computeAll(); } catch (e3)");
+    let fail = at("throw new Error(String(err) +");
+    assert!(
+        old < merged
+            && merged < pre
+            && pre < try_
+            && try_ < post
+            && post < restore
+            && restore < recompute
+            && recompute < fail,
+        "{set}"
+    );
+}
+
+// Value: protects=a split export's main script refuses data scripts of another export: every
+// data script stores its mark (the export identity, its index and the count) and the main
+// script checks each one BEFORE it stamps the design or builds; the identity names the
+// export's scope (a `--part` component by its unsanitized name); fails_when=the chunks are
+// read by body name alone or two scopes share an identity; why_new=review findings
+// writer.rs:2003 / writer.rs:1887; seam=emit_calls; no_claim=Fusion's attribute API
+#[test]
+fn a_split_export_checks_its_own_data_scripts_and_identities_name_the_scope() {
+    use datum_param::targets::fusion::{emit_calls, export_identity};
+    let m = models::frozen_join();
+    let options = EmitOptions {
+        stem: "fj".to_string(),
+        scope: Scope::Assembly,
+        report: true,
+    };
+    let files = emit_calls(&m, &options, 2000).expect("split");
+    assert!(
+        files.len() >= 2,
+        "{:?}",
+        files.iter().map(|f| &f.path).collect::<Vec<_>>()
+    );
+    let (main, data) = files.split_last().unwrap();
+    let id = export_identity(&m, "fj", &Scope::Assembly);
+    assert!(id.starts_with("fj (assembly) "), "{id}");
+    let n = data.len();
+    for (k, f) in data.iter().enumerate() {
+        let mark = format!(
+            "design.attributes.add('datum_data', \"part {}\", \"{id} {}/{n}\");",
+            k + 1,
+            k + 1
+        );
+        assert!(f.contents.contains(&mark), "{}: {}", f.path, f.contents);
+    }
+    let ts = &main.contents;
+    let check = ts
+        .find(&format!("checkData('{id}', {n});"))
+        .unwrap_or_else(|| panic!("{ts}"));
+    let stamp = ts
+        .find("DESIGN.attributes.add('datum', 'export', ")
+        .expect("the stamp");
+    let first_param = ts.find("param('plate_t'").expect("a parameter");
+    assert!(check < stamp && stamp < first_param, "{ts}");
+    assert!(ts.contains("function checkData("), "{ts}");
+    // Another scope is another identity.
+    let pegboard = models::pegboard();
+    assert_ne!(
+        export_identity(&pegboard, "p", &Scope::Assembly),
+        export_identity(&pegboard, "p", &Scope::Component(ComponentId(1)))
+    );
+    assert_ne!(
+        export_identity(&pegboard, "p", &Scope::Component(ComponentId(0))),
+        export_identity(&pegboard, "p", &Scope::Component(ComponentId(1)))
+    );
+}

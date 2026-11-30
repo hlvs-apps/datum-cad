@@ -293,6 +293,7 @@ impl ModelBuilder {
             outcome,
             structural: false,
             note: format!("{lhs} {} {rhs}", op.symbol()),
+            span: None,
         });
         Ok(())
     }

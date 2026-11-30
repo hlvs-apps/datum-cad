@@ -22,9 +22,10 @@
 //! compile at the pinned values, every deliverable `main` emits): the retained-joint proofs
 //! ([`crate::pre_write_gate`]) and, unless `--no-check-obligations`, the obligations — both
 //! BEFORE anything is lowered or written; a design that fails writes nothing (exit `1`
-//! FAIL, `3` INDETERMINATE). Then datum's OWN geometry build of every deliverable at the
-//! exported values (the lowering `datum build` runs): a value the kernel refuses (a zero box
-//! side, `E0422`) is that build's error, exit `1`, nothing written.
+//! FAIL, `3` INDETERMINATE). Also datum's OWN geometry build of every deliverable (with
+//! `--part`, of the parts it covers) at the exported values (the lowering `datum build`
+//! runs): a value the kernel refuses (a zero box side, `E0422`) is that build's error, exit
+//! `1`, nothing written.
 //!
 //! **Files** (deterministic names, in `-o`, a DIRECTORY): `<design>.fusion.ts` (the build
 //! script for `MCP.ExecuteTypeScript`), `<design>.fusion.params.ts` (sets the free
@@ -33,10 +34,13 @@
 //! is this export and that datum's conditions on the parameters hold at the new values
 //! before it assigns any), and, when a frozen body is too large for one call (~30 KB), the
 //! data scripts `<design>.fusion.data-NN.ts` to run FIRST, in the order the main script's
-//! header lists. `--part <name>` emits one component alone (`<design>.<part>.fusion.ts`).
-//! Files are staged and moved into place at once ([`crate::part_export::write_files`]); an
-//! earlier export's files of the same stem this one does not write are removed in the same
-//! transaction.
+//! header lists. `--part <name>` emits one component alone (`<design>.<part>.fusion.ts`); it
+//! is resolved on the deliverable's plan BEFORE the geometry build (a bogus name is `E0923`,
+//! exit 2), which then builds only the parts it covers. Every file starts with its MARK line
+//! (`// datum export <stem> <hash of the rest>`, [`marked`]). Files are staged and moved into
+//! place at once ([`crate::part_export::write_files`]); an earlier export's files of the same
+//! stem this one does not write are removed in the same transaction — only those whose mark
+//! is intact ([`written_unchanged`]); a file merely named like one is kept and reported.
 //!
 //! Warnings (`W0901`, `W0910`–`W0913`, `W0920`–`W0923`, `W0940`, `W0941`) go to stderr.
 //! `--strict` refuses (`E0920`, exit 1, nothing written) an export with any FALLBACK: a frozen
@@ -275,10 +279,53 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
     let roots = prepared.compile.deliverables.clone();
     let design = prepared.design();
     let mut backend = datum_occt::OcctBackend::new();
+    // `--part` FIRST (a bogus name is the usage error E0923, before any geometry is built),
+    // resolved on the deliverable's plan — the names the lowered model carries; then only
+    // the parts it covers are built below.
+    let built: Vec<datum_core::ir::ShapeId> = match args.part {
+        None => roots.clone(),
+        Some(want) => {
+            use datum_param::lower::assembly::{plan_deliverable, Source};
+            let plan = match plan_deliverable(
+                design,
+                Some(&prepared.report),
+                prepared.root(),
+                &name,
+                &mut backend,
+            ) {
+                Ok(p) => p,
+                Err(diags) => {
+                    eprint!("{}", render_all_mapped(&diags, &source));
+                    eprintln!(
+                        "error: the parametric export of `{name}` failed — nothing was written"
+                    );
+                    return exit_of(&diags);
+                }
+            };
+            let Some(components) = plan.part_scope(want) else {
+                let names: Vec<String> = plan
+                    .component_names()
+                    .iter()
+                    .map(|c| format!("`{c}`"))
+                    .collect();
+                let d = unknown_part(want, &name, &names);
+                eprint!("{}", render_all_mapped(&d, &source));
+                return exit_of(&d);
+            };
+            components
+                .iter()
+                .filter_map(|&c| match plan.components[c].source {
+                    Source::Made(s) | Source::Reference(s) => Some(s),
+                    Source::Purchased(_) => None,
+                })
+                .collect()
+        }
+    };
     // datum's OWN geometry build of the exported design (the lowering `datum build` /
-    // `datum export` run): values the compile accepts but the kernel cannot build (a zero
-    // box side, E0422) are refused here, never written as a script.
-    for &root in &roots {
+    // `datum export` run) — of the deliverables in scope: values the compile accepts but
+    // the kernel cannot build (a zero box side, E0422) are refused here, never written as a
+    // script.
+    for &root in &built {
         match datum_core::geom::lower_shape_to_with_warnings(design, &mut backend, root) {
             Ok(built) => {
                 if !built.warnings.is_empty() {
@@ -337,15 +384,7 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
                 .iter()
                 .map(|c| format!("`{}`", c.name))
                 .collect();
-            Err(vec![datum_core::Diagnostic::error(
-                format!(
-                    "`--part {want}` names no component or member of `{}` (components: {})",
-                    model.name,
-                    names.join(", ")
-                ),
-                datum_core::span::Span::new(0, 0),
-            )
-            .with_code("E0923")])
+            Err(unknown_part(want, &model.name, &names))
         };
     let tag = args.target.tag();
     let file_stem = match part {
@@ -410,10 +449,15 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
         }
     }
 
+    // Every file's first line marks it as this export's, unchanged (see `marked`).
+    for (_, contents) in &mut out {
+        *contents = marked(&file_stem, contents);
+    }
+
     // What the target's files cannot carry: a condition Fusion cannot check (W0922), a
     // script over the size of one call (W0923).
     let mut target_warnings: Vec<datum_core::Diagnostic> = Vec::new();
-    for g in datum_param::targets::fusion::unchecked_guards(model) {
+    for (g, span) in datum_param::targets::fusion::unchecked_guards(model) {
         target_warnings.push(
             datum_core::Diagnostic::warning(
                 format!(
@@ -421,7 +465,9 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
                      there that decides it otherwise builds geometry datum would not build \
                      (check such values in datum and re-export)"
                 ),
-                datum_core::span::Span::new(0, 0),
+                // The `require` / `if` that decided it (a file-level 0-span only for a
+                // condition no source expression carries).
+                span.unwrap_or(datum_core::span::Span::new(0, 0)),
             )
             .with_code("W0922"),
         );
@@ -485,9 +531,22 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
     }
 
     // An earlier export's files of the same stem this one does not write (a data script of
-    // a bigger split, a parameters script) are removed in the same transaction.
+    // a bigger split, a parameters script) are removed in the same transaction — only a file
+    // that carries its export's own first line, unchanged since (`marked`): a file merely
+    // NAMED like one (the user's, a hand-edited parameters script) is kept and reported.
     let bytes: Vec<(String, &[u8])> = out.iter().map(|(n, c)| (n.clone(), c.as_bytes())).collect();
-    let ours = |n: &str| is_export_file(n, &file_stem);
+    let kept: std::cell::RefCell<Vec<std::path::PathBuf>> = std::cell::RefCell::new(Vec::new());
+    let ours = |n: &str| {
+        if !is_export_file(n, &file_stem) {
+            return false;
+        }
+        let path = output.join(n);
+        let mine = written_unchanged(&path, &file_stem);
+        if !mine {
+            kept.borrow_mut().push(path);
+        }
+        mine
+    };
     let (written, removed) = match crate::part_export::write_files(output, &bytes, &ours) {
         Ok(w) => w,
         Err(err) => {
@@ -508,6 +567,14 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
             p.display()
         );
     }
+    for p in kept.borrow().iter() {
+        println!(
+            "note: kept {}: named like this export's files, but not one an export wrote or \
+             it was edited since (its first line is no unchanged `// datum export` mark) — \
+             remove it yourself if it is stale",
+            p.display()
+        );
+    }
     println!(
         "OK: wrote {} file{} to {}",
         written.len(),
@@ -515,6 +582,62 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
         output.display()
     );
     crate::joint_exit(ExitCode::SUCCESS)
+}
+
+/// The `E0923` refusal of a `--part` name that names nothing (`names`: the components).
+#[cfg_attr(not(feature = "occt"), allow(dead_code))]
+fn unknown_part(want: &str, model: &str, names: &[String]) -> Vec<datum_core::Diagnostic> {
+    vec![datum_core::Diagnostic::error(
+        format!(
+            "`--part {want}` names no component or member of `{model}` (components: {})",
+            names.join(", ")
+        ),
+        datum_core::span::Span::new(0, 0),
+    )
+    .with_code("E0923")]
+}
+
+/// FNV-1a 64 of `s` (a content hash without a dependency).
+#[cfg_attr(not(feature = "occt"), allow(dead_code))]
+fn fnv(s: &str) -> u64 {
+    s.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// The MARK line of a file of the export with file stem `stem` whose content after that
+/// line is `body`: `// datum export <stem> <hash of body>`.
+#[cfg_attr(not(feature = "occt"), allow(dead_code))]
+fn mark_line(stem: &str, body: &str) -> String {
+    format!("// datum export {stem} {:016x}\n", fnv(body))
+}
+
+/// `body` as the export writes it: its [`mark_line`] first. A later export of the same stem
+/// removes a stale file only when it still starts with its unchanged mark
+/// ([`written_unchanged`]).
+#[cfg_attr(not(feature = "occt"), allow(dead_code))]
+fn marked(stem: &str, body: &str) -> String {
+    let mut s = mark_line(stem, body);
+    s.push_str(body);
+    s
+}
+
+/// Whether `path` is a plain file an export with file stem `stem` wrote and nobody changed
+/// since: its first line is the [`mark_line`] of the rest. Anything else (another stem's,
+/// a user's file, an edited script, a symlink, an unreadable or huge file) is not.
+#[cfg_attr(not(feature = "occt"), allow(dead_code))]
+fn written_unchanged(path: &Path, stem: &str) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.is_file() && m.len() <= 64 << 20 => {}
+        _ => return false,
+    }
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let Some((first, body)) = text.split_once('\n') else {
+        return false;
+    };
+    mark_line(stem, body).strip_suffix('\n') == Some(first)
 }
 
 /// Whether `name` is a file an export with file stem `stem` writes: `<stem>.ts`,

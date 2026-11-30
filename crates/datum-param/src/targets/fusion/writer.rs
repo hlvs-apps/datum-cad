@@ -19,6 +19,7 @@ use super::names::fusion_names;
 use super::prelude::prelude_for;
 use crate::model::*;
 use crate::target::*;
+use datum_core::span::Span;
 
 /// The Fusion 360 target (TypeScript for `MCP.ExecuteTypeScript`).
 #[derive(Clone, Copy, Debug, Default)]
@@ -1794,16 +1795,20 @@ fn root_component(model: &ParamModel, scope: &Scope) -> Result<Option<usize>, Em
 /// The model's GUARDS as Fusion-evaluable rows (datum's `require` / `ensure` / `if`
 /// decisions and parameter relations: each must decide as it did at export, else the model
 /// no longer describes the datum design): `[lhs, op, rhs, unit, factor, floor, outcome,
-/// note]` — both sides as expression templates over the FREE parameters (a derived one
-/// expanded, so a substituted value of its drivers reaches it; a structural one is its
-/// literal), evaluated by `unitsManager.evaluateExpression(…, unit)` and divided by `factor`
-/// (Fusion's internal value → datum's), `==` / `===` within datum's tolerance band
-/// (`1e-6 · max(|a|, |b|, floor)`, `floor < 0`: absolute — a count). A guard that reads no
-/// parameter Fusion can move (only constants or structural ones) is left out: it cannot
-/// change. Second: every guard that CANNOT be checked in Fusion (no Fusion unit for its
-/// dimension, an expression it cannot print), as `note (why)`.
-fn guard_table(model: &ParamModel) -> (Vec<String>, Vec<String>) {
+/// note]` — both sides as expression templates naming the LIVE Fusion parameters the
+/// geometry names (a derived one as itself, `{dd}`, so a direct edit of it in Fusion is
+/// checked too; a structural one is its literal), evaluated by
+/// `unitsManager.evaluateExpression(…, unit)` and divided by `factor` (Fusion's internal
+/// value → datum's). Two sides within datum's tolerance band (`1e-6 · max(|a|, |b|,
+/// floor)`, `floor < 0`: absolute — a count on EITHER side, `quantity_approx_eq`'s rule)
+/// are a tie: `==` / `===` hold, an order keeps the recorded `outcome` (Fusion's centimetre
+/// floats cannot decide a tie as datum's millimetres did). A guard that reads no parameter
+/// Fusion can move (only constants or structural ones) is left out: it cannot change.
+/// Second: every guard that CANNOT be checked in Fusion (no Fusion unit for its dimension,
+/// an expression it cannot print), as `note (why)` with the guard's source span.
+fn guard_table(model: &ParamModel) -> (Vec<String>, Vec<(String, Option<Span>)>) {
     let printer = Printer::new(model);
+    let all = model.params.len();
     let mut rows = Vec::new();
     let mut unchecked = Vec::new();
     for g in &model.guards {
@@ -1816,25 +1821,28 @@ fn guard_table(model: &ParamModel) -> (Vec<String>, Vec<String>) {
             continue;
         }
         let Some(dim) = model.default_value(g.cond.lhs).map(|q| q.dim) else {
-            unchecked.push(format!("`{}` (its value is unknown)", g.note));
+            unchecked.push((format!("`{}` (its value is unknown)", g.note), g.span));
             continue;
         };
         let Some((unit, factor)) = param_unit(dim) else {
-            unchecked.push(format!(
-                "`{}` (no Fusion unit for a {})",
-                g.note,
-                dim.type_name()
+            unchecked.push((
+                format!("`{}` (no Fusion unit for a {})", g.note, dim.type_name()),
+                g.span,
             ));
             continue;
         };
-        let (l, r) = match (printer.print(g.cond.lhs, 0), printer.print(g.cond.rhs, 0)) {
+        let (l, r) = match (
+            printer.print(g.cond.lhs, all),
+            printer.print(g.cond.rhs, all),
+        ) {
             (Ok(l), Ok(r)) => (l, r),
             (Err(e), _) | (_, Err(e)) => {
-                unchecked.push(format!("`{}` ({})", g.note, e.message()));
+                unchecked.push((format!("`{}` ({})", g.note, e.message()), g.span));
                 continue;
             }
         };
-        let floor = if dim == Dimension::Count {
+        let rhs_dim = model.default_value(g.cond.rhs).map(|q| q.dim);
+        let floor = if dim == Dimension::Count || rhs_dim == Some(Dimension::Count) {
             -1.0
         } else if dim.has_human_scale_unit() {
             1.0
@@ -1857,8 +1865,9 @@ fn guard_table(model: &ParamModel) -> (Vec<String>, Vec<String>) {
 }
 
 /// The guards of `model` a Fusion script cannot check (see [`guard_table`]): `note (why)`
-/// each — the export warns about them (`W0922`) and `--strict` refuses them.
-pub fn unchecked_guards(model: &ParamModel) -> Vec<String> {
+/// each with the guard's source span (`None`: a hand-built model) — the export warns about
+/// them (`W0922`) and `--strict` refuses them.
+pub fn unchecked_guards(model: &ParamModel) -> Vec<(String, Option<Span>)> {
     guard_table(model).1
 }
 
@@ -1879,20 +1888,36 @@ impl std::fmt::Write for Fnv {
     }
 }
 
-/// The IDENTITY of an export: the file stem and a content hash of the model (its every
-/// parameter, guard, component, feature, occurrence and joint, the same bytes for the same
-/// model — the arena's `Debug` prints its nodes only, never the hash-cons index). The build
-/// script stores it on the design (`attributes` `datum` / `export`); the parameters script
-/// refuses a design that does not carry it — another export, or another document.
-pub fn export_identity(model: &ParamModel, stem: &str) -> String {
+/// The IDENTITY of an export: the file stem, the export's scope (the whole assembly, or
+/// the ONE component a `--part` export resolved to, by its unsanitized name and index — two
+/// `--part` names that sanitize to the same stem never share it) and a content hash of the
+/// model and that scope (its every parameter, guard, component, feature, occurrence and
+/// joint, the same bytes for the same model — the arena's `Debug` prints its nodes only,
+/// never the hash-cons index). The build script stores it on the design (`attributes`
+/// `datum` / `export`); the parameters script refuses a design that does not carry it —
+/// another export, or another document — and a split build script refuses data scripts
+/// that do not carry it.
+pub fn export_identity(model: &ParamModel, stem: &str, scope: &Scope) -> String {
+    let what = match scope {
+        Scope::Assembly => "assembly".to_string(),
+        Scope::Component(id) => format!(
+            "component #{} {}",
+            id.0,
+            model.components.get(id.0).map_or("?", |c| c.name.as_str())
+        ),
+    };
     let mut h = Fnv(0xcbf2_9ce4_8422_2325);
-    let _ = write!(h, "{model:?}");
-    format!("{stem} {:016x}", h.0)
+    let _ = write!(h, "{what}\n{model:?}");
+    format!("{stem} ({what}) {:016x}", h.0)
 }
 
 /// The marker line of a split main script's header that [`emit_calls`] replaces by the
 /// data scripts' exact names, in run order.
 const DATA_SCRIPTS_MARK: &str = "//@datum-data-scripts@\n";
+
+/// The placeholder of a split main script's `checkData` call that [`emit_calls`] replaces
+/// by the number of data scripts.
+const DATA_COUNT_MARK: &str = "/*@datum-data-count@*/";
 
 const HEADER: &str =
     "// Generated by datum-param (Fusion 360 target). Do not edit: re-export instead.
@@ -1997,11 +2022,15 @@ fn build_script_mode(
         w.line("// the ACTIVE document: the one the frozen-data scripts opened");
     }
     w.line("DESIGN = app.activeProduct as Design;");
+    let identity = js(&export_identity(model, &options.stem, &options.scope));
+    if data_mode.is_some() {
+        // Every data script of THIS export ran here, before anything is built or stamped.
+        w.line(&format!("checkData({identity}, {DATA_COUNT_MARK});"));
+    }
     w.line("DESIGN.designType = adsk.fusion.DesignTypes.ParametricDesignType;");
     // Which export this design is: the parameters script checks it before it changes one.
     w.line(&format!(
-        "DESIGN.attributes.add('datum', 'export', {});",
-        js(&export_identity(model, &options.stem))
+        "DESIGN.attributes.add('datum', 'export', {identity});"
     ));
     w.line("const root = DESIGN.rootComponent;");
     w.params(&fusion);
@@ -2011,7 +2040,7 @@ fn build_script_mode(
         w.line("// ---- datum's conditions on the parameters (checked after the recompute)");
         w.line(g);
     }
-    for u in &unchecked {
+    for (u, _) in &unchecked {
         w.note(format!("condition {u} is NOT checked in Fusion"));
     }
     for f in &model.fixed {
@@ -2119,7 +2148,8 @@ pub fn emit_calls(
     if data.is_empty() {
         return Ok(vec![one(single)]);
     }
-    let scripts = super::brep::frozen_data_scripts(&data, budget);
+    let identity = export_identity(model, &options.stem, &options.scope);
+    let scripts = super::brep::frozen_data_scripts(&data, budget, &identity);
     // A FIXED zero-pad width (`data-01` …), so the run order is the names' order and a
     // re-export never writes the same script under another name.
     let mut out: Vec<OutputFile> = scripts
@@ -2135,7 +2165,12 @@ pub fn emit_calls(
         .enumerate()
         .map(|(k, f)| format!("//   {}. {}\n", k + 1, comment(&f.path)))
         .collect();
-    out.push(one(main.replacen(DATA_SCRIPTS_MARK, &list, 1)));
+    let count = out.len().to_string();
+    out.push(one(main.replacen(DATA_SCRIPTS_MARK, &list, 1).replacen(
+        DATA_COUNT_MARK,
+        &count,
+        1,
+    )));
     Ok(out)
 }
 
@@ -2186,10 +2221,14 @@ impl ParamTarget for FusionCallsTarget {
 /// Before it changes anything it checks that the active design IS this export (the
 /// identity the build script stored), that every parameter it sets exists and every value
 /// is a valid expression, and that every one of datum's conditions on the parameters
-/// ([`guard_table`]) decides at the new values as it did at export — computed with the new
-/// values substituted, BEFORE any is assigned; a failure changes nothing and names the
-/// condition. After the recompute the conditions are checked again (a parameter changed in
-/// Fusion's own dialog since is caught there too).
+/// ([`guard_table`]) decides at the new values as it did at export — computed with ALL the
+/// new values substituted together (every parameter of the export as its expression, the set
+/// ones as their new values, resolved through each other: a value or a derived parameter
+/// that refers to another parameter sees its new value), BEFORE any is assigned; a failure
+/// changes nothing and names the condition. After the recompute the health and the
+/// conditions are checked again (a parameter changed in Fusion's own dialog since is caught
+/// there too); a failure there — or in an assignment — puts EVERY parameter of the export
+/// back to its previous expression, recomputes, and then fails.
 pub fn set_parameters_script(
     model: &ParamModel,
     values: &BTreeMap<String, Quantity>,
@@ -2232,11 +2271,11 @@ pub fn set_parameters_script(
          // they did at export (else re-export from datum at those values).\n",
     );
     let _ = writeln!(s, "// Model: {}", comment(&model.name));
-    for u in &unchecked {
+    for (u, _) in &unchecked {
         let _ = writeln!(s, "// NOT checked in Fusion: condition {}", comment(u));
     }
     let head = s;
-    let identity = export_identity(model, stem);
+    let identity = export_identity(model, stem, scope);
     let mut s = members_ts(&members(model, flatten));
     s.push_str("\n\nfunction run() {\n");
     s.push_str("  const t0 = Date.now();\n");
@@ -2256,21 +2295,35 @@ pub fn set_parameters_script(
         rows.join(", ")
     );
     s.push_str("  // Every parameter and value first: nothing is assigned unless all are valid.\n");
-    s.push_str("  const missing = SET.filter(([d]) => NAMES[d] === undefined || !ups.itemByName(NAMES[d])).map(([d]) => d);\n");
+    s.push_str("  const missing = SET.filter(([d]) => !has(NAMES, d) || !ups.itemByName(NAMES[d])).map(([d]) => d);\n");
     s.push_str("  if (missing.length) throw new Error('no user parameter for ' + missing.join(', ') + ' in the active design — nothing was changed');\n");
-    s.push_str("  const NEW: { [datum: string]: string } = {};\n");
-    s.push_str("  for (const [d, e, u] of SET) NEW[d] = X(e, u);\n");
+    s.push_str(
+        "  // Every parameter's expression now (Fusion name -> expression), and the new values.\n",
+    );
+    s.push_str("  const OLD: any = Object.create(null), NEW: any = Object.create(null), AT: any = Object.create(null);\n");
+    s.push_str("  for (const d of Object.keys(NAMES)) OLD[NAMES[d]] = ups.itemByName(NAMES[d])!.expression;\n");
+    s.push_str("  for (const [d, e, u] of SET) NEW[N(d)] = X(e, u);\n");
     let guards = guards_ts(&guard_rows);
     if let Some(g) = &guards {
         let _ = writeln!(s, "  {g}");
-        s.push_str("  checkGuards(GUARDS, NEW, 'the new values (nothing was changed)');\n");
+        s.push_str("  // Decided on ALL the new values together (a value or a derived parameter that refers to another one sees its new value).\n");
+        s.push_str("  for (const n of Object.keys(OLD)) AT[n] = has(NEW, n) ? NEW[n] : OLD[n];\n");
+        s.push_str("  checkGuards(GUARDS, AT, 'the new values (nothing was changed)');\n");
     }
-    s.push_str("  for (const [d] of SET) ups.itemByName(N(d))!.expression = NEW[d];\n");
-    s.push_str("  DESIGN.computeAll();\n");
-    s.push_str("  checkHealth();\n");
+    s.push_str("  try {\n");
+    s.push_str("    for (const [d] of SET) ups.itemByName(N(d))!.expression = NEW[N(d)];\n");
+    s.push_str("    DESIGN.computeAll();\n");
+    s.push_str("    checkHealth();\n");
     if guards.is_some() {
-        s.push_str("  checkGuards(GUARDS, {}, 'after the recompute');\n");
+        s.push_str("    checkGuards(GUARDS, {}, 'after the recompute');\n");
     }
+    s.push_str("  } catch (err) {\n");
+    s.push_str("    // Put EVERY parameter back as it was, recompute, then fail.\n");
+    s.push_str("    const stuck: string[] = [];\n");
+    s.push_str("    for (const n of Object.keys(OLD)) { try { const p = ups.itemByName(n)!; if (p.expression !== OLD[n]) p.expression = OLD[n]; } catch (e2) { stuck.push(n); } }\n");
+    s.push_str("    try { DESIGN.computeAll(); } catch (e3) { stuck.push('the recompute (' + e3 + ')'); }\n");
+    s.push_str("    throw new Error(String(err) + (stuck.length ? ' — and ' + stuck.join(', ') + ' could not be restored' : ' — every parameter was restored to its previous value'));\n");
+    s.push_str("  }\n");
     let _ = writeln!(
         s,
         "  report({{ model: {}, ms: Date.now() - t0, params: paramReport(), bodies: measureAll(MEMBERS), parts: measureParts() }});",

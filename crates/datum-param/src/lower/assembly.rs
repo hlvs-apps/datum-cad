@@ -118,6 +118,62 @@ pub struct AssemblyPlan {
     pub connectors: Vec<(usize, usize, usize)>,
 }
 
+impl AssemblyPlan {
+    /// The sub-assemblies its member paths name, in the order the lowering creates them
+    /// (first use, member order): `(path key, component name)` — the key the `/`-joined
+    /// prefix (`br`, `br/x`), the name its last segment made unique against every planned
+    /// component and earlier sub-assembly ([`lower_deliverable`] names them so).
+    pub fn sub_assemblies(&self) -> Vec<(String, String)> {
+        let mut taken: BTreeSet<String> = self.components.iter().map(|c| c.name.clone()).collect();
+        let mut out: Vec<(String, String)> = Vec::new();
+        for occ in &self.occurrences {
+            let prefix = occ.path.split_last().map_or(&[][..], |(_, p)| p);
+            for depth in 0..prefix.len() {
+                let key = prefix[..=depth].join("/");
+                if out.iter().all(|(k, _)| *k != key) {
+                    let name = unique(&mut taken, &prefix[depth]);
+                    out.push((key, name));
+                }
+            }
+        }
+        out
+    }
+
+    /// The planned components a `--part <want>` export covers, BEFORE anything is lowered
+    /// (the names the lowered model will carry): a component by name; a sub-assembly by its
+    /// name — every component under it; a member by its `/`-joined path (`br/a`) — its
+    /// component. `None`: `want` names nothing.
+    pub fn part_scope(&self, want: &str) -> Option<Vec<usize>> {
+        if let Some(c) = self.components.iter().position(|c| c.name == want) {
+            return Some(vec![c]);
+        }
+        if let Some((key, _)) = self.sub_assemblies().into_iter().find(|(_, n)| n == want) {
+            let segs: Vec<&str> = key.split('/').collect();
+            let mut out: Vec<usize> = Vec::new();
+            for occ in &self.occurrences {
+                let under =
+                    occ.path.len() > segs.len() && occ.path.iter().zip(&segs).all(|(a, b)| a == b);
+                if under && !out.contains(&occ.component) {
+                    out.push(occ.component);
+                }
+            }
+            return Some(out);
+        }
+        self.occurrences
+            .iter()
+            .find(|o| o.path.join("/") == want)
+            .map(|o| vec![o.component])
+    }
+
+    /// Every name [`AssemblyPlan::part_scope`] accepts as a component: the components',
+    /// then the sub-assemblies'.
+    pub fn component_names(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.components.iter().map(|c| c.name.clone()).collect();
+        out.extend(self.sub_assemblies().into_iter().map(|(_, n)| n));
+        out
+    }
+}
+
 /// How every number of a subtree is bound ([`signature`]).
 type Signature = Vec<(u8, Option<DatumExprId>, Vec<String>)>;
 
@@ -654,8 +710,9 @@ pub fn lower_deliverable<B: GeometryBackend>(
         };
         components.push(id);
     }
-    // The sub-assemblies, created at first use (member order), named by their segment.
-    let mut taken: BTreeSet<String> = plan.components.iter().map(|c| c.name.clone()).collect();
+    // The sub-assemblies, created at first use (member order), named by their segment
+    // (`AssemblyPlan::sub_assemblies`, the names `--part` resolves against).
+    let sub_names: BTreeMap<String, String> = plan.sub_assemblies().into_iter().collect();
     let mut sub_assemblies: Vec<(String, ComponentId)> = Vec::new();
     // Each parent's next child index: the root is `None`.
     let mut children: BTreeMap<Option<usize>, usize> = BTreeMap::new();
@@ -682,7 +739,10 @@ pub fn lower_deliverable<B: GeometryBackend>(
                 parent = sub_assemblies.iter().position(|(k, _)| *k == key);
                 continue;
             }
-            let name = unique(&mut taken, &prefix[depth]);
+            let name = sub_names
+                .get(&key)
+                .cloned()
+                .unwrap_or_else(|| prefix[depth].clone());
             let id = cx.builder.component(&name, ComponentRole::Made);
             let slot = children.entry(parent).or_insert(0);
             path.push(*slot);

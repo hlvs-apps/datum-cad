@@ -512,6 +512,16 @@ fn a_rounded_rect_profile_is_exact_in_every_consumer() {
             "stadium / circle",
         );
     }
+    // A side shorter than the kernel's confusion distance (w − 2r = 5e-8 mm) is dropped
+    // like the stadium's (kept, OCCT refuses the two vertices that close: E0443).
+    close(
+        volume_of(
+            "return extrude(rounded_rect_profile(20.00000005mm, 40mm, 10mm), 3mm, datum_z());",
+        ),
+        area(20.0, 40.0, 10.0) * 3.0,
+        1e-8,
+        "near-stadium",
+    );
     // Revolve about an axis 20 mm off: Pappus 2π·20·A.
     close(
         volume_of("return revolve(rounded_rect_profile(10mm, 6mm, 2mm), 360deg, 20mm);"),

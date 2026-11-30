@@ -361,9 +361,11 @@ pub fn axis_unit(a: Axis) -> [f64; 3] {
 
 /// The turn `at` (rad) moved by whole turns into the range `lo ..= hi` (a turn read off a
 /// pose is the principal `atan2` angle, a range need not contain it: a pivot at 270° with
-/// limits 250° … 290° reads −90°); when no whole-turn shift lands inside (a range shorter
-/// than a turn the pose is outside of), the shift nearest the range. A non-finite input is
-/// returned as is.
+/// limits 250° … 290° reads −90°). A turn already inside (float noise at an end included)
+/// is returned UNCHANGED — in a range wider than a turn, 400° in 0° … 720° stays 400°, and
+/// a full-turn pivot's 360° in 0° … 360° stays at its upper stop. Else the lowest shift
+/// inside; when none lands inside (a range shorter than a turn the pose is outside of), the
+/// shift nearest the range. A non-finite input is returned as is.
 pub fn turn_within(at: f64, lo: f64, hi: f64) -> f64 {
     use std::f64::consts::TAU;
     if !(at.is_finite() && lo.is_finite() && hi.is_finite()) {
@@ -371,6 +373,9 @@ pub fn turn_within(at: f64, lo: f64, hi: f64) -> f64 {
     }
     // Float noise at an end must not push the turn a whole turn away.
     let eps = 1e-9 * lo.abs().max(hi.abs()).max(1.0);
+    if lo - eps <= at && at <= hi + eps {
+        return at;
+    }
     let up = at + ((lo - eps - at) / TAU).ceil() * TAU;
     if up <= hi + eps {
         return up;

@@ -451,7 +451,12 @@ parts 1…n−1 each store a slice of the data as text in the design's attribute
 `datum_frozen`, `<name>#k`; attributes persist across calls), part n (runtime + the last
 slice) reads them back, deletes them and builds the body — proven on the spur gear
 above. A client that sends files programmatically (or desktop Fusion running a `.ts`
-file) needs no split. Not run in Fusion: a whole `printed_thread` body and the example
+file) needs no split. The parametric export's split (`emit_calls`) stores the data the same
+way, and each of its data scripts also stores a MARK (`datum_data` / `part <k>` =
+`<export identity> <k>/<n>`): the main script checks all `n` marks (`checkData`) before it
+stamps the design or builds, so data an older export left under the same body names in the
+same document is refused, never read. Not run in Fusion: the mark check (the same attribute
+calls as the slices). Not run in Fusion: a whole `printed_thread` body and the example
 gears (sizes above) — their kinds (degree-8 sweep NURBS, planes, cylinders, cones) are
 all proven by the rows above, and the OCCT self-check covers them in full.
 
