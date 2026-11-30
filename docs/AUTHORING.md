@@ -1374,10 +1374,17 @@ robot-plan on located connectors. Assembled export (`datum assembly -o`): `E0501
 `E0502` writer failure, `E0503` an unplaced member, `E0504` an unplaceable fastener. Per-part
 export (`datum export -o <dir>`): `E0508` `-o` not a directory, `E0509` nothing to fabricate,
 `E0510` a write failed (the export's files are removed). Parametric export (`datum export
---target fusion -o <dir>`, §4e of ERRORS.md): `W0920` a fixed assembly pose that moves with a
-parameter, `W0921` a component frozen because the target cannot build it, `E0920` `--strict`
-refused a fallback, `E0921` an underivable pose, `E0922` the target cannot build the model,
-`E0923` an unknown `--part`.
+--target fusion -o <dir>`, §4e of ERRORS.md): `W0901` a value that moves with a parameter but no
+expression records (exported frozen), `W0910` a subtree exported as a frozen body, `W0911` a
+derived parameter no expression records, `W0912` a decision no expression records, `W0913` a
+feature held in its form at export (a dropped `cut_opt`), `W0920` a fixed assembly pose that
+moves with a parameter, `W0921` a component frozen because the target cannot build it, `W0922` a
+condition on the parameters Fusion cannot check, `W0923` a script larger than one Fusion call,
+`W0940` a connector closing a loop that moves, `W0941` a freedom no joint kind holds, `E0920`
+`--strict` refused a fallback, `E0921` an underivable pose, `E0922` the target cannot build the
+model, `E0923` an unknown `--part`, `E0924` the parametric compile does not build what datum
+builds (exit 1); datum's own geometry build of the design at the exported values runs first
+(its `E04xx`, exit 1, nothing written).
 
 Retained joints (`ball_joint` / `hinge_joint` / `joint`, LANGUAGE.md §9.3): `E0720` a builder
 argument, `E0721` an unknown style (`keyed` / `snap` / `snap_repeated`), `E0722` no printable

@@ -58,7 +58,7 @@ pub fn capabilities() -> Capabilities {
     Capabilities {
         target: "fusion",
         rows: vec![
-            row(C::Parameter, Partial("Length / Angle / Count / ratio (and Area, Volume, Force, Stress, Mass, Time); names resolved at run time; ranges are comments; a structural parameter is built in at export (no user parameter)"), true),
+            row(C::Parameter, Partial("Length / Angle / Count / ratio (and Area, Volume, Force, Stress, Mass, Time); names resolved at run time; ranges are comments and every guard is checked by the scripts (after the recompute; the parameters script also before it assigns); a structural parameter is built in at export (no user parameter)"), true),
             row(C::Sketch, Partial("base / offset / angled planes and the plane normal to a path start; lines, three-point arcs, circles, rectangles, polygons fully dimensioned; a spline path runs through FIXED points"), true),
             row(C::Extrude, Parametric, true),
             row(C::Revolve, Parametric, true),

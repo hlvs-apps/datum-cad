@@ -467,7 +467,7 @@ all proven by the rows above, and the OCCT self-check covers them in full.
    `hole_d = 12 mm`, `pocket_depth = 4.5 mm`; `computeAll`; health check), export again;
    datum side: `datum configure probe.datum --headless --set w=72mm --set r=5mm --set
    hole_d=12mm --set pocket_depth=4.5mm -o probe.gen.datum` next to a copy of the probe
-   whose `main` emits `probe_plate_configured()`, then `datum export <that dir>`.
+   whose `main` emits `probe_plate_configured()`, then `datum export <that dir> -o <dir>`.
 
 | | datum | Fusion | deviation |
 | --- | --- | --- | --- |

@@ -260,7 +260,7 @@ their documented feature sets lead us to EXPECT — **unverified**, no writer ex
 
 | Construct | Fusion 360 (proven) | Grasshopper / Rhino 8 (expected, unverified) | CATIA V5 Part Design (expected, unverified) | Creo (expected, unverified) |
 | --- | --- | --- | --- | --- |
-| parameter / derived / range | P (ranges as comments; structural built in) | P (number sliders + Expression) | P (parameters + formulas, ranges) | P (parameters + relations) |
+| parameter / derived / range | P (ranges as comments, every guard checked by the scripts; structural built in) | P (number sliders + Expression) | P (parameters + formulas, ranges) | P (parameters + relations) |
 | sketch: line / 3-pt arc / circle / rect / polygon | P (fully dimensioned) | P (curve components, recomputed) | P (sketcher constraints) | P (sketcher) |
 | spline path | p (fixed points) | P | p | p |
 | extrude | P | P | P (Pad / Pocket) | P |
@@ -300,10 +300,16 @@ health check of every timeline item; `adsk.result` = the parameters, every body 
 and every component's own bodies. A single unplaced component is built in the root;
 otherwise every distinct part is its own component (`addNewComponent` once,
 `addExistingComponent` per further copy). `emit_calls` (`FusionCallsTarget`, what `datum export
---target fusion` uses) keeps every script under the size of one MCP call (~30 KB): a larger one
-moves its frozen bodies' exact data into DATA scripts `<stem>.data-NN.ts` (the first opens the
-document; each stores slices as design attributes, `brep::frozen_data_scripts`) and the
-parametric script reads them back (`brep::frozen_body_reader`) in that active document.
+--target fusion` uses) keeps the scripts under the size of one MCP call (~30 KB) where it can: a
+larger one moves its frozen bodies' exact data into DATA scripts `<stem>.data-NN.ts` (the first
+opens the document; each stores slices as design attributes, `brep::frozen_data_scripts`;
+the main script's header lists them by name, in run order) and the parametric script reads
+them back (`brep::frozen_body_reader`) in that active document; a file still over the limit is
+`W0923`. The model's guards (datum's `require` / `ensure` / `if` decisions and ranges) are a
+table of Fusion expressions every script checks after its recompute — the parameters script
+also BEFORE it assigns, with the new values substituted; one Fusion cannot evaluate is `W0922`.
+The build script stamps the design with the export's identity (`export_identity`: the file
+stem + a content hash of the model), which the parameters script requires.
 
 ### Acceptance in real Fusion (engine `Latest` 2706)
 

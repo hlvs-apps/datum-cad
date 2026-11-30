@@ -45,7 +45,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
     written, with `datum export`'s exit codes. `--strict` refuses any frozen, fixed or
     structural fallback (`E0920`); `--part <name>` exports one component.
   - A script too large for one MCP call (~30 KB) moves its frozen bodies' data into
-    `<design>.fusion.data-NN.ts`, run first.
+    `<design>.fusion.data-01.ts`, `-02`, … (a fixed two-digit width), run first in the order
+    the main script's header lists by name; a file still over the limit is warned (`W0923`).
+  - **datum's conditions are checked in Fusion.** The design's `require` / `ensure`
+    predicates, `if` decisions and ranges are written as Fusion expressions: the parameters
+    script checks them with the new values BEFORE it changes any parameter and refuses (naming
+    the condition) a value datum would decide otherwise; both scripts check them again after
+    the recompute. A condition Fusion cannot evaluate is warned (`W0922`).
+  - **The parameters script only changes its own export.** The build script stamps the design
+    with the export's identity; the parameters script refuses another open design and
+    changes nothing unless every parameter it sets exists.
+  - **The export builds the design first.** datum's own geometry build of the design at the
+    exported values runs before anything is written: `--set width=0mm` on a box is `E0422`,
+    exit 1, nothing written.
+  - **A re-export cleans up after the previous one.** Files of an earlier export of the same
+    design into the same directory that this export no longer writes (an old data script, a
+    parameters script) are removed in the same transaction; nothing else is touched.
+  - `--strict` also refuses a feature held in its form at export (`W0913`: a `cut_opt` whose
+    tool misses, a zero offset), a condition Fusion cannot check (`W0922`) and a file over the
+    size of one call (`W0923`); without `--strict` each is a warning.
+  - A `pivot` whose range does not contain the principal angle of its pose (limits
+    250° … 290° at 270°) is limited to −20° … 20° about the exported pose, not 340° … 380°.
   - Checked in Fusion: a plate, the `sub_assembly` and the `bolted_assembly` examples and a
     hinge match datum's STEPs body for body, before and after a parameter change — the moved
     plate, the screws and the lever where datum puts them, the hinge's revolute joint limited
