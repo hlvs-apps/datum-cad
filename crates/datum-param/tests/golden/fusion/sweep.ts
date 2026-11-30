@@ -100,9 +100,10 @@ function frame(c: Component, plane: any, name: string, o: number[], u: number[],
 }
 // The sketch-space point of plane coordinates (u, v) (mm).
 function at(f: Frame, u: number, v: number) { return P(f.xu * u + f.xv * v, f.yu * u + f.yv * v); }
-// Drawn slightly off the target (FUSION.md §4.2): exactly on it, two vertices sharing a
-// coordinate over-constrain the next dimension. The sign is kept; a zero moves by 0.1k mm.
-function jit(c: number, k: number) { return Math.abs(c) < 1e-9 ? 0.1 * k : c * (1 + 0.01 * k); }
+// A chain's points are drawn ten times closer: a three-point arc drawn through points 1 %·k
+// off turns another way, and its pins then over-constrain the sketch (VCS_SKETCH_OVER_
+// CONSTRAINTS on a lowered profile fillet, 2706); 0.1 %·k still keeps shared coordinates apart.
+function jitc(c: number, k: number) { return Math.abs(c) < 1e-9 ? 0.01 * k : c * (1 + 0.001 * k); }
 
 // Pin sketch point `pt` to plane coordinates: `ue` / `ve` are expression templates ('' =
 // structurally zero), `u` / `v` their default values. A dimension is signed relative to
@@ -127,7 +128,7 @@ function pin(f: Frame, pt: SketchPoint, ue: string, u: number, ve: string, v: nu
 function chain(f: Frame, s: any[], segs: any[][], closed: boolean): SketchCurve[] {
   const sk = f.sk, L = sk.sketchCurves.sketchLines, A = sk.sketchCurves.sketchArcs, gc = sk.geometricConstraints;
   let k = 1;
-  const D = (u: number, v: number) => { const p = at(f, jit(u, k), jit(v, k + 1)); k += 2; return p; };
+  const D = (u: number, v: number) => { const p = at(f, jitc(u, k), jitc(v, k + 1)); k += 2; return p; };
   const p0 = sk.sketchPoints.add(D(s[0], s[1]));
   const pins: [SketchPoint, any[]][] = [[p0, s]];
   const curves: SketchCurve[] = [];

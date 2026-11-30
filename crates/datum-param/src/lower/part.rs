@@ -46,6 +46,12 @@ use crate::model::*;
 /// shared subtree is lowered once per use, so a deep DAG could otherwise explode).
 pub const MAX_PART_FEATURES: usize = 10_000;
 
+/// Whether the lowering's arcs carry their radius. They do not: every arc's mid point is
+/// an expression, so a target pins all three points (one circle, one arc); a radius
+/// dimension with the two end points leaves TWO arcs to a timeline target's solver — in
+/// the real-Fusion acceptance run it took the major arc of a 90° profile fillet.
+const ARC_RADIUS: bool = false;
+
 /// Why a shape was not lowered.
 enum Fail {
     /// The shape (with its subtree) has no exact parametric form: freeze it.
@@ -369,7 +375,7 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
                     segments: vec![Segment::Arc {
                         mid,
                         to,
-                        radius: Some(r),
+                        radius: ARC_RADIUS.then_some(r),
                     }],
                 };
                 let curve = self.profile_curve(*profile, span)?;
@@ -1318,7 +1324,7 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
             segments.push(Segment::Arc {
                 mid,
                 to,
-                radius: Some(r),
+                radius: ARC_RADIUS.then_some(r),
             });
             let gap =
                 (self.val(line_to.u) - self.val(to.u)).hypot(self.val(line_to.v) - self.val(to.v));
@@ -1466,7 +1472,7 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
                 segments.push(Segment::Arc {
                     mid,
                     to: t2,
-                    radius: Some(r),
+                    radius: ARC_RADIUS.then_some(r),
                 });
             }
         }

@@ -366,15 +366,19 @@ fn fillet_and_offset_profiles_are_exact_outlines() {
         let Curve::Outline { segments, .. } = &sketch(&m, i).curves[0] else {
             panic!("{:?}", sketch(&m, i))
         };
-        let arcs: Vec<ExprId> = segments
+        // Four arcs, each pinned by its mid point (an expression of the radius), never by
+        // a radius dimension (two arcs share two end points and a radius).
+        let arcs: Vec<(P2, Option<ExprId>)> = segments
             .iter()
             .filter_map(|s| match s {
-                Segment::Arc { radius, .. } => *radius,
+                Segment::Arc { mid, radius, .. } => Some((*mid, *radius)),
                 Segment::Line { .. } => None,
             })
             .collect();
         assert_eq!((segments.len(), arcs.len()), (8, 4), "{segments:?}");
-        assert!(arcs.iter().all(|a| m.arena.display(*a) == want));
+        assert!(arcs
+            .iter()
+            .all(|(mid, r)| r.is_none() && m.arena.reads(mid.u).contains(want)));
     }
     // The fillet's outline starts where the first corner's arc ends: `r` past the
     // bottom-left corner on the bottom edge.
@@ -547,11 +551,11 @@ fn an_arc_sweep_is_a_sweep_and_a_point_path_sweep_is_frozen() {
     let Curve::Chain { segments, .. } = &sketch(&m, 1).curves[0] else {
         panic!()
     };
-    let [Segment::Arc { to, radius, .. }] = segments.as_slice() else {
+    let [Segment::Arc { to, mid, radius }] = segments.as_slice() else {
         panic!()
     };
     assert!((value(&m, to.u) - 30.0).abs() < 1e-9 && (value(&m, to.v) - 30.0).abs() < 1e-9);
-    assert_eq!(m.arena.display(radius.expect("radius")), "br");
+    assert!(radius.is_none() && m.arena.reads(mid.u).contains("br"));
 }
 
 #[test]

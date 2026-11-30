@@ -615,7 +615,7 @@ fn fusion_cases() -> Vec<FusionCase> {
             "uprights",
             "examples/fillet_edges_box.datum",
             "rounded_uprights",
-            vec![("width", Quantity::mm(50.0)), ("radius", Quantity::mm(4.0))],
+            vec![("width", Quantity::mm(60.0)), ("radius", Quantity::mm(4.0))],
         ),
     ]
 }
