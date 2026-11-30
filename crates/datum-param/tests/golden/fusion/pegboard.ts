@@ -3,12 +3,12 @@
 // declares the user parameters, builds the timeline, recomputes, checks every timeline
 // item's health and reports (adsk.result) the parameters and every body's measures.
 // Model: pegboard
-// Connectors (data only — the occurrences carry fixed poses; joints are a later phase):
+// Connectors (the one that places a part is its joint; the others close loops):
 //   [0] glued b <-> p1 (free: none)
 //   [1] glued b <-> p2 (free: none)
 // Not parametric in Fusion (fixed at export):
-//   - occurrence p1: its pose is a fixed transform at export (joints are a later phase)
-//   - occurrence p2: its pose is a fixed transform at export (joints are a later phase)
+//   - occurrence p1: its pose is a fixed transform at export (no joint places it)
+//   - occurrence p2: its pose is a fixed transform at export (no joint places it)
 type Design = import('@adsk/fusion').adsk.fusion.Design;
 type Component = import('@adsk/fusion').adsk.fusion.Component;
 type Occurrence = import('@adsk/fusion').adsk.fusion.Occurrence;

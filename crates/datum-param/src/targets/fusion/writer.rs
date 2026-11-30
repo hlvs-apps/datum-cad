@@ -75,10 +75,11 @@ pub fn capabilities() -> Capabilities {
             row(C::Hole, Parametric, true),
             row(C::Frozen, Partial("an exact fixed body: BRepBodyDefinition in a base feature (FUSION.md §7); follows no parameter; needs the B-rep in the model, else reported"), true),
             row(C::Component, Parametric, true),
-            row(C::Occurrence, Partial("the pose is a fixed transform at export (joints are a later phase)"), true),
-            row(C::SubAssembly, Partial("nested components; poses fixed"), true),
+            row(C::Occurrence, Partial("placed by its joint (the ground and sub-assemblies grounded at their pose); the script checks every pose after recompute"), true),
+            row(C::SubAssembly, Partial("nested components, grounded at the identity; their members jointed in the root's context"), true),
             row(C::Purchased, Partial("an empty component marked with its designation, or its frozen envelope"), true),
-            row(C::Connector, Partial("kept as data in the script header; not mapped to joints yet"), false),
+            row(C::Connector, Partial("kept as data in the script header; the one that places a part is its joint"), true),
+            row(C::Joint, Partial("joint origins whose offsets are expressions (their orientation fixed at export); rigid / revolute / slider / cylindrical / planar / ball motions; a rigid twist as the joint's angle / offset (expressions); limits on a revolute / slider coordinate, relative to the exported pose"), true),
         ],
     }
 }
@@ -1289,9 +1290,9 @@ impl<'m> Writer<'m> {
             .into_iter()
             .map(|(_, id, _)| id)
             .collect();
-        if self.varies(&ids) {
+        if self.varies(&ids) && !self.model.joints.iter().any(|j| self.is_placed(j, occ)) {
             self.note(format!(
-                "{site}: its pose is a fixed transform at export (joints are a later phase)"
+                "{site}: its pose is a fixed transform at export (no joint places it)"
             ));
         }
         let Some((x, y, z, t)) = self.pose(&site, &occ.placement) else {
@@ -1318,6 +1319,372 @@ impl<'m> Writer<'m> {
         ));
         self.comp_var.insert(ci, cv.clone());
         self.component_body(ci, &cv);
+    }
+}
+
+impl Writer<'_> {
+    /// Whether joint `j` places occurrence `occ` (by identity of the occurrence record).
+    fn is_placed(&self, j: &Joint, occ: &Occurrence) -> bool {
+        self.model
+            .occurrence(&j.placed)
+            .is_some_and(|o| std::ptr::eq(o, occ))
+    }
+
+    /// The occurrence paths in the order [`Writer::occurrence`] emits them (a component's
+    /// child occurrences right after its first occurrence, once): path `k` is `o{k}`.
+    fn emitted_paths(&self) -> Vec<Vec<usize>> {
+        fn visit(
+            model: &ParamModel,
+            list: &[Occurrence],
+            prefix: &[usize],
+            seen: &mut std::collections::BTreeSet<usize>,
+            out: &mut Vec<Vec<usize>>,
+        ) {
+            for (i, occ) in list.iter().enumerate() {
+                let mut path = prefix.to_vec();
+                path.push(i);
+                out.push(path.clone());
+                if out.len() > MAX_OCCURRENCES {
+                    return;
+                }
+                if seen.insert(occ.component.0) {
+                    if let Some(c) = model.components.get(occ.component.0) {
+                        visit(model, &c.occurrences, &path, seen, out);
+                    }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        visit(
+            self.model,
+            &self.model.occurrences,
+            &[],
+            &mut seen,
+            &mut out,
+        );
+        out
+    }
+
+    /// The root-context occurrence of `path` (a top-level occurrence itself; a nested one
+    /// as its proxy through its parents, `createForAssemblyContext`), declared once.
+    fn proxy(
+        &mut self,
+        path: &[usize],
+        vars: &BTreeMap<Vec<usize>, String>,
+        proxies: &mut BTreeMap<Vec<usize>, String>,
+    ) -> Option<String> {
+        if let Some(p) = proxies.get(path) {
+            return Some(p.clone());
+        }
+        let own = vars.get(path)?.clone();
+        let expr = match path.split_last() {
+            Some((_, up)) if !up.is_empty() => {
+                let parent = self.proxy(up, vars, proxies)?;
+                let q = format!(
+                    "{}{}",
+                    if proxies.contains_key(&Vec::new()) {
+                        "r"
+                    } else {
+                        "q"
+                    },
+                    proxies.len()
+                );
+                self.line(&format!(
+                    "const {q} = {own}.createForAssemblyContext({parent});"
+                ));
+                q
+            }
+            _ => own,
+        };
+        proxies.insert(path.to_vec(), expr.clone());
+        Some(expr)
+    }
+
+    /// The joint origin of `frame` in component `ci` (declared once per distinct frame): at
+    /// the component origin, turned onto the frame's axes (fixed at export) and moved by the
+    /// origin's coordinates IN those axes (expressions — FUSION.md §6.1).
+    fn joint_origin(
+        &mut self,
+        site: &str,
+        ci: usize,
+        frame: &MateFrame,
+        origins: &mut BTreeMap<(usize, [ExprId; 9]), String>,
+    ) -> Option<String> {
+        let key = (
+            ci,
+            [
+                frame.origin[0],
+                frame.origin[1],
+                frame.origin[2],
+                frame.z[0],
+                frame.z[1],
+                frame.z[2],
+                frame.x[0],
+                frame.x[1],
+                frame.x[2],
+            ],
+        );
+        if let Some(v) = origins.get(&key) {
+            return Some(v.clone());
+        }
+        let cv = self.comp_var.get(&ci)?.clone();
+        let unit = |v: Vec3| {
+            let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            if n > 1e-12 {
+                Some([v[0] / n, v[1] / n, v[2] / n])
+            } else {
+                None
+            }
+        };
+        let (Some(z), Some(x)) = (unit(self.v3(frame.z)), unit(self.v3(frame.x))) else {
+            self.unsupported(site, Construct::Joint, "a mate frame with a zero axis");
+            return None;
+        };
+        let axes: Vec<ExprId> = frame.z.iter().chain(frame.x.iter()).copied().collect();
+        if self.varies(&axes) {
+            self.note(format!(
+                "{site}: the joint frame's orientation is fixed at export (its axes depend on parameters)"
+            ));
+        }
+        let y = cross(z, x);
+        // Fusion's frame: z along an axis entity (flipped when negative), x along another,
+        // then turned by `angle` about z (FUSION.md §6.1, `15-joint-origins.ts`).
+        let axis_of = |v: Vec3| -> Option<(usize, f64)> {
+            (0..3).find_map(|i| ((v[i].abs() - 1.0).abs() < 1e-12).then_some((i, v[i].signum())))
+        };
+        let base = [
+            "xConstructionAxis",
+            "yConstructionAxis",
+            "zConstructionAxis",
+        ];
+        let (z_ent, flip) = match axis_of(z) {
+            Some((2, s)) => (String::new(), s < 0.0),
+            Some((i, s)) => (format!("{cv}.{}", base[i]), s < 0.0),
+            None => (format!("AXL({cv}, {})", nums(&z)), false),
+        };
+        let (x_ent, turn) = match axis_of(x) {
+            Some((0, s)) if z_ent.is_empty() => (String::new(), s < 0.0),
+            Some((i, s)) => (format!("{cv}.{}", base[i]), s < 0.0),
+            None => (format!("AXL({cv}, {})", nums(&x)), false),
+        };
+        // The offsets: the origin's coordinates along the frame's own x, y, z.
+        let mut off = Vec::with_capacity(3);
+        for (k, axis) in [x, y, z].into_iter().enumerate() {
+            let mut terms: Vec<String> = Vec::new();
+            for (i, &c) in axis.iter().enumerate() {
+                let c = if c.abs() < 1e-15 { 0.0 } else { c };
+                if c == 0.0 || (self.is_const(frame.origin[i]) && self.val(frame.origin[i]) == 0.0)
+                {
+                    continue;
+                }
+                let e = self.ex(&format!("{site}.offset[{k}]"), frame.origin[i]);
+                terms.push(if c == 1.0 {
+                    format!("({e})")
+                } else if c == -1.0 {
+                    format!("-({e})")
+                } else {
+                    format!("{} * ({e})", super::expr::number(c))
+                });
+            }
+            off.push(if terms.is_empty() {
+                "0 mm".to_string()
+            } else {
+                terms.join(" + ")
+            });
+        }
+        let v = format!("jo{}", origins.len());
+        self.line(&format!(
+            "const {v} = JO({cv}, {}, {}, {}, {}, {}, {}, {});",
+            js(&off[0]),
+            js(&off[1]),
+            js(&off[2]),
+            if z_ent.is_empty() {
+                "null".to_string()
+            } else {
+                z_ent
+            },
+            if x_ent.is_empty() {
+                "null".to_string()
+            } else {
+                x_ent
+            },
+            flip,
+            turn
+        ));
+        origins.insert(key, v.clone());
+        Some(v)
+    }
+
+    /// Every joint of the model (docs/targets/JOINTS.md): the joint origins, the joints in
+    /// the root's context between the occurrences' proxies, their motions and limits; every
+    /// occurrence no joint places is grounded at its pose.
+    fn joints(&mut self) {
+        let model = self.model;
+        if model.joints.is_empty() {
+            return;
+        }
+        self.line(
+            "// ---- joints (each datum connector that places a part; docs/targets/JOINTS.md)",
+        );
+        self.line("function AXL(c: Component, d: number[]) { const sk = c.sketches.add(c.xYConstructionPlane); const l = sk.sketchCurves.sketchLines.addByTwoPoints(P(0, 0, 0), P(10 * d[0], 10 * d[1], 10 * d[2])); l.isConstruction = true; return l; }");
+        self.line("function JO(c: Component, ox: string, oy: string, oz: string, z: any, x: any, flip: boolean, turn: boolean) { const i = c.jointOrigins.createInput(adsk.fusion.JointGeometry.createByPoint(c.originConstructionPoint)!); if (z) i.zAxisEntity = z; if (x) i.xAxisEntity = x; if (flip) i.isFlipped = true; if (turn) i.angle = adsk.core.ValueInput.createByString('180 deg'); i.offsetX = V(ox, 'mm'); i.offsetY = V(oy, 'mm'); i.offsetZ = V(oz, 'mm'); return c.jointOrigins.add(i)!; }");
+        let vars: BTreeMap<Vec<usize>, String> = self
+            .emitted_paths()
+            .into_iter()
+            .enumerate()
+            .map(|(k, p)| (p, format!("o{k}")))
+            .collect();
+        let mut proxies: BTreeMap<Vec<usize>, String> = BTreeMap::new();
+        let mut origins: BTreeMap<(usize, [ExprId; 9]), String> = BTreeMap::new();
+        let placed: std::collections::BTreeSet<Vec<usize>> =
+            model.joints.iter().map(|j| j.placed.0.clone()).collect();
+        // Ground every occurrence no joint places (the ground member, the sub-assemblies).
+        for (path, name, _) in walk_occurrences(model, MAX_OCCURRENCES) {
+            if placed.contains(&path.0) {
+                continue;
+            }
+            match self.proxy(&path.0, &vars, &mut proxies) {
+                Some(p) => self.line(&format!("{p}.isGrounded = true; // {}", comment(&name))),
+                None => self.unsupported(
+                    &format!("occurrence {name}"),
+                    Construct::Joint,
+                    "an occurrence of a shared sub-assembly cannot be grounded",
+                ),
+            }
+        }
+        for (k, j) in model.joints.iter().enumerate() {
+            let site = format!("joint[{k}] {}", j.name);
+            let (Some(ob), Some(op)) = (model.occurrence(&j.base), model.occurrence(&j.placed))
+            else {
+                self.unsupported(&site, Construct::Joint, "names no occurrence");
+                continue;
+            };
+            let (cb, cp) = (ob.component.0, op.component.0);
+            let (Some(pb), Some(pp)) = (
+                self.proxy(&j.base.0, &vars, &mut proxies),
+                self.proxy(&j.placed.0, &vars, &mut proxies),
+            ) else {
+                self.unsupported(
+                    &site,
+                    Construct::Joint,
+                    "an occurrence of a shared sub-assembly",
+                );
+                continue;
+            };
+            // A joint about another axis than z holds its fixed twist in the base frame (a
+            // Fusion joint's angle / offset turn about / move along z).
+            let axis = j.kind.axis();
+            let (ang, off) = (self.val(j.angle), self.val(j.offset));
+            if axis != Axis::Z && (ang != 0.0 || off != 0.0) {
+                self.unsupported(
+                    &site,
+                    Construct::Joint,
+                    "a twist about an axis other than the frames' z (the lowering folds it into the base frame)",
+                );
+                continue;
+            }
+            self.line(&format!(
+                "// joint {} ({}): {}",
+                comment(&j.name),
+                j.kind.name(),
+                comment(&j.note)
+            ));
+            let Some(jb) = self.joint_origin(&site, cb, &j.frame_base, &mut origins) else {
+                continue;
+            };
+            let Some(jp) = self.joint_origin(&site, cp, &j.frame_placed, &mut origins) else {
+                continue;
+            };
+            let iv = format!("ji{k}");
+            self.line(&format!(
+                "const {iv} = root.joints.createInput({jp}.createForAssemblyContext({pp}), {jb}.createForAssemblyContext({pb}));"
+            ));
+            let dir = |a: Axis| match a {
+                Axis::X => "adsk.fusion.JointDirections.XAxisJointDirection",
+                Axis::Y => "adsk.fusion.JointDirections.YAxisJointDirection",
+                Axis::Z => "adsk.fusion.JointDirections.ZAxisJointDirection",
+            };
+            let motion = match j.kind {
+                JointKind::Rigid => "setAsRigidJointMotion()".to_string(),
+                JointKind::Revolute { axis } => format!("setAsRevoluteJointMotion({})", dir(axis)),
+                JointKind::Slider { axis } => format!("setAsSliderJointMotion({})", dir(axis)),
+                JointKind::Cylindrical { axis } => {
+                    format!("setAsCylindricalJointMotion({})", dir(axis))
+                }
+                JointKind::Planar { normal } => format!("setAsPlanarJointMotion({})", dir(normal)),
+                JointKind::Ball => {
+                    format!("setAsBallJointMotion({}, {})", dir(Axis::Z), dir(Axis::X))
+                }
+            };
+            self.line(&format!("{iv}.{motion};"));
+            // The twist at the exported pose: Fusion's joint angle about z, offset along z
+            // (expressions; a free coordinate's value — Fusion's motion value resets on
+            // recompute, the alignment does not).
+            if !(self.is_const(j.angle) && ang == 0.0) {
+                let t = self.ex(&format!("{site}.angle"), j.angle);
+                self.line(&format!("{iv}.angle = V({}, 'deg');", js(&t)));
+            }
+            if !(self.is_const(j.offset) && off == 0.0) {
+                let t = self.ex(&format!("{site}.offset"), j.offset);
+                self.line(&format!("{iv}.offset = V({}, 'mm');", js(&t)));
+            }
+            let jv = format!("j{k}");
+            self.line(&format!("const {jv} = root.joints.add({iv})!;"));
+            self.line(&format!("{jv}.name = {};", js(&j.name)));
+            if let Some(l) = j.limits {
+                // Fusion's motion is 0 at the exported pose: the range relative to it.
+                let (lo, hi) = (self.val(l.lo), self.val(l.hi));
+                let (limits, at, scale) = match j.kind {
+                    JointKind::Revolute { .. } => ("rotationLimits", ang, 1.0),
+                    _ => ("slideLimits", off, 0.1),
+                };
+                if !self.is_const(l.lo) || !self.is_const(l.hi) {
+                    self.note(format!("{site}: its limits are fixed at export"));
+                }
+                self.line(&format!(
+                    "{{ const L = ({jv}.jointMotion as any).{limits}; L.isMinimumValueEnabled = true; L.minimumValue = {}; L.isMaximumValueEnabled = true; L.maximumValue = {}; }}",
+                    number((lo - at) * scale),
+                    number((hi - at) * scale)
+                ));
+            }
+        }
+    }
+
+    /// After the recompute: every occurrence's pose (root context) against the pose the
+    /// model computes at the export values — a joint that lands elsewhere fails loudly.
+    fn pose_checks(&mut self) {
+        let model = self.model;
+        if model.joints.is_empty() {
+            return;
+        }
+        let ev = model.evaluate(&model.default_point());
+        if !ev.issues.is_empty() {
+            self.unsupported("joints", Construct::Joint, "the poses do not evaluate");
+            return;
+        }
+        self.line("// ---- every occurrence where the model puts it (rows of [R | t], mm)");
+        self.line("function POSE(o: Occurrence, e: number[], name: string) { const a = o.transform2.asArray(); for (let i = 0; i < 12; i++) { const v = (i % 4 === 3) ? a[i] * 10 : a[i]; if (Math.abs(v - e[i]) > 1e-5 * Math.max(1, Math.abs(e[i]))) throw new Error('occurrence ' + name + ' is not at its datum pose: ' + JSON.stringify(a)); } }");
+        let vars: BTreeMap<Vec<usize>, String> = self
+            .emitted_paths()
+            .into_iter()
+            .enumerate()
+            .map(|(k, p)| (p, format!("o{k}")))
+            .collect();
+        let mut proxies: BTreeMap<Vec<usize>, String> = BTreeMap::new();
+        // (the empty path marks this table: its proxies are `r…`, not the joints' `q…`)
+        proxies.insert(Vec::new(), String::new());
+        for p in &ev.poses {
+            let Some(q) = self.proxy(&p.path.0, &vars, &mut proxies) else {
+                continue;
+            };
+            let t = &p.pose;
+            let e: Vec<f64> = (0..3)
+                .flat_map(|r| [t.rot[r][0], t.rot[r][1], t.rot[r][2], t.trans[r]])
+                .map(|v| if v.abs() < 1e-12 { 0.0 } else { v })
+                .collect();
+            self.line(&format!("POSE({q}, {}, {});", nums(&e), js(&p.name)));
+        }
     }
 }
 
@@ -1393,7 +1760,9 @@ fn header(model: &ParamModel, notes: &[String]) -> String {
     let mut h = String::from(HEADER);
     let _ = writeln!(h, "// Model: {}", comment(&model.name));
     if !model.connectors.is_empty() {
-        h.push_str("// Connectors (data only — the occurrences carry fixed poses; joints are a later phase):\n");
+        h.push_str(
+            "// Connectors (the one that places a part is its joint; the others close loops):\n",
+        );
         for (i, c) in model.connectors.iter().enumerate() {
             let name = |p: &OccPath| {
                 walk_occurrences(model, MAX_OCCURRENCES)
@@ -1508,10 +1877,16 @@ fn build_script_mode(
             for occ in &model.occurrences {
                 w.occurrence("root", occ);
             }
+            if options.scope == Scope::Assembly {
+                w.joints();
+            }
         }
     }
     w.line("DESIGN.computeAll();");
     w.line("checkHealth();");
+    if flatten.is_none() && options.scope == Scope::Assembly {
+        w.pose_checks();
+    }
     if options.report {
         w.line(&format!(
             "report({{ model: {}, ms: Date.now() - t0, params: paramReport(), bodies: measureAll(MEMBERS), parts: measureParts() }});",

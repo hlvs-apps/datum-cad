@@ -26,10 +26,11 @@
 //! FIRST, in order. `--part <name>` emits one component alone (`<design>.<part>.fusion.ts`).
 //! Files are staged and moved into place at once ([`crate::part_export::write_files`]).
 //!
-//! Warnings (`W0901`, `W0910`–`W0912`, `W0920`, `W0921`) go to stderr. `--strict` refuses
-//! (`E0920`, exit 1, nothing written) an export with any FALLBACK: a frozen number or body,
-//! a fixed pose, a structural parameter, a derived parameter or a decision no expression
-//! records, a component the target could not build.
+//! Warnings (`W0901`, `W0910`–`W0912`, `W0920`, `W0921`, `W0940`, `W0941`) go to stderr.
+//! `--strict` refuses (`E0920`, exit 1, nothing written) an export with any FALLBACK: a frozen
+//! number or body, a pose its joint does not follow, a loop the joints cannot keep closed, a
+//! freedom exported rigid, a structural parameter, a derived parameter or a decision no
+//! expression records, a component the target could not build.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -68,7 +69,9 @@ pub struct TargetArgs<'a> {
 }
 
 /// The warning codes of a FALLBACK — what `--strict` refuses (see the module docs).
-pub const FALLBACK_CODES: [&str; 6] = ["W0901", "W0910", "W0911", "W0912", "W0920", "W0921"];
+pub const FALLBACK_CODES: [&str; 8] = [
+    "W0901", "W0910", "W0911", "W0912", "W0920", "W0921", "W0940", "W0941",
+];
 
 /// The diagnostic codes that are USAGE errors of the invocation (exit 2).
 const USAGE_CODES: [&str; 6] = ["E0473", "E0475", "E0477", "E0478", "E0509", "E0923"];
@@ -469,17 +472,50 @@ fn summary(
     }
     if matches!(scope, datum_param::target::Scope::Assembly) {
         let n = model.connectors.len();
+        let j = model.joints.len();
         println!(
-            "{} component{}, {} occurrence{}, {} connector{} (data only), {} fixed number{}",
+            "{} component{}, {} occurrence{}, {} connector{}, {} joint{}, {} fixed number{}",
             model.components.len(),
             if model.components.len() == 1 { "" } else { "s" },
             walked.len(),
             if walked.len() == 1 { "" } else { "s" },
             n,
             if n == 1 { "" } else { "s" },
+            j,
+            if j == 1 { "" } else { "s" },
             model.fixed.len(),
             if model.fixed.len() == 1 { "" } else { "s" }
         );
+        for jt in &model.joints {
+            let limits = jt
+                .limits
+                .map(|l| {
+                    let v = |id| model.default_value(id).map(|q| q.value).unwrap_or(f64::NAN);
+                    match jt.kind.limited() {
+                        Some(datum_param::model::ValueKind::Angle) => format!(
+                            ", {}° … {}°",
+                            datum_core::ir::format_value(
+                                (v(l.lo).to_degrees() * 1e9).round() / 1e9
+                            ),
+                            datum_core::ir::format_value(
+                                (v(l.hi).to_degrees() * 1e9).round() / 1e9
+                            )
+                        ),
+                        _ => format!(
+                            ", {} mm … {} mm",
+                            datum_core::ir::format_value(v(l.lo)),
+                            datum_core::ir::format_value(v(l.hi))
+                        ),
+                    }
+                })
+                .unwrap_or_default();
+            println!(
+                "joint `{}` ({}{limits}): {}",
+                jt.name,
+                jt.kind.name(),
+                jt.note
+            );
+        }
     }
     let _ = lowered;
 }

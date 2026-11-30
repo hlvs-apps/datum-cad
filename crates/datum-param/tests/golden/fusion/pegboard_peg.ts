@@ -3,7 +3,7 @@
 // declares the user parameters, builds the timeline, recomputes, checks every timeline
 // item's health and reports (adsk.result) the parameters and every body's measures.
 // Model: pegboard
-// Connectors (data only — the occurrences carry fixed poses; joints are a later phase):
+// Connectors (the one that places a part is its joint; the others close loops):
 //   [0] glued b <-> p1 (free: none)
 //   [1] glued b <-> p2 (free: none)
 type Design = import('@adsk/fusion').adsk.fusion.Design;

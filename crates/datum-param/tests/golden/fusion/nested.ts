@@ -3,13 +3,13 @@
 // declares the user parameters, builds the timeline, recomputes, checks every timeline
 // item's health and reports (adsk.result) the parameters and every body's measures.
 // Model: product
-// Connectors (data only — the occurrences carry fixed poses; joints are a later phase):
+// Connectors (the one that places a part is its joint; the others close loops):
 //   [0] bolted br/a <-> br/b (free: Rz) — fastener s1 (ISO 4762 M8x40)
 //   [1] bolted br/b <-> cover (free: Rz) — fastener s2 (ISO 4762 M8x40)
 // Not parametric in Fusion (fixed at export):
-//   - occurrence b: its pose is a fixed transform at export (joints are a later phase)
-//   - occurrence cover: its pose is a fixed transform at export (joints are a later phase)
-//   - occurrence s1: its pose is a fixed transform at export (joints are a later phase)
+//   - occurrence b: its pose is a fixed transform at export (no joint places it)
+//   - occurrence cover: its pose is a fixed transform at export (no joint places it)
+//   - occurrence s1: its pose is a fixed transform at export (no joint places it)
 //   - component cap_screw_M8x40: PURCHASED (ISO 4762 M8x40) — an empty, marked component (no envelope geometry in the model)
 type Design = import('@adsk/fusion').adsk.fusion.Design;
 type Component = import('@adsk/fusion').adsk.fusion.Component;
