@@ -23,6 +23,7 @@ reads and the writer's acceptance results: [`MODEL.md`](MODEL.md)).
 | `08-patterns.ts` | rectangular / circular body patterns and a circular FEATURE pattern, counts and spacing as expressions |
 | `09-holes.ts` | hole feature: simple blind (flat bottom), counterbore through all, countersink |
 | `10-components-joints.ts` | components, occurrences, transforms, rigid + revolute joints with expression offset/angle |
+| `15-joint-origins.ts` | joint origins with EXPRESSION offsets, the joint conventions the writer's joints rely on (frames coincide, angle / offset sense, offsets in the origin's own axes, axis entities, flips), revolute / slider values and limits, a joint between nested occurrences (§6.1) |
 | `11-frozen-body.ts` | frozen geometry: exact B-rep built in the script (`BRepBodyDefinition`) in a base feature, mesh body; file import status |
 | `12-roundtrip.ts` + `probe.datum` | the acceptance round trip against datum (item 12) |
 | `14-profile-extras.ts` | `fillet_profile`, `offset_profile`, `regular_profile`, coil probe |
@@ -59,7 +60,7 @@ reads and the writer's acceptance results: [`MODEL.md`](MODEL.md)).
 | `shell(s, faces, t)` | `shellFeatures` with faces picked by key | **works** |
 | `bore_hole` / through holes | `holeFeatures` at a pinned sketch point | **works** (`tipAngle = 180 deg` for flat bottoms) |
 | `linear_pattern` / `circular_pattern` | `rectangularPatternFeatures` / `circularPatternFeatures` on bodies | **works-with-caveat** (rect pattern needs an explicit direction two) |
-| `assembly` + connectors | components + occurrences + joints (rigid / revolute) | **works** (probe only; offsets/angles parametric) |
+| `assembly` + connectors | components + occurrences + joints on joint origins (rigid / revolute / slider / cylindrical / planar / ball) | **works** — the writer's joints (§6.1, `docs/targets/JOINTS.md`): poses follow the parameters, limits from datum's ranges |
 | `spur_gear`, `helical_gear`, `printed_thread*`, `import_geometry`, `helix_path` sweeps | — | **freeze** (§7) |
 | frozen geometry | exact `BRepBodyDefinition` in a `BaseFeature` (`datum-param` `targets::fusion::brep`) | **works** for every surface kind datum builds — plane, cylinder, cone, sphere, torus, NURBS — round trip exact (§7.1); STEP file import: **not possible on 2706** (§7) |
 
@@ -290,6 +291,23 @@ Notes:
   pattern-copy name.
 - Occurrence `transform` is a fixed matrix (not parametric); joints are the parametric
   placement. `occ.transform2` reads the solved pose.
+
+### 6.1 Joint origins and joints (measured, `15-joint-origins.ts`)
+
+| Question | Measured answer |
+| --- | --- |
+| a joint origin with expression offsets | `jointOrigins.createInput(JointGeometry.createByPoint(c.originConstructionPoint))`, `offsetX/Y/Z = V(expr)`: a user-parameter change moves the jointed occurrence (`px` 10 → 15 mm: the part follows, nested ones too) |
+| where do the offsets act | along the joint origin's OWN axes after `zAxisEntity` / `xAxisEntity` / `isFlipped` / `angle` (z on +X, offsets (10, 0, 5) → origin (5, 0, 10)) |
+| orientation | `zAxisEntity` = a construction axis or a construction SKETCH line (any direction), `xAxisEntity` likewise; `isFlipped` negates z (x kept), `angle` turns x about z right-handed |
+| what a joint does with the two frames | `joints.createInput(one, two)`: occurrence one moves so its frame COINCIDES with two's (z axes the same way, not opposed) |
+| rigid `angle` / `offset` | about / along the frame of `two`'s +z, right-handed (30° → the moved part turned +30° about z; 3 mm → 3 mm up) |
+| a revolute / cylindrical motion value | `rotationValue` moves the part at once but `computeAll` resets it to 0 — keep the exported pose in `angle`, set `rotationLimits` relative to it (radians); a value beyond a limit is refused (the joint stays) |
+| a slider value | `slideValue` (cm) moves along +z |
+| `XAxisJointDirection` | the revolute turns about the frames' x |
+| planar / ball / cylindrical | `setAsPlanarJointMotion(Z)`, `setAsBallJointMotion(Z, X)`, `setAsCylindricalJointMotion(Z)` create fine |
+| nested occurrences | `occ.createForAssemblyContext(parentOcc)` gives the proxy; a root joint between proxies places a nested part (its native `transform2` stays the identity, the proxy's is the pose) |
+| grounding | `isGrounded` on the root occurrence and on a nested proxy |
+| health | joints never leave an unhealthy timeline item in these runs |
 - datum's primitive frames (matching datum, checked by the round trip): `box` corner at
   the origin; `cylinder`/`cone` base on XY at z = 0, axis +Z; `sphere` centred on the
   origin; `circular_pattern` = the solid moved +X by the radius, then patterned about Z.
@@ -522,3 +540,6 @@ added once a desktop run is verified.
     short one crashed the engine); a body over ~30 KB of script goes in parts
     (`frozen_body_chunks`).
 13. MCP.IO import is broken on `Latest` (2706.1.14); works on 2705_00.
+14. Joints: the two joint frames coincide; joint-origin offsets act in the origin's own (turned)
+    axes; a revolute's `rotationValue` does not survive `computeAll` — put the pose in the joint's
+    `angle`, the limits relative to it (§6.1).

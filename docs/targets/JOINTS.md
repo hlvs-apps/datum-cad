@@ -88,9 +88,19 @@ their own; the panel thickness is bound to the hole signature's `t` field.
 **Mechanism coordinates.** A pivot's / slide's `at` and range are not IR slots: constants. A loop
 solved by the mechanism solver is a numeric solution: constants.
 
+**Gear meshes.** The centre distance is an expression; the driven gear's tooth PHASE is a
+rounding of its tooth count (`assembly::gear_mesh_phase`), a constant — a tooth count moves
+it (`W0920`; the involute gears themselves are frozen bodies, `W0910`).
+
 **Measured frames — the fallback.** A located bolt's head seat (the clamped part's extent above
 the mating plane) and a panel nut's top are MEASURED on geometry, not computed from numbers. The
-lowering keeps them as constants at export.
+lowering keeps them as constants at export, and the pose check reports the pose as soon as a
+parameter moves it (`panel_mount_nut`: `nut_t` → `W0920` for `socket nut`). The designed
+remedy — a joint origin on the part's GEOMETRY (the planar face at the measured extent, picked
+once by key, which Fusion's topological naming then follows; the replay re-measuring the extent
+the way datum does) — is NOT built in this phase: an open item. Where it would apply: a frame
+derived from a measurement of a part (never from numbers), on a face that exists at every
+parameter point.
 
 **Every joint is checked.** `F_base`, `K` and `F_placed` at the default point must reproduce
 datum's solved pose (the motion `K` is read from the solved poses when no closed form gives it —
@@ -103,15 +113,23 @@ silently stale frame.
 
 ## 4. Fusion
 
+Measured first (`fusion/spike/15-joint-origins.ts`, [`FUSION.md`](FUSION.md) §6.1): a joint makes
+the two joint frames COINCIDE; `angle` / `offset` turn / move about / along the base frame's
++z; a joint origin's offsets act along its own (turned) axes; a revolute's motion value does
+not survive a recompute. Hence:
+
 - One `JointOrigin` per distinct frame of a component (shared by its occurrences: the proxy of
-  each occurrence is jointed), its offsets the frame origin's expressions — a user-parameter
-  change moves it; its orientation from the frame's axes (fixed at export).
-- `joints.createInput(placed origin, base origin)`: `setAsRigidJointMotion`,
-  `setAsRevoluteJointMotion(Z|X)`, `setAsSliderJointMotion(Z)`, `setAsCylindricalJointMotion(Z)`,
-  `setAsPlanarJointMotion(Z)`, `setAsBallJointMotion`; a rigid joint's `angle` / `offset` the
-  twist; a free DOF's value and its `limits` on the joint motion.
-- The ground member's occurrence is grounded; sub-assembly occurrences too (the identity).
+  each occurrence is jointed), at the component origin, turned onto the frame's axes (the
+  construction axes or a construction sketch line; fixed at export) and moved by the origin's
+  coordinates along those axes — expressions, so a user-parameter change moves it.
+- `joints.createInput(placed origin, base origin)` in the root, nested parts through their
+  proxies: `setAsRigidJointMotion`, `setAsRevoluteJointMotion(Z|X)`,
+  `setAsSliderJointMotion(Z)`, `setAsCylindricalJointMotion(Z)`, `setAsPlanarJointMotion(Z)`,
+  `setAsBallJointMotion`; the joint's `angle` / `offset` = the model's (expressions: a bayonet's
+  lock follows its parameter); a revolute's / slider's `limits` relative to that exported pose.
+- Every occurrence no joint places is grounded (the ground member; sub-assemblies at the
+  identity).
 - After `computeAll` the script checks every occurrence's `transform2` against the pose the model
   computes and fails loudly on a mismatch.
 
-The recipe, the measured acceptance and the remaining limits are in [`MODEL.md`](MODEL.md) §3.2.
+The acceptance in real Fusion and the replay table: [`MODEL.md`](MODEL.md) §3.2.

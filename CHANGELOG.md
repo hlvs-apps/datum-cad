@@ -17,17 +17,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
     distinct-print rule, and the same parameters), identical copies occurrences of it at the
     solved poses `datum assembly -o` writes, `br/a` members inside a sub-assembly `br`,
     fasteners and norm panel nuts as purchased components (part number, envelope), custom nut
-    solids as parts, `reference(…)` geometry as reference components, connectors as data.
-  - Poses are fixed transforms for now: a pose that moves when a parameter moves is reported
-    (`W0920`). A component Fusion cannot build is exported as one exact frozen body (`W0921`).
+    solids as parts, `reference(…)` geometry as reference components.
+  - **Poses follow the parameters: every part is placed by a Fusion joint.** The connector that
+    placed a part in datum's solve becomes a joint — its two mate frames and its motion as
+    expressions of the parameters (`docs/targets/JOINTS.md`): glued, nested, bolted and
+    panel-mounted parts and screws are rigid joints, a `pivot` is a revolute joint limited to
+    its range, a `slide` / `rail` a slider, a `rest` a planar joint, a gear mesh a revolute
+    joint at its centre distance, a ball / hinge joint a ball / revolute joint; fasteners ride
+    on the plate their head bears on, panel nuts on their panel. Change `plate_height` of the
+    `bolted_assembly` in Fusion and plate `b` and both screws move with it.
+  - A located interface's mate frame (`provide(face, sig, locator)`) now follows its locator's
+    `move` / `rotate` numbers (no more `W0901` for `frame origin ← …`), and a panel mount's
+    panel thickness follows the signature's `t`.
+  - A pose its joint cannot follow — a fastener's seat or a panel nut's top measured on
+    geometry, a mechanism driver `at`, a solved loop, a ride, a gear's tooth phase — is
+    reported (`W0920`); a loop that moves (`W0940`) and a freedom no joint kind holds (`W0941`)
+    too. A component Fusion cannot build is exported as one exact frozen body (`W0921`).
   - The joint proofs and the obligations run on the exported design before anything is
     written, with `datum export`'s exit codes. `--strict` refuses any frozen, fixed or
     structural fallback (`E0920`); `--part <name>` exports one component.
   - A script too large for one MCP call (~30 KB) moves its frozen bodies' data into
     `<design>.fusion.data-NN.ts`, run first.
-  - Checked in Fusion: a plate, the `sub_assembly` and the `bolted_assembly` examples match
-    datum's STEPs body for body, before and after a parameter change (moving poses exactly
-    where `W0920` said).
+  - Checked in Fusion: a plate, the `sub_assembly` and the `bolted_assembly` examples and a
+    hinge match datum's STEPs body for body, before and after a parameter change — the moved
+    plate, the screws and the lever where datum puts them, the hinge's revolute joint limited
+    to datum's range and turned to a pose datum builds the same way.
 
 ## [0.13.0.0] - 2026-11-29
 

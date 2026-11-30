@@ -96,18 +96,26 @@ it follows: [`FUSION.md`](FUSION.md).
   component with several `Occurrence`s, so a change of the definition reaches every copy.
 - `Occurrence { name, component, placement }`: `placement` = rotate (`Identity`,
   `AxisAngle`, or `Basis { x, y, z }` — the images of the component's axes, the form a
-  solved pose comes in), then translate. The pose is datum's SOLVED pose (what
-  `datum assembly -o` writes) and is a FIXED transform for now. `name` is the member
-  name segment from `Design::member_names`.
+  solved pose comes in), then translate: datum's SOLVED pose at export (what
+  `datum assembly -o` writes) — the target's INITIAL placement. An occurrence a joint places
+  takes its pose from the joint (below). `name` is the member name segment from
+  `Design::member_names`.
 - **Sub-assemblies** are components with child occurrences (`Component::occurrences`,
   placed in that component's frame): datum's `br/a` member nesting is the occurrence path
   `br` → `a`. `walk_occurrences` lists every occurrence depth-first with its `/`-joined
   member name and its index path (`OccPath`).
 - **Connectors** stay in the model as data: `Connector { kind, a, b, frame_a, frame_b,
   free, note }` — datum's connector kind, the two occurrences (by `OccPath`), their mate
-  frames in each occurrence's component frame, the degrees of freedom left free. A later
-  phase maps them onto target joints (the spike proved rigid / revolute joints with
-  parameter-driven offset / angle); until then positions are the fixed poses.
+  frames in each occurrence's component frame, the degrees of freedom left free.
+- **Joints** ([`JOINTS.md`](JOINTS.md)) place the occurrences: `Joint { name, kind, base,
+  placed, frame_base, frame_placed, angle, offset, limits, connector, note }` —
+  `pose(placed) = pose(base) ∘ F_base ∘ K ∘ F_placed⁻¹` with `K = T(offset · a) · R(a,
+  angle)` (`a` the kind's axis). `kind` = `Rigid`, `Revolute { axis }`, `Slider { axis }`,
+  `Cylindrical { axis }`, `Planar { normal }`, `Ball`; `angle` / `offset` the coordinates at
+  the exported pose (expressions), `limits` the range of a revolute / slider coordinate.
+  Listed base-first (datum's solve order); `validate` checks the order, one joint per
+  placed occurrence, the slot kinds. An occurrence no joint places (the ground, a
+  sub-assembly) sits at its placement.
 - **Purchased / standard parts** are `Purchased` components (envelope as `Frozen`, or
   marked only); **environment geometry** is `Reference`. Neither is ever dropped.
 - `EmitOptions.scope`: `Scope::Assembly` (every component and occurrence) or
@@ -129,25 +137,80 @@ The lowering of the part function's returned solid / part (`export::lower_design
 | a bolted fastener | a `Purchased { designation: "ISO 4762 M8x40" }` component (one per distinct standard part) whose envelope is a frozen body, one occurrence per bolt at `assembly_export::fastener_pose`, named like the assembled STEP (`assembly_export::hardware`: `ISO 4762 M8x40`, `-2`, …) |
 | a `panel_mount` nut | a norm nut: `Purchased`; a custom nut solid: a made component (`<part> nut`); at `assembly_export::panel_nut_pose`, under its part's sub-assembly |
 | `reference(…)` / an imported solid | a `Reference` component |
-| a connector between two members | a `Connector`: the kind, the two member occurrences, their mate frames in each member's frame (the located interfaces' frame slots, `W0901` / fixed numbers where frozen; an un-located connector has origin frames and says so in its note), the intended freedoms, a note (the fastener, the lock angle, the panel thickness) |
+| a connector between two members | a `Connector`: the kind, the two member occurrences, their mate frames in each member's frame (the located interfaces' frame slots — tracked through their locator's `move` / `rotate` — composed into the member's frame as expressions; an un-located connector has origin frames and says so in its note), the intended freedoms, a note (the fastener, the lock angle, the panel thickness) |
+| the connector that placed a member in `assembly::solve_with_parents` | a `Joint` (`lower::joints`, JOINTS.md §2): its kind from the intended freedoms, its frames as expressions, its motion read off the solved poses, a mechanism joint's range as its limits |
+| a bolted fastener / a panel nut | a rigid `Joint` on the member its head bears on / on the panel (the stack height, the hole frame moved by the panel thickness) |
 | a member with no path to ground | refused, `E0921` (no solved pose) |
 
-**Poses are fixed.** `export::lower` re-runs the design with each free, non-structural
-parameter moved by the step its perturbation check took and re-plans it: every occurrence
-whose pose moved is a `W0920` naming the parameters and a `FixedNumber` (`occurrence <name>`),
-which the target states. A component the target reports it cannot build
-(`EmitError::Unsupported`) is lowered again as ONE frozen body (`W0921`) and emitted again
-(`export::emit`); `--strict` refuses any such fallback (`E0920`). Checked without Fusion by the
-replay (`crates/datum-occt/tests/param_assembly.rs`: every component and member occurrence of
-the lowered example assemblies equals datum's own build; at a moved parameter the occurrences
-that deviate are exactly the `W0920` ones).
+**Poses follow the joints.** `export::lower` re-runs the design with each free,
+non-structural parameter moved by the step its perturbation check took and re-plans it; the
+model's JOINT poses at that point are compared with datum's re-solved poses
+(`lower::joints::check_poses`; at the default point they are equal by construction, else an
+internal error): an occurrence that does not follow is a `W0920` naming the parameters and a
+`FixedNumber` (`occurrence <name>`), which the target states. A component the target reports
+it cannot build (`EmitError::Unsupported`) is lowered again as ONE frozen body (`W0921`) and
+emitted again (`export::emit`); `--strict` refuses any such fallback (`E0920`). Checked without
+Fusion by the replay (`crates/datum-occt/tests/param_assembly.rs`, §3.2).
+
+### 3.2 Joints in Fusion, and the checks
+
+The Fusion recipe (`docs/targets/fusion/spike/15-joint-origins.ts`, engine `Latest` 2706):
+
+- A `JointOrigin` per distinct frame of a component, at `JointGeometry.createByPoint(
+  originConstructionPoint)`, turned onto the frame's axes (`zAxisEntity` / `xAxisEntity` =
+  the component's construction axes or a construction sketch line, `isFlipped` for a negative
+  z, `angle = 180 deg` for a negative x) and moved by `offsetX / offsetY / offsetZ` = the
+  frame origin's coordinates ALONG THE ORIGIN'S OWN AXES (measured: the offsets act in the
+  turned frame) — expressions, so a parameter change moves it.
+- `root.joints.createInput(placedOrigin.createForAssemblyContext(placed),
+  baseOrigin.createForAssemblyContext(base))`: the two frames COINCIDE (measured: no z
+  opposition); `angle` turns the placed part about the base frame's +z right-handed, `offset`
+  moves it along +z — the model's `K` exactly. A nested occurrence is jointed through its
+  proxy (`occ.createForAssemblyContext(parentProxy)`).
+- Motions `setAsRigid / Revolute / Slider / Cylindrical / Planar / BallJointMotion`. A free
+  coordinate's motion VALUE does not survive `computeAll` (measured: it resets to 0), so the
+  exported pose's coordinate is the joint's alignment `angle` / `offset` and the limits are
+  set relative to it (`rotationLimits` / `slideLimits`, radians / cm). Asking a value beyond
+  a limit leaves the joint where it was.
+- Every occurrence no joint places is `isGrounded` (the ground member, the sub-assemblies at
+  the identity); after the recompute `POSE(…)` checks every occurrence's `transform2` against
+  the pose the model computes (1e-5) and throws otherwise.
+
+**The replay** (`crates/datum-occt/tests/param_assembly.rs`, CI): every example whose
+deliverable is an assembly and lowers (15, plus `pegboard` and the `hinge` acceptance
+source), replayed at the default point and at each free Length / Angle parameter × 1.25, every
+component, member occurrence and fastener / panel nut compared with datum's own build (the
+fasteners and nuts against `assembly_export::place_hardware`, the assembled STEP's): at the
+default point all equal (worst 1.6e-15 relative); at the moved points only the `W0920`
+occurrences and the frozen components (and their occurrences) deviate.
+
+| assembly | moved | deviates there | why |
+| --- | --- | --- | --- |
+| `bolted_assembly` | `plate_d`, `plate_height` | — | the stack height and the screws' seat follow |
+| `sub_assembly`, `blocked_screw`, `bolt_circle` | every parameter | — | |
+| `pegboard`, `hinge` | every parameter | — | located frames follow their locators; the pivot's frames follow `pin_x`, `plate_t` |
+| `glued_assembly`, `bayonet_mount` | (no parameter) | — | |
+| `panel_mount_nut` | `nut_t` | `socket nut` (`W0920`) | the nut's top is MEASURED on the nut solid |
+| gears (`spaced_gears`, `colliding_gears`, `gear_chain`, `gear_train`, `interference_demo`, `indeterminate_obligation`, `optimize_clearance`, `bad_module`) | `module`, `pa` | the gears (frozen, `W0910`) and their occurrences | an involute gear has no parametric form (its centre distance is an expression); a tooth count moves the tooth phase (a rounding): `W0920` for the driven gear |
+
+**Real Fusion** (engine `Latest`; `datum export --target fusion` scripts with comment lines
+stripped, `MCP.IO` STEP into a new empty directory, `datum inspect` against `datum assembly
+-o` at the same values — volume, area, centroid and tight box per body, 4 decimals):
+
+| case | default | after the change | joints |
+| --- | --- | --- | --- |
+| `bolted_assembly` | 4 / 4 bodies identical | `plate_d` 40 → 50, `plate_height` 6 → 8: 4 / 4 identical — `b` at z 8..16, both screws −24..24 | 3 rigid (b on a's top; the screws on b's top, offset −40 mm); `a` grounded |
+| `sub_assembly` | 7 / 7 identical (`br:1/a:1`, `br:1/a:2`, `a:3`, 4 screws) | `plate_d` 40 → 50: 7 / 7 identical (nothing reads it) | 6 rigid, nested through proxies; `br` and `br/a` grounded |
+| `hinge` (acceptance source) | 3 / 3 identical (the base's top merged by Fusion: 9 faces vs datum's 12, same measures) | `pin_x` 10 → 12, `plate_t` 10 → 12: 3 / 3 identical; the lever's revolute joint driven to −45° = datum built with `at: 45deg`: 3 / 3 identical | lever: REVOLUTE about z, limits −60° … 30° (datum's −30° … 60°, reversed: the lever is the pivot's first operand); a value of 40° is refused by the limit; cap: rigid |
+| `pegboard` (script check) | `POSE` checks pass | `w` 60 → 80, `t` 5 → 7: the pegs at x 20 / 60, z 7 | 2 rigid, origins `w / 4`, `3 w / 4`, `d / 2`, `t` |
 
 ## 4. Evaluation
 
 `ParamModel::evaluate(&point) -> EvaluatedModel`: every number of every feature (`site`
-`component/feature`, `path` like `curves[0].corner.u`), every occurrence placement and
-every connector frame, plus every parameter's value and every guard's status, with the
-FREE parameters at `point` (missing → default). Setting a derived parameter or an unknown
+`component/feature`, `path` like `curves[0].corner.u`), every occurrence placement, every
+connector frame and every joint's numbers, plus every parameter's value, every guard's status
+and every occurrence's POSE in the root's frame (`poses`: by its joint, else its placement
+chain), with the FREE parameters at `point` (missing → default). Setting a derived parameter or an unknown
 name is an `issue`, never a silent value. Later phases compare it with datum's IR at
 perturbed points.
 
@@ -188,10 +251,10 @@ their documented feature sets lead us to EXPECT — **unverified**, no writer ex
 | pattern linear / circular | P (full turn only) | P (arrays) | P | P |
 | hole | P | p (as a cut cylinder) | P | P |
 | frozen | p (exact `BRepBodyDefinition` in a base feature, `targets::fusion::brep`; follows no parameter) | P (internalised Brep) | P (isolated body) | P (imported) |
-| component / occurrence | P / p (pose fixed) | P / P (block definition / instances) | P (Product / instances) | P |
-| sub-assembly | p (proven nesting, poses fixed) | P (nested blocks) | P | P |
+| component / occurrence | P / P (placed by its joint) | P / P (block definition / instances) | P (Product / instances) | P |
+| sub-assembly | P (proven nesting, grounded at the identity) | P (nested blocks) | P | P |
 | purchased | p (marked component; its envelope as a frozen body) | P | P | P |
-| connector → joint | data only (header) | — | later | later |
+| joint (rigid / revolute / slider / cylindrical / planar / ball) | P (joint origins with expression offsets, orientation fixed at export; limits) | P (the joint chain's transform, recomputed) | expected (assembly constraints / kinematic joints) | expected (component placement / mechanism connections) |
 
 ## 6. The Fusion writer
 
@@ -255,6 +318,9 @@ with the changed values, against datum built from a copy of the source with thos
 | `sub_assembly` (nested, copies, purchased) | all 7 bodies identical to `datum assembly -o` (volume, area, centroid, box, faces); component `a` = `datum export`'s `br_a` / `br_b` / `cover` | plate_d 40 → 50: unchanged on both sides (no part reads `plate_d`) | Fusion's tree `br:1/a:1`, `br:1/a:2`, `a:3` (ONE component `a`, 3 occurrences), `ISO 4762 M8x40:1…4` (purchased, part number set, envelope frozen) |
 | `bolted_assembly` (purchased, copies made differently) | all 4 bodies identical to `datum assembly -o`; `a`, `b` = `datum export`'s | plate_d 40 → 50, plate_height 6 → 8: both components follow exactly (15305.8394 mm³, 5284.1588 mm², own frame = `datum export`); poses FIXED — `b` stays at z 6 (datum 8), the screws at −28 (datum −24): exactly the three `W0920` the export printed | two components (`a` machined, `b` printed: datum's distinct-print rule), one purchased with 2 occurrences |
 | `sub_assembly` split (`DATUM_FUSION_CALL_BYTES=8000`) | `product.fusion.data-1.ts` then `product.fusion.ts` in the active document: every measure equal to the inline run | — | the frozen envelope read back from the design's attributes |
+
+The "poses FIXED" entries above are the runs before the joints (Phase 6): with joints every pose
+follows the parameters (§3.2, the same examples re-run).
 
 Known writer issue: Fusion lists the occurrences `addNewComponent` made before those
 `addExistingComponent` made (seen in the root of `sub_assembly`: `br`, the first screw, then
