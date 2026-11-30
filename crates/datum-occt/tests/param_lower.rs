@@ -9,15 +9,12 @@
 //! - the lowering is deterministic (lowered twice: the same model);
 //! - the model's geometry (`datum_param::replay`) equals datum's own build of the part
 //!   (volume, area, tight box, centroid within 1e-6 relative) at the default point and at
-//!   a point that moves every parameter the model follows. The ONE allowed difference is
-//!   the exact circle: the model carries `circle_profile` (and `rounded_rect_profile`'s
-//!   corners) as true arcs where datum's kernel builds the inscribed 64-gon — bounded per
-//!   feature by the 64-gon's analytic area / perimeter defect (docs/targets/MODEL.md §7).
+//!   a point that moves every parameter the model follows. No construct has an allowance:
+//!   a `circle_profile` is the exact circle in datum and in the model alike.
 //!
 //! `--nocapture` prints the per-case table and the totals.
 
 use std::collections::BTreeMap;
-use std::f64::consts::PI;
 use std::path::{Path, PathBuf};
 
 use datum_core::param::check::{check_bindings, DependencyReport};
@@ -29,7 +26,9 @@ use datum_occt::OcctBackend;
 use datum_param::lower::cx::LowerCx;
 use datum_param::lower::part::lower_part;
 use datum_param::model::*;
-use datum_param::replay::{check_against_datum, DatumMapping, DatumSource, Measures};
+use datum_param::replay::{
+    check_against_datum, DatumMapping, DatumSource, Measures, REPLAY_TOLERANCE,
+};
 
 fn workspace() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -197,158 +196,15 @@ fn followed(model: &ParamModel) -> Vec<String> {
         .collect()
 }
 
-/// The exact-circle allowance of a component at `point`: per feature whose profile holds
-/// an exact circle (or a rounded rectangle's quarter arcs), the inscribed 64-gon's area /
-/// perimeter defect times the feature's length — `(volume, area, coordinate)` absolute.
-fn circle_allowance(model: &ParamModel, point: &BTreeMap<String, Quantity>) -> (f64, f64, f64) {
-    const N: f64 = 64.0;
-    let area_defect = |r: f64| r * r / 2.0 * (2.0 * PI - N * (2.0 * PI / N).sin());
-    let perim_defect = |r: f64| 2.0 * PI * r - 2.0 * N * r * (PI / N).sin();
-    let mut ev = ExprEval::new(&model.arena, point);
-    let mut val = |id: ExprId| ev.value(id).map(|q| q.value).unwrap_or(0.0);
-    let (mut dv, mut da, mut dc) = (0.0, 0.0, 0.0);
-    for c in &model.components {
-        // The round radii of every sketch, by feature index.
-        let mut radii: BTreeMap<usize, Vec<(f64, f64)>> = BTreeMap::new();
-        for (i, f) in c.features.iter().enumerate() {
-            let FeatureKind::Sketch(s) = &f.kind else {
-                continue;
-            };
-            for curve in &s.curves {
-                if let Curve::Circle { center, diameter } = curve {
-                    let r = val(*diameter) / 2.0;
-                    // The radius, and the circle centre's distance from a revolve axis.
-                    radii.entry(i).or_default().push((r, val(center.u).abs()));
-                }
-            }
-        }
-        for f in &c.features {
-            let (sections, length): (Vec<usize>, f64) = match &f.kind {
-                FeatureKind::Extrude {
-                    profile, distance, ..
-                } => (vec![profile.0], val(*distance)),
-                // Pappus: the defect (centred on the circle's centre) travels the centre's
-                // arc; the sketch frame's u is the distance from the revolve axis.
-                FeatureKind::Revolve { profile, angle, .. } => {
-                    let reach = radii
-                        .get(&profile.0)
-                        .map_or(0.0, |v| v.iter().map(|x| x.1).fold(0.0, f64::max));
-                    (vec![profile.0], reach * val(*angle))
-                }
-                FeatureKind::Sweep { profile, path, .. } => {
-                    let len = match c.features.get(path.0).map(|f| &f.kind) {
-                        Some(FeatureKind::Sketch(s)) => match s.curves.first() {
-                            // The path's length: each line, each arc through its three
-                            // points (radius × swept angle).
-                            Some(Curve::Chain { start, segments }) => {
-                                let mut from = (val(start.u), val(start.v));
-                                let mut len = 0.0;
-                                for sg in segments {
-                                    let to = match sg {
-                                        Segment::Line { to } => {
-                                            let t = (val(to.u), val(to.v));
-                                            len += (t.0 - from.0).hypot(t.1 - from.1);
-                                            t
-                                        }
-                                        Segment::Arc { mid, to, .. } => {
-                                            let m = (val(mid.u), val(mid.v));
-                                            let t = (val(to.u), val(to.v));
-                                            if let Some((_, r, _, sweep)) =
-                                                datum_core::geom::arc_through(from, m, t)
-                                            {
-                                                len += r * sweep.abs();
-                                            }
-                                            t
-                                        }
-                                    };
-                                    from = to;
-                                }
-                                len
-                            }
-                            _ => 0.0,
-                        },
-                        _ => 0.0,
-                    };
-                    (vec![profile.0], len)
-                }
-                FeatureKind::Loft { sections, .. } => {
-                    let h = sections
-                        .iter()
-                        .filter_map(|s| match c.features.get(s.0).map(|f| &f.kind) {
-                            Some(FeatureKind::Sketch(Sketch {
-                                plane: SketchPlane::Offset { distance, .. },
-                                ..
-                            })) => Some(val(*distance)),
-                            _ => None,
-                        })
-                        .fold(0.0, f64::max);
-                    (sections.iter().map(|s| s.0).collect(), h)
-                }
-                _ => continue,
-            };
-            for s in sections {
-                for &(r, _) in radii.get(&s).map(Vec::as_slice).unwrap_or(&[]) {
-                    // The solid's volume / area change by the section defect along the
-                    // feature (+ the two end caps); a coordinate by the 64-gon's sagitta.
-                    dv += area_defect(r) * length;
-                    da += perim_defect(r) * length + 2.0 * area_defect(r);
-                    dc += r * (1.0 - (PI / N).cos());
-                }
-            }
-        }
-    }
-    (dv, da, dc)
-}
-
-/// The quantities of `replay` that differ from `datum` beyond 1e-6 relative plus the
-/// exact-circle allowance.
-fn differences(datum: &Measures, replay: &Measures, allow: (f64, f64, f64)) -> Vec<String> {
-    let diag = datum.diagonal().max(1e-12);
-    let vol = datum.volume.abs().max(1e-12);
-    let mut out = Vec::new();
-    for (name, d, r, rel) in datum.differences(replay) {
-        let allowance = match name {
-            "volume" => allow.0 / vol,
-            "area" => allow.1 / datum.area.abs().max(1e-12),
-            n if n.starts_with("centroid") => (allow.2 + allow.0 / vol * diag) / diag,
-            _ => allow.2 / diag,
-        };
-        if rel > 1e-6 + allowance * (1.0 + 1e-6) {
-            out.push(format!(
-                "{name}: datum {d} vs model {r} (relative {rel:.3e}, allowed {allowance:.3e})"
-            ));
-        }
-    }
-    out
-}
-
-/// The one construct the circle allowance cannot bound: a LOFT with an exact circle
-/// section blends other surfaces than datum's loft of the 64-gon (the kernel matches the
-/// sections' vertices: 64 of them, or the circle's one seam) — not a polygon defect, a
-/// different surface, with no analytic bound. Measured: `examples/loft_transition.datum`
-/// (square → round) volume +0.72 %, `crates/datum-param/tests/acceptance/loft.datum` (rect
-/// → circle) volume +1.93 % — the same difference Fusion's own loft shows (MODEL.md §6).
-/// Listed in docs/targets/MODEL.md §7; each case is REPORTED (printed), and this cap only
-/// catches a gross error.
-const LOFT_CIRCLE_BOUND: f64 = 5e-2;
-
-/// The first loft of the model with an exact-circle section, if any.
-fn loft_with_circle(model: &ParamModel) -> Option<String> {
-    for c in &model.components {
-        for f in &c.features {
-            let FeatureKind::Loft { sections, .. } = &f.kind else {
-                continue;
-            };
-            let circle = sections.iter().any(|s| {
-                matches!(c.features.get(s.0).map(|f| &f.kind),
-                    Some(FeatureKind::Sketch(sk)) if sk.curves.iter().any(|c| matches!(c, Curve::Circle { .. })))
-            });
-            if circle {
-                return Some(f.name.clone());
-            }
-        }
-    }
-    None
+/// The quantities of `replay` that differ from `datum` beyond [`REPLAY_TOLERANCE`]
+/// (1e-6 relative).
+fn differences(datum: &Measures, replay: &Measures) -> Vec<String> {
+    datum
+        .differences(replay)
+        .into_iter()
+        .filter(|(.., rel)| rel.is_nan() || *rel > REPLAY_TOLERANCE)
+        .map(|(name, d, r, rel)| format!("{name}: datum {d} vs model {r} (relative {rel:.3e})"))
+        .collect()
 }
 
 /// Whether datum compiles and builds function `f` at `point`.
@@ -381,7 +237,6 @@ fn every_example_part_lowers_to_a_model_that_reproduces_datum() {
     let (mut parts, mut features, mut frozen, mut fixed, mut numbers, mut geometry) =
         (0, 0, 0, 0, 0, 0);
     let mut parametric_parts = 0;
-    let mut loft_deviations = 0;
     let only = std::env::var("DATUM_LOWER_ONLY").ok();
     let mut kinds: BTreeMap<&'static str, usize> = BTreeMap::new();
     // Every example, every accepted golden fixture, every Fusion acceptance source.
@@ -516,23 +371,11 @@ fn every_example_part_lowers_to_a_model_that_reproduces_datum() {
             };
             let comparisons = check_against_datum(&low.model, source, &mapping, &points, &mut b);
             for cmp in comparisons {
-                let point = &points[cmp.point.min(points.len() - 1)];
                 match &cmp.outcome {
                     Ok((d, m)) => {
                         geometry += 1;
-                        let allow = circle_allowance(&low.model, point);
-                        let diffs = differences(d, m, allow);
-                        let loft_circle = loft_with_circle(&low.model);
-                        let worst = d.max_difference(m);
-                        if loft_circle.is_some() && !diffs.is_empty() && worst < LOFT_CIRCLE_BOUND {
-                            println!(
-                                "{case}: point {}: the loft `{}` has an exact circle section \
-                                 (datum lofts its 64-gon): deviation {worst:.3e}",
-                                cmp.point,
-                                loft_circle.unwrap_or_default()
-                            );
-                            loft_deviations += 1;
-                        } else if !diffs.is_empty() {
+                        let diffs = differences(d, m);
+                        if !diffs.is_empty() {
                             problems.push(format!(
                                 "{case}: point {} {}: {}",
                                 cmp.point,
@@ -572,7 +415,7 @@ fn every_example_part_lowers_to_a_model_that_reproduces_datum() {
     println!(
         "TOTAL: {parts} parts ({parametric_parts} fully parametric), {features} features, \
          {frozen} frozen bodies, {fixed} fixed numbers, {numbers} numbers checked, \
-         {geometry} geometry comparisons ({loft_deviations} of a loft with a circle section)"
+         {geometry} geometry comparisons"
     );
     println!("FEATURES: {kinds:?}");
     assert!(problems.is_empty(), "{}", problems.join("\n"));

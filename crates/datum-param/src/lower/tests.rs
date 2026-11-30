@@ -386,7 +386,7 @@ fn profiles_become_curves_with_datums_vertices() {
     };
     assert_eq!(value(&m, corner.u), -10.0);
     assert_eq!(m.arena.display(*width), "w");
-    // The exact circle (datum's kernel builds its 64-gon).
+    // The exact circle (datum's kernel builds the same exact circle).
     let Curve::Circle { diameter, .. } = &sketch(&m, 2).curves[0] else {
         panic!()
     };

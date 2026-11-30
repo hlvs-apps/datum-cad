@@ -8,12 +8,13 @@
 //! - **primitives** (`box`, `cylinder`, `cone`, `sphere`) → [`Primitive`]; the
 //!   rectangular `revolve` → a rectangle on XZ revolved about Z; the general `revolve`,
 //!   `extrude`, `loft` and an `arc_path` `sweep` → sketches + the feature;
-//! - **profiles** → closed sketch curves with the SAME vertices datum's polygon has:
-//!   `rect_profile` a rectangle, `circle_profile` / `regular_profile` /
-//!   `rounded_rect_profile` / `polygon_profile` polygons (datum builds a circle as its
-//!   64-gon, so the model does too), a builder outline its exact lines and arcs, and
-//!   `offset_profile` / `fillet_profile` the exact outline the kernel's offset (round
-//!   joins) / 2D fillet makes, as expressions of the base's vertices;
+//! - **profiles** → closed sketch curves of the section datum's kernel builds:
+//!   `rect_profile` a rectangle, `circle_profile` the exact circle (datum builds the same
+//!   exact circle), `regular_profile` / `polygon_profile` polygons with datum's vertices,
+//!   `rounded_rect_profile` its exact lines and quarter arcs (datum's kernel builds its
+//!   polygon), a builder outline its exact lines and arcs, and `offset_profile` /
+//!   `fillet_profile` the exact outline the kernel's offset (round joins) / 2D fillet
+//!   makes, as expressions of the base's vertices;
 //! - **transforms** → `Move` / `Mirror` (a mirror off the origin planes is frozen);
 //! - **rounds and shell** → `Fillet` / `Chamfer` (all edges) or by EDGE / FACE KEYS from
 //!   the same §3 tag resolution datum uses, the key points expressions of the box;
@@ -1043,9 +1044,8 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
                     height: h,
                 })
             }
-            // The EXACT circle — the design intent (datum's kernel builds the 64-gon of
-            // `profile_polygon`; the equivalence checks bound that difference per feature,
-            // docs/targets/MODEL.md §7).
+            // The EXACT circle — datum's kernel builds the same circle
+            // (`geom::circle_outline`).
             Profile::Circle { .. } => {
                 let d = self.pf(pid, ProfileField::D)?;
                 let z = self.mm(0.0)?;
@@ -1054,8 +1054,8 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
                     diameter: d,
                 })
             }
-            // The exact rounded rectangle (four lines, four quarter arcs) — like the
-            // circle, datum's kernel builds its polygon.
+            // The exact rounded rectangle (four lines, four quarter arcs) — datum's
+            // kernel builds its polygon.
             Profile::RoundedRect { .. } => {
                 let w = self.pf(pid, ProfileField::W)?;
                 let h = self.pf(pid, ProfileField::H)?;

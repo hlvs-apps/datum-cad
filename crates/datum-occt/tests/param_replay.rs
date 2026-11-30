@@ -35,8 +35,6 @@ fn source_of(case: &str) -> PathBuf {
         "pegboard" | "pegboard_peg" => {
             repo().join("crates/datum-param/tests/acceptance/pegboard.datum")
         }
-        "sweep64" => repo().join("crates/datum-param/tests/acceptance/sweep.datum"),
-        "loft64" => repo().join("crates/datum-param/tests/acceptance/loft.datum"),
         c => repo().join(format!("crates/datum-param/tests/acceptance/{c}.datum")),
     }
 }
@@ -160,6 +158,8 @@ golden! {
     the_pegs_body_pattern_reproduces_datum: "pegs" => models::pegs;
     the_box_with_derived_parameters_reproduces_datum: "derived" => models::derived;
     the_pegboard_assembly_reproduces_datum: "pegboard" => models::pegboard;
+    the_sweep_of_a_circle_reproduces_datum: "sweep" => models::sweep;
+    the_loft_to_a_circle_reproduces_datum: "loft" => models::loft;
     a_frozen_body_replays_through_build_brep: "frozen_join" => models::frozen_join;
 }
 
@@ -176,10 +176,10 @@ fn every_golden_case_is_replayed() {
         "derived",
         "pegboard",
         "frozen_join",
-        // Their own tests below:
-        "pegboard_peg",
         "sweep",
         "loft",
+        // Their own tests below:
+        "pegboard_peg",
         "nested",
     ];
     for (name, ..) in models::cases() {
@@ -210,144 +210,6 @@ fn a_single_component_replays_alone_like_datums_part() {
         let dm = measure(&mut b, d).unwrap();
         let rm = measure(&mut b, r.components[0].shape.unwrap()).unwrap();
         assert!(dm.max_difference(&rm) <= 1e-6, "{dm:?} vs {rm:?}");
-    }
-}
-
-/// datum's `circle_profile(d)` as the model would have to carry it to reproduce datum:
-/// the `PROFILE_ARC_SEGMENTS`-gon datum discretizes it to, its vertices expressions over
-/// `d` (the same `d / 2 · cos θᵢ` datum computes).
-fn faceted_circle(b: &mut ModelBuilder, d: &str) -> Curve {
-    let n = datum_core::geom::PROFILE_ARC_SEGMENTS;
-    let r = b.e(&format!("{d} / 2")).unwrap();
-    let vertices = (0..n)
-        .map(|i| {
-            let theta = std::f64::consts::TAU * (i as f64) / (n as f64);
-            let c = b.c(Quantity::ratio(theta.cos())).unwrap();
-            let s = b.c(Quantity::ratio(theta.sin())).unwrap();
-            P2 {
-                u: b.arena().mul(r, c).unwrap(),
-                v: b.arena().mul(r, s).unwrap(),
-            }
-        })
-        .collect();
-    Curve::Polygon { vertices }
-}
-
-/// The sweep golden model with the section as datum's 64-gon on `XY` — the plane normal
-/// to the arc path at its start.
-fn sweep64() -> ParamModel {
-    let mut b = ModelBuilder::new("elbow");
-    b.param("pipe_d", models::mm(6.0)).unwrap();
-    b.param("bend_r", models::mm(30.0)).unwrap();
-    b.param("bend", models::deg(90.0)).unwrap();
-    let c = b.component("elbow", ComponentRole::Made);
-    let body = b.body(c, "elbow");
-    let start = b.p2("0mm", "0mm").unwrap();
-    let mid = b
-        .p2("bend_r - bend_r * cos(bend / 2)", "bend_r * sin(bend / 2)")
-        .unwrap();
-    let to = b
-        .p2("bend_r - bend_r * cos(bend)", "bend_r * sin(bend)")
-        .unwrap();
-    let path = b.sketch(
-        c,
-        "path",
-        SketchPlane::Base(BasePlane::XZ),
-        vec![Curve::Chain {
-            start,
-            segments: vec![Segment::Arc {
-                mid,
-                to,
-                radius: None,
-            }],
-        }],
-    );
-    let section = faceted_circle(&mut b, "pipe_d");
-    let prof = b.sketch(
-        c,
-        "section",
-        SketchPlane::Base(BasePlane::XY),
-        vec![section],
-    );
-    b.feature(
-        c,
-        "sweep",
-        FeatureKind::Sweep {
-            profile: prof,
-            path,
-            op: BodyOp::New(body),
-        },
-    );
-    let id = b.identity().unwrap();
-    b.occurrence(None, "elbow", c, id);
-    b.finish().unwrap()
-}
-
-/// The loft golden model with the top section as datum's 64-gon.
-fn loft64() -> ParamModel {
-    let mut b = ModelBuilder::new("transition");
-    for (n, v) in [("lw", 40.0), ("lh", 20.0), ("ld", 15.0), ("loft_h", 30.0)] {
-        b.param(n, models::mm(v)).unwrap();
-    }
-    let c = b.component("transition", ComponentRole::Made);
-    let body = b.body(c, "transition");
-    let r = rect(&mut b, "-lw / 2", "-lh / 2", "lw", "lh");
-    let s0 = b.sketch(c, "bottom", SketchPlane::Base(BasePlane::XY), vec![r]);
-    let distance = b.e("loft_h").unwrap();
-    let top = faceted_circle(&mut b, "ld");
-    let s1 = b.sketch(
-        c,
-        "top",
-        SketchPlane::Offset {
-            base: BasePlane::XY,
-            distance,
-        },
-        vec![top],
-    );
-    b.feature(
-        c,
-        "loft",
-        FeatureKind::Loft {
-            sections: vec![s0, s1],
-            op: BodyOp::New(body),
-        },
-    );
-    let id = b.identity().unwrap();
-    b.occurrence(None, "transition", c, id);
-    b.finish().unwrap()
-}
-
-/// The known Fusion deviations (sweep +0.16 %, loft +1.9 %) are NOT kernel differences:
-/// replayed through the SAME kernel datum built them on, the golden models (exact
-/// circles) deviate from datum like Fusion did, while the same models with datum's 64-gon
-/// section reproduce datum exactly. datum's `circle_profile` is a
-/// `PROFILE_ARC_SEGMENTS`-gon; the model's `Circle` is an exact circle.
-#[test]
-fn datums_faceted_circle_is_the_sweep_and_loft_deviation() {
-    // The faceted sections reproduce datum, at both points.
-    assert_reproduces("sweep64", &sweep64(), &models::changes("sweep"));
-    assert_reproduces("loft64", &loft64(), &models::changes("loft"));
-    // The exact circles: the sweep's volume is the section-area ratio exactly (Pappus,
-    // the same spine): circle / 64-gon = π / (32 · sin(π / 32)) = 1.0016084…
-    let n = datum_core::geom::PROFILE_ARC_SEGMENTS as f64;
-    let ratio = std::f64::consts::PI / (n / 2.0 * (std::f64::consts::TAU / n).sin());
-    for c in check("sweep", &models::sweep(), &models::changes("sweep")) {
-        let (d, r) = c.outcome.expect("compared");
-        let got = r.volume / d.volume;
-        assert!(
-            (got - ratio).abs() < 1e-6,
-            "{}: volume ratio {got} vs the section-area ratio {ratio}",
-            c.site
-        );
-    }
-    for c in check("loft", &models::loft(), &models::changes("loft")) {
-        let (d, r) = c.outcome.expect("compared");
-        let dv = (r.volume - d.volume) / d.volume;
-        assert!(
-            dv > 1e-3,
-            "{}: the exact-circle loft deviates ({dv})",
-            c.site
-        );
     }
 }
 

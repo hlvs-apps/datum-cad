@@ -321,8 +321,8 @@ the same document, and datum was built at the same values (`datum configure --he
 | probe (sketch, keyed fillets, Hole, pocket cut) | 0 / 0 | 0 / 0 (w 72, r 5, hole 12, depth 4.5) | centroid, box, 16 faces (11 plane, 5 cyl), 39 edges identical |
 | probe as primitives + move + combine | 0 / 0 | 0 / 0 | same body |
 | revolve 270° | 0 / 0 | 0 / 0 (ro 20, h 8, a 180°) | turn sense matches datum (CCW about +Z) |
-| sweep (arc path, pipe) | +0.161 % / +0.047 % | +0.161 % / +0.046 % (pipe 8, r 40, 120°) | box identical, centroid ≤ 1e-4 mm; Fusion = exact torus (π·r²·L), datum's sweep is 64 cone faces |
-| loft rect → circle | +1.93 % / +0.19 % | +3.29 % / +0.28 % (lw 50, ld 20, h 35) | box identical; different loft surfaces (datum 65 B-spline faces, Fusion 4) |
+| sweep (arc path, pipe) | +0.161 % / +0.047 % | +0.161 % / +0.046 % (pipe 8, r 40, 120°) | measured while datum's `circle_profile` was the inscribed 64-gon (64 cone faces); Fusion = exact torus (π·r²·L). datum now builds the exact circle: the replay (§8) reproduces it within 1e-6 — not yet re-run in Fusion |
+| loft rect → circle | +1.93 % / +0.19 % | +3.29 % / +0.28 % (lw 50, ld 20, h 35) | measured against datum's former 64-gon loft (65 B-spline faces, Fusion 4); OCCT's loft of the exact circle reproduced Fusion's numbers, and datum now lofts the exact circle (§8: within 1e-6) — not yet re-run in Fusion |
 | shell (open top) | 0 / 0 | 0 / 0 (w 50, h 26, wall 3) | |
 | bolt circle (feature pattern) | 0 / 0 | 0 / 0 (n 5 → 7, r 32) | the count follows |
 | pegs (linear body pattern) | 0 / 0 (4 bodies) | 0 / 0 (n 4 → 6, pitch 7) | every copy's centroid / box identical |
@@ -428,7 +428,7 @@ Profiles (closed sketch curves):
 | datum | model |
 | --- | --- |
 | `rect_profile(w, h)` | `Rect` corner (−w/2, −h/2) |
-| `circle_profile(d)` | the EXACT `Circle` (design intent) — datum's kernel builds the inscribed 64-gon (`geom::profile_polygon`); see below |
+| `circle_profile(d)` | the EXACT `Circle` — datum's kernel builds the same exact circle (two half-circle edges, `geom::circle_outline`) |
 | `rounded_rect_profile(w, h, r)` | the exact `Outline` (four lines, four quarter arcs) — datum's kernel builds its 68-gon |
 | `regular_profile(n, af)` | `Polygon` with datum's vertices (vertex 0 at +Y, circumradius `af / 2 / cos(π/n)`); the side count is built in (`FixedNumber` when it reads a parameter) |
 | `polygon_profile` | `Polygon`, wound counter-clockwise like datum (vertex 0 kept) |
@@ -446,8 +446,8 @@ polygon's convex corners where datum's offset rounds them.
 ### 7.3 Equivalence (`crates/datum-occt/tests/param_lower.rs`)
 
 Every configurable function of every example, accepted golden fixture and Fusion
-acceptance source that builds a solid is lowered on the OCCT backend: 87 parts (64 fully
-parametric), 271 features, 23 frozen bodies. The test holds:
+acceptance source that builds a solid is lowered on the OCCT backend: 88 parts (64 fully
+parametric), 271 features, 24 frozen bodies. The test holds:
 
 - every IR number the model carries to the re-compiled IR at the default point and at
   every point `check_bindings` moved a parameter to (603 numbers, 1e-9);
@@ -455,20 +455,12 @@ parametric), 271 features, 23 frozen bodies. The test holds:
   emits every model;
 - the REPLAYED model (`replay::check_against_datum`) against datum's build of the part at
   the default point and at a point moving every parameter the model follows: volume, area,
-  tight box, centroid within 1e-6 relative (125 comparisons).
+  tight box, centroid within 1e-6 relative (126 comparisons).
 
-The allowed differences, each bounded or reported per case:
-
-- **The exact circle.** Where a feature's profile holds an exact circle of radius r, datum's
-  solid differs by the inscribed 64-gon: per extrude / sweep / revolve the allowance is the
-  64-gon's area defect `r²/2 (2π − 64 sin(2π/64))` (and perimeter defect
-  `2πr − 128 r sin(π/64)`) times the feature's length (extrusion distance, arc length,
-  revolve path), a coordinate by the sagitta `r (1 − cos(π/64))`. `circle_profile` stays
-  a 64-gon in datum itself (out of scope here).
-- **A loft with an exact-circle section** blends other surfaces than datum's loft of the
-  64-gon (no analytic bound; the same difference Fusion's own loft shows, §6): reported per
-  case — `examples/loft_transition.datum` volume +0.72 %, `tests/acceptance/loft.datum`
-  volume +1.93 %.
+No construct has an allowance: a `circle_profile` is the exact circle in datum's kernel
+and in the model alike, so its extrudes, sweeps, revolves and lofts (a loft through a
+circle section included: `examples/loft_transition.datum`, `tests/acceptance/loft.datum`)
+agree within the same 1e-6.
 
 ### 7.4 Real-Fusion acceptance of lowered examples (engine `Latest` 2706)
 
@@ -503,15 +495,15 @@ source at the same pins (`compile_parametric` run as the build runs it, §3.1, t
 mapping names each component's part-root `ShapeId`, optionally each occurrence's member):
 volume, area, tight box and centroid within `1e-6` relative, on the same backend.
 `crates/datum-occt/tests/param_replay.rs` runs it for every golden model at the default and
-the acceptance's changed point: all reproduce datum (worst `5e-16`). A construct the backend
-cannot build is a `ReplayError::Feature` naming `component/feature` (a sweep along more than
+the acceptance's changed point: all reproduce datum (worst `1.3e-8`, the sweep's tight box;
+every volume and area `5e-16`). A construct the backend cannot build is a `ReplayError::Feature` naming `component/feature` (a sweep along more than
 one segment or a spline, a loft section with holes, a body op on a pattern's group). The
 backend selects keyed edges / faces by centre of mass: an `EdgeKey.point` must be its edge's
 midpoint, a `FaceKey.point` its face's centroid.
 
-The sweep / loft deviations of §6 are datum's `circle_profile`, not the kernels: it is a
-64-gon (`geom::PROFILE_ARC_SEGMENTS`), the model's `Circle` an exact circle. Replayed with
-exact circles through OCCT itself, the golden sweep and loft deviate from datum exactly as
-Fusion did (+0.161 %; +1.934 % / +3.293 %); with the 64-gon as a `Polygon` they reproduce
-datum. The lowering exports the EXACT circle (the design intent) and bounds that
-difference per feature (§7.3).
+The sweep / loft deviations of §6 were datum's former `circle_profile`, not the kernels:
+it was the inscribed 64-gon, the model's `Circle` an exact circle — replayed with exact
+circles through OCCT itself, the golden sweep and loft deviated from that datum exactly as
+Fusion did (+0.161 %; +1.934 % / +3.293 %). datum now builds the exact circle (the same two
+half arcs the replay builds, `geom::circle_outline`), and the golden sweep and loft
+reproduce it like every other case.
