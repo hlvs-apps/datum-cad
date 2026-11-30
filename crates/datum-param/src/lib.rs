@@ -9,6 +9,8 @@
 //!   evaluation at a parameter point ([`model::ParamModel::evaluate`]).
 //! - [`target`]: the [`target::ParamTarget`] trait every CAD writer implements.
 //! - [`targets`]: the writers (Fusion 360 TypeScript first).
+//! - [`lower`] + [`export`]: a datum design → the model (`export::lower_design`) → a
+//!   target's files (`export::emit`), the pipeline of `datum export --target`.
 //!
 //! Geometry that cannot be parametric — gears, printed threads, helix sweeps, imported
 //! parts — is exported FROZEN: the exact B-rep datum built
@@ -18,6 +20,7 @@
 //! The contract and the per-target capability table: `docs/targets/MODEL.md`. The crate
 //! depends on `datum-core` only: no OpenCascade.
 
+pub mod export;
 pub mod lower;
 pub mod model;
 pub mod target;
