@@ -1,0 +1,10 @@
+[package]
+name = "datum-param"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "datum cad — the neutral parametric model and its CAD target writers (Fusion 360 first); OCCT-free"
+
+[dependencies]
+datum-core = { path = "../datum-core" }

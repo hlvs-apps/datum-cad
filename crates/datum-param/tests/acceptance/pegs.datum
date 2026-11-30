@@ -1,0 +1,9 @@
+// Fusion acceptance (datum-param): a row of pegs — a linear body pattern along +Z.
+fn main() {
+    process fdm;
+    emit pegs();
+}
+
+fn pegs(peg_d: Length = 4.0mm, peg_h: Length = 5.0mm, n_lin: Count = 4, pitch: Length = 10.0mm) -> Solid {
+    return linear_pattern(cylinder(peg_d, peg_h, datum_z()), n_lin, pitch, datum_z());
+}

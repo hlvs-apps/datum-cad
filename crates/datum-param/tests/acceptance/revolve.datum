@@ -1,0 +1,10 @@
+// Fusion acceptance (datum-param): a partial ring — a rectangular section revolved about +Z.
+fn main() {
+    process fdm;
+    emit ring();
+}
+
+fn ring(ri: Length = 10.0mm, ro: Length = 18.0mm, h: Length = 6.0mm, a: Angle = 270.0deg) -> Solid {
+    require(ri < ro);
+    return revolve(polygon_profile([(ri, 0.0mm), (ro, 0.0mm), (ro, h), (ri, h)]), a);
+}

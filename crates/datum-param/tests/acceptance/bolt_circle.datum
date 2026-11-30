@@ -1,0 +1,12 @@
+// Fusion acceptance (datum-param): a disc with a bolt circle of through holes.
+fn main() {
+    process fdm;
+    emit flange();
+}
+
+fn flange(plate_d: Length = 80.0mm, plate_t: Length = 4.0mm, hole_d: Length = 5.0mm,
+          n: Count = 5, bc_r: Length = 30.0mm) -> Solid {
+    let z: Axis = datum_z();
+    let tool = move(cylinder(hole_d, plate_t + 2.0mm, z), 0.0mm, 0.0mm, -1.0mm);
+    return cut(cylinder(plate_d, plate_t, z), circular_pattern(tool, n, bc_r, z));
+}
