@@ -223,6 +223,7 @@ crates/datum-param/   parametric export to other CAD programs (no OCCT; depends 
   src/targets/fusion/writer.rs  the Fusion 360 writer: a ParamModel as one parametric TypeScript script (runtime in prelude.rs); `emit_calls` splits it for the size of one MCP call (frozen data in `<stem>.data-NN.ts`)
   src/targets/fusion/brep.rs  Fusion frozen bodies: a BrepDesc as BRepBodyDefinition TypeScript (docs/targets/FUSION.md §7.1)
   tests/fusion_golden.rs     byte-exact golden scripts (tests/golden/fusion/) of the hand-built models (tests/models/), matching .datum sources in tests/acceptance/
+  src/replay/                a model built through a GeometryBackend at a point + compare_with_datum, the CI check against datum's own build (datum-occt/tests/param_replay.rs; MODEL.md §8)
 examples/             example programs (single-file + directory modules)
 artifacts/            built STL + STEP outputs committed for reference
 ```

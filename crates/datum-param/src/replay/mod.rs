@@ -5,8 +5,8 @@
 //! [`replay`] evaluates the model at the point ([`ParamModel::evaluate`]: every number,
 //! every guard) and builds every component's bodies feature by feature, in timeline order,
 //! in the component's own frame; then it places every occurrence. Each construct maps onto
-//! the backend calls datum's own lowering makes for the same shape (`docs/targets/MODEL.md`
-//! §8 has the table):
+//! the backend calls datum's own lowering makes for the same shape (the check:
+//! `docs/targets/MODEL.md` §8):
 //!
 //! - a sketch's closed curves → [`GeometryBackend::profile`] (polygons, rectangles, line
 //!   outlines — validated and wound counter-clockwise by datum's own
