@@ -27,9 +27,12 @@
 //!   occurrences, their mate frames in each member's own frame (the located interfaces'
 //!   frames; an un-located connector has none and says so in its note), the freedoms it
 //!   leaves.
-//! - **Poses are fixed** for now: [`pose_dependence`] compares the plan with plans of the
-//!   design re-run at moved parameters, and every pose that moves is a `W0920` and a
-//!   [`crate::model::FixedNumber`].
+//! - **Joints** ([`super::joints`]): the connector that placed each member, every fastener
+//!   and panel nut, as a [`crate::model::Joint`] whose frames are expressions; the poses the
+//!   joints give at moved parameters are checked against the design re-run there
+//!   ([`super::joints::check_poses`]: a pose that does not follow is a `W0920` and a
+//!   [`crate::model::FixedNumber`]). [`pose_dependence`] lists which planned poses move at
+//!   all.
 
 use std::collections::{BTreeMap, BTreeSet};
 

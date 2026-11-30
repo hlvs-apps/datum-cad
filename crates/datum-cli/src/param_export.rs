@@ -3,10 +3,15 @@
 //! program's own (the `datum-param` pipeline, `datum_param::export`).
 //!
 //! The part function (`--fn <part>`, else the first `emit` of `fn main`) is compiled
-//! PARAMETRICALLY with its parameters pinned exactly as `datum configure` pins them — every
-//! free parameter's constant default, overlaid with `--set name=value` (configure's value
-//! syntax) — and checked (every number's binding against re-runs with each parameter
-//! moved). Its returned solid / part is the deliverable: a single part is one component; an
+//! PARAMETRICALLY as the build runs it: `fn main`'s emitted deliverable with `main` itself
+//! (its `process` settings block, the emitted call's arguments — computed ones by their
+//! value — as the parameters' values; with several emits of the function, the first), a
+//! function `main` does not emit directly, pinned as `datum configure` pins it (every free
+//! parameter's constant default) with the build's process; `--set name=value` (configure's
+//! value syntax) overrides either. It is then held against datum's own build at the same
+//! values (`E0924`, nothing written on a difference) and checked (every number's binding
+//! against re-runs with each parameter moved). Its returned solid / part is the deliverable:
+//! a single part is one component; an
 //! assembly becomes its component tree by datum's own rules (one component per distinct
 //! part — `datum export`'s distinct-print rule —, identical copies occurrences of it at the
 //! SOLVED poses `datum assembly -o` writes, nested `br/a` sub-assemblies, fasteners and
@@ -14,9 +19,10 @@
 //! connectors as data).
 //!
 //! **The pre-write gate is `datum export`'s, on the EXPORTED design** (the parametric
-//! compile at the pinned values): the retained-joint proofs ([`crate::pre_write_gate`]) and,
-//! unless `--no-check-obligations`, the obligations — both BEFORE anything is lowered or
-//! written; a design that fails writes nothing (exit `1` FAIL, `3` INDETERMINATE).
+//! compile at the pinned values, every deliverable `main` emits): the retained-joint proofs
+//! ([`crate::pre_write_gate`]) and, unless `--no-check-obligations`, the obligations — both
+//! BEFORE anything is lowered or written; a design that fails writes nothing (exit `1`
+//! FAIL, `3` INDETERMINATE).
 //!
 //! **Files** (deterministic names, in `-o`, a DIRECTORY): `<design>.fusion.ts` (the build
 //! script for `MCP.ExecuteTypeScript`), `<design>.fusion.params.ts` (sets the free
@@ -196,7 +202,7 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
         Err(code) => return code,
     };
     let input = datum_core::pipeline::CompileInput::Path(file);
-    let mut prepared = match prepare(input, args.fn_name, &pinned) {
+    let prepared = match prepare(input, args.fn_name, &pinned) {
         Ok(p) => p,
         Err(diags) => {
             eprint!("{}", render_all_mapped(&diags, &source));
@@ -204,9 +210,6 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
             return exit_of(&diags);
         }
     };
-    if let Some(d) = result.design.as_ref() {
-        prepared.adopt_build_process(&d.manufacturing);
-    }
     let compile_warnings: Vec<datum_core::Diagnostic> = prepared
         .compile
         .diagnostics
@@ -233,9 +236,35 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
             pinned_list.join(", ")
         }
     );
+    // Several `emit`s of the function: the first is the exported deliverable.
+    if let Some(entry) = prepared
+        .compile
+        .entry
+        .as_ref()
+        .filter(|e| !e.others.is_empty())
+    {
+        let line = |s: datum_core::span::Span| {
+            let (path, text, local) = source.locate(s);
+            let n = text
+                .get(..local.start)
+                .map_or(0, |t| t.matches('\n').count())
+                + 1;
+            format!("{path}:{n}")
+        };
+        let others: Vec<String> = entry.others.iter().map(|s| line(*s)).collect();
+        println!(
+            "note: `fn main` emits `{name}` {} times; exported: the first ({}) — the others ({}) \
+             are other deliverables of the build (`--set` moves the export to their values)",
+            entry.others.len() + 1,
+            line(entry.span),
+            others.join(", ")
+        );
+    }
 
-    // The pre-write gate, on the EXPORTED design, before anything is lowered or written.
-    let roots = [prepared.root()];
+    // The pre-write gate, on the EXPORTED design (every deliverable of it the ordinary
+    // compile judges — `main`'s emits when `main` ran), before anything is lowered or
+    // written.
+    let roots = prepared.compile.deliverables.clone();
     let design = prepared.design();
     if let Err(code) = crate::pre_write_gate(design, &roots, &source) {
         eprintln!("error: the design was refused before writing — nothing was written");

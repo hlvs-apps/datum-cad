@@ -200,11 +200,25 @@ function measure(b: BRepBody) {
     centroid: [r(c.x), r(c.y), r(c.z)], min: [r(bb.minPoint.x), r(bb.minPoint.y), r(bb.minPoint.z)],
     max: [r(bb.maxPoint.x), r(bb.maxPoint.y), r(bb.maxPoint.z)], faces: b.faces.count, edges: b.edges.count };
 }
-// The occurrence at an index path from the root, in the root's (world) context.
+// Every occurrence the script places carries the script's own id (an attribute of the native
+// occurrence, so every instance of a sub-assembly sees it): members are found by it, never by
+// Fusion's listing order (it lists the occurrences addNewComponent made first).
+function tag(o: Occurrence, k: number) { o.attributes.add('datum', 'occurrence', String(k)); }
+function tagOf(o: Occurrence): string {
+  const n = o.nativeObject || o;
+  const a = n.attributes.itemByName('datum', 'occurrence');
+  return a ? a.value : '';
+}
+// The occurrence at a path of script ids from the root, in the root's (world) context.
 function occAt(path: number[]): Occurrence {
-  let o = DESIGN.rootComponent.occurrences.item(path[0]);
-  for (let i = 1; i < path.length; i++) o = o.childOccurrences.item(path[i]);
-  return o;
+  let list = DESIGN.rootComponent.occurrences.asList, o: Occurrence | null = null;
+  for (const k of path) {
+    o = null;
+    for (let i = 0; i < list.count && !o; i++) if (tagOf(list.item(i)) === String(k)) o = list.item(i);
+    if (!o) throw new Error('no occurrence with the script id ' + k + ' (path ' + path.join('/') + ')');
+    list = o.childOccurrences;
+  }
+  return o!;
 }
 // Every body, in world coordinates: the root's own, then per member occurrence.
 function measureAll(members: [string, number[]][]) {
@@ -393,6 +407,7 @@ function run() {
   // ---- occurrences (each distinct part is one component; copies are occurrences of it)
   // occurrence a
   const o0 = root.occurrences.addNewComponent(M([1, 0, 0], [0, 1, 0], [0, 0, 1], [0, 0, 0]))!;
+  tag(o0, 0);
   const c0 = o0.component;
   c0.name = 'a';
   let b0_0: BRepBody[] = [];
@@ -407,6 +422,7 @@ function run() {
   const f0_1 = hole(c0, s0_1, 0, 0, '', '', 0, '8 mm', '', '', '{plate_height} + 2 * max(1 mm; {plate_height} * 0.1)', '180 deg', b0_0[0]);
   // occurrence b
   const o1 = root.occurrences.addNewComponent(M([1, 0, 0], [0, 1, 0], [0, 0, 1], [0, 0, 6]))!;
+  tag(o1, 1);
   const c1 = o1.component;
   c1.name = 'b';
   let b1_0: BRepBody[] = [];
@@ -421,6 +437,7 @@ function run() {
   const f1_1 = hole(c1, s1_1, 0, 0, '', '', 0, '8 mm', '', '', '{plate_height} + 2 * max(1 mm; {plate_height} * 0.1)', '180 deg', b1_0[0]);
   // occurrence ISO 4762 M8x40
   const o2 = root.occurrences.addNewComponent(M([1, 0, 0], [0, 1, 0], [0, 0, 1], [0, 0, -28]))!;
+  tag(o2, 2);
   const c2 = o2.component;
   c2.name = 'ISO 4762 M8x40';
   c2.partNumber = 'ISO 4762 M8x40';
@@ -430,6 +447,7 @@ function run() {
   b2_0 = [datumFrozen_ISO_4762_M8x40(c2)];
   // occurrence ISO 4762 M8x40-2
   const o3 = root.occurrences.addExistingComponent(c2, M([1, 0, 0], [0, 1, 0], [0, 0, 1], [0, 0, -28]))!;
+  tag(o3, 3);
   // ---- joints (each datum connector that places a part; docs/targets/JOINTS.md)
   function AXL(c: Component, d: number[]) { const sk = c.sketches.add(c.xYConstructionPlane); const l = sk.sketchCurves.sketchLines.addByTwoPoints(P(0, 0, 0), P(10 * d[0], 10 * d[1], 10 * d[2])); l.isConstruction = true; return l; }
   function JO(c: Component, ox: string, oy: string, oz: string, z: any, x: any, flip: boolean, turn: boolean) { const i = c.jointOrigins.createInput(adsk.fusion.JointGeometry.createByPoint(c.originConstructionPoint)!); if (z) i.zAxisEntity = z; if (x) i.xAxisEntity = x; if (flip) i.isFlipped = true; if (turn) i.angle = adsk.core.ValueInput.createByString('180 deg'); i.offsetX = V(ox, 'mm'); i.offsetY = V(oy, 'mm'); i.offsetZ = V(oz, 'mm'); return c.jointOrigins.add(i)!; }

@@ -177,7 +177,64 @@ fn a_frozen_number_is_a_constant_a_fixed_number_and_one_w0901() {
     assert_eq!(m.arena.value(a), Some(Quantity::mm(48.0)));
     assert_eq!(m.fixed.len(), 1);
     assert_eq!(m.fixed[0].depends_on, ["m"]);
-    assert_eq!(codes(&cx.diagnostics), ["W0901"]);
+    // The W0901 is its object's one warning, raised when the lowering finishes.
+    assert!(codes(&cx.diagnostics).is_empty());
+    let comp = cx.builder.component("pair", ComponentRole::Made);
+    cx.freeze(comp, c.root.expect("root"), "pair")
+        .expect("frozen");
+    let (_, diags) = cx.finish().expect("model");
+    assert_eq!(codes(&diags), ["W0910", "W0901"]);
+}
+
+// Value: protects=the lowering's W0901 is one per IR object, for the frozen numbers the
+// model holds only, even after a rollback; fails_when=one W0901 per frame number comes back
+// or a rolled-back use is still reported; why_new=W0901 was raised per slot as it was used;
+// seam=LowerCx::slot_expr / rollback / finish; no_claim=the report's own list (bind_tests)
+#[test]
+fn the_lowering_reports_one_w0901_per_object_it_holds() {
+    let src = r#"
+struct Seat { d: Length }
+fn main() { process fdm; emit probe(); }
+fn probe(a: Angle = 30deg, h: Length = 5mm) -> Solid {
+    let body = box(20mm, 20mm, h);
+    // The frame follows its locator's tracked numbers (the turn by `a`); the offsets a
+    // builtin derives (`hypot`) are frozen, and so is the frame origin they give.
+    let off = hypot(h, 0mm);
+    let loc = move(rotate(cylinder(2mm, 1mm, datum_z()), 1, 0, 0, a), off, off, off);
+    provide(body.seat, Seat { d: 2mm }, loc);
+    return body;
+}
+"#;
+    let (c, r) = compiled(src);
+    let frame: Vec<datum_core::param::Slot> = r
+        .frozen
+        .iter()
+        .filter(|f| matches!(f.slot, datum_core::param::Slot::Interface { .. }))
+        .map(|f| f.slot.clone())
+        .collect();
+    assert_eq!(frame.len(), 3, "{:?}", r.frozen);
+    let mut b = Describing::default();
+    let mut cx = LowerCx::new(&c, &r, &mut b, "probe").expect("cx");
+    let comp = cx.builder.component("probe", ComponentRole::Made);
+    // A use that is rolled back is not reported.
+    let cp = cx.checkpoint(comp);
+    cx.slot_expr(&frame[0]).expect("frozen");
+    cx.rollback(&cp);
+    let (_, diags) = {
+        let mut cx = cx;
+        for s in &frame[1..] {
+            cx.slot_expr(s).expect("frozen");
+        }
+        cx.finish().expect("model")
+    };
+    assert_eq!(codes(&diags), ["W0901"]);
+    assert!(
+        diags[0]
+            .message
+            .starts_with("2 values of interface #0 depend on parameter `h`"),
+        "{}",
+        diags[0].message
+    );
 }
 
 #[test]

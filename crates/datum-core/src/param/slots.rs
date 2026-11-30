@@ -249,8 +249,36 @@ impl Slot {
 
     /// The slot with the KIND of its object named (`box #3 dx`), for diagnostics.
     pub fn describe(&self, design: &Design) -> String {
+        format!("{} {self}", self.object().kind_name(design))
+    }
+
+    /// The field within its object (`dx`, `frame origin x`, `point 2 y`), for diagnostics.
+    pub fn field_label(&self) -> String {
+        let s = self.to_string();
+        match s.split_once(' ') {
+            Some((_, field)) => field.to_string(),
+            None => s,
+        }
+    }
+}
+
+impl IrObject {
+    /// The object with its KIND named (`box #3`, `interface #2`, `glue connector #0`), for
+    /// diagnostics.
+    pub fn describe(&self, design: &Design) -> String {
+        let id = match *self {
+            IrObject::Shape(id) => id.0,
+            IrObject::Profile(id) => id.0,
+            IrObject::Path(id) => id.0,
+            IrObject::Interface(i) | IrObject::Connector(i) | IrObject::StandardPart(i) => i,
+        };
+        format!("{} #{id}", self.kind_name(design))
+    }
+
+    /// The object's kind (`box`, `polygon profile`, `interface`, …).
+    fn kind_name(&self, design: &Design) -> String {
         let kind = |s: String| s.split([' ', '{', '(']).next().unwrap_or("").to_lowercase();
-        let what = match self.object() {
+        let what = match *self {
             IrObject::Shape(id) => design
                 .shapes
                 .get(id.0)
@@ -273,10 +301,7 @@ impl Slot {
                 .get(i)
                 .map(|p| format!("standard part `{}`", p.designation)),
         };
-        format!(
-            "{} {self}",
-            what.unwrap_or_else(|| "missing object".to_string())
-        )
+        what.unwrap_or_else(|| "missing object".to_string())
     }
 }
 

@@ -409,3 +409,55 @@ fn a_mismatch_and_a_missing_binding_are_internal_errors() {
     assert_eq!(ds.len(), 1);
     assert_eq!(ds[0].code.as_deref(), Some("E0903"));
 }
+
+// Value: protects=a located interface whose frame follows parameters is ONE W0901 listing
+// its frozen fields and the parameters each group depends on, while the report keeps every
+// slot; fails_when=one warning per frame number comes back (the noise of located connector
+// frames) or a field / parameter goes missing from the message; why_new=W0901 was one line
+// per slot; seam=check_bindings / frozen_diagnostics; no_claim=the lowering's own W0901s
+// (datum-param lower tests)
+#[test]
+fn a_located_frame_is_one_w0901_per_interface() {
+    let src = "
+struct Seat { d: Length }
+fn probe(a: Angle = 30deg, h: Length = 5mm) -> Solid {
+    let body = box(20mm, 20mm, h);
+    let loc = move(rotate(cylinder(2mm, 1mm, datum_z()), 1, 0, 0, a), 10mm, 10mm, h);
+    provide(body.seat, Seat { d: 2mm }, loc);
+    return body;
+}
+";
+    let r = report(src, "probe");
+    let frame: Vec<(String, Vec<String>)> = frozen(&r)
+        .into_iter()
+        .filter(|(s, _)| s.contains("frame"))
+        .collect();
+    // The origin's z follows `h`; four rotation entries follow `a`.
+    assert_eq!(
+        frame,
+        [
+            ("#0 frame origin z".to_string(), names(&["h"])),
+            ("#0 frame rotation [1][1]".to_string(), names(&["a"])),
+            ("#0 frame rotation [1][2]".to_string(), names(&["a"])),
+            ("#0 frame rotation [2][1]".to_string(), names(&["a"])),
+            ("#0 frame rotation [2][2]".to_string(), names(&["a"])),
+        ]
+    );
+    let w: Vec<&crate::diag::Diagnostic> = r
+        .diagnostics
+        .iter()
+        .filter(|d| d.code.as_deref() == Some("W0901"))
+        .collect();
+    assert_eq!(w.len(), 1, "{w:#?}");
+    let m = &w[0].message;
+    assert!(
+        m.starts_with("5 values of interface #0 depend on parameters `h`, `a` but are not expressible: frame origin z (= 5mm) on `h`; frame rotation [1][1] (= "),
+        "{m}"
+    );
+    assert!(
+        m.contains("frame rotation [2][2] (= ") && m.ends_with("from an untracked value)"),
+        "{m}"
+    );
+    // Deterministic.
+    assert_eq!(report(src, "probe").diagnostics, r.diagnostics);
+}

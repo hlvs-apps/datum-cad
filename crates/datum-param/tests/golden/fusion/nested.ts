@@ -203,11 +203,25 @@ function measure(b: BRepBody) {
     centroid: [r(c.x), r(c.y), r(c.z)], min: [r(bb.minPoint.x), r(bb.minPoint.y), r(bb.minPoint.z)],
     max: [r(bb.maxPoint.x), r(bb.maxPoint.y), r(bb.maxPoint.z)], faces: b.faces.count, edges: b.edges.count };
 }
-// The occurrence at an index path from the root, in the root's (world) context.
+// Every occurrence the script places carries the script's own id (an attribute of the native
+// occurrence, so every instance of a sub-assembly sees it): members are found by it, never by
+// Fusion's listing order (it lists the occurrences addNewComponent made first).
+function tag(o: Occurrence, k: number) { o.attributes.add('datum', 'occurrence', String(k)); }
+function tagOf(o: Occurrence): string {
+  const n = o.nativeObject || o;
+  const a = n.attributes.itemByName('datum', 'occurrence');
+  return a ? a.value : '';
+}
+// The occurrence at a path of script ids from the root, in the root's (world) context.
 function occAt(path: number[]): Occurrence {
-  let o = DESIGN.rootComponent.occurrences.item(path[0]);
-  for (let i = 1; i < path.length; i++) o = o.childOccurrences.item(path[i]);
-  return o;
+  let list = DESIGN.rootComponent.occurrences.asList, o: Occurrence | null = null;
+  for (const k of path) {
+    o = null;
+    for (let i = 0; i < list.count && !o; i++) if (tagOf(list.item(i)) === String(k)) o = list.item(i);
+    if (!o) throw new Error('no occurrence with the script id ' + k + ' (path ' + path.join('/') + ')');
+    list = o.childOccurrences;
+  }
+  return o!;
 }
 // Every body, in world coordinates: the root's own, then per member occurrence.
 function measureAll(members: [string, number[]][]) {
@@ -240,7 +254,7 @@ function paramReport() {
   return r;
 }
 
-const MEMBERS: [string, number[]][] = [['br', [0]], ['br/a', [0, 0]], ['br/b', [0, 1]], ['cover', [1]], ['s1', [2]], ['s2', [3]]];
+const MEMBERS: [string, number[]][] = [['br', [0]], ['br/a', [0, 1]], ['br/b', [0, 2]], ['cover', [3]], ['s1', [4]], ['s2', [5]]];
 
 function run() {
   const t0 = Date.now();
@@ -256,10 +270,12 @@ function run() {
   // ---- occurrences (each distinct part is one component; copies are occurrences of it)
   // occurrence br
   const o0 = root.occurrences.addNewComponent(M([1, 0, 0], [0, 1, 0], [0, 0, 1], [0, 0, 0]))!;
+  tag(o0, 0);
   const c1 = o0.component;
   c1.name = 'bracket';
   // occurrence a
   const o1 = c1.occurrences.addNewComponent(M([1, 0, 0], [0, 1, 0], [0, 0, 1], [0, 0, 0]))!;
+  tag(o1, 1);
   const c0 = o1.component;
   c0.name = 'plate';
   let b0_0: BRepBody[] = [];
@@ -274,8 +290,10 @@ function run() {
   const f0_1 = hole(c0, s0_1, 0, 0, '', '', 0, '{bore}', '', '', '', '180 deg', b0_0[0]);
   // occurrence b
   const o2 = c1.occurrences.addExistingComponent(c0, M([1, 0, 0], [0, 1, 0], [0, 0, 1], [0, 0, 6]))!;
+  tag(o2, 2);
   // occurrence cover
   const o3 = root.occurrences.addNewComponent(M([1, 0, 0], [0, 1, 0], [0, 0, 1], [0, 0, 12]))!;
+  tag(o3, 3);
   const c2 = o3.component;
   c2.name = 'lid';
   let b2_0: BRepBody[] = [];
@@ -286,12 +304,14 @@ function run() {
   b2_0 = named(bodiesOf(f2_0), 'lid');
   // occurrence s1
   const o4 = root.occurrences.addNewComponent(M([1, 0, 0], [0, -1, 0], [0, 0, -1], [0, 0, 18]))!;
+  tag(o4, 4);
   const c3 = o4.component;
   c3.name = 'cap_screw_M8x40';
   c3.partNumber = 'ISO 4762 M8x40';
   c3.description = 'purchased (not fabricated)';
   // occurrence s2
   const o5 = root.occurrences.addExistingComponent(c3, M([1, 0, 0], [0, 1, 0], [0, 0, 1], [0, 0, -1]))!;
+  tag(o5, 5);
   DESIGN.computeAll();
   checkHealth();
   report({ model: 'product', ms: Date.now() - t0, params: paramReport(), bodies: measureAll(MEMBERS), parts: measureParts() });

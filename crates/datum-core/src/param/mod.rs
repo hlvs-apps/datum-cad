@@ -66,11 +66,13 @@
 //! record past [`MAX_GUARDS`] guards) is the localized error `E0901`, never an
 //! unbounded allocation.
 
+pub mod build_check;
 pub mod check;
 pub mod expr;
 pub(crate) mod frame;
 pub mod slots;
 
+pub use build_check::check_against_build;
 pub use check::{check_bindings, DependencyReport};
 pub use expr::{ExprArena, ExprError, ExprEval, ExprId, ExprNode, Func, Node, DISPLAY_LIMIT};
 pub use slots::{ir_numbers, Slot};
@@ -247,6 +249,21 @@ pub enum ParamKind {
     Derived { expr: Sym<ExprId> },
 }
 
+/// Where a part-function parameter's value in the run came from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ParamOrigin {
+    /// Its constant default (not pinned, not passed by the emitted call).
+    Default,
+    /// Pinned by the caller (`--set`).
+    Pinned,
+    /// The argument `fn main`'s emitted call passes. `computed`: the argument's source
+    /// text when it is not a number literal (`2 * base`) — evaluated in `main`, so the
+    /// export holds its value at export.
+    Emitted { computed: Option<String> },
+    /// Computed by its default formula from the earlier parameters.
+    Derived,
+}
+
 /// One parameter of the part function.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParamDecl {
@@ -262,6 +279,8 @@ pub struct ParamDecl {
     pub kind: ParamKind,
     /// Whether it reaches a range bound or an index (see the module docs).
     pub structural: bool,
+    /// Where its value came from.
+    pub origin: ParamOrigin,
 }
 
 /// One IR number ([`Slot`]) bound to its tracking, recorded by the builtin at the point
@@ -457,7 +476,13 @@ impl ParamState {
     }
 
     /// Record a parameter declaration (in declaration order).
-    pub(crate) fn declare(&mut self, name: &str, value: Quantity, kind: ParamKind) {
+    pub(crate) fn declare(
+        &mut self,
+        name: &str,
+        value: Quantity,
+        kind: ParamKind,
+        origin: ParamOrigin,
+    ) {
         self.params.push(ParamDecl {
             name: name.to_string(),
             dim: value.dim,
@@ -465,6 +490,7 @@ impl ParamState {
             default: None,
             kind,
             structural: false,
+            origin,
         });
     }
 
@@ -680,13 +706,27 @@ pub struct ParametricCompile {
     pub target: Option<ConfigureTarget>,
     /// Its tunable-argument model ([`crate::configure::discover_args`]).
     pub model: Option<ArgModel>,
-    /// The values the parameters were pinned to: every free row's constant default,
-    /// overlaid with the caller's pins (exactly what `datum configure` pins).
+    /// The values the FREE parameters were bound to — the effective point: every free
+    /// row's constant default, overlaid with the emitted call's arguments (when the
+    /// function is `fn main`'s emitted deliverable, [`Self::entry`]), overlaid with the
+    /// caller's pins. Re-running with these pins (moved) is how a caller checks the record.
     pub pinned: BTreeMap<String, Quantity>,
+    /// The caller's own pins (`--set`), as validated.
+    pub set: BTreeMap<String, Quantity>,
     /// Every parameter's final value (pinned or computed from its default).
     pub resolved_args: BTreeMap<String, Quantity>,
     /// The deliverable root: the function's returned solid / part, if it returned one.
     pub root: Option<ShapeId>,
+    /// Set when the function is `fn main`'s EMITTED deliverable: the build ran `main` and
+    /// this call (its first top-level `emit` of the function) is the exported one.
+    pub entry: Option<EmittedCall>,
+    /// The design's deliverables, as the ordinary compile's pre-write checks judge them:
+    /// every `emit`'s shape when `main` ran ([`Self::entry`]), else the root alone.
+    pub deliverables: Vec<ShapeId>,
+    /// How the function was run (what [`check_against_build`] re-runs untracked).
+    pub(crate) spec: Option<crate::eval::EntrySpec>,
+    /// The flat program it ran (the reference build re-evaluates it).
+    pub(crate) program: Program,
     /// The (combined) source the diagnostics' spans index into.
     pub source: String,
     /// The file table of [`Self::source`] (empty for a single-source compile).
@@ -695,6 +735,17 @@ pub struct ParametricCompile {
     /// list / struct, depth-first in order) with their tracking — the test seam for
     /// expression correctness before Phase 2 binds IR numbers.
     pub(crate) returned: Vec<(Quantity, Sym<ExprId>)>,
+}
+
+/// The emitted call a parametric compile exports ([`ParametricCompile::entry`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct EmittedCall {
+    /// The call (the `emit`'s value) in the source.
+    pub span: Span,
+    /// The LATER top-level `emit`s of the same function in `fn main` (other deliverables
+    /// of the build, with their own arguments — not exported; `--set` moves the exported
+    /// one to their values).
+    pub others: Vec<Span>,
 }
 
 impl ParametricCompile {
@@ -711,16 +762,52 @@ impl ParametricCompile {
     }
 }
 
+/// The span of `fn main`'s FIRST top-level `emit` whose value is a direct call of `symbol`
+/// (the call's span), and the spans of the later ones.
+fn emitted_calls(program: &Program, symbol: &str) -> Option<(Span, Vec<Span>)> {
+    use crate::ast::{Expr, Item, Stmt};
+    let main = program.iter().find_map(|item| match item {
+        Item::Fn(f) if f.name.node == "main" => Some(f),
+        _ => None,
+    })?;
+    let mut calls = main.body.stmts.iter().filter_map(|s| match s {
+        Stmt::Emit {
+            value: value @ Expr::Call { callee, .. },
+            ..
+        } => match callee.as_ref() {
+            Expr::Ident { name, .. } if name == symbol => Some(value.span()),
+            _ => None,
+        },
+        _ => None,
+    });
+    let first = calls.next()?;
+    Some((first, calls.collect()))
+}
+
 /// Compile one part function PARAMETRICALLY: load `input` (a source string, or a file /
 /// module directory through the module loader, imports included), type-check it, pick
 /// the function `target` names — `name`, `alias::name` for a `pub fn` of an imported
-/// module, or (`None`) the first `emit` of `fn main` — and run it with the parameters
-/// pinned exactly as `datum configure` pins them: every free row's constant default,
-/// overlaid with `pinned`. The returned design carries [`Design::param`].
+/// module, or (`None`) the first `emit` of `fn main` — and run it as the build runs it.
+/// The returned design carries [`Design::param`].
 ///
-/// Every value of the design equals the one `datum configure` evaluates at the same pins
-/// (the shadow changes nothing); only `param` is added. Re-running with other `pinned`
-/// values (`p + δ`) is how a caller checks a recorded expression against the evaluator.
+/// **The function is `fn main`'s emitted deliverable** (a top-level `emit f(…)`; with
+/// several, the FIRST — [`EmittedCall::others`] lists the rest): the build runs `main`
+/// exactly as the ordinary compile does — its `process` statement and settings block, its
+/// other statements and emits — and the exported call binds each parameter to its
+/// `pinned` value, else the argument the call passes (its EVALUATED value, also when it is
+/// computed in `main` — [`ParamOrigin::Emitted`]), else its constant default; a parameter
+/// with none of them follows its default formula. Without `pinned`, every value of the
+/// design is the ordinary compile's.
+///
+/// **Otherwise** (`--fn` names a function `main` does not emit at its top level, or there
+/// is no `main`) it runs directly, pinned exactly as `datum configure` pins it — every free
+/// row's constant default, overlaid with `pinned` — after seeding the build default
+/// process and settings block `main` ends with, so its settings reads are the build's.
+///
+/// The shadow changes no value; only `param` is added ([`check_against_build`] holds the
+/// design against the untracked build). Re-running with the returned
+/// [`ParametricCompile::pinned`] moved (`p + δ`) is how a caller checks a recorded
+/// expression against the evaluator.
 ///
 /// Usage errors are the `datum configure` codes: `E0473` (no such function), `E0475` (a
 /// parameter that is not a number of a named dimension), `E0477` (a pinned value naming
@@ -780,6 +867,7 @@ pub fn compile_parametric(
             pins.insert(row.name.clone(), d);
         }
     }
+    let mut set = BTreeMap::new();
     for (name, q) in pinned {
         let Some(row) = model.rows.iter().find(|r| &r.name == name) else {
             usage(
@@ -806,25 +894,48 @@ pub fn compile_parametric(
             continue;
         }
         pins.insert(name.clone(), *q);
+        set.insert(name.clone(), *q);
     }
-    for row in &model.rows {
-        if row.is_required() && !pins.contains_key(&row.name) {
-            usage(
-                &mut out,
-                "E0478",
-                format!(
-                    "required parameter `{}` of `{}` has no value — pin one",
-                    row.name, model.fn_name
-                ),
-            );
+    let emitted = emitted_calls(&program, &resolved.symbol);
+    // A required parameter of the emitted call is passed by the call itself.
+    if emitted.is_none() {
+        for row in &model.rows {
+            if row.is_required() && !pins.contains_key(&row.name) {
+                usage(
+                    &mut out,
+                    "E0478",
+                    format!(
+                        "required parameter `{}` of `{}` has no value — pin one",
+                        row.name, model.fn_name
+                    ),
+                );
+            }
         }
     }
+    out.set = set.clone();
     if out.has_errors() {
         out.target = Some(resolved);
         out.model = Some(model);
         return out;
     }
-    let mut ev = crate::eval::evaluate_parametric(&program, &resolved.symbol, &pins);
+    let spec = crate::eval::EntrySpec {
+        symbol: resolved.symbol.clone(),
+        call: emitted.as_ref().map(|(span, _)| *span),
+        set,
+        build_process: if emitted.is_none() {
+            crate::eval::main_build_process(&program)
+        } else {
+            None
+        },
+        constant_defaults: model
+            .rows
+            .iter()
+            .filter(|r| !r.derived && r.default.is_some())
+            .map(|r| r.name.clone())
+            .collect(),
+        pinned: pins,
+    };
+    let mut ev = crate::eval::evaluate_entry_point(&program, &spec, true);
     out.diagnostics.extend(ev.diagnostics);
     if let Some(rec) = ev.design.param.as_mut() {
         for p in &mut rec.params {
@@ -837,13 +948,78 @@ pub fn compile_parametric(
     out.root = ev.root;
     out.resolved_args = ev.resolved_args;
     out.returned = ev.returned;
-    out.pinned = pins;
+    out.pinned = if spec.call.is_some() {
+        ev.bound
+    } else {
+        spec.pinned.clone()
+    };
+    out.deliverables = if spec.call.is_some() {
+        ev.emits.iter().filter_map(|e| e.shape).collect()
+    } else {
+        ev.root.into_iter().collect()
+    };
+    out.entry = emitted.map(|(span, others)| EmittedCall { span, others });
+    out.spec = Some(spec);
     out.target = Some(resolved);
     out.model = Some(model);
     if !out.has_errors() {
         out.design = Some(ev.design);
     }
+    out.program = program;
     out
+}
+
+/// The build a parametric compile must reproduce ([`check_against_build`]), with the
+/// deliverable root — computed WITHOUT the parametric machinery, so a compile that runs the
+/// wrong call, the wrong values or misses a statement of `fn main` cannot agree with it:
+///
+/// - `fn main`'s emitted deliverable, no `--set`: the ordinary entry compile's evaluation
+///   (`evaluate_entry_with_overrides` without overrides — what `datum build` / `datum
+///   export` build), the root the shape of the `emit` holding the exported call;
+/// - with `--set`: the same build with the pins applied to that one call as optimizer
+///   overrides (`evaluate_call_overrides`: the ordinary binding path);
+/// - a function `main` does not emit: datum has no build of it as a deliverable; the
+///   reference is the same direct run with the shadow off.
+///
+/// `Err`: the reference does not evaluate (its error diagnostics).
+pub fn reference_build(
+    compile: &ParametricCompile,
+) -> Result<(Design, Option<ShapeId>), Vec<Diagnostic>> {
+    let errors = |ds: Vec<Diagnostic>| -> Vec<Diagnostic> {
+        ds.into_iter()
+            .filter(|d| d.severity == crate::diag::Severity::Error)
+            .collect()
+    };
+    let Some(spec) = compile.spec.as_ref() else {
+        return Err(Vec::new());
+    };
+    let program = &compile.program;
+    // Whether the function is `main`'s emitted deliverable is read from the program here,
+    // not from how the compile ran it.
+    let Some((call, _)) = emitted_calls(program, &spec.symbol) else {
+        let ev = crate::eval::evaluate_entry_point(program, spec, false);
+        let e = errors(ev.diagnostics);
+        return if e.is_empty() {
+            Ok((ev.design, ev.root))
+        } else {
+            Err(e)
+        };
+    };
+    let r = if compile.set.is_empty() {
+        crate::eval::evaluate_entry_with_overrides(program, &BTreeMap::new())
+    } else {
+        crate::eval::evaluate_call_overrides(program, &compile.set, call)
+    };
+    let e = errors(r.diagnostics);
+    if !e.is_empty() {
+        return Err(e);
+    }
+    let root = r
+        .emits
+        .iter()
+        .find(|em| em.span.start <= call.start && call.end <= em.span.end)
+        .and_then(|em| em.shape);
+    Ok((r.design, root))
 }
 
 #[cfg(test)]

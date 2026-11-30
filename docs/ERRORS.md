@@ -1815,8 +1815,11 @@ an OCCT build.
 ## 4e. Parametric tracking — the `E09xx` band (parametric export)
 
 A PARAMETRIC compile (`datum_core::param::compile_parametric`, the engine of the
-parametric CAD export, `datum export --target`) runs one part function with its parameters pinned
-exactly as `datum configure` pins them and records, for every number, the expression over the
+parametric CAD export, `datum export --target`) runs one part function AS THE BUILD RUNS IT —
+`fn main`'s emitted deliverable through `main` itself (its `process` settings block, the emitted
+call's arguments as the parameters' values; with several emits of the function, the first); a
+function `main` does not emit directly, pinned as `datum configure` pins it, with the build's
+process; `--set` overriding either — and records, for every number, the expression over the
 parameters it is (`Design::param`). Its usage errors are the `datum configure` codes: `E0473` (no
 such part function), `E0475` (a parameter that is not a number of a named dimension), `E0477` (a
 pinned value that names no parameter, has the wrong dimension or is not finite) and `E0478` (a
@@ -1852,8 +1855,13 @@ builtin that stored it DERIVES it (a `center_distance` placement, an `atan2` / `
 printed thread's or a joint's sized features, a located interface's mate frame read from its
 locator, a panel mount's panel thickness), or it was computed from such a value. A parametric
 export can only carry it as a FROZEN number (right at the checked parameter values, stale once
-`p` changes). Message: ``value translate #2 dx (= 48mm) depends on parameter `m` but is not
-expressible: …``.
+`p` changes). ONE warning per IR object (a shape, a profile, a path, an interface, a connector, a
+standard part): a located interface whose mate frame follows parameters is one warning listing
+its frozen fields, grouped by the parameters they depend on — the full per-number list stays in
+the perturbation check's `DependencyReport::frozen` (and the model's fixed numbers). Messages:
+``value translate #2 dx (= 48mm) depends on parameter `m` but is not expressible: …`` (one
+field); ``5 values of interface #0 depend on parameters `h`, `a` but are not expressible: frame
+origin z (= 5mm) on `h`; frame rotation [1][1] (= 0.866), … on `a` — …`` (several).
 ```datum
 fn probe(m: Length = 2mm) -> Solid {
     let g1 = spur_gear(m, 17, 20deg, 5mm);
@@ -1914,7 +1922,8 @@ source.
 ### The parametric export of a deliverable (`datum export <PATH> --target fusion`)
 
 The export lowers the part function's returned solid or part (`--fn`, else the first `emit` of
-`fn main`), pinned like `datum configure` (`--set`), into the model's component tree: one
+`fn main`), run as the build runs it (above; `--set` overrides a value) and held against datum's
+own build at the same values (`E0924`), into the model's component tree: one
 component per distinct part (`datum export`'s distinct-print rule plus equal parametric
 bindings), identical copies its occurrences at the SOLVED poses `datum assembly -o` writes,
 nested `br/a` sub-assemblies, fasteners and panel nuts placed and named like the assembled STEP's,
@@ -1993,6 +2002,23 @@ one axis, a plane's two travels and its turn, three turns).
 `--part <name>` must name a component of the exported model (`datum export --target` lists them:
 ``component `plate` (made): …``) or a member (`br/a`, whose component is emitted). Exit 2. **Fix:**
 pass one of the listed names.
+
+#### E0924 — the parametric compile does not build what datum builds
+Before anything is lowered or written, the parametric compile's design is held against datum's
+OWN build at the same values, computed without the parametric machinery: for `fn main`'s emitted
+deliverable the ordinary compile (`datum build` / `datum export`), with `--set` the same build
+with those values as overrides of the exported call; for a function `main` does not emit, the
+same direct run untracked. Compared: the deliverable root, the IR structure (every shape,
+profile, path, interface, connector, standard part and part), every IR number bit for bit, the
+manufacturing record (the build default process, its settings block, every part's assignments)
+and the member names. The FIRST difference is the error — it names the object or the number and
+the likely cause — and nothing is written, exit 1. Message: ``the parametric export of `plate`
+does not build what datum builds: box #0 dx is 60mm in the export but 80mm in datum's build —
+likely cause: it follows parameter `w` = 60mm, which the export binds otherwise than datum's
+build (the emitted call's argument, a `--set`); nothing is written``. When datum's build itself
+does not evaluate at the `--set` values, its errors come first. **Fix:** a cause naming a
+parameter or `fn main`'s settings is an export that runs the design otherwise than `datum
+build` — report it with the source (as any other cause: an internal error).
 
 ## 5. Phase: module loader (`module.rs`) — imports & the sandbox
 
