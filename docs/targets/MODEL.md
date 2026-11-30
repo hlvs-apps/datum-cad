@@ -316,6 +316,29 @@ The allowed differences, each bounded or reported per case:
   case — `examples/loft_transition.datum` volume +0.72 %, `tests/acceptance/loft.datum`
   volume +1.93 %.
 
+### 7.4 Real-Fusion acceptance of lowered examples (engine `Latest` 2706)
+
+The lowered models of four examples (`param_lower.rs`
+`write_the_lowered_fusion_acceptance_scripts`, `DATUM_FUSION_OUT=<dir>`, comment lines
+stripped) were run with `MCP.ExecuteTypeScript`, exported with `MCP.IO` (STEP), downloaded
+into a new empty directory and measured with `datum inspect` against datum's STEP of the
+same part; then the `.set.ts` script changed parameters in the open document and datum was
+built at the same values. Δ = Fusion vs datum (`datum inspect`'s 4 decimals).
+
+| Case (example :: function) | Lowered features | default: volume / area | changed: volume / area | topology |
+| --- | --- | --- | --- | --- |
+| `bushing.datum :: bushing` | cylinder, `bore_hole` → Hole | 3166.7254 / 1583.3627: Δ 0 / 0 | outer_d 24, bore_d 10, height 15: Δ 0 / 0 | 4 faces (2 plane, 2 cylinder), 6 edges, equal |
+| `circular_pattern.datum :: boss_circle` | cylinder, arm move, circular body pattern | 6 bodies, each Δ 0 / 0, centroids equal | count 6 → 8, radius 30: 8 bodies, Δ 0, centroids equal | equal |
+| `fillet_edges_box.datum :: rounded_uprights` | box, fillet by 4 box edge keys | 29570.7963 / 5985.3982: Δ 0 / 0 | width 60, radius 4: Δ 0 / 0 | 10 faces (6 plane, 4 cylinder), 24 edges, equal |
+| `profiles_trig_mirror.datum :: right_cleat` | polygon + `fillet_profile` outline, extrude, cylinder intersect, `offset_profile` of the fillet (rounds consumed → mitred polygon) cut, rotated bore cut, `cut_opt` notch | 19942.8023 / 6171.2647: Δ 0 / +1e-4 | lean 15°, r 4, depth 18: Δ −1e-4 / +1e-4 | 18 faces (14 plane, 4 cylinder), 45 edges, equal |
+
+Two writer findings fixed on the way: a three-point arc dimensioned by its radius with its
+two end points pinned left Fusion two arcs — it took the major arc of a 90° profile fillet
+(the lowering's arcs now carry no radius: three pinned points); and `chain()` drew its
+points 1 %·k off target, so with ~20 points an arc turned the other way and its pins
+over-constrained the sketch — chains now draw 0.1 %·k off (`jitc`; the sweep golden still
+builds the exact torus, re-run in the same session).
+
 ## 8. The replay check (CI, no CAD program)
 
 `datum_param::replay::replay` builds a model through any `GeometryBackend` at a parameter

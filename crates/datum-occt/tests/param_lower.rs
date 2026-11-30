@@ -238,24 +238,33 @@ fn circle_allowance(model: &ParamModel, point: &BTreeMap<String, Quantity>) -> (
                 FeatureKind::Sweep { profile, path, .. } => {
                     let len = match c.features.get(path.0).map(|f| &f.kind) {
                         Some(FeatureKind::Sketch(s)) => match s.curves.first() {
-                            Some(Curve::Chain { segments, .. }) => segments
-                                .iter()
-                                .map(|sg| match sg {
-                                    Segment::Arc {
-                                        radius: Some(r),
-                                        to,
-                                        ..
-                                    } => {
-                                        // The arc from the origin: its chord gives the angle.
-                                        let (u, v) = (val(to.u), val(to.v));
-                                        let r = val(*r);
-                                        let chord = u.hypot(v);
-                                        2.0 * r * (chord / (2.0 * r)).clamp(-1.0, 1.0).asin()
-                                    }
-                                    Segment::Line { to } => val(to.u).hypot(val(to.v)),
-                                    Segment::Arc { .. } => 0.0,
-                                })
-                                .sum(),
+                            // The path's length: each line, each arc through its three
+                            // points (radius × swept angle).
+                            Some(Curve::Chain { start, segments }) => {
+                                let mut from = (val(start.u), val(start.v));
+                                let mut len = 0.0;
+                                for sg in segments {
+                                    let to = match sg {
+                                        Segment::Line { to } => {
+                                            let t = (val(to.u), val(to.v));
+                                            len += (t.0 - from.0).hypot(t.1 - from.1);
+                                            t
+                                        }
+                                        Segment::Arc { mid, to, .. } => {
+                                            let m = (val(mid.u), val(mid.v));
+                                            let t = (val(to.u), val(to.v));
+                                            if let Some((_, r, _, sweep)) =
+                                                datum_core::geom::arc_through(from, m, t)
+                                            {
+                                                len += r * sweep.abs();
+                                            }
+                                            t
+                                        }
+                                    };
+                                    from = to;
+                                }
+                                len
+                            }
                             _ => 0.0,
                         },
                         _ => 0.0,
