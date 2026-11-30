@@ -757,6 +757,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "datum-param"
+version = "0.0.0"
+dependencies = [
+ "datum-core",
+]
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
