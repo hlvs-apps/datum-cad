@@ -81,7 +81,7 @@ it follows: [`FUSION.md`](FUSION.md).
 | `Mirror` | the slot's body replaced by its reflection across the origin plane with `normal` (datum's mirror: the reflected copy only) |
 | `Pattern` | `Bodies(slot)` or `Features([...])`; `Linear { direction, count, spacing }`: copy k at k·spacing along +axis; `Circular { axis, count, angle }`: copy k at k·angle/count (a full turn spaces evenly); counts are parametric integers |
 | `Hole` | at `at` on `plane`, along −normal; `Blind(depth)` / `Through`; `Simple` / `Counterbore` / `Countersink`; `tip_angle` `None` = flat |
-| `Frozen` | an exact fixed body (`FrozenRef`, to carry the `BrepDesc` of the frozen-body writer) and the parameters it does NOT follow (`ignores`) |
+| `Frozen` | an exact fixed body: `FrozenRef { id, brep }` — the `BrepDesc` datum built (`GeometryBackend::describe_brep`, component frame, mm) — and the parameters it does NOT follow (`ignores`); without a B-rep a target reports it |
 
 - **References**: `EdgeKey { point, direction }` (the edge through `point` whose tangent
   is parallel to `direction`) and `FaceKey { point, normal }` (the face through `point`
@@ -159,10 +159,10 @@ their documented feature sets lead us to EXPECT — **unverified**, no writer ex
 | mirror | p (origin planes only) | P | P (Symmetry) | P |
 | pattern linear / circular | P (full turn only) | P (arrays) | P | P |
 | hole | P | p (as a cut cylinder) | P | P |
-| frozen | — (B-rep writer not wired yet) | P (internalised Brep) | P (isolated body) | P (imported) |
+| frozen | p (exact `BRepBodyDefinition` in a base feature, `targets::fusion::brep`; follows no parameter) | P (internalised Brep) | P (isolated body) | P (imported) |
 | component / occurrence | P / p (pose fixed) | P / P (block definition / instances) | P (Product / instances) | P |
 | sub-assembly | p (proven nesting, poses fixed) | P (nested blocks) | P | P |
-| purchased | p (marked component; envelope needs frozen) | P | P | P |
+| purchased | p (marked component; its envelope as a frozen body) | P | P | P |
 | connector → joint | data only (header) | — | later | later |
 
 ## 6. The Fusion writer
@@ -185,7 +185,7 @@ and every component's own bodies. A single unplaced component is built in the ro
 otherwise every distinct part is its own component (`addNewComponent` once,
 `addExistingComponent` per further copy).
 
-### Acceptance in real Fusion (engine `Latest` 2706, one MCP session)
+### Acceptance in real Fusion (engine `Latest` 2706)
 
 Each golden script (`crates/datum-param/tests/golden/fusion/<case>.ts`, comment lines
 stripped when sent) was run with `MCP.ExecuteTypeScript`, exported with
@@ -208,7 +208,8 @@ the same document, and datum was built at the same values (`datum configure --he
 | pegs (linear body pattern) | 0 / 0 (4 bodies) | 0 / 0 (n 4 → 6, pitch 7) | every copy's centroid / box identical |
 | derived parameters | 0 / 0 | 0 / 0 (w 60: d, h follow) | `d = w / 2`, `h = w / 4 + 2 mm` live in Fusion |
 | pegboard ASSEMBLY (2 parts, the peg twice) | 0 / 0 per component vs `datum export`; occurrences vs `datum assembly -o`: identical | bodies 0 / 0 (w 80, peg_h 15); poses FIXED: pegs stay at x 15 / 45, datum moves them to 20 / 60 | 2 components, 3 occurrences (`base:1`, `peg:1`, `peg:2`); both pegs follow the one definition |
-| nested (golden only) | structure | — | `bracket:1+plate:1/2`, `lid:1`, purchased `cap_screw_M8x40:1/2` with its part number |
+| nested | structure | — | `bracket:1+plate:1/2`, `lid:1`, purchased `cap_screw_M8x40:1/2` with its part number |
+| frozen block joined to a parametric plate (second session) | 0 / 0 | 0 / 0 (plate_t 3 → 6) | the frozen body sits in the timeline (`frozen_block`) and the join recomputes on the plate change |
 
 ## 7. What the IR → model lowering needs
 
@@ -239,4 +240,10 @@ The lowering (not implemented) maps a compiled design plus its Phase 2 record on
   `14-profile-extras.ts` proved `sketch.offset` + its dimension), a fillet of a profile
   corner, a regular polygon — until they are added the lowering freezes those.
 - Anything a target reports unsupported (helix sweeps, gears, threads — FUSION.md §1) is
-  re-emitted as `Frozen`.
+  re-emitted as `Frozen`: `GeometryBackend::describe_brep` of the shape → `FrozenRef.brep`.
+  One frozen body per SOLID part: a union of several solids becomes one body with one lump
+  per solid, so separate parts must be separate frozen bodies or components. A frozen body
+  costs ~0.3–0.6 KB of script per planar face and 2–3 KB per swept B-spline face (a gear or
+  thread 90–900 KB): beyond one MCP call (~30 KB) a script must be split
+  (`targets::fusion::brep::frozen_body_chunks` stores a body's data across calls; the
+  parametric writer does not split yet).

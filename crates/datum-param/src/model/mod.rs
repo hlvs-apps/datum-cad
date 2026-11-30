@@ -423,11 +423,15 @@ pub struct Hole {
     pub tip_angle: Option<ExprId>,
 }
 
-/// An opaque handle to frozen geometry: an exact B-rep the frozen-body writer provides.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Frozen geometry: a stable id and the exact B-rep datum built
+/// (`GeometryBackend::describe_brep`, in the component's frame, mm). A target needs the
+/// B-rep to build the body; without it the feature is reported unsupported.
+#[derive(Clone, Debug, PartialEq)]
 pub struct FrozenRef {
     /// What the geometry is (the IR shape it froze, a file, …) — a stable id.
     pub id: String,
+    /// The exact B-rep description (boxed: it is large).
+    pub brep: Option<Box<datum_core::geom::BrepDesc>>,
 }
 
 /// Geometry that cannot be parametric: built as an exact, fixed body.

@@ -689,6 +689,150 @@ pub fn nested() -> ParamModel {
     b.finish().unwrap()
 }
 
+/// The box `lo..hi` (mm) as `describe_brep` describes one: 8 vertices, 12 line edges (low
+/// → high corner index), 6 outward planar faces with counter-clockwise loops (the
+/// frozen-body writer's own test box).
+pub fn box_desc(lo: [f64; 3], hi: [f64; 3]) -> datum_core::geom::BrepDesc {
+    use datum_core::geom::{
+        BrepCoedge, BrepCurve, BrepDesc, BrepEdge, BrepFace, BrepFrame, BrepLoop, BrepShell,
+        BrepSolid, BrepSurface, BrepVertex,
+    };
+    let cross = |a: [f64; 3], b: [f64; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let corner = |k: usize| {
+        [
+            if k & 1 != 0 { hi[0] } else { lo[0] },
+            if k & 2 != 0 { hi[1] } else { lo[1] },
+            if k & 4 != 0 { hi[2] } else { lo[2] },
+        ]
+    };
+    let vertices: Vec<BrepVertex> = (0..8)
+        .map(|k| BrepVertex {
+            point: corner(k),
+            tolerance: 1e-7,
+        })
+        .collect();
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    let mut edges = Vec::new();
+    let mut edge = |a: usize, b: usize| -> BrepCoedge {
+        let (l, h) = (a.min(b), a.max(b));
+        let i = match pairs.iter().position(|&p| p == (l, h)) {
+            Some(i) => i,
+            None => {
+                let (p, q) = (corner(l), corner(h));
+                let v = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
+                let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+                pairs.push((l, h));
+                edges.push(BrepEdge {
+                    curve: Some(BrepCurve::Line {
+                        origin: p,
+                        dir: [v[0] / len, v[1] / len, v[2] / len],
+                    }),
+                    range: [0.0, len],
+                    start: l,
+                    end: h,
+                    tolerance: 1e-7,
+                });
+                pairs.len() - 1
+            }
+        };
+        BrepCoedge {
+            edge: i,
+            reversed: a > b,
+            pcurve: None,
+        }
+    };
+    let (x, y, z) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    let sides: [([usize; 4], [f64; 3], [f64; 3]); 6] = [
+        ([0, 2, 3, 1], [0.0, 0.0, -1.0], y),
+        ([4, 5, 7, 6], z, x),
+        ([0, 1, 5, 4], [0.0, -1.0, 0.0], x),
+        ([2, 6, 7, 3], y, z),
+        ([0, 4, 6, 2], [-1.0, 0.0, 0.0], z),
+        ([1, 3, 7, 5], x, y),
+    ];
+    let mut faces = Vec::new();
+    for (lp, n, fx) in sides {
+        let coedges = (0..4).map(|i| edge(lp[i], lp[(i + 1) % 4])).collect();
+        faces.push(BrepFace {
+            surface: BrepSurface::Plane {
+                frame: BrepFrame {
+                    origin: corner(lp[0]),
+                    x: fx,
+                    y: cross(n, fx),
+                    z: n,
+                },
+            },
+            reversed: false,
+            loops: vec![BrepLoop { coedges }],
+            tolerance: 1e-7,
+        });
+    }
+    BrepDesc {
+        vertices,
+        edges,
+        shells: vec![BrepShell {
+            faces: (0..faces.len()).collect(),
+            closed: true,
+        }],
+        solids: vec![BrepSolid { shells: vec![0] }],
+        faces,
+        loose_faces: vec![],
+    }
+}
+
+/// `tests/acceptance/frozen_join.datum`: a parametric plate joined to a FROZEN block (an
+/// exact B-rep body that follows no parameter).
+pub fn frozen_join() -> ParamModel {
+    let mut b = ModelBuilder::new("frozen_join");
+    b.param("plate_t", mm(3.0)).unwrap();
+    let c = b.component("frozen_join", ComponentRole::Made);
+    let plate = b.body(c, "plate");
+    let block = b.body(c, "block");
+    let r = rect(&mut b, "0mm", "0mm", "30mm", "20mm");
+    let sk = b.sketch(c, "plate", xy(), vec![r]);
+    let distance = b.e("plate_t").unwrap();
+    b.feature(
+        c,
+        "plate extrude",
+        FeatureKind::Extrude {
+            profile: sk,
+            distance,
+            direction: ExtentDirection::Negative,
+            op: BodyOp::New(plate),
+        },
+    );
+    b.feature(
+        c,
+        "block",
+        FeatureKind::Frozen(Frozen {
+            body: block,
+            geometry: FrozenRef {
+                id: "move(box(12mm, 8mm, 5mm), 3mm, 4mm, 0mm)".to_string(),
+                brep: Some(Box::new(box_desc([3.0, 4.0, 0.0], [15.0, 12.0, 5.0]))),
+            },
+            ignores: Vec::new(),
+        }),
+    );
+    b.feature(
+        c,
+        "join",
+        FeatureKind::Combine {
+            target: plate,
+            tools: vec![block],
+            op: CombineOp::Join,
+            keep_tools: false,
+        },
+    );
+    one(&mut b, c, "frozen_join");
+    b.finish().unwrap()
+}
+
 /// Every golden case: (name, model, scope).
 pub fn cases() -> Vec<(&'static str, ParamModel, datum_param::target::Scope)> {
     use datum_param::target::Scope;
@@ -707,6 +851,7 @@ pub fn cases() -> Vec<(&'static str, ParamModel, datum_param::target::Scope)> {
         ("pegboard", pegboard(), Scope::Assembly),
         ("pegboard_peg", peg_only, Scope::Component(peg_id)),
         ("nested", nested(), Scope::Assembly),
+        ("frozen_join", frozen_join(), Scope::Assembly),
     ]
 }
 
@@ -731,6 +876,7 @@ pub fn changes(name: &str) -> Vec<(&'static str, Quantity)> {
         "pegs" => vec![("n_lin", Quantity::count(6.0)), ("pitch", mm(7.0))],
         "derived" => vec![("w", mm(60.0))],
         "pegboard" => vec![("w", mm(80.0)), ("peg_h", mm(15.0))],
+        "frozen_join" => vec![("plate_t", mm(6.0))],
         _ => Vec::new(),
     }
 }

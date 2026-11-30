@@ -73,7 +73,7 @@ pub fn capabilities() -> Capabilities {
             row(C::Mirror, Partial("normals along X / Y / Z only (else reported); the normal is fixed at export"), true),
             row(C::Pattern, Partial("linear along X / Y / Z; circular over a constant full turn (else reported)"), true),
             row(C::Hole, Parametric, true),
-            row(C::Frozen, Unsupported("the exact B-rep writer is not wired into this writer yet"), false),
+            row(C::Frozen, Partial("an exact fixed body: BRepBodyDefinition in a base feature (FUSION.md §7); follows no parameter; needs the B-rep in the model, else reported"), true),
             row(C::Component, Parametric, true),
             row(C::Occurrence, Partial("the pose is a fixed transform at export (joints are a later phase)"), true),
             row(C::SubAssembly, Partial("nested components; poses fixed"), true),
@@ -204,6 +204,10 @@ struct Writer<'m> {
     /// Per (component, path sketch): the path start, model mm.
     path_start: BTreeMap<(usize, usize), Vec3>,
     occ_counter: usize,
+    /// The frozen bodies' names (= their functions' identifiers), in emission order.
+    frozen_names: Vec<String>,
+    /// The frozen bodies' functions (`brep::frozen_body_ts`), in emission order.
+    frozen_fns: Vec<String>,
 }
 
 impl<'m> Writer<'m> {
@@ -972,12 +976,59 @@ impl<'m> Writer<'m> {
                 }
             }
             FeatureKind::Hole(h) => self.hole(ci, cv, fi, &site, &f.name, h),
-            FeatureKind::Frozen(_) => {
-                self.unsupported(
-                    &site,
-                    Construct::Frozen,
-                    "the exact B-rep writer is not wired into the Fusion writer yet",
-                );
+            FeatureKind::Frozen(fz) => {
+                let Some(desc) = fz.geometry.brep.as_deref() else {
+                    self.unsupported(
+                        &site,
+                        Construct::Frozen,
+                        &format!("frozen geometry `{}` carries no B-rep", fz.geometry.id),
+                    );
+                    return;
+                };
+                // The frozen body's name doubles as its function's identifier
+                // (`datumFrozen_<name>`): an identifier, unique in the script.
+                let base: String = self
+                    .body_name(ci, fz.body)
+                    .chars()
+                    .map(|c| {
+                        if c.is_ascii_alphanumeric() || c == '_' {
+                            c
+                        } else {
+                            '_'
+                        }
+                    })
+                    .collect();
+                let mut name = if base.is_empty() {
+                    "frozen".to_string()
+                } else {
+                    base
+                };
+                let stem = name.clone();
+                let mut k = 2;
+                while self.frozen_names.contains(&name) {
+                    name = format!("{stem}_{k}");
+                    k += 1;
+                }
+                match super::brep::frozen_body_ts(desc, &name) {
+                    Ok(ts) => {
+                        self.frozen_names.push(name.clone());
+                        self.frozen_fns.push(ts);
+                        self.line(&format!(
+                            "b{ci}_{} = [datumFrozen_{name}({cv})];",
+                            fz.body.0
+                        ));
+                        let ignores = if fz.ignores.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" (does not follow {})", fz.ignores.join(", "))
+                        };
+                        self.note(format!(
+                            "{site}: a FROZEN exact body `{}` (base feature frozen_{name}){ignores}",
+                            fz.geometry.id
+                        ));
+                    }
+                    Err(e) => self.unsupported(&site, Construct::Frozen, &e.to_string()),
+                }
             }
         }
     }
@@ -1387,6 +1438,8 @@ fn build_script(model: &ParamModel, options: &EmitOptions) -> Result<String, Emi
         planes: BTreeMap::new(),
         path_start: BTreeMap::new(),
         occ_counter: 0,
+        frozen_names: Vec::new(),
+        frozen_fns: Vec::new(),
     };
     w.line("const t0 = Date.now();");
     w.line("const app = adsk.core.Application.get();");
@@ -1438,6 +1491,15 @@ fn build_script(model: &ParamModel, options: &EmitOptions) -> Result<String, Emi
     let mut s = header(model, &w.notes);
     s.push_str(&prelude_for(&body));
     s.push('\n');
+    if !w.frozen_fns.is_empty() {
+        // The frozen-body interpreter once, then one function per frozen body.
+        s.push_str(super::brep::RUNTIME);
+        s.push('\n');
+        for f in &w.frozen_fns {
+            s.push_str(f);
+            s.push('\n');
+        }
+    }
     s.push_str(&body);
     Ok(s)
 }

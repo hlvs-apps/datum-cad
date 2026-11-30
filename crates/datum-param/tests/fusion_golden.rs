@@ -166,6 +166,7 @@ fn a_construct_fusion_cannot_build_is_reported_never_dropped() {
             body: gear,
             geometry: FrozenRef {
                 id: "shape#7".to_string(),
+                brep: None,
             },
             ignores: vec!["w".to_string()],
         }),
@@ -238,6 +239,43 @@ fn structural_parameters_are_built_in_and_fixed_numbers_are_stated() {
         set_parameters_script(&m, &values, &Scope::Assembly),
         Err(EmitError::Options(_))
     ));
+}
+
+#[test]
+fn frozen_bodies_share_one_runtime_and_get_distinct_names() {
+    let mut b = ModelBuilder::new("two");
+    let frozen = |b: &mut ModelBuilder, comp: &str, lo: [f64; 3]| {
+        let c = b.component(comp, ComponentRole::Made);
+        let body = b.body(c, "block");
+        b.feature(
+            c,
+            "block",
+            FeatureKind::Frozen(Frozen {
+                body,
+                geometry: FrozenRef {
+                    id: comp.to_string(),
+                    brep: Some(Box::new(models::box_desc(lo, [lo[0] + 1.0, 2.0, 3.0]))),
+                },
+                ignores: vec![],
+            }),
+        );
+        c
+    };
+    let a = frozen(&mut b, "a", [0.0, 0.0, 0.0]);
+    let c = frozen(&mut b, "c", [5.0, 0.0, 0.0]);
+    let id = b.identity().unwrap();
+    b.occurrence(None, "a", a, id);
+    b.occurrence(None, "c", c, id);
+    let m = b.finish().unwrap();
+    let ts = emit(&m, "two", Scope::Assembly);
+    assert_eq!(ts.matches("function datumFrozenBody(").count(), 1, "{ts}");
+    assert!(
+        ts.contains("function datumFrozen_block(") && ts.contains("function datumFrozen_block_2(")
+    );
+    assert!(
+        ts.contains("b0_0 = [datumFrozen_block(c0)];")
+            && ts.contains("b1_0 = [datumFrozen_block_2(c1)];")
+    );
 }
 
 #[test]
