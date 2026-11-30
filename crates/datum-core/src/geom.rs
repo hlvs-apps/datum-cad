@@ -1394,6 +1394,20 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// BUILD the shape a [`BrepDesc`] describes (the inverse of
+    /// [`describe_brep`](Self::describe_brep)): the frozen bodies of a parametric model
+    /// replayed through a backend (`datum_param::replay`). The topology is rebuilt as
+    /// described (shared edges and vertices, the tolerances); a description that fails
+    /// [`BrepDesc::validate`] is an `Err`.
+    ///
+    /// The default errors (the [`StubBackend`] has no B-rep); the OCCT backend implements
+    /// it.
+    fn build_brep(&mut self, _desc: &BrepDesc) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not build B-reps (build_brep unimplemented)",
+        ))
+    }
+
     /// The COLLISION MESH of solid `h` at its pose ([`crate::collide`]): meshed once at
     /// [`crate::collide::MESH_DEFLECTION_MM`] with its MEASURED deviation, cached per
     /// handle; a handle made by moving a meshed one (`translate`, `rotate`, `locate`)
