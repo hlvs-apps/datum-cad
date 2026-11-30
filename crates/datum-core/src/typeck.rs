@@ -1682,6 +1682,11 @@ impl Checker {
             }
         }
 
+        // `turning(part [, part]) -> Turning`: which operand(s) of a `screw` turn.
+        if name == "turning" {
+            return self.check_turning(args, span, scope);
+        }
+
         // Reserved contract forms get bespoke handling.
         if is_reserved_callee(&name) {
             return self.check_reserved(&name, args, span, scope);
@@ -2341,18 +2346,31 @@ impl Checker {
                 }
             }
             "screw" => {
-                // `screw(hole, thread)`: the two PLACED printed-thread features (traced and
-                // validated at eval, E0770–E0772).
-                if arg_types.len() != 2 {
+                // `screw(hole, thread [, turning(…)])`: the two PLACED printed-thread features
+                // (traced and validated at eval, E0770–E0772), then which part turns.
+                if !matches!(arg_types.len(), 2 | 3) {
                     self.error_code(
                         format!(
-                            "`screw` takes 2 arguments (the placed `printed_thread_hole` cutter, \
-                             then the placed `printed_thread`), found {}",
+                            "`screw` takes 2 or 3 arguments (the placed `printed_thread_hole` \
+                             cutter, then the placed `printed_thread`[, `turning(…)`]), found {}",
                             arg_types.len()
                         ),
                         span,
                         "E0770",
                     );
+                }
+                if let Some((t, s)) = arg_types.get(2) {
+                    if !matches!(t, Type::Turning | Type::Error) {
+                        self.error_code(
+                            format!(
+                                "the third argument of `screw` says which part turns \
+                                 (`turning(hole)`, `turning(hole, thread)`), found `{}`",
+                                t.display()
+                            ),
+                            *s,
+                            "E0770",
+                        );
+                    }
                 }
                 for (t, s) in arg_types.iter().take(2) {
                     if !matches!(t, Type::Solid | Type::Part | Type::Error) {
@@ -3048,6 +3066,44 @@ impl Checker {
         Type::Wheel
     }
 
+    /// `turning(part: Solid [, part: Solid]) -> Turning`: the operand(s) of a `screw` whose
+    /// part turns (that they ARE the screw's operands is checked at eval). Shape errors are
+    /// `E0770`.
+    fn check_turning(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> Type {
+        let arg_types: Vec<(Type, Span)> = args
+            .iter()
+            .map(|a| (self.infer_expr(&a.value, scope), a.value.span()))
+            .collect();
+        if let Some(n) = args.iter().find_map(|a| a.name.as_ref()) {
+            self.error("`turning` does not take named arguments", n.span);
+        }
+        if !(1..=2).contains(&arg_types.len()) {
+            self.error_code(
+                format!(
+                    "`turning` takes 1 or 2 arguments (the `screw` operand(s) whose part turns), \
+                     found {}",
+                    arg_types.len()
+                ),
+                span,
+                "E0770",
+            );
+        }
+        for (t, s) in &arg_types {
+            if !matches!(t, Type::Solid | Type::Part | Type::Error) {
+                self.error_code(
+                    format!(
+                        "`turning` names a `screw` operand (the placed `printed_thread_hole` \
+                         cutter or `printed_thread`), found `{}`",
+                        t.display()
+                    ),
+                    *s,
+                    "E0770",
+                );
+            }
+        }
+        Type::Turning
+    }
+
     /// `drop_in(direction: (n, n, n)) -> RideAssembly`, `thread_from(entry: Length [,
     /// direction: (n, n, n)]) -> RideAssembly` (W6b). Shape errors are `E0750`.
     fn check_ride_assembly(
@@ -3169,7 +3225,7 @@ impl Scope {
 pub fn is_yielding_builtin(name: &str) -> bool {
     matches!(
         name,
-        "screw" | "pivot" | "slide" | "rail" | "rest" | "attach" | "reference"
+        "screw" | "turning" | "pivot" | "slide" | "rail" | "rest" | "attach" | "reference"
     )
 }
 

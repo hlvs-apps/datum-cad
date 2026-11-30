@@ -66,6 +66,37 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   parametric export's equivalence checks no longer carry a 64-gon allowance: datum and the
   exported model agree within 1e-6 for circles too, lofts included.
 
+## [0.14.0.0] - 2026-11-30
+
+### Added
+
+- **Say which part of a printed screw turns.** `screw(hole, thread, turning(hole))` turns the
+  hole's part: a nut screwed onto a fixed stud is checked at every angle, and the stud's part
+  (a bracket keyed in its hole) stays at its modeled angle instead of being swept round its stud
+  into false collisions. `turning(hole, thread)` turns both, for when either may turn or it does
+  not matter which. Without the argument the thread's part turns, as before. A swept nut keeps
+  its threaded bore empty, so the stud inside it is no collision. `turning(…)` names the screw's
+  own operands, each once (`E0770`).
+- `W0772`: a hint at `check` when a `screw` turns a part that is held (the ground part, or fixed
+  to it by a panel mount, a bond, …) while its hole's part is free; `turning(thread)` silences
+  it. The same hint flags `turning(hole)` on a held hole part while the thread's part is free;
+  `turning(hole, thread)` silences that one.
+
+## [0.13.1.0] - 2026-11-30
+
+### Fixed
+
+- **A part that floats on its `rest` holds nothing down.** A hinged lid whose `rest` contact is
+  not proven (`E0786`, or `W0786` when it cannot be measured) was let back in as a stop once its
+  own slide-off claims held, and then retained a part nested under it. It is now no stop for
+  another part, and neither is a part fixed to it (unless that body is fixed to ground). The
+  nested part is `E0366` beside an `E0786`, and INDETERMINATE beside a `W0786`. A part turning
+  on a pin of the lid is still held on that pin.
+- **A far moving pair of an untraced screwed part is not passed.** A moving pair with a screwed
+  part the view cannot turn (`W0771`) was dropped unlisted when its boxes at the modeled angle
+  were apart over the whole sweep, so that motion's line read PASS. It is now listed
+  INDETERMINATE, and so is the motion.
+
 ## [0.13.0.0] - 2026-11-29
 
 ### Added

@@ -788,6 +788,9 @@ enum Value {
     /// How a ride's open chain gets into its track (W6b): `drop_in(direction)` /
     /// `thread_from(entry [, direction])`, validated. Consumed by `ride(...)`.
     RideAssembly(crate::ir::RideAssembly),
+    /// `turning(part [, part])`: the `screw` operand(s) whose part turns (each with its
+    /// argument's span), and the call site. Consumed by `screw(...)`; never reaches the IR.
+    Turning(Vec<(ShapeId, Span)>, Span),
     /// A homogeneous, eval-time-only collection. NEVER reaches the IR.
     List(Vec<Value>),
     /// A fixed-arity heterogeneous tuple (multi-value return / destructuring).
@@ -824,6 +827,7 @@ impl Value {
             Value::Tensioner(_) => "tensioner",
             Value::Wheel(_) => "wheel",
             Value::RideAssembly(_) => "ride assembly",
+            Value::Turning(..) => "turning",
             Value::List(_) => "list",
             Value::Tuple(_) => "tuple",
             Value::Unit => "()",
@@ -3748,6 +3752,7 @@ impl<'a> Evaluator<'a> {
                 untracked,
             ),
             "screw" => (Some(self.eval_screw(args, span, scope)), untracked),
+            "turning" => (Some(self.eval_turning(args, span, scope)), untracked),
             "pivot" => (
                 Some(self.eval_mech_joint(crate::ir::MechKind::Pivot, args, span, scope)),
                 untracked,
@@ -8203,21 +8208,22 @@ impl<'a> Evaluator<'a> {
     /// closed form) — a mixed pair has no defined placement. `require_located` (the
     /// frame-only connectors `glue`/`nest`/`panel_mount`) demands both; `forbid`
     /// (a gear mesh, placed by its center distance) rejects any locator. `E0358`.
-    /// `screw(hole, thread)` — a PRINTED screw in a PRINTED thread. Both operands are
+    /// `screw(hole, thread [, turning(…)])` — a PRINTED screw in a PRINTED thread. Both operands are
     /// placed thread FEATURES (the `printed_thread_hole` cutter cut from the receiving
     /// part, the `printed_thread` fused into the screwed part), traced through `move` /
     /// `rotate` to their builders (either order). Their builder frames coincide: the
     /// seated pose. Kernel-free proofs: one hole + one screw (`E0770`), the same size and
     /// pitch (`E0771`), at least three turns engaged (`E0772`). (The printed crest engaging
-    /// the hole by 0.1 mm is the screw builder's own `E0499`, already passed.)
+    /// the hole by 0.1 mm is the screw builder's own `E0499`, already passed.) The optional
+    /// third argument names the part(s) that turn ([`crate::ir::ScrewTurning`]).
     fn eval_screw(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
         use crate::ir::ThreadKind;
         let exprs = self.positional_exprs("screw", args)?;
-        if exprs.len() != 2 {
+        if !matches!(exprs.len(), 2 | 3) {
             self.fatal(
                 format!(
-                    "`screw` takes 2 arguments (the placed `printed_thread_hole` cutter, then the \
-                     placed `printed_thread`), found {}",
+                    "`screw` takes 2 or 3 arguments (the placed `printed_thread_hole` cutter, then \
+                     the placed `printed_thread`[, `turning(…)`]), found {}",
                     exprs.len()
                 ),
                 span,
@@ -8226,7 +8232,7 @@ impl<'a> Evaluator<'a> {
             return Err(Abort);
         }
         let mut traced: Vec<(ShapeId, usize, Span)> = Vec::new();
-        for e in &exprs {
+        for e in exprs.iter().take(2) {
             let v = self.eval_expr(e, scope)?;
             let shape = match v {
                 Value::Shape(id)
@@ -8285,6 +8291,10 @@ impl<'a> Evaluator<'a> {
                 );
                 return Err(Abort);
             }
+        };
+        let turning = match exprs.get(2) {
+            Some(e) => Some(self.screw_turning(e, hole.0, thread.0, scope)?),
+            None => None,
         };
         let (h, t) = (
             self.design.threads[hole.1].clone(),
@@ -8391,6 +8401,7 @@ impl<'a> Evaluator<'a> {
             hole_shape: hole.0,
             thread_shape: thread.0,
             engaged,
+            turning,
             span,
         });
         self.design.add_connector(Connector::new(
@@ -8400,6 +8411,103 @@ impl<'a> Evaluator<'a> {
             span,
         ));
         Ok(Value::Unit)
+    }
+
+    /// `turning(part [, part])`: which operand(s) of a `screw` turn (its third argument). The
+    /// operands are kept as evaluated; `screw` matches them against its own (`E0770`).
+    fn eval_turning(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
+        let exprs = self.positional_exprs("turning", args)?;
+        if !(1..=2).contains(&exprs.len()) {
+            self.fatal(
+                format!(
+                    "`turning` takes 1 or 2 arguments (the `screw` operand(s) whose part turns), \
+                     found {}",
+                    exprs.len()
+                ),
+                span,
+                "E0770",
+            );
+            return Err(Abort);
+        }
+        let mut parts = Vec::with_capacity(exprs.len());
+        for e in exprs {
+            match self.eval_expr(e, scope)? {
+                Value::Shape(id) | Value::Part { shape: id, part: None, .. } => parts.push((id, e.span())),
+                other => {
+                    self.fatal(
+                        format!(
+                            "`turning` names a `screw` operand (the placed `printed_thread_hole` \
+                             cutter or `printed_thread`), found {}",
+                            other.kind_name()
+                        ),
+                        e.span(),
+                        "E0770",
+                    );
+                    return Err(Abort);
+                }
+            }
+        }
+        Ok(Value::Turning(parts, span))
+    }
+
+    /// The third argument of `screw(hole, thread, turning(…))`: each part it names must be
+    /// one of the screw's own operands (`hole` / `thread`, the placed features), each once
+    /// (`E0770`).
+    fn screw_turning(
+        &mut self,
+        e: &Expr,
+        hole: ShapeId,
+        thread: ShapeId,
+        scope: &mut Scope,
+    ) -> EvalOut<crate::ir::ScrewTurning> {
+        use crate::ir::ScrewTurning;
+        let (parts, call) = match self.eval_expr(e, scope)? {
+            Value::Turning(parts, call) => (parts, call),
+            other => {
+                self.fatal(
+                    format!(
+                        "the third argument of `screw` says which part turns (`turning(hole)`, \
+                         `turning(hole, thread)`), found {}",
+                        other.kind_name()
+                    ),
+                    e.span(),
+                    "E0770",
+                );
+                return Err(Abort);
+            }
+        };
+        let (mut h, mut t) = (false, false);
+        for (id, sp) in parts {
+            let slot = if id == hole {
+                &mut h
+            } else if id == thread {
+                &mut t
+            } else {
+                self.fatal(
+                    "`turning` names this screw's own operands — the placed `printed_thread_hole` \
+                     cutter (its part turns: a nut on a stud) or the placed `printed_thread` (a \
+                     screw into a hole); pass the same variable you passed to `screw`",
+                    sp,
+                    "E0770",
+                );
+                return Err(Abort);
+            };
+            if *slot {
+                self.fatal("`turning` names this operand twice", sp, "E0770");
+                return Err(Abort);
+            }
+            *slot = true;
+        }
+        Ok(match (h, t) {
+            (true, true) => ScrewTurning::Both,
+            (true, false) => ScrewTurning::Hole,
+            (false, true) => ScrewTurning::Thread,
+            // `turning` takes at least one argument (checked at its call).
+            (false, false) => {
+                self.fatal("`turning` names no part", call, "E0770");
+                return Err(Abort);
+            }
+        })
     }
 
     /// `pivot(axle, hub [, lo, hi [, at]])`, `slide(guide, carriage, lo, hi [, at])`,

@@ -1143,7 +1143,10 @@ part. A `union` of moved solids gets none of that — only the clearances someon
 down. If a connector the machine needs does not exist, say so and extend datum; never fall back
 to a union layout.
 
-- printed screws: `screw(placed_hole_cutter, placed_thread)` — keep the placed features;
+- printed screws: `screw(placed_hole_cutter, placed_thread)` — keep the placed features; the
+  thread's part is the one that turns (checked at every angle). A NUT turned onto a fixed stud is
+  `screw(hole, thread, turning(hole))`; `turning(hole, thread)` when either may turn (`W0772`
+  hints at a nut on a held stud);
 - turning / sliding / set-down parts: `pivot`, `slide`, `rail`, `rest` with LOCATED interfaces
   (a marker disc carries the frame; fuse it to a cylinder spanning the pin's / guide's length);
   a `rest`'s locators sit ON the touching faces — a part `datum assembly` measures more than
