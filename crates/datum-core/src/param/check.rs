@@ -136,8 +136,9 @@ pub struct DependencyReport {
     pub counts: Vec<CountSlot>,
     /// Slots without exactly one binding — always complete unless a builtin forgot one.
     pub coverage: Coverage,
-    /// The compile's errors when it failed; otherwise one `W0901` per frozen number,
-    /// one `E0902` per mismatch and one `E0903` per coverage problem.
+    /// The compile's errors when it failed; otherwise one `W0901` per IR object holding
+    /// frozen numbers ([`frozen_diagnostics`]), one `E0902` per mismatch and one `E0903`
+    /// per coverage problem.
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -175,6 +176,92 @@ impl Frozen {
         )
         .with_code("W0901")
     }
+}
+
+/// The `W0901` warnings of `frozen` — ONE per IR object (a shape, a profile, a path, an
+/// interface, a connector, a standard part): a located interface's 12 frame numbers are one
+/// warning, not twelve. Each lists the object's frozen fields with their values, grouped by
+/// the parameters they depend on; an object with one frozen field reads as
+/// [`Frozen::diagnostic`]. Deterministic: objects in the order of their first slot in
+/// `frozen` (slot order for the report's list), fields in that order. The per-slot list
+/// stays [`DependencyReport::frozen`].
+pub fn frozen_diagnostics(frozen: &[&Frozen], design: &Design) -> Vec<Diagnostic> {
+    let mut objects: Vec<(super::slots::IrObject, Vec<&Frozen>)> = Vec::new();
+    for f in frozen {
+        let obj = f.slot.object();
+        match objects.iter_mut().find(|(o, _)| *o == obj) {
+            Some((_, fs)) => fs.push(f),
+            None => objects.push((obj, vec![f])),
+        }
+    }
+    let quoted = |names: &[String]| -> String {
+        names
+            .iter()
+            .map(|n| format!("`{n}`"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    objects
+        .into_iter()
+        .map(|(obj, fs)| {
+            if let [one] = fs.as_slice() {
+                return one.diagnostic(design);
+            }
+            // Every parameter any field depends on, in the order first seen (each field's
+            // list is in declaration order).
+            let mut all: Vec<String> = Vec::new();
+            for f in &fs {
+                for n in &f.depends_on {
+                    if !all.contains(n) {
+                        all.push(n.clone());
+                    }
+                }
+            }
+            // The fields grouped by the parameters they depend on.
+            let mut groups: Vec<(&[String], Vec<String>)> = Vec::new();
+            for f in &fs {
+                let field = format!(
+                    "{} (= {})",
+                    f.slot.field_label(),
+                    crate::ir::format_quantity(&f.value)
+                );
+                match groups
+                    .iter_mut()
+                    .find(|(d, _)| *d == f.depends_on.as_slice())
+                {
+                    Some((_, v)) => v.push(field),
+                    None => groups.push((f.depends_on.as_slice(), vec![field])),
+                }
+            }
+            let fields = if groups.len() == 1 {
+                groups[0].1.join(", ")
+            } else {
+                groups
+                    .iter()
+                    .map(|(d, v)| format!("{} on {}", v.join(", "), quoted(d)))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            };
+            let why = if fs.iter().all(|f| f.constant) {
+                "they were recorded as constants"
+            } else {
+                "no expression over the parameters records them (the builtin derives them, \
+                 or they were computed from an untracked value)"
+            };
+            Diagnostic::warning(
+                format!(
+                    "{} values of {} depend on parameter{} {} but are not expressible: \
+                     {fields} — {why}",
+                    fs.len(),
+                    obj.describe(design),
+                    if all.len() == 1 { "" } else { "s" },
+                    quoted(&all)
+                ),
+                fs[0].span,
+            )
+            .with_code("W0901")
+        })
+        .collect()
 }
 
 impl Mismatch {
@@ -392,8 +479,8 @@ pub fn check_bindings(
             }
         })
         .collect();
-    rep.diagnostics
-        .extend(rep.frozen.iter().map(|f| f.diagnostic(design)));
+    let frozen: Vec<&Frozen> = rep.frozen.iter().collect();
+    rep.diagnostics.extend(frozen_diagnostics(&frozen, design));
     rep.diagnostics
         .extend(rep.mismatches.iter().map(|m| m.diagnostic(design)));
     rep.diagnostics

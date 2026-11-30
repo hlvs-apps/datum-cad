@@ -1855,8 +1855,13 @@ builtin that stored it DERIVES it (a `center_distance` placement, an `atan2` / `
 printed thread's or a joint's sized features, a located interface's mate frame read from its
 locator, a panel mount's panel thickness), or it was computed from such a value. A parametric
 export can only carry it as a FROZEN number (right at the checked parameter values, stale once
-`p` changes). Message: ``value translate #2 dx (= 48mm) depends on parameter `m` but is not
-expressible: …``.
+`p` changes). ONE warning per IR object (a shape, a profile, a path, an interface, a connector, a
+standard part): a located interface whose mate frame follows parameters is one warning listing
+its frozen fields, grouped by the parameters they depend on — the full per-number list stays in
+the perturbation check's `DependencyReport::frozen` (and the model's fixed numbers). Messages:
+``value translate #2 dx (= 48mm) depends on parameter `m` but is not expressible: …`` (one
+field); ``5 values of interface #0 depend on parameters `h`, `a` but are not expressible: frame
+origin z (= 5mm) on `h`; frame rotation [1][1] (= 0.866), … on `a` — …`` (several).
 ```datum
 fn probe(m: Length = 2mm) -> Solid {
     let g1 = spur_gear(m, 17, 20deg, 5mm);

@@ -438,8 +438,8 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
     }
 
     /// The model expression of the IR number `slot` (see the module docs). A FROZEN
-    /// number is a constant, a [`crate::model::FixedNumber`] and one `W0901` — each once,
-    /// however often the slot is asked for.
+    /// number is a constant and a [`crate::model::FixedNumber`] — each once, however often
+    /// the slot is asked for — and a field of its object's ONE `W0901` ([`Self::finish`]).
     pub fn slot_expr(&mut self, slot: &Slot) -> Result<ExprId, Diagnostic> {
         if let Some(id) = self.slots.get(slot) {
             return Ok(*id);
@@ -460,7 +460,6 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
                 "no expression over the parameters records it"
             };
             self.builder.fixed(&slot.describe(self.design), &deps, note);
-            self.diagnostics.push(f.diagnostic(self.design));
             id
         } else {
             match binding {
@@ -636,6 +635,17 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
     /// Derive the ranges, validate and return the model with every diagnostic raised.
     pub fn finish(self) -> Result<(ParamModel, Vec<Diagnostic>), Vec<Diagnostic>> {
         let mut diagnostics = self.diagnostics;
+        // The frozen numbers the model holds, ONE `W0901` per IR object (in the order the
+        // lowering first used each).
+        let used: Vec<&FrozenNumber> = self
+            .slot_log
+            .iter()
+            .filter_map(|s| self.frozen.get(s).and_then(|&i| self.report.frozen.get(i)))
+            .collect();
+        diagnostics.extend(datum_core::param::check::frozen_diagnostics(
+            &used,
+            self.design,
+        ));
         match self.builder.finish() {
             Ok(m) => Ok((m, diagnostics)),
             Err(e) => {
