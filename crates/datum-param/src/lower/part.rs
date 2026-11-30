@@ -118,13 +118,6 @@ struct KeyEdge {
     at: (f64, f64, f64),
 }
 
-/// One join of an offset outline at a vertex: a round arc (from `a` through `mid` to
-/// `b`) or a mitre point.
-enum Join {
-    Arc { a: P2, mid: P2, b: P2 },
-    Mitre(P2),
-}
-
 struct PartLowerer<'p, 'a, B: GeometryBackend> {
     cx: &'p mut LowerCx<'a, B>,
     comp: ComponentId,
@@ -168,9 +161,7 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
                 self.cx.rollback(&cp);
                 self.groups.retain(|b| b.0 < bodies_before);
                 let name = self.name_for(id);
-                let b = self
-                    .cx
-                    .freeze_because(self.comp, id, &name, Some(&why))?;
+                let b = self.cx.freeze_because(self.comp, id, &name, Some(&why))?;
                 Ok(vec![b])
             }
             Err(e) => Err(e),
@@ -192,7 +183,10 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
     fn try_lower(&mut self, id: ShapeId) -> R<Vec<BodyId>> {
         let design = self.cx.design();
         let shape = design.shapes.get(id.0).ok_or_else(|| {
-            Fail::from(internal(format!("dangling shape #{}", id.0), Span::new(0, 0)))
+            Fail::from(internal(
+                format!("dangling shape #{}", id.0),
+                Span::new(0, 0),
+            ))
         })?;
         let span = shape.span;
         if self.features_len() > MAX_PART_FEATURES {
@@ -209,7 +203,11 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
         let input = |i: usize| {
             shape.inputs.get(i).copied().ok_or_else(|| {
                 Fail::from(internal(
-                    format!("{} #{} has no input {i}", shape_kind_name(&shape.kind), id.0),
+                    format!(
+                        "{} #{} has no input {i}",
+                        shape_kind_name(&shape.kind),
+                        id.0
+                    ),
                     span,
                 ))
             })
@@ -639,9 +637,7 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
             ShapeKind::FilletIn { .. } | ShapeKind::ChamferIn { .. } => Err(Fail::Freeze(
                 "a region-selected round picks its edges on the kernel's geometry".to_string(),
             )),
-            ShapeKind::Opaque => {
-                Err(internal("an opaque shape has no geometry", span).into())
-            }
+            ShapeKind::Opaque => Err(internal("an opaque shape has no geometry", span).into()),
         }
     }
 
@@ -687,7 +683,14 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
     }
 
     fn sketch(&mut self, id: ShapeId, suffix: &str, plane: SketchPlane, c: Curve) -> FeatureId {
-        self.feat(id, suffix, FeatureKind::Sketch(Sketch { plane, curves: vec![c] }))
+        self.feat(
+            id,
+            suffix,
+            FeatureKind::Sketch(Sketch {
+                plane,
+                curves: vec![c],
+            }),
+        )
     }
 
     fn primitive(&mut self, id: ShapeId, shape: Primitive) -> BodyId {
@@ -711,7 +714,14 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
         b
     }
 
-    fn round(&mut self, id: ShapeId, body: BodyId, fillet: bool, edges: EdgeSelection, size: ExprId) {
+    fn round(
+        &mut self,
+        id: ShapeId,
+        body: BodyId,
+        fillet: bool,
+        edges: EdgeSelection,
+        size: ExprId,
+    ) {
         let kind = if fillet {
             FeatureKind::Fillet {
                 body,
@@ -758,7 +768,12 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
                 .builder
                 .model()
                 .component(self.comp)
-                .is_some_and(|c| c.bodies.iter().enumerate().any(|(j, n)| j != b.0 && *n == want));
+                .is_some_and(|c| {
+                    c.bodies
+                        .iter()
+                        .enumerate()
+                        .any(|(j, n)| j != b.0 && *n == want)
+                });
             if !taken {
                 self.cx.builder.rename_body(self.comp, b, &want);
             }
@@ -852,9 +867,10 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
         let mut shift = self.mm(0.0)?;
         let mut cur = blank;
         for _ in 0..=design.shapes.len() {
-            let s = design.shapes.get(cur.0).ok_or_else(|| {
-                Fail::from(internal("dangling bore_hole blank", span))
-            })?;
+            let s = design
+                .shapes
+                .get(cur.0)
+                .ok_or_else(|| Fail::from(internal("dangling bore_hole blank", span)))?;
             let height = match &s.kind {
                 ShapeKind::Cylinder { .. } | ShapeKind::Cone { .. } => {
                     Some(self.s(cur, ShapeField::Height)?)
@@ -877,9 +893,10 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
                 }
                 return Ok((shift, top));
             }
-            cur = *s.inputs.first().ok_or_else(|| {
-                Fail::from(internal("bore_hole blank without input", span))
-            })?;
+            cur = *s
+                .inputs
+                .first()
+                .ok_or_else(|| Fail::from(internal("bore_hole blank without input", span)))?;
         }
         Err(internal("bore_hole blank chain too long", span).into())
     }
@@ -1112,9 +1129,26 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
                         let (w2, h2, r2) = (self.add(w, dd)?, self.add(h, dd)?, self.add(rr, d)?);
                         self.rounded_outline(w2, h2, r2)
                     }
-                    Some(Profile::Rect { .. } | Profile::Regular { .. } | Profile::Polygon { .. }) => {
+                    Some(
+                        Profile::Rect { .. } | Profile::Regular { .. } | Profile::Polygon { .. },
+                    ) => {
                         let poly = self.polygon_or_rect(*base, span)?;
-                        self.offset_outline(&poly, d)
+                        let rs = vec![None; poly.len()];
+                        self.offset_polygon(&poly, &rs, d, span)
+                    }
+                    // An offset of a filleted polygon: its rounds stay concentric.
+                    Some(Profile::Fillet { base: inner, radii })
+                        if matches!(
+                            design.profiles.get(inner.0),
+                            Some(
+                                Profile::Polygon { .. }
+                                    | Profile::Rect { .. }
+                                    | Profile::Regular { .. }
+                            )
+                        ) =>
+                    {
+                        let (poly, rs) = self.fillet_radii(*base, *inner, radii, span)?;
+                        self.offset_polygon(&poly, &rs, d, span)
                     }
                     _ => Err(Fail::Freeze(
                         "an offset of a builder outline or of a derived profile has no exact \
@@ -1134,27 +1168,20 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
                             .to_string(),
                     ));
                 }
-                let poly = self.polygon_or_rect(*base, span)?;
-                let n = poly.len();
-                let reversed = self.polygon_reversed(*base);
-                let mut rs: Vec<Option<ExprId>> = Vec::with_capacity(n);
-                for j in 0..n {
-                    let r = match radii {
-                        FilletRadii::Uniform(_) => {
-                            self.pf(pid, ProfileField::Radius { corner: None })?
-                        }
-                        FilletRadii::PerCorner(_) => {
-                            // Per-corner radii index the AUTHORED points of a polygon.
-                            let i = if reversed && j > 0 { n - j } else { j };
-                            self.pf(pid, ProfileField::Radius { corner: Some(i) })?
-                        }
-                    };
-                    rs.push((self.val(r) != 0.0).then_some(r));
+                let (poly, rs) = self.fillet_radii(pid, *base, radii, span)?;
+                let uniform = matches!(radii, FilletRadii::Uniform(_));
+                let (curve, rounded) = self.rounded_polygon(&poly, &rs, uniform, span)?;
+                // The corners rounded are exactly datum's (`fillet_corners`).
+                let corners = geom::fillet_corners(design, *base, radii, span)?.unwrap_or_default();
+                let near = |a: f64, b: f64| (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.0);
+                let same = rounded.len() == corners.len()
+                    && rounded
+                        .iter()
+                        .all(|(x, y)| corners.iter().any(|c| near(c.0, *x) && near(c.1, *y)));
+                if !same {
+                    return Err(internal("the filleted corners differ from datum's", span).into());
                 }
-                // datum's corner choice (`fillet_corners`): the corners it rounds.
-                let corners = geom::fillet_corners(design, *base, radii, span)?
-                    .unwrap_or_default();
-                self.fillet_outline(&poly, &rs, matches!(radii, FilletRadii::Uniform(_)), &corners, span)
+                Ok(curve)
             }
         }
     }
@@ -1255,7 +1282,10 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
             });
         if !ok {
             return Err(internal(
-                format!("the polygon of profile #{} does not reproduce datum's", pid.0),
+                format!(
+                    "the polygon of profile #{} does not reproduce datum's",
+                    pid.0
+                ),
                 span,
             )
             .into());
@@ -1290,7 +1320,8 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
                 to,
                 radius: Some(r),
             });
-            let gap = (self.val(line_to.u) - self.val(to.u)).hypot(self.val(line_to.v) - self.val(to.v));
+            let gap =
+                (self.val(line_to.u) - self.val(to.u)).hypot(self.val(line_to.v) - self.val(to.v));
             if gap > 1e-9 {
                 segments.push(Segment::Line { to: line_to });
             }
@@ -1300,126 +1331,49 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
         Ok(curve)
     }
 
-    /// `offset_profile` of a CCW polygon by `d`: datum's kernel offset
-    /// (`BRepOffsetAPI_MakeOffset`, `GeomAbs_Arc`) moves every edge `d` outwards and
-    /// joins them with an exact arc about the vertex where they part (a convex corner
-    /// of an outward offset, a reflex one of an inward offset), with a mitre where they
-    /// cross. An edge that would vanish or reverse changes the outline's topology:
-    /// frozen.
-    fn offset_outline(&mut self, poly: &[P2], d: ExprId) -> R<Curve> {
+    /// The CCW corners of a `fillet_profile`'s polygonal base and each corner's radius
+    /// (`None` = sharp): a uniform radius on every corner, per-corner radii by the
+    /// AUTHORED point order (datum's `fillet_corners`).
+    fn fillet_radii(
+        &mut self,
+        pid: ProfileId,
+        base: ProfileId,
+        radii: &FilletRadii,
+        span: Span,
+    ) -> R<(Vec<P2>, Vec<Option<ExprId>>)> {
+        let poly = self.polygon_or_rect(base, span)?;
         let n = poly.len();
-        let dv = self.val(d);
-        let mut normals: Vec<(ExprId, ExprId)> = Vec::with_capacity(n);
-        let mut nvals: Vec<(f64, f64)> = Vec::with_capacity(n);
-        let mut dirs: Vec<(f64, f64)> = Vec::with_capacity(n);
-        for i in 0..n {
-            let (a, b) = (poly[i], poly[(i + 1) % n]);
-            let ex = self.sub(b.u, a.u)?;
-            let ey = self.sub(b.v, a.v)?;
-            let len = self.hypot(ex, ey)?;
-            // The outward normal of a CCW edge: (ey, -ex) / len.
-            let nx = self.div(ey, len)?;
-            let ney = self.neg(ex)?;
-            let ny = self.div(ney, len)?;
-            nvals.push((self.val(nx), self.val(ny)));
-            dirs.push((self.val(ex), self.val(ey)));
-            normals.push((nx, ny));
-        }
-        let mut joins = Vec::with_capacity(n);
-        for i in 0..n {
-            let prev = (i + n - 1) % n;
-            let (e0, e1) = (dirs[prev], dirs[i]);
-            let turn = e0.0 * e1.1 - e0.1 * e1.0;
-            let scale = (e0.0.hypot(e0.1)) * (e1.0.hypot(e1.1));
-            let v = poly[i];
-            let (n0, n1) = (normals[prev], normals[i]);
-            let parts = (dv > 0.0 && turn > 1e-12 * scale) || (dv < 0.0 && turn < -1e-12 * scale);
-            if parts {
-                let a = self.along(v, n0, d)?;
-                let b = self.along(v, n1, d)?;
-                let sx = self.add(n0.0, n1.0)?;
-                let sy = self.add(n0.1, n1.1)?;
-                let sl = self.hypot(sx, sy)?;
-                let bx = self.div(sx, sl)?;
-                let by = self.div(sy, sl)?;
-                let mid = self.along(v, (bx, by), d)?;
-                joins.push(Join::Arc { a, mid, b });
-            } else {
-                // The mitre: v + d (n0 + n1) / (1 + n0·n1).
-                let sx = self.add(n0.0, n1.0)?;
-                let sy = self.add(n0.1, n1.1)?;
-                let d0 = self.mul(n0.0, n1.0)?;
-                let d1 = self.mul(n0.1, n1.1)?;
-                let dot = self.add(d0, d1)?;
-                let one = self.k(1.0)?;
-                let den = self.add(one, dot)?;
-                if self.val(den) <= 1e-9 {
-                    return Err(Fail::Freeze("an offset of a folding outline".to_string()));
+        let reversed = self.polygon_reversed(base);
+        let mut rs = Vec::with_capacity(n);
+        for j in 0..n {
+            let r = match radii {
+                FilletRadii::Uniform(_) => self.pf(pid, ProfileField::Radius { corner: None })?,
+                FilletRadii::PerCorner(_) => {
+                    let i = if reversed && j > 0 { n - j } else { j };
+                    self.pf(pid, ProfileField::Radius { corner: Some(i) })?
                 }
-                let mx = self.div(sx, den)?;
-                let my = self.div(sy, den)?;
-                joins.push(Join::Mitre(self.along(v, (mx, my), d)?));
-            }
-        }
-        // Every offset edge keeps its direction (an edge that vanishes or reverses would
-        // change the outline's topology).
-        for i in 0..n {
-            let start = match &joins[i] {
-                Join::Arc { b, .. } => *b,
-                Join::Mitre(p) => *p,
             };
-            let end = match &joins[(i + 1) % n] {
-                Join::Arc { a, .. } => *a,
-                Join::Mitre(p) => *p,
-            };
-            let (du, dw) = (self.val(end.u) - self.val(start.u), self.val(end.v) - self.val(start.v));
-            let along = du * dirs[i].0 + dw * dirs[i].1;
-            let len2 = dirs[i].0 * dirs[i].0 + dirs[i].1 * dirs[i].1;
-            if along <= 1e-9 * len2 {
-                return Err(Fail::Freeze(
-                    "the offset makes an edge vanish (the outline's topology changes)"
-                        .to_string(),
-                ));
-            }
+            rs.push((self.val(r) != 0.0).then_some(r));
         }
-        let radius = if dv > 0.0 { d } else { self.neg(d)? };
-        let start = match &joins[0] {
-            Join::Arc { b, .. } => *b,
-            Join::Mitre(p) => *p,
-        };
-        let mut segments = Vec::new();
-        for i in 1..=n {
-            match &joins[i % n] {
-                Join::Arc { a, mid, b } => {
-                    segments.push(Segment::Line { to: *a });
-                    segments.push(Segment::Arc {
-                        mid: *mid,
-                        to: *b,
-                        radius: Some(radius),
-                    });
-                }
-                Join::Mitre(p) => segments.push(Segment::Line { to: *p }),
-            }
-        }
-        let curve = Curve::Outline { start, segments };
-        self.check_simple(&curve)?;
-        Ok(curve)
+        Ok((poly, rs))
     }
 
-    /// `fillet_profile` of a CCW polygon: each rounded corner (radius `rs[k]`) becomes
-    /// the exact tangent arc of the kernel's 2D fillet — tangent points `r / tan(α/2)`
-    /// along both edges, the arc's mid point on the bisector.
-    fn fillet_outline(
+    /// A CCW polygon with corner `k` rounded by radius `rs[k]` — the exact tangent arc of
+    /// the kernel's 2D fillet: tangent points `r / tan(α/2)` along both edges, the arc's
+    /// mid point on the bisector (a reflex corner's arc fills it, the same construction).
+    /// A straight vertex is skipped when `skip_straight` (a uniform radius: datum does),
+    /// else it is an error. Returns the outline and the rounded corners (default point).
+    fn rounded_polygon(
         &mut self,
         poly: &[P2],
         rs: &[Option<ExprId>],
-        uniform: bool,
-        corners: &[(f64, f64, f64)],
+        skip_straight: bool,
         span: Span,
-    ) -> R<Curve> {
+    ) -> R<(Curve, Vec<(f64, f64)>)> {
         let n = poly.len();
         let mut in_pts = Vec::with_capacity(n);
         let mut arcs: Vec<Option<(P2, P2, ExprId)>> = Vec::with_capacity(n);
+        let mut setbacks = vec![0.0; n];
         let mut rounded = Vec::new();
         for k in 0..n {
             let v = poly[k];
@@ -1437,20 +1391,24 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
             };
             let u = unit(self, p)?;
             let w = unit(self, q)?;
-            let c0 = self.mul(u.0, w.0)?;
-            let c1 = self.mul(u.1, w.1)?;
-            let cos_a = self.add(c0, c1)?;
-            // A straight vertex is no corner: a uniform radius skips it (datum does).
-            let (uv, wv) = ((self.val(u.0), self.val(u.1)), (self.val(w.0), self.val(w.1)));
-            let alpha = (uv.0 * wv.1 - uv.1 * wv.0).abs().atan2(uv.0 * wv.0 + uv.1 * wv.1);
+            let (uv, wv) = (
+                (self.val(u.0), self.val(u.1)),
+                (self.val(w.0), self.val(w.1)),
+            );
+            let alpha = (uv.0 * wv.1 - uv.1 * wv.0)
+                .abs()
+                .atan2(uv.0 * wv.0 + uv.1 * wv.1);
             if PI - alpha < 1e-9 {
-                if uniform {
+                if skip_straight {
                     in_pts.push(v);
                     arcs.push(None);
                     continue;
                 }
                 return Err(internal("a fillet of a straight vertex", span).into());
             }
+            let c0 = self.mul(u.0, w.0)?;
+            let c1 = self.mul(u.1, w.1)?;
+            let cos_a = self.add(c0, c1)?;
             let one = self.k(1.0)?;
             let two = self.k(2.0)?;
             let plus = self.add(one, cos_a)?;
@@ -1461,6 +1419,7 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
             let sh = self.call(Func::Sqrt, &[sh])?;
             let rc = self.mul(r, ch)?;
             let setback = self.div(rc, sh)?;
+            setbacks[k] = self.val(setback);
             let t1 = self.along(v, u, setback)?;
             let t2 = self.along(v, w, setback)?;
             // The bisector (u + w) / (2 cos(α/2)); the arc's mid point at r/sin(α/2) − r.
@@ -1476,15 +1435,18 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
             arcs.push(Some((mid, t2, r)));
             rounded.push((self.val(v.u), self.val(v.v)));
         }
-        // The corners rounded are exactly datum's (`fillet_corners`).
-        let same = rounded.len() == corners.len()
-            && rounded.iter().all(|(x, y)| {
-                corners
-                    .iter()
-                    .any(|c| (c.0 - x).abs() <= 1e-9 * x.abs().max(1.0) && (c.1 - y).abs() <= 1e-9 * y.abs().max(1.0))
-            });
-        if !same {
-            return Err(internal("the filleted corners differ from datum's", span).into());
+        // Every round must fit on its two edges (the kernel's E0488 rule).
+        for k in 0..n {
+            let j = (k + 1) % n;
+            let len = (self.val(poly[j].u) - self.val(poly[k].u))
+                .hypot(self.val(poly[j].v) - self.val(poly[k].v));
+            if setbacks[k] + setbacks[j] > len * (1.0 + 1e-9) {
+                return Err(Fail::Freeze(
+                    "the rounds of an edge's two corners overlap (the outline's topology \
+                     changes)"
+                        .to_string(),
+                ));
+            }
         }
         let out_of = |k: usize| match &arcs[k] {
             Some((_, t2, _)) => *t2,
@@ -1510,7 +1472,110 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
         }
         let curve = Curve::Outline { start, segments };
         self.check_simple(&curve)?;
-        Ok(curve)
+        Ok((curve, rounded))
+    }
+
+    /// `offset_profile` by `d` of a CCW polygon whose corners carry the radii `rs` (a
+    /// `fillet_profile`, or none): datum's kernel offset (`BRepOffsetAPI_MakeOffset`,
+    /// `GeomAbs_Arc`) moves every edge `d` outwards; where two moved edges part (a
+    /// convex corner of an outward offset, a reflex one of an inward offset) it joins
+    /// them with an arc about the old vertex, where they cross it mitres them, and a
+    /// rounded corner's arc stays concentric (its radius grows by `d` at a convex corner,
+    /// shrinks at a reflex one). That is exactly the MITRED offset polygon rounded with
+    /// radius `r ± d` (`|d|` at a sharp parting corner) — the outline built here. An
+    /// edge that vanishes or a round that dies changes the topology: frozen.
+    fn offset_polygon(
+        &mut self,
+        poly: &[P2],
+        rs: &[Option<ExprId>],
+        d: ExprId,
+        span: Span,
+    ) -> R<Curve> {
+        let n = poly.len();
+        let dv = self.val(d);
+        let mut normals: Vec<(ExprId, ExprId)> = Vec::with_capacity(n);
+        let mut dirs: Vec<(f64, f64)> = Vec::with_capacity(n);
+        for i in 0..n {
+            let (a, b) = (poly[i], poly[(i + 1) % n]);
+            let ex = self.sub(b.u, a.u)?;
+            let ey = self.sub(b.v, a.v)?;
+            let len = self.hypot(ex, ey)?;
+            // The outward normal of a CCW edge: (ey, -ex) / len.
+            let nx = self.div(ey, len)?;
+            let ney = self.neg(ex)?;
+            let ny = self.div(ney, len)?;
+            dirs.push((self.val(ex), self.val(ey)));
+            normals.push((nx, ny));
+        }
+        let mut mitre = Vec::with_capacity(n);
+        let mut radii = Vec::with_capacity(n);
+        for i in 0..n {
+            let prev = (i + n - 1) % n;
+            let (e0, e1) = (dirs[prev], dirs[i]);
+            let turn = e0.0 * e1.1 - e0.1 * e1.0;
+            let scale = e0.0.hypot(e0.1) * e1.0.hypot(e1.1);
+            let convex = if turn > 1e-12 * scale {
+                1.0
+            } else if turn < -1e-12 * scale {
+                -1.0
+            } else {
+                0.0
+            };
+            let (n0, n1) = (normals[prev], normals[i]);
+            // The mitre point: v + d (n0 + n1) / (1 + n0·n1).
+            let sx = self.add(n0.0, n1.0)?;
+            let sy = self.add(n0.1, n1.1)?;
+            let d0 = self.mul(n0.0, n1.0)?;
+            let d1 = self.mul(n0.1, n1.1)?;
+            let dot = self.add(d0, d1)?;
+            let one = self.k(1.0)?;
+            let den = self.add(one, dot)?;
+            if self.val(den) <= 1e-9 {
+                return Err(Fail::Freeze("an offset of a folding outline".to_string()));
+            }
+            let mx = self.div(sx, den)?;
+            let my = self.div(sy, den)?;
+            mitre.push(self.along(poly[i], (mx, my), d)?);
+            // The corner's radius after the offset (signed: grows where the edges part).
+            let rho = match rs[i] {
+                Some(r) => {
+                    let sd = self.scale(d, convex)?;
+                    let rho = self.add(r, sd)?;
+                    // A round the offset consumes leaves the two moved edges meeting in
+                    // their mitre (every point there is farther than `d` from the arc).
+                    (self.val(rho) > 1e-9).then_some(rho)
+                }
+                None if convex * dv > 0.0 => Some(if dv > 0.0 { d } else { self.neg(d)? }),
+                None => None,
+            };
+            radii.push(rho);
+        }
+        // Every moved edge keeps its direction (else it vanished: another topology).
+        for i in 0..n {
+            let (a, b) = (mitre[i], mitre[(i + 1) % n]);
+            let along = (self.val(b.u) - self.val(a.u)) * dirs[i].0
+                + (self.val(b.v) - self.val(a.v)) * dirs[i].1;
+            if along <= 1e-9 * (dirs[i].0 * dirs[i].0 + dirs[i].1 * dirs[i].1) {
+                return Err(Fail::Freeze(
+                    "the offset makes an edge vanish (the outline's topology changes)".to_string(),
+                ));
+            }
+        }
+        if radii.iter().all(Option::is_none) {
+            let curve = Curve::Polygon { vertices: mitre };
+            let pts: Vec<(f64, f64)> = match &curve {
+                Curve::Polygon { vertices } => vertices
+                    .iter()
+                    .map(|p| (self.val(p.u), self.val(p.v)))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            if geom::polygon_points(&pts).is_err() {
+                return Err(Fail::Freeze("the offset outline is not simple".to_string()));
+            }
+            return Ok(curve);
+        }
+        Ok(self.rounded_polygon(&mitre, &radii, true, span)?.0)
     }
 
     /// An outline that is no simple closed loop at the default point is frozen.
@@ -1549,7 +1614,9 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
         }
         match geom::outline_ccw(&outline) {
             Ok(_) => Ok(()),
-            Err(m) => Err(Fail::Freeze(format!("the exact outline is not simple ({m})"))),
+            Err(m) => Err(Fail::Freeze(format!(
+                "the exact outline is not simple ({m})"
+            ))),
         }
     }
 
@@ -1682,7 +1749,13 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
     }
 
     fn reads(&self, id: ExprId) -> Vec<String> {
-        self.cx.builder.model().arena.reads(id).into_iter().collect()
+        self.cx
+            .builder
+            .model()
+            .arena
+            .reads(id)
+            .into_iter()
+            .collect()
     }
 
     fn is_zero_const(&self, id: ExprId) -> bool {
@@ -1782,7 +1855,12 @@ fn strip_transforms(design: &datum_core::ir::Design, id: ShapeId) -> ShapeId {
     let mut cur = id;
     for _ in 0..=design.shapes.len() {
         match design.shapes.get(cur.0) {
-            Some(s) if matches!(s.kind, ShapeKind::Translate { .. } | ShapeKind::Rotate { .. }) => {
+            Some(s)
+                if matches!(
+                    s.kind,
+                    ShapeKind::Translate { .. } | ShapeKind::Rotate { .. }
+                ) =>
+            {
                 match s.inputs.first() {
                     Some(&i) => cur = i,
                     None => return cur,

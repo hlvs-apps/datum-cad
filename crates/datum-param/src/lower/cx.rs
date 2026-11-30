@@ -400,6 +400,12 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
             .ok_or_else(|| internal("an expression was not translated", Span::new(0, 0)))
     }
 
+    /// Every IR number the lowering carried into the model so far, with its expression
+    /// (the map a check holds the model against the IR with).
+    pub fn slot_exprs(&self) -> &BTreeMap<Slot, ExprId> {
+        &self.slots
+    }
+
     /// The IR number `slot` at the default point.
     pub fn slot_value(&self, slot: &Slot) -> Option<Quantity> {
         self.values.get(slot).copied()
