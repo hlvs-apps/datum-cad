@@ -1,6 +1,11 @@
-//! The Fusion 360 target: an inline TypeScript script for the Fusion MCP's
-//! `MCP.ExecuteTypeScript` (recipes: docs/targets/FUSION.md).
+//! Autodesk Fusion: a TypeScript script for `MCP.ExecuteTypeScript` (the contract in
+//! `docs/targets/FUSION.md` §2 — no top-level `import` / `export`, `adsk` ambient, the result
+//! in `adsk.result`, never the `fs` global). Internal units are cm / rad.
+//!
+//! [`writer`] turns a whole [`crate::model::ParamModel`] into one parametric script; its
+//! frozen bodies come from [`brep`].
 
+pub mod brep;
 mod expr;
 mod names;
 mod prelude;

@@ -27,6 +27,7 @@ reads and the writer's acceptance results: [`MODEL.md`](MODEL.md)).
 | `12-roundtrip.ts` + `probe.datum` | the acceptance round trip against datum (item 12) |
 | `14-profile-extras.ts` | `fillet_profile`, `offset_profile`, `regular_profile`, coil probe |
 | `frozen.datum` | the tiny STEP source used for the import checks |
+| `crates/datum-occt/tests/fusion_frozen_acceptance.rs` | (`#[ignore]`, `DATUM_FUSION_OUT=<dir>`) the frozen-body acceptance scripts of §7.1 and datum's own STEPs of the same bodies |
 
 ## 1. Status per feature kind
 
@@ -60,7 +61,7 @@ reads and the writer's acceptance results: [`MODEL.md`](MODEL.md)).
 | `linear_pattern` / `circular_pattern` | `rectangularPatternFeatures` / `circularPatternFeatures` on bodies | **works-with-caveat** (rect pattern needs an explicit direction two) |
 | `assembly` + connectors | components + occurrences + joints (rigid / revolute) | **works** (probe only; offsets/angles parametric) |
 | `spur_gear`, `helical_gear`, `printed_thread*`, `import_geometry`, `helix_path` sweeps | — | **freeze** (§7) |
-| frozen geometry | exact `BRepBodyDefinition` in a `BaseFeature` | **works**; STEP file import: **not possible on 2706** (§7) |
+| frozen geometry | exact `BRepBodyDefinition` in a `BaseFeature` (`datum-param` `targets::fusion::brep`) | **works** for every surface kind datum builds — plane, cylinder, cone, sphere, torus, NURBS — round trip exact (§7.1); STEP file import: **not possible on 2706** (§7) |
 
 ## 2. The script contract (MCP.ExecuteTypeScript, inline)
 
@@ -326,13 +327,115 @@ What was tried, in order:
 
 **Plan impact:** the frozen-body fallback is route 3 — the writer must walk datum's OCCT
 B-rep (vertices, edges with their exact curves, faces with their exact surfaces,
-loops/coedges with orientation) and emit `BRepBodyDefinition` code. Planes, cylinders and
-circles are proven; cones, spheres, tori, ellipses and NURBS surfaces/curves
-(`NurbsSurface.create…`, `NurbsCurve3D.create…`) are the same API but UNTESTED — prove
-them in the writer phase (gears, threads and sweeps are B-spline heavy). Route 1 is a
-fallback only with engine 2705 pinned plus a host for the STEP. Script size: inline
-code goes through the MCP call; the ~10 KB scripts here were fine — measure the limit
-before embedding a large B-rep.
+loops/coedges with orientation) and emit `BRepBodyDefinition` code. Route 1 is a
+fallback only with engine 2705 pinned plus a host for the STEP. **Built and proven: §7.1.**
+
+### 7.1 The frozen-body path as built (all kinds proven, round-trip measured)
+
+**Pipeline.** `GeometryBackend::describe_brep(h)` (OCCT backend, shim op `describe_brep`)
+→ `datum_core::geom::BrepDesc` (kernel-neutral plain data, `geom/brep.rs`: solids → shells
+→ face uses with their exact surface and orientation → loops of coedges with pcurves →
+shared edges with their exact curve and range → shared vertices; mm / rad) →
+`datum_param::targets::fusion::brep` → TypeScript. `RUNTIME` is the interpreter
+`datumFrozenBody(root, name, data)` (emit once per script); `frozen_body_ts(desc, name)` is
+one body as `function datumFrozen_<name>(root)` over ONE flat numeric array (cm);
+`frozen_body_script` wraps it into a standalone acceptance script; `frozen_body_chunks`
+splits it for size (below). Every refusal is `E0511` naming the kind
+(`docs/ERRORS.md`). The script builds the body in its own base feature `frozen_<name>`
+and returns it re-read (the stale-body gotcha, §2).
+
+**Completeness self-check without Fusion.** `OcctBackend::brep_rebuild(&desc)` builds a
+shape from nothing but the description (shared topology, seams with both pcurves,
+tolerances); `tests/brep_desc.rs` compares it with the original on every surface kind,
+left-handed (mirrored) frames, printed threads, a helix sweep, an STL import and EVERY
+example that builds (gears, point-path sweeps, imported STEP): volume and area within
+1e-6 relative (measured worst: 1.6e-16), centroid, tight box, solid/shell/face/edge
+counts and face kinds equal, `BRepCheck_Analyzer` valid. Every description also goes
+through the Fusion writer, byte-deterministically.
+
+**Conversions (OCCT → description).** Exact or refused, never approximated:
+
+| kind | description |
+| --- | --- |
+| plane / cylinder / cone / sphere / torus | exact, with their full frame (`x`, `y`, `z`: a mirrored, left-handed frame keeps its handedness) |
+| B-spline surface | exact (poles u-major, weights, knots + multiplicities, periodic flags) |
+| Bézier surface | exact B-spline (same parameters) |
+| rectangular-trimmed surface | its basis |
+| offset of plane / cylinder / cone / sphere / torus | the equivalent elementary surface (OCCT `Geom_OffsetSurface::Surface`) |
+| surface of linear extrusion / revolution | exact rational B-spline over the face's box; pcurves dropped when the parameters change (revolution, extrusion of a conic) — the OCCT rebuild re-projects them, Fusion computes its own |
+| offset of a B-spline surface, other kinds | **E0511** |
+| line / circle / ellipse / hyperbola / parabola edge | exact |
+| B-spline / Bézier edge | exact B-spline, segmented to the edge's range (exact knot insertion, parameters unchanged) |
+| offset curve, edge without 3D curve | **E0511** |
+| pcurves | line / circle / ellipse / hyperbola / parabola / B-spline exact, offset **E0511** |
+
+Kinds met in datum's own geometry (every example + primitives): plane, cylinder, cone,
+sphere, torus, B-spline (non-periodic, non-rational: sweeps, lofts, helical gears,
+threads), one surface of extrusion (`insertion_channel`, converted); edges line, circle,
+ellipse, hyperbola (plane ∩ cone, `stand_in_*`), B-spline, degenerate. No periodic or
+rational B-spline occurs.
+
+**Fusion conventions (probed on 2706.1.14).** `NurbsCurve3D` takes the FULL knot vector
+(n + degree + 1); `NurbsSurface.create(du, dv, nu, nv, poles, …)` takes poles U-MAJOR (pole
+(i, j) at `i·nv + j`, `u` the first index), its natural normal is `∂S/∂u × ∂S/∂v` (as
+OCCT's), `[]` weights for a polynomial surface, properties `OpenNurbsSurface (1) |
+RationalNurbsSurface (8)`; `Cylinder` / `Sphere` / `Torus` natural normals point away from
+the axis / centre; `Cone.create(origin, axis, r, halfAngle)` widens along `axis` (the apex
+lies at `−r/sin a` along it), natural normal outward; `Arc3D` angles run from the
+reference vector counter-clockwise about the normal. A FULL sphere face with NO loops is a
+valid solid (1 face, 0 edges). An invalid NURBS knot vector (n + degree − 1 entries)
+crashed the engine — the writer only emits validated descriptions.
+
+**Writer rules.** Fusion needs no seams and no degenerate edges: both are dropped and a
+loop is split at its seams — runs that end where another starts are re-joined, so a slot
+crossing a full cylinder's seam line is ONE loop. A plane gets the face's outward
+normal (`isParamReversed = false`); a cylinder / cone / sphere / torus gets its axis, a cone
+the widening direction and `|semi-angle|`, `isParamReversed` = the face points towards its
+axis / centre (= `reversed == right-handed frame`); a NURBS face `isParamReversed = reversed`.
+A circle edge is a `Circle3D` (full) or `Arc3D` (angles shifted into [0, 2π)); an ellipse,
+hyperbola or parabola its exact rational quadratic NURBS (weights cos(Δ/2) / cosh(Δ/2) per
+≤ 90° / ≤ 1 segment; checked on the curve to 1e-12); a line runs between its two
+vertices. A multi-solid shape (a `union`) becomes ONE body with one lump per solid (STEP
+export splits it into its solids). Periodic B-spline surfaces are refused (E0511; none
+occur in datum geometry).
+
+**Round trip in Fusion** (engine 2706.1.14; script measured with
+`getPhysicalProperties(VeryHigh)`, then `MCP.IO` STEP → `datum inspect` both STEPs: equal
+to the printed 4 decimals in every case, same faces; Fusion's STEP drops OCCT seams, so
+edges differ by them):
+
+| body | surface kinds | faces | dV rel | dA rel | data | build in Fusion |
+| --- | --- | --- | --- | --- | --- | --- |
+| box 12×8×5 | plane | 6 | 1e-16 | 1e-16 | 7.6 KB script | 136 ms (first call) |
+| plate with corner bore | plane, cylinder (concave) | 7 | 1e-16 | 2e-16 | 7.9 KB | 43 ms |
+| frustum + point cone | plane, cone (apex: degenerate edge dropped) | 3 | 4e-16 | 2e-16 | 7.4 KB | 40 ms |
+| sphere (no loops) | sphere | 1 | 4e-16 | 2e-16 | 7.0 KB | 40 ms |
+| filleted cylinder | plane, cylinder, torus | 5 | 3e-16 | 2e-16 | 7.5 KB | 45 ms |
+| mirrored cone + sphere | plane, cone, sphere — left-handed frames | 3 | 4e-10 | 3e-12 | 7.7 KB | 43 ms |
+| vendor `widget.step` (import) | plane, NURBS | 6 | 7e-16 | 3e-9 | 8.8 KB | 57 ms |
+| `packaging_tray` with imported plug | plane, cylinder, cone | 8 | 5e-15 | 0 | 8.0 KB | 49 ms |
+| helix-swept thread ridge (1 turn) | plane, degree-8 NURBS | 10 | 0 | 0 | 24 KB | 61 ms |
+| `bayonet_mount` (2 solids, slot across a seam) | plane, cylinder | 40 | 4e-15 | 0 | 18 KB | 71 ms |
+| `spur_gear(1mm, 8, 20°, 2mm)` in 4 parts | plane | 298 | 0 | 6e-16 | 92 KB in 4 calls ≤ 31 KB | 233 ms |
+
+**Size and the split.** The script carries the exact geometry, ~18 significant digits per
+number: about 0.3–0.6 KB per planar face and 2–3 KB per B-spline face of a sweep. Measured
+(compact format: lines from their vertices, knots with multiplicities): the
+`helical_gear` example 1705 faces → 925 KB, the `gear_pair` 1782 faces → 526 KB,
+`printed_thread(6mm, 1mm, 12mm)` 162 faces → 429 KB, the shortest printed M6 thread
+(4 mm, 58 faces) → 157 KB. Fusion itself is not the limit (building ran at ≈ 0.8 ms per
+planar face; the design attributes take ≥ 100 KB per value — `maxAttributeBytes` 2 MB);
+the limit is the call that carries the code. Every call here was ≤ 31 KB; the bodies over
+~30 KB were not run whole because the script text of an MCP call has to be produced by
+the caller (an agent cannot retype hundreds of KB). **Split strategy
+(`frozen_body_chunks(desc, name, max_bytes)`):** part 1 opens a new parametric design,
+parts 1…n−1 each store a slice of the data as text in the design's attributes (group
+`datum_frozen`, `<name>#k`; attributes persist across calls), part n (runtime + the last
+slice) reads them back, deletes them and builds the body — proven on the spur gear
+above. A client that sends files programmatically (or desktop Fusion running a `.ts`
+file) needs no split. Not run in Fusion: a whole `printed_thread` body and the example
+gears (sizes above) — their kinds (degree-8 sweep NURBS, planes, cylinders, cones) are
+all proven by the rows above, and the OCCT self-check covers them in full.
 
 ## 8. Round trip vs datum (item 12 — the acceptance method)
 
@@ -415,5 +518,7 @@ added once a desktop run is verified.
     rectangular pattern; `tipAngle = 180 deg` for flat holes.
 11. Health-check after `computeAll()` — warnings (fractional counts) do not throw.
 12. Coil / helix sweeps are not creatable; gears, threads, imported geometry: freeze
-    (exact `BRepBodyDefinition`).
+    (exact `BRepBodyDefinition`, §7.1). Never emit an unvalidated NURBS knot vector (a
+    short one crashed the engine); a body over ~30 KB of script goes in parts
+    (`frozen_body_chunks`).
 13. MCP.IO import is broken on `Latest` (2706.1.14); works on 2705_00.

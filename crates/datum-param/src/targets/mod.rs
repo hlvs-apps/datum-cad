@@ -1,3 +1,3 @@
-//! The target writers.
+//! The export targets.
 
 pub mod fusion;

@@ -179,6 +179,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     geom.rs geom_stub.rs     geometry backend trait + OCCT-free stub
     geom/fem.rs              FEM contract: FemCase → GeometryBackend::structural → FemOutcome
     geom/memo.rs             backend geometry memo (P2): structural key → one kernel build, private copies
+    geom/brep.rs             BrepDesc: a built shape's exact B-rep as kernel-neutral data (GeometryBackend::describe_brep) — the frozen bodies of a parametric export
     assembly.rs              connector-pair graph solver
     assembly_collision.rs    collision detection
     insertion.rs             insertion-order solver (keyed-joint turn + snap certified interference); its pairs judged on meshes in parallel
@@ -211,9 +212,12 @@ crates/datum-cli/     binary `datum`: CLI driver (src/simulate.rs: `datum simula
   tests/cli_build.rs         CLI pipeline tests
 crates/datum-occt/    OpenCASCADE FFI (C++ shim + Rust bindings)
   src/fem.rs                 structural(): part/region STEP + facet-centroid region classification → datum-fem
+  src/brep.rs                the describe_brep / brep_rebuild flat record ↔ BrepDesc (tests/brep_desc.rs: the rebuild self-check)
   tests/                     discharge, export, optimize, assembly, structural (FEM) tests
 crates/datum-fem/     approximate print-aware FEM: gmsh + CalculiX as subprocesses (no datum-core dependency)
-crates/datum-param/   parametric export (OCCT-free, datum-core only): the neutral ParamModel (src/model/: parameters, components, features, occurrences, connectors, evaluate), the ParamTarget trait (src/target.rs) and the writers (src/targets/fusion/: Fusion 360 TypeScript); contract + capability table in docs/targets/MODEL.md
+crates/datum-param/   parametric export to other CAD programs (no OCCT; depends on datum-core only): the neutral ParamModel (src/model/: parameters, components, features, occurrences, connectors, evaluate), the ParamTarget trait (src/target.rs) and the writers; contract + capability table in docs/targets/MODEL.md
+  src/targets/fusion/writer.rs  the Fusion 360 writer: a ParamModel as one parametric TypeScript script (runtime in prelude.rs)
+  src/targets/fusion/brep.rs  Fusion frozen bodies: a BrepDesc as BRepBodyDefinition TypeScript (docs/targets/FUSION.md §7.1)
   tests/fusion_golden.rs     byte-exact golden scripts (tests/golden/fusion/) of the hand-built models (tests/models/), matching .datum sources in tests/acceptance/
 examples/             example programs (single-file + directory modules)
 artifacts/            built STL + STEP outputs committed for reference

@@ -24,3 +24,5 @@ sha2 = "0.11.1"
 [dev-dependencies]
 # Gzipped STEP regression fixtures (tests/fixtures/*.step.gz).
 flate2 = "1"
+# tests/brep_desc.rs: every described body also becomes a Fusion frozen body.
+datum-param = { path = "../datum-param" }
