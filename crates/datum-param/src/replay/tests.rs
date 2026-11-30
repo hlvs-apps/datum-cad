@@ -252,7 +252,6 @@ fn a_nan_measure_is_never_a_match() {
         }
         let d = m.max_difference(&r);
         assert!(d.is_nan(), "quantity {i}: {d}");
-        assert!(!(d <= REPLAY_TOLERANCE), "quantity {i} reads as a match");
         // Also when datum's own measure is the NaN.
         assert!(r.max_difference(&m).is_nan(), "quantity {i} (datum's)");
     }
