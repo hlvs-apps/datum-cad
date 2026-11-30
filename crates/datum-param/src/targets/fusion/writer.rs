@@ -1347,7 +1347,7 @@ impl Writer<'_> {
         let mut out = BTreeMap::new();
         for (path, _, _) in walk_occurrences(self.model, MAX_OCCURRENCES) {
             let key: Option<OccKey> = match path.0.split_last() {
-                Some((&last, up)) if up.is_empty() => Some((None, last)),
+                Some((&last, [])) => Some((None, last)),
                 Some((&last, up)) => self
                     .model
                     .occurrence(&OccPath(up.to_vec()))
