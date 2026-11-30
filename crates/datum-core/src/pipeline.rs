@@ -248,6 +248,14 @@ fn run_semantic_phases(
         result
             .diagnostics
             .extend(crate::mechanism::check_diagnostics(&eval.design));
+        // Printed screws: which part turns, when the declaration looks like the wrong one
+        // (W0772, a hint only).
+        if !eval.design.screws.is_empty() {
+            let graphs = crate::joint::deliverable_graphs(&eval.design, &roots);
+            result
+                .diagnostics
+                .extend(crate::mechanism::screw_turning_hints(&eval.design, &graphs));
+        }
         if !eval.design.joints.is_empty() {
             let graphs = crate::joint::deliverable_graphs(&eval.design, &roots);
             result

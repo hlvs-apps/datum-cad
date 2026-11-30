@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.14.0.0] - 2026-11-30
+
+### Added
+
+- **Say which part of a printed screw turns.** `screw(hole, thread, turning(hole))` turns the
+  hole's part: a nut screwed onto a fixed stud is checked at every angle, and the stud's part
+  (a bracket keyed in its hole) stays at its modeled angle instead of being swept round its stud
+  into false collisions. `turning(hole, thread)` turns both, for when either may turn or it does
+  not matter which. Without the argument the thread's part turns, as before. A swept nut keeps
+  its threaded bore empty, so the stud inside it is no collision. `turning(…)` names the screw's
+  own operands, each once (`E0770`).
+- `W0772`: a hint at `check` when a `screw` turns a part that is held (the ground part, or fixed
+  to it by a panel mount, a bond, …) while its hole's part is free; `turning(thread)` silences
+  it. The same hint flags `turning(hole)` on a held hole part while the thread's part is free;
+  `turning(hole, thread)` silences that one.
+
 ## [0.13.1.0] - 2026-11-30
 
 ### Fixed

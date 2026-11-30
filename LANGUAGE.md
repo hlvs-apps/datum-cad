@@ -1538,7 +1538,7 @@ parameter **defaults** (`inset: Length = h * tan(draft)`), `require`/`ensure`, l
 Results are plain `f64` std-library math (deterministic). A wrong dimension or arity is `E0100`.
 A user `fn` may **not** reuse a builtin's name (`fn sin(...)`, `fn mirror(...)`) — `E0100` "shadows
 the builtin": the builtin always wins at the call site, so such a function could never run.
-The exception is the forms added after user programs existed — `screw`, `pivot`, `slide`,
+The exception is the forms added after user programs existed — `screw`, `turning`, `pivot`, `slide`,
 `rail`, `rest`, `attach`, `reference`: a user function of one of those names takes precedence
 over the builtin, inside the module that declares it only (an imported module's own calls stay
 the builtin).
@@ -1565,7 +1565,7 @@ Reserved callee names, parsed as ordinary calls; **positional args only**; all r
 | `glue(a, b)` | 2 | `Face`, `Face` (both **located**) | an ADHESIVE BOND: the mating faces coincide and are bonded — removes all 6 DOF; adhesive is a BOM consumable |
 | `nest(pocket, part)` | 2 | `Face`, `Face` (both **located**) | a FORM-FIT NEST: the part sits in its pocket, located in-plane and in tilt, NOT fastened — its lift-out and spin must be PROVEN retained by geometry (else `E0366`) |
 | `panel_mount(hole, part)` / `panel_mount(hole, part, nut)` | 2–3 | `Face`, `Face` (both **located**), optional nut: `StandardPart` (`hex_nut(M…)`) or `Solid` | a bought part seated on its flange through a panel hole and clamped by its OWN panel nut — removes all 6 DOF; the optional 3rd argument MODELS that nut |
-| `screw(hole, thread)` | 2 | `Solid`, `Solid` (the PLACED `printed_thread_hole` cutter and `printed_thread`, either order) | a PRINTED screw in a printed thread: the builder frames coincide (seated); removes all 6 DOF (§9.5) |
+| `screw(hole, thread [, turning(…)])` | 2–3 | `Solid`, `Solid` (the PLACED `printed_thread_hole` cutter and `printed_thread`, either order), optional `Turning` | a PRINTED screw in a printed thread: the builder frames coincide (seated); removes all 6 DOF; the optional `turning(hole)` / `turning(hole, thread)` names the part that turns (§9.5) |
 | `pivot(axle, hub [, lo, hi [, at]])` | 2, 4, 5 | `Face`, `Face` (both **located**), `Angle`s | the hub turns on the axle's `+Z` — a joint COORDINATE (§9.5) |
 | `slide(guide, carriage, lo, hi [, at])` / `rail(…)` | 4–5 | `Face`, `Face` (both **located**), `Length`s | the carriage travels along the guide's `+Z`; a `slide` is round (spin free), a `rail` keyed (§9.5) |
 | `rest(support, part)` | 2 | `Face`, `Face` (both **located**) | SET DOWN, held by gravity: no sinking, no tilt; in-plane free (§9.5) |
@@ -2314,7 +2314,7 @@ someone thought to write down). `datum assembly` then places every part, proves 
 the mechanism moves, proves it can be mounted and writes the mounting instructions; `datum export`
 writes one global STEP per emitted assembly and one print file per distinct part.
 
-**`screw(hole, thread)`** — a PRINTED screw in a printed thread. The operands are the PLACED
+**`screw(hole, thread [, turning(…)])`** — a PRINTED screw in a printed thread. The operands are the PLACED
 features: the `printed_thread_hole(d, p, depth)` cutter that was cut from the receiving part and
 the `printed_thread(d, p, length)` fused into the screwed part (move / rotate only, like `joint`).
 Their builder frames coincide (the thread's `z = 0` on the hole's entry, the same helix phase):
@@ -2328,7 +2328,19 @@ inside the thread zone (the screw's major diameter, one pitch outside the entry 
 shoulder too long for its cheek, a head sunk into the part or a thread running past a blind hole
 is a collision. A screwed part's final angle is not controlled: every check of it against OTHER
 parts uses its TURN ENVELOPE (traced from the IR — coaxial cylinders / cones exactly, a regular
-prism by its circumradius, anything else by the box of its corners; untraceable: `W0771`).
+prism by its circumradius, anything else by the box of its corners; a `printed_thread_hole` cut on
+the axis keeps its minor bore empty; untraceable: `W0771`).
+
+Which part TURNS is the thread's part unless the third argument says otherwise:
+`screw(hole, thread, turning(hole))` turns the hole's part (a NUT turned onto a fixed stud — the
+stud's part then stays at its modeled angle), `turning(hole, thread)` turns both (either may turn,
+or it does not matter which: both are checked at every angle), `turning(thread)` states the
+default. `turning(…)` names the screw's own operands (the same variables), each once (`E0770`).
+When the default turns a part that is HELD — the ground part (the assembly's first member), or fixed to it through connectors
+that each hold all six DOF (a panel mount, a bond, …; no screw) — while the hole's part is not,
+`check` prints the hint `W0772` (a nut on a stud?); `turning(thread)` silences it. So does
+`turning(hole)` on a HELD hole part while the thread's part is free (the part that really turns is
+then never swept); `turning(hole, thread)` silences that one.
 
 **`pivot(axle, hub [, lo, hi [, at]])`** — the hub's part turns about the axle frame's `+Z`. At
 angle 0 the two frames coincide (the MODELED pose). Without a range it turns freely; `lo, hi`
@@ -2392,7 +2404,8 @@ is still held on that pin.
   returned values are used (`E0332`).
 - **Check geometry.** The assembly checks and a mechanism design's conservative obligations (a
   lower bound on a clearance, an upper bound on a pair's or a layout's interference) run on a
-  CHECK VIEW: printed threads as their envelope cylinders, screwed parts as their turn envelopes
+  CHECK VIEW: printed threads as their envelope cylinders, screwed parts (the part of each `screw`
+  that turns) as their turn envelopes
   (as members and inside every union that holds them, the emitted root included) — supersets,
   so every collision / clearance verdict is conservative; the retention proofs on the SUBSET
   view (threads thinner, holes wider, screwed parts their turn cores). A `screw`'s two parts
