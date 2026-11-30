@@ -29,7 +29,7 @@ mod build;
 mod eval;
 mod validate;
 
-pub use build::{BuildError, ModelBuilder};
+pub use build::{BuildError, BuilderMark, ModelBuilder};
 pub use eval::{EvalIssue, EvaluatedFeature, EvaluatedModel, GuardStatus};
 pub use validate::{ModelError, MAX_OCCURRENCES};
 

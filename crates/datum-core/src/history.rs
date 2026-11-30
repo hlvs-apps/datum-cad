@@ -109,7 +109,7 @@ pub(crate) fn shape_height(design: &Design, id: ShapeId) -> Option<f64> {
 ///
 /// Iterative, BOUNDED by `design.shapes.len() + 1` — never loops on a malformed
 /// cycle.
-pub(crate) fn shape_z_interval(design: &Design, id: ShapeId) -> Option<(f64, f64)> {
+pub fn shape_z_interval(design: &Design, id: ShapeId) -> Option<(f64, f64)> {
     let mut cur = id;
     let mut z_shift = 0.0;
     let mut guard = design.shapes.len() + 1;

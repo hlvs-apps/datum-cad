@@ -66,6 +66,19 @@ impl GeometryBackend for Describing {
     fn write_stl(&mut self, h: Handle, p: &std::path::Path, d: f64) -> GeometryResult<usize> {
         self.0.write_stl(h, p, d)
     }
+    fn mirror(&mut self, h: Handle, x: f64, y: f64, z: f64) -> GeometryResult<Handle> {
+        self.0.mirror(h, x, y, z)
+    }
+    fn profile(&mut self, p: &[(f64, f64)]) -> GeometryResult<Handle> {
+        self.0.profile(p)
+    }
+    fn sweep_point_path(
+        &mut self,
+        h: Handle,
+        spec: &datum_core::geom::PointPathSpec,
+    ) -> GeometryResult<Handle> {
+        self.0.sweep_point_path(h, spec)
+    }
     fn describe_brep(&mut self, _h: Handle) -> GeometryResult<BrepDesc> {
         Ok(BrepDesc::default())
     }
@@ -173,7 +186,8 @@ fn freezing_the_root_makes_one_frozen_body_naming_what_it_ignores() {
     let mut b = Describing::default();
     let mut cx = LowerCx::new(&c, &r, &mut b, "pair").expect("cx");
     let comp = cx.builder.component("pair", ComponentRole::Made);
-    lower_part(&mut cx, comp, c.root.expect("root")).expect("lowered");
+    cx.freeze(comp, c.root.expect("root"), "pair")
+        .expect("frozen");
     let (m, diags) = cx.finish().expect("model");
     assert_eq!(codes(&diags), ["W0910"]);
     assert!(
@@ -227,4 +241,336 @@ fn a_report_of_another_function_is_refused() {
         panic!("accepted a foreign report");
     };
     assert_eq!(codes(&e), ["E0910"]);
+}
+
+// ---- per shape kind ----------------------------------------------------------------
+
+/// Lower the `fn main` deliverable `p` (parameters `params`, body `body`) into one
+/// component.
+fn part(params: &str, body: &str) -> (ParamModel, Vec<datum_core::diag::Diagnostic>) {
+    let src = format!(
+        "fn main() {{ process fdm; emit p(); }}\nfn p({params}) -> Solid {{\n    let z: Axis = datum_z();\n    {body}\n}}\n"
+    );
+    let (c, r) = compiled(&src);
+    let mut b = Describing::default();
+    let mut cx = LowerCx::new(&c, &r, &mut b, "p").expect("cx");
+    let comp = cx.builder.component("p", ComponentRole::Made);
+    lower_part(&mut cx, comp, c.root.expect("root")).expect("lowered");
+    cx.finish().expect("model")
+}
+
+/// Every feature's construct, in order.
+fn constructs(m: &ParamModel) -> Vec<&'static str> {
+    m.components[0]
+        .features
+        .iter()
+        .map(|f| f.kind.construct().name())
+        .collect()
+}
+
+fn sketch(m: &ParamModel, i: usize) -> &Sketch {
+    let FeatureKind::Sketch(s) = &m.components[0].features[i].kind else {
+        panic!(
+            "feature {i} is no sketch: {:?}",
+            m.components[0].features[i]
+        );
+    };
+    s
+}
+
+fn value(m: &ParamModel, id: ExprId) -> f64 {
+    m.arena.value(id).expect("value").value
+}
+
+#[test]
+fn primitives_are_primitives_with_their_expressions() {
+    let (m, d) = part(
+        "w: Length = 30mm, d: Length = 8mm",
+        "return fuse(box(w, w / 2, 5mm), cylinder(d, 12mm, z), cone(d, 0mm, 4mm, z));",
+    );
+    assert!(d.is_empty(), "{d:?}");
+    assert_eq!(
+        constructs(&m),
+        ["primitive", "primitive", "primitive", "combine"]
+    );
+    let FeatureKind::Primitive {
+        shape: Primitive::Box { x, y, .. },
+        ..
+    } = m.components[0].features[0].kind
+    else {
+        panic!()
+    };
+    assert_eq!(m.arena.display(x), "w");
+    assert_eq!(m.arena.display(y), "w / 2");
+    let FeatureKind::Combine { tools, op, .. } = &m.components[0].features[3].kind else {
+        panic!()
+    };
+    assert_eq!((tools.len(), *op), (2, CombineOp::Join));
+    assert_eq!(m.components[0].bodies[0], "p");
+}
+
+#[test]
+fn profiles_become_curves_with_datums_vertices() {
+    let (m, _) = part(
+        "w: Length = 20mm, h: Length = 10mm, d: Length = 6mm, af: Length = 12mm",
+        "return fuse(extrude(rect_profile(w, h), 5mm, z), extrude(circle_profile(d), 7mm, z), \
+         extrude(regular_profile(6, af), 9mm, z), \
+         extrude(polygon_profile([(0mm, 0mm), (0mm, h), (w, 0mm)]), 2mm, z));",
+    );
+    assert_eq!(
+        constructs(&m),
+        [
+            "sketch", "extrude", "sketch", "extrude", "sketch", "extrude", "sketch", "extrude",
+            "combine"
+        ]
+    );
+    let Curve::Rect { corner, width, .. } = &sketch(&m, 0).curves[0] else {
+        panic!()
+    };
+    assert_eq!(value(&m, corner.u), -10.0);
+    assert_eq!(m.arena.display(*width), "w");
+    // The exact circle (datum's kernel builds its 64-gon).
+    let Curve::Circle { diameter, .. } = &sketch(&m, 2).curves[0] else {
+        panic!()
+    };
+    assert_eq!(m.arena.display(*diameter), "d");
+    // A hexagon: vertex 0 at +Y, circumradius af / 2 / cos 30°.
+    let Curve::Polygon { vertices } = &sketch(&m, 4).curves[0] else {
+        panic!()
+    };
+    assert_eq!(vertices.len(), 6);
+    let r = 6.0 / (std::f64::consts::PI / 6.0).cos();
+    assert!((value(&m, vertices[0].v) - r).abs() < 1e-12);
+    assert!(value(&m, vertices[0].u).abs() < 1e-12);
+    // A clockwise polygon is wound counter-clockwise (vertex 0 kept), like datum.
+    let Curve::Polygon { vertices } = &sketch(&m, 6).curves[0] else {
+        panic!()
+    };
+    let pts: Vec<(f64, f64)> = vertices
+        .iter()
+        .map(|p| (value(&m, p.u), value(&m, p.v)))
+        .collect();
+    assert_eq!(pts, [(0.0, 0.0), (20.0, 0.0), (0.0, 10.0)]);
+    assert_eq!(m.arena.display(vertices[1].u), "w");
+}
+
+#[test]
+fn fillet_and_offset_profiles_are_exact_outlines() {
+    let (m, d) = part(
+        "w: Length = 40mm, r: Length = 3mm, off: Length = 2mm",
+        "return fuse(extrude(fillet_profile(rect_profile(w, 20mm), r), 5mm, z), \
+         move(extrude(offset_profile(rect_profile(w, 20mm), off), 5mm, z), 0mm, 0mm, 10mm));",
+    );
+    assert!(d.is_empty(), "{d:?}");
+    for (i, want) in [(0, "r"), (2, "off")] {
+        let Curve::Outline { segments, .. } = &sketch(&m, i).curves[0] else {
+            panic!("{:?}", sketch(&m, i))
+        };
+        let arcs: Vec<ExprId> = segments
+            .iter()
+            .filter_map(|s| match s {
+                Segment::Arc { radius, .. } => *radius,
+                Segment::Line { .. } => None,
+            })
+            .collect();
+        assert_eq!((segments.len(), arcs.len()), (8, 4), "{segments:?}");
+        assert!(arcs.iter().all(|a| m.arena.display(*a) == want));
+    }
+    // The fillet's outline starts where the first corner's arc ends: `r` past the
+    // bottom-left corner on the bottom edge.
+    let Curve::Outline { start, .. } = &sketch(&m, 0).curves[0] else {
+        panic!()
+    };
+    assert!(
+        (value(&m, start.u) + 17.0).abs() < 1e-9,
+        "{}",
+        value(&m, start.u)
+    );
+    assert!((value(&m, start.v) + 10.0).abs() < 1e-9);
+}
+
+#[test]
+fn revolves_sit_on_the_xz_plane_about_z() {
+    let (m, _) = part(
+        "w: Length = 10mm, off: Length = 5mm",
+        "return fuse(revolve(w, 4mm, 270deg, z), \
+         move(revolve(rect_profile(w, 2mm), 360deg, off), 0mm, 0mm, 10mm));",
+    );
+    assert_eq!(
+        constructs(&m),
+        ["sketch", "revolve", "sketch", "revolve", "move", "combine"]
+    );
+    assert_eq!(sketch(&m, 0).plane, SketchPlane::Base(BasePlane::XZ));
+    // The general revolve: u = x + axis_offset.
+    let Curve::Rect { corner, .. } = &sketch(&m, 2).curves[0] else {
+        panic!()
+    };
+    assert_eq!(value(&m, corner.u), 0.0);
+    assert_eq!(m.arena.reads(corner.u).len(), 2);
+}
+
+#[test]
+fn transforms_are_moves_and_a_slanted_mirror_is_frozen() {
+    let (m, d) = part(
+        "a: Angle = 30deg",
+        "return fuse(rotate(move(box(5mm, 5mm, 5mm), 1mm, 0mm, 0mm), 0, 0, 1, a), \
+         mirror(box(4mm, 4mm, 4mm), 1, 0, 0), mirror(box(3mm, 3mm, 3mm), 1, 1, 0));",
+    );
+    assert_eq!(
+        constructs(&m),
+        [
+            "primitive",
+            "move",
+            "move",
+            "primitive",
+            "mirror",
+            "frozen",
+            "combine"
+        ]
+    );
+    let FeatureKind::Move {
+        motion: Motion::Rotate { angle, .. },
+        ..
+    } = m.components[0].features[2].kind
+    else {
+        panic!()
+    };
+    assert_eq!(m.arena.display(angle), "a");
+    // The slanted mirror follows no parameter: nothing lost, nothing said.
+    assert!(d.is_empty(), "{d:?}");
+}
+
+#[test]
+fn tagged_rounds_and_shells_carry_box_keys() {
+    let (m, d) = part(
+        "w: Length = 30mm, r: Length = 2mm",
+        "let b = box(w, 20mm, 10mm);\n    let t = box(w, 10mm, 8mm);\n    \
+         return cut(fillet_edges(b.edge_vertical, r), move(shell(t, t.face_top, 1mm), 0mm, 5mm, 4mm));",
+    );
+    assert!(d.is_empty(), "{d:?}");
+    let feats = &m.components[0].features;
+    let FeatureKind::Fillet {
+        edges: EdgeSelection::Keys(keys),
+        radius,
+        ..
+    } = &feats[1].kind
+    else {
+        panic!("{:?}", feats[1])
+    };
+    assert_eq!(m.arena.display(*radius), "r");
+    assert_eq!(keys.len(), 4);
+    let xs: Vec<String> = keys.iter().map(|k| m.arena.display(k.point[0])).collect();
+    assert!(xs.contains(&"w".to_string()), "{xs:?}");
+    assert!(keys.iter().all(|k| value(&m, k.direction[2]) == 1.0));
+    let shell = feats
+        .iter()
+        .find_map(|f| match &f.kind {
+            FeatureKind::Shell { open, .. } => Some(open),
+            _ => None,
+        })
+        .expect("a shell");
+    assert_eq!(shell.len(), 1);
+    assert_eq!(value(&m, shell[0].normal[2]), 1.0);
+    assert_eq!(m.arena.display(shell[0].point[0]), "w / 2");
+}
+
+#[test]
+fn a_bore_hole_cuts_datums_cutter() {
+    let (m, _) = part(
+        "h: Length = 10mm, d: Length = 4mm",
+        "return bore_hole(move(cylinder(20mm, h, z), 0mm, 0mm, 2mm), d, z);",
+    );
+    let feats = &m.components[0].features;
+    let FeatureKind::Hole(hole) = &feats.last().expect("feature").kind else {
+        panic!("{feats:?}")
+    };
+    // The cutter spans [z0 − m, z1 + m] with m = max(1, 0.1·h): [1, 13].
+    let SketchPlane::Offset { distance, .. } = hole.plane else {
+        panic!()
+    };
+    assert!((value(&m, distance) - 13.0).abs() < 1e-12);
+    let HoleExtent::Blind(depth) = hole.extent else {
+        panic!()
+    };
+    assert!((value(&m, depth) - 12.0).abs() < 1e-12);
+    assert_eq!(m.arena.display(hole.diameter), "d");
+    assert_eq!(hole.tip_angle, None);
+    assert_eq!(m.arena.reads(depth).into_iter().collect::<Vec<_>>(), ["h"]);
+}
+
+#[test]
+fn patterns_are_body_patterns_with_parametric_counts() {
+    let (m, _) = part(
+        "n: Count = 4, r: Length = 20mm",
+        "return fuse(box(60mm, 60mm, 2mm), \
+         circular_pattern(cylinder(3mm, 6mm, z), n, r, z), \
+         linear_pattern(cylinder(2mm, 1mm, z), n, 3mm, z));",
+    );
+    let feats = &m.components[0].features;
+    let layouts: Vec<&PatternLayout> = feats
+        .iter()
+        .filter_map(|f| match &f.kind {
+            FeatureKind::Pattern { layout, .. } => Some(layout),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(layouts.len(), 2);
+    let PatternLayout::Circular { count, angle, .. } = layouts[0] else {
+        panic!()
+    };
+    assert_eq!(m.arena.display(*count), "n");
+    assert_eq!(value(&m, *angle), std::f64::consts::TAU);
+    assert!(matches!(
+        layouts[1],
+        PatternLayout::Linear {
+            direction: Axis::Z,
+            ..
+        }
+    ));
+    // The arm: the base moved +X by the radius before it is patterned.
+    assert!(feats.iter().any(|f| matches!(&f.kind,
+        FeatureKind::Move { motion: Motion::Translate { offset }, .. }
+            if m.arena.display(offset[0]) == "r")));
+}
+
+#[test]
+fn an_arc_sweep_is_a_sweep_and_a_point_path_sweep_is_frozen() {
+    let (m, _) = part(
+        "br: Length = 30mm",
+        "return fuse(sweep(circle_profile(8mm), arc_path(br, 90deg)), \
+         move(sweep(circle_profile(2mm), point_path([(0mm, 0mm, 0mm), (0mm, 5mm, 10mm), \
+         (0mm, 0mm, 20mm)], (1, 0, 0))), 50mm, 0mm, 0mm));",
+    );
+    let c = constructs(&m);
+    assert_eq!(c[..3], ["sketch", "sketch", "sweep"]);
+    assert!(c.contains(&"frozen"), "{c:?}");
+    let Curve::Chain { segments, .. } = &sketch(&m, 1).curves[0] else {
+        panic!()
+    };
+    let [Segment::Arc { to, radius, .. }] = segments.as_slice() else {
+        panic!()
+    };
+    assert!((value(&m, to.u) - 30.0).abs() < 1e-9 && (value(&m, to.v) - 30.0).abs() < 1e-9);
+    assert_eq!(m.arena.display(radius.expect("radius")), "br");
+}
+
+#[test]
+fn a_cut_opt_is_a_cut_when_its_tool_is_not_known_to_miss() {
+    // The stub measures nothing: datum keeps the cut then (the hit path).
+    let (m, _) = part(
+        "",
+        "return cut_opt(box(10mm, 10mm, 10mm), box(2mm, 2mm, 20mm));",
+    );
+    assert_eq!(constructs(&m), ["primitive", "primitive", "combine"]);
+}
+
+#[test]
+fn a_gear_is_frozen_and_the_move_of_it_stays_parametric() {
+    let (m, d) = part(
+        "dx: Length = 40mm",
+        "return move(spur_gear(2mm, 17, 20deg, 5mm), dx, 0mm, 0mm);",
+    );
+    assert_eq!(constructs(&m), ["frozen", "move"]);
+    assert!(d.is_empty(), "the gear follows no parameter: {d:?}");
+    assert_eq!(m.components[0].bodies, ["p"]);
 }

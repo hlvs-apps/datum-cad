@@ -3846,7 +3846,7 @@ fn outline_points(vertices: &[crate::ir::OutlineVertex]) -> Vec<OutlinePoint> {
 ///  - a `regular_profile` with `< 3` sides (a polygon needs at least a triangle) or
 ///    more than [`MAX_PROFILE_SIDES`] (the lowering runaway guard),
 ///  - a `rounded_rect_profile` whose corner radius does not fit (`2r > w` or `2r > h`).
-pub(crate) fn profile_polygon(profile: &Profile, span: Span) -> Result<Vec<(f64, f64)>, Diagnostic> {
+pub fn profile_polygon(profile: &Profile, span: Span) -> Result<Vec<(f64, f64)>, Diagnostic> {
     let degenerate = |what: &str| {
         Diagnostic::error(
             format!("a profile's {what} must be positive (a degenerate profile has no area)"),
@@ -4165,7 +4165,7 @@ fn imported_in_place_edit_error(tag: &str, is_edge: bool, span: Span) -> Diagnos
 /// Determinism is STRUCTURAL: this function depends ONLY on the IR extents and the
 /// tag string, so the same source yields the same keys on every machine and every
 /// OCCT version. The kernel's face order never enters.
-fn resolve_box_face_tag(extents: Option<(f64, f64, f64)>, tag: &str) -> Vec<FaceKey> {
+pub fn resolve_box_face_tag(extents: Option<(f64, f64, f64)>, tag: &str) -> Vec<FaceKey> {
     /// One entry of the box face-tag catalog (§5): the tag name, the face key
     /// (centroid + outward normal), and the face area (the last §3 tie-break term).
     struct CatalogFace {
@@ -4276,7 +4276,7 @@ fn canonical_sort_edges(edges: &mut [EdgeKey]) {
 ///
 /// Determinism is STRUCTURAL: this depends ONLY on the IR extents and the tag string,
 /// so the same source yields the same keys on every machine and every OCCT version.
-fn resolve_box_edge_tag(extents: Option<(f64, f64, f64)>, tag: &str) -> Vec<EdgeKey> {
+pub fn resolve_box_edge_tag(extents: Option<(f64, f64, f64)>, tag: &str) -> Vec<EdgeKey> {
     let Some((dx, dy, dz)) = extents else {
         return Vec::new();
     };
@@ -4307,7 +4307,7 @@ fn resolve_box_edge_tag(extents: Option<(f64, f64, f64)>, tag: &str) -> Vec<Edge
 /// shared edge is the one bordering BOTH. Returns the matching edge keys
 /// (canonically ordered), or `None` if the two faces share ZERO or MORE THAN ONE edge
 /// (the ambiguous/empty case the caller maps to E0444). A non-box base yields `None`.
-fn resolve_box_edge_between(
+pub fn resolve_box_edge_between(
     extents: Option<(f64, f64, f64)>,
     face_a: &str,
     face_b: &str,
@@ -5269,6 +5269,56 @@ fn cacheable_compound(design: &Design, compound: &crate::ir::Shape) -> bool {
                 .as_ref()
                 .is_some_and(|p| compound.inputs.iter().any(|&i| i == p.a || i == p.b))
         })
+}
+
+/// The connector graph a `union` is placed by when the lowering builds the deliverable
+/// `root` (see `Lowerer::assembly_graph`).
+fn union_assembly_graph(design: &Design, root: Option<ShapeId>) -> crate::assembly::AssemblyGraph {
+    match root {
+        Some(r)
+            if Some(r) != crate::history::assembly_root(design)
+                && matches!(
+                    design.shapes.get(r.0).map(|s| &s.kind),
+                    Some(crate::ir::ShapeKind::Union)
+                ) =>
+        {
+            crate::assembly::build_graph_for(design, r)
+        }
+        _ => crate::assembly::build_graph(design),
+    }
+}
+
+/// The SOLVED placement the lowering applies to each member (`inputs`, in order) of the
+/// `union` / `fuse` shape `id` when it builds the deliverable `root` — the identity for a
+/// member the solver does not place, exactly as `lower_union` / `lower_fuse` place them.
+/// Empty for any other kind (the parametric export reads it: a member placed by a
+/// connector is no plain body of its part).
+pub fn member_transforms(
+    design: &Design,
+    root: ShapeId,
+    id: ShapeId,
+) -> Vec<crate::assembly::Transform> {
+    let Some(shape) = design.shapes.get(id.0) else {
+        return Vec::new();
+    };
+    let graph = match shape.kind {
+        ShapeKind::Union => union_assembly_graph(design, Some(root)),
+        ShapeKind::Fuse => crate::assembly::build_graph(design),
+        _ => return Vec::new(),
+    };
+    let solved = crate::assembly::solve(design, &graph);
+    shape
+        .inputs
+        .iter()
+        .map(|&input| {
+            graph
+                .parts
+                .iter()
+                .find(|p| p.shape == input)
+                .and_then(|m| solved.placement(m.index))
+                .unwrap_or(crate::assembly::Transform::IDENTITY)
+        })
+        .collect()
 }
 
 /// The walker that lowers one shape (and, recursively, its inputs).
@@ -8538,18 +8588,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     /// is never solved as an assembly of its own (its one-member graph would fail the
     /// design's ride checks, E0751).
     fn assembly_graph(&self) -> crate::assembly::AssemblyGraph {
-        match self.root {
-            Some(r)
-                if Some(r) != crate::history::assembly_root(self.design)
-                    && matches!(
-                        self.design.shapes.get(r.0).map(|s| &s.kind),
-                        Some(crate::ir::ShapeKind::Union)
-                    ) =>
-            {
-                crate::assembly::build_graph_for(self.design, r)
-            }
-            _ => crate::assembly::build_graph(self.design),
-        }
+        union_assembly_graph(self.design, self.root)
     }
 
     /// The solved transform for the union member built from `input`, by matching
