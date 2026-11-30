@@ -31,9 +31,14 @@ function N(datum: string): string {
 // An expression template: `{name}` is the datum parameter `name`.
 function E(t: string): string { return t.replace(/\{([^{}]+)\}/g, (_m: string, n: string) => N(n)); }
 // A resolved expression, checked for `unit` (an invalid unitless one would silently be 0).
+// isValidExpression rejects a BARE unitless parameter (`n` for unit '') that evaluates
+// fine, so a unitless expression is valid when it evaluates (invalid text throws there).
 function X(t: string, unit: string): string {
   const e = E(t);
-  if (!DESIGN.unitsManager.isValidExpression(e, unit)) throw new Error('invalid expression ' + e + ' [' + unit + ']');
+  const um = DESIGN.unitsManager;
+  let ok = um.isValidExpression(e, unit);
+  if (!ok && unit === '') { try { um.evaluateExpression(e, unit); ok = true; } catch (err) { ok = false; } }
+  if (!ok) throw new Error('invalid expression ' + e + ' [' + unit + ']');
   return e;
 }
 function V(t: string, unit: string) { return adsk.core.ValueInput.createByString(X(t, unit)); }
@@ -479,3 +484,125 @@ function paramReport() {
   return r;
 }
 "#;
+
+/// One top-level declaration of [`PRELUDE`] with the comment lines above it; `name` is the
+/// declared function / interface (`None`: a type alias or a global, always kept).
+struct Chunk {
+    name: Option<&'static str>,
+    text: String,
+}
+
+/// [`PRELUDE`] split into its top-level declarations, in order.
+fn chunks() -> Vec<Chunk> {
+    let mut out: Vec<Chunk> = Vec::new();
+    let mut pending = String::new();
+    for line in PRELUDE.lines() {
+        if line.starts_with("//") {
+            pending.push_str(line);
+            pending.push('\n');
+            continue;
+        }
+        let decl = ["function ", "interface "]
+            .iter()
+            .find_map(|k| line.strip_prefix(k))
+            .and_then(|rest| {
+                rest.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                    .next()
+            })
+            .filter(|n| !n.is_empty());
+        let top = decl.is_some()
+            || ["type ", "const ", "let "]
+                .iter()
+                .any(|k| line.starts_with(k))
+            || line.is_empty();
+        match (top, out.last_mut()) {
+            (false, Some(last)) => {
+                last.text.push_str(&pending);
+                pending.clear();
+                last.text.push_str(line);
+                last.text.push('\n');
+            }
+            _ => {
+                let mut text = std::mem::take(&mut pending);
+                text.push_str(line);
+                text.push('\n');
+                out.push(Chunk { name: decl, text });
+            }
+        }
+    }
+    if let (false, Some(last)) = (pending.is_empty(), out.last_mut()) {
+        last.text.push_str(&pending);
+    }
+    out
+}
+
+/// Whether `text` calls `name` (a function: `name(`), or names it (an interface, whose
+/// name starts upper-case), as a whole word.
+fn uses(text: &str, name: &str) -> bool {
+    let word = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+    text.match_indices(name).any(|(i, _)| {
+        let before = text[..i].chars().next_back();
+        let after = text[i + name.len()..].chars().next();
+        !word(before)
+            && !word(after)
+            && (after == Some('(') || name.starts_with(char::is_uppercase))
+    })
+}
+
+/// The part of [`PRELUDE`] a script whose own code is `body` needs: every type alias and
+/// global, and every helper `body` uses, transitively — in the prelude's order.
+pub(crate) fn prelude_for(body: &str) -> String {
+    let chunks = chunks();
+    let mut keep: Vec<bool> = chunks.iter().map(|c| c.name.is_none()).collect();
+    let mut frontier: Vec<String> = vec![body.to_string()];
+    while let Some(text) = frontier.pop() {
+        for (i, c) in chunks.iter().enumerate() {
+            if let (false, Some(n)) = (keep[i], c.name) {
+                if uses(&text, n) {
+                    keep[i] = true;
+                    frontier.push(c.text.clone());
+                }
+            }
+        }
+    }
+    chunks
+        .iter()
+        .zip(&keep)
+        .filter(|(_, k)| **k)
+        .map(|(c, _)| c.text.as_str())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_prelude_splits_into_named_helpers_and_keeps_what_is_called() {
+        let names: Vec<&str> = chunks().iter().filter_map(|c| c.name).collect();
+        for n in [
+            "P",
+            "N",
+            "E",
+            "X",
+            "V",
+            "param",
+            "frame",
+            "Frame",
+            "pin",
+            "rect",
+            "chain",
+            "measureAll",
+        ] {
+            assert!(names.contains(&n), "{n} in {names:?}");
+        }
+        // Nothing is lost by the split.
+        let all: String = chunks().iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(all.trim_end(), PRELUDE.trim_end());
+        let p = prelude_for("const f = frame(root, p, 'n', [0,0,0], [1,0,0], [0,1,0]); rect(f, 0, 0, 1, 1, '', '', '{w}', '{d}');");
+        assert!(p.contains("function rect(") && p.contains("function pin("));
+        assert!(p.contains("function X(") && p.contains("interface Frame"));
+        assert!(!p.contains("function chain(") && !p.contains("function hole("));
+        assert!(p.contains("type Design ="));
+    }
+}

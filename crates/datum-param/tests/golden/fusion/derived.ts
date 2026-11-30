@@ -27,9 +27,14 @@ function N(datum: string): string {
 // An expression template: `{name}` is the datum parameter `name`.
 function E(t: string): string { return t.replace(/\{([^{}]+)\}/g, (_m: string, n: string) => N(n)); }
 // A resolved expression, checked for `unit` (an invalid unitless one would silently be 0).
+// isValidExpression rejects a BARE unitless parameter (`n` for unit '') that evaluates
+// fine, so a unitless expression is valid when it evaluates (invalid text throws there).
 function X(t: string, unit: string): string {
   const e = E(t);
-  if (!DESIGN.unitsManager.isValidExpression(e, unit)) throw new Error('invalid expression ' + e + ' [' + unit + ']');
+  const um = DESIGN.unitsManager;
+  let ok = um.isValidExpression(e, unit);
+  if (!ok && unit === '') { try { um.evaluateExpression(e, unit); ok = true; } catch (err) { ok = false; } }
+  if (!ok) throw new Error('invalid expression ' + e + ' [' + unit + ']');
   return e;
 }
 function V(t: string, unit: string) { return adsk.core.ValueInput.createByString(X(t, unit)); }
@@ -62,39 +67,7 @@ function checkHealth() {
   }
 }
 
-// ---- planes and sketch frames ---------------------------------------------------
-function basePlane(c: Component, k: number): any { return k === 0 ? c.xYConstructionPlane : k === 1 ? c.xZConstructionPlane : c.yZConstructionPlane; }
-function baseAxis(c: Component, k: number): any { return k === 0 ? c.xConstructionAxis : k === 1 ? c.yConstructionAxis : c.zConstructionAxis; }
 function dot(a: any, n: number[]) { return a.x * n[0] + a.y * n[1] + a.z * n[2]; }
-// A coordinate plane moved along the model normal `n` by `t` (mm).
-function offsetPlane(c: Component, base: number, t: string, n: number[], name: string) {
-  const b = basePlane(c, base);
-  const ci = c.constructionPlanes.createInput();
-  ci.setByOffset(b, adsk.core.ValueInput.createByString(dot(b.geometry.normal, n) > 0 ? X(t, 'mm') : neg(X(t, 'mm'))));
-  const p = c.constructionPlanes.add(ci)!;
-  p.name = name;
-  return p;
-}
-// A coordinate plane turned about a coordinate axis by `t`; `n` is the normal it must
-// end up with (the turn sense is checked, not assumed).
-function anglePlane(c: Component, base: number, axis: number, t: string, n: number[], name: string) {
-  for (const e of [X(t, 'deg'), neg(X(t, 'deg'))]) {
-    const ci = c.constructionPlanes.createInput();
-    ci.setByAngle(baseAxis(c, axis), adsk.core.ValueInput.createByString(e), basePlane(c, base));
-    const p = c.constructionPlanes.add(ci)!;
-    if (Math.abs(dot(p.geometry.normal, n)) > 0.9999) { p.name = name; return p; }
-    p.deleteMe();
-  }
-  throw new Error('plane ' + name + ': no orientation matches');
-}
-// A plane normal to `path` at its start.
-function pathPlane(c: Component, path: any, name: string) {
-  const ci = c.constructionPlanes.createInput();
-  ci.setByDistanceOnPath(path, V('0', ''));
-  const p = c.constructionPlanes.add(ci)!;
-  p.name = name;
-  return p;
-}
 // A sketch whose (u, v) plane frame (origin `o`, axes `u`, `v`; model mm) maps onto the
 // sketch axes by a signed permutation; `flip` when the sketch normal is against u x v.
 interface Frame { sk: Sketch; xu: number; xv: number; yu: number; yv: number; flip: boolean; }
@@ -119,9 +92,6 @@ function frame(c: Component, plane: any, name: string, o: number[], u: number[],
 }
 // The sketch-space point of plane coordinates (u, v) (mm).
 function at(f: Frame, u: number, v: number) { return P(f.xu * u + f.xv * v, f.yu * u + f.yv * v); }
-// Drawn slightly off the target (FUSION.md §4.2): exactly on it, two vertices sharing a
-// coordinate over-constrain the next dimension. The sign is kept; a zero moves by 0.1k mm.
-function jit(c: number, k: number) { return Math.abs(c) < 1e-9 ? 0.1 * k : c * (1 + 0.01 * k); }
 
 // Pin sketch point `pt` to plane coordinates: `ue` / `ve` are expression templates ('' =
 // structurally zero), `u` / `v` their default values. A dimension is signed relative to
@@ -170,87 +140,6 @@ function rect(f: Frame, u0: number, v0: number, w: number, h: number, ue: string
   }
   pin(f, c, ue, u0, ve, v0);
 }
-// Circle: centre pinned, diameter dimensioned.
-function circle(f: Frame, cu: number, cv: number, d: number, ue: string, ve: string, de: string) {
-  const sk = f.sk;
-  const c = sk.sketchCurves.sketchCircles.addByCenterRadius(at(f, ue === '' ? cu : jit(cu, 1), ve === '' ? cv : jit(cv, 2)), d / 2 * MM);
-  pin(f, c.centerSketchPoint, ue, cu, ve, cv);
-  const m = at(f, cu, cv);
-  f.sk.sketchDimensions.addDiameterDimension(c, adsk.core.Point3D.create(m.x + d * MM, m.y + d * MM, 0))!.parameter.expression = X(de, 'mm');
-}
-// Closed polyline: vertices drawn off target, then each pinned (FUSION.md §4.2).
-function poly(f: Frame, pts: number[][], ex: string[][]) {
-  const L = f.sk.sketchCurves.sketchLines;
-  const D = (i: number) => at(f, jit(pts[i][0], 2 * i + 1), jit(pts[i][1], 2 * i + 2));
-  let prev = L.addByTwoPoints(D(0), D(1));
-  const first = prev;
-  const vs: SketchPoint[] = [prev.startSketchPoint, prev.endSketchPoint];
-  for (let i = 2; i < pts.length; i++) { prev = L.addByTwoPoints(prev.endSketchPoint, D(i)); vs.push(prev.endSketchPoint); }
-  L.addByTwoPoints(prev.endSketchPoint, first.startSketchPoint);
-  for (let i = 0; i < pts.length; i++) pin(f, vs[i], ex[i][0], pts[i][0], ex[i][1], pts[i][1]);
-}
-// A chain of lines / three-point arcs from `s` = [u, v, ue, ve]; each segment is
-// ['L', u, v, ue, ve] or ['A', mu, mv, mue, mve, u, v, ue, ve, radius ('' = pin the
-// mid point)]. `closed`: the last segment ends at the start. Returns the curves in order.
-function chain(f: Frame, s: any[], segs: any[][], closed: boolean): SketchCurve[] {
-  const sk = f.sk, L = sk.sketchCurves.sketchLines, A = sk.sketchCurves.sketchArcs, gc = sk.geometricConstraints;
-  let k = 1;
-  const D = (u: number, v: number) => { const p = at(f, jit(u, k), jit(v, k + 1)); k += 2; return p; };
-  const p0 = sk.sketchPoints.add(D(s[0], s[1]));
-  const pins: [SketchPoint, any[]][] = [[p0, s]];
-  const curves: SketchCurve[] = [];
-  let prev: SketchPoint = p0;
-  for (let i = 0; i < segs.length; i++) {
-    const g = segs[i];
-    const last = closed && i === segs.length - 1;
-    const tu = g[0] === 'L' ? 1 : 5;
-    const end = last ? null : D(g[tu], g[tu + 1]);
-    let curve: any, ends: SketchPoint[];
-    if (g[0] === 'L') {
-      curve = L.addByTwoPoints(prev, last ? p0 : end!);
-      ends = [curve.startSketchPoint, curve.endSketchPoint];
-    } else {
-      const mid = D(g[1], g[2]);
-      curve = A.addByThreePoints(prev, mid, last ? p0 : end!);
-      ends = [curve.startSketchPoint, curve.endSketchPoint];
-      if (g[9] !== '') sk.sketchDimensions.addRadialDimension(curve, mid)!.parameter.expression = X(g[9], 'mm');
-      else { const mp = sk.sketchPoints.add(mid); gc.addCoincident(mp, curve); pins.push([mp, [g[1], g[2], g[3], g[4]]]); }
-    }
-    curves.push(curve);
-    if (!last) {
-      // The end that is not the previous point (an arc may run either way).
-      const e = ends[0] === prev || ends[0].geometry.isEqualTo(prev.geometry) ? ends[1] : ends[0];
-      pins.push([e, [g[tu], g[tu + 1], g[tu + 2], g[tu + 3]]]);
-      prev = e;
-    }
-  }
-  for (const [pt, c] of pins) pin(f, pt, c[2], c[0], c[3], c[1]);
-  return curves;
-}
-// An open fitted spline through model points (mm) — not expression-driven.
-function spline(f: Frame, pts: number[][]): SketchCurve[] {
-  const oc = adsk.core.ObjectCollection.create();
-  for (const p of pts) oc.add(f.sk.modelToSketchSpace(P(p[0], p[1], p[2])));
-  return [f.sk.sketchCurves.sketchFittedSplines.add(oc)!];
-}
-// sphere(d): a half disc on XZ (04 recipe, sketch coordinates; sketch x = model X).
-function halfDisc(f: Frame, d: number, re: string) {
-  const sk = f.sk;
-  const arc = sk.sketchCurves.sketchArcs.addByCenterStartSweep(P(0, 0), P(0, -d / 2), Math.PI);
-  sk.geometricConstraints.addCoincident(arc.centerSketchPoint, sk.originPoint);
-  const ln = sk.sketchCurves.sketchLines.addByTwoPoints(arc.startSketchPoint, arc.endSketchPoint);
-  sk.geometricConstraints.addVertical(ln);
-  sk.sketchDimensions.addRadialDimension(arc, P(d / 2 + 2, 2))!.parameter.expression = X(re, 'mm');
-}
-// A pipe section: a circle on the plane normal to `path` at its start `s` (model mm).
-function pathCircle(c: Component, path: any, s: number[], d: number, de: string, name: string): Frame {
-  const sk = c.sketches.add(pathPlane(c, path, name + ' plane'))!;
-  sk.name = name;
-  const c0 = sk.modelToSketchSpace(P(s[0], s[1], s[2]));
-  const circ = sk.sketchCurves.sketchCircles.addByCenterRadius(c0, d / 2 * MM);
-  sk.sketchDimensions.addDiameterDimension(circ, adsk.core.Point3D.create(c0.x + 0.5, c0.y + 0.5, 0))!.parameter.expression = X(de, 'mm');
-  return { sk, xu: 1, xv: 0, yu: 0, yv: 1, flip: false };
-}
 // The sketch's region bounded by all its `loops` closed curves (outer + holes).
 function profileOf(f: Frame, loops: number): Profile {
   let best: Profile | null = null, area = -1;
@@ -272,23 +161,6 @@ function extrude(c: Component, f: Frame, prof: Profile, t: string, positive: boo
   if (target) ei.participantBodies = [target];
   return c.features.extrudeFeatures.add(ei)!;
 }
-function revolve(c: Component, prof: Profile, axis: number, t: string, op: number, target: BRepBody | null) {
-  const ri = c.features.revolveFeatures.createInput(prof, baseAxis(c, axis), op);
-  ri.setAngleExtent(false, V(t, 'deg'));
-  if (target) ri.participantBodies = [target];
-  return c.features.revolveFeatures.add(ri)!;
-}
-function sweep(c: Component, prof: Profile, path: any, op: number, target: BRepBody | null) {
-  const si = c.features.sweepFeatures.createInput(prof, path, op);
-  if (target) si.participantBodies = [target];
-  return c.features.sweepFeatures.add(si)!;
-}
-function loft(c: Component, profs: Profile[], op: number, target: BRepBody | null) {
-  const li = c.features.loftFeatures.createInput(op);
-  for (const p of profs) li.loftSections.add(p);
-  if (target) li.participantBodies = [target];
-  return c.features.loftFeatures.add(li)!;
-}
 function bodiesOf(feat: any): BRepBody[] {
   const r: BRepBody[] = [];
   for (let i = 0; i < feat.bodies.count; i++) r.push(feat.bodies.item(i));
@@ -298,138 +170,7 @@ function named(bs: BRepBody[], name: string): BRepBody[] {
   bs.forEach((b, i) => { b.name = bs.length === 1 ? name : name + ' (' + (i + 1) + ')'; });
   return bs;
 }
-// Edge key: the edge whose tangent at its midpoint is parallel to `dir` and whose midpoint
-// is nearest `p` (mm) — FUSION.md §5.
-function edgeByKey(body: BRepBody, p: number[], dir: number[]): BRepEdge {
-  let best: BRepEdge | null = null, bestD = 1e30;
-  const q = P(p[0], p[1], p[2]), n = Math.hypot(dir[0], dir[1], dir[2]);
-  for (let i = 0; i < body.edges.count; i++) {
-    const e = body.edges.item(i);
-    const [, s, t] = e.evaluator.getParameterExtents();
-    const [, tan] = e.evaluator.getTangent((s + t) / 2);
-    tan.normalize();
-    if (Math.abs(dot(tan, dir)) / n < 0.9999) continue;
-    const [, m] = e.evaluator.getPointAtParameter((s + t) / 2);
-    const d = m.distanceTo(q);
-    if (d < bestD) { bestD = d; best = e; }
-  }
-  if (!best || bestD > 1e-3) throw new Error('no edge at key ' + p + ' dir ' + dir);
-  return best;
-}
-function allEdges(body: BRepBody): BRepEdge[] {
-  const r: BRepEdge[] = [];
-  for (let i = 0; i < body.edges.count; i++) r.push(body.edges.item(i));
-  return r;
-}
-// Face key: the face of `body` through `p` (mm) whose OUTWARD normal there is `n`.
-function faceByKey(c: Component, body: BRepBody, p: number[], n: number[]): BRepFace {
-  const pt = P(p[0], p[1], p[2]);
-  const hits = c.findBRepUsingPoint(pt, adsk.fusion.BRepEntityTypes.BRepFaceEntityType, 1e-4, false);
-  for (let i = 0; i < hits.count; i++) {
-    const f = hits.item(i) as BRepFace;
-    if (f.body !== body && f.body.entityToken !== body.entityToken) continue;
-    const [ok, nn] = f.evaluator.getNormalAtPoint(pt);
-    if (ok && dot(nn, n) > 0.9999 * Math.hypot(n[0], n[1], n[2])) return f;
-  }
-  throw new Error('no face at key ' + p + ' normal ' + n);
-}
-function fillet(c: Component, edges: BRepEdge[], t: string, chain: boolean) {
-  const fi = c.features.filletFeatures.createInput();
-  fi.edgeSetInputs.addConstantRadiusEdgeSet(edges, V(t, 'mm'), chain);
-  return c.features.filletFeatures.add(fi)!;
-}
-function chamfer(c: Component, edges: BRepEdge[], t: string) {
-  const ci = c.features.chamferFeatures.createInput2();
-  ci.chamferEdgeSets.addEqualDistanceChamferEdgeSet(edges, V(t, 'mm'), false);
-  return c.features.chamferFeatures.add(ci)!;
-}
-function shell(c: Component, faces: BRepFace[], t: string) {
-  const si = c.features.shellFeatures.createInput(faces, false);
-  si.insideThickness = V(t, 'mm');
-  return c.features.shellFeatures.add(si)!;
-}
-function combine(c: Component, target: BRepBody, tools: BRepBody[], op: number, keep: boolean) {
-  const ci = c.features.combineFeatures.createInput(target, adsk.core.ObjectCollection.createWithArray(tools));
-  ci.operation = op;
-  ci.isKeepToolBodies = keep;
-  return c.features.combineFeatures.add(ci)!;
-}
-function translate(c: Component, bs: BRepBody[], x: string, y: string, z: string) {
-  const mi = c.features.moveFeatures.createInput2(bs);
-  mi.defineAsTranslateXYZ(V(x, 'mm'), V(y, 'mm'), V(z, 'mm'), true);
-  return c.features.moveFeatures.add(mi)!;
-}
-// Rotate about a coordinate axis (k = 0..2) or, k < 0, about the axis through the origin
-// and a sketch point at `dir` (FUSION.md §2: no fixed-coordinate construction points).
-function rotate(c: Component, bs: BRepBody[], k: number, dir: number[], t: string, name: string) {
-  let axis: any;
-  if (k >= 0) axis = baseAxis(c, k);
-  else {
-    const sk = c.sketches.add(c.xYConstructionPlane)!;
-    sk.name = name + ' axis';
-    const sp = sk.sketchPoints.add(sk.modelToSketchSpace(P(10 * dir[0], 10 * dir[1], 10 * dir[2])));
-    const ai = c.constructionAxes.createInput();
-    ai.setByTwoPoints(c.originConstructionPoint, sp);
-    axis = c.constructionAxes.add(ai)!;
-    axis.name = name + ' axis';
-  }
-  const mi = c.features.moveFeatures.createInput2(bs);
-  mi.defineAsRotate(axis, V(t, 'deg'));
-  return c.features.moveFeatures.add(mi)!;
-}
-// datum's mirror is the reflected copy only: mirror, then remove the sources.
-function mirror(c: Component, bs: BRepBody[], k: number): BRepBody[] {
-  const plane = k === 0 ? c.yZConstructionPlane : k === 1 ? c.xZConstructionPlane : c.xYConstructionPlane;
-  const mi = c.features.mirrorFeatures.createInput(bs, plane);
-  const out = bodiesOf(c.features.mirrorFeatures.add(mi)!);
-  for (const b of bs) c.features.removeFeatures.add(b);
-  return out;
-}
-function uniqueBodies(bs: BRepBody[]): BRepBody[] {
-  const seen: { [t: string]: boolean } = {}, r: BRepBody[] = [];
-  for (const b of bs) { if (!seen[b.entityToken]) { seen[b.entityToken] = true; r.push(b); } }
-  return r;
-}
-// Linear pattern along a coordinate axis; the rectangular pattern needs an EXPLICIT
-// second direction of quantity 1 (else 3 coincident copies, FUSION.md §6).
-function linPattern(c: Component, ents: any[], k: number, n: string, d: string) {
-  const pi = c.features.rectangularPatternFeatures.createInput(ents, baseAxis(c, k),
-    V(n, ''), V(d, 'mm'), adsk.fusion.PatternDistanceType.SpacingPatternDistanceType);
-  pi.setDirectionTwo(baseAxis(c, (k + 1) % 3), V('1', ''), V('0 mm', 'mm'));
-  return c.features.rectangularPatternFeatures.add(pi)!;
-}
-function cirPattern(c: Component, ents: any[], k: number, n: string, a: string) {
-  const pi = c.features.circularPatternFeatures.createInput(ents, baseAxis(c, k));
-  pi.quantity = V(n, '');
-  pi.totalAngle = V(a, 'deg');
-  pi.isSymmetric = false;
-  return c.features.circularPatternFeatures.add(pi)!;
-}
-// A hole at a pinned sketch point; it runs against the neutral plane normal.
-function hole(c: Component, f: Frame, u: number, v: number, ue: string, ve: string, kind: number, d: string,
-              a: string, b: string, depth: string, tip: string, target: BRepBody) {
-  const sp = f.sk.sketchPoints.add(at(f, ue === '' ? u : jit(u, 1), ve === '' ? v : jit(v, 2)));
-  pin(f, sp, ue, u, ve, v);
-  const H = c.features.holeFeatures;
-  const hi = kind === 0 ? H.createSimpleInput(V(d, 'mm')) : kind === 1 ? H.createCounterboreInput(V(d, 'mm'), V(a, 'mm'), V(b, 'mm'))
-    : H.createCountersinkInput(V(d, 'mm'), V(a, 'mm'), V(b, 'deg'));
-  hi.setPositionBySketchPoint(sp);
-  if (depth === '') hi.setAllExtent(adsk.fusion.ExtentDirections.PositiveExtentDirection);
-  else hi.setDistanceExtent(V(depth, 'mm'));
-  hi.tipAngle = V(tip, 'deg');
-  if (f.flip) hi.isDefaultDirection = false;
-  hi.participantBodies = [target];
-  return H.add(hi)!;
-}
 
-// ---- components and measuring ------------------------------------------------------
-// A placement: rotation basis columns (x, y, z axes) and a translation (mm).
-function M(x: number[], y: number[], z: number[], t: number[]) {
-  const m = adsk.core.Matrix3D.create();
-  m.setWithCoordinateSystem(P(t[0], t[1], t[2]), adsk.core.Vector3D.create(x[0], x[1], x[2]),
-    adsk.core.Vector3D.create(y[0], y[1], y[2]), adsk.core.Vector3D.create(z[0], z[1], z[2]));
-  return m;
-}
 function measure(b: BRepBody) {
   const pp = b.getPhysicalProperties(adsk.fusion.CalculationAccuracy.VeryHighCalculationAccuracy);
   const bb = b.boundingBox, c = pp.centerOfMass;
