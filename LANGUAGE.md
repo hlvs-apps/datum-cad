@@ -2746,6 +2746,15 @@ Subcommands (each accepts a `.datum` file or a module directory):
   (An `.stl` of a single part is written in its print orientation, §7.4.)
 - `datum export FILE -o DIR` — one `<part>.step` (modeling frame) + `<part>.stl` (IN PRINT
   ORIENTATION: turned so the part's `print_up` points `+Z`, §7.4) per fabricated part.
+- `datum export FILE --target fusion -o DIR [--fn <part>] [--set name=value]… [--part <name>]
+  [--strict]` — PARAMETRIC export to Autodesk Fusion: the part function (default the first
+  `emit`), pinned like `datum configure` (its defaults, `--set`), as `<design>.fusion.ts` (a
+  script that rebuilds it with the parameters as Fusion user parameters) +
+  `<design>.fusion.params.ts`. An assembly becomes one component per distinct part, its copies
+  occurrences at the solved poses (fixed transforms), nested `br/a` sub-assemblies, fasteners and
+  panel nuts as purchased parts. The joint proofs and the obligations run before anything is
+  written; `--strict` refuses any frozen / fixed / structural fallback (`E0920`). Codes
+  `W0920`, `W0921`, `E0920`–`E0923` (`docs/ERRORS.md` §4e).
 - `datum verify FILE [--fem]` — compile + measure obligations (no export). FEM obligations
   (§9.2) are measured only with `--fem`; without it they are INDETERMINATE (`W0800`, exit 3).
 - `datum simulate FILE --motion [--fem]` — the MOTION check of every `ride(...)` (§9.4): per ride

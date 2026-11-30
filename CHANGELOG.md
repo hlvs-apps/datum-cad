@@ -4,6 +4,31 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+### Added
+
+- **Parametric export to Autodesk Fusion: `datum export <PATH> --target fusion -o <dir>`.** The
+  part function (`--fn`, else the first `emit`), pinned like `datum configure` (`--set
+  name=value`), becomes `<design>.fusion.ts`, a script for the Fusion MCP that rebuilds it with
+  its parameters as Fusion user parameters, plus `<design>.fusion.params.ts` to change them in
+  the open document.
+  - An assembly keeps its parts: one Fusion component per distinct part (datum export's
+    distinct-print rule, and the same parameters), identical copies occurrences of it at the
+    solved poses `datum assembly -o` writes, `br/a` members inside a sub-assembly `br`,
+    fasteners and norm panel nuts as purchased components (part number, envelope), custom nut
+    solids as parts, `reference(…)` geometry as reference components, connectors as data.
+  - Poses are fixed transforms for now: a pose that moves when a parameter moves is reported
+    (`W0920`). A component Fusion cannot build is exported as one exact frozen body (`W0921`).
+  - The joint proofs and the obligations run on the exported design before anything is
+    written, with `datum export`'s exit codes. `--strict` refuses any frozen, fixed or
+    structural fallback (`E0920`); `--part <name>` exports one component.
+  - A script too large for one MCP call (~30 KB) moves its frozen bodies' data into
+    `<design>.fusion.data-NN.ts`, run first.
+  - Checked in Fusion: a plate, the `sub_assembly` and the `bolted_assembly` examples match
+    datum's STEPs body for body, before and after a parameter change (moving poses exactly
+    where `W0920` said).
+
 ## [0.13.0.0] - 2026-11-29
 
 ### Added
