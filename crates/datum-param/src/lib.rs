@@ -18,6 +18,7 @@
 //! The contract and the per-target capability table: `docs/targets/MODEL.md`. The crate
 //! depends on `datum-core` only: no OpenCascade.
 
+pub mod lower;
 pub mod model;
 pub mod target;
 pub mod targets;
