@@ -429,13 +429,76 @@ impl<'m> Check<'m> {
             }
         }
     }
+
+    /// The joints: existing, distinct occurrences, each placed by one joint whose base is
+    /// placed by an EARLIER joint or by none (the solve order — so no cycle), no occurrence
+    /// placed both by a joint and inside one placed by a joint above it, limits only on a
+    /// limited kind, every expression of its slot's kind, a known connector, unique names.
+    fn joints(&mut self) {
+        let mut names = BTreeSet::new();
+        let mut placed: BTreeSet<&[usize]> = BTreeSet::new();
+        for (i, j) in self.model.joints.iter().enumerate() {
+            let site = format!("joint[{i}] {}", j.name);
+            if !names.insert(j.name.as_str()) {
+                self.err(&site, "name used twice");
+            }
+            for p in [&j.base, &j.placed] {
+                if self.model.occurrence(p).is_none() {
+                    self.err(&site, format!("no occurrence at {:?}", p.0));
+                }
+            }
+            if j.base == j.placed {
+                self.err(&site, "an occurrence jointed to itself");
+            }
+            if j.base.0.starts_with(&j.placed.0) {
+                self.err(&site, "its base lies inside the occurrence it places");
+            }
+            let later = self.model.joints[i + 1..]
+                .iter()
+                .any(|k| k.placed == j.base);
+            if later {
+                self.err(
+                    &site,
+                    "its base is placed by a LATER joint (joints follow the solve order)",
+                );
+            }
+            if !placed.insert(j.placed.0.as_slice()) {
+                self.err(&site, "its occurrence is placed by another joint too");
+            }
+            if j.limits.is_some() && j.kind.limited().is_none() {
+                self.err(
+                    &site,
+                    format!("a {} joint has no limited coordinate", j.kind.name()),
+                );
+            }
+            if let Some(c) = j.connector {
+                if c >= self.model.connectors.len() {
+                    self.err(&site, format!("no connector[{c}]"));
+                }
+            }
+            for (p, id, slot) in joint_exprs(j) {
+                self.expr(&format!("{site}.{p}"), id, slot);
+            }
+        }
+        // A jointed occurrence must not lie inside another jointed one (its pose would be
+        // set twice: by its joint and by its parent's).
+        for p in &placed {
+            if placed.iter().any(|q| q != p && p.starts_with(q)) {
+                self.err(
+                    format!("joint placing {p:?}"),
+                    "the occurrence lies inside another jointed occurrence",
+                );
+            }
+        }
+    }
 }
 
 impl ParamModel {
     /// Check every rule a writer relies on: parameters (leaves, derived formulas over
     /// EARLIER free parameters, defaults), the dimension of every expression slot, feature
     /// references (an earlier sketch of the right kind), body-slot def-use order, the
-    /// occurrence tree (no cycle) and the connectors' occurrences. All violations, in
+    /// occurrence tree (no cycle), the connectors' occurrences and the joints (solve order,
+    /// one joint per placed occurrence). All violations, in
     /// model order.
     pub fn validate(&self) -> Result<(), Vec<ModelError>> {
         let mut c = Check {
@@ -471,6 +534,9 @@ impl ParamModel {
             }
         }
         c.connectors();
+        if c.errors.is_empty() {
+            c.joints();
+        }
         if c.errors.is_empty() {
             Ok(())
         } else {

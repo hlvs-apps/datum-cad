@@ -81,6 +81,7 @@ impl ModelBuilder {
                 components: Vec::new(),
                 occurrences: Vec::new(),
                 connectors: Vec::new(),
+                joints: Vec::new(),
                 fixed: Vec::new(),
             },
         }
@@ -388,6 +389,11 @@ impl ModelBuilder {
     /// A connector.
     pub fn connector(&mut self, c: Connector) {
         self.m.connectors.push(c);
+    }
+
+    /// A joint (after the one placing its base).
+    pub fn joint(&mut self, j: Joint) {
+        self.m.joints.push(j);
     }
 
     /// Derive the ranges, validate, and return the model.

@@ -17,7 +17,10 @@
 //!   (datum's solved pose) under its member name; identical copies of a part are ONE
 //!   component with several occurrences.
 //! - **Connectors** ([`Connector`]): datum's connectors as data (kind, the two occurrences,
-//!   their mate frames), for a later phase to map onto target joints.
+//!   their mate frames).
+//! - **Joints** ([`Joint`]): what places each occurrence relative to another — a kind, two
+//!   mate frames and the motion at the pose, as expressions — so every occurrence's pose is
+//!   computable at any parameter point ([`EvaluatedModel::poses`]).
 //! - **References** ([`EdgeKey`], [`FaceKey`]): geometric keys (a point plus a direction /
 //!   normal, as expressions) that a recomputing target can re-select by.
 //!
@@ -30,7 +33,10 @@ mod eval;
 mod validate;
 
 pub use build::{BuildError, BuilderMark, ModelBuilder};
-pub use eval::{EvalIssue, EvaluatedFeature, EvaluatedModel, GuardStatus};
+pub use eval::{
+    axis_unit, frame_transform, joint_motion, EvalIssue, EvaluatedFeature, EvaluatedModel,
+    GuardStatus,
+};
 pub use validate::{ModelError, MAX_OCCURRENCES};
 
 pub use datum_core::param::{CmpOp, Cond, ExprArena, ExprId, Func, Node};
@@ -65,6 +71,10 @@ pub struct ParamModel {
     pub occurrences: Vec<Occurrence>,
     /// The connectors between occurrences, in source order.
     pub connectors: Vec<Connector>,
+    /// The joints that place the occurrences (`docs/targets/JOINTS.md`), each `base` placed
+    /// before its `placed`. An occurrence no joint places sits at its placement (the
+    /// ground, a sub-assembly).
+    pub joints: Vec<Joint>,
     /// Numbers that DEPEND on parameters but are no expression (datum's frozen numbers,
     /// `W0901`): the model holds them as constants at the default point; every target
     /// states them as fixed at export.
@@ -540,11 +550,12 @@ pub enum Construct {
     SubAssembly,
     Purchased,
     Connector,
+    Joint,
 }
 
 impl Construct {
     /// Every construct, in declaration order.
-    pub const ALL: [Construct; 21] = [
+    pub const ALL: [Construct; 22] = [
         Construct::Parameter,
         Construct::Sketch,
         Construct::Extrude,
@@ -566,6 +577,7 @@ impl Construct {
         Construct::SubAssembly,
         Construct::Purchased,
         Construct::Connector,
+        Construct::Joint,
     ];
 
     /// Its lower-case name (`extrude`, …).
@@ -592,6 +604,7 @@ impl Construct {
             Construct::SubAssembly => "sub-assembly",
             Construct::Purchased => "purchased",
             Construct::Connector => "connector",
+            Construct::Joint => "joint",
         }
     }
 }
@@ -680,8 +693,8 @@ pub enum Dof {
     Rz,
 }
 
-/// A datum connector between two occurrences, kept as data (the placement is the
-/// occurrences' fixed poses; a later phase maps connectors onto target joints).
+/// A datum connector between two occurrences, kept as data (the connector that PLACES an
+/// occurrence is also a [`Joint`]; one that closes a loop is data only).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Connector {
     /// datum's connector kind (`bolted`, `glued`, `coaxial`, `hinge`, …).
@@ -694,6 +707,113 @@ pub struct Connector {
     pub free: Vec<Dof>,
     /// A note (the fastener, the joint's spec …).
     pub note: String,
+}
+
+/// How a [`Joint`] lets its placed occurrence move relative to its base — datum's INTENDED
+/// freedoms of the connector (never a residual looseness). The axis / normal is one of the
+/// two mate frames' common axes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum JointKind {
+    /// No motion: the twist (`angle`, `offset` about / along `+Z`) is fixed.
+    Rigid,
+    /// Turns about `axis`.
+    Revolute { axis: Axis },
+    /// Travels along `axis`.
+    Slider { axis: Axis },
+    /// Turns about and travels along `axis`.
+    Cylindrical { axis: Axis },
+    /// Slides in the plane normal to `normal` and turns about it.
+    Planar { normal: Axis },
+    /// Turns freely about the frame origin.
+    Ball,
+}
+
+impl JointKind {
+    /// The axis the joint's `angle` turns about and its `offset` travels along.
+    pub fn axis(self) -> Axis {
+        match self {
+            JointKind::Revolute { axis }
+            | JointKind::Slider { axis }
+            | JointKind::Cylindrical { axis } => axis,
+            JointKind::Planar { normal } => normal,
+            JointKind::Rigid | JointKind::Ball => Axis::Z,
+        }
+    }
+
+    /// Its lower-case name (`rigid`, `revolute`, …).
+    pub fn name(self) -> &'static str {
+        match self {
+            JointKind::Rigid => "rigid",
+            JointKind::Revolute { .. } => "revolute",
+            JointKind::Slider { .. } => "slider",
+            JointKind::Cylindrical { .. } => "cylindrical",
+            JointKind::Planar { .. } => "planar",
+            JointKind::Ball => "ball",
+        }
+    }
+
+    /// What its [`JointLimits`] bound: the turn (`Angle`) of a revolute joint, the travel
+    /// (`Length`) of a slider; `None` — no limits — for every other kind.
+    pub fn limited(self) -> Option<ValueKind> {
+        match self {
+            JointKind::Revolute { .. } => Some(ValueKind::Angle),
+            JointKind::Slider { .. } => Some(ValueKind::Length),
+            _ => None,
+        }
+    }
+}
+
+/// The range of a joint's free coordinate (rad for a turn, mm for a travel), in the joint's
+/// own orientation (base → placed).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JointLimits {
+    pub lo: ExprId,
+    pub hi: ExprId,
+}
+
+/// A JOINT: the connector (or the hardware mount) that places occurrence `placed` relative
+/// to occurrence `base`. The pose it gives (`docs/targets/JOINTS.md`):
+///
+/// `pose(placed) = pose(base) ∘ F_base ∘ K ∘ F_placed⁻¹`, `K = T(offset · a) · R(a, angle)`
+///
+/// with `F` the mate frames ([`MateFrame`], each in its occurrence's component frame) and
+/// `a` the kind's axis. `angle` / `offset` are the joint's coordinates at the model's pose (a
+/// free coordinate's value, or a rigid joint's fixed twist). The model's joints are listed
+/// so that every `base` is placed before (the ground first): datum's solve order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Joint {
+    /// Unique within the model.
+    pub name: String,
+    pub kind: JointKind,
+    /// The occurrence it is placed against (already placed).
+    pub base: OccPath,
+    /// The occurrence it places.
+    pub placed: OccPath,
+    pub frame_base: MateFrame,
+    pub frame_placed: MateFrame,
+    /// The turn about the axis (`Angle`) at the model's pose.
+    pub angle: ExprId,
+    /// The travel along the axis (`Length`) at the model's pose.
+    pub offset: ExprId,
+    /// The free coordinate's range (only for a [`JointKind::limited`] kind).
+    pub limits: Option<JointLimits>,
+    /// The connector it maps (index into [`ParamModel::connectors`]); `None` for a fastener
+    /// or a panel nut mounted on its member.
+    pub connector: Option<usize>,
+    /// What it is (`bolted plate a → b`, the fastener …).
+    pub note: String,
+}
+
+/// An occurrence's pose in the root's frame at an evaluated point ([`EvaluatedModel::poses`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct EvaluatedPose {
+    pub path: OccPath,
+    /// The `/`-joined member name.
+    pub name: String,
+    /// Row-major rotation + translation (mm): the root's coordinates of the component's.
+    pub pose: datum_core::assembly::Transform,
+    /// Whether a joint placed it (else its placement chain did).
+    pub jointed: bool,
 }
 
 impl ParamModel {
@@ -1011,6 +1131,23 @@ pub fn placement_exprs(p: &Placement) -> Vec<(String, ExprId, ValueKind)> {
     let mut out = Vec::new();
     let mut f = |path: &str, id: ExprId, s: ValueKind| out.push((path.to_string(), id, s));
     Walk::new(&mut f).placement(p);
+    out
+}
+
+/// Every expression of a joint: its two frames, its motion and its limits.
+pub fn joint_exprs(j: &Joint) -> Vec<(String, ExprId, ValueKind)> {
+    let mut out = Vec::new();
+    let mut f = |path: &str, id: ExprId, s: ValueKind| out.push((path.to_string(), id, s));
+    let mut w = Walk::new(&mut f);
+    w.mate("frame_base", &j.frame_base);
+    w.mate("frame_placed", &j.frame_placed);
+    w.at("angle", j.angle, ValueKind::Angle);
+    w.at("offset", j.offset, ValueKind::Length);
+    if let Some(l) = j.limits {
+        let kind = j.kind.limited().unwrap_or(ValueKind::Scalar);
+        w.at("limits.lo", l.lo, kind);
+        w.at("limits.hi", l.hi, kind);
+    }
     out
 }
 

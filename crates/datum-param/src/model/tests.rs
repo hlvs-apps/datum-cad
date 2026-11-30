@@ -238,3 +238,133 @@ fn the_expression_parser_builds_the_tree_it_reads() {
     assert!(matches!(b2.e("3 parsecs"), Err(BuildError::Parse { .. })));
     assert!(matches!(b2.e("w / (w - 10mm)"), Err(BuildError::Expr(_))));
 }
+
+/// A base, a lever jointed to it by a revolute joint (frame `(px, 0, 5)` on the base,
+/// `(0, 0, 2)` on the lever, turned `30°`), a cap rigid on the lever, nested in `asm`.
+fn hinged() -> ParamModel {
+    let mut b = ModelBuilder::new("hinged");
+    b.param("px", mm(10.0)).unwrap();
+    let base = b.component("base", ComponentRole::Made);
+    let lever = b.component("lever", ComponentRole::Made);
+    let asm = b.component("asm", ComponentRole::Made);
+    let id = b.identity().unwrap();
+    b.occurrence(None, "base", base, id);
+    b.occurrence(Some(asm), "lever", lever, id);
+    b.occurrence(Some(asm), "cap", lever, id);
+    b.occurrence(None, "asm", asm, id);
+    let frame = |b: &mut ModelBuilder, x: &str, y: &str, z: &str| MateFrame {
+        origin: b.v3(x, y, z).unwrap(),
+        z: b.v3("0", "0", "1").unwrap(),
+        x: b.v3("1", "0", "0").unwrap(),
+    };
+    let fb = frame(&mut b, "px", "0mm", "5mm");
+    let fp = frame(&mut b, "0mm", "0mm", "2mm");
+    let (angle, offset) = (b.e("30deg").unwrap(), b.e("0mm").unwrap());
+    let (lo, hi) = (b.e("-30deg").unwrap(), b.e("60deg").unwrap());
+    b.joint(Joint {
+        name: "lever".into(),
+        kind: JointKind::Revolute { axis: Axis::Z },
+        base: OccPath(vec![0]),
+        placed: OccPath(vec![1, 0]),
+        frame_base: fb,
+        frame_placed: fp,
+        angle,
+        offset,
+        limits: Some(JointLimits { lo, hi }),
+        connector: None,
+        note: String::new(),
+    });
+    let f0 = frame(&mut b, "0mm", "0mm", "0mm");
+    let f1 = frame(&mut b, "0mm", "0mm", "0mm");
+    let (zero_a, lift) = (b.e("0deg").unwrap(), b.e("4mm").unwrap());
+    b.joint(Joint {
+        name: "cap".into(),
+        kind: JointKind::Rigid,
+        base: OccPath(vec![1, 0]),
+        placed: OccPath(vec![1, 1]),
+        frame_base: f0,
+        frame_placed: f1,
+        angle: zero_a,
+        offset: lift,
+        limits: None,
+        connector: None,
+        note: String::new(),
+    });
+    b.finish().unwrap()
+}
+
+// Value: protects=the pose a joint gives (frames coincide, then K = T(offset·z)·Rz(angle),
+// the placed frame undone), chained base-first through nested occurrences, following a
+// parameter; fails_when=the composition order, the turn sense or the chain changes;
+// why_new=Phase 6 joints; seam=none; no_claim=a target's own joint (the Fusion acceptance)
+#[test]
+fn joints_place_occurrences_and_follow_the_parameters() {
+    let m = hinged();
+    let ev = m.evaluate(&BTreeMap::new());
+    assert!(ev.issues.is_empty(), "{:?}", ev.issues);
+    let pose = |ev: &EvaluatedModel, name: &str| {
+        ev.poses
+            .iter()
+            .find(|p| p.name == name)
+            .map(|p| p.pose)
+            .unwrap()
+    };
+    let close = |a: [f64; 3], b: [f64; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-12);
+    // The lever: its frame (z 2) onto the base's (10, 0, 5), turned 30° about z.
+    let l = pose(&ev, "asm/lever");
+    assert!(close(l.trans, [10.0, 0.0, 3.0]), "{:?}", l.trans);
+    let c30 = 30f64.to_radians().cos();
+    assert!((l.rot[0][0] - c30).abs() < 1e-12 && (l.rot[1][0] - 0.5).abs() < 1e-12);
+    // The cap rides on the lever, 4 mm up its z.
+    assert!(close(pose(&ev, "asm/cap").trans, [10.0, 0.0, 7.0]));
+    assert_eq!(ev.poses.iter().filter(|p| p.jointed).count(), 2);
+    // px follows.
+    let moved = m.evaluate(&[("px".to_string(), mm(15.0))].into_iter().collect());
+    assert!(close(pose(&moved, "asm/lever").trans, [15.0, 0.0, 3.0]));
+    assert!(close(pose(&moved, "asm/cap").trans, [15.0, 0.0, 7.0]));
+    // The joint's numbers are evaluated like every other site.
+    assert_eq!(
+        moved.number("joint[0] lever", "frame_base.origin.x"),
+        Some(mm(15.0))
+    );
+}
+
+// Value: protects=the joint rules writers rely on (solve order, one joint per occurrence,
+// limits only on a limited kind, the slot dimensions); fails_when=a cyclic or doubly placed
+// joint validates; why_new=Phase 6; seam=none; no_claim=-
+#[test]
+fn joints_validate_their_order_and_kinds() {
+    let good = hinged();
+    assert!(good.validate().is_ok());
+    // The cap joint before the lever's: its base is placed by a LATER joint.
+    let mut m = good.clone();
+    m.joints.swap(0, 1);
+    let e = m.validate().unwrap_err();
+    assert!(e.iter().any(|e| e.message.contains("LATER joint")), "{e:?}");
+    // Placed twice.
+    let mut m = good.clone();
+    let mut again = m.joints[1].clone();
+    again.name = "again".into();
+    m.joints.push(again);
+    let e = m.validate().unwrap_err();
+    assert!(
+        e.iter().any(|e| e.message.contains("another joint")),
+        "{e:?}"
+    );
+    // Limits on a rigid joint, an angle in a length slot.
+    let mut m = good.clone();
+    m.joints[1].limits = m.joints[0].limits;
+    m.joints[1].offset = m.joints[0].angle;
+    let e = m.validate().unwrap_err();
+    assert!(
+        e.iter()
+            .any(|e| e.message.contains("no limited coordinate")),
+        "{e:?}"
+    );
+    assert!(e.iter().any(|e| e.site.ends_with(".offset")), "{e:?}");
+    // Its base inside the occurrence it places.
+    let mut m = good;
+    m.joints[0].base = OccPath(vec![1, 0]);
+    m.joints[0].placed = OccPath(vec![1]);
+    assert!(m.validate().is_err());
+}

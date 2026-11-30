@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use datum_core::assembly::Transform;
 use datum_core::param::ExprEval;
 
 use super::*;
@@ -43,8 +44,12 @@ pub struct EvaluatedModel {
     /// Per [`ParamModel::guards`] entry, index-aligned.
     pub guards: Vec<GuardStatus>,
     /// Every component's features (components in order, features in order), then every
-    /// occurrence (depth-first) and every connector.
+    /// occurrence (depth-first), every connector and every joint.
     pub features: Vec<EvaluatedFeature>,
+    /// Every occurrence's POSE in the root's frame (depth-first, [`walk_occurrences`]
+    /// order): placed by its joint (`docs/targets/JOINTS.md`), else by its placement in its
+    /// parent's pose. Empty when a number it needs failed (an issue says which).
+    pub poses: Vec<EvaluatedPose>,
     /// What could not be evaluated.
     pub issues: Vec<EvalIssue>,
 }
@@ -68,6 +73,11 @@ impl EvaluatedModel {
                 .iter()
                 .map(move |(p, q)| (format!("{}:{p}", f.site), *q))
         })
+    }
+
+    /// The pose of the occurrence at `path`, if evaluated.
+    pub fn pose(&self, path: &OccPath) -> Option<&EvaluatedPose> {
+        self.poses.iter().find(|p| p.path == *path)
     }
 
     /// Whether every guard holds and nothing failed to evaluate.
@@ -180,11 +190,187 @@ impl ParamModel {
                 &mut issues,
             );
         }
+        for (i, j) in self.joints.iter().enumerate() {
+            record(
+                format!("joint[{i}] {}", j.name),
+                Construct::Joint,
+                joint_exprs(j),
+                &mut ev,
+                &mut issues,
+            );
+        }
+        let poses = if issues.is_empty() {
+            match self.poses_with(&mut ev) {
+                Ok(p) => p,
+                Err(e) => {
+                    issues.push(e);
+                    Vec::new()
+                }
+            }
+        } else {
+            Vec::new()
+        };
         EvaluatedModel {
             params,
             guards,
             features,
+            poses,
             issues,
         }
     }
+
+    /// Every occurrence's pose with the numbers of `ev` (see [`EvaluatedModel::poses`]).
+    fn poses_with(&self, ev: &mut ExprEval<'_>) -> Result<Vec<EvaluatedPose>, EvalIssue> {
+        let fail = |site: String, error: String| EvalIssue { site, error };
+        let occs = walk_occurrences(self, MAX_OCCURRENCES);
+        let mut placed_by: BTreeMap<&[usize], usize> = BTreeMap::new();
+        for (k, j) in self.joints.iter().enumerate() {
+            placed_by.entry(j.placed.0.as_slice()).or_insert(k);
+        }
+        let mut local: Vec<Transform> = Vec::with_capacity(occs.len());
+        for (_, name, occ) in &occs {
+            local.push(
+                placement_transform(ev, &occ.placement)
+                    .map_err(|e| fail(format!("occurrence {name}"), e))?,
+            );
+        }
+        let mut motion: Vec<Transform> = Vec::with_capacity(self.joints.len());
+        for (k, j) in self.joints.iter().enumerate() {
+            motion.push(
+                joint_transform(ev, j).map_err(|e| fail(format!("joint[{k}] {}", j.name), e))?,
+            );
+        }
+        // Resolve in passes: an occurrence needs its parent's (or its joint base's) pose
+        // first. Bounded by the occurrence count (a cycle leaves some unresolved).
+        let mut world: BTreeMap<&[usize], Transform> = BTreeMap::new();
+        for _ in 0..=occs.len() {
+            let mut progress = false;
+            for (i, (path, _, _)) in occs.iter().enumerate() {
+                let key = path.0.as_slice();
+                if world.contains_key(key) {
+                    continue;
+                }
+                let pose = match placed_by.get(key) {
+                    Some(&k) => match world.get(self.joints[k].base.0.as_slice()) {
+                        Some(b) => b.compose(&motion[k]),
+                        None => continue,
+                    },
+                    None => match key.split_last() {
+                        Some((_, up)) if !up.is_empty() => match world.get(up) {
+                            Some(p) => p.compose(&local[i]),
+                            None => continue,
+                        },
+                        _ => local[i],
+                    },
+                };
+                world.insert(key, pose);
+                progress = true;
+            }
+            if !progress {
+                break;
+            }
+        }
+        let mut out = Vec::with_capacity(occs.len());
+        for (path, name, _) in &occs {
+            let Some(pose) = world.get(path.0.as_slice()) else {
+                return Err(fail(
+                    format!("occurrence {name}"),
+                    "its joint chain does not reach a placed occurrence".to_string(),
+                ));
+            };
+            out.push(EvaluatedPose {
+                path: path.clone(),
+                name: name.clone(),
+                pose: *pose,
+                jointed: placed_by.contains_key(path.0.as_slice()),
+            });
+        }
+        Ok(out)
+    }
+}
+
+/// A value of `ev` as an `f64` (an error message when it fails or is not finite).
+fn num(ev: &mut ExprEval<'_>, id: ExprId) -> Result<f64, String> {
+    let q = ev
+        .value(id)
+        .map_err(|e| format!("expression #{}: {e}", id.index()))?;
+    if q.value.is_finite() {
+        Ok(q.value)
+    } else {
+        Err(format!("expression #{} is not finite", id.index()))
+    }
+}
+
+fn v3(ev: &mut ExprEval<'_>, v: V3) -> Result<[f64; 3], String> {
+    Ok([num(ev, v[0])?, num(ev, v[1])?, num(ev, v[2])?])
+}
+
+/// A placement as a rigid transform.
+fn placement_transform(ev: &mut ExprEval<'_>, p: &Placement) -> Result<Transform, String> {
+    let rot = match p.rotation {
+        Rotation::Identity => Transform::IDENTITY.rot,
+        Rotation::AxisAngle { axis, angle } => {
+            let a = v3(ev, axis)?;
+            Transform::rotation(a[0], a[1], a[2], num(ev, angle)?)
+                .ok_or("a zero rotation axis")?
+                .rot
+        }
+        Rotation::Basis { x, y, z } => {
+            let (x, y, z) = (v3(ev, x)?, v3(ev, y)?, v3(ev, z)?);
+            [[x[0], y[0], z[0]], [x[1], y[1], z[1]], [x[2], y[2], z[2]]]
+        }
+    };
+    Ok(Transform {
+        rot,
+        trans: v3(ev, p.translation)?,
+    })
+}
+
+/// A mate frame as the transform from its coordinates to its component's: the columns `x`,
+/// `y = z × x`, `z` (both axes normalized), translated to `origin`.
+pub fn frame_transform(origin: [f64; 3], z: [f64; 3], x: [f64; 3]) -> Result<Transform, String> {
+    let unit = |v: [f64; 3]| {
+        let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        (n.is_finite() && n > 1e-12).then(|| [v[0] / n, v[1] / n, v[2] / n])
+    };
+    let z = unit(z).ok_or("a mate frame's z axis is zero")?;
+    let x = unit(x).ok_or("a mate frame's x axis is zero")?;
+    let y = [
+        z[1] * x[2] - z[2] * x[1],
+        z[2] * x[0] - z[0] * x[2],
+        z[0] * x[1] - z[1] * x[0],
+    ];
+    Ok(Transform {
+        rot: [[x[0], y[0], z[0]], [x[1], y[1], z[1]], [x[2], y[2], z[2]]],
+        trans: origin,
+    })
+}
+
+fn mate(ev: &mut ExprEval<'_>, m: &MateFrame) -> Result<Transform, String> {
+    frame_transform(v3(ev, m.origin)?, v3(ev, m.z)?, v3(ev, m.x)?)
+}
+
+/// The unit vector of a coordinate axis.
+pub fn axis_unit(a: Axis) -> [f64; 3] {
+    match a {
+        Axis::X => [1.0, 0.0, 0.0],
+        Axis::Y => [0.0, 1.0, 0.0],
+        Axis::Z => [0.0, 0.0, 1.0],
+    }
+}
+
+/// A joint's motion `K = T(offset · a) · R(a, angle)` (`a` the kind's axis).
+pub fn joint_motion(kind: JointKind, angle: f64, offset: f64) -> Transform {
+    let a = axis_unit(kind.axis());
+    let mut k = Transform::rotation(a[0], a[1], a[2], angle).unwrap_or(Transform::IDENTITY);
+    k.trans = [a[0] * offset, a[1] * offset, a[2] * offset];
+    k
+}
+
+/// `F_base ∘ K ∘ F_placed⁻¹`: the placed occurrence's pose in the base's frame.
+fn joint_transform(ev: &mut ExprEval<'_>, j: &Joint) -> Result<Transform, String> {
+    let fb = mate(ev, &j.frame_base)?;
+    let fp = mate(ev, &j.frame_placed)?;
+    let k = joint_motion(j.kind, num(ev, j.angle)?, num(ev, j.offset)?);
+    Ok(fb.compose(&k).compose(&fp.inverse()))
 }
