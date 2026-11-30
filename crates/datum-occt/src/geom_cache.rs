@@ -48,6 +48,7 @@ const SHIM_SOURCE_HASH: &str = env!("DATUM_OCCT_SHIM_SOURCE_HASH");
 /// The rest of this crate's `src/`, embedded: hashing it in the build script would rerun
 /// that script — a full C++ shim rebuild — for every edit of these files.
 const OTHER_SOURCES: &[(&str, &[u8])] = &[
+    ("src/brep.rs", include_bytes!("brep.rs")),
     ("src/display.rs", include_bytes!("display.rs")),
     ("src/geom_cache.rs", include_bytes!("geom_cache.rs")),
 ];
