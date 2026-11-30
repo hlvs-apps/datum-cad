@@ -37,6 +37,7 @@ use crate::ir::{
     NutRef, PanelNut, ProfileId, ShapeId, ShapeKind, Signature, StandardPartKind, SubShapeKind,
     SubShapeRef,
 };
+use crate::param::slots::{IrMark, IrObject};
 use crate::param::{CmpOp, Cond, ExprId, GuardKind, Op, ParamKind, ParamState, Sym};
 use crate::process::{is_process, seed_targets, BuiltinProcess, FdmSettings, SettingError};
 use crate::span::{Span, Spanned};
@@ -1261,6 +1262,66 @@ impl<'a> Evaluator<'a> {
         let (n0, g0) = (st.nodes(), st.guard_count());
         st.pin(kind, q, sym, span);
         self.charge_param(n0, g0, span)
+    }
+
+    // -- IR number bindings (parametric mode) ---------------------------------
+
+    /// The current end of the IR arenas (what a builtin call is about to add).
+    fn ir_mark(&self) -> IrMark {
+        IrMark::of(&self.design)
+    }
+
+    /// Bind every number of `obj` — just stored by the builtin at `span` — to `src`, in
+    /// the object's visit order ([`crate::param::slots`]). A number that is not bit for
+    /// bit its source (or with no source) is bound UNTRACKED: the builtin derived it. A
+    /// source list of another length binds every number untracked. No-op outside
+    /// parametric mode.
+    fn bind_obj(&mut self, obj: IrObject, src: &[Option<(Quantity, Sym<ExprId>)>], span: Span) {
+        if self.param.is_none() {
+            return;
+        }
+        let nums = crate::param::slots::object_numbers(&self.design, obj);
+        let aligned = nums.len() == src.len();
+        let Some(st) = self.param.as_mut() else {
+            return;
+        };
+        for (k, (slot, stored)) in nums.into_iter().enumerate() {
+            let sym = match src.get(k).copied().flatten() {
+                Some((q, s)) if aligned && crate::param::expr::same_quantity(q, stored) => s,
+                _ => Sym::Untracked,
+            };
+            st.bind(slot, sym, span);
+        }
+    }
+
+    /// [`Self::bind_obj`] from the numbers of the builtin arguments `args` (each
+    /// flattened in order: a number, or the numbers of a tuple / list).
+    fn bind_args(&mut self, obj: IrObject, argv: &[(Value, Span)], args: &[usize], span: Span) {
+        if self.param.is_none() {
+            return;
+        }
+        let src = arg_nums(argv, args);
+        self.bind_obj(obj, &src, span);
+    }
+
+    /// Bind every number of every object created since `mark` that no binding names yet
+    /// to `sym`: the numbers a COMPOSITE builtin derives itself (a joint's sized
+    /// features, a located interface's frame, a panel's thickness — untracked) or reads
+    /// from a norm table (a standard part's dimensions — constant). Each composite
+    /// builtin calls this explicitly for what it builds. No-op outside parametric mode.
+    fn bind_since(&mut self, mark: IrMark, sym: Sym<ExprId>, span: Span) {
+        if self.param.is_none() {
+            return;
+        }
+        for obj in crate::param::slots::objects_since(&self.design, &mark) {
+            for (slot, _) in crate::param::slots::object_numbers(&self.design, obj) {
+                if let Some(st) = self.param.as_mut() {
+                    if !st.is_bound(&slot) {
+                        st.bind(slot, sym, span);
+                    }
+                }
+            }
+        }
     }
 
     // -- statements ---------------------------------------------------------
@@ -3033,9 +3094,15 @@ impl<'a> Evaluator<'a> {
             let process = BuiltinProcess::from_ident(&ident);
             if let Some(p) = process.filter(|p| p.setting(field).is_some()) {
                 if let Some(q) = self.resolved_settings(p, &overrides).get(field) {
-                    // Resolved through settings literals whose fields may be computed:
-                    // not followed.
-                    return Ok(Value::opaque(q));
+                    // A field the settings LITERAL sets may be computed (its tracking is
+                    // not kept): not followed. Otherwise it is the built-in default or
+                    // the design-level block `fn main` declares — evaluated in `main`'s
+                    // scope, which has no parameters: a constant.
+                    return Ok(if overrides.contains_key(field) {
+                        Value::opaque(q)
+                    } else {
+                        Value::konst(q)
+                    });
                 }
             }
             self.fatal(
@@ -3439,51 +3506,89 @@ impl<'a> Evaluator<'a> {
             && !self.in_imported_module
             && self.fns.contains_key(&name);
         // Reserved contract forms receive SOME arguments un-evaluated, and take
-        // positional arguments only.
-        match name.as_str() {
-            _ if user_shadows => {}
-            "require" => return self.eval_require(args, span, scope),
-            "ensure" => return self.eval_ensure(args, span, scope),
-            "obligation" => return self.eval_obligation(args, span, scope),
-            "provide" => return self.eval_provide(args, span, scope),
-            "connect" => return self.eval_connect(args, span, scope),
-            "bolt" => return self.eval_bolt(args, span, scope),
-            "bayonet" => return self.eval_bayonet(args, span, scope),
-            "glue" => return self.eval_frame_connector("glue", ConnectorKind::Glued, args, span, scope),
-            "nest" => return self.eval_frame_connector("nest", ConnectorKind::Nested, args, span, scope),
-            "joint" => return self.eval_joint_connector(args, span, scope),
-            "screw" => return self.eval_screw(args, span, scope),
-            "pivot" => return self.eval_mech_joint(crate::ir::MechKind::Pivot, args, span, scope),
-            "slide" => return self.eval_mech_joint(crate::ir::MechKind::Slide, args, span, scope),
-            "rail" => return self.eval_mech_joint(crate::ir::MechKind::Rail, args, span, scope),
-            "rest" => return self.eval_mech_joint(crate::ir::MechKind::Rest, args, span, scope),
-            "attach" => return self.eval_attach(args, span, scope),
-            "ride" => return self.eval_ride(args, span, scope),
-            "tensioner" => return self.eval_tensioner(args, span, scope),
-            "wheel" => return self.eval_wheel(args, span, scope),
-            "drop_in" | "thread_from" => return self.eval_ride_assembly(&name, args, span, scope),
-            "ball_joint" | "hinge_joint" | "peg_joint" => {
-                return self.eval_joint_builder(&name, args, span, scope)
-            }
-            "tongue_joint" => return self.eval_tongue_builder(args, span, scope),
-            "panel_mount" => {
-                return self.eval_frame_connector(
+        // positional arguments only. Each stores IR numbers it binds itself (a `provide`'s
+        // signature, a `connect`'s center distance, a `bayonet`'s lock angle) and numbers
+        // it DERIVES: those are bound afterwards as `derived` — untracked (a joint's sized
+        // features, a located interface's frame, a panel's thickness), or constant for a
+        // standard part read from its norm table by literal designation tokens.
+        let mark = self.ir_mark();
+        let untracked = Sym::Untracked;
+        let (out, derived) = match name.as_str() {
+            _ if user_shadows => (None, untracked),
+            "require" => (Some(self.eval_require(args, span, scope)), untracked),
+            "ensure" => (Some(self.eval_ensure(args, span, scope)), untracked),
+            "obligation" => (Some(self.eval_obligation(args, span, scope)), untracked),
+            "provide" => (Some(self.eval_provide(args, span, scope)), untracked),
+            "connect" => (Some(self.eval_connect(args, span, scope)), untracked),
+            "bolt" => (Some(self.eval_bolt(args, span, scope)), untracked),
+            "bayonet" => (Some(self.eval_bayonet(args, span, scope)), untracked),
+            "glue" => (
+                Some(self.eval_frame_connector("glue", ConnectorKind::Glued, args, span, scope)),
+                untracked,
+            ),
+            "nest" => (
+                Some(self.eval_frame_connector("nest", ConnectorKind::Nested, args, span, scope)),
+                untracked,
+            ),
+            "joint" => (
+                Some(self.eval_joint_connector(args, span, scope)),
+                untracked,
+            ),
+            "screw" => (Some(self.eval_screw(args, span, scope)), untracked),
+            "pivot" => (
+                Some(self.eval_mech_joint(crate::ir::MechKind::Pivot, args, span, scope)),
+                untracked,
+            ),
+            "slide" => (
+                Some(self.eval_mech_joint(crate::ir::MechKind::Slide, args, span, scope)),
+                untracked,
+            ),
+            "rail" => (
+                Some(self.eval_mech_joint(crate::ir::MechKind::Rail, args, span, scope)),
+                untracked,
+            ),
+            "rest" => (
+                Some(self.eval_mech_joint(crate::ir::MechKind::Rest, args, span, scope)),
+                untracked,
+            ),
+            "attach" => (Some(self.eval_attach(args, span, scope)), untracked),
+            "ride" => (Some(self.eval_ride(args, span, scope)), untracked),
+            "tensioner" => (Some(self.eval_tensioner(args, span, scope)), untracked),
+            "wheel" => (Some(self.eval_wheel(args, span, scope)), untracked),
+            "drop_in" | "thread_from" => (
+                Some(self.eval_ride_assembly(&name, args, span, scope)),
+                untracked,
+            ),
+            "ball_joint" | "hinge_joint" | "peg_joint" => (
+                Some(self.eval_joint_builder(&name, args, span, scope)),
+                untracked,
+            ),
+            "tongue_joint" => (Some(self.eval_tongue_builder(args, span, scope)), untracked),
+            "panel_mount" => (
+                Some(self.eval_frame_connector(
                     "panel_mount",
                     ConnectorKind::PanelMount,
                     args,
                     span,
                     scope,
-                )
-            }
+                )),
+                untracked,
+            ),
             // Standard-part builders read bare designation tokens un-evaluated.
-            "cap_screw" | "hex_nut" | "ball_bearing" => {
-                return self.eval_standard_builder(&name, args, span)
-            }
+            "cap_screw" | "hex_nut" | "ball_bearing" => (
+                Some(self.eval_standard_builder(&name, args, span)),
+                Sym::Const,
+            ),
             // FEM load cases (W4b) read their region arguments' NAMES too.
-            _ if crate::typeck::is_fem_builtin(&name) => {
-                return self.eval_fem_builtin(&name, args, span, scope)
-            }
-            _ => {}
+            _ if crate::typeck::is_fem_builtin(&name) => (
+                Some(self.eval_fem_builtin(&name, args, span, scope)),
+                untracked,
+            ),
+            _ => (None, untracked),
+        };
+        if let Some(out) = out {
+            self.bind_since(mark, derived, span);
+            return out;
         }
 
         // `len(xs)` of a BOUND list reads its length in place: evaluating `xs` would
@@ -3864,6 +3969,7 @@ impl<'a> Evaluator<'a> {
                 let h = self.arg_number(name, argv, 1, span)?;
                 let axis = self.arg_shape(name, argv, 2, span)?;
                 let id = geom_stub::cylinder(&mut self.design, dia, h, axis, span);
+                self.bind_args(IrObject::Shape(id), argv, &[0, 1], span);
                 // dim 0=diameter (arg 0), 1=height (arg 1); arg 2 is the axis.
                 self.record_dim_prov(id, argprov, &[(0, 0), (1, 1)]);
                 Ok(Some(Value::Shape(id)))
@@ -3878,6 +3984,7 @@ impl<'a> Evaluator<'a> {
                 let h = self.arg_number(name, argv, 2, span)?;
                 let axis = self.arg_shape(name, argv, 3, span)?;
                 let id = geom_stub::cone(&mut self.design, base, top, h, axis, span);
+                self.bind_args(IrObject::Shape(id), argv, &[0, 1, 2], span);
                 // dim 0=base_diameter, 1=top_diameter, 2=height; arg 3 is the axis.
                 self.record_dim_prov(id, argprov, &[(0, 0), (1, 1), (2, 2)]);
                 Ok(Some(Value::Shape(id)))
@@ -3887,6 +3994,7 @@ impl<'a> Evaluator<'a> {
                 let y = self.arg_number(name, argv, 1, span)?;
                 let z = self.arg_number(name, argv, 2, span)?;
                 let id = geom_stub::box3(&mut self.design, x, y, z, span);
+                self.bind_args(IrObject::Shape(id), argv, &[0, 1, 2], span);
                 // dim 0=dx, 1=dy, 2=dz (args 0,1,2).
                 self.record_dim_prov(id, argprov, &[(0, 0), (1, 1), (2, 2)]);
                 Ok(Some(Value::Shape(id)))
@@ -3923,6 +4031,15 @@ impl<'a> Evaluator<'a> {
                     span,
                     Vec::new(),
                 );
+                // The axis offset defaults to the constant `0mm`.
+                if self.param.is_some() {
+                    let mut src = arg_nums(argv, &[1]);
+                    src.push(match argv.get(2) {
+                        Some(_) => arg_nums(argv, &[2]).into_iter().next().flatten(),
+                        None => Some((axis_offset, Sym::Const)),
+                    });
+                    self.bind_obj(IrObject::Shape(id), &src, span);
+                }
                 Ok(Some(Value::Shape(id)))
             }
             // `sphere(diameter)` (W3) — a solid sphere centred on the origin. A
@@ -3937,6 +4054,7 @@ impl<'a> Evaluator<'a> {
                 let id = self
                     .design
                     .add_shape(ShapeKind::Sphere { diameter }, span, Vec::new());
+                self.bind_args(IrObject::Shape(id), argv, &[0], span);
                 Ok(Some(Value::Shape(id)))
             }
             "revolve" => {
@@ -3945,6 +4063,7 @@ impl<'a> Evaluator<'a> {
                 let angle = self.arg_number(name, argv, 2, span)?;
                 let axis = self.arg_shape(name, argv, 3, span)?;
                 let id = geom_stub::revolve(&mut self.design, width, height, angle, axis, span);
+                self.bind_args(IrObject::Shape(id), argv, &[0, 1, 2], span);
                 // dim 0=width, 1=height, 2=angle; arg 3 is the axis.
                 self.record_dim_prov(id, argprov, &[(0, 0), (1, 1), (2, 2)]);
                 Ok(Some(Value::Shape(id)))
@@ -3954,6 +4073,7 @@ impl<'a> Evaluator<'a> {
                 let bore = self.arg_number(name, argv, 1, span)?;
                 let axis = self.arg_shape(name, argv, 2, span)?;
                 let id = geom_stub::bore_hole(&mut self.design, blank, bore, axis, span);
+                self.bind_args(IrObject::Shape(id), argv, &[1], span);
                 Ok(Some(Value::Shape(id)))
             }
             // `fillet(solid, radius)` rounds ALL edges of `solid` with a uniform
@@ -3965,6 +4085,7 @@ impl<'a> Evaluator<'a> {
                 let solid = self.arg_shape(name, argv, 0, span)?;
                 let radius = self.arg_number(name, argv, 1, span)?;
                 let id = geom_stub::fillet(&mut self.design, solid, radius, span);
+                self.bind_args(IrObject::Shape(id), argv, &[1], span);
                 Ok(Some(Value::Shape(id)))
             }
             // `chamfer(solid, distance)` bevels ALL edges of `solid` with a uniform
@@ -3976,6 +4097,7 @@ impl<'a> Evaluator<'a> {
                 let solid = self.arg_shape(name, argv, 0, span)?;
                 let distance = self.arg_number(name, argv, 1, span)?;
                 let id = geom_stub::chamfer(&mut self.design, solid, distance, span);
+                self.bind_args(IrObject::Shape(id), argv, &[1], span);
                 Ok(Some(Value::Shape(id)))
             }
             // `fillet_in(solid, radius, region)` / `chamfer_in(solid, distance, region)`
@@ -3990,6 +4112,7 @@ impl<'a> Evaluator<'a> {
                 let radius = self.arg_number(name, argv, 1, span)?;
                 let region = self.arg_shape(name, argv, 2, span)?;
                 let id = geom_stub::fillet_in(&mut self.design, solid, radius, region, span);
+                self.bind_args(IrObject::Shape(id), argv, &[1], span);
                 Ok(Some(Value::Shape(id)))
             }
             "chamfer_in" => {
@@ -3997,6 +4120,7 @@ impl<'a> Evaluator<'a> {
                 let distance = self.arg_number(name, argv, 1, span)?;
                 let region = self.arg_shape(name, argv, 2, span)?;
                 let id = geom_stub::chamfer_in(&mut self.design, solid, distance, region, span);
+                self.bind_args(IrObject::Shape(id), argv, &[1], span);
                 Ok(Some(Value::Shape(id)))
             }
             // `move(solid, dx, dy, dz)` rigidly TRANSLATES `solid` by the three
@@ -4010,6 +4134,7 @@ impl<'a> Evaluator<'a> {
                 let dy = self.arg_number(name, argv, 2, span)?;
                 let dz = self.arg_number(name, argv, 3, span)?;
                 let id = geom_stub::translate_shape(&mut self.design, solid, dx, dy, dz, span);
+                self.bind_args(IrObject::Shape(id), argv, &[1, 2, 3], span);
                 // dim 0=dx, 1=dy, 2=dz come from args 1,2,3 (arg 0 is the solid).
                 self.record_dim_prov(id, argprov, &[(0, 1), (1, 2), (2, 3)]);
                 Ok(Some(Value::Shape(id)))
@@ -4025,6 +4150,7 @@ impl<'a> Evaluator<'a> {
                 let az = self.arg_number(name, argv, 3, span)?;
                 let angle = self.arg_number(name, argv, 4, span)?;
                 let id = geom_stub::rotate_shape(&mut self.design, solid, ax, ay, az, angle, span);
+                self.bind_args(IrObject::Shape(id), argv, &[1, 2, 3, 4], span);
                 Ok(Some(Value::Shape(id)))
             }
             // `mirror(solid, nx, ny, nz)` REFLECTS `solid` across the plane through
@@ -4037,6 +4163,7 @@ impl<'a> Evaluator<'a> {
                 let ny = self.arg_number(name, argv, 2, span)?;
                 let nz = self.arg_number(name, argv, 3, span)?;
                 let id = geom_stub::mirror_shape(&mut self.design, solid, nx, ny, nz, span);
+                self.bind_args(IrObject::Shape(id), argv, &[1, 2, 3], span);
                 Ok(Some(Value::Shape(id)))
             }
             // --- Profile builders (Pillar 2 Phase 0) -------------------------
@@ -4048,17 +4175,20 @@ impl<'a> Evaluator<'a> {
                 let w = self.arg_number(name, argv, 0, span)?;
                 let h = self.arg_number(name, argv, 1, span)?;
                 let id = geom_stub::rect_profile(&mut self.design, w, h);
+                self.bind_args(IrObject::Profile(id), argv, &[0, 1], span);
                 Ok(Some(Value::Profile(id)))
             }
             "circle_profile" => {
                 let d = self.arg_number(name, argv, 0, span)?;
                 let id = geom_stub::circle_profile(&mut self.design, d);
+                self.bind_args(IrObject::Profile(id), argv, &[0], span);
                 Ok(Some(Value::Profile(id)))
             }
             "regular_profile" => {
                 let n = self.arg_number(name, argv, 0, span)?;
                 let across_flats = self.arg_number(name, argv, 1, span)?;
                 let id = geom_stub::regular_profile(&mut self.design, n, across_flats);
+                self.bind_args(IrObject::Profile(id), argv, &[0, 1], span);
                 Ok(Some(Value::Profile(id)))
             }
             "rounded_rect_profile" => {
@@ -4066,6 +4196,7 @@ impl<'a> Evaluator<'a> {
                 let h = self.arg_number(name, argv, 1, span)?;
                 let r = self.arg_number(name, argv, 2, span)?;
                 let id = geom_stub::rounded_rect_profile(&mut self.design, w, h, r);
+                self.bind_args(IrObject::Profile(id), argv, &[0, 1, 2], span);
                 Ok(Some(Value::Profile(id)))
             }
             // `polygon_profile([(x, y), …])` — an arbitrary simple polygon through
@@ -4083,6 +4214,7 @@ impl<'a> Evaluator<'a> {
                     return Err(Abort);
                 }
                 let id = geom_stub::polygon_profile(&mut self.design, points);
+                self.bind_args(IrObject::Profile(id), argv, &[0], span);
                 Ok(Some(Value::Profile(id)))
             }
             // `offset_profile(profile, distance)` — grow (`> 0`) or shrink (`< 0`) a
@@ -4092,6 +4224,7 @@ impl<'a> Evaluator<'a> {
                 let base = self.arg_profile(name, argv, 0, span)?;
                 let distance = self.arg_number(name, argv, 1, span)?;
                 let id = geom_stub::offset_profile(&mut self.design, base, distance);
+                self.bind_args(IrObject::Profile(id), argv, &[1], span);
                 Ok(Some(Value::Profile(id)))
             }
             // `fillet_profile(profile, radius | [radius, …])` — round sharp corners. The
@@ -4110,6 +4243,7 @@ impl<'a> Evaluator<'a> {
                     }
                 }
                 let id = geom_stub::fillet_profile(&mut self.design, base, radii);
+                self.bind_args(IrObject::Profile(id), argv, &[1], span);
                 Ok(Some(Value::Profile(id)))
             }
             // `extrude(profile, height, axis)` drags the 2D `profile` straight along
@@ -4122,6 +4256,7 @@ impl<'a> Evaluator<'a> {
                 let height = self.arg_number(name, argv, 1, span)?;
                 let axis = self.arg_shape(name, argv, 2, span)?;
                 let id = geom_stub::extrude(&mut self.design, profile, height, axis, span);
+                self.bind_args(IrObject::Shape(id), argv, &[1], span);
                 Ok(Some(Value::Shape(id)))
             }
             // --- Path builders + sweep/loft (Pillar 2 Phase 3) ----------------
@@ -4133,6 +4268,7 @@ impl<'a> Evaluator<'a> {
                 let radius = self.arg_number(name, argv, 0, span)?;
                 let angle = self.arg_number(name, argv, 1, span)?;
                 let id = geom_stub::arc_path(&mut self.design, radius, angle);
+                self.bind_args(IrObject::Path(id), argv, &[0, 1], span);
                 Ok(Some(Value::Path(id)))
             }
             "helix_path" => {
@@ -4140,6 +4276,7 @@ impl<'a> Evaluator<'a> {
                 let pitch = self.arg_number(name, argv, 1, span)?;
                 let turns = self.arg_number(name, argv, 2, span)?;
                 let id = geom_stub::helix_path(&mut self.design, radius, pitch, turns);
+                self.bind_args(IrObject::Path(id), argv, &[0, 1, 2], span);
                 Ok(Some(Value::Path(id)))
             }
             // `point_path(points, up)` / `closed_point_path(points, up)` (W3) — a smooth
@@ -4170,6 +4307,7 @@ impl<'a> Evaluator<'a> {
                 let id = self
                     .design
                     .add_path(crate::ir::Path::Points { points, closed, up });
+                self.bind_args(IrObject::Path(id), argv, &[0, 1], span);
                 Ok(Some(Value::Path(id)))
             }
             // `sweep(profile, path)` drags the 2D `profile` along `path`, producing a
@@ -4192,6 +4330,7 @@ impl<'a> Evaluator<'a> {
                 let height = self.arg_number(name, argv, 1, span)?;
                 let axis = self.arg_shape(name, argv, 2, span)?;
                 let id = geom_stub::loft(&mut self.design, profiles, height, axis, span);
+                self.bind_args(IrObject::Shape(id), argv, &[1], span);
                 Ok(Some(Value::Shape(id)))
             }
             // `shell(solid, open_faces, thickness)` HOLLOWS `solid` to a uniform wall
@@ -4205,6 +4344,7 @@ impl<'a> Evaluator<'a> {
                 let open = self.arg_face_sets(name, argv, 1, solid, span)?;
                 let thickness = self.arg_number(name, argv, 2, span)?;
                 let id = geom_stub::shell(&mut self.design, solid, open, thickness, span);
+                self.bind_args(IrObject::Shape(id), argv, &[2], span);
                 Ok(Some(Value::Shape(id)))
             }
             // `fillet_edges(edges, radius)` rounds ONLY the edges named by `edges`
@@ -4218,6 +4358,7 @@ impl<'a> Evaluator<'a> {
                 let (solid, edges) = self.arg_edge_set(name, argv, 0, span)?;
                 let radius = self.arg_number(name, argv, 1, span)?;
                 let id = geom_stub::fillet_edges(&mut self.design, solid, edges, radius, span);
+                self.bind_args(IrObject::Shape(id), argv, &[1], span);
                 Ok(Some(Value::Shape(id)))
             }
             // `chamfer_edges(edges, distance)` bevels ONLY the named edges with a
@@ -4227,6 +4368,7 @@ impl<'a> Evaluator<'a> {
                 let (solid, edges) = self.arg_edge_set(name, argv, 0, span)?;
                 let distance = self.arg_number(name, argv, 1, span)?;
                 let id = geom_stub::chamfer_edges(&mut self.design, solid, edges, distance, span);
+                self.bind_args(IrObject::Shape(id), argv, &[1], span);
                 Ok(Some(Value::Shape(id)))
             }
             // `pocket_to_fit(base, mate, fit)` (Pillar 5 Phase 3) sizes a coaxial pocket
@@ -4274,6 +4416,7 @@ impl<'a> Evaluator<'a> {
                     fit,
                     span,
                 );
+                self.bind_args(IrObject::Shape(id), argv, &[3, 4], span);
                 self.emit_fit_obligations(id, imported, span);
                 Ok(Some(Value::Shape(id)))
             }
@@ -4308,6 +4451,7 @@ impl<'a> Evaluator<'a> {
                     false,
                     span,
                 );
+                self.bind_args(IrObject::Shape(id), argv, &[3, 4], span);
                 Ok(Some(Value::Shape(id)))
             }
             // `insertion_channel_fit(base, insert, entry_face, depth, fit)` — the radial
@@ -4335,6 +4479,7 @@ impl<'a> Evaluator<'a> {
                     false,
                     span,
                 );
+                self.bind_args(IrObject::Shape(id), argv, &[3], span);
                 Ok(Some(Value::Shape(id)))
             }
             // `insertion_channel_through(base, insert, entry_face, depth, clearance)` —
@@ -4362,6 +4507,7 @@ impl<'a> Evaluator<'a> {
                     true,
                     span,
                 );
+                self.bind_args(IrObject::Shape(id), argv, &[3, 4], span);
                 Ok(Some(Value::Shape(id)))
             }
             // `edge_between(faces_a, faces_b)` (Approach C) names the edge(s) shared by
@@ -4400,6 +4546,12 @@ impl<'a> Evaluator<'a> {
                 let width = self.arg_number(name, argv, 3, span)?;
                 let helix = Quantity::new(0.0, crate::units::Dimension::Angle);
                 let id = geom_stub::gear(&mut self.design, module, teeth, pa, width, helix, span);
+                // A spur gear's helix angle is the constant zero.
+                if self.param.is_some() {
+                    let mut src = arg_nums(argv, &[0, 1, 2, 3]);
+                    src.push(Some((helix, Sym::Const)));
+                    self.bind_obj(IrObject::Shape(id), &src, span);
+                }
                 Ok(Some(Value::Shape(id)))
             }
             // Printed (FDM) metric threads: the screw and the solid that cuts its hole,
@@ -4422,6 +4574,7 @@ impl<'a> Evaluator<'a> {
                     self.fatal(msg, span, "E0499");
                     return Err(Abort);
                 }
+                let mark = self.ir_mark();
                 let id = crate::printed_thread::build(
                     &mut self.design,
                     kind,
@@ -4430,6 +4583,17 @@ impl<'a> Evaluator<'a> {
                     len.value,
                     span,
                 );
+                // Every number of the thread's construction is derived from (d, p, len):
+                // constant when all three are, otherwise untracked.
+                let all_const = arg_nums(argv, &[0, 1, 2])
+                    .iter()
+                    .all(|a| matches!(a, Some((_, Sym::Const))));
+                let sym = if all_const {
+                    Sym::Const
+                } else {
+                    Sym::Untracked
+                };
+                self.bind_since(mark, sym, span);
                 // Recorded so `screw(hole, thread)` can trace a placed feature back here.
                 self.design.threads.push(crate::ir::ThreadFeature {
                     kind: match kind {
@@ -4460,6 +4624,7 @@ impl<'a> Evaluator<'a> {
                 let width = self.arg_number(name, argv, 3, span)?;
                 let helix = self.arg_number(name, argv, 4, span)?;
                 let id = geom_stub::gear(&mut self.design, module, teeth, pa, width, helix, span);
+                self.bind_args(IrObject::Shape(id), argv, &[0, 1, 2, 3, 4], span);
                 Ok(Some(Value::Shape(id)))
             }
             "union" => {
@@ -4523,6 +4688,7 @@ impl<'a> Evaluator<'a> {
                 let axis = self.arg_shape(name, argv, 3, span)?;
                 let id =
                     geom_stub::linear_pattern(&mut self.design, solid, count, spacing, axis, span);
+                self.bind_args(IrObject::Shape(id), argv, &[1, 2], span);
                 // dim 0=count, 1=spacing from args 1,2 (arg 0 solid, arg 3 axis).
                 self.record_dim_prov(id, argprov, &[(0, 1), (1, 2)]);
                 Ok(Some(Value::Shape(id)))
@@ -4540,6 +4706,7 @@ impl<'a> Evaluator<'a> {
                 let axis = self.arg_shape(name, argv, 3, span)?;
                 let id =
                     geom_stub::circular_pattern(&mut self.design, solid, count, radius, axis, span);
+                self.bind_args(IrObject::Shape(id), argv, &[1, 2], span);
                 // dim 0=count, 1=radius from args 1,2 (arg 0 solid, arg 3 axis).
                 self.record_dim_prov(id, argprov, &[(0, 1), (1, 2)]);
                 Ok(Some(Value::Shape(id)))
@@ -5596,8 +5763,8 @@ impl<'a> Evaluator<'a> {
             }
         };
         let sig_v = self.eval_expr(exprs[1], scope)?;
-        let signature = match sig_v {
-            Value::Signature(s, _) => s,
+        let (signature, sig_fields) = match sig_v {
+            Value::Signature(s, fields) => (s, fields),
             other => {
                 self.fatal(
                     format!(
@@ -5739,6 +5906,16 @@ impl<'a> Evaluator<'a> {
                 return Err(Abort);
             }
         }
+        // The signature's numbers are the struct literal's fields; a located
+        // interface's frame is derived from its locator (bound untracked).
+        let mut src = if self.param.is_some() {
+            signature_sources(&signature, &sig_fields)
+        } else {
+            Vec::new()
+        };
+        if frame.is_some() {
+            src.extend([None; 12]);
+        }
         self.design.interfaces.push(Interface {
             face,
             signature,
@@ -5746,7 +5923,9 @@ impl<'a> Evaluator<'a> {
             frame,
             locator,
         });
-        Ok(Value::Interface(self.design.interfaces.len() - 1))
+        let idx = self.design.interfaces.len() - 1;
+        self.bind_obj(IrObject::Interface(idx), &src, span);
+        Ok(Value::Interface(idx))
     }
 
     fn eval_connect(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
@@ -5768,13 +5947,15 @@ impl<'a> Evaluator<'a> {
         // Optional explicit center-distance override (a Length): place a gear mesh at
         // a chosen distance instead of the nominal m·(z1+z2)/2 — used to demonstrate
         // clearance / interference / collision with REAL toothed gears.
+        let mut cd_src = None;
         let cd_override = if exprs.len() == 3 {
             match self.eval_expr(exprs[2], scope)? {
                 // Must be a LENGTH. The base magnitude is consumed verbatim as the
                 // millimetre center distance, so an Angle (stored in radians) or a
                 // bare Count would silently mis-place the gear — reject any other
                 // dimension here, making E0326 reachable for a wrong-dimension value.
-                Value::Number(q, _) if q.dim == crate::units::Dimension::Length => {
+                Value::Number(q, sym) if q.dim == crate::units::Dimension::Length => {
+                    cd_src = Some((q, sym));
                     // A center distance is a strictly positive, finite separation; a
                     // non-positive value would place the gear coincident with (0) or
                     // behind (<0) its mate — never a valid mesh, and a negative value
@@ -5829,8 +6010,11 @@ impl<'a> Evaluator<'a> {
             let kind = Connector::classify(&a_if.signature, &b_if.signature);
             let gear = kind == ConnectorKind::GearMesh;
             self.check_located_pair("connect", lhs, rhs, span, false, gear)?;
-            self.design
+            let ci = self
+                .design
                 .add_connector(Connector::new(kind, lhs, rhs, span).with_cd_override(cd_override));
+            let src: Vec<_> = cd_src.map(Some).into_iter().collect();
+            self.bind_obj(IrObject::Connector(ci), &src, span);
         }
         Ok(Value::Unit)
     }
@@ -5887,11 +6071,13 @@ impl<'a> Evaluator<'a> {
         }
         let a = self.resolve_connect_operand(exprs[0], scope)?;
         let b = self.resolve_connect_operand(exprs[1], scope)?;
+        let lock_src;
         let lock_angle = match self.eval_expr(exprs[2], scope)? {
             // Must be an ANGLE (stored in radians). A Length/Count here would be
             // consumed verbatim as radians and silently mis-lock the joint — reject
             // any other dimension (defensive; typeck pre-empts a wrong dimension).
-            Value::Number(q, _) if q.dim == crate::units::Dimension::Angle => {
+            Value::Number(q, sym) if q.dim == crate::units::Dimension::Angle => {
+                lock_src = Some((q, sym));
                 // The locking twist must lie in (0, 2π]: 0 (or a non-finite value)
                 // does not lock, and more than a full turn over-winds. This is the
                 // new range guard, mirroring revolve's runtime E0428.
@@ -5932,8 +6118,13 @@ impl<'a> Evaluator<'a> {
             }
         };
         self.check_located_pair("bayonet", a, b, span, false, false)?;
-        self.design
-            .add_connector(Connector::new(ConnectorKind::Bayonet { lock_angle }, a, b, span));
+        let ci = self.design.add_connector(Connector::new(
+            ConnectorKind::Bayonet { lock_angle },
+            a,
+            b,
+            span,
+        ));
+        self.bind_obj(IrObject::Connector(ci), &[lock_src], span);
         Ok(Value::Unit)
     }
 
@@ -9626,6 +9817,45 @@ fn bound_element<'s>(scope: &'s Scope, name: &str, path: &[usize]) -> Option<&'s
         }
     }
     Some(v)
+}
+
+/// The sources of an interface signature's numbers, in the slot order
+/// ([`crate::param::slots::InterfaceField`]): the struct literal's fields they were read
+/// from.
+fn signature_sources(
+    sig: &Signature,
+    fields: &BTreeMap<String, Value>,
+) -> Vec<Option<(Quantity, Sym<ExprId>)>> {
+    let num = |k: &str| match fields.get(k) {
+        Some(Value::Number(q, s)) => Some((*q, *s)),
+        _ => None,
+    };
+    match sig {
+        Signature::Bore { .. } | Signature::Shaft { .. } => vec![num("d")],
+        Signature::GearMesh { .. } => vec![num("module"), num("pa"), num("teeth")],
+        Signature::Generic { fields: g, .. } => g.keys().map(|k| num(k)).collect(),
+    }
+}
+
+/// The numbers of the builtin arguments `args`, each flattened depth-first in order (a
+/// number, or every number inside a tuple / list / struct), with their tracking — the
+/// sources [`Evaluator::bind_obj`] binds an object's numbers to. A missing argument
+/// contributes nothing.
+fn arg_nums(argv: &[(Value, Span)], args: &[usize]) -> Vec<Option<(Quantity, Sym<ExprId>)>> {
+    let mut out = Vec::new();
+    for &i in args {
+        let Some((v, _)) = argv.get(i) else { continue };
+        let mut stack = vec![v];
+        while let Some(v) = stack.pop() {
+            match v {
+                Value::Number(q, sym) => out.push(Some((*q, *sym))),
+                Value::List(xs) | Value::Tuple(xs) => stack.extend(xs.iter().rev()),
+                Value::Signature(_, fields) => stack.extend(fields.values().rev()),
+                _ => {}
+            }
+        }
+    }
+    out
 }
 
 /// The list/tuple CELLS a copy of `v` materializes: one per element, at every
