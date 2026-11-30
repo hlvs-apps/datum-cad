@@ -1211,9 +1211,10 @@ holds); see the tag catalog in §8.3.
 - `rect_profile` / `circle_profile` / `regular_profile` / `rounded_rect_profile` build a closed 2D
   **`Profile`** centred on the local origin: a `w`×`h` rectangle, a circle of **diameter** `d`, a
   regular `n`-gon by **across-flats** distance (`n >= 3`), and a corner-radius slot (`2r <= w,h`).
-  A non-positive/degenerate dimension → `E0439`. A circle/rounded corner is discretized in
-  `datum-core` at a **fixed segment count**, so the same source yields the same polygon across
-  OCCT versions.
+  A non-positive/degenerate dimension → `E0439`. A circle is **exact**: the kernel builds two
+  true half-circle edges, so an extrude is a real cylinder, a revolve a real torus, a sweep a
+  real pipe (no polygon facets). A rounded-rect corner is discretized in `datum-core` at a
+  **fixed segment count**, so the same source yields the same polygon across OCCT versions.
 - `polygon_profile([(x, y), …])` builds an **arbitrary simple polygon** through section-local
   `(Length, Length)` points in authored order (either winding — it is normalized to CCW keeping
   point 0 first). The first point is **not** repeated at the end. Vertices may be computed

@@ -53,6 +53,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
     The script's report names every body by the member that holds it, whatever order Fusion
     lists the occurrences in.
 
+### Changed
+
+- **`circle_profile(d)` is an exact circle.** It used to be the inscribed 64-gon, so an
+  extrude was a 64-sided prism, a revolve a band of 64 cones and a sweep a faceted pipe. The
+  kernel now builds two true half-circle edges for every consumer — `extrude`, `revolve`,
+  `sweep` (arc, helix and point paths), `loft` and `offset_profile` — so the faces are real
+  cylinders, tori and pipes. Existing designs change slightly: a solid built from a circle
+  grows by the 64-gon's missing area (+0.161 % in volume for an extrude, sweep or revolve of
+  a circle, e.g. `examples/sweep_pipe.datum` 3695.1591 → 3701.1017 mm³); a loft through a
+  circle blends different surfaces (`examples/loft_transition.datum` about +0.7 %). The
+  parametric export's equivalence checks no longer carry a 64-gon allowance: datum and the
+  exported model agree within 1e-6 for circles too, lofts included.
+
 ## [0.13.0.0] - 2026-11-29
 
 ### Added
