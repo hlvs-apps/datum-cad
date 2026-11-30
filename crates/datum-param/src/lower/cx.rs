@@ -24,7 +24,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use datum_core::diag::Diagnostic;
-use datum_core::geom::GeometryBackend;
+use datum_core::geom::{BrepDesc, GeometryBackend};
 use datum_core::ir::{Design, PathId, Profile, ProfileId, ShapeId, ShapeKind};
 use datum_core::param::check::{DependencyReport, Frozen as FrozenNumber};
 use datum_core::param::slots::{ir_numbers, IrObject};
@@ -35,8 +35,8 @@ use datum_core::span::Span;
 use datum_core::units::Quantity;
 
 use crate::model::{
-    BodyId, ComponentId, ExprId, FeatureKind, Frozen, FrozenRef, ModelBuilder, ModelGuard, Node,
-    ParamModel, ParamRole,
+    BodyId, BuilderMark, ComponentId, ExprId, FeatureKind, Frozen, FrozenRef, ModelBuilder,
+    ModelGuard, Node, ParamModel, ParamRole,
 };
 
 /// The state of one lowering (see the module docs).
@@ -63,6 +63,21 @@ pub struct LowerCx<'a, B: GeometryBackend> {
     frozen: BTreeMap<Slot, usize>,
     /// The record's bindings, by slot.
     bindings: BTreeMap<&'a Slot, &'a Binding>,
+    /// The slots of [`Self::slots`] in the order they were added (a rollback forgets
+    /// the later ones).
+    slot_log: Vec<Slot>,
+    /// Every subtree described for a frozen body so far (a subtree frozen at several
+    /// places is built and described once).
+    described: BTreeMap<ShapeId, Box<BrepDesc>>,
+}
+
+/// A point of a lowering to return to ([`LowerCx::checkpoint`]): the component's
+/// features and bodies, the fixed numbers, the diagnostics and the slot memo.
+#[derive(Clone, Copy, Debug)]
+pub struct Checkpoint {
+    builder: BuilderMark,
+    diagnostics: usize,
+    slots: usize,
 }
 
 /// An internal error of the lowering (`E0910`).
@@ -153,6 +168,8 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
                 .map(|(i, f)| (f.slot.clone(), i))
                 .collect(),
             bindings: record.binding_map(),
+            slot_log: Vec::new(),
+            described: BTreeMap::new(),
         };
         cx.params().map_err(|d| vec![d])?;
         cx.guards().map_err(|d| vec![d])?;
@@ -432,6 +449,7 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
             }
         };
         self.slots.insert(slot.clone(), id);
+        self.slot_log.push(slot.clone());
         Ok(id)
     }
 
@@ -491,6 +509,38 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
         root: ShapeId,
         name: &str,
     ) -> Result<BodyId, Vec<Diagnostic>> {
+        self.freeze_because(component, root, name, None)
+    }
+
+    /// The current state of `component`'s build, to [`Self::rollback`] to.
+    pub fn checkpoint(&self, component: ComponentId) -> Checkpoint {
+        Checkpoint {
+            builder: self.builder.mark(component),
+            diagnostics: self.diagnostics.len(),
+            slots: self.slot_log.len(),
+        }
+    }
+
+    /// Forget everything added to the component since `cp`: its features and body
+    /// slots, the fixed numbers and diagnostics, and the slot expressions built since
+    /// (a frozen number asked for again is reported again).
+    pub fn rollback(&mut self, cp: &Checkpoint) {
+        self.builder.truncate(&cp.builder);
+        self.diagnostics.truncate(cp.diagnostics);
+        for slot in self.slot_log.drain(cp.slots..) {
+            self.slots.remove(&slot);
+        }
+    }
+
+    /// [`Self::freeze`], with the reason the subtree has no parametric form (said in the
+    /// `W0910`).
+    pub fn freeze_because(
+        &mut self,
+        component: ComponentId,
+        root: ShapeId,
+        name: &str,
+        why: Option<&str>,
+    ) -> Result<BodyId, Vec<Diagnostic>> {
         let design = self.design;
         let Some(shape) = design.shapes.get(root.0) else {
             return Err(vec![internal(
@@ -504,11 +554,20 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
                 shape.span,
             )]);
         }
-        let (handle, _) = datum_core::geom::lower_shape_to(design, &mut *self.backend, root)?;
-        let desc = self
-            .backend
-            .describe_brep(handle)
-            .map_err(|e| vec![e.into_diagnostic(shape.span)])?;
+        let desc = match self.described.get(&root) {
+            Some(d) => d.clone(),
+            None => {
+                let (handle, _) =
+                    datum_core::geom::lower_shape_to(design, &mut *self.backend, root)?;
+                let d = Box::new(
+                    self.backend
+                        .describe_brep(handle)
+                        .map_err(|e| vec![e.into_diagnostic(shape.span)])?,
+                );
+                self.described.insert(root, d.clone());
+                d
+            }
+        };
         let ignores = self.subtree_params(root);
         let what = shape_kind_name(&shape.kind);
         if !ignores.is_empty() {
@@ -516,9 +575,11 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
             self.diagnostics.push(
                 Diagnostic::warning(
                     format!(
-                        "{what} #{} is exported as a FROZEN body (its exact geometry at export): \
-                         it does not follow parameter{} {} — a change of {} needs a re-export",
+                        "{what} #{} is exported as a FROZEN body (its exact geometry at \
+                         export{}): it does not follow parameter{} {} — a change of {} needs a \
+                         re-export",
                         root.0,
+                        why.map(|w| format!("; {w}")).unwrap_or_default(),
                         if names.len() == 1 { "" } else { "s" },
                         names.join(", "),
                         if names.len() == 1 { "it" } else { "them" }
@@ -538,7 +599,7 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
                 body,
                 geometry: FrozenRef {
                     id: format!("{what} #{}", root.0),
-                    brep: Some(Box::new(desc)),
+                    brep: Some(desc),
                 },
                 ignores,
             }),

@@ -55,6 +55,15 @@ impl From<ExprError> for BuildError {
     }
 }
 
+/// A point in one component's build to return to ([`ModelBuilder::mark`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BuilderMark {
+    pub component: ComponentId,
+    pub features: usize,
+    pub bodies: usize,
+    pub fixed: usize,
+}
+
 /// Builds a [`ParamModel`]; [`Self::finish`] derives the ranges and validates it.
 #[derive(Clone, Debug)]
 pub struct ModelBuilder {
@@ -170,6 +179,40 @@ impl ModelBuilder {
     /// Record a guard as it is (the lowering translates datum's guards).
     pub fn push_guard(&mut self, guard: ModelGuard) {
         self.m.guards.push(guard);
+    }
+
+    /// Rename body slot `b` of component `c` (no-op for an unknown slot).
+    pub fn rename_body(&mut self, c: ComponentId, b: BodyId, name: &str) {
+        if let Some(slot) = self
+            .m
+            .components
+            .get_mut(c.0)
+            .and_then(|comp| comp.bodies.get_mut(b.0))
+        {
+            *slot = name.to_string();
+        }
+    }
+
+    /// The current lengths of component `c`'s features and bodies and of the fixed
+    /// numbers — what [`Self::truncate`] returns to.
+    pub fn mark(&self, c: ComponentId) -> BuilderMark {
+        let comp = self.m.components.get(c.0);
+        BuilderMark {
+            component: c,
+            features: comp.map_or(0, |c| c.features.len()),
+            bodies: comp.map_or(0, |c| c.bodies.len()),
+            fixed: self.m.fixed.len(),
+        }
+    }
+
+    /// Drop every feature, body slot and fixed number added since `mark` (expression
+    /// nodes stay: an unreferenced node changes nothing).
+    pub fn truncate(&mut self, mark: &BuilderMark) {
+        if let Some(comp) = self.m.components.get_mut(mark.component.0) {
+            comp.features.truncate(mark.features);
+            comp.bodies.truncate(mark.bodies);
+        }
+        self.m.fixed.truncate(mark.fixed);
     }
 
     /// Mark a parameter structural.
