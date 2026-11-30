@@ -116,6 +116,31 @@ it follows: [`FUSION.md`](FUSION.md).
 
 ### 3.1 How a datum deliverable maps (`lower::assembly`, `datum export --target`)
 
+**Which run is exported** (`datum_core::param::compile_parametric`). The export builds what
+`datum build` builds:
+
+- The part function is `fn main`'s EMITTED deliverable (a top-level `emit f(…)`; `--fn f` or
+  the first emit): `main` itself runs, exactly as the ordinary compile runs it — its `process …
+  { … }` settings block, its other statements and emits — and the emitted call binds each
+  parameter to its `--set` value (replacing the argument, as an optimizer override does), else
+  the argument the call passes, else its constant default; a parameter with none of them follows
+  its default formula (derived). A COMPUTED argument (`emit plate(2 * base)`) is exported as its
+  value at export, and the model parameter's comment says so (`computed in fn main: ``2 * base``
+  = 80mm at export`; the Fusion user parameter's comment carries it).
+- Several top-level emits of the function (`emit plate(80mm); emit plate(100mm);`): the FIRST
+  is exported; the others are other deliverables of the build (the CLI names them in a `note:`;
+  `--set` moves the export to their values).
+- A function `main` does not emit at its top level: it runs directly, pinned as `datum
+  configure` pins it (every free parameter's constant default, `--set` over them), with the
+  build default process and settings block `main` ends with.
+- **The build check** (`check_against_build`, `E0924`): before anything is lowered, the
+  parametric design is compared with datum's own build at the same values, computed without the
+  parametric machinery — the ordinary entry compile (with `--set`: the same build, the pins as
+  overrides of the exported call; for a function `main` does not emit: the same direct run
+  untracked). Root, IR structure, every IR number bit for bit, the manufacturing record and the
+  member names must agree; the first difference is the error, with the likely cause, and nothing
+  is written. Every example's emitted deliverable passes it (`datum-core` `param::tests`).
+
 The lowering of the part function's returned solid / part (`export::lower_design`; plan:
 `lower::assembly::plan_deliverable`) uses datum's own assembly rules, never a second copy:
 
@@ -256,10 +281,18 @@ with the changed values, against datum built from a copy of the source with thos
 | `bolted_assembly` (purchased, copies made differently) | all 4 bodies identical to `datum assembly -o`; `a`, `b` = `datum export`'s | plate_d 40 → 50, plate_height 6 → 8: both components follow exactly (15305.8394 mm³, 5284.1588 mm², own frame = `datum export`); poses FIXED — `b` stays at z 6 (datum 8), the screws at −28 (datum −24): exactly the three `W0920` the export printed | two components (`a` machined, `b` printed: datum's distinct-print rule), one purchased with 2 occurrences |
 | `sub_assembly` split (`DATUM_FUSION_CALL_BYTES=8000`) | `product.fusion.data-1.ts` then `product.fusion.ts` in the active document: every measure equal to the inline run | — | the frozen envelope read back from the design's attributes |
 
-Known writer issue: Fusion lists the occurrences `addNewComponent` made before those
-`addExistingComponent` made (seen in the root of `sub_assembly`: `br`, the first screw, then
-`cover`), so the report's `MEMBERS` index paths can label `bodies` entries with the wrong member;
-the geometry, the STEP and `parts` are unaffected.
+**Report labels.** Fusion lists the occurrences `addNewComponent` made before those
+`addExistingComponent` made (the root of `sub_assembly`: `br:1`, `ISO 4762 M8x40:1`, `a:3` =
+`cover`, then screws 2–4), so index paths would label `bodies` entries with the wrong member.
+Every occurrence the script places carries the script's own id instead — an attribute
+(`datum` / `occurrence`) on the native occurrence, set by `tag(oK, K)` right where it is placed,
+numbered in placement order (`writer::occurrence_ids`, the same map that names the `o<id>`
+variables) — and `MEMBERS` holds the paths of those ids, which the prelude's `occAt` matches in
+the build script and in the separate parameters script alike. Checked in real Fusion (fourth
+session, engine `Latest`): `sub_assembly` and `bolted_assembly` label all 7 / 4 bodies with their
+member, each equal to `datum assembly -o`'s STEP body of that name (volume, area, centroid,
+box); after the parameters scripts (`plate_d` 50; `plate_d` 50, `plate_height` 8) the same
+members are found by tag (`bolted_assembly`: 15305.8394 mm³ per plate as before).
 
 ## 7. The IR → model lowering (`datum_param::lower`)
 
@@ -271,7 +304,8 @@ perturbation check (`check_bindings`) are lowered onto a `ParamModel`. The PART 
 ### 7.1 `LowerCx` — parameters, numbers, frozen bodies
 
 - **Parameters** (`LowerCx::new`): each `ParamRecord` parameter becomes a `Parameter` — a
-  free one its own leaf (declared dimension, the run's value as default), a derived one its
+  free one its own leaf (declared dimension, the run's value as default; a value `fn main`
+  computed for the emitted call says so in its comment, §3.1), a derived one its
   formula's expression; `structural` = the record's flag OR the report's. A derived
   parameter whose formula is untracked has no model parameter (`W0911`). Every recorded
   decision with a condition is a `ModelGuard` (`structural` for range bounds / indices;
@@ -281,7 +315,11 @@ perturbation check (`check_bindings`) are lowered onto a `ParamModel`. The PART 
 - **Numbers** (`slot_expr`): `Tracked` → datum's expression carried node by node into the
   model's arena (its value at the default point checked bit for bit); `Const` / an
   `Untracked` number that never moved → a constant; a FROZEN number (it moved with a
-  parameter, no expression says how) → a constant + a `FixedNumber` + one `W0901`.
+  parameter, no expression says how) → a constant + a `FixedNumber` (one per number) and a
+  field of ONE `W0901` per IR object (`check::frozen_diagnostics`: a located interface's
+  frame numbers are one warning listing the fields and the parameters each group depends on;
+  raised at `finish` for the frozen numbers the model holds; the per-number list is the
+  report's `frozen`).
 - **Frozen bodies** (`freeze`): the subtree built by the backend in the part's own frame
   (`geom::lower_shape_to`), described exactly (`describe_brep`), added as a body slot made
   by a `Frozen` feature whose `ignores` lists every free parameter a number under it reads
@@ -394,7 +432,8 @@ builds the exact torus, re-run in the same session).
 `datum_param::replay::replay` builds a model through any `GeometryBackend` at a parameter
 point — every component in its own frame, feature by feature, then every occurrence at its
 composed pose — and `replay::compare_with_datum` checks it against datum's own build of the
-source at the same pins (`compile_parametric`, the `datum configure --set` pin set; the
+source at the same pins (`compile_parametric` run as the build runs it, §3.1, the pins as
+`--set`; the
 mapping names each component's part-root `ShapeId`, optionally each occurrence's member):
 volume, area, tight box and centroid within `1e-6` relative, on the same backend.
 `crates/datum-occt/tests/param_replay.rs` runs it for every golden model at the default and

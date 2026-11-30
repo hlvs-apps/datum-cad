@@ -9,10 +9,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### Added
 
 - **Parametric export to Autodesk Fusion: `datum export <PATH> --target fusion -o <dir>`.** The
-  part function (`--fn`, else the first `emit`), pinned like `datum configure` (`--set
-  name=value`), becomes `<design>.fusion.ts`, a script for the Fusion MCP that rebuilds it with
-  its parameters as Fusion user parameters, plus `<design>.fusion.params.ts` to change them in
-  the open document.
+  part function (`--fn`, else the first `emit`) becomes `<design>.fusion.ts`, a script for the
+  Fusion MCP that rebuilds it with its parameters as Fusion user parameters, plus
+  `<design>.fusion.params.ts` to change them in the open document.
+  - It exports what `datum build` builds: for the deliverable `fn main` emits, the values are
+    the emitted call's arguments (`emit plate(80mm)` is an 80 mm plate, a computed argument by
+    its value, said in the parameter's comment) and `main`'s `process … { … }` settings apply;
+    `--set name=value` overrides a value. With several emits of the function the first is
+    exported (a note names the others). Before anything is written the export is compared with
+    datum's own build at the same values; any difference is `E0924`, naming the first
+    differing number and the likely cause.
   - An assembly keeps its parts: one Fusion component per distinct part (datum export's
     distinct-print rule, and the same parameters), identical copies occurrences of it at the
     solved poses `datum assembly -o` writes, `br/a` members inside a sub-assembly `br`,
@@ -20,6 +26,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
     solids as parts, `reference(…)` geometry as reference components, connectors as data.
   - Poses are fixed transforms for now: a pose that moves when a parameter moves is reported
     (`W0920`). A component Fusion cannot build is exported as one exact frozen body (`W0921`).
+    A value that follows a parameter but cannot stay parametric is one `W0901` per object (a
+    located connector frame is one warning listing its fields), not one per number.
   - The joint proofs and the obligations run on the exported design before anything is
     written, with `datum export`'s exit codes. `--strict` refuses any frozen, fixed or
     structural fallback (`E0920`); `--part <name>` exports one component.
@@ -27,7 +35,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
     `<design>.fusion.data-NN.ts`, run first.
   - Checked in Fusion: a plate, the `sub_assembly` and the `bolted_assembly` examples match
     datum's STEPs body for body, before and after a parameter change (moving poses exactly
-    where `W0920` said).
+    where `W0920` said). The script's report names every body by the member that holds it,
+    whatever order Fusion lists the occurrences in.
 
 ## [0.13.0.0] - 2026-11-29
 
