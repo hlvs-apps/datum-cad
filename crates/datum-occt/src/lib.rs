@@ -2057,6 +2057,10 @@ impl GeometryBackend for OcctBackend {
         })
     }
 
+    fn build_brep(&mut self, desc: &BrepDesc) -> GeometryResult<Handle> {
+        self.brep_rebuild(desc)
+    }
+
     fn ray_hits(&mut self, h: Handle, rays: &[[f64; 6]]) -> GeometryResult<Vec<Vec<f64>>> {
         let flat: Vec<f64> = rays.iter().flatten().copied().collect();
         let v = self.ctx.pin_mut().ray_hits(h.0, &flat).map_err(err)?;

@@ -11,6 +11,9 @@
 //! - [`targets`]: the writers (Fusion 360 TypeScript first).
 //! - [`lower`] + [`export`]: a datum design → the model (`export::lower_design`) → a
 //!   target's files (`export::emit`), the pipeline of `datum export --target`.
+//! - [`replay`]: a model built through a [`datum_core::geom::GeometryBackend`] at a
+//!   parameter point, and the check that it reproduces datum's own build
+//!   ([`replay::compare_with_datum`]).
 //!
 //! Geometry that cannot be parametric — gears, printed threads, helix sweeps, imported
 //! parts — is exported FROZEN: the exact B-rep datum built
@@ -23,5 +26,6 @@
 pub mod export;
 pub mod lower;
 pub mod model;
+pub mod replay;
 pub mod target;
 pub mod targets;
