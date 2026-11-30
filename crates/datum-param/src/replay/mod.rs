@@ -25,8 +25,9 @@
 //! - a body pattern → copies (`translate` / `rotate`) kept in the slot as a group; a
 //!   feature pattern → each feature's tool body copied and applied again (join / cut /
 //!   intersect / a new body);
-//! - an occurrence → its component's shape [`GeometryBackend::locate`]d at the composed
-//!   pose.
+//! - an occurrence → its component's shape [`GeometryBackend::locate`]d at the pose the model
+//!   computes ([`EvaluatedModel::poses`]: its joint, else its placements); a component
+//!   built alone places its children by their placements.
 //!
 //! Nothing is skipped: a construct the backend cannot build the way the model means it is
 //! a [`ReplayError::Feature`] naming the feature (`component/feature`).
@@ -267,12 +268,27 @@ pub fn replay<B: GeometryBackend + ?Sized>(
             site: site.clone(),
             message,
         };
-        let local = cx.placement(&occ.placement).map_err(place_err)?;
-        let parent = match path.0.split_last() {
-            Some((_, up)) if !up.is_empty() => poses.get(up).copied().unwrap_or(Pose::IDENTITY),
-            _ => Pose::IDENTITY,
+        // The whole assembly: every pose as the model computes it (its joints, else its
+        // placement chain); a component built alone: its children's placements.
+        let pose = match (scope, evaluated.pose(&path)) {
+            (Scope::Assembly, Some(p)) => Pose {
+                rot: p.pose.rot,
+                trans: p.pose.trans,
+            },
+            (Scope::Assembly, None) => {
+                return Err(place_err("the model computes no pose for it".to_string()))
+            }
+            _ => {
+                let local = cx.placement(&occ.placement).map_err(place_err)?;
+                let parent = match path.0.split_last() {
+                    Some((_, up)) if !up.is_empty() => {
+                        poses.get(up).copied().unwrap_or(Pose::IDENTITY)
+                    }
+                    _ => Pose::IDENTITY,
+                };
+                parent.compose(&local)
+            }
         };
-        let pose = parent.compose(&local);
         poses.insert(path.0.clone(), pose);
         let shape = out.component(occ.component).and_then(|c| c.shape);
         let placed = match shape {

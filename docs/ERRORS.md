@@ -1918,19 +1918,26 @@ The export lowers the part function's returned solid or part (`--fn`, else the f
 component per distinct part (`datum export`'s distinct-print rule plus equal parametric
 bindings), identical copies its occurrences at the SOLVED poses `datum assembly -o` writes,
 nested `br/a` sub-assemblies, fasteners and panel nuts placed and named like the assembled STEP's,
-connectors as data. The joint proofs and the obligations run on the EXPORTED design before
+every occurrence placed by a JOINT (the connector that placed it in datum's solve, its frames as
+expressions — `docs/targets/JOINTS.md`), the other connectors as data. The joint proofs and the obligations run on the EXPORTED design before
 anything is lowered or written (a FAIL → exit 1, INDETERMINATE → exit 3, nothing written). Its
 other usage codes are `datum configure`'s (`E0473`, `E0475`, `E0477`, `E0478`, §6) and the
 per-part export's (`E0508`, `E0509`, `E0510`, §6b) — exit 2 / 2 / 1 as there.
 
-#### W0920 — an assembly pose depends on a parameter but is exported fixed (warning)
-The export re-runs the design with every free parameter moved (the perturbation check's step) and
-re-solves the assembly: this occurrence (a member, a fastener or a panel nut) moved, so its solved
-pose depends on the named parameters — but occurrences carry FIXED transforms until connectors are
-mapped onto the target's joints. The model records the pose as a fixed number (`FixedNumber`); the
-target states it. Message: ``the pose of `p1` depends on parameters `w`, `d` but is exported as a
-FIXED transform (its solved pose at export; joints are a later phase) — a change of them does not
-move it: re-export``. **Fix:** none needed to export; re-export after changing those parameters.
+#### W0920 — an assembly pose depends on a parameter but its joint does not follow it (warning)
+Every occurrence is placed by a JOINT (`docs/targets/JOINTS.md`): the connector that placed it in
+datum's solve, its two mate frames and its motion as expressions. The export re-runs the design
+with every free parameter moved (the perturbation check's step), re-solves the assembly and
+compares each occurrence's pose there with the pose its joints give: this occurrence (a member, a
+fastener or a panel nut) does not follow — a frame or a motion of its joint is computed or
+measured, not an expression (a fastener's seat measured on the clamped part, a panel nut's top, a
+mechanism driver `at`, a loop solved by the mechanism solver, a ride's chain, a locator moved by an
+untracked value). It is exported at its pose at export relative to its joint's base; the model
+records it as a fixed number (`FixedNumber`), the target states it. Message: ``the pose of `nut`
+depends on parameter `nut_t` but its joint does not follow it (…): it is exported at its solved
+pose at export relative to `block` — a change of it does not move it like datum: re-export``.
+**Fix:** none needed to export; re-export after changing those parameters, or compute the frame
+from the parameters (a locator built by `move` / `rotate` of tracked numbers follows them).
 
 #### W0921 — a component is frozen because the target cannot build it (warning)
 The target reported constructs of this component it cannot build (`EmitError::Unsupported`: a
@@ -1943,8 +1950,9 @@ with constructs the target supports (the capability table in `docs/targets/MODEL
 #### E0920 — `--strict`: the export is not fully parametric
 `--strict` refuses an export with any FALLBACK — a frozen number (`W0901`), a frozen body that does
 not follow its parameters (`W0910`), a derived parameter (`W0911`) or a decision (`W0912`) no
-expression records, a fixed pose that depends on a parameter (`W0920`), a component the target
-could not build (`W0921`), or a STRUCTURAL parameter (built in at export). The message lists every
+expression records, a pose its joint does not follow (`W0920`), a component the target could not
+build (`W0921`), a loop the joints cannot keep closed (`W0940`), a freedom exported rigid
+(`W0941`), or a STRUCTURAL parameter (built in at export). The message lists every
 one; nothing is written, exit 1. **Fix:** remove the fallbacks (each warning names its fix), or
 export without `--strict`.
 
@@ -1959,6 +1967,27 @@ The target refused the model even after freezing every component it reported (a 
 any component — an occurrence, a parameter — it cannot build), the model broke one of the target's
 rules (an internal error), or its parameters script could not be written. Nothing is written, exit
 1. **Fix:** the message names the construct; report an internal error with the source.
+
+#### W0940 — a connector closes a loop that moves; it is no joint of the export (warning)
+A connector that closes a loop of the connector graph (datum's solve reaches its second part by
+another path first: a parallelogram's fourth pivot, a second bearing) places nothing, so it is no
+joint of the export — a target's joints form a tree. Where the loop holds a FREE motion (a
+revolute / slider / … joint on it, or the connector's own intended freedom), moving that joint in
+the target opens the loop; the export holds the loop at datum's solved pose. A loop of rigid joints
+(the second bolt of a plate) is not reported: nothing in it moves. Message: ``the `pivot` connector
+between `k2` and `koppel` closes a loop that moves (revolute joints): it is no joint of the export
+— a target's joints form a tree — so moving the loop in the target opens it; the export holds it at
+its solved pose``. **Fix:** none needed to export; drive the mechanism in datum (`at`) and
+re-export each pose, or move the loop's joints together in the target.
+
+#### W0941 — a connector's freedom has no joint kind (warning)
+The connector leaves a motion free on purpose (`Connector::intended_free`) that no joint kind of the
+model expresses — rigid, revolute, slider, cylindrical, planar, ball — e.g. two translations
+without the turn, or a turn and a travel about different axes. The connector is exported as a
+RIGID joint at its pose. Message: ``the `connect` connector between `a` and `b` leaves a motion
+free that no joint kind expresses (free: Tx Ty): it is exported as a RIGID joint at its pose``.
+**Fix:** none needed to export; declare freedoms one joint kind holds (a turn, a travel, both about
+one axis, a plane's two travels and its turn, three turns).
 
 #### E0923 — `--part` names no component
 `--part <name>` must name a component of the exported model (`datum export --target` lists them:

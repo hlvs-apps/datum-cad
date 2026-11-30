@@ -39,13 +39,14 @@ use datum_core::diag::Diagnostic;
 use datum_core::geom::{GeometryBackend, Handle};
 use datum_core::ir::{ConnectorKind, Design, NutRef, ShapeId};
 use datum_core::param::check::DependencyReport;
-use datum_core::param::slots::{object_numbers, Coord, InterfaceField, Slot};
+use datum_core::param::slots::{object_numbers, Slot};
 use datum_core::param::{ExprId as DatumExprId, Sym};
 use datum_core::part_plan::{base_name, PrintKey, PrintKeys};
 use datum_core::span::Span;
 use datum_core::units::{Dimension, Quantity};
 
 use super::cx::{subtree_objects, LowerCx};
+use super::joints::MovedPlan;
 use super::part::lower_part;
 use crate::model::{
     ComponentId, ComponentRole, Connector, Dof, ExprId, FeatureKind, Frozen, FrozenRef, MateFrame,
@@ -444,14 +445,15 @@ pub struct LoweredDeliverable {
 }
 
 /// How [`lower_deliverable`] builds the parts.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct DeliverableOptions {
     /// Components (by name) to build as ONE frozen body each instead of by
     /// [`lower_part`] (a target could not build one of their features).
     pub freeze: BTreeSet<String>,
-    /// Per planned occurrence: the parameters its pose moves with ([`pose_dependence`]);
-    /// empty = none / not checked.
-    pub pose_moves: Vec<Vec<String>>,
+    /// The deliverable re-run with each free parameter moved (datum's solved poses there):
+    /// every joint pose that does not follow is `W0920` ([`super::joints::check_poses`]);
+    /// empty = not checked.
+    pub moved: Vec<MovedPlan>,
 }
 
 fn translation(
@@ -500,9 +502,9 @@ fn placement(
 }
 
 /// The mate frame of interface `iface` in the frame of member shape `member` (`None`:
-/// un-located): the interface's own frame slots (their bindings — `W0901` / a fixed number
-/// for a frozen one) when it lies on the member's root shape, else the composed frame as
-/// constants (a fixed number when any of its slots moved with a parameter).
+/// un-located), as expressions ([`super::joints::iface_frame`]: its frame slots — tracked
+/// through its locator — carried through the member's `move` / `rotate` chain). A frame datum
+/// cannot carry into the member is `E0921` (datum's `E0364`).
 fn mate_frame(
     cx: &mut LowerCx<'_, impl GeometryBackend>,
     iface: usize,
@@ -516,66 +518,19 @@ fn mate_frame(
     if i.frame.is_none() {
         return Ok(None);
     }
-    let slot = |field: InterfaceField| Slot::Interface {
-        interface: iface,
-        field,
-    };
-    let xyz = [Coord::X, Coord::Y, Coord::Z];
-    if i.face.shape == member {
-        let mut origin = Vec::with_capacity(3);
-        for c in xyz {
-            origin.push(cx.slot_expr(&slot(InterfaceField::FrameOrigin(c)))?);
-        }
-        let mut col = |c: u8| -> Result<[ExprId; 3], Diagnostic> {
-            Ok([
-                cx.slot_expr(&slot(InterfaceField::FrameRotation { row: 0, col: c }))?,
-                cx.slot_expr(&slot(InterfaceField::FrameRotation { row: 1, col: c }))?,
-                cx.slot_expr(&slot(InterfaceField::FrameRotation { row: 2, col: c }))?,
-            ])
-        };
-        let z = col(2)?;
-        let x = col(0)?;
-        return Ok(Some(MateFrame {
-            origin: [origin[0], origin[1], origin[2]],
-            z,
-            x,
-        }));
-    }
-    let f = datum_core::assembly::interface_member_frame(design, iface, member)
-        .map_err(|why| no_pose(format!("{site}: {why}"), i.span))?;
-    let Some(f) = f else { return Ok(None) };
-    let mut deps: Vec<String> = Vec::new();
-    for (s, _) in object_numbers(design, datum_core::param::slots::IrObject::Interface(iface)) {
-        if matches!(
-            s,
-            Slot::Interface {
-                field: InterfaceField::FrameOrigin(_) | InterfaceField::FrameRotation { .. },
-                ..
-            }
-        ) {
-            if let Some(fz) = cx.frozen_number(&s) {
-                for d in &fz.depends_on {
-                    if !deps.contains(d) {
-                        deps.push(d.clone());
-                    }
-                }
-            }
+    match super::joints::iface_frame(cx, iface, member)? {
+        Some(f) => Ok(Some(MateFrame {
+            origin: f.origin,
+            z: [f.rot[0][2], f.rot[1][2], f.rot[2][2]],
+            x: [f.rot[0][0], f.rot[1][0], f.rot[2][0]],
+        })),
+        None => {
+            let why = datum_core::assembly::interface_member_frame(design, iface, member)
+                .err()
+                .unwrap_or_else(|| "its frame cannot be carried into the member".to_string());
+            Err(no_pose(format!("{site}: {why}"), i.span))
         }
     }
-    if !deps.is_empty() {
-        let d: Vec<&str> = deps.iter().map(String::as_str).collect();
-        cx.builder.fixed(
-            site,
-            &d,
-            "a located interface's mate frame, composed into its member's frame",
-        );
-    }
-    let col = |c: usize| [f.rot[0][c], f.rot[1][c], f.rot[2][c]];
-    Ok(Some(MateFrame {
-        origin: translation(cx, f.trans)?,
-        z: scalar3(cx, col(2))?,
-        x: scalar3(cx, col(0))?,
-    }))
 }
 
 /// Freeze the envelope of purchased standard part `part` into `component`.
@@ -708,7 +663,7 @@ pub fn lower_deliverable<B: GeometryBackend>(
         translation: translation(cx, [0.0; 3]).map_err(|d| vec![d])?,
     };
     let mut paths = Vec::with_capacity(plan.occurrences.len());
-    for (oi, occ) in plan.occurrences.iter().enumerate() {
+    for occ in &plan.occurrences {
         let (leaf, prefix) = occ
             .path
             .split_last()
@@ -739,40 +694,6 @@ pub fn lower_deliverable<B: GeometryBackend>(
         let mut placement = placement(cx, &occ.pose).map_err(|d| vec![d])?;
         if plan.single {
             placement = identity;
-        }
-        let full = occ.path.join("/");
-        if let Some(moves) = opts.pose_moves.get(oi).filter(|m| !m.is_empty()) {
-            let names: Vec<String> = moves.iter().map(|n| format!("`{n}`")).collect();
-            let span = match occ.placed {
-                Placed::Member(_) | Placed::Nut(_) => match plan.components[occ.component].source {
-                    Source::Made(s) | Source::Reference(s) => {
-                        design.shapes.get(s.0).map(|s| s.span)
-                    }
-                    Source::Purchased(p) => design.standard_parts.get(p).map(|p| p.span),
-                },
-                Placed::Fastener(c) => design.connectors.get(c).map(|c| c.span),
-            }
-            .unwrap_or(Span::new(0, 0));
-            cx.diagnostics.push(
-                Diagnostic::warning(
-                    format!(
-                        "the pose of `{full}` depends on parameter{} {} but is exported as a \
-                         FIXED transform (its solved pose at export; joints are a later phase) — \
-                         a change of {} does not move it: re-export",
-                        if names.len() == 1 { "" } else { "s" },
-                        names.join(", "),
-                        if names.len() == 1 { "it" } else { "them" }
-                    ),
-                    span,
-                )
-                .with_code("W0920"),
-            );
-            let d: Vec<&str> = moves.iter().map(String::as_str).collect();
-            cx.builder.fixed(
-                &format!("occurrence {full}"),
-                &d,
-                "a solved assembly pose (a fixed transform at export)",
-            );
         }
         let slot = children.entry(parent).or_insert(0);
         path.push(*slot);
@@ -820,6 +741,10 @@ pub fn lower_deliverable<B: GeometryBackend>(
             note,
         });
     }
+    // The joints that place the occurrences, and the check that their poses follow the
+    // parameters like datum's solve.
+    super::joints::lower_joints(cx, plan, &paths)?;
+    super::joints::check_poses(cx, plan, &paths, &opts.moved)?;
     Ok(LoweredDeliverable {
         components,
         sub_assemblies,
@@ -978,40 +903,24 @@ mod tests {
 
     const PEGBOARD: &str = include_str!("../../tests/acceptance/pegboard.datum");
 
-    // Value: protects=a pose that moves with a parameter is a W0920 naming it and a fixed
-    // number, the ground's is not; fails_when=the perturbed re-solve stops being compared;
-    // why_new=first pose check; seam=stub backend; no_claim=joint mapping (later phase)
+    // Value: protects=the located glue joints of the pegboard place the pegs by EXPRESSIONS
+    // of the base's parameters (`w / 4`, `d / 2`, `t`), so no pose is fixed (no W0920) and
+    // the model's poses at a moved point equal datum's re-solve; fails_when=the frames stay
+    // untracked, a joint is missing or points the wrong way; why_new=Phase 6 joints;
+    // seam=stub backend; no_claim=real Fusion (the acceptance runs)
     #[test]
-    fn a_pose_that_moves_with_a_parameter_is_reported_fixed() {
+    fn located_joints_follow_the_parameters() {
         let prepared =
             prepare(CompileInput::Source(PEGBOARD), None, &BTreeMap::new()).expect("prepared");
         let mut b = Describing::default();
         let lowered = lower(&prepared, &mut b, &LowerOptions::default()).expect("lowered");
-        let w0920: Vec<&str> = lowered
+        let codes: Vec<&str> = lowered
             .diagnostics
             .iter()
-            .filter(|d| d.code.as_deref() == Some("W0920"))
-            .map(|d| d.message.as_str())
+            .filter_map(|d| d.code.as_deref())
+            .filter(|c| *c == "W0920" || *c == "W0901")
             .collect();
-        assert_eq!(w0920.len(), 2, "{w0920:?}");
-        assert!(
-            w0920[0].contains("`p1`") && w0920[0].contains("`w`, `d`, `t`"),
-            "{}",
-            w0920[0]
-        );
-        assert!(w0920[1].contains("`p2`"));
-        let fixed: Vec<&str> = lowered
-            .model
-            .fixed
-            .iter()
-            .map(|f| f.site.as_str())
-            .collect();
-        assert!(
-            fixed.contains(&"occurrence p1") && fixed.contains(&"occurrence p2"),
-            "{fixed:?}"
-        );
-        assert!(!fixed.contains(&"occurrence b"));
-        // The two pegs are one component; the pegs sit at datum's solved poses.
+        assert!(codes.is_empty(), "{:?}", lowered.diagnostics);
         let m = &lowered.model;
         assert_eq!(m.components.len(), 2);
         let tx: Vec<f64> = m
@@ -1020,6 +929,65 @@ mod tests {
             .map(|o| pose_of(m, &o.placement).trans[0])
             .collect();
         assert_eq!(tx, [0.0, 15.0, 45.0]);
+        // One rigid joint per peg, on the base (the ground), its base frame `w / 4` along x.
+        assert_eq!(m.joints.len(), 2, "{:#?}", m.joints);
+        let j = &m.joints[0];
+        assert_eq!(j.kind, crate::model::JointKind::Rigid);
+        assert_eq!((j.base.0.clone(), j.placed.0.clone()), (vec![0], vec![1]));
+        assert_eq!(m.arena.display(j.frame_base.origin[0]), "w / 4");
+        assert_eq!(m.arena.display(j.frame_base.origin[2]), "t");
+        // At w = 80 mm the model puts the pegs where datum's re-solve does.
+        let mut moved = m.default_point();
+        moved.insert("w".into(), Quantity::mm(80.0));
+        let ev = m.evaluate(&moved);
+        assert!(ev.issues.is_empty(), "{:?}", ev.issues);
+        let x: Vec<f64> = ev.poses.iter().map(|p| p.pose.trans[0]).collect();
+        assert_eq!(x, [0.0, 20.0, 60.0]);
+    }
+
+    // Value: protects=a pose whose frame no expression records (a locator moved by `hypot`)
+    // is still a W0920 naming the parameter and a fixed number — the check compares the
+    // joints with datum's re-solve, never trusts them; the ground's is never one;
+    // fails_when=the moved-point check is dropped; why_new=W0920 is now "the joint does not
+    // follow"; seam=stub backend; no_claim=-
+    #[test]
+    fn a_pose_the_joint_cannot_follow_is_reported_fixed() {
+        let src = r#"
+            struct Seat { d: Length }
+            fn main() { process fdm; emit rig(); }
+            fn rig(w: Length = 40mm) -> Part {
+                let b = box(w, 20mm, 5mm);
+                provide(b.s1, Seat { d: 6mm }, move(cylinder(6mm, 1mm, datum_z()), hypot(w, 0mm) / 4, 10mm, 5mm));
+                let p = cylinder(6mm, 10mm, datum_z());
+                provide(p.foot, Seat { d: 6mm }, p);
+                glue(b.s1, p.foot);
+                return assembly(b, p);
+            }
+        "#;
+        let prepared =
+            prepare(CompileInput::Source(src), None, &BTreeMap::new()).expect("prepared");
+        let mut b = Describing::default();
+        let lowered = lower(&prepared, &mut b, &LowerOptions::default()).expect("lowered");
+        let w0920: Vec<&str> = lowered
+            .diagnostics
+            .iter()
+            .filter(|d| d.code.as_deref() == Some("W0920"))
+            .map(|d| d.message.as_str())
+            .collect();
+        assert_eq!(w0920.len(), 1, "{w0920:?}");
+        assert!(
+            w0920[0].contains("`p`") && w0920[0].contains("`w`") && w0920[0].contains("`b`"),
+            "{}",
+            w0920[0]
+        );
+        let fixed: Vec<&str> = lowered
+            .model
+            .fixed
+            .iter()
+            .map(|f| f.site.as_str())
+            .collect();
+        assert!(fixed.contains(&"occurrence p"), "{fixed:?}");
+        assert!(!fixed.contains(&"occurrence b"));
         // Without the check, nothing is reported.
         let mut b = Describing::default();
         let quiet = lower(

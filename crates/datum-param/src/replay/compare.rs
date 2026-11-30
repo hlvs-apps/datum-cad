@@ -132,6 +132,10 @@ pub struct DatumMapping {
     /// deliverable root records ([`datum_core::geom::Placements`]: datum's solved pose):
     /// compared with the replayed occurrence.
     pub occurrences: Vec<(OccPath, ShapeId)>,
+    /// Occurrence ↔ the NAME of a hardware item of datum's assembled STEP (a bolted
+    /// fastener's envelope, a panel nut — `assembly_export::place_hardware`, the placement
+    /// `datum assembly -o` writes): compared with the replayed occurrence.
+    pub hardware: Vec<(OccPath, String)>,
 }
 
 /// One comparison: datum's and the replay's measures of one site at one point — or why
@@ -322,7 +326,7 @@ fn compare_point<B: GeometryBackend>(
             .ok_or_else(|| "the replayed component has no body".to_string());
         both(format!("component {name}"), datum, rep, backend);
     }
-    if mapping.occurrences.is_empty() {
+    if mapping.occurrences.is_empty() && mapping.hardware.is_empty() {
         return;
     }
     let placements = match root {
@@ -340,6 +344,42 @@ fn compare_point<B: GeometryBackend>(
         let datum = placements.clone().and_then(|p| {
             placement_of(&p, *sid)
                 .ok_or_else(|| format!("datum places no member built from shape #{}", sid.0))
+        });
+        let rep = occ
+            .and_then(|o| o.placed)
+            .ok_or_else(|| "the replay placed no body there".to_string());
+        both(site, datum, rep, backend);
+    }
+    if mapping.hardware.is_empty() {
+        return;
+    }
+    // datum's hardware at this point: every fastener and panel nut where the assembled STEP
+    // puts it.
+    let hardware = match (root, placements) {
+        (Some(r), Ok(p)) => {
+            let graph = datum_core::assembly::build_graph_for(design, r);
+            let solved = datum_core::assembly::solve(design, &graph);
+            let names = datum_core::assembly::member_display_names(design, &graph);
+            datum_core::assembly_export::place_hardware(design, &graph, &solved, &p, names, backend)
+                .map(|(f, n)| {
+                    f.into_iter()
+                        .chain(n)
+                        .map(|i| (i.name, i.handle))
+                        .collect::<Vec<_>>()
+                })
+                .map_err(|d| format!("datum does not place its hardware: {}", diagnostics(&d)))
+        }
+        (_, Err(e)) => Err(e),
+        (None, _) => Err("datum's design has no deliverable root".to_string()),
+    };
+    for (path, name) in &mapping.hardware {
+        let occ = replayed.occurrence(path);
+        let site = format!("occurrence {name}");
+        let datum = hardware.clone().and_then(|h| {
+            h.iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, h)| *h)
+                .ok_or_else(|| format!("datum's assembled STEP has no item `{name}`"))
         });
         let rep = occ
             .and_then(|o| o.placed)

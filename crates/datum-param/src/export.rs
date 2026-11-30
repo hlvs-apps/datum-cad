@@ -35,10 +35,10 @@ use datum_core::span::Span;
 use datum_core::units::Quantity;
 
 use crate::lower::assembly::{
-    lower_deliverable, plan_deliverable, pose_dependence, AssemblyPlan, DeliverableOptions,
-    LoweredDeliverable,
+    lower_deliverable, plan_deliverable, AssemblyPlan, DeliverableOptions, LoweredDeliverable,
 };
 use crate::lower::cx::LowerCx;
+use crate::lower::joints::MovedPlan;
 use crate::model::ParamModel;
 use crate::target::{EmitError, EmitOptions, OutputFile, ParamTarget};
 
@@ -166,8 +166,8 @@ pub struct LowerOptions {
     /// Components (by name) to build as ONE frozen body each (a target could not build
     /// them, see [`emit`]).
     pub freeze: BTreeSet<String>,
-    /// Re-run the design with each parameter moved and warn (`W0920`) for every pose that
-    /// moves (on by default).
+    /// Re-run the design with each parameter moved and warn (`W0920`) for every pose its
+    /// joints do not follow there (on by default).
     pub check_poses: bool,
 }
 
@@ -193,14 +193,14 @@ pub struct Lowered {
 }
 
 /// The plans of the deliverable re-run with each free, non-structural parameter moved by
-/// the step its perturbation check took (`(parameter, plan)`, declaration order). A run
-/// that fails to plan is a plan with no occurrence (so every pose counts as moving with it
-/// — never a silent fixed pose).
+/// the step its perturbation check took (declaration order). A run that fails to plan is a
+/// plan with no occurrence (so no pose that moved can be confirmed — never a silent fixed
+/// pose).
 fn moved_plans<B: GeometryBackend>(
     prepared: &Prepared<'_>,
     name: &str,
     backend: &mut B,
-) -> Vec<(String, AssemblyPlan)> {
+) -> Vec<MovedPlan> {
     let mut out = Vec::new();
     let Some(record) = prepared.design().param.as_ref() else {
         return out;
@@ -214,18 +214,17 @@ fn moved_plans<B: GeometryBackend>(
             continue;
         };
         let mut pins = prepared.compile.pinned.clone();
-        pins.insert(
-            check.name.clone(),
-            Quantity::new(decl.value.value + step, decl.value.dim),
-        );
+        let value = Quantity::new(decl.value.value + step, decl.value.dim);
+        pins.insert(check.name.clone(), value);
         let moved = compile_parametric(prepared.input, prepared.target.as_deref(), &pins);
         let plan = match (moved.design.as_ref(), moved.root) {
             (Some(d), Some(root)) => plan_deliverable(d, None, root, name, backend).ok(),
             _ => None,
         };
-        out.push((
-            check.name.clone(),
-            plan.unwrap_or_else(|| AssemblyPlan {
+        out.push(MovedPlan {
+            param: check.name.clone(),
+            value,
+            plan: plan.unwrap_or_else(|| AssemblyPlan {
                 root: ShapeId(0),
                 members: Vec::new(),
                 single: false,
@@ -233,7 +232,7 @@ fn moved_plans<B: GeometryBackend>(
                 occurrences: Vec::new(),
                 connectors: Vec::new(),
             }),
-        ));
+        });
     }
     out
 }
@@ -253,28 +252,18 @@ pub fn lower<B: GeometryBackend>(
         &name,
         backend,
     )?;
-    let mut pose_moves = Vec::new();
-    if opts.check_poses && !plan.single {
-        let moved = moved_plans(prepared, &name, backend);
-        pose_moves = pose_dependence(&plan, &moved);
-        // A moved run that could not be planned: every pose counts as moving with it.
-        for (param, p) in &moved {
-            if p.occurrences.is_empty() {
-                for m in &mut pose_moves {
-                    if !m.contains(param) {
-                        m.push(param.clone());
-                    }
-                }
-            }
-        }
-    }
+    let moved = if opts.check_poses && !plan.single {
+        moved_plans(prepared, &name, backend)
+    } else {
+        Vec::new()
+    };
     let mut cx = LowerCx::new(&prepared.compile, &prepared.report, backend, &name)?;
     let deliverable = lower_deliverable(
         &mut cx,
         &plan,
         &DeliverableOptions {
             freeze: opts.freeze.clone(),
-            pose_moves,
+            moved,
         },
     )?;
     let (model, diagnostics) = cx.finish()?;
