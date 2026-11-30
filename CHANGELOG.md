@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [0.14.0.0] - 2026-11-29
+## [0.14.0.0] - 2026-11-30
 
 ### Added
 
@@ -19,6 +19,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   to it by a panel mount, a bond, …) while its hole's part is free; `turning(thread)` silences
   it. The same hint flags `turning(hole)` on a held hole part while the thread's part is free;
   `turning(hole, thread)` silences that one.
+
+## [0.13.1.0] - 2026-11-30
+
+### Fixed
+
+- **A part that floats on its `rest` holds nothing down.** A hinged lid whose `rest` contact is
+  not proven (`E0786`, or `W0786` when it cannot be measured) was let back in as a stop once its
+  own slide-off claims held, and then retained a part nested under it. It is now no stop for
+  another part, and neither is a part fixed to it (unless that body is fixed to ground). The
+  nested part is `E0366` beside an `E0786`, and INDETERMINATE beside a `W0786`. A part turning
+  on a pin of the lid is still held on that pin.
+- **A far moving pair of an untraced screwed part is not passed.** A moving pair with a screwed
+  part the view cannot turn (`W0771`) was dropped unlisted when its boxes at the modeled angle
+  were apart over the whole sweep, so that motion's line read PASS. It is now listed
+  INDETERMINATE, and so is the motion.
 
 ## [0.13.0.0] - 2026-11-29
 
