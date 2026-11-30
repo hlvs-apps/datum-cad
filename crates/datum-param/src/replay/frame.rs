@@ -2,7 +2,9 @@
 //! loops of a profile sketch, all at ONE evaluated parameter point.
 
 use datum_core::assembly::Transform;
-use datum_core::geom::{outline_ccw, polygon_points, GeometryBackend, Handle, OutlinePoint};
+use datum_core::geom::{
+    circle_outline, outline_ccw, polygon_points, GeometryBackend, Handle, OutlinePoint,
+};
 
 use super::kernel;
 
@@ -247,7 +249,7 @@ impl Loop {
     /// The planar face of the loop in the backend's sketch plane (`Z = 0`), wound
     /// counter-clockwise: a polyline through [`GeometryBackend::profile`] (validated and
     /// oriented by [`polygon_points`], the evaluator's own rule), an outline or a circle
-    /// (two exact half arcs) through [`GeometryBackend::profile_outline`].
+    /// (two exact half arcs, [`circle_outline`]) through [`GeometryBackend::profile_outline`].
     pub(crate) fn face<B: GeometryBackend + ?Sized>(
         &self,
         backend: &mut B,
@@ -268,17 +270,8 @@ impl Loop {
                         2.0 * r
                     ));
                 }
-                let o = [
-                    OutlinePoint {
-                        at: (c.0 + r, c.1),
-                        arc_through: Some((c.0, c.1 + r)),
-                    },
-                    OutlinePoint {
-                        at: (c.0 - r, c.1),
-                        arc_through: Some((c.0, c.1 - r)),
-                    },
-                ];
-                kernel(backend.profile_outline(&o))
+                // datum's own `circle_profile` face (`geom::circle_outline`).
+                kernel(backend.profile_outline(&circle_outline(*c, *r)))
             }
         }
     }

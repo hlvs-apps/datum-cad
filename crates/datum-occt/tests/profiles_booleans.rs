@@ -327,8 +327,8 @@ fn cut_opt_that_swallows_the_base_is_still_e0467() {
 /// A builder OUTLINE (how the joint builders draw their fillets and rounds) is EXACT: each
 /// arc is one true circle edge, so a revolved circle is a TORUS of Pappus volume 2π²Rr², a
 /// half circle revolved about its diameter a SPHERE, an extruded rounded slot true
-/// CYLINDERS — never the polygon a `circle_profile` is discretized to (whose revolve is a
-/// band of cones).
+/// CYLINDERS — never a polygon (a revolved polygon is a band of cones). `circle_profile`
+/// builds this very two-arc circle (below).
 #[test]
 fn a_builder_outline_revolves_and_extrudes_into_exact_tori_spheres_and_cylinders() {
     use datum_core::geom::{OutlinePoint, ProfileAxis};
@@ -387,4 +387,92 @@ fn a_builder_outline_revolves_and_extrudes_into_exact_tori_spheres_and_cylinders
     assert!(b
         .profile_outline(&[pt(0.0, 0.0, Some((1.0, 0.0))), pt(2.0, 0.0, None), pt(1.0, 3.0, None)])
         .is_err());
+}
+
+/// `circle_profile(d)` is the EXACT circle in every consumer (two true half-circle edges,
+/// `geom::circle_outline`), never an inscribed polygon: an extrude is π r² h with
+/// cylindrical walls, a revolve a Pappus torus, an arc sweep a Pappus elbow, a loft between
+/// two circles the exact frustum, an offset the concentric circle. The inscribed 64-gon a
+/// circle used to be is 1.6e-3 smaller in area — far outside every bound here.
+#[test]
+fn a_circle_profile_is_an_exact_circle_in_every_consumer() {
+    use datum_occt::SurfaceType;
+    let disc = |r: f64| PI * r * r;
+    // Extrude: π r² h; two half cylinders and the two caps.
+    let (mut b, h) = build("return extrude(circle_profile(10.0mm), 7.0mm, datum_z());")
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    close(
+        b.volume(h).unwrap(),
+        disc(5.0) * 7.0,
+        1e-9,
+        "extruded circle",
+    );
+    let kinds = b.face_surface_types(h).unwrap();
+    assert!(
+        kinds
+            .iter()
+            .all(|&k| matches!(k, SurfaceType::Cylinder | SurfaceType::Plane))
+            && kinds.iter().filter(|&&k| k == SurfaceType::Plane).count() == 2,
+        "{kinds:?}"
+    );
+    let bb = b.measure_bbox_tight(h).unwrap();
+    close(bb.max[0], 5.0, 1e-9, "the circle reaches its radius on x");
+    close(bb.max[1], 5.0, 1e-9, "the circle reaches its radius on y");
+    // Revolve about an axis 20 mm off: a true torus of Pappus volume 2π R π r².
+    let (mut b, h) = build("return revolve(circle_profile(8.0mm), 360deg, 20.0mm);")
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    close(
+        b.volume(h).unwrap(),
+        2.0 * PI * 20.0 * disc(4.0),
+        1e-9,
+        "torus",
+    );
+    let kinds = b.face_surface_types(h).unwrap();
+    assert!(
+        !kinds.is_empty() && kinds.iter().all(|&k| k == SurfaceType::Torus),
+        "{kinds:?}"
+    );
+    // An arc sweep (a 90° elbow of bend radius 30): π r² · 30 · π/2.
+    close(
+        volume_of("return sweep(circle_profile(6.0mm), arc_path(30.0mm, 90deg));"),
+        disc(3.0) * 30.0 * PI / 2.0,
+        1e-7,
+        "elbow",
+    );
+    // A loft between two circles: the exact frustum (and a cylinder for equal ones).
+    close(
+        volume_of(
+            "return loft([circle_profile(20.0mm), circle_profile(10.0mm)], 12.0mm, datum_z());",
+        ),
+        PI * 12.0 / 3.0 * (100.0 + 50.0 + 25.0),
+        1e-7,
+        "frustum",
+    );
+    close(
+        volume_of(
+            "return loft([circle_profile(10.0mm), circle_profile(10.0mm)], 4.0mm, datum_z());",
+        ),
+        disc(5.0) * 4.0,
+        1e-7,
+        "lofted cylinder",
+    );
+    // A helix sweep: the section stays in the plane through the coil axis, so Pappus
+    // per turn — the section area times its centre's circumference, three times (the
+    // B-spline spine bounds it to 1e-5; the 64-gon would be 1.6e-3 short).
+    close(
+        volume_of("return sweep(circle_profile(2.0mm), helix_path(20.0mm, 8.0mm, 3));"),
+        disc(1.0) * 3.0 * 2.0 * PI * 20.0,
+        1e-5,
+        "coil",
+    );
+    // An offset circle is the concentric circle.
+    close(
+        volume_of(
+            "return extrude(offset_profile(circle_profile(10.0mm), 1.0mm), 2.0mm, datum_z());",
+        ),
+        disc(6.0) * 2.0,
+        1e-9,
+        "offset circle",
+    );
+    // (A fillet of a circle stays the evaluator's E0488 "already round".)
 }

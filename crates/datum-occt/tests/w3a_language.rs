@@ -62,12 +62,10 @@ fn close(got: f64, want: f64, rel: f64, what: &str) {
     );
 }
 
-/// The area of `circle_profile(d)` as datum discretizes it (a regular polygon of
-/// `datum_core::geom::PROFILE_ARC_SEGMENTS` sides inscribed in the circle).
+/// The area of `circle_profile(d)`: the EXACT circle, π r².
 fn circle_profile_area(d: f64) -> f64 {
-    let n = datum_core::geom::PROFILE_ARC_SEGMENTS as f64;
     let r = d / 2.0;
-    0.5 * n * r * r * (TAU / n).sin()
+    PI * r * r
 }
 
 // ---------------------------------------------------------------------------------------
@@ -128,7 +126,7 @@ fn a_profile_revolve_obeys_pappus_and_matches_the_rectangular_revolve() {
 
 #[test]
 fn an_offset_circle_revolves_into_a_torus_with_its_axis_on_z() {
-    // circle_profile(8mm) at axis_offset 20mm: V = 2π R A (A = the discretized circle).
+    // circle_profile(8mm) at axis_offset 20mm: V = 2π R A (A = π r², the exact circle).
     let (mut b, h) = built("return revolve(circle_profile(8.0mm), 360deg, 20.0mm);");
     close(
         b.volume(h).unwrap(),
