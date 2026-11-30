@@ -525,8 +525,10 @@ fn build<B: GeometryBackend>(sx: &mut Sx<'_, '_, B>, mut spec: Spec) -> Result<J
             spec.note
                 .push_str("; its twist at the pose is held in the base frame");
             if let (Some((theta, along)), Some((lo, hi))) = (coordinates, spec.limits) {
+                // A turn relative to the pose's turn INSIDE the range (not its principal
+                // angle: 250° … 290° at 270° is −20° … 20°, never 340° … 380°).
                 let at = match spec.kind {
-                    JointKind::Revolute { .. } => theta,
+                    JointKind::Revolute { .. } => crate::model::turn_within(theta, lo, hi),
                     _ => along,
                 };
                 spec.limits = Some((lo - at, hi - at));

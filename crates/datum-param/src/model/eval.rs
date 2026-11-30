@@ -359,6 +359,30 @@ pub fn axis_unit(a: Axis) -> [f64; 3] {
     }
 }
 
+/// The turn `at` (rad) moved by whole turns into the range `lo ..= hi` (a turn read off a
+/// pose is the principal `atan2` angle, a range need not contain it: a pivot at 270° with
+/// limits 250° … 290° reads −90°); when no whole-turn shift lands inside (a range shorter
+/// than a turn the pose is outside of), the shift nearest the range. A non-finite input is
+/// returned as is.
+pub fn turn_within(at: f64, lo: f64, hi: f64) -> f64 {
+    use std::f64::consts::TAU;
+    if !(at.is_finite() && lo.is_finite() && hi.is_finite()) {
+        return at;
+    }
+    // Float noise at an end must not push the turn a whole turn away.
+    let eps = 1e-9 * lo.abs().max(hi.abs()).max(1.0);
+    let up = at + ((lo - eps - at) / TAU).ceil() * TAU;
+    if up <= hi + eps {
+        return up;
+    }
+    let down = up - TAU;
+    if up - hi <= lo - down {
+        up
+    } else {
+        down
+    }
+}
+
 /// A joint's motion `K = T(offset · a) · R(a, angle)` (`a` the kind's axis).
 pub fn joint_motion(kind: JointKind, angle: f64, offset: f64) -> Transform {
     let a = axis_unit(kind.axis());

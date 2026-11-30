@@ -34,8 +34,8 @@ mod validate;
 
 pub use build::{BuildError, BuilderMark, ModelBuilder};
 pub use eval::{
-    axis_unit, frame_transform, joint_motion, EvalIssue, EvaluatedFeature, EvaluatedModel,
-    GuardStatus,
+    axis_unit, frame_transform, joint_motion, turn_within, EvalIssue, EvaluatedFeature,
+    EvaluatedModel, GuardStatus,
 };
 pub use validate::{ModelError, MAX_OCCURRENCES};
 

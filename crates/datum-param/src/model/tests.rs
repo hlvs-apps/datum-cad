@@ -242,6 +242,11 @@ fn the_expression_parser_builds_the_tree_it_reads() {
 /// A base, a lever jointed to it by a revolute joint (frame `(px, 0, 5)` on the base,
 /// `(0, 0, 2)` on the lever, turned `30°`), a cap rigid on the lever, nested in `asm`.
 fn hinged() -> ParamModel {
+    hinged_at("30deg", "-30deg", "60deg")
+}
+
+/// [`hinged`] with the lever's turn at the pose and its limits.
+fn hinged_at(turn: &str, lo: &str, hi: &str) -> ParamModel {
     let mut b = ModelBuilder::new("hinged");
     b.param("px", mm(10.0)).unwrap();
     let base = b.component("base", ComponentRole::Made);
@@ -259,8 +264,8 @@ fn hinged() -> ParamModel {
     };
     let fb = frame(&mut b, "px", "0mm", "5mm");
     let fp = frame(&mut b, "0mm", "0mm", "2mm");
-    let (angle, offset) = (b.e("30deg").unwrap(), b.e("0mm").unwrap());
-    let (lo, hi) = (b.e("-30deg").unwrap(), b.e("60deg").unwrap());
+    let (angle, offset) = (b.e(turn).unwrap(), b.e("0mm").unwrap());
+    let (lo, hi) = (b.e(lo).unwrap(), b.e(hi).unwrap());
     b.joint(Joint {
         name: "lever".into(),
         kind: JointKind::Revolute { axis: Axis::Z },
@@ -367,4 +372,62 @@ fn joints_validate_their_order_and_kinds() {
     m.joints[0].base = OccPath(vec![1, 0]);
     m.joints[0].placed = OccPath(vec![1]);
     assert!(m.validate().is_err());
+}
+
+// Value: protects=a turn limit relative to the pose's turn INSIDE the range;
+// fails_when=the principal atan2 angle is subtracted (250°…290° at 270° → 340°…380°);
+// why_new=review finding joints.rs:493; seam=none; no_claim=Fusion's own limit semantics
+#[test]
+fn turn_limits_are_relative_to_the_pose_inside_the_range() {
+    let deg = |d: f64| d.to_radians();
+    let close = |a: f64, b: f64| (a - b).abs() < 1e-12;
+    assert!(close(
+        turn_within(deg(-90.0), deg(250.0), deg(290.0)),
+        deg(270.0)
+    ));
+    assert!(close(
+        turn_within(deg(30.0), deg(-30.0), deg(60.0)),
+        deg(30.0)
+    ));
+    assert!(close(
+        turn_within(deg(170.0), deg(-200.0), deg(-150.0)),
+        deg(-190.0)
+    ));
+    // On an end (float noise included) it stays there.
+    assert!(close(
+        turn_within(deg(-110.0), deg(250.0), deg(290.0)),
+        deg(250.0)
+    ));
+    // Outside a short range: the nearest whole-turn shift.
+    assert!(close(turn_within(deg(0.0), deg(10.0), deg(20.0)), deg(0.0)));
+    assert!(close(
+        turn_within(deg(350.0), deg(10.0), deg(20.0)),
+        deg(-10.0)
+    ));
+    // The Fusion joint's limits: −20° … 20° about the exported pose.
+    let m = hinged_at("-90deg", "250deg", "290deg");
+    let script = crate::target::ParamTarget::emit(
+        &crate::targets::fusion::FusionTarget,
+        &m,
+        &crate::target::EmitOptions::default(),
+    )
+    .unwrap()
+    .remove(0)
+    .contents;
+    let line = script
+        .lines()
+        .find(|l| l.contains("rotationLimits"))
+        .expect("a limited revolute joint");
+    let value = |key: &str| -> f64 {
+        let at = line.find(key).unwrap() + key.len();
+        line[at..]
+            .split(';')
+            .next()
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    };
+    assert!(close(value("minimumValue = "), deg(-20.0)), "{line}");
+    assert!(close(value("maximumValue = "), deg(20.0)), "{line}");
 }

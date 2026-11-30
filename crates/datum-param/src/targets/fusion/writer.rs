@@ -1625,8 +1625,10 @@ impl Writer<'_> {
             if let Some(l) = j.limits {
                 // Fusion's motion is 0 at the exported pose: the range relative to it.
                 let (lo, hi) = (self.val(l.lo), self.val(l.hi));
+                // The turn at the pose taken inside the range (its principal angle may be
+                // a whole turn off: 250° … 290° at 270° is −20° … 20°).
                 let (limits, at, scale) = match j.kind {
-                    JointKind::Revolute { .. } => ("rotationLimits", ang, 1.0),
+                    JointKind::Revolute { .. } => ("rotationLimits", turn_within(ang, lo, hi), 1.0),
                     _ => ("slideLimits", off, 0.1),
                 };
                 if !self.is_const(l.lo) || !self.is_const(l.hi) {
