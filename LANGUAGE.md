@@ -1213,8 +1213,9 @@ holds); see the tag catalog in §8.3.
   regular `n`-gon by **across-flats** distance (`n >= 3`), and a corner-radius slot (`2r <= w,h`).
   A non-positive/degenerate dimension → `E0439`. A circle is **exact**: the kernel builds two
   true half-circle edges, so an extrude is a real cylinder, a revolve a real torus, a sweep a
-  real pipe (no polygon facets). A rounded-rect corner is discretized in `datum-core` at a
-  **fixed segment count**, so the same source yields the same polygon across OCCT versions.
+  real pipe (no polygon facets). A rounded rect is **exact** too: four straight sides and four
+  true quarter-arc corners (`2r == h` drops the two sides the arcs meet across — a stadium;
+  `2r == w == h` is the circle).
 - `polygon_profile([(x, y), …])` builds an **arbitrary simple polygon** through section-local
   `(Length, Length)` points in authored order (either winding — it is normalized to CCW keeping
   point 0 first). The first point is **not** repeated at the end. Vertices may be computed
@@ -1238,7 +1239,9 @@ holds); see the tag catalog in §8.3.
   `20×10` rect — is allowed and makes a stadium). `E0488` for: a non-positive radius (negative
   per-corner), all radii `0mm`, a radius list whose length is not the corner count, a positive
   radius on a straight-through vertex, a radius that does not fit, a `circle_profile` /
-  `rounded_rect_profile` base (already round), a per-corner list on an `offset_profile` /
+  `rounded_rect_profile` base (already round — also an `offset_profile` of one: an offset
+  circle is a circle, an offset rounded rect keeps round corners unless an inward offset
+  deeper than its radius made them sharp), a per-corner list on an `offset_profile` /
   `fillet_profile` result (not corner-addressable — give one radius), or such a result with no
   sharp vertex left. Example: `fillet_profile(rect_profile(40.0mm, 20.0mm), [3.0mm, 3.0mm, 0.0mm, 0.0mm])`.
   Profile ops compose: `fillet_profile(offset_profile(outline, 1.0mm), 0.5mm)`.

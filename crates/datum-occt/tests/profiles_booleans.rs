@@ -476,3 +476,115 @@ fn a_circle_profile_is_an_exact_circle_in_every_consumer() {
     );
     // (A fillet of a circle stays the evaluator's E0488 "already round".)
 }
+
+/// A `rounded_rect_profile(w, h, r)` is EXACT in every consumer (four lines, four true
+/// quarter arcs): its area is the closed form `w·h − (4−π)·r²`, so an extrude is that
+/// times its height, a revolve / arc sweep Pappus, an offset the grown / shrunk rounded
+/// rectangle. The 68-gon it used to be is 5.6e-4 short at `40×20 r9` — far outside every
+/// bound here.
+#[test]
+fn a_rounded_rect_profile_is_exact_in_every_consumer() {
+    use datum_occt::SurfaceType;
+    let area = |w: f64, h: f64, r: f64| w * h - (4.0 - PI) * r * r;
+    // Extrude: (w·h − (4−π) r²)·height; four quarter cylinders, four flat sides, two caps.
+    let (mut b, h) = build("return extrude(rounded_rect_profile(40mm, 20mm, 9mm), 10mm, datum_z());")
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    close(b.volume(h).unwrap(), area(40.0, 20.0, 9.0) * 10.0, 1e-9, "extruded rounded rect");
+    let kinds = b.face_surface_types(h).unwrap();
+    assert_eq!(
+        kinds.iter().filter(|&&k| k == SurfaceType::Cylinder).count(),
+        4,
+        "{kinds:?}"
+    );
+    assert_eq!(kinds.iter().filter(|&&k| k == SurfaceType::Plane).count(), 6, "{kinds:?}");
+    let bb = b.measure_bbox_tight(h).unwrap();
+    close(bb.max[0], 20.0, 1e-9, "the outline reaches w/2 on x");
+    close(bb.max[1], 10.0, 1e-9, "the outline reaches h/2 on y");
+    // The limits: a stadium (2r = h) drops the sides its arcs meet across, and
+    // 2r = w = h is the exact circle.
+    for (w, hh, r) in [(40.0, 20.0, 10.0), (20.0, 40.0, 10.0), (20.0, 20.0, 10.0)] {
+        close(
+            volume_of(&format!(
+                "return extrude(rounded_rect_profile({w}mm, {hh}mm, {r}mm), 3mm, datum_z());"
+            )),
+            area(w, hh, r) * 3.0,
+            1e-9,
+            "stadium / circle",
+        );
+    }
+    // Revolve about an axis 20 mm off: Pappus 2π·20·A.
+    close(
+        volume_of("return revolve(rounded_rect_profile(10mm, 6mm, 2mm), 360deg, 20mm);"),
+        2.0 * PI * 20.0 * area(10.0, 6.0, 2.0),
+        1e-9,
+        "revolved rounded rect",
+    );
+    // A 90° arc sweep of bend radius 30: A · 30 · π/2.
+    close(
+        volume_of("return sweep(rounded_rect_profile(6mm, 3mm, 1mm), arc_path(30mm, 90deg));"),
+        area(6.0, 3.0, 1.0) * 30.0 * PI / 2.0,
+        1e-7,
+        "rounded elbow",
+    );
+    // A loft between two equal rounded rects is the prism.
+    close(
+        volume_of(
+            "return loft([rounded_rect_profile(30mm, 12mm, 4mm), \
+             rounded_rect_profile(30mm, 12mm, 4mm)], 5mm, datum_z());",
+        ),
+        area(30.0, 12.0, 4.0) * 5.0,
+        1e-7,
+        "lofted rounded rect",
+    );
+    // Offsets: outward grows the radius by d, inward shrinks it; past the radius the
+    // corners turn sharp — and that sharp rectangle is what a fillet rounds.
+    let offset = |d: &str| {
+        volume_of(&format!(
+            "return extrude(offset_profile(rounded_rect_profile(40mm, 20mm, 3mm), {d}), 1mm, \
+             datum_z());"
+        ))
+    };
+    close(offset("1mm"), area(42.0, 22.0, 4.0), 1e-9, "outward offset");
+    close(offset("-2mm"), area(36.0, 16.0, 1.0), 1e-9, "inward offset");
+    close(offset("-4mm"), 32.0 * 12.0, 1e-9, "inward offset past the radius");
+    close(
+        volume_of(
+            "return extrude(fillet_profile(offset_profile(rounded_rect_profile(40mm, 20mm, 3mm), \
+             -4mm), 1mm), 1mm, datum_z());",
+        ),
+        area(32.0, 12.0, 1.0),
+        1e-9,
+        "the sharp rectangle filleted",
+    );
+}
+
+/// A `fillet_profile` over an offset of an already-round base is the evaluator's E0488
+/// "already round" at `datum check` (REGRESSION: once the circle was exact, the offset
+/// circle reached the kernel fillet and failed with a vague "no sharp corner").
+#[test]
+fn a_fillet_of_an_offset_round_profile_is_already_round_at_check() {
+    for (base, what) in [
+        ("offset_profile(circle_profile(10mm), -1mm)", "circle"),
+        (
+            "offset_profile(rounded_rect_profile(40mm, 20mm, 3mm), 1mm)",
+            "rounded_rect_profile",
+        ),
+    ] {
+        let src = format!(
+            "fn main() {{ process fdm; emit part(); }}\nfn part() -> Solid {{\n\
+             return extrude(fillet_profile({base}, 0.5mm), 2mm, datum_z());\n}}"
+        );
+        let result = compile(&src);
+        assert!(!result.accepted(), "{base}: a fillet of a round base must be rejected");
+        let d = result
+            .diagnostics
+            .iter()
+            .find(|d| d.code.as_deref() == Some("E0488"))
+            .unwrap_or_else(|| panic!("{base}: {:?}", result.diagnostics));
+        assert!(
+            d.message.contains("already round") && d.message.contains(what),
+            "{}",
+            d.message
+        );
+    }
+}

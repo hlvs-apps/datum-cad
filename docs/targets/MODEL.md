@@ -435,7 +435,7 @@ Profiles (closed sketch curves):
 | --- | --- |
 | `rect_profile(w, h)` | `Rect` corner (−w/2, −h/2) |
 | `circle_profile(d)` | the EXACT `Circle` — datum's kernel builds the same exact circle (two half-circle edges, `geom::circle_outline`) |
-| `rounded_rect_profile(w, h, r)` | the exact `Outline` (four lines, four quarter arcs) — datum's kernel builds its 68-gon |
+| `rounded_rect_profile(w, h, r)` | the exact `Outline` (four lines, four quarter arcs; a stadium drops the sides its arcs meet across) — datum's kernel builds the same exact outline (`geom::rounded_rect_outline`) |
 | `regular_profile(n, af)` | `Polygon` with datum's vertices (vertex 0 at +Y, circumradius `af / 2 / cos(π/n)`); the side count is built in (`FixedNumber` when it reads a parameter) |
 | `polygon_profile` | `Polygon`, wound counter-clockwise like datum (vertex 0 kept) |
 | a builder outline | `Outline`: its lines and exact three-point arcs |
@@ -463,10 +463,13 @@ parametric), 271 features, 24 frozen bodies. The test holds:
   the default point and at a point moving every parameter the model follows: volume, area,
   tight box, centroid within 1e-6 relative (126 comparisons).
 
-No construct has an allowance: a `circle_profile` is the exact circle in datum's kernel
-and in the model alike, so its extrudes, sweeps, revolves and lofts (a loft through a
-circle section included: `examples/loft_transition.datum`, `tests/acceptance/loft.datum`)
-agree within the same 1e-6.
+No construct has an allowance: a `circle_profile` is the exact circle and a
+`rounded_rect_profile` its exact lines and quarter arcs in datum's kernel and in the model
+alike, so their extrudes, sweeps, revolves and lofts (a loft through a circle section
+included: `examples/loft_transition.datum`, `tests/acceptance/loft.datum`) agree within the
+same 1e-6. No example uses a rounded rectangle parametrically, so
+`a_rounded_rect_profile_lowers_to_the_exact_outline_datum_builds` checks it inline (an
+extrude, a stadium, an offset, a revolve and an arc sweep; at the default and a moved point).
 
 ### 7.4 Real-Fusion acceptance of lowered examples (engine `Latest` 2706)
 
