@@ -545,11 +545,12 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
                     // datum keeps the base unchanged (W0491): the tool is not built.
                     let deps = self.cx.subtree_params(tool);
                     let deps: Vec<&str> = deps.iter().map(String::as_str).collect();
-                    self.cx.builder.fixed(
+                    self.fixed_feature(
                         &format!("cut_opt #{}", id.0),
                         &deps,
                         "its tool misses the base at export, so it is not applied (a change \
                          that makes it reach the base needs a re-export)",
+                        span,
                     );
                     return self.lower(base);
                 }
@@ -1104,10 +1105,12 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
                     let deps = self.reads(d);
                     if !deps.is_empty() {
                         let deps: Vec<&str> = deps.iter().map(String::as_str).collect();
-                        self.cx.builder.fixed(
+                        self.fixed_feature(
                             &format!("offset profile #{}", pid.0),
                             &deps,
-                            "a zero offset is not applied",
+                            "a zero offset is not applied (a change that makes it nonzero \
+                             needs a re-export)",
+                            span,
                         );
                     }
                     return self.profile_curve(*base, span);
@@ -1245,11 +1248,12 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
                 let deps = self.reads(ne);
                 if !deps.is_empty() {
                     let deps: Vec<&str> = deps.iter().map(String::as_str).collect();
-                    self.cx.builder.fixed(
+                    self.fixed_feature(
                         &format!("regular profile #{} sides", pid.0),
                         &deps,
                         "the side count is built in at export (it fixes how many vertices \
                          the outline has)",
+                        span,
                     );
                 }
                 let sides = n.value.round() as u32;
@@ -1756,6 +1760,29 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
             .arena
             .value(id)
             .map_or(f64::NAN, |q| q.value)
+    }
+
+    /// A FEATURE held in its form at export although it depends on parameters `deps` (a
+    /// `cut_opt` whose tool misses, a zero offset, a side count): a fixed number of the model
+    /// and, when it depends on any parameter, a `W0913` — a fallback `--strict` refuses.
+    fn fixed_feature(&mut self, site: &str, deps: &[&str], note: &str, span: Span) {
+        self.cx.builder.fixed(site, deps, note);
+        if deps.is_empty() {
+            return;
+        }
+        let names: Vec<String> = deps.iter().map(|n| format!("`{n}`")).collect();
+        self.cx.diagnostics.push(
+            Diagnostic::warning(
+                format!(
+                    "{site} is exported in its form at export although it depends on \
+                     parameter{} {}: {note}",
+                    if names.len() == 1 { "" } else { "s" },
+                    names.join(", ")
+                ),
+                span,
+            )
+            .with_code("W0913"),
+        );
     }
 
     fn reads(&self, id: ExprId) -> Vec<String> {
