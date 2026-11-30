@@ -1207,7 +1207,7 @@ fn transforms_agree(a: &Transform, b: &Transform) -> bool {
 /// The mate frame of interface `iface` expressed in the coordinates of the member
 /// whose root shape is `member_shape`: `path_transform(member, face.shape) ∘ F`.
 /// `Ok(None)` for an un-located interface.
-pub(crate) fn interface_member_frame(
+pub fn interface_member_frame(
     design: &Design,
     iface: usize,
     member_shape: ShapeId,

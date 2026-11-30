@@ -1370,7 +1370,11 @@ mis-drilled hole pattern), `E0366` (`datum assembly`) a nested part not retained
 robot-plan on located connectors. Assembled export (`datum assembly -o`): `E0501` not `.step`,
 `E0502` writer failure, `E0503` an unplaced member, `E0504` an unplaceable fastener. Per-part
 export (`datum export -o <dir>`): `E0508` `-o` not a directory, `E0509` nothing to fabricate,
-`E0510` a write failed (the export's files are removed).
+`E0510` a write failed (the export's files are removed). Parametric export (`datum export
+--target fusion -o <dir>`, §4e of ERRORS.md): `W0920` a fixed assembly pose that moves with a
+parameter, `W0921` a component frozen because the target cannot build it, `E0920` `--strict`
+refused a fallback, `E0921` an underivable pose, `E0922` the target cannot build the model,
+`E0923` an unknown `--part`.
 
 Retained joints (`ball_joint` / `hinge_joint` / `joint`, LANGUAGE.md §9.3): `E0720` a builder
 argument, `E0721` an unknown style (`keyed` / `snap` / `snap_repeated`), `E0722` no printable

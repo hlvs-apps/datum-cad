@@ -1,0 +1,485 @@
+//! PARAMETRIC EXPORT — `datum export <PATH> --target fusion -o <DIR>`: the design as a
+//! script for another CAD program that rebuilds it with the design's parameters as that
+//! program's own (the `datum-param` pipeline, `datum_param::export`).
+//!
+//! The part function (`--fn <part>`, else the first `emit` of `fn main`) is compiled
+//! PARAMETRICALLY with its parameters pinned exactly as `datum configure` pins them — every
+//! free parameter's constant default, overlaid with `--set name=value` (configure's value
+//! syntax) — and checked (every number's binding against re-runs with each parameter
+//! moved). Its returned solid / part is the deliverable: a single part is one component; an
+//! assembly becomes its component tree by datum's own rules (one component per distinct
+//! part — `datum export`'s distinct-print rule —, identical copies occurrences of it at the
+//! SOLVED poses `datum assembly -o` writes, nested `br/a` sub-assemblies, fasteners and
+//! panel nuts as purchased components, environment geometry as reference components,
+//! connectors as data).
+//!
+//! **The pre-write gate is `datum export`'s, on the EXPORTED design** (the parametric
+//! compile at the pinned values): the retained-joint proofs ([`crate::pre_write_gate`]) and,
+//! unless `--no-check-obligations`, the obligations — both BEFORE anything is lowered or
+//! written; a design that fails writes nothing (exit `1` FAIL, `3` INDETERMINATE).
+//!
+//! **Files** (deterministic names, in `-o`, a DIRECTORY): `<design>.fusion.ts` (the build
+//! script for `MCP.ExecuteTypeScript`), `<design>.fusion.params.ts` (sets the free
+//! parameters of the OPEN document — written with their export values, edit and run it)
+//! when the model has a free parameter a target can follow, and, when a frozen body is too
+//! large for one call (~30 KB), the data scripts `<design>.fusion.data-<k>.ts` to run
+//! FIRST, in order. `--part <name>` emits one component alone (`<design>.<part>.fusion.ts`).
+//! Files are staged and moved into place at once ([`crate::part_export::write_files`]).
+//!
+//! Warnings (`W0901`, `W0910`–`W0912`, `W0920`, `W0921`) go to stderr. `--strict` refuses
+//! (`E0920`, exit 1, nothing written) an export with any FALLBACK: a frozen number or body,
+//! a fixed pose, a structural parameter, a derived parameter or a decision no expression
+//! records, a component the target could not build.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::process::ExitCode;
+
+use datum_core::diag::{render_all_mapped, SourceMap};
+use datum_core::units::Quantity;
+
+/// A parametric export target (`--target`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum ExportTarget {
+    /// Autodesk Fusion: a TypeScript script for the Fusion MCP's `MCP.ExecuteTypeScript`.
+    Fusion,
+}
+
+impl ExportTarget {
+    /// The file-name tag (`<design>.<tag>.ts`).
+    fn tag(self) -> &'static str {
+        match self {
+            ExportTarget::Fusion => "fusion",
+        }
+    }
+}
+
+/// `datum export --target …`'s arguments.
+pub struct TargetArgs<'a> {
+    pub target: ExportTarget,
+    pub file: &'a Path,
+    pub output: &'a Path,
+    pub fn_name: Option<&'a str>,
+    pub sets: &'a [String],
+    pub part: Option<&'a str>,
+    pub strict: bool,
+    pub check_obligations: bool,
+    pub fem: bool,
+}
+
+/// The warning codes of a FALLBACK — what `--strict` refuses (see the module docs).
+pub const FALLBACK_CODES: [&str; 6] = ["W0901", "W0910", "W0911", "W0912", "W0920", "W0921"];
+
+/// The diagnostic codes that are USAGE errors of the invocation (exit 2).
+const USAGE_CODES: [&str; 6] = ["E0473", "E0475", "E0477", "E0478", "E0509", "E0923"];
+
+/// The exit code of a refusal carrying `diags`: 2 for a usage error, else 1.
+fn exit_of(diags: &[datum_core::Diagnostic]) -> ExitCode {
+    let usage = diags.iter().any(|d| {
+        d.severity == datum_core::Severity::Error
+            && d.code.as_deref().is_some_and(|c| USAGE_CODES.contains(&c))
+    });
+    if usage {
+        ExitCode::from(2)
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// The `--set` pins, parsed against the part function's tunable arguments (configure's
+/// syntax and codes: `E0473` / `E0475` / `E0477`, exit 2).
+fn pins(
+    file: &Path,
+    fn_name: Option<&str>,
+    sets: &[String],
+) -> Result<BTreeMap<String, Quantity>, ExitCode> {
+    let mut out = BTreeMap::new();
+    if sets.is_empty() {
+        return Ok(out);
+    }
+    let loaded = datum_core::module::load(file);
+    if loaded.has_errors() {
+        // The compile reports the load errors with their carets.
+        return Ok(out);
+    }
+    let target = match datum_core::configure::resolve_target(
+        &loaded.program,
+        &loaded.entry_imports,
+        fn_name,
+    ) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("error: [{}] {}", e.code(), e.message());
+            return Err(ExitCode::from(2));
+        }
+    };
+    let model = match datum_core::configure::discover_args(&loaded.program, &target.symbol) {
+        Ok(m) => m.for_target(&target),
+        Err(e) => {
+            eprintln!("error: [{}] {}", e.code(), e.message());
+            return Err(ExitCode::from(2));
+        }
+    };
+    for spec in sets {
+        match crate::parse_set(spec, &model) {
+            Ok((name, q)) => {
+                out.insert(name, q);
+            }
+            Err(msg) => {
+                eprintln!("error: [E0477] {msg}");
+                return Err(ExitCode::from(2));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// `datum export <PATH> --target <t> -o <DIR>` (see the module docs). Exits `0` written,
+/// `1` rejected / a gate or obligation FAIL / a lowering or write failure / `--strict`
+/// refused, `2` a usage error, `3` INDETERMINATE (nothing written).
+pub fn run(args: &TargetArgs<'_>) -> ExitCode {
+    // The pipeline recurses over the program like the compile: run it on the compile's
+    // big stack.
+    let spawned = std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("datum-param-export".into())
+            .stack_size(crate::COMPILE_STACK_BYTES)
+            .spawn_scoped(scope, || run_inner(args))
+            .map(|h| h.join())
+    });
+    match spawned {
+        Ok(Ok(code)) => code,
+        Ok(Err(panic)) => std::panic::resume_unwind(panic),
+        Err(_) => run_inner(args),
+    }
+}
+
+#[cfg(not(feature = "occt"))]
+fn run_inner(_args: &TargetArgs<'_>) -> ExitCode {
+    eprintln!(
+        "error: this `datum` was built without OCCT (--no-default-features); the parametric \
+         export needs the `occt` feature (its frozen bodies are the kernel's exact B-rep) — \
+         nothing was written"
+    );
+    ExitCode::FAILURE
+}
+
+#[cfg(feature = "occt")]
+fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
+    use datum_param::export::{emit, prepare, LowerOptions};
+    use datum_param::target::{EmitOptions, Scope};
+
+    let (file, output) = (args.file, args.output);
+    let filename = file.display().to_string();
+    // The ordinary compile: the design must be accepted as `datum export` accepts it (and
+    // its `fn main` names the build's default process).
+    let result = crate::compile_input(file);
+    let source: SourceMap = result.source_map(&filename);
+    if !result.accepted() {
+        eprint!("{}", render_all_mapped(&result.diagnostics, &source));
+        let errors = result
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == datum_core::Severity::Error)
+            .count();
+        eprintln!(
+            "error: `{filename}` rejected with {errors} error{}",
+            if errors == 1 { "" } else { "s" }
+        );
+        return ExitCode::FAILURE;
+    }
+    let pinned = match pins(file, args.fn_name, args.sets) {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    let input = datum_core::pipeline::CompileInput::Path(file);
+    let mut prepared = match prepare(input, args.fn_name, &pinned) {
+        Ok(p) => p,
+        Err(diags) => {
+            eprint!("{}", render_all_mapped(&diags, &source));
+            eprintln!("error: the parametric compile of `{filename}` failed — nothing was written");
+            return exit_of(&diags);
+        }
+    };
+    if let Some(d) = result.design.as_ref() {
+        prepared.adopt_build_process(&d.manufacturing);
+    }
+    let compile_warnings: Vec<datum_core::Diagnostic> = prepared
+        .compile
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity != datum_core::Severity::Error)
+        .cloned()
+        .collect();
+    if !compile_warnings.is_empty() {
+        eprint!("{}", render_all_mapped(&compile_warnings, &source));
+    }
+    let name = prepared.model_name();
+    let pinned_list: Vec<String> = prepared
+        .compile
+        .pinned
+        .iter()
+        .map(|(n, q)| format!("{n} = {}", datum_core::ir::format_quantity(q)))
+        .collect();
+    println!(
+        "export: `{name}` to {} ({})",
+        args.target.tag(),
+        if pinned_list.is_empty() {
+            "no parameters".to_string()
+        } else {
+            pinned_list.join(", ")
+        }
+    );
+
+    // The pre-write gate, on the EXPORTED design, before anything is lowered or written.
+    let roots = [prepared.root()];
+    let design = prepared.design();
+    if let Err(code) = crate::pre_write_gate(design, &roots, &source) {
+        eprintln!("error: the design was refused before writing — nothing was written");
+        return code;
+    }
+    if args.check_obligations {
+        let code = crate::discharge_obligations(design, &source, true, args.fem, &roots);
+        if code != ExitCode::SUCCESS {
+            eprintln!(
+                "error: the design's obligations did not all pass (see above) — nothing was \
+                 written"
+            );
+            return code;
+        }
+    } else {
+        let n = design.obligations.len();
+        println!(
+            "note: {n} obligation{} not discharged (--no-check-obligations)",
+            if n == 1 { "" } else { "s" }
+        );
+    }
+
+    let stem = datum_core::part_plan::sanitize(&name);
+    let part = args.part;
+    let scope_of =
+        |model: &datum_param::model::ParamModel| -> Result<Scope, Vec<datum_core::Diagnostic>> {
+            let Some(want) = part else {
+                return Ok(Scope::Assembly);
+            };
+            if let Some(i) = model.components.iter().position(|c| c.name == want) {
+                return Ok(Scope::Component(datum_param::model::ComponentId(i)));
+            }
+            // A member name (`br/a`) names its component.
+            let walked =
+                datum_param::model::walk_occurrences(model, datum_param::model::MAX_OCCURRENCES);
+            if let Some((_, _, occ)) = walked.iter().find(|(_, n, _)| n == want) {
+                return Ok(Scope::Component(occ.component));
+            }
+            let names: Vec<String> = model
+                .components
+                .iter()
+                .map(|c| format!("`{}`", c.name))
+                .collect();
+            Err(vec![datum_core::Diagnostic::error(
+                format!(
+                    "`--part {want}` names no component or member of `{}` (components: {})",
+                    model.name,
+                    names.join(", ")
+                ),
+                datum_core::span::Span::new(0, 0),
+            )
+            .with_code("E0923")])
+        };
+    let tag = args.target.tag();
+    let file_stem = match part {
+        None => format!("{stem}.{tag}"),
+        Some(p) => format!("{stem}.{}.{tag}", datum_core::part_plan::sanitize(p)),
+    };
+    let options = EmitOptions {
+        stem: file_stem.clone(),
+        scope: Scope::Assembly,
+        report: true,
+    };
+    let mut backend = datum_occt::OcctBackend::new();
+    let target = datum_param::targets::fusion::FusionCallsTarget {
+        max_call_bytes: call_bytes(),
+    };
+    let (lowered, files) = match emit(
+        &prepared,
+        &mut backend,
+        &target,
+        &options,
+        &scope_of,
+        &LowerOptions::default(),
+    ) {
+        Ok(x) => x,
+        Err(diags) => {
+            eprint!("{}", render_all_mapped(&diags, &source));
+            eprintln!("error: the parametric export of `{name}` failed — nothing was written");
+            return exit_of(&diags);
+        }
+    };
+    if !lowered.diagnostics.is_empty() {
+        eprint!("{}", render_all_mapped(&lowered.diagnostics, &source));
+    }
+    let model = &lowered.model;
+
+    // --strict: any fallback refuses the export.
+    if args.strict {
+        let mut fallbacks: Vec<String> = Vec::new();
+        for d in compile_warnings.iter().chain(&lowered.diagnostics) {
+            if let Some(c) = d.code.as_deref().filter(|c| FALLBACK_CODES.contains(c)) {
+                fallbacks.push(format!("[{c}] {}", d.message));
+            }
+        }
+        for p in model.params.iter().filter(|p| p.structural) {
+            fallbacks.push(format!(
+                "structural parameter `{}` (it fixes how much geometry there is: built in at \
+                 export)",
+                p.name
+            ));
+        }
+        if !fallbacks.is_empty() {
+            let d = datum_core::Diagnostic::error(
+                format!(
+                    "`--strict`: the export of `{name}` is not fully parametric — {} \
+                     fallback{}: {}",
+                    fallbacks.len(),
+                    if fallbacks.len() == 1 { "" } else { "s" },
+                    fallbacks.join("; ")
+                ),
+                datum_core::span::Span::new(0, 0),
+            )
+            .with_code("E0920");
+            eprint!("{}", render_all_mapped(&[d], &source));
+            eprintln!("error: refused by --strict — nothing was written");
+            return ExitCode::FAILURE;
+        }
+    }
+
+    // The files: the build script, the parameters script, the frozen-data scripts.
+    let scope = match scope_of(model) {
+        Ok(s) => s,
+        Err(diags) => {
+            eprint!("{}", render_all_mapped(&diags, &source));
+            return exit_of(&diags);
+        }
+    };
+    let mut out: Vec<(String, String)> = files.into_iter().map(|f| (f.path, f.contents)).collect();
+    let defaults: BTreeMap<String, Quantity> = model
+        .params
+        .iter()
+        .filter(|p| !p.structural && matches!(p.role, datum_param::model::ParamRole::Free { .. }))
+        .map(|p| (p.name.clone(), p.default))
+        .collect();
+    if !defaults.is_empty() {
+        match datum_param::targets::fusion::set_parameters_script(model, &defaults, &scope) {
+            Ok(s) => out.push((format!("{file_stem}.params.ts"), s)),
+            Err(e) => {
+                eprintln!(
+                    "[E0922] Error: the parameters script could not be written: {e} — nothing \
+                     was written"
+                );
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    let bytes: Vec<(String, &[u8])> = out.iter().map(|(n, c)| (n.clone(), c.as_bytes())).collect();
+    let written = match crate::part_export::write_files(output, &bytes) {
+        Ok(w) => w,
+        Err(err) => {
+            if !err.diags.is_empty() {
+                eprint!("{}", render_all_mapped(&err.diags, &source));
+            }
+            eprintln!("{}", err.message);
+            return err.code;
+        }
+    };
+    summary(model, &lowered, &scope);
+    for (p, (_, contents)) in written.iter().zip(&out) {
+        println!("wrote {} ({} bytes)", p.display(), contents.len());
+    }
+    println!(
+        "OK: wrote {} file{} to {}",
+        written.len(),
+        if written.len() == 1 { "" } else { "s" },
+        output.display()
+    );
+    crate::joint_exit(ExitCode::SUCCESS)
+}
+
+/// The most bytes one script call carries: `DATUM_FUSION_CALL_BYTES` (a positive number;
+/// read by the CLI only), else the Fusion MCP's ~30 KB
+/// ([`datum_param::targets::fusion::MAX_CALL_BYTES`]).
+fn call_bytes() -> usize {
+    std::env::var("DATUM_FUSION_CALL_BYTES")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(datum_param::targets::fusion::MAX_CALL_BYTES)
+}
+
+/// What was exported: every component with its role and its occurrences, the connectors.
+#[cfg(feature = "occt")]
+fn summary(
+    model: &datum_param::model::ParamModel,
+    lowered: &datum_param::export::Lowered,
+    scope: &datum_param::target::Scope,
+) {
+    use datum_param::model::{ComponentRole, FeatureKind};
+    let walked = datum_param::model::walk_occurrences(model, datum_param::model::MAX_OCCURRENCES);
+    for (ci, c) in model.components.iter().enumerate() {
+        if let datum_param::target::Scope::Component(id) = scope {
+            if id.0 != ci {
+                continue;
+            }
+        }
+        let role = match &c.role {
+            ComponentRole::Made if !c.occurrences.is_empty() && c.features.is_empty() => {
+                "sub-assembly".to_string()
+            }
+            ComponentRole::Made => "made".to_string(),
+            ComponentRole::Purchased { designation } => format!("purchased {designation}"),
+            ComponentRole::Reference => "reference".to_string(),
+        };
+        let frozen = c
+            .features
+            .iter()
+            .filter(|f| matches!(f.kind, FeatureKind::Frozen(_)))
+            .count();
+        let occ: Vec<String> = walked
+            .iter()
+            .filter(|(_, _, o)| o.component.0 == ci)
+            .map(|(_, n, _)| format!("`{n}`"))
+            .collect();
+        println!(
+            "component `{}` ({role}): {} occurrence{}{}; {} feature{}{}",
+            c.name,
+            occ.len(),
+            if occ.len() == 1 { "" } else { "s" },
+            if occ.is_empty() {
+                String::new()
+            } else {
+                format!(" {}", occ.join(", "))
+            },
+            c.features.len(),
+            if c.features.len() == 1 { "" } else { "s" },
+            if frozen > 0 {
+                format!(" ({frozen} frozen)")
+            } else {
+                String::new()
+            }
+        );
+    }
+    if matches!(scope, datum_param::target::Scope::Assembly) {
+        let n = model.connectors.len();
+        println!(
+            "{} component{}, {} occurrence{}, {} connector{} (data only), {} fixed number{}",
+            model.components.len(),
+            if model.components.len() == 1 { "" } else { "s" },
+            walked.len(),
+            if walked.len() == 1 { "" } else { "s" },
+            n,
+            if n == 1 { "" } else { "s" },
+            model.fixed.len(),
+            if model.fixed.len() == 1 { "" } else { "s" }
+        );
+    }
+    let _ = lowered;
+}

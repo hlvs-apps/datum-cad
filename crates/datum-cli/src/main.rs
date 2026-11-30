@@ -51,6 +51,7 @@ use std::process::ExitCode;
 mod gate_cache;
 mod inspect;
 mod motion;
+mod param_export;
 mod part_export;
 mod simulate;
 
@@ -173,6 +174,36 @@ enum Command {
         /// kernel to cross-check it). A FAILING proof still writes nothing (exit 1).
         #[arg(long)]
         allow_indeterminate: bool,
+
+        /// PARAMETRIC export to another CAD program instead of per-part STEP + STL:
+        /// `fusion` writes `<design>.fusion.ts` (a TypeScript script for the Fusion MCP's
+        /// `MCP.ExecuteTypeScript` that rebuilds the design with its parameters as Fusion
+        /// user parameters; every distinct part its own component, identical copies its
+        /// occurrences at the solved poses) plus `<design>.fusion.params.ts`. The joint
+        /// proofs and the obligations run BEFORE anything is written.
+        #[arg(long, value_enum)]
+        target: Option<param_export::ExportTarget>,
+
+        /// With `--target`: the part function to export (`name` or `alias::name`); default
+        /// the first `emit` of `fn main`.
+        #[arg(long = "fn", requires = "target")]
+        fn_name: Option<String>,
+
+        /// With `--target`: pin a parameter, `--set name=value` (`datum configure`'s value
+        /// syntax: `w=62.5mm`, `a=90deg`, `n=4`). Repeatable.
+        #[arg(long = "set", requires = "target")]
+        set: Vec<String>,
+
+        /// With `--target`: emit ONE component alone (a component or member name), built at
+        /// the origin in its own frame.
+        #[arg(long, requires = "target")]
+        part: Option<String>,
+
+        /// With `--target`: refuse (exit 1, nothing written) an export that is not fully
+        /// parametric — any frozen number or body, fixed pose, structural parameter or
+        /// component the target could not build.
+        #[arg(long, requires = "target")]
+        strict: bool,
     },
 
     /// Compile and discharge obligations against built geometry (no export).
@@ -529,6 +560,28 @@ fn main() -> ExitCode {
             motion,
             fem,
         } => run_simulate(&file, output.as_deref(), motion, fem),
+        Command::Export {
+            file,
+            output,
+            target: Some(target),
+            no_check_obligations,
+            fem,
+            fn_name,
+            set,
+            part,
+            strict,
+            ..
+        } => run_target_export(&param_export::TargetArgs {
+            target,
+            file: &file,
+            output: &output,
+            fn_name: fn_name.as_deref(),
+            sets: &set,
+            part: part.as_deref(),
+            strict,
+            check_obligations: !no_check_obligations,
+            fem,
+        }),
         Command::Export {
             file,
             output,
@@ -1869,6 +1922,38 @@ fn run_export(
             err.code
         }
     }
+}
+
+/// `datum export <PATH> --target <t> -o <DIR>`: the PARAMETRIC export ([`param_export`]),
+/// after the same usage checks as the per-part export (a missing entry path, an `-o` that
+/// exists and is not a directory or names a single file: `E0508`, exit 2).
+fn run_target_export(args: &param_export::TargetArgs<'_>) -> ExitCode {
+    if let Some(code) = missing_file_guard(args.file) {
+        return code;
+    }
+    let output = args.output;
+    let ext = output
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if output.exists() && !output.is_dir() {
+        eprintln!(
+            "[E0508] Error: `datum export -o` writes a DIRECTORY of files; `{}` exists and is \
+             not a directory — refusing to overwrite it",
+            output.display()
+        );
+        return ExitCode::from(2);
+    }
+    if !output.is_dir() && matches!(ext.as_str(), "stl" | "step" | "stp" | "ts" | "js") {
+        eprintln!(
+            "[E0508] Error: `datum export -o` writes a DIRECTORY of files; `{}` names a single \
+             `.{ext}` file — pass a directory",
+            output.display()
+        );
+        return ExitCode::from(2);
+    }
+    param_export::run(args)
 }
 
 /// Compile, build geometry, and discharge obligations only (no export). Exits

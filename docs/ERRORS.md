@@ -1814,8 +1814,8 @@ an OCCT build.
 
 ## 4e. Parametric tracking — the `E09xx` band (parametric export)
 
-A PARAMETRIC compile (`datum_core::param::compile_parametric`, the engine of the coming
-parametric CAD export — no CLI command yet) runs one part function with its parameters pinned
+A PARAMETRIC compile (`datum_core::param::compile_parametric`, the engine of the
+parametric CAD export, `datum export --target`) runs one part function with its parameters pinned
 exactly as `datum configure` pins them and records, for every number, the expression over the
 parameters it is (`Design::param`). Its usage errors are the `datum configure` codes: `E0473` (no
 such part function), `E0475` (a parameter that is not a number of a named dimension), `E0477` (a
@@ -1910,6 +1910,60 @@ operations (see `W0911`).
 The lowering could not carry an expression or a binding over into the model, or produced a model
 that breaks one of its rules. A compiler bug, never a source error. **Fix:** report it with the
 source.
+
+### The parametric export of a deliverable (`datum export <PATH> --target fusion`)
+
+The export lowers the part function's returned solid or part (`--fn`, else the first `emit` of
+`fn main`), pinned like `datum configure` (`--set`), into the model's component tree: one
+component per distinct part (`datum export`'s distinct-print rule plus equal parametric
+bindings), identical copies its occurrences at the SOLVED poses `datum assembly -o` writes,
+nested `br/a` sub-assemblies, fasteners and panel nuts placed and named like the assembled STEP's,
+connectors as data. The joint proofs and the obligations run on the EXPORTED design before
+anything is lowered or written (a FAIL → exit 1, INDETERMINATE → exit 3, nothing written). Its
+other usage codes are `datum configure`'s (`E0473`, `E0475`, `E0477`, `E0478`, §6) and the
+per-part export's (`E0508`, `E0509`, `E0510`, §6b) — exit 2 / 2 / 1 as there.
+
+#### W0920 — an assembly pose depends on a parameter but is exported fixed (warning)
+The export re-runs the design with every free parameter moved (the perturbation check's step) and
+re-solves the assembly: this occurrence (a member, a fastener or a panel nut) moved, so its solved
+pose depends on the named parameters — but occurrences carry FIXED transforms until connectors are
+mapped onto the target's joints. The model records the pose as a fixed number (`FixedNumber`); the
+target states it. Message: ``the pose of `p1` depends on parameters `w`, `d` but is exported as a
+FIXED transform (its solved pose at export; joints are a later phase) — a change of them does not
+move it: re-export``. **Fix:** none needed to export; re-export after changing those parameters.
+
+#### W0921 — a component is frozen because the target cannot build it (warning)
+The target reported constructs of this component it cannot build (`EmitError::Unsupported`: a
+mirror across a non-axis plane in Fusion, …); the export lowered the component again as ONE exact
+frozen body and emitted again — nothing is dropped, but the component follows no parameter.
+Message: ``component `bracket` is exported as ONE frozen body (its exact geometry at export): the
+fusion target cannot build bracket/mirror_2 (mirror): …``. **Fix:** none needed; express the part
+with constructs the target supports (the capability table in `docs/targets/MODEL.md`).
+
+#### E0920 — `--strict`: the export is not fully parametric
+`--strict` refuses an export with any FALLBACK — a frozen number (`W0901`), a frozen body that does
+not follow its parameters (`W0910`), a derived parameter (`W0911`) or a decision (`W0912`) no
+expression records, a fixed pose that depends on a parameter (`W0920`), a component the target
+could not build (`W0921`), or a STRUCTURAL parameter (built in at export). The message lists every
+one; nothing is written, exit 1. **Fix:** remove the fallbacks (each warning names its fix), or
+export without `--strict`.
+
+#### E0921 — an assembly pose cannot be derived
+A member has no connector path to ground (no solved pose), or a fastener / panel nut cannot be
+placed (its mate frame or the clamped part's extent cannot be derived) — the cases `datum assembly
+-o` refuses with `E0503` / `E0504` / `E0507`. Nothing is written, exit 1. **Fix:** connect the
+member (`datum assembly` names the loose part); see `E0503` – `E0507`.
+
+#### E0922 — the target cannot build the exported model
+The target refused the model even after freezing every component it reported (a construct outside
+any component — an occurrence, a parameter — it cannot build), the model broke one of the target's
+rules (an internal error), or its parameters script could not be written. Nothing is written, exit
+1. **Fix:** the message names the construct; report an internal error with the source.
+
+#### E0923 — `--part` names no component
+`--part <name>` must name a component of the exported model (`datum export --target` lists them:
+``component `plate` (made): …``) or a member (`br/a`, whose component is emitted). Exit 2. **Fix:**
+pass one of the listed names.
 
 ## 5. Phase: module loader (`module.rs`) — imports & the sandbox
 
@@ -2628,7 +2682,7 @@ a partial directory.
 | code | meaning | exit |
 |---|---|---|
 | E0508 | `-o` exists and is NOT a directory (e.g. the source file itself, or a previous single-file export) — refused before compiling, the file is untouched; `-o` names a single `.stl` / `.step` / `.stp` file (that is `datum build -o`); or the directory cannot be created | 2 |
-| E0509 | nothing to export: every emitted deliverable is a purchased standard part (each one is also named in a `note:`) — nothing is written | 2 |
+| E0509 | nothing to export: every emitted deliverable is a purchased standard part (each one is also named in a `note:`) — or, with `--target`, the part function returns no solid or part — nothing is written | 2 |
 | E0510 | writing a part's STEP / STL into the export's uniquely named staging directory failed (file-system or kernel writer error), a target is in the way (e.g. a directory named `<part>.stl` — refused before anything is moved), or moving the staged files into place failed (rolled back). Nothing from this export is kept, the directory's PREVIOUS files are left — or put back — unchanged, and a directory the export created is removed again if left empty | 1 |
 
 **Fix (E0508):** pass a directory path (it is created if missing). **Fix (E0509):** a purchased part
@@ -2790,6 +2844,13 @@ measured failure — not a false alarm.
     written. A failed write / move → **1** (`E0510`; nothing from the export is kept, previous files are untouched or restored).
   - After a successful export: **0** all obligations pass (or none), **1** a hard fail (D0001; files
     kept), **3** indeterminate (D0002).
+- **`datum export FILE --target fusion -o DIR`** — the PARAMETRIC export (§4e): the joint proofs
+  and the obligations run BEFORE anything is written — **1** a FAIL, **3** INDETERMINATE (unless
+  `--allow-indeterminate` for a joint proof; then written, still exit **3**), nothing written.
+  Usage → **2** (missing entry, `E0508`, `E0509`, `E0473`/`E0475`/`E0477`/`E0478`, `E0923`); a
+  rejected program, an underivable pose (`E0921`), a target that cannot build the model
+  (`E0922`), `--strict` refused (`E0920`) or a failed write (`E0510`) → **1**, nothing written;
+  else **0**.
 - **`datum verify FILE`** — compile + measure obligations, no export. Rejected → **1**; then
   discharge → **0** all-pass, **1** any hard fail, **3** any indeterminate. A design with **no**
   obligations verifies at **0**.

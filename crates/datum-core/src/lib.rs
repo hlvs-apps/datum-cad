@@ -112,6 +112,9 @@ pub mod geom;
 pub mod geom_stub;
 /// The named product tree of a union deliverable (its STEP, `interference(x)` reports).
 pub mod step_names;
+/// The per-part naming and distinct-print rules shared by `datum export` and the
+/// parametric export (file stems, print keys, print names).
+pub mod part_plan;
 // W3 modeling vocabulary: the evaluator/lowerer glue for `sphere`, the general
 // `revolve(profile, …)` and the point-path sweep — geometry-free validation and the
 // kernel-failure -> E-code mapping (E0492–E0496).

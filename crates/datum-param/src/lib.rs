@@ -9,6 +9,8 @@
 //!   evaluation at a parameter point ([`model::ParamModel::evaluate`]).
 //! - [`target`]: the [`target::ParamTarget`] trait every CAD writer implements.
 //! - [`targets`]: the writers (Fusion 360 TypeScript first).
+//! - [`lower`] + [`export`]: a datum design → the model (`export::lower_design`) → a
+//!   target's files (`export::emit`), the pipeline of `datum export --target`.
 //! - [`replay`]: a model built through a [`datum_core::geom::GeometryBackend`] at a
 //!   parameter point, and the check that it reproduces datum's own build
 //!   ([`replay::compare_with_datum`]).
@@ -21,6 +23,7 @@
 //! The contract and the per-target capability table: `docs/targets/MODEL.md`. The crate
 //! depends on `datum-core` only: no OpenCascade.
 
+pub mod export;
 pub mod lower;
 pub mod model;
 pub mod replay;

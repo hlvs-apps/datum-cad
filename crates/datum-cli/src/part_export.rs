@@ -30,7 +30,7 @@
 //! own `+Z` is written exactly as before.
 //!
 //! **File names** ([`file_stems`]): the part name with every character outside
-//! `[A-Za-z0-9_-]` replaced by `_` (`br/a` → `br_a`), capped at [`MAX_STEM`] bytes, a
+//! `[A-Za-z0-9_-]` replaced by `_` (`br/a` → `br_a`), capped at [`datum_core::part_plan::MAX_STEM`] bytes, a
 //! Windows device name (`con`, `nul`, `com1`, …) suffixed with `_`, then de-duplicated
 //! CASE-INSENSITIVELY (so the set is collision-free on every file system) in part order by
 //! appending `-2`, `-3`, … — deterministic for a given source.
@@ -62,9 +62,9 @@ use datum_core::ir::{Design, NutRef, ShapeId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-/// The longest file stem (bytes, ASCII after sanitizing) — far below every file system's
-/// name limit even with a `-<n>` de-duplication suffix and the extension.
-pub const MAX_STEM: usize = 96;
+// The naming and distinct-print rules live in `datum_core::part_plan`, shared with the
+// parametric export (`datum export --target …`).
+use datum_core::part_plan::{base_name, file_stems, sanitize, PrintKey, PrintKeys};
 
 /// One part the export will write.
 #[derive(Clone, Debug, PartialEq)]
@@ -84,11 +84,6 @@ pub struct PlannedPart {
     /// identical parts made and printed the same way into one file; 1 otherwise).
     pub count: usize,
 }
-
-/// What makes two mechanism parts ONE print file: their geometry's content digest and their
-/// whole RESOLVED manufacturing — the `print_up` that decides the STL's frame, the process
-/// and its settings, the material — so parts made or printed differently are separate files.
-type PrintKey = ([u8; 32], datum_core::ir::PartManufacturing);
 
 /// One mechanism deliverable's prints: each distinct DIGESTED print (its key) with how many
 /// copies the machine holds, and how many prints have no digest (each a file of its own).
@@ -177,7 +172,7 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
             // content digest AND the same resolved manufacturing — `print_up`, process,
             // material; named by its source name without the copy number), counted;
             // environment geometry (`reference(…)`, imports) is not printed.
-            let digests = datum_core::geom::memo::shape_digests(design);
+            let keys = PrintKeys::new(design);
             // The custom nut SOLIDS of its `panel_mount`s are printed too (`<part> nut`, the
             // part without its copy number): grouped exactly like the parts, so identical
             // nuts — and the nuts of another pose — are one counted file as well.
@@ -212,11 +207,7 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
                 // geometry with another `print_up` (turned differently in its STL), process or
                 // material is another file (without a digest a part is always its own file —
                 // the same shape again is that file's next copy).
-                let key = digests
-                    .get(shape.0)
-                    .copied()
-                    .flatten()
-                    .map(|d| (d, resolver.part(shape)));
+                let key = keys.key(shape);
                 match groups
                     .iter_mut()
                     .find(|(k, _, s, _)| (k.is_some() && *k == key) || *s == shape)
@@ -350,62 +341,6 @@ fn push_panel_nuts(
             }
         }
     }
-}
-
-/// A member's display name without its copy number and group path: `hebel/hebel 12` →
-/// `hebel` (the name of the one file all copies share).
-fn base_name(name: &str) -> String {
-    let leaf = name.rsplit('/').next().unwrap_or(name);
-    let trimmed = match leaf.rsplit_once(' ') {
-        Some((head, tail)) if !head.is_empty() && tail.chars().all(|c| c.is_ascii_digit()) => head,
-        _ => leaf,
-    };
-    trimmed.to_string()
-}
-
-/// Collision-free, file-system-safe stems for `names`, in order (see the module docs).
-pub fn file_stems(names: &[String]) -> Vec<String> {
-    let mut used: BTreeSet<String> = BTreeSet::new();
-    let mut out = Vec::with_capacity(names.len());
-    for name in names {
-        let base = sanitize(name);
-        let mut stem = base.clone();
-        let mut k = 2;
-        while used.contains(&stem.to_ascii_lowercase()) {
-            stem = format!("{base}-{k}");
-            k += 1;
-        }
-        used.insert(stem.to_ascii_lowercase());
-        out.push(stem);
-    }
-    out
-}
-
-/// One name as a portable file stem: `[A-Za-z0-9_-]` only, at most [`MAX_STEM`] bytes,
-/// never empty, never a Windows device name.
-fn sanitize(name: &str) -> String {
-    let mut s: String = name
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .take(MAX_STEM)
-        .collect();
-    if s.is_empty() {
-        s.push_str("part");
-    }
-    const DEVICES: [&str; 22] = [
-        "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
-        "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
-    ];
-    if DEVICES.contains(&s.to_ascii_lowercase().as_str()) {
-        s.push('_');
-    }
-    s
 }
 
 /// The paths of one part's two files in `dir`.
@@ -669,20 +604,8 @@ fn stage_and_commit(
     dir: &Path,
     deflection: f64,
 ) -> Result<(Vec<WrittenPart>, Vec<WrittenAssembly>), StageError> {
-    let staging = tempfile::Builder::new()
-        .prefix(".datum-export-")
-        .tempdir_in(dir)
-        .map_err(|e| {
-            format!(
-                "could not create a staging directory in `{}`: {e}",
-                dir.display()
-            )
-        })?;
-    let new_dir = staging.path().join("new");
-    let old_dir = staging.path().join("old");
-    for d in [&new_dir, &old_dir] {
-        std::fs::create_dir(d).map_err(|e| format!("could not create `{}`: {e}", d.display()))?;
-    }
+    let staging = Staging::new(dir)?;
+    let new_dir = staging.new_dir.clone();
     let untouched = || format!("nothing was written to `{}`", dir.display());
     // ALL STEPs first, from the still-unmeshed solids (meshing for an STL adds a
     // triangulation to the shape in place, and two parts may share kernel geometry).
@@ -774,26 +697,118 @@ fn stage_and_commit(
         .flat_map(|p| [p.step.clone(), p.stl.clone()])
         .chain(written_assemblies.iter().map(|a| a.step.clone()))
         .collect();
-    match commit_staged(&new_dir, &old_dir, &targets) {
-        Ok(()) => Ok((parts, written_assemblies)),
-        Err(CommitError::Refused(why)) => Err(format!("{why} — {}", untouched()).into()),
-        Err(CommitError::RolledBack(why)) => Err(format!(
-            "{why} — rolled back: nothing from this export was kept and the previous files in \
-             `{}` are unchanged",
-            dir.display()
-        )
-        .into()),
-        Err(CommitError::RestoreFailed(why)) => {
-            // Keep the staging directory: it holds the user's original files.
-            let kept = staging.keep();
-            Err(format!(
-                "{why} — and some of the previous files could not be put back; they are kept \
-                 in `{}`",
-                kept.join("old").display()
-            )
-            .into())
+    staging.commit(&targets)?;
+    Ok((parts, written_assemblies))
+}
+
+/// A fresh, uniquely named staging directory inside an export directory (same file system):
+/// files are written under their FINAL names into `new_dir`, then [`Staging::commit`] moves
+/// them all into place at once ([`commit_staged`]). Removed on drop, unless a rollback could
+/// not put a user's file back — then it is kept and named.
+pub(crate) struct Staging {
+    dir: PathBuf,
+    staging: tempfile::TempDir,
+    /// Where the files are staged.
+    pub(crate) new_dir: PathBuf,
+    old_dir: PathBuf,
+}
+
+impl Staging {
+    /// A staging directory in `dir` (which must exist). `Err`: the E0510 reason.
+    pub(crate) fn new(dir: &Path) -> Result<Staging, String> {
+        let staging = tempfile::Builder::new()
+            .prefix(".datum-export-")
+            .tempdir_in(dir)
+            .map_err(|e| {
+                format!(
+                    "could not create a staging directory in `{}`: {e}",
+                    dir.display()
+                )
+            })?;
+        let new_dir = staging.path().join("new");
+        let old_dir = staging.path().join("old");
+        for d in [&new_dir, &old_dir] {
+            std::fs::create_dir(d)
+                .map_err(|e| format!("could not create `{}`: {e}", d.display()))?;
+        }
+        Ok(Staging {
+            dir: dir.to_path_buf(),
+            staging,
+            new_dir,
+            old_dir,
+        })
+    }
+
+    /// Move every staged file onto its target in `dir` (one per target, by file name) in one
+    /// transaction. `Err`: the E0510 reason (nothing from the export kept; the previous files
+    /// unchanged or, should a restore fail, kept in the staging directory, which is named).
+    pub(crate) fn commit(self, targets: &[PathBuf]) -> Result<(), String> {
+        let untouched = || format!("nothing was written to `{}`", self.dir.display());
+        match commit_staged(&self.new_dir, &self.old_dir, targets) {
+            Ok(()) => Ok(()),
+            Err(CommitError::Refused(why)) => Err(format!("{why} — {}", untouched())),
+            Err(CommitError::RolledBack(why)) => Err(format!(
+                "{why} — rolled back: nothing from this export was kept and the previous files \
+                 in `{}` are unchanged",
+                self.dir.display()
+            )),
+            Err(CommitError::RestoreFailed(why)) => {
+                // Keep the staging directory: it holds the user's original files.
+                let kept = self.staging.keep();
+                Err(format!(
+                    "{why} — and some of the previous files could not be put back; they are \
+                     kept in `{}`",
+                    kept.join("old").display()
+                ))
+            }
         }
     }
+}
+
+/// Write `files` (`(file name, contents)`) into the export directory `dir` with the same
+/// discipline as the per-part export: `dir` created if missing (`E0508`, exit 2, if it cannot
+/// be), every file staged, then all moved into place at once ([`Staging`]); a failure is
+/// `E0510` (exit 1) — nothing from this export is kept, the previous files in `dir` are left
+/// as they were and a `dir` this call created is removed again when left empty. Returns the
+/// written paths, in order. The caller runs the pre-write gate first.
+pub(crate) fn write_files(
+    dir: &Path,
+    files: &[(String, &[u8])],
+) -> Result<Vec<PathBuf>, ExportError> {
+    let created = !dir.exists();
+    std::fs::create_dir_all(dir).map_err(|e| ExportError {
+        diags: Vec::new(),
+        message: format!(
+            "[E0508] Error: cannot create the export directory `{}`: {e}",
+            dir.display()
+        ),
+        code: std::process::ExitCode::from(2),
+    })?;
+    let staged = || -> Result<Vec<PathBuf>, String> {
+        let staging = Staging::new(dir)?;
+        for (name, contents) in files {
+            let p = staging.new_dir.join(name);
+            std::fs::write(&p, contents).map_err(|e| {
+                format!(
+                    "could not write `{name}`: {e} — nothing was written to `{}`",
+                    dir.display()
+                )
+            })?;
+        }
+        let targets: Vec<PathBuf> = files.iter().map(|(n, _)| dir.join(n)).collect();
+        staging.commit(&targets)?;
+        Ok(targets)
+    };
+    let result = staged().map_err(|why| ExportError {
+        diags: Vec::new(),
+        message: format!("[E0510] Error: {why}"),
+        code: std::process::ExitCode::FAILURE,
+    });
+    if result.is_err() && created {
+        // Only succeeds when the directory is empty again — never removes user files.
+        let _ = std::fs::remove_dir(dir);
+    }
+    result
 }
 
 /// Why [`commit_staged`] did not complete.
@@ -884,55 +899,7 @@ fn commit_staged(new_dir: &Path, old_dir: &Path, targets: &[PathBuf]) -> Result<
 mod tests {
     use super::*;
 
-    fn names(v: &[&str]) -> Vec<String> {
-        v.iter().map(|s| s.to_string()).collect()
-    }
-
-    #[test]
-    fn stems_are_sanitized_and_portable() {
-        assert_eq!(
-            file_stems(&names(&[
-                "base",
-                "br/a",
-                "lid cover",
-                "x.y",
-                "Ünï",
-                "",
-                "con"
-            ])),
-            ["base", "br_a", "lid_cover", "x_y", "_n_", "part", "con_"]
-        );
-        let long = "a".repeat(300);
-        assert_eq!(file_stems(&[long])[0].len(), MAX_STEM);
-    }
-
-    #[test]
-    fn collisions_resolve_deterministically_and_case_insensitively() {
-        // Exact duplicates, a sanitized clash (`br/a` vs `br_a`), a case clash (`Link` vs
-        // `link`) and a suffix that would itself clash (`plate-2` already taken).
-        let input = names(&[
-            "plate", "plate", "plate-2", "br/a", "br_a", "Link", "link", "LINK",
-        ]);
-        let stems = file_stems(&input);
-        assert_eq!(
-            stems,
-            [
-                "plate",
-                "plate-2",
-                "plate-2-2",
-                "br_a",
-                "br_a-2",
-                "Link",
-                "link-2",
-                "LINK-3"
-            ]
-        );
-        // Collision-free on a case-insensitive file system.
-        let lower: BTreeSet<String> = stems.iter().map(|s| s.to_ascii_lowercase()).collect();
-        assert_eq!(lower.len(), stems.len());
-        // Stable: the same input always yields the same stems.
-        assert_eq!(file_stems(&input), stems);
-    }
+    // The stem rules' own tests live with them (`datum_core::part_plan`).
 
     fn plan_of(src: &str) -> PartPlan {
         let r = datum_core::pipeline::compile(src);
@@ -1315,8 +1282,16 @@ mod tests {
             )
         );
         let plan = plan_of(&src);
-        let got: Vec<(&str, usize)> = plan.parts.iter().map(|p| (p.name.as_str(), p.count)).collect();
-        assert_eq!(got, [("table", 1), ("plate", 1), ("p1", 2), ("p3", 1)], "{plan:#?}");
+        let got: Vec<(&str, usize)> = plan
+            .parts
+            .iter()
+            .map(|p| (p.name.as_str(), p.count))
+            .collect();
+        assert_eq!(
+            got,
+            [("table", 1), ("plate", 1), ("p1", 2), ("p3", 1)],
+            "{plan:#?}"
+        );
     }
 
     // Value: protects=a SECOND, DIFFERENT machine emitted from the same file is counted (its
@@ -1340,11 +1315,7 @@ mod tests {
                 emit y;
                 emit z;
             }}",
-            machine(
-                "a",
-                "let p1 = box(20.0mm, 10.0mm, 4.0mm);",
-                "p1"
-            ),
+            machine("a", "let p1 = box(20.0mm, 10.0mm, 4.0mm);", "p1"),
             machine(
                 "b",
                 "let p1 = box(20.0mm, 10.0mm, 4.0mm);
@@ -1357,7 +1328,14 @@ mod tests {
         let got: Vec<(&str, &str, &str, usize)> = plan
             .parts
             .iter()
-            .map(|p| (p.name.as_str(), p.deliverable.as_str(), p.stem.as_str(), p.count))
+            .map(|p| {
+                (
+                    p.name.as_str(),
+                    p.deliverable.as_str(),
+                    p.stem.as_str(),
+                    p.count,
+                )
+            })
             .collect();
         assert_eq!(
             got,
@@ -1403,7 +1381,14 @@ mod tests {
         let got: Vec<(&str, &str, &str, usize)> = plan
             .parts
             .iter()
-            .map(|p| (p.name.as_str(), p.deliverable.as_str(), p.stem.as_str(), p.count))
+            .map(|p| {
+                (
+                    p.name.as_str(),
+                    p.deliverable.as_str(),
+                    p.stem.as_str(),
+                    p.count,
+                )
+            })
             .collect();
         assert_eq!(
             got,

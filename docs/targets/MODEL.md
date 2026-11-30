@@ -114,6 +114,34 @@ it follows: [`FUSION.md`](FUSION.md).
   `Scope::Component(id)` (one part alone, built at the document origin in its own frame;
   its child occurrences, if any, under it).
 
+### 3.1 How a datum deliverable maps (`lower::assembly`, `datum export --target`)
+
+The lowering of the part function's returned solid / part (`export::lower_design`; plan:
+`lower::assembly::plan_deliverable`) uses datum's own assembly rules, never a second copy:
+
+| datum | model |
+| --- | --- |
+| a single part (the graph's only member is the root) | ONE component named by the function, one occurrence at the identity (the writer builds it in the root) |
+| the leaf members (`assembly::build_graph_for`) | one `Occurrence` each at `assembly::solve`'s pose — the pose the lowering places the member at, so exactly what `datum assembly -o` writes; named by `assembly::member_display_names` |
+| a nested name `br/a` | sub-assembly component `br` (no features), placed at the identity (as the lowering places a nested union), holding `a` at its solved pose; deeper nests likewise |
+| identical copies | ONE component (`part_plan::PrintKeys`: the same content digest + resolved manufacturing — `datum export`'s distinct-print rule — AND the same binding for every number of the subtree, so a parameter moves every copy alike), named by the first copy without group path and copy number (`part_plan::base_name`: `br/a` → `a`), filled by `lower::part::lower_part` from that copy, in its own modeling frame |
+| copies made differently (another process / material / `print_up`) or following other parameters | separate components |
+| a bolted fastener | a `Purchased { designation: "ISO 4762 M8x40" }` component (one per distinct standard part) whose envelope is a frozen body, one occurrence per bolt at `assembly_export::fastener_pose`, named like the assembled STEP (`assembly_export::hardware`: `ISO 4762 M8x40`, `-2`, …) |
+| a `panel_mount` nut | a norm nut: `Purchased`; a custom nut solid: a made component (`<part> nut`); at `assembly_export::panel_nut_pose`, under its part's sub-assembly |
+| `reference(…)` / an imported solid | a `Reference` component |
+| a connector between two members | a `Connector`: the kind, the two member occurrences, their mate frames in each member's frame (the located interfaces' frame slots, `W0901` / fixed numbers where frozen; an un-located connector has origin frames and says so in its note), the intended freedoms, a note (the fastener, the lock angle, the panel thickness) |
+| a member with no path to ground | refused, `E0921` (no solved pose) |
+
+**Poses are fixed.** `export::lower` re-runs the design with each free, non-structural
+parameter moved by the step its perturbation check took and re-plans it: every occurrence
+whose pose moved is a `W0920` naming the parameters and a `FixedNumber` (`occurrence <name>`),
+which the target states. A component the target reports it cannot build
+(`EmitError::Unsupported`) is lowered again as ONE frozen body (`W0921`) and emitted again
+(`export::emit`); `--strict` refuses any such fallback (`E0920`). Checked without Fusion by the
+replay (`crates/datum-occt/tests/param_assembly.rs`: every component and member occurrence of
+the lowered example assemblies equals datum's own build; at a moved parameter the occurrences
+that deviate are exactly the `W0920` ones).
+
 ## 4. Evaluation
 
 `ParamModel::evaluate(&point) -> EvaluatedModel`: every number of every feature (`site`
@@ -183,7 +211,11 @@ join / cut / intersect / hole; no `fs`, no top-level `import` / `export` / `awai
 health check of every timeline item; `adsk.result` = the parameters, every body (world)
 and every component's own bodies. A single unplaced component is built in the root;
 otherwise every distinct part is its own component (`addNewComponent` once,
-`addExistingComponent` per further copy).
+`addExistingComponent` per further copy). `emit_calls` (`FusionCallsTarget`, what `datum export
+--target fusion` uses) keeps every script under the size of one MCP call (~30 KB): a larger one
+moves its frozen bodies' exact data into DATA scripts `<stem>.data-NN.ts` (the first opens the
+document; each stores slices as design attributes, `brep::frozen_data_scripts`) and the
+parametric script reads them back (`brep::frozen_body_reader`) in that active document.
 
 ### Acceptance in real Fusion (engine `Latest` 2706)
 
@@ -210,6 +242,24 @@ the same document, and datum was built at the same values (`datum configure --he
 | pegboard ASSEMBLY (2 parts, the peg twice) | 0 / 0 per component vs `datum export`; occurrences vs `datum assembly -o`: identical | bodies 0 / 0 (w 80, peg_h 15); poses FIXED: pegs stay at x 15 / 45, datum moves them to 20 / 60 | 2 components, 3 occurrences (`base:1`, `peg:1`, `peg:2`); both pegs follow the one definition |
 | nested | structure | — | `bracket:1+plate:1/2`, `lid:1`, purchased `cap_screw_M8x40:1/2` with its part number |
 | frozen block joined to a parametric plate (second session) | 0 / 0 | 0 / 0 (plate_t 3 → 6) | the frozen body sits in the timeline (`frozen_block`) and the join recomputes on the plate change |
+
+**`datum export --target fusion` (the lowered examples, third session, engine `Latest`).** The
+CLI's own `<design>.fusion.ts` (comment lines stripped when sent), then `MCP.IO` STEP into a new
+empty directory, `datum inspect` against `datum export`'s per-part STEPs (components, own frame)
+and `datum assembly -o` (occurrences, solved poses); then the CLI's `<design>.fusion.params.ts`
+with the changed values, against datum built from a copy of the source with those defaults.
+
+| Case | default | after the change | notes |
+| --- | --- | --- | --- |
+| `box_plate` (single part) | 0 / 0 (12000 mm³, 5800 mm²; centroid, box, 6 faces, 12 edges identical) | width 60 → 80: 0 / 0 (16000 / 7600) | one component built in the root, three user parameters |
+| `sub_assembly` (nested, copies, purchased) | all 7 bodies identical to `datum assembly -o` (volume, area, centroid, box, faces); component `a` = `datum export`'s `br_a` / `br_b` / `cover` | plate_d 40 → 50: unchanged on both sides (no part reads `plate_d`) | Fusion's tree `br:1/a:1`, `br:1/a:2`, `a:3` (ONE component `a`, 3 occurrences), `ISO 4762 M8x40:1…4` (purchased, part number set, envelope frozen) |
+| `bolted_assembly` (purchased, copies made differently) | all 4 bodies identical to `datum assembly -o`; `a`, `b` = `datum export`'s | plate_d 40 → 50, plate_height 6 → 8: both components follow exactly (15305.8394 mm³, 5284.1588 mm², own frame = `datum export`); poses FIXED — `b` stays at z 6 (datum 8), the screws at −28 (datum −24): exactly the three `W0920` the export printed | two components (`a` machined, `b` printed: datum's distinct-print rule), one purchased with 2 occurrences |
+| `sub_assembly` split (`DATUM_FUSION_CALL_BYTES=8000`) | `product.fusion.data-1.ts` then `product.fusion.ts` in the active document: every measure equal to the inline run | — | the frozen envelope read back from the design's attributes |
+
+Known writer issue: Fusion lists the occurrences `addNewComponent` made before those
+`addExistingComponent` made (seen in the root of `sub_assembly`: `br`, the first screw, then
+`cover`), so the report's `MEMBERS` index paths can label `bodies` entries with the wrong member;
+the geometry, the STEP and `parts` are unaffected.
 
 ## 7. The IR → model lowering (`datum_param::lower`)
 
@@ -239,7 +289,7 @@ perturbation check (`check_bindings`) are lowered onto a `ParamModel`. The PART 
   several places is built and described once. A frozen body costs ~0.3–0.6 KB of script
   per planar face and 2–3 KB per swept B-spline face (a gear or thread 90–900 KB): beyond
   one MCP call (~30 KB) a script must be split (`targets::fusion::brep::frozen_body_chunks`;
-  the parametric writer does not split yet).
+  the parametric writer splits with `emit_calls`, §6).
 
 ### 7.2 `lower_part` — shape kinds
 
@@ -279,7 +329,7 @@ Profiles (closed sketch curves):
 | `regular_profile(n, af)` | `Polygon` with datum's vertices (vertex 0 at +Y, circumradius `af / 2 / cos(π/n)`); the side count is built in (`FixedNumber` when it reads a parameter) |
 | `polygon_profile` | `Polygon`, wound counter-clockwise like datum (vertex 0 kept) |
 | a builder outline | `Outline`: its lines and exact three-point arcs |
-| `fillet_profile` of a polygon / rect / regular | `Outline`: each rounded corner the 2D fillet's exact tangent arc (tangent points `r / tan(α/2)` along both edges, mid point on the bisector, radius dimensioned); the rounded corners are checked against datum's `fillet_corners` |
+| `fillet_profile` of a polygon / rect / regular | `Outline`: each rounded corner the 2D fillet's exact tangent arc (tangent points `r / tan(α/2)` along both edges, the mid point on the bisector pinning it); the rounded corners are checked against datum's `fillet_corners` |
 | `offset_profile` of a polygon / rect / regular, or of a fillet of one | `Outline`: the MITRED offset polygon rounded with `r ± d` per corner (`|d|` where the moved edges part, none where a round is consumed) — exactly the kernel's `GeomAbs_Arc` offset; an edge that vanishes → frozen |
 | `offset_profile` of a circle / rounded rect | the concentric circle / the grown rounded rectangle |
 | an offset of a builder outline / of an offset | frozen |
