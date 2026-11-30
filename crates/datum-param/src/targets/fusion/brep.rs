@@ -350,45 +350,15 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 
 /// The flat data of a body (module docs) — or what cannot be written.
 fn body_data(desc: &BrepDesc) -> Result<Vec<f64>, String> {
-    // The loops Fusion gets: seams dropped and split there, degenerate edges dropped.
+    // The loops Fusion gets: seams and degenerate edges dropped (module docs).
     let mut faces: Vec<Vec<Vec<(usize, bool)>>> = Vec::with_capacity(desc.faces.len());
     for (fi, f) in desc.faces.iter().enumerate() {
         let mut loops = Vec::new();
-        for l in &f.loops {
-            let n = l.coedges.len();
-            let seam = |k: usize| desc.is_seam(fi, l.coedges[k].edge);
-            let start = (0..n).find(|&k| seam(k)).map_or(0, |k| k + 1);
-            let mut run: Vec<(usize, bool)> = Vec::new();
-            for step in 0..n {
-                let k = (start + step) % n;
-                let c = &l.coedges[k];
-                if seam(k) {
-                    if !run.is_empty() {
-                        loops.push(std::mem::take(&mut run));
-                    }
-                } else if desc.edges[c.edge].curve.is_some() {
-                    run.push((c.edge, c.reversed));
-                }
-            }
-            if !run.is_empty() {
-                loops.push(run);
-            }
-        }
-        for (k, lp) in loops.iter().enumerate() {
-            let ends = |&(e, r): &(usize, bool)| {
-                let e = &desc.edges[e];
-                if r {
-                    (e.end, e.start)
-                } else {
-                    (e.start, e.end)
-                }
-            };
-            if ends(&lp[0]).0 != ends(&lp[lp.len() - 1]).1 {
-                return Err(format!(
-                    "face {fi}: dropping its seams leaves loop {k} open (a seam edge that is not \
-                     on a closed boundary)"
-                ));
-            }
+        for (li, l) in f.loops.iter().enumerate() {
+            loops.extend(
+                seamless_loops(desc, fi, &l.coedges)
+                    .map_err(|m| format!("face {fi} loop {li}: {m}"))?,
+            );
         }
         faces.push(loops);
     }
@@ -464,6 +434,63 @@ fn body_data(desc: &BrepDesc) -> Result<Vec<f64>, String> {
         }
     }
     Ok(d)
+}
+
+/// The loops left of one loop of face `fi` once its seams and degenerate edges are
+/// dropped: the runs of coedges between seam coedges, re-joined where a run ends at the
+/// vertex another one starts at (a boundary that crosses the seam line — a slot through a
+/// full cylinder — is one loop in a seamless kernel). Each result is a closed chain.
+fn seamless_loops(
+    desc: &BrepDesc,
+    fi: usize,
+    coedges: &[datum_core::geom::BrepCoedge],
+) -> Result<Vec<Vec<(usize, bool)>>, String> {
+    let ends = |&(e, r): &(usize, bool)| {
+        let e = &desc.edges[e];
+        if r {
+            (e.end, e.start)
+        } else {
+            (e.start, e.end)
+        }
+    };
+    let n = coedges.len();
+    let seam = |k: usize| desc.is_seam(fi, coedges[k].edge);
+    let first = (0..n).find(|&k| seam(k)).map_or(0, |k| k + 1);
+    let mut runs: Vec<Vec<(usize, bool)>> = Vec::new();
+    let mut run: Vec<(usize, bool)> = Vec::new();
+    for step in 0..n {
+        let k = (first + step) % n;
+        let c = &coedges[k];
+        if seam(k) {
+            if !run.is_empty() {
+                runs.push(std::mem::take(&mut run));
+            }
+        } else if desc.edges[c.edge].curve.is_some() {
+            run.push((c.edge, c.reversed));
+        }
+    }
+    if !run.is_empty() {
+        runs.push(run);
+    }
+    let mut out = Vec::new();
+    let mut open: std::collections::VecDeque<Vec<(usize, bool)>> = runs.into();
+    while let Some(mut lp) = open.pop_front() {
+        while ends(&lp[0]).0 != ends(&lp[lp.len() - 1]).1 {
+            let tail = ends(&lp[lp.len() - 1]).1;
+            let next = open
+                .iter()
+                .position(|r| ends(&r[0]).0 == tail)
+                .ok_or_else(|| {
+                    format!(
+                        "dropping its seams leaves an open chain ending at vertex {tail} that                          no other part of the loop continues"
+                    )
+                })?;
+            let more = open.remove(next).unwrap_or_default();
+            lp.extend(more);
+        }
+        out.push(lp);
+    }
+    Ok(out)
 }
 
 fn point_on(frame: &BrepFrame, a: f64, b: f64) -> [f64; 3] {

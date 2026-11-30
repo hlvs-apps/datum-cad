@@ -4,7 +4,8 @@
 //! box, the same solids / shells / faces / edges and face kinds — and is as valid
 //! (`BRepCheck_Analyzer`). Run over simple primitives (every surface kind, mirrored and
 //! moved frames, a printed thread, a helical sweep) and over EVERY example that builds
-//! (gears, point-path sweeps, imported STEP / STL parts). The description is deterministic.
+//! (gears, point-path sweeps, imported STEP / STL parts). The description is deterministic,
+//! and every one becomes a Fusion frozen body (`datum-param`) deterministically.
 
 use std::path::{Path, PathBuf};
 
@@ -12,6 +13,7 @@ use datum_core::geom::{lower, BrepCurve, BrepDesc, BrepSurface, GeometryBackend,
 use datum_core::inspect::Survey;
 use datum_core::pipeline::{compile, compile_path};
 use datum_occt::OcctBackend;
+use datum_param::targets::fusion::brep::frozen_body_ts;
 
 fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -165,6 +167,12 @@ fn round_trip(b: &mut OcctBackend, name: &str, h: Handle) -> Result<String, Stri
     let again = b.describe_brep(h).expect("second description");
     if again != d {
         return Err(format!("{name}: two descriptions of one shape differ"));
+    }
+    // Every description is also a Fusion frozen body (the writer refuses nothing datum
+    // builds), byte for byte the same each time.
+    let ts = frozen_body_ts(&d, name).map_err(|e| format!("{name}: Fusion writer: {e}"))?;
+    if frozen_body_ts(&again, name).ok().as_ref() != Some(&ts) {
+        return Err(format!("{name}: the Fusion writer is not deterministic"));
     }
     let r = b
         .brep_rebuild(&d)
