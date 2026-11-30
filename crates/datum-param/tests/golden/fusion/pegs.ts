@@ -229,6 +229,7 @@ function run() {
   app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType);
   DESIGN = app.activeProduct as Design;
   DESIGN.designType = adsk.fusion.DesignTypes.ParametricDesignType;
+  DESIGN.attributes.add('datum', 'export', 'pegs 1581d15780169d38');
   const root = DESIGN.rootComponent;
   // ---- parameters (datum name, Fusion name, expression, unit, note, expected internal value)
   param('peg_d', 'peg_d', '4 mm', 'mm', '', 0.4);

@@ -61,6 +61,21 @@ function param(datum: string, fusion: string, t: string, unit: string, note: str
   }
   throw new Error('parameter ' + datum + ': no valid Fusion name');
 }
+// datum's conditions on the parameters (`require` / `ensure` / `if` decisions, ranges): rows
+// [lhs, op, rhs, unit, factor, floor, outcome, note] — each must decide as it did at export,
+// else the model no longer describes the datum design. `sub` evaluates parameters (datum
+// names) as these expressions instead of their current values: values about to be set.
+function checkGuards(gs: any[][], sub: { [datum: string]: string }, when: string) {
+  const um = DESIGN.unitsManager, bad: string[] = [];
+  const T = (t: string) => t.replace(/\{([^{}]+)\}/g, (_m: string, n: string) => sub[n] !== undefined ? '(' + sub[n] + ')' : N(n));
+  for (const [l, op, r, unit, factor, floor, outcome, note] of gs) {
+    const a = um.evaluateExpression(T(l), unit) / factor, b = um.evaluateExpression(T(r), unit) / factor;
+    const eq = Math.abs(a - b) <= 1e-6 * (floor < 0 ? 1 : Math.max(Math.abs(a), Math.abs(b), floor));
+    const holds = op === '<' ? a < b : op === '<=' ? a <= b : op === '>' ? a > b : op === '>=' ? a >= b : eq;
+    if (holds !== outcome) bad.push(note + ' [' + a + ' ' + op + ' ' + b + (outcome ? ' must hold' : ' must not hold') + ']');
+  }
+  if (bad.length) throw new Error(when + ': ' + bad.length + ' of datum\'s conditions decide otherwise than at export, so the model no longer describes the datum design (re-export from datum at these values): ' + bad.join('; '));
+}
 function checkHealth() {
   for (let i = 0; i < DESIGN.timeline.count; i++) {
     const it = DESIGN.timeline.item(i);
@@ -289,6 +304,7 @@ function run() {
   app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType);
   DESIGN = app.activeProduct as Design;
   DESIGN.designType = adsk.fusion.DesignTypes.ParametricDesignType;
+  DESIGN.attributes.add('datum', 'export', 'probe a155f4821998ecc2');
   const root = DESIGN.rootComponent;
   // ---- parameters (datum name, Fusion name, expression, unit, note, expected internal value)
   param('w', 'w', '60 mm', 'mm', '', 6);
@@ -299,6 +315,8 @@ function run() {
   param('pocket_l', 'pocket_l', '18 mm', 'mm', '', 1.8);
   param('pocket_w', 'pocket_w', '20 mm', 'mm', '', 2);
   param('pocket_depth', 'pocket_depth', '3 mm', 'mm', '; range 0 mm (excl.) .. +inf', 0.30000000000000004);
+  // ---- datum's conditions on the parameters (checked after the recompute)
+  const GUARDS: any[][] = [['{hole_d}', '<', '{d}', 'mm', 0.1, 1, true, 'hole_d < d'], ['{pocket_w}', '<', '{d}', 'mm', 0.1, 1, true, 'pocket_w < d'], ['{pocket_depth}', '<', '{t}', 'mm', 0.1, 1, true, 'pocket_depth < t'], ['{pocket_depth}', '>', '0 mm', 'mm', 0.1, 1, true, 'pocket_depth > 0mm']];
   // ---- component probe_plate (in the root)
   let b0_0: BRepBody[] = [];
   // plate: sketch
@@ -320,6 +338,7 @@ function run() {
   const f0_5 = extrude(root, s0_4, profileOf(s0_4, 1), '{pocket_depth}', false, adsk.fusion.FeatureOperations.CutFeatureOperation, b0_0[0]);
   DESIGN.computeAll();
   checkHealth();
+  checkGuards(GUARDS, {}, 'after the recompute');
   report({ model: 'probe_plate', ms: Date.now() - t0, params: paramReport(), bodies: measureAll(MEMBERS), parts: measureParts() });
 }
 

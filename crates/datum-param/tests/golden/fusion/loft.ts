@@ -255,6 +255,7 @@ function run() {
   app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType);
   DESIGN = app.activeProduct as Design;
   DESIGN.designType = adsk.fusion.DesignTypes.ParametricDesignType;
+  DESIGN.attributes.add('datum', 'export', 'loft f705441830fd1c81');
   const root = DESIGN.rootComponent;
   // ---- parameters (datum name, Fusion name, expression, unit, note, expected internal value)
   param('lw', 'lw', '40 mm', 'mm', '', 4);

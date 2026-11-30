@@ -22,21 +22,28 @@
 //! compile at the pinned values, every deliverable `main` emits): the retained-joint proofs
 //! ([`crate::pre_write_gate`]) and, unless `--no-check-obligations`, the obligations — both
 //! BEFORE anything is lowered or written; a design that fails writes nothing (exit `1`
-//! FAIL, `3` INDETERMINATE).
+//! FAIL, `3` INDETERMINATE). Then datum's OWN geometry build of every deliverable at the
+//! exported values (the lowering `datum build` runs): a value the kernel refuses (a zero box
+//! side, `E0422`) is that build's error, exit `1`, nothing written.
 //!
 //! **Files** (deterministic names, in `-o`, a DIRECTORY): `<design>.fusion.ts` (the build
 //! script for `MCP.ExecuteTypeScript`), `<design>.fusion.params.ts` (sets the free
 //! parameters of the OPEN document — written with their export values, edit and run it)
-//! when the model has a free parameter a target can follow, and, when a frozen body is too
-//! large for one call (~30 KB), the data scripts `<design>.fusion.data-<k>.ts` to run
-//! FIRST, in order. `--part <name>` emits one component alone (`<design>.<part>.fusion.ts`).
-//! Files are staged and moved into place at once ([`crate::part_export::write_files`]).
+//! when the model has a free parameter a target can follow (it checks that the open design
+//! is this export and that datum's conditions on the parameters hold at the new values
+//! before it assigns any), and, when a frozen body is too large for one call (~30 KB), the
+//! data scripts `<design>.fusion.data-NN.ts` to run FIRST, in the order the main script's
+//! header lists. `--part <name>` emits one component alone (`<design>.<part>.fusion.ts`).
+//! Files are staged and moved into place at once ([`crate::part_export::write_files`]); an
+//! earlier export's files of the same stem this one does not write are removed in the same
+//! transaction.
 //!
-//! Warnings (`W0901`, `W0910`–`W0912`, `W0920`, `W0921`, `W0940`, `W0941`) go to stderr.
+//! Warnings (`W0901`, `W0910`–`W0913`, `W0920`–`W0923`, `W0940`, `W0941`) go to stderr.
 //! `--strict` refuses (`E0920`, exit 1, nothing written) an export with any FALLBACK: a frozen
-//! number or body, a pose its joint does not follow, a loop the joints cannot keep closed, a
-//! freedom exported rigid, a structural parameter, a derived parameter or a decision no
-//! expression records, a component the target could not build.
+//! number or body, a feature held in its export form, a pose its joint does not follow, a
+//! loop the joints cannot keep closed, a freedom exported rigid, a structural parameter, a
+//! derived parameter or a decision no expression records, a component the target could not
+//! build, a condition Fusion cannot check, a file over the size of one call.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -75,8 +82,9 @@ pub struct TargetArgs<'a> {
 }
 
 /// The warning codes of a FALLBACK — what `--strict` refuses (see the module docs).
-pub const FALLBACK_CODES: [&str; 8] = [
-    "W0901", "W0910", "W0911", "W0912", "W0920", "W0921", "W0940", "W0941",
+pub const FALLBACK_CODES: [&str; 11] = [
+    "W0901", "W0910", "W0911", "W0912", "W0913", "W0920", "W0921", "W0922", "W0923", "W0940",
+    "W0941",
 ];
 
 /// The diagnostic codes that are USAGE errors of the invocation (exit 2).
@@ -266,6 +274,27 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
     // written.
     let roots = prepared.compile.deliverables.clone();
     let design = prepared.design();
+    let mut backend = datum_occt::OcctBackend::new();
+    // datum's OWN geometry build of the exported design (the lowering `datum build` /
+    // `datum export` run): values the compile accepts but the kernel cannot build (a zero
+    // box side, E0422) are refused here, never written as a script.
+    for &root in &roots {
+        match datum_core::geom::lower_shape_to_with_warnings(design, &mut backend, root) {
+            Ok(built) => {
+                if !built.warnings.is_empty() {
+                    eprint!("{}", render_all_mapped(&built.warnings, &source));
+                }
+            }
+            Err(diags) => {
+                eprint!("{}", render_all_mapped(&diags, &source));
+                eprintln!(
+                    "error: datum's geometry build of the exported design failed (as `datum \
+                     build` fails at these values) — nothing was written"
+                );
+                return ExitCode::FAILURE;
+            }
+        }
+    }
     if let Err(code) = crate::pre_write_gate(design, &roots, &source) {
         eprintln!("error: the design was refused before writing — nothing was written");
         return code;
@@ -328,7 +357,6 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
         scope: Scope::Assembly,
         report: true,
     };
-    let mut backend = datum_occt::OcctBackend::new();
     let target = datum_param::targets::fusion::FusionCallsTarget {
         max_call_bytes: call_bytes(),
     };
@@ -352,10 +380,81 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
     }
     let model = &lowered.model;
 
+    // The files: the build script, the parameters script, the frozen-data scripts.
+    let scope = match scope_of(model) {
+        Ok(s) => s,
+        Err(diags) => {
+            eprint!("{}", render_all_mapped(&diags, &source));
+            return exit_of(&diags);
+        }
+    };
+    let mut out: Vec<(String, String)> = files.into_iter().map(|f| (f.path, f.contents)).collect();
+    let defaults: BTreeMap<String, Quantity> = model
+        .params
+        .iter()
+        .filter(|p| !p.structural && matches!(p.role, datum_param::model::ParamRole::Free { .. }))
+        .map(|p| (p.name.clone(), p.default))
+        .collect();
+    if !defaults.is_empty() {
+        match datum_param::targets::fusion::set_parameters_script(
+            model, &defaults, &scope, &file_stem,
+        ) {
+            Ok(s) => out.push((format!("{file_stem}.params.ts"), s)),
+            Err(e) => {
+                eprintln!(
+                    "[E0922] Error: the parameters script could not be written: {e} — nothing \
+                     was written"
+                );
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
+    // What the target's files cannot carry: a condition Fusion cannot check (W0922), a
+    // script over the size of one call (W0923).
+    let mut target_warnings: Vec<datum_core::Diagnostic> = Vec::new();
+    for g in datum_param::targets::fusion::unchecked_guards(model) {
+        target_warnings.push(
+            datum_core::Diagnostic::warning(
+                format!(
+                    "the design's condition {g} is not checked in Fusion: a parameter change \
+                     there that decides it otherwise builds geometry datum would not build \
+                     (check such values in datum and re-export)"
+                ),
+                datum_core::span::Span::new(0, 0),
+            )
+            .with_code("W0922"),
+        );
+    }
+    let limit = call_bytes();
+    for (n, c) in &out {
+        if c.len() > limit {
+            target_warnings.push(
+                datum_core::Diagnostic::warning(
+                    format!(
+                        "`{n}` is {} bytes, more than one Fusion MCP call carries ({limit} \
+                         bytes; `DATUM_FUSION_CALL_BYTES`): it may not run as one \
+                         `MCP.ExecuteTypeScript` call",
+                        c.len()
+                    ),
+                    datum_core::span::Span::new(0, 0),
+                )
+                .with_code("W0923"),
+            );
+        }
+    }
+    if !target_warnings.is_empty() {
+        eprint!("{}", render_all_mapped(&target_warnings, &source));
+    }
+
     // --strict: any fallback refuses the export.
     if args.strict {
         let mut fallbacks: Vec<String> = Vec::new();
-        for d in compile_warnings.iter().chain(&lowered.diagnostics) {
+        for d in compile_warnings
+            .iter()
+            .chain(&lowered.diagnostics)
+            .chain(&target_warnings)
+        {
             if let Some(c) = d.code.as_deref().filter(|c| FALLBACK_CODES.contains(c)) {
                 fallbacks.push(format!("[{c}] {}", d.message));
             }
@@ -385,35 +484,11 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
         }
     }
 
-    // The files: the build script, the parameters script, the frozen-data scripts.
-    let scope = match scope_of(model) {
-        Ok(s) => s,
-        Err(diags) => {
-            eprint!("{}", render_all_mapped(&diags, &source));
-            return exit_of(&diags);
-        }
-    };
-    let mut out: Vec<(String, String)> = files.into_iter().map(|f| (f.path, f.contents)).collect();
-    let defaults: BTreeMap<String, Quantity> = model
-        .params
-        .iter()
-        .filter(|p| !p.structural && matches!(p.role, datum_param::model::ParamRole::Free { .. }))
-        .map(|p| (p.name.clone(), p.default))
-        .collect();
-    if !defaults.is_empty() {
-        match datum_param::targets::fusion::set_parameters_script(model, &defaults, &scope) {
-            Ok(s) => out.push((format!("{file_stem}.params.ts"), s)),
-            Err(e) => {
-                eprintln!(
-                    "[E0922] Error: the parameters script could not be written: {e} — nothing \
-                     was written"
-                );
-                return ExitCode::FAILURE;
-            }
-        }
-    }
+    // An earlier export's files of the same stem this one does not write (a data script of
+    // a bigger split, a parameters script) are removed in the same transaction.
     let bytes: Vec<(String, &[u8])> = out.iter().map(|(n, c)| (n.clone(), c.as_bytes())).collect();
-    let written = match crate::part_export::write_files(output, &bytes) {
+    let ours = |n: &str| is_export_file(n, &file_stem);
+    let (written, removed) = match crate::part_export::write_files(output, &bytes, &ours) {
         Ok(w) => w,
         Err(err) => {
             if !err.diags.is_empty() {
@@ -427,6 +502,12 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
     for (p, (_, contents)) in written.iter().zip(&out) {
         println!("wrote {} ({} bytes)", p.display(), contents.len());
     }
+    for p in &removed {
+        println!(
+            "removed {} (an earlier export's, not written now)",
+            p.display()
+        );
+    }
     println!(
         "OK: wrote {} file{} to {}",
         written.len(),
@@ -434,6 +515,22 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
         output.display()
     );
     crate::joint_exit(ExitCode::SUCCESS)
+}
+
+/// Whether `name` is a file an export with file stem `stem` writes: `<stem>.ts`,
+/// `<stem>.params.ts` or a data script `<stem>.data-<digits>.ts` (exactly these — never
+/// another stem's, nor a `--part` export's `<design>.<part>.fusion.*`).
+#[cfg_attr(not(feature = "occt"), allow(dead_code))]
+fn is_export_file(name: &str, stem: &str) -> bool {
+    let Some(rest) = name.strip_prefix(stem).and_then(|r| r.strip_prefix('.')) else {
+        return false;
+    };
+    rest == "ts"
+        || rest == "params.ts"
+        || rest
+            .strip_prefix("data-")
+            .and_then(|r| r.strip_suffix(".ts"))
+            .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// The most bytes one script call carries: `DATUM_FUSION_CALL_BYTES` (a positive number;

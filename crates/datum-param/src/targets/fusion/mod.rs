@@ -12,6 +12,6 @@ mod prelude;
 pub mod writer;
 
 pub use writer::{
-    capabilities, emit_calls, set_parameters_script, FusionCallsTarget, FusionTarget,
-    MAX_CALL_BYTES,
+    capabilities, data_script_name, emit_calls, export_identity, set_parameters_script,
+    unchecked_guards, FusionCallsTarget, FusionTarget, MAX_CALL_BYTES,
 };

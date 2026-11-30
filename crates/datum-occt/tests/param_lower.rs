@@ -506,8 +506,9 @@ fn write_the_lowered_fusion_acceptance_scripts() {
         }
         let values: BTreeMap<String, Quantity> =
             changes.iter().map(|(n, q)| (n.to_string(), *q)).collect();
-        let set = datum_param::targets::fusion::set_parameters_script(&low.model, &values, &scope)
-            .unwrap_or_else(|e| panic!("{case}: {e}"));
+        let set =
+            datum_param::targets::fusion::set_parameters_script(&low.model, &values, &scope, case)
+                .unwrap_or_else(|e| panic!("{case}: {e}"));
         std::fs::write(out.join(format!("{case}.set.ts")), set).expect("write the set script");
         for (suffix, point) in [("datum", BTreeMap::new()), ("datum.set", values.clone())] {
             let pc = compile_parametric(input, Some(f), &point);

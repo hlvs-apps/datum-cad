@@ -271,6 +271,7 @@ function run() {
   app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType);
   DESIGN = app.activeProduct as Design;
   DESIGN.designType = adsk.fusion.DesignTypes.ParametricDesignType;
+  DESIGN.attributes.add('datum', 'export', 'hinge.fusion 8d4e63e5f76b52b0');
   const root = DESIGN.rootComponent;
   // ---- parameters (datum name, Fusion name, expression, unit, note, expected internal value)
   param('pin_x', 'pin_x', '10 mm', 'mm', '', 1);

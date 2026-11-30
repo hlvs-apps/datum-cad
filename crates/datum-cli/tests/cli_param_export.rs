@@ -231,17 +231,25 @@ fn strict_refuses_fallbacks_and_writes_nothing() {
     assert!(stderr.contains("[W0920]"), "{stderr}");
     assert!(stderr.contains("nothing was written"), "{stderr}");
     assert!(!out.exists(), "nothing written");
-    // No parameter at all: nothing falls back.
-    let (code, stdout, stderr) = export(&example("glued_assembly.datum"), &out, &["--strict"]);
-    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
-    // (its joints take it past one call: the frozen screws' data moves into a data script)
-    assert_eq!(
-        files(&out),
-        [
-            "glued_assembly.fusion.data-1.ts",
-            "glued_assembly.fusion.ts"
-        ]
+    // No parameter at all: nothing falls back — but its joints take its script past one
+    // call, and moving the frozen screws' data out leaves the main script over it still:
+    // W0923, which --strict refuses; with a limit it fits, it is written as one script.
+    let glued = example("glued_assembly.datum");
+    let (code, stdout, stderr) = export(&glued, &out, &["--strict"]);
+    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("[W0923]") && stderr.contains("`glued_assembly.fusion.ts` is"),
+        "{stderr}"
     );
+    assert!(!out.exists(), "nothing written");
+    let o = out.to_str().unwrap().to_string();
+    let (code, stdout, stderr) = run(
+        &["export", &glued, "--target", "fusion", "-o", &o, "--strict"],
+        &[("DATUM_FUSION_CALL_BYTES", "60000")],
+    );
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    assert!(!stderr.contains("W0923"), "{stderr}");
+    assert_eq!(files(&out), ["glued_assembly.fusion.ts"]);
     // Every pose of the bolted plates follows its joint: nothing falls back either.
     let out2 = dir.join("out2");
     let (code, stdout, stderr) = export(&example("bolted_assembly"), &out2, &["--strict"]);
@@ -497,12 +505,12 @@ fn a_script_too_large_for_one_call_is_split() {
     assert_eq!(
         files(&out),
         [
-            "product.fusion.data-1.ts",
+            "product.fusion.data-01.ts",
             "product.fusion.params.ts",
             "product.fusion.ts"
         ]
     );
-    let data = read(&out.join("product.fusion.data-1.ts"));
+    let data = read(&out.join("product.fusion.data-01.ts"));
     assert!(data.contains("app.documents.add("), "{data}");
     assert!(
         data.contains("design.attributes.add('datum_frozen', \"ISO_4762_M8x40#0\""),
@@ -510,6 +518,9 @@ fn a_script_too_large_for_one_call_is_split() {
     );
     let ts = read(&out.join("product.fusion.ts"));
     assert!(ts.contains("SPLIT for the size of one call"), "{ts}");
+    // The header names the data scripts exactly, in run order (no glob).
+    assert!(ts.contains("//   1. product.fusion.data-01.ts\n"), "{ts}");
+    assert!(!ts.contains("data-*"), "{ts}");
     assert!(
         !ts.contains("app.documents.add("),
         "builds in the active document"
@@ -643,4 +654,200 @@ fn a_rejected_source_writes_nothing() {
     assert_eq!(code, Some(1), "{stdout}\n{stderr}");
     assert!(stderr.contains("rejected with"), "{stderr}");
     assert!(!out.exists(), "nothing written");
+}
+
+// Value: protects=a re-export into the same `-o` removes the earlier export's files of the
+// same stem it no longer writes (a data script of a bigger split, an old pad width) in the
+// same transaction, and never touches another stem's, a `--part` export's or a user's
+// file; fails_when=stale data scripts survive (the header said to run them all);
+// why_new=review finding param_export.rs:416; seam=the binary + the staged commit;
+// no_claim=concurrent exports
+#[test]
+fn a_re_export_removes_the_stale_files_of_an_earlier_one() {
+    let dir = tmp("stale");
+    let out = dir.join("out");
+    let src = example("sub_assembly.datum");
+    let o = out.to_str().unwrap().to_string();
+    let args = [
+        "export",
+        src.as_str(),
+        "--target",
+        "fusion",
+        "-o",
+        o.as_str(),
+    ];
+    let (code, stdout, stderr) = run(&args, &[("DATUM_FUSION_CALL_BYTES", "8000")]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    assert!(
+        files(&out).contains(&"product.fusion.data-01.ts".to_string()),
+        "{:?}",
+        files(&out)
+    );
+    for keep in [
+        "notes.txt",
+        "other.fusion.data-01.ts",
+        "product.a.fusion.ts",
+    ] {
+        write(&out, keep, "// kept\n");
+    }
+    // An earlier export's data script under the old, unpadded name.
+    write(&out, "product.fusion.data-3.ts", "// stale\n");
+    let (code, stdout, stderr) = run(&args, &[]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    assert_eq!(
+        files(&out),
+        [
+            "notes.txt",
+            "other.fusion.data-01.ts",
+            "product.a.fusion.ts",
+            "product.fusion.params.ts",
+            "product.fusion.ts"
+        ]
+    );
+    assert!(
+        stdout.contains("product.fusion.data-01.ts (an earlier export's, not written now)"),
+        "{stdout}"
+    );
+    let ts = read(&out.join("product.fusion.ts"));
+    assert!(!ts.contains("SPLIT"), "one script now");
+}
+
+// Value: protects=the export runs datum's OWN geometry build of the exported design before
+// writing: a value the compile accepts but the kernel refuses (a zero box side) is that
+// build's E-code, exit 1, nothing written; fails_when=only the IR comparison (E0924) gates
+// the write; why_new=review finding param_export.rs:274; seam=the binary + OCCT; no_claim=-
+#[test]
+fn values_datum_cannot_build_are_refused_before_writing() {
+    let dir = tmp("geometry_gate");
+    let out = dir.join("out");
+    let (code, stdout, stderr) = export(&example("box_plate.datum"), &out, &["--set", "width=0mm"]);
+    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert!(stderr.contains("[E0422]"), "{stderr}");
+    assert!(stderr.contains("nothing was written"), "{stderr}");
+    assert!(!out.exists(), "nothing written");
+}
+
+// Value: protects=a feature the lowering holds in its export form although it depends on a
+// parameter (a `cut_opt` whose tool misses) is warned (W0913) and refused by --strict;
+// fails_when=--strict reads only the compile / lowering warnings it knew and the dropped cut
+// passes silently; why_new=review finding param_export.rs:356; seam=the binary; no_claim=-
+#[test]
+fn a_dropped_feature_is_warned_and_refused_by_strict() {
+    let dir = tmp("dropped");
+    let src = write(
+        &dir,
+        "probe.datum",
+        "fn main() { process fdm; emit probe(); }\n\
+         fn probe(w: Length = 20mm, off: Length = 50mm) -> Solid {\n    \
+         return cut_opt(box(w, w, 4mm), move(box(4mm, 4mm, 10mm), off, 0mm, 0mm));\n}\n",
+    );
+    let out = dir.join("plain");
+    let (code, stdout, stderr) = export(&src, &out, &[]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("[W0913]") && stderr.contains("cut_opt #") && stderr.contains("`off`"),
+        "{stderr}"
+    );
+    let out = dir.join("strict");
+    let (code, stdout, stderr) = export(&src, &out, &["--strict"]);
+    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("E0920") && stderr.contains("[W0913] cut_opt #"),
+        "{stderr}"
+    );
+    assert!(!out.exists(), "nothing written");
+}
+
+// Value: protects=datum's conditions on the parameters are checked in Fusion (a GUARDS table:
+// in the parameters script BEFORE any value is assigned, and after every recompute), the
+// parameters script refuses a design that is not this export (the identity the build script
+// stores), and a condition Fusion cannot evaluate is W0922 (--strict refuses it);
+// fails_when=ranges go back to comments only or the params script updates any open design;
+// why_new=review findings writer.rs:2117 / writer.rs:2105; seam=the binary; no_claim=Fusion
+// runs the check (the acceptance)
+#[test]
+fn conditions_are_checked_in_fusion_and_the_params_script_checks_its_design() {
+    let dir = tmp("guards");
+    let src = write(
+        &dir,
+        "probe.datum",
+        "fn main() { process fdm; emit probe(); }\n\
+         fn probe(w: Length = 20mm, h: Length = 4mm) -> Solid {\n    \
+         require(w * 2N > 10N * 1mm);\n    require(h < w);\n    return box(w, w, h);\n}\n",
+    );
+    let out = dir.join("plain");
+    let (code, stdout, stderr) = export(&src, &out, &[]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("[W0922]") && stderr.contains("`require: w * 2N > 10N·mm`"),
+        "{stderr}"
+    );
+    let ts = read(&out.join("probe.fusion.ts"));
+    let params = read(&out.join("probe.fusion.params.ts"));
+    let row =
+        "const GUARDS: any[][] = [['{h}', '<', '{w}', 'mm', 0.1, 1, true, 'require: h < w']];";
+    assert!(ts.contains(row), "{ts}");
+    assert!(ts.contains("checkGuards(GUARDS, {}, 'after the recompute');"));
+    assert!(params.contains(row), "{params}");
+    // Checked with the new values BEFORE any is assigned, and again after the recompute.
+    let pre = params
+        .find("checkGuards(GUARDS, NEW,")
+        .expect("a pre-check");
+    let assign = params.find(".expression = NEW[d]").expect("the assignment");
+    let post = params
+        .find("checkGuards(GUARDS, {}, 'after the recompute');")
+        .expect("a post-check");
+    assert!(pre < assign && assign < post, "{params}");
+    // The identity: stored by the build script, required by the parameters script.
+    let id_line = ts
+        .lines()
+        .find(|l| l.contains("DESIGN.attributes.add('datum', 'export', "))
+        .expect("the identity");
+    let id = id_line
+        .split("'export', ")
+        .nth(1)
+        .unwrap()
+        .trim_end_matches(");");
+    assert!(id.starts_with("'probe.fusion "), "{id}");
+    assert!(params.contains(&format!("const ID = {id};")), "{params}");
+    assert!(params.contains("mark.value !== ID"), "{params}");
+    let out = dir.join("strict");
+    let (code, stdout, stderr) = export(&src, &out, &["--strict"]);
+    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("E0920") && stderr.contains("[W0922]"),
+        "{stderr}"
+    );
+    assert!(!out.exists(), "nothing written");
+}
+
+// Value: protects=a file over the size of one call is warned (W0923) even with no frozen
+// data to move out, and --strict refuses it; fails_when=an oversized script is written
+// silently; why_new=review finding writer.rs:2010; seam=the binary; no_claim=-
+#[test]
+fn a_file_over_one_call_is_warned() {
+    let dir = tmp("oversize");
+    let out = dir.join("out");
+    let src = example("box_plate.datum");
+    let o = out.to_str().unwrap().to_string();
+    let (code, stdout, stderr) = run(
+        &["export", &src, "--target", "fusion", "-o", &o],
+        &[("DATUM_FUSION_CALL_BYTES", "1000")],
+    );
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    assert_eq!(files(&out), ["plate.fusion.params.ts", "plate.fusion.ts"]);
+    for f in ["plate.fusion.ts", "plate.fusion.params.ts"] {
+        assert!(stderr.contains(&format!("`{f}` is ")), "{f}: {stderr}");
+    }
+    let o2 = dir.join("strict").to_str().unwrap().to_string();
+    let (code, stdout, stderr) = run(
+        &["export", &src, "--target", "fusion", "-o", &o2, "--strict"],
+        &[("DATUM_FUSION_CALL_BYTES", "1000")],
+    );
+    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("E0920") && stderr.contains("[W0923]"),
+        "{stderr}"
+    );
+    assert!(!dir.join("strict").exists(), "nothing written");
 }

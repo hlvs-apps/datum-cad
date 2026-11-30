@@ -400,6 +400,7 @@ function run() {
   app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType);
   DESIGN = app.activeProduct as Design;
   DESIGN.designType = adsk.fusion.DesignTypes.ParametricDesignType;
+  DESIGN.attributes.add('datum', 'export', 'bolted_assembly.fusion b059e05d513b61a7');
   const root = DESIGN.rootComponent;
   // ---- parameters (datum name, Fusion name, expression, unit, note, expected internal value)
   param('plate_d', 'plate_d', '40 mm', 'mm', '', 4);

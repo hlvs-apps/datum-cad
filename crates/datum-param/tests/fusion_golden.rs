@@ -67,7 +67,7 @@ fn every_case_matches_its_golden_script() {
         if !changes.is_empty() {
             let values: BTreeMap<String, Quantity> =
                 changes.iter().map(|(n, q)| (n.to_string(), *q)).collect();
-            let set = set_parameters_script(&model, &values, &scope).unwrap();
+            let set = set_parameters_script(&model, &values, &scope, name).unwrap();
             if let Err(e) = check(&format!("{name}.set.ts"), &set) {
                 failures.push(e);
             }
@@ -161,6 +161,7 @@ fn members_find_their_occurrences_by_the_script_s_own_tags() {
                 &model,
                 &[("plate_h".to_string(), Quantity::mm(7.0))].into(),
                 &Scope::Assembly,
+                "nested",
             )
             .expect("set script"),
             "set",
@@ -293,7 +294,7 @@ fn structural_parameters_are_built_in_and_fixed_numbers_are_stated() {
         .into_iter()
         .collect();
     assert!(matches!(
-        set_parameters_script(&m, &values, &Scope::Assembly),
+        set_parameters_script(&m, &values, &Scope::Assembly, "pegboard"),
         Err(EmitError::Options(_))
     ));
 }

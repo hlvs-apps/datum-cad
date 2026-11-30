@@ -59,6 +59,21 @@ function param(datum: string, fusion: string, t: string, unit: string, note: str
   }
   throw new Error('parameter ' + datum + ': no valid Fusion name');
 }
+// datum's conditions on the parameters (`require` / `ensure` / `if` decisions, ranges): rows
+// [lhs, op, rhs, unit, factor, floor, outcome, note] — each must decide as it did at export,
+// else the model no longer describes the datum design. `sub` evaluates parameters (datum
+// names) as these expressions instead of their current values: values about to be set.
+function checkGuards(gs: any[][], sub: { [datum: string]: string }, when: string) {
+  const um = DESIGN.unitsManager, bad: string[] = [];
+  const T = (t: string) => t.replace(/\{([^{}]+)\}/g, (_m: string, n: string) => sub[n] !== undefined ? '(' + sub[n] + ')' : N(n));
+  for (const [l, op, r, unit, factor, floor, outcome, note] of gs) {
+    const a = um.evaluateExpression(T(l), unit) / factor, b = um.evaluateExpression(T(r), unit) / factor;
+    const eq = Math.abs(a - b) <= 1e-6 * (floor < 0 ? 1 : Math.max(Math.abs(a), Math.abs(b), floor));
+    const holds = op === '<' ? a < b : op === '<=' ? a <= b : op === '>' ? a > b : op === '>=' ? a >= b : eq;
+    if (holds !== outcome) bad.push(note + ' [' + a + ' ' + op + ' ' + b + (outcome ? ' must hold' : ' must not hold') + ']');
+  }
+  if (bad.length) throw new Error(when + ': ' + bad.length + ' of datum\'s conditions decide otherwise than at export, so the model no longer describes the datum design (re-export from datum at these values): ' + bad.join('; '));
+}
 function checkHealth() {
   for (let i = 0; i < DESIGN.timeline.count; i++) {
     const it = DESIGN.timeline.item(i);
@@ -217,12 +232,15 @@ function run() {
   app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType);
   DESIGN = app.activeProduct as Design;
   DESIGN.designType = adsk.fusion.DesignTypes.ParametricDesignType;
+  DESIGN.attributes.add('datum', 'export', 'revolve 4bd1fcc89154a27c');
   const root = DESIGN.rootComponent;
   // ---- parameters (datum name, Fusion name, expression, unit, note, expected internal value)
   param('ri', 'ri', '10 mm', 'mm', '', 1);
   param('ro', 'ro', '18 mm', 'mm', '', 1.8);
   param('h', 'h', '6 mm', 'mm', '', 0.6000000000000001);
   param('a', 'a', '270 deg', 'deg', '', 4.71238898038469);
+  // ---- datum's conditions on the parameters (checked after the recompute)
+  const GUARDS: any[][] = [['{ri}', '<', '{ro}', 'mm', 0.1, 1, true, 'ri < ro']];
   // ---- component ring (in the root)
   let b0_0: BRepBody[] = [];
   // section: sketch
@@ -233,6 +251,7 @@ function run() {
   b0_0 = named(bodiesOf(f0_1), 'ring');
   DESIGN.computeAll();
   checkHealth();
+  checkGuards(GUARDS, {}, 'after the recompute');
   report({ model: 'ring', ms: Date.now() - t0, params: paramReport(), bodies: measureAll(MEMBERS), parts: measureParts() });
 }
 

@@ -63,6 +63,21 @@ function param(datum: string, fusion: string, t: string, unit: string, note: str
   }
   throw new Error('parameter ' + datum + ': no valid Fusion name');
 }
+// datum's conditions on the parameters (`require` / `ensure` / `if` decisions, ranges): rows
+// [lhs, op, rhs, unit, factor, floor, outcome, note] — each must decide as it did at export,
+// else the model no longer describes the datum design. `sub` evaluates parameters (datum
+// names) as these expressions instead of their current values: values about to be set.
+function checkGuards(gs: any[][], sub: { [datum: string]: string }, when: string) {
+  const um = DESIGN.unitsManager, bad: string[] = [];
+  const T = (t: string) => t.replace(/\{([^{}]+)\}/g, (_m: string, n: string) => sub[n] !== undefined ? '(' + sub[n] + ')' : N(n));
+  for (const [l, op, r, unit, factor, floor, outcome, note] of gs) {
+    const a = um.evaluateExpression(T(l), unit) / factor, b = um.evaluateExpression(T(r), unit) / factor;
+    const eq = Math.abs(a - b) <= 1e-6 * (floor < 0 ? 1 : Math.max(Math.abs(a), Math.abs(b), floor));
+    const holds = op === '<' ? a < b : op === '<=' ? a <= b : op === '>' ? a > b : op === '>=' ? a >= b : eq;
+    if (holds !== outcome) bad.push(note + ' [' + a + ' ' + op + ' ' + b + (outcome ? ' must hold' : ' must not hold') + ']');
+  }
+  if (bad.length) throw new Error(when + ': ' + bad.length + ' of datum\'s conditions decide otherwise than at export, so the model no longer describes the datum design (re-export from datum at these values): ' + bad.join('; '));
+}
 function checkHealth() {
   for (let i = 0; i < DESIGN.timeline.count; i++) {
     const it = DESIGN.timeline.item(i);

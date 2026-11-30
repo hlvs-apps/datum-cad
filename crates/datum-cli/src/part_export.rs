@@ -743,8 +743,19 @@ impl Staging {
     /// transaction. `Err`: the E0510 reason (nothing from the export kept; the previous files
     /// unchanged or, should a restore fail, kept in the staging directory, which is named).
     pub(crate) fn commit(self, targets: &[PathBuf]) -> Result<(), String> {
+        self.commit_removing(targets, &[])
+    }
+
+    /// [`Self::commit`] that also REMOVES the files `removed` (stale files of an earlier
+    /// export the new set does not contain) in the same transaction: a failure puts them
+    /// back with the replaced ones.
+    pub(crate) fn commit_removing(
+        self,
+        targets: &[PathBuf],
+        removed: &[PathBuf],
+    ) -> Result<(), String> {
         let untouched = || format!("nothing was written to `{}`", self.dir.display());
-        match commit_staged(&self.new_dir, &self.old_dir, targets) {
+        match commit_staged(&self.new_dir, &self.old_dir, targets, removed) {
             Ok(()) => Ok(()),
             Err(CommitError::Refused(why)) => Err(format!("{why} — {}", untouched())),
             Err(CommitError::RolledBack(why)) => Err(format!(
@@ -767,14 +778,17 @@ impl Staging {
 
 /// Write `files` (`(file name, contents)`) into the export directory `dir` with the same
 /// discipline as the per-part export: `dir` created if missing (`E0508`, exit 2, if it cannot
-/// be), every file staged, then all moved into place at once ([`Staging`]); a failure is
-/// `E0510` (exit 1) — nothing from this export is kept, the previous files in `dir` are left
-/// as they were and a `dir` this call created is removed again when left empty. Returns the
-/// written paths, in order. The caller runs the pre-write gate first.
+/// be), every file staged, then all moved into place at once ([`Staging`]) — and every file
+/// of `dir` that `stale` picks (by file name) and `files` does not contain REMOVED in the same
+/// transaction (an earlier export's files this one no longer writes); a failure is `E0510`
+/// (exit 1) — nothing from this export is kept, the previous files in `dir` are left as they
+/// were and a `dir` this call created is removed again when left empty. Returns the written
+/// paths, in order, and the removed ones. The caller runs the pre-write gate first.
 pub(crate) fn write_files(
     dir: &Path,
     files: &[(String, &[u8])],
-) -> Result<Vec<PathBuf>, ExportError> {
+    stale: &dyn Fn(&str) -> bool,
+) -> Result<(Vec<PathBuf>, Vec<PathBuf>), ExportError> {
     let created = !dir.exists();
     std::fs::create_dir_all(dir).map_err(|e| ExportError {
         diags: Vec::new(),
@@ -784,7 +798,7 @@ pub(crate) fn write_files(
         ),
         code: std::process::ExitCode::from(2),
     })?;
-    let staged = || -> Result<Vec<PathBuf>, String> {
+    let staged = || -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
         let staging = Staging::new(dir)?;
         for (name, contents) in files {
             let p = staging.new_dir.join(name);
@@ -796,8 +810,20 @@ pub(crate) fn write_files(
             })?;
         }
         let targets: Vec<PathBuf> = files.iter().map(|(n, _)| dir.join(n)).collect();
-        staging.commit(&targets)?;
-        Ok(targets)
+        let entries = std::fs::read_dir(dir)
+            .map_err(|e| format!("could not list `{}`: {e}", dir.display()))?;
+        let mut removed: Vec<PathBuf> = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("could not list `{}`: {e}", dir.display()))?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if stale(name) && !files.iter().any(|(n, _)| n == name) {
+                removed.push(entry.path());
+            }
+        }
+        removed.sort();
+        staging.commit_removing(&targets, &removed)?;
+        Ok((targets, removed))
     };
     let result = staged().map_err(|why| ExportError {
         diags: Vec::new(),
@@ -823,15 +849,33 @@ enum CommitError {
     RestoreFailed(String),
 }
 
-/// Move the staged files (`new_dir/<name>`, one per target) onto their `targets`.
+/// Move the staged files (`new_dir/<name>`, one per target) onto their `targets`, and
+/// remove the files `removed` (none of them a target).
 ///
-/// Preflight first: every target must be absent or a plain file / symlink — anything
-/// else (a directory in the way) refuses BEFORE anything is touched. Then every
-/// existing target is moved aside into `old_dir`, and the staged files are renamed into
-/// place. If any move fails, the files already placed are removed and every moved-aside
-/// file is renamed back, so the user's previous files are never lost.
+/// Preflight first: every target must be absent or a plain file / symlink, every removed
+/// path a plain file / symlink — anything else (a directory in the way) refuses BEFORE
+/// anything is touched. Then every existing target and every removed file is moved aside
+/// into `old_dir`, and the staged files are renamed into place. If any move fails, the
+/// files already placed are removed and every moved-aside file is renamed back, so the
+/// user's previous files are never lost.
 #[cfg_attr(not(feature = "occt"), allow(dead_code))]
-fn commit_staged(new_dir: &Path, old_dir: &Path, targets: &[PathBuf]) -> Result<(), CommitError> {
+fn commit_staged(
+    new_dir: &Path,
+    old_dir: &Path,
+    targets: &[PathBuf],
+    removed: &[PathBuf],
+) -> Result<(), CommitError> {
+    for gone in removed {
+        match std::fs::symlink_metadata(gone) {
+            Ok(m) if m.is_file() || m.file_type().is_symlink() => {}
+            _ => {
+                return Err(CommitError::Refused(format!(
+                    "`{}` (a file of an earlier export) is not a plain file",
+                    gone.display()
+                )))
+            }
+        }
+    }
     for target in targets {
         match std::fs::symlink_metadata(target) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -854,7 +898,7 @@ fn commit_staged(new_dir: &Path, old_dir: &Path, targets: &[PathBuf]) -> Result<
     let mut aside: Vec<(PathBuf, PathBuf)> = Vec::new();
     let mut placed: Vec<PathBuf> = Vec::new();
     let mut failure: Option<String> = None;
-    for target in targets {
+    for target in targets.iter().chain(removed) {
         if std::fs::symlink_metadata(target).is_ok() {
             let backup = old_dir.join(name_of(target));
             if let Err(e) = std::fs::rename(target, &backup) {
@@ -1425,11 +1469,34 @@ mod tests {
         let stage = scratch(&[("a.step", "NEW-A"), ("b.stl", "NEW-B")], &["old"]);
         let targets = [dir.path().join("a.step"), dir.path().join("b.stl")];
         assert_eq!(
-            commit_staged(stage.path(), &stage.path().join("old"), &targets),
+            commit_staged(stage.path(), &stage.path().join("old"), &targets, &[]),
             Ok(())
         );
         assert_eq!(read(&targets[0]), "NEW-A");
         assert_eq!(read(&targets[1]), "NEW-B");
+    }
+
+    #[test]
+    fn removed_files_go_with_the_commit_and_come_back_on_a_rollback() {
+        let dir = scratch(&[("a.ts", "OLD-A"), ("a.data-02.ts", "STALE")], &[]);
+        let stage = scratch(&[("a.ts", "NEW-A")], &["old"]);
+        let targets = [dir.path().join("a.ts")];
+        let removed = [dir.path().join("a.data-02.ts")];
+        assert_eq!(
+            commit_staged(stage.path(), &stage.path().join("old"), &targets, &removed),
+            Ok(())
+        );
+        assert_eq!(read(&targets[0]), "NEW-A");
+        assert!(!removed[0].exists());
+        // A failed move puts the removed file back with the replaced one.
+        let dir = scratch(&[("a.ts", "OLD-A"), ("a.data-02.ts", "STALE")], &[]);
+        let stage = scratch(&[("a.ts", "NEW-A")], &["old"]);
+        let targets = [dir.path().join("a.ts"), dir.path().join("b.ts")];
+        let removed = [dir.path().join("a.data-02.ts")];
+        let r = commit_staged(stage.path(), &stage.path().join("old"), &targets, &removed);
+        assert!(matches!(r, Err(CommitError::RolledBack(_))), "{r:?}");
+        assert_eq!(read(&targets[0]), "OLD-A");
+        assert_eq!(read(&removed[0]), "STALE");
     }
 
     #[test]
@@ -1448,7 +1515,7 @@ mod tests {
             dir.path().join("disc.stl"),
             dir.path().join("pad.stl"),
         ];
-        let r = commit_staged(stage.path(), &stage.path().join("old"), &targets);
+        let r = commit_staged(stage.path(), &stage.path().join("old"), &targets, &[]);
         assert!(matches!(r, Err(CommitError::Refused(_))), "{r:?}");
         assert_eq!(read(&targets[0]), "OLD-STEP");
         assert_eq!(read(&targets[1]), "OLD-STL");
@@ -1462,7 +1529,7 @@ mod tests {
         let dir = scratch(&[("a.step", "OLD-A"), ("b.stl", "OLD-B")], &[]);
         let stage = scratch(&[("a.step", "NEW-A")], &["old"]);
         let targets = [dir.path().join("a.step"), dir.path().join("b.stl")];
-        let r = commit_staged(stage.path(), &stage.path().join("old"), &targets);
+        let r = commit_staged(stage.path(), &stage.path().join("old"), &targets, &[]);
         assert!(matches!(r, Err(CommitError::RolledBack(_))), "{r:?}");
         assert_eq!(read(&targets[0]), "OLD-A");
         assert_eq!(read(&targets[1]), "OLD-B");
@@ -1470,7 +1537,7 @@ mod tests {
         let fresh = scratch(&[], &[]);
         let stage = scratch(&[("a.step", "NEW-A")], &["old"]);
         let targets = [fresh.path().join("a.step"), fresh.path().join("b.stl")];
-        let r = commit_staged(stage.path(), &stage.path().join("old"), &targets);
+        let r = commit_staged(stage.path(), &stage.path().join("old"), &targets, &[]);
         assert!(matches!(r, Err(CommitError::RolledBack(_))), "{r:?}");
         assert!(!targets[0].exists() && !targets[1].exists());
     }
