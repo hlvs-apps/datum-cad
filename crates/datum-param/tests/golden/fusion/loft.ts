@@ -3,6 +3,8 @@
 // declares the user parameters, builds the timeline, recomputes, checks every timeline
 // item's health and reports (adsk.result) the parameters and every body's measures.
 // Model: transition
+// Not parametric in Fusion (fixed at export):
+//   - transition/loft: the loft's surfaces are Fusion's own blend through the sections (datum's kernel may blend them otherwise: MODEL.md §6)
 type Design = import('@adsk/fusion').adsk.fusion.Design;
 type Component = import('@adsk/fusion').adsk.fusion.Component;
 type Occurrence = import('@adsk/fusion').adsk.fusion.Occurrence;
