@@ -48,8 +48,8 @@ use datum_core::units::{Dimension, Quantity};
 use super::cx::{subtree_objects, LowerCx};
 use super::part::lower_part;
 use crate::model::{
-    ComponentId, ComponentRole, Connector, Dof, ExprId, FeatureKind, Frozen, FrozenRef,
-    MateFrame, OccPath, Placement, Rotation,
+    ComponentId, ComponentRole, Connector, Dof, ExprId, FeatureKind, Frozen, FrozenRef, MateFrame,
+    OccPath, Placement, Rotation,
 };
 
 /// What a planned component is built from.
@@ -114,6 +114,9 @@ pub struct AssemblyPlan {
     pub connectors: Vec<(usize, usize, usize)>,
 }
 
+/// How every number of a subtree is bound ([`signature`]).
+type Signature = Vec<(u8, Option<DatumExprId>, Vec<String>)>;
+
 /// The `E0921` refusal of a pose that cannot be derived.
 fn no_pose(message: String, span: Span) -> Diagnostic {
     Diagnostic::error(message, span).with_code("E0921")
@@ -122,11 +125,7 @@ fn no_pose(message: String, span: Span) -> Diagnostic {
 /// The parametric SIGNATURE of the subtree `root`: how every number under it is bound
 /// (its expression node, constant, or untracked with the parameters it moved with), in
 /// object order — equal for two copies whose numbers follow the parameters alike.
-fn signature(
-    design: &Design,
-    report: Option<&DependencyReport>,
-    root: ShapeId,
-) -> Vec<(u8, Option<DatumExprId>, Vec<String>)> {
+fn signature(design: &Design, report: Option<&DependencyReport>, root: ShapeId) -> Signature {
     let Some(record) = design.param.as_ref() else {
         return Vec::new();
     };
@@ -251,8 +250,7 @@ pub fn plan_deliverable<B: GeometryBackend>(
         )]);
     }
     // Made / reference parts: one component per distinct print with equal bindings.
-    let mut made: Vec<(Option<PrintKey>, Vec<(u8, Option<DatumExprId>, Vec<String>)>, ShapeId, usize)> =
-        Vec::new();
+    let mut made: Vec<(Option<PrintKey>, Signature, ShapeId, usize)> = Vec::new();
     let mut component_of = |shape: ShapeId,
                             name: &str,
                             plan: &mut AssemblyPlan,
@@ -315,26 +313,24 @@ pub fn plan_deliverable<B: GeometryBackend>(
         Vec::new()
     };
     let mut purchased: Vec<(String, usize)> = Vec::new();
-    let mut purchased_component = |part: usize,
-                                   plan: &mut AssemblyPlan,
-                                   taken: &mut BTreeSet<String>|
-     -> usize {
-        let p = &design.standard_parts[part];
-        let key = format!("{:?}|{}|{:?}", p.kind, p.designation, p.envelope);
-        if let Some((_, c)) = purchased.iter().find(|(k, _)| *k == key) {
-            return *c;
-        }
-        let c = plan.components.len();
-        plan.components.push(PlannedComponent {
-            name: unique(
-                taken,
-                &format!("{} {}", p.kind.norm_reference(), p.designation),
-            ),
-            source: Source::Purchased(part),
-        });
-        purchased.push((key, c));
-        c
-    };
+    let mut purchased_component =
+        |part: usize, plan: &mut AssemblyPlan, taken: &mut BTreeSet<String>| -> usize {
+            let p = &design.standard_parts[part];
+            let key = format!("{:?}|{}|{:?}", p.kind, p.designation, p.envelope);
+            if let Some((_, c)) = purchased.iter().find(|(k, _)| *k == key) {
+                return *c;
+            }
+            let c = plan.components.len();
+            plan.components.push(PlannedComponent {
+                name: unique(
+                    taken,
+                    &format!("{} {}", p.kind.norm_reference(), p.designation),
+                ),
+                source: Source::Purchased(part),
+            });
+            purchased.push((key, c));
+            c
+        };
     for f in &named.fasteners {
         let e = &graph.edges[f.edge];
         let conn = &design.connectors[e.connector];
@@ -367,12 +363,13 @@ pub fn plan_deliverable<B: GeometryBackend>(
     }
     for n in &named.nuts {
         let conn = &design.connectors[n.site.connector];
-        let (_, pose) = panel_nut_pose(design, &graph, &solved, &n.site, backend).map_err(|why| {
-            vec![no_pose(
-                format!("cannot place the panel nut `{}`: {why}", n.name),
-                conn.span,
-            )]
-        })?;
+        let (_, pose) =
+            panel_nut_pose(design, &graph, &solved, &n.site, backend).map_err(|why| {
+                vec![no_pose(
+                    format!("cannot place the panel nut `{}`: {why}", n.name),
+                    conn.span,
+                )]
+            })?;
         let component = match n.site.nut.nut {
             NutRef::Standard(i) => purchased_component(i, &mut plan, &mut taken),
             NutRef::Solid(s) => component_of(s, &n.name, &mut plan, &mut taken),
@@ -457,7 +454,10 @@ pub struct DeliverableOptions {
     pub pose_moves: Vec<Vec<String>>,
 }
 
-fn translation(cx: &mut LowerCx<'_, impl GeometryBackend>, t: [f64; 3]) -> Result<[ExprId; 3], Diagnostic> {
+fn translation(
+    cx: &mut LowerCx<'_, impl GeometryBackend>,
+    t: [f64; 3],
+) -> Result<[ExprId; 3], Diagnostic> {
     Ok([
         cx.constant(Quantity::mm(t[0]))?,
         cx.constant(Quantity::mm(t[1]))?,
@@ -465,9 +465,16 @@ fn translation(cx: &mut LowerCx<'_, impl GeometryBackend>, t: [f64; 3]) -> Resul
     ])
 }
 
-fn scalar3(cx: &mut LowerCx<'_, impl GeometryBackend>, v: [f64; 3]) -> Result<[ExprId; 3], Diagnostic> {
+fn scalar3(
+    cx: &mut LowerCx<'_, impl GeometryBackend>,
+    v: [f64; 3],
+) -> Result<[ExprId; 3], Diagnostic> {
     let s = |x: f64| Quantity::new(x, Dimension::Dimensionless);
-    Ok([cx.constant(s(v[0]))?, cx.constant(s(v[1]))?, cx.constant(s(v[2]))?])
+    Ok([
+        cx.constant(s(v[0]))?,
+        cx.constant(s(v[1]))?,
+        cx.constant(s(v[2]))?,
+    ])
 }
 
 /// A pose as a model placement of constants (`Identity` when the rotation is exactly the
@@ -539,8 +546,13 @@ fn mate_frame(
     let Some(f) = f else { return Ok(None) };
     let mut deps: Vec<String> = Vec::new();
     for (s, _) in object_numbers(design, datum_core::param::slots::IrObject::Interface(iface)) {
-        if matches!(s, Slot::Interface { field: InterfaceField::FrameOrigin(_) | InterfaceField::FrameRotation { .. }, .. })
-        {
+        if matches!(
+            s,
+            Slot::Interface {
+                field: InterfaceField::FrameOrigin(_) | InterfaceField::FrameRotation { .. },
+                ..
+            }
+        ) {
             if let Some(fz) = cx.frozen_number(&s) {
                 for d in &fz.depends_on {
                     if !deps.contains(d) {
@@ -552,8 +564,11 @@ fn mate_frame(
     }
     if !deps.is_empty() {
         let d: Vec<&str> = deps.iter().map(String::as_str).collect();
-        cx.builder
-            .fixed(site, &d, "a located interface's mate frame, composed into its member's frame");
+        cx.builder.fixed(
+            site,
+            &d,
+            "a located interface's mate frame, composed into its member's frame",
+        );
     }
     let col = |c: usize| [f.rot[0][c], f.rot[1][c], f.rot[2][c]];
     Ok(Some(MateFrame {
@@ -587,11 +602,7 @@ fn freeze_envelope<B: GeometryBackend>(
         FeatureKind::Frozen(Frozen {
             body,
             geometry: FrozenRef {
-                id: format!(
-                    "{} {} envelope",
-                    p.kind.norm_reference(),
-                    p.designation
-                ),
+                id: format!("{} {} envelope", p.kind.norm_reference(), p.designation),
                 brep: Some(Box::new(desc)),
             },
             ignores: Vec::new(),
@@ -734,7 +745,9 @@ pub fn lower_deliverable<B: GeometryBackend>(
             let names: Vec<String> = moves.iter().map(|n| format!("`{n}`")).collect();
             let span = match occ.placed {
                 Placed::Member(_) | Placed::Nut(_) => match plan.components[occ.component].source {
-                    Source::Made(s) | Source::Reference(s) => design.shapes.get(s.0).map(|s| s.span),
+                    Source::Made(s) | Source::Reference(s) => {
+                        design.shapes.get(s.0).map(|s| s.span)
+                    }
                     Source::Purchased(p) => design.standard_parts.get(p).map(|p| p.span),
                 },
                 Placed::Fastener(c) => design.connectors.get(c).map(|c| c.span),
@@ -809,10 +822,7 @@ pub fn lower_deliverable<B: GeometryBackend>(
     }
     Ok(LoweredDeliverable {
         components,
-        sub_assemblies: sub_assemblies
-            .into_iter()
-            .map(|(k, id)| (k, id))
-            .collect(),
+        sub_assemblies,
         paths,
     })
 }

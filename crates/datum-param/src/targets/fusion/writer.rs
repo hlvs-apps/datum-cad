@@ -208,6 +208,12 @@ struct Writer<'m> {
     frozen_names: Vec<String>,
     /// The frozen bodies' functions (`brep::frozen_body_ts`), in emission order.
     frozen_fns: Vec<String>,
+    /// SPLIT mode ([`emit_calls`]): every frozen body reads its data from the design's
+    /// attributes (stored by the data scripts, slices of at most this many bytes) instead
+    /// of carrying it inline.
+    data_mode: Option<usize>,
+    /// In split mode: each frozen body's name and data slices, in emission order.
+    frozen_data: Vec<(String, Vec<String>)>,
 }
 
 impl<'m> Writer<'m> {
@@ -1009,10 +1015,18 @@ impl<'m> Writer<'m> {
                     name = format!("{stem}_{k}");
                     k += 1;
                 }
-                match super::brep::frozen_body_ts(desc, &name) {
-                    Ok(ts) => {
+                let built = match self.data_mode {
+                    None => super::brep::frozen_body_ts(desc, &name).map(|ts| (ts, None)),
+                    Some(max) => super::brep::frozen_body_reader(desc, &name, max)
+                        .map(|(ts, slices)| (ts, Some(slices))),
+                };
+                match built {
+                    Ok((ts, slices)) => {
                         self.frozen_names.push(name.clone());
                         self.frozen_fns.push(ts);
+                        if let Some(slices) = slices {
+                            self.frozen_data.push((name.clone(), slices));
+                        }
                         self.line(&format!(
                             "b{ci}_{} = [datumFrozen_{name}({cv})];",
                             fz.body.0
@@ -1425,6 +1439,20 @@ fn header(model: &ParamModel, notes: &[String]) -> String {
 }
 
 fn build_script(model: &ParamModel, options: &EmitOptions) -> Result<String, EmitError> {
+    build_script_mode(model, options, None).map(|(s, _)| s)
+}
+
+/// Every frozen body's name and data slices (split mode).
+type FrozenData = Vec<(String, Vec<String>)>;
+
+/// The script, inline ([`build_script`]) or in SPLIT mode (`data_mode = Some(max)`): the
+/// frozen bodies read their data from the design's attributes and the script builds in the
+/// active document the data scripts opened; then also every body's `(name, slices)`.
+fn build_script_mode(
+    model: &ParamModel,
+    options: &EmitOptions,
+    data_mode: Option<usize>,
+) -> Result<(String, FrozenData), EmitError> {
     model.validate().map_err(EmitError::Invalid)?;
     let flatten = root_component(model, &options.scope)?;
     let fusion = fusion_names(model.params.iter().map(|p| p.name.as_str()));
@@ -1440,10 +1468,16 @@ fn build_script(model: &ParamModel, options: &EmitOptions) -> Result<String, Emi
         occ_counter: 0,
         frozen_names: Vec::new(),
         frozen_fns: Vec::new(),
+        data_mode,
+        frozen_data: Vec::new(),
     };
     w.line("const t0 = Date.now();");
     w.line("const app = adsk.core.Application.get();");
-    w.line("app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType);");
+    if data_mode.is_none() {
+        w.line("app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType);");
+    } else {
+        w.line("// the ACTIVE document: the one the frozen-data scripts opened");
+    }
     w.line("DESIGN = app.activeProduct as Design;");
     w.line("DESIGN.designType = adsk.fusion.DesignTypes.ParametricDesignType;");
     w.line("const root = DESIGN.rootComponent;");
@@ -1489,6 +1523,15 @@ fn build_script(model: &ParamModel, options: &EmitOptions) -> Result<String, Emi
         w.out
     );
     let mut s = header(model, &w.notes);
+    if data_mode.is_some() {
+        let _ = writeln!(
+            s,
+            "// SPLIT for the size of one call: this script builds in the ACTIVE document. Run the \
+             data scripts `{}.data-*.ts` FIRST, in order, in the same session: the first opens \
+             the document, every one stores frozen-body data in its attributes.",
+            comment(&options.stem)
+        );
+    }
     s.push_str(&prelude_for(&body));
     s.push('\n');
     if !w.frozen_fns.is_empty() {
@@ -1501,7 +1544,86 @@ fn build_script(model: &ParamModel, options: &EmitOptions) -> Result<String, Emi
         }
     }
     s.push_str(&body);
-    Ok(s)
+    Ok((s, w.frozen_data))
+}
+
+/// The default size limit of ONE script call (bytes): the Fusion MCP's transport takes
+/// about 30 KB per `MCP.ExecuteTypeScript` call (docs/targets/FUSION.md §7.1).
+pub const MAX_CALL_BYTES: usize = 30_000;
+
+/// The model as scripts of at most about `max_bytes` each, for a transport that limits one
+/// call: the parametric script `<stem>.ts` alone when it fits; else every frozen body's
+/// exact data moves into DATA scripts `<stem>.data-1.ts`, `<stem>.data-2.ts`, … (numbered
+/// zero-padded to the count's width, `data-01` … `data-12`; run first,
+/// in order: the first opens the document, each stores data in its attributes,
+/// [`super::brep::frozen_data_scripts`]) and `<stem>.ts` reads it back and builds in that
+/// active document. A script that is too large without any frozen body stays one file.
+/// Deterministic, like [`FusionTarget`]'s emit (which is this without a limit).
+pub fn emit_calls(
+    model: &ParamModel,
+    options: &EmitOptions,
+    max_bytes: usize,
+) -> Result<Vec<OutputFile>, EmitError> {
+    let single = build_script(model, options)?;
+    let one = |contents: String| OutputFile {
+        path: format!("{}.ts", options.stem),
+        contents,
+    };
+    if single.len() <= max_bytes {
+        return Ok(vec![one(single)]);
+    }
+    // Each data script's own lines (comments, `run()`) take well under 1 KB.
+    let budget = max_bytes.saturating_sub(1024).max(1024);
+    let (main, data) = build_script_mode(model, options, Some(budget))?;
+    if data.is_empty() {
+        return Ok(vec![one(single)]);
+    }
+    let scripts = super::brep::frozen_data_scripts(&data, budget);
+    // Zero-padded, so the run order is the names' order.
+    let width = scripts.len().to_string().len();
+    let mut out: Vec<OutputFile> = scripts
+        .into_iter()
+        .enumerate()
+        .map(|(k, contents)| OutputFile {
+            path: format!("{}.data-{:0width$}.ts", options.stem, k + 1),
+            contents,
+        })
+        .collect();
+    out.push(one(main));
+    Ok(out)
+}
+
+/// The Fusion target with a size limit per script call ([`emit_calls`]).
+#[derive(Clone, Copy, Debug)]
+pub struct FusionCallsTarget {
+    /// The most bytes one script may carry (about; [`MAX_CALL_BYTES`] for the Fusion MCP).
+    pub max_call_bytes: usize,
+}
+
+impl Default for FusionCallsTarget {
+    fn default() -> Self {
+        FusionCallsTarget {
+            max_call_bytes: MAX_CALL_BYTES,
+        }
+    }
+}
+
+impl ParamTarget for FusionCallsTarget {
+    fn name(&self) -> &'static str {
+        "fusion"
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        capabilities()
+    }
+
+    fn emit(
+        &self,
+        model: &ParamModel,
+        options: &EmitOptions,
+    ) -> Result<Vec<OutputFile>, EmitError> {
+        emit_calls(model, options, self.max_call_bytes)
+    }
 }
 
 /// A second script for the SAME open document: set free parameters to `values`,

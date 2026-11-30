@@ -604,20 +604,8 @@ fn stage_and_commit(
     dir: &Path,
     deflection: f64,
 ) -> Result<(Vec<WrittenPart>, Vec<WrittenAssembly>), StageError> {
-    let staging = tempfile::Builder::new()
-        .prefix(".datum-export-")
-        .tempdir_in(dir)
-        .map_err(|e| {
-            format!(
-                "could not create a staging directory in `{}`: {e}",
-                dir.display()
-            )
-        })?;
-    let new_dir = staging.path().join("new");
-    let old_dir = staging.path().join("old");
-    for d in [&new_dir, &old_dir] {
-        std::fs::create_dir(d).map_err(|e| format!("could not create `{}`: {e}", d.display()))?;
-    }
+    let staging = Staging::new(dir)?;
+    let new_dir = staging.new_dir.clone();
     let untouched = || format!("nothing was written to `{}`", dir.display());
     // ALL STEPs first, from the still-unmeshed solids (meshing for an STL adds a
     // triangulation to the shape in place, and two parts may share kernel geometry).
@@ -709,26 +697,118 @@ fn stage_and_commit(
         .flat_map(|p| [p.step.clone(), p.stl.clone()])
         .chain(written_assemblies.iter().map(|a| a.step.clone()))
         .collect();
-    match commit_staged(&new_dir, &old_dir, &targets) {
-        Ok(()) => Ok((parts, written_assemblies)),
-        Err(CommitError::Refused(why)) => Err(format!("{why} — {}", untouched()).into()),
-        Err(CommitError::RolledBack(why)) => Err(format!(
-            "{why} — rolled back: nothing from this export was kept and the previous files in \
-             `{}` are unchanged",
-            dir.display()
-        )
-        .into()),
-        Err(CommitError::RestoreFailed(why)) => {
-            // Keep the staging directory: it holds the user's original files.
-            let kept = staging.keep();
-            Err(format!(
-                "{why} — and some of the previous files could not be put back; they are kept \
-                 in `{}`",
-                kept.join("old").display()
-            )
-            .into())
+    staging.commit(&targets)?;
+    Ok((parts, written_assemblies))
+}
+
+/// A fresh, uniquely named staging directory inside an export directory (same file system):
+/// files are written under their FINAL names into `new_dir`, then [`Staging::commit`] moves
+/// them all into place at once ([`commit_staged`]). Removed on drop, unless a rollback could
+/// not put a user's file back — then it is kept and named.
+pub(crate) struct Staging {
+    dir: PathBuf,
+    staging: tempfile::TempDir,
+    /// Where the files are staged.
+    pub(crate) new_dir: PathBuf,
+    old_dir: PathBuf,
+}
+
+impl Staging {
+    /// A staging directory in `dir` (which must exist). `Err`: the E0510 reason.
+    pub(crate) fn new(dir: &Path) -> Result<Staging, String> {
+        let staging = tempfile::Builder::new()
+            .prefix(".datum-export-")
+            .tempdir_in(dir)
+            .map_err(|e| {
+                format!(
+                    "could not create a staging directory in `{}`: {e}",
+                    dir.display()
+                )
+            })?;
+        let new_dir = staging.path().join("new");
+        let old_dir = staging.path().join("old");
+        for d in [&new_dir, &old_dir] {
+            std::fs::create_dir(d)
+                .map_err(|e| format!("could not create `{}`: {e}", d.display()))?;
+        }
+        Ok(Staging {
+            dir: dir.to_path_buf(),
+            staging,
+            new_dir,
+            old_dir,
+        })
+    }
+
+    /// Move every staged file onto its target in `dir` (one per target, by file name) in one
+    /// transaction. `Err`: the E0510 reason (nothing from the export kept; the previous files
+    /// unchanged or, should a restore fail, kept in the staging directory, which is named).
+    pub(crate) fn commit(self, targets: &[PathBuf]) -> Result<(), String> {
+        let untouched = || format!("nothing was written to `{}`", self.dir.display());
+        match commit_staged(&self.new_dir, &self.old_dir, targets) {
+            Ok(()) => Ok(()),
+            Err(CommitError::Refused(why)) => Err(format!("{why} — {}", untouched())),
+            Err(CommitError::RolledBack(why)) => Err(format!(
+                "{why} — rolled back: nothing from this export was kept and the previous files \
+                 in `{}` are unchanged",
+                self.dir.display()
+            )),
+            Err(CommitError::RestoreFailed(why)) => {
+                // Keep the staging directory: it holds the user's original files.
+                let kept = self.staging.keep();
+                Err(format!(
+                    "{why} — and some of the previous files could not be put back; they are \
+                     kept in `{}`",
+                    kept.join("old").display()
+                ))
+            }
         }
     }
+}
+
+/// Write `files` (`(file name, contents)`) into the export directory `dir` with the same
+/// discipline as the per-part export: `dir` created if missing (`E0508`, exit 2, if it cannot
+/// be), every file staged, then all moved into place at once ([`Staging`]); a failure is
+/// `E0510` (exit 1) — nothing from this export is kept, the previous files in `dir` are left
+/// as they were and a `dir` this call created is removed again when left empty. Returns the
+/// written paths, in order. The caller runs the pre-write gate first.
+pub(crate) fn write_files(
+    dir: &Path,
+    files: &[(String, &[u8])],
+) -> Result<Vec<PathBuf>, ExportError> {
+    let created = !dir.exists();
+    std::fs::create_dir_all(dir).map_err(|e| ExportError {
+        diags: Vec::new(),
+        message: format!(
+            "[E0508] Error: cannot create the export directory `{}`: {e}",
+            dir.display()
+        ),
+        code: std::process::ExitCode::from(2),
+    })?;
+    let staged = || -> Result<Vec<PathBuf>, String> {
+        let staging = Staging::new(dir)?;
+        for (name, contents) in files {
+            let p = staging.new_dir.join(name);
+            std::fs::write(&p, contents).map_err(|e| {
+                format!(
+                    "could not write `{name}`: {e} — nothing was written to `{}`",
+                    dir.display()
+                )
+            })?;
+        }
+        let targets: Vec<PathBuf> = files.iter().map(|(n, _)| dir.join(n)).collect();
+        staging.commit(&targets)?;
+        Ok(targets)
+    };
+    let result = staged().map_err(|why| ExportError {
+        diags: Vec::new(),
+        message: format!("[E0510] Error: {why}"),
+        code: std::process::ExitCode::FAILURE,
+    });
+    if result.is_err() && created {
+        // Only succeeds when the directory is empty again — never removes user files.
+        let _ = std::fs::remove_dir(dir);
+    }
+    result
 }
 
 /// Why [`commit_staged`] did not complete.

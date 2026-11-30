@@ -695,6 +695,7 @@ dependencies = [
  "datum-core",
  "datum-gui",
  "datum-occt",
+ "datum-param",
  "insta",
  "serde",
  "serde_json",

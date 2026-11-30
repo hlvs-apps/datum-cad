@@ -11,4 +11,6 @@ mod names;
 mod prelude;
 pub mod writer;
 
-pub use writer::{capabilities, set_parameters_script, FusionTarget};
+pub use writer::{
+    capabilities, emit_calls, set_parameters_script, FusionCallsTarget, FusionTarget, MAX_CALL_BYTES,
+};

@@ -335,9 +335,8 @@ pub fn emit<B: GeometryBackend>(
             scope: scope_of(&lowered.model)?,
             ..options.clone()
         };
-        let fail = |message: String| {
-            vec![Diagnostic::error(message, Span::new(0, 0)).with_code("E0922")]
-        };
+        let fail =
+            |message: String| vec![Diagnostic::error(message, Span::new(0, 0)).with_code("E0922")];
         match target.emit(&lowered.model, &options) {
             Ok(files) => {
                 let mut d = refrozen;

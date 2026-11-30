@@ -250,32 +250,7 @@ pub fn frozen_body_chunks(
     name: &str,
     max_bytes: usize,
 ) -> Result<Vec<String>, FrozenBodyError> {
-    let data = checked_data(desc, name)?;
-    // Slices of the data, each at most about `max_bytes`, as text: 16 numbers per line,
-    // lines joined by ",\n" — read back by `split(',').map(Number)` (which skips the
-    // whitespace), so a slice is a template literal a reader can follow.
-    let mut slices: Vec<Vec<String>> = vec![Vec::new()];
-    let mut bytes = 0;
-    for v in data {
-        let t = num(v);
-        let last = slices.last_mut().expect("one slice");
-        if !last.is_empty() && bytes + 2 + t.len() > max_bytes.max(64) {
-            bytes = t.len();
-            slices.push(vec![t]);
-        } else {
-            bytes += 2 + t.len();
-            last.push(t);
-        }
-    }
-    let slices: Vec<String> = slices
-        .iter()
-        .map(|s| {
-            s.chunks(16)
-                .map(|l| l.join(", "))
-                .collect::<Vec<_>>()
-                .join(",\n")
-        })
-        .collect();
+    let slices = data_slices(checked_data(desc, name)?, max_bytes);
     let n = slices.len();
     let quoted = js_string(name);
     let mut out = Vec::with_capacity(n);
@@ -336,6 +311,131 @@ pub fn frozen_body_chunks(
     }
     out.push(script(&body, name, n == 1));
     Ok(out)
+}
+
+/// The body's data as slices of at most about `max_bytes` of text each: 16 numbers per line,
+/// lines joined by ",\n" — read back by `split(',').map(Number)` (which skips the
+/// whitespace), so a slice is a template literal a reader can follow.
+fn data_slices(data: Vec<f64>, max_bytes: usize) -> Vec<String> {
+    let mut slices: Vec<Vec<String>> = vec![Vec::new()];
+    let mut bytes = 0;
+    for v in data {
+        let t = num(v);
+        let last = slices.last_mut().expect("one slice");
+        if !last.is_empty() && bytes + 2 + t.len() > max_bytes.max(64) {
+            bytes = t.len();
+            slices.push(vec![t]);
+        } else {
+            bytes += 2 + t.len();
+            last.push(t);
+        }
+    }
+    slices
+        .iter()
+        .map(|s| {
+            s.chunks(16)
+                .map(|l| l.join(", "))
+                .collect::<Vec<_>>()
+                .join(",\n")
+        })
+        .collect()
+}
+
+/// One body as a READER of stored data, for a parametric script too large for one call:
+/// `function datumFrozen_<ident>(root)` (the same signature as [`frozen_body_ts`]) that reads
+/// the body's data back from the active design's attributes (group `datum_frozen`, names
+/// `<name>#0`, `<name>#1`, …; removing them) and builds the body with [`RUNTIME`]'s
+/// `datumFrozenBody`. Returns the function and the data slices (each at most about
+/// `max_bytes` of text) that [`frozen_data_scripts`] stores first.
+pub fn frozen_body_reader(
+    desc: &BrepDesc,
+    name: &str,
+    max_bytes: usize,
+) -> Result<(String, Vec<String>), FrozenBodyError> {
+    let slices = data_slices(checked_data(desc, name)?, max_bytes);
+    let quoted = js_string(name);
+    let mut body = header(desc, name);
+    body.push_str("  const design = root.parentDesign;\n  const parts: string[] = [];\n");
+    let _ = writeln!(body, "  for (let k = 0; k < {}; k++) {{", slices.len());
+    let _ = writeln!(
+        body,
+        "    const a = design.attributes.itemByName('datum_frozen', {quoted} + '#' + k);"
+    );
+    let _ = writeln!(
+        body,
+        "    if (!a) throw new Error('frozen body ' + {quoted} + ': data part ' + (k + 1) + \
+         ' is missing (run the data scripts first, in order, in this document)');"
+    );
+    body.push_str("    parts.push(a.value);\n    a.deleteMe();\n  }\n");
+    let _ = writeln!(
+        body,
+        "  return datumFrozenBody(root, {quoted}, parts.join(',').split(',').map(Number));\n}}"
+    );
+    Ok((body, slices))
+}
+
+/// The DATA scripts of [`frozen_body_reader`] bodies (`(name, slices)`, in order): every
+/// slice stored as a design attribute (`datum_frozen`, `<name>#<k>`), packed into scripts of
+/// at most about `max_bytes` each (one slice per script at least). The FIRST opens a new
+/// parametric design — the one the parametric script then builds in. Run them in order, in
+/// one session, before that script.
+pub fn frozen_data_scripts(bodies: &[(String, Vec<String>)], max_bytes: usize) -> Vec<String> {
+    let mut stores: Vec<Vec<String>> = vec![Vec::new()];
+    let mut bytes = 0;
+    for (name, slices) in bodies {
+        for (k, slice) in slices.iter().enumerate() {
+            let line = format!(
+                "  design.attributes.add('datum_frozen', {}, `\n{slice}`);\n",
+                js_string(&format!("{name}#{k}"))
+            );
+            let last = stores.last_mut().expect("one script");
+            if !last.is_empty() && bytes + line.len() > max_bytes {
+                bytes = line.len();
+                stores.push(vec![line]);
+            } else {
+                bytes += line.len();
+                last.push(line);
+            }
+        }
+    }
+    let n = stores.len();
+    stores
+        .iter()
+        .enumerate()
+        .map(|(k, lines)| {
+            let mut s = String::new();
+            let _ = writeln!(
+                s,
+                "// Generated by datum (datum-param targets::fusion::brep): frozen-body data, \
+                 part {} of {n}. Run every part in order, then the parametric script, in one \
+                 session.",
+                k + 1
+            );
+            s.push_str("type DatumFrozenDesign = import('@adsk/fusion').adsk.fusion.Design;\n");
+            s.push_str("function run() {\n  const app = adsk.core.Application.get();\n");
+            if k == 0 {
+                s.push_str(
+                    "  app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType);\n",
+                );
+            }
+            s.push_str("  const design = app.activeProduct as DatumFrozenDesign;\n");
+            if k == 0 {
+                s.push_str(
+                    "  design.designType = adsk.fusion.DesignTypes.ParametricDesignType;\n",
+                );
+            }
+            for l in lines {
+                s.push_str(l);
+            }
+            let _ = writeln!(
+                s,
+                "  adsk.result = JSON.stringify({{ data: {}, of: {n}, stored: {} }});\n}}\n\nrun();",
+                k + 1,
+                lines.len()
+            );
+            s
+        })
+        .collect()
 }
 
 /// The description's data after the checks every writer entry point makes.
