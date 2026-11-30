@@ -247,3 +247,24 @@ The lowering (not implemented) maps a compiled design plus its Phase 2 record on
   thread 90–900 KB): beyond one MCP call (~30 KB) a script must be split
   (`targets::fusion::brep::frozen_body_chunks` stores a body's data across calls; the
   parametric writer does not split yet).
+
+## 8. The replay check (CI, no CAD program)
+
+`datum_param::replay::replay` builds a model through any `GeometryBackend` at a parameter
+point — every component in its own frame, feature by feature, then every occurrence at its
+composed pose — and `replay::compare_with_datum` checks it against datum's own build of the
+source at the same pins (`compile_parametric`, the `datum configure --set` pin set; the
+mapping names each component's part-root `ShapeId`, optionally each occurrence's member):
+volume, area, tight box and centroid within `1e-6` relative, on the same backend.
+`crates/datum-occt/tests/param_replay.rs` runs it for every golden model at the default and
+the acceptance's changed point: all reproduce datum (worst `5e-16`). A construct the backend
+cannot build is a `ReplayError::Feature` naming `component/feature` (a sweep along more than
+one segment or a spline, a loft section with holes, a body op on a pattern's group). The
+backend selects keyed edges / faces by centre of mass: an `EdgeKey.point` must be its edge's
+midpoint, a `FaceKey.point` its face's centroid.
+
+The sweep / loft deviations of §6 are datum's `circle_profile`, not the kernels: it is a
+64-gon (`geom::PROFILE_ARC_SEGMENTS`), the model's `Circle` an exact circle. Replayed with
+exact circles through OCCT itself, the golden sweep and loft deviate from datum exactly as
+Fusion did (+0.161 %; +1.934 % / +3.293 %); with the 64-gon as a `Polygon` they reproduce
+datum. A lowering that must match datum carries `circle_profile` as that polygon.
