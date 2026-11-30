@@ -9,6 +9,9 @@
 //!   evaluation at a parameter point ([`model::ParamModel::evaluate`]).
 //! - [`target`]: the [`target::ParamTarget`] trait every CAD writer implements.
 //! - [`targets`]: the writers (Fusion 360 TypeScript first).
+//! - [`replay`]: a model built through a [`datum_core::geom::GeometryBackend`] at a
+//!   parameter point, and the check that it reproduces datum's own build
+//!   ([`replay::compare_with_datum`]).
 //!
 //! Geometry that cannot be parametric — gears, printed threads, helix sweeps, imported
 //! parts — is exported FROZEN: the exact B-rep datum built
@@ -19,5 +22,6 @@
 //! depends on `datum-core` only: no OpenCascade.
 
 pub mod model;
+pub mod replay;
 pub mod target;
 pub mod targets;
