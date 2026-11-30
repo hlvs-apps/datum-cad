@@ -527,8 +527,14 @@ fn an_ordinary_compile_records_nothing() {
     assert!(compiled > 30, "only {compiled} examples compiled");
 }
 
+// Value: protects=the export builds exactly what datum builds — every example's emitted
+// deliverable compiles parametrically to the ordinary compile's IR and passes the build
+// check (E0924); fails_when=the parametric compile stops running `fn main` (its emitted
+// arguments, its `process` settings) or the shadow changes a number; why_new=the old check
+// compared against `datum configure`'s defaults, which is not what datum builds;
+// seam=compile_parametric + check_against_build; no_claim=geometry (param_lower.rs)
 #[test]
-fn mode_on_changes_no_value_of_any_example() {
+fn every_example_s_emitted_deliverable_is_datum_s_build() {
     let mut checked = 0;
     for path in example_inputs() {
         let loaded = crate::module::load(&path);
@@ -540,38 +546,50 @@ fn mode_on_changes_no_value_of_any_example() {
         else {
             continue;
         };
-        let Ok(model) = crate::configure::discover_args(&loaded.program, &target.symbol) else {
-            continue;
-        };
-        if model.rows.iter().any(|r| r.is_required()) {
+        if crate::configure::discover_args(&loaded.program, &target.symbol).is_err() {
             continue;
         }
         let r = compile_parametric(CompileInput::Path(&path), None, &BTreeMap::new());
+        // The ordinary entry compile's evaluation (what `datum build` builds).
+        let ordinary =
+            crate::eval::evaluate_entry_with_overrides(&loaded.program, &BTreeMap::new());
         let Some(mut design) = r.design.clone() else {
-            // A part the configure evaluation rejects too (e.g. a negative example).
-            let c = crate::eval::evaluate_for_configure(&loaded.program, &target.symbol, &r.pinned);
+            // A design the ordinary compile rejects too (a negative example).
             assert!(
-                c.diagnostics
-                    .iter()
-                    .any(|d| d.severity == crate::diag::Severity::Error),
+                ordinary.has_errors(),
                 "{}: {:#?}",
                 path.display(),
                 r.diagnostics
             );
             continue;
         };
-        let rec = design.param.take().expect("a record");
-        // Same values as the configure evaluation at the same pins.
-        let mut c = crate::eval::evaluate_for_configure(&loaded.program, &target.symbol, &r.pinned);
-        c.design.dim_provenance.clear();
         assert!(
-            design == c.design,
-            "{}: the shadow changed the IR",
+            r.entry.is_some(),
+            "{}: not the emitted call",
             path.display()
         );
-        assert_eq!(format!("{design:?}"), format!("{:?}", c.design));
-        assert_eq!(r.root, c.root);
-        assert_eq!(r.resolved_args, c.resolved_args);
+        if let Err(d) = check_against_build(&r) {
+            panic!("{}: {:#?}", path.display(), d);
+        }
+        let rec = design.param.take().expect("a record");
+        // Exactly the ordinary compile's IR (the shadow changed nothing, `main` ran).
+        assert!(!ordinary.has_errors(), "{}", path.display());
+        let built = &ordinary.design;
+        assert!(
+            &design == built,
+            "{}: the export is not datum's build",
+            path.display()
+        );
+        assert_eq!(format!("{design:?}"), format!("{built:?}"));
+        let emitted: Vec<crate::ir::ShapeId> =
+            ordinary.emits.iter().filter_map(|e| e.shape).collect();
+        assert_eq!(r.deliverables, emitted, "{}", path.display());
+        assert!(
+            r.root.is_none_or(|root| emitted.contains(&root)),
+            "{}: root {:?}, emitted {emitted:?}",
+            path.display(),
+            r.root
+        );
         // Every node reproduces its recorded value; every guard its outcome.
         assert_eq!(rec.dropped, 0, "{}", path.display());
         let point = rec.point();
@@ -651,12 +669,11 @@ fn an_imported_part_function_runs_through_the_module_loader() {
             (GuardKind::Ensure, None),
         ]
     );
-    let loaded = crate::module::load(&path);
-    let mut c = crate::eval::evaluate_for_configure(&loaded.program, &target.symbol, &p);
-    c.design.dim_provenance.clear();
-    let mut d = r.design.clone().unwrap();
-    d.param = None;
-    assert!(d == c.design);
+    // `main` emits it: the build ran `main`, every pin replacing the emitted argument —
+    // exactly datum's build with those values as overrides of that call.
+    assert!(r.entry.is_some());
+    assert!(rec.params.iter().all(|p| p.origin == ParamOrigin::Pinned));
+    check_against_build(&r).expect("datum's build");
 }
 
 #[test]
@@ -718,4 +735,166 @@ fn derived_defaults_of_a_real_part_predict_a_perturbed_rerun() {
             "{name} did not move"
         );
     }
+}
+
+// ---- the exported call is the build's ------------------------------------------------
+
+const EMITTED: &str = r#"
+fn main() {
+    process fdm { running_clearance: 0.6mm };
+    let base = 40mm;
+    emit plate(2 * base, t: 4mm);
+    emit plate(100mm);
+}
+fn plate(w: Length = 60mm, d: Length = w / 2, t: Length = 5mm) -> Solid {
+    return box(w, d, t + fdm.running_clearance);
+}
+"#;
+
+/// The box the deliverable root is (dx, dy, dz).
+fn root_box(r: &ParametricCompile) -> (Quantity, Quantity, Quantity) {
+    let d = r.design.as_ref().expect("a design");
+    match &d.shapes[r.root.expect("a root").0].kind {
+        crate::ir::ShapeKind::Box { dx, dy, dz } => (*dx, *dy, *dz),
+        k => panic!("not a box: {k:?}"),
+    }
+}
+
+// Value: protects=the export builds what `datum build` builds — the emitted call's
+// arguments (a computed one by its value) and `main`'s settings block, not the defaults;
+// fails_when=the parametric compile runs the function with its defaults again (an 80 mm
+// plate exported as 60 mm) or without `main`'s `process … { … }`; why_new=that was a silent
+// wrong output; seam=compile_parametric; no_claim=the Fusion script (cli_param_export.rs)
+#[test]
+fn the_emitted_call_s_arguments_and_main_s_settings_are_the_export_s() {
+    let r = compile_parametric(CompileInput::Source(EMITTED), None, &BTreeMap::new());
+    assert!(!r.has_errors(), "{:#?}", r.diagnostics);
+    let rec = r.record().unwrap();
+    let w = rec.param("w").unwrap();
+    assert!(same(w.value, Quantity::mm(80.0)));
+    assert!(matches!(w.kind, ParamKind::Free { .. }));
+    assert_eq!(
+        w.origin,
+        ParamOrigin::Emitted {
+            computed: Some("2 * base".to_string())
+        }
+    );
+    let t = rec.param("t").unwrap();
+    assert_eq!(t.origin, ParamOrigin::Emitted { computed: None });
+    let d = rec.param("d").unwrap();
+    assert_eq!(d.origin, ParamOrigin::Derived);
+    assert_eq!(
+        r.pinned,
+        pins(&[("t", Quantity::mm(4.0)), ("w", Quantity::mm(80.0))])
+    );
+    // 80 × 40 × (4 + 0.6): the build's plate, `main`'s running clearance included.
+    let (dx, dy, dz) = root_box(&r);
+    assert!(same(dx, Quantity::mm(80.0)) && same(dy, Quantity::mm(40.0)));
+    assert!((dz.value - 4.6).abs() < 1e-12, "{dz:?}");
+    // The first emit is exported; the second is another deliverable of the build.
+    let entry = r.entry.as_ref().expect("the emitted call");
+    assert_eq!(entry.others.len(), 1);
+    assert_eq!(
+        &EMITTED[entry.span.start..entry.span.end],
+        "plate(2 * base, t: 4mm)"
+    );
+    assert_eq!(r.deliverables.len(), 2);
+    check_against_build(&r).expect("datum's build");
+}
+
+// Value: protects=`--set` still overrides the emitted argument, and the result is datum's
+// build with that value (the build check's override reference); a function `main` does not
+// emit sees the build's settings block; fails_when=a pin is ignored for a passed argument,
+// or the direct run misses `main`'s `process`; why_new=the emitted arguments now seed the
+// parameters; seam=compile_parametric + check_against_build; no_claim=the CLI's `--set`
+#[test]
+fn a_pin_overrides_the_emitted_argument() {
+    let set = pins(&[("w", Quantity::mm(90.0))]);
+    let r = compile_parametric(CompileInput::Source(EMITTED), None, &set);
+    assert!(!r.has_errors(), "{:#?}", r.diagnostics);
+    let rec = r.record().unwrap();
+    assert_eq!(rec.param("w").unwrap().origin, ParamOrigin::Pinned);
+    let (dx, dy, _) = root_box(&r);
+    assert!(same(dx, Quantity::mm(90.0)) && same(dy, Quantity::mm(45.0)));
+    check_against_build(&r).expect("datum's build at w = 90mm");
+    // A function `main` does not emit runs directly, with the build's settings block.
+    let direct = r#"
+fn main() { process fdm { running_clearance: 0.6mm }; emit lid(); }
+fn lid() -> Solid { return box(10mm, 10mm, 1mm); }
+fn plate(t: Length = 5mm) -> Solid { return box(10mm, 10mm, t + fdm.running_clearance); }
+"#;
+    let r = compile_parametric(
+        CompileInput::Source(direct),
+        Some("plate"),
+        &BTreeMap::new(),
+    );
+    assert!(!r.has_errors(), "{:#?}", r.diagnostics);
+    assert!(r.entry.is_none());
+    let (_, _, dz) = root_box(&r);
+    assert!((dz.value - 5.6).abs() < 1e-12, "{dz:?}");
+    assert_eq!(
+        r.record().unwrap().param("t").unwrap().origin,
+        ParamOrigin::Default
+    );
+    check_against_build(&r).expect("the direct run untracked");
+}
+
+// Value: protects=the build check makes a wrong export impossible to miss — a design that
+// is not datum's build (the plate run alone at its defaults, the pre-fix behaviour; a
+// changed number; a lost settings block) is E0924 naming the first difference and its
+// likely cause; fails_when=the check compares against the compile's own way of running the
+// function; why_new=the export wrote a 60 mm plate for `emit plate(80mm)` without a word;
+// seam=check_against_build; no_claim=structure differences of real designs (none known)
+#[test]
+fn a_design_that_is_not_datum_s_build_is_e0924() {
+    let mut r = compile_parametric(CompileInput::Source(EMITTED), None, &BTreeMap::new());
+    assert!(!r.has_errors(), "{:#?}", r.diagnostics);
+    // The old export: the function alone, at its defaults, without `main`.
+    let mut spec = r.spec.clone().unwrap();
+    spec.call = None;
+    spec.build_process = None;
+    let old = crate::eval::evaluate_entry_point(&r.program, &spec, true);
+    r.root = old.root;
+    r.design = Some(old.design);
+    let errs = check_against_build(&r).expect_err("not datum's build");
+    assert_eq!(errs.len(), 1);
+    let e = &errs[0];
+    assert_eq!(e.code.as_deref(), Some("E0924"));
+    assert!(
+        e.message.contains("does not build what datum builds")
+            && e.message
+                .contains("the export has 1 shape, datum's build 2"),
+        "{}",
+        e.message
+    );
+    // The same root, the default width: the first number names its parameter.
+    let mut r = compile_parametric(CompileInput::Source(EMITTED), None, &BTreeMap::new());
+    let root = r.root.unwrap();
+    let d = r.design.as_mut().unwrap();
+    if let crate::ir::ShapeKind::Box { dx, .. } = &mut d.shapes[root.0].kind {
+        *dx = Quantity::mm(60.0);
+    }
+    let e = &check_against_build(&r).expect_err("60 mm is not the build's")[0];
+    assert_eq!(e.code.as_deref(), Some("E0924"));
+    assert!(
+        e.message
+            .contains("box #0 dx is 60mm in the export but 80mm in datum's build")
+            && e.message.contains("parameter `w` = 80mm"),
+        "{}",
+        e.message
+    );
+    // A settings block the export did not see.
+    let mut r = compile_parametric(CompileInput::Source(EMITTED), None, &BTreeMap::new());
+    r.design
+        .as_mut()
+        .unwrap()
+        .manufacturing
+        .default_settings
+        .clear();
+    let e = &check_against_build(&r).expect_err("the settings block")[0];
+    assert!(
+        e.message.contains("process settings block"),
+        "{}",
+        e.message
+    );
 }

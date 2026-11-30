@@ -254,6 +254,62 @@ fn set_pins_a_parameter() {
     assert!(!dir.join("bad").exists());
 }
 
+// Value: protects=the export builds what `datum build` builds: the emitted call's arguments
+// (a computed one by its value, said in the parameter's comment), `main`'s settings block,
+// the first of several emits (a note names the others), `--set` overriding an argument;
+// fails_when=the export falls back to the function's defaults (an 80 mm plate written as
+// 60 mm) or loses `main`'s `process … { … }`; why_new=that was a silent wrong output;
+// seam=the binary; no_claim=Fusion runs the script (the acceptance)
+#[test]
+fn the_emitted_call_is_exported_as_datum_builds_it() {
+    let dir = tmp("emitted");
+    let src = write(
+        &dir,
+        "plate.datum",
+        "fn main() {\n    process fdm { running_clearance: 0.6mm };\n    let base = 40mm;\n    \
+         emit plate(2 * base, t: 4mm);\n    emit plate(100mm);\n}\n\
+         fn plate(w: Length = 60mm, d: Length = w / 2, t: Length = 5mm) -> Solid {\n    \
+         return box(w, d, t + fdm.running_clearance);\n}\n",
+    );
+    let out = dir.join("out");
+    let (code, stdout, stderr) = export(&src, &out, &[]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains("export: `plate` to fusion (t = 4mm, w = 80mm)"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("note: `fn main` emits `plate` 2 times; exported: the first (")
+            && stdout.contains("plate.datum:4) — the others (")
+            && stdout.contains("plate.datum:5) are other deliverables"),
+        "{stdout}"
+    );
+    let ts = read(&out.join("plate.fusion.ts"));
+    assert!(
+        ts.contains(
+            "param('w', 'w', '80 mm', 'mm', '; computed in fn main: `2 * base` = 80mm at export"
+        ),
+        "{ts}"
+    );
+    assert!(
+        ts.contains("param('t', 't', '4 mm', 'mm', '', 0.4);"),
+        "{ts}"
+    );
+    assert!(ts.contains("rect(s0_0, 0, 0, 80, 40, "), "{ts}");
+    assert!(ts.contains("'{t} + 0.6 mm'"), "{ts}");
+    // `--set` overrides the emitted argument.
+    let out = dir.join("set");
+    let (code, stdout, stderr) = export(&src, &out, &["--set", "w=90mm"]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    assert!(stdout.contains("(t = 4mm, w = 90mm)"), "{stdout}");
+    let ts = read(&out.join("plate.fusion.ts"));
+    assert!(
+        ts.contains("param('w', 'w', '90 mm', 'mm', '', 9);"),
+        "{ts}"
+    );
+    assert!(ts.contains("rect(s0_0, 0, 0, 90, 45, "), "{ts}");
+}
+
 /// A two-part ball-joint assembly as a part function (cli_joints.rs's pair).
 fn joint_pair(cut_open: bool) -> String {
     let cup = if cut_open {

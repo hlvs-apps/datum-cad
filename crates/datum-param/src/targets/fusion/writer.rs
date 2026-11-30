@@ -323,6 +323,9 @@ impl<'m> Writer<'m> {
                 },
             };
             let mut note = String::new();
+            if !p.comment.is_empty() {
+                let _ = write!(note, "; {}", p.comment);
+            }
             let bound = |b: &Option<Bound>| -> Option<String> {
                 b.as_ref()
                     .and_then(|b| literal(b.value).ok().map(|(s, _)| (s, b.inclusive)))

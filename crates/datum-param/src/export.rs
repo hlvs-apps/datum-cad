@@ -1,8 +1,12 @@
 //! The parametric EXPORT pipeline: a datum design → a [`ParamModel`] → a target's files.
 //!
 //! 1. [`prepare`]: [`compile_parametric`] of the part function (`--fn`, else the first
-//!    `emit` of `fn main`) with its parameters pinned as `datum configure` pins them (every
-//!    free parameter's constant default, overlaid with the caller's pins), then
+//!    `emit` of `fn main`) as the build runs it — for `fn main`'s emitted deliverable `main`
+//!    itself runs and the emitted call's arguments are the parameters' values (its
+//!    `process` settings block included); a function `main` does not emit runs directly,
+//!    pinned as `datum configure` pins it, with the build's process — `--set` overriding
+//!    either; then the BUILD CHECK ([`check_against_build`], `E0924`: the exported design is
+//!    exactly what datum builds at the same values, or nothing is written) and
 //!    [`check_bindings`] — the perturbation check every number's binding is held against.
 //! 2. [`lower`]: a [`LowerCx`] over both; the deliverable (the function's returned solid
 //!    or part) planned by datum's own assembly rules
@@ -20,8 +24,8 @@
 //! Diagnostics (docs/ERRORS.md §4e): the compile's own; `W0901` / `W0910`–`W0912` of the
 //! lowering; `W0920` (a fixed pose that depends on a parameter), `W0921` (a component frozen
 //! because the target cannot build it), `E0921` (a pose that cannot be derived), `E0922`
-//! (the target cannot build the model at all), `E0509` (the function returns no solid or
-//! part).
+//! (the target cannot build the model at all), `E0924` (the parametric compile does not
+//! build what datum builds), `E0509` (the function returns no solid or part).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -29,7 +33,7 @@ use datum_core::diag::{Diagnostic, Severity};
 use datum_core::geom::GeometryBackend;
 use datum_core::ir::{Design, ShapeId};
 use datum_core::param::check::{check_bindings, DependencyReport};
-use datum_core::param::{compile_parametric, ParametricCompile};
+use datum_core::param::{check_against_build, compile_parametric, ParametricCompile};
 use datum_core::pipeline::CompileInput;
 use datum_core::span::Span;
 use datum_core::units::Quantity;
@@ -65,10 +69,11 @@ fn errors(ds: &[Diagnostic]) -> Vec<Diagnostic> {
         .collect()
 }
 
-/// Step 1 (see the module docs): compile the part function of `input` parametrically and
-/// check its bindings. `Err` holds every diagnostic of a compile that failed (the usage
-/// codes `E0473` / `E0475` / `E0477` / `E0478` included), `E0509` for a function that returns
-/// no solid or part, or the check's internal errors (`E0902` / `E0903`).
+/// Step 1 (see the module docs): compile the part function of `input` parametrically, check
+/// it against datum's build and check its bindings. `Err` holds every diagnostic of a
+/// compile that failed (the usage codes `E0473` / `E0475` / `E0477` / `E0478` included),
+/// `E0509` for a function that returns no solid or part, the build check's `E0924`, or the
+/// binding check's internal errors (`E0902` / `E0903`).
 pub fn prepare<'a>(
     input: CompileInput<'a>,
     target: Option<&str>,
@@ -107,6 +112,16 @@ pub fn prepare<'a>(
         );
         return Err(d);
     }
+    if let Err(mut errors) = check_against_build(&compile) {
+        let mut d: Vec<Diagnostic> = compile
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity != Severity::Error)
+            .cloned()
+            .collect();
+        d.append(&mut errors);
+        return Err(d);
+    }
     let report = check_bindings(input, target, pinned);
     if report.has_internal_errors() || report.function.is_none() {
         return Err(report.diagnostics);
@@ -142,21 +157,6 @@ impl Prepared<'_> {
             .map(|m| m.fn_name.clone())
             .or_else(|| self.compile.target.as_ref().map(|t| t.callee.clone()))
             .unwrap_or_else(|| "design".to_string())
-    }
-
-    /// Adopt the BUILD DEFAULT process (and its settings block) of `from` — the ordinary
-    /// compile of the same program, which ran `fn main` and its `process …;` statement —
-    /// when the parametric compile has none: the parametric compile runs the part function
-    /// alone, so `main`'s statement never ran there, while every part it does not give a
-    /// process of its own is made by it (the print keys, the pre-write gate and the
-    /// obligations then judge the design as `datum export` does).
-    pub fn adopt_build_process(&mut self, from: &datum_core::ir::Manufacturing) {
-        if let Some(d) = self.compile.design.as_mut() {
-            if d.manufacturing.default_process.is_none() {
-                d.manufacturing.default_process = from.default_process.clone();
-                d.manufacturing.default_settings = from.default_settings.clone();
-            }
-        }
     }
 }
 
@@ -213,7 +213,8 @@ fn moved_plans<B: GeometryBackend>(
         let Some(decl) = record.param(&check.name) else {
             continue;
         };
-        let mut pins = prepared.compile.pinned.clone();
+        // The caller's pins and the moved parameter (the rest bind as in the base run).
+        let mut pins = prepared.compile.set.clone();
         pins.insert(
             check.name.clone(),
             Quantity::new(decl.value.value + step, decl.value.dim),

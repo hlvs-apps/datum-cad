@@ -29,7 +29,8 @@ use datum_core::ir::{Design, PathId, Profile, ProfileId, ShapeId, ShapeKind};
 use datum_core::param::check::{DependencyReport, Frozen as FrozenNumber};
 use datum_core::param::slots::{ir_numbers, IrObject};
 use datum_core::param::{
-    Binding, ExprId as DatumExprId, GuardKind, ParamKind, ParamRecord, ParametricCompile, Slot, Sym,
+    Binding, ExprId as DatumExprId, GuardKind, ParamKind, ParamOrigin, ParamRecord,
+    ParametricCompile, Slot, Sym,
 };
 use datum_core::span::Span;
 use datum_core::units::Quantity;
@@ -227,6 +228,25 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
                 }
             };
             made.map_err(|e| internal(format!("parameter `{}`: {e}", decl.name), Span::new(0, 0)))?;
+            // A value `fn main` computed for the emitted call: the model holds the value,
+            // not the formula — said in the parameter's comment.
+            if let ParamOrigin::Emitted {
+                computed: Some(src),
+            } = &decl.origin
+            {
+                self.builder
+                    .comment(
+                        &decl.name,
+                        &format!(
+                            "computed in fn main: `{src}` = {} at export (the formula is not \
+                             exported)",
+                            datum_core::ir::format_quantity(&decl.value)
+                        ),
+                    )
+                    .map_err(|e| {
+                        internal(format!("parameter `{}`: {e}", decl.name), Span::new(0, 0))
+                    })?;
+            }
             if structural {
                 self.builder
                     .structural(&decl.name)

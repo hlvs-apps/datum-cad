@@ -314,7 +314,9 @@ pub fn check_bindings(
                 check.rejected_steps += 1;
                 continue;
             }
-            let mut pins = base.pinned.clone();
+            // The caller's pins and the moved parameter: every other parameter binds as in
+            // the base run (the emitted call's argument, its default).
+            let mut pins = base.set.clone();
             pins.insert(decl.name.clone(), moved);
             let rerun = compile_parametric(input, target, &pins);
             let (Some(d2), Some(rec2)) = (rerun.design.as_ref(), rerun.record()) else {

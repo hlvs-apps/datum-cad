@@ -149,6 +149,28 @@ pub fn evaluate_entry_with_overrides(
     }
 }
 
+/// [`evaluate_entry_with_overrides`] with the overrides applied to ONE call of `fn main`:
+/// the call at `call` (a top-level `emit`'s value) — datum's build of that deliverable at
+/// other argument values, every other statement of `main` as written. The reference a
+/// parametric export with `--set` is checked against ([`crate::param::check_against_build`]).
+pub(crate) fn evaluate_call_overrides(
+    program: &Program,
+    overrides: &BTreeMap<String, Quantity>,
+    call: Span,
+) -> EvalResult {
+    let mut ev = Evaluator::new(program, DEFAULT_FUEL);
+    ev.overrides = overrides.clone();
+    ev.override_call = Some(call);
+    ev.require_entry_main = true;
+    ev.run();
+    EvalResult {
+        design: ev.design,
+        diagnostics: ev.diagnostics,
+        emits: ev.emits,
+        default_process: ev.default_process,
+    }
+}
+
 /// The shared evaluation driver: explicit fuel + an override map (possibly empty).
 ///
 /// ## Overrides (the optimizer's recompile hook, Milestone 5)
@@ -227,42 +249,135 @@ pub fn evaluate_for_configure(
     }
 }
 
-/// The result of a PARAMETRIC evaluation ([`evaluate_parametric`]): the design (its
-/// [`Design::param`] set), the deliverable root, the diagnostics and every parameter's
-/// final value — and, as the test seam, the numbers the function returned with their
-/// tracking.
+/// The result of a PARAMETRIC evaluation ([`evaluate_entry_point`]): the design (its
+/// [`Design::param`] set when tracked), the deliverable root, the diagnostics and every
+/// parameter's final value — and, as the test seam, the numbers the function returned with
+/// their tracking.
 pub(crate) struct ParametricEval {
     pub design: Design,
     pub root: Option<ShapeId>,
     pub diagnostics: Vec<Diagnostic>,
     pub resolved_args: BTreeMap<String, Quantity>,
     pub returned: Vec<(Quantity, Sym<ExprId>)>,
+    /// The deliverables `fn main` emitted (only when [`EntrySpec::call`] ran `main`).
+    pub emits: Vec<EmittedDeliverable>,
+    /// Every parameter of the exported call bound to a VALUE (pinned, passed or its
+    /// constant default — the free parameters), by name.
+    pub bound: BTreeMap<String, Quantity>,
 }
 
-/// Evaluate one part FUNCTION directly with `pinned` argument values — exactly as
-/// [`evaluate_for_configure`] does (a parameter absent from `pinned` falls back to its
-/// default, the same post-run checks) — with the PARAMETRIC shadow on: every pinned
-/// parameter is a `Param` leaf, every number carries its expression over them, and every
-/// parameter-dependent decision is a guard ([`crate::param`]). The record lands on
-/// [`Design::param`]; every other field of the design is what the configure evaluation
-/// computes. The single public entry is [`crate::param::compile_parametric`].
-pub(crate) fn evaluate_parametric(
+/// How a parametric compile runs the part function it exports
+/// ([`evaluate_entry_point`], built by [`crate::param::compile_parametric`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct EntrySpec {
+    /// The part function's symbol in the flat program.
+    pub symbol: String,
+    /// `Some(span)`: the function is `fn main`'s emitted deliverable — the build runs
+    /// `main` exactly as an ordinary compile does, and the call at `span` (the value of
+    /// `main`'s first top-level `emit` of the function) is the exported one. `None`: the
+    /// function is run directly, as `datum configure` runs it.
+    pub call: Option<Span>,
+    /// The caller's pins (`--set`): they replace whatever the call or a default binds.
+    pub set: BTreeMap<String, Quantity>,
+    /// The direct run's pins: every free row's constant default, overlaid with `set`.
+    pub pinned: BTreeMap<String, Quantity>,
+    /// The parameters whose default is a CONSTANT (configure's free rows): not pinned and
+    /// not passed by the call, each is still a free parameter at its default.
+    pub constant_defaults: std::collections::BTreeSet<String>,
+    /// The direct run's build default process and its settings block — `fn main`'s
+    /// `process …;` as the ordinary compile ends with it — seeded before the function
+    /// runs, so its settings reads see what the build's do.
+    pub build_process: Option<(String, BTreeMap<String, Quantity>)>,
+}
+
+/// The build default process (and its settings block) `fn main` ends with: an ordinary
+/// evaluation of `program` (`None` when it has no `fn main`, sets no process, or does not
+/// evaluate). What a part function run directly is seeded with ([`EntrySpec::build_process`]).
+pub(crate) fn main_build_process(
     program: &Program,
-    fn_name: &str,
-    pinned: &BTreeMap<String, Quantity>,
-) -> ParametricEval {
-    let mut ev = Evaluator::new(program, DEFAULT_FUEL);
-    ev.param = Some(ParamState::new(fn_name));
-    ev.seed_imports();
-    let ret = ev.run_parametric(fn_name, pinned);
-    let root = ret.as_ref().and_then(Value::as_shape);
-    if !ev.aborted {
-        let roots: Vec<ShapeId> = root.into_iter().collect();
-        ev.check_printed_thread_processes(&roots, true);
-        if !ev.aborted {
-            ev.check_screw_engagement();
-        }
+) -> Option<(String, BTreeMap<String, Quantity>)> {
+    if !program
+        .iter()
+        .any(|i| matches!(i, Item::Fn(f) if f.name.node == "main"))
+    {
+        return None;
     }
+    let r = evaluate(program);
+    if r.has_errors() {
+        return None;
+    }
+    let m = r.design.manufacturing;
+    m.default_process.map(|p| (p, m.default_settings))
+}
+
+/// Evaluate the part function a parametric compile exports ([`EntrySpec`]) — with the
+/// PARAMETRIC shadow on when `track` (every free parameter a `Param` leaf, every number
+/// its expression over them, every parameter-dependent decision a guard,
+/// [`crate::param`]; the record lands on [`Design::param`]), or off (the reference build
+/// the shadowed one is checked against, [`crate::param::check_against_build`]).
+///
+/// - [`EntrySpec::call`] set: `fn main` runs exactly as the ordinary entry compile runs it
+///   (its `process` statement, its other statements and emits, every post-run check); only
+///   the exported call binds its parameters as the spec says. Every value of the design is
+///   the ordinary compile's at the same values; decisions are recorded only inside the
+///   exported call (nothing outside it can read a parameter).
+/// - Unset: the function is run directly with [`EntrySpec::pinned`], exactly as
+///   [`evaluate_for_configure`] runs it (the same post-run checks), after seeding the build
+///   default process `main` ends with ([`EntrySpec::build_process`]).
+///
+/// The single public entry is [`crate::param::compile_parametric`].
+pub(crate) fn evaluate_entry_point(
+    program: &Program,
+    spec: &EntrySpec,
+    track: bool,
+) -> ParametricEval {
+    // A design the ordinary compile builds within its fuel never runs out because of the
+    // shadow: every node and guard it adds is charged, and they are capped.
+    let fuel = if track && spec.call.is_some() {
+        DEFAULT_FUEL + (crate::param::MAX_EXPR_NODES + crate::param::MAX_GUARDS) as u64
+    } else {
+        DEFAULT_FUEL
+    };
+    let mut ev = Evaluator::new(program, fuel);
+    if track {
+        ev.param = Some(ParamState::new(&spec.symbol));
+    }
+    let (ret, root) = if let Some(call) = spec.call {
+        ev.entry = Some(spec.clone());
+        ev.require_entry_main = true;
+        ev.run();
+        if !ev.aborted && ev.entry_value.is_none() {
+            ev.fatal(
+                format!(
+                    "the emitted call of `{}` never ran: `fn main` returned before its `emit`",
+                    unmangle_name(&spec.symbol)
+                ),
+                call,
+                "E0473",
+            );
+        }
+        let ret = ev.entry_value.take();
+        let root = ret.as_ref().and_then(Value::as_shape);
+        (ret, root)
+    } else {
+        ev.param_live = true;
+        if let Some((process, settings)) = &spec.build_process {
+            ev.default_process = Some(process.clone());
+            ev.design.manufacturing.default_process = Some(process.clone());
+            ev.design.manufacturing.default_settings = settings.clone();
+        }
+        ev.seed_imports();
+        let ret = ev.run_parametric(&spec.symbol, &spec.pinned, &spec.set);
+        let root = ret.as_ref().and_then(Value::as_shape);
+        if !ev.aborted {
+            let roots: Vec<ShapeId> = root.into_iter().collect();
+            ev.check_printed_thread_processes(&roots, true);
+            if !ev.aborted {
+                ev.check_screw_engagement();
+            }
+        }
+        (ret, root)
+    };
     let mut returned = Vec::new();
     let mut stack: Vec<&Value> = ret.iter().collect();
     while let Some(v) = stack.pop() {
@@ -280,6 +395,22 @@ pub(crate) fn evaluate_parametric(
         diagnostics: ev.diagnostics,
         resolved_args: ev.resolved_args,
         returned,
+        emits: ev.emits,
+        bound: ev.entry_bound,
+    }
+}
+
+/// Whether a call argument is a number LITERAL as written (`80mm`, `-5mm`, `4`): its value
+/// is the source's own. Anything else is computed (in `fn main`).
+fn is_number_literal(expr: &Expr) -> bool {
+    match expr {
+        Expr::Number { .. } | Expr::Int { .. } => true,
+        Expr::Unary {
+            op: UnOp::Neg,
+            operand,
+            ..
+        } => is_number_literal(operand),
+        _ => false,
     }
 }
 
@@ -805,6 +936,22 @@ struct Evaluator<'a> {
     /// parameter declarations and the guards. `None` (the default) on every other
     /// evaluation ⇒ no expression node is ever built and nothing changes.
     param: Option<ParamState>,
+    /// The part function a parametric compile exports ([`evaluate_entry_point`]); with
+    /// [`EntrySpec::call`] set, the call [`Self::call_entry`] binds. `None` on every other
+    /// evaluation.
+    entry: Option<EntrySpec>,
+    /// What the exported call returned, once it ran.
+    entry_value: Option<Value>,
+    /// The exported call's parameters bound to a value (pinned, passed, or a constant
+    /// default), by name.
+    entry_bound: BTreeMap<String, Quantity>,
+    /// Whether the parametric shadow records decisions now: while the exported function
+    /// runs (outside it no value can depend on a parameter, and a decision on an untracked
+    /// value there is none of the export's).
+    param_live: bool,
+    /// Restricts [`Self::overrides`] to the one call of `fn main` at this span
+    /// ([`evaluate_call_overrides`]); `None`: every eligible call (the optimizer's rule).
+    override_call: Option<Span>,
 }
 
 /// A non-recoverable evaluation failure (the carried diagnostic was already
@@ -873,6 +1020,11 @@ impl<'a> Evaluator<'a> {
             pending_spread_names: None,
             resolved_args: BTreeMap::new(),
             param: None,
+            entry: None,
+            entry_value: None,
+            entry_bound: BTreeMap::new(),
+            param_live: false,
+            override_call: None,
         }
     }
 
@@ -1237,7 +1389,8 @@ impl<'a> Evaluator<'a> {
         Ok(sym)
     }
 
-    /// Record the decision `kind` a boolean tracked as `cond` took (parametric mode).
+    /// Record the decision `kind` a boolean tracked as `cond` took (parametric mode, while
+    /// the exported function runs: [`Self::param_live`]).
     fn guard(
         &mut self,
         kind: GuardKind,
@@ -1245,6 +1398,9 @@ impl<'a> Evaluator<'a> {
         outcome: bool,
         span: Span,
     ) -> EvalOut<()> {
+        if !self.param_live {
+            return Ok(());
+        }
         let Some(st) = self.param.as_mut() else {
             return Ok(());
         };
@@ -1254,8 +1410,11 @@ impl<'a> Evaluator<'a> {
     }
 
     /// Record that the number `q` (tracked as `sym`) fixed a structure — a range bound
-    /// or an index (parametric mode).
+    /// or an index (parametric mode, while the exported function runs).
     fn pin(&mut self, kind: GuardKind, q: Quantity, sym: Sym<ExprId>, span: Span) -> EvalOut<()> {
+        if !self.param_live {
+            return Ok(());
+        }
         let Some(st) = self.param.as_mut() else {
             return Ok(());
         };
@@ -3858,17 +4017,27 @@ impl<'a> Evaluator<'a> {
     /// `Param` leaf, an unpinned one takes its default (evaluated, and tracked, against
     /// the earlier parameters exactly as configure does), each is declared in the record.
     /// Returns the function's value (`Unit` when it falls off its end), or `None` if the
-    /// function is absent or evaluation aborts.
+    /// function is absent or evaluation aborts. `set` names the caller's pins (`--set`;
+    /// the rest of `pinned` are constant defaults).
     fn run_parametric(
         &mut self,
         fn_name: &str,
         pinned: &BTreeMap<String, Quantity>,
+        set: &BTreeMap<String, Quantity>,
     ) -> Option<Value> {
+        use crate::param::ParamOrigin;
         let f = self.fns.get(fn_name).copied()?;
         self.in_imported_module = crate::module::is_imported_symbol(fn_name);
         let mut scope = Scope::new();
         for p in &f.params {
             let name = p.name.node.as_str();
+            let origin = if set.contains_key(name) {
+                ParamOrigin::Pinned
+            } else if pinned.contains_key(name) {
+                ParamOrigin::Default
+            } else {
+                ParamOrigin::Derived
+            };
             let (q, sym, kind) = match pinned.get(name).copied() {
                 Some(q) => {
                     let (n0, g0) = self
@@ -3886,6 +4055,7 @@ impl<'a> Evaluator<'a> {
                         Sym::Tracked(leaf) => ParamKind::Free { leaf },
                         other => ParamKind::Derived { expr: other },
                     };
+                    self.entry_bound.insert(name.to_string(), q);
                     (q, sym, kind)
                 }
                 // As in `run_configure`: the default, against the progressively-built
@@ -3900,7 +4070,7 @@ impl<'a> Evaluator<'a> {
             };
             self.resolved_args.insert(p.name.node.clone(), q);
             if let Some(st) = self.param.as_mut() {
-                st.declare(name, q, kind);
+                st.declare(name, q, kind, origin);
             }
             scope.bind(p.name.node.clone(), Value::Number(q, sym));
         }
@@ -5019,7 +5189,10 @@ impl<'a> Evaluator<'a> {
         // a loop/branch in `main` is override-ineligible, so the documented "fixed
         // argument positions, deterministic" invariant holds: overrides apply ONLY
         // to `main`'s direct, un-nested emitted calls.
-        let apply_overrides = self.in_main && self.depth == 0 && self.block_nesting == 0;
+        let apply_overrides = self.in_main
+            && self.depth == 0
+            && self.block_nesting == 0
+            && self.override_call.is_none_or(|at| at == span);
 
         let params = &f.params;
         // slot[i] = the argument expression bound to parameter i (None until
@@ -5082,6 +5255,11 @@ impl<'a> Evaluator<'a> {
                     }
                 }
             }
+        }
+
+        // The exported call of a parametric compile binds its parameters itself.
+        if self.is_entry_call(f, span) {
+            return self.call_entry(f, &slot, span, scope);
         }
 
         // Bind each parameter, in declaration order, into the callee's fresh scope:
@@ -5165,7 +5343,12 @@ impl<'a> Evaluator<'a> {
                 callee_scope.bind(param_name, v);
             }
         }
+        self.run_fn_body(f, callee_scope)
+    }
 
+    /// Run the body of the user function `f` in its bound `callee_scope` (one call level
+    /// deeper, its own `if` / `for` nesting, in the module that declares it).
+    fn run_fn_body(&mut self, f: &'a FnDecl, mut callee_scope: Scope) -> EvalOut<Value> {
         self.depth += 1;
         // A fn body is a fresh statement sequence: its OWN `for`/`if` nesting is
         // tracked from zero (the callee runs at depth >= 1, so its calls are
@@ -5188,6 +5371,172 @@ impl<'a> Evaluator<'a> {
             BlockOutcome::Returned(v) => v,
             BlockOutcome::Fell => Value::Unit,
         })
+    }
+
+    /// Whether the call of `f` at `span` is the EXPORTED call of a parametric compile
+    /// ([`EntrySpec::call`]): `fn main`'s top-level `emit` of the part function — at the
+    /// top of `main`, not nested in a branch or a loop — the first time it runs.
+    fn is_entry_call(&self, f: &FnDecl, span: Span) -> bool {
+        self.entry_value.is_none()
+            && self.in_main
+            && self.depth == 0
+            && self.block_nesting == 0
+            && self
+                .entry
+                .as_ref()
+                .is_some_and(|e| e.call == Some(span) && e.symbol == f.name.node)
+    }
+
+    /// Bind the parameters of the exported call ([`Self::is_entry_call`]) and run its body.
+    /// Each parameter, in declaration order, takes its `--set` value
+    /// ([`EntrySpec::set`]: it REPLACES the argument, exactly as an optimizer override of
+    /// this call does — [`Self::validate_override`], the argument not evaluated), else the
+    /// value of the argument the call passes (evaluated in `main`'s scope), else its
+    /// CONSTANT default — each a FREE parameter (its own `Param` leaf when tracked) — else
+    /// its default formula over the earlier parameters (DERIVED). Every value is the one
+    /// the ordinary call binds with those overrides.
+    fn call_entry(
+        &mut self,
+        f: &'a FnDecl,
+        slot: &[Option<&Expr>],
+        span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<Value> {
+        use crate::param::ParamOrigin;
+        let (set, constant_defaults) = match &self.entry {
+            Some(e) => (e.set.clone(), e.constant_defaults.clone()),
+            None => Default::default(),
+        };
+        let callee_module = crate::module::is_imported_symbol(&f.name.node);
+        let mut callee_scope = Scope::new();
+        self.param_live = true;
+        for (i, p) in f.params.iter().enumerate() {
+            let name = p.name.node.as_str();
+            let bound = slot.get(i).copied().flatten();
+            let pinned = match set.get(name).copied() {
+                Some(q) => {
+                    let reference = self.param_reference_quantity(bound, p.default.as_ref(), &p.ty);
+                    match self.validate_override(name, q, reference, span) {
+                        Ok(q) => Some(q),
+                        Err(()) => return Err(Abort),
+                    }
+                }
+                None => None,
+            };
+            let passed = match (pinned, bound) {
+                (None, Some(expr)) => Some((self.eval_expr(expr, scope)?, expr)),
+                _ => None,
+            };
+            // The value of a FREE parameter, and where it came from.
+            let free = if let Some(q) = pinned {
+                Some((q, ParamOrigin::Pinned))
+            } else if let Some((v, expr)) = &passed {
+                let Value::Number(q, _) = v else {
+                    self.fatal(
+                        format!(
+                            "parameter `{name}` of `{}` is passed a {}, not a number — only \
+                             number parameters can be exported",
+                            unmangle_name(&f.name.node),
+                            v.kind_name()
+                        ),
+                        expr.span(),
+                        "E0475",
+                    );
+                    return Err(Abort);
+                };
+                let computed = (!is_number_literal(expr)).then(|| crate::pretty::format_expr(expr));
+                Some((*q, ParamOrigin::Emitted { computed }))
+            } else if let Some(default) = p
+                .default
+                .as_ref()
+                .filter(|_| constant_defaults.contains(name))
+            {
+                let caller = std::mem::replace(&mut self.in_imported_module, callee_module);
+                let v = self.eval_expr(default, &mut callee_scope);
+                self.in_imported_module = caller;
+                match v? {
+                    Value::Number(q, _) => Some((q, ParamOrigin::Default)),
+                    other => {
+                        self.fatal(
+                            format!(
+                                "the default of parameter `{name}` of `{}` is a {}, not a \
+                                 number — only number parameters can be exported",
+                                unmangle_name(&f.name.node),
+                                other.kind_name()
+                            ),
+                            default.span(),
+                            "E0475",
+                        );
+                        return Err(Abort);
+                    }
+                }
+            } else {
+                None
+            };
+            let (q, sym, kind, origin) = match free {
+                Some((q, origin)) => {
+                    let (n0, g0) = self
+                        .param
+                        .as_ref()
+                        .map_or((0, 0), |st| (st.nodes(), st.guard_count()));
+                    let sym = self
+                        .param
+                        .as_mut()
+                        .map_or(Sym::Const, |st| st.leaf(name, q));
+                    self.charge_param(n0, g0, p.name.span)?;
+                    let kind = match sym {
+                        Sym::Tracked(leaf) => ParamKind::Free { leaf },
+                        other => ParamKind::Derived { expr: other },
+                    };
+                    self.entry_bound.insert(name.to_string(), q);
+                    (q, sym, kind, origin)
+                }
+                None => {
+                    let Some(default) = &p.default else {
+                        self.fatal(
+                            format!("`{}` is missing argument `{name}`", f.name.node),
+                            span,
+                            "E0314",
+                        );
+                        return Err(Abort);
+                    };
+                    let caller = std::mem::replace(&mut self.in_imported_module, callee_module);
+                    let v = self.eval_expr(default, &mut callee_scope);
+                    self.in_imported_module = caller;
+                    match v? {
+                        Value::Number(q, sym) => (
+                            q,
+                            sym,
+                            ParamKind::Derived { expr: sym },
+                            ParamOrigin::Derived,
+                        ),
+                        other => {
+                            self.fatal(
+                                format!(
+                                    "the default of parameter `{name}` of `{}` is a {}, not a \
+                                     number — only number parameters can be exported",
+                                    unmangle_name(&f.name.node),
+                                    other.kind_name()
+                                ),
+                                default.span(),
+                                "E0475",
+                            );
+                            return Err(Abort);
+                        }
+                    }
+                }
+            };
+            self.resolved_args.insert(name.to_string(), q);
+            if let Some(st) = self.param.as_mut() {
+                st.declare(name, q, kind, origin);
+            }
+            callee_scope.bind(name.to_string(), Value::Number(q, sym));
+        }
+        let out = self.run_fn_body(f, callee_scope);
+        self.param_live = false;
+        let v = out?;
+        self.entry_value = Some(v.clone());
+        Ok(v)
     }
 
     /// The reference [`Quantity`] an override is validated against (for the
