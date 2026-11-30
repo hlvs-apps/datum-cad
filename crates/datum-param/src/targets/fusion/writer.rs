@@ -780,6 +780,10 @@ impl<'m> Writer<'m> {
                 self.result(ci, &fv, *op);
             }
             FeatureKind::Loft { sections, op } => {
+                self.note(format!(
+                    "{site}: the loft's surfaces are Fusion's own blend through the sections \
+                     (datum's kernel may blend them otherwise: MODEL.md §6)"
+                ));
                 let profs: Vec<String> = sections.iter().map(|s| self.profile(ci, *s)).collect();
                 let (o, t) = self.op_args(ci, *op);
                 let l = format!("const {fv} = loft({cv}, [{}], {o}, {t});", profs.join(", "));

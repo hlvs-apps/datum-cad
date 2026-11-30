@@ -211,39 +211,108 @@ the same document, and datum was built at the same values (`datum configure --he
 | nested | structure | — | `bracket:1+plate:1/2`, `lid:1`, purchased `cap_screw_M8x40:1/2` with its part number |
 | frozen block joined to a parametric plate (second session) | 0 / 0 | 0 / 0 (plate_t 3 → 6) | the frozen body sits in the timeline (`frozen_block`) and the join recomputes on the plate change |
 
-## 7. What the IR → model lowering needs
+## 7. The IR → model lowering (`datum_param::lower`)
 
-The lowering (not implemented) maps a compiled design plus its Phase 2 record onto a
-`ParamModel`:
+A parametric compile of a part function (`datum_core::param::compile_parametric`) and its
+perturbation check (`check_bindings`) are lowered onto a `ParamModel`. The PART half is
+`lower::cx` (the state) + `lower::part` (one part's shape tree); the assembly half
+(components per distinct part, occurrences, connectors, the CLI) builds on it.
 
-- **Numbers**: every IR number has a binding (`param::slots::Slot` + `Sym`): `Tracked`
-  → its `ExprId` (the arena carries over); `Const` → a constant node; `Untracked` that
-  depends on a parameter (a FROZEN number, `W0901`) → a constant at the default plus a
-  `FixedNumber` naming the slot and the parameters; `Untracked` independent → a constant.
-- **Parameters**: `ParamRecord::params` → `Parameter` (Free / Derived, `structural` from
-  the record / `DependencyReport::structural`), `guards` → `ModelGuard`, then
-  `derive_ranges`. Counts (pattern, teeth, polygon sides) are parametric integers.
-- **Parts**: one `Component` per distinct print (`datum export`'s key), built from the
-  part's shape tree in its own frame; members → `Occurrence`s with the solved pose
-  (`Rotation::Basis`) and the `member_names` segment; nested assemblies → components with
-  child occurrences; standard parts → `Purchased`, `reference(…)` / imports →
-  `Reference`; connectors → `Connector` (kind, the two members' `OccPath`, the located
-  interfaces' mate frames).
-- **Shapes → features**: primitives map 1:1; `move` / `rotate` / `mirror` / `cut` /
-  `fuse` / `intersect` / `fillet*` / `chamfer*` / `shell` / patterns / `extrude` /
-  `revolve` / `sweep` / `loft` map to the feature of the same meaning (§2); a builtin's
-  face / edge tags resolve to `FaceKey` / `EdgeKey` on the default geometry.
-- **Numbers that exist only at lowering have NO slot** (the `bore_hole` cutter, the
-  `pocket_to_fit` pocket, the insertion bevel, the channel cutter, resolved edge sets):
-  they must become features relative to their inputs — a through-all `Hole` exists —
-  or a `Frozen` body. Not in the model yet: an OFFSET curve (`offset_profile`; the spike's
-  `14-profile-extras.ts` proved `sketch.offset` + its dimension), a fillet of a profile
-  corner, a regular polygon — until they are added the lowering freezes those.
-- Anything a target reports unsupported (helix sweeps, gears, threads — FUSION.md §1) is
-  re-emitted as `Frozen`: `GeometryBackend::describe_brep` of the shape → `FrozenRef.brep`.
-  One frozen body per SOLID part: a union of several solids becomes one body with one lump
-  per solid, so separate parts must be separate frozen bodies or components. A frozen body
-  costs ~0.3–0.6 KB of script per planar face and 2–3 KB per swept B-spline face (a gear or
-  thread 90–900 KB): beyond one MCP call (~30 KB) a script must be split
-  (`targets::fusion::brep::frozen_body_chunks` stores a body's data across calls; the
-  parametric writer does not split yet).
+### 7.1 `LowerCx` — parameters, numbers, frozen bodies
+
+- **Parameters** (`LowerCx::new`): each `ParamRecord` parameter becomes a `Parameter` — a
+  free one its own leaf (declared dimension, the run's value as default), a derived one its
+  formula's expression; `structural` = the record's flag OR the report's. A derived
+  parameter whose formula is untracked has no model parameter (`W0911`). Every recorded
+  decision with a condition is a `ModelGuard` (`structural` for range bounds / indices;
+  `finish` derives the ranges); decisions made by untracked values cannot be checked
+  (`W0912`, once). A report of another function, or one with internal errors
+  (`E0902` / `E0903`), is refused (`E0910`).
+- **Numbers** (`slot_expr`): `Tracked` → datum's expression carried node by node into the
+  model's arena (its value at the default point checked bit for bit); `Const` / an
+  `Untracked` number that never moved → a constant; a FROZEN number (it moved with a
+  parameter, no expression says how) → a constant + a `FixedNumber` + one `W0901`.
+- **Frozen bodies** (`freeze`): the subtree built by the backend in the part's own frame
+  (`geom::lower_shape_to`), described exactly (`describe_brep`), added as a body slot made
+  by a `Frozen` feature whose `ignores` lists every free parameter a number under it reads
+  or moved with; `W0910` names them (and why the subtree is frozen). A subtree frozen at
+  several places is built and described once. A frozen body costs ~0.3–0.6 KB of script
+  per planar face and 2–3 KB per swept B-spline face (a gear or thread 90–900 KB): beyond
+  one MCP call (~30 KB) a script must be split (`targets::fusion::brep::frozen_body_chunks`;
+  the parametric writer does not split yet).
+
+### 7.2 `lower_part` — shape kinds
+
+Every kind mirrors `datum_core::geom`'s own decomposition, so the model builds datum's
+geometry (checked: §7.3). A shared subtree is lowered once per use; a part past 10 000
+features is one frozen body.
+
+| datum | model | |
+| --- | --- | --- |
+| `box` / `cylinder` / `cone` / `sphere` | `Primitive` | parametric |
+| `revolve(w, h, a)` | rectangle (0, 0, w, h) on XZ, `Revolve` about Z | parametric |
+| `revolve(profile, a, off)` | the profile on XZ at u = x + off (turned half a turn when it lies on the −X side, like the kernel), `Revolve` about Z | parametric |
+| `extrude` | profile on XY, `Extrude` +height | parametric |
+| `loft` | section k on XY offset by `height · k / (n − 1)`, `Loft` | parametric; the loft surface is the target's (below) |
+| `sweep(profile, arc_path(r, a))` | profile on XY + the exact arc (0, 0) → (r(1 − cos a/2), r sin a/2) → (r(1 − cos a), r sin a) on XZ, `Sweep` | parametric |
+| `sweep` along a point path / helix | — | frozen |
+| `move` / `rotate` | `Move` translate / rotate (a zero constant motion is dropped) | parametric (Fusion: the rotation axis is fixed at export) |
+| `mirror` across an origin plane | `Mirror` | parametric (normal fixed) |
+| `mirror` with another normal | — | frozen |
+| `fillet` / `chamfer` | all edges | parametric |
+| `fillet_edges` / `chamfer_edges` | `EdgeKey`s from datum's own §3 resolution (`geom::resolve_box_edge_tag` / `_between`): the box edge's MIDPOINT and direction, as expressions of the box; `edge_all` of an import = all edges | parametric, keys picked once by a timeline target |
+| `shell` | `FaceKey`s (`geom::resolve_box_face_tag`): the face CENTROID and outward normal | parametric |
+| `bore_hole(blank, d)` | `Hole` from the cutter's top (`z1 + m`) down `(z1 − z0) + 2m`, flat bottom, `m = max(1 mm, 0.1 (z1 − z0))`, `[z0, z1]` datum's on-axis interval (`history::shape_z_interval`) as expressions | parametric |
+| `union` | its members' bodies, separate | parametric; a member placed by a connector → the whole part is frozen |
+| `fuse` / `cut` / `intersect` | `Combine` join / cut / intersect | parametric; an operand that must be one body but is a group (a pattern, a union) → that shape is frozen |
+| `cut_opt` | decided as datum decides it (`lower_cut_opt`: the tool's removed volume / common volume): a hit is a cut; a miss is the base alone + a `FixedNumber` note | parametric |
+| `linear_pattern` / `circular_pattern` | body `Pattern` along +Z / about Z over a full turn (the circular base first moved +X by the radius); the count a parametric integer | parametric |
+| `spur_gear` / `helical_gear`, `import_*`, `pocket_to_fit`, `insertion_bevel`, `insertion_channel`, `fillet_in` / `chamfer_in`, a joint's mover / receiver, a printed thread | — | frozen (`W0910` gives the reason) |
+
+Profiles (closed sketch curves):
+
+| datum | model |
+| --- | --- |
+| `rect_profile(w, h)` | `Rect` corner (−w/2, −h/2) |
+| `circle_profile(d)` | the EXACT `Circle` (design intent) — datum's kernel builds the inscribed 64-gon (`geom::profile_polygon`); see below |
+| `rounded_rect_profile(w, h, r)` | the exact `Outline` (four lines, four quarter arcs) — datum's kernel builds its 68-gon |
+| `regular_profile(n, af)` | `Polygon` with datum's vertices (vertex 0 at +Y, circumradius `af / 2 / cos(π/n)`); the side count is built in (`FixedNumber` when it reads a parameter) |
+| `polygon_profile` | `Polygon`, wound counter-clockwise like datum (vertex 0 kept) |
+| a builder outline | `Outline`: its lines and exact three-point arcs |
+| `fillet_profile` of a polygon / rect / regular | `Outline`: each rounded corner the 2D fillet's exact tangent arc (tangent points `r / tan(α/2)` along both edges, mid point on the bisector, radius dimensioned); the rounded corners are checked against datum's `fillet_corners` |
+| `offset_profile` of a polygon / rect / regular, or of a fillet of one | `Outline`: the MITRED offset polygon rounded with `r ± d` per corner (`|d|` where the moved edges part, none where a round is consumed) — exactly the kernel's `GeomAbs_Arc` offset; an edge that vanishes → frozen |
+| `offset_profile` of a circle / rounded rect | the concentric circle / the grown rounded rectangle |
+| an offset of a builder outline / of an offset | frozen |
+
+Not added to the model: an offset curve, a profile fillet and a regular polygon were
+planned as model curves (FUSION.md §4.2 has the recipes). They are not needed: every one is
+an exact `Polygon` / `Outline` of expressions, and Fusion's `sketch.offset` would mitre a
+polygon's convex corners where datum's offset rounds them.
+
+### 7.3 Equivalence (`crates/datum-occt/tests/param_lower.rs`)
+
+Every configurable function of every example, accepted golden fixture and Fusion
+acceptance source that builds a solid is lowered on the OCCT backend: 87 parts (64 fully
+parametric), 271 features, 23 frozen bodies. The test holds:
+
+- every IR number the model carries to the re-compiled IR at the default point and at
+  every point `check_bindings` moved a parameter to (603 numbers, 1e-9);
+- determinism (lowered twice: the same model and diagnostics) and that the Fusion writer
+  emits every model;
+- the REPLAYED model (`replay::check_against_datum`) against datum's build of the part at
+  the default point and at a point moving every parameter the model follows: volume, area,
+  tight box, centroid within 1e-6 relative (125 comparisons).
+
+The allowed differences, each bounded or reported per case:
+
+- **The exact circle.** Where a feature's profile holds an exact circle of radius r, datum's
+  solid differs by the inscribed 64-gon: per extrude / sweep / revolve the allowance is the
+  64-gon's area defect `r²/2 (2π − 64 sin(2π/64))` (and perimeter defect
+  `2πr − 128 r sin(π/64)`) times the feature's length (extrusion distance, arc length,
+  revolve path), a coordinate by the sagitta `r (1 − cos(π/64))`. `circle_profile` stays
+  a 64-gon in datum itself (out of scope here).
+- **A loft with an exact-circle section** blends other surfaces than datum's loft of the
+  64-gon (no analytic bound; the same difference Fusion's own loft shows, §6): reported per
+  case — `examples/loft_transition.datum` volume +0.72 %, `tests/acceptance/loft.datum`
+  volume +1.93 %.
+
