@@ -316,10 +316,12 @@ fn differences(datum: &Measures, replay: &Measures, allow: (f64, f64, f64)) -> V
 /// The one construct the circle allowance cannot bound: a LOFT with an exact circle
 /// section blends other surfaces than datum's loft of the 64-gon (the kernel matches the
 /// sections' vertices: 64 of them, or the circle's one seam) — not a polygon defect, a
-/// different surface. Measured: `examples/loft_transition.datum` (square → round),
-/// volume +0.72 %, area +0.096 %. Listed in docs/targets/MODEL.md §7; the case is
-/// reported, and held below this bound.
-const LOFT_CIRCLE_BOUND: f64 = 1e-2;
+/// different surface, with no analytic bound. Measured: `examples/loft_transition.datum`
+/// (square → round) volume +0.72 %, `crates/datum-param/tests/acceptance/loft.datum` (rect
+/// → circle) volume +1.93 % — the same difference Fusion's own loft shows (MODEL.md §6).
+/// Listed in docs/targets/MODEL.md §7; each case is REPORTED (printed), and this cap only
+/// catches a gross error.
+const LOFT_CIRCLE_BOUND: f64 = 5e-2;
 
 /// The first loft of the model with an exact-circle section, if any.
 fn loft_with_circle(model: &ParamModel) -> Option<String> {
@@ -372,7 +374,16 @@ fn every_example_part_lowers_to_a_model_that_reproduces_datum() {
     let mut parametric_parts = 0;
     let mut loft_deviations = 0;
     let only = std::env::var("DATUM_LOWER_ONLY").ok();
-    for path in inputs_under(&workspace().join("examples")) {
+    let mut kinds: BTreeMap<&'static str, usize> = BTreeMap::new();
+    // Every example, every accepted golden fixture, every Fusion acceptance source.
+    let mut corpus = inputs_under(&workspace().join("examples"));
+    corpus.extend(inputs_under(
+        &workspace().join("crates/datum-cli/tests/golden/positive"),
+    ));
+    corpus.extend(inputs_under(
+        &workspace().join("crates/datum-param/tests/acceptance"),
+    ));
+    for path in corpus {
         let rel = path
             .strip_prefix(workspace())
             .unwrap_or(&path)
@@ -413,6 +424,9 @@ fn every_example_part_lowers_to_a_model_that_reproduces_datum() {
             };
             parts += 1;
             let (nf, nz, nx) = model_counts(&low.model);
+            for f in &low.model.components[0].features {
+                *kinds.entry(f.kind.construct().name()).or_default() += 1;
+            }
             features += nf;
             frozen += nz;
             fixed += nx;
@@ -457,6 +471,9 @@ fn every_example_part_lowers_to_a_model_that_reproduces_datum() {
                 .into_iter()
                 .filter(|(p, _)| follow.contains(p))
                 .collect();
+            // Candidates: all at once (with, then against the steps), then one at a time —
+            // the first inside the model's region (its guards hold) that datum builds.
+            let mut candidates = Vec::new();
             for sign in [1.0, -1.0] {
                 if moved.is_empty() {
                     break;
@@ -469,10 +486,14 @@ fn every_example_part_lowers_to_a_model_that_reproduces_datum() {
                         Quantity::new(d.value + sign * (m.value - d.value), d.dim),
                     );
                 }
-                if datum_builds(input, &f, &all) {
-                    points.push(all);
-                    break;
-                }
+                candidates.push(all);
+            }
+            candidates.extend(moved.iter().map(|(_, pt)| pt.clone()));
+            if let Some(pt) = candidates
+                .into_iter()
+                .find(|pt| low.model.evaluate(pt).is_valid() && datum_builds(input, &f, pt))
+            {
+                points.push(pt);
             }
             let mapping = DatumMapping {
                 components: vec![(ComponentId(0), root)],
@@ -543,6 +564,7 @@ fn every_example_part_lowers_to_a_model_that_reproduces_datum() {
          {frozen} frozen bodies, {fixed} fixed numbers, {numbers} numbers checked, \
          {geometry} geometry comparisons ({loft_deviations} of a loft with a circle section)"
     );
+    println!("FEATURES: {kinds:?}");
     assert!(problems.is_empty(), "{}", problems.join("\n"));
     if only.is_none() {
         assert!(parts > 30, "only {parts} parts lowered");

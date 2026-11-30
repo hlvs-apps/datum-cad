@@ -1715,6 +1715,10 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
                     segments: out,
                 }
             }
+            Curve::Circle { center, diameter } => Curve::Circle {
+                center: m(self, center)?,
+                diameter,
+            },
             other => {
                 return Err(internal(
                     format!("a revolve section of kind {other:?}"),
