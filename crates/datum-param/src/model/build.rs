@@ -154,6 +154,24 @@ impl ModelBuilder {
         Ok(())
     }
 
+    /// Set a parameter's DECLARED dimension (a `Dimensionless` parameter whose default is
+    /// a bare number runs as a `Count`: its default keeps that dimension).
+    pub fn declared_dim(&mut self, name: &str, dim: Dimension) -> Result<(), BuildError> {
+        let p = self
+            .m
+            .params
+            .iter_mut()
+            .find(|p| p.name == name)
+            .ok_or_else(|| BuildError::Unknown(name.to_string()))?;
+        p.dim = dim;
+        Ok(())
+    }
+
+    /// Record a guard as it is (the lowering translates datum's guards).
+    pub fn push_guard(&mut self, guard: ModelGuard) {
+        self.m.guards.push(guard);
+    }
+
     /// Mark a parameter structural.
     pub fn structural(&mut self, name: &str) -> Result<(), BuildError> {
         let p = self

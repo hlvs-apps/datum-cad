@@ -1875,6 +1875,42 @@ An IR number has no binding, is bound twice, or a binding names a number the IR 
 a builtin did not record what it stored. A compiler bug, never a source error. **Fix:** report it
 with the source.
 
+### The lowering to the parametric model (`datum_param::lower`)
+
+The parametric export LOWERS a checked parametric compile to the target-neutral parametric
+model (`docs/targets/MODEL.md`): the part function's parameters become the model's, every IR
+number its expression, every shape the features of the same meaning. What cannot follow the
+parameters is stated, never dropped.
+
+#### W0910 — a subtree is exported as a frozen body (warning)
+A shape (and everything it is built from) has no parametric feature form — a gear, an imported
+solid, a `pocket_to_fit`, an insertion bevel or channel, a joint's generated geometry, or a
+construct the target cannot express — so it is exported as its EXACT geometry at export (a
+frozen B-rep body). It does not follow the named parameters: changing one in the target CAD
+program leaves the body as it was. Message: ``gear #4 is exported as a FROZEN body (its exact
+geometry at export): it does not follow parameters `m`, `w` — a change of them needs a
+re-export``. **Fix:** none needed to export. Re-export after changing those parameters, or build
+the shape from parametric constructs (boxes, profiles, extrudes, cuts …).
+
+#### W0911 — a derived parameter is not expressible (warning)
+A parameter's default formula reads other parameters but is computed by something no expression
+records (an `atan2`, a builtin's derived value). The exported model has no such parameter; the
+numbers computed from it are held at their values at export (each a `W0901`). **Fix:** compute
+the default from the parameters with `+ - * /`, `sin` / `cos` / `tan` / `asin` / `acos` /
+`sqrt` / `min` / `max`.
+
+#### W0912 — decisions the model cannot check (warning)
+An `if`, a range bound, an index or a `require` / `ensure` was decided by a value no expression
+over the parameters records. The exported model describes the design only where those
+decisions stay the same, and cannot test that at another parameter point: a change that flips
+one needs a re-export. **Fix:** decide on values computed from the parameters with tracked
+operations (see `W0911`).
+
+#### E0910 — internal error in the parametric lowering
+The lowering could not carry an expression or a binding over into the model, or produced a model
+that breaks one of its rules. A compiler bug, never a source error. **Fix:** report it with the
+source.
+
 ## 5. Phase: module loader (`module.rs`) — imports & the sandbox
 
 These fire when resolving `import "…";` and `module::name` references. Note: a **missing _entry_
