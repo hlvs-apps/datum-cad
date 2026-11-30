@@ -84,29 +84,16 @@ pub fn capabilities() -> Capabilities {
     }
 }
 
-/// A JavaScript single-quoted string literal.
+/// A JavaScript single-quoted string literal (`brep::js_quoted`'s escaping: control
+/// characters and the line terminators U+2028 / U+2029 included).
 fn js(s: &str) -> String {
-    let mut o = String::with_capacity(s.len() + 2);
-    o.push('\'');
-    for c in s.chars() {
-        match c {
-            '\\' => o.push_str("\\\\"),
-            '\'' => o.push_str("\\'"),
-            '\n' => o.push_str("\\n"),
-            '\r' => o.push_str("\\r"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(o, "\\u{:04x}", c as u32);
-            }
-            c => o.push(c),
-        }
-    }
-    o.push('\'');
-    o
+    super::brep::js_quoted(s, '\'')
 }
 
-/// A comment line's text (no line breaks).
+/// A comment line's text: every JavaScript line terminator (`\n`, `\r`, U+2028, U+2029)
+/// becomes a space, so the text cannot end the comment.
 fn comment(s: &str) -> String {
-    s.replace(['\n', '\r'], " ")
+    s.replace(['\n', '\r', '\u{2028}', '\u{2029}'], " ")
 }
 
 fn nums(v: &[f64]) -> String {
@@ -2126,4 +2113,19 @@ pub fn set_parameters_script(
     );
     s.push_str("}\n\nrun();\n");
     Ok(format!("{head}{}\n{s}", prelude_for(&s)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strings_and_comments_cannot_break_out_of_their_line() {
+        let raw = "a'b\\c\nd\re\u{2028}f\u{2029}g\u{1}h";
+        let s = js(raw);
+        assert_eq!(s, "'a\\'b\\\\c\\u000ad\\u000de\\u2028f\\u2029g\\u0001h'");
+        assert!(!s.contains(['\n', '\r', '\u{2028}', '\u{2029}']));
+        let c = comment(raw);
+        assert!(!c.contains(['\n', '\r', '\u{2028}', '\u{2029}']), "{c:?}");
+    }
 }

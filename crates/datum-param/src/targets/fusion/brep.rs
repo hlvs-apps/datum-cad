@@ -534,18 +534,29 @@ fn ident(name: &str) -> String {
 
 /// `s` as a double-quoted TypeScript string literal.
 fn js_string(s: &str) -> String {
-    let mut out = String::from("\"");
+    js_quoted(s, '"')
+}
+
+/// `s` as a TypeScript string literal in `quote`s: the quote and `\\` escaped, every
+/// control character and the JavaScript line terminators U+2028 / U+2029 as `\\uXXXX` (a
+/// raw one would end the line, in a string or a comment).
+pub(crate) fn js_quoted(s: &str, quote: char) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push(quote);
     for c in s.chars() {
         match c {
-            '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
+            c if c == quote => {
+                out.push('\\');
+                out.push(c);
+            }
             c if (c as u32) < 0x20 || c == '\u{2028}' || c == '\u{2029}' => {
                 let _ = write!(out, "\\u{:04x}", c as u32);
             }
             c => out.push(c),
         }
     }
-    out.push('"');
+    out.push(quote);
     out
 }
 
