@@ -239,8 +239,12 @@ fn eval_nurbs(d: &[f64], t: f64) -> [f64; 3] {
     } else {
         vec![1.0; n]
     };
-    let k = d[at] as usize;
-    let knots = &d[at + 1..at + 1 + k];
+    let distinct = d[at] as usize;
+    let knots: Vec<f64> = (0..distinct)
+        .flat_map(|j| std::iter::repeat_n(d[at + 1 + j], d[at + 1 + distinct + j] as usize))
+        .collect();
+    let k = knots.len();
+    let knots = knots.as_slice();
     // Cox–de Boor basis functions.
     let basis = |i: usize, p: usize| -> f64 {
         fn rec(knots: &[f64], i: usize, p: usize, t: f64, last: f64) -> f64 {
@@ -314,6 +318,7 @@ fn conics_become_exact_rational_quadratics() {
         let count_at = 4 + 3 * n + if d[3] != 0.0 { n } else { 0 };
         let k = d[count_at] as usize;
         let (k0, k1) = (d[count_at + 1], d[count_at + k]);
+        assert_eq!(d.len(), count_at + 1 + 2 * k, "{}", curve.kind());
         assert_eq!((k0, k1), (range[0], range[1]), "{}", curve.kind());
         for s in 0..=40 {
             let t = k0 + (k1 - k0) * s as f64 / 40.0;
@@ -378,4 +383,33 @@ fn refusals_name_the_problem() {
         .unwrap_err()
         .message
         .contains("invalid B-rep"));
+}
+
+#[test]
+fn chunks_carry_the_same_data() {
+    let d = cylinder_desc(22.0, 10.0, 3.0, 0.0, 5.0);
+    let whole: Vec<String> = body_data(&d).unwrap().into_iter().map(num).collect();
+    let one = frozen_body_chunks(&d, "c", 1 << 20).unwrap();
+    assert_eq!(one.len(), 1);
+    let squash = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    assert!(squash(&one[0]).contains(&format!("[{}]", whole.join(","))));
+    assert!(one[0].contains("app.documents.add"));
+    let parts = frozen_body_chunks(&d, "c", 64).unwrap();
+    assert!(parts.len() > 2, "{} parts", parts.len());
+    // The slices, in order: every part's attribute value, then the last part's own slice.
+    let quoted = |s: &str, after: &str| {
+        let at = s.find(after).expect("the slice") + after.len();
+        s[at..at + s[at..].find('`').unwrap()].to_owned()
+    };
+    let mut slices: Vec<String> = parts[..parts.len() - 1]
+        .iter()
+        .enumerate()
+        .map(|(k, p)| quoted(p, &format!("\"c#{k}\", `")))
+        .collect();
+    slices.push(quoted(parts.last().unwrap(), "parts.push(`"));
+    assert!(slices.iter().all(|s| s.len() <= 70), "{slices:?}");
+    assert_eq!(squash(&slices.join(",")), whole.join(","));
+    assert!(parts[0].contains("app.documents.add"));
+    assert!(!parts.last().unwrap().contains("app.documents.add"));
+    assert_eq!(parts, frozen_body_chunks(&d, "c", 64).unwrap());
 }

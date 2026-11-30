@@ -20,8 +20,10 @@
 //! edges: a seam (an edge one face uses twice) is dropped and its loop split there, a
 //! degenerate edge (a pole, an apex) is dropped, pcurves are not emitted. A circular edge
 //! becomes a `Circle3D` / `Arc3D`; an ellipse, hyperbola or parabola its exact rational
-//! quadratic NURBS (a different parameter, same curve); a B-spline a `NurbsCurve3D` with
-//! the flat knot vector. Planes take the face's outward normal; a cylinder, cone, sphere
+//! quadratic NURBS (a different parameter, same curve); a B-spline a `NurbsCurve3D` (its
+//! knots sent distinct with their multiplicities, expanded to Fusion's flat vector in the
+//! script); a line runs between its two vertices. Planes take the face's outward normal; a
+//! cylinder, cone, sphere
 //! or torus its axis, with `isParamReversed` set when the face points towards its axis /
 //! centre; a NURBS surface is emitted as described, `isParamReversed` = the face's
 //! `reversed`.
@@ -31,16 +33,18 @@
 //! ```text
 //! [nv, nv x (x, y, z),
 //!  ne, ne x edge, nlump, nlump x lump]
-//! edge:  v0, v1, kind, …   1 line (p0(3), p1(3)) | 2 circle (c(3), n(3), r)
+//! edge:  v0, v1, kind, …   1 line (from v0 to v1) | 2 circle (c(3), n(3), r)
 //!                          | 3 arc (c(3), n(3), ref(3), r, a0, a1)
-//!                          | 4 nurbs (degree, n, rational, poles(3n), weights(n)?, k, knots(k))
+//!                          | 4 nurbs (degree, n, rational, poles(3n), weights(n)?, k,
+//!                            knots(k), mults(k))
 //! lump:  nshell, nshell x (nface, nface x face)
 //! face:  paramReversed, kind, …, nloop, nloop x (nco, nco x (edge, opposed))
 //!                          1 plane (o(3), n(3)) | 2 cylinder (o(3), axis(3), r)
 //!                          | 3 cone (o(3), axis(3), r, halfAngle) | 4 sphere (o(3), r)
 //!                          | 5 torus (o(3), axis(3), R, r)
 //!                          | 6 nurbs (du, dv, nu, nv, propsU, propsV, rational,
-//!                            poles(3 nu nv), weights?, ku, knotsU(ku), kv, knotsV(kv))
+//!                            poles(3 nu nv), weights?, ku, knotsU(ku), multsU(ku),
+//!                            kv, knotsV(kv), multsV(kv))
 //! ```
 
 use std::fmt::Write as _;
@@ -96,21 +100,30 @@ function datumFrozenBody(root: DatumFrozenComponent, name: string, d: number[]):
   const vec = () => adsk.core.Vector3D.create(d[i++], d[i++], d[i++]);
   const reals = (n: number): number[] => { const r = d.slice(i, i + n); i += n; return r; };
   const pts = (n: number) => { const r = []; for (let k = 0; k < n; k++) r.push(pt()); return r; };
+  // distinct knots + multiplicities -> Fusion's flat knot vector
+  const knots = (): number[] => {
+    const k = num(), base = i, r: number[] = [];
+    i += 2 * k;
+    for (let j = 0; j < k; j++) for (let m = 0; m < d[base + k + j]; m++) r.push(d[base + j]);
+    return r;
+  };
   const def = adsk.fusion.BRepBodyDefinition.create();
   const verts: DatumFrozenVertexDef[] = [];
+  const at: any[] = [];
   const nv = num();
   for (let k = 0; k < nv; k++) {
-    const v = def.createVertexDefinition(pt());
+    at.push(pt());
+    const v = def.createVertexDefinition(at[k]);
     if (!v) throw fail('vertex ' + k);
     verts.push(v);
   }
   const edges: DatumFrozenEdgeDef[] = [];
   const ne = num();
   for (let k = 0; k < ne; k++) {
-    const v0 = verts[num()], v1 = verts[num()], kind = num();
+    const i0 = num(), i1 = num(), kind = num();
     let c: any = null;
     if (kind === 1) {
-      c = adsk.core.Line3D.create(pt(), pt());
+      c = adsk.core.Line3D.create(at[i0], at[i1]);
     } else if (kind === 2) {
       const o = pt(), n = vec();
       c = adsk.core.Circle3D.createByCenter(o, n, num());
@@ -122,12 +135,12 @@ function datumFrozenBody(root: DatumFrozenComponent, name: string, d: number[]):
       const deg = num(), n = num(), rat = num();
       const p = pts(n);
       const w = rat ? reals(n) : [];
-      const kn = reals(num());
+      const kn = knots();
       c = rat ? adsk.core.NurbsCurve3D.createRational(p, deg, kn, w, false)
               : adsk.core.NurbsCurve3D.createNonRational(p, deg, kn, false);
     }
     if (!c) throw fail('edge ' + k + ' (kind ' + kind + '): no curve');
-    const e = def.createEdgeDefinitionByCurve(v0, v1, c);
+    const e = def.createEdgeDefinitionByCurve(verts[i0], verts[i1], c);
     if (!e) throw fail('edge ' + k + ' (kind ' + kind + '): no edge');
     edges.push(e);
   }
@@ -162,8 +175,8 @@ function datumFrozenBody(root: DatumFrozenComponent, name: string, d: number[]):
           const du = num(), dv = num(), nu = num(), nvv = num(), pu = num(), pv = num(), rat = num();
           const p = pts(nu * nvv);
           const w = rat ? reals(nu * nvv) : [];
-          const ku = reals(num());
-          const kv = reals(num());
+          const ku = knots();
+          const kv = knots();
           srf = adsk.core.NurbsSurface.create(du, dv, nu, nvv, p, ku, kv, w, pu as any, pv as any);
         }
         if (!srf) throw fail('face ' + face + ' (kind ' + kind + '): no surface');
@@ -205,29 +218,8 @@ function datumFrozenBody(root: DatumFrozenComponent, name: string, d: number[]):
 /// with the body's data. `<ident>` is `name` with every character outside `[A-Za-z0-9_]`
 /// replaced by `_`; the body and its base feature carry `name` itself.
 pub fn frozen_body_ts(desc: &BrepDesc, name: &str) -> Result<String, FrozenBodyError> {
-    if name.is_empty() {
-        return Err(error("a frozen body needs a name"));
-    }
-    desc.validate().map_err(|m| {
-        error(format!(
-            "frozen body {name:?}: an invalid B-rep description: {m}"
-        ))
-    })?;
-    let data = body_data(desc).map_err(|m| error(format!("frozen body {name:?}: {m}")))?;
-    let mut out = String::new();
-    let _ = writeln!(
-        out,
-        "// datum frozen body {}: {} faces, {} edges, {} vertices (exact B-rep, describe_brep)",
-        js_string(name),
-        desc.faces.len(),
-        desc.edges.len(),
-        desc.vertices.len()
-    );
-    let _ = writeln!(
-        out,
-        "function datumFrozen_{}(root: DatumFrozenComponent): DatumFrozenBRepBody {{",
-        ident(name)
-    );
+    let data = checked_data(desc, name)?;
+    let mut out = header(desc, name);
     let _ = writeln!(out, "  return datumFrozenBody(root, {}, [", js_string(name));
     for chunk in data.chunks(16) {
         let line: Vec<String> = chunk.iter().map(|&v| num(v)).collect();
@@ -243,20 +235,162 @@ pub fn frozen_body_ts(desc: &BrepDesc, name: &str) -> Result<String, FrozenBodyE
 /// timeline's health and the build time inside Fusion (ms).
 pub fn frozen_body_script(desc: &BrepDesc, name: &str) -> Result<String, FrozenBodyError> {
     let body = frozen_body_ts(desc, name)?;
+    Ok(script(&body, name, true))
+}
+
+/// The body as SEVERAL scripts, each part's data at most about `max_bytes` (the last also
+/// carries the fixed [`RUNTIME`]), for a transport that limits the size of one call. Run
+/// them in order in one session: the first opens a new parametric design; every one but the
+/// last stores a slice of the body's data, as text, in that design's attributes (group
+/// `datum_frozen`, names `<name>#<k>` — design attributes persist across script calls);
+/// the last reads them back (removing them), builds the body in the active design and
+/// reports like [`frozen_body_script`]. A body that fits is one script.
+pub fn frozen_body_chunks(
+    desc: &BrepDesc,
+    name: &str,
+    max_bytes: usize,
+) -> Result<Vec<String>, FrozenBodyError> {
+    let data = checked_data(desc, name)?;
+    // Slices of the data, each at most about `max_bytes`, as text: 16 numbers per line,
+    // lines joined by ",\n" — read back by `split(',').map(Number)` (which skips the
+    // whitespace), so a slice is a template literal a reader can follow.
+    let mut slices: Vec<Vec<String>> = vec![Vec::new()];
+    let mut bytes = 0;
+    for v in data {
+        let t = num(v);
+        let last = slices.last_mut().expect("one slice");
+        if !last.is_empty() && bytes + 2 + t.len() > max_bytes.max(64) {
+            bytes = t.len();
+            slices.push(vec![t]);
+        } else {
+            bytes += 2 + t.len();
+            last.push(t);
+        }
+    }
+    let slices: Vec<String> = slices
+        .iter()
+        .map(|s| {
+            s.chunks(16)
+                .map(|l| l.join(", "))
+                .collect::<Vec<_>>()
+                .join(",\n")
+        })
+        .collect();
+    let n = slices.len();
+    let quoted = js_string(name);
+    let mut out = Vec::with_capacity(n);
+    for (k, slice) in slices[..n - 1].iter().enumerate() {
+        let mut s = String::new();
+        let _ = writeln!(
+            s,
+            "// Generated by datum (datum-param targets::fusion::brep): frozen body {quoted}, \
+             data part {} of {n}.",
+            k + 1
+        );
+        s.push_str("type DatumFrozenDesign = import('@adsk/fusion').adsk.fusion.Design;\n");
+        s.push_str("function run() {\n  const app = adsk.core.Application.get();\n");
+        if k == 0 {
+            s.push_str("  app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType);\n");
+        }
+        s.push_str("  const design = app.activeProduct as DatumFrozenDesign;\n");
+        if k == 0 {
+            s.push_str("  design.designType = adsk.fusion.DesignTypes.ParametricDesignType;\n");
+        }
+        let _ = writeln!(
+            s,
+            "  design.attributes.add('datum_frozen', {}, `\n{slice}`);",
+            js_string(&format!("{name}#{k}"))
+        );
+        let _ = writeln!(
+            s,
+            "  adsk.result = JSON.stringify({{ frozen: {quoted}, part: {}, of: {n} }});\n}}\n\nrun();",
+            k + 1
+        );
+        out.push(s);
+    }
+    let mut body = header(desc, name);
+    if n == 1 {
+        let _ = writeln!(
+            body,
+            "  return datumFrozenBody(root, {quoted}, [{}]);\n}}",
+            slices[0]
+        );
+    } else {
+        body.push_str("  const design = root.parentDesign;\n  const parts: string[] = [];\n");
+        let _ = writeln!(body, "  for (let k = 0; k < {}; k++) {{", n - 1);
+        let _ = writeln!(
+            body,
+            "    const a = design.attributes.itemByName('datum_frozen', {quoted} + '#' + k);"
+        );
+        let _ = writeln!(
+            body,
+            "    if (!a) throw new Error('frozen body ' + {quoted} + ': data part ' + (k + 1) + \
+             ' is missing (run the parts in order)');"
+        );
+        body.push_str("    parts.push(a.value);\n    a.deleteMe();\n  }\n");
+        let _ = writeln!(body, "  parts.push(`\n{}`);", slices[n - 1]);
+        let _ = writeln!(
+            body,
+            "  return datumFrozenBody(root, {quoted}, parts.join(',').split(',').map(Number));\n}}"
+        );
+    }
+    out.push(script(&body, name, n == 1));
+    Ok(out)
+}
+
+/// The description's data after the checks every writer entry point makes.
+fn checked_data(desc: &BrepDesc, name: &str) -> Result<Vec<f64>, FrozenBodyError> {
+    if name.is_empty() {
+        return Err(error("a frozen body needs a name"));
+    }
+    desc.validate().map_err(|m| {
+        error(format!(
+            "frozen body {name:?}: an invalid B-rep description: {m}"
+        ))
+    })?;
+    body_data(desc).map_err(|m| error(format!("frozen body {name:?}: {m}")))
+}
+
+/// The comment and signature line of a body's function.
+fn header(desc: &BrepDesc, name: &str) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "// datum frozen body {}: {} faces, {} edges, {} vertices (exact B-rep, describe_brep)",
+        js_string(name),
+        desc.faces.len(),
+        desc.edges.len(),
+        desc.vertices.len()
+    );
+    let _ = writeln!(
+        out,
+        "function datumFrozen_{}(root: DatumFrozenComponent): DatumFrozenBRepBody {{",
+        ident(name)
+    );
+    out
+}
+
+/// A script around one body function: the runtime, the body, and a `run()` that builds it
+/// in a new parametric design (`open`) or in the active one, and reports its measurements.
+fn script(body: &str, name: &str, open: bool) -> String {
     let mut out = String::new();
     out.push_str("// Generated by datum (datum-param targets::fusion::brep): one frozen body.\n");
     out.push_str("type DatumFrozenDesign = import('@adsk/fusion').adsk.fusion.Design;\n");
     out.push_str(RUNTIME);
     out.push('\n');
-    out.push_str(&body);
+    out.push_str(body);
+    let open = if open {
+        "  app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType);\n"
+    } else {
+        ""
+    };
     let _ = write!(
         out,
         r#"
 function run() {{
   const t0 = Date.now();
   const app = adsk.core.Application.get();
-  app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType);
-  const design = app.activeProduct as DatumFrozenDesign;
+{open}  const design = app.activeProduct as DatumFrozenDesign;
   design.designType = adsk.fusion.DesignTypes.ParametricDesignType;
   const body = datumFrozen_{ident}(design.rootComponent);
   const t1 = Date.now();
@@ -282,7 +416,7 @@ run();
 "#,
         ident = ident(name)
     );
-    Ok(out)
+    out
 }
 
 /// `name` as a TypeScript identifier fragment.
@@ -501,11 +635,8 @@ fn point_on(frame: &BrepFrame, a: f64, b: f64) -> [f64; 3] {
 fn edge_data(d: &mut Vec<f64>, curve: &BrepCurve, [t0, t1]: [f64; 2]) -> Result<(), String> {
     use std::f64::consts::{FRAC_PI_2, TAU};
     match curve {
-        BrepCurve::Line { origin, dir } => {
-            d.push(1.0);
-            d.extend(add(*origin, scale(*dir, t0)).map(cm));
-            d.extend(add(*origin, scale(*dir, t1)).map(cm));
-        }
+        // A line edge runs between its vertices.
+        BrepCurve::Line { .. } => d.push(1.0),
         BrepCurve::Circle { frame, radius } => {
             if t1 - t0 >= TAU - 1e-9 {
                 d.push(2.0);
@@ -596,7 +727,8 @@ fn conic(
 ) {
     let mut poles = vec![at(t0)];
     let mut weights = vec![1.0];
-    let mut knots = vec![t0, t0, t0];
+    let mut knots = vec![t0];
+    let mut mults = vec![3];
     for s in 0..k {
         let ta = t0 + (t1 - t0) * s as f64 / k as f64;
         let tb = if s + 1 == k {
@@ -609,11 +741,8 @@ fn conic(
         weights.push(w);
         poles.push(at(tb));
         weights.push(1.0);
-        knots.extend(if s + 1 == k {
-            [tb; 3].to_vec()
-        } else {
-            vec![tb, tb]
-        });
+        knots.push(tb);
+        mults.push(if s + 1 == k { 3 } else { 2 });
     }
     let rational = weights.iter().any(|&w| w != 1.0);
     d.extend([4.0, 2.0, poles.len() as f64, f64::from(u8::from(rational))]);
@@ -623,17 +752,14 @@ fn conic(
     if rational {
         d.extend(&weights);
     }
-    d.push(knots.len() as f64);
-    d.extend(knots);
+    put_knots(d, &knots, &mults);
 }
 
-/// The flat knot vector of `knots` with `mults`.
-fn flat_knots(knots: &[f64], mults: &[u32]) -> Vec<f64> {
-    knots
-        .iter()
-        .zip(mults)
-        .flat_map(|(&k, &m)| std::iter::repeat_n(k, m as usize))
-        .collect()
+/// `k, knots(k), mults(k)` — the runtime expands them to Fusion's flat knot vector.
+fn put_knots(d: &mut Vec<f64>, knots: &[f64], mults: &[u32]) {
+    d.push(knots.len() as f64);
+    d.extend(knots);
+    d.extend(mults.iter().map(|&m| m as f64));
 }
 
 fn nurbs_curve(d: &mut Vec<f64>, b: &BSplineCurve3) -> Result<(), String> {
@@ -656,9 +782,7 @@ fn nurbs_curve(d: &mut Vec<f64>, b: &BSplineCurve3) -> Result<(), String> {
     if let Some(w) = &b.weights {
         d.extend(w);
     }
-    let knots = flat_knots(&b.knots, &b.mults);
-    d.push(knots.len() as f64);
-    d.extend(knots);
+    put_knots(d, &b.knots, &b.mults);
     Ok(())
 }
 
@@ -753,11 +877,8 @@ fn face_data(d: &mut Vec<f64>, s: &BrepSurface, reversed: bool) -> Result<(), St
             if let Some(w) = &b.weights {
                 d.extend(w);
             }
-            for (knots, mults) in [(&b.u_knots, &b.u_mults), (&b.v_knots, &b.v_mults)] {
-                let flat = flat_knots(knots, mults);
-                d.push(flat.len() as f64);
-                d.extend(flat);
-            }
+            put_knots(d, &b.u_knots, &b.u_mults);
+            put_knots(d, &b.v_knots, &b.v_mults);
         }
     }
     Ok(())

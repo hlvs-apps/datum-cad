@@ -15,21 +15,30 @@ function datumFrozenBody(root: DatumFrozenComponent, name: string, d: number[]):
   const vec = () => adsk.core.Vector3D.create(d[i++], d[i++], d[i++]);
   const reals = (n: number): number[] => { const r = d.slice(i, i + n); i += n; return r; };
   const pts = (n: number) => { const r = []; for (let k = 0; k < n; k++) r.push(pt()); return r; };
+  // distinct knots + multiplicities -> Fusion's flat knot vector
+  const knots = (): number[] => {
+    const k = num(), base = i, r: number[] = [];
+    i += 2 * k;
+    for (let j = 0; j < k; j++) for (let m = 0; m < d[base + k + j]; m++) r.push(d[base + j]);
+    return r;
+  };
   const def = adsk.fusion.BRepBodyDefinition.create();
   const verts: DatumFrozenVertexDef[] = [];
+  const at: any[] = [];
   const nv = num();
   for (let k = 0; k < nv; k++) {
-    const v = def.createVertexDefinition(pt());
+    at.push(pt());
+    const v = def.createVertexDefinition(at[k]);
     if (!v) throw fail('vertex ' + k);
     verts.push(v);
   }
   const edges: DatumFrozenEdgeDef[] = [];
   const ne = num();
   for (let k = 0; k < ne; k++) {
-    const v0 = verts[num()], v1 = verts[num()], kind = num();
+    const i0 = num(), i1 = num(), kind = num();
     let c: any = null;
     if (kind === 1) {
-      c = adsk.core.Line3D.create(pt(), pt());
+      c = adsk.core.Line3D.create(at[i0], at[i1]);
     } else if (kind === 2) {
       const o = pt(), n = vec();
       c = adsk.core.Circle3D.createByCenter(o, n, num());
@@ -41,12 +50,12 @@ function datumFrozenBody(root: DatumFrozenComponent, name: string, d: number[]):
       const deg = num(), n = num(), rat = num();
       const p = pts(n);
       const w = rat ? reals(n) : [];
-      const kn = reals(num());
+      const kn = knots();
       c = rat ? adsk.core.NurbsCurve3D.createRational(p, deg, kn, w, false)
               : adsk.core.NurbsCurve3D.createNonRational(p, deg, kn, false);
     }
     if (!c) throw fail('edge ' + k + ' (kind ' + kind + '): no curve');
-    const e = def.createEdgeDefinitionByCurve(v0, v1, c);
+    const e = def.createEdgeDefinitionByCurve(verts[i0], verts[i1], c);
     if (!e) throw fail('edge ' + k + ' (kind ' + kind + '): no edge');
     edges.push(e);
   }
@@ -81,8 +90,8 @@ function datumFrozenBody(root: DatumFrozenComponent, name: string, d: number[]):
           const du = num(), dv = num(), nu = num(), nvv = num(), pu = num(), pv = num(), rat = num();
           const p = pts(nu * nvv);
           const w = rat ? reals(nu * nvv) : [];
-          const ku = reals(num());
-          const kv = reals(num());
+          const ku = knots();
+          const kv = knots();
           srf = adsk.core.NurbsSurface.create(du, dv, nu, nvv, p, ku, kv, w, pu as any, pv as any);
         }
         if (!srf) throw fail('face ' + face + ' (kind ' + kind + '): no surface');
@@ -122,21 +131,16 @@ function datumFrozenBody(root: DatumFrozenComponent, name: string, d: number[]):
 function datumFrozen_frozen_block(root: DatumFrozenComponent): DatumFrozenBRepBody {
   return datumFrozenBody(root, "frozen_block", [
     8, 0.3, 0.4, 0, 0.3, 1.2, 0, 1.5, 1.2, 0, 1.5, 0.4, 0, 0.3, 0.4, 0.5,
-    1.5, 0.4, 0.5, 1.5, 1.2, 0.5, 0.3, 1.2, 0.5, 12, 0, 1, 1, 0.3, 0.4, 0,
-    0.3, 1.2, 0, 1, 2, 1, 0.3, 1.2, 0, 1.5, 1.2, 0, 3, 2, 1, 1.5,
-    0.4, 0, 1.5, 1.2, 0, 0, 3, 1, 0.3, 0.4, 0, 1.5, 0.4, 0, 4, 5,
-    1, 0.3, 0.4, 0.5, 1.5, 0.4, 0.5, 5, 6, 1, 1.5, 0.4, 0.5, 1.5, 1.2, 0.5,
-    7, 6, 1, 0.3, 1.2, 0.5, 1.5, 1.2, 0.5, 4, 7, 1, 0.3, 0.4, 0.5, 0.3,
-    1.2, 0.5, 3, 5, 1, 1.5, 0.4, 0, 1.5, 0.4, 0.5, 0, 4, 1, 0.3, 0.4,
-    0, 0.3, 0.4, 0.5, 1, 7, 1, 0.3, 1.2, 0, 0.3, 1.2, 0.5, 2, 6, 1,
-    1.5, 1.2, 0, 1.5, 1.2, 0.5, 1, 1, 6, 0, 1, 0.3, 0.4, 0, 0, 0,
-    -1, 1, 4, 0, 0, 1, 0, 2, 1, 3, 1, 0, 1, 0.3, 0.4, 0.5,
-    0, 0, 1, 1, 4, 4, 0, 5, 0, 6, 1, 7, 1, 0, 1, 0.3,
-    0.4, 0, 0, -1, 0, 1, 4, 3, 0, 8, 0, 4, 1, 9, 1, 0,
-    1, 0.3, 1.2, 0, 0, 1, 0, 1, 4, 10, 0, 6, 0, 11, 1, 1,
-    1, 0, 1, 0.3, 0.4, 0, -1, 0, 0, 1, 4, 9, 0, 7, 0, 10,
-    1, 0, 1, 0, 1, 1.5, 0.4, 0, 1, 0, 0, 1, 4, 2, 0, 11,
-    0, 5, 1, 8, 1,
+    1.5, 0.4, 0.5, 1.5, 1.2, 0.5, 0.3, 1.2, 0.5, 12, 0, 1, 1, 1, 2, 1,
+    3, 2, 1, 0, 3, 1, 4, 5, 1, 5, 6, 1, 7, 6, 1, 4,
+    7, 1, 3, 5, 1, 0, 4, 1, 1, 7, 1, 2, 6, 1, 1, 1,
+    6, 0, 1, 0.3, 0.4, 0, 0, 0, -1, 1, 4, 0, 0, 1, 0, 2,
+    1, 3, 1, 0, 1, 0.3, 0.4, 0.5, 0, 0, 1, 1, 4, 4, 0, 5,
+    0, 6, 1, 7, 1, 0, 1, 0.3, 0.4, 0, 0, -1, 0, 1, 4, 3,
+    0, 8, 0, 4, 1, 9, 1, 0, 1, 0.3, 1.2, 0, 0, 1, 0, 1,
+    4, 10, 0, 6, 0, 11, 1, 1, 1, 0, 1, 0.3, 0.4, 0, -1, 0,
+    0, 1, 4, 9, 0, 7, 0, 10, 1, 0, 1, 0, 1, 1.5, 0.4, 0,
+    1, 0, 0, 1, 4, 2, 0, 11, 0, 5, 1, 8, 1,
   ]);
 }
 

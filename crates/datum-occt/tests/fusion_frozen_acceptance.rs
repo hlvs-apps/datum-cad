@@ -10,15 +10,19 @@
 //!     -- --ignored --nocapture
 //! ```
 //!
-//! then run each `<case>.ts` with `MCP.ExecuteTypeScript`, export the design as STEP with
-//! `MCP.IO` and `datum inspect` both files.
+//! then run each `<case>.ts` (or, for a body over the transport's size, its
+//! `<case>.part<k>.ts` in order) with `MCP.ExecuteTypeScript`, export the design as STEP
+//! with `MCP.IO` and `datum inspect` both files.
 
 use std::path::PathBuf;
 
 use datum_core::geom::{lower, GeometryBackend, Handle};
 use datum_core::pipeline::{compile, compile_path};
 use datum_occt::OcctBackend;
-use datum_param::targets::fusion::brep::frozen_body_script;
+use datum_param::targets::fusion::brep::{frozen_body_chunks, frozen_body_script};
+
+/// The data bytes per part of the split scripts (`DATUM_FUSION_CHUNK` overrides it).
+const CHUNK: usize = 24_000;
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -99,6 +103,14 @@ fn write_the_fusion_acceptance_scripts() {
         ("gear_helical", example(&mut b, "helical_gear.datum")),
         ("gear_spur_pair", example(&mut b, "gear_pair")),
         (
+            "gear_spur_z8",
+            source(&mut b, "return spur_gear(1mm, 8, 20deg, 2mm);"),
+        ),
+        (
+            "thread_m6_4mm",
+            source(&mut b, "return printed_thread(6mm, 1mm, 4mm);"),
+        ),
+        (
             "thread_m6_screw",
             source(&mut b, "return printed_thread(6mm, 1mm, 12mm);"),
         ),
@@ -119,15 +131,28 @@ fn write_the_fusion_acceptance_scripts() {
         let desc = b.describe_brep(h).expect("describe");
         let ts = frozen_body_script(&desc, name).expect("the Fusion script");
         std::fs::write(out.join(format!("{name}.ts")), &ts).expect("write the script");
+        // The same body in parts of at most CHUNK bytes of data (frozen_body_chunks).
+        let chunk = std::env::var("DATUM_FUSION_CHUNK")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(CHUNK);
+        let parts = frozen_body_chunks(&desc, name, chunk).expect("the Fusion parts");
+        if parts.len() > 1 {
+            for (k, p) in parts.iter().enumerate() {
+                std::fs::write(out.join(format!("{name}.part{}.ts", k + 1)), p)
+                    .expect("write a part");
+            }
+        }
         b.write_step(h, &out.join(format!("{name}.step")))
             .expect("write datum's STEP");
         let s = b.survey(h).expect("survey");
         let line = format!(
-            "{name}: {} faces, {} edges, script {} bytes, volume {:?} mm3, area {:?} mm2, \
-             centroid {:?}, box {:?}..{:?}\n",
+            "{name}: {} faces, {} edges, script {} bytes ({} parts), volume {:?} mm3, area \
+             {:?} mm2, centroid {:?}, box {:?}..{:?}\n",
             desc.faces.len(),
             desc.edges.len(),
             ts.len(),
+            parts.len(),
             s.volume,
             s.area,
             s.centroid,
