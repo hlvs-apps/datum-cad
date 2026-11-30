@@ -2341,7 +2341,11 @@ turning about the normal stay free unless other connectors hold them (reported a
 loose). The weight is assumed to keep the contact closed (forces are not analysed). The frames
 coinciding is not enough: `datum assembly` measures that the solved part TOUCHES its support —
 more than 0.025 mm apart it floats and is loose (`E0786`); a contact that cannot be measured is
-`W0786` (exit 3).
+`W0786` (exit 3). A part whose contact is not proven holds nothing, nor does a part fixed to it
+(unless that body is fixed to ground): it is no stop
+for another part's retention (a claim only it would hold FAILs beside `E0786`, is INDETERMINATE
+beside `W0786` or when that claim could not be measured everywhere). A hub on a pin of such a part
+is still held on that pin.
 
 - **Coordinates and poses.** Each joint has coordinates (a pivot's turn, a slide's / rail's
   travel, a rest's in-plane `x, y, turn`); 0 is the modeled pose. `at` fixes a coordinate — a

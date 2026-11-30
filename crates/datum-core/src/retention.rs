@@ -238,21 +238,33 @@ pub fn prove_retention(
         };
     }
 
-    // The constrained base set: ground + every member not flagged at all — but never a
-    // part set down on a `rest` it is not shown to touch.
-    let flagged: Vec<usize> = loose.loose.iter().map(|l| l.member).collect();
-    let mut retained: Vec<bool> = (0..n).map(|m| m == 0 || !flagged.contains(&m)).collect();
-    for r in rests.iter().filter(|r| r.status != Status::Pass) {
-        if let Some(x) = retained.get_mut(r.member) {
-            *x = false;
-        }
-    }
-
     // RIGID CLUSTERS: parts screwed / glued / attached together move as one body. A hub
     // or carriage (an `Axial` claim) moves with its own cluster and is captured only by its
     // joint partner's cluster (the fork that holds the pin, the legs and the head that
     // hold a slide) — never by a part that merely moves with the mechanism.
     let cluster = rigid_clusters(design, graph);
+
+    // The constrained base set: ground + every member not flagged at all — but never a
+    // part set down on a `rest` it is not shown to touch.
+    // Such a part (a hinged lid on a pivot plus a floating rest) stays out of the set for
+    // good: its slide-off claims holding does not show where it is, so it holds nothing.
+    let flagged: Vec<usize> = loose.loose.iter().map(|l| l.member).collect();
+    let mut retained: Vec<bool> = (0..n).map(|m| m == 0 || !flagged.contains(&m)).collect();
+    // A part fixed to an unrested one is not shown where it stands either — unless that
+    // body is fixed to ground, which is.
+    let mut unrested = vec![false; n];
+    let mut floating = vec![false; n];
+    for r in rests.iter().filter(|r| r.status != Status::Pass) {
+        let Some(&c) = cluster.get(r.member) else { continue };
+        let grounded = cluster.first() == Some(&c);
+        for m in 0..n {
+            if m == r.member || (!grounded && cluster.get(m) == Some(&c)) {
+                retained[m] = false;
+                unrested[m] = true;
+                floating[m] |= r.status == Status::Fail;
+            }
+        }
+    }
     let mut shared = AxialShared::default();
     let mut probes: Vec<Probe> = Vec::new();
     for lp in &pending {
@@ -298,11 +310,23 @@ pub fn prove_retention(
     // A screwed part the view could not turn (W0771) is at its modeled angle only: it
     // stops nothing, and nothing is proven to stop it (at another angle it may pass).
     let untraced_member = |m: usize| untraced.iter().any(|u| u.member == m);
+    // A part whose rest contact is not proven is not shown where it stands: it stops
+    // nothing, and the fixpoint never admits it. An axial claim is the exception: it asks
+    // whether a hub leaves its partner's pin, which holds wherever that partner stands.
+    let unrested_member = |m: usize| unrested.get(m).copied().unwrap_or(false);
+    let unrested_stop = |probe: &Probe, b: usize| probe.claim.kind != ClaimKind::Axial && unrested_member(b);
     let qualifies = |probe: &Probe, b: usize, retained: &[bool]| {
-        !untraced_member(b) && !untraced_member(probe.member) && qualifies_at_its_angle(probe, b, retained)
+        !untraced_member(b)
+            && !untraced_member(probe.member)
+            && !unrested_stop(probe, b)
+            && qualifies_at_its_angle(probe, b, retained)
     };
     // Deterministic fixpoint: at most n rounds, each admitting newly-retained members.
-    let pending_members: Vec<usize> = pending.iter().map(|l| l.member).collect();
+    let pending_members: Vec<usize> = pending
+        .iter()
+        .map(|l| l.member)
+        .filter(|&m| !unrested_member(m))
+        .collect();
     retention_fixpoint(&pending_members, &probes, &mut retained, qualifies);
 
     let results = probes
@@ -335,6 +359,19 @@ pub fn prove_retention(
                 (
                     Status::Indeterminate,
                     format!("{note}, so it proves no stop at every angle; not reported retained"),
+                )
+            } else if let Some(&b) = p.hits.iter().find(|&&b| b != p.member && unrested_stop(p, b)) {
+                // Floating (E0786): it is not there, so it holds nothing. Unmeasured (W0786):
+                // it may rest as modeled, so the claim is undecided, never a failure. A probe
+                // that could not measure every sample may have missed a real stop: undecided.
+                let floats = floating.get(b).copied().unwrap_or(false);
+                let status = if floats && !p.tainted { Status::Fail } else { Status::Indeterminate };
+                (
+                    status,
+                    format!(
+                        "part #{b} is in the way, but its `rest` contact is not proven, so it is \
+                         not shown where it stands and holds nothing"
+                    ),
                 )
             } else if let (true, Some(why)) = (p.tainted, &p.unproven) {
                 (Status::Indeterminate, why.clone())

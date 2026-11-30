@@ -1178,7 +1178,11 @@ interface on a `reference(…)` solid. **Fix:** join made parts with a real conn
 it: more than 0.025 mm apart, the part floats (the locators' frames coincide, the solids do
 not) — it is loose. Measured on the retention view, a gap that only a thinned printed thread or
 screwed part could cause is measured again on the check view (threads at their major cylinders,
-screwed parts as their turn envelopes): a gap there is a real one. **Fix:** put the support's
+screwed parts as their turn envelopes): a gap there is a real one. A floating part holds nothing,
+nor does a part fixed to it (unless that body is fixed to ground): it is no stop for another
+part's retention claim (a disc in a nest
+under a floating lid is `E0366`), even when its own slide-off claims hold. A hub on a pin of the
+floating part is still held on that pin. **Fix:** put the support's
 locator on the support's face (its `+Z` out of it) and the part's on the face it stands on.
 
 #### E0792 — a requested `datum inspect` measurement failed (CLI)
@@ -1203,7 +1207,8 @@ geometry the tracer cannot bound (a sweep, a loft, an import, a pattern — a `c
 knurl fused onto its head, or grooves cut into it), or its thread's frame cannot be derived: it
 stays at its modeled angle, and nothing that rests on it passes. On the check view its collision
 pairs, its moving pairs, the insertion order (also the pre-write gate's of `build -o` / `export`),
-the fastener accesses and the obligations measured there that read it are INDETERMINATE; on the
+the fastener accesses and the obligations measured there that read it are INDETERMINATE (a
+moving pair too when its boxes at the modeled angle are apart over the whole sweep); on the
 retention view it is no stop, and a slide-off / lift claim it would hold is INDETERMINATE.
 Printed by `datum assembly`, by the gate, and with the obligations of `verify` / `build -o` /
 `export`; the command exits `3`. **Fix:** build the screwed part from coaxial primitives
@@ -1212,7 +1217,8 @@ Printed by `datum assembly`, by the gate, and with the obligations of `verify` /
 #### W0786 — a `rest`'s contact is not proven (warning; exit 3)
 The separation of a `rest`'s support and part could not be measured (no kernel, an unbuilt part),
 or a gap was measured only on geometry the views thin and not confirmed on the real-or-larger
-one: the part is not shown to be set down, so it counts as not proven constrained (exit `3`).
+one: the part is not shown to be set down, so it counts as not proven constrained (exit `3`),
+and a retention claim only it would hold is INDETERMINATE.
 Not a source bug when the kernel is missing; otherwise check that the part touches its support.
 
 #### W0720 — keyed retention is conditional (warning)

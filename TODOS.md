@@ -348,6 +348,8 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   transforms for repeated parts (three identical screws are three products).
 
 ## Completed
+- **[P2] A lid with an unproven rest must not certify another part** — **Completed:** v0.13.1.0 (2026-11-30). A part whose `rest` contact is not proven, and any part fixed to it (unless that body is fixed to ground), is no stop for a lift or spin retention claim and is never re-admitted by the fixpoint (`retention.rs`); the claim it alone would hold FAILs beside `E0786`, is INDETERMINATE beside `W0786` or when the probe could not be measured everywhere. An axial claim on its pin still holds.
+- **[P2] Motion: untraced screwed parts must not be box-skipped** — **Completed:** v0.13.1.0 (2026-11-30). A moving pair with a `W0771` part whose boxes are apart over the whole sweep is listed INDETERMINATE (`motion_check.rs` `check_pairs`), so the motion line is no PASS.
 - **[P2] Slides and rails: bound the slide-off limit by the real guide** — **Completed:** v0.13.0.0 (2026-11-29). A rod inside the carriage's bore and a tenon held in a groove bound the limit; an unmeasurable guide makes a stop inside the locators INDETERMINATE.
 - **[P2] Screw-pair obligations at every angle** — **Completed:** v0.13.0.0 (2026-11-29) for `interference(x) <= v` and the screw pair's own obligations (turn envelopes, the engaged thread exempt).
 - **[P3] The shaded-render tests need an X server (`xvfb-run`)** — **Completed:** v0.13.0.0 (2026-11-29). With no `DISPLAY`, datum starts its own private Xvfb (`datum-occt/src/display.rs`: `-displayfd`, `-nolisten tcp`, the cookie through a stdin pipe), so a plain `cargo test --workspace` renders headless.
@@ -794,22 +796,6 @@ the summation order); a release-profile FEM test lane.
 **Depends on:** W5c (`joint_lock.rs`), W7a (`joint_tension`)
 
 ## Mechanism assemblies, inspect and caches (deferred from the 0.13.0.0 pre-landing review, 2026-11-29)
-
-### A lid with an unproven rest must not certify another part
-**What:** Exclude parts whose rest contact is not proven from `qualifies` and from the retention fixpoint's admission (`retention.rs` ~289).
-**Why:** A hinged lid (pivot plus a floating rest) can be re-admitted once its slide-off claims hold and then certify another part's claim while itself getting E0786.
-**Context:** Found by the final read-only review; the E0786 rest-contact check landed in 0.13.0.0.
-**Effort:** S
-**Priority:** P2
-**Depends on:** None
-
-### Motion: untraced screwed parts must not be box-skipped
-**What:** A moving pair that involves a W0771 (untraced) screwed part must be listed INDETERMINATE even when its modeled-angle box clears the sweep (`motion_check.rs` ~714).
-**Why:** Such a pair is skipped and never listed, so the motion line prints PASS although the part at another angle could reach the mover (the exit status stays 3 through the collision fold).
-**Context:** The W0771 fold landed in 0.13.0.0 for pairs already in the sweep.
-**Effort:** S
-**Priority:** P2
-**Depends on:** None
 
 ### Obligations with an upper-bound clearance or a lower-bound interference at every screw angle
 **What:** `clearance <= x`, `interference >= v` and `==` obligations are still measured on the real parts with screwed parts at their modeled angle (`discharge.rs`).
