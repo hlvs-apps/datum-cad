@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [Unreleased]
+## [0.15.0.0] - 2026-11-30
 
 ### Added
 
@@ -12,14 +12,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   part function (`--fn`, else the first `emit`) becomes `<design>.fusion.ts`, a script for the
   Fusion MCP that rebuilds it with its parameters as Fusion user parameters, plus
   `<design>.fusion.params.ts` to change them in the open document.
-  - It exports what `datum build` builds: for the deliverable `fn main` emits, the values are
+  - It exports what `datum build` builds. For the deliverable `fn main` emits, the values are
     the emitted call's arguments (`emit plate(80mm)` is an 80 mm plate, a computed argument by
     its value, said in the parameter's comment) and `main`'s `process … { … }` settings apply;
     `--set name=value` overrides a value. With several emits of the function the first is
     exported (a note names the others). Before anything is written the export is compared with
     datum's own build at the same values; any difference is `E0924`, naming the first
     differing number and the likely cause.
-  - An assembly keeps its parts: one Fusion component per distinct part (datum export's
+  - An assembly keeps its parts, with one Fusion component per distinct part (datum export's
     distinct-print rule, and the same parameters), identical copies occurrences of it at the
     solved poses `datum assembly -o` writes, `br/a` members inside a sub-assembly `br`,
     fasteners and norm panel nuts as purchased components (part number, envelope), custom nut
@@ -48,7 +48,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
     `<design>.fusion.data-01.ts`, `-02`, … (a fixed two-digit width), run first in the order
     the main script's header lists by name; a file still over the limit is warned (`W0923`).
     Every data script stores a mark with the export's identity, and the main script checks
-    them all before it builds: data an older export left in the document under the same body
+    them all before it builds, so data an older export left in the document under the same body
     names is refused, never built.
   - **datum's conditions are checked in Fusion.** The design's `require` / `ensure`
     predicates, `if` decisions and ranges are written as Fusion expressions over the same live
@@ -62,7 +62,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
     difference counts. A comparison with a count on either side is exact, as in datum. A
     parameter named `constructor` works. A condition Fusion cannot evaluate is warned
     (`W0922`, pointing at its `require` / `if`).
-  - **The parameters script only changes its own export.** The build script stamps the design
+  - The parameters script only changes its own export. The build script stamps the design
     with the export's identity (its file name, its scope — the assembly or the `--part`
     component — and a hash of the model); the parameters script refuses another open design
     and changes nothing unless every parameter it sets exists.
@@ -80,7 +80,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
     size of one call (`W0923`); without `--strict` each is a warning.
   - A `pivot` whose range does not contain the principal angle of its pose (limits
     250° … 290° at 270°) is limited to −20° … 20° about the exported pose, not 340° … 380°.
-    A pivot is exported at the turn datum placed it at: a full-turn pivot at its upper stop
+    A pivot is exported at the turn datum placed it at, so a full-turn pivot at its upper stop
     (`at = 360°`, range 0° … 360°) turns −360° … 0° from there, and a turn already inside a
     range wider than a turn stays where it is.
   - Checked in Fusion: a plate, the `sub_assembly` and the `bolted_assembly` examples and a
@@ -96,7 +96,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   extrude was a 64-sided prism, a revolve a band of 64 cones and a sweep a faceted pipe. The
   kernel now builds two true half-circle edges for every consumer — `extrude`, `revolve`,
   `sweep` (arc, helix and point paths), `loft` and `offset_profile` — so the faces are real
-  cylinders, tori and pipes. Existing designs change slightly: a solid built from a circle
+  cylinders, tori and pipes. Existing designs change slightly, because a solid built from a circle
   grows by the 64-gon's missing area (+0.161 % in volume for an extrude, sweep or revolve of
   a circle, e.g. `examples/sweep_pipe.datum` 3695.1591 → 3701.1017 mm³); a loft through a
   circle blends different surfaces (`examples/loft_transition.datum` about +0.7 %). The
