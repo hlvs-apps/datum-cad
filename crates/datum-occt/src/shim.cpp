@@ -118,6 +118,20 @@
 #include <BRepOffset_Mode.hxx>
 #include <BRepOffsetAPI_MakeOffset.hxx>
 #include <BRepOffsetAPI_MakeOffsetShape.hxx>
+#include <GeomConvert.hxx>
+#include <Geom2dConvert.hxx>
+#include <Geom2d_BSplineCurve.hxx>
+#include <Geom2d_BezierCurve.hxx>
+#include <Geom2d_Circle.hxx>
+#include <Geom2d_Ellipse.hxx>
+#include <Geom2d_Hyperbola.hxx>
+#include <Geom2d_Parabola.hxx>
+#include <Geom_SweptSurface.hxx>
+#include <ShapeFix_Edge.hxx>
+#include <TColgp_Array1OfPnt2d.hxx>
+#include <TColgp_Array2OfPnt.hxx>
+#include <TColStd_Array2OfReal.hxx>
+#include <gp_Ax22d.hxx>
 #include <BRepOffsetAPI_MakePipeShell.hxx>
 #include <BRepOffsetAPI_MakeThickSolid.hxx>
 #include <BRepOffsetAPI_ThruSections.hxx>
@@ -7186,6 +7200,856 @@ rust::Vec<double> OcctCtx::survey(std::size_t h) {
     throw;
   } catch (...) {
     throw std::runtime_error("OCCT survey: unknown C++ exception");
+  }
+}
+
+// ---- the kernel-neutral B-rep description (`describe_brep` / `brep_rebuild`) ---------------
+//
+// `describe_brep` writes the EXACT B-rep of a shape as one flat record of doubles (counts and
+// indices are exact small integers), decoded by `lib.rs` (`brep::decode`) into
+// `datum_core::geom::BrepDesc`; `brep_rebuild` reads the same record back into a shape (the
+// completeness self-check of `tests/brep_desc.rs`). Layout:
+//
+//   [version = 1]
+//   [nv]     nv x [x, y, z, tol]
+//   [ne]     ne x [start, end, tol, t0, t1, curve]
+//   [nf]     nf x [reversed, tol, surface, nloops, nloops x [nco, nco x coedge]]
+//   [nshell] nshell x [closed, nfaces, faces...]
+//   [nsolid] nsolid x [nshells, shells...]            (outer shell first)
+//   [nloose] loose faces...
+//   coedge:  [edge, reversed, has_pcurve, (p0, p1, curve2d) if has_pcurve]
+//   frame:   [origin(3), x(3), y(3), z(3)]
+//   curve:   0 degenerate | 1 line [o(3), d(3)] | 2 circle [frame, r] | 3 ellipse [frame, a, b]
+//            | 4 bspline [degree, periodic, rational, npoles, nknots, poles(3n), weights(n if
+//            rational), knots(k), mults(k)] | 5 hyperbola [frame, a, b] | 6 parabola [frame, f]
+//   surface: 1 plane [frame] | 2 cylinder [frame, r] | 3 cone [frame, r, semi-angle]
+//            | 4 sphere [frame, r] | 5 torus [frame, R, r] | 6 bspline [udeg, vdeg, uper, vper,
+//            rational, nu, nv, nuk, nvk, poles(3 nu nv, u-major), weights(nu nv if rational),
+//            uknots, umults, vknots, vmults]
+//   curve2d: 1 line [o(2), d(2)] | 2 circle [c(2), x(2), y(2), r] | 3 ellipse [c(2), x(2), y(2),
+//            a, b] | 4 bspline [as curve, poles 2D] | 5 hyperbola [c(2), x(2), y(2), a, b]
+//            | 6 parabola [c(2), x(2), y(2), f]
+//
+// Faces are face USES (orientation as in the solid), coedges carry their effective
+// orientation (the loop has the face on its left seen from outside) and the pcurve of THAT
+// use (`BRep_Tool::CurveOnSurface` picks a seam's side by the face-relative orientation).
+// Conversions are exact or refused (`E0511`): a trimmed curve / surface becomes its basis, a
+// Bézier a B-spline, an offset surface its equivalent elementary surface, a surface of
+// extrusion / revolution its exact rational B-spline (pcurves dropped when that changes the
+// parameters); a B-spline EDGE curve is segmented to the edge's range (exact knot insertion,
+// parameters unchanged). Only per-shape geometry is read or built — no process-global
+// kernel state, so no lock is needed (AGENTS.md "Kernel threads").
+namespace {
+
+const double BREP_DESC_VERSION = 1.0;
+
+[[noreturn]] void brep_unsupported(const std::string& what) {
+  throw std::runtime_error("E0511: " + what);
+}
+
+std::string brep_curve_name(const Handle(Standard_Transient)& c) {
+  if (c->IsKind(STANDARD_TYPE(Geom_OffsetCurve)) || c->IsKind(STANDARD_TYPE(Geom2d_OffsetCurve))) {
+    return "offset curve";
+  }
+  if (c->IsKind(STANDARD_TYPE(Geom_Hyperbola))) return "hyperbola";
+  if (c->IsKind(STANDARD_TYPE(Geom_Parabola))) return "parabola";
+  return c->DynamicType()->Name();
+}
+
+std::string brep_surface_name(const Handle(Geom_Surface)& s) {
+  if (s->IsKind(STANDARD_TYPE(Geom_OffsetSurface))) return "offset surface";
+  if (s->IsKind(STANDARD_TYPE(Geom_BSplineSurface))) return "B-spline surface";
+  if (s->IsKind(STANDARD_TYPE(Geom_BezierSurface))) return "Bezier surface";
+  if (s->IsKind(STANDARD_TYPE(Geom_SurfaceOfRevolution))) return "surface of revolution";
+  if (s->IsKind(STANDARD_TYPE(Geom_SurfaceOfLinearExtrusion))) return "surface of extrusion";
+  return s->DynamicType()->Name();
+}
+
+void brep_put3(rust::Vec<double>& out, const gp_XYZ& p) {
+  out.push_back(p.X());
+  out.push_back(p.Y());
+  out.push_back(p.Z());
+}
+
+void brep_put2(rust::Vec<double>& out, const gp_XY& p) {
+  out.push_back(p.X());
+  out.push_back(p.Y());
+}
+
+void brep_put_frame(rust::Vec<double>& out, const gp_Ax3& a) {
+  brep_put3(out, a.Location().XYZ());
+  brep_put3(out, a.XDirection().XYZ());
+  brep_put3(out, a.YDirection().XYZ());
+  brep_put3(out, a.Direction().XYZ());
+}
+
+void brep_put_frame(rust::Vec<double>& out, const gp_Ax2& a) {
+  brep_put3(out, a.Location().XYZ());
+  brep_put3(out, a.XDirection().XYZ());
+  brep_put3(out, a.YDirection().XYZ());
+  brep_put3(out, a.Direction().XYZ());
+}
+
+void brep_put_bspline3(rust::Vec<double>& out, const Handle(Geom_BSplineCurve)& c) {
+  const bool rational = c->IsRational();
+  out.push_back(c->Degree());
+  out.push_back(c->IsPeriodic() ? 1.0 : 0.0);
+  out.push_back(rational ? 1.0 : 0.0);
+  out.push_back(c->NbPoles());
+  out.push_back(c->NbKnots());
+  for (Standard_Integer i = 1; i <= c->NbPoles(); ++i) brep_put3(out, c->Pole(i).XYZ());
+  if (rational) {
+    for (Standard_Integer i = 1; i <= c->NbPoles(); ++i) out.push_back(c->Weight(i));
+  }
+  for (Standard_Integer i = 1; i <= c->NbKnots(); ++i) out.push_back(c->Knot(i));
+  for (Standard_Integer i = 1; i <= c->NbKnots(); ++i) out.push_back(c->Multiplicity(i));
+}
+
+void brep_put_bspline2(rust::Vec<double>& out, const Handle(Geom2d_BSplineCurve)& c) {
+  const bool rational = c->IsRational();
+  out.push_back(c->Degree());
+  out.push_back(c->IsPeriodic() ? 1.0 : 0.0);
+  out.push_back(rational ? 1.0 : 0.0);
+  out.push_back(c->NbPoles());
+  out.push_back(c->NbKnots());
+  for (Standard_Integer i = 1; i <= c->NbPoles(); ++i) brep_put2(out, c->Pole(i).XY());
+  if (rational) {
+    for (Standard_Integer i = 1; i <= c->NbPoles(); ++i) out.push_back(c->Weight(i));
+  }
+  for (Standard_Integer i = 1; i <= c->NbKnots(); ++i) out.push_back(c->Knot(i));
+  for (Standard_Integer i = 1; i <= c->NbKnots(); ++i) out.push_back(c->Multiplicity(i));
+}
+
+// An edge's 3D curve over [f, l] (`curve` record).
+void brep_put_curve3(rust::Vec<double>& out, Handle(Geom_Curve) c, double f, double l) {
+  while (auto t = Handle(Geom_TrimmedCurve)::DownCast(c)) c = t->BasisCurve();
+  if (auto ln = Handle(Geom_Line)::DownCast(c)) {
+    out.push_back(1.0);
+    brep_put3(out, ln->Lin().Location().XYZ());
+    brep_put3(out, ln->Lin().Direction().XYZ());
+    return;
+  }
+  if (auto ci = Handle(Geom_Circle)::DownCast(c)) {
+    out.push_back(2.0);
+    brep_put_frame(out, ci->Position());
+    out.push_back(ci->Radius());
+    return;
+  }
+  if (auto el = Handle(Geom_Ellipse)::DownCast(c)) {
+    out.push_back(3.0);
+    brep_put_frame(out, el->Position());
+    out.push_back(el->MajorRadius());
+    out.push_back(el->MinorRadius());
+    return;
+  }
+  if (auto hy = Handle(Geom_Hyperbola)::DownCast(c)) {
+    out.push_back(5.0);
+    brep_put_frame(out, hy->Position());
+    out.push_back(hy->MajorRadius());
+    out.push_back(hy->MinorRadius());
+    return;
+  }
+  if (auto pa = Handle(Geom_Parabola)::DownCast(c)) {
+    out.push_back(6.0);
+    brep_put_frame(out, pa->Position());
+    out.push_back(pa->Focal());
+    return;
+  }
+  Handle(Geom_BSplineCurve) bs;
+  if (auto b = Handle(Geom_BSplineCurve)::DownCast(c)) {
+    bs = Handle(Geom_BSplineCurve)::DownCast(b->Copy());
+  } else if (auto bz = Handle(Geom_BezierCurve)::DownCast(c)) {
+    bs = GeomConvert::CurveToBSplineCurve(bz);  // exact, the parameter unchanged
+  }
+  if (bs.IsNull()) {
+    brep_unsupported("an edge lies on a " + brep_curve_name(c) +
+                     ", which has no exact line / conic / B-spline description");
+  }
+  const double eps = Precision::PConfusion();
+  if (bs->IsPeriodic() || f > bs->FirstParameter() + eps || l < bs->LastParameter() - eps) {
+    bs->Segment(f, l);  // exact knot insertion; the parameter values are unchanged
+  }
+  out.push_back(4.0);
+  brep_put_bspline3(out, bs);
+}
+
+// A pcurve (`curve2d` record).
+void brep_put_curve2(rust::Vec<double>& out, Handle(Geom2d_Curve) c) {
+  while (auto t = Handle(Geom2d_TrimmedCurve)::DownCast(c)) c = t->BasisCurve();
+  if (auto ln = Handle(Geom2d_Line)::DownCast(c)) {
+    out.push_back(1.0);
+    brep_put2(out, ln->Lin2d().Location().XY());
+    brep_put2(out, ln->Lin2d().Direction().XY());
+    return;
+  }
+  if (auto ci = Handle(Geom2d_Circle)::DownCast(c)) {
+    out.push_back(2.0);
+    brep_put2(out, ci->Position().Location().XY());
+    brep_put2(out, ci->Position().XDirection().XY());
+    brep_put2(out, ci->Position().YDirection().XY());
+    out.push_back(ci->Radius());
+    return;
+  }
+  if (auto el = Handle(Geom2d_Ellipse)::DownCast(c)) {
+    out.push_back(3.0);
+    brep_put2(out, el->Position().Location().XY());
+    brep_put2(out, el->Position().XDirection().XY());
+    brep_put2(out, el->Position().YDirection().XY());
+    out.push_back(el->MajorRadius());
+    out.push_back(el->MinorRadius());
+    return;
+  }
+  if (auto hy = Handle(Geom2d_Hyperbola)::DownCast(c)) {
+    out.push_back(5.0);
+    brep_put2(out, hy->Position().Location().XY());
+    brep_put2(out, hy->Position().XDirection().XY());
+    brep_put2(out, hy->Position().YDirection().XY());
+    out.push_back(hy->MajorRadius());
+    out.push_back(hy->MinorRadius());
+    return;
+  }
+  if (auto pa = Handle(Geom2d_Parabola)::DownCast(c)) {
+    out.push_back(6.0);
+    brep_put2(out, pa->Position().Location().XY());
+    brep_put2(out, pa->Position().XDirection().XY());
+    brep_put2(out, pa->Position().YDirection().XY());
+    out.push_back(pa->Focal());
+    return;
+  }
+  Handle(Geom2d_BSplineCurve) bs;
+  if (auto b = Handle(Geom2d_BSplineCurve)::DownCast(c)) {
+    bs = b;
+  } else if (auto bz = Handle(Geom2d_BezierCurve)::DownCast(c)) {
+    bs = Geom2dConvert::CurveToBSplineCurve(bz);
+  }
+  if (bs.IsNull()) {
+    brep_unsupported("a pcurve is a " + brep_curve_name(c) +
+                     ", which has no exact line / conic / B-spline description");
+  }
+  out.push_back(4.0);
+  brep_put_bspline2(out, bs);
+}
+
+// A face's surface (`surface` record). Returns whether the surface keeps the original
+// parametrization (so the face's pcurves stay valid on it).
+bool brep_put_surface(rust::Vec<double>& out, Handle(Geom_Surface) s, const TopoDS_Face& face) {
+  for (;;) {
+    if (auto t = Handle(Geom_RectangularTrimmedSurface)::DownCast(s)) {
+      s = t->BasisSurface();
+      continue;
+    }
+    if (auto o = Handle(Geom_OffsetSurface)::DownCast(s)) {
+      Handle(Geom_Surface) eq = o->Surface();
+      if (eq.IsNull()) {
+        brep_unsupported("a face lies on an offset surface of a " +
+                         brep_surface_name(o->BasisSurface()) +
+                         ", which has no exact description");
+      }
+      s = eq;
+      continue;
+    }
+    break;
+  }
+  if (auto p = Handle(Geom_Plane)::DownCast(s)) {
+    out.push_back(1.0);
+    brep_put_frame(out, p->Position());
+    return true;
+  }
+  if (auto c = Handle(Geom_CylindricalSurface)::DownCast(s)) {
+    out.push_back(2.0);
+    brep_put_frame(out, c->Position());
+    out.push_back(c->Radius());
+    return true;
+  }
+  if (auto c = Handle(Geom_ConicalSurface)::DownCast(s)) {
+    out.push_back(3.0);
+    brep_put_frame(out, c->Position());
+    out.push_back(c->RefRadius());
+    out.push_back(c->SemiAngle());
+    return true;
+  }
+  if (auto c = Handle(Geom_SphericalSurface)::DownCast(s)) {
+    out.push_back(4.0);
+    brep_put_frame(out, c->Position());
+    out.push_back(c->Radius());
+    return true;
+  }
+  if (auto c = Handle(Geom_ToroidalSurface)::DownCast(s)) {
+    out.push_back(5.0);
+    brep_put_frame(out, c->Position());
+    out.push_back(c->MajorRadius());
+    out.push_back(c->MinorRadius());
+    return true;
+  }
+  Handle(Geom_BSplineSurface) bs;
+  bool preserved = true;
+  if (auto b = Handle(Geom_BSplineSurface)::DownCast(s)) {
+    bs = b;
+  } else if (auto bz = Handle(Geom_BezierSurface)::DownCast(s)) {
+    bs = GeomConvert::SurfaceToBSplineSurface(bz);  // exact, same [0, 1] x [0, 1] parameters
+  } else if (s->IsKind(STANDARD_TYPE(Geom_SurfaceOfLinearExtrusion)) ||
+             s->IsKind(STANDARD_TYPE(Geom_SurfaceOfRevolution))) {
+    // Exact rational B-spline over the face's parameter box. An extrusion of a B-spline,
+    // Bézier or line keeps its parameters; a revolution (its angle becomes a rational
+    // parameter) or an extrusion of a conic does not — the face's pcurves are dropped.
+    Handle(Geom_Curve) basis = Handle(Geom_SweptSurface)::DownCast(s)->BasisCurve();
+    while (auto t = Handle(Geom_TrimmedCurve)::DownCast(basis)) basis = t->BasisCurve();
+    preserved = s->IsKind(STANDARD_TYPE(Geom_SurfaceOfLinearExtrusion)) &&
+                (basis->IsKind(STANDARD_TYPE(Geom_BSplineCurve)) ||
+                 basis->IsKind(STANDARD_TYPE(Geom_BezierCurve)) ||
+                 basis->IsKind(STANDARD_TYPE(Geom_Line)));
+    double u0, u1, v0, v1;
+    BRepTools::UVBounds(face, u0, u1, v0, v1);
+    double su0, su1, sv0, sv1;
+    s->Bounds(su0, su1, sv0, sv1);
+    if (!s->IsUPeriodic()) {
+      u0 = std::max(u0, su0);
+      u1 = std::min(u1, su1);
+    }
+    if (!s->IsVPeriodic()) {
+      v0 = std::max(v0, sv0);
+      v1 = std::min(v1, sv1);
+    }
+    Handle(Geom_RectangularTrimmedSurface) box =
+        new Geom_RectangularTrimmedSurface(s, u0, u1, v0, v1);
+    bs = GeomConvert::SurfaceToBSplineSurface(box);
+  }
+  if (bs.IsNull()) {
+    brep_unsupported("a face lies on a " + brep_surface_name(s) +
+                     ", which has no exact plane / cylinder / cone / sphere / torus / B-spline "
+                     "description");
+  }
+  const bool rational = bs->IsURational() || bs->IsVRational();
+  const Standard_Integer nu = bs->NbUPoles(), nv = bs->NbVPoles();
+  out.push_back(6.0);
+  out.push_back(bs->UDegree());
+  out.push_back(bs->VDegree());
+  out.push_back(bs->IsUPeriodic() ? 1.0 : 0.0);
+  out.push_back(bs->IsVPeriodic() ? 1.0 : 0.0);
+  out.push_back(rational ? 1.0 : 0.0);
+  out.push_back(nu);
+  out.push_back(nv);
+  out.push_back(bs->NbUKnots());
+  out.push_back(bs->NbVKnots());
+  for (Standard_Integer i = 1; i <= nu; ++i) {
+    for (Standard_Integer j = 1; j <= nv; ++j) brep_put3(out, bs->Pole(i, j).XYZ());
+  }
+  if (rational) {
+    for (Standard_Integer i = 1; i <= nu; ++i) {
+      for (Standard_Integer j = 1; j <= nv; ++j) out.push_back(bs->Weight(i, j));
+    }
+  }
+  for (Standard_Integer i = 1; i <= bs->NbUKnots(); ++i) out.push_back(bs->UKnot(i));
+  for (Standard_Integer i = 1; i <= bs->NbUKnots(); ++i) out.push_back(bs->UMultiplicity(i));
+  for (Standard_Integer i = 1; i <= bs->NbVKnots(); ++i) out.push_back(bs->VKnot(i));
+  for (Standard_Integer i = 1; i <= bs->NbVKnots(); ++i) out.push_back(bs->VMultiplicity(i));
+  return preserved;
+}
+
+// The coedges of wire `w` of face `f` in traversal order with their effective orientation:
+// BRepTools_WireExplorer (connectivity order, seam / degenerate aware); when it does not
+// visit every edge use, the wire's storage order (reversed for a reversed wire).
+std::vector<TopoDS_Edge> brep_wire_coedges(const TopoDS_Wire& w, const TopoDS_Face& f) {
+  std::vector<TopoDS_Edge> stored;
+  for (TopoDS_Iterator it(w); it.More(); it.Next()) {
+    if (it.Value().ShapeType() == TopAbs_EDGE) stored.push_back(TopoDS::Edge(it.Value()));
+  }
+  std::vector<TopoDS_Edge> walked;
+  for (BRepTools_WireExplorer wx(w, f); wx.More(); wx.Next()) walked.push_back(wx.Current());
+  if (walked.size() == stored.size()) return walked;
+  if (w.Orientation() == TopAbs_REVERSED) std::reverse(stored.begin(), stored.end());
+  return stored;
+}
+
+struct BrepReader {
+  const double* p;
+  std::size_t n;
+  std::size_t i = 0;
+  double next() {
+    if (i >= n) throw std::runtime_error("brep_rebuild: the record ends early");
+    const double v = p[i++];
+    if (!std::isfinite(v)) throw std::runtime_error("brep_rebuild: a non-finite number");
+    return v;
+  }
+  // A count / index in [0, bound).
+  std::size_t index(std::size_t bound) {
+    const double v = next();
+    if (v < 0.0 || v != std::floor(v) || v >= static_cast<double>(bound)) {
+      throw std::runtime_error("brep_rebuild: an index or count out of range");
+    }
+    return static_cast<std::size_t>(v);
+  }
+  // A count no larger than what the rest of the record could hold.
+  std::size_t count() { return index(n - i + 1); }
+  bool flag() { return next() != 0.0; }
+  gp_XYZ xyz() {
+    const double x = next(), y = next(), z = next();
+    return gp_XYZ(x, y, z);
+  }
+  gp_XY xy() {
+    const double x = next(), y = next();
+    return gp_XY(x, y);
+  }
+  gp_Ax3 frame() {
+    const gp_Pnt o(xyz());
+    const gp_Dir x(xyz()), y(xyz()), z(xyz());
+    gp_Ax3 a(o, z, x);
+    if (x.Crossed(y).Dot(z) < 0.0) a.YReverse();
+    return a;
+  }
+};
+
+void brep_read_knots(BrepReader& r, std::size_t k, TColStd_Array1OfReal& knots,
+                     TColStd_Array1OfInteger& mults) {
+  for (std::size_t i = 1; i <= k; ++i) knots(static_cast<Standard_Integer>(i)) = r.next();
+  for (std::size_t i = 1; i <= k; ++i) {
+    mults(static_cast<Standard_Integer>(i)) = static_cast<Standard_Integer>(r.index(1u << 20));
+  }
+}
+
+Handle(Geom_Curve) brep_read_curve3(BrepReader& r) {
+  switch (static_cast<int>(r.next())) {
+    case 0:
+      return Handle(Geom_Curve)();
+    case 1: {
+      const gp_Pnt o(r.xyz());
+      const gp_Dir d(r.xyz());
+      return new Geom_Line(gp_Ax1(o, d));
+    }
+    case 2: {
+      const gp_Ax3 a = r.frame();
+      return new Geom_Circle(a.Ax2(), r.next());
+    }
+    case 3: {
+      const gp_Ax3 a = r.frame();
+      const double maj = r.next(), min = r.next();
+      return new Geom_Ellipse(a.Ax2(), maj, min);
+    }
+    case 4: {
+      const int degree = static_cast<int>(r.index(64));
+      const bool periodic = r.flag(), rational = r.flag();
+      const std::size_t n = r.count(), k = r.count();
+      if (n < 2 || k < 2) throw std::runtime_error("brep_rebuild: a B-spline curve too small");
+      TColgp_Array1OfPnt poles(1, static_cast<Standard_Integer>(n));
+      for (std::size_t i = 1; i <= n; ++i) poles(static_cast<Standard_Integer>(i)) = gp_Pnt(r.xyz());
+      TColStd_Array1OfReal weights(1, static_cast<Standard_Integer>(n));
+      for (std::size_t i = 1; i <= n; ++i) {
+        weights(static_cast<Standard_Integer>(i)) = rational ? r.next() : 1.0;
+      }
+      TColStd_Array1OfReal knots(1, static_cast<Standard_Integer>(k));
+      TColStd_Array1OfInteger mults(1, static_cast<Standard_Integer>(k));
+      brep_read_knots(r, k, knots, mults);
+      if (rational) return new Geom_BSplineCurve(poles, weights, knots, mults, degree, periodic);
+      return new Geom_BSplineCurve(poles, knots, mults, degree, periodic);
+    }
+    case 5: {
+      const gp_Ax3 a = r.frame();
+      const double maj = r.next(), min = r.next();
+      return new Geom_Hyperbola(a.Ax2(), maj, min);
+    }
+    case 6: {
+      const gp_Ax3 a = r.frame();
+      return new Geom_Parabola(a.Ax2(), r.next());
+    }
+    default:
+      throw std::runtime_error("brep_rebuild: unknown curve kind");
+  }
+}
+
+Handle(Geom2d_Curve) brep_read_curve2(BrepReader& r) {
+  const int kind = static_cast<int>(r.next());
+  switch (kind) {
+    case 1: {
+      const gp_Pnt2d o(r.xy());
+      const gp_Dir2d d(r.xy());
+      return new Geom2d_Line(o, d);
+    }
+    case 2:
+    case 3:
+    case 5:
+    case 6: {
+      const gp_Pnt2d c(r.xy());
+      const gp_Dir2d x(r.xy()), y(r.xy());
+      const gp_Ax22d a(c, x, y);
+      const double ra = r.next();
+      if (kind == 2) return new Geom2d_Circle(a, ra);
+      if (kind == 6) return new Geom2d_Parabola(a, ra);
+      const double rb = r.next();
+      if (kind == 3) return new Geom2d_Ellipse(a, ra, rb);
+      return new Geom2d_Hyperbola(a, ra, rb);
+    }
+    case 4: {
+      const int degree = static_cast<int>(r.index(64));
+      const bool periodic = r.flag(), rational = r.flag();
+      const std::size_t n = r.count(), k = r.count();
+      if (n < 2 || k < 2) throw std::runtime_error("brep_rebuild: a B-spline pcurve too small");
+      TColgp_Array1OfPnt2d poles(1, static_cast<Standard_Integer>(n));
+      for (std::size_t i = 1; i <= n; ++i) poles(static_cast<Standard_Integer>(i)) = gp_Pnt2d(r.xy());
+      TColStd_Array1OfReal weights(1, static_cast<Standard_Integer>(n));
+      for (std::size_t i = 1; i <= n; ++i) {
+        weights(static_cast<Standard_Integer>(i)) = rational ? r.next() : 1.0;
+      }
+      TColStd_Array1OfReal knots(1, static_cast<Standard_Integer>(k));
+      TColStd_Array1OfInteger mults(1, static_cast<Standard_Integer>(k));
+      brep_read_knots(r, k, knots, mults);
+      if (rational) return new Geom2d_BSplineCurve(poles, weights, knots, mults, degree, periodic);
+      return new Geom2d_BSplineCurve(poles, knots, mults, degree, periodic);
+    }
+    default:
+      throw std::runtime_error("brep_rebuild: unknown pcurve kind");
+  }
+}
+
+Handle(Geom_Surface) brep_read_surface(BrepReader& r) {
+  switch (static_cast<int>(r.next())) {
+    case 1:
+      return new Geom_Plane(r.frame());
+    case 2: {
+      const gp_Ax3 a = r.frame();
+      return new Geom_CylindricalSurface(a, r.next());
+    }
+    case 3: {
+      const gp_Ax3 a = r.frame();
+      const double radius = r.next(), semi = r.next();
+      return new Geom_ConicalSurface(a, semi, radius);
+    }
+    case 4: {
+      const gp_Ax3 a = r.frame();
+      return new Geom_SphericalSurface(a, r.next());
+    }
+    case 5: {
+      const gp_Ax3 a = r.frame();
+      const double maj = r.next(), min = r.next();
+      return new Geom_ToroidalSurface(a, maj, min);
+    }
+    case 6: {
+      const int ud = static_cast<int>(r.index(64)), vd = static_cast<int>(r.index(64));
+      const bool up = r.flag(), vp = r.flag(), rational = r.flag();
+      const std::size_t nu = r.count(), nv = r.count(), nuk = r.count(), nvk = r.count();
+      if (nu < 2 || nv < 2 || nuk < 2 || nvk < 2 || nu * nv > r.n) {
+        throw std::runtime_error("brep_rebuild: a B-spline surface of the wrong size");
+      }
+      const Standard_Integer iu = static_cast<Standard_Integer>(nu);
+      const Standard_Integer iv = static_cast<Standard_Integer>(nv);
+      TColgp_Array2OfPnt poles(1, iu, 1, iv);
+      for (Standard_Integer i = 1; i <= iu; ++i) {
+        for (Standard_Integer j = 1; j <= iv; ++j) poles(i, j) = gp_Pnt(r.xyz());
+      }
+      TColStd_Array2OfReal weights(1, iu, 1, iv);
+      for (Standard_Integer i = 1; i <= iu; ++i) {
+        for (Standard_Integer j = 1; j <= iv; ++j) weights(i, j) = rational ? r.next() : 1.0;
+      }
+      TColStd_Array1OfReal uk(1, static_cast<Standard_Integer>(nuk));
+      TColStd_Array1OfReal vk(1, static_cast<Standard_Integer>(nvk));
+      TColStd_Array1OfInteger um(1, static_cast<Standard_Integer>(nuk));
+      TColStd_Array1OfInteger vm(1, static_cast<Standard_Integer>(nvk));
+      brep_read_knots(r, nuk, uk, um);
+      brep_read_knots(r, nvk, vk, vm);
+      if (rational) return new Geom_BSplineSurface(poles, weights, uk, vk, um, vm, ud, vd, up, vp);
+      return new Geom_BSplineSurface(poles, uk, vk, um, vm, ud, vd, up, vp);
+    }
+    default:
+      throw std::runtime_error("brep_rebuild: unknown surface kind");
+  }
+}
+
+}  // namespace
+
+rust::Vec<double> OcctCtx::describe_brep(std::size_t h) {
+  try {
+    const TopoDS_Shape& s = at(h);
+    if (s.IsNull()) throw std::runtime_error("describe_brep: the shape is null");
+    TopTools_IndexedMapOfShape verts, edges, face_shapes;
+    TopExp::MapShapes(s, TopAbs_VERTEX, verts);
+    TopExp::MapShapes(s, TopAbs_EDGE, edges);
+
+    // The face USES in traversal order: solids (outer shell first), free shells, loose
+    // faces. A face is one use per (face, orientation).
+    std::vector<TopoDS_Face> faces;
+    std::vector<std::vector<std::pair<TopAbs_Orientation, std::size_t>>> uses;
+    auto face_index = [&](const TopoDS_Shape& f) -> std::size_t {
+      const std::size_t k = static_cast<std::size_t>(face_shapes.Add(f));
+      if (k > uses.size()) uses.resize(k);
+      for (const auto& u : uses[k - 1]) {
+        if (u.first == f.Orientation()) return u.second;
+      }
+      faces.push_back(TopoDS::Face(f));
+      uses[k - 1].push_back({f.Orientation(), faces.size() - 1});
+      return faces.size() - 1;
+    };
+    std::vector<double> shells, solids;
+    std::size_t nshell = 0, nsolid = 0;
+    auto add_shell = [&](const TopoDS_Shape& sh) -> std::size_t {
+      std::vector<std::size_t> fs;
+      for (TopExp_Explorer fx(sh, TopAbs_FACE); fx.More(); fx.Next()) {
+        fs.push_back(face_index(fx.Current()));
+      }
+      shells.push_back(BRep_Tool::IsClosed(sh) ? 1.0 : 0.0);
+      shells.push_back(static_cast<double>(fs.size()));
+      for (std::size_t f : fs) shells.push_back(static_cast<double>(f));
+      return nshell++;
+    };
+    for (TopExp_Explorer sx(s, TopAbs_SOLID); sx.More(); sx.Next()) {
+      const TopoDS_Solid so = TopoDS::Solid(sx.Current());
+      const TopoDS_Shell outer = BRepClass3d::OuterShell(so);
+      std::vector<TopoDS_Shape> parts;
+      for (TopoDS_Iterator it(so); it.More(); it.Next()) {
+        if (it.Value().ShapeType() == TopAbs_SHELL) parts.push_back(it.Value());
+      }
+      std::stable_partition(parts.begin(), parts.end(), [&](const TopoDS_Shape& p) {
+        return !outer.IsNull() && p.IsSame(outer);
+      });
+      std::vector<std::size_t> ids;
+      for (const TopoDS_Shape& p : parts) ids.push_back(add_shell(p));
+      solids.push_back(static_cast<double>(ids.size()));
+      for (std::size_t i : ids) solids.push_back(static_cast<double>(i));
+      ++nsolid;
+    }
+    for (TopExp_Explorer sx(s, TopAbs_SHELL, TopAbs_SOLID); sx.More(); sx.Next()) {
+      add_shell(sx.Current());
+    }
+    std::vector<std::size_t> loose;
+    for (TopExp_Explorer fx(s, TopAbs_FACE, TopAbs_SHELL); fx.More(); fx.Next()) {
+      loose.push_back(face_index(fx.Current()));
+    }
+
+    rust::Vec<double> out;
+    out.push_back(BREP_DESC_VERSION);
+    out.push_back(verts.Extent());
+    for (Standard_Integer i = 1; i <= verts.Extent(); ++i) {
+      const TopoDS_Vertex& v = TopoDS::Vertex(verts(i));
+      brep_put3(out, BRep_Tool::Pnt(v).XYZ());
+      out.push_back(BRep_Tool::Tolerance(v));
+    }
+    out.push_back(edges.Extent());
+    for (Standard_Integer i = 1; i <= edges.Extent(); ++i) {
+      const TopoDS_Edge e = TopoDS::Edge(edges(i).Oriented(TopAbs_FORWARD));
+      TopoDS_Vertex v0, v1;
+      TopExp::Vertices(e, v0, v1);
+      if (v0.IsNull() || v1.IsNull()) {
+        brep_unsupported("an edge has no end vertices (an infinite edge)");
+      }
+      out.push_back(verts.FindIndex(v0) - 1);
+      out.push_back(verts.FindIndex(v1) - 1);
+      out.push_back(BRep_Tool::Tolerance(e));
+      double f = 0.0, l = 0.0;
+      if (BRep_Tool::Degenerated(e)) {
+        BRep_Tool::Range(e, f, l);
+        out.push_back(f);
+        out.push_back(l);
+        out.push_back(0.0);
+        continue;
+      }
+      Handle(Geom_Curve) c = BRep_Tool::Curve(e, f, l);
+      if (c.IsNull()) brep_unsupported("an edge has no 3D curve");
+      out.push_back(f);
+      out.push_back(l);
+      brep_put_curve3(out, c, f, l);
+    }
+    out.push_back(static_cast<double>(faces.size()));
+    for (const TopoDS_Face& f : faces) {
+      if (f.Orientation() != TopAbs_FORWARD && f.Orientation() != TopAbs_REVERSED) {
+        brep_unsupported("an internal / external face (it bounds no material)");
+      }
+      Handle(Geom_Surface) surf = BRep_Tool::Surface(f);
+      if (surf.IsNull()) brep_unsupported("a face has no surface (a mesh-only face)");
+      out.push_back(f.Orientation() == TopAbs_REVERSED ? 1.0 : 0.0);
+      out.push_back(BRep_Tool::Tolerance(f));
+      const bool preserved = brep_put_surface(out, surf, f);
+      const TopoDS_Wire outer = BRepTools::OuterWire(f);
+      std::vector<TopoDS_Wire> wires;
+      for (TopExp_Explorer wx(f, TopAbs_WIRE); wx.More(); wx.Next()) {
+        wires.push_back(TopoDS::Wire(wx.Current()));
+      }
+      std::stable_partition(wires.begin(), wires.end(), [&](const TopoDS_Wire& w) {
+        return !outer.IsNull() && w.IsSame(outer);
+      });
+      out.push_back(static_cast<double>(wires.size()));
+      for (const TopoDS_Wire& w : wires) {
+        const std::vector<TopoDS_Edge> co = brep_wire_coedges(w, f);
+        out.push_back(static_cast<double>(co.size()));
+        for (const TopoDS_Edge& e : co) {
+          if (e.Orientation() != TopAbs_FORWARD && e.Orientation() != TopAbs_REVERSED) {
+            brep_unsupported("a face has an internal / external edge");
+          }
+          out.push_back(edges.FindIndex(e) - 1);
+          out.push_back(e.Orientation() == TopAbs_REVERSED ? 1.0 : 0.0);
+          double pf = 0.0, pl = 0.0;
+          Handle(Geom2d_Curve) pc;
+          if (preserved) pc = BRep_Tool::CurveOnSurface(e, f, pf, pl);
+          if (pc.IsNull()) {
+            out.push_back(0.0);
+            continue;
+          }
+          out.push_back(1.0);
+          out.push_back(pf);
+          out.push_back(pl);
+          brep_put_curve2(out, pc);
+        }
+      }
+    }
+    out.push_back(static_cast<double>(nshell));
+    for (double v : shells) out.push_back(v);
+    out.push_back(static_cast<double>(nsolid));
+    for (double v : solids) out.push_back(v);
+    out.push_back(static_cast<double>(loose.size()));
+    for (std::size_t f : loose) out.push_back(static_cast<double>(f));
+    return out;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT describe_brep: ") + e.GetMessageString());
+  } catch (const std::exception&) {
+    throw;
+  } catch (...) {
+    throw std::runtime_error("OCCT describe_brep: unknown C++ exception");
+  }
+}
+
+std::size_t OcctCtx::brep_rebuild(rust::Slice<const double> data) {
+  try {
+    BrepReader r{data.data(), data.size()};
+    if (r.next() != BREP_DESC_VERSION) {
+      throw std::runtime_error("brep_rebuild: unknown record version");
+    }
+    BRep_Builder bb;
+    const std::size_t nv = r.count();
+    std::vector<TopoDS_Vertex> verts(nv);
+    for (std::size_t i = 0; i < nv; ++i) {
+      const gp_Pnt p(r.xyz());
+      bb.MakeVertex(verts[i], p, r.next());
+    }
+    const std::size_t ne = r.count();
+    std::vector<TopoDS_Edge> edges(ne);
+    std::vector<double> etol(ne);
+    for (std::size_t i = 0; i < ne; ++i) {
+      const std::size_t a = r.index(nv), b = r.index(nv);
+      etol[i] = r.next();
+      const double t0 = r.next(), t1 = r.next();
+      Handle(Geom_Curve) c = brep_read_curve3(r);
+      if (c.IsNull()) {
+        bb.MakeEdge(edges[i]);
+        bb.Degenerated(edges[i], Standard_True);
+      } else {
+        bb.MakeEdge(edges[i], c, etol[i]);
+      }
+      bb.Add(edges[i], verts[a].Oriented(TopAbs_FORWARD));
+      bb.Add(edges[i], verts[b].Oriented(TopAbs_REVERSED));
+      if (!c.IsNull()) bb.Range(edges[i], t0, t1);
+    }
+    const std::size_t nf = r.count();
+    std::vector<TopoDS_Face> faces(nf);
+    for (std::size_t i = 0; i < nf; ++i) {
+      const bool reversed = r.flag();
+      const double tol = r.next();
+      Handle(Geom_Surface) surf = brep_read_surface(r);
+      TopoDS_Face f;
+      bb.MakeFace(f, surf, tol);
+      // Per edge of this face: its pcurve by face-relative orientation (FORWARD, REVERSED).
+      using Pc = std::pair<Handle(Geom2d_Curve), std::array<double, 2>>;
+      std::map<std::size_t, std::array<Pc, 2>> pcs;
+      std::map<std::size_t, int> uses;
+      bool missing = false;
+      const std::size_t nl = r.count();
+      for (std::size_t l = 0; l < nl; ++l) {
+        TopoDS_Wire w;
+        bb.MakeWire(w);
+        const std::size_t nc = r.count();
+        for (std::size_t c = 0; c < nc; ++c) {
+          const std::size_t e = r.index(ne);
+          const bool rel_rev = r.flag() != reversed;
+          bb.Add(w, edges[e].Oriented(rel_rev ? TopAbs_REVERSED : TopAbs_FORWARD));
+          ++uses[e];
+          if (r.flag()) {
+            const double p0 = r.next(), p1 = r.next();
+            Handle(Geom2d_Curve) pc = brep_read_curve2(r);
+            pcs[e][rel_rev ? 1 : 0] = Pc(pc, {p0, p1});
+          } else {
+            missing = true;
+          }
+        }
+        w.Closed(BRep_Tool::IsClosed(w));
+        bb.Add(f, w);
+      }
+      for (const auto& entry : pcs) {
+        const std::size_t e = entry.first;
+        const Pc& fw = entry.second[0];
+        const Pc& rv = entry.second[1];
+        if (!fw.first.IsNull() && !rv.first.IsNull()) {
+          bb.UpdateEdge(edges[e], fw.first, rv.first, f, etol[e]);
+        } else {
+          bb.UpdateEdge(edges[e], fw.first.IsNull() ? rv.first : fw.first, f, etol[e]);
+        }
+        const std::array<double, 2>& range = fw.first.IsNull() ? rv.second : fw.second;
+        bb.Range(edges[e], f, range[0], range[1]);
+      }
+      if (missing) {
+        // The surface was re-parametrized: project the edges onto it again.
+        ShapeFix_Edge fix;
+        for (const auto& entry : uses) {
+          if (pcs.count(entry.first) == 0) {
+            fix.FixAddPCurve(edges[entry.first], f, entry.second >= 2, Precision::Confusion());
+            BRepLib::SameParameter(edges[entry.first], Precision::Confusion());
+          }
+        }
+      }
+      faces[i] = TopoDS::Face(f.Oriented(reversed ? TopAbs_REVERSED : TopAbs_FORWARD));
+    }
+    const std::size_t nsh = r.count();
+    std::vector<TopoDS_Shell> shells(nsh);
+    for (std::size_t i = 0; i < nsh; ++i) {
+      const bool closed = r.flag();
+      bb.MakeShell(shells[i]);
+      const std::size_t n = r.count();
+      for (std::size_t k = 0; k < n; ++k) bb.Add(shells[i], faces[r.index(nf)]);
+      shells[i].Closed(closed);
+    }
+    std::vector<bool> in_solid(nsh, false);
+    const std::size_t nso = r.count();
+    std::vector<TopoDS_Solid> solids(nso);
+    for (std::size_t i = 0; i < nso; ++i) {
+      bb.MakeSolid(solids[i]);
+      const std::size_t n = r.count();
+      for (std::size_t k = 0; k < n; ++k) {
+        const std::size_t sh = r.index(nsh);
+        in_solid[sh] = true;
+        bb.Add(solids[i], shells[sh]);
+      }
+    }
+    const std::size_t nloose = r.count();
+    std::vector<TopoDS_Face> loose;
+    for (std::size_t i = 0; i < nloose; ++i) loose.push_back(faces[r.index(nf)]);
+    if (r.i != r.n) throw std::runtime_error("brep_rebuild: trailing data after the record");
+    std::size_t free_shells = 0;
+    for (bool b : in_solid) free_shells += b ? 0 : 1;
+    if (nso == 1 && free_shells == 0 && loose.empty()) return push(solids[0]);
+    TopoDS_Compound comp;
+    bb.MakeCompound(comp);
+    for (const TopoDS_Solid& so : solids) bb.Add(comp, so);
+    for (std::size_t i = 0; i < nsh; ++i) {
+      if (!in_solid[i]) bb.Add(comp, shells[i]);
+    }
+    for (const TopoDS_Face& f : loose) bb.Add(comp, f);
+    return push(comp);
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT brep_rebuild: ") + e.GetMessageString());
+  } catch (const std::exception&) {
+    throw;
+  } catch (...) {
+    throw std::runtime_error("OCCT brep_rebuild: unknown C++ exception");
+  }
+}
+
+bool OcctCtx::brep_check_valid(std::size_t h) {
+  try {
+    const TopoDS_Shape& s = at(h);
+    if (s.IsNull()) throw std::runtime_error("brep_check_valid: the shape is null");
+    BRepCheck_Analyzer analyzer(s);
+    return analyzer.IsValid();
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT brep_check_valid: ") + e.GetMessageString());
+  } catch (const std::exception&) {
+    throw;
+  } catch (...) {
+    throw std::runtime_error("OCCT brep_check_valid: unknown C++ exception");
   }
 }
 

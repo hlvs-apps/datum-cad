@@ -695,6 +695,7 @@ dependencies = [
  "datum-core",
  "datum-gui",
  "datum-occt",
+ "datum-param",
  "insta",
  "serde",
  "serde_json",
@@ -750,10 +751,18 @@ dependencies = [
  "cxx-build",
  "datum-core",
  "datum-fem",
+ "datum-param",
  "flate2",
  "libc",
  "sha2 0.11.1",
  "tempfile",
+]
+
+[[package]]
+name = "datum-param"
+version = "0.0.0"
+dependencies = [
+ "datum-core",
 ]
 
 [[package]]

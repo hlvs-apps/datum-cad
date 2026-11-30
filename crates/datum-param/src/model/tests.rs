@@ -1,0 +1,481 @@
+//! The neutral model: building, validation, ranges, evaluation.
+
+use std::collections::BTreeMap;
+
+use super::*;
+
+fn mm(v: f64) -> Quantity {
+    Quantity::mm(v)
+}
+
+/// A plate `w × d × t` with a derived `t`, a pocket at `(w / 2, d / 2)`, a guard.
+fn plate() -> ParamModel {
+    let mut b = ModelBuilder::new("plate");
+    b.param("w", mm(60.0)).unwrap();
+    b.param("d", mm(40.0)).unwrap();
+    b.derived("t", "w / 10 + 2mm").unwrap();
+    b.guard("d", CmpOp::Lt, "w").unwrap();
+    b.guard("w", CmpOp::Le, "200mm").unwrap();
+    b.guard("w", CmpOp::Gt, "10mm").unwrap();
+    b.guard("w", CmpOp::Ge, "5mm").unwrap();
+    let c = b.component("plate", ComponentRole::Made);
+    let body = b.body(c, "plate");
+    let corner = b.p2("0mm", "0mm").unwrap();
+    let (width, height) = (b.e("w").unwrap(), b.e("d").unwrap());
+    let sk = b.sketch(
+        c,
+        "outline",
+        SketchPlane::Base(BasePlane::XY),
+        vec![Curve::Rect {
+            corner,
+            width,
+            height,
+        }],
+    );
+    let distance = b.e("t").unwrap();
+    b.feature(
+        c,
+        "extrude",
+        FeatureKind::Extrude {
+            profile: sk,
+            distance,
+            direction: ExtentDirection::Positive,
+            op: BodyOp::New(body),
+        },
+    );
+    let id = b.identity().unwrap();
+    b.occurrence(None, "plate", c, id);
+    b.finish().unwrap()
+}
+
+#[test]
+fn evaluate_reproduces_the_defaults_and_follows_a_change() {
+    let m = plate();
+    let at_default = m.evaluate(&BTreeMap::new());
+    assert!(at_default.is_valid(), "{:?}", at_default.issues);
+    assert_eq!(at_default.params["t"], mm(8.0));
+    assert_eq!(
+        at_default.number("plate/extrude", "distance"),
+        Some(mm(8.0))
+    );
+    assert_eq!(
+        at_default.number("plate/outline", "curves[0].width"),
+        Some(mm(60.0))
+    );
+    assert_eq!(
+        at_default.number("occurrence plate", "translation.x"),
+        Some(mm(0.0))
+    );
+    let moved = m.evaluate(&[("w".to_string(), mm(100.0))].into_iter().collect());
+    assert!(moved.is_valid());
+    assert_eq!(moved.params["t"], mm(12.0));
+    assert_eq!(moved.number("plate/extrude", "distance"), Some(mm(12.0)));
+    // Every number is listed, in walk order.
+    let all: Vec<String> = moved.numbers().map(|(s, _)| s).collect();
+    assert_eq!(all[0], "plate/outline:curves[0].corner.u");
+    assert!(all.contains(&"plate/extrude:distance".to_string()));
+}
+
+#[test]
+fn guards_report_a_point_outside_the_described_region() {
+    let m = plate();
+    let ev = m.evaluate(&[("d".to_string(), mm(70.0))].into_iter().collect());
+    assert_eq!(ev.guards[0], GuardStatus::Violated);
+    assert!(ev.guards[1..].iter().all(|g| *g == GuardStatus::Holds));
+    assert!(!ev.is_valid());
+}
+
+#[test]
+fn a_point_may_set_only_free_parameters() {
+    let m = plate();
+    let ev = m.evaluate(
+        &[("t".to_string(), mm(9.0)), ("zz".to_string(), mm(1.0))]
+            .into_iter()
+            .collect(),
+    );
+    let sites: Vec<&str> = ev.issues.iter().map(|i| i.site.as_str()).collect();
+    assert_eq!(sites, vec!["point t", "point zz"]);
+    // The derived value is still computed from its drivers.
+    assert_eq!(ev.params["t"], mm(8.0));
+}
+
+#[test]
+fn ranges_come_from_constant_guards_and_keep_the_tightest_bound() {
+    let m = plate();
+    let w = m.param("w").unwrap();
+    let min = w.range.min.unwrap();
+    let max = w.range.max.unwrap();
+    // `w > 10mm` is tighter than `w >= 5mm`.
+    assert_eq!((min.value, min.inclusive), (mm(10.0), false));
+    assert_eq!((max.value, max.inclusive), (mm(200.0), true));
+    // `d < w` relates two parameters: a guard, no range.
+    assert_eq!(m.param("d").unwrap().range, ParamRange::default());
+}
+
+#[test]
+fn validation_rejects_broken_references_dimensions_and_order() {
+    let mut b = ModelBuilder::new("bad");
+    b.param("w", mm(10.0)).unwrap();
+    b.param("a", Quantity::rad(0.5)).unwrap();
+    let c = b.component("bad", ComponentRole::Made);
+    let body = b.body(c, "bad");
+    let tool = b.body(c, "tool");
+    let (w, a) = (b.e("w").unwrap(), b.e("a").unwrap());
+    // An extrude whose profile is no earlier sketch and whose distance is an angle.
+    b.feature(
+        c,
+        "extrude",
+        FeatureKind::Extrude {
+            profile: FeatureId(5),
+            distance: a,
+            direction: ExtentDirection::Positive,
+            op: BodyOp::New(body),
+        },
+    );
+    // A fillet of a slot no feature made.
+    b.feature(
+        c,
+        "fillet",
+        FeatureKind::Fillet {
+            body: tool,
+            edges: EdgeSelection::All,
+            radius: w,
+        },
+    );
+    let id = b.identity().unwrap();
+    b.occurrence(None, "bad", c, id);
+    let errs = match b.finish() {
+        Err(BuildError::Invalid(e)) => e,
+        other => panic!("{other:?}"),
+    };
+    let msgs: Vec<String> = errs.iter().map(|e| e.to_string()).collect();
+    assert!(
+        msgs.iter()
+            .any(|m| m.contains("bad/extrude.distance: must be a Length")),
+        "{msgs:?}"
+    );
+    assert!(
+        msgs.iter().any(|m| m.contains("not an earlier one")),
+        "{msgs:?}"
+    );
+    assert!(
+        msgs.iter().any(|m| m.contains("used before it is made")),
+        "{msgs:?}"
+    );
+}
+
+#[test]
+fn a_component_may_not_contain_itself() {
+    let mut b = ModelBuilder::new("loop");
+    let a = b.component("a", ComponentRole::Made);
+    let c = b.component("b", ComponentRole::Made);
+    let id = b.identity().unwrap();
+    b.occurrence(Some(a), "x", c, id);
+    b.occurrence(Some(c), "y", a, id);
+    b.occurrence(None, "top", a, id);
+    match b.finish() {
+        Err(BuildError::Invalid(e)) => {
+            assert!(e.iter().any(|e| e.message == "contains itself"), "{e:?}")
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn occurrences_walk_depth_first_with_member_paths() {
+    let mut b = ModelBuilder::new("asm");
+    let plate = b.component("plate", ComponentRole::Made);
+    let br = b.component("bracket", ComponentRole::Made);
+    let screw = b.component(
+        "screw",
+        ComponentRole::Purchased {
+            designation: "ISO 4762 M3x10".to_string(),
+        },
+    );
+    let id = b.identity().unwrap();
+    b.occurrence(Some(br), "a", plate, id);
+    b.occurrence(Some(br), "b", plate, id);
+    b.occurrence(None, "br", br, id);
+    b.occurrence(None, "s", screw, id);
+    let m = b.finish().unwrap();
+    let names: Vec<(Vec<usize>, String)> = walk_occurrences(&m, MAX_OCCURRENCES)
+        .into_iter()
+        .map(|(p, n, _)| (p.0, n))
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            (vec![0], "br".to_string()),
+            (vec![0, 0], "br/a".to_string()),
+            (vec![0, 1], "br/b".to_string()),
+            (vec![1], "s".to_string()),
+        ]
+    );
+    assert_eq!(
+        m.occurrence(&OccPath(vec![0, 1])).map(|o| o.component),
+        Some(plate)
+    );
+}
+
+#[test]
+fn the_expression_parser_builds_the_tree_it_reads() {
+    let mut b = ModelBuilder::new("p");
+    b.param("w", mm(10.0)).unwrap();
+    b.param("a", Quantity::rad(0.5)).unwrap();
+    let e = b
+        .e("-(w + 2mm) * cos(a) / 4 + max(w, 3cm) - -1.5mm")
+        .unwrap();
+    let m = b.model();
+    assert_eq!(
+        m.arena.display(e),
+        "-(w + 2mm) * cos(a) / 4 + max(w, 30mm) - -1.5mm"
+    );
+    let v = m.arena.value(e).unwrap().value;
+    assert!((v - (-(12.0) * 0.5f64.cos() / 4.0 + 30.0 + 1.5)).abs() < 1e-12);
+    let mut b2 = b.clone();
+    assert!(matches!(b2.e("w +"), Err(BuildError::Parse { .. })));
+    assert!(matches!(b2.e("zz * 2"), Err(BuildError::Unknown(_))));
+    assert!(matches!(b2.e("3 parsecs"), Err(BuildError::Parse { .. })));
+    assert!(matches!(b2.e("w / (w - 10mm)"), Err(BuildError::Expr(_))));
+}
+
+/// A base, a lever jointed to it by a revolute joint (frame `(px, 0, 5)` on the base,
+/// `(0, 0, 2)` on the lever, turned `30°`), a cap rigid on the lever, nested in `asm`.
+fn hinged() -> ParamModel {
+    hinged_at("30deg", "-30deg", "60deg")
+}
+
+/// [`hinged`] with the lever's turn at the pose and its limits.
+fn hinged_at(turn: &str, lo: &str, hi: &str) -> ParamModel {
+    let mut b = ModelBuilder::new("hinged");
+    b.param("px", mm(10.0)).unwrap();
+    let base = b.component("base", ComponentRole::Made);
+    let lever = b.component("lever", ComponentRole::Made);
+    let asm = b.component("asm", ComponentRole::Made);
+    let id = b.identity().unwrap();
+    b.occurrence(None, "base", base, id);
+    b.occurrence(Some(asm), "lever", lever, id);
+    b.occurrence(Some(asm), "cap", lever, id);
+    b.occurrence(None, "asm", asm, id);
+    let frame = |b: &mut ModelBuilder, x: &str, y: &str, z: &str| MateFrame {
+        origin: b.v3(x, y, z).unwrap(),
+        z: b.v3("0", "0", "1").unwrap(),
+        x: b.v3("1", "0", "0").unwrap(),
+    };
+    let fb = frame(&mut b, "px", "0mm", "5mm");
+    let fp = frame(&mut b, "0mm", "0mm", "2mm");
+    let (angle, offset) = (b.e(turn).unwrap(), b.e("0mm").unwrap());
+    let (lo, hi) = (b.e(lo).unwrap(), b.e(hi).unwrap());
+    b.joint(Joint {
+        name: "lever".into(),
+        kind: JointKind::Revolute { axis: Axis::Z },
+        base: OccPath(vec![0]),
+        placed: OccPath(vec![1, 0]),
+        frame_base: fb,
+        frame_placed: fp,
+        angle,
+        offset,
+        limits: Some(JointLimits { lo, hi }),
+        connector: None,
+        note: String::new(),
+    });
+    let f0 = frame(&mut b, "0mm", "0mm", "0mm");
+    let f1 = frame(&mut b, "0mm", "0mm", "0mm");
+    let (zero_a, lift) = (b.e("0deg").unwrap(), b.e("4mm").unwrap());
+    b.joint(Joint {
+        name: "cap".into(),
+        kind: JointKind::Rigid,
+        base: OccPath(vec![1, 0]),
+        placed: OccPath(vec![1, 1]),
+        frame_base: f0,
+        frame_placed: f1,
+        angle: zero_a,
+        offset: lift,
+        limits: None,
+        connector: None,
+        note: String::new(),
+    });
+    b.finish().unwrap()
+}
+
+// Value: protects=the pose a joint gives (frames coincide, then K = T(offset·z)·Rz(angle),
+// the placed frame undone), chained base-first through nested occurrences, following a
+// parameter; fails_when=the composition order, the turn sense or the chain changes;
+// why_new=Phase 6 joints; seam=none; no_claim=a target's own joint (the Fusion acceptance)
+#[test]
+fn joints_place_occurrences_and_follow_the_parameters() {
+    let m = hinged();
+    let ev = m.evaluate(&BTreeMap::new());
+    assert!(ev.issues.is_empty(), "{:?}", ev.issues);
+    let pose = |ev: &EvaluatedModel, name: &str| {
+        ev.poses
+            .iter()
+            .find(|p| p.name == name)
+            .map(|p| p.pose)
+            .unwrap()
+    };
+    let close = |a: [f64; 3], b: [f64; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-12);
+    // The lever: its frame (z 2) onto the base's (10, 0, 5), turned 30° about z.
+    let l = pose(&ev, "asm/lever");
+    assert!(close(l.trans, [10.0, 0.0, 3.0]), "{:?}", l.trans);
+    let c30 = 30f64.to_radians().cos();
+    assert!((l.rot[0][0] - c30).abs() < 1e-12 && (l.rot[1][0] - 0.5).abs() < 1e-12);
+    // The cap rides on the lever, 4 mm up its z.
+    assert!(close(pose(&ev, "asm/cap").trans, [10.0, 0.0, 7.0]));
+    assert_eq!(ev.poses.iter().filter(|p| p.jointed).count(), 2);
+    // px follows.
+    let moved = m.evaluate(&[("px".to_string(), mm(15.0))].into_iter().collect());
+    assert!(close(pose(&moved, "asm/lever").trans, [15.0, 0.0, 3.0]));
+    assert!(close(pose(&moved, "asm/cap").trans, [15.0, 0.0, 7.0]));
+    // The joint's numbers are evaluated like every other site.
+    assert_eq!(
+        moved.number("joint[0] lever", "frame_base.origin.x"),
+        Some(mm(15.0))
+    );
+}
+
+// Value: protects=the joint rules writers rely on (solve order, one joint per occurrence,
+// limits only on a limited kind, the slot dimensions); fails_when=a cyclic or doubly placed
+// joint validates; why_new=Phase 6; seam=none; no_claim=-
+#[test]
+fn joints_validate_their_order_and_kinds() {
+    let good = hinged();
+    assert!(good.validate().is_ok());
+    // The cap joint before the lever's: its base is placed by a LATER joint.
+    let mut m = good.clone();
+    m.joints.swap(0, 1);
+    let e = m.validate().unwrap_err();
+    assert!(e.iter().any(|e| e.message.contains("LATER joint")), "{e:?}");
+    // Placed twice.
+    let mut m = good.clone();
+    let mut again = m.joints[1].clone();
+    again.name = "again".into();
+    m.joints.push(again);
+    let e = m.validate().unwrap_err();
+    assert!(
+        e.iter().any(|e| e.message.contains("another joint")),
+        "{e:?}"
+    );
+    // Limits on a rigid joint, an angle in a length slot.
+    let mut m = good.clone();
+    m.joints[1].limits = m.joints[0].limits;
+    m.joints[1].offset = m.joints[0].angle;
+    let e = m.validate().unwrap_err();
+    assert!(
+        e.iter()
+            .any(|e| e.message.contains("no limited coordinate")),
+        "{e:?}"
+    );
+    assert!(e.iter().any(|e| e.site.ends_with(".offset")), "{e:?}");
+    // Its base inside the occurrence it places.
+    let mut m = good;
+    m.joints[0].base = OccPath(vec![1, 0]);
+    m.joints[0].placed = OccPath(vec![1]);
+    assert!(m.validate().is_err());
+}
+
+// Value: protects=a turn limit relative to the pose's turn INSIDE the range;
+// fails_when=the principal atan2 angle is subtracted (250°…290° at 270° → 340°…380°);
+// why_new=review finding joints.rs:493; seam=none; no_claim=Fusion's own limit semantics
+#[test]
+fn turn_limits_are_relative_to_the_pose_inside_the_range() {
+    let deg = |d: f64| d.to_radians();
+    let close = |a: f64, b: f64| (a - b).abs() < 1e-12;
+    assert!(close(
+        turn_within(deg(-90.0), deg(250.0), deg(290.0)),
+        deg(270.0)
+    ));
+    assert!(close(
+        turn_within(deg(30.0), deg(-30.0), deg(60.0)),
+        deg(30.0)
+    ));
+    assert!(close(
+        turn_within(deg(170.0), deg(-200.0), deg(-150.0)),
+        deg(-190.0)
+    ));
+    // On an end (float noise included) it stays there.
+    assert!(close(
+        turn_within(deg(-110.0), deg(250.0), deg(290.0)),
+        deg(250.0)
+    ));
+    // Outside a short range: the nearest whole-turn shift.
+    assert!(close(turn_within(deg(0.0), deg(10.0), deg(20.0)), deg(0.0)));
+    assert!(close(
+        turn_within(deg(350.0), deg(10.0), deg(20.0)),
+        deg(-10.0)
+    ));
+    // The Fusion joint's limits: −20° … 20° about the exported pose.
+    let m = hinged_at("-90deg", "250deg", "290deg");
+    let script = crate::target::ParamTarget::emit(
+        &crate::targets::fusion::FusionTarget,
+        &m,
+        &crate::target::EmitOptions::default(),
+    )
+    .unwrap()
+    .remove(0)
+    .contents;
+    let line = script
+        .lines()
+        .find(|l| l.contains("rotationLimits"))
+        .expect("a limited revolute joint");
+    let value = |key: &str| -> f64 {
+        let at = line.find(key).unwrap() + key.len();
+        line[at..]
+            .split(';')
+            .next()
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    };
+    assert!(close(value("minimumValue = "), deg(-20.0)), "{line}");
+    assert!(close(value("maximumValue = "), deg(20.0)), "{line}");
+}
+
+// Value: protects=a turn already inside its range is never moved (a range wider than a turn:
+// 400° in 0° … 720° stays 400°; a full-turn pivot at its upper stop, 360° in 0° … 360°, stays
+// there, so its Fusion limits are −360° … 0°, never 0° … 360°); fails_when=turn_within shifts
+// to the lowest whole-turn copy again; why_new=review finding eval.rs:374; seam=turn_within +
+// the writer's limits; no_claim=the lowering's turn (datum-occt tests/param_assembly.rs)
+#[test]
+fn a_turn_inside_its_range_stays_where_it_is() {
+    let deg = |d: f64| d.to_radians();
+    let close = |a: f64, b: f64| (a - b).abs() < 1e-12;
+    assert!(close(
+        turn_within(deg(400.0), deg(0.0), deg(720.0)),
+        deg(400.0)
+    ));
+    assert!(close(
+        turn_within(deg(360.0), deg(0.0), deg(360.0)),
+        deg(360.0)
+    ));
+    assert!(close(turn_within(deg(0.0), deg(0.0), deg(360.0)), deg(0.0)));
+    // Float noise past an end is still inside.
+    let noisy = deg(360.0) + 1e-12;
+    assert!(close(turn_within(noisy, deg(0.0), deg(360.0)), noisy));
+    let m = hinged_at("360deg", "0deg", "360deg");
+    let script = crate::target::ParamTarget::emit(
+        &crate::targets::fusion::FusionTarget,
+        &m,
+        &crate::target::EmitOptions::default(),
+    )
+    .unwrap()
+    .remove(0)
+    .contents;
+    let line = script
+        .lines()
+        .find(|l| l.contains("rotationLimits"))
+        .expect("a limited revolute joint");
+    let value = |key: &str| -> f64 {
+        let at = line.find(key).unwrap() + key.len();
+        line[at..]
+            .split(';')
+            .next()
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    };
+    assert!(close(value("minimumValue = "), deg(-360.0)), "{line}");
+    assert!(close(value("maximumValue = "), 0.0), "{line}");
+}

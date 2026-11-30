@@ -387,9 +387,9 @@ parameters require `mm`-dimensioned values; `Angle` parameters require `deg`/`ra
 | `intersect(a: Solid, b: Solid)` | `Solid` | `intersect(cylinder(10.0mm, 20.0mm, datum_z()), slab)` — keep only the material inside **both** (clip to an envelope; a tab = `box` ∩ `cylinder`). A `union` operand keeps each body's overlap. Disjoint / only-touching operands (empty result) → `E0490` |
 | `rotate(solid: Solid, ax, ay, az, angle: Angle)` | `Solid` | `rotate(widget, 1, 0, 0, 90deg)` — rigidly **rotate** `solid` by `angle` about the direction `(ax,ay,az)` through the **origin** (bare numbers: `1,0,0`=`+X`, `0,0,1`=`+Z`; need not be unit length). Zero axis `(0,0,0)` → `E0464`; `angle == 0` is a valid identity; non-finite → `E0408`. Compose with `move` to rotate about another point. `bore_hole` tolerates a rotation **about `+Z`** of its blank (it commutes with the bore), but a rotation **off `+Z`** tilts the blank → `E0465`; rotate about `+Z`, or drill BEFORE the rotation. |
 | `rect_profile(w: Length, h: Length)` | `Profile` | `rect_profile(40.0mm, 20.0mm)` — a closed 2D `w`x`h` rectangle centred on the origin. Dimensions **positive** else `E0439` |
-| `circle_profile(d: Length)` | `Profile` | `circle_profile(12.0mm)` — a closed circle of **diameter** `d`. `d` **positive** else `E0439` |
+| `circle_profile(d: Length)` | `Profile` | `circle_profile(12.0mm)` — a closed circle of **diameter** `d`, built as the **exact** circle (no polygon facets). `d` **positive** else `E0439` |
 | `regular_profile(n: Count, across_flats: Length)` | `Profile` | `regular_profile(6, 18.0mm)` — a regular `n`-gon sized by its **across-flats** distance (the hex-bar spanner size). `n >= 3` else `E0439` |
-| `rounded_rect_profile(w: Length, h: Length, r: Length)` | `Profile` | `rounded_rect_profile(40.0mm, 20.0mm, 5.0mm)` — a `w`x`h` rectangle with corner radius `r` (a slot). dims **positive**, `2r <= w` and `2r <= h`, else `E0439` |
+| `rounded_rect_profile(w: Length, h: Length, r: Length)` | `Profile` | `rounded_rect_profile(40.0mm, 20.0mm, 5.0mm)` — a `w`x`h` rectangle with corner radius `r` (a slot): **exact** straight sides and true quarter-arc corners (`2r == h` is a stadium). dims **positive**, `2r <= w` and `2r <= h`, else `E0439` |
 | `polygon_profile(points: [(Length, Length)])` | `Profile` | `polygon_profile([(0.0mm, 0.0mm), (40.0mm, 0.0mm), (40.0mm, 8.0mm), (0.0mm, 20.0mm)])` — an **arbitrary** closed outline through section-local points (either winding; do **not** repeat the first point). Vertices may be computed (`(w - h * tan(lean), h)`). < 3 / > 1024 points, a repeated point, zero area or a self-intersection → `E0486` at `datum check` |
 | `offset_profile(p: Profile, d: Length)` | `Profile` | `offset_profile(outline, 0.4mm)` — grow `p` outward by `d` (round convex corners), shrink when `d < 0`. An inward offset that collapses/splits the outline → `E0487` |
 | `fillet_profile(p: Profile, r: Length \| [Length])` | `Profile` | `fillet_profile(rect_profile(40.0mm, 20.0mm), 3.0mm)` rounds every sharp corner; `fillet_profile(poly, [0.0mm, 2.0mm, 2.0mm, 0.0mm])` one radius **per corner** in order (polygon: authored order; rect: CCW from lower-left; `0mm` = sharp). A radius that does not fit, a wrong count, or a round base → `E0488` |
@@ -1373,7 +1373,18 @@ mis-drilled hole pattern), `E0366` (`datum assembly`) a nested part not retained
 robot-plan on located connectors. Assembled export (`datum assembly -o`): `E0501` not `.step`,
 `E0502` writer failure, `E0503` an unplaced member, `E0504` an unplaceable fastener. Per-part
 export (`datum export -o <dir>`): `E0508` `-o` not a directory, `E0509` nothing to fabricate,
-`E0510` a write failed (the export's files are removed).
+`E0510` a write failed (the export's files are removed). Parametric export (`datum export
+--target fusion -o <dir>`, §4e of ERRORS.md): `W0901` a value that moves with a parameter but no
+expression records (exported frozen), `W0910` a subtree exported as a frozen body, `W0911` a
+derived parameter no expression records, `W0912` a decision no expression records, `W0913` a
+feature held in its form at export (a dropped `cut_opt`), `W0920` a fixed assembly pose that
+moves with a parameter, `W0921` a component frozen because the target cannot build it, `W0922` a
+condition on the parameters Fusion cannot check, `W0923` a script larger than one Fusion call,
+`W0940` a connector closing a loop that moves, `W0941` a freedom no joint kind holds, `E0920`
+`--strict` refused a fallback, `E0921` an underivable pose, `E0922` the target cannot build the
+model, `E0923` an unknown `--part`, `E0924` the parametric compile does not build what datum
+builds (exit 1); datum's own geometry build of the design at the exported values runs first
+(its `E04xx`, exit 1, nothing written).
 
 Retained joints (`ball_joint` / `hinge_joint` / `joint`, LANGUAGE.md §9.3): `E0720` a builder
 argument, `E0721` an unknown style (`keyed` / `snap` / `snap_repeated`), `E0722` no printable

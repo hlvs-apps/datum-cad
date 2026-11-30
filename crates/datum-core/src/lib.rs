@@ -89,6 +89,9 @@ pub mod standard;
 pub mod check;
 pub mod configure;
 pub mod eval;
+// Parametric export, Phase 1: the expression graph over a part function's parameters
+// and the evaluator's symbolic shadow of every number (`Design::param`). Pure, no OCCT.
+pub mod param;
 pub mod fit;
 
 // `datum configure` GUI backend: driven 2D dimensioning. `placement` is the tiny,
@@ -109,6 +112,9 @@ pub mod geom;
 pub mod geom_stub;
 /// The named product tree of a union deliverable (its STEP, `interference(x)` reports).
 pub mod step_names;
+/// The per-part naming and distinct-print rules shared by `datum export` and the
+/// parametric export (file stems, print keys, print names).
+pub mod part_plan;
 // W3 modeling vocabulary: the evaluator/lowerer glue for `sphere`, the general
 // `revolve(profile, …)` and the point-path sweep — geometry-free validation and the
 // kernel-failure -> E-code mapping (E0492–E0496).

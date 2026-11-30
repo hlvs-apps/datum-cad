@@ -13,6 +13,8 @@ path = "src/main.rs"
 [dependencies]
 clap.workspace = true
 datum-core = { path = "../datum-core" }
+# The parametric export (`datum export --target fusion`): the neutral model + the writers.
+datum-param = { path = "../datum-param" }
 datum-occt = { path = "../datum-occt", optional = true }
 datum-gui = { path = "../datum-gui", optional = true }
 serde_json.workspace = true

@@ -852,3 +852,37 @@ the summation order); a release-profile FEM test lane.
 **Effort:** S
 **Priority:** P2
 **Depends on:** None
+
+## Parametric Fusion export (deferred from the 0.15.0.0 pre-landing review, 2026-11-30)
+
+### Two exports into the same output directory at once
+**What:** Serialize `datum export --target fusion` runs that write the same `<stem>` into one `-o` directory (a lock file next to the staged commit in `crates/datum-cli/src/part_export.rs` ~825).
+**Why:** Two concurrent runs can interleave their staged renames and stale-file cleanup, leaving a main script from one export beside data scripts of the other. The data scripts now carry the export identity, so the build script refuses such a mix, but the files on disk are still mixed.
+**Context:** Raised by the outside voice in both review rounds; deferred as a rare manual-use case.
+**Effort:** S
+**Priority:** P3
+**Depends on:** None
+
+### Load the source once per export
+**What:** `crates/datum-param/src/export.rs` (~125) recompiles the `.datum` file from disk for the binding check, every perturbation step, `moved_plans` and each re-freeze; the CLI loads it separately too. Load the module once and pass the loaded program on.
+**Why:** A file saved mid-export (editor autosave) can make the report and moved poses describe another program than the one written; it is also redundant compile time.
+**Context:** Red Team, review round 1.
+**Effort:** M
+**Priority:** P3
+**Depends on:** None
+
+### Exporter cost on large frozen designs
+**What:** Memoize `arena.reads(e)` per expression in `crates/datum-param/src/lower/cx.rs` (~484) and walk occurrences once into a map in the writer's `header` (`writer.rs` ~1812).
+**Why:** Both are quadratic and run after evaluation, outside the fuel limit; a design with many tracked numbers and frozen gears can stall the export.
+**Context:** Native adversarial reader, review round 1.
+**Effort:** S
+**Priority:** P3
+**Depends on:** None
+
+### Smaller export edge cases from the review
+**What:** (1) `component_of_site` (`crates/datum-param/src/export.rs` ~299) splits a site on the first `/`, so a component name containing `/` maps wrongly (E0922 instead of a freeze). (2) No geometric replay of the lowered ParamModel at export time: E0924 and the new geometry build gate prove datum's side, but a lowering bug on a design the goldens do not cover still writes a wrong Fusion model (the OCCT replay runs in CI only). (3) Changing a parameter in Fusion's own dialog is not checked against datum's conditions until the parameters script runs. (4) `cargo check -p datum-cli --no-default-features` fails (`file_size` missing in `main.rs`); check whether main has the same failure.
+**Why:** Each can give a wrong or missing result in an edge case; none was found on a real design.
+**Context:** Review rounds 1 and 2 of the 0.15.0.0 ship.
+**Effort:** M
+**Priority:** P3
+**Depends on:** None

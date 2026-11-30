@@ -1211,9 +1211,11 @@ holds); see the tag catalog in §8.3.
 - `rect_profile` / `circle_profile` / `regular_profile` / `rounded_rect_profile` build a closed 2D
   **`Profile`** centred on the local origin: a `w`×`h` rectangle, a circle of **diameter** `d`, a
   regular `n`-gon by **across-flats** distance (`n >= 3`), and a corner-radius slot (`2r <= w,h`).
-  A non-positive/degenerate dimension → `E0439`. A circle/rounded corner is discretized in
-  `datum-core` at a **fixed segment count**, so the same source yields the same polygon across
-  OCCT versions.
+  A non-positive/degenerate dimension → `E0439`. A circle is **exact**: the kernel builds two
+  true half-circle edges, so an extrude is a real cylinder, a revolve a real torus, a sweep a
+  real pipe (no polygon facets). A rounded rect is **exact** too: four straight sides and four
+  true quarter-arc corners (`2r == h` drops the two sides the arcs meet across — a stadium;
+  `2r == w == h` is the circle).
 - `polygon_profile([(x, y), …])` builds an **arbitrary simple polygon** through section-local
   `(Length, Length)` points in authored order (either winding — it is normalized to CCW keeping
   point 0 first). The first point is **not** repeated at the end. Vertices may be computed
@@ -1237,7 +1239,9 @@ holds); see the tag catalog in §8.3.
   `20×10` rect — is allowed and makes a stadium). `E0488` for: a non-positive radius (negative
   per-corner), all radii `0mm`, a radius list whose length is not the corner count, a positive
   radius on a straight-through vertex, a radius that does not fit, a `circle_profile` /
-  `rounded_rect_profile` base (already round), a per-corner list on an `offset_profile` /
+  `rounded_rect_profile` base (already round — also an `offset_profile` of one: an offset
+  circle is a circle, an offset rounded rect keeps round corners unless an inward offset
+  deeper than its radius made them sharp), a per-corner list on an `offset_profile` /
   `fillet_profile` result (not corner-addressable — give one radius), or such a result with no
   sharp vertex left. Example: `fillet_profile(rect_profile(40.0mm, 20.0mm), [3.0mm, 3.0mm, 0.0mm, 0.0mm])`.
   Profile ops compose: `fillet_profile(offset_profile(outline, 1.0mm), 0.5mm)`.
@@ -2763,6 +2767,17 @@ Subcommands (each accepts a `.datum` file or a module directory):
   (An `.stl` of a single part is written in its print orientation, §7.4.)
 - `datum export FILE -o DIR` — one `<part>.step` (modeling frame) + `<part>.stl` (IN PRINT
   ORIENTATION: turned so the part's `print_up` points `+Z`, §7.4) per fabricated part.
+- `datum export FILE --target fusion -o DIR [--fn <part>] [--set name=value]… [--part <name>]
+  [--strict]` — PARAMETRIC export to Autodesk Fusion: the part function (default the first
+  `emit`), pinned like `datum configure` (its defaults, `--set`), as `<design>.fusion.ts` (a
+  script that rebuilds it with the parameters as Fusion user parameters) +
+  `<design>.fusion.params.ts`. An assembly becomes one component per distinct part, its copies
+  occurrences at the solved poses, each placed by a joint that follows the parameters
+  (`docs/targets/JOINTS.md`), nested `br/a` sub-assemblies, fasteners and
+  panel nuts as purchased parts. The joint proofs and the obligations run before anything is
+  written; `--strict` refuses any frozen / fixed / structural fallback (`E0920`). Codes
+  `W0901`, `W0910`–`W0913`, `W0920`–`W0923`, `W0940`, `W0941`, `E0920`–`E0924`
+  (`docs/ERRORS.md` §4e).
 - `datum verify FILE [--fem]` — compile + measure obligations (no export). FEM obligations
   (§9.2) are measured only with `--fem`; without it they are INDETERMINATE (`W0800`, exit 3).
 - `datum simulate FILE --motion [--fem]` — the MOTION check of every `ride(...)` (§9.4): per ride

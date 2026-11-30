@@ -1,0 +1,11 @@
+// Fusion acceptance (datum-param): an open-top cup — a box shelled with its top face open.
+fn main() {
+    process fdm;
+    emit cup();
+}
+
+fn cup(w: Length = 40.0mm, d: Length = 30.0mm, h: Length = 20.0mm, wall: Length = 2.0mm) -> Solid {
+    require(2.0 * wall < d);
+    let b = box(w, d, h);
+    return shell(b, b.face_top, wall);
+}

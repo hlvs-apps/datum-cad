@@ -59,8 +59,15 @@ use crate::ir::{
 };
 use crate::span::Span;
 
+pub mod brep;
 pub mod fem;
 pub mod memo;
+
+pub use brep::{
+    BSplineCurve2, BSplineCurve3, BSplineSurface, BrepCoedge, BrepCurve, BrepCurve2d, BrepDesc,
+    BrepEdge, BrepFace, BrepFrame, BrepLoop, BrepPcurve, BrepShell, BrepSolid, BrepSurface,
+    BrepVertex,
+};
 
 pub use fem::{
     FemBound, FemCase, FemChanges, FemExtremum, FemFixture, FemFixtureReport, FemForce,
@@ -1117,9 +1124,9 @@ pub trait GeometryBackend {
     /// closed by the builder). The OCCT backend builds it with a
     /// `BRepBuilderAPI_MakePolygon` (closed) → `BRepBuilderAPI_MakeFace`, REQUIRING
     /// success before returning. This is the kernel face an `extrude`/`sweep`/`loft`
-    /// drags. The DETERMINISM-CRITICAL discretization (a circle → a fixed polygon) is
-    /// done by the lowerer (`datum-core`), NOT here, so the same source yields the
-    /// same polygon across OCCT versions.
+    /// drags. The polygon is computed by the lowerer (`datum-core`), NOT here, so the
+    /// same source yields the same polygon across OCCT versions. (A circle, a rounded
+    /// rectangle and a builder outline are exact: [`Self::profile_outline`].)
     ///
     /// The default errors so a focused test mock that builds no profiles need not
     /// provide it — a `profile` it never calls surfaces as a clean `Err`, never a
@@ -1131,8 +1138,10 @@ pub trait GeometryBackend {
     }
 
     /// Build a planar FACE from a closed builder OUTLINE of straight segments and EXACT
-    /// circular arcs ([`crate::ir::Profile::Outline`]) in the `Z = 0` plane, CCW, the
-    /// first vertex NOT repeated. The OCCT backend builds every arc as a true circle edge
+    /// circular arcs ([`crate::ir::Profile::Outline`], a `circle_profile` as its two
+    /// half arcs — [`circle_outline`] — and a `rounded_rect_profile` as its lines and
+    /// quarter arcs — [`rounded_rect_outline`]) in the `Z = 0` plane, CCW, the first vertex NOT
+    /// repeated. The OCCT backend builds every arc as a true circle edge
     /// (`GC_MakeArcOfCircle` through the three points), so a revolve / extrude of it has
     /// true toroidal / spherical / cylindrical faces; it REQUIRES a valid face of
     /// positive area.
@@ -1367,6 +1376,37 @@ pub trait GeometryBackend {
     fn triangulate(&mut self, _h: Handle, _deflection: f64) -> GeometryResult<TriMesh> {
         Err(GeometryError::new(
             "this backend does not triangulate solids (triangulate unimplemented)",
+        ))
+    }
+
+    /// The EXACT boundary representation of shape `h` as kernel-neutral data
+    /// ([`BrepDesc`]): every vertex, edge (exact curve + range), face (exact surface +
+    /// orientation + loops of coedges with their pcurves), shell and solid, with shared
+    /// edges and vertices referenced by index. A frozen body of a parametric export (a
+    /// gear, a printed thread, an imported part) is rebuilt from it in the target
+    /// (`docs/targets/FUSION.md`). Deterministic for a given shape (kernel traversal
+    /// order). A surface or curve kind with no exact description is an error with code
+    /// `E0511` naming the kind — never an approximation.
+    ///
+    /// The default errors (the [`StubBackend`] has no B-rep); the OCCT backend implements
+    /// it.
+    fn describe_brep(&mut self, _h: Handle) -> GeometryResult<BrepDesc> {
+        Err(GeometryError::new(
+            "this backend does not describe B-reps (describe_brep unimplemented)",
+        ))
+    }
+
+    /// BUILD the shape a [`BrepDesc`] describes (the inverse of
+    /// [`describe_brep`](Self::describe_brep)): the frozen bodies of a parametric model
+    /// replayed through a backend (`datum_param::replay`). The topology is rebuilt as
+    /// described (shared edges and vertices, the tolerances); a description that fails
+    /// [`BrepDesc::validate`] is an `Err`.
+    ///
+    /// The default errors (the [`StubBackend`] has no B-rep); the OCCT backend implements
+    /// it.
+    fn build_brep(&mut self, _desc: &BrepDesc) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not build B-reps (build_brep unimplemented)",
         ))
     }
 
@@ -3336,12 +3376,13 @@ fn pattern_count(
     Ok(n)
 }
 
-/// The number of straight segments used to discretize a curved profile arc (a full
-/// circle, or each rounded corner of a rounded rectangle). Fixed and deterministic
-/// so the SAME source yields the SAME polygon — and therefore the same kernel
-/// geometry — across OCCT versions and re-evaluations (§3 determinism contract). 64
-/// segments approximates a circle to well under meshing tolerance at any practical
-/// part size while keeping the polygon (and the prism it extrudes) small.
+/// The number of straight segments per full turn used to discretize a curved profile
+/// arc where a POLYGON is wanted: the deterministic approximation of an exact outline —
+/// a builder outline's arcs, a `circle_profile`, a `rounded_rect_profile`'s corners —
+/// for a backend without arcs ([`outline_polygon`]; the OCCT kernel builds those as true
+/// circle edges). Fixed and
+/// deterministic so the SAME source yields the SAME polygon across OCCT versions and
+/// re-evaluations (§3 determinism contract).
 pub const PROFILE_ARC_SEGMENTS: u32 = 64;
 
 /// One vertex of a builder outline handed to [`GeometryBackend::profile_outline`] (the
@@ -3353,6 +3394,66 @@ pub struct OutlinePoint {
     pub at: (f64, f64),
     /// `None`: a straight edge to the next vertex; `Some(p)`: the circular arc through `p`.
     pub arc_through: Option<(f64, f64)>,
+}
+
+/// The EXACT outline of a circle of radius `r` about `c`: two half arcs, CCW, from
+/// `(c.x + r, c.y)` through `(c.x, c.y + r)` to `(c.x − r, c.y)` and back through
+/// `(c.x, c.y − r)`. `circle_profile`'s kernel face ([`GeometryBackend::profile_outline`]
+/// builds each half as a true circle edge) and the parametric replay's circle are this
+/// one outline, so both build the same face.
+pub fn circle_outline(c: (f64, f64), r: f64) -> [OutlinePoint; 2] {
+    [
+        OutlinePoint {
+            at: (c.0 + r, c.1),
+            arc_through: Some((c.0, c.1 + r)),
+        },
+        OutlinePoint {
+            at: (c.0 - r, c.1),
+            arc_through: Some((c.0, c.1 - r)),
+        },
+    ]
+}
+
+/// The straight run (mm) up to which a `rounded_rect_profile`'s side is no edge at all:
+/// at `2r == w` (or `h`) the two corner arcs meet tangentially and the outline drops that
+/// side (a stadium; a circle at `2r == w == h`). It is the kernel's `Precision::Confusion`
+/// (1e-7 mm): OCCT's outline builder refuses two consecutive vertices closer than that, so
+/// a shorter side kept as an edge would be `E0443` on a valid profile. The parametric
+/// export drops the same sides at the same threshold.
+pub const ROUNDED_RECT_MIN_SIDE: f64 = 1e-7;
+
+/// The EXACT outline of a `rounded_rect_profile(w, h, r)` (validated by the caller: `r > 0`,
+/// `2r <= w`, `2r <= h`), centred on the origin, CCW from the bottom side's right end: per
+/// corner one true quarter arc (through its 45° point) followed by the straight side to the
+/// next corner — a side no longer than [`ROUNDED_RECT_MIN_SIDE`] (`2r == w` or `h`) is
+/// dropped, so the arcs meet tangentially. Its kernel face
+/// ([`GeometryBackend::profile_outline`]) is this outline — the four lines and four quarter
+/// arcs the parametric export sketches.
+pub fn rounded_rect_outline(w: f64, h: f64, r: f64) -> Vec<OutlinePoint> {
+    let (hw, hh) = (w / 2.0, h / 2.0);
+    let (a, b) = (hw - r, hh - r);
+    let m = r * std::f64::consts::FRAC_PI_4.cos();
+    // (arc start, the arc's 45° point, arc end = the side's start, the side's length).
+    let corners = [
+        ((a, -hh), (a + m, -b - m), (hw, -b), 2.0 * b),
+        ((hw, b), (a + m, b + m), (a, hh), 2.0 * a),
+        ((-a, hh), (-a - m, b + m), (-hw, b), 2.0 * b),
+        ((-hw, -b), (-a - m, -b - m), (-a, -hh), 2.0 * a),
+    ];
+    let mut out = Vec::with_capacity(8);
+    for (start, mid, end, side) in corners {
+        out.push(OutlinePoint {
+            at: start,
+            arc_through: Some(mid),
+        });
+        if side > ROUNDED_RECT_MIN_SIDE {
+            out.push(OutlinePoint {
+                at: end,
+                arc_through: None,
+            });
+        }
+    }
+    out
 }
 
 /// The circle through three points `(centre, radius)`, `None` when they are (nearly)
@@ -3667,7 +3768,8 @@ pub type FilletCorner = (f64, f64, f64);
 /// all-zero per-corner radii, a per-corner list whose length is not the corner count
 /// (or on a base that is not corner-addressable), a positive radius on a collinear
 /// (straight-through) vertex, an already-round base (`circle_profile`,
-/// `rounded_rect_profile`), no sharp corner at all, or a radius that does not fit.
+/// `rounded_rect_profile`, or an `offset_profile` chain of one that stays round —
+/// [`round_offset_chain`]), no sharp corner at all, or a radius that does not fit.
 /// A degenerate primitive base is its own `E0439` (from [`profile_polygon`]).
 pub fn fillet_corners(
     design: &Design,
@@ -3715,6 +3817,12 @@ pub fn fillet_corners(
             ));
         }
         Profile::Offset { .. } | Profile::Fillet { .. } => {
+            if let Some(what) = round_offset_chain(design, base) {
+                return Err(fail(format!(
+                    "fillet_profile's base is already round ({what}; no sharp corner to \
+                     fillet)"
+                )));
+            }
             if matches!(radii, FilletRadii::PerCorner(_)) {
                 return Err(fail(
                     "per-corner fillet_profile radii need a corner-addressable base \
@@ -3784,6 +3892,115 @@ pub fn fillet_corners(
     Ok(Some(out))
 }
 
+/// Whether the `offset_profile` chain `pid` is ALREADY ROUND — no sharp corner for a
+/// `fillet_profile` to find — decided on the IR: `Some(what it is)` for an offset (of an
+/// offset …) of a `circle_profile` (a concentric circle) or of a `rounded_rect_profile`
+/// whose corner radius stays positive (each offset `d` turns the corner radius `ρ` into
+/// `max(ρ + d, 0)`: an inward offset past the radius leaves sharp corners, an outward one
+/// rounds them again). Only when every offset of the chain leaves a profile at all: an
+/// inward offset that collapses it (a circle's radius, a rounded rectangle's half-width
+/// down to `0`) is `None`, so the offset's own `E0487` surfaces at lowering, never a
+/// misleading "already round". `None` — the kernel finds the corners — for any other base,
+/// or a chain through a `fillet_profile`. Bounded by the arena size (a malformed cycle
+/// cannot loop); the evaluator charges the walk to fuel ([`offset_chain_len`]).
+fn round_offset_chain(design: &Design, pid: ProfileId) -> Option<&'static str> {
+    let mut offsets = Vec::new();
+    let mut cur = pid;
+    for _ in 0..=design.profiles.len() {
+        match design.profiles.get(cur.0)? {
+            Profile::Offset { base, distance } => {
+                offsets.push(distance.value);
+                cur = *base;
+            }
+            Profile::Circle { d } => {
+                // Innermost first: the radius after every offset stays positive.
+                let mut rho = d.value / 2.0;
+                for dd in offsets.iter().rev() {
+                    rho += dd;
+                    if rho.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+                        return None;
+                    }
+                }
+                return Some("an offset_profile of a circle_profile is a circle");
+            }
+            Profile::RoundedRect { w, h, r } => {
+                let (mut half, mut rho) = (w.value.min(h.value) / 2.0, r.value);
+                for dd in offsets.iter().rev() {
+                    half += dd;
+                    if half.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+                        return None;
+                    }
+                    rho = (rho + dd).max(0.0);
+                }
+                return (rho > ROUNDED_RECT_MIN_SIDE).then_some(
+                    "an offset_profile of a rounded_rect_profile keeps its corners round",
+                );
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// How many `offset_profile` links a [`fillet_corners`] call on `pid` walks
+/// ([`round_offset_chain`]): `0` for any other base, else the offsets down to the profile
+/// the chain ends at (at most the arena size). The evaluator charges them to fuel, so
+/// repeated fillets of one deep chain cannot outrun the budget.
+pub fn offset_chain_len(design: &Design, pid: ProfileId) -> u64 {
+    let mut n = 0u64;
+    let mut cur = pid;
+    for _ in 0..design.profiles.len() {
+        match design.profiles.get(cur.0) {
+            Some(Profile::Offset { base, .. }) => {
+                n += 1;
+                cur = *base;
+            }
+            _ => break,
+        }
+    }
+    n
+}
+
+/// A `circle_profile`'s radius, its diameter validated: a non-finite or non-positive
+/// diameter is `E0439` (a degenerate profile has no area).
+fn circle_radius(d: f64, span: Span) -> Result<f64, Diagnostic> {
+    finite_param(d, "circle_profile diameter", span)?;
+    if d <= 0.0 {
+        return Err(Diagnostic::error(
+            "a profile's diameter must be positive (a degenerate profile has no area)",
+            span,
+        )
+        .with_code("E0439"));
+    }
+    Ok(d / 2.0)
+}
+
+/// A `rounded_rect_profile`'s `(w, h, r)`, validated: a non-finite dimension is `E0408`, a
+/// non-positive one or a corner radius that does not fit (`2r > w` or `2r > h`: the corners
+/// would overlap) `E0439`.
+fn rounded_rect_dims(w: f64, h: f64, r: f64, span: Span) -> Result<(f64, f64, f64), Diagnostic> {
+    finite_param(w, "rounded_rect_profile width", span)?;
+    finite_param(h, "rounded_rect_profile height", span)?;
+    finite_param(r, "rounded_rect_profile corner radius", span)?;
+    if w <= 0.0 || h <= 0.0 || r <= 0.0 {
+        return Err(Diagnostic::error(
+            "a profile's width, height and corner radius must be positive (a degenerate \
+             profile has no area)",
+            span,
+        )
+        .with_code("E0439"));
+    }
+    if 2.0 * r > w || 2.0 * r > h {
+        return Err(Diagnostic::error(
+            "a rounded_rect_profile's corner radius is too large for its width/height \
+             (the rounded corners would overlap)",
+            span,
+        )
+        .with_code("E0439"));
+    }
+    Ok((w, h, r))
+}
+
 /// The plain-`f64` points of an IR builder outline.
 fn outline_points(vertices: &[crate::ir::OutlineVertex]) -> Vec<OutlinePoint> {
     vertices
@@ -3801,14 +4018,17 @@ fn outline_points(vertices: &[crate::ir::OutlineVertex]) -> Vec<OutlinePoint> {
 /// (§3): it lives here in `datum-core`, NOT the backend, so the same source yields
 /// the same polygon across OCCT versions. Curved profiles are approximated with a
 /// FIXED [`PROFILE_ARC_SEGMENTS`] count (never a kernel default) so the result is
-/// reproducible.
+/// reproducible. For a `circle_profile`, a `rounded_rect_profile` and a builder outline
+/// this polygon is only the deterministic APPROXIMATION (validation, a backend without
+/// arcs): their kernel
+/// face is exact (`Lowerer::profile_face` → [`GeometryBackend::profile_outline`]).
 ///
 /// Degeneracy is rejected with E0439 (mirroring the box E0422 positivity guard):
 ///  - any non-positive / non-finite dimension (`rect_profile(0mm, …)`),
 ///  - a `regular_profile` with `< 3` sides (a polygon needs at least a triangle) or
 ///    more than [`MAX_PROFILE_SIDES`] (the lowering runaway guard),
 ///  - a `rounded_rect_profile` whose corner radius does not fit (`2r > w` or `2r > h`).
-pub(crate) fn profile_polygon(profile: &Profile, span: Span) -> Result<Vec<(f64, f64)>, Diagnostic> {
+pub fn profile_polygon(profile: &Profile, span: Span) -> Result<Vec<(f64, f64)>, Diagnostic> {
     let degenerate = |what: &str| {
         Diagnostic::error(
             format!("a profile's {what} must be positive (a degenerate profile has no area)"),
@@ -3827,19 +4047,14 @@ pub(crate) fn profile_polygon(profile: &Profile, span: Span) -> Result<Vec<(f64,
             // CCW from the lower-left corner, centred on the origin.
             Ok(vec![(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)])
         }
+        // A circle's polygon is its deterministic approximation (the kernel face is the
+        // EXACT circle — `Lowerer::profile_face` builds [`circle_outline`]).
         Profile::Circle { d } => {
-            finite_param(d.value, "circle_profile diameter", span)?;
-            if d.value <= 0.0 {
-                return Err(degenerate("diameter"));
-            }
-            let r = d.value / 2.0;
-            let n = PROFILE_ARC_SEGMENTS;
-            let mut pts = Vec::with_capacity(n as usize);
-            for i in 0..n {
-                let theta = std::f64::consts::TAU * (i as f64) / (n as f64);
-                pts.push((r * theta.cos(), r * theta.sin()));
-            }
-            Ok(pts)
+            let r = circle_radius(d.value, span)?;
+            outline_polygon(&circle_outline((0.0, 0.0), r)).map_err(|m| {
+                Diagnostic::error(format!("internal error: invalid circle outline: {m}"), span)
+                    .with_code("E0439")
+            })
         }
         Profile::Regular { n, across_flats } => {
             finite_param(across_flats.value, "regular_profile across-flats", span)?;
@@ -3879,42 +4094,18 @@ pub(crate) fn profile_polygon(profile: &Profile, span: Span) -> Result<Vec<(f64,
             }
             Ok(pts)
         }
+        // A rounded rectangle's polygon is its deterministic approximation (the kernel
+        // face is the EXACT outline — `Lowerer::profile_face` builds
+        // [`rounded_rect_outline`]).
         Profile::RoundedRect { w, h, r } => {
-            finite_param(w.value, "rounded_rect_profile width", span)?;
-            finite_param(h.value, "rounded_rect_profile height", span)?;
-            finite_param(r.value, "rounded_rect_profile corner radius", span)?;
-            if w.value <= 0.0 || h.value <= 0.0 || r.value <= 0.0 {
-                return Err(degenerate("width, height and corner radius"));
-            }
-            // The corner radius must fit: a radius wider than half an extent would
-            // make the rounded corners overlap (a degenerate, self-intersecting wire).
-            if 2.0 * r.value > w.value || 2.0 * r.value > h.value {
-                return Err(Diagnostic::error(
-                    "a rounded_rect_profile's corner radius is too large for its width/height \
-                     (the rounded corners would overlap)",
+            let (w, h, r) = rounded_rect_dims(w.value, h.value, r.value, span)?;
+            outline_polygon(&rounded_rect_outline(w, h, r)).map_err(|m| {
+                Diagnostic::error(
+                    format!("internal error: invalid rounded rectangle outline: {m}"),
                     span,
                 )
-                .with_code("E0439"));
-            }
-            let (hw, hh, cr) = (w.value / 2.0, h.value / 2.0, r.value);
-            // Each rounded corner is a quarter arc of `cr` about the corner centre.
-            // Build CCW starting at the +X edge, sweeping the four corners in order.
-            let seg = (PROFILE_ARC_SEGMENTS / 4).max(1);
-            // (corner centre, arc start angle) for each of the 4 corners, CCW.
-            let corners = [
-                ((hw - cr, -(hh - cr)), -std::f64::consts::FRAC_PI_2), // bottom-right
-                ((hw - cr, hh - cr), 0.0),                             // top-right
-                ((-(hw - cr), hh - cr), std::f64::consts::FRAC_PI_2),  // top-left
-                ((-(hw - cr), -(hh - cr)), std::f64::consts::PI),      // bottom-left
-            ];
-            let mut pts = Vec::with_capacity(4 * (seg as usize + 1));
-            for ((cx, cy), start) in corners {
-                for i in 0..=seg {
-                    let theta = start + std::f64::consts::FRAC_PI_2 * (i as f64) / (seg as f64);
-                    pts.push((cx + cr * theta.cos(), cy + cr * theta.sin()));
-                }
-            }
-            Ok(pts)
+                .with_code("E0439")
+            })
         }
         Profile::Polygon { points } => {
             let raw: Vec<(f64, f64)> = points.iter().map(|(x, y)| (x.value, y.value)).collect();
@@ -4127,7 +4318,7 @@ fn imported_in_place_edit_error(tag: &str, is_edge: bool, span: Span) -> Diagnos
 /// Determinism is STRUCTURAL: this function depends ONLY on the IR extents and the
 /// tag string, so the same source yields the same keys on every machine and every
 /// OCCT version. The kernel's face order never enters.
-fn resolve_box_face_tag(extents: Option<(f64, f64, f64)>, tag: &str) -> Vec<FaceKey> {
+pub fn resolve_box_face_tag(extents: Option<(f64, f64, f64)>, tag: &str) -> Vec<FaceKey> {
     /// One entry of the box face-tag catalog (§5): the tag name, the face key
     /// (centroid + outward normal), and the face area (the last §3 tie-break term).
     struct CatalogFace {
@@ -4238,7 +4429,7 @@ fn canonical_sort_edges(edges: &mut [EdgeKey]) {
 ///
 /// Determinism is STRUCTURAL: this depends ONLY on the IR extents and the tag string,
 /// so the same source yields the same keys on every machine and every OCCT version.
-fn resolve_box_edge_tag(extents: Option<(f64, f64, f64)>, tag: &str) -> Vec<EdgeKey> {
+pub fn resolve_box_edge_tag(extents: Option<(f64, f64, f64)>, tag: &str) -> Vec<EdgeKey> {
     let Some((dx, dy, dz)) = extents else {
         return Vec::new();
     };
@@ -4269,7 +4460,7 @@ fn resolve_box_edge_tag(extents: Option<(f64, f64, f64)>, tag: &str) -> Vec<Edge
 /// shared edge is the one bordering BOTH. Returns the matching edge keys
 /// (canonically ordered), or `None` if the two faces share ZERO or MORE THAN ONE edge
 /// (the ambiguous/empty case the caller maps to E0444). A non-box base yields `None`.
-fn resolve_box_edge_between(
+pub fn resolve_box_edge_between(
     extents: Option<(f64, f64, f64)>,
     face_a: &str,
     face_b: &str,
@@ -5231,6 +5422,56 @@ fn cacheable_compound(design: &Design, compound: &crate::ir::Shape) -> bool {
                 .as_ref()
                 .is_some_and(|p| compound.inputs.iter().any(|&i| i == p.a || i == p.b))
         })
+}
+
+/// The connector graph a `union` is placed by when the lowering builds the deliverable
+/// `root` (see `Lowerer::assembly_graph`).
+fn union_assembly_graph(design: &Design, root: Option<ShapeId>) -> crate::assembly::AssemblyGraph {
+    match root {
+        Some(r)
+            if Some(r) != crate::history::assembly_root(design)
+                && matches!(
+                    design.shapes.get(r.0).map(|s| &s.kind),
+                    Some(crate::ir::ShapeKind::Union)
+                ) =>
+        {
+            crate::assembly::build_graph_for(design, r)
+        }
+        _ => crate::assembly::build_graph(design),
+    }
+}
+
+/// The SOLVED placement the lowering applies to each member (`inputs`, in order) of the
+/// `union` / `fuse` shape `id` when it builds the deliverable `root` — the identity for a
+/// member the solver does not place, exactly as `lower_union` / `lower_fuse` place them.
+/// Empty for any other kind (the parametric export reads it: a member placed by a
+/// connector is no plain body of its part).
+pub fn member_transforms(
+    design: &Design,
+    root: ShapeId,
+    id: ShapeId,
+) -> Vec<crate::assembly::Transform> {
+    let Some(shape) = design.shapes.get(id.0) else {
+        return Vec::new();
+    };
+    let graph = match shape.kind {
+        ShapeKind::Union => union_assembly_graph(design, Some(root)),
+        ShapeKind::Fuse => crate::assembly::build_graph(design),
+        _ => return Vec::new(),
+    };
+    let solved = crate::assembly::solve(design, &graph);
+    shape
+        .inputs
+        .iter()
+        .map(|&input| {
+            graph
+                .parts
+                .iter()
+                .find(|p| p.shape == input)
+                .and_then(|m| solved.placement(m.index))
+                .unwrap_or(crate::assembly::Transform::IDENTITY)
+        })
+        .collect()
 }
 
 /// The walker that lowers one shape (and, recursively, its inputs).
@@ -6386,9 +6627,11 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     /// Build the planar section FACE of profile `pid`: walk its (linear) op chain —
     /// `offset_profile`/`fillet_profile` nodes — ITERATIVELY down to the primitive base
     /// (bounded by the arena size, so a malformed cycle cannot loop), build the
-    /// primitive face from its DETERMINISTIC `datum-core` polygon ([`profile_polygon`]),
-    /// then apply the ops innermost-first. A plain primitive makes exactly the single
-    /// `backend.profile` call it always did, so existing sections are unchanged.
+    /// primitive face — a `circle_profile` as its EXACT [`circle_outline`], a
+    /// `rounded_rect_profile` as its EXACT [`rounded_rect_outline`] and a builder outline
+    /// with its exact arcs ([`GeometryBackend::profile_outline`]), every other (polygonal)
+    /// primitive from its DETERMINISTIC `datum-core` polygon ([`profile_polygon`]) — then
+    /// apply the ops innermost-first.
     ///
     /// Errors: a degenerate primitive E0439 / invalid polygon E0486 (from
     /// [`profile_polygon`]); the primitive face's kernel build E0443 (`what` names the
@@ -6426,20 +6669,33 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 prim => break prim,
             }
         };
-        let built = if let Profile::Outline { vertices } = base {
-            // A builder outline: its EXACT arcs go to the kernel (validated and wound CCW
-            // here, on its deterministic polygon).
-            let outline = outline_ccw(&outline_points(vertices)).map_err(|m| {
-                Diagnostic::error(
-                    format!("internal error: invalid builder outline: {m}"),
-                    span,
-                )
-                .with_code("E0439")
-            })?;
-            self.backend.profile_outline(&outline)
-        } else {
-            let polygon = profile_polygon(base, span)?;
-            self.backend.profile(&polygon)
+        let built = match base {
+            Profile::Outline { vertices } => {
+                // A builder outline: its EXACT arcs go to the kernel (validated and wound
+                // CCW here, on its deterministic polygon).
+                let outline = outline_ccw(&outline_points(vertices)).map_err(|m| {
+                    Diagnostic::error(
+                        format!("internal error: invalid builder outline: {m}"),
+                        span,
+                    )
+                    .with_code("E0439")
+                })?;
+                self.backend.profile_outline(&outline)
+            }
+            // A circle is the EXACT circle: two true half-circle edges, no polygon.
+            Profile::Circle { d } => {
+                let r = circle_radius(d.value, span)?;
+                self.backend.profile_outline(&circle_outline((0.0, 0.0), r))
+            }
+            // A rounded rectangle is EXACT: four lines and four true quarter arcs.
+            Profile::RoundedRect { w, h, r } => {
+                let (w, h, r) = rounded_rect_dims(w.value, h.value, r.value, span)?;
+                self.backend.profile_outline(&rounded_rect_outline(w, h, r))
+            }
+            _ => {
+                let polygon = profile_polygon(base, span)?;
+                self.backend.profile(&polygon)
+            }
         };
         let mut face = built.map_err(|e| {
             let span = e.span.unwrap_or(span);
@@ -6487,8 +6743,9 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         Ok(face)
     }
 
-    /// Lower an `extrude(profile, height, axis)` to a [`GeometryBackend::profile`]
-    /// (a planar face from the profile's deterministic discretized polygon) followed
+    /// Lower an `extrude(profile, height, axis)` to the profile's section face
+    /// (`profile_face`: a circle / rounded rectangle / builder outline exact, a
+    /// polygonal primitive its deterministic polygon) followed
     /// by a [`GeometryBackend::extrude`] (a prism `height` along `+Z`). The axis is
     /// `inputs[0]`, a pure datum (not built); the prism is raised along `+Z`, the
     /// convention every builder shares.
@@ -6518,8 +6775,8 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                     .with_code("E0441"),
             );
         }
-        // Build the planar section face (the deterministic primitive polygon + any
-        // offset/fillet ops — see `profile_face`), then prism it. A kernel failure
+        // Build the planar section face (the primitive + any offset/fillet ops — see
+        // `profile_face`), then prism it. A kernel failure
         // surfaces as a localized E-code, never a raw kernel message or a crash.
         let face = self.profile_face(profile_id, span, "the extrude profile face")?;
         self.backend.extrude(face, height).map_err(|e| {
@@ -6532,10 +6789,10 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         })
     }
 
-    /// Lower a `sweep(profile, path)` to a [`GeometryBackend::profile`] (a planar
-    /// face from the profile's deterministic discretized polygon) followed by a
+    /// Lower a `sweep(profile, path)` to the profile's section face (`profile_face`)
+    /// followed by a
     /// [`GeometryBackend::sweep`] (drag the face along the path's deterministic
-    /// polyline). Both the profile polygon (§3) and the path wire (§3) are computed
+    /// polyline). Both the profile face (§3) and the path wire (§3) are computed
     /// HERE, in `datum-core`, so the same source yields the same swept solid across
     /// OCCT versions.
     ///
@@ -6599,9 +6856,9 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         })
     }
 
-    /// Lower a `loft(profiles, height, axis)` to one [`GeometryBackend::profile`] per
-    /// section (each a planar face from that profile's deterministic discretized
-    /// polygon, raised to its even height along `+Z` via a translate) followed by a
+    /// Lower a `loft(profiles, height, axis)` to one section face per profile
+    /// (`profile_face`, raised to its even height along `+Z` via a translate)
+    /// followed by a
     /// [`GeometryBackend::loft`] over the placed faces. The axis is `inputs[0]`, a
     /// pure datum (not built); the sections rise along `+Z`, the shared builder
     /// convention. Every profile polygon (§3) is computed HERE, in `datum-core`, so
@@ -6653,8 +6910,8 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 Diagnostic::error("a loft's height must be positive", span).with_code("E0441"),
             );
         }
-        // Build each section face (`profile_face`: the deterministic primitive polygon
-        // + any offset/fillet ops) and place it at its even height along `+Z`: section
+        // Build each section face (`profile_face`: the primitive + any offset/fillet
+        // ops) and place it at its even height along `+Z`: section
         // `k` of `n` sits at `k/(n-1) · height`, so the first is at `Z = 0` and the
         // last at `Z = height`. A kernel failure on any step surfaces as E0443.
         let n = profiles.len();
@@ -8500,18 +8757,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     /// is never solved as an assembly of its own (its one-member graph would fail the
     /// design's ride checks, E0751).
     fn assembly_graph(&self) -> crate::assembly::AssemblyGraph {
-        match self.root {
-            Some(r)
-                if Some(r) != crate::history::assembly_root(self.design)
-                    && matches!(
-                        self.design.shapes.get(r.0).map(|s| &s.kind),
-                        Some(crate::ir::ShapeKind::Union)
-                    ) =>
-            {
-                crate::assembly::build_graph_for(self.design, r)
-            }
-            _ => crate::assembly::build_graph(self.design),
-        }
+        union_assembly_graph(self.design, self.root)
     }
 
     /// The solved transform for the union member built from `input`, by matching
@@ -10261,14 +10507,82 @@ mod tests {
         assert_eq!(a.len(), 6, "a hexagon has 6 vertices");
 
         // Two ways to name the SAME circle (a fresh build each time) discretize to the
-        // SAME polygon — the resolution does not depend on construction order.
+        // SAME polygon — the resolution does not depend on construction order. A
+        // circle's polygon is only the approximation of its exact outline (two half
+        // arcs, `circle_outline`), sampled ON the circle at the fixed count.
         let circ = Profile::Circle {
             d: crate::ir::Quantity::mm(20.0),
         };
         let c1 = profile_polygon(&circ, Span::new(0, 0)).expect("circle 1");
         let c2 = profile_polygon(&circ, Span::new(0, 0)).expect("circle 2");
         assert_eq!(c1, c2);
+        assert_eq!(c1, outline_polygon(&circle_outline((0.0, 0.0), 10.0)).unwrap());
         assert_eq!(c1.len(), PROFILE_ARC_SEGMENTS as usize);
+        assert!(c1.iter().all(|&(x, y)| (x.hypot(y) - 10.0).abs() < 1e-12));
+        // A degenerate circle is E0439 (non-finite: E0408), never a panic.
+        for d in [0.0, -2.0] {
+            let bad = Profile::Circle {
+                d: crate::ir::Quantity::mm(d),
+            };
+            let e = profile_polygon(&bad, Span::new(0, 0)).expect_err("degenerate");
+            assert_eq!(e.code.as_deref(), Some("E0439"), "{}", e.message);
+        }
+    }
+
+    #[test]
+    fn a_rounded_rect_is_four_exact_quarter_arcs_and_its_straight_sides() {
+        use crate::ir::Quantity;
+        let sp = Span::new(0, 0);
+        let rr = |w: f64, h: f64, r: f64| Profile::RoundedRect {
+            w: Quantity::mm(w),
+            h: Quantity::mm(h),
+            r: Quantity::mm(r),
+        };
+        // On the boundary of the rounded rectangle: inside the box, and on the corner
+        // circle wherever it is past the straight sides.
+        let on_boundary = |(x, y): (f64, f64), w: f64, h: f64, r: f64| {
+            let (a, b) = (w / 2.0 - r, h / 2.0 - r);
+            let (dx, dy) = ((x.abs() - a).max(0.0), (y.abs() - b).max(0.0));
+            if dx > 0.0 && dy > 0.0 {
+                (dx.hypot(dy) - r).abs() < 1e-9
+            } else {
+                (x.abs() - w / 2.0).abs() < 1e-9 || (y.abs() - h / 2.0).abs() < 1e-9
+            }
+        };
+        // (w, h, r, outline vertices): 4 arcs + 4 sides; a stadium drops the two sides
+        // its arcs meet across; 2r == w == h is a circle of four quarter arcs.
+        // A side within the kernel's confusion distance (1e-7 mm) is dropped too: OCCT
+        // refuses two vertices that close (E0443 on a valid profile); a longer one is kept.
+        for (w, h, r, n) in [
+            (40.0, 20.0, 9.0, 8),
+            (40.0, 20.0, 10.0, 6),
+            (20.0, 40.0, 10.0, 6),
+            (20.0, 20.0, 10.0, 4),
+            (20.0 + 5e-8, 40.0, 10.0, 6),
+            (20.0 + 1e-6, 40.0, 10.0, 8),
+        ] {
+            let outline = rounded_rect_outline(w, h, r);
+            assert_eq!(outline.len(), n, "{w}x{h} r{r}");
+            assert_eq!(outline.iter().filter(|v| v.arc_through.is_some()).count(), 4);
+            for v in &outline {
+                assert!(on_boundary(v.at, w, h, r), "{:?}", v.at);
+                if let Some(t) = v.arc_through {
+                    assert!(on_boundary(t, w, h, r), "{t:?}");
+                }
+            }
+            // Its polygon is the outline's deterministic approximation, CCW, on the
+            // boundary, the same on every call.
+            let p = profile_polygon(&rr(w, h, r), sp).expect("polygon");
+            assert_eq!(p, outline_polygon(&outline).unwrap());
+            assert_eq!(p, profile_polygon(&rr(w, h, r), sp).unwrap());
+            assert!(p.iter().all(|&q| on_boundary(q, w, h, r)));
+            assert!(outline_ccw(&outline).is_ok());
+        }
+        // A degenerate or overlapping rounded rect is E0439, never a panic.
+        for (w, h, r) in [(0.0, 10.0, 1.0), (10.0, 10.0, 0.0), (10.0, 10.0, 5.01)] {
+            let e = profile_polygon(&rr(w, h, r), sp).expect_err("degenerate");
+            assert_eq!(e.code.as_deref(), Some("E0439"), "{}", e.message);
+        }
     }
 
     // ---- Lowering: sweep (a profile dragged along a path) ----------------
@@ -10293,10 +10607,12 @@ mod tests {
         let Some(StubNode::Sweep { inner, path_points }) = b.node(root) else {
             panic!("a sweep root should be a sweep node, got {:?}", b.node(root));
         };
-        // The wrapped node is the circle section face (PROFILE_ARC_SEGMENTS vertices).
+        // The wrapped node is the circle section face: its EXACT outline, which the stub
+        // (no arcs) records as the outline's deterministic polygon.
+        let circle = outline_polygon(&circle_outline((0.0, 0.0), 5.0)).unwrap();
         assert!(matches!(
             b.node(*inner),
-            Some(StubNode::Profile { points }) if *points == PROFILE_ARC_SEGMENTS as usize
+            Some(StubNode::Profile { points }) if *points == circle.len()
         ));
         // The arc spine has at least two points (a 90° arc => one quarter-turn worth).
         assert!(*path_points >= 2, "the path has at least two points");
@@ -11084,6 +11400,67 @@ mod tests {
     }
 
     #[test]
+    fn fillet_corners_sees_an_offset_of_a_round_base_as_already_round() {
+        // REGRESSION: `fillet_profile(offset_profile(circle_profile(d), -1mm), 0.5mm)` was
+        // a vague kernel E0488 ("no sharp corner to round") once the circle became exact;
+        // the chain walk names it like a fillet of the circle itself.
+        use crate::ir::FilletRadii;
+        let sp = Span::new(0, 0);
+        let mm = |v: f64| Quantity::mm(v);
+        let mut d = Design::default();
+        let circle = d.add_profile(Profile::Circle { d: mm(10.0) });
+        let inner = d.add_profile(Profile::Offset { base: circle, distance: mm(-1.0) });
+        let twice = d.add_profile(Profile::Offset { base: inner, distance: mm(3.0) });
+        let rr = d.add_profile(Profile::RoundedRect { w: mm(40.0), h: mm(20.0), r: mm(3.0) });
+        let rr_in = d.add_profile(Profile::Offset { base: rr, distance: mm(-2.0) });
+        let rr_out = d.add_profile(Profile::Offset { base: rr, distance: mm(1.0) });
+        // An inward offset past the corner radius leaves SHARP corners — the kernel
+        // finds them (Ok(None)); an outward offset afterwards rounds them again.
+        let rr_sharp = d.add_profile(Profile::Offset { base: rr, distance: mm(-4.0) });
+        let rr_regrown = d.add_profile(Profile::Offset { base: rr_sharp, distance: mm(0.5) });
+        let rr_flat = d.add_profile(Profile::Offset { base: rr, distance: mm(-3.0) });
+        let uniform = FilletRadii::Uniform(mm(0.5));
+        for (base, what) in [
+            (inner, "circle"),
+            (twice, "circle"),
+            (rr_in, "rounded_rect_profile"),
+            (rr_out, "rounded_rect_profile"),
+            (rr_regrown, "rounded_rect_profile"),
+        ] {
+            let e = fillet_corners(&d, base, &uniform, sp).expect_err(what);
+            assert_eq!(e.code.as_deref(), Some("E0488"), "{}", e.message);
+            assert!(
+                e.message.contains("already round") && e.message.contains(what),
+                "{}",
+                e.message
+            );
+            // Per-corner radii on such a base: still "already round" (the better repair).
+            let per = FilletRadii::PerCorner(vec![mm(0.5); 4]);
+            let e = fillet_corners(&d, base, &per, sp).expect_err(what);
+            assert!(e.message.contains("already round"), "{}", e.message);
+        }
+        for base in [rr_sharp, rr_flat] {
+            assert_eq!(fillet_corners(&d, base, &uniform, sp).unwrap(), None);
+        }
+        // An inward offset that COLLAPSES the profile is no "already round": the kernel's
+        // E0487 for that offset surfaces at lowering (a circle of radius 5 offset −6, a
+        // 40×20 rounded rect offset −10; a later outward offset does not resurrect it).
+        let gone = d.add_profile(Profile::Offset { base: circle, distance: mm(-6.0) });
+        let gone_regrown = d.add_profile(Profile::Offset { base: gone, distance: mm(8.0) });
+        let at_zero = d.add_profile(Profile::Offset { base: circle, distance: mm(-5.0) });
+        let rr_gone = d.add_profile(Profile::Offset { base: rr, distance: mm(-10.0) });
+        let rr_gone_regrown = d.add_profile(Profile::Offset { base: rr_gone, distance: mm(12.0) });
+        for base in [gone, gone_regrown, at_zero, rr_gone, rr_gone_regrown] {
+            assert_eq!(fillet_corners(&d, base, &uniform, sp).unwrap(), None);
+        }
+        // A fillet anywhere in the chain leaves the decision to the kernel.
+        let sq = d.add_profile(Profile::Rect { w: mm(10.0), h: mm(10.0) });
+        let f = d.add_profile(Profile::Fillet { base: sq, radii: FilletRadii::Uniform(mm(1.0)) });
+        let fo = d.add_profile(Profile::Offset { base: f, distance: mm(-0.5) });
+        assert_eq!(fillet_corners(&d, fo, &uniform, sp).unwrap(), None);
+    }
+
+    #[test]
     fn lowering_a_profile_chain_applies_the_ops_innermost_first() {
         // extrude(fillet_profile(offset_profile(polygon), 2mm), 1mm): the primitive face,
         // then the offset, then the (kernel-decided, uniform) fillet, then the prism.
@@ -11133,11 +11510,13 @@ mod tests {
 
     #[test]
     fn lowering_a_primitive_profile_is_unchanged_by_the_op_chain_walker() {
-        // REGRESSION: a plain primitive section is still exactly ONE profile node.
+        // REGRESSION: a plain primitive section is still exactly ONE profile node (a
+        // circle its exact outline, the stub's record the outline's polygon).
+        let circle = outline_polygon(&circle_outline((0.0, 0.0), 5.0)).unwrap();
         for (expr, points) in [
             ("rect_profile(20.0mm, 10.0mm)", 4usize),
             ("regular_profile(6, 12.0mm)", 6),
-            ("circle_profile(10.0mm)", PROFILE_ARC_SEGMENTS as usize),
+            ("circle_profile(10.0mm)", circle.len()),
         ] {
             let src = format!(
                 "fn main() {{ process fdm; emit b(); }}\n\

@@ -1,0 +1,2349 @@
+//! The Fusion 360 writer: a [`ParamModel`] as ONE inline TypeScript script for
+//! `MCP.ExecuteTypeScript` (docs/targets/FUSION.md is the recipe book; every recipe here
+//! is one proven there or by this crate's acceptance runs).
+//!
+//! The script makes a new parametric document, declares every parameter as a user
+//! parameter (`createByString`, a unit on every literal, the name resolved at run time
+//! and every expression validated with `isValidExpression`), builds each component's
+//! timeline from construction planes and fully-dimensioned sketches, places the
+//! occurrences, recomputes, health-checks every timeline item and reports what it built
+//! (`adsk.result`: parameters, every body's volume / area / centroid / box / topology).
+//!
+//! Output is a pure function of the model: the same model gives the same bytes.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
+use super::expr::{literal, number, param_unit, Printer};
+use super::names::fusion_names;
+use super::prelude::prelude_for;
+use crate::model::*;
+use crate::target::*;
+use datum_core::span::Span;
+
+/// The Fusion 360 target (TypeScript for `MCP.ExecuteTypeScript`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FusionTarget;
+
+impl ParamTarget for FusionTarget {
+    fn name(&self) -> &'static str {
+        "fusion"
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        capabilities()
+    }
+
+    fn emit(
+        &self,
+        model: &ParamModel,
+        options: &EmitOptions,
+    ) -> Result<Vec<OutputFile>, EmitError> {
+        let script = build_script(model, options)?;
+        Ok(vec![OutputFile {
+            path: format!("{}.ts", options.stem),
+            contents: script,
+        }])
+    }
+}
+
+/// The Fusion capability table (docs/targets/MODEL.md mirrors it).
+pub fn capabilities() -> Capabilities {
+    use Construct as C;
+    use Support::*;
+    let row = |construct, support, proven| Capability {
+        construct,
+        support,
+        proven,
+    };
+    Capabilities {
+        target: "fusion",
+        rows: vec![
+            row(C::Parameter, Partial("Length / Angle / Count / ratio (and Area, Volume, Force, Stress, Mass, Time); names resolved at run time; ranges are comments and every guard is checked by the scripts (after the recompute; the parameters script also before it assigns); a structural parameter is built in at export (no user parameter)"), true),
+            row(C::Sketch, Partial("base / offset / angled planes and the plane normal to a path start; lines, three-point arcs, circles, rectangles, polygons fully dimensioned; a spline path runs through FIXED points"), true),
+            row(C::Extrude, Parametric, true),
+            row(C::Revolve, Parametric, true),
+            row(C::Sweep, Partial("along a line / arc chain (parametric) or a spline (fixed points)"), true),
+            row(C::Loft, Parametric, true),
+            row(C::Primitive, Parametric, true),
+            row(C::Fillet, Partial("edges picked by key once, on the default geometry; Fusion's topology naming carries them"), true),
+            row(C::Chamfer, Partial("edges picked by key once, on the default geometry"), true),
+            row(C::Shell, Partial("open faces picked by key once, on the default geometry"), true),
+            row(C::Combine, Partial("the tools of a body pattern are the copies present at build time"), true),
+            row(C::Move, Partial("a rotation axis is fixed at export (the angle follows)"), true),
+            row(C::Mirror, Partial("normals along X / Y / Z only (else reported); the normal is fixed at export"), true),
+            row(C::Pattern, Partial("linear along X / Y / Z; circular over a constant full turn (else reported)"), true),
+            row(C::Hole, Parametric, true),
+            row(C::Frozen, Partial("an exact fixed body: BRepBodyDefinition in a base feature (FUSION.md §7); follows no parameter; needs the B-rep in the model, else reported"), true),
+            row(C::Component, Parametric, true),
+            row(C::Occurrence, Partial("placed by its joint (the ground and sub-assemblies grounded at their pose); the script checks every pose after recompute"), true),
+            row(C::SubAssembly, Partial("nested components, grounded at the identity; their members jointed in the root's context"), true),
+            row(C::Purchased, Partial("an empty component marked with its designation, or its frozen envelope"), true),
+            row(C::Connector, Partial("kept as data in the script header; the one that places a part is its joint"), true),
+            row(C::Joint, Partial("joint origins whose offsets are expressions (their orientation fixed at export); rigid / revolute / slider / cylindrical / planar / ball motions; a rigid twist as the joint's angle / offset (expressions); limits on a revolute / slider coordinate, relative to the exported pose"), true),
+        ],
+    }
+}
+
+/// A JavaScript single-quoted string literal (`brep::js_quoted`'s escaping: control
+/// characters and the line terminators U+2028 / U+2029 included).
+fn js(s: &str) -> String {
+    super::brep::js_quoted(s, '\'')
+}
+
+/// A comment line's text: every JavaScript line terminator (`\n`, `\r`, U+2028, U+2029)
+/// becomes a space, so the text cannot end the comment.
+fn comment(s: &str) -> String {
+    s.replace(['\n', '\r', '\u{2028}', '\u{2029}'], " ")
+}
+
+fn nums(v: &[f64]) -> String {
+    let parts: Vec<String> = v.iter().map(|x| number(*x)).collect();
+    format!("[{}]", parts.join(", "))
+}
+
+type Vec3 = [f64; 3];
+
+fn cross(a: Vec3, b: Vec3) -> Vec3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn axis_vec(a: Axis) -> Vec3 {
+    match a {
+        Axis::X => [1.0, 0.0, 0.0],
+        Axis::Y => [0.0, 1.0, 0.0],
+        Axis::Z => [0.0, 0.0, 1.0],
+    }
+}
+
+fn axis_index(a: Axis) -> usize {
+    match a {
+        Axis::X => 0,
+        Axis::Y => 1,
+        Axis::Z => 2,
+    }
+}
+
+fn base_index(b: BasePlane) -> usize {
+    match b {
+        BasePlane::XY => 0,
+        BasePlane::XZ => 1,
+        BasePlane::YZ => 2,
+    }
+}
+
+/// The `(u, v)` axes of a coordinate plane (model.rs conventions).
+fn base_frame(b: BasePlane) -> (Vec3, Vec3) {
+    match b {
+        BasePlane::XY => ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+        BasePlane::XZ => ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+        BasePlane::YZ => ([0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
+    }
+}
+
+/// `v` turned by `a` about the unit vector `k` (Rodrigues).
+fn rotate_vec(v: Vec3, k: Vec3, a: f64) -> Vec3 {
+    let (s, c) = a.sin_cos();
+    let kxv = cross(k, v);
+    let kv = k[0] * v[0] + k[1] * v[1] + k[2] * v[2];
+    let mut out = [0.0; 3];
+    for i in 0..3 {
+        out[i] = v[i] * c + kxv[i] * s + k[i] * kv * (1.0 - c);
+    }
+    out
+}
+
+/// A plane's numeric frame at the default point: origin, u, v (mm / unit vectors).
+#[derive(Clone, Copy)]
+struct Frame3 {
+    o: Vec3,
+    u: Vec3,
+    v: Vec3,
+}
+
+impl Frame3 {
+    fn n(&self) -> Vec3 {
+        cross(self.u, self.v)
+    }
+
+    fn point(&self, u: f64, v: f64) -> Vec3 {
+        [
+            self.o[0] + u * self.u[0] + v * self.v[0],
+            self.o[1] + u * self.u[1] + v * self.v[1],
+            self.o[2] + u * self.u[2] + v * self.v[2],
+        ]
+    }
+}
+
+/// The emitter's state for one script.
+struct Writer<'m> {
+    model: &'m ParamModel,
+    printer: Printer<'m>,
+    out: String,
+    notes: Vec<String>,
+    unsupported: Vec<Unsupported>,
+    /// Per component index: its TS variable once created.
+    comp_var: BTreeMap<usize, String>,
+    /// Per (component, plane key): the construction plane's TS variable.
+    planes: BTreeMap<(usize, String), String>,
+    /// Per (component, path sketch): the path start, model mm.
+    path_start: BTreeMap<(usize, usize), Vec3>,
+    /// The script id of every occurrence ([`occurrence_ids`]): its variable `o<id>` and its
+    /// `tag` (what the report finds it by).
+    occ_ids: OccIds,
+    /// The frozen bodies' names (= their functions' identifiers), in emission order.
+    frozen_names: Vec<String>,
+    /// The frozen bodies' functions (`brep::frozen_body_ts`), in emission order.
+    frozen_fns: Vec<String>,
+    /// SPLIT mode ([`emit_calls`]): every frozen body reads its data from the design's
+    /// attributes (stored by the data scripts, slices of at most this many bytes) instead
+    /// of carrying it inline.
+    data_mode: Option<usize>,
+    /// In split mode: each frozen body's name and data slices, in emission order.
+    frozen_data: Vec<(String, Vec<String>)>,
+}
+
+impl<'m> Writer<'m> {
+    fn line(&mut self, s: &str) {
+        self.out.push_str("  ");
+        self.out.push_str(s);
+        self.out.push('\n');
+    }
+
+    fn note(&mut self, s: String) {
+        if !self.notes.contains(&s) {
+            self.notes.push(s);
+        }
+    }
+
+    fn unsupported(&mut self, site: &str, construct: Construct, reason: &str) {
+        self.unsupported.push(Unsupported {
+            site: site.to_string(),
+            construct,
+            reason: reason.to_string(),
+        });
+    }
+
+    fn val(&self, id: ExprId) -> f64 {
+        self.model.default_value(id).map(|q| q.value).unwrap_or(0.0)
+    }
+
+    fn is_const(&self, id: ExprId) -> bool {
+        matches!(
+            self.model.arena.get(id).map(|n| &n.node),
+            Some(Node::Const(_))
+        )
+    }
+
+    /// An expression template (`{w} / 4`), or `0` with the failure recorded.
+    fn ex(&mut self, site: &str, id: ExprId) -> String {
+        match self.printer.print(id, self.model.params.len()) {
+            Ok(s) => s,
+            Err(e) => {
+                self.unsupported(site, Construct::Parameter, &e.message());
+                "0".to_string()
+            }
+        }
+    }
+
+    /// A coordinate template: `''` when STRUCTURALLY zero (a constant 0).
+    fn coord(&mut self, site: &str, id: ExprId) -> String {
+        if self.is_const(id) && self.val(id) == 0.0 {
+            String::new()
+        } else {
+            self.ex(site, id)
+        }
+    }
+
+    /// Whether any of `ids` depends on a parameter.
+    fn varies(&self, ids: &[ExprId]) -> bool {
+        ids.iter().any(|id| !self.model.arena.reads(*id).is_empty())
+    }
+
+    fn v3(&self, v: V3) -> Vec3 {
+        [self.val(v[0]), self.val(v[1]), self.val(v[2])]
+    }
+
+    // ---- parameters ------------------------------------------------------------
+
+    fn params(&mut self, fusion: &BTreeMap<String, String>) {
+        self.line("// ---- parameters (datum name, Fusion name, expression, unit, note, expected internal value)");
+        let model = self.model;
+        for (i, p) in model.params.iter().enumerate() {
+            let site = format!("parameter {}", p.name);
+            if p.structural {
+                // It fixes HOW MUCH geometry there is: no CAD parameter can follow it, so
+                // its uses are its value at export (Printer) and it is no user parameter.
+                let value = literal(p.default).map(|l| l.0).unwrap_or_default();
+                self.line(&format!(
+                    "// {} = {value}: structural — fixed at export, not a user parameter",
+                    comment(&p.name)
+                ));
+                self.note(format!(
+                    "parameter {} = {value} is STRUCTURAL (it fixes how much geometry there is): its value at export is built in; re-export to change it",
+                    p.name
+                ));
+                continue;
+            }
+            let Some((unit, factor)) = param_unit(p.dim) else {
+                self.unsupported(
+                    &site,
+                    Construct::Parameter,
+                    &format!("no Fusion unit for a {}", p.dim.type_name()),
+                );
+                continue;
+            };
+            let text = match p.role {
+                ParamRole::Free { .. } => match literal(p.default) {
+                    Ok((s, _)) => s,
+                    Err(e) => {
+                        self.unsupported(&site, Construct::Parameter, &e.message());
+                        continue;
+                    }
+                },
+                ParamRole::Derived { expr } => match self.printer.print(expr, i) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        self.unsupported(&site, Construct::Parameter, &e.message());
+                        continue;
+                    }
+                },
+            };
+            let mut note = String::new();
+            if !p.comment.is_empty() {
+                let _ = write!(note, "; {}", p.comment);
+            }
+            let bound = |b: &Option<Bound>| -> Option<String> {
+                b.as_ref()
+                    .and_then(|b| literal(b.value).ok().map(|(s, _)| (s, b.inclusive)))
+                    .map(|(s, inc)| format!("{s}{}", if inc { "" } else { " (excl.)" }))
+            };
+            match (bound(&p.range.min), bound(&p.range.max)) {
+                (None, None) => {}
+                (lo, hi) => {
+                    let _ = write!(
+                        note,
+                        "; range {} .. {}",
+                        lo.unwrap_or_else(|| "-inf".to_string()),
+                        hi.unwrap_or_else(|| "+inf".to_string())
+                    );
+                }
+            }
+            let fname = fusion
+                .get(&p.name)
+                .cloned()
+                .unwrap_or_else(|| p.name.clone());
+            let expect = p.default.value * factor;
+            let l = format!(
+                "param({}, {}, {}, {}, {}, {});",
+                js(&p.name),
+                js(&fname),
+                js(&text),
+                js(unit),
+                js(&note),
+                number(expect)
+            );
+            self.line(&l);
+        }
+    }
+
+    // ---- planes and sketches ---------------------------------------------------------
+
+    /// The plane's numeric frame at the default point, and its TS expression.
+    fn plane(
+        &mut self,
+        ci: usize,
+        cv: &str,
+        site: &str,
+        plane: &SketchPlane,
+    ) -> Option<(Frame3, String)> {
+        match *plane {
+            SketchPlane::Base(b) => {
+                let (u, v) = base_frame(b);
+                let name = [
+                    "xYConstructionPlane",
+                    "xZConstructionPlane",
+                    "yZConstructionPlane",
+                ][base_index(b)];
+                Some((Frame3 { o: [0.0; 3], u, v }, format!("{cv}.{name}")))
+            }
+            SketchPlane::Offset { base, distance } => {
+                let (u, v) = base_frame(base);
+                let n = cross(u, v);
+                let d = self.val(distance);
+                let f = Frame3 {
+                    o: [n[0] * d, n[1] * d, n[2] * d],
+                    u,
+                    v,
+                };
+                let key = format!("offset {} #{}", base_index(base), distance.index());
+                if let Some(var) = self.planes.get(&(ci, key.clone())) {
+                    return Some((f, var.clone()));
+                }
+                let var = format!("pl{ci}_{}", self.planes.len());
+                let e = self.ex(&format!("{site}.plane.offset"), distance);
+                let l = format!(
+                    "const {var} = offsetPlane({cv}, {}, {}, {}, {});",
+                    base_index(base),
+                    js(&e),
+                    nums(&n),
+                    js(&format!("plane {var}"))
+                );
+                self.line(&l);
+                self.planes.insert((ci, key), var.clone());
+                Some((f, var))
+            }
+            SketchPlane::Angled { base, axis, angle } => {
+                let in_plane = match base {
+                    BasePlane::XY => axis != Axis::Z,
+                    BasePlane::XZ => axis != Axis::Y,
+                    BasePlane::YZ => axis != Axis::X,
+                };
+                if !in_plane {
+                    self.unsupported(
+                        site,
+                        Construct::Sketch,
+                        "an angled plane's axis must lie in its base plane",
+                    );
+                    return None;
+                }
+                let (u0, v0) = base_frame(base);
+                let a = self.val(angle);
+                let k = axis_vec(axis);
+                let f = Frame3 {
+                    o: [0.0; 3],
+                    u: rotate_vec(u0, k, a),
+                    v: rotate_vec(v0, k, a),
+                };
+                let key = format!(
+                    "angle {} {} #{}",
+                    base_index(base),
+                    axis_index(axis),
+                    angle.index()
+                );
+                if let Some(var) = self.planes.get(&(ci, key.clone())) {
+                    return Some((f, var.clone()));
+                }
+                let var = format!("pl{ci}_{}", self.planes.len());
+                let e = self.ex(&format!("{site}.plane.angle"), angle);
+                let l = format!(
+                    "const {var} = anglePlane({cv}, {}, {}, {}, {}, {});",
+                    base_index(base),
+                    axis_index(axis),
+                    js(&e),
+                    nums(&f.n()),
+                    js(&format!("plane {var}"))
+                );
+                self.line(&l);
+                self.planes.insert((ci, key), var.clone());
+                Some((f, var))
+            }
+            // Handled by the sketch itself (a pipe section).
+            SketchPlane::PathStart { .. } => None,
+        }
+    }
+
+    fn segs(&mut self, site: &str, segs: &[Segment]) -> String {
+        let mut parts = Vec::new();
+        for (i, s) in segs.iter().enumerate() {
+            let ss = format!("{site}.segments[{i}]");
+            match s {
+                Segment::Line { to } => {
+                    let (ue, ve) = (self.coord(&ss, to.u), self.coord(&ss, to.v));
+                    parts.push(format!(
+                        "['L', {}, {}, {}, {}]",
+                        number(self.val(to.u)),
+                        number(self.val(to.v)),
+                        js(&ue),
+                        js(&ve)
+                    ));
+                }
+                Segment::Arc { mid, to, radius } => {
+                    let (mue, mve) = (self.coord(&ss, mid.u), self.coord(&ss, mid.v));
+                    let (ue, ve) = (self.coord(&ss, to.u), self.coord(&ss, to.v));
+                    let re = match radius {
+                        Some(r) => self.ex(&ss, *r),
+                        None => String::new(),
+                    };
+                    parts.push(format!(
+                        "['A', {}, {}, {}, {}, {}, {}, {}, {}, {}]",
+                        number(self.val(mid.u)),
+                        number(self.val(mid.v)),
+                        js(&mue),
+                        js(&mve),
+                        number(self.val(to.u)),
+                        number(self.val(to.v)),
+                        js(&ue),
+                        js(&ve),
+                        js(&re)
+                    ));
+                }
+            }
+        }
+        format!("[{}]", parts.join(", "))
+    }
+
+    /// Emit sketch feature `fi` of component `ci`.
+    fn sketch(&mut self, ci: usize, cv: &str, fi: usize, name: &str, s: &Sketch) {
+        let site = format!("{}/{}", self.model.components[ci].name, name);
+        let fv = format!("s{ci}_{fi}");
+        if let SketchPlane::PathStart { path } = s.plane {
+            // validate(): one circle centred on (0, 0).
+            let Some(Curve::Circle { diameter, .. }) = s.curves.first() else {
+                return;
+            };
+            let start = self
+                .path_start
+                .get(&(ci, path.0))
+                .copied()
+                .unwrap_or([0.0; 3]);
+            let de = self.ex(&site, *diameter);
+            let l = format!(
+                "const {fv} = pathCircle({cv}, pa{ci}_{}, {}, {}, {}, {});",
+                path.0,
+                nums(&start),
+                number(self.val(*diameter)),
+                js(&de),
+                js(name)
+            );
+            self.line(&l);
+            return;
+        }
+        let Some((f3, pv)) = self.plane(ci, cv, &site, &s.plane) else {
+            return;
+        };
+        let l = format!(
+            "const {fv} = frame({cv}, {pv}, {}, {}, {}, {});",
+            js(name),
+            nums(&f3.o),
+            nums(&f3.u),
+            nums(&f3.v)
+        );
+        self.line(&l);
+        for (k, c) in s.curves.iter().enumerate() {
+            let cs = format!("{site}.curves[{k}]");
+            match c {
+                Curve::Circle { center, diameter } => {
+                    let (ue, ve) = (self.coord(&cs, center.u), self.coord(&cs, center.v));
+                    let de = self.ex(&cs, *diameter);
+                    let l = format!(
+                        "circle({fv}, {}, {}, {}, {}, {}, {});",
+                        number(self.val(center.u)),
+                        number(self.val(center.v)),
+                        number(self.val(*diameter)),
+                        js(&ue),
+                        js(&ve),
+                        js(&de)
+                    );
+                    self.line(&l);
+                }
+                Curve::Rect {
+                    corner,
+                    width,
+                    height,
+                } => {
+                    let (ue, ve) = (self.coord(&cs, corner.u), self.coord(&cs, corner.v));
+                    let (we, he) = (self.ex(&cs, *width), self.ex(&cs, *height));
+                    let l = format!(
+                        "rect({fv}, {}, {}, {}, {}, {}, {}, {}, {});",
+                        number(self.val(corner.u)),
+                        number(self.val(corner.v)),
+                        number(self.val(*width)),
+                        number(self.val(*height)),
+                        js(&ue),
+                        js(&ve),
+                        js(&we),
+                        js(&he)
+                    );
+                    self.line(&l);
+                }
+                Curve::Polygon { vertices } => {
+                    let mut pts = Vec::new();
+                    let mut exs = Vec::new();
+                    for v in vertices {
+                        pts.push(nums(&[self.val(v.u), self.val(v.v)]));
+                        let (ue, ve) = (self.coord(&cs, v.u), self.coord(&cs, v.v));
+                        exs.push(format!("[{}, {}]", js(&ue), js(&ve)));
+                    }
+                    let l = format!("poly({fv}, [{}], [{}]);", pts.join(", "), exs.join(", "));
+                    self.line(&l);
+                }
+                Curve::Outline { start, segments } | Curve::Chain { start, segments } => {
+                    let closed = matches!(c, Curve::Outline { .. });
+                    let (ue, ve) = (self.coord(&cs, start.u), self.coord(&cs, start.v));
+                    let st = format!(
+                        "[{}, {}, {}, {}]",
+                        number(self.val(start.u)),
+                        number(self.val(start.v)),
+                        js(&ue),
+                        js(&ve)
+                    );
+                    let sg = self.segs(&cs, segments);
+                    if closed {
+                        self.line(&format!("chain({fv}, {st}, {sg}, true);"));
+                    } else {
+                        self.line(&format!(
+                            "const k{ci}_{fi} = chain({fv}, {st}, {sg}, false);"
+                        ));
+                        self.line(&format!(
+                            "const pa{ci}_{fi} = {cv}.features.createPath(k{ci}_{fi}[0]);"
+                        ));
+                        let p = f3.point(self.val(start.u), self.val(start.v));
+                        self.path_start.insert((ci, fi), p);
+                    }
+                }
+                Curve::Spline { points } => {
+                    let pts: Vec<String> = points.iter().map(|p| nums(&self.v3(*p))).collect();
+                    if self.varies(&points.iter().flatten().copied().collect::<Vec<_>>()) {
+                        self.note(format!(
+                            "{site}: the spline path runs through points FIXED at export"
+                        ));
+                    }
+                    self.line(&format!(
+                        "const k{ci}_{fi} = spline({fv}, [{}]);",
+                        pts.join(", ")
+                    ));
+                    self.line(&format!(
+                        "const pa{ci}_{fi} = {cv}.features.createPath(k{ci}_{fi}[0]);"
+                    ));
+                    if let Some(p) = points.first() {
+                        let p = self.v3(*p);
+                        self.path_start.insert((ci, fi), p);
+                    }
+                }
+            }
+        }
+    }
+
+    /// `profileOf(s…, loops)` for profile sketch `fid`.
+    fn profile(&self, ci: usize, fid: FeatureId) -> String {
+        let loops = match self.model.components[ci]
+            .features
+            .get(fid.0)
+            .map(|f| &f.kind)
+        {
+            Some(FeatureKind::Sketch(s)) => s.curves.len(),
+            _ => 1,
+        };
+        format!("profileOf(s{ci}_{}, {loops})", fid.0)
+    }
+
+    /// The flip-aware frame variable of a sketch (for extrude directions).
+    fn op_args(&self, ci: usize, op: BodyOp) -> (&'static str, String) {
+        let b = op.body().0;
+        match op {
+            BodyOp::New(_) => (
+                "adsk.fusion.FeatureOperations.NewBodyFeatureOperation",
+                "null".to_string(),
+            ),
+            BodyOp::Join(_) => (
+                "adsk.fusion.FeatureOperations.JoinFeatureOperation",
+                format!("b{ci}_{b}[0]"),
+            ),
+            BodyOp::Cut(_) => (
+                "adsk.fusion.FeatureOperations.CutFeatureOperation",
+                format!("b{ci}_{b}[0]"),
+            ),
+            BodyOp::Intersect(_) => (
+                "adsk.fusion.FeatureOperations.IntersectFeatureOperation",
+                format!("b{ci}_{b}[0]"),
+            ),
+        }
+    }
+
+    fn body_name(&self, ci: usize, b: BodyId) -> String {
+        self.model.components[ci]
+            .bodies
+            .get(b.0)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// After a body-making feature: a NEW op names its slot.
+    fn result(&mut self, ci: usize, fv: &str, op: BodyOp) {
+        if let BodyOp::New(b) = op {
+            let l = format!(
+                "b{ci}_{} = named(bodiesOf({fv}), {});",
+                b.0,
+                js(&self.body_name(ci, b))
+            );
+            self.line(&l);
+        }
+    }
+
+    fn bodies_list(&self, ci: usize, bs: &[BodyId]) -> String {
+        if bs.len() == 1 {
+            return format!("b{ci}_{}", bs[0].0);
+        }
+        let parts: Vec<String> = bs.iter().map(|b| format!("...b{ci}_{}", b.0)).collect();
+        format!("[{}]", parts.join(", "))
+    }
+
+    fn edges(&mut self, ci: usize, site: &str, body: BodyId, e: &EdgeSelection) -> (String, bool) {
+        match e {
+            EdgeSelection::All => (format!("allEdges(b{ci}_{}[0])", body.0), true),
+            EdgeSelection::Keys(keys) => {
+                self.note("edge / face references are picked by geometric key ONCE, on the default geometry; Fusion's own topology naming carries them through a change".to_string());
+                let parts: Vec<String> = keys
+                    .iter()
+                    .map(|k| {
+                        format!(
+                            "edgeByKey(b{ci}_{}[0], {}, {})",
+                            body.0,
+                            nums(&self.v3(k.point)),
+                            nums(&self.v3(k.direction))
+                        )
+                    })
+                    .collect();
+                let _ = site;
+                (format!("[{}]", parts.join(", ")), false)
+            }
+        }
+    }
+
+    /// The coordinate axis `v` (default) is parallel to: `(index, sign)`.
+    fn axis_of(v: Vec3) -> Option<(usize, f64)> {
+        let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        if n == 0.0 {
+            return None;
+        }
+        (0..3).find_map(|i| {
+            let c = v[i] / n;
+            (c.abs() > 1.0 - 1e-12).then_some((i, c.signum()))
+        })
+    }
+
+    fn feature(&mut self, ci: usize, cv: &str, fi: usize, f: &Feature) {
+        let model = self.model;
+        let comp = &model.components[ci];
+        let site = format!("{}/{}", comp.name, f.name);
+        let fv = format!("f{ci}_{fi}");
+        self.line(&format!(
+            "// {}: {}",
+            comment(&f.name),
+            f.kind.construct().name()
+        ));
+        match &f.kind {
+            FeatureKind::Sketch(s) => self.sketch(ci, cv, fi, &f.name, s),
+            FeatureKind::Extrude {
+                profile,
+                distance,
+                direction,
+                op,
+            } => {
+                let d = self.ex(&site, *distance);
+                let (o, t) = self.op_args(ci, *op);
+                let l = format!(
+                    "const {fv} = extrude({cv}, s{ci}_{}, {}, {}, {}, {o}, {t});",
+                    profile.0,
+                    self.profile(ci, *profile),
+                    js(&d),
+                    *direction == ExtentDirection::Positive
+                );
+                self.line(&l);
+                self.result(ci, &fv, *op);
+            }
+            FeatureKind::Revolve {
+                profile,
+                axis,
+                angle,
+                op,
+            } => {
+                let a = self.ex(&site, *angle);
+                let (o, t) = self.op_args(ci, *op);
+                let l = format!(
+                    "const {fv} = revolve({cv}, {}, {}, {}, {o}, {t});",
+                    self.profile(ci, *profile),
+                    axis_index(*axis),
+                    js(&a)
+                );
+                self.line(&l);
+                self.result(ci, &fv, *op);
+            }
+            FeatureKind::Sweep { profile, path, op } => {
+                if let Some(FeatureKind::Sketch(s)) = comp.features.get(path.0).map(|f| &f.kind) {
+                    if matches!(s.curves.first(), Some(Curve::Spline { .. })) {
+                        self.note(format!("{site}: swept along a spline through fixed points"));
+                    }
+                }
+                let (o, t) = self.op_args(ci, *op);
+                let l = format!(
+                    "const {fv} = sweep({cv}, {}, pa{ci}_{}, {o}, {t});",
+                    self.profile(ci, *profile),
+                    path.0
+                );
+                self.line(&l);
+                self.result(ci, &fv, *op);
+            }
+            FeatureKind::Loft { sections, op } => {
+                self.note(format!(
+                    "{site}: the loft's surfaces are Fusion's own blend through the sections \
+                     (datum's kernel may blend them otherwise: MODEL.md §6)"
+                ));
+                let profs: Vec<String> = sections.iter().map(|s| self.profile(ci, *s)).collect();
+                let (o, t) = self.op_args(ci, *op);
+                let l = format!("const {fv} = loft({cv}, [{}], {o}, {t});", profs.join(", "));
+                self.line(&l);
+                self.result(ci, &fv, *op);
+            }
+            FeatureKind::Primitive { shape, body } => {
+                self.primitive(ci, cv, fi, &site, &f.name, shape, *body)
+            }
+            FeatureKind::Fillet {
+                body,
+                edges,
+                radius,
+            } => {
+                let (es, chain) = self.edges(ci, &site, *body, edges);
+                let r = self.ex(&site, *radius);
+                self.line(&format!(
+                    "const {fv} = fillet({cv}, {es}, {}, {chain});",
+                    js(&r)
+                ));
+            }
+            FeatureKind::Chamfer {
+                body,
+                edges,
+                distance,
+            } => {
+                let (es, _) = self.edges(ci, &site, *body, edges);
+                let d = self.ex(&site, *distance);
+                self.line(&format!("const {fv} = chamfer({cv}, {es}, {});", js(&d)));
+            }
+            FeatureKind::Shell {
+                body,
+                open,
+                thickness,
+            } => {
+                self.note("edge / face references are picked by geometric key ONCE, on the default geometry; Fusion's own topology naming carries them through a change".to_string());
+                let faces: Vec<String> = open
+                    .iter()
+                    .map(|k| {
+                        format!(
+                            "faceByKey({cv}, b{ci}_{}[0], {}, {})",
+                            body.0,
+                            nums(&self.v3(k.point)),
+                            nums(&self.v3(k.normal))
+                        )
+                    })
+                    .collect();
+                let t = self.ex(&site, *thickness);
+                self.line(&format!(
+                    "const {fv} = shell({cv}, [{}], {});",
+                    faces.join(", "),
+                    js(&t)
+                ));
+            }
+            FeatureKind::Combine {
+                target,
+                tools,
+                op,
+                keep_tools,
+            } => {
+                let o = match op {
+                    CombineOp::Join => "adsk.fusion.FeatureOperations.JoinFeatureOperation",
+                    CombineOp::Cut => "adsk.fusion.FeatureOperations.CutFeatureOperation",
+                    CombineOp::Intersect => {
+                        "adsk.fusion.FeatureOperations.IntersectFeatureOperation"
+                    }
+                };
+                let tl = self.bodies_list(ci, tools);
+                self.line(&format!(
+                    "const {fv} = combine({cv}, b{ci}_{}[0], {tl}, {o}, {keep_tools});",
+                    target.0
+                ));
+                if !keep_tools {
+                    for t in tools {
+                        self.line(&format!("b{ci}_{} = [];", t.0));
+                    }
+                }
+            }
+            FeatureKind::Move { bodies, motion } => {
+                let bl = self.bodies_list(ci, bodies);
+                match motion {
+                    Motion::Translate { offset } => {
+                        let [x, y, z] = [
+                            self.ex(&site, offset[0]),
+                            self.ex(&site, offset[1]),
+                            self.ex(&site, offset[2]),
+                        ];
+                        self.line(&format!(
+                            "const {fv} = translate({cv}, {bl}, {}, {}, {});",
+                            js(&x),
+                            js(&y),
+                            js(&z)
+                        ));
+                    }
+                    Motion::Rotate { axis, angle } => {
+                        if self.varies(axis) {
+                            self.note(format!(
+                                "{site}: the rotation axis is fixed at export (its angle follows)"
+                            ));
+                        }
+                        let dir = self.v3(*axis);
+                        let mut a = self.ex(&site, *angle);
+                        let k = match Self::axis_of(dir) {
+                            Some((i, s)) => {
+                                if s < 0.0 {
+                                    a = format!("-({a})");
+                                }
+                                i as i64
+                            }
+                            None => -1,
+                        };
+                        if dir == [0.0; 3] {
+                            self.unsupported(&site, Construct::Move, "a zero rotation axis");
+                            return;
+                        }
+                        self.line(&format!(
+                            "const {fv} = rotate({cv}, {bl}, {k}, {}, {}, {});",
+                            nums(&dir),
+                            js(&a),
+                            js(&f.name)
+                        ));
+                    }
+                }
+            }
+            FeatureKind::Mirror { body, normal } => {
+                let n = self.v3(*normal);
+                let Some((k, _)) = Self::axis_of(n) else {
+                    self.unsupported(
+                        &site,
+                        Construct::Mirror,
+                        "Fusion mirrors across the origin planes only (normal along X, Y or Z)",
+                    );
+                    return;
+                };
+                if self.varies(normal) {
+                    self.note(format!("{site}: the mirror plane is fixed at export"));
+                }
+                let l = format!(
+                    "b{ci}_{} = named(mirror({cv}, b{ci}_{}, {k}), {});",
+                    body.0,
+                    body.0,
+                    js(&self.body_name(ci, *body))
+                );
+                self.line(&l);
+            }
+            FeatureKind::Pattern { of, layout } => {
+                let ents = match of {
+                    PatternOf::Bodies(b) => format!("b{ci}_{}", b.0),
+                    PatternOf::Features(fs) => {
+                        let p: Vec<String> = fs.iter().map(|x| format!("f{ci}_{}", x.0)).collect();
+                        format!("[{}]", p.join(", "))
+                    }
+                };
+                match layout {
+                    PatternLayout::Linear {
+                        direction,
+                        count,
+                        spacing,
+                    } => {
+                        let (n, d) = (self.ex(&site, *count), self.ex(&site, *spacing));
+                        self.line(&format!(
+                            "const {fv} = linPattern({cv}, {ents}, {}, {}, {});",
+                            axis_index(*direction),
+                            js(&n),
+                            js(&d)
+                        ));
+                    }
+                    PatternLayout::Circular { axis, count, angle } => {
+                        let full = self.is_const(*angle)
+                            && (self.val(*angle) - std::f64::consts::TAU).abs() < 1e-12;
+                        if !full {
+                            self.unsupported(&site, Construct::Pattern, "a circular pattern over less than a constant full turn (Fusion places the last copy AT the total angle)");
+                            return;
+                        }
+                        let n = self.ex(&site, *count);
+                        self.line(&format!(
+                            "const {fv} = cirPattern({cv}, {ents}, {}, {}, '360 deg');",
+                            axis_index(*axis),
+                            js(&n)
+                        ));
+                    }
+                }
+                if let PatternOf::Bodies(b) = of {
+                    self.line(&format!(
+                        "b{ci}_{} = uniqueBodies(b{ci}_{}.concat(bodiesOf({fv})));",
+                        b.0, b.0
+                    ));
+                    let uses = comp.features[fi + 1..].iter().any(|g| {
+                        matches!(&g.kind, FeatureKind::Combine { tools, .. } if tools.contains(b))
+                    });
+                    if uses {
+                        self.note(format!("{site}: a combine takes the pattern's copies present at build time — a count change needs a re-export"));
+                    }
+                }
+            }
+            FeatureKind::Hole(h) => self.hole(ci, cv, fi, &site, &f.name, h),
+            FeatureKind::Frozen(fz) => {
+                let Some(desc) = fz.geometry.brep.as_deref() else {
+                    self.unsupported(
+                        &site,
+                        Construct::Frozen,
+                        &format!("frozen geometry `{}` carries no B-rep", fz.geometry.id),
+                    );
+                    return;
+                };
+                // The frozen body's name doubles as its function's identifier
+                // (`datumFrozen_<name>`): an identifier, unique in the script.
+                let base: String = self
+                    .body_name(ci, fz.body)
+                    .chars()
+                    .map(|c| {
+                        if c.is_ascii_alphanumeric() || c == '_' {
+                            c
+                        } else {
+                            '_'
+                        }
+                    })
+                    .collect();
+                let mut name = if base.is_empty() {
+                    "frozen".to_string()
+                } else {
+                    base
+                };
+                let stem = name.clone();
+                let mut k = 2;
+                while self.frozen_names.contains(&name) {
+                    name = format!("{stem}_{k}");
+                    k += 1;
+                }
+                let built = match self.data_mode {
+                    None => super::brep::frozen_body_ts(desc, &name).map(|ts| (ts, None)),
+                    Some(max) => super::brep::frozen_body_reader(desc, &name, max)
+                        .map(|(ts, slices)| (ts, Some(slices))),
+                };
+                match built {
+                    Ok((ts, slices)) => {
+                        self.frozen_names.push(name.clone());
+                        self.frozen_fns.push(ts);
+                        if let Some(slices) = slices {
+                            self.frozen_data.push((name.clone(), slices));
+                        }
+                        self.line(&format!(
+                            "b{ci}_{} = [datumFrozen_{name}({cv})];",
+                            fz.body.0
+                        ));
+                        let ignores = if fz.ignores.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" (does not follow {})", fz.ignores.join(", "))
+                        };
+                        self.note(format!(
+                            "{site}: a FROZEN exact body `{}` (base feature frozen_{name}){ignores}",
+                            fz.geometry.id
+                        ));
+                    }
+                    Err(e) => self.unsupported(&site, Construct::Frozen, &e.to_string()),
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn primitive(
+        &mut self,
+        ci: usize,
+        cv: &str,
+        fi: usize,
+        site: &str,
+        name: &str,
+        shape: &Primitive,
+        body: BodyId,
+    ) {
+        let fv = format!("f{ci}_{fi}");
+        let sv = format!("s{ci}_{fi}");
+        let bn = js(&self.body_name(ci, body));
+        let new = "adsk.fusion.FeatureOperations.NewBodyFeatureOperation";
+        let sk = js(&format!("{name} sketch"));
+        let half = |s: &str| format!("({s}) / 2");
+        match *shape {
+            Primitive::Box { x, y, z } => {
+                let (xe, ye, ze) = (self.ex(site, x), self.ex(site, y), self.ex(site, z));
+                self.line(&format!("const {sv} = frame({cv}, {cv}.xYConstructionPlane, {sk}, [0, 0, 0], [1, 0, 0], [0, 1, 0]);"));
+                let l = format!(
+                    "rect({sv}, 0, 0, {}, {}, '', '', {}, {});",
+                    number(self.val(x)),
+                    number(self.val(y)),
+                    js(&xe),
+                    js(&ye)
+                );
+                self.line(&l);
+                self.line(&format!(
+                    "const {fv} = extrude({cv}, {sv}, profileOf({sv}, 1), {}, true, {new}, null);",
+                    js(&ze)
+                ));
+            }
+            Primitive::Cylinder { diameter, height } => {
+                let (de, he) = (self.ex(site, diameter), self.ex(site, height));
+                self.line(&format!("const {sv} = frame({cv}, {cv}.xYConstructionPlane, {sk}, [0, 0, 0], [1, 0, 0], [0, 1, 0]);"));
+                self.line(&format!(
+                    "circle({sv}, 0, 0, {}, '', '', {});",
+                    number(self.val(diameter)),
+                    js(&de)
+                ));
+                self.line(&format!(
+                    "const {fv} = extrude({cv}, {sv}, profileOf({sv}, 1), {}, true, {new}, null);",
+                    js(&he)
+                ));
+            }
+            Primitive::Cone {
+                base_diameter,
+                top_diameter,
+                height,
+            } => {
+                let (be, te, he) = (
+                    self.ex(site, base_diameter),
+                    self.ex(site, top_diameter),
+                    self.ex(site, height),
+                );
+                let (b, t, h) = (
+                    self.val(base_diameter),
+                    self.val(top_diameter),
+                    self.val(height),
+                );
+                self.line(&format!("const {sv} = frame({cv}, {cv}.xZConstructionPlane, {sk}, [0, 0, 0], [1, 0, 0], [0, 0, 1]);"));
+                // Half-section (radius, height) revolved a full turn about Z; a constant-0
+                // top is a point tip (a triangle).
+                let tip = self.is_const(top_diameter) && t == 0.0;
+                let (bh, th) = (half(&be), half(&te));
+                let l = if tip {
+                    format!(
+                        "poly({sv}, [[0, 0], [{}, 0], [0, {}]], [['', ''], [{}, ''], ['', {}]]);",
+                        number(b / 2.0),
+                        number(h),
+                        js(&bh),
+                        js(&he)
+                    )
+                } else {
+                    format!(
+                        "poly({sv}, [[0, 0], [{}, 0], [{}, {}], [0, {}]], [['', ''], [{}, ''], [{}, {}], ['', {}]]);",
+                        number(b / 2.0),
+                        number(t / 2.0),
+                        number(h),
+                        number(h),
+                        js(&bh),
+                        js(&th),
+                        js(&he),
+                        js(&he)
+                    )
+                };
+                self.line(&l);
+                self.line(&format!(
+                    "const {fv} = revolve({cv}, profileOf({sv}, 1), 2, '360 deg', {new}, null);"
+                ));
+            }
+            Primitive::Sphere { diameter } => {
+                let de = self.ex(site, diameter);
+                self.line(&format!("const {sv} = frame({cv}, {cv}.xZConstructionPlane, {sk}, [0, 0, 0], [1, 0, 0], [0, 0, 1]);"));
+                self.line(&format!(
+                    "halfDisc({sv}, {}, {});",
+                    number(self.val(diameter)),
+                    js(&half(&de))
+                ));
+                self.line(&format!(
+                    "const {fv} = revolve({cv}, profileOf({sv}, 1), 2, '360 deg', {new}, null);"
+                ));
+            }
+        }
+        self.line(&format!("b{ci}_{} = named(bodiesOf({fv}), {bn});", body.0));
+    }
+
+    fn hole(&mut self, ci: usize, cv: &str, fi: usize, site: &str, name: &str, h: &Hole) {
+        let Some((f3, pv)) = self.plane(ci, cv, site, &h.plane) else {
+            return;
+        };
+        let sv = format!("s{ci}_{fi}");
+        let fv = format!("f{ci}_{fi}");
+        self.line(&format!(
+            "const {sv} = frame({cv}, {pv}, {}, {}, {}, {});",
+            js(&format!("{name} point")),
+            nums(&f3.o),
+            nums(&f3.u),
+            nums(&f3.v)
+        ));
+        let (ue, ve) = (self.coord(site, h.at.u), self.coord(site, h.at.v));
+        let d = self.ex(site, h.diameter);
+        let (kind, a, b) = match h.kind {
+            HoleKind::Simple => (0, String::new(), String::new()),
+            HoleKind::Counterbore { diameter, depth } => {
+                (1, self.ex(site, diameter), self.ex(site, depth))
+            }
+            HoleKind::Countersink { diameter, angle } => {
+                (2, self.ex(site, diameter), self.ex(site, angle))
+            }
+        };
+        let depth = match h.extent {
+            HoleExtent::Blind(x) => self.ex(site, x),
+            HoleExtent::Through => String::new(),
+        };
+        let tip = match h.tip_angle {
+            Some(t) => self.ex(site, t),
+            None => "180 deg".to_string(),
+        };
+        let l = format!(
+            "const {fv} = hole({cv}, {sv}, {}, {}, {}, {}, {kind}, {}, {}, {}, {}, {}, b{ci}_{}[0]);",
+            number(self.val(h.at.u)),
+            number(self.val(h.at.v)),
+            js(&ue),
+            js(&ve),
+            js(&d),
+            js(&a),
+            js(&b),
+            js(&depth),
+            js(&tip),
+            h.body.0
+        );
+        self.line(&l);
+    }
+
+    /// Emit component `ci` (its timeline, then its child occurrences) into `cv`.
+    fn component_body(&mut self, ci: usize, cv: &str) {
+        let model = self.model;
+        let comp = &model.components[ci];
+        match &comp.role {
+            ComponentRole::Made => {}
+            ComponentRole::Purchased { designation } => {
+                self.line(&format!("{cv}.partNumber = {};", js(designation)));
+                self.line(&format!(
+                    "{cv}.description = {};",
+                    js("purchased (not fabricated)")
+                ));
+                if comp.features.is_empty() {
+                    self.note(format!("component {}: PURCHASED ({designation}) — an empty, marked component (no envelope geometry in the model)", comp.name));
+                }
+            }
+            ComponentRole::Reference => {
+                self.line(&format!(
+                    "{cv}.description = {};",
+                    js("reference geometry (not fabricated)")
+                ));
+            }
+        }
+        if !comp.bodies.is_empty() {
+            let decl: Vec<String> = (0..comp.bodies.len())
+                .map(|b| format!("b{ci}_{b}: BRepBody[] = []"))
+                .collect();
+            self.line(&format!("let {};", decl.join(", ")));
+        }
+        for (fi, f) in comp.features.iter().enumerate() {
+            self.feature(ci, cv, fi, f);
+        }
+        for (j, occ) in comp.occurrences.iter().enumerate() {
+            self.occurrence(cv, (Some(ci), j), occ);
+        }
+    }
+
+    /// The numeric pose of a placement: (x, y, z axes, translation).
+    fn pose(&mut self, site: &str, p: &Placement) -> Option<(Vec3, Vec3, Vec3, Vec3)> {
+        let t = self.v3(p.translation);
+        let (x, y, z) = match p.rotation {
+            Rotation::Identity => ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
+            Rotation::AxisAngle { axis, angle } => {
+                let a = self.v3(axis);
+                let n = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+                if n == 0.0 {
+                    self.unsupported(site, Construct::Occurrence, "a zero rotation axis");
+                    return None;
+                }
+                let k = [a[0] / n, a[1] / n, a[2] / n];
+                let ang = self.val(angle);
+                (
+                    rotate_vec([1.0, 0.0, 0.0], k, ang),
+                    rotate_vec([0.0, 1.0, 0.0], k, ang),
+                    rotate_vec([0.0, 0.0, 1.0], k, ang),
+                )
+            }
+            Rotation::Basis { x, y, z } => (self.v3(x), self.v3(y), self.v3(z)),
+        };
+        let c = cross(x, y);
+        let det = c[0] * z[0] + c[1] * z[1] + c[2] * z[2];
+        if (det - 1.0).abs() > 1e-6 {
+            self.unsupported(
+                site,
+                Construct::Occurrence,
+                "the rotation is not a proper rigid rotation",
+            );
+            return None;
+        }
+        Some((x, y, z, t))
+    }
+
+    /// Place occurrence `occ` — `key` in [`occurrence_ids`] — in the component variable
+    /// `parent`, tagged with its script id; build its component on first use.
+    fn occurrence(&mut self, parent: &str, key: OccKey, occ: &Occurrence) {
+        let ci = occ.component.0;
+        let site = format!("occurrence {}", occ.name);
+        let ids: Vec<ExprId> = placement_exprs(&occ.placement)
+            .into_iter()
+            .map(|(_, id, _)| id)
+            .collect();
+        if self.varies(&ids) && !self.model.joints.iter().any(|j| self.is_placed(j, occ)) {
+            self.note(format!(
+                "{site}: its pose is a fixed transform at export (no joint places it)"
+            ));
+        }
+        let Some((x, y, z, t)) = self.pose(&site, &occ.placement) else {
+            return;
+        };
+        let m = format!("M({}, {}, {}, {})", nums(&x), nums(&y), nums(&z), nums(&t));
+        let Some(&id) = self.occ_ids.get(&key) else {
+            self.unsupported(&site, Construct::Occurrence, "no script id (internal)");
+            return;
+        };
+        let ov = format!("o{id}");
+        self.line(&format!("// occurrence {}", comment(&occ.name)));
+        if let Some(cv) = self.comp_var.get(&ci).cloned() {
+            self.line(&format!(
+                "const {ov} = {parent}.occurrences.addExistingComponent({cv}, {m})!;"
+            ));
+            self.line(&format!("tag({ov}, {id});"));
+            return;
+        }
+        let cv = format!("c{ci}");
+        self.line(&format!(
+            "const {ov} = {parent}.occurrences.addNewComponent({m})!;"
+        ));
+        self.line(&format!("tag({ov}, {id});"));
+        self.line(&format!("const {cv} = {ov}.component;"));
+        self.line(&format!(
+            "{cv}.name = {};",
+            js(&self.model.components[ci].name)
+        ));
+        self.comp_var.insert(ci, cv.clone());
+        self.component_body(ci, &cv);
+    }
+}
+
+impl Writer<'_> {
+    /// Whether joint `j` places occurrence `occ` (by identity of the occurrence record).
+    fn is_placed(&self, j: &Joint, occ: &Occurrence) -> bool {
+        self.model
+            .occurrence(&j.placed)
+            .is_some_and(|o| std::ptr::eq(o, occ))
+    }
+
+    /// Every occurrence path's NATIVE variable: `o<id>`, the script id ([`occurrence_ids`])
+    /// of the occurrence record the path ends in (an occurrence inside a component is placed
+    /// once, in that component; each path reaches it through its own parents' proxies).
+    fn occurrence_vars(&self) -> BTreeMap<Vec<usize>, String> {
+        let mut out = BTreeMap::new();
+        for (path, _, _) in walk_occurrences(self.model, MAX_OCCURRENCES) {
+            let key: Option<OccKey> = match path.0.split_last() {
+                Some((&last, [])) => Some((None, last)),
+                Some((&last, up)) => self
+                    .model
+                    .occurrence(&OccPath(up.to_vec()))
+                    .map(|o| (Some(o.component.0), last)),
+                None => None,
+            };
+            if let Some(id) = key.and_then(|k| self.occ_ids.get(&k)) {
+                out.insert(path.0.clone(), format!("o{id}"));
+            }
+        }
+        out
+    }
+
+    /// The root-context occurrence of `path` (a top-level occurrence itself; a nested one
+    /// as its proxy through its parents, `createForAssemblyContext`), declared once.
+    fn proxy(
+        &mut self,
+        path: &[usize],
+        vars: &BTreeMap<Vec<usize>, String>,
+        proxies: &mut BTreeMap<Vec<usize>, String>,
+    ) -> Option<String> {
+        if let Some(p) = proxies.get(path) {
+            return Some(p.clone());
+        }
+        let own = vars.get(path)?.clone();
+        let expr = match path.split_last() {
+            Some((_, up)) if !up.is_empty() => {
+                let parent = self.proxy(up, vars, proxies)?;
+                let q = format!(
+                    "{}{}",
+                    if proxies.contains_key(&Vec::new()) {
+                        "r"
+                    } else {
+                        "q"
+                    },
+                    proxies.len()
+                );
+                self.line(&format!(
+                    "const {q} = {own}.createForAssemblyContext({parent});"
+                ));
+                q
+            }
+            _ => own,
+        };
+        proxies.insert(path.to_vec(), expr.clone());
+        Some(expr)
+    }
+
+    /// The joint origin of `frame` in component `ci` (declared once per distinct frame): at
+    /// the component origin, turned onto the frame's axes (fixed at export) and moved by the
+    /// origin's coordinates IN those axes (expressions — FUSION.md §6.1).
+    fn joint_origin(
+        &mut self,
+        site: &str,
+        ci: usize,
+        frame: &MateFrame,
+        origins: &mut BTreeMap<(usize, [ExprId; 9]), String>,
+    ) -> Option<String> {
+        let key = (
+            ci,
+            [
+                frame.origin[0],
+                frame.origin[1],
+                frame.origin[2],
+                frame.z[0],
+                frame.z[1],
+                frame.z[2],
+                frame.x[0],
+                frame.x[1],
+                frame.x[2],
+            ],
+        );
+        if let Some(v) = origins.get(&key) {
+            return Some(v.clone());
+        }
+        let cv = self.comp_var.get(&ci)?.clone();
+        let unit = |v: Vec3| {
+            let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            if n > 1e-12 {
+                Some([v[0] / n, v[1] / n, v[2] / n])
+            } else {
+                None
+            }
+        };
+        let (Some(z), Some(x)) = (unit(self.v3(frame.z)), unit(self.v3(frame.x))) else {
+            self.unsupported(site, Construct::Joint, "a mate frame with a zero axis");
+            return None;
+        };
+        let axes: Vec<ExprId> = frame.z.iter().chain(frame.x.iter()).copied().collect();
+        if self.varies(&axes) {
+            self.note(format!(
+                "{site}: the joint frame's orientation is fixed at export (its axes depend on parameters)"
+            ));
+        }
+        let y = cross(z, x);
+        // Fusion's frame: z along an axis entity (flipped when negative), x along another,
+        // then turned by `angle` about z (FUSION.md §6.1, `15-joint-origins.ts`).
+        let axis_of = |v: Vec3| -> Option<(usize, f64)> {
+            (0..3).find_map(|i| ((v[i].abs() - 1.0).abs() < 1e-12).then_some((i, v[i].signum())))
+        };
+        let base = [
+            "xConstructionAxis",
+            "yConstructionAxis",
+            "zConstructionAxis",
+        ];
+        let (z_ent, flip) = match axis_of(z) {
+            Some((2, s)) => (String::new(), s < 0.0),
+            Some((i, s)) => (format!("{cv}.{}", base[i]), s < 0.0),
+            None => (format!("AXL({cv}, {})", nums(&z)), false),
+        };
+        let (x_ent, turn) = match axis_of(x) {
+            Some((0, s)) if z_ent.is_empty() => (String::new(), s < 0.0),
+            Some((i, s)) => (format!("{cv}.{}", base[i]), s < 0.0),
+            None => (format!("AXL({cv}, {})", nums(&x)), false),
+        };
+        // The offsets: the origin's coordinates along the frame's own x, y, z.
+        let mut off = Vec::with_capacity(3);
+        for (k, axis) in [x, y, z].into_iter().enumerate() {
+            let mut terms: Vec<String> = Vec::new();
+            for (i, &c) in axis.iter().enumerate() {
+                let c = if c.abs() < 1e-15 { 0.0 } else { c };
+                if c == 0.0 || (self.is_const(frame.origin[i]) && self.val(frame.origin[i]) == 0.0)
+                {
+                    continue;
+                }
+                let e = self.ex(&format!("{site}.offset[{k}]"), frame.origin[i]);
+                terms.push(if c == 1.0 {
+                    format!("({e})")
+                } else if c == -1.0 {
+                    format!("-({e})")
+                } else {
+                    format!("{} * ({e})", super::expr::number(c))
+                });
+            }
+            off.push(if terms.is_empty() {
+                "0 mm".to_string()
+            } else {
+                terms.join(" + ")
+            });
+        }
+        let v = format!("jo{}", origins.len());
+        self.line(&format!(
+            "const {v} = JO({cv}, {}, {}, {}, {}, {}, {}, {});",
+            js(&off[0]),
+            js(&off[1]),
+            js(&off[2]),
+            if z_ent.is_empty() {
+                "null".to_string()
+            } else {
+                z_ent
+            },
+            if x_ent.is_empty() {
+                "null".to_string()
+            } else {
+                x_ent
+            },
+            flip,
+            turn
+        ));
+        origins.insert(key, v.clone());
+        Some(v)
+    }
+
+    /// Every joint of the model (docs/targets/JOINTS.md): the joint origins, the joints in
+    /// the root's context between the occurrences' proxies, their motions and limits; every
+    /// occurrence no joint places is grounded at its pose.
+    fn joints(&mut self) {
+        let model = self.model;
+        if model.joints.is_empty() {
+            return;
+        }
+        self.line(
+            "// ---- joints (each datum connector that places a part; docs/targets/JOINTS.md)",
+        );
+        self.line("function AXL(c: Component, d: number[]) { const sk = c.sketches.add(c.xYConstructionPlane); const l = sk.sketchCurves.sketchLines.addByTwoPoints(P(0, 0, 0), P(10 * d[0], 10 * d[1], 10 * d[2])); l.isConstruction = true; return l; }");
+        self.line("function JO(c: Component, ox: string, oy: string, oz: string, z: any, x: any, flip: boolean, turn: boolean) { const i = c.jointOrigins.createInput(adsk.fusion.JointGeometry.createByPoint(c.originConstructionPoint)!); if (z) i.zAxisEntity = z; if (x) i.xAxisEntity = x; if (flip) i.isFlipped = true; if (turn) i.angle = adsk.core.ValueInput.createByString('180 deg'); i.offsetX = V(ox, 'mm'); i.offsetY = V(oy, 'mm'); i.offsetZ = V(oz, 'mm'); return c.jointOrigins.add(i)!; }");
+        let vars = self.occurrence_vars();
+        let mut proxies: BTreeMap<Vec<usize>, String> = BTreeMap::new();
+        let mut origins: BTreeMap<(usize, [ExprId; 9]), String> = BTreeMap::new();
+        let placed: std::collections::BTreeSet<Vec<usize>> =
+            model.joints.iter().map(|j| j.placed.0.clone()).collect();
+        // Ground every occurrence no joint places (the ground member, the sub-assemblies).
+        for (path, name, _) in walk_occurrences(model, MAX_OCCURRENCES) {
+            if placed.contains(&path.0) {
+                continue;
+            }
+            match self.proxy(&path.0, &vars, &mut proxies) {
+                Some(p) => self.line(&format!("{p}.isGrounded = true; // {}", comment(&name))),
+                None => self.unsupported(
+                    &format!("occurrence {name}"),
+                    Construct::Joint,
+                    "an occurrence of a shared sub-assembly cannot be grounded",
+                ),
+            }
+        }
+        for (k, j) in model.joints.iter().enumerate() {
+            let site = format!("joint[{k}] {}", j.name);
+            let (Some(ob), Some(op)) = (model.occurrence(&j.base), model.occurrence(&j.placed))
+            else {
+                self.unsupported(&site, Construct::Joint, "names no occurrence");
+                continue;
+            };
+            let (cb, cp) = (ob.component.0, op.component.0);
+            let (Some(pb), Some(pp)) = (
+                self.proxy(&j.base.0, &vars, &mut proxies),
+                self.proxy(&j.placed.0, &vars, &mut proxies),
+            ) else {
+                self.unsupported(
+                    &site,
+                    Construct::Joint,
+                    "an occurrence of a shared sub-assembly",
+                );
+                continue;
+            };
+            // A joint about another axis than z holds its fixed twist in the base frame (a
+            // Fusion joint's angle / offset turn about / move along z).
+            let axis = j.kind.axis();
+            let (ang, off) = (self.val(j.angle), self.val(j.offset));
+            if axis != Axis::Z && (ang != 0.0 || off != 0.0) {
+                self.unsupported(
+                    &site,
+                    Construct::Joint,
+                    "a twist about an axis other than the frames' z (the lowering folds it into the base frame)",
+                );
+                continue;
+            }
+            self.line(&format!(
+                "// joint {} ({}): {}",
+                comment(&j.name),
+                j.kind.name(),
+                comment(&j.note)
+            ));
+            let Some(jb) = self.joint_origin(&site, cb, &j.frame_base, &mut origins) else {
+                continue;
+            };
+            let Some(jp) = self.joint_origin(&site, cp, &j.frame_placed, &mut origins) else {
+                continue;
+            };
+            let iv = format!("ji{k}");
+            self.line(&format!(
+                "const {iv} = root.joints.createInput({jp}.createForAssemblyContext({pp}), {jb}.createForAssemblyContext({pb}));"
+            ));
+            let dir = |a: Axis| match a {
+                Axis::X => "adsk.fusion.JointDirections.XAxisJointDirection",
+                Axis::Y => "adsk.fusion.JointDirections.YAxisJointDirection",
+                Axis::Z => "adsk.fusion.JointDirections.ZAxisJointDirection",
+            };
+            let motion = match j.kind {
+                JointKind::Rigid => "setAsRigidJointMotion()".to_string(),
+                JointKind::Revolute { axis } => format!("setAsRevoluteJointMotion({})", dir(axis)),
+                JointKind::Slider { axis } => format!("setAsSliderJointMotion({})", dir(axis)),
+                JointKind::Cylindrical { axis } => {
+                    format!("setAsCylindricalJointMotion({})", dir(axis))
+                }
+                JointKind::Planar { normal } => format!("setAsPlanarJointMotion({})", dir(normal)),
+                JointKind::Ball => {
+                    format!("setAsBallJointMotion({}, {})", dir(Axis::Z), dir(Axis::X))
+                }
+            };
+            self.line(&format!("{iv}.{motion};"));
+            // The twist at the exported pose: Fusion's joint angle about z, offset along z
+            // (expressions; a free coordinate's value — Fusion's motion value resets on
+            // recompute, the alignment does not).
+            if !(self.is_const(j.angle) && ang == 0.0) {
+                let t = self.ex(&format!("{site}.angle"), j.angle);
+                self.line(&format!("{iv}.angle = V({}, 'deg');", js(&t)));
+            }
+            if !(self.is_const(j.offset) && off == 0.0) {
+                let t = self.ex(&format!("{site}.offset"), j.offset);
+                self.line(&format!("{iv}.offset = V({}, 'mm');", js(&t)));
+            }
+            let jv = format!("j{k}");
+            self.line(&format!("const {jv} = root.joints.add({iv})!;"));
+            self.line(&format!("{jv}.name = {};", js(&j.name)));
+            if let Some(l) = j.limits {
+                // Fusion's motion is 0 at the exported pose: the range relative to it.
+                let (lo, hi) = (self.val(l.lo), self.val(l.hi));
+                // The turn at the pose taken inside the range (its principal angle may be
+                // a whole turn off: 250° … 290° at 270° is −20° … 20°).
+                let (limits, at, scale) = match j.kind {
+                    JointKind::Revolute { .. } => ("rotationLimits", turn_within(ang, lo, hi), 1.0),
+                    _ => ("slideLimits", off, 0.1),
+                };
+                if !self.is_const(l.lo) || !self.is_const(l.hi) {
+                    self.note(format!("{site}: its limits are fixed at export"));
+                }
+                self.line(&format!(
+                    "{{ const L = ({jv}.jointMotion as any).{limits}; L.isMinimumValueEnabled = true; L.minimumValue = {}; L.isMaximumValueEnabled = true; L.maximumValue = {}; }}",
+                    number((lo - at) * scale),
+                    number((hi - at) * scale)
+                ));
+            }
+        }
+    }
+
+    /// After the recompute: every occurrence's pose (root context) against the pose the
+    /// model computes at the export values — a joint that lands elsewhere fails loudly.
+    fn pose_checks(&mut self) {
+        let model = self.model;
+        if model.joints.is_empty() {
+            return;
+        }
+        let ev = model.evaluate(&model.default_point());
+        if !ev.issues.is_empty() {
+            self.unsupported("joints", Construct::Joint, "the poses do not evaluate");
+            return;
+        }
+        self.line("// ---- every occurrence where the model puts it (rows of [R | t], mm)");
+        self.line("function POSE(o: Occurrence, e: number[], name: string) { const a = o.transform2.asArray(); for (let i = 0; i < 12; i++) { const v = (i % 4 === 3) ? a[i] * 10 : a[i]; if (Math.abs(v - e[i]) > 1e-5 * Math.max(1, Math.abs(e[i]))) throw new Error('occurrence ' + name + ' is not at its datum pose: ' + JSON.stringify(a)); } }");
+        let vars = self.occurrence_vars();
+        let mut proxies: BTreeMap<Vec<usize>, String> = BTreeMap::new();
+        // (the empty path marks this table: its proxies are `r…`, not the joints' `q…`)
+        proxies.insert(Vec::new(), String::new());
+        for p in &ev.poses {
+            let Some(q) = self.proxy(&p.path.0, &vars, &mut proxies) else {
+                continue;
+            };
+            let t = &p.pose;
+            let e: Vec<f64> = (0..3)
+                .flat_map(|r| [t.rot[r][0], t.rot[r][1], t.rot[r][2], t.trans[r]])
+                .map(|v| if v.abs() < 1e-12 { 0.0 } else { v })
+                .collect();
+            self.line(&format!("POSE({q}, {}, {});", nums(&e), js(&p.name)));
+        }
+    }
+}
+
+/// An occurrence's place in the model: the component holding it (`None`: the model's own
+/// top-level list) and its index there.
+type OccKey = (Option<usize>, usize);
+
+/// The script id of every occurrence the script places, by [`OccKey`].
+type OccIds = BTreeMap<OccKey, usize>;
+
+/// The script ids, numbered in the order the script places the occurrences: the top level
+/// (the root's, or — `flatten` — the component built in the root's own list), a component's
+/// own occurrences right after it is first built (its first occurrence). The writer names
+/// each `o<id>` and tags it with the id; the report's member table finds it by the tag.
+fn occurrence_ids(model: &ParamModel, flatten: Option<usize>) -> OccIds {
+    let mut ids = OccIds::new();
+    let mut built = vec![false; model.components.len()];
+    let mut next = 0usize;
+    let (top_parent, top): (Option<usize>, &[Occurrence]) = match flatten {
+        Some(ci) => {
+            if let Some(b) = built.get_mut(ci) {
+                *b = true;
+            }
+            (
+                Some(ci),
+                model
+                    .components
+                    .get(ci)
+                    .map(|c| c.occurrences.as_slice())
+                    .unwrap_or(&[]),
+            )
+        }
+        None => (None, &model.occurrences),
+    };
+    // Depth-first in placement order (an explicit stack of (parent, list, next index)).
+    let mut stack: Vec<(Option<usize>, &[Occurrence], usize)> = vec![(top_parent, top, 0)];
+    while let Some((parent, list, j)) = stack.pop() {
+        let Some(occ) = list.get(j) else { continue };
+        stack.push((parent, list, j + 1));
+        ids.insert((parent, j), next);
+        next += 1;
+        let ci = occ.component.0;
+        if let Some(b) = built.get_mut(ci).filter(|b| !**b) {
+            *b = true;
+            if let Some(c) = model.components.get(ci) {
+                stack.push((Some(ci), c.occurrences.as_slice(), 0));
+            }
+        }
+    }
+    ids
+}
+
+/// The member table the report walks: (`/`-joined member name, the path of script ids from
+/// the root — [`occurrence_ids`], what the prelude's `occAt` matches the occurrences' tags
+/// against, never Fusion's listing order).
+fn members(model: &ParamModel, flatten: Option<usize>) -> Vec<(String, Vec<usize>)> {
+    // A single component in the root: its child occurrences are the root's.
+    let top: &[Occurrence] = match flatten {
+        Some(ci) => model
+            .components
+            .get(ci)
+            .map(|c| c.occurrences.as_slice())
+            .unwrap_or(&[]),
+        None => &model.occurrences,
+    };
+    let ids = occurrence_ids(model, flatten);
+    walk_occurrences_from(model, top, MAX_OCCURRENCES)
+        .into_iter()
+        .map(|(p, n, _)| {
+            let mut parent = flatten;
+            let mut path = Vec::with_capacity(p.0.len());
+            for &j in &p.0 {
+                path.push(ids.get(&(parent, j)).copied().unwrap_or(usize::MAX));
+                let list: &[Occurrence] = match parent {
+                    Some(ci) => model
+                        .components
+                        .get(ci)
+                        .map(|c| c.occurrences.as_slice())
+                        .unwrap_or(&[]),
+                    None => &model.occurrences,
+                };
+                parent = list.get(j).map(|o| o.component.0);
+            }
+            (n, path)
+        })
+        .collect()
+}
+
+fn members_ts(members: &[(String, Vec<usize>)]) -> String {
+    let rows: Vec<String> = members
+        .iter()
+        .map(|(n, p)| {
+            let idx: Vec<String> = p.iter().map(|i| i.to_string()).collect();
+            format!("[{}, [{}]]", js(n), idx.join(", "))
+        })
+        .collect();
+    format!(
+        "const MEMBERS: [string, number[]][] = [{}];",
+        rows.join(", ")
+    )
+}
+
+/// Which component the script builds directly in the root, if any: the scoped one, or a
+/// lone unplaced part.
+fn root_component(model: &ParamModel, scope: &Scope) -> Result<Option<usize>, EmitError> {
+    match scope {
+        Scope::Component(id) => {
+            if model.components.get(id.0).is_none() {
+                return Err(EmitError::Options(format!("no component #{}", id.0)));
+            }
+            Ok(Some(id.0))
+        }
+        Scope::Assembly => {
+            if let [occ] = model.occurrences.as_slice() {
+                let lone = model.connectors.is_empty()
+                    && model
+                        .components
+                        .get(occ.component.0)
+                        .is_some_and(|c| c.occurrences.is_empty())
+                    && occ.placement.rotation == Rotation::Identity
+                    && occ.placement.translation.iter().all(|id| {
+                        matches!(model.arena.get(*id).map(|n| &n.node), Some(Node::Const(q)) if q.value == 0.0)
+                    });
+                if lone {
+                    return Ok(Some(occ.component.0));
+                }
+            }
+            Ok(None)
+        }
+    }
+}
+
+/// The model's GUARDS as Fusion-evaluable rows (datum's `require` / `ensure` / `if`
+/// decisions and parameter relations: each must decide as it did at export, else the model
+/// no longer describes the datum design): `[lhs, op, rhs, unit, factor, floor, outcome,
+/// note]` — both sides as expression templates naming the LIVE Fusion parameters the
+/// geometry names (a derived one as itself, `{dd}`, so a direct edit of it in Fusion is
+/// checked too; a structural one is its literal), evaluated by
+/// `unitsManager.evaluateExpression(…, unit)` and divided by `factor` (Fusion's internal
+/// value → datum's). Two sides within datum's tolerance band (`1e-6 · max(|a|, |b|,
+/// floor)`, `floor < 0`: absolute — a count on EITHER side, `quantity_approx_eq`'s rule)
+/// are a tie: `==` / `===` hold, an order keeps the recorded `outcome` (Fusion's centimetre
+/// floats cannot decide a tie as datum's millimetres did). A guard that reads no parameter
+/// Fusion can move (only constants or structural ones) is left out: it cannot change.
+/// Second: every guard that CANNOT be checked in Fusion (no Fusion unit for its dimension,
+/// an expression it cannot print), as `note (why)` with the guard's source span.
+fn guard_table(model: &ParamModel) -> (Vec<String>, Vec<(String, Option<Span>)>) {
+    let printer = Printer::new(model);
+    let all = model.params.len();
+    let mut rows = Vec::new();
+    let mut unchecked = Vec::new();
+    for g in &model.guards {
+        let mut reads = model.arena.reads(g.cond.lhs);
+        reads.extend(model.arena.reads(g.cond.rhs));
+        let moving = reads
+            .iter()
+            .any(|n| model.param(n).is_some_and(|p| !p.structural));
+        if !moving {
+            continue;
+        }
+        let Some(dim) = model.default_value(g.cond.lhs).map(|q| q.dim) else {
+            unchecked.push((format!("`{}` (its value is unknown)", g.note), g.span));
+            continue;
+        };
+        let Some((unit, factor)) = param_unit(dim) else {
+            unchecked.push((
+                format!("`{}` (no Fusion unit for a {})", g.note, dim.type_name()),
+                g.span,
+            ));
+            continue;
+        };
+        let (l, r) = match (
+            printer.print(g.cond.lhs, all),
+            printer.print(g.cond.rhs, all),
+        ) {
+            (Ok(l), Ok(r)) => (l, r),
+            (Err(e), _) | (_, Err(e)) => {
+                unchecked.push((format!("`{}` ({})", g.note, e.message()), g.span));
+                continue;
+            }
+        };
+        let rhs_dim = model.default_value(g.cond.rhs).map(|q| q.dim);
+        let floor = if dim == Dimension::Count || rhs_dim == Some(Dimension::Count) {
+            -1.0
+        } else if dim.has_human_scale_unit() {
+            1.0
+        } else {
+            0.0
+        };
+        rows.push(format!(
+            "[{}, {}, {}, {}, {}, {}, {}, {}]",
+            js(&l),
+            js(g.cond.op.symbol()),
+            js(&r),
+            js(unit),
+            number(factor),
+            number(floor),
+            g.outcome,
+            js(&g.note)
+        ));
+    }
+    (rows, unchecked)
+}
+
+/// The guards of `model` a Fusion script cannot check (see [`guard_table`]): `note (why)`
+/// each with the guard's source span (`None`: a hand-built model) — the export warns about
+/// them (`W0922`) and `--strict` refuses them.
+pub fn unchecked_guards(model: &ParamModel) -> Vec<(String, Option<Span>)> {
+    guard_table(model).1
+}
+
+/// The `GUARDS` table line of a script (inside `run()`), if the model has a checkable guard.
+fn guards_ts(rows: &[String]) -> Option<String> {
+    (!rows.is_empty()).then(|| format!("const GUARDS: any[][] = [{}];", rows.join(", ")))
+}
+
+/// FNV-1a over everything written to it (a content hash without a dependency).
+struct Fnv(u64);
+
+impl std::fmt::Write for Fnv {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        for b in s.bytes() {
+            self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        }
+        Ok(())
+    }
+}
+
+/// The IDENTITY of an export: the file stem, the export's scope (the whole assembly, or
+/// the ONE component a `--part` export resolved to, by its unsanitized name and index — two
+/// `--part` names that sanitize to the same stem never share it) and a content hash of the
+/// model and that scope (its every parameter, guard, component, feature, occurrence and
+/// joint, the same bytes for the same model — the arena's `Debug` prints its nodes only,
+/// never the hash-cons index). The build script stores it on the design (`attributes`
+/// `datum` / `export`); the parameters script refuses a design that does not carry it —
+/// another export, or another document — and a split build script refuses data scripts
+/// that do not carry it.
+pub fn export_identity(model: &ParamModel, stem: &str, scope: &Scope) -> String {
+    let what = match scope {
+        Scope::Assembly => "assembly".to_string(),
+        Scope::Component(id) => format!(
+            "component #{} {}",
+            id.0,
+            model.components.get(id.0).map_or("?", |c| c.name.as_str())
+        ),
+    };
+    let mut h = Fnv(0xcbf2_9ce4_8422_2325);
+    let _ = write!(h, "{what}\n{model:?}");
+    format!("{stem} ({what}) {:016x}", h.0)
+}
+
+/// The marker line of a split main script's header that [`emit_calls`] replaces by the
+/// data scripts' exact names, in run order.
+const DATA_SCRIPTS_MARK: &str = "//@datum-data-scripts@\n";
+
+/// The placeholder of a split main script's `checkData` call that [`emit_calls`] replaces
+/// by the number of data scripts.
+const DATA_COUNT_MARK: &str = "/*@datum-data-count@*/";
+
+const HEADER: &str =
+    "// Generated by datum-param (Fusion 360 target). Do not edit: re-export instead.
+// An inline script for MCP.ExecuteTypeScript: it creates a NEW parametric document,
+// declares the user parameters, builds the timeline, recomputes, checks every timeline
+// item's health and reports (adsk.result) the parameters and every body's measures.
+";
+
+fn header(model: &ParamModel, notes: &[String]) -> String {
+    let mut h = String::from(HEADER);
+    let _ = writeln!(h, "// Model: {}", comment(&model.name));
+    if !model.connectors.is_empty() {
+        h.push_str(
+            "// Connectors (the one that places a part is its joint; the others close loops):\n",
+        );
+        for (i, c) in model.connectors.iter().enumerate() {
+            let name = |p: &OccPath| {
+                walk_occurrences(model, MAX_OCCURRENCES)
+                    .into_iter()
+                    .find(|(q, _, _)| q == p)
+                    .map(|(_, n, _)| n)
+                    .unwrap_or_else(|| format!("{:?}", p.0))
+            };
+            let free: Vec<&str> = c
+                .free
+                .iter()
+                .map(|d| match d {
+                    Dof::Tx => "Tx",
+                    Dof::Ty => "Ty",
+                    Dof::Tz => "Tz",
+                    Dof::Rx => "Rx",
+                    Dof::Ry => "Ry",
+                    Dof::Rz => "Rz",
+                })
+                .collect();
+            let _ = writeln!(
+                h,
+                "//   [{i}] {} {} <-> {} (free: {}){}",
+                comment(&c.kind),
+                comment(&name(&c.a)),
+                comment(&name(&c.b)),
+                if free.is_empty() {
+                    "none".to_string()
+                } else {
+                    free.join(" ")
+                },
+                if c.note.is_empty() {
+                    String::new()
+                } else {
+                    format!(" — {}", comment(&c.note))
+                }
+            );
+        }
+    }
+    if !notes.is_empty() {
+        h.push_str("// Not parametric in Fusion (fixed at export):\n");
+        for n in notes {
+            let _ = writeln!(h, "//   - {}", comment(n));
+        }
+    }
+    h
+}
+
+fn build_script(model: &ParamModel, options: &EmitOptions) -> Result<String, EmitError> {
+    build_script_mode(model, options, None).map(|(s, _)| s)
+}
+
+/// Every frozen body's name and data slices (split mode).
+type FrozenData = Vec<(String, Vec<String>)>;
+
+/// The script, inline ([`build_script`]) or in SPLIT mode (`data_mode = Some(max)`): the
+/// frozen bodies read their data from the design's attributes and the script builds in the
+/// active document the data scripts opened; then also every body's `(name, slices)`.
+fn build_script_mode(
+    model: &ParamModel,
+    options: &EmitOptions,
+    data_mode: Option<usize>,
+) -> Result<(String, FrozenData), EmitError> {
+    model.validate().map_err(EmitError::Invalid)?;
+    let flatten = root_component(model, &options.scope)?;
+    let fusion = fusion_names(model.params.iter().map(|p| p.name.as_str()));
+    let mut w = Writer {
+        model,
+        printer: Printer::new(model),
+        out: String::new(),
+        notes: Vec::new(),
+        unsupported: Vec::new(),
+        comp_var: BTreeMap::new(),
+        planes: BTreeMap::new(),
+        path_start: BTreeMap::new(),
+        occ_ids: occurrence_ids(model, flatten),
+        frozen_names: Vec::new(),
+        frozen_fns: Vec::new(),
+        data_mode,
+        frozen_data: Vec::new(),
+    };
+    w.line("const t0 = Date.now();");
+    w.line("const app = adsk.core.Application.get();");
+    if data_mode.is_none() {
+        w.line("app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType);");
+    } else {
+        w.line("// the ACTIVE document: the one the frozen-data scripts opened");
+    }
+    w.line("DESIGN = app.activeProduct as Design;");
+    let identity = js(&export_identity(model, &options.stem, &options.scope));
+    if data_mode.is_some() {
+        // Every data script of THIS export ran here, before anything is built or stamped.
+        w.line(&format!("checkData({identity}, {DATA_COUNT_MARK});"));
+    }
+    w.line("DESIGN.designType = adsk.fusion.DesignTypes.ParametricDesignType;");
+    // Which export this design is: the parameters script checks it before it changes one.
+    w.line(&format!(
+        "DESIGN.attributes.add('datum', 'export', {identity});"
+    ));
+    w.line("const root = DESIGN.rootComponent;");
+    w.params(&fusion);
+    let (guard_rows, unchecked) = guard_table(model);
+    let guards = guards_ts(&guard_rows);
+    if let Some(g) = &guards {
+        w.line("// ---- datum's conditions on the parameters (checked after the recompute)");
+        w.line(g);
+    }
+    for (u, _) in &unchecked {
+        w.note(format!("condition {u} is NOT checked in Fusion"));
+    }
+    for f in &model.fixed {
+        w.note(format!(
+            "{}: held at its value at export although it depends on {} ({})",
+            f.site,
+            f.depends_on.join(", "),
+            f.note
+        ));
+    }
+    match flatten {
+        Some(ci) => {
+            w.line(&format!(
+                "// ---- component {} (in the root)",
+                comment(&model.components[ci].name)
+            ));
+            w.comp_var.insert(ci, "root".to_string());
+            w.component_body(ci, "root");
+        }
+        None => {
+            w.line("// ---- occurrences (each distinct part is one component; copies are occurrences of it)");
+            for (j, occ) in model.occurrences.iter().enumerate() {
+                w.occurrence("root", (None, j), occ);
+            }
+            if options.scope == Scope::Assembly {
+                w.joints();
+            }
+        }
+    }
+    w.line("DESIGN.computeAll();");
+    w.line("checkHealth();");
+    if guards.is_some() {
+        w.line("checkGuards(GUARDS, {}, 'after the recompute');");
+    }
+    if flatten.is_none() && options.scope == Scope::Assembly {
+        w.pose_checks();
+    }
+    if options.report {
+        w.line(&format!(
+            "report({{ model: {}, ms: Date.now() - t0, params: paramReport(), bodies: measureAll(MEMBERS), parts: measureParts() }});",
+            js(&model.name)
+        ));
+    }
+    if !w.unsupported.is_empty() {
+        return Err(EmitError::Unsupported(w.unsupported));
+    }
+    let body = format!(
+        "{}\n\nfunction run() {{\n{}}}\n\nrun();\n",
+        members_ts(&members(model, flatten)),
+        w.out
+    );
+    let mut s = header(model, &w.notes);
+    if data_mode.is_some() {
+        s.push_str(
+            "// SPLIT for the size of one call: this script builds in the ACTIVE document. Run \
+             these data scripts FIRST, in this order, in the same session (the first opens the \
+             document, every one stores frozen-body data in its attributes), then this one:\n",
+        );
+        s.push_str(DATA_SCRIPTS_MARK);
+    }
+    s.push_str(&prelude_for(&body));
+    s.push('\n');
+    if !w.frozen_fns.is_empty() {
+        // The frozen-body interpreter once, then one function per frozen body.
+        s.push_str(super::brep::RUNTIME);
+        s.push('\n');
+        for f in &w.frozen_fns {
+            s.push_str(f);
+            s.push('\n');
+        }
+    }
+    s.push_str(&body);
+    Ok((s, w.frozen_data))
+}
+
+/// The default size limit of ONE script call (bytes): the Fusion MCP's transport takes
+/// about 30 KB per `MCP.ExecuteTypeScript` call (docs/targets/FUSION.md §7.1).
+pub const MAX_CALL_BYTES: usize = 30_000;
+
+/// The model as scripts of at most about `max_bytes` each, for a transport that limits one
+/// call: the parametric script `<stem>.ts` alone when it fits; else every frozen body's
+/// exact data moves into DATA scripts `<stem>.data-01.ts`, `<stem>.data-02.ts`, …
+/// ([`data_script_name`]; run first, in order — the main script's header lists them by
+/// name: the first opens the document, each stores data in its attributes,
+/// [`super::brep::frozen_data_scripts`]) and `<stem>.ts` reads it back and builds in that
+/// active document. A script that is too large without any frozen body stays one file
+/// (the caller checks every file — the split main script too — against the limit).
+/// Deterministic, like [`FusionTarget`]'s emit (which is this without a limit).
+pub fn emit_calls(
+    model: &ParamModel,
+    options: &EmitOptions,
+    max_bytes: usize,
+) -> Result<Vec<OutputFile>, EmitError> {
+    let single = build_script(model, options)?;
+    let one = |contents: String| OutputFile {
+        path: format!("{}.ts", options.stem),
+        contents,
+    };
+    if single.len() <= max_bytes {
+        return Ok(vec![one(single)]);
+    }
+    // Each data script's own lines (comments, `run()`) take well under 1 KB.
+    let budget = max_bytes.saturating_sub(1024).max(1024);
+    let (main, data) = build_script_mode(model, options, Some(budget))?;
+    if data.is_empty() {
+        return Ok(vec![one(single)]);
+    }
+    let identity = export_identity(model, &options.stem, &options.scope);
+    let scripts = super::brep::frozen_data_scripts(&data, budget, &identity);
+    // A FIXED zero-pad width (`data-01` …), so the run order is the names' order and a
+    // re-export never writes the same script under another name.
+    let mut out: Vec<OutputFile> = scripts
+        .into_iter()
+        .enumerate()
+        .map(|(k, contents)| OutputFile {
+            path: data_script_name(&options.stem, k + 1),
+            contents,
+        })
+        .collect();
+    let list: String = out
+        .iter()
+        .enumerate()
+        .map(|(k, f)| format!("//   {}. {}\n", k + 1, comment(&f.path)))
+        .collect();
+    let count = out.len().to_string();
+    out.push(one(main.replacen(DATA_SCRIPTS_MARK, &list, 1).replacen(
+        DATA_COUNT_MARK,
+        &count,
+        1,
+    )));
+    Ok(out)
+}
+
+/// The name of the `k`-th (from 1) data script of a split export with file stem `stem`:
+/// `<stem>.data-NN.ts`, zero-padded to two digits (three and more past 99).
+pub fn data_script_name(stem: &str, k: usize) -> String {
+    format!("{stem}.data-{k:02}.ts")
+}
+
+/// The Fusion target with a size limit per script call ([`emit_calls`]).
+#[derive(Clone, Copy, Debug)]
+pub struct FusionCallsTarget {
+    /// The most bytes one script may carry (about; [`MAX_CALL_BYTES`] for the Fusion MCP).
+    pub max_call_bytes: usize,
+}
+
+impl Default for FusionCallsTarget {
+    fn default() -> Self {
+        FusionCallsTarget {
+            max_call_bytes: MAX_CALL_BYTES,
+        }
+    }
+}
+
+impl ParamTarget for FusionCallsTarget {
+    fn name(&self) -> &'static str {
+        "fusion"
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        capabilities()
+    }
+
+    fn emit(
+        &self,
+        model: &ParamModel,
+        options: &EmitOptions,
+    ) -> Result<Vec<OutputFile>, EmitError> {
+        emit_calls(model, options, self.max_call_bytes)
+    }
+}
+
+/// A second script for the SAME open document: set free parameters to `values`,
+/// recompute, health-check and report like the build script (the parameters are found by
+/// their `datum: <name>` comment, so run-time renames do not matter). `stem` is the build
+/// script's file stem (its [`export_identity`]).
+///
+/// Before it changes anything it checks that the active design IS this export (the
+/// identity the build script stored), that every parameter it sets exists and every value
+/// is a valid expression, and that every one of datum's conditions on the parameters
+/// ([`guard_table`]) decides at the new values as it did at export — computed with ALL the
+/// new values substituted together (every parameter of the export as its expression, the set
+/// ones as their new values, resolved through each other: a value or a derived parameter
+/// that refers to another parameter sees its new value), BEFORE any is assigned; a failure
+/// changes nothing and names the condition. After the recompute the health and the
+/// conditions are checked again (a parameter changed in Fusion's own dialog since is caught
+/// there too); a failure there — or in an assignment — puts EVERY parameter of the export
+/// back to its previous expression, recomputes, and then fails.
+pub fn set_parameters_script(
+    model: &ParamModel,
+    values: &BTreeMap<String, Quantity>,
+    scope: &Scope,
+    stem: &str,
+) -> Result<String, EmitError> {
+    model.validate().map_err(EmitError::Invalid)?;
+    let flatten = root_component(model, scope)?;
+    let mut rows = Vec::new();
+    for (name, q) in values {
+        let p = model
+            .param(name)
+            .ok_or_else(|| EmitError::Options(format!("`{name}` is not a parameter")))?;
+        if p.structural {
+            return Err(EmitError::Options(format!(
+                "`{name}` is structural — it is built in at export; re-export to change it"
+            )));
+        }
+        if !matches!(p.role, ParamRole::Free { .. }) {
+            return Err(EmitError::Options(format!(
+                "`{name}` is derived — set its drivers"
+            )));
+        }
+        let ok = q.dim == p.dim || (q.dim.is_scalar_like() && p.dim.is_scalar_like());
+        let unit = param_unit(p.dim).map(|u| u.0);
+        let (Some(unit), true) = (unit, ok) else {
+            return Err(EmitError::Options(format!(
+                "`{name}`: a {} value is needed",
+                p.dim.type_name()
+            )));
+        };
+        let (text, _) = literal(*q).map_err(|e| EmitError::Options(e.message()))?;
+        rows.push(format!("[{}, {}, {}]", js(name), js(&text), js(unit)));
+    }
+    let (guard_rows, unchecked) = guard_table(model);
+    let mut s = String::from(
+        "// Generated by datum-param (Fusion 360 target): set parameters of the OPEN document,\n\
+         // recompute and report. It changes nothing unless the active design is this export, every\n\
+         // parameter exists and datum's conditions on the parameters decide at the new values as\n\
+         // they did at export (else re-export from datum at those values).\n",
+    );
+    let _ = writeln!(s, "// Model: {}", comment(&model.name));
+    for (u, _) in &unchecked {
+        let _ = writeln!(s, "// NOT checked in Fusion: condition {}", comment(u));
+    }
+    let head = s;
+    let identity = export_identity(model, stem, scope);
+    let mut s = members_ts(&members(model, flatten));
+    s.push_str("\n\nfunction run() {\n");
+    s.push_str("  const t0 = Date.now();\n");
+    s.push_str("  DESIGN = adsk.core.Application.get().activeProduct as Design;\n");
+    let _ = writeln!(s, "  const ID = {};", js(&identity));
+    s.push_str("  const mark = DESIGN ? DESIGN.attributes.itemByName('datum', 'export') : null;\n");
+    s.push_str("  if (!mark || mark.value !== ID) throw new Error('the active design is not the datum export ' + ID + ' (it is ' + (mark ? mark.value : 'no datum export') + '): open the document its build script made — nothing was changed');\n");
+    s.push_str("  const ups = DESIGN.userParameters;\n");
+    s.push_str("  for (let i = 0; i < ups.count; i++) {\n");
+    s.push_str("    const p = ups.item(i);\n");
+    s.push_str("    const m = /^datum: ([^;]+)/.exec(p.comment);\n");
+    s.push_str("    if (m) NAMES[m[1]] = p.name;\n");
+    s.push_str("  }\n");
+    let _ = writeln!(
+        s,
+        "  const SET: [string, string, string][] = [{}];",
+        rows.join(", ")
+    );
+    s.push_str("  // Every parameter and value first: nothing is assigned unless all are valid.\n");
+    s.push_str("  const missing = SET.filter(([d]) => !has(NAMES, d) || !ups.itemByName(NAMES[d])).map(([d]) => d);\n");
+    s.push_str("  if (missing.length) throw new Error('no user parameter for ' + missing.join(', ') + ' in the active design — nothing was changed');\n");
+    s.push_str(
+        "  // Every parameter's expression now (Fusion name -> expression), and the new values.\n",
+    );
+    s.push_str("  const OLD: any = Object.create(null), NEW: any = Object.create(null), AT: any = Object.create(null);\n");
+    s.push_str("  for (const d of Object.keys(NAMES)) OLD[NAMES[d]] = ups.itemByName(NAMES[d])!.expression;\n");
+    s.push_str("  for (const [d, e, u] of SET) NEW[N(d)] = X(e, u);\n");
+    let guards = guards_ts(&guard_rows);
+    if let Some(g) = &guards {
+        let _ = writeln!(s, "  {g}");
+        s.push_str("  // Decided on ALL the new values together (a value or a derived parameter that refers to another one sees its new value).\n");
+        s.push_str("  for (const n of Object.keys(OLD)) AT[n] = has(NEW, n) ? NEW[n] : OLD[n];\n");
+        s.push_str("  checkGuards(GUARDS, AT, 'the new values (nothing was changed)');\n");
+    }
+    s.push_str("  try {\n");
+    s.push_str("    for (const [d] of SET) ups.itemByName(N(d))!.expression = NEW[N(d)];\n");
+    s.push_str("    DESIGN.computeAll();\n");
+    s.push_str("    checkHealth();\n");
+    if guards.is_some() {
+        s.push_str("    checkGuards(GUARDS, {}, 'after the recompute');\n");
+    }
+    s.push_str("  } catch (err) {\n");
+    s.push_str("    // Put EVERY parameter back as it was, recompute, then fail.\n");
+    s.push_str("    const stuck: string[] = [];\n");
+    s.push_str("    for (const n of Object.keys(OLD)) { try { const p = ups.itemByName(n)!; if (p.expression !== OLD[n]) p.expression = OLD[n]; } catch (e2) { stuck.push(n); } }\n");
+    s.push_str("    try { DESIGN.computeAll(); } catch (e3) { stuck.push('the recompute (' + e3 + ')'); }\n");
+    s.push_str("    throw new Error(String(err) + (stuck.length ? ' — and ' + stuck.join(', ') + ' could not be restored' : ' — every parameter was restored to its previous value'));\n");
+    s.push_str("  }\n");
+    let _ = writeln!(
+        s,
+        "  report({{ model: {}, ms: Date.now() - t0, params: paramReport(), bodies: measureAll(MEMBERS), parts: measureParts() }});",
+        js(&model.name)
+    );
+    s.push_str("}\n\nrun();\n");
+    Ok(format!("{head}{}\n{s}", prelude_for(&s)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strings_and_comments_cannot_break_out_of_their_line() {
+        let raw = "a'b\\c\nd\re\u{2028}f\u{2029}g\u{1}h";
+        let s = js(raw);
+        assert_eq!(s, "'a\\'b\\\\c\\u000ad\\u000de\\u2028f\\u2029g\\u0001h'");
+        assert!(!s.contains(['\n', '\r', '\u{2028}', '\u{2029}']));
+        let c = comment(raw);
+        assert!(!c.contains(['\n', '\r', '\u{2028}', '\u{2029}']), "{c:?}");
+    }
+}

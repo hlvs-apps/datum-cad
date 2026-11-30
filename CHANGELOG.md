@@ -4,6 +4,125 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.15.0.0] - 2026-11-30
+
+### Added
+
+- **Parametric export to Autodesk Fusion: `datum export <PATH> --target fusion -o <dir>`.** The
+  part function (`--fn`, else the first `emit`) becomes `<design>.fusion.ts`, a script for the
+  Fusion MCP that rebuilds it with its parameters as Fusion user parameters, plus
+  `<design>.fusion.params.ts` to change them in the open document.
+  - It exports what `datum build` builds. For the deliverable `fn main` emits, the values are
+    the emitted call's arguments (`emit plate(80mm)` is an 80 mm plate, a computed argument by
+    its value, said in the parameter's comment) and `main`'s `process … { … }` settings apply;
+    `--set name=value` overrides a value. With several emits of the function the first is
+    exported (a note names the others). Before anything is written the export is compared with
+    datum's own build at the same values; any difference is `E0924`, naming the first
+    differing number and the likely cause.
+  - An assembly keeps its parts, with one Fusion component per distinct part (datum export's
+    distinct-print rule, and the same parameters), identical copies occurrences of it at the
+    solved poses `datum assembly -o` writes, `br/a` members inside a sub-assembly `br`,
+    fasteners and norm panel nuts as purchased components (part number, envelope), custom nut
+    solids as parts, `reference(…)` geometry as reference components.
+  - **Poses follow the parameters: every part is placed by a Fusion joint.** The connector that
+    placed a part in datum's solve becomes a joint — its two mate frames and its motion as
+    expressions of the parameters (`docs/targets/JOINTS.md`): glued, nested, bolted and
+    panel-mounted parts and screws are rigid joints, a `pivot` is a revolute joint limited to
+    its range, a `slide` / `rail` a slider, a `rest` a planar joint, a gear mesh a revolute
+    joint at its centre distance, a ball / hinge joint a ball / revolute joint; fasteners ride
+    on the plate their head bears on, panel nuts on their panel. Change `plate_height` of the
+    `bolted_assembly` in Fusion and plate `b` and both screws move with it.
+  - A located interface's mate frame (`provide(face, sig, locator)`) now follows its locator's
+    `move` / `rotate` numbers (no more `W0901` for `frame origin ← …`), and a panel mount's
+    panel thickness follows the signature's `t`.
+  - A pose its joint cannot follow — a fastener's seat or a panel nut's top measured on
+    geometry, a mechanism driver `at`, a solved loop, a ride, a gear's tooth phase — is
+    reported (`W0920`); a loop that moves (`W0940`) and a freedom no joint kind holds (`W0941`)
+    too. A component Fusion cannot build is exported as one exact frozen body (`W0921`).
+    A value that follows a parameter but cannot stay parametric is one `W0901` per object, not
+    one per number.
+  - The joint proofs and the obligations run on the exported design before anything is
+    written, with `datum export`'s exit codes. `--strict` refuses any frozen, fixed or
+    structural fallback (`E0920`); `--part <name>` exports one component.
+  - A script too large for one MCP call (~30 KB) moves its frozen bodies' data into
+    `<design>.fusion.data-01.ts`, `-02`, … (a fixed two-digit width), run first in the order
+    the main script's header lists by name; a file still over the limit is warned (`W0923`).
+    Every data script stores a mark with the export's identity, and the main script checks
+    them all before it builds, so data an older export left in the document under the same body
+    names is refused, never built.
+  - **datum's conditions are checked in Fusion.** The design's `require` / `ensure`
+    predicates, `if` decisions and ranges are written as Fusion expressions over the same live
+    parameters the geometry follows (editing a derived parameter directly is checked too): the
+    parameters script checks them with ALL the new values together (a value that refers to
+    another parameter sees its new value) BEFORE it changes any parameter and refuses (naming
+    the condition) a value datum would decide otherwise; both scripts check them again after
+    the recompute, and a failure there puts every parameter back before the script fails. A
+    condition that is a tie at export (`require(a + b <= c)` at 1 + 2 = 3 mm, which Fusion's
+    centimetres evaluate as 0.30000000000000004 > 0.3) keeps its outcome; only a clear
+    difference counts. A comparison with a count on either side is exact, as in datum. A
+    parameter named `constructor` works. A condition Fusion cannot evaluate is warned
+    (`W0922`, pointing at its `require` / `if`).
+  - The parameters script only changes its own export. The build script stamps the design
+    with the export's identity (its file name, its scope — the assembly or the `--part`
+    component — and a hash of the model); the parameters script refuses another open design
+    and changes nothing unless every parameter it sets exists.
+  - **The export builds the design first.** datum's own geometry build of the design at the
+    exported values runs before anything is written: `--set width=0mm` on a box is `E0422`,
+    exit 1, nothing written. With `--part` the name is checked first (a wrong one is `E0923`,
+    exit 2) and only the parts it exports are built.
+  - **A re-export cleans up after the previous one.** Files of an earlier export of the same
+    design into the same directory that this export no longer writes (an old data script, a
+    parameters script) are removed in the same transaction — only files the export wrote and
+    nobody edited since: every file starts with a `// datum export <name> <hash>` line. A file
+    that is only named like one (your own, an edited parameters script) is kept and reported.
+  - `--strict` also refuses a feature held in its form at export (`W0913`: a `cut_opt` whose
+    tool misses — also a fixed tool beside a plate whose size is a parameter —, a zero offset), a condition Fusion cannot check (`W0922`) and a file over the
+    size of one call (`W0923`); without `--strict` each is a warning.
+  - A `pivot` whose range does not contain the principal angle of its pose (limits
+    250° … 290° at 270°) is limited to −20° … 20° about the exported pose, not 340° … 380°.
+    A pivot is exported at the turn datum placed it at, so a full-turn pivot at its upper stop
+    (`at = 360°`, range 0° … 360°) turns −360° … 0° from there, and a turn already inside a
+    range wider than a turn stays where it is.
+  - Checked in Fusion: a plate, the `sub_assembly` and the `bolted_assembly` examples and a
+    hinge match datum's STEPs body for body, before and after a parameter change — the moved
+    plate, the screws and the lever where datum puts them, the hinge's revolute joint limited
+    to datum's range and turned to a pose datum builds the same way.
+    The script's report names every body by the member that holds it, whatever order Fusion
+    lists the occurrences in.
+
+### Changed
+
+- **`circle_profile(d)` is an exact circle.** It used to be the inscribed 64-gon, so an
+  extrude was a 64-sided prism, a revolve a band of 64 cones and a sweep a faceted pipe. The
+  kernel now builds two true half-circle edges for every consumer — `extrude`, `revolve`,
+  `sweep` (arc, helix and point paths), `loft` and `offset_profile` — so the faces are real
+  cylinders, tori and pipes. Existing designs change slightly, because a solid built from a circle
+  grows by the 64-gon's missing area (+0.161 % in volume for an extrude, sweep or revolve of
+  a circle, e.g. `examples/sweep_pipe.datum` 3695.1591 → 3701.1017 mm³); a loft through a
+  circle blends different surfaces (`examples/loft_transition.datum` about +0.7 %). The
+  parametric export's equivalence checks no longer carry a 64-gon allowance: datum and the
+  exported model agree within 1e-6 for circles too, lofts included.
+- **`rounded_rect_profile(w, h, r)` builds exact corner arcs.** Each corner used to be a
+  16-segment polygon (the whole outline a 68-gon); the kernel now builds four straight sides
+  and four true quarter arcs for every consumer (`2r == h` is a stadium, `2r == w == h` the
+  circle), so the corners are real cylinder / torus faces. A small geometry change: a solid
+  built from a rounded rect grows by the polygon's missing corner area, e.g.
+  `extrude(rounded_rect_profile(40mm, 20mm, 9mm), 10mm)` 7300.60 → 7304.69 mm³ (the exact
+  `(w·h − (4−π)·r²)·height`, +0.056 %). The parametric export's rounded rectangle now
+  matches datum within 1e-6.
+- **A `fillet_profile` of an offset round profile says "already round" again.**
+  `fillet_profile(offset_profile(circle_profile(d), -1mm), 0.5mm)` built before the circle
+  became exact (the offset 64-gon had corners) and then failed in the kernel with a vague
+  "no sharp corner to round". `datum check` now rejects it with the `E0488` "base is already
+  round" message — likewise an offset of a `rounded_rect_profile` whose corners stay round;
+  an inward offset deeper than the corner radius leaves sharp corners, which a fillet rounds
+  as before. An offset that collapses the profile (`offset_profile(circle_profile(10mm),
+  -6mm)`) is not called round: its own `E0487` is reported. The chain walk of this check is
+  charged to the evaluation fuel.
+- **A rounded rect whose side is shorter than 1e-7 mm builds.** A side of `rounded_rect_profile`
+  between 1e-9 and 1e-7 mm long (`w − 2r = 5e-8 mm`) was kept as an edge the kernel refuses
+  (`E0443`); it is dropped like a stadium's, in datum and in the parametric export.
+
 ## [0.14.0.0] - 2026-11-30
 
 ### Added

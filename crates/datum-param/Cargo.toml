@@ -1,0 +1,10 @@
+[package]
+name = "datum-param"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "datum cad — parametric export to other CAD programs: the neutral parametric model and its target writers (Fusion 360 TypeScript first); no OCCT dependency"
+
+[dependencies]
+datum-core = { path = "../datum-core" }

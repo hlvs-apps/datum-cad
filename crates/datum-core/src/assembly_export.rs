@@ -31,8 +31,8 @@
 //! no derived pose (`E0503`), a fastener envelope that cannot be placed (`E0504`), a
 //! panel nut that cannot be placed (`E0507`), a kernel / writer failure (`E0502`).
 
-use crate::assembly::{member_display_names, world_interface_frame, AssemblyGraph, SolveResult};
 use crate::assembly::Transform;
+use crate::assembly::{member_display_names, world_interface_frame, AssemblyGraph, SolveResult};
 use crate::diag::Diagnostic;
 use crate::geom::{
     lower_standard_part, lower_with_placements, placement_of, AssemblyStepItem, GeometryBackend,
@@ -134,6 +134,21 @@ pub fn place_panel_nut(
     site: &NutSite,
     backend: &mut impl GeometryBackend,
 ) -> Result<Handle, String> {
+    let (local, pose) = panel_nut_pose(design, graph, solved, site, backend)?;
+    place(backend, local, &pose).map_err(|e| e.message)
+}
+
+/// The nut of `site` lowered in its own local frame (a norm nut's envelope, or the custom
+/// nut solid) and its SOLVED pose ([`place_panel_nut`]: coaxial with the hole's world mate
+/// frame `W`, its top on the panel's far side, `W ∘ T(0, 0, −panel_t − zmax)`). The one pose
+/// the assembled STEPs and the parametric export place a panel nut at.
+pub fn panel_nut_pose(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    site: &NutSite,
+    backend: &mut impl GeometryBackend,
+) -> Result<(Handle, Transform), String> {
     let conn = design
         .connectors
         .get(site.connector)
@@ -172,7 +187,7 @@ pub fn place_panel_nut(
             w.trans[2] + d[2] * off,
         ],
     };
-    place(backend, local, &pose).map_err(|e| e.message)
+    Ok((local, pose))
 }
 
 /// Build the components of the assembled export: every member's placed solid and
@@ -247,31 +262,103 @@ pub fn plan_assembly_export(
     })
 }
 
+/// The SOLVED pose of the envelope of fastener `part` on the bolted `e`: the transform from
+/// the envelope's local frame (shank along `+Z` from 0 to its length, head above) to the
+/// assembly's. A LOCATED bolt lies on its mate axis (the base side's frame `+Z` toward the
+/// head) with its head bearing on the clamped part's outer face — that part's extent above
+/// the mating plane, MEASURED in the mate frame on `clamped` (member `e.b`'s placed solid;
+/// read only for a located bolt); a legacy (un-located) bolt sits on the `+Z` stack axis with
+/// its head on top of the stack. The one pose both assembled STEPs and the parametric export
+/// place a fastener at. `Err` carries the reason (the caller localizes it, `E0504`).
+pub fn fastener_pose(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    e: &crate::assembly::AssemblyEdge,
+    part: &crate::ir::StandardPart,
+    clamped: Option<Handle>,
+    backend: &mut impl GeometryBackend,
+) -> Result<Transform, String> {
+    let conn = design
+        .connectors
+        .get(e.connector)
+        .ok_or_else(|| "its connector is missing".to_string())?;
+    // The pose of the screw's local frame (shank along +Z from 0 to L, head above).
+    let length = part
+        .dimensions
+        .get("length")
+        .map(|q| q.value)
+        .unwrap_or(0.0);
+    let shank_offset = if part.kind == StandardPartKind::CapScrew {
+        length
+    } else {
+        0.0
+    };
+    let pose = if crate::assembly::connector_is_located(design, conn) {
+        let Some(w) = world_interface_frame(design, graph, solved, conn.a, e.a) else {
+            return Err("its mate frame could not be derived".into());
+        };
+        let Some(b_handle) = clamped else {
+            return Err("the clamped part did not build".into());
+        };
+        // The clamped part's extent above the mating plane, measured IN the mate
+        // frame (exact for a part square to its own frame).
+        let local = place(backend, b_handle, &w.inverse())
+            .and_then(|h| backend.measure_bbox(h))
+            .map_err(|e| e.message)?;
+        let seat = local.max[2];
+        if !seat.is_finite() {
+            return Err("the clamped part's extent is not finite".into());
+        }
+        let d = w.z_axis();
+        let off = seat - shank_offset;
+        Transform {
+            rot: w.rot,
+            trans: [
+                w.trans[0] + d[0] * off,
+                w.trans[1] + d[1] * off,
+                w.trans[2] + d[2] * off,
+            ],
+        }
+    } else {
+        let top = |m: usize| -> Option<f64> {
+            let tf = solved.placement(m)?;
+            let h = graph
+                .parts
+                .get(m)
+                .and_then(|p| crate::history::shape_height(design, p.shape))
+                .unwrap_or(0.0);
+            Some(tf.trans[2] + h)
+        };
+        let head_z = match (top(e.a), top(e.b)) {
+            (Some(x), Some(y)) => x.max(y),
+            (Some(x), None) | (None, Some(x)) => x,
+            (None, None) => return Err("the clamped parts have no pose".into()),
+        };
+        Transform::translation(0.0, 0.0, head_z - shank_offset)
+    };
+    Ok(pose)
+}
+
 /// The HARDWARE of an assembly at its solved pose: every bolted fastener's norm envelope
 /// (connector order) and every `panel_mount`'s nut (connector order), each named — a
 /// fastener by its designation, a nut by [`panel_nut_name`] — and de-duplicated (`-2`, `-3`
 /// …) against `used` (the members' names) and each other, steel grey. The one placement both
 /// assembled STEPs write ([`plan_assembly_export`], [`write_named_assembly`]). A fastener that
 /// cannot be placed is `E0504`, a nut `E0507`.
-fn place_hardware(
+pub fn place_hardware(
     design: &Design,
     graph: &AssemblyGraph,
     solved: &SolveResult,
     placements: &crate::geom::Placements,
-    mut used: Vec<String>,
+    used: Vec<String>,
     backend: &mut impl GeometryBackend,
 ) -> Result<(Vec<AssemblyStepItem>, Vec<AssemblyStepItem>), Vec<Diagnostic>> {
+    let named = hardware(design, graph, used);
     let mut fasteners: Vec<AssemblyStepItem> = Vec::new();
-    for e in &graph.edges {
-        let Some(conn) = design.connectors.get(e.connector) else {
-            continue;
-        };
-        let ConnectorKind::Bolted { fastener } = conn.kind else {
-            continue;
-        };
-        let Some(part) = design.standard_parts.get(fastener) else {
-            continue;
-        };
+    for f in named.fasteners {
+        let (e, part, name) = (&graph.edges[f.edge], &design.standard_parts[f.part], f.name);
+        let conn = &design.connectors[e.connector];
         let fail = |why: String| {
             vec![Diagnostic::error(
                 format!(
@@ -282,70 +369,13 @@ fn place_hardware(
             )
             .with_code("E0504")]
         };
-        // The pose of the screw's local frame (shank along +Z from 0 to L, head above).
-        let length = part.dimensions.get("length").map(|q| q.value).unwrap_or(0.0);
-        let shank_offset = if part.kind == StandardPartKind::CapScrew {
-            length
-        } else {
-            0.0
-        };
-        let pose = if crate::assembly::connector_is_located(design, conn) {
-            let Some(w) = world_interface_frame(design, graph, solved, conn.a, e.a) else {
-                return Err(fail("its mate frame could not be derived".into()));
-            };
-            let Some(b_handle) = graph
-                .parts
-                .get(e.b)
-                .and_then(|p| placement_of(placements, p.shape))
-            else {
-                return Err(fail("the clamped part did not build".into()));
-            };
-            // The clamped part's extent above the mating plane, measured IN the mate
-            // frame (exact for a part square to its own frame).
-            let local = place(backend, b_handle, &w.inverse())
-                .and_then(|h| backend.measure_bbox(h))
-                .map_err(|e| fail(e.message))?;
-            let seat = local.max[2];
-            if !seat.is_finite() {
-                return Err(fail("the clamped part's extent is not finite".into()));
-            }
-            let d = w.z_axis();
-            let off = seat - shank_offset;
-            Transform {
-                rot: w.rot,
-                trans: [
-                    w.trans[0] + d[0] * off,
-                    w.trans[1] + d[1] * off,
-                    w.trans[2] + d[2] * off,
-                ],
-            }
-        } else {
-            let top = |m: usize| -> Option<f64> {
-                let tf = solved.placement(m)?;
-                let h = graph
-                    .parts
-                    .get(m)
-                    .and_then(|p| crate::history::shape_height(design, p.shape))
-                    .unwrap_or(0.0);
-                Some(tf.trans[2] + h)
-            };
-            let head_z = match (top(e.a), top(e.b)) {
-                (Some(x), Some(y)) => x.max(y),
-                (Some(x), None) | (None, Some(x)) => x,
-                (None, None) => return Err(fail("the clamped parts have no pose".into())),
-            };
-            Transform::translation(0.0, 0.0, head_z - shank_offset)
-        };
+        let clamped = graph
+            .parts
+            .get(e.b)
+            .and_then(|p| placement_of(placements, p.shape));
+        let pose = fastener_pose(design, graph, solved, e, part, clamped, backend).map_err(fail)?;
         let envelope = lower_standard_part(part, backend).map_err(|e| fail(e.message))?;
         let placed = place(backend, envelope, &pose).map_err(|e| fail(e.message))?;
-        let base = format!("{} {}", part.kind.norm_reference(), part.designation);
-        let mut name = base.clone();
-        let mut k = 2;
-        while used.contains(&name) {
-            name = format!("{base}-{k}");
-            k += 1;
-        }
-        used.push(name.clone());
         fasteners.push(AssemblyStepItem {
             handle: placed,
             name,
@@ -354,20 +384,68 @@ fn place_hardware(
     }
     let mut nuts: Vec<AssemblyStepItem> = Vec::new();
     // Every panel mount's own nut, as its own named solid (connector order).
-    for site in panel_nut_sites(design, graph) {
+    for n in named.nuts {
         let span = design
             .connectors
-            .get(site.connector)
+            .get(n.site.connector)
             .map(|c| c.span)
             .unwrap_or(Span::new(0, 0));
-        let base = panel_nut_name(design, graph, &site);
-        let placed = place_panel_nut(design, graph, solved, &site, backend).map_err(|why| {
+        let placed = place_panel_nut(design, graph, solved, &n.site, backend).map_err(|why| {
             vec![Diagnostic::error(
-                format!("cannot place the panel nut `{base}` in the assembled STEP: {why}"),
+                format!(
+                    "cannot place the panel nut `{}` in the assembled STEP: {why}",
+                    n.base
+                ),
                 span,
             )
             .with_code("E0507")]
         })?;
+        nuts.push(AssemblyStepItem {
+            handle: placed,
+            name: n.name,
+            rgb: FASTENER_RGB,
+        });
+    }
+    Ok((fasteners, nuts))
+}
+
+/// One bolted fastener of an assembly ([`hardware`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct NamedFastener {
+    /// Its edge (index into `graph.edges`).
+    pub edge: usize,
+    /// The fastener (index into [`Design::standard_parts`]).
+    pub part: usize,
+    /// Its unique name (`ISO 4762 M8x40`, then `-2`, …).
+    pub name: String,
+}
+
+/// One `panel_mount` nut of an assembly ([`hardware`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct NamedNut {
+    pub site: NutSite,
+    /// Its name before de-duplication ([`panel_nut_name`]).
+    pub base: String,
+    /// Its unique name.
+    pub name: String,
+}
+
+/// The hardware of an assembly, named.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NamedHardware {
+    /// Every bolted fastener, in edge (connector) order.
+    pub fasteners: Vec<NamedFastener>,
+    /// Every panel nut, in connector order.
+    pub nuts: Vec<NamedNut>,
+}
+
+/// The HARDWARE an assembled STEP places, NAMED: every bolted fastener (a fastener by its
+/// norm and designation, `ISO 4762 M8x40`) then every `panel_mount` nut
+/// ([`panel_nut_name`]), each de-duplicated (`-2`, `-3`, …) against `used` (the members'
+/// display names) and every name before it. The one naming both assembled STEPs and the
+/// parametric export use.
+pub fn hardware(design: &Design, graph: &AssemblyGraph, mut used: Vec<String>) -> NamedHardware {
+    let mut unique = |base: String| {
         let mut name = base.clone();
         let mut k = 2;
         while used.contains(&name) {
@@ -375,13 +453,36 @@ fn place_hardware(
             k += 1;
         }
         used.push(name.clone());
-        nuts.push(AssemblyStepItem {
-            handle: placed,
+        name
+    };
+    let mut out = NamedHardware::default();
+    for (edge, e) in graph.edges.iter().enumerate() {
+        let Some(conn) = design.connectors.get(e.connector) else {
+            continue;
+        };
+        let ConnectorKind::Bolted { fastener } = conn.kind else {
+            continue;
+        };
+        let Some(part) = design.standard_parts.get(fastener) else {
+            continue;
+        };
+        let name = unique(format!(
+            "{} {}",
+            part.kind.norm_reference(),
+            part.designation
+        ));
+        out.fasteners.push(NamedFastener {
+            edge,
+            part: fastener,
             name,
-            rgb: FASTENER_RGB,
         });
     }
-    Ok((fasteners, nuts))
+    for site in panel_nut_sites(design, graph) {
+        let base = panel_nut_name(design, graph, &site);
+        let name = unique(base.clone());
+        out.nuts.push(NamedNut { site, base, name });
+    }
+    out
 }
 
 /// Plan the export and WRITE it to `path` as one STEP whose top product is
@@ -399,7 +500,11 @@ pub fn write_assembly_step(
         .write_step_assembly(&plan.items, top_name, path)
         .map_err(|e| {
             vec![Diagnostic::error(
-                format!("could not write the assembled STEP `{}`: {}", path.display(), e.message),
+                format!(
+                    "could not write the assembled STEP `{}`: {}",
+                    path.display(),
+                    e.message
+                ),
                 Span::new(0, 0),
             )
             .with_code("E0502")]
@@ -570,7 +675,11 @@ pub fn canonicalize_step_styles(text: &str) -> String {
     }
     for (pos, &old) in order.iter().enumerate() {
         let body = body_of(old).unwrap_or("");
-        out.push_str(&format!("#{} = {}\n", region_ids[pos], renumber(body, &new_id, &in_region)));
+        out.push_str(&format!(
+            "#{} = {}\n",
+            region_ids[pos],
+            renumber(body, &new_id, &in_region)
+        ));
     }
     out.push_str(&text[data_start + data_len + 1..]);
     out
@@ -688,7 +797,9 @@ pub fn write_named_assembly(
     for (part, name) in graph.parts.iter().zip(names.iter()) {
         let Some(h) = placement_of(&placements, part.shape) else {
             return Err(vec![Diagnostic::error(
-                format!("member `{name}` has no placed geometry; the assembled STEP cannot be written"),
+                format!(
+                    "member `{name}` has no placed geometry; the assembled STEP cannot be written"
+                ),
                 Span::new(0, 0),
             )
             .with_code("E0503")]);
@@ -756,14 +867,17 @@ pub fn write_named_assembly(
     let (h, tree) = build(&root, backend).map_err(|e| vec![e.into_diagnostic(Span::new(0, 0))])?;
     backend.write_step_named(h, &tree, path).map_err(|e| {
         vec![Diagnostic::error(
-            format!("could not write the assembled STEP `{}`: {}", path.display(), e.message),
+            format!(
+                "could not write the assembled STEP `{}`: {}",
+                path.display(),
+                e.message
+            ),
             Span::new(0, 0),
         )
         .with_code("E0502")]
     })?;
     Ok(graph.parts.len())
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -829,8 +943,14 @@ mod tests {
              #4 = NEXT_ASSEMBLY_USAGE_OCCURRENCE('10','b','',#1,#2,$);\n{tail}"
         );
         let c = canonicalize_step_styles(&second_run);
-        assert!(c.contains("#3 = NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','a','',#1,#2,$);\n"), "{c}");
-        assert!(c.contains("#4 = NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','b','',#1,#2,$);\n"), "{c}");
+        assert!(
+            c.contains("#3 = NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','a','',#1,#2,$);\n"),
+            "{c}"
+        );
+        assert!(
+            c.contains("#4 = NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','b','',#1,#2,$);\n"),
+            "{c}"
+        );
     }
 
     #[test]
@@ -843,8 +963,7 @@ mod tests {
         let g = build_graph(&d);
         let s = solve(&d, &g);
         let path = std::env::temp_dir().join("datum_stub_assembly.step");
-        let err = write_assembly_step(&d, &g, &s, "a", &path, &mut StubBackend::new())
-            .unwrap_err();
+        let err = write_assembly_step(&d, &g, &s, "a", &path, &mut StubBackend::new()).unwrap_err();
         assert_eq!(err[0].code.as_deref(), Some("E0502"));
     }
 }

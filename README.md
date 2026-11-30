@@ -79,6 +79,7 @@ Each command takes a `.datum` FILE or a module DIRECTORY (`<PATH>`).
 | `datum optimize <PATH> ...`      | Choose a design parameter (`--var`/`--range`/`--minimize`/`--maximize`) or a material (`--material <g>`) from declared constraints. |
 | `datum bom <PATH>`               | Emit a deterministic **bill of materials** of the design's purchasable standard parts — identical parts grouped into counted, sorted line items (`Qty \| Norm \| Designation \| Kind`) with a total. A design with no standard parts prints an empty-BOM line (still exit `0`); exit `1` if rejected at compile time, `2` on a missing file. |
 | `datum inspect <PATH>`           | Measure a `.step` / `.stp` / `.stl` file or a design's built deliverables: per-body volume, box, topology; `--section` curves, `--ray` crossings, `--thread` fits (pitch, diameters, matching ISO 68-1 profile) and screw / hole pairs (flank gap, axial play, engagement). See `AGENTS.md`. |
+| `datum export <PATH> -o <dir>`   | Write one `<part>.step` + `<part>.stl` per fabricated part into a directory. With `--target fusion [--fn <part>] [--set name=value]… [--part <name>] [--strict]` it is instead a **parametric** export to Autodesk Fusion: a TypeScript script (`<design>.fusion.ts`, plus `<design>.fusion.params.ts`) that rebuilds the design with its parameters as Fusion user parameters, assemblies as components placed by joints. Joint proofs and obligations run before anything is written. See [`docs/targets/FUSION.md`](docs/targets/FUSION.md). |
 | `datum lex <PATH>`               | Print the token stream (front-end debugging).                                         |
 
 Exit codes:
@@ -101,6 +102,9 @@ Exit codes:
 | [`LANGUAGE.md`](LANGUAGE.md) | The complete surface-language reference: grammar, types, every builtin signature. |
 | [`docs/AUTHORING.md`](docs/AUTHORING.md) | A guide for authoring datum source in a generate → compile-check → repair loop: idioms, the grammar's hard limits, and patterns that compile. |
 | [`docs/ERRORS.md`](docs/ERRORS.md) | Every diagnostic code (`E0xxx` / `W0xxx`) the compiler emits, with the condition that fires it and the fix. |
+| [`docs/targets/MODEL.md`](docs/targets/MODEL.md) | The neutral parametric model behind `datum export --target`: its contract and the per-target capability table. |
+| [`docs/targets/FUSION.md`](docs/targets/FUSION.md) | The Autodesk Fusion target (`--target fusion`): the proven Fusion TypeScript recipes the writer uses, with runnable spike scripts. |
+| [`docs/targets/JOINTS.md`](docs/targets/JOINTS.md) | How an exported assembly's occurrences are placed by joints. |
 
 The short version:
 

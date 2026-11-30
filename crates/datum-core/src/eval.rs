@@ -33,10 +33,11 @@ use crate::diag::Diagnostic;
 use crate::geom_stub;
 use crate::ir::{
     CompareOp, Connection, Connector, ConnectorKind, Design, FaceRef, FitSymbol, Interface,
-    MateKind, Metric, Obligation, ObligationPredicate, PartId, PartKind, PathId, Process,
-    NutRef, PanelNut, ProfileId, ShapeId, ShapeKind, Signature, StandardPartKind, SubShapeKind,
-    SubShapeRef,
+    MateKind, Metric, NutRef, Obligation, ObligationPredicate, PanelNut, PartId, PartKind, PathId,
+    Process, ProfileId, ShapeId, ShapeKind, Signature, StandardPartKind, SubShapeKind, SubShapeRef,
 };
+use crate::param::slots::{IrMark, IrObject};
+use crate::param::{CmpOp, Cond, ExprId, GuardKind, Op, ParamKind, ParamState, Sym};
 use crate::process::{is_process, seed_targets, BuiltinProcess, FdmSettings, SettingError};
 use crate::span::{Span, Spanned};
 use crate::units::Quantity;
@@ -147,6 +148,28 @@ pub fn evaluate_entry_with_overrides(
     }
 }
 
+/// [`evaluate_entry_with_overrides`] with the overrides applied to ONE call of `fn main`:
+/// the call at `call` (a top-level `emit`'s value) — datum's build of that deliverable at
+/// other argument values, every other statement of `main` as written. The reference a
+/// parametric export with `--set` is checked against ([`crate::param::check_against_build`]).
+pub(crate) fn evaluate_call_overrides(
+    program: &Program,
+    overrides: &BTreeMap<String, Quantity>,
+    call: Span,
+) -> EvalResult {
+    let mut ev = Evaluator::new(program, DEFAULT_FUEL);
+    ev.overrides = overrides.clone();
+    ev.override_call = Some(call);
+    ev.require_entry_main = true;
+    ev.run();
+    EvalResult {
+        design: ev.design,
+        diagnostics: ev.diagnostics,
+        emits: ev.emits,
+        default_process: ev.default_process,
+    }
+}
+
 /// The shared evaluation driver: explicit fuel + an override map (possibly empty).
 ///
 /// ## Overrides (the optimizer's recompile hook, Milestone 5)
@@ -222,6 +245,171 @@ pub fn evaluate_for_configure(
         root,
         diagnostics: ev.diagnostics,
         resolved_args: ev.resolved_args,
+    }
+}
+
+/// The result of a PARAMETRIC evaluation ([`evaluate_entry_point`]): the design (its
+/// [`Design::param`] set when tracked), the deliverable root, the diagnostics and every
+/// parameter's final value — and, as the test seam, the numbers the function returned with
+/// their tracking.
+pub(crate) struct ParametricEval {
+    pub design: Design,
+    pub root: Option<ShapeId>,
+    pub diagnostics: Vec<Diagnostic>,
+    pub resolved_args: BTreeMap<String, Quantity>,
+    pub returned: Vec<(Quantity, Sym<ExprId>)>,
+    /// The deliverables `fn main` emitted (only when [`EntrySpec::call`] ran `main`).
+    pub emits: Vec<EmittedDeliverable>,
+    /// Every parameter of the exported call bound to a VALUE (pinned, passed or its
+    /// constant default — the free parameters), by name.
+    pub bound: BTreeMap<String, Quantity>,
+}
+
+/// How a parametric compile runs the part function it exports
+/// ([`evaluate_entry_point`], built by [`crate::param::compile_parametric`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct EntrySpec {
+    /// The part function's symbol in the flat program.
+    pub symbol: String,
+    /// `Some(span)`: the function is `fn main`'s emitted deliverable — the build runs
+    /// `main` exactly as an ordinary compile does, and the call at `span` (the value of
+    /// `main`'s first top-level `emit` of the function) is the exported one. `None`: the
+    /// function is run directly, as `datum configure` runs it.
+    pub call: Option<Span>,
+    /// The caller's pins (`--set`): they replace whatever the call or a default binds.
+    pub set: BTreeMap<String, Quantity>,
+    /// The direct run's pins: every free row's constant default, overlaid with `set`.
+    pub pinned: BTreeMap<String, Quantity>,
+    /// The parameters whose default is a CONSTANT (configure's free rows): not pinned and
+    /// not passed by the call, each is still a free parameter at its default.
+    pub constant_defaults: std::collections::BTreeSet<String>,
+    /// The direct run's build default process and its settings block — `fn main`'s
+    /// `process …;` as the ordinary compile ends with it — seeded before the function
+    /// runs, so its settings reads see what the build's do.
+    pub build_process: Option<(String, BTreeMap<String, Quantity>)>,
+}
+
+/// The build default process (and its settings block) `fn main` ends with: an ordinary
+/// evaluation of `program` (`None` when it has no `fn main`, sets no process, or does not
+/// evaluate). What a part function run directly is seeded with ([`EntrySpec::build_process`]).
+pub(crate) fn main_build_process(
+    program: &Program,
+) -> Option<(String, BTreeMap<String, Quantity>)> {
+    if !program
+        .iter()
+        .any(|i| matches!(i, Item::Fn(f) if f.name.node == "main"))
+    {
+        return None;
+    }
+    let r = evaluate(program);
+    if r.has_errors() {
+        return None;
+    }
+    let m = r.design.manufacturing;
+    m.default_process.map(|p| (p, m.default_settings))
+}
+
+/// Evaluate the part function a parametric compile exports ([`EntrySpec`]) — with the
+/// PARAMETRIC shadow on when `track` (every free parameter a `Param` leaf, every number
+/// its expression over them, every parameter-dependent decision a guard,
+/// [`crate::param`]; the record lands on [`Design::param`]), or off (the reference build
+/// the shadowed one is checked against, [`crate::param::check_against_build`]).
+///
+/// - [`EntrySpec::call`] set: `fn main` runs exactly as the ordinary entry compile runs it
+///   (its `process` statement, its other statements and emits, every post-run check); only
+///   the exported call binds its parameters as the spec says. Every value of the design is
+///   the ordinary compile's at the same values; decisions are recorded only inside the
+///   exported call (nothing outside it can read a parameter).
+/// - Unset: the function is run directly with [`EntrySpec::pinned`], exactly as
+///   [`evaluate_for_configure`] runs it (the same post-run checks), after seeding the build
+///   default process `main` ends with ([`EntrySpec::build_process`]).
+///
+/// The single public entry is [`crate::param::compile_parametric`].
+pub(crate) fn evaluate_entry_point(
+    program: &Program,
+    spec: &EntrySpec,
+    track: bool,
+) -> ParametricEval {
+    // A design the ordinary compile builds within its fuel never runs out because of the
+    // shadow: every node and guard it adds is charged, and they are capped.
+    let fuel = if track {
+        DEFAULT_FUEL + (crate::param::MAX_EXPR_NODES + crate::param::MAX_GUARDS) as u64
+    } else {
+        DEFAULT_FUEL
+    };
+    let mut ev = Evaluator::new(program, fuel);
+    if track {
+        ev.param = Some(ParamState::new(&spec.symbol));
+    }
+    let (ret, root) = if let Some(call) = spec.call {
+        ev.entry = Some(spec.clone());
+        ev.require_entry_main = true;
+        ev.run();
+        if !ev.aborted && ev.entry_value.is_none() {
+            ev.fatal(
+                format!(
+                    "the emitted call of `{}` never ran: `fn main` returned before its `emit`",
+                    unmangle_name(&spec.symbol)
+                ),
+                call,
+                "E0473",
+            );
+        }
+        let ret = ev.entry_value.take();
+        let root = ret.as_ref().and_then(Value::as_shape);
+        (ret, root)
+    } else {
+        ev.param_live = true;
+        if let Some((process, settings)) = &spec.build_process {
+            ev.default_process = Some(process.clone());
+            ev.design.manufacturing.default_process = Some(process.clone());
+            ev.design.manufacturing.default_settings = settings.clone();
+        }
+        ev.seed_imports();
+        let ret = ev.run_parametric(&spec.symbol, &spec.pinned, &spec.set);
+        let root = ret.as_ref().and_then(Value::as_shape);
+        if !ev.aborted {
+            let roots: Vec<ShapeId> = root.into_iter().collect();
+            ev.check_printed_thread_processes(&roots, true);
+            if !ev.aborted {
+                ev.check_screw_engagement();
+            }
+        }
+        (ret, root)
+    };
+    let mut returned = Vec::new();
+    let mut stack: Vec<&Value> = ret.iter().collect();
+    while let Some(v) = stack.pop() {
+        match v {
+            Value::Number(q, sym) => returned.push((*q, *sym)),
+            Value::List(xs) | Value::Tuple(xs) => stack.extend(xs.iter().rev()),
+            Value::Signature(_, fields) => stack.extend(fields.values().rev()),
+            _ => {}
+        }
+    }
+    ev.design.param = ev.param.take().map(ParamState::finish);
+    ParametricEval {
+        design: ev.design,
+        root,
+        diagnostics: ev.diagnostics,
+        resolved_args: ev.resolved_args,
+        returned,
+        emits: ev.emits,
+        bound: ev.entry_bound,
+    }
+}
+
+/// Whether a call argument is a number LITERAL as written (`80mm`, `-5mm`, `4`): its value
+/// is the source's own. Anything else is computed (in `fn main`).
+fn is_number_literal(expr: &Expr) -> bool {
+    match expr {
+        Expr::Number { .. } | Expr::Int { .. } => true,
+        Expr::Unary {
+            op: UnOp::Neg,
+            operand,
+            ..
+        } => is_number_literal(operand),
+        _ => false,
     }
 }
 
@@ -301,7 +489,11 @@ fn material_along_axis(
                 crate::ir::ThreadKind::Hole => crate::printed_thread::Kind::Hole,
             };
             let r = crate::printed_thread::radii(kind, t.d, t.pitch).major;
-            let z0 = if t.kind == crate::ir::ThreadKind::Hole { -t.pitch } else { 0.0 };
+            let z0 = if t.kind == crate::ir::ThreadKind::Hole {
+                -t.pitch
+            } else {
+                0.0
+            };
             boxed([-r, -r, z0], [r, r, t.length]);
             continue;
         }
@@ -366,7 +558,9 @@ fn material_along_axis(
             K::Fillet { radius } | K::FilletIn { radius } | K::FilletEdges { radius, .. } => {
                 stack.push((first?, local, grow + radius.value.abs()));
             }
-            K::Chamfer { distance } | K::ChamferIn { distance } | K::ChamferEdges { distance, .. } => {
+            K::Chamfer { distance }
+            | K::ChamferIn { distance }
+            | K::ChamferEdges { distance, .. } => {
                 stack.push((first?, local, grow + distance.value.abs()));
             }
             _ => return None,
@@ -501,10 +695,13 @@ fn describe_process(ident: &str, settings: &BTreeMap<String, Quantity>) -> Strin
 /// one of these (or to a diagnostic).
 #[derive(Clone, Debug)]
 enum Value {
-    /// A dimensioned scalar (`Length`/`Angle`/`Count`/`Dimensionless`).
-    Number(Quantity),
-    /// A boolean.
-    Bool(bool),
+    /// A dimensioned scalar (`Length`/`Angle`/`Count`/`Dimensionless`) and how the
+    /// parametric shadow tracks it ([`crate::param`]): a constant, an expression over the
+    /// part function's parameters, or untracked. Only a parametric evaluation ever
+    /// builds an expression; the tag never changes a value.
+    Number(Quantity, Sym<ExprId>),
+    /// A boolean and the comparison that decided it (its parametric tracking).
+    Bool(bool, Sym<Cond>),
     /// A symbolic shape (solid or axis), by id into [`Design::shapes`].
     Shape(ShapeId),
     /// A PART (LANGUAGE v2): a solid carrying an optional per-part fabrication
@@ -607,8 +804,8 @@ impl Value {
     /// A short type name for diagnostics.
     fn kind_name(&self) -> &'static str {
         match self {
-            Value::Number(_) => "number",
-            Value::Bool(_) => "boolean",
+            Value::Number(..) => "number",
+            Value::Bool(..) => "boolean",
             Value::Shape(_) => "solid",
             Value::Part { .. } => "part",
             Value::Profile(_) => "profile",
@@ -635,6 +832,17 @@ impl Value {
             Value::Tuple(_) => "tuple",
             Value::Unit => "()",
         }
+    }
+
+    /// A number independent of every parameter (a literal, a loop index, a tabulated
+    /// constant).
+    fn konst(q: Quantity) -> Value {
+        Value::Number(q, Sym::Const)
+    }
+
+    /// A number the parametric shadow does not follow (a builtin's derived result).
+    fn opaque(q: Quantity) -> Value {
+        Value::Number(q, Sym::Untracked)
     }
 
     /// The underlying solid shape of a value that is a solid or a part, if any.
@@ -733,6 +941,26 @@ struct Evaluator<'a> {
     /// resolved via its DERIVED default. Read into [`ConfigureEval::resolved_args`].
     /// Empty on every ordinary compile.
     resolved_args: BTreeMap<String, Quantity>,
+    /// The PARAMETRIC shadow ([`evaluate_parametric`]): the expression arena, the
+    /// parameter declarations and the guards. `None` (the default) on every other
+    /// evaluation ⇒ no expression node is ever built and nothing changes.
+    param: Option<ParamState>,
+    /// The part function a parametric compile exports ([`evaluate_entry_point`]); with
+    /// [`EntrySpec::call`] set, the call [`Self::call_entry`] binds. `None` on every other
+    /// evaluation.
+    entry: Option<EntrySpec>,
+    /// What the exported call returned, once it ran.
+    entry_value: Option<Value>,
+    /// The exported call's parameters bound to a value (pinned, passed, or a constant
+    /// default), by name.
+    entry_bound: BTreeMap<String, Quantity>,
+    /// Whether the parametric shadow records decisions now: while the exported function
+    /// runs (outside it no value can depend on a parameter, and a decision on an untracked
+    /// value there is none of the export's).
+    param_live: bool,
+    /// Restricts [`Self::overrides`] to the one call of `fn main` at this span
+    /// ([`evaluate_call_overrides`]); `None`: every eligible call (the optimizer's rule).
+    override_call: Option<Span>,
 }
 
 /// A non-recoverable evaluation failure (the carried diagnostic was already
@@ -800,6 +1028,12 @@ impl<'a> Evaluator<'a> {
             providing_face: false,
             pending_spread_names: None,
             resolved_args: BTreeMap::new(),
+            param: None,
+            entry: None,
+            entry_value: None,
+            entry_bound: BTreeMap::new(),
+            param_live: false,
+            override_call: None,
         }
     }
 
@@ -1092,6 +1326,174 @@ impl<'a> Evaluator<'a> {
         self.aborted = true;
     }
 
+    // -- the parametric shadow ----------------------------------------------
+
+    /// Charge what the parametric shadow just created — one step of fuel per new
+    /// expression node and per new guard (each is O(1) work, at most a few per
+    /// operation) — and enforce the record's size caps (`E0901`). `nodes0` / `guards0`
+    /// are the counts before the operation. A no-op outside parametric mode.
+    fn charge_param(&mut self, nodes0: usize, guards0: usize, span: Span) -> EvalOut<()> {
+        let Some(st) = self.param.as_ref() else {
+            return Ok(());
+        };
+        let (nodes, guards) = (st.nodes(), st.guard_count());
+        let created = nodes.saturating_sub(nodes0) + guards.saturating_sub(guards0);
+        self.spend_n(created as u64, span)?;
+        let max_nodes = crate::param::MAX_EXPR_NODES;
+        let max_guards = crate::param::MAX_GUARDS;
+        if nodes > max_nodes || guards > max_guards {
+            let what = if nodes > max_nodes {
+                format!("more than {max_nodes} expression nodes")
+            } else {
+                format!("more than {max_guards} parameter-dependent decisions")
+            };
+            self.fatal(
+                format!(
+                    "parametric expression too large: tracking this design's numbers over its \
+                     parameters needs {what}; compute the repeated values from fewer \
+                     parameter-dependent terms (or fewer elements)"
+                ),
+                span,
+                "E0901",
+            );
+            return Err(Abort);
+        }
+        Ok(())
+    }
+
+    /// The tracking of `op(args)`, which evaluated to `result`. Outside parametric mode
+    /// no node is built (a value is then only ever constant or untracked).
+    fn track(
+        &mut self,
+        op: Op,
+        args: &[(Quantity, Sym<ExprId>)],
+        result: Quantity,
+        span: Span,
+    ) -> EvalOut<Sym<ExprId>> {
+        let Some(st) = self.param.as_mut() else {
+            return Ok(crate::param::join(args.iter().map(|a| a.1)).unwrap_or(Sym::Untracked));
+        };
+        let (n0, g0) = (st.nodes(), st.guard_count());
+        let sym = st.combine(op, args, result);
+        self.charge_param(n0, g0, span)?;
+        Ok(sym)
+    }
+
+    /// The tracking of the comparison `a op b`, decided as `outcome`.
+    fn track_cond(
+        &mut self,
+        op: CmpOp,
+        a: (Quantity, Sym<ExprId>),
+        b: (Quantity, Sym<ExprId>),
+        outcome: bool,
+        span: Span,
+    ) -> EvalOut<Sym<Cond>> {
+        let Some(st) = self.param.as_mut() else {
+            return Ok(match crate::param::join([a.1, b.1]) {
+                Some(Sym::Const) => Sym::Const,
+                _ => Sym::Untracked,
+            });
+        };
+        let (n0, g0) = (st.nodes(), st.guard_count());
+        let sym = st.condition(op, a, b, outcome);
+        self.charge_param(n0, g0, span)?;
+        Ok(sym)
+    }
+
+    /// Record the decision `kind` a boolean tracked as `cond` took (parametric mode, while
+    /// the exported function runs: [`Self::param_live`]).
+    fn guard(
+        &mut self,
+        kind: GuardKind,
+        cond: Sym<Cond>,
+        outcome: bool,
+        span: Span,
+    ) -> EvalOut<()> {
+        if !self.param_live {
+            return Ok(());
+        }
+        let Some(st) = self.param.as_mut() else {
+            return Ok(());
+        };
+        let (n0, g0) = (st.nodes(), st.guard_count());
+        st.guard(kind, cond, outcome, span);
+        self.charge_param(n0, g0, span)
+    }
+
+    /// Record that the number `q` (tracked as `sym`) fixed a structure — a range bound
+    /// or an index (parametric mode, while the exported function runs).
+    fn pin(&mut self, kind: GuardKind, q: Quantity, sym: Sym<ExprId>, span: Span) -> EvalOut<()> {
+        if !self.param_live {
+            return Ok(());
+        }
+        let Some(st) = self.param.as_mut() else {
+            return Ok(());
+        };
+        let (n0, g0) = (st.nodes(), st.guard_count());
+        st.pin(kind, q, sym, span);
+        self.charge_param(n0, g0, span)
+    }
+
+    // -- IR number bindings (parametric mode) ---------------------------------
+
+    /// The current end of the IR arenas (what a builtin call is about to add).
+    fn ir_mark(&self) -> IrMark {
+        IrMark::of(&self.design)
+    }
+
+    /// Bind every number of `obj` — just stored by the builtin at `span` — to `src`, in
+    /// the object's visit order ([`crate::param::slots`]). A number that is not bit for
+    /// bit its source (or with no source) is bound UNTRACKED: the builtin derived it. A
+    /// source list of another length binds every number untracked. No-op outside
+    /// parametric mode.
+    fn bind_obj(&mut self, obj: IrObject, src: &[Option<(Quantity, Sym<ExprId>)>], span: Span) {
+        if self.param.is_none() {
+            return;
+        }
+        let nums = crate::param::slots::object_numbers(&self.design, obj);
+        let aligned = nums.len() == src.len();
+        let Some(st) = self.param.as_mut() else {
+            return;
+        };
+        for (k, (slot, stored)) in nums.into_iter().enumerate() {
+            let sym = match src.get(k).copied().flatten() {
+                Some((q, s)) if aligned && crate::param::expr::same_quantity(q, stored) => s,
+                _ => Sym::Untracked,
+            };
+            st.bind(slot, sym, span);
+        }
+    }
+
+    /// [`Self::bind_obj`] from the numbers of the builtin arguments `args` (each
+    /// flattened in order: a number, or the numbers of a tuple / list).
+    fn bind_args(&mut self, obj: IrObject, argv: &[(Value, Span)], args: &[usize], span: Span) {
+        if self.param.is_none() {
+            return;
+        }
+        let src = arg_nums(argv, args);
+        self.bind_obj(obj, &src, span);
+    }
+
+    /// Bind every number of every object created since `mark` that no binding names yet
+    /// to `sym`: the numbers a COMPOSITE builtin derives itself (a joint's sized
+    /// features, a located interface's frame, a panel's thickness — untracked) or reads
+    /// from a norm table (a standard part's dimensions — constant). Each composite
+    /// builtin calls this explicitly for what it builds. No-op outside parametric mode.
+    fn bind_since(&mut self, mark: IrMark, sym: Sym<ExprId>, span: Span) {
+        if self.param.is_none() {
+            return;
+        }
+        for obj in crate::param::slots::objects_since(&self.design, &mark) {
+            for (slot, _) in crate::param::slots::object_numbers(&self.design, obj) {
+                if let Some(st) = self.param.as_mut() {
+                    if !st.is_bound(&slot) {
+                        st.bind(slot, sym, span);
+                    }
+                }
+            }
+        }
+    }
+
     // -- statements ---------------------------------------------------------
 
     /// Evaluate a block. Returns [`BlockOutcome::Returned`] with the value of a
@@ -1115,10 +1517,7 @@ impl<'a> Evaluator<'a> {
                     }
                 }
                 Stmt::LetTuple {
-                    names,
-                    value,
-                    span,
-                    ..
+                    names, value, span, ..
                 } => {
                     let v = self.eval_expr(value, scope)?;
                     match v {
@@ -1209,7 +1608,10 @@ impl<'a> Evaluator<'a> {
     ) -> EvalOut<BlockOutcome> {
         let c = self.eval_expr(cond, scope)?;
         let take_then = match c {
-            Value::Bool(b) => b,
+            Value::Bool(b, sym) => {
+                self.guard(GuardKind::IfBranch, sym, b, cond.span())?;
+                b
+            }
             other => {
                 self.fatal(
                     format!(
@@ -1257,13 +1659,15 @@ impl<'a> Evaluator<'a> {
             // Vec (a 10^18 bound would OOM before fuel runs out). Spend fuel FIRST
             // each step; the 1M cap bounds total iterations regardless of n.
             ForIter::Range { start, end } => {
-                let lo = self.eval_count(start, scope)?;
-                let hi = self.eval_count(end, scope)?;
+                let lo = self.eval_count_bound(start, GuardKind::LoopBound, scope)?;
+                let hi = self.eval_count_bound(end, GuardKind::LoopBound, scope)?;
                 let mut i = lo;
                 while i < hi {
                     self.spend(span)?; // <-- MANDATORY per-iteration fuel
                     let mark = scope.bindings.len();
-                    scope.bind(var.node.clone(), Value::Number(Quantity::count(i as f64)));
+                    // The loop variable is a CONSTANT per iteration (the bounds that
+                    // decide how many there are are guards).
+                    scope.bind(var.node.clone(), Value::konst(Quantity::count(i as f64)));
                     self.block_nesting += 1; // override gate: nested => ineligible
                     let outcome = self.eval_block(body, scope);
                     self.block_nesting -= 1; // restore BEFORE `?` propagates an abort
@@ -1282,10 +1686,7 @@ impl<'a> Evaluator<'a> {
                     Value::List(items) => items,
                     other => {
                         self.fatal(
-                            format!(
-                                "`for` can only iterate a list, found {}",
-                                other.kind_name()
-                            ),
+                            format!("`for` can only iterate a list, found {}", other.kind_name()),
                             list_e.span(),
                             "E0393",
                         );
@@ -1342,8 +1743,8 @@ impl<'a> Evaluator<'a> {
         let mut out = Vec::new();
         match iter {
             ForIter::Range { start, end } => {
-                let lo = self.eval_count(start, scope)?;
-                let hi = self.eval_count(end, scope)?;
+                let lo = self.eval_count_bound(start, GuardKind::ComprehensionBound, scope)?;
+                let hi = self.eval_count_bound(end, GuardKind::ComprehensionBound, scope)?;
                 let n = u64::try_from(hi.saturating_sub(lo)).unwrap_or(0);
                 if n > MAX_COMPREHENSION_LEN {
                     return too_long(self, n);
@@ -1353,7 +1754,7 @@ impl<'a> Evaluator<'a> {
                 let mut i = lo;
                 while i < hi {
                     self.spend(span)?; // <-- MANDATORY per-element fuel, FIRST
-                    let item = Value::Number(Quantity::count(i as f64));
+                    let item = Value::konst(Quantity::count(i as f64));
                     out.push(self.eval_comp_elem(elem, var, item, scope)?);
                     i += 1;
                 }
@@ -1409,17 +1810,21 @@ impl<'a> Evaluator<'a> {
     /// local binding `n`. A bound above 2^53 cannot round-trip through f64 (the
     /// `i < hi` comparison and `i as f64` rebind become lossy), so it is rejected
     /// up front with a precise diagnostic rather than a silently-wrong count.
-    fn eval_count(&mut self, e: &Expr, scope: &mut Scope) -> EvalOut<i64> {
+    ///
+    /// A bound that depends on a parameter (or is untracked) FIXES the structure: it is
+    /// recorded as a `kind` guard (parametric mode).
+    fn eval_count_bound(&mut self, e: &Expr, kind: GuardKind, scope: &mut Scope) -> EvalOut<i64> {
         match self.eval_expr(e, scope)? {
-            Value::Number(q)
+            Value::Number(q, sym)
                 if q.dim.is_scalar_like()
                     && q.value.fract() == 0.0
                     && q.value >= 0.0
                     && q.value <= 9_007_199_254_740_992.0 /* 2^53 */ =>
             {
+                self.pin(kind, q, sym, e.span())?;
                 Ok(q.value as i64)
             }
-            Value::Number(q) if q.dim.is_scalar_like() && q.value > 9_007_199_254_740_992.0 => {
+            Value::Number(q, _) if q.dim.is_scalar_like() && q.value > 9_007_199_254_740_992.0 => {
                 self.fatal(
                     "range bound exceeds the 2^53 integer-precision ceiling",
                     e.span(),
@@ -1427,7 +1832,7 @@ impl<'a> Evaluator<'a> {
                 );
                 Err(Abort)
             }
-            Value::Number(_) => {
+            Value::Number(..) => {
                 self.fatal(
                     "range bound must be a non-negative whole Count",
                     e.span(),
@@ -1517,7 +1922,7 @@ impl<'a> Evaluator<'a> {
                 return Err(Abort);
             };
             let q = match v {
-                Value::Number(q) => q,
+                Value::Number(q, _) => q,
                 other => {
                     self.fatal(
                         format!(
@@ -1695,7 +2100,9 @@ impl<'a> Evaluator<'a> {
         let mut seen = vec![false; n];
         let mut stack: Vec<usize> = roots.iter().rev().map(|r| r.0).collect();
         while let Some(i) = stack.pop() {
-            let Some(slot) = seen.get_mut(i) else { continue };
+            let Some(slot) = seen.get_mut(i) else {
+                continue;
+            };
             if std::mem::replace(slot, true) {
                 continue;
             }
@@ -1719,7 +2126,9 @@ impl<'a> Evaluator<'a> {
         let unknown = configure && program_assigns_process(self.program);
         // `Ok(process)` — judged by it (`None` = not set); `Err(())` — fdm or not known.
         let judge = |part: Option<usize>| -> Result<Option<String>, ()> {
-            let own = part.and_then(|p| resolver.part(ShapeId(p)).process).map(|b| b.ident().to_string());
+            let own = part
+                .and_then(|p| resolver.part(ShapeId(p)).process)
+                .map(|b| b.ident().to_string());
             let process = match own {
                 Some(p) => Some(p),
                 None if unknown => return Err(()),
@@ -1740,7 +2149,9 @@ impl<'a> Evaluator<'a> {
         for &p in &parts {
             stack.push(p);
             while let Some(i) = stack.pop() {
-                let Some(slot) = owned.get_mut(i) else { continue };
+                let Some(slot) = owned.get_mut(i) else {
+                    continue;
+                };
                 if std::mem::replace(slot, true) {
                     continue;
                 }
@@ -1753,7 +2164,9 @@ impl<'a> Evaluator<'a> {
             }
             stack.push(p);
             while let Some(i) = stack.pop() {
-                let Some(slot) = bad_owner.get_mut(i) else { continue };
+                let Some(slot) = bad_owner.get_mut(i) else {
+                    continue;
+                };
                 if slot.is_some() {
                     continue;
                 }
@@ -1791,8 +2204,14 @@ impl<'a> Evaluator<'a> {
                 t.span,
             )
             .with_code("E0499");
-            if let Some(span) = owner.and_then(|o| self.design.shapes.get(o)).map(|s| s.span) {
-                d = d.with_label(crate::diag::Label::new(span, format!("this part is made by `{process}`")));
+            if let Some(span) = owner
+                .and_then(|o| self.design.shapes.get(o))
+                .map(|s| s.span)
+            {
+                d = d.with_label(crate::diag::Label::new(
+                    span,
+                    format!("this part is made by `{process}`"),
+                ));
             }
             out.push(d);
         }
@@ -1836,11 +2255,16 @@ impl<'a> Evaluator<'a> {
                     bases_of.entry(tool).or_default().push(base);
                     pairs += 1;
                 }
-                let members = tool_members.entry(tool).or_insert_with(|| match self.design.shapes.get(tool.0) {
-                    Some(t) if matches!(t.kind, K::Union | K::Fuse) => {
-                        t.inputs.iter().copied().filter(|i| wanted.contains(i)).collect()
+                let members = tool_members.entry(tool).or_insert_with(|| {
+                    match self.design.shapes.get(tool.0) {
+                        Some(t) if matches!(t.kind, K::Union | K::Fuse) => t
+                            .inputs
+                            .iter()
+                            .copied()
+                            .filter(|i| wanted.contains(i))
+                            .collect(),
+                        _ => Vec::new(),
                     }
-                    _ => Vec::new(),
                 });
                 for &m in members.iter() {
                     bases_of.entry(m).or_default().push(base);
@@ -1855,8 +2279,13 @@ impl<'a> Evaluator<'a> {
         if self.spend_n(pairs, first_span).is_err() {
             return;
         }
-        let threads: BTreeMap<ShapeId, usize> =
-            self.design.threads.iter().enumerate().map(|(i, t)| (t.shape, i)).collect();
+        let threads: BTreeMap<ShapeId, usize> = self
+            .design
+            .threads
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (t.shape, i))
+            .collect();
         for k in 0..self.design.screws.len() {
             let spec = self.design.screws[k].clone();
             let (Some(hole), Some(thread)) = (
@@ -1868,7 +2297,9 @@ impl<'a> Evaluator<'a> {
             let Some(bases) = bases_of.get(&spec.hole_shape) else {
                 continue;
             };
-            let Ok(frame) = crate::joint::placed_joint_frame(&self.design, hole.shape, spec.hole_shape) else {
+            let Ok(frame) =
+                crate::joint::placed_joint_frame(&self.design, hole.shape, spec.hole_shape)
+            else {
                 continue;
             };
             // The largest bound over the bases (the hole part is one of them); none when
@@ -1876,7 +2307,14 @@ impl<'a> Evaluator<'a> {
             let mut bound: Option<f64> = Some(0.0);
             let mut budget = self.fuel;
             for &base in bases {
-                match material_along_axis(&self.design, &threads, base, &frame, spec.engaged, &mut budget) {
+                match material_along_axis(
+                    &self.design,
+                    &threads,
+                    base,
+                    &frame,
+                    spec.engaged,
+                    &mut budget,
+                ) {
                     Some(u) => bound = bound.map(|b| b.max(u)),
                     None => {
                         bound = None;
@@ -1918,7 +2356,10 @@ impl<'a> Evaluator<'a> {
                         spec.span,
                     )
                     .with_code("E0772")
-                    .with_label(crate::diag::Label::new(part_span, "the part the hole is cut into"))
+                    .with_label(crate::diag::Label::new(
+                        part_span,
+                        "the part the hole is cut into",
+                    ))
                     .with_label(crate::diag::Label::new(hole.span, "the printed hole")),
                 );
                 self.aborted = true;
@@ -2048,7 +2489,11 @@ impl<'a> Evaluator<'a> {
             _ => {}
         }
         let (process, part, shape) = match &v {
-            Value::Part { process, part, shape } => (
+            Value::Part {
+                process,
+                part,
+                shape,
+            } => (
                 process.clone().or_else(|| self.default_process.clone()),
                 *part,
                 Some(*shape),
@@ -2300,7 +2745,7 @@ impl<'a> Evaluator<'a> {
                 let mut ok = true;
                 for (slot, x) in v.iter_mut().zip(xs) {
                     match x {
-                        Value::Number(q) if q.dim.is_scalar_like() => *slot = q.value,
+                        Value::Number(q, _) if q.dim.is_scalar_like() => *slot = q.value,
                         _ => ok = false,
                     }
                 }
@@ -2386,7 +2831,7 @@ impl<'a> Evaluator<'a> {
         }
         let result = match expr {
             Expr::Number { value, unit, span } => self.eval_number(*value, unit, *span),
-            Expr::Int { value, .. } => Ok(Value::Number(Quantity::count(*value as f64))),
+            Expr::Int { value, .. } => Ok(Value::konst(Quantity::count(*value as f64))),
             Expr::Ident { name, span } => self.eval_ident(name, *span, scope),
             Expr::Path {
                 module, name, span, ..
@@ -2395,7 +2840,10 @@ impl<'a> Evaluator<'a> {
                 // the module-loader's job (a later stage); in a single-module
                 // evaluation this names nothing local, so it is a clean error.
                 self.fatal(
-                    format!("unresolved module reference `{}::{}`", module.node, name.node),
+                    format!(
+                        "unresolved module reference `{}::{}`",
+                        module.node, name.node
+                    ),
                     *span,
                     "E0376",
                 );
@@ -2419,7 +2867,10 @@ impl<'a> Evaluator<'a> {
             } => {
                 // `lib::Seat { … }` the module loader did not resolve (see `Expr::Path`).
                 self.fatal(
-                    format!("unresolved module reference `{}::{}`", module.node, name.node),
+                    format!(
+                        "unresolved module reference `{}::{}`",
+                        module.node, name.node
+                    ),
                     *span,
                     "E0376",
                 );
@@ -2471,7 +2922,7 @@ impl<'a> Evaluator<'a> {
 
     fn eval_number(&mut self, value: f64, unit: &str, span: Span) -> EvalOut<Value> {
         match crate::units::quantity_from_literal(value, unit) {
-            Ok(q) => Ok(Value::Number(q)),
+            Ok(q) => Ok(Value::konst(q)),
             Err(e) => {
                 self.fatal(e.message, span, "E0301");
                 Err(Abort)
@@ -2557,9 +3008,11 @@ impl<'a> Evaluator<'a> {
         // 3. The index.
         let idx_v = self.eval_expr(index, scope)?;
         let i = match idx_v {
-            Value::Number(q)
+            Value::Number(q, sym)
                 if q.dim.is_scalar_like() && q.value.fract() == 0.0 && q.value >= 0.0 =>
             {
+                // A parameter-dependent index selects WHICH element: a structural guard.
+                self.pin(GuardKind::Index, q, sym, index.span())?;
                 q.value as usize
             }
             _ => {
@@ -2635,7 +3088,11 @@ impl<'a> Evaluator<'a> {
         let v = self.eval_expr(operand, scope)?;
         match op {
             UnOp::Neg => match v {
-                Value::Number(q) => Ok(Value::Number(Quantity::new(-q.value, q.dim))),
+                Value::Number(q, sym) => {
+                    let r = Quantity::new(-q.value, q.dim);
+                    let sym = self.track(Op::Neg, &[(q, sym)], r, span)?;
+                    Ok(Value::Number(r, sym))
+                }
                 other => {
                     self.fatal(
                         format!("cannot negate a {}", other.kind_name()),
@@ -2659,7 +3116,7 @@ impl<'a> Evaluator<'a> {
         let lv = self.eval_expr(lhs, scope)?;
         let rv = self.eval_expr(rhs, scope)?;
         let (a, b) = match (lv, rv) {
-            (Value::Number(a), Value::Number(b)) => (a, b),
+            (Value::Number(a, sa), Value::Number(b, sb)) => ((a, sa), (b, sb)),
             (l, r) => {
                 self.fatal(
                     format!(
@@ -2675,17 +3132,20 @@ impl<'a> Evaluator<'a> {
             }
         };
 
-        let result = match op {
-            BinOp::Add => a.checked_add(b).map(Value::Number),
-            BinOp::Sub => a.checked_sub(b).map(Value::Number),
-            BinOp::Mul => a.checked_mul(b).map(Value::Number),
-            BinOp::Div => a.checked_div(b).map(Value::Number),
+        let (result, kind) = match op {
+            BinOp::Add => (a.0.checked_add(b.0), Op::Add),
+            BinOp::Sub => (a.0.checked_sub(b.0), Op::Sub),
+            BinOp::Mul => (a.0.checked_mul(b.0), Op::Mul),
+            BinOp::Div => (a.0.checked_div(b.0), Op::Div),
             BinOp::Ge | BinOp::Gt | BinOp::Le | BinOp::Lt | BinOp::Eq => {
                 return self.eval_comparison(op, a, b, span);
             }
         };
         match result {
-            Ok(v) => Ok(v),
+            Ok(r) => {
+                let sym = self.track(kind, &[a, b], r, span)?;
+                Ok(Value::Number(r, sym))
+            }
             Err(e) => {
                 self.fatal(e.message, span, "E0305");
                 Err(Abort)
@@ -2696,8 +3156,8 @@ impl<'a> Evaluator<'a> {
     fn eval_comparison(
         &mut self,
         op: BinOp,
-        a: Quantity,
-        b: Quantity,
+        (a, sa): (Quantity, Sym<ExprId>),
+        (b, sb): (Quantity, Sym<ExprId>),
         span: Span,
     ) -> EvalOut<Value> {
         if a.dim.add_sub(b.dim).is_none() {
@@ -2712,15 +3172,16 @@ impl<'a> Evaluator<'a> {
             );
             return Err(Abort);
         }
-        let r = match op {
-            BinOp::Ge => a.value >= b.value,
-            BinOp::Gt => a.value > b.value,
-            BinOp::Le => a.value <= b.value,
-            BinOp::Lt => a.value < b.value,
-            BinOp::Eq => crate::units::quantity_approx_eq(a, b),
+        let (r, cmp) = match op {
+            BinOp::Ge => (a.value >= b.value, CmpOp::Ge),
+            BinOp::Gt => (a.value > b.value, CmpOp::Gt),
+            BinOp::Le => (a.value <= b.value, CmpOp::Le),
+            BinOp::Lt => (a.value < b.value, CmpOp::Lt),
+            BinOp::Eq => (crate::units::quantity_approx_eq(a, b), CmpOp::Eq),
             _ => unreachable!("eval_comparison only handles comparisons"),
         };
-        Ok(Value::Bool(r))
+        let sym = self.track_cond(cmp, (a, sa), (b, sb), r, span)?;
+        Ok(Value::Bool(r, sym))
     }
 
     fn eval_field(
@@ -2735,10 +3196,12 @@ impl<'a> Evaluator<'a> {
         // default when null).
         if field == "process" {
             return match &base_v {
-                Value::Part { process, .. } => match process.clone().or_else(|| self.default_process.clone()) {
-                    Some(p) => Ok(Value::Target(p)),
-                    None => Ok(Value::Unit),
-                },
+                Value::Part { process, .. } => {
+                    match process.clone().or_else(|| self.default_process.clone()) {
+                        Some(p) => Ok(Value::Target(p)),
+                        None => Ok(Value::Unit),
+                    }
+                }
                 Value::Shape(_) => match self.default_process.clone() {
                     Some(p) => Ok(Value::Target(p)),
                     None => Ok(Value::Unit),
@@ -2806,7 +3269,8 @@ impl<'a> Evaluator<'a> {
         if let Value::Material(m) = &base_v {
             let m = *m;
             return match m.property(field) {
-                crate::material::PropertyValue::Known(q) => Ok(Value::Number(q)),
+                // A tabulated constant.
+                crate::material::PropertyValue::Known(q) => Ok(Value::konst(q)),
                 crate::material::PropertyValue::NotTabulated => {
                     self.fatal(
                         format!(
@@ -2842,7 +3306,15 @@ impl<'a> Evaluator<'a> {
             let process = BuiltinProcess::from_ident(&ident);
             if let Some(p) = process.filter(|p| p.setting(field).is_some()) {
                 if let Some(q) = self.resolved_settings(p, &overrides).get(field) {
-                    return Ok(Value::Number(q));
+                    // A field the settings LITERAL sets may be computed (its tracking is
+                    // not kept): not followed. Otherwise it is the built-in default or
+                    // the design-level block `fn main` declares — evaluated in `main`'s
+                    // scope, which has no parameters: a constant.
+                    return Ok(if overrides.contains_key(field) {
+                        Value::opaque(q)
+                    } else {
+                        Value::konst(q)
+                    });
                 }
             }
             self.fatal(
@@ -2857,7 +3329,10 @@ impl<'a> Evaluator<'a> {
         // mate to a sub-assembly returned by another function — `bolt(sub.deck, ...)`.
         // (A leaf `Part` — a solid-with-process, `part: None` — falls through to the
         // plain shape handling below.)
-        if let Value::Part { part: Some(pid), .. } = &base_v {
+        if let Value::Part {
+            part: Some(pid), ..
+        } = &base_v
+        {
             let pid = *pid;
             return self.eval_part_interface(pid, field, span);
         }
@@ -2919,10 +3394,20 @@ impl<'a> Evaluator<'a> {
         if self.providing_face {
             return Ok(Value::Face(face));
         }
-        let mut on_face = self.design.interfaces.iter().enumerate().filter(|(_, i)| i.face == face);
+        let mut on_face = self
+            .design
+            .interfaces
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| i.face == face);
         if let Some((idx, _)) = on_face.next() {
             if on_face.next().is_some() {
-                let n = self.design.interfaces.iter().filter(|i| i.face == face).count();
+                let n = self
+                    .design
+                    .interfaces
+                    .iter()
+                    .filter(|i| i.face == face)
+                    .count();
                 self.fatal(
                     format!(
                         "face `{}` carries {n} located interfaces (one per locator), so naming \
@@ -3060,12 +3545,7 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    fn eval_standard_part_field(
-        &mut self,
-        idx: usize,
-        field: &str,
-        span: Span,
-    ) -> EvalOut<Value> {
+    fn eval_standard_part_field(&mut self, idx: usize, field: &str, span: Span) -> EvalOut<Value> {
         let part = match self.design.standard_parts.get(idx) {
             Some(p) => p,
             None => {
@@ -3074,10 +3554,10 @@ impl<'a> Evaluator<'a> {
             }
         };
         match part.dimensions.get(field) {
-            Some(q) => Ok(Value::Number(*q)),
+            // Tabulated by the norm for a designation the source names literally.
+            Some(q) => Ok(Value::konst(*q)),
             None => {
-                let available: Vec<&str> =
-                    part.dimensions.keys().map(String::as_str).collect();
+                let available: Vec<&str> = part.dimensions.keys().map(String::as_str).collect();
                 self.fatal(
                     format!(
                         "standard part `{}` has no dimension `{}` (available: {})",
@@ -3134,7 +3614,7 @@ impl<'a> Evaluator<'a> {
     ) -> EvalOut<Signature> {
         let get_q = |this: &mut Self, key: &str| -> EvalOut<Quantity> {
             match values.get(key) {
-                Some((Value::Number(q), _)) => Ok(*q),
+                Some((Value::Number(q, _), _)) => Ok(*q),
                 Some((other, fspan)) => {
                     this.fatal(
                         format!(
@@ -3195,7 +3675,7 @@ impl<'a> Evaluator<'a> {
             other => {
                 let mut generic = BTreeMap::new();
                 for (k, (v, _)) in values {
-                    if let Value::Number(q) = v {
+                    if let Value::Number(q, _) = v {
                         generic.insert(k.clone(), *q);
                     }
                 }
@@ -3245,52 +3725,90 @@ impl<'a> Evaluator<'a> {
             && !self.in_imported_module
             && self.fns.contains_key(&name);
         // Reserved contract forms receive SOME arguments un-evaluated, and take
-        // positional arguments only.
-        match name.as_str() {
-            _ if user_shadows => {}
-            "require" => return self.eval_require(args, span, scope),
-            "ensure" => return self.eval_ensure(args, span, scope),
-            "obligation" => return self.eval_obligation(args, span, scope),
-            "provide" => return self.eval_provide(args, span, scope),
-            "connect" => return self.eval_connect(args, span, scope),
-            "bolt" => return self.eval_bolt(args, span, scope),
-            "bayonet" => return self.eval_bayonet(args, span, scope),
-            "glue" => return self.eval_frame_connector("glue", ConnectorKind::Glued, args, span, scope),
-            "nest" => return self.eval_frame_connector("nest", ConnectorKind::Nested, args, span, scope),
-            "joint" => return self.eval_joint_connector(args, span, scope),
-            "screw" => return self.eval_screw(args, span, scope),
-            "turning" => return self.eval_turning(args, span, scope),
-            "pivot" => return self.eval_mech_joint(crate::ir::MechKind::Pivot, args, span, scope),
-            "slide" => return self.eval_mech_joint(crate::ir::MechKind::Slide, args, span, scope),
-            "rail" => return self.eval_mech_joint(crate::ir::MechKind::Rail, args, span, scope),
-            "rest" => return self.eval_mech_joint(crate::ir::MechKind::Rest, args, span, scope),
-            "attach" => return self.eval_attach(args, span, scope),
-            "ride" => return self.eval_ride(args, span, scope),
-            "tensioner" => return self.eval_tensioner(args, span, scope),
-            "wheel" => return self.eval_wheel(args, span, scope),
-            "drop_in" | "thread_from" => return self.eval_ride_assembly(&name, args, span, scope),
-            "ball_joint" | "hinge_joint" | "peg_joint" => {
-                return self.eval_joint_builder(&name, args, span, scope)
-            }
-            "tongue_joint" => return self.eval_tongue_builder(args, span, scope),
-            "panel_mount" => {
-                return self.eval_frame_connector(
+        // positional arguments only. Each stores IR numbers it binds itself (a `provide`'s
+        // signature, a `connect`'s center distance, a `bayonet`'s lock angle) and numbers
+        // it DERIVES: those are bound afterwards as `derived` — untracked (a joint's sized
+        // features, a located interface's frame, a panel's thickness), or constant for a
+        // standard part read from its norm table by literal designation tokens.
+        let mark = self.ir_mark();
+        let untracked = Sym::Untracked;
+        let (out, derived) = match name.as_str() {
+            _ if user_shadows => (None, untracked),
+            "require" => (Some(self.eval_require(args, span, scope)), untracked),
+            "ensure" => (Some(self.eval_ensure(args, span, scope)), untracked),
+            "obligation" => (Some(self.eval_obligation(args, span, scope)), untracked),
+            "provide" => (Some(self.eval_provide(args, span, scope)), untracked),
+            "connect" => (Some(self.eval_connect(args, span, scope)), untracked),
+            "bolt" => (Some(self.eval_bolt(args, span, scope)), untracked),
+            "bayonet" => (Some(self.eval_bayonet(args, span, scope)), untracked),
+            "glue" => (
+                Some(self.eval_frame_connector("glue", ConnectorKind::Glued, args, span, scope)),
+                untracked,
+            ),
+            "nest" => (
+                Some(self.eval_frame_connector("nest", ConnectorKind::Nested, args, span, scope)),
+                untracked,
+            ),
+            "joint" => (
+                Some(self.eval_joint_connector(args, span, scope)),
+                untracked,
+            ),
+            "screw" => (Some(self.eval_screw(args, span, scope)), untracked),
+            "turning" => (Some(self.eval_turning(args, span, scope)), untracked),
+            "pivot" => (
+                Some(self.eval_mech_joint(crate::ir::MechKind::Pivot, args, span, scope)),
+                untracked,
+            ),
+            "slide" => (
+                Some(self.eval_mech_joint(crate::ir::MechKind::Slide, args, span, scope)),
+                untracked,
+            ),
+            "rail" => (
+                Some(self.eval_mech_joint(crate::ir::MechKind::Rail, args, span, scope)),
+                untracked,
+            ),
+            "rest" => (
+                Some(self.eval_mech_joint(crate::ir::MechKind::Rest, args, span, scope)),
+                untracked,
+            ),
+            "attach" => (Some(self.eval_attach(args, span, scope)), untracked),
+            "ride" => (Some(self.eval_ride(args, span, scope)), untracked),
+            "tensioner" => (Some(self.eval_tensioner(args, span, scope)), untracked),
+            "wheel" => (Some(self.eval_wheel(args, span, scope)), untracked),
+            "drop_in" | "thread_from" => (
+                Some(self.eval_ride_assembly(&name, args, span, scope)),
+                untracked,
+            ),
+            "ball_joint" | "hinge_joint" | "peg_joint" => (
+                Some(self.eval_joint_builder(&name, args, span, scope)),
+                untracked,
+            ),
+            "tongue_joint" => (Some(self.eval_tongue_builder(args, span, scope)), untracked),
+            "panel_mount" => (
+                Some(self.eval_frame_connector(
                     "panel_mount",
                     ConnectorKind::PanelMount,
                     args,
                     span,
                     scope,
-                )
-            }
+                )),
+                untracked,
+            ),
             // Standard-part builders read bare designation tokens un-evaluated.
-            "cap_screw" | "hex_nut" | "ball_bearing" => {
-                return self.eval_standard_builder(&name, args, span)
-            }
+            "cap_screw" | "hex_nut" | "ball_bearing" => (
+                Some(self.eval_standard_builder(&name, args, span)),
+                Sym::Const,
+            ),
             // FEM load cases (W4b) read their region arguments' NAMES too.
-            _ if crate::typeck::is_fem_builtin(&name) => {
-                return self.eval_fem_builtin(&name, args, span, scope)
-            }
-            _ => {}
+            _ if crate::typeck::is_fem_builtin(&name) => (
+                Some(self.eval_fem_builtin(&name, args, span, scope)),
+                untracked,
+            ),
+            _ => (None, untracked),
+        };
+        if let Some(out) = out {
+            self.bind_since(mark, derived, span);
+            return out;
         }
 
         // `len(xs)` of a BOUND list reads its length in place: evaluating `xs` would
@@ -3310,7 +3828,9 @@ impl<'a> Evaluator<'a> {
                     let n = xs.len();
                     self.enter_expr_in_place(*at)?;
                     self.expr_depth -= 1;
-                    return Ok(Value::Number(Quantity::count(n as f64)));
+                    // A list's length is fixed by the (guarded) comprehension bounds
+                    // that built it: a constant.
+                    return Ok(Value::konst(Quantity::count(n as f64)));
                 }
             }
         }
@@ -3327,41 +3847,39 @@ impl<'a> Evaluator<'a> {
                 // source binding each argument was written as. A spread hides the
                 // per-member expression, so it records none (members fall back to
                 // `part-<i>`).
-                self.pending_assembly_names = if args
-                    .iter()
-                    .any(|a| matches!(a.value, Expr::Spread { .. }))
-                {
-                    // A spread names its elements `name 1`, `name 2`, … (as `union` does) —
-                    // kept in a presentation table of its own (`Design::spread_names`), so
-                    // the recorded member names of every existing design stay as they were.
-                    let mut names: Vec<Option<String>> = Vec::new();
-                    for a in union_arg_names(args, &argv) {
-                        for i in 0..a.count {
-                            names.push(a.stem.as_ref().map(|s| {
-                                if a.spread {
-                                    format!("{s} {}", i + 1)
-                                } else {
-                                    s.clone()
-                                }
-                            }));
+                self.pending_assembly_names =
+                    if args.iter().any(|a| matches!(a.value, Expr::Spread { .. })) {
+                        // A spread names its elements `name 1`, `name 2`, … (as `union` does) —
+                        // kept in a presentation table of its own (`Design::spread_names`), so
+                        // the recorded member names of every existing design stay as they were.
+                        let mut names: Vec<Option<String>> = Vec::new();
+                        for a in union_arg_names(args, &argv) {
+                            for i in 0..a.count {
+                                names.push(a.stem.as_ref().map(|s| {
+                                    if a.spread {
+                                        format!("{s} {}", i + 1)
+                                    } else {
+                                        s.clone()
+                                    }
+                                }));
+                            }
                         }
-                    }
-                    self.pending_spread_names = Some(names);
-                    None
-                } else {
-                    Some(
-                        args.iter()
-                            .map(|a| match &a.value {
-                                Expr::Ident { name, .. } => Some(name.clone()),
-                                Expr::Call { callee, .. } => match callee.as_ref() {
+                        self.pending_spread_names = Some(names);
+                        None
+                    } else {
+                        Some(
+                            args.iter()
+                                .map(|a| match &a.value {
                                     Expr::Ident { name, .. } => Some(name.clone()),
+                                    Expr::Call { callee, .. } => match callee.as_ref() {
+                                        Expr::Ident { name, .. } => Some(name.clone()),
+                                        _ => None,
+                                    },
                                     _ => None,
-                                },
-                                _ => None,
-                            })
-                            .collect(),
-                    )
-                };
+                                })
+                                .collect(),
+                        )
+                    };
             }
             if let Some(v) = self.eval_builtin(&name, &argv, &argprov, span)? {
                 if name == "union" {
@@ -3457,9 +3975,10 @@ impl<'a> Evaluator<'a> {
             Expr::Ident { name, .. } => {
                 scope.lookup_prov(name).cloned().unwrap_or(Provenance::None)
             }
-            Expr::Binary { lhs, rhs, .. } => {
-                prov_join(self.classify_prov(lhs, scope), self.classify_prov(rhs, scope))
-            }
+            Expr::Binary { lhs, rhs, .. } => prov_join(
+                self.classify_prov(lhs, scope),
+                self.classify_prov(rhs, scope),
+            ),
             // A negation modifies a tracked value: it is no longer directly editable,
             // so demote `Direct` to `Derived` while keeping the reads.
             Expr::Unary { operand, .. } => match self.classify_prov(operand, scope) {
@@ -3529,7 +4048,7 @@ impl<'a> Evaluator<'a> {
                 // evaluator (so a runaway default is E0300, never a hang).
                 None => match &p.default {
                     Some(default) => match self.eval_expr(default, &mut scope) {
-                        Ok(Value::Number(q)) => q,
+                        Ok(Value::Number(q, _)) => q,
                         _ => continue,
                     },
                     None => continue,
@@ -3541,7 +4060,7 @@ impl<'a> Evaluator<'a> {
             // (it IS that param), so a derived param's dimension stays editable.
             scope.bind_prov(
                 p.name.node.clone(),
-                Value::Number(q),
+                Value::konst(q),
                 crate::ir::Provenance::Direct {
                     param: p.name.node.clone(),
                 },
@@ -3550,6 +4069,74 @@ impl<'a> Evaluator<'a> {
         match self.eval_block(&f.body, &mut scope) {
             Ok(BlockOutcome::Returned(v)) => v.as_shape(),
             Ok(BlockOutcome::Fell) => None,
+            Err(Abort) => None,
+        }
+    }
+
+    /// [`Self::run_configure`] for the PARAMETRIC shadow: a pinned parameter is its own
+    /// `Param` leaf, an unpinned one takes its default (evaluated, and tracked, against
+    /// the earlier parameters exactly as configure does), each is declared in the record.
+    /// Returns the function's value (`Unit` when it falls off its end), or `None` if the
+    /// function is absent or evaluation aborts. `set` names the caller's pins (`--set`;
+    /// the rest of `pinned` are constant defaults).
+    fn run_parametric(
+        &mut self,
+        fn_name: &str,
+        pinned: &BTreeMap<String, Quantity>,
+        set: &BTreeMap<String, Quantity>,
+    ) -> Option<Value> {
+        use crate::param::ParamOrigin;
+        let f = self.fns.get(fn_name).copied()?;
+        self.in_imported_module = crate::module::is_imported_symbol(fn_name);
+        let mut scope = Scope::new();
+        for p in &f.params {
+            let name = p.name.node.as_str();
+            let origin = if set.contains_key(name) {
+                ParamOrigin::Pinned
+            } else if pinned.contains_key(name) {
+                ParamOrigin::Default
+            } else {
+                ParamOrigin::Derived
+            };
+            let (q, sym, kind) = match pinned.get(name).copied() {
+                Some(q) => {
+                    let (n0, g0) = self
+                        .param
+                        .as_ref()
+                        .map_or((0, 0), |st| (st.nodes(), st.guard_count()));
+                    let sym = self
+                        .param
+                        .as_mut()
+                        .map_or(Sym::Const, |st| st.leaf(name, q));
+                    if self.charge_param(n0, g0, p.name.span).is_err() {
+                        return None;
+                    }
+                    let kind = match sym {
+                        Sym::Tracked(leaf) => ParamKind::Free { leaf },
+                        other => ParamKind::Derived { expr: other },
+                    };
+                    self.entry_bound.insert(name.to_string(), q);
+                    (q, sym, kind)
+                }
+                // As in `run_configure`: the default, against the progressively-built
+                // scope (an earlier parameter's final value — and its expression).
+                None => match &p.default {
+                    Some(default) => match self.eval_expr(default, &mut scope) {
+                        Ok(Value::Number(q, sym)) => (q, sym, ParamKind::Derived { expr: sym }),
+                        _ => continue,
+                    },
+                    None => continue,
+                },
+            };
+            self.resolved_args.insert(p.name.node.clone(), q);
+            if let Some(st) = self.param.as_mut() {
+                st.declare(name, q, kind, origin);
+            }
+            scope.bind(p.name.node.clone(), Value::Number(q, sym));
+        }
+        match self.eval_block(&f.body, &mut scope) {
+            Ok(BlockOutcome::Returned(v)) => Some(v),
+            Ok(BlockOutcome::Fell) => Some(Value::Unit),
             Err(Abort) => None,
         }
     }
@@ -3581,7 +4168,21 @@ impl<'a> Evaluator<'a> {
                     qs.push(self.arg_number(name, argv, i, span)?);
                 }
                 match crate::units::math_builtin(name, &qs) {
-                    Some(Ok(q)) => Ok(Some(Value::Number(q))),
+                    Some(Ok(q)) => {
+                        // A call of a function every target CAD can express is a node;
+                        // `atan2` / `hypot` are not (untracked unless constant).
+                        let op =
+                            crate::param::Func::from_builtin(name).map_or(Op::Opaque, Op::Call);
+                        let args: Vec<(Quantity, Sym<ExprId>)> = argv
+                            .iter()
+                            .filter_map(|(v, _)| match v {
+                                Value::Number(q, sym) => Some((*q, *sym)),
+                                _ => None,
+                            })
+                            .collect();
+                        let sym = self.track(op, &args, q, span)?;
+                        Ok(Some(Value::Number(q, sym)))
+                    }
                     Some(Err(crate::units::MathError::Domain(m))) => {
                         self.fatal(m, span, "E0485");
                         Err(Abort)
@@ -3598,6 +4199,7 @@ impl<'a> Evaluator<'a> {
                 let h = self.arg_number(name, argv, 1, span)?;
                 let axis = self.arg_shape(name, argv, 2, span)?;
                 let id = geom_stub::cylinder(&mut self.design, dia, h, axis, span);
+                self.bind_args(IrObject::Shape(id), argv, &[0, 1], span);
                 // dim 0=diameter (arg 0), 1=height (arg 1); arg 2 is the axis.
                 self.record_dim_prov(id, argprov, &[(0, 0), (1, 1)]);
                 Ok(Some(Value::Shape(id)))
@@ -3612,6 +4214,7 @@ impl<'a> Evaluator<'a> {
                 let h = self.arg_number(name, argv, 2, span)?;
                 let axis = self.arg_shape(name, argv, 3, span)?;
                 let id = geom_stub::cone(&mut self.design, base, top, h, axis, span);
+                self.bind_args(IrObject::Shape(id), argv, &[0, 1, 2], span);
                 // dim 0=base_diameter, 1=top_diameter, 2=height; arg 3 is the axis.
                 self.record_dim_prov(id, argprov, &[(0, 0), (1, 1), (2, 2)]);
                 Ok(Some(Value::Shape(id)))
@@ -3621,6 +4224,7 @@ impl<'a> Evaluator<'a> {
                 let y = self.arg_number(name, argv, 1, span)?;
                 let z = self.arg_number(name, argv, 2, span)?;
                 let id = geom_stub::box3(&mut self.design, x, y, z, span);
+                self.bind_args(IrObject::Shape(id), argv, &[0, 1, 2], span);
                 // dim 0=dx, 1=dy, 2=dz (args 0,1,2).
                 self.record_dim_prov(id, argprov, &[(0, 0), (1, 1), (2, 2)]);
                 Ok(Some(Value::Shape(id)))
@@ -3657,6 +4261,15 @@ impl<'a> Evaluator<'a> {
                     span,
                     Vec::new(),
                 );
+                // The axis offset defaults to the constant `0mm`.
+                if self.param.is_some() {
+                    let mut src = arg_nums(argv, &[1]);
+                    src.push(match argv.get(2) {
+                        Some(_) => arg_nums(argv, &[2]).into_iter().next().flatten(),
+                        None => Some((axis_offset, Sym::Const)),
+                    });
+                    self.bind_obj(IrObject::Shape(id), &src, span);
+                }
                 Ok(Some(Value::Shape(id)))
             }
             // `sphere(diameter)` (W3) — a solid sphere centred on the origin. A
@@ -3671,6 +4284,7 @@ impl<'a> Evaluator<'a> {
                 let id = self
                     .design
                     .add_shape(ShapeKind::Sphere { diameter }, span, Vec::new());
+                self.bind_args(IrObject::Shape(id), argv, &[0], span);
                 Ok(Some(Value::Shape(id)))
             }
             "revolve" => {
@@ -3679,6 +4293,7 @@ impl<'a> Evaluator<'a> {
                 let angle = self.arg_number(name, argv, 2, span)?;
                 let axis = self.arg_shape(name, argv, 3, span)?;
                 let id = geom_stub::revolve(&mut self.design, width, height, angle, axis, span);
+                self.bind_args(IrObject::Shape(id), argv, &[0, 1, 2], span);
                 // dim 0=width, 1=height, 2=angle; arg 3 is the axis.
                 self.record_dim_prov(id, argprov, &[(0, 0), (1, 1), (2, 2)]);
                 Ok(Some(Value::Shape(id)))
@@ -3688,6 +4303,7 @@ impl<'a> Evaluator<'a> {
                 let bore = self.arg_number(name, argv, 1, span)?;
                 let axis = self.arg_shape(name, argv, 2, span)?;
                 let id = geom_stub::bore_hole(&mut self.design, blank, bore, axis, span);
+                self.bind_args(IrObject::Shape(id), argv, &[1], span);
                 Ok(Some(Value::Shape(id)))
             }
             // `fillet(solid, radius)` rounds ALL edges of `solid` with a uniform
@@ -3699,6 +4315,7 @@ impl<'a> Evaluator<'a> {
                 let solid = self.arg_shape(name, argv, 0, span)?;
                 let radius = self.arg_number(name, argv, 1, span)?;
                 let id = geom_stub::fillet(&mut self.design, solid, radius, span);
+                self.bind_args(IrObject::Shape(id), argv, &[1], span);
                 Ok(Some(Value::Shape(id)))
             }
             // `chamfer(solid, distance)` bevels ALL edges of `solid` with a uniform
@@ -3710,6 +4327,7 @@ impl<'a> Evaluator<'a> {
                 let solid = self.arg_shape(name, argv, 0, span)?;
                 let distance = self.arg_number(name, argv, 1, span)?;
                 let id = geom_stub::chamfer(&mut self.design, solid, distance, span);
+                self.bind_args(IrObject::Shape(id), argv, &[1], span);
                 Ok(Some(Value::Shape(id)))
             }
             // `fillet_in(solid, radius, region)` / `chamfer_in(solid, distance, region)`
@@ -3724,6 +4342,7 @@ impl<'a> Evaluator<'a> {
                 let radius = self.arg_number(name, argv, 1, span)?;
                 let region = self.arg_shape(name, argv, 2, span)?;
                 let id = geom_stub::fillet_in(&mut self.design, solid, radius, region, span);
+                self.bind_args(IrObject::Shape(id), argv, &[1], span);
                 Ok(Some(Value::Shape(id)))
             }
             "chamfer_in" => {
@@ -3731,6 +4350,7 @@ impl<'a> Evaluator<'a> {
                 let distance = self.arg_number(name, argv, 1, span)?;
                 let region = self.arg_shape(name, argv, 2, span)?;
                 let id = geom_stub::chamfer_in(&mut self.design, solid, distance, region, span);
+                self.bind_args(IrObject::Shape(id), argv, &[1], span);
                 Ok(Some(Value::Shape(id)))
             }
             // `move(solid, dx, dy, dz)` rigidly TRANSLATES `solid` by the three
@@ -3744,6 +4364,7 @@ impl<'a> Evaluator<'a> {
                 let dy = self.arg_number(name, argv, 2, span)?;
                 let dz = self.arg_number(name, argv, 3, span)?;
                 let id = geom_stub::translate_shape(&mut self.design, solid, dx, dy, dz, span);
+                self.bind_args(IrObject::Shape(id), argv, &[1, 2, 3], span);
                 // dim 0=dx, 1=dy, 2=dz come from args 1,2,3 (arg 0 is the solid).
                 self.record_dim_prov(id, argprov, &[(0, 1), (1, 2), (2, 3)]);
                 Ok(Some(Value::Shape(id)))
@@ -3759,6 +4380,7 @@ impl<'a> Evaluator<'a> {
                 let az = self.arg_number(name, argv, 3, span)?;
                 let angle = self.arg_number(name, argv, 4, span)?;
                 let id = geom_stub::rotate_shape(&mut self.design, solid, ax, ay, az, angle, span);
+                self.bind_args(IrObject::Shape(id), argv, &[1, 2, 3, 4], span);
                 Ok(Some(Value::Shape(id)))
             }
             // `mirror(solid, nx, ny, nz)` REFLECTS `solid` across the plane through
@@ -3771,6 +4393,7 @@ impl<'a> Evaluator<'a> {
                 let ny = self.arg_number(name, argv, 2, span)?;
                 let nz = self.arg_number(name, argv, 3, span)?;
                 let id = geom_stub::mirror_shape(&mut self.design, solid, nx, ny, nz, span);
+                self.bind_args(IrObject::Shape(id), argv, &[1, 2, 3], span);
                 Ok(Some(Value::Shape(id)))
             }
             // --- Profile builders (Pillar 2 Phase 0) -------------------------
@@ -3782,17 +4405,20 @@ impl<'a> Evaluator<'a> {
                 let w = self.arg_number(name, argv, 0, span)?;
                 let h = self.arg_number(name, argv, 1, span)?;
                 let id = geom_stub::rect_profile(&mut self.design, w, h);
+                self.bind_args(IrObject::Profile(id), argv, &[0, 1], span);
                 Ok(Some(Value::Profile(id)))
             }
             "circle_profile" => {
                 let d = self.arg_number(name, argv, 0, span)?;
                 let id = geom_stub::circle_profile(&mut self.design, d);
+                self.bind_args(IrObject::Profile(id), argv, &[0], span);
                 Ok(Some(Value::Profile(id)))
             }
             "regular_profile" => {
                 let n = self.arg_number(name, argv, 0, span)?;
                 let across_flats = self.arg_number(name, argv, 1, span)?;
                 let id = geom_stub::regular_profile(&mut self.design, n, across_flats);
+                self.bind_args(IrObject::Profile(id), argv, &[0, 1], span);
                 Ok(Some(Value::Profile(id)))
             }
             "rounded_rect_profile" => {
@@ -3800,6 +4426,7 @@ impl<'a> Evaluator<'a> {
                 let h = self.arg_number(name, argv, 1, span)?;
                 let r = self.arg_number(name, argv, 2, span)?;
                 let id = geom_stub::rounded_rect_profile(&mut self.design, w, h, r);
+                self.bind_args(IrObject::Profile(id), argv, &[0, 1, 2], span);
                 Ok(Some(Value::Profile(id)))
             }
             // `polygon_profile([(x, y), …])` — an arbitrary simple polygon through
@@ -3817,6 +4444,7 @@ impl<'a> Evaluator<'a> {
                     return Err(Abort);
                 }
                 let id = geom_stub::polygon_profile(&mut self.design, points);
+                self.bind_args(IrObject::Profile(id), argv, &[0], span);
                 Ok(Some(Value::Profile(id)))
             }
             // `offset_profile(profile, distance)` — grow (`> 0`) or shrink (`< 0`) a
@@ -3826,6 +4454,7 @@ impl<'a> Evaluator<'a> {
                 let base = self.arg_profile(name, argv, 0, span)?;
                 let distance = self.arg_number(name, argv, 1, span)?;
                 let id = geom_stub::offset_profile(&mut self.design, base, distance);
+                self.bind_args(IrObject::Profile(id), argv, &[1], span);
                 Ok(Some(Value::Profile(id)))
             }
             // `fillet_profile(profile, radius | [radius, …])` — round sharp corners. The
@@ -3836,6 +4465,9 @@ impl<'a> Evaluator<'a> {
             "fillet_profile" => {
                 let base = self.arg_profile(name, argv, 0, span)?;
                 let radii = self.arg_fillet_radii(name, argv, 1, span)?;
+                // The check walks the base's offset_profile chain: one unit of fuel per
+                // link (a deep chain filleted again and again stays bounded).
+                self.spend_n(crate::geom::offset_chain_len(&self.design, base), span)?;
                 if let Err(d) = crate::geom::fillet_corners(&self.design, base, &radii, span) {
                     if d.code.as_deref() == Some("E0488") {
                         self.diagnostics.push(d);
@@ -3844,6 +4476,7 @@ impl<'a> Evaluator<'a> {
                     }
                 }
                 let id = geom_stub::fillet_profile(&mut self.design, base, radii);
+                self.bind_args(IrObject::Profile(id), argv, &[1], span);
                 Ok(Some(Value::Profile(id)))
             }
             // `extrude(profile, height, axis)` drags the 2D `profile` straight along
@@ -3856,6 +4489,7 @@ impl<'a> Evaluator<'a> {
                 let height = self.arg_number(name, argv, 1, span)?;
                 let axis = self.arg_shape(name, argv, 2, span)?;
                 let id = geom_stub::extrude(&mut self.design, profile, height, axis, span);
+                self.bind_args(IrObject::Shape(id), argv, &[1], span);
                 Ok(Some(Value::Shape(id)))
             }
             // --- Path builders + sweep/loft (Pillar 2 Phase 3) ----------------
@@ -3867,6 +4501,7 @@ impl<'a> Evaluator<'a> {
                 let radius = self.arg_number(name, argv, 0, span)?;
                 let angle = self.arg_number(name, argv, 1, span)?;
                 let id = geom_stub::arc_path(&mut self.design, radius, angle);
+                self.bind_args(IrObject::Path(id), argv, &[0, 1], span);
                 Ok(Some(Value::Path(id)))
             }
             "helix_path" => {
@@ -3874,6 +4509,7 @@ impl<'a> Evaluator<'a> {
                 let pitch = self.arg_number(name, argv, 1, span)?;
                 let turns = self.arg_number(name, argv, 2, span)?;
                 let id = geom_stub::helix_path(&mut self.design, radius, pitch, turns);
+                self.bind_args(IrObject::Path(id), argv, &[0, 1, 2], span);
                 Ok(Some(Value::Path(id)))
             }
             // `point_path(points, up)` / `closed_point_path(points, up)` (W3) — a smooth
@@ -3904,6 +4540,7 @@ impl<'a> Evaluator<'a> {
                 let id = self
                     .design
                     .add_path(crate::ir::Path::Points { points, closed, up });
+                self.bind_args(IrObject::Path(id), argv, &[0, 1], span);
                 Ok(Some(Value::Path(id)))
             }
             // `sweep(profile, path)` drags the 2D `profile` along `path`, producing a
@@ -3926,6 +4563,7 @@ impl<'a> Evaluator<'a> {
                 let height = self.arg_number(name, argv, 1, span)?;
                 let axis = self.arg_shape(name, argv, 2, span)?;
                 let id = geom_stub::loft(&mut self.design, profiles, height, axis, span);
+                self.bind_args(IrObject::Shape(id), argv, &[1], span);
                 Ok(Some(Value::Shape(id)))
             }
             // `shell(solid, open_faces, thickness)` HOLLOWS `solid` to a uniform wall
@@ -3939,6 +4577,7 @@ impl<'a> Evaluator<'a> {
                 let open = self.arg_face_sets(name, argv, 1, solid, span)?;
                 let thickness = self.arg_number(name, argv, 2, span)?;
                 let id = geom_stub::shell(&mut self.design, solid, open, thickness, span);
+                self.bind_args(IrObject::Shape(id), argv, &[2], span);
                 Ok(Some(Value::Shape(id)))
             }
             // `fillet_edges(edges, radius)` rounds ONLY the edges named by `edges`
@@ -3952,6 +4591,7 @@ impl<'a> Evaluator<'a> {
                 let (solid, edges) = self.arg_edge_set(name, argv, 0, span)?;
                 let radius = self.arg_number(name, argv, 1, span)?;
                 let id = geom_stub::fillet_edges(&mut self.design, solid, edges, radius, span);
+                self.bind_args(IrObject::Shape(id), argv, &[1], span);
                 Ok(Some(Value::Shape(id)))
             }
             // `chamfer_edges(edges, distance)` bevels ONLY the named edges with a
@@ -3961,6 +4601,7 @@ impl<'a> Evaluator<'a> {
                 let (solid, edges) = self.arg_edge_set(name, argv, 0, span)?;
                 let distance = self.arg_number(name, argv, 1, span)?;
                 let id = geom_stub::chamfer_edges(&mut self.design, solid, edges, distance, span);
+                self.bind_args(IrObject::Shape(id), argv, &[1], span);
                 Ok(Some(Value::Shape(id)))
             }
             // `pocket_to_fit(base, mate, fit)` (Pillar 5 Phase 3) sizes a coaxial pocket
@@ -4008,6 +4649,7 @@ impl<'a> Evaluator<'a> {
                     fit,
                     span,
                 );
+                self.bind_args(IrObject::Shape(id), argv, &[3, 4], span);
                 self.emit_fit_obligations(id, imported, span);
                 Ok(Some(Value::Shape(id)))
             }
@@ -4042,6 +4684,7 @@ impl<'a> Evaluator<'a> {
                     false,
                     span,
                 );
+                self.bind_args(IrObject::Shape(id), argv, &[3, 4], span);
                 Ok(Some(Value::Shape(id)))
             }
             // `insertion_channel_fit(base, insert, entry_face, depth, fit)` — the radial
@@ -4069,6 +4712,7 @@ impl<'a> Evaluator<'a> {
                     false,
                     span,
                 );
+                self.bind_args(IrObject::Shape(id), argv, &[3], span);
                 Ok(Some(Value::Shape(id)))
             }
             // `insertion_channel_through(base, insert, entry_face, depth, clearance)` —
@@ -4096,6 +4740,7 @@ impl<'a> Evaluator<'a> {
                     true,
                     span,
                 );
+                self.bind_args(IrObject::Shape(id), argv, &[3, 4], span);
                 Ok(Some(Value::Shape(id)))
             }
             // `edge_between(faces_a, faces_b)` (Approach C) names the edge(s) shared by
@@ -4134,6 +4779,12 @@ impl<'a> Evaluator<'a> {
                 let width = self.arg_number(name, argv, 3, span)?;
                 let helix = Quantity::new(0.0, crate::units::Dimension::Angle);
                 let id = geom_stub::gear(&mut self.design, module, teeth, pa, width, helix, span);
+                // A spur gear's helix angle is the constant zero.
+                if self.param.is_some() {
+                    let mut src = arg_nums(argv, &[0, 1, 2, 3]);
+                    src.push(Some((helix, Sym::Const)));
+                    self.bind_obj(IrObject::Shape(id), &src, span);
+                }
                 Ok(Some(Value::Shape(id)))
             }
             // Printed (FDM) metric threads: the screw and the solid that cuts its hole,
@@ -4156,6 +4807,7 @@ impl<'a> Evaluator<'a> {
                     self.fatal(msg, span, "E0499");
                     return Err(Abort);
                 }
+                let mark = self.ir_mark();
                 let id = crate::printed_thread::build(
                     &mut self.design,
                     kind,
@@ -4164,6 +4816,17 @@ impl<'a> Evaluator<'a> {
                     len.value,
                     span,
                 );
+                // Every number of the thread's construction is derived from (d, p, len):
+                // constant when all three are, otherwise untracked.
+                let all_const = arg_nums(argv, &[0, 1, 2])
+                    .iter()
+                    .all(|a| matches!(a, Some((_, Sym::Const))));
+                let sym = if all_const {
+                    Sym::Const
+                } else {
+                    Sym::Untracked
+                };
+                self.bind_since(mark, sym, span);
                 // Recorded so `screw(hole, thread)` can trace a placed feature back here.
                 self.design.threads.push(crate::ir::ThreadFeature {
                     kind: match kind {
@@ -4194,6 +4857,7 @@ impl<'a> Evaluator<'a> {
                 let width = self.arg_number(name, argv, 3, span)?;
                 let helix = self.arg_number(name, argv, 4, span)?;
                 let id = geom_stub::gear(&mut self.design, module, teeth, pa, width, helix, span);
+                self.bind_args(IrObject::Shape(id), argv, &[0, 1, 2, 3, 4], span);
                 Ok(Some(Value::Shape(id)))
             }
             "union" => {
@@ -4257,6 +4921,7 @@ impl<'a> Evaluator<'a> {
                 let axis = self.arg_shape(name, argv, 3, span)?;
                 let id =
                     geom_stub::linear_pattern(&mut self.design, solid, count, spacing, axis, span);
+                self.bind_args(IrObject::Shape(id), argv, &[1, 2], span);
                 // dim 0=count, 1=spacing from args 1,2 (arg 0 solid, arg 3 axis).
                 self.record_dim_prov(id, argprov, &[(0, 1), (1, 2)]);
                 Ok(Some(Value::Shape(id)))
@@ -4274,6 +4939,7 @@ impl<'a> Evaluator<'a> {
                 let axis = self.arg_shape(name, argv, 3, span)?;
                 let id =
                     geom_stub::circular_pattern(&mut self.design, solid, count, radius, axis, span);
+                self.bind_args(IrObject::Shape(id), argv, &[1, 2], span);
                 // dim 0=count, 1=radius from args 1,2 (arg 0 solid, arg 3 axis).
                 self.record_dim_prov(id, argprov, &[(0, 1), (1, 2)]);
                 Ok(Some(Value::Shape(id)))
@@ -4303,9 +4969,22 @@ impl<'a> Evaluator<'a> {
                     .take()
                     .filter(|n| n.len() == argv.len())
                     .unwrap_or_else(|| vec![None; argv.len()]);
-                if let Some(spread) = self.pending_spread_names.take().filter(|n| n.len() == argv.len()) {
+                if let Some(spread) = self
+                    .pending_spread_names
+                    .take()
+                    .filter(|n| n.len() == argv.len())
+                {
                     for ((v, _), name) in argv.iter().zip(spread) {
-                        let (Some(name), Value::Shape(id) | Value::Part { shape: id, part: None, .. }) = (name, v) else {
+                        let (
+                            Some(name),
+                            Value::Shape(id)
+                            | Value::Part {
+                                shape: id,
+                                part: None,
+                                ..
+                            },
+                        ) = (name, v)
+                        else {
                             continue;
                         };
                         self.design.spread_names.push((*id, name));
@@ -4384,7 +5063,10 @@ impl<'a> Evaluator<'a> {
                             let p = process
                                 .as_ref()
                                 .map(|t| Process::Fabricated { target: t.clone() });
-                            (*shape, self.design.add_part(PartKind::Solid(*shape), p, *vspan))
+                            (
+                                *shape,
+                                self.design.add_part(PartKind::Solid(*shape), p, *vspan),
+                            )
                         }
                         // A bare solid: record it as a leaf made part.
                         Value::Shape(s) => {
@@ -4446,9 +5128,14 @@ impl<'a> Evaluator<'a> {
                     })
                     .map(|(i, _)| i)
                     .collect();
-                let part =
-                    self.design
-                        .add_part(PartKind::Assembly { children, connectors }, None, span);
+                let part = self.design.add_part(
+                    PartKind::Assembly {
+                        children,
+                        connectors,
+                    },
+                    None,
+                    span,
+                );
                 Ok(Some(Value::Part {
                     shape,
                     process: None,
@@ -4473,7 +5160,7 @@ impl<'a> Evaluator<'a> {
                 let a = self.arg_shape(name, argv, 0, span)?;
                 let b = self.arg_shape(name, argv, 1, span)?;
                 match geom_stub::center_distance(&self.design, a, b) {
-                    Some(q) => Ok(Some(Value::Number(q))),
+                    Some(q) => Ok(Some(Value::opaque(q))),
                     None => {
                         self.fatal(
                             "center_distance(...): the parts have no derivable pitch diameter",
@@ -4515,15 +5202,16 @@ impl<'a> Evaluator<'a> {
                 Err(Abort)
             }
             // Standard gravity g₀ = 9.80665 m/s² (exact), in mm/s².
-            "standard_gravity" => Ok(Some(Value::Number(Quantity::new(
+            "standard_gravity" => Ok(Some(Value::konst(Quantity::new(
                 crate::units::STANDARD_GRAVITY,
                 crate::units::ACCELERATION,
             )))),
             "len" => {
                 // Read in place: copying the list just to count it is wasted work.
                 let (kind, vspan) = match argv.first() {
+                    // Fixed by the guarded comprehension bounds that built it: a constant.
                     Some((Value::List(xs), _)) => {
-                        return Ok(Some(Value::Number(Quantity::count(xs.len() as f64))))
+                        return Ok(Some(Value::konst(Quantity::count(xs.len() as f64))))
                     }
                     Some((other, vspan)) => (other.kind_name(), *vspan),
                     None => (Value::Unit.kind_name(), span),
@@ -4585,7 +5273,10 @@ impl<'a> Evaluator<'a> {
         // a loop/branch in `main` is override-ineligible, so the documented "fixed
         // argument positions, deterministic" invariant holds: overrides apply ONLY
         // to `main`'s direct, un-nested emitted calls.
-        let apply_overrides = self.in_main && self.depth == 0 && self.block_nesting == 0;
+        let apply_overrides = self.in_main
+            && self.depth == 0
+            && self.block_nesting == 0
+            && self.override_call.is_none_or(|at| at == span);
 
         let params = &f.params;
         // slot[i] = the argument expression bound to parameter i (None until
@@ -4650,6 +5341,11 @@ impl<'a> Evaluator<'a> {
             }
         }
 
+        // The exported call of a parametric compile binds its parameters itself.
+        if self.is_entry_call(f, span) {
+            return self.call_entry(f, &slot, span, scope);
+        }
+
         // Bind each parameter, in declaration order, into the callee's fresh scope:
         // an override (if applicable), the bound argument expression (evaluated in
         // the CALLER's scope), or its default (evaluated in an empty scope so
@@ -4666,8 +5362,8 @@ impl<'a> Evaluator<'a> {
         for (i, p) in params.iter().enumerate() {
             if apply_overrides {
                 if let Some(q) = self.overrides.get(&p.name.node).copied() {
-                    let reference = self
-                        .param_reference_quantity(slot[i], p.default.as_ref(), &p.ty);
+                    let reference =
+                        self.param_reference_quantity(slot[i], p.default.as_ref(), &p.ty);
                     match self.validate_override(&p.name.node, q, reference, span) {
                         Ok(qq) => {
                             self.overrides_applied.insert(p.name.node.clone());
@@ -4681,9 +5377,7 @@ impl<'a> Evaluator<'a> {
             match slot[i] {
                 Some(expr) => sources.push((p.name.node.clone(), Source::Caller(expr))),
                 None => match &p.default {
-                    Some(default) => {
-                        sources.push((p.name.node.clone(), Source::Default(default)))
-                    }
+                    Some(default) => sources.push((p.name.node.clone(), Source::Default(default))),
                     None => {
                         self.fatal(
                             format!("`{}` is missing argument `{}`", f.name.node, p.name.node),
@@ -4723,7 +5417,7 @@ impl<'a> Evaluator<'a> {
                     self.in_imported_module = caller_module;
                     (v?, crate::ir::Provenance::None)
                 }
-                Source::Override(q) => (Value::Number(q), crate::ir::Provenance::None),
+                Source::Override(q) => (Value::konst(q), crate::ir::Provenance::None),
             };
             if self.prov_active {
                 callee_scope.bind_prov(param_name, v, prov);
@@ -4731,7 +5425,12 @@ impl<'a> Evaluator<'a> {
                 callee_scope.bind(param_name, v);
             }
         }
+        self.run_fn_body(f, callee_scope)
+    }
 
+    /// Run the body of the user function `f` in its bound `callee_scope` (one call level
+    /// deeper, its own `if` / `for` nesting, in the module that declares it).
+    fn run_fn_body(&mut self, f: &'a FnDecl, mut callee_scope: Scope) -> EvalOut<Value> {
         self.depth += 1;
         // A fn body is a fresh statement sequence: its OWN `for`/`if` nesting is
         // tracked from zero (the callee runs at depth >= 1, so its calls are
@@ -4754,6 +5453,172 @@ impl<'a> Evaluator<'a> {
             BlockOutcome::Returned(v) => v,
             BlockOutcome::Fell => Value::Unit,
         })
+    }
+
+    /// Whether the call of `f` at `span` is the EXPORTED call of a parametric compile
+    /// ([`EntrySpec::call`]): `fn main`'s top-level `emit` of the part function — at the
+    /// top of `main`, not nested in a branch or a loop — the first time it runs.
+    fn is_entry_call(&self, f: &FnDecl, span: Span) -> bool {
+        self.entry_value.is_none()
+            && self.in_main
+            && self.depth == 0
+            && self.block_nesting == 0
+            && self
+                .entry
+                .as_ref()
+                .is_some_and(|e| e.call == Some(span) && e.symbol == f.name.node)
+    }
+
+    /// Bind the parameters of the exported call ([`Self::is_entry_call`]) and run its body.
+    /// Each parameter, in declaration order, takes its `--set` value
+    /// ([`EntrySpec::set`]: it REPLACES the argument, exactly as an optimizer override of
+    /// this call does — [`Self::validate_override`], the argument not evaluated), else the
+    /// value of the argument the call passes (evaluated in `main`'s scope), else its
+    /// CONSTANT default — each a FREE parameter (its own `Param` leaf when tracked) — else
+    /// its default formula over the earlier parameters (DERIVED). Every value is the one
+    /// the ordinary call binds with those overrides.
+    fn call_entry(
+        &mut self,
+        f: &'a FnDecl,
+        slot: &[Option<&Expr>],
+        span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<Value> {
+        use crate::param::ParamOrigin;
+        let (set, constant_defaults) = match &self.entry {
+            Some(e) => (e.set.clone(), e.constant_defaults.clone()),
+            None => Default::default(),
+        };
+        let callee_module = crate::module::is_imported_symbol(&f.name.node);
+        let mut callee_scope = Scope::new();
+        self.param_live = true;
+        for (i, p) in f.params.iter().enumerate() {
+            let name = p.name.node.as_str();
+            let bound = slot.get(i).copied().flatten();
+            let pinned = match set.get(name).copied() {
+                Some(q) => {
+                    let reference = self.param_reference_quantity(bound, p.default.as_ref(), &p.ty);
+                    match self.validate_override(name, q, reference, span) {
+                        Ok(q) => Some(q),
+                        Err(()) => return Err(Abort),
+                    }
+                }
+                None => None,
+            };
+            let passed = match (pinned, bound) {
+                (None, Some(expr)) => Some((self.eval_expr(expr, scope)?, expr)),
+                _ => None,
+            };
+            // The value of a FREE parameter, and where it came from.
+            let free = if let Some(q) = pinned {
+                Some((q, ParamOrigin::Pinned))
+            } else if let Some((v, expr)) = &passed {
+                let Value::Number(q, _) = v else {
+                    self.fatal(
+                        format!(
+                            "parameter `{name}` of `{}` is passed a {}, not a number — only \
+                             number parameters can be exported",
+                            unmangle_name(&f.name.node),
+                            v.kind_name()
+                        ),
+                        expr.span(),
+                        "E0475",
+                    );
+                    return Err(Abort);
+                };
+                let computed = (!is_number_literal(expr)).then(|| crate::pretty::format_expr(expr));
+                Some((*q, ParamOrigin::Emitted { computed }))
+            } else if let Some(default) = p
+                .default
+                .as_ref()
+                .filter(|_| constant_defaults.contains(name))
+            {
+                let caller = std::mem::replace(&mut self.in_imported_module, callee_module);
+                let v = self.eval_expr(default, &mut callee_scope);
+                self.in_imported_module = caller;
+                match v? {
+                    Value::Number(q, _) => Some((q, ParamOrigin::Default)),
+                    other => {
+                        self.fatal(
+                            format!(
+                                "the default of parameter `{name}` of `{}` is a {}, not a \
+                                 number — only number parameters can be exported",
+                                unmangle_name(&f.name.node),
+                                other.kind_name()
+                            ),
+                            default.span(),
+                            "E0475",
+                        );
+                        return Err(Abort);
+                    }
+                }
+            } else {
+                None
+            };
+            let (q, sym, kind, origin) = match free {
+                Some((q, origin)) => {
+                    let (n0, g0) = self
+                        .param
+                        .as_ref()
+                        .map_or((0, 0), |st| (st.nodes(), st.guard_count()));
+                    let sym = self
+                        .param
+                        .as_mut()
+                        .map_or(Sym::Const, |st| st.leaf(name, q));
+                    self.charge_param(n0, g0, p.name.span)?;
+                    let kind = match sym {
+                        Sym::Tracked(leaf) => ParamKind::Free { leaf },
+                        other => ParamKind::Derived { expr: other },
+                    };
+                    self.entry_bound.insert(name.to_string(), q);
+                    (q, sym, kind, origin)
+                }
+                None => {
+                    let Some(default) = &p.default else {
+                        self.fatal(
+                            format!("`{}` is missing argument `{name}`", f.name.node),
+                            span,
+                            "E0314",
+                        );
+                        return Err(Abort);
+                    };
+                    let caller = std::mem::replace(&mut self.in_imported_module, callee_module);
+                    let v = self.eval_expr(default, &mut callee_scope);
+                    self.in_imported_module = caller;
+                    match v? {
+                        Value::Number(q, sym) => (
+                            q,
+                            sym,
+                            ParamKind::Derived { expr: sym },
+                            ParamOrigin::Derived,
+                        ),
+                        other => {
+                            self.fatal(
+                                format!(
+                                    "the default of parameter `{name}` of `{}` is a {}, not a \
+                                     number — only number parameters can be exported",
+                                    unmangle_name(&f.name.node),
+                                    other.kind_name()
+                                ),
+                                default.span(),
+                                "E0475",
+                            );
+                            return Err(Abort);
+                        }
+                    }
+                }
+            };
+            self.resolved_args.insert(name.to_string(), q);
+            if let Some(st) = self.param.as_mut() {
+                st.declare(name, q, kind, origin);
+            }
+            callee_scope.bind(name.to_string(), Value::Number(q, sym));
+        }
+        let out = self.run_fn_body(f, callee_scope);
+        self.param_live = false;
+        let v = out?;
+        self.entry_value = Some(v.clone());
+        Ok(v)
     }
 
     /// The reference [`Quantity`] an override is validated against (for the
@@ -4792,7 +5657,10 @@ impl<'a> Evaluator<'a> {
     ) -> Result<Quantity, ()> {
         if !over.value.is_finite() {
             self.fatal(
-                format!("argument override `{}` is non-finite ({})", name, over.value),
+                format!(
+                    "argument override `{}` is non-finite ({})",
+                    name, over.value
+                ),
                 span,
                 "E0363",
             );
@@ -4834,7 +5702,8 @@ impl<'a> Evaluator<'a> {
         };
         let v = self.eval_expr(arg, scope)?;
         match v {
-            Value::Bool(b) => {
+            Value::Bool(b, sym) => {
+                self.guard(GuardKind::Require, sym, b, arg.span())?;
                 self.design.requirements.push(crate::ir::Requirement {
                     holds: b,
                     description: describe_expr(arg),
@@ -4864,7 +5733,8 @@ impl<'a> Evaluator<'a> {
         };
         let v = self.eval_expr(arg, scope)?;
         match v {
-            Value::Bool(b) => {
+            Value::Bool(b, sym) => {
+                self.guard(GuardKind::Ensure, sym, b, arg.span())?;
                 self.design.ensures.push(crate::ir::Ensure {
                     holds: b,
                     description: describe_expr(arg),
@@ -4887,12 +5757,7 @@ impl<'a> Evaluator<'a> {
     /// `pocket_to_fit`/`insertion_bevel` builders take their mate as a `.mate_*` FaceSet;
     /// a `.face_*` (or any non-mate) FaceSet in the mate slot is an author error (a
     /// mate must name a MATE feature of the foreign part, not an arbitrary face).
-    fn require_mate_kind(
-        &mut self,
-        fname: &str,
-        tag: &str,
-        span: Span,
-    ) -> EvalOut<MateKind> {
+    fn require_mate_kind(&mut self, fname: &str, tag: &str, span: Span) -> EvalOut<MateKind> {
         match MateKind::from_tag(tag) {
             Some(k) => Ok(k),
             None => {
@@ -4933,8 +5798,9 @@ impl<'a> Evaluator<'a> {
         let target = self.default_process.clone().unwrap_or_default();
         // interference(pocket, imported) <= 0.0 — the hard fit gate.
         self.design.obligations.push(Obligation {
-            description: "interference(pocket, imported_part) <= 0.0 (auto: the part fits the pocket)"
-                .to_string(),
+            description:
+                "interference(pocket, imported_part) <= 0.0 (auto: the part fits the pocket)"
+                    .to_string(),
             target: target.clone(),
             predicate: Some(ObligationPredicate {
                 metric: Metric::Interference,
@@ -5082,11 +5948,7 @@ impl<'a> Evaluator<'a> {
     /// module-qualified call, a material property) runs through the fueled evaluator.
     /// A side that itself measures (`clearance(…)` on both sides) is not a constant
     /// (`None`: the obligation is then an unsupported predicate, as before).
-    fn obligation_constant(
-        &mut self,
-        expr: &Expr,
-        scope: &mut Scope,
-    ) -> EvalOut<Option<Quantity>> {
+    fn obligation_constant(&mut self, expr: &Expr, scope: &mut Scope) -> EvalOut<Option<Quantity>> {
         if let Some(q) = self.const_quantity(expr, scope) {
             return Ok(Some(q));
         }
@@ -5094,7 +5956,7 @@ impl<'a> Evaluator<'a> {
             return Ok(None);
         }
         Ok(match self.eval_expr(expr, scope)? {
-            Value::Number(q) => Some(q),
+            Value::Number(q, _) => Some(q),
             _ => None,
         })
     }
@@ -5254,7 +6116,7 @@ impl<'a> Evaluator<'a> {
             }
             Expr::Int { value, .. } => Some(Quantity::count(*value as f64)),
             Expr::Ident { name, .. } => match scope.lookup(name) {
-                Some(Value::Number(q)) => Some(*q),
+                Some(Value::Number(q, _)) => Some(*q),
                 _ => None,
             },
             Expr::Unary {
@@ -5327,8 +6189,8 @@ impl<'a> Evaluator<'a> {
             }
         };
         let sig_v = self.eval_expr(exprs[1], scope)?;
-        let signature = match sig_v {
-            Value::Signature(s, _) => s,
+        let (signature, sig_fields) = match sig_v {
+            Value::Signature(s, fields) => (s, fields),
             other => {
                 self.fatal(
                     format!(
@@ -5470,6 +6332,40 @@ impl<'a> Evaluator<'a> {
                 return Err(Abort);
             }
         }
+        // The signature's numbers are the struct literal's fields; a located
+        // interface's frame is its locator's construction frame — replayed on the tracked
+        // `move` / `rotate` numbers (`param::frame`), bound where it reproduces the frame
+        // bit for bit, else untracked.
+        let mut src = if self.param.is_some() {
+            signature_sources(&signature, &sig_fields)
+        } else {
+            Vec::new()
+        };
+        if frame.is_some() {
+            let tracked = match (self.param.as_mut(), locator) {
+                (Some(st), Some(loc)) => {
+                    let (n0, g0) = (st.nodes(), st.guard_count());
+                    let nums = crate::param::frame::frame_sources(st, &self.design, loc);
+                    self.charge_param(n0, g0, span)?;
+                    nums
+                }
+                _ => None,
+            };
+            match tracked {
+                // A frame number is a Length (origin) or a ratio (rotation): the walk's
+                // scalar products are `Count`s of the same value — the slot's dimension.
+                Some(nums) => src.extend(nums.into_iter().enumerate().map(|(k, (q, s))| {
+                    let dim = if k < 3 {
+                        crate::units::Dimension::Length
+                    } else {
+                        crate::units::Dimension::Dimensionless
+                    };
+                    (q.dim == dim || (k >= 3 && q.dim.is_scalar_like()))
+                        .then_some((Quantity::new(q.value, dim), s))
+                })),
+                None => src.extend([None; 12]),
+            }
+        }
         self.design.interfaces.push(Interface {
             face,
             signature,
@@ -5477,7 +6373,9 @@ impl<'a> Evaluator<'a> {
             frame,
             locator,
         });
-        Ok(Value::Interface(self.design.interfaces.len() - 1))
+        let idx = self.design.interfaces.len() - 1;
+        self.bind_obj(IrObject::Interface(idx), &src, span);
+        Ok(Value::Interface(idx))
     }
 
     fn eval_connect(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
@@ -5499,13 +6397,15 @@ impl<'a> Evaluator<'a> {
         // Optional explicit center-distance override (a Length): place a gear mesh at
         // a chosen distance instead of the nominal m·(z1+z2)/2 — used to demonstrate
         // clearance / interference / collision with REAL toothed gears.
+        let mut cd_src = None;
         let cd_override = if exprs.len() == 3 {
             match self.eval_expr(exprs[2], scope)? {
                 // Must be a LENGTH. The base magnitude is consumed verbatim as the
                 // millimetre center distance, so an Angle (stored in radians) or a
                 // bare Count would silently mis-place the gear — reject any other
                 // dimension here, making E0326 reachable for a wrong-dimension value.
-                Value::Number(q) if q.dim == crate::units::Dimension::Length => {
+                Value::Number(q, sym) if q.dim == crate::units::Dimension::Length => {
+                    cd_src = Some((q, sym));
                     // A center distance is a strictly positive, finite separation; a
                     // non-positive value would place the gear coincident with (0) or
                     // behind (<0) its mate — never a valid mesh, and a negative value
@@ -5524,7 +6424,7 @@ impl<'a> Evaluator<'a> {
                     }
                     Some(q.value)
                 }
-                Value::Number(q) => {
+                Value::Number(q, _) => {
                     self.fatal(
                         format!(
                             "the 3rd argument of `connect` (center distance) must be a length, \
@@ -5560,8 +6460,11 @@ impl<'a> Evaluator<'a> {
             let kind = Connector::classify(&a_if.signature, &b_if.signature);
             let gear = kind == ConnectorKind::GearMesh;
             self.check_located_pair("connect", lhs, rhs, span, false, gear)?;
-            self.design
+            let ci = self
+                .design
                 .add_connector(Connector::new(kind, lhs, rhs, span).with_cd_override(cd_override));
+            let src: Vec<_> = cd_src.map(Some).into_iter().collect();
+            self.bind_obj(IrObject::Connector(ci), &src, span);
         }
         Ok(Value::Unit)
     }
@@ -5594,8 +6497,12 @@ impl<'a> Evaluator<'a> {
             }
         };
         self.check_located_pair("bolt", a, b, span, false, false)?;
-        self.design
-            .add_connector(Connector::new(ConnectorKind::Bolted { fastener }, a, b, span));
+        self.design.add_connector(Connector::new(
+            ConnectorKind::Bolted { fastener },
+            a,
+            b,
+            span,
+        ));
         Ok(Value::Unit)
     }
 
@@ -5618,11 +6525,13 @@ impl<'a> Evaluator<'a> {
         }
         let a = self.resolve_connect_operand(exprs[0], scope)?;
         let b = self.resolve_connect_operand(exprs[1], scope)?;
+        let lock_src;
         let lock_angle = match self.eval_expr(exprs[2], scope)? {
             // Must be an ANGLE (stored in radians). A Length/Count here would be
             // consumed verbatim as radians and silently mis-lock the joint — reject
             // any other dimension (defensive; typeck pre-empts a wrong dimension).
-            Value::Number(q) if q.dim == crate::units::Dimension::Angle => {
+            Value::Number(q, sym) if q.dim == crate::units::Dimension::Angle => {
+                lock_src = Some((q, sym));
                 // The locking twist must lie in (0, 2π]: 0 (or a non-finite value)
                 // does not lock, and more than a full turn over-winds. This is the
                 // new range guard, mirroring revolve's runtime E0428.
@@ -5639,7 +6548,7 @@ impl<'a> Evaluator<'a> {
                 }
                 q.value
             }
-            Value::Number(q) => {
+            Value::Number(q, _) => {
                 self.fatal(
                     format!(
                         "the 3rd argument of `bayonet` (lock angle) must be an angle, found a {}",
@@ -5663,8 +6572,13 @@ impl<'a> Evaluator<'a> {
             }
         };
         self.check_located_pair("bayonet", a, b, span, false, false)?;
-        self.design
-            .add_connector(Connector::new(ConnectorKind::Bayonet { lock_angle }, a, b, span));
+        let ci = self.design.add_connector(Connector::new(
+            ConnectorKind::Bayonet { lock_angle },
+            a,
+            b,
+            span,
+        ));
+        self.bind_obj(IrObject::Connector(ci), &[lock_src], span);
         Ok(Value::Unit)
     }
 
@@ -5717,7 +6631,7 @@ impl<'a> Evaluator<'a> {
                 crate::units::Dimension::Angle
             };
             match self.eval_expr(e, scope)? {
-                Value::Number(q) if q.dim == want => nums.push(q.value),
+                Value::Number(q, _) if q.dim == want => nums.push(q.value),
                 other => {
                     self.fatal(
                         format!(
@@ -5796,7 +6710,7 @@ impl<'a> Evaluator<'a> {
         let hold = match exprs.get(style_at + 2) {
             None => None,
             Some(e) => match self.eval_expr(e, scope)? {
-                Value::Number(q) if q.dim == crate::units::Dimension::Force => Some(q.value),
+                Value::Number(q, _) if q.dim == crate::units::Dimension::Force => Some(q.value),
                 other => {
                     self.fatal(
                         format!(
@@ -5815,7 +6729,7 @@ impl<'a> Evaluator<'a> {
         let max_insert = match exprs.get(style_at + 3) {
             None => None,
             Some(e) => match self.eval_expr(e, scope)? {
-                Value::Number(q) if q.dim == crate::units::Dimension::Force => Some(q.value),
+                Value::Number(q, _) if q.dim == crate::units::Dimension::Force => Some(q.value),
                 other => {
                     self.fatal(
                         format!(
@@ -5985,7 +6899,9 @@ impl<'a> Evaluator<'a> {
         let mut nums: Vec<f64> = Vec::new();
         for (i, e) in exprs.iter().enumerate().take(style_at) {
             match self.eval_expr(e, scope)? {
-                Value::Number(q) if q.dim == crate::units::Dimension::Length => nums.push(q.value),
+                Value::Number(q, _) if q.dim == crate::units::Dimension::Length => {
+                    nums.push(q.value)
+                }
                 other => {
                     self.fatal(
                         format!(
@@ -6040,7 +6956,7 @@ impl<'a> Evaluator<'a> {
         for (slot, idx) in [(0usize, style_at + 2), (1, style_at + 3)] {
             if let Some(e) = exprs.get(idx) {
                 match self.eval_expr(e, scope)? {
-                    Value::Number(q) if q.dim == crate::units::Dimension::Force => {
+                    Value::Number(q, _) if q.dim == crate::units::Dimension::Force => {
                         forces[slot] = Some(q.value)
                     }
                     other => {
@@ -6144,11 +7060,12 @@ impl<'a> Evaluator<'a> {
             f if f == m => Value::Shape(views.map_or(spec.mover, |v| v[0])),
             f if f == r => Value::Shape(views.map_or(spec.receiver, |v| v[1])),
             "slot" if views.is_some() => Value::Shape(views.map_or(spec.receiver, |v| v[2])),
-            "receiver_length" if views.is_some() => Value::Number(Quantity::mm(spec.dims.length)),
+            // A joint's sized dimensions come out of a search over its inputs: untracked.
+            "receiver_length" if views.is_some() => Value::opaque(Quantity::mm(spec.dims.length)),
             "lock" if lock.is_some() => Value::Shape(lock.unwrap_or(spec.receiver)),
-            "mover_top" => Value::Number(Quantity::mm(spec.dims.mover_top)),
-            "receiver_bottom" => Value::Number(Quantity::mm(spec.dims.receiver_bottom)),
-            "receiver_width" => Value::Number(Quantity::mm(spec.dims.receiver_width)),
+            "mover_top" => Value::opaque(Quantity::mm(spec.dims.mover_top)),
+            "receiver_bottom" => Value::opaque(Quantity::mm(spec.dims.receiver_bottom)),
+            "receiver_width" => Value::opaque(Quantity::mm(spec.dims.receiver_width)),
             _ if views.is_some() => {
                 self.fatal(
                     format!(
@@ -6219,7 +7136,12 @@ impl<'a> Evaluator<'a> {
         for e in &exprs {
             let v = self.eval_expr(e, scope)?;
             let shape = match v {
-                Value::Shape(id) | Value::Part { shape: id, part: None, .. } => id,
+                Value::Shape(id)
+                | Value::Part {
+                    shape: id,
+                    part: None,
+                    ..
+                } => id,
                 other => {
                     self.fatal(
                         format!(
@@ -6307,7 +7229,11 @@ impl<'a> Evaluator<'a> {
             return Err(Abort);
         }
         // Receiver first (the connector's first operand), like `nest(pocket, part)`.
-        let (recv, mov) = if a.2 == JointSide::Receiver { (a, b) } else { (b, a) };
+        let (recv, mov) = if a.2 == JointSide::Receiver {
+            (a, b)
+        } else {
+            (b, a)
+        };
         let k = recv.1;
         let spec_kind = self.design.joints[k].kind;
         let is_peg = self.design.joints[k].ext.peg;
@@ -6350,7 +7276,12 @@ impl<'a> Evaluator<'a> {
                 }
             );
             let face = FaceRef { shape, name };
-            if self.design.interfaces.iter().any(|i| i.face.shape == shape && i.locator == Some(shape)) {
+            if self
+                .design
+                .interfaces
+                .iter()
+                .any(|i| i.face.shape == shape && i.locator == Some(shape))
+            {
                 self.fatal(
                     "this placed joint feature is already joined; place the feature once per \
                      joint (`move(j.ball, …)` again for the next one)",
@@ -6362,7 +7293,14 @@ impl<'a> Evaluator<'a> {
             self.design.interfaces.push(Interface {
                 face,
                 signature: Signature::Generic {
-                    struct_name: format!("{}Joint", if spec_kind == crate::joint::JointKind::Ball { "Ball" } else { "Hinge" }),
+                    struct_name: format!(
+                        "{}Joint",
+                        if spec_kind == crate::joint::JointKind::Ball {
+                            "Ball"
+                        } else {
+                            "Hinge"
+                        }
+                    ),
                     fields: BTreeMap::new(),
                 },
                 span,
@@ -6419,7 +7357,7 @@ impl<'a> Evaluator<'a> {
             Value::List(items) if !items.is_empty() => {
                 for it in items {
                     let ok = match it {
-                        Value::Number(q)
+                        Value::Number(q, _)
                             if q.dim.is_scalar_like()
                                 && q.value.is_finite()
                                 && q.value >= 0.0
@@ -6469,7 +7407,7 @@ impl<'a> Evaluator<'a> {
             Value::Tuple(xs) if xs.len() == 3 => {
                 for (k, x) in xs.iter().enumerate() {
                     match x {
-                        Value::Number(q) if q.dim.is_scalar_like() && q.value.is_finite() => {
+                        Value::Number(q, _) if q.dim.is_scalar_like() && q.value.is_finite() => {
                             direction[k] = q.value
                         }
                         _ => {
@@ -6503,7 +7441,7 @@ impl<'a> Evaluator<'a> {
         for (k, slot) in travel.iter_mut().enumerate() {
             let (v, at) = &argv[2 + k];
             match v {
-                Value::Number(q)
+                Value::Number(q, _)
                     if q.dim == crate::units::Dimension::Length && q.value.is_finite() =>
                 {
                     *slot = q.value
@@ -6708,7 +7646,9 @@ impl<'a> Evaluator<'a> {
             );
         }
         let phase = match &argv[3].0 {
-            Value::Number(q) if q.dim == crate::units::Dimension::Length && q.value.is_finite() => {
+            Value::Number(q, _)
+                if q.dim == crate::units::Dimension::Length && q.value.is_finite() =>
+            {
                 q.value
             }
             other => {
@@ -6912,7 +7852,7 @@ impl<'a> Evaluator<'a> {
             let mut out = [0.0; 3];
             for (k, x) in xs.iter().enumerate() {
                 match x {
-                    Value::Number(q) if q.value.is_finite() && q.dim.is_scalar_like() => {
+                    Value::Number(q, _) if q.value.is_finite() && q.dim.is_scalar_like() => {
                         out[k] = q.value
                     }
                     _ => return None,
@@ -6957,7 +7897,9 @@ impl<'a> Evaluator<'a> {
             );
         }
         let entry = match &argv[0].0 {
-            Value::Number(q) if q.dim == crate::units::Dimension::Length && q.value.is_finite() => {
+            Value::Number(q, _)
+                if q.dim == crate::units::Dimension::Length && q.value.is_finite() =>
+            {
                 q.value
             }
             other => {
@@ -7032,7 +7974,7 @@ impl<'a> Evaluator<'a> {
             let mut out = [0.0; 3];
             for (k, x) in xs.iter().enumerate() {
                 match x {
-                    Value::Number(q)
+                    Value::Number(q, _)
                         if q.value.is_finite()
                             && if length {
                                 q.dim == crate::units::Dimension::Length
@@ -7067,7 +8009,7 @@ impl<'a> Evaluator<'a> {
             }
         };
         let pitch_radius = match &argv[3].0 {
-            Value::Number(q)
+            Value::Number(q, _)
                 if q.dim == crate::units::Dimension::Length
                     && q.value.is_finite()
                     && q.value > 0.0 =>
@@ -7080,7 +8022,7 @@ impl<'a> Evaluator<'a> {
                     format!(
                         "the wheel's pitch radius is a positive length, found {}",
                         match other {
-                            Value::Number(q) => crate::ir::format_value(q.value),
+                            Value::Number(q, _) => crate::ir::format_value(q.value),
                             v => v.kind_name().to_string(),
                         }
                     ),
@@ -7111,7 +8053,11 @@ impl<'a> Evaluator<'a> {
     ) -> EvalOut<Value> {
         let exprs = self.positional_exprs(form, args)?;
         // `panel_mount` alone takes an optional 3rd argument: the part's own nut.
-        let max_args = if kind == ConnectorKind::PanelMount { 3 } else { 2 };
+        let max_args = if kind == ConnectorKind::PanelMount {
+            3
+        } else {
+            2
+        };
         if exprs.len() < 2 || exprs.len() > max_args {
             let takes = if max_args == 3 {
                 "2 or 3 arguments (the panel hole's interface, the part's interface, then \
@@ -7135,6 +8081,36 @@ impl<'a> Evaluator<'a> {
         self.check_located_pair(form, a, b, span, true, false)?;
         self.design
             .add_connector(Connector::new(kind, a, b, span).with_panel_nut(nut));
+        // The panel thickness IS the signature's `t` field (the hole's, else the part's):
+        // its tracking (parametric mode).
+        if let Some(nut) = nut {
+            let t_of = |design: &crate::ir::Design, iface: usize| match design
+                .interfaces
+                .get(iface)
+                .map(|i| &i.signature)
+            {
+                Some(Signature::Generic { fields, .. }) => fields
+                    .get("t")
+                    .filter(|q| q.dim == crate::units::Dimension::Length)
+                    .copied(),
+                _ => None,
+            };
+            let from = if t_of(&self.design, a).is_some() {
+                a
+            } else {
+                b
+            };
+            let field = crate::param::Slot::Interface {
+                interface: from,
+                field: crate::param::slots::InterfaceField::Field("t".to_string()),
+            };
+            let sym = self.param.as_ref().and_then(|st| st.sym_of(&field));
+            if let (Some(sym), Some(q)) = (sym, t_of(&self.design, from)) {
+                let ci = self.design.connectors.len() - 1;
+                let q = Quantity::new(nut.panel_t, q.dim);
+                self.bind_obj(IrObject::Connector(ci), &[Some((q, sym))], span);
+            }
+        }
         Ok(Value::Unit)
     }
 
@@ -7158,19 +8134,25 @@ impl<'a> Evaluator<'a> {
             )
         };
         let nut = match self.eval_expr(nut_expr, scope)? {
-            Value::StandardPart(idx) => {
-                match self.design.standard_parts.get(idx).map(|p| p.kind) {
-                    Some(StandardPartKind::HexNut) => NutRef::Standard(idx),
-                    Some(other) => {
-                        self.fatal(not_a_nut(&format!("a {}", other.name())), nut_expr.span(), "E0505");
-                        return Err(Abort);
-                    }
-                    None => {
-                        self.fatal(not_a_nut("an unknown standard part"), nut_expr.span(), "E0505");
-                        return Err(Abort);
-                    }
+            Value::StandardPart(idx) => match self.design.standard_parts.get(idx).map(|p| p.kind) {
+                Some(StandardPartKind::HexNut) => NutRef::Standard(idx),
+                Some(other) => {
+                    self.fatal(
+                        not_a_nut(&format!("a {}", other.name())),
+                        nut_expr.span(),
+                        "E0505",
+                    );
+                    return Err(Abort);
                 }
-            }
+                None => {
+                    self.fatal(
+                        not_a_nut("an unknown standard part"),
+                        nut_expr.span(),
+                        "E0505",
+                    );
+                    return Err(Abort);
+                }
+            },
             Value::Shape(id)
             | Value::Part {
                 shape: id,
@@ -7258,7 +8240,12 @@ impl<'a> Evaluator<'a> {
         for e in exprs.iter().take(2) {
             let v = self.eval_expr(e, scope)?;
             let shape = match v {
-                Value::Shape(id) | Value::Part { shape: id, part: None, .. } => id,
+                Value::Shape(id)
+                | Value::Part {
+                    shape: id,
+                    part: None,
+                    ..
+                } => id,
                 other => {
                     self.fatal(
                         format!(
@@ -7287,11 +8274,18 @@ impl<'a> Evaluator<'a> {
             }
         }
         let kind_of = |t: &(ShapeId, usize, Span), d: &Design| d.threads[t.1].kind;
-        let (hole, thread) = match (kind_of(&traced[0], &self.design), kind_of(&traced[1], &self.design)) {
+        let (hole, thread) = match (
+            kind_of(&traced[0], &self.design),
+            kind_of(&traced[1], &self.design),
+        ) {
             (ThreadKind::Hole, ThreadKind::Screw) => (traced[0], traced[1]),
             (ThreadKind::Screw, ThreadKind::Hole) => (traced[1], traced[0]),
             (k, _) => {
-                let what = if k == ThreadKind::Hole { "hole cutters" } else { "screw threads" };
+                let what = if k == ThreadKind::Hole {
+                    "hole cutters"
+                } else {
+                    "screw threads"
+                };
                 self.fatal(
                     format!(
                         "`screw` joins one `printed_thread_hole` cutter and one `printed_thread`; \
@@ -7307,7 +8301,10 @@ impl<'a> Evaluator<'a> {
             Some(e) => Some(self.screw_turning(e, hole.0, thread.0, scope)?),
             None => None,
         };
-        let (h, t) = (self.design.threads[hole.1].clone(), self.design.threads[thread.1].clone());
+        let (h, t) = (
+            self.design.threads[hole.1].clone(),
+            self.design.threads[thread.1].clone(),
+        );
         if (h.d - t.d).abs() > 1e-9 || (h.pitch - t.pitch).abs() > 1e-9 {
             self.fatal(
                 format!(
@@ -7366,7 +8363,11 @@ impl<'a> Evaluator<'a> {
             let frame = match crate::joint::placed_joint_frame(&self.design, base, shape) {
                 Ok(tf) => tf.to_frame(),
                 Err(why) => {
-                    self.fatal(format!("cannot derive this thread feature's frame: {why}"), sp, "E0770");
+                    self.fatal(
+                        format!("cannot derive this thread feature's frame: {why}"),
+                        sp,
+                        "E0770",
+                    );
                     return Err(Abort);
                 }
             };
@@ -7562,7 +8563,7 @@ impl<'a> Evaluator<'a> {
         let mut nums: Vec<f64> = Vec::new();
         for e in exprs.iter().skip(2) {
             match self.eval_expr(e, scope)? {
-                Value::Number(q) if q.dim == dim && q.value.is_finite() => nums.push(q.value),
+                Value::Number(q, _) if q.dim == dim && q.value.is_finite() => nums.push(q.value),
                 other => {
                     self.fatal(
                         format!(
@@ -7583,12 +8584,20 @@ impl<'a> Evaluator<'a> {
                 format!("{}mm", fmt_mm(v))
             }
         };
-        let range = if nums.len() >= 2 { Some((nums[0], nums[1])) } else { None };
+        let range = if nums.len() >= 2 {
+            Some((nums[0], nums[1]))
+        } else {
+            None
+        };
         let at = nums.get(2).copied();
         if let Some((lo, hi)) = range {
             if lo >= hi {
                 self.fatal(
-                    format!("the range of `{form}` must have lo < hi, found {} .. {}", show(lo), show(hi)),
+                    format!(
+                        "the range of `{form}` must have lo < hi, found {} .. {}",
+                        show(lo),
+                        show(hi)
+                    ),
                     span,
                     "E0773",
                 );
@@ -7733,8 +8742,16 @@ impl<'a> Evaluator<'a> {
         require_located: bool,
         forbid: bool,
     ) -> EvalOut<()> {
-        let la = self.design.interfaces.get(a).is_some_and(|i| i.frame.is_some());
-        let lb = self.design.interfaces.get(b).is_some_and(|i| i.frame.is_some());
+        let la = self
+            .design
+            .interfaces
+            .get(a)
+            .is_some_and(|i| i.frame.is_some());
+        let lb = self
+            .design
+            .interfaces
+            .get(b)
+            .is_some_and(|i| i.frame.is_some());
         let name = |i: usize, d: &Design| {
             d.interfaces
                 .get(i)
@@ -7810,11 +8827,7 @@ impl<'a> Evaluator<'a> {
 
     /// Coerce a reserved-form call's args into a positional expression slice,
     /// rejecting any named argument (the contract forms are positional only).
-    fn positional_exprs<'b>(
-        &mut self,
-        name: &str,
-        args: &'b [Arg],
-    ) -> EvalOut<Vec<&'b Expr>> {
+    fn positional_exprs<'b>(&mut self, name: &str, args: &'b [Arg]) -> EvalOut<Vec<&'b Expr>> {
         let mut out = Vec::with_capacity(args.len());
         for a in args {
             if let Some(n) = &a.name {
@@ -7832,12 +8845,7 @@ impl<'a> Evaluator<'a> {
 
     // -- standard-part builders --------------------------------------------
 
-    fn eval_standard_builder(
-        &mut self,
-        name: &str,
-        args: &[Arg],
-        span: Span,
-    ) -> EvalOut<Value> {
+    fn eval_standard_builder(&mut self, name: &str, args: &[Arg], span: Span) -> EvalOut<Value> {
         let exprs = self.positional_exprs(name, args)?;
         let part = match name {
             "cap_screw" => {
@@ -7938,7 +8946,7 @@ impl<'a> Evaluator<'a> {
         span: Span,
     ) -> EvalOut<Quantity> {
         match argv.get(i) {
-            Some((Value::Number(q), _)) => Ok(*q),
+            Some((Value::Number(q, _), _)) => Ok(*q),
             Some((other, aspan)) => {
                 self.fatal(
                     format!(
@@ -8160,7 +9168,7 @@ impl<'a> Evaluator<'a> {
                 for v in items {
                     match v {
                         Value::Tuple(xy) => match xy.as_slice() {
-                            [Value::Number(x), Value::Number(y)]
+                            [Value::Number(x, _), Value::Number(y, _)]
                                 if x.dim == crate::units::Dimension::Length
                                     && y.dim == crate::units::Dimension::Length =>
                             {
@@ -8169,7 +9177,11 @@ impl<'a> Evaluator<'a> {
                             _ => return bad(self, "a non-(Length, Length) tuple".into(), *aspan),
                         },
                         other => {
-                            return bad(self, format!("a list containing {}", other.kind_name()), *aspan)
+                            return bad(
+                                self,
+                                format!("a list containing {}", other.kind_name()),
+                                *aspan,
+                            )
                         }
                     }
                 }
@@ -8294,12 +9306,12 @@ impl<'a> Evaluator<'a> {
     ) -> EvalOut<crate::ir::FilletRadii> {
         use crate::ir::FilletRadii;
         match argv.get(i) {
-            Some((Value::Number(q), _)) => Ok(FilletRadii::Uniform(*q)),
+            Some((Value::Number(q, _), _)) => Ok(FilletRadii::Uniform(*q)),
             Some((Value::List(items), aspan)) => {
                 let mut out = Vec::with_capacity(items.len());
                 for v in items {
                     match v {
-                        Value::Number(q) => out.push(*q),
+                        Value::Number(q, _) => out.push(*q),
                         other => {
                             self.fatal(
                                 format!(
@@ -8694,7 +9706,7 @@ impl<'a> Evaluator<'a> {
                         let mut f = [0.0; 3];
                         for (k, x) in xs.iter().enumerate() {
                             match x {
-                                Value::Number(q) if q.dim == crate::units::Dimension::Force => {
+                                Value::Number(q, _) if q.dim == crate::units::Dimension::Force => {
                                     f[k] = q.value
                                 }
                                 other => {
@@ -8705,7 +9717,8 @@ impl<'a> Evaluator<'a> {
                                              is a {}",
                                             k + 1,
                                             match other {
-                                                Value::Number(q) => q.dim.type_name().to_string(),
+                                                Value::Number(q, _) =>
+                                                    q.dim.type_name().to_string(),
                                                 v => v.kind_name().to_string(),
                                             }
                                         ),
@@ -8829,7 +9842,7 @@ impl<'a> Evaluator<'a> {
         let (a, a_at) = feature(self, 1)?;
         let (b, b_at) = feature(self, 2)?;
         let (tension, t_at) = match &argv[3] {
-            (Value::Number(q), at) if q.dim == crate::units::Dimension::Force => (q.value, *at),
+            (Value::Number(q, _), at) if q.dim == crate::units::Dimension::Force => (q.value, *at),
             (other, at) => {
                 return self.fem_bad(
                     format!(
@@ -8843,7 +9856,7 @@ impl<'a> Evaluator<'a> {
         };
         let mesh_size = match argv.get(4) {
             None => None,
-            Some((Value::Number(q), _)) if q.dim == crate::units::Dimension::Length => {
+            Some((Value::Number(q, _), _)) if q.dim == crate::units::Dimension::Length => {
                 Some(q.value)
             }
             Some((other, at)) => {
@@ -8985,7 +9998,7 @@ impl<'a> Evaluator<'a> {
         }
         let mesh_size = match argv.get(3) {
             None => None,
-            Some((Value::Number(q), _)) if q.dim == crate::units::Dimension::Length => {
+            Some((Value::Number(q, _), _)) if q.dim == crate::units::Dimension::Length => {
                 Some(q.value)
             }
             Some((other, at)) => {
@@ -9237,7 +10250,13 @@ impl<'a> Evaluator<'a> {
             .iter()
             .filter_map(|o| o.predicate.as_ref().map(|p| (o, p)))
             .filter(|(_, p)| matches!(p.metric, Metric::Mass | Metric::Weight))
-            .map(|(o, p)| (p.a, p.span, metric_argument(&o.description, p.metric.name())))
+            .map(|(o, p)| {
+                (
+                    p.a,
+                    p.span,
+                    metric_argument(&o.description, p.metric.name()),
+                )
+            })
             .collect();
         if needs.is_empty() {
             return;
@@ -9324,7 +10343,9 @@ fn mentions_measurement(e: &Expr) -> bool {
         Expr::Binary { lhs, rhs, .. } => mentions_measurement(lhs) || mentions_measurement(rhs),
         Expr::Unary { operand, .. } => mentions_measurement(operand),
         Expr::Field { base, .. } => mentions_measurement(base),
-        Expr::Index { base, index, .. } => mentions_measurement(base) || mentions_measurement(index),
+        Expr::Index { base, index, .. } => {
+            mentions_measurement(base) || mentions_measurement(index)
+        }
         Expr::Tuple { elems, .. } | Expr::List { elems, .. } => {
             elems.iter().any(mentions_measurement)
         }
@@ -9454,6 +10475,45 @@ fn bound_element<'s>(scope: &'s Scope, name: &str, path: &[usize]) -> Option<&'s
     Some(v)
 }
 
+/// The sources of an interface signature's numbers, in the slot order
+/// ([`crate::param::slots::InterfaceField`]): the struct literal's fields they were read
+/// from.
+fn signature_sources(
+    sig: &Signature,
+    fields: &BTreeMap<String, Value>,
+) -> Vec<Option<(Quantity, Sym<ExprId>)>> {
+    let num = |k: &str| match fields.get(k) {
+        Some(Value::Number(q, s)) => Some((*q, *s)),
+        _ => None,
+    };
+    match sig {
+        Signature::Bore { .. } | Signature::Shaft { .. } => vec![num("d")],
+        Signature::GearMesh { .. } => vec![num("module"), num("pa"), num("teeth")],
+        Signature::Generic { fields: g, .. } => g.keys().map(|k| num(k)).collect(),
+    }
+}
+
+/// The numbers of the builtin arguments `args`, each flattened depth-first in order (a
+/// number, or every number inside a tuple / list / struct), with their tracking — the
+/// sources [`Evaluator::bind_obj`] binds an object's numbers to. A missing argument
+/// contributes nothing.
+fn arg_nums(argv: &[(Value, Span)], args: &[usize]) -> Vec<Option<(Quantity, Sym<ExprId>)>> {
+    let mut out = Vec::new();
+    for &i in args {
+        let Some((v, _)) = argv.get(i) else { continue };
+        let mut stack = vec![v];
+        while let Some(v) = stack.pop() {
+            match v {
+                Value::Number(q, sym) => out.push(Some((*q, *sym))),
+                Value::List(xs) | Value::Tuple(xs) => stack.extend(xs.iter().rev()),
+                Value::Signature(_, fields) => stack.extend(fields.values().rev()),
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
 /// The list/tuple CELLS a copy of `v` materializes: one per element, at every
 /// nesting level, through struct fields too (a scalar, shape or other handle is 0 — it
 /// copies in O(1)).
@@ -9521,14 +10581,18 @@ fn frames_coincide(a: &crate::ir::MateFrame, b: &crate::ir::MateFrame) -> bool {
         .flatten()
         .zip(b.rot.iter().flatten())
         .all(|(x, y)| (x - y).abs() <= TOL);
-    rot && a.origin.iter().zip(&b.origin).all(|(x, y)| (x - y).abs() <= TOL)
+    rot && a
+        .origin
+        .iter()
+        .zip(&b.origin)
+        .all(|(x, y)| (x - y).abs() <= TOL)
 }
 
 /// A `(number, number, number)` tuple value's three quantities, else `None`.
 fn triple(v: &Value) -> Option<(Quantity, Quantity, Quantity)> {
     match v {
         Value::Tuple(xs) => match xs.as_slice() {
-            [Value::Number(x), Value::Number(y), Value::Number(z)] => Some((*x, *y, *z)),
+            [Value::Number(x, _), Value::Number(y, _), Value::Number(z, _)] => Some((*x, *y, *z)),
             _ => None,
         },
         _ => None,
@@ -9777,7 +10841,11 @@ mod tests {
         let lexed = lex(src);
         assert!(lexed.errors.is_empty(), "lex errors: {:?}", lexed.errors);
         let parsed = parse(lexed.tokens, src.len());
-        assert!(parsed.errors.is_empty(), "parse errors: {:?}", parsed.errors);
+        assert!(
+            parsed.errors.is_empty(),
+            "parse errors: {:?}",
+            parsed.errors
+        );
         evaluate(&parsed.program)
     }
 
@@ -9785,7 +10853,11 @@ mod tests {
         let lexed = lex(src);
         assert!(lexed.errors.is_empty(), "lex errors: {:?}", lexed.errors);
         let parsed = parse(lexed.tokens, src.len());
-        assert!(parsed.errors.is_empty(), "parse errors: {:?}", parsed.errors);
+        assert!(
+            parsed.errors.is_empty(),
+            "parse errors: {:?}",
+            parsed.errors
+        );
         evaluate_with_fuel(&parsed.program, fuel)
     }
 
@@ -9842,7 +10914,11 @@ mod tests {
         let lexed = lex(src);
         assert!(lexed.errors.is_empty(), "lex errors: {:?}", lexed.errors);
         let parsed = parse(lexed.tokens, src.len());
-        assert!(parsed.errors.is_empty(), "parse errors: {:?}", parsed.errors);
+        assert!(
+            parsed.errors.is_empty(),
+            "parse errors: {:?}",
+            parsed.errors
+        );
         let map: BTreeMap<String, Quantity> =
             pinned.iter().map(|(k, v)| (k.to_string(), *v)).collect();
         let c = evaluate_for_configure(&parsed.program, fn_name, &map);
@@ -9857,11 +10933,7 @@ mod tests {
     }
 
     /// The provenance recorded for `shape`'s `dim_index`, if any.
-    fn prov_of(
-        d: &Design,
-        shape: ShapeId,
-        dim_index: usize,
-    ) -> Option<&crate::ir::Provenance> {
+    fn prov_of(d: &Design, shape: ShapeId, dim_index: usize) -> Option<&crate::ir::Provenance> {
         d.dim_provenance
             .iter()
             .find(|e| e.shape == shape && e.dim_index == dim_index)
@@ -9895,7 +10967,10 @@ mod tests {
                 reads: vec!["a".to_string(), "b".to_string()],
             })
         );
-        assert_eq!(prov_of(&c.design, root, 2), Some(&crate::ir::Provenance::None));
+        assert_eq!(
+            prov_of(&c.design, root, 2),
+            Some(&crate::ir::Provenance::None)
+        );
     }
 
     #[test]
@@ -9944,7 +11019,10 @@ mod tests {
             .expect("a cylinder")
             .id;
         assert_eq!(prov_of(&c.design, cyl, 0), Some(&direct("width")));
-        assert_eq!(prov_of(&c.design, cyl, 1), Some(&crate::ir::Provenance::None));
+        assert_eq!(
+            prov_of(&c.design, cyl, 1),
+            Some(&crate::ir::Provenance::None)
+        );
     }
 
     #[test]
@@ -9965,7 +11043,10 @@ mod tests {
             .expect("a translate")
             .id;
         assert_eq!(prov_of(&c.design, mv, 0), Some(&direct("off")));
-        assert_eq!(prov_of(&c.design, mv, 1), Some(&crate::ir::Provenance::None));
+        assert_eq!(
+            prov_of(&c.design, mv, 1),
+            Some(&crate::ir::Provenance::None)
+        );
         assert_eq!(
             prov_of(&c.design, mv, 2),
             Some(&crate::ir::Provenance::Derived {
@@ -10064,7 +11145,11 @@ mod tests {
             }
         "#;
         let parsed = crate::parser::parse_source(src);
-        assert!(parsed.errors.is_empty(), "parse errors: {:?}", parsed.errors);
+        assert!(
+            parsed.errors.is_empty(),
+            "parse errors: {:?}",
+            parsed.errors
+        );
         let r = evaluate_entry_with_overrides(&parsed.program, &BTreeMap::new());
         assert!(!r.has_errors(), "fixture must compile: {:?}", r.diagnostics);
         assert_eq!(r.emits.len(), 1, "exactly one emit");
@@ -10139,7 +11224,11 @@ mod tests {
         let lexed = lex(src);
         assert!(lexed.errors.is_empty(), "lex errors: {:?}", lexed.errors);
         let parsed = parse(lexed.tokens, src.len());
-        assert!(parsed.errors.is_empty(), "parse errors: {:?}", parsed.errors);
+        assert!(
+            parsed.errors.is_empty(),
+            "parse errors: {:?}",
+            parsed.errors
+        );
         evaluate_entry_with_overrides(&parsed.program, &BTreeMap::new())
     }
 
@@ -10155,7 +11244,10 @@ mod tests {
             }
         "#;
         let r = eval_entry(src);
-        assert!(r.has_errors(), "an entry with no `fn main` must be rejected");
+        assert!(
+            r.has_errors(),
+            "an entry with no `fn main` must be rejected"
+        );
         assert!(
             r.diagnostics
                 .iter()
@@ -10201,7 +11293,11 @@ mod tests {
             }
         "#;
         let r = eval(src);
-        assert!(!r.has_errors(), "a library module with no main is not an error: {:?}", r.diagnostics);
+        assert!(
+            !r.has_errors(),
+            "a library module with no main is not an error: {:?}",
+            r.diagnostics
+        );
         assert!(r.emits.is_empty(), "a library builds no deliverable");
     }
 
@@ -10219,7 +11315,10 @@ mod tests {
         "#;
         let r = eval(src);
         assert!(!r.has_errors());
-        assert!(r.design.shapes.is_empty(), "no main emit => no geometry built");
+        assert!(
+            r.design.shapes.is_empty(),
+            "no main emit => no geometry built"
+        );
         assert!(r.emits.is_empty());
     }
 
@@ -10355,7 +11454,11 @@ mod tests {
             fn main() { emit part(10.0mm); }
         "#;
         let r = eval(src);
-        assert!(!r.has_errors(), "default fill evaluates: {:?}", r.diagnostics);
+        assert!(
+            !r.has_errors(),
+            "default fill evaluates: {:?}",
+            r.diagnostics
+        );
         let h = r
             .design
             .shapes
@@ -10365,7 +11468,10 @@ mod tests {
                 _ => None,
             })
             .expect("a cylinder");
-        assert!(crate::units::approx_eq(h, 6.0, 1e-9), "default height 6mm, got {h}");
+        assert!(
+            crate::units::approx_eq(h, 6.0, 1e-9),
+            "default height 6mm, got {h}"
+        );
     }
 
     // -- C2: parameter defaults that reference EARLIER parameters ----------
@@ -10504,17 +11610,26 @@ mod tests {
         for k in 1..=40 {
             body.push_str(&format!("let a{k} = assembly(a{}, a{});\n", k - 1, k - 1));
         }
-        let src = format!(
-            "fn main() {{ emit chain(); }}\nfn chain() -> Part {{\n{body}return a40;\n}}"
-        );
+        let src =
+            format!("fn main() {{ emit chain(); }}\nfn chain() -> Part {{\n{body}return a40;\n}}");
         let t = std::time::Instant::now();
         let r = eval(&src);
-        assert!(t.elapsed() < std::time::Duration::from_secs(10), "{:?}", t.elapsed());
+        assert!(
+            t.elapsed() < std::time::Duration::from_secs(10),
+            "{:?}",
+            t.elapsed()
+        );
         assert!(!r.has_errors(), "{:?}", r.diagnostics);
         let names = &r.design.member_names;
         let last = &names.last().expect("a member name").1;
-        assert!(last.starts_with("a39/a38/") && !last.contains("a39/a39"), "{last}");
-        assert!(names.iter().all(|(_, n)| n.len() < 400), "a compounded name");
+        assert!(
+            last.starts_with("a39/a38/") && !last.contains("a39/a39"),
+            "{last}"
+        );
+        assert!(
+            names.iter().all(|(_, n)| n.len() < 400),
+            "a compounded name"
+        );
         // The walk is fuel-charged: a tight budget is E0300, never a hang.
         let r = eval_fuel(&src, 200);
         assert!(has_code(&r, "E0300"), "{:?}", r.diagnostics);
@@ -10611,7 +11726,11 @@ mod tests {
             }
         "#;
         let r = eval(src);
-        assert!(!r.has_errors(), "per-part process evaluates: {:?}", r.diagnostics);
+        assert!(
+            !r.has_errors(),
+            "per-part process evaluates: {:?}",
+            r.diagnostics
+        );
         assert_eq!(r.default_process.as_deref(), Some("fdm"));
         // The emitted deliverable's effective process is the override, not default.
         assert_eq!(r.emits[0].process.as_deref(), Some("cnc_mill"));
@@ -10679,7 +11798,11 @@ mod tests {
             fn main() { process cnc_mill; emit stack(); }
         "#;
         let r = eval(src);
-        assert!(!r.has_errors(), "assembly with bolts compiles: {:?}", r.diagnostics);
+        assert!(
+            !r.has_errors(),
+            "assembly with bolts compiles: {:?}",
+            r.diagnostics
+        );
         let pid = r.emits[0].part.expect("composite");
         let root = &r.design.parts[pid.0];
         assert_eq!(
@@ -10688,7 +11811,10 @@ mod tests {
             "both bolt connectors are recorded on the assembly"
         );
         for &ci in root.connectors() {
-            assert!(ci < r.design.connectors.len(), "connector index is in range");
+            assert!(
+                ci < r.design.connectors.len(),
+                "connector index is in range"
+            );
         }
     }
 
@@ -10703,7 +11829,10 @@ mod tests {
         "#;
         let r = eval(src);
         assert!(!r.has_errors(), "union compiles: {:?}", r.diagnostics);
-        assert!(r.design.parts.is_empty(), "union must not populate Design::parts");
+        assert!(
+            r.design.parts.is_empty(),
+            "union must not populate Design::parts"
+        );
         assert!(
             r.emits[0].part.is_none(),
             "a union deliverable is a Solid, not a composite part"
@@ -10731,7 +11860,11 @@ mod tests {
             .iter()
             .find(|s| matches!(s.kind, crate::ir::ShapeKind::Cut))
             .expect("a Cut shape node");
-        assert_eq!(cut.inputs.len(), 2, "cut is a binary difference (base, tool)");
+        assert_eq!(
+            cut.inputs.len(),
+            2,
+            "cut is a binary difference (base, tool)"
+        );
         assert!(
             r.design.parts.is_empty(),
             "a cut deliverable is a Solid, not a composite part"
@@ -10748,9 +11881,14 @@ mod tests {
             fn main() { process fdm; emit bad(); }
         "#;
         let r = eval(src);
-        assert!(r.has_errors(), "a standard part as a direct member must be rejected");
         assert!(
-            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0314")),
+            r.has_errors(),
+            "a standard part as a direct member must be rejected"
+        );
+        assert!(
+            r.diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E0314")),
             "expected E0314, got: {:?}",
             r.diagnostics.iter().map(|d| &d.code).collect::<Vec<_>>()
         );
@@ -10769,11 +11907,21 @@ mod tests {
             fn main() { process fdm; emit outer(); }
         "#;
         let r = eval(src);
-        assert!(!r.has_errors(), "a nested assembly now compiles: {:?}", r.diagnostics);
-        let pid = r.emits[0].part.expect("the deliverable is a composite part");
+        assert!(
+            !r.has_errors(),
+            "a nested assembly now compiles: {:?}",
+            r.diagnostics
+        );
+        let pid = r.emits[0]
+            .part
+            .expect("the deliverable is a composite part");
         let outer = &r.design.parts[pid.0];
         assert!(!outer.is_leaf(), "the outer deliverable is an assembly");
-        assert_eq!(outer.children().len(), 2, "outer = the inner assembly + plate c");
+        assert_eq!(
+            outer.children().len(),
+            2,
+            "outer = the inner assembly + plate c"
+        );
         // At least one child is ITSELF an assembly — recursive nesting is recorded.
         let has_nested_child = outer
             .children()
@@ -10853,7 +12001,9 @@ mod tests {
         "#;
         let r = eval(src);
         assert!(
-            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0317")),
+            r.diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E0317")),
             "expected E0317 (ambiguous), got: {:?}",
             r.diagnostics.iter().map(|d| &d.code).collect::<Vec<_>>()
         );
@@ -10887,7 +12037,9 @@ mod tests {
         "#;
         let r = eval(src);
         assert!(
-            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0316")),
+            r.diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E0316")),
             "expected E0316 (no open interface), got: {:?}",
             r.diagnostics.iter().map(|d| &d.code).collect::<Vec<_>>()
         );
@@ -10915,7 +12067,9 @@ mod tests {
         "#;
         let r = eval(src);
         assert!(
-            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0332")),
+            r.diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E0332")),
             "a duplicate provide of one face must be rejected (E0332), got: {:?}",
             r.diagnostics.iter().map(|d| &d.code).collect::<Vec<_>>()
         );
@@ -10953,7 +12107,9 @@ mod tests {
         "#;
         let r = eval(src);
         assert!(
-            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0332")),
+            r.diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E0332")),
             "the duplicate provide is rejected at the source (E0332), closing the \
              silent-exposure hole; got: {:?}",
             r.diagnostics.iter().map(|d| &d.code).collect::<Vec<_>>()
@@ -10982,16 +12138,20 @@ mod tests {
         };
         let r = eval(&src("10mm"));
         assert!(
-            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0332")
-                && d.message.contains("at this exact place")
-                && d.labels.len() == 1),
+            r.diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E0332")
+                    && d.message.contains("at this exact place")
+                    && d.labels.len() == 1),
             "{:?}",
             r.diagnostics.iter().map(|d| &d.message).collect::<Vec<_>>()
         );
         // a distinct place on the same face is a legitimate repeat
         let r = eval(&src("30mm"));
         assert!(
-            !r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0332")),
+            !r.diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E0332")),
             "{:?}",
             r.diagnostics.iter().map(|d| &d.message).collect::<Vec<_>>()
         );
@@ -11020,7 +12180,9 @@ mod tests {
         );
         let r = eval(&nested);
         assert!(
-            !r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0332")),
+            !r.diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E0332")),
             "{:?}",
             r.diagnostics.iter().map(|d| &d.message).collect::<Vec<_>>()
         );
@@ -11035,8 +12197,10 @@ mod tests {
         );
         let r = eval(&leaked);
         assert!(
-            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0332")
-                && d.message.contains("naming the face is ambiguous")),
+            r.diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E0332")
+                    && d.message.contains("naming the face is ambiguous")),
             "{:?}",
             r.diagnostics.iter().map(|d| &d.message).collect::<Vec<_>>()
         );
@@ -11077,7 +12241,9 @@ mod tests {
         // An ANGLE (wrong dimension) -> E0326.
         let r = eval(&base("30deg"));
         assert!(
-            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0326")),
+            r.diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E0326")),
             "an Angle center distance must be rejected (E0326), got: {:?}",
             codes(&r)
         );
@@ -11085,7 +12251,9 @@ mod tests {
         // A NEGATIVE length -> E0331 (positivity).
         let r = eval(&base("-56.0mm"));
         assert!(
-            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0331")),
+            r.diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E0331")),
             "a negative center distance must be rejected (E0331), got: {:?}",
             codes(&r)
         );
@@ -11163,7 +12331,11 @@ mod tests {
             }
         "#;
         let r = eval(src);
-        assert!(!r.has_errors(), "emitting a solid evaluates: {:?}", r.diagnostics);
+        assert!(
+            !r.has_errors(),
+            "emitting a solid evaluates: {:?}",
+            r.diagnostics
+        );
         assert_eq!(r.emits[0].process.as_deref(), Some("sla"));
     }
 
@@ -11180,7 +12352,11 @@ mod tests {
             fn main() { emit part(); }
         "#;
         let r = eval(src);
-        assert!(!r.has_errors(), "process target evaluates: {:?}", r.diagnostics);
+        assert!(
+            !r.has_errors(),
+            "process target evaluates: {:?}",
+            r.diagnostics
+        );
         assert_eq!(r.design.obligations[0].target, "turning");
     }
 
@@ -11226,7 +12402,11 @@ mod tests {
             fn main() { emit bolted(); }
         "#;
         let r = eval(src);
-        assert!(!r.has_errors(), "bolted assembly evaluates: {:?}", r.diagnostics);
+        assert!(
+            !r.has_errors(),
+            "bolted assembly evaluates: {:?}",
+            r.diagnostics
+        );
         assert_eq!(r.design.standard_parts.len(), 1);
         assert_eq!(r.design.standard_parts[0].designation, "M8x40");
         assert_eq!(r.design.connectors.len(), 1);
@@ -11296,7 +12476,11 @@ mod tests {
     #[test]
     fn bayonet_creates_a_bayonet_connector_with_the_lock_angle() {
         let r = eval(&bayonet_src("30deg"));
-        assert!(!r.has_errors(), "bayonet assembly evaluates: {:?}", r.diagnostics);
+        assert!(
+            !r.has_errors(),
+            "bayonet assembly evaluates: {:?}",
+            r.diagnostics
+        );
         assert_eq!(r.design.connectors.len(), 1);
         let conn = &r.design.connectors[0];
         match conn.kind {
@@ -11322,7 +12506,9 @@ mod tests {
         let r = eval(&bayonet_src("0deg"));
         assert!(r.has_errors(), "a zero lock angle must be rejected");
         assert!(
-            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0354")),
+            r.diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E0354")),
             "expected the E0354 range guard, got: {:?}",
             r.diagnostics
         );
@@ -11332,9 +12518,14 @@ mod tests {
     fn bayonet_rejects_an_over_full_turn_lock_angle() {
         // More than a full turn (> 2π) over-winds — the same E0354 range guard fires.
         let r = eval(&bayonet_src("720deg"));
-        assert!(r.has_errors(), "an over-full-turn lock angle must be rejected");
         assert!(
-            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0354")),
+            r.has_errors(),
+            "an over-full-turn lock angle must be rejected"
+        );
+        assert!(
+            r.diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E0354")),
             "expected the E0354 range guard, got: {:?}",
             r.diagnostics
         );
@@ -11347,7 +12538,11 @@ mod tests {
         let lexed = lex(src);
         assert!(lexed.errors.is_empty(), "lex errors: {:?}", lexed.errors);
         let parsed = parse(lexed.tokens, src.len());
-        assert!(parsed.errors.is_empty(), "parse errors: {:?}", parsed.errors);
+        assert!(
+            parsed.errors.is_empty(),
+            "parse errors: {:?}",
+            parsed.errors
+        );
         evaluate_with_overrides(&parsed.program, overrides)
     }
 
@@ -11418,14 +12613,16 @@ mod tests {
     #[test]
     fn an_override_with_the_wrong_dimension_is_a_clean_error() {
         let mut overrides = BTreeMap::new();
-        overrides.insert(
-            "outer_d".to_string(),
-            Quantity::rad(20.0_f64.to_radians()),
-        );
+        overrides.insert("outer_d".to_string(), Quantity::rad(20.0_f64.to_radians()));
         let r = eval_overrides(OVERRIDE_SRC, &overrides);
-        assert!(r.has_errors(), "a wrong-dimension override must be rejected");
         assert!(
-            r.diagnostics.iter().any(|d| d.message.contains("dimension")),
+            r.has_errors(),
+            "a wrong-dimension override must be rejected"
+        );
+        assert!(
+            r.diagnostics
+                .iter()
+                .any(|d| d.message.contains("dimension")),
             "expected a dimension error, got: {:?}",
             r.diagnostics
         );
@@ -11519,12 +12716,17 @@ mod tests {
         overrides.insert("outer_d".to_string(), Quantity::mm(9.0));
         let r1 = eval_overrides(OVERRIDE_SRC, &overrides);
         let r2 = eval_overrides(OVERRIDE_SRC, &overrides);
-        assert_eq!(r1.design, r2.design, "override evaluation must be reproducible");
+        assert_eq!(
+            r1.design, r2.design,
+            "override evaluation must be reproducible"
+        );
     }
 
     /// Whether any error diagnostic carries `code`.
     fn has_code(r: &EvalResult, code: &str) -> bool {
-        r.diagnostics.iter().any(|d| d.code.as_deref() == Some(code))
+        r.diagnostics
+            .iter()
+            .any(|d| d.code.as_deref() == Some(code))
     }
 
     #[test]
@@ -11544,7 +12746,11 @@ mod tests {
             fn main() { process fdm; emit pick(); }
         "#;
         let r = eval(src);
-        assert!(!r.has_errors(), "in-bounds index should evaluate: {:?}", r.diagnostics);
+        assert!(
+            !r.has_errors(),
+            "in-bounds index should evaluate: {:?}",
+            r.diagnostics
+        );
         assert_eq!(r.emits.len(), 1);
     }
 
@@ -11559,7 +12765,11 @@ mod tests {
             fn main() { process fdm; emit bad(); }
         "#;
         let r = eval(src);
-        assert!(has_code(&r, "E0398"), "expected E0398, got: {:?}", r.diagnostics);
+        assert!(
+            has_code(&r, "E0398"),
+            "expected E0398, got: {:?}",
+            r.diagnostics
+        );
     }
 
     #[test]
@@ -11576,7 +12786,11 @@ mod tests {
             fn main() { process fdm; emit bad(); }
         "#;
         let r = eval(src);
-        assert!(has_code(&r, "E0398"), "expected E0398, got: {:?}", r.diagnostics);
+        assert!(
+            has_code(&r, "E0398"),
+            "expected E0398, got: {:?}",
+            r.diagnostics
+        );
     }
 
     #[test]
@@ -11593,7 +12807,11 @@ mod tests {
             fn main() { process fdm; emit bad(); }
         "#;
         let r = eval(src);
-        assert!(has_code(&r, "E0396"), "expected E0396, got: {:?}", r.diagnostics);
+        assert!(
+            has_code(&r, "E0396"),
+            "expected E0396, got: {:?}",
+            r.diagnostics
+        );
     }
 
     #[test]
@@ -11613,7 +12831,11 @@ mod tests {
         let r = eval(src);
         // Either typeck-or-eval rejects; the eval guard (E0397) fires when the value
         // actually reaches eval_index with a non-list base.
-        assert!(has_code(&r, "E0397"), "expected E0397, got: {:?}", r.diagnostics);
+        assert!(
+            has_code(&r, "E0397"),
+            "expected E0397, got: {:?}",
+            r.diagnostics
+        );
     }
 
     #[test]
@@ -11647,7 +12869,11 @@ mod tests {
             fn main() { process fdm; emit bad(); }
         "#;
         let r = eval(src);
-        assert!(has_code(&r, "E0397"), "expected E0397, got: {:?}", r.diagnostics);
+        assert!(
+            has_code(&r, "E0397"),
+            "expected E0397, got: {:?}",
+            r.diagnostics
+        );
     }
 
     #[test]
@@ -11701,7 +12927,11 @@ mod tests {
             fn main() { process fdm; emit loopy(); }
         "#;
         let r = eval_fuel(src, 5_000);
-        assert!(has_code(&r, "E0300"), "expected E0300, got: {:?}", r.diagnostics);
+        assert!(
+            has_code(&r, "E0300"),
+            "expected E0300, got: {:?}",
+            r.diagnostics
+        );
     }
 
     #[test]
@@ -11718,7 +12948,11 @@ mod tests {
             fn main() { process fdm; emit loopy(); }
         "#;
         let r = eval_fuel(src, 5_000);
-        assert!(has_code(&r, "E0300"), "expected E0300, got: {:?}", r.diagnostics);
+        assert!(
+            has_code(&r, "E0300"),
+            "expected E0300, got: {:?}",
+            r.diagnostics
+        );
     }
 
     #[test]
@@ -11763,7 +12997,11 @@ mod tests {
             fn main() { process fdm; emit loopy(); }
         "#;
         let r = eval(src);
-        assert!(has_code(&r, "E0394"), "expected E0394, got: {:?}", r.diagnostics);
+        assert!(
+            has_code(&r, "E0394"),
+            "expected E0394, got: {:?}",
+            r.diagnostics
+        );
     }
 
     #[test]
@@ -11780,7 +13018,11 @@ mod tests {
             fn main() { process fdm; emit loopy(); }
         "#;
         let r = eval_fuel(src, 10_000);
-        assert!(has_code(&r, "E0300"), "expected E0300, got: {:?}", r.diagnostics);
+        assert!(
+            has_code(&r, "E0300"),
+            "expected E0300, got: {:?}",
+            r.diagnostics
+        );
     }
 
     #[test]
@@ -11803,7 +13045,11 @@ mod tests {
             fn main() { process fdm; emit build(); }
         "#;
         let r = eval(src);
-        assert!(!r.has_errors(), "for over a list should evaluate: {:?}", r.diagnostics);
+        assert!(
+            !r.has_errors(),
+            "for over a list should evaluate: {:?}",
+            r.diagnostics
+        );
         assert_eq!(r.emits.len(), 1);
     }
 
@@ -11841,7 +13087,11 @@ mod tests {
             fn main() { process fdm; emit build(); }
         "#;
         let r = eval(src);
-        assert!(!r.has_errors(), "let-tuple binding should evaluate: {:?}", r.diagnostics);
+        assert!(
+            !r.has_errors(),
+            "let-tuple binding should evaluate: {:?}",
+            r.diagnostics
+        );
         assert_eq!(r.emits.len(), 1);
     }
 
@@ -11861,7 +13111,11 @@ mod tests {
             fn main() { process fdm; emit build(); }
         "#;
         let r = eval(src);
-        assert!(has_code(&r, "E0399"), "expected E0399, got: {:?}", r.diagnostics);
+        assert!(
+            has_code(&r, "E0399"),
+            "expected E0399, got: {:?}",
+            r.diagnostics
+        );
     }
 
     #[test]
@@ -11882,7 +13136,11 @@ mod tests {
         let lexed = lex(src);
         assert!(lexed.errors.is_empty(), "lex errors: {:?}", lexed.errors);
         let mut parsed = parse(lexed.tokens, src.len());
-        assert!(parsed.errors.is_empty(), "parse errors: {:?}", parsed.errors);
+        assert!(
+            parsed.errors.is_empty(),
+            "parse errors: {:?}",
+            parsed.errors
+        );
         // Locate `build`'s trailing `return (c1, c2);` and truncate the tuple to 1.
         let mut forged = false;
         for item in parsed.program.iter_mut() {
@@ -11903,7 +13161,11 @@ mod tests {
         }
         assert!(forged, "test setup: expected a tuple return to truncate");
         let r = evaluate(&parsed.program);
-        assert!(has_code(&r, "E0399"), "expected E0399, got: {:?}", r.diagnostics);
+        assert!(
+            has_code(&r, "E0399"),
+            "expected E0399, got: {:?}",
+            r.diagnostics
+        );
     }
 
     #[test]
@@ -11925,7 +13187,11 @@ mod tests {
             fn main() { process fdm; emit build(); }
         "#;
         let r = eval(src);
-        assert!(!r.has_errors(), "the if must evaluate cleanly: {:?}", r.diagnostics);
+        assert!(
+            !r.has_errors(),
+            "the if must evaluate cleanly: {:?}",
+            r.diagnostics
+        );
         // Exactly one branch ran, and it was the then-branch (an always-true
         // predicate). The else-branch's always-false predicate was NOT recorded.
         assert_eq!(r.design.requirements.len(), 1, "exactly one branch ran");
@@ -11955,7 +13221,11 @@ mod tests {
             fn main() { process fdm; emit build(); }
         "#;
         let r = eval(src);
-        assert!(!r.has_errors(), "predicates are recorded, not failed: {:?}", r.diagnostics);
+        assert!(
+            !r.has_errors(),
+            "predicates are recorded, not failed: {:?}",
+            r.diagnostics
+        );
         assert_eq!(r.design.requirements.len(), 1, "exactly one branch ran");
         assert!(
             !r.design.requirements[0].holds,
@@ -11979,7 +13249,11 @@ mod tests {
             fn main() { process fdm; emit pick(1 >= 0); }
         "#;
         let r = eval(src);
-        assert!(!r.has_errors(), "return inside if must propagate: {:?}", r.diagnostics);
+        assert!(
+            !r.has_errors(),
+            "return inside if must propagate: {:?}",
+            r.diagnostics
+        );
         assert_eq!(r.emits.len(), 1);
     }
 
@@ -11997,7 +13271,11 @@ mod tests {
             fn main() { process fdm; emit first(); }
         "#;
         let r = eval(src);
-        assert!(!r.has_errors(), "return inside for must propagate: {:?}", r.diagnostics);
+        assert!(
+            !r.has_errors(),
+            "return inside for must propagate: {:?}",
+            r.diagnostics
+        );
         assert_eq!(r.emits.len(), 1);
     }
 
@@ -12019,7 +13297,11 @@ mod tests {
             fn main() { process fdm; emit build(); }
         "#;
         let r = eval(src);
-        assert!(has_code(&r, "E0392"), "expected E0392, got: {:?}", r.diagnostics);
+        assert!(
+            has_code(&r, "E0392"),
+            "expected E0392, got: {:?}",
+            r.diagnostics
+        );
     }
 
     #[test]
@@ -12038,7 +13320,11 @@ mod tests {
             fn main() { process fdm; emit build(); }
         "#;
         let r = eval(src);
-        assert!(has_code(&r, "E0393"), "expected E0393, got: {:?}", r.diagnostics);
+        assert!(
+            has_code(&r, "E0393"),
+            "expected E0393, got: {:?}",
+            r.diagnostics
+        );
     }
 
     /// Type-check `src` (asserting clean lex/parse) and return the diagnostics.
@@ -12048,7 +13334,11 @@ mod tests {
         let lexed = lex(src);
         assert!(lexed.errors.is_empty(), "lex errors: {:?}", lexed.errors);
         let parsed = parse(lexed.tokens, src.len());
-        assert!(parsed.errors.is_empty(), "parse errors: {:?}", parsed.errors);
+        assert!(
+            parsed.errors.is_empty(),
+            "parse errors: {:?}",
+            parsed.errors
+        );
         crate::typeck::check_program(&parsed.program)
             .diagnostics
             .iter()
@@ -12121,7 +13411,11 @@ mod tests {
         let lexed = lex(src);
         assert!(lexed.errors.is_empty(), "lex errors: {:?}", lexed.errors);
         let parsed = parse(lexed.tokens, src.len());
-        assert!(parsed.errors.is_empty(), "parse errors: {:?}", parsed.errors);
+        assert!(
+            parsed.errors.is_empty(),
+            "parse errors: {:?}",
+            parsed.errors
+        );
         let mut overrides = BTreeMap::new();
         overrides.insert("outer_d".to_string(), Quantity::mm(99.0));
         let r = evaluate_with_overrides(&parsed.program, &overrides);
@@ -12130,7 +13424,10 @@ mod tests {
         // matched by the direct call, so the design evaluates without an unmatched
         // override error — and re-running is deterministic.
         let r2 = evaluate_with_overrides(&parsed.program, &overrides);
-        assert_eq!(r.design, r2.design, "override evaluation must be deterministic");
+        assert_eq!(
+            r.design, r2.design,
+            "override evaluation must be deterministic"
+        );
     }
 
     #[test]
@@ -12164,7 +13461,12 @@ mod tests {
         "#;
         let rl = eval(looped);
         let ru = eval(unrolled);
-        assert!(!rl.has_errors() && !ru.has_errors(), "{:?} {:?}", rl.diagnostics, ru.diagnostics);
+        assert!(
+            !rl.has_errors() && !ru.has_errors(),
+            "{:?} {:?}",
+            rl.diagnostics,
+            ru.diagnostics
+        );
         assert_eq!(
             rl.design.shapes.len(),
             ru.design.shapes.len(),
@@ -12230,7 +13532,11 @@ mod tests {
             fn main() { process fdm; emit build(); }
         "#;
         let r = eval(src);
-        assert!(has_code(&r, "E0395"), "expected E0395, got: {:?}", r.diagnostics);
+        assert!(
+            has_code(&r, "E0395"),
+            "expected E0395, got: {:?}",
+            r.diagnostics
+        );
     }
 
     #[test]
@@ -12323,7 +13629,9 @@ mod tests {
             );
             let r = eval(&src);
             assert!(
-                r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0485")),
+                r.diagnostics
+                    .iter()
+                    .any(|d| d.code.as_deref() == Some("E0485")),
                 "`{expr}` must be E0485, got {:?}",
                 r.diagnostics
             );
@@ -12350,16 +13658,28 @@ mod tests {
         };
         assert_eq!(points.len(), 4);
         let x2 = points[2].0.value;
-        assert!((x2 - (40.0 - 30.0 * 10f64.to_radians().tan())).abs() < 1e-9, "x2 = {x2}");
+        assert!(
+            (x2 - (40.0 - 30.0 * 10f64.to_radians().tan())).abs() < 1e-9,
+            "x2 = {x2}"
+        );
     }
 
     #[test]
     fn an_invalid_polygon_profile_is_e0486_at_check_time() {
         for (pts, why) in [
             ("[(0.0mm, 0.0mm), (10.0mm, 0.0mm)]", "at least 3"),
-            ("[(0.0mm, 0.0mm), (10.0mm, 10.0mm), (10.0mm, 0.0mm), (0.0mm, 5.0mm)]", "self-intersects"),
-            ("[(0.0mm, 0.0mm), (10.0mm, 0.0mm), (20.0mm, 0.0mm)]", "zero area"),
-            ("[(0.0mm, 0.0mm), (10.0mm, 0.0mm), (0.0mm, 10.0mm), (0.0mm, 0.0mm)]", "repeats the first"),
+            (
+                "[(0.0mm, 0.0mm), (10.0mm, 10.0mm), (10.0mm, 0.0mm), (0.0mm, 5.0mm)]",
+                "self-intersects",
+            ),
+            (
+                "[(0.0mm, 0.0mm), (10.0mm, 0.0mm), (20.0mm, 0.0mm)]",
+                "zero area",
+            ),
+            (
+                "[(0.0mm, 0.0mm), (10.0mm, 0.0mm), (0.0mm, 10.0mm), (0.0mm, 0.0mm)]",
+                "repeats the first",
+            ),
         ] {
             let src = format!(
                 "fn main() {{ process fdm; emit part(); }}\n\
@@ -12373,6 +13693,54 @@ mod tests {
                 .unwrap_or_else(|| panic!("{pts}: expected E0486, got {:?}", r.diagnostics));
             assert!(d.message.contains(why), "{pts}: `{}`", d.message);
         }
+    }
+
+    #[test]
+    fn a_fillet_s_offset_chain_walk_is_charged_to_fuel() {
+        // `fillet_profile`'s "already round" check walks its base's offset_profile chain:
+        // one unit of fuel per link, so filleting a deep chain again and again stays inside
+        // the budget (E0300, never an unbounded compile). The MINIMUM budget of one more
+        // fillet of a D-link chain is (its call's cost + D): from D = 40 to D = 80 that
+        // grows by exactly 40.
+        fn src(depth: usize, fillets: usize) -> String {
+            let mut p = "rect_profile(20.0mm, 10.0mm)".to_string();
+            for _ in 0..depth {
+                p = format!("offset_profile({p}, 0.01mm)");
+            }
+            let extra: String = (1..fillets)
+                .map(|i| format!("    let f{i} = fillet_profile(p, 0.5mm);\n"))
+                .collect();
+            format!(
+                "fn main() {{ process fdm; emit part(); }}\n\
+                 fn part() -> Solid {{\n    let p = {p};\n{extra}    \
+                 return extrude(fillet_profile(p, 0.5mm), 1.0mm, datum_z());\n}}"
+            )
+        }
+        let min_fuel = |depth: usize, fillets: usize| {
+            let s = src(depth, fillets);
+            assert!(!eval(&s).has_errors(), "{s}: {:?}", eval(&s).diagnostics);
+            let (mut lo, mut hi) = (1u64, DEFAULT_FUEL);
+            while lo < hi {
+                let mid = (lo + hi) / 2;
+                if eval_fuel(&s, mid).has_errors() {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            assert!(eval_fuel(&s, lo - 1)
+                .diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E0300")));
+            lo as i64
+        };
+        let one_more = |depth: usize| min_fuel(depth, 2) - min_fuel(depth, 1);
+        let (short, long) = (one_more(40), one_more(80));
+        assert_eq!(
+            long - short,
+            40,
+            "one more fillet: {short} at 40 links, {long} at 80"
+        );
     }
 
     #[test]
@@ -12408,11 +13776,18 @@ mod tests {
                 }
             }
             let short = eval_fuel(&s, lo - 1);
-            assert!(short.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0300")));
+            assert!(short
+                .diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E0300")));
             lo as i64
         };
         let (f1, f2, f3) = (min_fuel(100), min_fuel(200), min_fuel(300));
-        assert_eq!(f3 - 2 * f2 + f1, 78, "fuel f(100)={f1} f(200)={f2} f(300)={f3}");
+        assert_eq!(
+            f3 - 2 * f2 + f1,
+            78,
+            "fuel f(100)={f1} f(200)={f2} f(300)={f3}"
+        );
     }
 
     #[test]
@@ -12447,7 +13822,11 @@ mod tests {
                return extrude(fillet_profile(offset_profile(p, -1.0mm), 0.5mm), 1.0mm, datum_z());\n\
              }",
         );
-        assert!(!ok.has_errors() && !has_code(&ok, "E0488"), "{:?}", ok.diagnostics);
+        assert!(
+            !ok.has_errors() && !has_code(&ok, "E0488"),
+            "{:?}",
+            ok.diagnostics
+        );
     }
 
     #[test]
@@ -12515,13 +13894,19 @@ mod tests {
             .map(|o| o.predicate.as_ref().expect("normalized"))
             .collect();
         assert_eq!((p[0].metric, p[0].op), (Metric::Weight, CompareOp::Le));
-        assert_eq!(p[0].threshold, Quantity::new(13.0, crate::units::Dimension::Force));
+        assert_eq!(
+            p[0].threshold,
+            Quantity::new(13.0, crate::units::Dimension::Force)
+        );
         assert_eq!(p[0].a, p[0].b);
         assert_eq!((p[1].metric, p[1].op), (Metric::Mass, CompareOp::Le));
         assert_eq!(p[1].threshold.dim, crate::units::Dimension::Mass);
         assert!((p[1].threshold.value - 13.0 / crate::units::STANDARD_GRAVITY).abs() < 1e-15);
         assert_eq!((p[2].metric, p[2].op), (Metric::Volume, CompareOp::Gt));
-        assert_eq!(p[2].threshold, Quantity::new(2.0, crate::units::Dimension::Volume));
+        assert_eq!(
+            p[2].threshold,
+            Quantity::new(2.0, crate::units::Dimension::Volume)
+        );
         assert_eq!((p[3].metric, p[3].op), (Metric::Mass, CompareOp::Le));
         // Outside an obligation: E0313 (no kernel in the evaluator).
         for call in ["volume(b)", "mass(b)", "weight(b)"] {
@@ -12539,7 +13924,11 @@ mod tests {
                 require(w > 0.01216N); require(w < 0.012161N); emit box(1mm, 1mm, 1mm); }",
         );
         assert!(!r.has_errors(), "{:?}", r.diagnostics);
-        assert!(r.design.requirements.iter().all(|q| q.holds), "{:?}", r.design.requirements);
+        assert!(
+            r.design.requirements.iter().all(|q| q.holds),
+            "{:?}",
+            r.design.requirements
+        );
     }
 
     #[test]
@@ -12553,7 +13942,11 @@ mod tests {
             .iter()
             .find(|d| d.code.as_deref() == Some("E0709"))
             .unwrap_or_else(|| panic!("{:?}", r.diagnostics));
-        assert!(d.message.contains("part `link` has no material"), "{}", d.message);
+        assert!(
+            d.message.contains("part `link` has no material"),
+            "{}",
+            d.message
+        );
         // An assembly names the member without one; a volume needs no material.
         let r = eval(
             "fn main() { process fdm; let a = box(1mm, 1mm, 1mm); a.material = pla;
@@ -12643,7 +14036,7 @@ mod tests {
         assert_eq!(th[2], 13.0); // 2 * weight <= 26N
         assert_eq!(th[3], 13.0); // 26N / 2 >= weight
         assert_eq!(th[5], 1001.0); // volume <= 1000 * gap(10)³ + 1 mm³
-        // The inline form records exactly what the bound form does.
+                                   // The inline form records exactly what the bound form does.
         let bound = eval(
             "fn hold() -> Force { return 26N; }
              fn main() { process fdm; let a = box(1mm, 1mm, 1mm); a.material = pla;
@@ -13256,14 +14649,18 @@ mod manufacturing_tests {
         assert_eq!(up(2.0), [0.0, 1.0, 0.0]); // inherited from the assembly
         assert_eq!(up(3.0), [1.0, 0.0, 0.0]);
         assert_eq!(up(4.0), crate::process::BUILD_AXIS); // the default
-        // The record renders (and only then — see `PartSpec`'s `Debug`).
+                                                         // The record renders (and only then — see `PartSpec`'s `Debug`).
         assert!(format!("{d:?}").contains("print_up"));
         // Two bindings writing different orientations: E0707.
         let r = eval(
             "fn main() { process fdm; let a = box(1mm, 1mm, 1mm); let b = a;
                 a.print_up = (0, 0, -1); b.print_up = (1, 0, 0); emit a; }",
         );
-        assert!(codes(&r).contains(&"E0707".to_string()), "{:?}", r.diagnostics);
+        assert!(
+            codes(&r).contains(&"E0707".to_string()),
+            "{:?}",
+            r.diagnostics
+        );
         // A part two assemblies print differently: E0707.
         let r = eval(
             "fn main() { process fdm; let a = box(1mm, 1mm, 1mm);
@@ -13271,12 +14668,22 @@ mod manufacturing_tests {
                 let t = assembly(a); t.print_up = (1, 0, 0);
                 emit s; emit t; }",
         );
-        assert!(codes(&r).contains(&"E0707".to_string()), "{:?}", r.diagnostics);
+        assert!(
+            codes(&r).contains(&"E0707".to_string()),
+            "{:?}",
+            r.diagnostics
+        );
         // A zero direction: E0710.
         let r = eval("fn main() { process fdm; let a = box(1mm, 1mm, 1mm); a.print_up = (0, 0, 0); emit a; }");
-        assert!(codes(&r).contains(&"E0710".to_string()), "{:?}", r.diagnostics);
+        assert!(
+            codes(&r).contains(&"E0710".to_string()),
+            "{:?}",
+            r.diagnostics
+        );
         // Without any `print_up` the IR renders exactly as before.
-        let r = eval("fn main() { process fdm; let a = box(1mm, 1mm, 1mm); a.material = pla; emit a; }");
+        let r = eval(
+            "fn main() { process fdm; let a = box(1mm, 1mm, 1mm); a.material = pla; emit a; }",
+        );
         assert!(!format!("{:?}", r.design).contains("print_up"));
         let a = r.design.shapes[0].id;
         assert!(!format!("{:?}", r.design.part_manufacturing(a)).contains("print_up"));
@@ -13294,8 +14701,10 @@ mod manufacturing_tests {
         assert_eq!(oriented.build_axis, [0.0, -1.0, 0.0]);
         let plain = crate::fem_run::fem_print(&res.part(r.design.shapes[1].id));
         assert_eq!(plain.build_axis, crate::process::BUILD_AXIS);
-        assert!(crate::fem_run::describe_print(&res.part(r.design.shapes[0].id))
-            .ends_with("printed up (0, -1, 0)"));
+        assert!(
+            crate::fem_run::describe_print(&res.part(r.design.shapes[0].id))
+                .ends_with("printed up (0, -1, 0)")
+        );
     }
 }
 
@@ -13303,5 +14712,9 @@ mod manufacturing_tests {
 fn fmt_mm(v: f64) -> String {
     let t = format!("{v:.4}");
     let t = t.trim_end_matches('0').trim_end_matches('.');
-    if t == "-0" { "0".to_string() } else { t.to_string() }
+    if t == "-0" {
+        "0".to_string()
+    } else {
+        t.to_string()
+    }
 }

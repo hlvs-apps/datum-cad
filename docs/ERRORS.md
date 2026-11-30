@@ -1834,6 +1834,281 @@ entry, a threaded clearance or joint range) could not be shown. Exit 3.
 **Fix:** usually more margin (a wider range, more clearance, more travel); with no kernel, run in
 an OCCT build.
 
+## 4e. Parametric tracking — the `E09xx` band (parametric export)
+
+A PARAMETRIC compile (`datum_core::param::compile_parametric`, the engine of the
+parametric CAD export, `datum export --target`) runs one part function AS THE BUILD RUNS IT —
+`fn main`'s emitted deliverable through `main` itself (its `process` settings block, the emitted
+call's arguments as the parameters' values; with several emits of the function, the first); a
+function `main` does not emit directly, pinned as `datum configure` pins it, with the build's
+process; `--set` overriding either — and records, for every number, the expression over the
+parameters it is (`Design::param`). Its usage errors are the `datum configure` codes: `E0473` (no
+such part function), `E0475` (a parameter that is not a number of a named dimension), `E0477` (a
+pinned value that names no parameter, has the wrong dimension or is not finite) and `E0478` (a
+required parameter with no value) — see §6. An ordinary compile (`check` / `build` / …) never
+tracks and never reports an `E09xx` code.
+
+#### E0901 — parametric expression too large
+Tracking the design's numbers over its parameters needed more than **100000** expression nodes,
+or recorded more than **100000** parameter-dependent decisions (guards). Every node and guard
+also costs one step of evaluation fuel, so a runaway is bounded either way; this cap keeps the
+parametric record itself small. Typical cause: a large comprehension whose every element is a
+fresh expression of a parameter.
+```datum
+fn probe(w: Length = 1mm) -> Count {
+    let xs = [w + i * 1mm for i in 0..90000];   // [E0901] two nodes per element
+    return len(xs);
+}
+```
+**Fix:** compute the repeated values from fewer parameter-dependent terms (build the list from
+constants and add the parameter once where the list is used), or use fewer elements.
+
+### The perturbation check (`datum_core::param::check_bindings`)
+
+Every geometry-defining number of the IR (a shape's dimensions, a profile's points, a path's
+spine, a gear mesh's module, a located interface's frame, …) is BOUND to its tracking: an
+expression over the parameters, a constant, or untracked. The check re-runs the evaluator with
+each free parameter moved by a small step that keeps every decision of the run, and holds each
+binding against the re-run.
+
+#### W0901 — a value depends on a parameter but is not expressible (warning)
+A number moved when parameter `p` moved, but no expression over the parameters records how: the
+builtin that stored it DERIVES it (a `center_distance` placement, an `atan2` / `hypot` result, a
+printed thread's or a joint's sized features, a located interface's mate frame read from its
+locator, a panel mount's panel thickness), or it was computed from such a value. A parametric
+export can only carry it as a FROZEN number (right at the checked parameter values, stale once
+`p` changes). ONE warning per IR object (a shape, a profile, a path, an interface, a connector, a
+standard part): a located interface whose mate frame follows parameters is one warning listing
+its frozen fields, grouped by the parameters they depend on — the full per-number list stays in
+the perturbation check's `DependencyReport::frozen` (and the model's fixed numbers). Messages:
+``value translate #2 dx (= 48mm) depends on parameter `m` but is not expressible: …`` (one
+field); ``5 values of interface #0 depend on parameters `h`, `a` but are not expressible: frame
+origin z (= 5mm) on `h`; frame rotation [1][1] (= 0.866), … on `a` — …`` (several).
+```datum
+fn main() { process fdm; emit probe(); }
+fn probe(w: Length = 30mm) -> Solid {
+    let diag = hypot(w, 40mm);                // derived: no expression records it
+    return box(diag, 10mm, 5mm);              // [W0901] the box's dx
+}
+```
+(`datum export probe.datum --target fusion -o out` warns ``value box #0 dx (= 50mm) depends on
+parameter `w` but is not expressible: …`` and writes the box at 50 mm.)
+**Fix:** none needed to build. To keep the value parametric, compute it in the source from the
+parameters (`sqrt(w * w + 40mm * 40mm)` instead of `hypot(w, 40mm)`, `sin` / `cos` / `sqrt`
+instead of `atan2`, a gear pair's `m * (17 + 31) / 2` instead of `center_distance`).
+
+#### E0902 — a parametric expression did not predict the re-run (internal error)
+A number's recorded expression, evaluated with parameter `p` moved, differs from what the
+evaluator computed there (beyond `1e-9` relative). The tracker must never record a wrong
+expression, so this is a compiler bug, never a source error. **Fix:** report it with the source.
+
+#### E0903 — an IR number without exactly one parametric binding (internal error)
+An IR number has no binding, is bound twice, or a binding names a number the IR does not hold —
+a builtin did not record what it stored. A compiler bug, never a source error. **Fix:** report it
+with the source.
+
+### The lowering to the parametric model (`datum_param::lower`)
+
+The parametric export LOWERS a checked parametric compile to the target-neutral parametric
+model (`docs/targets/MODEL.md`): the part function's parameters become the model's, every IR
+number its expression, every shape the features of the same meaning. What cannot follow the
+parameters is stated, never dropped.
+
+#### W0910 — a subtree is exported as a frozen body (warning)
+A shape (and everything it is built from) has no parametric feature form — a gear, an imported
+solid, a `pocket_to_fit`, an insertion bevel or channel, a joint's generated geometry, or a
+construct the target cannot express — so it is exported as its EXACT geometry at export (a
+frozen B-rep body). It does not follow the named parameters: changing one in the target CAD
+program leaves the body as it was. Message: ``gear #4 is exported as a FROZEN body (its exact
+geometry at export): it does not follow parameters `m`, `w` — a change of them needs a
+re-export``. **Fix:** none needed to export. Re-export after changing those parameters, or build
+the shape from parametric constructs (boxes, profiles, extrudes, cuts …).
+
+#### W0911 — a derived parameter is not expressible (warning)
+A parameter's default formula reads other parameters but is computed by something no expression
+records (an `atan2`, a builtin's derived value). The exported model has no such parameter; the
+numbers computed from it are held at their values at export (each a `W0901`). **Fix:** compute
+the default from the parameters with `+ - * /`, `sin` / `cos` / `tan` / `asin` / `acos` /
+`sqrt` / `min` / `max`.
+
+#### W0912 — decisions the model cannot check (warning)
+An `if`, a range bound, an index or a `require` / `ensure` was decided by a value no expression
+over the parameters records. The exported model describes the design only where those
+decisions stay the same, and cannot test that at another parameter point: a change that flips
+one needs a re-export. **Fix:** decide on values computed from the parameters with tracked
+operations (see `W0911`).
+
+#### W0913 — a feature is exported in its form at export (warning)
+The lowering holds a FEATURE as it is at the export values although it depends on a parameter:
+a `cut_opt` whose tool misses the base (datum keeps the base unchanged, `W0491`; the cut is not
+exported, so moving the tool onto the base in the target cuts nothing), an `offset_profile` by
+zero (not applied, so a nonzero offset in the target changes nothing), a `regular_profile`'s
+side count (built in: it fixes how many vertices the outline has). Each is a fixed number of
+the model, stated in the script's header. Message: ``cut_opt #3 is exported in its form at
+export although it depends on parameter `off`: its tool misses the base at export, so it is not
+applied (a change that makes it reach the base needs a re-export)``. **Fix:** none needed to
+export; re-export after changing those parameters, or build the feature unconditionally (`cut`
+with a tool that reaches the base).
+
+#### E0910 — internal error in the parametric lowering
+The lowering could not carry an expression or a binding over into the model, or produced a model
+that breaks one of its rules. A compiler bug, never a source error. **Fix:** report it with the
+source.
+
+### The parametric export of a deliverable (`datum export <PATH> --target fusion`)
+
+The export lowers the part function's returned solid or part (`--fn`, else the first `emit` of
+`fn main`), run as the build runs it (above; `--set` overrides a value) and held against datum's
+own build at the same values (`E0924`), into the model's component tree: one
+component per distinct part (`datum export`'s distinct-print rule plus equal parametric
+bindings), identical copies its occurrences at the SOLVED poses `datum assembly -o` writes,
+nested `br/a` sub-assemblies, fasteners and panel nuts placed and named like the assembled STEP's,
+every occurrence placed by a JOINT (the connector that placed it in datum's solve, its frames as
+expressions — `docs/targets/JOINTS.md`), the other connectors as data. The joint proofs and the obligations run on the EXPORTED design before
+anything is lowered or written (a FAIL → exit 1, INDETERMINATE → exit 3, nothing written). Its
+other usage codes are `datum configure`'s (`E0473`, `E0475`, `E0477`, `E0478`, §6) and the
+per-part export's (`E0508`, `E0509`, `E0510`, §6b) — exit 2 / 2 / 1 as there. Before anything is
+lowered or written the export also runs datum's OWN geometry build of every deliverable at the
+exported values (the lowering `datum build` runs) — with `--part`, of the parts it covers, after
+the name is resolved (a bogus name is `E0923`, exit 2, before any geometry is built): a value the
+compile accepts but the kernel cannot build (`--set width=0mm` on a box → `E0422`) is that
+build's error, exit 1, nothing written.
+
+The written scripts carry the design's CONDITIONS on the parameters (its `require` / `ensure`
+predicates, `if` decisions and range bounds — every guard of the model a parameter Fusion can
+move reaches) as a table of Fusion expressions over the LIVE Fusion parameters the geometry
+follows (a derived parameter as itself, so a direct edit of it is checked too): the build
+script checks them after its recompute; the parameters script (`<design>.fusion.params.ts`)
+checks them with ALL the new values substituted together (a value or a derived parameter that
+refers to another parameter sees its new value) BEFORE it assigns any, and again after its
+recompute — a value that decides one otherwise than at export changes nothing and names the
+condition (re-export from datum at those values); a failure after the assignment (the
+recompute's health or a condition) puts every parameter back to its previous expression and
+recomputes before it fails. Two sides within datum's tolerance band (`1e-6 · max(|a|, |b|, 1)`,
+absolute when either side is a count) are a TIE: `==` holds and an order keeps the outcome
+recorded at export (Fusion's centimetre floats cannot decide `1 + 2 <= 3` mm as datum did);
+only a clear difference flips a condition. The build script also stamps the design with the
+export's IDENTITY (the file stem, the scope — the assembly, or the `--part` component by its
+unsanitized name — and a content hash of the model and scope); the parameters script refuses
+any other design, and assigns nothing unless every parameter it sets exists. A split export's
+data scripts each store a mark with that identity and their index / count, and the main script
+checks every one before it stamps or builds anything (data an older export stored under the
+same body names is refused). Every written file starts with the export's MARK line, `// datum
+export <stem> <hash of the rest>`: a re-export into the same `-o` removes an earlier export's
+files of the same stem it no longer writes (`<design>.fusion.params.ts`, a data script
+`<design>.fusion.data-NN.ts`) in the same transaction — only a file whose mark is intact (it
+wrote it, nobody edited it since); a file merely NAMED like one (yours, a hand-edited
+parameters script, one from before the mark) is kept and reported (`note: kept …`). Nothing
+else is touched.
+
+#### W0920 — an assembly pose depends on a parameter but its joint does not follow it (warning)
+Every occurrence is placed by a JOINT (`docs/targets/JOINTS.md`): the connector that placed it in
+datum's solve, its two mate frames and its motion as expressions. The export re-runs the design
+with every free parameter moved (the perturbation check's step), re-solves the assembly and
+compares each occurrence's pose there with the pose its joints give: this occurrence (a member, a
+fastener or a panel nut) does not follow — a frame or a motion of its joint is computed or
+measured, not an expression (a fastener's seat measured on the clamped part, a panel nut's top, a
+mechanism driver `at`, a loop solved by the mechanism solver, a ride's chain, a locator moved by an
+untracked value). It is exported at its pose at export relative to its joint's base; the model
+records it as a fixed number (`FixedNumber`), the target states it. Message: ``the pose of `nut`
+depends on parameter `nut_t` but its joint does not follow it (…): it is exported at its solved
+pose at export relative to `block` — a change of it does not move it like datum: re-export``.
+**Fix:** none needed to export; re-export after changing those parameters, or compute the frame
+from the parameters (a locator built by `move` / `rotate` of tracked numbers follows them).
+
+#### W0921 — a component is frozen because the target cannot build it (warning)
+The target reported constructs of this component it cannot build (`EmitError::Unsupported`: a
+mirror across a non-axis plane in Fusion, …); the export lowered the component again as ONE exact
+frozen body and emitted again — nothing is dropped, but the component follows no parameter.
+Message: ``component `bracket` is exported as ONE frozen body (its exact geometry at export): the
+fusion target cannot build bracket/mirror_2 (mirror): …``. **Fix:** none needed; express the part
+with constructs the target supports (the capability table in `docs/targets/MODEL.md`).
+
+#### W0922 — a condition on the parameters Fusion cannot check (warning)
+A guard of the model (a `require` / `ensure`, an `if` decision, a range bound) that a parameter
+Fusion can move reaches cannot be written as a Fusion check: its sides have a dimension Fusion
+has no unit for (a torque, a stiffness, …) or an expression too long to print. The scripts
+check every other condition; this one is stated in their headers as NOT checked. A parameter
+change in Fusion that decides it otherwise builds geometry datum would not build. Message:
+``the design's condition `require: w * 2N > 10N·mm` (no Fusion unit for a Torque) is not checked
+in Fusion: …``, its caret on the `require` / `if` that decided it. **Fix:** none needed to export; check such values in datum and re-export, or
+state the condition over lengths / angles / counts (`require(w > 5mm)`).
+
+#### W0923 — a script is larger than one Fusion call (warning)
+A written file is larger than one `MCP.ExecuteTypeScript` call carries (~30 KB, or
+`DATUM_FUSION_CALL_BYTES`): a script with no frozen data to move out, a split main script that
+is still over the limit, or a parameters script. It is written, but may not run as one call.
+Message: ``` `glued_assembly.fusion.ts` is 34403 bytes, more than one Fusion MCP call carries
+(30000 bytes; `DATUM_FUSION_CALL_BYTES`): … ```. **Fix:** none needed to export; run the script
+another way (a larger transport limit) or export parts of the design (`--part`).
+
+#### E0920 — `--strict`: the export is not fully parametric
+`--strict` refuses an export with any FALLBACK — a frozen number (`W0901`), a frozen body that does
+not follow its parameters (`W0910`), a derived parameter (`W0911`) or a decision (`W0912`) no
+expression records, a feature exported in its form at export (`W0913`: a dropped `cut_opt`, …), a
+pose its joint does not follow (`W0920`), a component the target could not build (`W0921`), a
+condition Fusion cannot check (`W0922`), a file over the size of one call (`W0923`), a loop the
+joints cannot keep closed (`W0940`), a freedom exported rigid (`W0941`), or a STRUCTURAL parameter
+(built in at export). The message lists every
+one; nothing is written, exit 1. **Fix:** remove the fallbacks (each warning names its fix), or
+export without `--strict`.
+
+#### E0921 — an assembly pose cannot be derived
+A member has no connector path to ground (no solved pose), or a fastener / panel nut cannot be
+placed (its mate frame or the clamped part's extent cannot be derived) — the cases `datum assembly
+-o` refuses with `E0503` / `E0504` / `E0507`. Nothing is written, exit 1. **Fix:** connect the
+member (`datum assembly` names the loose part); see `E0503` – `E0507`.
+
+#### E0922 — the target cannot build the exported model
+The target refused the model even after freezing every component it reported (a construct outside
+any component — an occurrence, a parameter — it cannot build), the model broke one of the target's
+rules (an internal error), or its parameters script could not be written. Nothing is written, exit
+1. **Fix:** the message names the construct; report an internal error with the source.
+
+#### W0940 — a connector closes a loop that moves; it is no joint of the export (warning)
+A connector that closes a loop of the connector graph (datum's solve reaches its second part by
+another path first: a parallelogram's fourth pivot, a second bearing) places nothing, so it is no
+joint of the export — a target's joints form a tree. Where the loop holds a FREE motion (a
+revolute / slider / … joint on it, or the connector's own intended freedom), moving that joint in
+the target opens the loop; the export holds the loop at datum's solved pose. A loop of rigid joints
+(the second bolt of a plate) is not reported: nothing in it moves. Message: ``the `pivot` connector
+between `k2` and `koppel` closes a loop that moves (revolute joints): it is no joint of the export
+— a target's joints form a tree — so moving the loop in the target opens it; the export holds it at
+its solved pose``. **Fix:** none needed to export; drive the mechanism in datum (`at`) and
+re-export each pose, or move the loop's joints together in the target.
+
+#### W0941 — a connector's freedom has no joint kind (warning)
+The connector leaves a motion free on purpose (`Connector::intended_free`) that no joint kind of the
+model expresses — rigid, revolute, slider, cylindrical, planar, ball — e.g. two translations
+without the turn, or a turn and a travel about different axes. The connector is exported as a
+RIGID joint at its pose. Message: ``the `connect` connector between `a` and `b` leaves a motion
+free that no joint kind expresses (free: Tx Ty): it is exported as a RIGID joint at its pose``.
+**Fix:** none needed to export; declare freedoms one joint kind holds (a turn, a travel, both about
+one axis, a plane's two travels and its turn, three turns).
+
+#### E0923 — `--part` names no component
+`--part <name>` must name a component of the exported model (`datum export --target` lists them:
+``component `plate` (made): …``; a sub-assembly `br` is one) or a member (`br/a`, whose component
+is emitted). It is resolved before datum's geometry build, so a bogus name is this usage error
+even at values the kernel refuses. Exit 2. **Fix:** pass one of the listed names.
+
+#### E0924 — the parametric compile does not build what datum builds
+Before anything is lowered or written, the parametric compile's design is held against datum's
+OWN build at the same values, computed without the parametric machinery: for `fn main`'s emitted
+deliverable the ordinary compile (`datum build` / `datum export`), with `--set` the same build
+with those values as overrides of the exported call; for a function `main` does not emit, the
+same direct run untracked. Compared: the deliverable root, the IR structure (every shape,
+profile, path, interface, connector, standard part and part), every IR number bit for bit, the
+manufacturing record (the build default process, its settings block, every part's assignments)
+and the member names. The FIRST difference is the error — it names the object or the number and
+the likely cause — and nothing is written, exit 1. Message: ``the parametric export of `plate`
+does not build what datum builds: box #0 dx is 60mm in the export but 80mm in datum's build —
+likely cause: it follows parameter `w` = 60mm, which the export binds otherwise than datum's
+build (the emitted call's argument, a `--set`); nothing is written``. When datum's build itself
+does not evaluate at the `--set` values, its errors come first. **Fix:** a cause naming a
+parameter or `fn main`'s settings is an export that runs the design otherwise than `datum
+build` — report it with the source (as any other cause: an internal error).
+
 ## 5. Phase: module loader (`module.rs`) — imports & the sandbox
 
 These fire when resolving `import "…";` and `module::name` references. Note: a **missing _entry_
@@ -2551,7 +2826,7 @@ a partial directory.
 | code | meaning | exit |
 |---|---|---|
 | E0508 | `-o` exists and is NOT a directory (e.g. the source file itself, or a previous single-file export) — refused before compiling, the file is untouched; `-o` names a single `.stl` / `.step` / `.stp` file (that is `datum build -o`); or the directory cannot be created | 2 |
-| E0509 | nothing to export: every emitted deliverable is a purchased standard part (each one is also named in a `note:`) — nothing is written | 2 |
+| E0509 | nothing to export: every emitted deliverable is a purchased standard part (each one is also named in a `note:`) — or, with `--target`, the part function returns no solid or part — nothing is written | 2 |
 | E0510 | writing a part's STEP / STL into the export's uniquely named staging directory failed (file-system or kernel writer error), a target is in the way (e.g. a directory named `<part>.stl` — refused before anything is moved), or moving the staged files into place failed (rolled back). Nothing from this export is kept, the directory's PREVIOUS files are left — or put back — unchanged, and a directory the export created is removed again if left empty | 1 |
 
 **Fix (E0508):** pass a directory path (it is created if missing). **Fix (E0509):** a purchased part
@@ -2560,6 +2835,26 @@ is ordered, not fabricated — see `datum bom`; `datum build -o x.step` still wr
 re-run. A bad `--deflection` (not a positive, finite mm value) is a usage error (exit 2) before
 anything runs. Obligations are discharged after the export exactly as for `build` (D0001 → 1, D0002 →
 3); like `build -o`, the parts stay written when an obligation fails.
+
+### The parametric-export band (frozen bodies)
+
+A parametric export to another CAD program (`docs/targets/FUSION.md`) carries geometry that cannot
+be parametric — gears, printed threads, helix and point-path sweeps, imported parts — as a FROZEN
+body: the exact B-rep the kernel built, described as plain data (`GeometryBackend::describe_brep`)
+and rebuilt by the target.
+
+| code | meaning | exit |
+|---|---|---|
+| E0511 | a built shape has no exact kernel-neutral B-rep description: a face lies on a surface kind with no exact plane / cylinder / cone / sphere / torus / B-spline form (an offset of a B-spline surface, a foreign kind), an edge or pcurve on a curve with no exact line / conic / B-spline form (an offset curve), an internal / external face or edge, an edge without a 3D curve or end vertices, a face without a surface (a mesh-only face) — the message names the kind; or the target's writer cannot express a described kind exactly (Fusion: a periodic B-spline surface) or the description is malformed (a dropped seam leaving an open loop) | 1 |
+
+- **`E0511` (export): no exact B-rep description.** datum never approximates a frozen body silently:
+  every surface and curve is described exactly (a trimmed surface by its basis, a Bézier as a B-spline,
+  an offset of a plane / cylinder / cone / sphere / torus as that surface, a surface of extrusion or
+  revolution as its exact rational B-spline), and any other kind is refused with its name (also by a
+  target writer, e.g. `datum-param`'s Fusion writer, for a kind its target cannot take). **Fix:**
+  build the part without the named construction (an `offset_shape` of a swept / lofted B-spline body
+  makes an offset B-spline surface), or re-export an imported part from its source CAD program with
+  plain B-spline surfaces.
 
 ---
 
@@ -2693,6 +2988,16 @@ measured failure — not a false alarm.
     written. A failed write / move → **1** (`E0510`; nothing from the export is kept, previous files are untouched or restored).
   - After a successful export: **0** all obligations pass (or none), **1** a hard fail (D0001; files
     kept), **3** indeterminate (D0002).
+- **`datum export FILE --target fusion -o DIR`** — the PARAMETRIC export (§4e): the joint proofs
+  and the obligations run BEFORE anything is written — **1** a FAIL, **3** INDETERMINATE (unless
+  `--allow-indeterminate` for a joint proof; then written, still exit **3**), nothing written.
+  Usage → **2** (missing entry, `E0508`, `E0509`, `E0473`/`E0475`/`E0477`/`E0478`, `E0923`); a
+  rejected program, a parametric compile that does not build what datum builds (`E0924`),
+  datum's own geometry build failing at the exported values (its `E04xx`, e.g. `E0422`), an
+  underivable pose (`E0921`), a target that cannot build the model (`E0922`), `--strict` refused
+  (`E0920`) or a failed write (`E0510`) → **1**, nothing written; else **0**. Warnings (`W0901`,
+  `W0910`–`W0913`, `W0920`–`W0923`, `W0940`, `W0941`) never change the exit code — under
+  `--strict` each is an `E0920` refusal.
 - **`datum verify FILE`** — compile + measure obligations, no export. Rejected → **1**; then
   discharge → **0** all-pass, **1** any hard fail, **3** any indeterminate. A design with **no**
   obligations verifies at **0**.

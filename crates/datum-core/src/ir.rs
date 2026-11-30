@@ -2506,6 +2506,11 @@ pub struct Design {
     /// presentation table (the mechanism designs' instructions, reports and STEP names read
     /// it); not rendered.
     pub spread_names: Vec<(ShapeId, String)>,
+    /// The PARAMETRIC record (parametric export, Phase 1): which expression over the part
+    /// function's parameters the run's numbers are, and the decisions they made. `None`
+    /// on every ordinary compile; set only by [`crate::param::compile_parametric`]. No
+    /// other pass reads it — adding it changes no behavior. Rendered only when `Some`.
+    pub param: Option<crate::param::ParamRecord>,
 }
 
 /// The source name of one `union(...)` argument: the binding it was written as (`kopf`
@@ -2605,6 +2610,7 @@ impl std::fmt::Debug for Design {
             view_subset: _,
             references,
             spread_names: _,
+            param,
         } = self;
         let mut d = f.debug_struct("Design");
         d.field("shapes", shapes)
@@ -2662,6 +2668,10 @@ impl std::fmt::Debug for Design {
         // Never set by the compiler (only on an analysis copy, `Design::scoped_to`).
         if let Some(root) = scope_root {
             d.field("scope_root", root);
+        }
+        // Only a parametric compile sets it, so every ordinary IR dump is unchanged.
+        if let Some(param) = param {
+            d.field("param", param);
         }
         d.finish()
     }
