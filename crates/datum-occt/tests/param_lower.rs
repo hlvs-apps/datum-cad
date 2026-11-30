@@ -507,6 +507,7 @@ fn every_example_part_lowers_to_a_model_that_reproduces_datum() {
             let mapping = DatumMapping {
                 components: vec![(ComponentId(0), root)],
                 occurrences: Vec::new(),
+                ..DatumMapping::default()
             };
             let mut b = backend();
             let source = DatumSource {

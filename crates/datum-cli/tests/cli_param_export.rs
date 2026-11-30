@@ -116,7 +116,9 @@ fn a_nested_assembly_with_copies_and_purchased_fasteners() {
         "component `ISO 4762 M8x40` (purchased ISO 4762 M8x40): 4 occurrences `ISO 4762 M8x40`, \
          `ISO 4762 M8x40-2`, `ISO 4762 M8x40-3`, `ISO 4762 M8x40-4`; 1 feature (1 frozen)",
         "component `br` (sub-assembly): 1 occurrence `br`; 0 features",
-        "3 components, 8 occurrences, 4 connectors (data only), 0 fixed numbers",
+        "3 components, 8 occurrences, 4 connectors, 6 joints, 0 fixed numbers",
+        "joint `br/b` (rigid): bolted `br/a` → `br/b`",
+        "joint `ISO 4762 M8x40-3` (rigid): fastener of bolted connector[2] on `cover`",
     ] {
         assert!(stdout.contains(line), "missing `{line}`:\n{stdout}");
     }
@@ -130,14 +132,19 @@ fn a_nested_assembly_with_copies_and_purchased_fasteners() {
     assert_eq!(ts.matches("occurrences.addExistingComponent(").count(), 5);
     assert!(ts.contains(".partNumber = 'ISO 4762 M8x40';"));
     assert!(ts.contains("//   [0] bolted br/a <-> br/b"), "{ts}");
+    // Every placed part has its joint; the sub-assembly and the ground are grounded.
+    assert_eq!(ts.matches("root.joints.add(").count(), 6, "{ts}");
+    assert!(ts.contains("o0.isGrounded = true; // br"), "{ts}");
+    assert!(ts.contains("isGrounded = true; // br/a"), "{ts}");
 }
 
 // Value: protects=two parts identical in geometry but made differently are two components
-// (datum export's distinct-print rule), a pose that moves with a parameter is a W0920 and a
-// fixed number in the script; fails_when=the print key or the pose check is dropped;
-// why_new=W0920 at the CLI; seam=the binary; no_claim=-
+// (datum export's distinct-print rule); the poses that move with `plate_height` follow it
+// through their joints (no W0920: plate b's frame is the base's height, the screws ride on
+// b); fails_when=the print key is dropped or a pose is fixed again; why_new=Phase 6 joints
+// at the CLI; seam=the binary; no_claim=the numbers (datum-occt tests/param_assembly.rs)
 #[test]
-fn copies_made_differently_are_two_components_and_moving_poses_are_warned() {
+fn copies_made_differently_are_two_components_and_their_poses_follow_the_joints() {
     let dir = tmp("bolted");
     let out = dir.join("out");
     let (code, stdout, stderr) = export(&example("bolted_assembly"), &out, &[]);
@@ -148,15 +155,45 @@ fn copies_made_differently_are_two_components_and_moving_poses_are_warned() {
         stdout.contains("(purchased ISO 4762 M8x40): 2 occurrences"),
         "{stdout}"
     );
+    assert!(!stderr.contains("W0920"), "{stderr}");
     assert!(
-        stderr.contains("W0920")
-            && stderr.contains("the pose of `b` depends on parameter `plate_height`"),
-        "{stderr}"
+        stdout.contains("3 components, 4 occurrences, 2 connectors, 3 joints, 0 fixed numbers"),
+        "{stdout}"
     );
     let ts = read(&out.join("bolted_assembly.fusion.ts"));
+    // b's joint origin on a is a's height; the screws hang 40 mm below b's top.
+    assert!(
+        ts.contains("JO(c0, '0 mm', '0 mm', '({plate_height})', null, null, false, false);"),
+        "{ts}"
+    );
+    assert!(ts.contains("ji1.offset = V('-40 mm', 'mm');"), "{ts}");
+    assert!(
+        ts.contains("POSE(o2, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, -28], 'ISO 4762 M8x40');"),
+        "{ts}"
+    );
+}
+
+// Value: protects=a pose its joint cannot follow (a panel nut's top is MEASURED on the nut)
+// is a W0920 naming the parameter and the joint's base, and a fixed number in the script;
+// fails_when=the moved-point check stops comparing the joints with datum's re-solve;
+// why_new=W0920 is "the joint does not follow"; seam=the binary; no_claim=-
+#[test]
+fn a_pose_its_joint_cannot_follow_is_warned() {
+    let dir = tmp("nut_pose");
+    let out = dir.join("out");
+    let (code, stdout, stderr) = export(&example("panel_mount_nut.datum"), &out, &[]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("[W0920]")
+            && stderr.contains("the pose of `socket nut` depends on parameter `nut_t`")
+            && stderr.contains("relative to `block`"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("the pose of `socket`"), "{stderr}");
+    let ts = read(&out.join("socket_block.fusion.ts"));
     assert!(
         ts.contains(
-            "occurrence b: held at its value at export although it depends on plate_height"
+            "occurrence socket nut: held at its value at export although it depends on nut_t"
         ),
         "{ts}"
     );
@@ -188,7 +225,7 @@ fn a_panel_nut_is_its_own_component() {
 fn strict_refuses_fallbacks_and_writes_nothing() {
     let dir = tmp("strict");
     let out = dir.join("out");
-    let (code, _, stderr) = export(&example("bolted_assembly"), &out, &["--strict"]);
+    let (code, _, stderr) = export(&example("panel_mount_nut.datum"), &out, &["--strict"]);
     assert_eq!(code, Some(1), "{stderr}");
     assert!(stderr.contains("E0920"), "{stderr}");
     assert!(stderr.contains("[W0920]"), "{stderr}");
@@ -197,7 +234,18 @@ fn strict_refuses_fallbacks_and_writes_nothing() {
     // No parameter at all: nothing falls back.
     let (code, stdout, stderr) = export(&example("glued_assembly.datum"), &out, &["--strict"]);
     assert_eq!(code, Some(0), "{stdout}\n{stderr}");
-    assert_eq!(files(&out), ["glued_assembly.fusion.ts"]);
+    // (its joints take it past one call: the frozen screws' data moves into a data script)
+    assert_eq!(
+        files(&out),
+        [
+            "glued_assembly.fusion.data-1.ts",
+            "glued_assembly.fusion.ts"
+        ]
+    );
+    // Every pose of the bolted plates follows its joint: nothing falls back either.
+    let out2 = dir.join("out2");
+    let (code, stdout, stderr) = export(&example("bolted_assembly"), &out2, &["--strict"]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
 }
 
 // Value: protects=--part emits one component alone (by component or member name) and an
@@ -443,4 +491,50 @@ fn usage_errors() {
     let (code, stdout, stderr) = run(&["export", &src, "-o", &o], &[]);
     assert_eq!(code, Some(0), "{stdout}\n{stderr}");
     assert_eq!(files(Path::new(&o)), ["plate.step", "plate.stl"]);
+}
+
+// Value: protects=the exact Fusion script of two lowered joint assemblies — bolted plates with
+// their screws (rigid joints, the stack height as the joint origin's expression, grounding,
+// the pose checks) and a hinge (a revolute joint limited to datum's range, reversed); the
+// recipe proven in real Fusion (MODEL.md §3.2); fails_when=a joint origin, a motion, a limit,
+// the grounding or the pose check changes unreviewed; why_new=Phase 6 CLI golden;
+// seam=the binary; no_claim=Fusion itself (the acceptance runs)
+#[test]
+fn joint_scripts_match_their_goldens() {
+    let golden = repo().join("crates/datum-cli/tests/golden/fusion");
+    let bless = std::env::var_os("DATUM_PARAM_BLESS").is_some();
+    for (src, file) in [
+        (example("bolted_assembly"), "bolted_assembly.fusion.ts"),
+        (
+            repo()
+                .join("crates/datum-param/tests/acceptance/hinge.datum")
+                .display()
+                .to_string(),
+            "hinge.fusion.ts",
+        ),
+    ] {
+        let dir = tmp(&format!("golden_{file}"));
+        let out = dir.join("out");
+        let (code, stdout, stderr) = export(&src, &out, &[]);
+        assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+        let got = read(&out.join(file));
+        let want = golden.join(file);
+        if bless {
+            std::fs::create_dir_all(&golden).expect("golden dir");
+            std::fs::write(&want, &got).expect("bless");
+            continue;
+        }
+        let expected = read(&want);
+        if got != expected {
+            let line = got
+                .lines()
+                .zip(expected.lines())
+                .position(|(a, b)| a != b)
+                .map(|i| i + 1)
+                .unwrap_or(0);
+            panic!(
+                "{file} differs from its golden at line {line} (bless with DATUM_PARAM_BLESS=1 if intended)"
+            );
+        }
+    }
 }

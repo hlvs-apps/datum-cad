@@ -79,11 +79,13 @@ fn mapping(case: &str, path: &std::path::Path) -> DatumMapping {
         return DatumMapping {
             components: vec![(ComponentId(0), members[0]), (ComponentId(1), members[1])],
             occurrences: (0..3).map(|i| (OccPath(vec![i]), members[i])).collect(),
+            ..DatumMapping::default()
         };
     }
     DatumMapping {
         components: vec![(ComponentId(0), root)],
         occurrences: vec![(OccPath(vec![0]), root)],
+        ..DatumMapping::default()
     }
 }
 
