@@ -203,7 +203,9 @@ struct Writer<'m> {
     planes: BTreeMap<(usize, String), String>,
     /// Per (component, path sketch): the path start, model mm.
     path_start: BTreeMap<(usize, usize), Vec3>,
-    occ_counter: usize,
+    /// The script id of every occurrence ([`occurrence_ids`]): its variable `o<id>` and its
+    /// `tag` (what the report finds it by).
+    occ_ids: OccIds,
     /// The frozen bodies' names (= their functions' identifiers), in emission order.
     frozen_names: Vec<String>,
     /// The frozen bodies' functions (`brep::frozen_body_ts`), in emission order.
@@ -1243,8 +1245,8 @@ impl<'m> Writer<'m> {
         for (fi, f) in comp.features.iter().enumerate() {
             self.feature(ci, cv, fi, f);
         }
-        for occ in &comp.occurrences {
-            self.occurrence(cv, occ);
+        for (j, occ) in comp.occurrences.iter().enumerate() {
+            self.occurrence(cv, (Some(ci), j), occ);
         }
     }
 
@@ -1283,9 +1285,9 @@ impl<'m> Writer<'m> {
         Some((x, y, z, t))
     }
 
-    /// Place occurrence `occ` in the component variable `parent`; build its component on
-    /// first use.
-    fn occurrence(&mut self, parent: &str, occ: &Occurrence) {
+    /// Place occurrence `occ` — `key` in [`occurrence_ids`] — in the component variable
+    /// `parent`, tagged with its script id; build its component on first use.
+    fn occurrence(&mut self, parent: &str, key: OccKey, occ: &Occurrence) {
         let ci = occ.component.0;
         let site = format!("occurrence {}", occ.name);
         let ids: Vec<ExprId> = placement_exprs(&occ.placement)
@@ -1301,19 +1303,24 @@ impl<'m> Writer<'m> {
             return;
         };
         let m = format!("M({}, {}, {}, {})", nums(&x), nums(&y), nums(&z), nums(&t));
-        let ov = format!("o{}", self.occ_counter);
-        self.occ_counter += 1;
+        let Some(&id) = self.occ_ids.get(&key) else {
+            self.unsupported(&site, Construct::Occurrence, "no script id (internal)");
+            return;
+        };
+        let ov = format!("o{id}");
         self.line(&format!("// occurrence {}", comment(&occ.name)));
         if let Some(cv) = self.comp_var.get(&ci).cloned() {
             self.line(&format!(
                 "const {ov} = {parent}.occurrences.addExistingComponent({cv}, {m})!;"
             ));
+            self.line(&format!("tag({ov}, {id});"));
             return;
         }
         let cv = format!("c{ci}");
         self.line(&format!(
             "const {ov} = {parent}.occurrences.addNewComponent({m})!;"
         ));
+        self.line(&format!("tag({ov}, {id});"));
         self.line(&format!("const {cv} = {ov}.component;"));
         self.line(&format!(
             "{cv}.name = {};",
@@ -1324,7 +1331,58 @@ impl<'m> Writer<'m> {
     }
 }
 
-/// The member table the report walks: (`/`-joined member name, index path).
+/// An occurrence's place in the model: the component holding it (`None`: the model's own
+/// top-level list) and its index there.
+type OccKey = (Option<usize>, usize);
+
+/// The script id of every occurrence the script places, by [`OccKey`].
+type OccIds = BTreeMap<OccKey, usize>;
+
+/// The script ids, numbered in the order the script places the occurrences: the top level
+/// (the root's, or — `flatten` — the component built in the root's own list), a component's
+/// own occurrences right after it is first built (its first occurrence). The writer names
+/// each `o<id>` and tags it with the id; the report's member table finds it by the tag.
+fn occurrence_ids(model: &ParamModel, flatten: Option<usize>) -> OccIds {
+    let mut ids = OccIds::new();
+    let mut built = vec![false; model.components.len()];
+    let mut next = 0usize;
+    let (top_parent, top): (Option<usize>, &[Occurrence]) = match flatten {
+        Some(ci) => {
+            if let Some(b) = built.get_mut(ci) {
+                *b = true;
+            }
+            (
+                Some(ci),
+                model
+                    .components
+                    .get(ci)
+                    .map(|c| c.occurrences.as_slice())
+                    .unwrap_or(&[]),
+            )
+        }
+        None => (None, &model.occurrences),
+    };
+    // Depth-first in placement order (an explicit stack of (parent, list, next index)).
+    let mut stack: Vec<(Option<usize>, &[Occurrence], usize)> = vec![(top_parent, top, 0)];
+    while let Some((parent, list, j)) = stack.pop() {
+        let Some(occ) = list.get(j) else { continue };
+        stack.push((parent, list, j + 1));
+        ids.insert((parent, j), next);
+        next += 1;
+        let ci = occ.component.0;
+        if let Some(b) = built.get_mut(ci).filter(|b| !**b) {
+            *b = true;
+            if let Some(c) = model.components.get(ci) {
+                stack.push((Some(ci), c.occurrences.as_slice(), 0));
+            }
+        }
+    }
+    ids
+}
+
+/// The member table the report walks: (`/`-joined member name, the path of script ids from
+/// the root — [`occurrence_ids`], what the prelude's `occAt` matches the occurrences' tags
+/// against, never Fusion's listing order).
 fn members(model: &ParamModel, flatten: Option<usize>) -> Vec<(String, Vec<usize>)> {
     // A single component in the root: its child occurrences are the root's.
     let top: &[Occurrence] = match flatten {
@@ -1335,9 +1393,26 @@ fn members(model: &ParamModel, flatten: Option<usize>) -> Vec<(String, Vec<usize
             .unwrap_or(&[]),
         None => &model.occurrences,
     };
+    let ids = occurrence_ids(model, flatten);
     walk_occurrences_from(model, top, MAX_OCCURRENCES)
         .into_iter()
-        .map(|(p, n, _)| (n, p.0))
+        .map(|(p, n, _)| {
+            let mut parent = flatten;
+            let mut path = Vec::with_capacity(p.0.len());
+            for &j in &p.0 {
+                path.push(ids.get(&(parent, j)).copied().unwrap_or(usize::MAX));
+                let list: &[Occurrence] = match parent {
+                    Some(ci) => model
+                        .components
+                        .get(ci)
+                        .map(|c| c.occurrences.as_slice())
+                        .unwrap_or(&[]),
+                    None => &model.occurrences,
+                };
+                parent = list.get(j).map(|o| o.component.0);
+            }
+            (n, path)
+        })
         .collect()
 }
 
@@ -1472,7 +1547,7 @@ fn build_script_mode(
         comp_var: BTreeMap::new(),
         planes: BTreeMap::new(),
         path_start: BTreeMap::new(),
-        occ_counter: 0,
+        occ_ids: occurrence_ids(model, flatten),
         frozen_names: Vec::new(),
         frozen_fns: Vec::new(),
         data_mode,
@@ -1508,8 +1583,8 @@ fn build_script_mode(
         }
         None => {
             w.line("// ---- occurrences (each distinct part is one component; copies are occurrences of it)");
-            for occ in &model.occurrences {
-                w.occurrence("root", occ);
+            for (j, occ) in model.occurrences.iter().enumerate() {
+                w.occurrence("root", (None, j), occ);
             }
         }
     }

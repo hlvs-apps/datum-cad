@@ -187,11 +187,21 @@ function measure(b: BRepBody) {
     centroid: [r(c.x), r(c.y), r(c.z)], min: [r(bb.minPoint.x), r(bb.minPoint.y), r(bb.minPoint.z)],
     max: [r(bb.maxPoint.x), r(bb.maxPoint.y), r(bb.maxPoint.z)], faces: b.faces.count, edges: b.edges.count };
 }
-// The occurrence at an index path from the root, in the root's (world) context.
+function tagOf(o: Occurrence): string {
+  const n = o.nativeObject || o;
+  const a = n.attributes.itemByName('datum', 'occurrence');
+  return a ? a.value : '';
+}
+// The occurrence at a path of script ids from the root, in the root's (world) context.
 function occAt(path: number[]): Occurrence {
-  let o = DESIGN.rootComponent.occurrences.item(path[0]);
-  for (let i = 1; i < path.length; i++) o = o.childOccurrences.item(path[i]);
-  return o;
+  let list = DESIGN.rootComponent.occurrences.asList, o: Occurrence | null = null;
+  for (const k of path) {
+    o = null;
+    for (let i = 0; i < list.count && !o; i++) if (tagOf(list.item(i)) === String(k)) o = list.item(i);
+    if (!o) throw new Error('no occurrence with the script id ' + k + ' (path ' + path.join('/') + ')');
+    list = o.childOccurrences;
+  }
+  return o!;
 }
 // Every body, in world coordinates: the root's own, then per member occurrence.
 function measureAll(members: [string, number[]][]) {

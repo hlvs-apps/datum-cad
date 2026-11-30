@@ -141,7 +141,64 @@ fn identical_parts_share_one_component_definition() {
         "{nested}"
     );
     assert!(nested.contains("partNumber = 'ISO 4762 M8x40'"), "{nested}");
-    assert!(nested.contains("['br/a', [0, 0]]"), "{nested}");
+    assert!(nested.contains("['br/a', [0, 1]]"), "{nested}");
+}
+
+// Value: protects=the report labels every body with the member that holds it: MEMBERS
+// names occurrences by the id the script itself tags them with, never by Fusion's listing
+// order (Fusion lists addNewComponent occurrences before addExistingComponent ones, which
+// put `cover`'s bodies under the first screw's name); fails_when=MEMBERS goes back to index
+// paths or a tag is missing / on another occurrence; why_new=the acceptance runs found the
+// mislabel; seam=the writer's MEMBERS + `tag` lines; no_claim=Fusion's own attribute API
+// (the acceptance runs, MODEL.md §6)
+#[test]
+fn members_find_their_occurrences_by_the_script_s_own_tags() {
+    let model = models::nested();
+    for (ts, what) in [
+        (emit(&model, "nested", Scope::Assembly), "build"),
+        (
+            set_parameters_script(
+                &model,
+                &[("plate_h".to_string(), Quantity::mm(7.0))].into(),
+                &Scope::Assembly,
+            )
+            .expect("set script"),
+            "set",
+        ),
+    ] {
+        let members = ts
+            .lines()
+            .find(|l| l.starts_with("const MEMBERS"))
+            .unwrap_or_else(|| panic!("{what}: no MEMBERS"));
+        for (name, path) in [
+            ("br/a", "[0, 1]"),
+            ("br/b", "[0, 2]"),
+            ("cover", "[3]"),
+            ("s1", "[4]"),
+            ("s2", "[5]"),
+        ] {
+            assert!(
+                members.contains(&format!("['{name}', {path}]")),
+                "{what}: {members}"
+            );
+        }
+        assert!(
+            ts.contains("function tagOf("),
+            "{what}: the prelude's lookup"
+        );
+        assert!(!ts.contains(".occurrences.item(path[0])"), "{what}");
+    }
+    // Every id is the tag of the occurrence of that name, set where the script places it.
+    let ts = emit(&model, "nested", Scope::Assembly);
+    let lines: Vec<&str> = ts.lines().collect();
+    for (k, name) in ["br", "a", "b", "cover", "s1", "s2"].iter().enumerate() {
+        let at = lines
+            .iter()
+            .position(|l| l.trim_start().starts_with(&format!("const o{k} = ")))
+            .unwrap_or_else(|| panic!("o{k} is placed"));
+        assert_eq!(lines[at - 1].trim(), format!("// occurrence {name}"));
+        assert_eq!(lines[at + 1].trim(), format!("tag(o{k}, {k});"));
+    }
 }
 
 #[test]
