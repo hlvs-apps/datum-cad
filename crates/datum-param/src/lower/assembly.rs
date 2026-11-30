@@ -826,3 +826,335 @@ pub fn lower_deliverable<B: GeometryBackend>(
         paths,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use datum_core::assembly::{build_graph_for, solve, Transform};
+    use datum_core::pipeline::CompileInput;
+
+    use super::super::tests::Describing;
+    use super::*;
+    use crate::export::{lower, prepare, LowerOptions};
+    use crate::model::{walk_occurrences, ComponentRole, Rotation, MAX_OCCURRENCES};
+
+    /// `examples/<name>` of the repository.
+    fn example(name: &str) -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples")
+            .join(name)
+    }
+
+    fn paths(plan: &AssemblyPlan) -> Vec<String> {
+        plan.occurrences.iter().map(|o| o.path.join("/")).collect()
+    }
+
+    /// The constant pose a model placement holds.
+    fn pose_of(m: &crate::model::ParamModel, p: &crate::model::Placement) -> Transform {
+        let v = |id| m.arena.value(id).expect("a value").value;
+        let rot = match p.rotation {
+            Rotation::Identity => Transform::IDENTITY.rot,
+            Rotation::Basis { x, y, z } => {
+                let x = [v(x[0]), v(x[1]), v(x[2])];
+                let y = [v(y[0]), v(y[1]), v(y[2])];
+                let z = [v(z[0]), v(z[1]), v(z[2])];
+                [[x[0], y[0], z[0]], [x[1], y[1], z[1]], [x[2], y[2], z[2]]]
+            }
+            Rotation::AxisAngle { .. } => panic!("solved poses are bases"),
+        };
+        Transform {
+            rot,
+            trans: [
+                v(p.translation[0]),
+                v(p.translation[1]),
+                v(p.translation[2]),
+            ],
+        }
+    }
+
+    // Value: protects=copies share one component, nesting is a sub-assembly, the fasteners
+    // are purchased and named like the assembled STEP, every member sits at datum's solved
+    // pose; fails_when=the distinct-part rule, the member names or the poses drift from datum
+    // assembly's; why_new=first assembly lowering; seam=the stub backend (un-located bolts are
+    // kernel-free); no_claim=the frozen bodies' geometry (the Fusion acceptance)
+    #[test]
+    fn a_nested_assembly_with_copies_and_fasteners() {
+        let file = example("sub_assembly.datum");
+        let input = CompileInput::Path(&file);
+        let prepared = prepare(input, None, &BTreeMap::new()).expect("prepared");
+        let design = prepared.design();
+        let root = prepared.root();
+        let mut b = Describing::default();
+        let plan = plan_deliverable(design, Some(&prepared.report), root, "product", &mut b)
+            .expect("plan");
+        assert!(!plan.single);
+        assert_eq!(
+            paths(&plan),
+            [
+                "br/a",
+                "br/b",
+                "cover",
+                "ISO 4762 M8x40",
+                "ISO 4762 M8x40-2",
+                "ISO 4762 M8x40-3",
+                "ISO 4762 M8x40-4"
+            ]
+        );
+        // The three plates (the lid is the same plate) are ONE component; the four screws
+        // one purchased component.
+        let names: Vec<&str> = plan.components.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["a", "ISO 4762 M8x40"]);
+        let comps: Vec<usize> = plan.occurrences.iter().map(|o| o.component).collect();
+        assert_eq!(comps, [0, 0, 0, 1, 1, 1, 1]);
+        assert!(matches!(plan.components[1].source, Source::Purchased(_)));
+        // Every member at datum's solved pose.
+        let graph = build_graph_for(design, root);
+        let solved = solve(design, &graph);
+        for (i, occ) in plan.occurrences.iter().take(3).enumerate() {
+            assert_eq!(occ.placed, Placed::Member(i));
+            assert_eq!(
+                Some(occ.pose),
+                solved.placement(i),
+                "{}",
+                occ.path.join("/")
+            );
+        }
+        assert_eq!(plan.occurrences[2].pose.trans, [0.0, 0.0, 12.0]);
+        // The legacy bolts sit on the +Z stack with the head on top (shank 40 mm down).
+        let screw_z: Vec<f64> = plan.occurrences[3..]
+            .iter()
+            .map(|o| o.pose.trans[2])
+            .collect();
+        assert_eq!(screw_z, [-28.0, -28.0, -22.0, -22.0]);
+        assert_eq!(plan.connectors.len(), 4);
+
+        // The model: the sub-assembly `br` holds two occurrences of the plate.
+        let mut b = Describing::default();
+        let lowered = lower(&prepared, &mut b, &LowerOptions::default()).expect("lowered");
+        let m = &lowered.model;
+        let comp_names: Vec<&str> = m.components.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(comp_names, ["a", "ISO 4762 M8x40", "br"]);
+        assert_eq!(m.components[0].role, ComponentRole::Made);
+        assert_eq!(
+            m.components[1].role,
+            ComponentRole::Purchased {
+                designation: "ISO 4762 M8x40".into()
+            }
+        );
+        assert_eq!(m.components[2].occurrences.len(), 2);
+        let walked: Vec<(Vec<usize>, String)> = walk_occurrences(m, MAX_OCCURRENCES)
+            .into_iter()
+            .map(|(p, n, _)| (p.0, n))
+            .collect();
+        assert_eq!(walked[0], (vec![0], "br".to_string()));
+        assert_eq!(walked[1], (vec![0, 0], "br/a".to_string()));
+        assert_eq!(walked[2], (vec![0, 1], "br/b".to_string()));
+        assert_eq!(walked[3], (vec![1], "cover".to_string()));
+        assert_eq!(walked.len(), 8);
+        // Each occurrence's placement is its planned pose.
+        for (path, occ) in lowered.deliverable.paths.iter().zip(&plan.occurrences) {
+            let o = m.occurrence(path).expect("occurrence");
+            assert_eq!(pose_of(m, &o.placement), occ.pose, "{}", occ.path.join("/"));
+        }
+        // Connectors between the members' occurrences; an un-located one says so.
+        assert_eq!(m.connectors.len(), 4);
+        assert_eq!(m.connectors[0].kind, "bolted");
+        assert_eq!(m.connectors[0].a.0, vec![0, 0]);
+        assert_eq!(m.connectors[0].b.0, vec![0, 1]);
+        let note = &m.connectors[0].note;
+        assert!(note.contains("ISO 4762 M8x40"), "{note}");
+        assert!(note.contains("un-located"), "{note}");
+        // No pose of this design moves with its one parameter (`plate_d` is unused).
+        assert!(
+            !lowered
+                .diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("W0920")),
+            "{:?}",
+            lowered.diagnostics
+        );
+    }
+
+    const PEGBOARD: &str = include_str!("../../tests/acceptance/pegboard.datum");
+
+    // Value: protects=a pose that moves with a parameter is a W0920 naming it and a fixed
+    // number, the ground's is not; fails_when=the perturbed re-solve stops being compared;
+    // why_new=first pose check; seam=stub backend; no_claim=joint mapping (later phase)
+    #[test]
+    fn a_pose_that_moves_with_a_parameter_is_reported_fixed() {
+        let prepared =
+            prepare(CompileInput::Source(PEGBOARD), None, &BTreeMap::new()).expect("prepared");
+        let mut b = Describing::default();
+        let lowered = lower(&prepared, &mut b, &LowerOptions::default()).expect("lowered");
+        let w0920: Vec<&str> = lowered
+            .diagnostics
+            .iter()
+            .filter(|d| d.code.as_deref() == Some("W0920"))
+            .map(|d| d.message.as_str())
+            .collect();
+        assert_eq!(w0920.len(), 2, "{w0920:?}");
+        assert!(
+            w0920[0].contains("`p1`") && w0920[0].contains("`w`, `d`, `t`"),
+            "{}",
+            w0920[0]
+        );
+        assert!(w0920[1].contains("`p2`"));
+        let fixed: Vec<&str> = lowered
+            .model
+            .fixed
+            .iter()
+            .map(|f| f.site.as_str())
+            .collect();
+        assert!(
+            fixed.contains(&"occurrence p1") && fixed.contains(&"occurrence p2"),
+            "{fixed:?}"
+        );
+        assert!(!fixed.contains(&"occurrence b"));
+        // The two pegs are one component; the pegs sit at datum's solved poses.
+        let m = &lowered.model;
+        assert_eq!(m.components.len(), 2);
+        let tx: Vec<f64> = m
+            .occurrences
+            .iter()
+            .map(|o| pose_of(m, &o.placement).trans[0])
+            .collect();
+        assert_eq!(tx, [0.0, 15.0, 45.0]);
+        // Without the check, nothing is reported.
+        let mut b = Describing::default();
+        let quiet = lower(
+            &prepared,
+            &mut b,
+            &LowerOptions {
+                check_poses: false,
+                ..LowerOptions::default()
+            },
+        )
+        .expect("lowered");
+        assert!(!quiet
+            .diagnostics
+            .iter()
+            .any(|d| d.code.as_deref() == Some("W0920")));
+    }
+
+    const TWINS: &str = r#"
+        struct Seat { d: Length }
+        fn main() { process fdm; emit rig(); }
+        fn block(w: Length, h: Length) -> Solid {
+            let body = box(w, 10mm, h);
+            provide(body.top, Seat { d: 1mm }, move(cylinder(1mm, 1mm, datum_z()), 0mm, 0mm, h));
+            provide(body.foot, Seat { d: 1mm }, body);
+            return body;
+        }
+        fn rig(w: Length = 10mm, w2: Length = 10mm, h: Length = 4mm) -> Part {
+            let a = block(w, h);
+            let b = block(w, h);
+            let c = block(w2, h);
+            glue(a.top, b.foot);
+            glue(b.top, c.foot);
+            return assembly(a, b, c);
+        }
+    "#;
+
+    // Value: protects=two parts identical at the default point but following different
+    // parameters are separate components (a change of one must not move the other);
+    // identical copies share one; fails_when=the parametric signature is dropped from the
+    // identity; why_new=the parametric half of the distinct-part rule; seam=none; no_claim=-
+    #[test]
+    fn copies_share_a_component_only_when_they_follow_the_parameters_alike() {
+        let prepared =
+            prepare(CompileInput::Source(TWINS), None, &BTreeMap::new()).expect("prepared");
+        let mut b = Describing::default();
+        let plan = plan_deliverable(
+            prepared.design(),
+            Some(&prepared.report),
+            prepared.root(),
+            "rig",
+            &mut b,
+        )
+        .expect("plan");
+        let comps: Vec<usize> = plan.occurrences.iter().map(|o| o.component).collect();
+        assert_eq!(comps, [0, 0, 1], "{plan:#?}");
+        let names: Vec<&str> = plan.components.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["a", "c"]);
+        // Without the bindings (no parametric record) the distinct-print rule alone merges
+        // all three.
+        let mut plain = prepared.design().clone();
+        plain.param = None;
+        let plan = plan_deliverable(&plain, None, prepared.root(), "rig", &mut b).expect("plan");
+        let comps: Vec<usize> = plan.occurrences.iter().map(|o| o.component).collect();
+        assert_eq!(comps, [0, 0, 0]);
+    }
+
+    // Value: protects=a single part is one component, one identity occurrence named by the
+    // model (the writer builds it in the root); fails_when=a lone part grows an assembly
+    // level; why_new=first single-part lowering; seam=none; no_claim=-
+    #[test]
+    fn a_single_part_is_one_component_at_the_identity() {
+        let src = "fn main() { emit plate(); }\n\
+                   fn plate(w: Length = 40mm) -> Solid { return box(w, 20mm, 5mm); }";
+        let prepared =
+            prepare(CompileInput::Source(src), None, &BTreeMap::new()).expect("prepared");
+        let mut b = Describing::default();
+        let lowered = lower(&prepared, &mut b, &LowerOptions::default()).expect("lowered");
+        assert!(lowered.plan.single);
+        let m = &lowered.model;
+        assert_eq!(m.name, "plate");
+        assert_eq!(m.components.len(), 1);
+        assert_eq!(m.components[0].name, "plate");
+        assert_eq!(m.occurrences.len(), 1);
+        assert_eq!(m.occurrences[0].name, "plate");
+        assert_eq!(m.occurrences[0].placement.rotation, Rotation::Identity);
+        assert!(m.connectors.is_empty());
+    }
+
+    // Value: protects=a member with no connector path to ground refuses the export (E0921)
+    // instead of a made-up pose; fails_when=a disconnected member is placed at identity;
+    // why_new=E0921; seam=none; no_claim=-
+    #[test]
+    fn a_loose_member_has_no_pose() {
+        let src = r#"
+            fn main() { emit rig(); }
+            fn rig() -> Part {
+                let a = box(10mm, 10mm, 4mm);
+                let b = box(10mm, 10mm, 4mm);
+                return assembly(a, b);
+            }
+        "#;
+        let prepared =
+            prepare(CompileInput::Source(src), None, &BTreeMap::new()).expect("prepared");
+        let mut b = Describing::default();
+        let e =
+            plan_deliverable(prepared.design(), None, prepared.root(), "rig", &mut b).unwrap_err();
+        assert_eq!(e[0].code.as_deref(), Some("E0921"), "{e:?}");
+        assert!(e[0].message.contains("`b`"), "{}", e[0].message);
+    }
+
+    // Value: protects=pose_dependence skips a re-run of another structure and reports a moved
+    // pose once per parameter; fails_when=the comparison aligns other occurrences;
+    // why_new=pure helper; seam=none; no_claim=-
+    #[test]
+    fn pose_dependence_compares_like_structures_only() {
+        let occ = |x: f64| PlannedOccurrence {
+            path: vec!["p".into()],
+            component: 0,
+            pose: Transform::translation(x, 0.0, 0.0),
+            placed: Placed::Member(0),
+        };
+        let plan = |xs: &[f64]| AssemblyPlan {
+            root: ShapeId(0),
+            members: Vec::new(),
+            single: false,
+            components: Vec::new(),
+            occurrences: xs.iter().map(|x| occ(*x)).collect(),
+            connectors: Vec::new(),
+        };
+        let base = plan(&[1.0]);
+        let moved = vec![
+            ("a".to_string(), plan(&[1.0 + 1e-15])),
+            ("b".to_string(), plan(&[1.5])),
+            ("c".to_string(), plan(&[2.0, 3.0])),
+        ];
+        assert_eq!(pose_dependence(&base, &moved), vec![vec!["b".to_string()]]);
+    }
+}
