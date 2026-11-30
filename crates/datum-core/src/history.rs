@@ -97,6 +97,47 @@ pub(crate) fn shape_height(design: &Design, id: ShapeId) -> Option<f64> {
     }
 }
 
+/// The IR number [`shape_height`] reads — the height / `dz` / width slot of the base
+/// primitive, found by the same walk — or `None` exactly when [`shape_height`] is `None`.
+/// The parametric export expresses a legacy `+Z` stack offset by that slot's expression.
+pub fn shape_height_slot(design: &Design, id: ShapeId) -> Option<crate::param::Slot> {
+    use crate::param::slots::ShapeField;
+    let mut cur = id;
+    let mut guard = design.shapes.len() + 1;
+    loop {
+        if guard == 0 {
+            return None;
+        }
+        guard -= 1;
+        let s = design.shapes.get(cur.0)?;
+        let field = match &s.kind {
+            ShapeKind::Cylinder { .. } | ShapeKind::Cone { .. } => ShapeField::Height,
+            ShapeKind::Gear { .. } => ShapeField::Width,
+            ShapeKind::Box { .. } => ShapeField::Dz,
+            ShapeKind::BoreHole { .. } => {
+                cur = *s.inputs.first()?;
+                continue;
+            }
+            ShapeKind::Translate { dx, dy, dz }
+                if dx.value.abs() < AXIS_EPS
+                    && dy.value.abs() < AXIS_EPS
+                    && dz.value.abs() < AXIS_EPS =>
+            {
+                cur = *s.inputs.first()?;
+                continue;
+            }
+            ShapeKind::Rotate {
+                ax, ay, az, angle, ..
+            } if rotation_preserves_z(ax.value, ay.value, az.value, angle.value) => {
+                cur = *s.inputs.first()?;
+                continue;
+            }
+            _ => return None,
+        };
+        return Some(crate::param::Slot::Shape { shape: cur, field });
+    }
+}
+
 /// The exact `+Z` interval `(z_min, z_max)` (mm) a shape occupies ON THE BORE AXIS
 /// (`x = y = 0`), in the global frame, descending construction history — or `None`
 /// when the IR cannot know it exactly. A `+Z` origin bore commutes with a rotation
@@ -232,22 +273,28 @@ pub(crate) fn construction_frame(
                 acc = acc.compose(&r);
             }
             ShapeKind::Union => {
-                return Err("the locator is (or is built on) a `union`, whose members sit at \
+                return Err(
+                    "the locator is (or is built on) a `union`, whose members sit at \
                             different poses"
-                    .to_string())
+                        .to_string(),
+                )
             }
             ShapeKind::LinearPattern { .. } | ShapeKind::CircularPattern { .. } => {
-                return Err("the locator is (or is built on) a pattern, whose copies sit at \
+                return Err(
+                    "the locator is (or is built on) a pattern, whose copies sit at \
                             different poses"
-                    .to_string())
+                        .to_string(),
+                )
             }
             ShapeKind::ImportedAssembly { .. } => {
                 return Err("the locator is a multi-body `import_assembly`".to_string())
             }
             ShapeKind::Mirror { .. } => {
-                return Err("the locator is (or is built on) a `mirror`, whose reflection flips \
+                return Err(
+                    "the locator is (or is built on) a `mirror`, whose reflection flips \
                             handedness, so it has no rigid mate frame"
-                    .to_string())
+                        .to_string(),
+                )
             }
             // Leaf primitives: built at the origin in their own frame.
             ShapeKind::Axis

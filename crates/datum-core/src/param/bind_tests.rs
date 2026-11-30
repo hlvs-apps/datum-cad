@@ -234,20 +234,83 @@ fn probe(len: Length = 12mm) -> Part {
     assert!(r.frozen.iter().all(|f| f.depends_on == ["len"]));
     assert_eq!(r.tracked, 0);
 
-    // A located interface's mate frame is derived from its locator.
+    // A located interface's mate frame is its locator's construction frame: read from a
+    // `move` whose offset a builtin derived, it is derived too.
     let located = "
 struct Pad { w: Length }
 fn probe(t: Length = 3mm, w: Length = 10mm) -> Solid {
     let body = box(60mm, 40mm, t);
-    provide(body.pad_spot, Pad { w: w }, move(box(10mm, 10mm, 1mm), 40mm, 26mm, t));
+    provide(body.pad_spot, Pad { w: w }, move(box(10mm, 10mm, 1mm), 40mm, 26mm, hypot(t, 0mm)));
     return body;
 }
 ";
     let r = report(located, "probe");
-    assert_eq!(
-        frozen(&r),
-        [("#0 frame origin z".to_string(), names(&["t"]))]
+    let f = frozen(&r);
+    assert!(
+        f.contains(&("#0 frame origin z".to_string(), names(&["t"]))),
+        "{f:?}"
     );
+}
+
+// Value: protects=a located interface's mate frame follows its locator's tracked `move` /
+// `rotate` numbers (no W0901 for `frame origin ← t`), every frame number bound exactly once
+// and verified by the perturbation check (a rotation by a parametric angle included);
+// fails_when=provide binds the frame untracked again, or a tracked frame number mispredicts
+// a re-run (E0902); why_new=Phase 6 (joints need the frames as expressions); seam=none;
+// no_claim=frames of the joint builders (`ball_joint`, rides: derived, untracked)
+#[test]
+fn a_located_frame_follows_its_locator() {
+    let src = "
+struct Pad { w: Length }
+fn probe(t: Length = 3mm, x: Length = 40mm, a: Angle = 30deg) -> Solid {
+    let body = box(60mm, 40mm, t);
+    provide(body.pad_spot, Pad { w: 1mm }, move(box(10mm, 10mm, 1mm), x / 2, 26mm, t));
+    provide(body.side, Pad { w: 1mm }, move(rotate(cylinder(2mm, 1mm, datum_z()), 1, 0, 0, a), x, 0mm, t / 2));
+    return body;
+}
+";
+    let r = report(src, "probe");
+    assert!(r.frozen.is_empty(), "{:?}", frozen(&r));
+    let c = compile_parametric(CompileInput::Source(src), Some("probe"), &BTreeMap::new());
+    let design = c.design.as_ref().expect("compiles");
+    assert!(coverage(design).is_complete());
+    let rec = design.param.as_ref().expect("a record");
+    let sym = |iface: usize, field: slots::InterfaceField| {
+        rec.binding_map()
+            .get(&Slot::Interface {
+                interface: iface,
+                field,
+            })
+            .map(|b| b.sym)
+    };
+    use slots::{Coord, InterfaceField as F};
+    // Origin x of the first frame is `x / 2`, z is `t`; the rotation is constant.
+    let Some(Sym::Tracked(ox)) = sym(0, F::FrameOrigin(Coord::X)) else {
+        panic!("origin x untracked")
+    };
+    assert_eq!(rec.arena.display(ox), "x / 2");
+    assert!(matches!(
+        sym(0, F::FrameOrigin(Coord::Z)),
+        Some(Sym::Tracked(_))
+    ));
+    assert_eq!(
+        sym(0, F::FrameRotation { row: 0, col: 0 }),
+        Some(Sym::Const)
+    );
+    // The second frame turns with `a` about +X: its rotation is tracked.
+    for (row, col) in [(1, 1), (1, 2), (2, 1), (2, 2)] {
+        assert!(
+            matches!(sym(1, F::FrameRotation { row, col }), Some(Sym::Tracked(_))),
+            "rotation {row} {col}"
+        );
+    }
+    // `cos a + 1 · 1 · (1 − cos a)`: Rodrigues' formula, term for term (1 at every `a`).
+    let Some(Sym::Tracked(r00)) = sym(1, F::FrameRotation { row: 0, col: 0 }) else {
+        panic!("rotation 0 0")
+    };
+    let at = BTreeMap::from([("a".to_string(), Quantity::rad(1.1))]);
+    let v = rec.arena.evaluate(r00, &at).expect("evaluates").value;
+    assert!((v - 1.0).abs() < 1e-15, "{v}");
 }
 
 #[test]

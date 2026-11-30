@@ -68,6 +68,7 @@
 
 pub mod check;
 pub mod expr;
+pub(crate) mod frame;
 pub mod slots;
 
 pub use check::{check_bindings, DependencyReport};
@@ -396,6 +397,9 @@ pub(crate) struct ParamState {
     guard_keys: BTreeSet<(GuardKind, Option<Cond>, bool, Span)>,
     bindings: Vec<Binding>,
     bound: BTreeSet<Slot>,
+    /// Each bound slot's FIRST tracking (what a later builtin reads back, e.g. a located
+    /// interface's frame from its locator's `move` numbers).
+    syms: BTreeMap<Slot, Sym<ExprId>>,
     dropped: u64,
 }
 
@@ -409,6 +413,7 @@ impl ParamState {
             guard_keys: BTreeSet::new(),
             bindings: Vec::new(),
             bound: BTreeSet::new(),
+            syms: BTreeMap::new(),
             dropped: 0,
         }
     }
@@ -416,7 +421,13 @@ impl ParamState {
     /// Bind `slot` (recorded even when it is bound already — [`coverage`] reports it).
     pub(crate) fn bind(&mut self, slot: Slot, sym: Sym<ExprId>, span: Span) {
         self.bound.insert(slot.clone());
+        self.syms.entry(slot.clone()).or_insert(sym);
         self.bindings.push(Binding { slot, sym, span });
+    }
+
+    /// The tracking `slot` was (first) bound with, if it is bound.
+    pub(crate) fn sym_of(&self, slot: &Slot) -> Option<Sym<ExprId>> {
+        self.syms.get(slot).copied()
     }
 
     /// Whether `slot` has a binding.

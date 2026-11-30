@@ -33,9 +33,8 @@ use crate::diag::Diagnostic;
 use crate::geom_stub;
 use crate::ir::{
     CompareOp, Connection, Connector, ConnectorKind, Design, FaceRef, FitSymbol, Interface,
-    MateKind, Metric, Obligation, ObligationPredicate, PartId, PartKind, PathId, Process,
-    NutRef, PanelNut, ProfileId, ShapeId, ShapeKind, Signature, StandardPartKind, SubShapeKind,
-    SubShapeRef,
+    MateKind, Metric, NutRef, Obligation, ObligationPredicate, PanelNut, PartId, PartKind, PathId,
+    Process, ProfileId, ShapeId, ShapeKind, Signature, StandardPartKind, SubShapeKind, SubShapeRef,
 };
 use crate::param::slots::{IrMark, IrObject};
 use crate::param::{CmpOp, Cond, ExprId, GuardKind, Op, ParamKind, ParamState, Sym};
@@ -359,7 +358,11 @@ fn material_along_axis(
                 crate::ir::ThreadKind::Hole => crate::printed_thread::Kind::Hole,
             };
             let r = crate::printed_thread::radii(kind, t.d, t.pitch).major;
-            let z0 = if t.kind == crate::ir::ThreadKind::Hole { -t.pitch } else { 0.0 };
+            let z0 = if t.kind == crate::ir::ThreadKind::Hole {
+                -t.pitch
+            } else {
+                0.0
+            };
             boxed([-r, -r, z0], [r, r, t.length]);
             continue;
         }
@@ -424,7 +427,9 @@ fn material_along_axis(
             K::Fillet { radius } | K::FilletIn { radius } | K::FilletEdges { radius, .. } => {
                 stack.push((first?, local, grow + radius.value.abs()));
             }
-            K::Chamfer { distance } | K::ChamferIn { distance } | K::ChamferEdges { distance, .. } => {
+            K::Chamfer { distance }
+            | K::ChamferIn { distance }
+            | K::ChamferEdges { distance, .. } => {
                 stack.push((first?, local, grow + distance.value.abs()));
             }
             _ => return None,
@@ -1347,10 +1352,7 @@ impl<'a> Evaluator<'a> {
                     }
                 }
                 Stmt::LetTuple {
-                    names,
-                    value,
-                    span,
-                    ..
+                    names, value, span, ..
                 } => {
                     let v = self.eval_expr(value, scope)?;
                     match v {
@@ -1519,10 +1521,7 @@ impl<'a> Evaluator<'a> {
                     Value::List(items) => items,
                     other => {
                         self.fatal(
-                            format!(
-                                "`for` can only iterate a list, found {}",
-                                other.kind_name()
-                            ),
+                            format!("`for` can only iterate a list, found {}", other.kind_name()),
                             list_e.span(),
                             "E0393",
                         );
@@ -1936,7 +1935,9 @@ impl<'a> Evaluator<'a> {
         let mut seen = vec![false; n];
         let mut stack: Vec<usize> = roots.iter().rev().map(|r| r.0).collect();
         while let Some(i) = stack.pop() {
-            let Some(slot) = seen.get_mut(i) else { continue };
+            let Some(slot) = seen.get_mut(i) else {
+                continue;
+            };
             if std::mem::replace(slot, true) {
                 continue;
             }
@@ -1960,7 +1961,9 @@ impl<'a> Evaluator<'a> {
         let unknown = configure && program_assigns_process(self.program);
         // `Ok(process)` — judged by it (`None` = not set); `Err(())` — fdm or not known.
         let judge = |part: Option<usize>| -> Result<Option<String>, ()> {
-            let own = part.and_then(|p| resolver.part(ShapeId(p)).process).map(|b| b.ident().to_string());
+            let own = part
+                .and_then(|p| resolver.part(ShapeId(p)).process)
+                .map(|b| b.ident().to_string());
             let process = match own {
                 Some(p) => Some(p),
                 None if unknown => return Err(()),
@@ -1981,7 +1984,9 @@ impl<'a> Evaluator<'a> {
         for &p in &parts {
             stack.push(p);
             while let Some(i) = stack.pop() {
-                let Some(slot) = owned.get_mut(i) else { continue };
+                let Some(slot) = owned.get_mut(i) else {
+                    continue;
+                };
                 if std::mem::replace(slot, true) {
                     continue;
                 }
@@ -1994,7 +1999,9 @@ impl<'a> Evaluator<'a> {
             }
             stack.push(p);
             while let Some(i) = stack.pop() {
-                let Some(slot) = bad_owner.get_mut(i) else { continue };
+                let Some(slot) = bad_owner.get_mut(i) else {
+                    continue;
+                };
                 if slot.is_some() {
                     continue;
                 }
@@ -2032,8 +2039,14 @@ impl<'a> Evaluator<'a> {
                 t.span,
             )
             .with_code("E0499");
-            if let Some(span) = owner.and_then(|o| self.design.shapes.get(o)).map(|s| s.span) {
-                d = d.with_label(crate::diag::Label::new(span, format!("this part is made by `{process}`")));
+            if let Some(span) = owner
+                .and_then(|o| self.design.shapes.get(o))
+                .map(|s| s.span)
+            {
+                d = d.with_label(crate::diag::Label::new(
+                    span,
+                    format!("this part is made by `{process}`"),
+                ));
             }
             out.push(d);
         }
@@ -2077,11 +2090,16 @@ impl<'a> Evaluator<'a> {
                     bases_of.entry(tool).or_default().push(base);
                     pairs += 1;
                 }
-                let members = tool_members.entry(tool).or_insert_with(|| match self.design.shapes.get(tool.0) {
-                    Some(t) if matches!(t.kind, K::Union | K::Fuse) => {
-                        t.inputs.iter().copied().filter(|i| wanted.contains(i)).collect()
+                let members = tool_members.entry(tool).or_insert_with(|| {
+                    match self.design.shapes.get(tool.0) {
+                        Some(t) if matches!(t.kind, K::Union | K::Fuse) => t
+                            .inputs
+                            .iter()
+                            .copied()
+                            .filter(|i| wanted.contains(i))
+                            .collect(),
+                        _ => Vec::new(),
                     }
-                    _ => Vec::new(),
                 });
                 for &m in members.iter() {
                     bases_of.entry(m).or_default().push(base);
@@ -2096,8 +2114,13 @@ impl<'a> Evaluator<'a> {
         if self.spend_n(pairs, first_span).is_err() {
             return;
         }
-        let threads: BTreeMap<ShapeId, usize> =
-            self.design.threads.iter().enumerate().map(|(i, t)| (t.shape, i)).collect();
+        let threads: BTreeMap<ShapeId, usize> = self
+            .design
+            .threads
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (t.shape, i))
+            .collect();
         for k in 0..self.design.screws.len() {
             let spec = self.design.screws[k].clone();
             let (Some(hole), Some(thread)) = (
@@ -2109,7 +2132,9 @@ impl<'a> Evaluator<'a> {
             let Some(bases) = bases_of.get(&spec.hole_shape) else {
                 continue;
             };
-            let Ok(frame) = crate::joint::placed_joint_frame(&self.design, hole.shape, spec.hole_shape) else {
+            let Ok(frame) =
+                crate::joint::placed_joint_frame(&self.design, hole.shape, spec.hole_shape)
+            else {
                 continue;
             };
             // The largest bound over the bases (the hole part is one of them); none when
@@ -2117,7 +2142,14 @@ impl<'a> Evaluator<'a> {
             let mut bound: Option<f64> = Some(0.0);
             let mut budget = self.fuel;
             for &base in bases {
-                match material_along_axis(&self.design, &threads, base, &frame, spec.engaged, &mut budget) {
+                match material_along_axis(
+                    &self.design,
+                    &threads,
+                    base,
+                    &frame,
+                    spec.engaged,
+                    &mut budget,
+                ) {
                     Some(u) => bound = bound.map(|b| b.max(u)),
                     None => {
                         bound = None;
@@ -2159,7 +2191,10 @@ impl<'a> Evaluator<'a> {
                         spec.span,
                     )
                     .with_code("E0772")
-                    .with_label(crate::diag::Label::new(part_span, "the part the hole is cut into"))
+                    .with_label(crate::diag::Label::new(
+                        part_span,
+                        "the part the hole is cut into",
+                    ))
                     .with_label(crate::diag::Label::new(hole.span, "the printed hole")),
                 );
                 self.aborted = true;
@@ -2289,7 +2324,11 @@ impl<'a> Evaluator<'a> {
             _ => {}
         }
         let (process, part, shape) = match &v {
-            Value::Part { process, part, shape } => (
+            Value::Part {
+                process,
+                part,
+                shape,
+            } => (
                 process.clone().or_else(|| self.default_process.clone()),
                 *part,
                 Some(*shape),
@@ -2636,7 +2675,10 @@ impl<'a> Evaluator<'a> {
                 // the module-loader's job (a later stage); in a single-module
                 // evaluation this names nothing local, so it is a clean error.
                 self.fatal(
-                    format!("unresolved module reference `{}::{}`", module.node, name.node),
+                    format!(
+                        "unresolved module reference `{}::{}`",
+                        module.node, name.node
+                    ),
                     *span,
                     "E0376",
                 );
@@ -2660,7 +2702,10 @@ impl<'a> Evaluator<'a> {
             } => {
                 // `lib::Seat { … }` the module loader did not resolve (see `Expr::Path`).
                 self.fatal(
-                    format!("unresolved module reference `{}::{}`", module.node, name.node),
+                    format!(
+                        "unresolved module reference `{}::{}`",
+                        module.node, name.node
+                    ),
                     *span,
                     "E0376",
                 );
@@ -2986,10 +3031,12 @@ impl<'a> Evaluator<'a> {
         // default when null).
         if field == "process" {
             return match &base_v {
-                Value::Part { process, .. } => match process.clone().or_else(|| self.default_process.clone()) {
-                    Some(p) => Ok(Value::Target(p)),
-                    None => Ok(Value::Unit),
-                },
+                Value::Part { process, .. } => {
+                    match process.clone().or_else(|| self.default_process.clone()) {
+                        Some(p) => Ok(Value::Target(p)),
+                        None => Ok(Value::Unit),
+                    }
+                }
                 Value::Shape(_) => match self.default_process.clone() {
                     Some(p) => Ok(Value::Target(p)),
                     None => Ok(Value::Unit),
@@ -3117,7 +3164,10 @@ impl<'a> Evaluator<'a> {
         // mate to a sub-assembly returned by another function — `bolt(sub.deck, ...)`.
         // (A leaf `Part` — a solid-with-process, `part: None` — falls through to the
         // plain shape handling below.)
-        if let Value::Part { part: Some(pid), .. } = &base_v {
+        if let Value::Part {
+            part: Some(pid), ..
+        } = &base_v
+        {
             let pid = *pid;
             return self.eval_part_interface(pid, field, span);
         }
@@ -3179,10 +3229,20 @@ impl<'a> Evaluator<'a> {
         if self.providing_face {
             return Ok(Value::Face(face));
         }
-        let mut on_face = self.design.interfaces.iter().enumerate().filter(|(_, i)| i.face == face);
+        let mut on_face = self
+            .design
+            .interfaces
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| i.face == face);
         if let Some((idx, _)) = on_face.next() {
             if on_face.next().is_some() {
-                let n = self.design.interfaces.iter().filter(|i| i.face == face).count();
+                let n = self
+                    .design
+                    .interfaces
+                    .iter()
+                    .filter(|i| i.face == face)
+                    .count();
                 self.fatal(
                     format!(
                         "face `{}` carries {n} located interfaces (one per locator), so naming \
@@ -3320,12 +3380,7 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    fn eval_standard_part_field(
-        &mut self,
-        idx: usize,
-        field: &str,
-        span: Span,
-    ) -> EvalOut<Value> {
+    fn eval_standard_part_field(&mut self, idx: usize, field: &str, span: Span) -> EvalOut<Value> {
         let part = match self.design.standard_parts.get(idx) {
             Some(p) => p,
             None => {
@@ -3337,8 +3392,7 @@ impl<'a> Evaluator<'a> {
             // Tabulated by the norm for a designation the source names literally.
             Some(q) => Ok(Value::konst(*q)),
             None => {
-                let available: Vec<&str> =
-                    part.dimensions.keys().map(String::as_str).collect();
+                let available: Vec<&str> = part.dimensions.keys().map(String::as_str).collect();
                 self.fatal(
                     format!(
                         "standard part `{}` has no dimension `{}` (available: {})",
@@ -3627,41 +3681,39 @@ impl<'a> Evaluator<'a> {
                 // source binding each argument was written as. A spread hides the
                 // per-member expression, so it records none (members fall back to
                 // `part-<i>`).
-                self.pending_assembly_names = if args
-                    .iter()
-                    .any(|a| matches!(a.value, Expr::Spread { .. }))
-                {
-                    // A spread names its elements `name 1`, `name 2`, … (as `union` does) —
-                    // kept in a presentation table of its own (`Design::spread_names`), so
-                    // the recorded member names of every existing design stay as they were.
-                    let mut names: Vec<Option<String>> = Vec::new();
-                    for a in union_arg_names(args, &argv) {
-                        for i in 0..a.count {
-                            names.push(a.stem.as_ref().map(|s| {
-                                if a.spread {
-                                    format!("{s} {}", i + 1)
-                                } else {
-                                    s.clone()
-                                }
-                            }));
+                self.pending_assembly_names =
+                    if args.iter().any(|a| matches!(a.value, Expr::Spread { .. })) {
+                        // A spread names its elements `name 1`, `name 2`, … (as `union` does) —
+                        // kept in a presentation table of its own (`Design::spread_names`), so
+                        // the recorded member names of every existing design stay as they were.
+                        let mut names: Vec<Option<String>> = Vec::new();
+                        for a in union_arg_names(args, &argv) {
+                            for i in 0..a.count {
+                                names.push(a.stem.as_ref().map(|s| {
+                                    if a.spread {
+                                        format!("{s} {}", i + 1)
+                                    } else {
+                                        s.clone()
+                                    }
+                                }));
+                            }
                         }
-                    }
-                    self.pending_spread_names = Some(names);
-                    None
-                } else {
-                    Some(
-                        args.iter()
-                            .map(|a| match &a.value {
-                                Expr::Ident { name, .. } => Some(name.clone()),
-                                Expr::Call { callee, .. } => match callee.as_ref() {
+                        self.pending_spread_names = Some(names);
+                        None
+                    } else {
+                        Some(
+                            args.iter()
+                                .map(|a| match &a.value {
                                     Expr::Ident { name, .. } => Some(name.clone()),
+                                    Expr::Call { callee, .. } => match callee.as_ref() {
+                                        Expr::Ident { name, .. } => Some(name.clone()),
+                                        _ => None,
+                                    },
                                     _ => None,
-                                },
-                                _ => None,
-                            })
-                            .collect(),
-                    )
-                };
+                                })
+                                .collect(),
+                        )
+                    };
             }
             if let Some(v) = self.eval_builtin(&name, &argv, &argprov, span)? {
                 if name == "union" {
@@ -3757,9 +3809,10 @@ impl<'a> Evaluator<'a> {
             Expr::Ident { name, .. } => {
                 scope.lookup_prov(name).cloned().unwrap_or(Provenance::None)
             }
-            Expr::Binary { lhs, rhs, .. } => {
-                prov_join(self.classify_prov(lhs, scope), self.classify_prov(rhs, scope))
-            }
+            Expr::Binary { lhs, rhs, .. } => prov_join(
+                self.classify_prov(lhs, scope),
+                self.classify_prov(rhs, scope),
+            ),
             // A negation modifies a tracked value: it is no longer directly editable,
             // so demote `Direct` to `Derived` while keeping the reads.
             Expr::Unary { operand, .. } => match self.classify_prov(operand, scope) {
@@ -4736,9 +4789,22 @@ impl<'a> Evaluator<'a> {
                     .take()
                     .filter(|n| n.len() == argv.len())
                     .unwrap_or_else(|| vec![None; argv.len()]);
-                if let Some(spread) = self.pending_spread_names.take().filter(|n| n.len() == argv.len()) {
+                if let Some(spread) = self
+                    .pending_spread_names
+                    .take()
+                    .filter(|n| n.len() == argv.len())
+                {
                     for ((v, _), name) in argv.iter().zip(spread) {
-                        let (Some(name), Value::Shape(id) | Value::Part { shape: id, part: None, .. }) = (name, v) else {
+                        let (
+                            Some(name),
+                            Value::Shape(id)
+                            | Value::Part {
+                                shape: id,
+                                part: None,
+                                ..
+                            },
+                        ) = (name, v)
+                        else {
                             continue;
                         };
                         self.design.spread_names.push((*id, name));
@@ -4817,7 +4883,10 @@ impl<'a> Evaluator<'a> {
                             let p = process
                                 .as_ref()
                                 .map(|t| Process::Fabricated { target: t.clone() });
-                            (*shape, self.design.add_part(PartKind::Solid(*shape), p, *vspan))
+                            (
+                                *shape,
+                                self.design.add_part(PartKind::Solid(*shape), p, *vspan),
+                            )
                         }
                         // A bare solid: record it as a leaf made part.
                         Value::Shape(s) => {
@@ -4879,9 +4948,14 @@ impl<'a> Evaluator<'a> {
                     })
                     .map(|(i, _)| i)
                     .collect();
-                let part =
-                    self.design
-                        .add_part(PartKind::Assembly { children, connectors }, None, span);
+                let part = self.design.add_part(
+                    PartKind::Assembly {
+                        children,
+                        connectors,
+                    },
+                    None,
+                    span,
+                );
                 Ok(Some(Value::Part {
                     shape,
                     process: None,
@@ -5100,8 +5174,8 @@ impl<'a> Evaluator<'a> {
         for (i, p) in params.iter().enumerate() {
             if apply_overrides {
                 if let Some(q) = self.overrides.get(&p.name.node).copied() {
-                    let reference = self
-                        .param_reference_quantity(slot[i], p.default.as_ref(), &p.ty);
+                    let reference =
+                        self.param_reference_quantity(slot[i], p.default.as_ref(), &p.ty);
                     match self.validate_override(&p.name.node, q, reference, span) {
                         Ok(qq) => {
                             self.overrides_applied.insert(p.name.node.clone());
@@ -5115,9 +5189,7 @@ impl<'a> Evaluator<'a> {
             match slot[i] {
                 Some(expr) => sources.push((p.name.node.clone(), Source::Caller(expr))),
                 None => match &p.default {
-                    Some(default) => {
-                        sources.push((p.name.node.clone(), Source::Default(default)))
-                    }
+                    Some(default) => sources.push((p.name.node.clone(), Source::Default(default))),
                     None => {
                         self.fatal(
                             format!("`{}` is missing argument `{}`", f.name.node, p.name.node),
@@ -5226,7 +5298,10 @@ impl<'a> Evaluator<'a> {
     ) -> Result<Quantity, ()> {
         if !over.value.is_finite() {
             self.fatal(
-                format!("argument override `{}` is non-finite ({})", name, over.value),
+                format!(
+                    "argument override `{}` is non-finite ({})",
+                    name, over.value
+                ),
                 span,
                 "E0363",
             );
@@ -5323,12 +5398,7 @@ impl<'a> Evaluator<'a> {
     /// `pocket_to_fit`/`insertion_bevel` builders take their mate as a `.mate_*` FaceSet;
     /// a `.face_*` (or any non-mate) FaceSet in the mate slot is an author error (a
     /// mate must name a MATE feature of the foreign part, not an arbitrary face).
-    fn require_mate_kind(
-        &mut self,
-        fname: &str,
-        tag: &str,
-        span: Span,
-    ) -> EvalOut<MateKind> {
+    fn require_mate_kind(&mut self, fname: &str, tag: &str, span: Span) -> EvalOut<MateKind> {
         match MateKind::from_tag(tag) {
             Some(k) => Ok(k),
             None => {
@@ -5369,8 +5439,9 @@ impl<'a> Evaluator<'a> {
         let target = self.default_process.clone().unwrap_or_default();
         // interference(pocket, imported) <= 0.0 — the hard fit gate.
         self.design.obligations.push(Obligation {
-            description: "interference(pocket, imported_part) <= 0.0 (auto: the part fits the pocket)"
-                .to_string(),
+            description:
+                "interference(pocket, imported_part) <= 0.0 (auto: the part fits the pocket)"
+                    .to_string(),
             target: target.clone(),
             predicate: Some(ObligationPredicate {
                 metric: Metric::Interference,
@@ -5518,11 +5589,7 @@ impl<'a> Evaluator<'a> {
     /// module-qualified call, a material property) runs through the fueled evaluator.
     /// A side that itself measures (`clearance(…)` on both sides) is not a constant
     /// (`None`: the obligation is then an unsupported predicate, as before).
-    fn obligation_constant(
-        &mut self,
-        expr: &Expr,
-        scope: &mut Scope,
-    ) -> EvalOut<Option<Quantity>> {
+    fn obligation_constant(&mut self, expr: &Expr, scope: &mut Scope) -> EvalOut<Option<Quantity>> {
         if let Some(q) = self.const_quantity(expr, scope) {
             return Ok(Some(q));
         }
@@ -5907,14 +5974,38 @@ impl<'a> Evaluator<'a> {
             }
         }
         // The signature's numbers are the struct literal's fields; a located
-        // interface's frame is derived from its locator (bound untracked).
+        // interface's frame is its locator's construction frame — replayed on the tracked
+        // `move` / `rotate` numbers (`param::frame`), bound where it reproduces the frame
+        // bit for bit, else untracked.
         let mut src = if self.param.is_some() {
             signature_sources(&signature, &sig_fields)
         } else {
             Vec::new()
         };
         if frame.is_some() {
-            src.extend([None; 12]);
+            let tracked = match (self.param.as_mut(), locator) {
+                (Some(st), Some(loc)) => {
+                    let (n0, g0) = (st.nodes(), st.guard_count());
+                    let nums = crate::param::frame::frame_sources(st, &self.design, loc);
+                    self.charge_param(n0, g0, span)?;
+                    nums
+                }
+                _ => None,
+            };
+            match tracked {
+                // A frame number is a Length (origin) or a ratio (rotation): the walk's
+                // scalar products are `Count`s of the same value — the slot's dimension.
+                Some(nums) => src.extend(nums.into_iter().enumerate().map(|(k, (q, s))| {
+                    let dim = if k < 3 {
+                        crate::units::Dimension::Length
+                    } else {
+                        crate::units::Dimension::Dimensionless
+                    };
+                    (q.dim == dim || (k >= 3 && q.dim.is_scalar_like()))
+                        .then_some((Quantity::new(q.value, dim), s))
+                })),
+                None => src.extend([None; 12]),
+            }
         }
         self.design.interfaces.push(Interface {
             face,
@@ -6047,8 +6138,12 @@ impl<'a> Evaluator<'a> {
             }
         };
         self.check_located_pair("bolt", a, b, span, false, false)?;
-        self.design
-            .add_connector(Connector::new(ConnectorKind::Bolted { fastener }, a, b, span));
+        self.design.add_connector(Connector::new(
+            ConnectorKind::Bolted { fastener },
+            a,
+            b,
+            span,
+        ));
         Ok(Value::Unit)
     }
 
@@ -6682,7 +6777,12 @@ impl<'a> Evaluator<'a> {
         for e in &exprs {
             let v = self.eval_expr(e, scope)?;
             let shape = match v {
-                Value::Shape(id) | Value::Part { shape: id, part: None, .. } => id,
+                Value::Shape(id)
+                | Value::Part {
+                    shape: id,
+                    part: None,
+                    ..
+                } => id,
                 other => {
                     self.fatal(
                         format!(
@@ -6770,7 +6870,11 @@ impl<'a> Evaluator<'a> {
             return Err(Abort);
         }
         // Receiver first (the connector's first operand), like `nest(pocket, part)`.
-        let (recv, mov) = if a.2 == JointSide::Receiver { (a, b) } else { (b, a) };
+        let (recv, mov) = if a.2 == JointSide::Receiver {
+            (a, b)
+        } else {
+            (b, a)
+        };
         let k = recv.1;
         let spec_kind = self.design.joints[k].kind;
         let is_peg = self.design.joints[k].ext.peg;
@@ -6813,7 +6917,12 @@ impl<'a> Evaluator<'a> {
                 }
             );
             let face = FaceRef { shape, name };
-            if self.design.interfaces.iter().any(|i| i.face.shape == shape && i.locator == Some(shape)) {
+            if self
+                .design
+                .interfaces
+                .iter()
+                .any(|i| i.face.shape == shape && i.locator == Some(shape))
+            {
                 self.fatal(
                     "this placed joint feature is already joined; place the feature once per \
                      joint (`move(j.ball, …)` again for the next one)",
@@ -6825,7 +6934,14 @@ impl<'a> Evaluator<'a> {
             self.design.interfaces.push(Interface {
                 face,
                 signature: Signature::Generic {
-                    struct_name: format!("{}Joint", if spec_kind == crate::joint::JointKind::Ball { "Ball" } else { "Hinge" }),
+                    struct_name: format!(
+                        "{}Joint",
+                        if spec_kind == crate::joint::JointKind::Ball {
+                            "Ball"
+                        } else {
+                            "Hinge"
+                        }
+                    ),
                     fields: BTreeMap::new(),
                 },
                 span,
@@ -7578,7 +7694,11 @@ impl<'a> Evaluator<'a> {
     ) -> EvalOut<Value> {
         let exprs = self.positional_exprs(form, args)?;
         // `panel_mount` alone takes an optional 3rd argument: the part's own nut.
-        let max_args = if kind == ConnectorKind::PanelMount { 3 } else { 2 };
+        let max_args = if kind == ConnectorKind::PanelMount {
+            3
+        } else {
+            2
+        };
         if exprs.len() < 2 || exprs.len() > max_args {
             let takes = if max_args == 3 {
                 "2 or 3 arguments (the panel hole's interface, the part's interface, then \
@@ -7602,6 +7722,36 @@ impl<'a> Evaluator<'a> {
         self.check_located_pair(form, a, b, span, true, false)?;
         self.design
             .add_connector(Connector::new(kind, a, b, span).with_panel_nut(nut));
+        // The panel thickness IS the signature's `t` field (the hole's, else the part's):
+        // its tracking (parametric mode).
+        if let Some(nut) = nut {
+            let t_of = |design: &crate::ir::Design, iface: usize| match design
+                .interfaces
+                .get(iface)
+                .map(|i| &i.signature)
+            {
+                Some(Signature::Generic { fields, .. }) => fields
+                    .get("t")
+                    .filter(|q| q.dim == crate::units::Dimension::Length)
+                    .copied(),
+                _ => None,
+            };
+            let from = if t_of(&self.design, a).is_some() {
+                a
+            } else {
+                b
+            };
+            let field = crate::param::Slot::Interface {
+                interface: from,
+                field: crate::param::slots::InterfaceField::Field("t".to_string()),
+            };
+            let sym = self.param.as_ref().and_then(|st| st.sym_of(&field));
+            if let (Some(sym), Some(q)) = (sym, t_of(&self.design, from)) {
+                let ci = self.design.connectors.len() - 1;
+                let q = Quantity::new(nut.panel_t, q.dim);
+                self.bind_obj(IrObject::Connector(ci), &[Some((q, sym))], span);
+            }
+        }
         Ok(Value::Unit)
     }
 
@@ -7625,19 +7775,25 @@ impl<'a> Evaluator<'a> {
             )
         };
         let nut = match self.eval_expr(nut_expr, scope)? {
-            Value::StandardPart(idx) => {
-                match self.design.standard_parts.get(idx).map(|p| p.kind) {
-                    Some(StandardPartKind::HexNut) => NutRef::Standard(idx),
-                    Some(other) => {
-                        self.fatal(not_a_nut(&format!("a {}", other.name())), nut_expr.span(), "E0505");
-                        return Err(Abort);
-                    }
-                    None => {
-                        self.fatal(not_a_nut("an unknown standard part"), nut_expr.span(), "E0505");
-                        return Err(Abort);
-                    }
+            Value::StandardPart(idx) => match self.design.standard_parts.get(idx).map(|p| p.kind) {
+                Some(StandardPartKind::HexNut) => NutRef::Standard(idx),
+                Some(other) => {
+                    self.fatal(
+                        not_a_nut(&format!("a {}", other.name())),
+                        nut_expr.span(),
+                        "E0505",
+                    );
+                    return Err(Abort);
                 }
-            }
+                None => {
+                    self.fatal(
+                        not_a_nut("an unknown standard part"),
+                        nut_expr.span(),
+                        "E0505",
+                    );
+                    return Err(Abort);
+                }
+            },
             Value::Shape(id)
             | Value::Part {
                 shape: id,
@@ -7724,7 +7880,12 @@ impl<'a> Evaluator<'a> {
         for e in &exprs {
             let v = self.eval_expr(e, scope)?;
             let shape = match v {
-                Value::Shape(id) | Value::Part { shape: id, part: None, .. } => id,
+                Value::Shape(id)
+                | Value::Part {
+                    shape: id,
+                    part: None,
+                    ..
+                } => id,
                 other => {
                     self.fatal(
                         format!(
@@ -7753,11 +7914,18 @@ impl<'a> Evaluator<'a> {
             }
         }
         let kind_of = |t: &(ShapeId, usize, Span), d: &Design| d.threads[t.1].kind;
-        let (hole, thread) = match (kind_of(&traced[0], &self.design), kind_of(&traced[1], &self.design)) {
+        let (hole, thread) = match (
+            kind_of(&traced[0], &self.design),
+            kind_of(&traced[1], &self.design),
+        ) {
             (ThreadKind::Hole, ThreadKind::Screw) => (traced[0], traced[1]),
             (ThreadKind::Screw, ThreadKind::Hole) => (traced[1], traced[0]),
             (k, _) => {
-                let what = if k == ThreadKind::Hole { "hole cutters" } else { "screw threads" };
+                let what = if k == ThreadKind::Hole {
+                    "hole cutters"
+                } else {
+                    "screw threads"
+                };
                 self.fatal(
                     format!(
                         "`screw` joins one `printed_thread_hole` cutter and one `printed_thread`; \
@@ -7769,7 +7937,10 @@ impl<'a> Evaluator<'a> {
                 return Err(Abort);
             }
         };
-        let (h, t) = (self.design.threads[hole.1].clone(), self.design.threads[thread.1].clone());
+        let (h, t) = (
+            self.design.threads[hole.1].clone(),
+            self.design.threads[thread.1].clone(),
+        );
         if (h.d - t.d).abs() > 1e-9 || (h.pitch - t.pitch).abs() > 1e-9 {
             self.fatal(
                 format!(
@@ -7828,7 +7999,11 @@ impl<'a> Evaluator<'a> {
             let frame = match crate::joint::placed_joint_frame(&self.design, base, shape) {
                 Ok(tf) => tf.to_frame(),
                 Err(why) => {
-                    self.fatal(format!("cannot derive this thread feature's frame: {why}"), sp, "E0770");
+                    self.fatal(
+                        format!("cannot derive this thread feature's frame: {why}"),
+                        sp,
+                        "E0770",
+                    );
                     return Err(Abort);
                 }
             };
@@ -7947,12 +8122,20 @@ impl<'a> Evaluator<'a> {
                 format!("{}mm", fmt_mm(v))
             }
         };
-        let range = if nums.len() >= 2 { Some((nums[0], nums[1])) } else { None };
+        let range = if nums.len() >= 2 {
+            Some((nums[0], nums[1]))
+        } else {
+            None
+        };
         let at = nums.get(2).copied();
         if let Some((lo, hi)) = range {
             if lo >= hi {
                 self.fatal(
-                    format!("the range of `{form}` must have lo < hi, found {} .. {}", show(lo), show(hi)),
+                    format!(
+                        "the range of `{form}` must have lo < hi, found {} .. {}",
+                        show(lo),
+                        show(hi)
+                    ),
                     span,
                     "E0773",
                 );
@@ -8097,8 +8280,16 @@ impl<'a> Evaluator<'a> {
         require_located: bool,
         forbid: bool,
     ) -> EvalOut<()> {
-        let la = self.design.interfaces.get(a).is_some_and(|i| i.frame.is_some());
-        let lb = self.design.interfaces.get(b).is_some_and(|i| i.frame.is_some());
+        let la = self
+            .design
+            .interfaces
+            .get(a)
+            .is_some_and(|i| i.frame.is_some());
+        let lb = self
+            .design
+            .interfaces
+            .get(b)
+            .is_some_and(|i| i.frame.is_some());
         let name = |i: usize, d: &Design| {
             d.interfaces
                 .get(i)
@@ -8174,11 +8365,7 @@ impl<'a> Evaluator<'a> {
 
     /// Coerce a reserved-form call's args into a positional expression slice,
     /// rejecting any named argument (the contract forms are positional only).
-    fn positional_exprs<'b>(
-        &mut self,
-        name: &str,
-        args: &'b [Arg],
-    ) -> EvalOut<Vec<&'b Expr>> {
+    fn positional_exprs<'b>(&mut self, name: &str, args: &'b [Arg]) -> EvalOut<Vec<&'b Expr>> {
         let mut out = Vec::with_capacity(args.len());
         for a in args {
             if let Some(n) = &a.name {
@@ -8196,12 +8383,7 @@ impl<'a> Evaluator<'a> {
 
     // -- standard-part builders --------------------------------------------
 
-    fn eval_standard_builder(
-        &mut self,
-        name: &str,
-        args: &[Arg],
-        span: Span,
-    ) -> EvalOut<Value> {
+    fn eval_standard_builder(&mut self, name: &str, args: &[Arg], span: Span) -> EvalOut<Value> {
         let exprs = self.positional_exprs(name, args)?;
         let part = match name {
             "cap_screw" => {
@@ -8533,7 +8715,11 @@ impl<'a> Evaluator<'a> {
                             _ => return bad(self, "a non-(Length, Length) tuple".into(), *aspan),
                         },
                         other => {
-                            return bad(self, format!("a list containing {}", other.kind_name()), *aspan)
+                            return bad(
+                                self,
+                                format!("a list containing {}", other.kind_name()),
+                                *aspan,
+                            )
                         }
                     }
                 }
@@ -9602,7 +9788,13 @@ impl<'a> Evaluator<'a> {
             .iter()
             .filter_map(|o| o.predicate.as_ref().map(|p| (o, p)))
             .filter(|(_, p)| matches!(p.metric, Metric::Mass | Metric::Weight))
-            .map(|(o, p)| (p.a, p.span, metric_argument(&o.description, p.metric.name())))
+            .map(|(o, p)| {
+                (
+                    p.a,
+                    p.span,
+                    metric_argument(&o.description, p.metric.name()),
+                )
+            })
             .collect();
         if needs.is_empty() {
             return;
@@ -9689,7 +9881,9 @@ fn mentions_measurement(e: &Expr) -> bool {
         Expr::Binary { lhs, rhs, .. } => mentions_measurement(lhs) || mentions_measurement(rhs),
         Expr::Unary { operand, .. } => mentions_measurement(operand),
         Expr::Field { base, .. } => mentions_measurement(base),
-        Expr::Index { base, index, .. } => mentions_measurement(base) || mentions_measurement(index),
+        Expr::Index { base, index, .. } => {
+            mentions_measurement(base) || mentions_measurement(index)
+        }
         Expr::Tuple { elems, .. } | Expr::List { elems, .. } => {
             elems.iter().any(mentions_measurement)
         }
@@ -9925,7 +10119,11 @@ fn frames_coincide(a: &crate::ir::MateFrame, b: &crate::ir::MateFrame) -> bool {
         .flatten()
         .zip(b.rot.iter().flatten())
         .all(|(x, y)| (x - y).abs() <= TOL);
-    rot && a.origin.iter().zip(&b.origin).all(|(x, y)| (x - y).abs() <= TOL)
+    rot && a
+        .origin
+        .iter()
+        .zip(&b.origin)
+        .all(|(x, y)| (x - y).abs() <= TOL)
 }
 
 /// A `(number, number, number)` tuple value's three quantities, else `None`.
@@ -10181,7 +10379,11 @@ mod tests {
         let lexed = lex(src);
         assert!(lexed.errors.is_empty(), "lex errors: {:?}", lexed.errors);
         let parsed = parse(lexed.tokens, src.len());
-        assert!(parsed.errors.is_empty(), "parse errors: {:?}", parsed.errors);
+        assert!(
+            parsed.errors.is_empty(),
+            "parse errors: {:?}",
+            parsed.errors
+        );
         evaluate(&parsed.program)
     }
 
@@ -10189,7 +10391,11 @@ mod tests {
         let lexed = lex(src);
         assert!(lexed.errors.is_empty(), "lex errors: {:?}", lexed.errors);
         let parsed = parse(lexed.tokens, src.len());
-        assert!(parsed.errors.is_empty(), "parse errors: {:?}", parsed.errors);
+        assert!(
+            parsed.errors.is_empty(),
+            "parse errors: {:?}",
+            parsed.errors
+        );
         evaluate_with_fuel(&parsed.program, fuel)
     }
 
@@ -10246,7 +10452,11 @@ mod tests {
         let lexed = lex(src);
         assert!(lexed.errors.is_empty(), "lex errors: {:?}", lexed.errors);
         let parsed = parse(lexed.tokens, src.len());
-        assert!(parsed.errors.is_empty(), "parse errors: {:?}", parsed.errors);
+        assert!(
+            parsed.errors.is_empty(),
+            "parse errors: {:?}",
+            parsed.errors
+        );
         let map: BTreeMap<String, Quantity> =
             pinned.iter().map(|(k, v)| (k.to_string(), *v)).collect();
         let c = evaluate_for_configure(&parsed.program, fn_name, &map);
@@ -10261,11 +10471,7 @@ mod tests {
     }
 
     /// The provenance recorded for `shape`'s `dim_index`, if any.
-    fn prov_of(
-        d: &Design,
-        shape: ShapeId,
-        dim_index: usize,
-    ) -> Option<&crate::ir::Provenance> {
+    fn prov_of(d: &Design, shape: ShapeId, dim_index: usize) -> Option<&crate::ir::Provenance> {
         d.dim_provenance
             .iter()
             .find(|e| e.shape == shape && e.dim_index == dim_index)
@@ -10299,7 +10505,10 @@ mod tests {
                 reads: vec!["a".to_string(), "b".to_string()],
             })
         );
-        assert_eq!(prov_of(&c.design, root, 2), Some(&crate::ir::Provenance::None));
+        assert_eq!(
+            prov_of(&c.design, root, 2),
+            Some(&crate::ir::Provenance::None)
+        );
     }
 
     #[test]
@@ -10348,7 +10557,10 @@ mod tests {
             .expect("a cylinder")
             .id;
         assert_eq!(prov_of(&c.design, cyl, 0), Some(&direct("width")));
-        assert_eq!(prov_of(&c.design, cyl, 1), Some(&crate::ir::Provenance::None));
+        assert_eq!(
+            prov_of(&c.design, cyl, 1),
+            Some(&crate::ir::Provenance::None)
+        );
     }
 
     #[test]
@@ -10369,7 +10581,10 @@ mod tests {
             .expect("a translate")
             .id;
         assert_eq!(prov_of(&c.design, mv, 0), Some(&direct("off")));
-        assert_eq!(prov_of(&c.design, mv, 1), Some(&crate::ir::Provenance::None));
+        assert_eq!(
+            prov_of(&c.design, mv, 1),
+            Some(&crate::ir::Provenance::None)
+        );
         assert_eq!(
             prov_of(&c.design, mv, 2),
             Some(&crate::ir::Provenance::Derived {
@@ -10468,7 +10683,11 @@ mod tests {
             }
         "#;
         let parsed = crate::parser::parse_source(src);
-        assert!(parsed.errors.is_empty(), "parse errors: {:?}", parsed.errors);
+        assert!(
+            parsed.errors.is_empty(),
+            "parse errors: {:?}",
+            parsed.errors
+        );
         let r = evaluate_entry_with_overrides(&parsed.program, &BTreeMap::new());
         assert!(!r.has_errors(), "fixture must compile: {:?}", r.diagnostics);
         assert_eq!(r.emits.len(), 1, "exactly one emit");
@@ -10543,7 +10762,11 @@ mod tests {
         let lexed = lex(src);
         assert!(lexed.errors.is_empty(), "lex errors: {:?}", lexed.errors);
         let parsed = parse(lexed.tokens, src.len());
-        assert!(parsed.errors.is_empty(), "parse errors: {:?}", parsed.errors);
+        assert!(
+            parsed.errors.is_empty(),
+            "parse errors: {:?}",
+            parsed.errors
+        );
         evaluate_entry_with_overrides(&parsed.program, &BTreeMap::new())
     }
 
@@ -10559,7 +10782,10 @@ mod tests {
             }
         "#;
         let r = eval_entry(src);
-        assert!(r.has_errors(), "an entry with no `fn main` must be rejected");
+        assert!(
+            r.has_errors(),
+            "an entry with no `fn main` must be rejected"
+        );
         assert!(
             r.diagnostics
                 .iter()
@@ -10605,7 +10831,11 @@ mod tests {
             }
         "#;
         let r = eval(src);
-        assert!(!r.has_errors(), "a library module with no main is not an error: {:?}", r.diagnostics);
+        assert!(
+            !r.has_errors(),
+            "a library module with no main is not an error: {:?}",
+            r.diagnostics
+        );
         assert!(r.emits.is_empty(), "a library builds no deliverable");
     }
 
@@ -10623,7 +10853,10 @@ mod tests {
         "#;
         let r = eval(src);
         assert!(!r.has_errors());
-        assert!(r.design.shapes.is_empty(), "no main emit => no geometry built");
+        assert!(
+            r.design.shapes.is_empty(),
+            "no main emit => no geometry built"
+        );
         assert!(r.emits.is_empty());
     }
 
@@ -10759,7 +10992,11 @@ mod tests {
             fn main() { emit part(10.0mm); }
         "#;
         let r = eval(src);
-        assert!(!r.has_errors(), "default fill evaluates: {:?}", r.diagnostics);
+        assert!(
+            !r.has_errors(),
+            "default fill evaluates: {:?}",
+            r.diagnostics
+        );
         let h = r
             .design
             .shapes
@@ -10769,7 +11006,10 @@ mod tests {
                 _ => None,
             })
             .expect("a cylinder");
-        assert!(crate::units::approx_eq(h, 6.0, 1e-9), "default height 6mm, got {h}");
+        assert!(
+            crate::units::approx_eq(h, 6.0, 1e-9),
+            "default height 6mm, got {h}"
+        );
     }
 
     // -- C2: parameter defaults that reference EARLIER parameters ----------
@@ -10908,17 +11148,26 @@ mod tests {
         for k in 1..=40 {
             body.push_str(&format!("let a{k} = assembly(a{}, a{});\n", k - 1, k - 1));
         }
-        let src = format!(
-            "fn main() {{ emit chain(); }}\nfn chain() -> Part {{\n{body}return a40;\n}}"
-        );
+        let src =
+            format!("fn main() {{ emit chain(); }}\nfn chain() -> Part {{\n{body}return a40;\n}}");
         let t = std::time::Instant::now();
         let r = eval(&src);
-        assert!(t.elapsed() < std::time::Duration::from_secs(10), "{:?}", t.elapsed());
+        assert!(
+            t.elapsed() < std::time::Duration::from_secs(10),
+            "{:?}",
+            t.elapsed()
+        );
         assert!(!r.has_errors(), "{:?}", r.diagnostics);
         let names = &r.design.member_names;
         let last = &names.last().expect("a member name").1;
-        assert!(last.starts_with("a39/a38/") && !last.contains("a39/a39"), "{last}");
-        assert!(names.iter().all(|(_, n)| n.len() < 400), "a compounded name");
+        assert!(
+            last.starts_with("a39/a38/") && !last.contains("a39/a39"),
+            "{last}"
+        );
+        assert!(
+            names.iter().all(|(_, n)| n.len() < 400),
+            "a compounded name"
+        );
         // The walk is fuel-charged: a tight budget is E0300, never a hang.
         let r = eval_fuel(&src, 200);
         assert!(has_code(&r, "E0300"), "{:?}", r.diagnostics);
@@ -11015,7 +11264,11 @@ mod tests {
             }
         "#;
         let r = eval(src);
-        assert!(!r.has_errors(), "per-part process evaluates: {:?}", r.diagnostics);
+        assert!(
+            !r.has_errors(),
+            "per-part process evaluates: {:?}",
+            r.diagnostics
+        );
         assert_eq!(r.default_process.as_deref(), Some("fdm"));
         // The emitted deliverable's effective process is the override, not default.
         assert_eq!(r.emits[0].process.as_deref(), Some("cnc_mill"));
@@ -11083,7 +11336,11 @@ mod tests {
             fn main() { process cnc_mill; emit stack(); }
         "#;
         let r = eval(src);
-        assert!(!r.has_errors(), "assembly with bolts compiles: {:?}", r.diagnostics);
+        assert!(
+            !r.has_errors(),
+            "assembly with bolts compiles: {:?}",
+            r.diagnostics
+        );
         let pid = r.emits[0].part.expect("composite");
         let root = &r.design.parts[pid.0];
         assert_eq!(
@@ -11092,7 +11349,10 @@ mod tests {
             "both bolt connectors are recorded on the assembly"
         );
         for &ci in root.connectors() {
-            assert!(ci < r.design.connectors.len(), "connector index is in range");
+            assert!(
+                ci < r.design.connectors.len(),
+                "connector index is in range"
+            );
         }
     }
 
@@ -11107,7 +11367,10 @@ mod tests {
         "#;
         let r = eval(src);
         assert!(!r.has_errors(), "union compiles: {:?}", r.diagnostics);
-        assert!(r.design.parts.is_empty(), "union must not populate Design::parts");
+        assert!(
+            r.design.parts.is_empty(),
+            "union must not populate Design::parts"
+        );
         assert!(
             r.emits[0].part.is_none(),
             "a union deliverable is a Solid, not a composite part"
@@ -11135,7 +11398,11 @@ mod tests {
             .iter()
             .find(|s| matches!(s.kind, crate::ir::ShapeKind::Cut))
             .expect("a Cut shape node");
-        assert_eq!(cut.inputs.len(), 2, "cut is a binary difference (base, tool)");
+        assert_eq!(
+            cut.inputs.len(),
+            2,
+            "cut is a binary difference (base, tool)"
+        );
         assert!(
             r.design.parts.is_empty(),
             "a cut deliverable is a Solid, not a composite part"
@@ -11152,9 +11419,14 @@ mod tests {
             fn main() { process fdm; emit bad(); }
         "#;
         let r = eval(src);
-        assert!(r.has_errors(), "a standard part as a direct member must be rejected");
         assert!(
-            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0314")),
+            r.has_errors(),
+            "a standard part as a direct member must be rejected"
+        );
+        assert!(
+            r.diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E0314")),
             "expected E0314, got: {:?}",
             r.diagnostics.iter().map(|d| &d.code).collect::<Vec<_>>()
         );
@@ -11173,11 +11445,21 @@ mod tests {
             fn main() { process fdm; emit outer(); }
         "#;
         let r = eval(src);
-        assert!(!r.has_errors(), "a nested assembly now compiles: {:?}", r.diagnostics);
-        let pid = r.emits[0].part.expect("the deliverable is a composite part");
+        assert!(
+            !r.has_errors(),
+            "a nested assembly now compiles: {:?}",
+            r.diagnostics
+        );
+        let pid = r.emits[0]
+            .part
+            .expect("the deliverable is a composite part");
         let outer = &r.design.parts[pid.0];
         assert!(!outer.is_leaf(), "the outer deliverable is an assembly");
-        assert_eq!(outer.children().len(), 2, "outer = the inner assembly + plate c");
+        assert_eq!(
+            outer.children().len(),
+            2,
+            "outer = the inner assembly + plate c"
+        );
         // At least one child is ITSELF an assembly — recursive nesting is recorded.
         let has_nested_child = outer
             .children()
@@ -11257,7 +11539,9 @@ mod tests {
         "#;
         let r = eval(src);
         assert!(
-            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0317")),
+            r.diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E0317")),
             "expected E0317 (ambiguous), got: {:?}",
             r.diagnostics.iter().map(|d| &d.code).collect::<Vec<_>>()
         );
@@ -11291,7 +11575,9 @@ mod tests {
         "#;
         let r = eval(src);
         assert!(
-            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0316")),
+            r.diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E0316")),
             "expected E0316 (no open interface), got: {:?}",
             r.diagnostics.iter().map(|d| &d.code).collect::<Vec<_>>()
         );
@@ -11319,7 +11605,9 @@ mod tests {
         "#;
         let r = eval(src);
         assert!(
-            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0332")),
+            r.diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E0332")),
             "a duplicate provide of one face must be rejected (E0332), got: {:?}",
             r.diagnostics.iter().map(|d| &d.code).collect::<Vec<_>>()
         );
@@ -11357,7 +11645,9 @@ mod tests {
         "#;
         let r = eval(src);
         assert!(
-            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0332")),
+            r.diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E0332")),
             "the duplicate provide is rejected at the source (E0332), closing the \
              silent-exposure hole; got: {:?}",
             r.diagnostics.iter().map(|d| &d.code).collect::<Vec<_>>()
@@ -11386,16 +11676,20 @@ mod tests {
         };
         let r = eval(&src("10mm"));
         assert!(
-            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0332")
-                && d.message.contains("at this exact place")
-                && d.labels.len() == 1),
+            r.diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E0332")
+                    && d.message.contains("at this exact place")
+                    && d.labels.len() == 1),
             "{:?}",
             r.diagnostics.iter().map(|d| &d.message).collect::<Vec<_>>()
         );
         // a distinct place on the same face is a legitimate repeat
         let r = eval(&src("30mm"));
         assert!(
-            !r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0332")),
+            !r.diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E0332")),
             "{:?}",
             r.diagnostics.iter().map(|d| &d.message).collect::<Vec<_>>()
         );
@@ -11424,7 +11718,9 @@ mod tests {
         );
         let r = eval(&nested);
         assert!(
-            !r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0332")),
+            !r.diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E0332")),
             "{:?}",
             r.diagnostics.iter().map(|d| &d.message).collect::<Vec<_>>()
         );
@@ -11439,8 +11735,10 @@ mod tests {
         );
         let r = eval(&leaked);
         assert!(
-            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0332")
-                && d.message.contains("naming the face is ambiguous")),
+            r.diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E0332")
+                    && d.message.contains("naming the face is ambiguous")),
             "{:?}",
             r.diagnostics.iter().map(|d| &d.message).collect::<Vec<_>>()
         );
@@ -11481,7 +11779,9 @@ mod tests {
         // An ANGLE (wrong dimension) -> E0326.
         let r = eval(&base("30deg"));
         assert!(
-            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0326")),
+            r.diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E0326")),
             "an Angle center distance must be rejected (E0326), got: {:?}",
             codes(&r)
         );
@@ -11489,7 +11789,9 @@ mod tests {
         // A NEGATIVE length -> E0331 (positivity).
         let r = eval(&base("-56.0mm"));
         assert!(
-            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0331")),
+            r.diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E0331")),
             "a negative center distance must be rejected (E0331), got: {:?}",
             codes(&r)
         );
@@ -11567,7 +11869,11 @@ mod tests {
             }
         "#;
         let r = eval(src);
-        assert!(!r.has_errors(), "emitting a solid evaluates: {:?}", r.diagnostics);
+        assert!(
+            !r.has_errors(),
+            "emitting a solid evaluates: {:?}",
+            r.diagnostics
+        );
         assert_eq!(r.emits[0].process.as_deref(), Some("sla"));
     }
 
@@ -11584,7 +11890,11 @@ mod tests {
             fn main() { emit part(); }
         "#;
         let r = eval(src);
-        assert!(!r.has_errors(), "process target evaluates: {:?}", r.diagnostics);
+        assert!(
+            !r.has_errors(),
+            "process target evaluates: {:?}",
+            r.diagnostics
+        );
         assert_eq!(r.design.obligations[0].target, "turning");
     }
 
@@ -11630,7 +11940,11 @@ mod tests {
             fn main() { emit bolted(); }
         "#;
         let r = eval(src);
-        assert!(!r.has_errors(), "bolted assembly evaluates: {:?}", r.diagnostics);
+        assert!(
+            !r.has_errors(),
+            "bolted assembly evaluates: {:?}",
+            r.diagnostics
+        );
         assert_eq!(r.design.standard_parts.len(), 1);
         assert_eq!(r.design.standard_parts[0].designation, "M8x40");
         assert_eq!(r.design.connectors.len(), 1);
@@ -11700,7 +12014,11 @@ mod tests {
     #[test]
     fn bayonet_creates_a_bayonet_connector_with_the_lock_angle() {
         let r = eval(&bayonet_src("30deg"));
-        assert!(!r.has_errors(), "bayonet assembly evaluates: {:?}", r.diagnostics);
+        assert!(
+            !r.has_errors(),
+            "bayonet assembly evaluates: {:?}",
+            r.diagnostics
+        );
         assert_eq!(r.design.connectors.len(), 1);
         let conn = &r.design.connectors[0];
         match conn.kind {
@@ -11726,7 +12044,9 @@ mod tests {
         let r = eval(&bayonet_src("0deg"));
         assert!(r.has_errors(), "a zero lock angle must be rejected");
         assert!(
-            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0354")),
+            r.diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E0354")),
             "expected the E0354 range guard, got: {:?}",
             r.diagnostics
         );
@@ -11736,9 +12056,14 @@ mod tests {
     fn bayonet_rejects_an_over_full_turn_lock_angle() {
         // More than a full turn (> 2π) over-winds — the same E0354 range guard fires.
         let r = eval(&bayonet_src("720deg"));
-        assert!(r.has_errors(), "an over-full-turn lock angle must be rejected");
         assert!(
-            r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0354")),
+            r.has_errors(),
+            "an over-full-turn lock angle must be rejected"
+        );
+        assert!(
+            r.diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E0354")),
             "expected the E0354 range guard, got: {:?}",
             r.diagnostics
         );
@@ -11751,7 +12076,11 @@ mod tests {
         let lexed = lex(src);
         assert!(lexed.errors.is_empty(), "lex errors: {:?}", lexed.errors);
         let parsed = parse(lexed.tokens, src.len());
-        assert!(parsed.errors.is_empty(), "parse errors: {:?}", parsed.errors);
+        assert!(
+            parsed.errors.is_empty(),
+            "parse errors: {:?}",
+            parsed.errors
+        );
         evaluate_with_overrides(&parsed.program, overrides)
     }
 
@@ -11822,14 +12151,16 @@ mod tests {
     #[test]
     fn an_override_with_the_wrong_dimension_is_a_clean_error() {
         let mut overrides = BTreeMap::new();
-        overrides.insert(
-            "outer_d".to_string(),
-            Quantity::rad(20.0_f64.to_radians()),
-        );
+        overrides.insert("outer_d".to_string(), Quantity::rad(20.0_f64.to_radians()));
         let r = eval_overrides(OVERRIDE_SRC, &overrides);
-        assert!(r.has_errors(), "a wrong-dimension override must be rejected");
         assert!(
-            r.diagnostics.iter().any(|d| d.message.contains("dimension")),
+            r.has_errors(),
+            "a wrong-dimension override must be rejected"
+        );
+        assert!(
+            r.diagnostics
+                .iter()
+                .any(|d| d.message.contains("dimension")),
             "expected a dimension error, got: {:?}",
             r.diagnostics
         );
@@ -11923,12 +12254,17 @@ mod tests {
         overrides.insert("outer_d".to_string(), Quantity::mm(9.0));
         let r1 = eval_overrides(OVERRIDE_SRC, &overrides);
         let r2 = eval_overrides(OVERRIDE_SRC, &overrides);
-        assert_eq!(r1.design, r2.design, "override evaluation must be reproducible");
+        assert_eq!(
+            r1.design, r2.design,
+            "override evaluation must be reproducible"
+        );
     }
 
     /// Whether any error diagnostic carries `code`.
     fn has_code(r: &EvalResult, code: &str) -> bool {
-        r.diagnostics.iter().any(|d| d.code.as_deref() == Some(code))
+        r.diagnostics
+            .iter()
+            .any(|d| d.code.as_deref() == Some(code))
     }
 
     #[test]
@@ -11948,7 +12284,11 @@ mod tests {
             fn main() { process fdm; emit pick(); }
         "#;
         let r = eval(src);
-        assert!(!r.has_errors(), "in-bounds index should evaluate: {:?}", r.diagnostics);
+        assert!(
+            !r.has_errors(),
+            "in-bounds index should evaluate: {:?}",
+            r.diagnostics
+        );
         assert_eq!(r.emits.len(), 1);
     }
 
@@ -11963,7 +12303,11 @@ mod tests {
             fn main() { process fdm; emit bad(); }
         "#;
         let r = eval(src);
-        assert!(has_code(&r, "E0398"), "expected E0398, got: {:?}", r.diagnostics);
+        assert!(
+            has_code(&r, "E0398"),
+            "expected E0398, got: {:?}",
+            r.diagnostics
+        );
     }
 
     #[test]
@@ -11980,7 +12324,11 @@ mod tests {
             fn main() { process fdm; emit bad(); }
         "#;
         let r = eval(src);
-        assert!(has_code(&r, "E0398"), "expected E0398, got: {:?}", r.diagnostics);
+        assert!(
+            has_code(&r, "E0398"),
+            "expected E0398, got: {:?}",
+            r.diagnostics
+        );
     }
 
     #[test]
@@ -11997,7 +12345,11 @@ mod tests {
             fn main() { process fdm; emit bad(); }
         "#;
         let r = eval(src);
-        assert!(has_code(&r, "E0396"), "expected E0396, got: {:?}", r.diagnostics);
+        assert!(
+            has_code(&r, "E0396"),
+            "expected E0396, got: {:?}",
+            r.diagnostics
+        );
     }
 
     #[test]
@@ -12017,7 +12369,11 @@ mod tests {
         let r = eval(src);
         // Either typeck-or-eval rejects; the eval guard (E0397) fires when the value
         // actually reaches eval_index with a non-list base.
-        assert!(has_code(&r, "E0397"), "expected E0397, got: {:?}", r.diagnostics);
+        assert!(
+            has_code(&r, "E0397"),
+            "expected E0397, got: {:?}",
+            r.diagnostics
+        );
     }
 
     #[test]
@@ -12051,7 +12407,11 @@ mod tests {
             fn main() { process fdm; emit bad(); }
         "#;
         let r = eval(src);
-        assert!(has_code(&r, "E0397"), "expected E0397, got: {:?}", r.diagnostics);
+        assert!(
+            has_code(&r, "E0397"),
+            "expected E0397, got: {:?}",
+            r.diagnostics
+        );
     }
 
     #[test]
@@ -12105,7 +12465,11 @@ mod tests {
             fn main() { process fdm; emit loopy(); }
         "#;
         let r = eval_fuel(src, 5_000);
-        assert!(has_code(&r, "E0300"), "expected E0300, got: {:?}", r.diagnostics);
+        assert!(
+            has_code(&r, "E0300"),
+            "expected E0300, got: {:?}",
+            r.diagnostics
+        );
     }
 
     #[test]
@@ -12122,7 +12486,11 @@ mod tests {
             fn main() { process fdm; emit loopy(); }
         "#;
         let r = eval_fuel(src, 5_000);
-        assert!(has_code(&r, "E0300"), "expected E0300, got: {:?}", r.diagnostics);
+        assert!(
+            has_code(&r, "E0300"),
+            "expected E0300, got: {:?}",
+            r.diagnostics
+        );
     }
 
     #[test]
@@ -12167,7 +12535,11 @@ mod tests {
             fn main() { process fdm; emit loopy(); }
         "#;
         let r = eval(src);
-        assert!(has_code(&r, "E0394"), "expected E0394, got: {:?}", r.diagnostics);
+        assert!(
+            has_code(&r, "E0394"),
+            "expected E0394, got: {:?}",
+            r.diagnostics
+        );
     }
 
     #[test]
@@ -12184,7 +12556,11 @@ mod tests {
             fn main() { process fdm; emit loopy(); }
         "#;
         let r = eval_fuel(src, 10_000);
-        assert!(has_code(&r, "E0300"), "expected E0300, got: {:?}", r.diagnostics);
+        assert!(
+            has_code(&r, "E0300"),
+            "expected E0300, got: {:?}",
+            r.diagnostics
+        );
     }
 
     #[test]
@@ -12207,7 +12583,11 @@ mod tests {
             fn main() { process fdm; emit build(); }
         "#;
         let r = eval(src);
-        assert!(!r.has_errors(), "for over a list should evaluate: {:?}", r.diagnostics);
+        assert!(
+            !r.has_errors(),
+            "for over a list should evaluate: {:?}",
+            r.diagnostics
+        );
         assert_eq!(r.emits.len(), 1);
     }
 
@@ -12245,7 +12625,11 @@ mod tests {
             fn main() { process fdm; emit build(); }
         "#;
         let r = eval(src);
-        assert!(!r.has_errors(), "let-tuple binding should evaluate: {:?}", r.diagnostics);
+        assert!(
+            !r.has_errors(),
+            "let-tuple binding should evaluate: {:?}",
+            r.diagnostics
+        );
         assert_eq!(r.emits.len(), 1);
     }
 
@@ -12265,7 +12649,11 @@ mod tests {
             fn main() { process fdm; emit build(); }
         "#;
         let r = eval(src);
-        assert!(has_code(&r, "E0399"), "expected E0399, got: {:?}", r.diagnostics);
+        assert!(
+            has_code(&r, "E0399"),
+            "expected E0399, got: {:?}",
+            r.diagnostics
+        );
     }
 
     #[test]
@@ -12286,7 +12674,11 @@ mod tests {
         let lexed = lex(src);
         assert!(lexed.errors.is_empty(), "lex errors: {:?}", lexed.errors);
         let mut parsed = parse(lexed.tokens, src.len());
-        assert!(parsed.errors.is_empty(), "parse errors: {:?}", parsed.errors);
+        assert!(
+            parsed.errors.is_empty(),
+            "parse errors: {:?}",
+            parsed.errors
+        );
         // Locate `build`'s trailing `return (c1, c2);` and truncate the tuple to 1.
         let mut forged = false;
         for item in parsed.program.iter_mut() {
@@ -12307,7 +12699,11 @@ mod tests {
         }
         assert!(forged, "test setup: expected a tuple return to truncate");
         let r = evaluate(&parsed.program);
-        assert!(has_code(&r, "E0399"), "expected E0399, got: {:?}", r.diagnostics);
+        assert!(
+            has_code(&r, "E0399"),
+            "expected E0399, got: {:?}",
+            r.diagnostics
+        );
     }
 
     #[test]
@@ -12329,7 +12725,11 @@ mod tests {
             fn main() { process fdm; emit build(); }
         "#;
         let r = eval(src);
-        assert!(!r.has_errors(), "the if must evaluate cleanly: {:?}", r.diagnostics);
+        assert!(
+            !r.has_errors(),
+            "the if must evaluate cleanly: {:?}",
+            r.diagnostics
+        );
         // Exactly one branch ran, and it was the then-branch (an always-true
         // predicate). The else-branch's always-false predicate was NOT recorded.
         assert_eq!(r.design.requirements.len(), 1, "exactly one branch ran");
@@ -12359,7 +12759,11 @@ mod tests {
             fn main() { process fdm; emit build(); }
         "#;
         let r = eval(src);
-        assert!(!r.has_errors(), "predicates are recorded, not failed: {:?}", r.diagnostics);
+        assert!(
+            !r.has_errors(),
+            "predicates are recorded, not failed: {:?}",
+            r.diagnostics
+        );
         assert_eq!(r.design.requirements.len(), 1, "exactly one branch ran");
         assert!(
             !r.design.requirements[0].holds,
@@ -12383,7 +12787,11 @@ mod tests {
             fn main() { process fdm; emit pick(1 >= 0); }
         "#;
         let r = eval(src);
-        assert!(!r.has_errors(), "return inside if must propagate: {:?}", r.diagnostics);
+        assert!(
+            !r.has_errors(),
+            "return inside if must propagate: {:?}",
+            r.diagnostics
+        );
         assert_eq!(r.emits.len(), 1);
     }
 
@@ -12401,7 +12809,11 @@ mod tests {
             fn main() { process fdm; emit first(); }
         "#;
         let r = eval(src);
-        assert!(!r.has_errors(), "return inside for must propagate: {:?}", r.diagnostics);
+        assert!(
+            !r.has_errors(),
+            "return inside for must propagate: {:?}",
+            r.diagnostics
+        );
         assert_eq!(r.emits.len(), 1);
     }
 
@@ -12423,7 +12835,11 @@ mod tests {
             fn main() { process fdm; emit build(); }
         "#;
         let r = eval(src);
-        assert!(has_code(&r, "E0392"), "expected E0392, got: {:?}", r.diagnostics);
+        assert!(
+            has_code(&r, "E0392"),
+            "expected E0392, got: {:?}",
+            r.diagnostics
+        );
     }
 
     #[test]
@@ -12442,7 +12858,11 @@ mod tests {
             fn main() { process fdm; emit build(); }
         "#;
         let r = eval(src);
-        assert!(has_code(&r, "E0393"), "expected E0393, got: {:?}", r.diagnostics);
+        assert!(
+            has_code(&r, "E0393"),
+            "expected E0393, got: {:?}",
+            r.diagnostics
+        );
     }
 
     /// Type-check `src` (asserting clean lex/parse) and return the diagnostics.
@@ -12452,7 +12872,11 @@ mod tests {
         let lexed = lex(src);
         assert!(lexed.errors.is_empty(), "lex errors: {:?}", lexed.errors);
         let parsed = parse(lexed.tokens, src.len());
-        assert!(parsed.errors.is_empty(), "parse errors: {:?}", parsed.errors);
+        assert!(
+            parsed.errors.is_empty(),
+            "parse errors: {:?}",
+            parsed.errors
+        );
         crate::typeck::check_program(&parsed.program)
             .diagnostics
             .iter()
@@ -12525,7 +12949,11 @@ mod tests {
         let lexed = lex(src);
         assert!(lexed.errors.is_empty(), "lex errors: {:?}", lexed.errors);
         let parsed = parse(lexed.tokens, src.len());
-        assert!(parsed.errors.is_empty(), "parse errors: {:?}", parsed.errors);
+        assert!(
+            parsed.errors.is_empty(),
+            "parse errors: {:?}",
+            parsed.errors
+        );
         let mut overrides = BTreeMap::new();
         overrides.insert("outer_d".to_string(), Quantity::mm(99.0));
         let r = evaluate_with_overrides(&parsed.program, &overrides);
@@ -12534,7 +12962,10 @@ mod tests {
         // matched by the direct call, so the design evaluates without an unmatched
         // override error — and re-running is deterministic.
         let r2 = evaluate_with_overrides(&parsed.program, &overrides);
-        assert_eq!(r.design, r2.design, "override evaluation must be deterministic");
+        assert_eq!(
+            r.design, r2.design,
+            "override evaluation must be deterministic"
+        );
     }
 
     #[test]
@@ -12568,7 +12999,12 @@ mod tests {
         "#;
         let rl = eval(looped);
         let ru = eval(unrolled);
-        assert!(!rl.has_errors() && !ru.has_errors(), "{:?} {:?}", rl.diagnostics, ru.diagnostics);
+        assert!(
+            !rl.has_errors() && !ru.has_errors(),
+            "{:?} {:?}",
+            rl.diagnostics,
+            ru.diagnostics
+        );
         assert_eq!(
             rl.design.shapes.len(),
             ru.design.shapes.len(),
@@ -12634,7 +13070,11 @@ mod tests {
             fn main() { process fdm; emit build(); }
         "#;
         let r = eval(src);
-        assert!(has_code(&r, "E0395"), "expected E0395, got: {:?}", r.diagnostics);
+        assert!(
+            has_code(&r, "E0395"),
+            "expected E0395, got: {:?}",
+            r.diagnostics
+        );
     }
 
     #[test]
@@ -12727,7 +13167,9 @@ mod tests {
             );
             let r = eval(&src);
             assert!(
-                r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0485")),
+                r.diagnostics
+                    .iter()
+                    .any(|d| d.code.as_deref() == Some("E0485")),
                 "`{expr}` must be E0485, got {:?}",
                 r.diagnostics
             );
@@ -12754,16 +13196,28 @@ mod tests {
         };
         assert_eq!(points.len(), 4);
         let x2 = points[2].0.value;
-        assert!((x2 - (40.0 - 30.0 * 10f64.to_radians().tan())).abs() < 1e-9, "x2 = {x2}");
+        assert!(
+            (x2 - (40.0 - 30.0 * 10f64.to_radians().tan())).abs() < 1e-9,
+            "x2 = {x2}"
+        );
     }
 
     #[test]
     fn an_invalid_polygon_profile_is_e0486_at_check_time() {
         for (pts, why) in [
             ("[(0.0mm, 0.0mm), (10.0mm, 0.0mm)]", "at least 3"),
-            ("[(0.0mm, 0.0mm), (10.0mm, 10.0mm), (10.0mm, 0.0mm), (0.0mm, 5.0mm)]", "self-intersects"),
-            ("[(0.0mm, 0.0mm), (10.0mm, 0.0mm), (20.0mm, 0.0mm)]", "zero area"),
-            ("[(0.0mm, 0.0mm), (10.0mm, 0.0mm), (0.0mm, 10.0mm), (0.0mm, 0.0mm)]", "repeats the first"),
+            (
+                "[(0.0mm, 0.0mm), (10.0mm, 10.0mm), (10.0mm, 0.0mm), (0.0mm, 5.0mm)]",
+                "self-intersects",
+            ),
+            (
+                "[(0.0mm, 0.0mm), (10.0mm, 0.0mm), (20.0mm, 0.0mm)]",
+                "zero area",
+            ),
+            (
+                "[(0.0mm, 0.0mm), (10.0mm, 0.0mm), (0.0mm, 10.0mm), (0.0mm, 0.0mm)]",
+                "repeats the first",
+            ),
         ] {
             let src = format!(
                 "fn main() {{ process fdm; emit part(); }}\n\
@@ -12812,11 +13266,18 @@ mod tests {
                 }
             }
             let short = eval_fuel(&s, lo - 1);
-            assert!(short.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0300")));
+            assert!(short
+                .diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E0300")));
             lo as i64
         };
         let (f1, f2, f3) = (min_fuel(100), min_fuel(200), min_fuel(300));
-        assert_eq!(f3 - 2 * f2 + f1, 78, "fuel f(100)={f1} f(200)={f2} f(300)={f3}");
+        assert_eq!(
+            f3 - 2 * f2 + f1,
+            78,
+            "fuel f(100)={f1} f(200)={f2} f(300)={f3}"
+        );
     }
 
     #[test]
@@ -12851,7 +13312,11 @@ mod tests {
                return extrude(fillet_profile(offset_profile(p, -1.0mm), 0.5mm), 1.0mm, datum_z());\n\
              }",
         );
-        assert!(!ok.has_errors() && !has_code(&ok, "E0488"), "{:?}", ok.diagnostics);
+        assert!(
+            !ok.has_errors() && !has_code(&ok, "E0488"),
+            "{:?}",
+            ok.diagnostics
+        );
     }
 
     #[test]
@@ -12919,13 +13384,19 @@ mod tests {
             .map(|o| o.predicate.as_ref().expect("normalized"))
             .collect();
         assert_eq!((p[0].metric, p[0].op), (Metric::Weight, CompareOp::Le));
-        assert_eq!(p[0].threshold, Quantity::new(13.0, crate::units::Dimension::Force));
+        assert_eq!(
+            p[0].threshold,
+            Quantity::new(13.0, crate::units::Dimension::Force)
+        );
         assert_eq!(p[0].a, p[0].b);
         assert_eq!((p[1].metric, p[1].op), (Metric::Mass, CompareOp::Le));
         assert_eq!(p[1].threshold.dim, crate::units::Dimension::Mass);
         assert!((p[1].threshold.value - 13.0 / crate::units::STANDARD_GRAVITY).abs() < 1e-15);
         assert_eq!((p[2].metric, p[2].op), (Metric::Volume, CompareOp::Gt));
-        assert_eq!(p[2].threshold, Quantity::new(2.0, crate::units::Dimension::Volume));
+        assert_eq!(
+            p[2].threshold,
+            Quantity::new(2.0, crate::units::Dimension::Volume)
+        );
         assert_eq!((p[3].metric, p[3].op), (Metric::Mass, CompareOp::Le));
         // Outside an obligation: E0313 (no kernel in the evaluator).
         for call in ["volume(b)", "mass(b)", "weight(b)"] {
@@ -12943,7 +13414,11 @@ mod tests {
                 require(w > 0.01216N); require(w < 0.012161N); emit box(1mm, 1mm, 1mm); }",
         );
         assert!(!r.has_errors(), "{:?}", r.diagnostics);
-        assert!(r.design.requirements.iter().all(|q| q.holds), "{:?}", r.design.requirements);
+        assert!(
+            r.design.requirements.iter().all(|q| q.holds),
+            "{:?}",
+            r.design.requirements
+        );
     }
 
     #[test]
@@ -12957,7 +13432,11 @@ mod tests {
             .iter()
             .find(|d| d.code.as_deref() == Some("E0709"))
             .unwrap_or_else(|| panic!("{:?}", r.diagnostics));
-        assert!(d.message.contains("part `link` has no material"), "{}", d.message);
+        assert!(
+            d.message.contains("part `link` has no material"),
+            "{}",
+            d.message
+        );
         // An assembly names the member without one; a volume needs no material.
         let r = eval(
             "fn main() { process fdm; let a = box(1mm, 1mm, 1mm); a.material = pla;
@@ -13047,7 +13526,7 @@ mod tests {
         assert_eq!(th[2], 13.0); // 2 * weight <= 26N
         assert_eq!(th[3], 13.0); // 26N / 2 >= weight
         assert_eq!(th[5], 1001.0); // volume <= 1000 * gap(10)³ + 1 mm³
-        // The inline form records exactly what the bound form does.
+                                   // The inline form records exactly what the bound form does.
         let bound = eval(
             "fn hold() -> Force { return 26N; }
              fn main() { process fdm; let a = box(1mm, 1mm, 1mm); a.material = pla;
@@ -13660,14 +14139,18 @@ mod manufacturing_tests {
         assert_eq!(up(2.0), [0.0, 1.0, 0.0]); // inherited from the assembly
         assert_eq!(up(3.0), [1.0, 0.0, 0.0]);
         assert_eq!(up(4.0), crate::process::BUILD_AXIS); // the default
-        // The record renders (and only then — see `PartSpec`'s `Debug`).
+                                                         // The record renders (and only then — see `PartSpec`'s `Debug`).
         assert!(format!("{d:?}").contains("print_up"));
         // Two bindings writing different orientations: E0707.
         let r = eval(
             "fn main() { process fdm; let a = box(1mm, 1mm, 1mm); let b = a;
                 a.print_up = (0, 0, -1); b.print_up = (1, 0, 0); emit a; }",
         );
-        assert!(codes(&r).contains(&"E0707".to_string()), "{:?}", r.diagnostics);
+        assert!(
+            codes(&r).contains(&"E0707".to_string()),
+            "{:?}",
+            r.diagnostics
+        );
         // A part two assemblies print differently: E0707.
         let r = eval(
             "fn main() { process fdm; let a = box(1mm, 1mm, 1mm);
@@ -13675,12 +14158,22 @@ mod manufacturing_tests {
                 let t = assembly(a); t.print_up = (1, 0, 0);
                 emit s; emit t; }",
         );
-        assert!(codes(&r).contains(&"E0707".to_string()), "{:?}", r.diagnostics);
+        assert!(
+            codes(&r).contains(&"E0707".to_string()),
+            "{:?}",
+            r.diagnostics
+        );
         // A zero direction: E0710.
         let r = eval("fn main() { process fdm; let a = box(1mm, 1mm, 1mm); a.print_up = (0, 0, 0); emit a; }");
-        assert!(codes(&r).contains(&"E0710".to_string()), "{:?}", r.diagnostics);
+        assert!(
+            codes(&r).contains(&"E0710".to_string()),
+            "{:?}",
+            r.diagnostics
+        );
         // Without any `print_up` the IR renders exactly as before.
-        let r = eval("fn main() { process fdm; let a = box(1mm, 1mm, 1mm); a.material = pla; emit a; }");
+        let r = eval(
+            "fn main() { process fdm; let a = box(1mm, 1mm, 1mm); a.material = pla; emit a; }",
+        );
         assert!(!format!("{:?}", r.design).contains("print_up"));
         let a = r.design.shapes[0].id;
         assert!(!format!("{:?}", r.design.part_manufacturing(a)).contains("print_up"));
@@ -13698,8 +14191,10 @@ mod manufacturing_tests {
         assert_eq!(oriented.build_axis, [0.0, -1.0, 0.0]);
         let plain = crate::fem_run::fem_print(&res.part(r.design.shapes[1].id));
         assert_eq!(plain.build_axis, crate::process::BUILD_AXIS);
-        assert!(crate::fem_run::describe_print(&res.part(r.design.shapes[0].id))
-            .ends_with("printed up (0, -1, 0)"));
+        assert!(
+            crate::fem_run::describe_print(&res.part(r.design.shapes[0].id))
+                .ends_with("printed up (0, -1, 0)")
+        );
     }
 }
 
@@ -13707,5 +14202,9 @@ mod manufacturing_tests {
 fn fmt_mm(v: f64) -> String {
     let t = format!("{v:.4}");
     let t = t.trim_end_matches('0').trim_end_matches('.');
-    if t == "-0" { "0".to_string() } else { t.to_string() }
+    if t == "-0" {
+        "0".to_string()
+    } else {
+        t.to_string()
+    }
 }

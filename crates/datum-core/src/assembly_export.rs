@@ -346,7 +346,7 @@ pub fn fastener_pose(
 /// …) against `used` (the members' names) and each other, steel grey. The one placement both
 /// assembled STEPs write ([`plan_assembly_export`], [`write_named_assembly`]). A fastener that
 /// cannot be placed is `E0504`, a nut `E0507`.
-fn place_hardware(
+pub fn place_hardware(
     design: &Design,
     graph: &AssemblyGraph,
     solved: &SolveResult,
