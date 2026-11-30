@@ -571,13 +571,16 @@ fn every_example_part_lowers_to_a_model_that_reproduces_datum() {
     }
 }
 
-/// The real-Fusion acceptance cases: (case, example, function, the changed parameters).
-fn fusion_cases() -> Vec<(
+/// One real-Fusion acceptance case: (case, example, function, the changed parameters).
+type FusionCase = (
     &'static str,
     &'static str,
     &'static str,
     Vec<(&'static str, Quantity)>,
-)> {
+);
+
+/// The real-Fusion acceptance cases.
+fn fusion_cases() -> Vec<FusionCase> {
     vec![
         (
             "cleat",
