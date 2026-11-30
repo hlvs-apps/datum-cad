@@ -716,7 +716,8 @@ fn seamless_loops(
                 .position(|r| ends(&r[0]).0 == tail)
                 .ok_or_else(|| {
                     format!(
-                        "dropping its seams leaves an open chain ending at vertex {tail} that                          no other part of the loop continues"
+                        "dropping its seams leaves an open chain ending at vertex {tail} that \
+                         no other part of the loop continues"
                     )
                 })?;
             let more = open.remove(next).unwrap_or_default();

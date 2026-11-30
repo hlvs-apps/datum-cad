@@ -332,7 +332,7 @@ pub(crate) fn evaluate_entry_point(
 ) -> ParametricEval {
     // A design the ordinary compile builds within its fuel never runs out because of the
     // shadow: every node and guard it adds is charged, and they are capped.
-    let fuel = if track && spec.call.is_some() {
+    let fuel = if track {
         DEFAULT_FUEL + (crate::param::MAX_EXPR_NODES + crate::param::MAX_GUARDS) as u64
     } else {
         DEFAULT_FUEL
@@ -1349,7 +1349,9 @@ impl<'a> Evaluator<'a> {
             };
             self.fatal(
                 format!(
-                    "parametric expression too large: tracking this design's numbers over its                      parameters needs {what}; compute the repeated values from fewer                      parameter-dependent terms (or fewer elements)"
+                    "parametric expression too large: tracking this design's numbers over its \
+                     parameters needs {what}; compute the repeated values from fewer \
+                     parameter-dependent terms (or fewer elements)"
                 ),
                 span,
                 "E0901",

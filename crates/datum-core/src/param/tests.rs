@@ -417,6 +417,42 @@ fn probe(w: Length = 1mm) -> Count {
 }
 
 #[test]
+fn a_direct_run_gets_the_tracking_headroom_too() {
+    // A function `main` does not emit is run DIRECTLY (`--fn`): the shadow's nodes are
+    // charged to fuel there as well, so it needs the same headroom as the emitted call —
+    // a design `datum configure` evaluates within its fuel never runs out because of it.
+    // Each element costs fuel (the inner list) but creates only a few nodes.
+    let src = |k: usize| {
+        format!(
+            "fn probe(w: Length = 1mm) -> Count {{\n    let xs = [w + (i + len([j for j in 0..24])) * 1mm for i in 0..{k}];\n    return len(xs);\n}}\n"
+        )
+    };
+    let fits = |k: usize| {
+        let s = src(k);
+        let parsed = crate::pipeline::compile_up_to(&s, crate::pipeline::Phase::Parse);
+        let c = crate::eval::evaluate_for_configure(
+            &parsed.program,
+            "probe",
+            &pins(&[("w", Quantity::mm(1.0))]),
+        );
+        c.diagnostics.is_empty()
+    };
+    // The largest element count the ordinary evaluation affords.
+    let (mut lo, mut hi) = (1usize, 200_000usize);
+    assert!(fits(lo) && !fits(hi));
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2;
+        if fits(mid) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let r = compile_parametric(CompileInput::Source(&src(lo)), Some("probe"), &BTreeMap::new());
+    assert!(!r.has_errors(), "k = {lo}: {:#?}", r.diagnostics);
+}
+
+#[test]
 fn a_doubling_chain_stays_a_small_dag() {
     let mut src = String::from("fn probe(w: Length = 1mm) -> Length {\n    let a0 = w;\n");
     for i in 1..=50 {
