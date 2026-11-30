@@ -2772,10 +2772,12 @@ Subcommands (each accepts a `.datum` file or a module directory):
   `emit`), pinned like `datum configure` (its defaults, `--set`), as `<design>.fusion.ts` (a
   script that rebuilds it with the parameters as Fusion user parameters) +
   `<design>.fusion.params.ts`. An assembly becomes one component per distinct part, its copies
-  occurrences at the solved poses (fixed transforms), nested `br/a` sub-assemblies, fasteners and
+  occurrences at the solved poses, each placed by a joint that follows the parameters
+  (`docs/targets/JOINTS.md`), nested `br/a` sub-assemblies, fasteners and
   panel nuts as purchased parts. The joint proofs and the obligations run before anything is
   written; `--strict` refuses any frozen / fixed / structural fallback (`E0920`). Codes
-  `W0920`, `W0921`, `E0920`–`E0923` (`docs/ERRORS.md` §4e).
+  `W0901`, `W0910`–`W0913`, `W0920`–`W0923`, `W0940`, `W0941`, `E0920`–`E0924`
+  (`docs/ERRORS.md` §4e).
 - `datum verify FILE [--fem]` — compile + measure obligations (no export). FEM obligations
   (§9.2) are measured only with `--fem`; without it they are INDETERMINATE (`W0800`, exit 3).
 - `datum simulate FILE --motion [--fem]` — the MOTION check of every `ride(...)` (§9.4): per ride
