@@ -449,21 +449,21 @@ fn summary(
             .map(|(_, n, _)| format!("`{n}`"))
             .collect();
         println!(
-            "component `{}` ({role}): {} feature{}{}, {} occurrence{}{}",
+            "component `{}` ({role}): {} occurrence{}{}; {} feature{}{}",
             c.name,
-            c.features.len(),
-            if c.features.len() == 1 { "" } else { "s" },
-            if frozen > 0 {
-                format!(" ({frozen} frozen)")
-            } else {
-                String::new()
-            },
             occ.len(),
             if occ.len() == 1 { "" } else { "s" },
             if occ.is_empty() {
                 String::new()
             } else {
                 format!(" {}", occ.join(", "))
+            },
+            c.features.len(),
+            if c.features.len() == 1 { "" } else { "s" },
+            if frozen > 0 {
+                format!(" ({frozen} frozen)")
+            } else {
+                String::new()
             }
         );
     }

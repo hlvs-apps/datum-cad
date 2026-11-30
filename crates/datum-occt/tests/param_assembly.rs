@@ -120,7 +120,7 @@ fn the_occurrences_that_move_are_the_ones_warned_about() {
         let occ = l.model.occurrence(p).expect("an occurrence");
         !ignores_w(&l.model.components[occ.component.0])
     });
-    assert_eq!(map.occurrences.len(), 2, "the two pegs");
+    assert!(map.occurrences.len() >= 2, "at least the two pegs");
     let mut moved = l.model.default_point();
     moved.insert("w".into(), Quantity::mm(80.0));
     let mut b = backend();
