@@ -36,7 +36,6 @@ fn same(a: Quantity, b: Quantity) -> bool {
 fn tracked(r: &ParametricCompile) -> Vec<String> {
     let rec = r.record().expect("a record");
     assert_eq!(rec.dropped, 0, "the safety net fired");
-    assert!(rec.bindings.is_empty());
     let point = rec.point();
     let mut ev = ExprEval::new(&rec.arena, &point);
     r.returned

@@ -56,8 +56,10 @@
 //! unbounded allocation.
 
 pub mod expr;
+pub mod slots;
 
 pub use expr::{ExprArena, ExprError, ExprEval, ExprId, ExprNode, Func, Node, DISPLAY_LIMIT};
+pub use slots::{ir_numbers, Slot};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -248,17 +250,66 @@ pub struct ParamDecl {
     pub structural: bool,
 }
 
-/// One IR number bound to its expression.
-///
-/// TODO(parametric export, Phase 2): a placeholder — Phase 2 binds an expression to
-/// every IR number and replaces `site` with a typed path to the IR field. Phase 1
-/// never creates one ([`ParamRecord::bindings`] is always empty).
+/// One IR number ([`Slot`]) bound to its tracking, recorded by the builtin at the point
+/// it stores the number: `Tracked` its expression over the parameters, `Const`
+/// independent of them, `Untracked` a number the builtin derived itself (a joint's sized
+/// dimension, a located interface's mate frame, …) or that was computed from an
+/// untracked value. A stored number that is not bit for bit the value it was bound from
+/// is bound untracked — a binding is never wrong.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Binding {
-    /// Which IR number (Phase 2 defines the path).
-    pub site: String,
-    /// Its expression; `None` when untracked.
-    pub expr: Option<ExprId>,
+    pub slot: Slot,
+    pub sym: Sym<ExprId>,
+    /// The builtin call that stored the number.
+    pub span: Span,
+}
+
+/// How the bindings of a record cover the IR's slots ([`coverage`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Coverage {
+    /// Slots the IR holds that no binding names (a builtin forgot to record one).
+    pub unbound: Vec<Slot>,
+    /// Slots bound more than once.
+    pub duplicate: Vec<Slot>,
+    /// Bindings naming a slot the IR does not hold.
+    pub stray: Vec<Slot>,
+}
+
+impl Coverage {
+    /// Whether every slot has exactly one binding and every binding a slot.
+    pub fn is_complete(&self) -> bool {
+        self.unbound.is_empty() && self.duplicate.is_empty() && self.stray.is_empty()
+    }
+}
+
+/// How `design`'s parametric record covers its slots ([`slots::ir_numbers`]): every
+/// slot must have EXACTLY ONE binding. A design without a record covers nothing.
+pub fn coverage(design: &Design) -> Coverage {
+    let slots: Vec<Slot> = ir_numbers(design).into_iter().map(|(s, _)| s).collect();
+    let mut count: BTreeMap<&Slot, usize> = BTreeMap::new();
+    if let Some(rec) = &design.param {
+        for b in &rec.bindings {
+            *count.entry(&b.slot).or_default() += 1;
+        }
+    }
+    let present: BTreeSet<&Slot> = slots.iter().collect();
+    Coverage {
+        unbound: slots
+            .iter()
+            .filter(|s| !count.contains_key(s))
+            .cloned()
+            .collect(),
+        duplicate: count
+            .iter()
+            .filter(|(_, n)| **n > 1)
+            .map(|(s, _)| (*s).clone())
+            .collect(),
+        stray: count
+            .keys()
+            .filter(|s| !present.contains(*s))
+            .map(|s| (*s).clone())
+            .collect(),
+    }
 }
 
 /// The parametric sidecar of a [`Design`] ([`crate::ir::Design::param`]).
@@ -273,7 +324,8 @@ pub struct ParamRecord {
     /// Every decision a parameter-dependent or untracked value made, in evaluation
     /// order, each recorded once.
     pub guards: Vec<Guard>,
-    /// IR number → expression. ALWAYS EMPTY in Phase 1 (see [`Binding`]).
+    /// Every IR number's tracking, in the order the builtins stored them: exactly one
+    /// per slot of [`slots::ir_numbers`] ([`coverage`]).
     pub bindings: Vec<Binding>,
     /// Values made untracked because their expression did not reproduce the
     /// evaluator's number bit for bit — the safety net of the correctness bar. Always
@@ -295,6 +347,15 @@ impl ParamRecord {
     /// The parameter `name`, if the function has one.
     pub fn param(&self, name: &str) -> Option<&ParamDecl> {
         self.params.iter().find(|p| p.name == name)
+    }
+
+    /// The bindings by slot (the first, should a slot be bound twice).
+    pub fn binding_map(&self) -> BTreeMap<&Slot, &Binding> {
+        let mut out = BTreeMap::new();
+        for b in &self.bindings {
+            out.entry(&b.slot).or_insert(b);
+        }
+        out
     }
 }
 
@@ -320,6 +381,8 @@ pub(crate) struct ParamState {
     params: Vec<ParamDecl>,
     guards: Vec<Guard>,
     guard_keys: BTreeSet<(GuardKind, Option<Cond>, bool, Span)>,
+    bindings: Vec<Binding>,
+    bound: BTreeSet<Slot>,
     dropped: u64,
 }
 
@@ -331,8 +394,21 @@ impl ParamState {
             params: Vec::new(),
             guards: Vec::new(),
             guard_keys: BTreeSet::new(),
+            bindings: Vec::new(),
+            bound: BTreeSet::new(),
             dropped: 0,
         }
+    }
+
+    /// Bind `slot` (recorded even when it is bound already — [`coverage`] reports it).
+    pub(crate) fn bind(&mut self, slot: Slot, sym: Sym<ExprId>, span: Span) {
+        self.bound.insert(slot.clone());
+        self.bindings.push(Binding { slot, sym, span });
+    }
+
+    /// Whether `slot` has a binding.
+    pub(crate) fn is_bound(&self, slot: &Slot) -> bool {
+        self.bound.contains(slot)
     }
 
     /// How many expression nodes exist.
@@ -543,7 +619,7 @@ impl ParamState {
             arena: self.arena,
             params,
             guards: self.guards,
-            bindings: Vec::new(),
+            bindings: self.bindings,
             dropped: self.dropped,
         }
     }
@@ -748,3 +824,6 @@ pub fn compile_parametric(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod bind_tests;
