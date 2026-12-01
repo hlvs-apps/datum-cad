@@ -579,7 +579,7 @@ impl Checker {
                 if !is_process(&process.node) {
                     self.error(
                         format!(
-                            "`{}` is not a built-in process (expected one of fdm, sla, cnc_mill, turning, casting)",
+                            "`{}` is not a built-in process (expected one of fdm, sla, cnc_mill, turning, casting, laser_cut)",
                             process.node
                         ),
                         process.span,
@@ -1390,8 +1390,8 @@ impl Checker {
             },
             // A process setting (`fdm.running_clearance`, `(fdm { infill: 1.0 }).infill`):
             // the RESOLVED value. A bare process ident or settings literal names its
-            // process; any other process-typed base is checked against FDM's settings
-            // (the only process with settings) and re-checked at eval.
+            // process. For a binding with erased process identity, look up the field
+            // in the catalog and let evaluation check its actual process.
             Type::Target | Type::ProcessSettings => {
                 let process = match base {
                     Expr::Ident { name, .. } if scope.lookup(name).is_none() => {
@@ -1399,9 +1399,14 @@ impl Checker {
                     }
                     Expr::StructLit { name, .. } => BuiltinProcess::from_ident(&name.node),
                     _ => None,
-                }
-                .unwrap_or(BuiltinProcess::Fdm);
-                match process.setting(field_name) {
+                };
+                let spec = match process {
+                    Some(p) => p.setting(field_name),
+                    None => BuiltinProcess::ALL
+                        .iter()
+                        .find_map(|p| p.setting(field_name)),
+                };
+                match spec {
                     Some(spec) => match spec.kind {
                         SettingKind::NonNegativeLength | SettingKind::PositiveLength => {
                             Type::length()
@@ -1413,7 +1418,11 @@ impl Checker {
                     },
                     None => {
                         self.error_code(
-                            unknown_setting_message(process, field_name),
+                            process
+                                .map(|p| unknown_setting_message(p, field_name))
+                                .unwrap_or_else(|| {
+                                    format!("unknown process setting `{field_name}`")
+                                }),
                             span,
                             "E0700",
                         );
@@ -3835,7 +3844,7 @@ fn unknown_setting_message(process: BuiltinProcess, field: &str) -> String {
     let names: Vec<&str> = process.settings().iter().map(|s| s.name).collect();
     if names.is_empty() {
         format!(
-            "process `{}` takes no settings (only `fdm` has settings in this version), \
+            "process `{}` takes no settings, \
              found `{}`",
             process.ident(),
             field

@@ -128,7 +128,7 @@ Message varies by site. High-frequency cases you will hit, each verified to fire
 | `sqrt(4mm)`, `sqrt(20N)` | `` argument 1 of `sqrt` expects `Dimensionless` or a dimension with a square root (e.g. `Area`), found `Length` `` | `sqrt` halves exponents, so its argument needs even ones: `sqrt(w * w)` is a `Length`. |
 | a 65-factor `mm * mm * …` | `` dimension out of range for `*`: … `` | A dimension exponent is bounded at ±64. Real formulas never get close — restructure the expression. |
 | `emit datum_z()` (an `Axis`) | `` `emit` expects a deliverable (a Solid or Part), found `Axis` `` | `emit` only a `Solid`, `Part`, or `StandardPart`. |
-| `process laser;` | `` `laser` is not a built-in process (expected one of fdm, sla, cnc_mill, turning, casting) `` | Use one of the five processes (§ language ref). |
+| `process laser;` | `` `laser` is not a built-in process (expected one of fdm, sla, cnc_mill, turning, casting, laser_cut) `` | Use one of the six processes (§ language ref). |
 | `p.color = red;` | `` the only assignable fields are a part's `process`, `material` and `print_up` … `` | Only `part.process = …;`, `part.material = …;` and `part.print_up = (x, y, z);` are assignable. |
 | `emit nope;` (undeclared) | `` unknown name `nope` `` | Declare/bind the name, or call a real `fn`/builtin. |
 | `require()` | `` `require` takes 1 argument(s), found 0 `` | Give the exact arity (see contract table §lang). |
@@ -252,7 +252,7 @@ fn main() { let x = cylinder(..[1.0mm], 2.0mm, datum_z()); emit x; }   // [E0119
 A `struct` declaration takes the name of a built-in type (`Length`, `Angle`, `Count`,
 `Dimensionless`, `Area`, `Volume`, `Mass`, `Time`, `Force`, `Stress`, `Torque`, `Stiffness`,
 `Density`, `Bool`, `Solid`, `Part`, `Axis`, `Profile`, `Path`, `FitClass`, `StandardPart`,
-`Material`) or of a built-in process (`fdm`, `sla`, `cnc_mill`, `turning`, `casting`).
+`Material`) or of a built-in process (`fdm`, `sla`, `cnc_mill`, `turning`, `casting`, `laser_cut`).
 Annotations resolve built-ins first, and `sla { … }` is a process settings literal, so such a
 struct could never be named. Message: `` struct `Time` has the name of a built-in type; rename
 the struct … `` / `` struct `sla` has the name of a built-in process; rename the struct … ``.
@@ -660,7 +660,7 @@ its part along its own mate axis, which the planner does not model yet. **Fix:**
 | E0360 | optimizer/CLI override names no argument of `main`'s emitted calls | match an override name to a real argument |
 | E0362 | override dimension incompatible with the argument it replaces | give a same-dimension override value |
 | E0363 | override value is non-finite | give a finite value |
-| E0370 | `process <id>;` where `id` is not a built-in process *(typeck → `E0100`)* | use `fdm`/`sla`/`cnc_mill`/`turning`/`casting` |
+| E0370 | `process <id>;` where `id` is not a built-in process *(typeck → `E0100`)* | use `fdm`/`sla`/`cnc_mill`/`turning`/`casting`/`laser_cut` |
 | E0371 | `emit <e>;` where `e` is not a Solid/Part/StandardPart *(typeck → `E0100`)* | emit only a deliverable |
 | E0372 | assignment target is not `part.process` / `part.material` / `part.print_up` *(typeck → `E0100`)* | the only assignable places are `part.process`, `part.material` and `part.print_up` |
 | E0373 | `part.process = …` / `part.material = …` LHS base isn't a bare name | name the part on the left |
@@ -741,15 +741,15 @@ the material table: [`docs/MATERIALS.md`](MATERIALS.md).
 
 #### E0700 — unknown process setting
 A settings block names a field the process does not have, or gives settings to a process
-that has none (only `fdm` has settings). Also a read of an unknown setting
+that has none (settings are available on `fdm` and `laser_cut`). Also a read of an unknown setting
 (`fdm.infil`). Messages: `` `infil` is not a setting of `fdm` (expected one of
 running_clearance, print_in_place_clearance, xy_tolerance, z_tolerance, line_width,
 layer_height, perimeters, top_layers, bottom_layers, infill, infill_stiffness_exponent) `` /
-`` process `cnc_mill` takes no settings (only `fdm` has settings in this version), found `infill` ``.
+`` process `cnc_mill` takes no settings, found `infill` ``.
 ```
 fn main() { process fdm { infil: 0.2 }; emit box(1mm, 1mm, 1mm); }   // [E0700]
 ```
-**Fix:** spell the setting as listed; write settings only on `fdm`.
+**Fix:** spell the setting as listed; write settings on `fdm` or `laser_cut`.
 
 #### E0701 — process setting has the wrong type
 Clearances, tolerances, `line_width` and `layer_height` are `Length`s; `perimeters`,
@@ -2828,6 +2828,7 @@ a partial directory.
 | E0508 | `-o` exists and is NOT a directory (e.g. the source file itself, or a previous single-file export) — refused before compiling, the file is untouched; `-o` names a single `.stl` / `.step` / `.stp` file (that is `datum build -o`); or the directory cannot be created | 2 |
 | E0509 | nothing to export: every emitted deliverable is a purchased standard part (each one is also named in a `note:`) — or, with `--target`, the part function returns no solid or part — nothing is written | 2 |
 | E0510 | writing a part's STEP / STL into the export's uniquely named staging directory failed (file-system or kernel writer error), a target is in the way (e.g. a directory named `<part>.stl` — refused before anything is moved), or moving the staged files into place failed (rolled back). Nothing from this export is kept, the directory's PREVIOUS files are left — or put back — unchanged, and a directory the export created is removed again if left empty | 1 |
+| E0512 | A laser-cut part has no valid through-cut profile along its sheet normal, or its kerf collapses a cut feature. Model a single constant-thickness plate, set `print_up` normal to its stock and check the measured kerf against its smallest openings. | 1 |
 
 **Fix (E0508):** pass a directory path (it is created if missing). **Fix (E0509):** a purchased part
 is ordered, not fabricated — see `datum bom`; `datum build -o x.step` still writes its envelope.

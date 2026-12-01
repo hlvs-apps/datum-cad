@@ -283,6 +283,11 @@ their documented feature sets lead us to EXPECT — **unverified**, no writer ex
 
 ## 6. The Fusion writer
 
+A laser-cut plate keeps its nominal feature history and its solved assembly joint.
+Its component stores `process=laser_cut`, `kerf_mm` and `sheet_normal` as Fusion
+attributes in the `datum` group, measured in the component frame at export.
+[Laser-cut sheet parts](../../LANGUAGE.md#laser-cut-sheet-parts)
+
 `FusionTarget` writes ONE inline TypeScript script for the Fusion MCP's
 `MCP.ExecuteTypeScript` (and `set_parameters_script` writes the second script that sets
 free parameters of the open document, recomputes and reports again). It follows

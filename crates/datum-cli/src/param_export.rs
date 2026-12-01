@@ -53,6 +53,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::ExitCode;
 
+#[cfg(feature = "occt")]
 use datum_core::diag::{render_all_mapped, SourceMap};
 use datum_core::units::Quantity;
 
@@ -325,6 +326,9 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
     // `datum export` run) — of the deliverables in scope: values the compile accepts but
     // the kernel cannot build (a zero box side, E0422) are refused here, never written as a
     // script.
+    if let Err(code) = crate::laser::verify(design, &built, &source) {
+        return code;
+    }
     for &root in &built {
         match datum_core::geom::lower_shape_to_with_warnings(design, &mut backend, root) {
             Ok(built) => {
@@ -686,6 +690,7 @@ fn summary(
             ComponentRole::Made if !c.occurrences.is_empty() && c.features.is_empty() => {
                 "sub-assembly".to_string()
             }
+            ComponentRole::LaserCut { kerf_mm, .. } => format!("laser_cut (kerf {kerf_mm} mm)"),
             ComponentRole::Made => "made".to_string(),
             ComponentRole::Purchased { designation } => format!("purchased {designation}"),
             ComponentRole::Reference => "reference".to_string(),

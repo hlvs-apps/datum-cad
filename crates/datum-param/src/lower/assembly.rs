@@ -680,11 +680,18 @@ pub fn lower_deliverable<B: GeometryBackend>(
 ) -> Result<LoweredDeliverable, Vec<Diagnostic>> {
     let design = cx.design();
     let mut components = Vec::with_capacity(plan.components.len());
+    let manufacturing = design.manufacturing_resolver();
     for pc in &plan.components {
         let id = match &pc.source {
             Source::Made(root) | Source::Reference(root) => {
+                let settings = manufacturing.part(*root);
                 let role = if matches!(pc.source, Source::Reference(_)) {
                     ComponentRole::Reference
+                } else if let Some(kerf) = settings.laser_kerf {
+                    ComponentRole::LaserCut {
+                        kerf_mm: kerf.value,
+                        sheet_normal: settings.print_up,
+                    }
                 } else {
                     ComponentRole::Made
                 };

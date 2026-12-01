@@ -207,7 +207,12 @@ fn reachable(design: &Design, root: ShapeId) -> Vec<ShapeId> {
 pub fn measured_processes(emits: &[EmittedDeliverable]) -> BTreeMap<String, String> {
     let mut m = BTreeMap::new();
     for emit in emits {
-        if let Some(p) = emit.process.as_deref().and_then(BuiltinProcess::from_ident) {
+        if let Some(p) = emit
+            .process
+            .as_deref()
+            .and_then(BuiltinProcess::from_ident)
+            .filter(|p| *p != BuiltinProcess::LaserCut)
+        {
             m.insert(emit.name.clone(), p.ident().to_string());
         }
     }

@@ -2702,6 +2702,24 @@ pub struct Manufacturing {
 }
 
 impl Manufacturing {
+    /// A process field after layering local overrides on the design block and catalog.
+    pub fn setting(
+        &self,
+        process: crate::process::BuiltinProcess,
+        spec: &crate::process::SettingSpec,
+        overrides: Option<&BTreeMap<String, Quantity>>,
+    ) -> Quantity {
+        overrides
+            .and_then(|m| m.get(spec.name))
+            .or_else(|| {
+                self.default_settings
+                    .get(spec.name)
+                    .filter(|_| self.default_process.as_deref() == Some(process.ident()))
+            })
+            .copied()
+            .unwrap_or_else(|| spec.default_quantity())
+    }
+
     /// Whether anything here came from the W2 syntax (a settings block or a
     /// material) or names a print orientation (W7) — the condition for [`Design`]'s
     /// `Debug` to render this record.
@@ -2769,6 +2787,8 @@ pub struct PartManufacturing {
     /// defaults ← the declared `process fdm { … }` block ← enclosing then own
     /// `fdm { … }` overrides); `None` for any other process.
     pub fdm: Option<crate::process::FdmSettings>,
+    /// Full cut width for laser-cut plates, including inherited settings.
+    pub laser_kerf: Option<Quantity>,
     /// The part's material: its own, else the nearest enclosing assembly's; `None`
     /// when unset.
     pub material: Option<&'static crate::material::Material>,
@@ -2785,6 +2805,7 @@ impl std::fmt::Debug for PartManufacturing {
         let PartManufacturing {
             process,
             fdm,
+            laser_kerf,
             material,
             print_up,
         } = self;
@@ -2792,6 +2813,9 @@ impl std::fmt::Debug for PartManufacturing {
         d.field("process", process)
             .field("fdm", fdm)
             .field("material", material);
+        if let Some(kerf) = laser_kerf {
+            d.field("laser_kerf", kerf);
+        }
         if *print_up != crate::process::BUILD_AXIS {
             d.field("print_up", print_up);
         }
@@ -2952,8 +2976,12 @@ fn resolve_context(m: &Manufacturing, c: &MfgContext) -> PartManufacturing {
         .material
         .as_deref()
         .and_then(crate::material::material_by_ident);
+    let laser_kerf = process
+        .filter(|p| *p == BuiltinProcess::LaserCut)
+        .map(|p| m.setting(p, &crate::process::LASER_KERF, c.settings.get(p.ident())));
     PartManufacturing {
         process,
+        laser_kerf,
         fdm,
         material,
         print_up: c.print_up.unwrap_or(crate::process::BUILD_AXIS),

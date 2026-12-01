@@ -1962,6 +1962,17 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// Closed cutter centerlines of a constant-section plate oriented in XY.
+    fn laser_profile(
+        &mut self,
+        _h: Handle,
+        _kerf: f64,
+    ) -> GeometryResult<crate::laser::CutProfile> {
+        Err(GeometryError::new(
+            "laser profile requires a geometry kernel",
+        ))
+    }
+
     /// The curves where the axis-aligned plane `p[axis] = offset` (0/1/2 = X/Y/Z) cuts `h`
     /// ([`crate::inspect::SectionCurve`]: lines and circles exact, other curves sampled
     /// within 1e-4 mm). A plane that misses `h` gives none. The default errors.

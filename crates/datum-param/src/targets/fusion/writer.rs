@@ -1208,6 +1208,20 @@ impl<'m> Writer<'m> {
         let comp = &model.components[ci];
         match &comp.role {
             ComponentRole::Made => {}
+            ComponentRole::LaserCut {
+                kerf_mm,
+                sheet_normal: [x, y, z],
+            } => {
+                self.line(&format!(
+                    "{cv}.attributes.add('datum', 'process', 'laser_cut');"
+                ));
+                self.line(&format!(
+                    "{cv}.attributes.add('datum', 'kerf_mm', '{kerf_mm}');"
+                ));
+                self.line(&format!(
+                    "{cv}.attributes.add('datum', 'sheet_normal', '[{x},{y},{z}]');"
+                ));
+            }
             ComponentRole::Purchased { designation } => {
                 self.line(&format!("{cv}.partNumber = {};", js(designation)));
                 self.line(&format!(

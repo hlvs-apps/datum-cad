@@ -37,6 +37,11 @@ Real artifacts: `artifacts/bushing.stl`, `artifacts/gear_pair.step`
 
 ---
 
+Laser-cut parts use `process laser_cut { kerf: 0.16mm };`. To try it,
+run `cargo run -p datum-cli -- export examples/laser_plate_stack.datum -o parts`.
+Each plate gets a millimetre-scale SVG and DXF with compensated cut paths.
+[Laser cutting and plate assemblies](LANGUAGE.md#laser-cut-sheet-parts)
+
 ## Quick start
 
 ```sh

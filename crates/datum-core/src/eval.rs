@@ -1991,7 +1991,7 @@ impl<'a> Evaluator<'a> {
         let Some(builtin) = BuiltinProcess::from_ident(process) else {
             return Ok(());
         };
-        if builtin.settings().is_empty() {
+        if builtin != BuiltinProcess::Fdm {
             return Ok(());
         }
         if let Some(msg) = self
@@ -3304,18 +3304,20 @@ impl<'a> Evaluator<'a> {
         };
         if let Some((ident, overrides)) = process_read {
             let process = BuiltinProcess::from_ident(&ident);
-            if let Some(p) = process.filter(|p| p.setting(field).is_some()) {
-                if let Some(q) = self.resolved_settings(p, &overrides).get(field) {
-                    // A field the settings LITERAL sets may be computed (its tracking is
-                    // not kept): not followed. Otherwise it is the built-in default or
-                    // the design-level block `fn main` declares — evaluated in `main`'s
-                    // scope, which has no parameters: a constant.
-                    return Ok(if overrides.contains_key(field) {
-                        Value::opaque(q)
-                    } else {
-                        Value::konst(q)
-                    });
-                }
+            if let Some((process, spec)) =
+                process.and_then(|p| p.setting(field).map(|spec| (p, spec)))
+            {
+                let q = self
+                    .design
+                    .manufacturing
+                    .setting(process, spec, Some(&overrides));
+                // A literal override may depend on a parameter whose expression
+                // the settings record does not track. Design defaults are constants.
+                return Ok(if overrides.contains_key(field) {
+                    Value::opaque(q)
+                } else {
+                    Value::konst(q)
+                });
             }
             self.fatal(
                 format!("`{}` is not a setting of `{}`", field, ident),
@@ -14247,6 +14249,7 @@ mod manufacturing_tests {
             crate::ir::PartManufacturing {
                 process: None,
                 fdm: None,
+                laser_kerf: None,
                 material: None,
                 print_up: crate::process::BUILD_AXIS,
             }

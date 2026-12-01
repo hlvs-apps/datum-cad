@@ -891,7 +891,7 @@ expr_or_assign := expr ( '=' expr )? ';'
 ```
 
 - **`process <ident>;`** sets the build's default process. Only valid in `fn main`; `<ident>`
-  must be a builtin process (`fdm`, `sla`, `cnc_mill`, `turning`, `casting`).
+  must be a builtin process (`fdm`, `sla`, `cnc_mill`, `turning`, `casting`, `laser_cut`).
 - **`process fdm { infill: 0.2, perimeters: 3, running_clearance: 0.3mm };`** also declares
   the design's process **settings** ([§11.2](#112-process-settings-fdm)): every part made by
   that process inherits them, every unset field keeps its built-in default. A `process`
@@ -2515,9 +2515,8 @@ requires a k6 shaft seat + H7 housing bore). These are joined with `bolt`/`conne
 
 ## 11. Processes
 
-Five built-in process idents (plain identifiers). Used in `process <id>;`,
-`part.process = <id>;`, and as the 2nd arg of `obligation(pred, <id>)`. Each carries fixed
-parameters (mm / radians) — and `fdm` also has tunable settings (§11.2):
+Six built-in process idents (plain identifiers). Used in `process <id>;`,
+`part.process = <id>;`, and as the 2nd arg of `obligation(pred, <id>)`. Fixed parameters use mm and radians. FDM and laser cutting also have tunable settings.
 
 | ident | kind | parameters |
 |---|---|---|
@@ -2526,9 +2525,46 @@ parameters (mm / radians) — and `fdm` also has tunable settings (§11.2):
 | `cnc_mill` | CNC_MILL | min_wall = 0.8mm, tool_radius = 1.0mm |
 | `turning` | TURNING | min_wall = 0.8mm, tool_radius = 0.4mm |
 | `casting` | CASTING | min_wall = 3.0mm, draft = 2deg |
+| `laser_cut` | LASER_CUT | sheet thickness from geometry, adjustable `kerf` |
 
 Any other ident in a `process` statement is rejected ("expected one of fdm, sla, cnc_mill,
-turning, casting").
+turning, casting, laser_cut").
+
+### Laser-cut sheet parts
+
+Declare `process laser_cut { kerf: 0.16mm };` in `fn main`, or assign
+`plate.process = laser_cut { kerf: 0.16mm };` to a part or assembly. Settings
+inherit through enclosing assemblies. Read the build default with `laser_cut.kerf`.
+Kerf is the **full measured width of the cut** for the material, sheet thickness
+and machine settings. It accepts a Length from 0 to 5 mm. The default of 0 mm
+exports nominal contours for compensation in the cutter software.
+
+Model each plate at its finished dimensions, with its sheet normal along local
++Z or the part's `print_up`. The stock thickness comes from the solid. `datum verify`
+builds each plate and compares it in both directions against an extrusion of
+its end face. Blind pockets, tapers, enclosed cavities and disconnected bodies
+cannot produce a through-cut plate. A geometric refusal is `E0512`.
+
+`datum export <design> -o parts` writes one SVG and one ASCII DXF per laser plate
+alongside its STEP and STL. For one emitted plate, `datum build <design> -o panel.svg`
+or `-o panel.dxf` writes just the chosen cutter file. Both use closed centerlines at
+1:1 scale in millimetres, with holes before the outer contour. Datum offsets into
+the waste by half the kerf, so additional CAM compensation should be zero when
+using an already compensated file. Lines and circular arcs remain vector primitives.
+Other smooth curves use chords at 0.001 mm deflection before compensation. SVG
+carries physical dimensions and DXF uses closed R2000 lightweight polylines with
+arc bulges. Each file records the measured stock thickness and the applied kerf
+(SVG attributes `data-stock-mm` and `data-kerf-mm`, a DXF group 999 comment).
+The cutter operator chooses machine power, feed and sheet layout.
+
+Use the ordinary connectors to assemble sheet parts with one another or with
+parts made by other processes. `datum assembly -o stack.step` gives the solved
+3D assembly. `datum export --target fusion` builds the parametric nominal parts
+and joints, and stamps each plate component with `datum` attributes `process`,
+`kerf_mm` and `sheet_normal` at the exported values. Re-export cutter files after
+changing dimensions. The [bonded window assembly](examples/laser_plate_stack.datum)
+uses stacked sheets. The [tab-and-slot stand](examples/laser_slot_stand.datum)
+seats an upright in a through slot and sizes the fit allowance independently of kerf.
 
 ### 11.1 Design-for-manufacture (DFM) checks
 
@@ -2549,8 +2585,7 @@ CLI prints a `DFM: manufacturability checks passed for <part> (<process>)` cover
 
 ### 11.2 Process settings (FDM)
 
-`fdm` carries tunable print settings (the other processes have none — a settings block on
-them is `E0700`). They are declared once for the design (`process fdm { … };`, first statement
+`fdm` carries tunable print settings. They are declared once for the design (`process fdm { … };`, first statement
 of `fn main`) and overridden per part (`part.process = fdm { … };`); a part's resolved settings
 are the built-in defaults ← the declared block ← its enclosing assemblies' then its own
 `fdm { … }` fields. Joint auto-fits and the print-aware FEM read them; `fdm.<setting>` reads the
