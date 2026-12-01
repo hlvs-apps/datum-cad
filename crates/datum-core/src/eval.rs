@@ -1898,7 +1898,7 @@ impl<'a> Evaluator<'a> {
     /// even when the last statement is an emit. Trace ownership through unions
     /// once, so independent deliverables need no additional resolution passes.
     fn emits_need_manufacturing_comparison(&self) -> bool {
-        if self.emits.len() < 2 || !self.design.manufacturing.parts.keys().any(|id| {
+        if self.emits.is_empty() || !self.design.manufacturing.parts.keys().any(|id| {
             matches!(self.design.shapes[id.0].kind, ShapeKind::Union)
         }) {
             return false;
@@ -1919,7 +1919,13 @@ impl<'a> Evaluator<'a> {
                 }
             }
         }
-        false
+        // An unexported container can also contain an emitted root or share
+        // a leaf with it. Its assignments belong to that container only.
+        self.design.shapes.iter().any(|shape| {
+            owner[shape.id.0].is_none()
+                && matches!(shape.kind, ShapeKind::Union)
+                && shape.inputs.iter().any(|input| owner[input.0].is_some())
+        })
     }
 
     fn capture_before_part_assignment(&mut self, shape: ShapeId, span: Span) -> EvalOut<()> {

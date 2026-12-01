@@ -520,3 +520,34 @@ fn planar_thickened_surface_patch_cuts_like_rectangular_stock() {
     fs::write(dir.join("surface.datum"), warped).unwrap();
     assert!(run(dir, &["verify", "surface.datum"], 1).contains("E0512"));
 }
+
+#[test]
+fn an_unemitted_parent_cannot_turn_a_milled_member_into_laser_stock() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    // A standalone emit uses its own settings. Building the same leaf into
+    // two assemblies with incompatible settings is still a static conflict.
+    for (design, code) in [
+        ("emit inner;", 0),
+        ("emit shared;", 0),
+        ("emit assembly(shared, extra);", 1),
+    ] {
+        for tail in ["", "outer.process = laser_cut;"] {
+            let source = format!("fn main() {{
+                process cnc_mill;
+                let shared = sphere(10mm);
+                let extra = box(3mm, 4mm, 5mm);
+                let inner = assembly(shared);
+                let outer = assembly(inner);
+                outer.process = laser_cut;
+                {design}
+                {tail}
+            }}");
+            fs::write(dir.join("scoped.datum"), source).unwrap();
+            let result = run(dir, &["verify", "scoped.datum"], code);
+            if code == 1 {
+                assert!(result.contains("E0707"), "{result}");
+            }
+        }
+    }
+}
