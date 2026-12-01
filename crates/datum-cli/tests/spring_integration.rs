@@ -131,6 +131,24 @@ fn spring_force_near_the_threshold_needs_the_explicit_override() {
 }
 
 #[test]
+fn documented_spring_examples_compile() {
+    let language = include_str!("../../../LANGUAGE.md");
+    let authoring = include_str!("../../../docs/AUTHORING.md");
+    let dir = tempfile::tempdir().unwrap();
+    for (name, doc, section) in [
+        ("language", language, "### 9.6 Springs"),
+        ("authoring", authoring, "### 6.14 A spring-loaded part"),
+    ] {
+        let (_, section) = doc.split_once(section).unwrap();
+        let (_, start) = section.split_once("```datum\n").unwrap();
+        let (snippet, _) = start.split_once("```").unwrap();
+        let path = dir.path().join(format!("{name}.datum"));
+        std::fs::write(&path, snippet).unwrap();
+        run(&path, "check", &[], 0);
+    }
+}
+
+#[test]
 fn failure_inside_the_stroke_refuses_export_even_without_author_obligations() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("midstroke.datum");

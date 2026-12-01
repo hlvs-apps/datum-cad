@@ -304,7 +304,8 @@ without it, exit 3.
 ## 3. The type system (what is assignable to what)
 
 Types you can write as an annotation: `Length`, `Angle`, `Count`, `Dimensionless`,
-`Bool`, `Solid`, `Part`, `Axis`, `FitClass`, `StandardPart`, `Material`, any declared
+`Bool`, `Solid`, `Part`, `Axis`, `FitClass`, `StandardPart`, `Material`, `Spring`,
+`SpringGuide`, `SpringSite`, any declared
 **struct name** (an imported module's `pub struct` as `alias::Name`, e.g. `lib::Seat`), plus
 list `[T]` and tuple `(T, U, …)` forms. A struct value is also a RECORD: read its fields with
 `s.field` (typed as declared; an undeclared field is `E0121`), so shared configuration can be
@@ -429,6 +430,8 @@ All three accept the `..list` spread in their variadic slot (§7).
 |---|---|---|
 | `mesh(part: Solid)` | `Face` | `connect(mesh(g1), mesh(g2))` — the gear-mesh interface (needs a provided `GearMesh`; else `E0311`) |
 | `center_distance(a: Solid, b: Solid)` | `Length` | `ensure(center_distance(g1, g2) == module*(z1+z2)/2)` |
+| `spring_force(site: SpringSite)` | `Force` | compare the solved pose force in an obligation (§6.14) |
+| `wire_tensile_strength(wire: Material, d: Length)` | `Stress` | tabulated tensile minimum for round spring wire |
 | `clearance(a: Solid, b: Solid)` | `Length` | **only inside `obligation(...)`** — `obligation(clearance(a,b) >= 0.2mm, fdm)`. Direct use is `E0313` |
 | `interference(a: Solid, b: Solid)` | `Count` | **only inside `obligation(...)`** — `obligation(interference(g1,g2) <= 0.0, fdm)`. Direct use is `E0313` |
 | `interference(x: Solid)` | `Count` | **only inside `obligation(...)`** — the solids of `x` against EACH OTHER, every pair: `obligation(interference(layout) <= 0.0, fdm)` (§6.13). Direct use is `E0313` |
@@ -1187,6 +1190,44 @@ For a loose COLLECTION of solids that is not mounted (a print bed, a kit of sepa
 0.0, fdm)` checks every pair of its solids; `import_geometry feld "vendor/ref.stp#product"`
 imports one product of a supplied STEP.
 
+### 6.14 A spring-loaded part
+
+Assemble the base and cap with a rigid connector. Locate the coil on two planar seats with
+both locator +Z axes pointing toward the cap. The pin's finished surface guides the
+spring. Its 0.7 mm limit is radial play. Tie the force requirement to the installed site
+and check the assembly before exporting it.
+
+```datum
+struct Seat { d: Length }
+
+fn spring_fixture(force_min: Force = 39N) -> Part {
+    let post = move(box(8mm, 24mm, 32mm), 40mm, 0mm, 4mm);
+    let pin = move(cylinder(13mm, 34mm, datum_z()), 12mm, 12mm, 4mm);
+    let base = fuse(box(48mm, 24mm, 4mm), post, pin);
+    let hole = move(cylinder(13.6mm, 5mm, datum_z()), 12mm, 12mm, 0mm);
+    let cap = cut(box(48mm, 24mm, 4mm), hole);
+    let deck = move(cylinder(1mm, 1mm, datum_z()), 44mm, 12mm, 36mm);
+    let top = move(cylinder(1mm, 1mm, datum_z()), 44mm, 12mm, 0mm);
+    glue(provide(base.deck, Seat { d: 1mm }, deck), provide(cap.deck, Seat { d: 1mm }, top));
+    let a = provide(base.spring_seat, Seat { d: 18mm }, pin);
+    let b = provide(cap.spring_seat, Seat { d: 18mm }, hole);
+    let rod = provide(base.spring_guide, Seat { d: 13mm }, pin);
+    let coil = compression_spring(2mm, 16mm, 38mm, 6, spring_wire_dh);
+    let bias = spring(a, b, coil, spring_rod(rod, 0.7mm));
+    obligation(spring_force(bias) >= force_min, fdm);
+    return assembly(base, cap);
+}
+
+fn main() { process fdm; emit spring_fixture(); }
+```
+
+Use `datum check` for alignment, stock and operating limits, then `datum assembly`
+for finished bearings, clearance and relaxed insertion under preload. For travel, use a
+real `rail` or `slide` range, place the assembly at each desired driver coordinate, and
+read the certified bounds with `datum simulate --motion`. The two-pose
+[plunger example](../examples/compression_spring_travel.datum) gives 39.794922 N at
+32 mm and 66.324870 N at 28 mm. See [Springs](../LANGUAGE.md#96-springs).
+
 ## 7. The `..` spread
 
 `..list` is valid **only as a call argument**, and only into a **variadic** builtin
@@ -1257,6 +1298,9 @@ is `E0119`. A spread anywhere else (`let x = ..xs;`, `[..xs]`) is a parse error
 - **No named arguments to builtins/contracts/standard-part builders** (positional
   only; named ⇒ `E0100`). Named arguments to **your own** `fn`s are fine and
   encouraged (`gear_pair(module: 2.0mm, z1: 17, …)`).
+- **Spring forms cover round-wire compression.** Use the dedicated wire stock and
+  position both seats with ordinary assembly connectors. Spring specs and installed sites
+  are separate values. `spring_force(site)` is an obligation-only metric.
 - **No block comments** (`/* */`); only `//` line comments.
 - **Empty list `[]`, empty tuple `()`, 1-element tuple `(a)`** as a tuple — rejected
   / collapses. Tuple arity is always ≥ 2.
@@ -1434,6 +1478,8 @@ region).
       `Solid`.
 - [ ] Standard parts within the modeled subset; `cap_screw` has a length, `hex_nut`
       does not.
+- [ ] For each spring, emit both located seats and any guide in a complete assembly.
+      Check preload through the full range and leave room for relaxed installation.
 - [ ] Each face gets at most one `provide` (or several LOCATED ones, each with its own locator).
 
 ---

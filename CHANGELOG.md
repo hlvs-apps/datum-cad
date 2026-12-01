@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+### Added
+
+- Define a round-wire compression spring between two located seats using DH or
+  1.4310 wire. Check operating preload and stress, measure bearings and guide fit,
+  certify clearance and force over declared motion, and verify installation under
+  preload before writing geometry. Use `spring_force` obligations to check the
+  emitted poses.
+- Show the operating coil in assembled CAD and drawings, list its purchase
+  specification in the BOM, and export the solved coil as an exact frozen body
+  to Fusion. See the [fixed-cap example](examples/compression_spring.datum) and
+  [two-pose plunger](examples/compression_spring_travel.datum).
+
 ## [0.15.0.0] - 2026-11-30
 
 ### Added
