@@ -305,7 +305,7 @@ without it, exit 3.
 
 Types you can write as an annotation: `Length`, `Angle`, `Count`, `Dimensionless`,
 `Bool`, `Solid`, `Part`, `Axis`, `FitClass`, `StandardPart`, `Material`, `Spring`,
-`SpringGuide`, `SpringSite`, any declared
+`SpringGuide`, `SpringSite`, `StopSite`, any declared
 **struct name** (an imported module's `pub struct` as `alias::Name`, e.g. `lib::Seat`), plus
 list `[T]` and tuple `(T, U, …)` forms. A struct value is also a RECORD: read its fields with
 `s.field` (typed as declared; an undeclared field is `E0121`), so shared configuration can be
@@ -1228,6 +1228,23 @@ read the certified bounds with `datum simulate --motion`. The two-pose
 [plunger example](../examples/compression_spring_travel.datum) gives 39.794922 N at
 32 mm and 66.324870 N at 28 mm. See [Springs](../LANGUAGE.md#96-springs).
 
+### 6.15 A plunger held closed by its spring
+
+Use a captive rail with a round guide and an anti-rotation key. Omit `at` so the
+carriage settles under the coil force and the declared dead load. Put a located
+bearing on the cap and another on the carriage. Point both stop axes into the
+allowed half-space and use `spring_stop` on those faces. Bond the cap to the base
+through its own connector so the supporting path reaches ground independently of
+the carriage. Keep the rail mechanically captive if the load opens the stop.
+
+Run `datum check examples/spring_plunger.datum`, then
+`datum assembly examples/spring_plunger.datum`. The latter reports the measured
+preload and the stop bearing. The 10 N load holds the upper stop at 3.265 N and
+passes the `>= 3N` obligation. To check a released plunger, use 20 N and compare
+its upper reaction with `== 0N`. The carriage settles at about 6.985 mm. To check
+the effort needed to hold a pose, prescribe `at` on the rail and use
+`drive_force` on its two located interfaces. [Complete plunger example](../examples/spring_plunger.datum)
+
 ## 7. The `..` spread
 
 `..list` is valid **only as a call argument**, and only into a **variadic** builtin
@@ -1479,6 +1496,11 @@ region).
 - [ ] Standard parts within the modeled subset; `cap_screw` has a length, `hex_nut`
       does not.
 - [ ] For each spring, emit both located seats and any guide in a complete assembly.
+- [ ] Put stop locators on finished bearing planes and use a support rigidly anchored to ground.
+- [ ] Apply operating loads in the ground axes. Use a separate emitted pose for each load case.
+- [ ] Keep pin and rail retention when a stop opens. Run `datum assembly` to verify it.
+- [ ] Read the stop reaction or signed drive effort against the intended pose obligation.
+      Check prescribed ranges with `datum simulate --motion` and resolve any W0830.
       Check preload through the full range and leave room for relaxed installation.
 - [ ] Each face gets at most one `provide` (or several LOCATED ones, each with its own locator).
 

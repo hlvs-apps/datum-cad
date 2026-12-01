@@ -209,6 +209,7 @@ type := Ident                              ; a named type
 | LoadCase | `LoadCase` | `load_case(part, fixtures, forces [, mesh_size])` (§9.2) |
 | Joint | `Joint` | `ball_joint(…)` / `hinge_joint(…)` — a retained-joint spec; fields `ball`/`socket` or `pin`/`barrel` (`Solid`) and `mover_top`/`receiver_bottom`/`receiver_width` (`Length`) (§9.3) |
 | Spring, SpringGuide, SpringSite | `Spring`, `SpringGuide`, `SpringSite` | spring specification, optional rod/bore guide, and installed application ([§9.6](#96-springs)) |
+| StopSite | `StopSite` | unilateral contact created by `spring_stop` ([§9.6](#96-springs)) |
 | List | `[T]` | a list literal `[ … ]` |
 | Tuple | `(T1, T2, …)` | a tuple literal `( … )`; multi-value return |
 | Unit | *(shown as `()` in diagnostics)* | statement / void fn; `connect`/`bolt`/`bayonet`/`require`/`ensure`/`obligation` all return Unit (`provide` returns the interface it registers, §9.5) |
@@ -217,7 +218,7 @@ type := Ident                              ; a named type
 return position): `Length`, `Angle`, `Count`, `Dimensionless`, `Area`, `Volume`, `Force`,
 `Stress`, `Torque`, `Stiffness`, `RotationalStiffness`, `Mass`, `Time`, `Density`, `Bool`, `Solid`, `Part`, `Axis`,
 `Profile`, `Path`, `FitClass`, `StandardPart`, `Material`, `Fixture`, `ForceLoad`, `LoadCase`,
-`Spring`, `SpringGuide`, `SpringSite`, any declared struct name, plus
+`Spring`, `SpringGuide`, `SpringSite`, `StopSite`, any declared struct name, plus
 `[T]` and `(T, U, …)` built from those. (A `struct` may not take a builtin type's name —
 `struct Force { … }` is `E0120`, and so is a struct named like a process, `struct sla { … }`.) An anonymous derived dimension such as inverse length has no annotation. **`Face`, `FaceSet`, `EdgeSet`, and `Target` are NOT writable as
 annotations** — they only arise from expressions (a `.face_*`/`.edge_*` access or a builtin).
@@ -2465,10 +2466,15 @@ force. It supplies no rigid constraint and leaves every declared driver pose `at
 | `spring_bore(face, max_play)` | `Face`, `Length` | `SpringGuide` outside the coil |
 | `wire_tensile_strength(wire, d)` | `Material`, `Length` | `Stress`, tabulated minimum tensile strength at the nominal diameter |
 | `spring_force(site)` | `SpringSite` | `Force`, axial load magnitude for use in an obligation |
+| `spring_stop(support, hit)` | two located `Face` values | `StopSite`, a unilateral frictionless contact |
+| `load(site, f [, m])` | located `Face`, `(Force, Force, Force)`, optional `(Torque, Torque, Torque)` | `Unit`, a dead force at the located origin and an optional couple about it, expressed in the ground axes |
+| `stop_reaction(site)` | `StopSite` | `Force`, compressive normal reaction for use in an obligation |
+| `drive_force(a, b)` | the two `Face` values of a rail or slide with an explicit `at` | `Force`, signed effort to hold the driver for use in an obligation |
+| `drive_torque(a, b)` | the two `Face` values of a pivot with an explicit `at` | `Torque`, signed effort to hold the driver for use in an obligation |
 
 `Spring` has read-only fields `free_length`, `solid_length`, `min_length`, `inner_d`, and
 `outer_d` (all `Length`), `rate` (`Stiffness`), and `active_coils` (`Count`). The two
-diameters describe the relaxed spring. `SpringGuide` and `SpringSite` are opaque.
+diameters describe the relaxed spring. `SpringGuide`, `SpringSite` and `StopSite` are opaque.
 
 - **Stock and working range.** Use `spring_wire_dh` or `spring_wire_14310`. Both expose
   `density`, `youngs_modulus` and `shear_modulus`. Lengths must be finite and positive,
@@ -2508,10 +2514,10 @@ diameters describe the relaxed spring. `SpringGuide` and `SpringSite` are opaque
   or fastened path, or hold a single ground-mounted axial rail carriage until a bonded
   planar end stop accepts the load at the opening end of the range. General coupled travel and unsupported assembly paths can remain indeterminate.
 - **Writes.** `build -o`, `assembly -o`, `export` and Fusion export gate on the
-  spring proofs and force obligations. A failure exits 1 before writing. An undecided
+  spring and statics proofs and their obligations. A failure exits 1 before writing. An undecided
   check exits 3 and writes only with `--allow-indeterminate`, still exiting 3.
-  `--no-check-obligations` on build and export skips the force comparison while keeping
-  the spring proofs. Assembled STEP, build and drawing views include the operating coil.
+  `--no-check-obligations` on build and export skips these comparisons while keeping
+  the spring and statics proofs. Assembled STEP, build and drawing views include the operating coil.
   Per-part export writes an assembled STEP and fabricated-member files. The coil is bought
   stock, grouped by specification in `datum bom`. Fusion uses frozen exact geometry at
   the exported pose (W0910/W0911, E0920 in strict mode for a fallback).
@@ -2543,6 +2549,43 @@ fn spring_fixture(force_min: Force = 39N) -> Part {
 
 fn main() { process fdm; emit spring_fixture(); }
 ```
+
+#### Settled poses, stops and loads
+
+Leave `at` off a passive joint to solve its coordinate from spring effort, applied loads,
+and stop reactions. Its range limits the admissible positions. A physical stop supplies
+a reaction at contact. Add dead loads explicitly, including any weight needed by the solve.
+A dead couple is supported for a coaxial rotation. A loaded normal uses a rail or pivot and
+`spring_stop`. A `rest` retains its existing geometric seating convention.
+
+Use located interfaces with both stop +Z axes pointing into the allowed half-space.
+The gap is the projection from the support plane to the hit plane along the support's
++Z. The two axes must agree within 0.1° at contact. Place the origins on the finished
+bearing planes. The kernel checks the planar patch and nonpenetration before certifying
+contact. An open stop has zero reaction. An active stop supports preload along its normal
+only when separation requires positive restoring work, its support is independently
+rigidly anchored to ground, and the certified lower reaction bound is positive. Pin and
+rail slide-off are checked independently, including when a stop is open.
+
+Each emit with both operands gets its own check. Use separate emits for separate loads,
+typically by passing a load parameter to the same assembly function. An explicit `at`
+holds a driver at its prescribed coordinate. The effort is positive in the joint's
+positive direction, including when the metric's face operands are reversed.
+Compare any one effort metric with a constant of the matching dimension. The worst
+applicable pose controls D0001–D0003. An open-stop zero can be compared with `== 0N`.
+If the equilibrium only determines a reaction interval, a comparison has to hold
+across the interval to pass.
+
+`assembly` reports each spring, stop and drive in declaration order within its kind.
+A prescribed ranged driver is swept with the passive coordinates settled at each sample.
+Continuous clearance and effort ranges require a conservative bound between samples.
+Unresolved interactions or branches report W0830. Unmeasured bearing reports W0831,
+and an obligation without a unique effort or decisive reaction bound reports W0833.
+
+The [settled plunger](examples/spring_plunger.datum) uses a captive rail, coil spring,
+and two stops. A 10 N closing load gives a 3.264974 N reaction at the upper stop.
+With 20 N and an obligation for zero reaction, the carriage settles inside the range
+at about 6.985 mm, with both stops open.
 
 ## 10. Standard (norm) parts
 
@@ -2856,12 +2899,14 @@ tools / kernel missing, `W0802` not converged, `W0803` element cap / timeout, `W
 failure, `W0805` a FAIL on a mesh-limited upper bound, `W0806` a region the mesh cannot
 resolve. Full entries: `docs/ERRORS.md` §4c.
 
-**Springs (E0830–E0840, E0845, W0830–W0832, §9.6)** — `E0830` stock or dimensions,
+**Springs (E0830–E0846, W0830–W0833, §9.6)** — `E0830` stock or dimensions,
 `E0831` binding or accessor, `E0832` alignment, `E0833` below the minimum working
 length, `E0834` loss of preload, `E0835` strength, `E0836` buckling, `E0837` guide
 coverage or fit, `E0838` no bearing patch, `E0839` collision, `E0840` blocked mounting,
-`E0845` coil geometry. `W0830` unresolved travel, `W0831` unmeasured geometry,
-`W0832` unproven mounting. See [the spring diagnostic catalog](docs/ERRORS.md#4f-springs--the-e083x-band).
+`E0841` statics binding, `E0842` no admissible equilibrium, `E0843` ambiguous or unstable equilibrium,
+`E0844` missing restoring preload, `E0845` coil geometry, `E0846` drive dimension.
+`W0830` unresolved travel, `W0831` unmeasured geometry, `W0832` unproven mounting,
+`W0833` unresolved effort. See [the spring diagnostic catalog](docs/ERRORS.md#4f-springs--the-e083x-band).
 
 ---
 

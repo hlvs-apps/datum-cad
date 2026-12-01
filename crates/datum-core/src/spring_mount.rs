@@ -954,7 +954,15 @@ impl<'a> Scene<'a> {
         };
         let spec = self.design.mech_joints.get(joint)?;
         let (_, end) = spec.range?;
-        let travel = end - spec.at?;
+        let at = if let Some(at) = spec.at {
+            at
+        } else if crate::spring_statics::requested(self.design) {
+            *crate::mechanism::joint_values(self.design, self.graph, self.solved)
+                .get(joint)?.as_ref()?.first()?
+        } else {
+            return None;
+        };
+        let travel = end - at;
         let rail_frame = world_interface_frame(self.design, self.graph, self.solved, conn.a, seat)?;
         let same_axis = |a: [f64; 3], b: [f64; 3]| {
             a.into_iter()

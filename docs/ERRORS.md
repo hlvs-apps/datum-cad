@@ -2189,13 +2189,16 @@ and compression-induced diameter growth.
 **Fix:** align and extend the finished guide, resize the rod or bore, or reduce
 the spring's required lateral clearance.
 
-#### E0838 — spring has no finished bearing patch
+#### E0838 — spring or stop has no finished bearing patch
 
 The kernel finds no correctly facing planar seat within 0.025 mm of its locator,
-or the ground end has no positive-area contact at the finished plane.
+or the ground end has no positive-area contact at the finished plane. A stop
+locator can miss the measured plane by more than the 0.000001 mm contact tolerance.
+An active stop also fails when the finished faces lack overlap at the contact
+point or the two finished solids interpenetrate.
 
-**Fix:** put the seat locator at the finished bearing plane and provide material
-under the ground footprint of the coil.
+**Fix:** put the locators on the finished bearing planes and provide material
+under the grounded coil end or at the stop contact.
 
 #### E0839 — spring interferes with another body
 
@@ -2240,6 +2243,14 @@ has negative or unresolved restoring curvature at the equilibrium.
 
 **Fix:** stabilize the mechanism or prescribe the ambiguous driver.
 
+#### E0844 — a stop supplies no restoring preload for an otherwise loose member
+
+A member lacks independent retention and its declared stop is open or has a
+certified zero reaction. A released stop supplies no preload-held normal.
+
+**Fix:** restore positive preload for the holding pose or provide independent
+mechanical retention through the released pose.
+
 #### E0845 — spring geometry cannot form a valid solid
 
 The pose or installation length is outside the coil construction domain, the
@@ -2269,6 +2280,8 @@ increase moving clearance over the reported interval.
 The geometry backend could not validate the coil or measure the finished bearing,
 guide, or clearance against an obstacle at the reported pose. A tilted bearing or
 several candidate bearing heights also prevent measurement of a single finished gap.
+A measured gap that shifts the settled placement beyond the pose tolerance also remains
+indeterminate. Align the bearing locators to the finished planes in that case.
 
 **Fix:** provide measurable finished solids and run with a geometry backend.
 
@@ -2281,6 +2294,14 @@ transition, prove that the closure can hold preload, or finish within its cap.
 and secure the closing member before releasing the preload hold. For a supported axial
 carriage, provide a bonded stop with a finished contact face at the opening end of
 the rail and install it while holding preload.
+
+#### W0833 — settled effort could not decide the obligation
+
+The equilibrium leaves multiple allocations of the contact reactions or driver
+efforts, and the certified bounds cannot decide the comparison.
+
+**Fix:** use a determinate load path or a requirement decided by the full
+certified interval.
 
 ## 5. Phase: module loader (`module.rs`) — imports & the sandbox
 
@@ -3116,7 +3137,8 @@ A FEM obligation (`safety_factor` / `max_deflection`) that is defective or unmea
 specific code instead (§4c): `E0801`–`E0810` for a FAIL caused by a defective load case,
 `W0800`–`W0806` for an INDETERMINATE one.
 
-A `spring_force(site)` obligation uses the axial force at the applicable emitted poses.
+A `spring_force(site)`, `stop_reaction(site)`, `drive_force(a,b)`, or
+`drive_torque(a,b)` obligation uses the verified effort at the applicable emitted poses.
 The report gives the worst pose verdict. A failed spring-force obligation blocks geometry
 writes before any files are committed. Fix a force failure by changing the installed gap,
 coil rate, or justified requirement. For an undecided result, resolve the seat poses and

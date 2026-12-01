@@ -44,6 +44,7 @@
 //! `Indeterminate` — exercising the soft-fail path without a kernel. `datum-core`
 //! therefore builds and tests this engine with NO OCCT dependency.
 
+use crate::diag::Diagnostic;
 use crate::fem_run::{FemCaseRun, FemRunOptions, FemRunOutcome};
 use crate::geom::{
     lower_with_placements, lower_with_placements_with_warnings, placement_of, FemBound,
@@ -219,14 +220,16 @@ pub fn discharge_with(
     backend: &mut impl GeometryBackend,
     opts: &DischargeOptions,
 ) -> DischargeReport {
-    let spring_forces = SpringForces::collect(design, &opts.roots, backend);
-    if design.obligations.iter().all(is_spring_force) && !design.obligations.is_empty() {
+    let mut spring_forces = SpringMetrics::collect(design, &opts.roots, backend);
+    if design.obligations.iter().all(is_spring_metric) && !design.obligations.is_empty() {
         return DischargeReport {
             results: design
                 .obligations
                 .iter()
-                .map(|o| spring_forces.discharge(o))
+                .enumerate()
+                .map(|(i, o)| spring_forces.discharge(i, o))
                 .collect(),
+            warnings: spring_forces.warnings,
             ..DischargeReport::default()
         };
     }
@@ -246,9 +249,10 @@ pub fn discharge_with(
                 let results = design
                     .obligations
                     .iter()
-                    .map(|o| {
-                        if is_spring_force(o) {
-                            spring_forces.discharge(o)
+                    .enumerate()
+                    .map(|(i, o)| {
+                        if is_spring_metric(o) {
+                            spring_forces.discharge(i, o)
                         } else {
                             indeterminate_obligation(o, &detail)
                         }
@@ -256,7 +260,7 @@ pub fn discharge_with(
                     .collect();
                 return DischargeReport {
                     results,
-                    warnings: Vec::new(),
+                    warnings: spring_forces.warnings,
                     notes: Vec::new(),
                 };
             }
@@ -282,7 +286,7 @@ pub fn discharge_with(
         {
             if pred.metric.is_physical()
                 || pred.metric.fem_case().is_some()
-                || matches!(pred.metric, Metric::SpringForce(_))
+                || matches!(pred.metric, Metric::SpringForce(_) | Metric::StopReaction(_) | Metric::DriveForce(..) | Metric::DriveTorque(..))
             {
                 continue;
             }
@@ -322,8 +326,8 @@ pub fn discharge_with(
     let mut volumes = VolumeMemo::new();
     let mut results = Vec::with_capacity(design.obligations.len());
     for (i, obligation) in design.obligations.iter().enumerate() {
-        if is_spring_force(obligation) {
-            results.push(spring_forces.discharge(obligation));
+        if is_spring_metric(obligation) {
+            results.push(spring_forces.discharge(i, obligation));
             continue;
         }
         if unframed.get(i).copied().unwrap_or(false) {
@@ -392,6 +396,7 @@ pub fn discharge_with(
             fem_cache_note(r).map(|w| format!("load case `{}`: result cache: {w}", r.case))
         })
         .collect();
+    warnings.append(&mut spring_forces.warnings);
     DischargeReport {
         results,
         warnings,
@@ -407,23 +412,165 @@ pub fn is_spring_force(obligation: &Obligation) -> bool {
         .is_some_and(|p| matches!(p.metric, Metric::SpringForce(_)))
 }
 
-/// Discharge the spring-force obligations before a write. The values come from the
-/// same finished seats as the independent spring assembly proofs.
+/// Whether an obligation must be discharged before a geometry write.
+pub fn is_spring_metric(obligation: &Obligation) -> bool {
+    is_spring_force(obligation) || obligation.predicate.as_ref().is_some_and(|p| {
+        matches!(p.metric, Metric::StopReaction(_) | Metric::DriveForce(..) | Metric::DriveTorque(..))
+    })
+}
+
+/// Discharge the spring and statics obligations against the finished pose of
+/// each applicable emitted assembly.
 pub fn discharge_spring_forces(
     design: &Design,
     roots: &[crate::ir::ShapeId],
     backend: &mut impl GeometryBackend,
 ) -> DischargeReport {
-    let forces = SpringForces::collect(design, roots, backend);
+    let forces = SpringMetrics::collect(design, roots, backend);
     DischargeReport {
-        results: design
-            .obligations
-            .iter()
-            .filter(|o| is_spring_force(o))
-            .map(|o| forces.discharge(o))
+        results: design.obligations.iter().enumerate()
+            .filter(|(_, o)| is_spring_metric(o))
+            .map(|(i, o)| forces.discharge(i, o))
             .collect(),
+        warnings: forces.warnings,
         ..DischargeReport::default()
     }
+}
+
+struct SpringMetrics {
+    forces: SpringForces,
+    statics: std::collections::BTreeMap<usize, Vec<(usize, ObligationResult)>>,
+    warnings: Vec<Diagnostic>,
+}
+
+impl SpringMetrics {
+    fn collect(
+        design: &Design,
+        roots: &[crate::ir::ShapeId],
+        backend: &mut impl GeometryBackend,
+    ) -> Self {
+        use crate::spring::{Owner, SpringBindings};
+        use crate::spring_statics::{self, FinishedStatics};
+
+        let mut metrics = Self {
+            forces: SpringForces::collect(design, roots, backend),
+            statics: Default::default(),
+            warnings: Vec::new(),
+        };
+        let statics: Vec<_> = design.obligations.iter().enumerate()
+            .filter(|(_, o)| is_spring_metric(o) && !is_spring_force(o))
+            .filter_map(|(i, o)| Some((i, o, o.predicate.as_ref()?)))
+            .collect();
+        if statics.is_empty() {
+            return metrics;
+        }
+        let roots = if roots.is_empty() { vec![None] } else { roots.iter().copied().map(Some).collect() };
+        let mut seen = std::collections::BTreeSet::new();
+        for (root_id, root) in roots.into_iter().enumerate().filter(|(_, r)| seen.insert(*r)) {
+            let scoped = crate::joint::scoped_design(design, root);
+            let graph = crate::assembly::build_graph(&scoped);
+            let bindings = SpringBindings::new(&scoped, &graph);
+            let applicable: Vec<_> = statics.iter().filter_map(|&(i, o, p)| {
+                let driver = match p.metric {
+                    Metric::StopReaction(id) => {
+                        let stop = scoped.spring_stops.get(id.0)?;
+                        if [stop.support, stop.hit].iter().any(|&f| bindings.owner(f) == Owner::Missing) {
+                            return None;
+                        }
+                        None
+                    }
+                    _ => Some(spring_statics::drive_joint(&scoped, &graph, p.metric, p.span).ok()??),
+                };
+                Some((i, o, p, driver))
+            }).collect();
+            if applicable.is_empty() {
+                continue;
+            }
+
+            let mark = backend.arena_mark();
+            let proof = lower_with_placements(&scoped, backend).ok().map(|(_, placements)| {
+                let base = crate::assembly::solve(&scoped, &graph);
+                let members: Vec<_> = graph.parts.iter().map(|p| placement_of(&placements, p.shape)).collect();
+                FinishedStatics::measure(&scoped, &graph, &base, &members, backend).1
+            });
+            let arena_ok = backend.arena_truncate(mark).is_ok();
+            for (i, o, p, driver) in applicable {
+                let mut result = None;
+                if let Some(eq) = proof.as_ref().and_then(|p| p.equilibrium.as_ref()).filter(|_| arena_ok) {
+                    result = match p.metric {
+                        Metric::StopReaction(id) => eq.stops.iter().find(|s| s.site == id)
+                            .map(|s| bounded_reaction(o, p, s.bounds, s.reaction.value())),
+                        _ => eq.drivers.iter().find(|d| Some(d.joint) == driver && d.component == 0)
+                            .and_then(|d| d.effort.value()).map(|value| measured_obligation(o, p, value)),
+                    };
+                    if result.as_ref().is_none_or(|r| r.status == Status::Indeterminate && r.measured.is_none()) {
+                        metrics.warnings.push(Diagnostic::warning(
+                            format!("{} has no unique effort or decisive reaction bound in emitted pose #{}", p.metric.name(), root_id + 1),
+                            p.span,
+                        ).with_code("W0833"));
+                    }
+                }
+                let result = result.unwrap_or_else(|| indeterminate_obligation(
+                    o, "could not measure the effort at the verified settled pose",
+                ));
+                metrics.statics.entry(i).or_default().push((root_id + 1, result));
+            }
+        }
+        metrics
+    }
+
+    fn discharge(&self, index: usize, obligation: &Obligation) -> ObligationResult {
+        if is_spring_force(obligation) {
+            return self.forces.discharge(obligation);
+        }
+        if let Some(poses) = self.statics.get(&index) {
+            if let Some((i, result)) = poses.iter().max_by_key(|(_, r)| match r.status {
+                Status::Pass => 0,
+                Status::Indeterminate => 1,
+                Status::Fail => 2,
+            }) {
+                let mut result = result.clone();
+                if poses.len() > 1 {
+                    result.detail.push_str(&format!(" (emitted pose #{i})"));
+                }
+                return result;
+            }
+        }
+        indeterminate_obligation(obligation, "no emitted pose resolves this effort metric")
+    }
+}
+
+fn bounded_reaction(
+    obligation: &Obligation,
+    pred: &ObligationPredicate,
+    bounds: crate::spring_statics::ReactionBounds,
+    estimate: Option<f64>,
+) -> ObligationResult {
+    if bounds.upper.is_none() {
+        if let Some(value) = estimate {
+            return measured_obligation(obligation, pred, value);
+        }
+    }
+    let mut result = indeterminate_obligation(obligation, "the reaction interval straddles the threshold");
+    let lower = evaluate_predicate(bounds.lower, pred);
+    let upper = bounds.upper.map(|v| evaluate_predicate(v, pred));
+    result.status = match pred.op {
+        CompareOp::Ge | CompareOp::Gt if lower == Status::Pass => Status::Pass,
+        CompareOp::Ge | CompareOp::Gt if upper == Some(Status::Fail) => Status::Fail,
+        CompareOp::Le | CompareOp::Lt if upper == Some(Status::Pass) => Status::Pass,
+        CompareOp::Le | CompareOp::Lt if lower == Status::Fail => Status::Fail,
+        CompareOp::Eq if lower == Status::Pass && upper == Some(Status::Pass) => Status::Pass,
+        CompareOp::Eq if bounds.lower > pred.threshold.value + NEAR_BOUNDARY_EPSILON
+            || bounds.upper.is_some_and(|v| v < pred.threshold.value - NEAR_BOUNDARY_EPSILON) => Status::Fail,
+        _ => Status::Indeterminate,
+    };
+    result.measured = estimate;
+    let upper = bounds.upper.map_or_else(|| "unbounded".into(), |v| format!("{v:.6} N"));
+    result.detail = format!(
+        "certified stop reaction interval [{:.6} N, {upper}] against required {} {}N",
+        bounds.lower, pred.op.symbol(), trim(pred.threshold.value),
+    );
+    result
 }
 
 #[derive(Default)]
@@ -474,12 +621,17 @@ impl SpringForces {
                     .iter()
                     .map(|p| placement_of(&placements, p.shape))
                     .collect();
+                let statics_verified = !crate::spring_statics::requested(&scoped)
+                    || crate::spring_statics::FinishedStatics::measure(
+                        &scoped, &graph, &solved, &members, backend,
+                    ).1.status() == Status::Pass;
                 let poses = resolve_finished_poses(&scoped, &graph, &solved, &members, backend);
                 for p in &poses.elements {
                     let Effort::Force(force) = p.effort else {
                         continue;
                     };
-                    if force.is_finite()
+                    if statics_verified
+                        && force.is_finite()
                         && measure_pose(&scoped, p, &members, backend).status() == Status::Pass
                     {
                         values.insert(p.site, force);

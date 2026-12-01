@@ -82,7 +82,9 @@ pub const MAX_SAMPLES: usize = 400;
 pub const MOTION_ALLOWANCE_MM3: f64 = 1.0e-2;
 
 mod springs;
+mod statics;
 pub use springs::SpringRange;
+pub use statics::StaticsRange;
 
 /// One pair's verdict over one sweep.
 #[derive(Clone, Debug, PartialEq)]
@@ -116,6 +118,7 @@ pub struct Sweep {
     pub unsolved: Vec<f64>,
     /// Bounds for each applicable spring, in stable site order.
     pub springs: Vec<SpringRange>,
+    pub statics: Vec<StaticsRange>,
     /// Localized spring failures and unmeasured intervals for this driver.
     pub spring_diagnostics: Vec<crate::diag::Diagnostic>,
 }
@@ -151,6 +154,7 @@ pub struct MotionReport {
     pub error: Option<String>,
     /// Spring checks that could not be assigned to a ranged driver.
     pub spring_diagnostics: Vec<crate::diag::Diagnostic>,
+    pub statics: crate::spring_statics::StaticsProof,
 }
 
 impl MotionReport {
@@ -158,7 +162,9 @@ impl MotionReport {
         if self.error.is_some() {
             return Status::Indeterminate;
         }
-        let mut st = crate::spring_pose::status(&self.spring_diagnostics);
+        let mut st = crate::joint::worst(
+            self.statics.status(), crate::spring_pose::status(&self.spring_diagnostics),
+        );
         for s in &self.sweeps {
             match s.status() {
                 Status::Fail => return Status::Fail,
@@ -246,13 +252,18 @@ pub fn check_motion_in_view(
     backend: &mut impl GeometryBackend,
 ) -> MotionReport {
     let mut report = MotionReport::default();
-    if (design.mech_joints.is_empty() && design.spring_sites.is_empty()) || graph.parts.len() < 2 {
+    let wants_statics = crate::spring_statics::requested(actual);
+    if graph.parts.is_empty()
+        || (!wants_statics
+            && (graph.parts.len() < 2
+                || (design.mech_joints.is_empty() && design.spring_sites.is_empty())))
+    {
         return report;
     }
     let n = graph.parts.len();
     // The ranged joints, in joint order (rests and free pivots have no range).
     let mut scoped = Vec::new();
-    if !actual.spring_sites.is_empty() {
+    if !actual.spring_sites.is_empty() || wants_statics {
         scoped.resize(design.mech_joints.len(), false);
         for j in graph
             .edges
@@ -265,7 +276,7 @@ pub fn check_motion_in_view(
         }
     }
     let in_scope = |j| scoped.is_empty() || scoped.get(j).copied().unwrap_or(false);
-    let ranged: Vec<usize> = (0..design.mech_joints.len())
+    let mut ranged: Vec<usize> = (0..design.mech_joints.len())
         .filter(|&j| {
             in_scope(j)
                 && design.mech_joints[j].range.is_some()
@@ -301,7 +312,7 @@ pub fn check_motion_in_view(
         .iter()
         .map(|p| placement_of(&lowered, p.shape))
         .collect();
-    let spring_handles = if actual.spring_sites.is_empty() {
+    let spring_handles = if actual.spring_sites.is_empty() && !wants_statics {
         Vec::new()
     } else if design.check_view && !std::ptr::eq(design, actual) {
         let lowered = lower_with_placements_with_warnings(actual, backend).ok();
@@ -311,6 +322,30 @@ pub fn check_motion_in_view(
     } else {
         handles.clone()
     };
+    let finished = if wants_statics {
+        let (finished, proof) = crate::spring_statics::FinishedStatics::measure(
+            actual, graph, &base_solved, &spring_handles, backend,
+        );
+        report.statics = proof;
+        if report.statics.status() != Status::Pass {
+            return report;
+        }
+        finished
+    } else {
+        None
+    };
+    if finished.is_some() {
+        // A passive range limits an equilibrium coordinate. It is not a driver
+        // and must never be imposed during a sweep.
+        ranged.retain(|&j| design.mech_joints.get(j).is_some_and(|j| j.at.is_some()));
+        if ranged.is_empty() && report.statics.equilibrium.as_ref().is_some_and(|e| {
+            e.stability != crate::spring_statics::Stability::StrictMinimum
+        }) {
+            report.spring_diagnostics.push(crate::spring_statics::proof_location(
+                actual, graph, "a neutral statics mode has no certified motion bound", "W0830",
+            ));
+        }
+    }
     // A `panel_mount(hole, part, nut)`'s NUT is no member, but it moves with its panel: the
     // panel's body for the sweep is the panel with its nuts, placed at the build pose as the
     // collision check places them — so every moving pair of the panel measures its nuts too.
@@ -344,8 +379,10 @@ pub fn check_motion_in_view(
     let spring_scene = springs::Scene::new(
         actual, graph, &base_solved, &spring_handles, backend,
     );
-    if let Some(scene) = &spring_scene {
-        report.spring_diagnostics = scene.unswept(&ranged);
+    if finished.is_none() {
+        if let Some(scene) = &spring_scene {
+            report.spring_diagnostics = scene.unswept(&ranged);
+        }
     }
     let local_boxes: Vec<Option<BBox>> = (0..n)
         .map(|m| match (world_boxes[m], base_pl[m]) {
@@ -353,6 +390,17 @@ pub fn check_motion_in_view(
             _ => None,
         })
         .collect();
+    // Each settled sample has its own dense solve budget. Bound the total
+    // number of driver slices as well when a design exposes many drivers.
+    const MAX_SETTLED_SWEEPS: usize = 8;
+    let sweep_cap = if finished.is_some() { MAX_SETTLED_SWEEPS } else { ranged.len() };
+    if let Some(j) = ranged.get(sweep_cap).and_then(|&j| design.mech_joints.get(j)) {
+        report.spring_diagnostics.push(
+            crate::diag::Diagnostic::warning(
+                format!("settled motion exceeds the {MAX_SETTLED_SWEEPS}-driver sweep budget"), j.span,
+            ).with_code("W0830"),
+        );
+    }
     let mut covered: Vec<usize> = Vec::new();
     // The free pivots some sweep turns (their angle differs from the build pose's at a
     // sample): moved with a swept joint, so their turn is checked with it.
@@ -361,7 +409,7 @@ pub fn check_motion_in_view(
         let d = (a - b).rem_euclid(std::f64::consts::TAU);
         d.min(std::f64::consts::TAU - d) > 1e-6
     };
-    for &j in &ranged {
+    for &j in ranged.iter().take(sweep_cap) {
         if covered.contains(&j) {
             continue;
         }
@@ -370,10 +418,20 @@ pub fn check_motion_in_view(
         // with the others free — a joint that comes back to where it was at the far end (a
         // slider-crank's slide over a symmetric crank range, a pivot turned a full turn) still
         // moves with it in between. A pivot's turn is compared modulo a full turn.
+        let poses_at = |overrides: &[crate::mechanism::CoordOverride]| {
+            if let Some(model) = &finished {
+                let result = model.settle(actual, graph, overrides);
+                if let Ok(Some(settled)) = result {
+                    return (Some(settled.solved.placements.clone()), settled.solved);
+                }
+                return (None, base_solved.clone());
+            }
+            placements_at(design, graph, overrides)
+        };
         let probes: Vec<Vec<Option<Vec<f64>>>> = (0..=16)
             .map(|i| {
                 let v = lo + (hi - lo) * i as f64 / 16.0;
-                crate::mechanism::joint_values(design, graph, &placements_at(design, graph, &[(j, 0, v)]).1)
+                crate::mechanism::joint_values(design, graph, &poses_at(&[(j, 0, v)]).1)
             })
             .collect();
         let moved_with: Vec<usize> = ranged
@@ -394,7 +452,7 @@ pub fn check_motion_in_view(
         // The other ranged joints stay at their pose.
         let mut fixed: Vec<crate::mechanism::CoordOverride> = Vec::new();
         for &k in &ranged {
-            if moved_with.contains(&k) {
+            if finished.is_some() || moved_with.contains(&k) {
                 continue;
             }
             if let Some(v) = base_values.get(k).cloned().flatten().and_then(|v| v.first().copied()) {
@@ -404,7 +462,7 @@ pub fn check_motion_in_view(
         let at = |v: f64| {
             let mut o = fixed.clone();
             o.push((j, 0, v));
-            placements_at(design, graph, &o)
+            poses_at(&o)
         };
         // Samples: 17 even, refined until no part moves more than the step (widest first).
         let mut qs: Vec<f64> = (0..=16).map(|i| lo + (hi - lo) * i as f64 / 16.0).collect();
@@ -434,6 +492,7 @@ pub fn check_motion_in_view(
             out_of_range: Vec::new(),
             unsolved: Vec::new(),
             springs: Vec::new(),
+            statics: Vec::new(),
             spring_diagnostics: Vec::new(),
         };
         // Loops that did not close, joints out of range, free pivots this sweep turns.
@@ -511,6 +570,31 @@ pub fn check_motion_in_view(
         if let Some(scene) = &spring_scene {
             (sweep.springs, sweep.spring_diagnostics) =
                 scene.check_sweep(j, &qs, &poses, &mut pose_at, backend);
+        }
+        if let Some(model) = &finished {
+            let context = statics::SweepContext {
+                design: actual,
+                graph,
+                model,
+                base: &base_solved,
+                members: &spring_handles,
+                drivers: &ranged,
+            };
+            if !context.branch_bounded(j, lo, hi) {
+                for pair in &mut sweep.pairs {
+                    if pair.status == Status::Pass {
+                        pair.status = Status::Indeterminate;
+                        pair.certified = false;
+                        pair.detail = "settled relative travel has no certified bound".into();
+                    }
+                }
+                for range in &mut sweep.springs {
+                    range.certified = false;
+                }
+            }
+            let (bounds, diagnostics) = context.check(j, &qs, sweep.unsolved.first().copied(), backend);
+            sweep.statics = bounds;
+            sweep.spring_diagnostics.extend(diagnostics);
         }
         report.sweeps.push(sweep);
     }

@@ -22,8 +22,8 @@
 //!   rendering omits but a cached verdict's text reads: its manufacturing record (omitted
 //!   for a pre-W2 design) and its member-name tables `union_names` / `spread_names` (the
 //!   order detail and the chain diagnostics name members by them, so a same-length rename
-//!   must miss). The IR includes spring specifications and sites when present,
-//!   so changing either invalidates spring mounting steps cached with a jointed order;
+//!   must miss). The IR includes spring specifications, sites, stops and loads when present,
+//!   so changing them invalidates spring mounting steps cached with a jointed order;
 //! - the CONTENT (SHA-256) of every imported asset file the IR references;
 //! - the deliverable roots (the `emit`s' shapes, in order);
 //! - every switch the proofs read: `DATUM_JOINT_KERNEL`, `DATUM_JOINT_MEMO`,
@@ -735,6 +735,19 @@ mod tests {
     // NaN / infinity as null), so a warm-cache `datum assembly` differs from a cold one;
     // why_new=the round trip only covered values serde_json happens to read back exactly;
     // seam=none; no_claim=the CLI's cache-hit path (unit round trip only)
+    #[test]
+    fn stop_and_load_declarations_are_part_of_the_key() {
+        let d = design(include_str!("../../../examples/spring_plunger.datum"));
+        let key = cache_key(&d, &[], "7.9.2");
+        assert!(!d.spring_stops.is_empty() && !d.applied_loads.is_empty());
+        let mut changed = d.clone();
+        changed.spring_stops.clear();
+        assert_ne!(key, cache_key(&changed, &[], "7.9.2"));
+        let mut changed = d;
+        changed.applied_loads.clear();
+        assert_ne!(key, cache_key(&changed, &[], "7.9.2"));
+    }
+
     #[test]
     fn a_verdict_round_trips_bit_exactly() {
         use datum_core::insertion::{InsertionOrder, Maneuver, OrderOutcome};

@@ -306,7 +306,7 @@ pub fn resolve_poses(design: &Design, graph: &AssemblyGraph, solved: &SolveResul
 /// Signed offsets along each locator's +Z, fixed in its own member frame.
 #[derive(Default)]
 pub(crate) struct FinishedSeats {
-    offsets: BTreeMap<SpringSiteId, [f64; 2]>,
+    pub(crate) offsets: BTreeMap<SpringSiteId, [f64; 2]>,
     diagnostics: Vec<Diagnostic>,
 }
 

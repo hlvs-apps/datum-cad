@@ -798,6 +798,10 @@ package and review `golden_check` changes individually.
 - **P2a stability and bounds.** Test the second variation on a conservative critical tangent space and probe local branch rank. Curved or singular branches that cannot be resolved get E0843. Report numerical uniqueness for general point reactions, with finite analytic point bounds for affine single-axis contacts. Bearing and continuous travel remain separate P2b proofs.
 - **P2a joint ranges.** Clip tree-coordinate trials at their ranges and check dependent ranges at accepted continuation poses. A clipped endpoint carries reaction only through an actual stop or driver row.
 
+- **P2b finished pose agreement.** Statics re-solves using measured spring planes. Stop locators must coincide with finished planes within the contact tolerance, and a corrected equilibrium that changes exported member placement beyond the pose tolerance is W0831 until the shared lowering path can carry kernel-derived poses.
+- **P2b continuous effort.** A direct prescribed rail separating two rigid sides has affine gaps and monotone effort, so its endpoints bound effort. Coupled or unswept branches use existing motion samples and report W0830 when the branch has no conservative bound.
+- **P2b plunger rail.** The executable example keeps the §1 spring dimensions, travel and loading. It locates the rail on the round pin and uses the square key for anti-rotation, so the existing finished guide-engagement proof can measure it.
+
 - **Closed and ground ends, conservative operating stress screens.** A repeatable bearing model reduces
   ambiguity. Check the pinned wire tables, diameter classes and allowable values before transcribing the
   data.
