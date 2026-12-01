@@ -262,13 +262,15 @@ struct sla { w: Length }               // [E0120]
 ```
 **Fix:** rename the struct (`struct Footprint { w: Length, h: Length }`).
 
-### E0121 — a struct has no such field (typeck / eval)
+### E0121 — a struct or spring has no such field (typeck / eval)
 A field read `s.f` on a struct value whose struct does not declare `f`. Message:
 `` struct `Seat` has no field `width` (its fields: d, depth, n) ``.
 ```
 struct Seat { d: Length }
 fn w(s: Seat) -> Length { return s.width; }   // [E0121]
 ```
+A field unavailable on the supported spring kind also triggers this error at type check.
+
 **Fix:** read a declared field, or add it to the struct (and to every literal of it).
 
 ---
@@ -382,7 +384,7 @@ Message: `center_distance(...): the parts have no derivable pitch diameter`. (In
 **Fix:** call `center_distance` only on parts that are gears (carry a `GearMesh`), or whose pitch is
 derivable.
 
-#### E0313 — a measurement (`clearance`/`interference`/`volume`/`mass`/`weight`/`safety_factor`/`max_deflection`) used outside `obligation`, or empty `assembly` (genuinely fires)
+#### E0313 — a metric used outside `obligation`, malformed spring force predicate, or empty `assembly`
 `clearance(...)`/`interference(...)`, the physical properties `volume(...)`/`mass(...)`/`weight(...)`
 (B14: measured on the built geometry's exact kernel volume) and the FEM metrics
 `safety_factor(...)`/`max_deflection(...)` are **measurement-only**: they may appear **only inside
@@ -391,6 +393,8 @@ kernel volume); it may only appear inside obligation(...) … ``). Also covers `
 needs at least one part to compose` / `clearance(...) cannot be evaluated without geometry; it may
 only appear inside obligation(...)` / `interference(...) …` / `safety_factor(...) is a FEM
 measurement; it may only appear inside obligation(...) …`.
+A spring force predicate must compare one `spring_force(site)` directly with a constant
+Force threshold, for example `obligation(spring_force(bias) >= 39N, fdm);`.
 ```
 fn main() { let g = cylinder(2.0mm, 3.0mm, datum_z()); let c = clearance(g, g); emit g; }   // [E0313]
 ```
@@ -2108,6 +2112,66 @@ build (the emitted call's argument, a `--set`); nothing is written``. When datum
 does not evaluate at the `--set` values, its errors come first. **Fix:** a cause naming a
 parameter or `fn main`'s settings is an export that runs the design otherwise than `datum
 build` — report it with the source (as any other cause: an internal error).
+
+## 4f. Springs — the `E083x` band
+
+#### E0830 — invalid spring dimensions or wire stock
+
+`compression_spring` needs finite positive lengths, wire diameter at most 20 mm, at
+least two active turns, `4 ≤ D/d ≤ 20`, and a free length above the working minimum.
+`compression_spring` and `wire_tensile_strength` need supported wire stock and a nominal
+diameter in its [tabulated range](MATERIALS.md#round-spring-wire). Guide maximum radial
+play must be finite and positive.
+
+**Fix:** use the dimensions and stock limits above, and specify a positive guide play.
+
+#### E0831 — spring field, seat, guide, or deliverable binding does not resolve
+
+A spring needs two located `provide(face, signature, locator)` interfaces on distinct,
+unambiguous members placed by the connector graph in at least one emitted deliverable.
+A complete root also needs the guide's located interface on one of the seats' rigid
+clusters. A field accessed through a `Spring` parameter must belong to its concrete kind.
+
+**Fix:** emit an assembly containing both seats and the guide, connect the members with
+positioning connectors, and use the accessor for the spring's kind.
+
+#### E0832 — spring seat frames misaligned at the modeled pose
+
+The signed axial separation must be positive, the lateral offset at most 0.025 mm, and
+the tilt between the two +Z axes at most 0.1°. Twist about the axis is unrestricted.
+
+**Fix:** place the locators on a common axis, with both +Z axes pointing from seat A to
+seat B, and place B above A along that axis.
+
+#### E0833 — spring is shorter than its minimum working length
+
+The seat gap is below `min_length`, which includes both the theoretical solid length and
+the static gap allowance.
+
+**Fix:** increase the working gap or use a spring with a shorter minimum length.
+
+#### E0834 — spring lacks operating preload
+
+The seat gap exceeds `free_length - 0.025mm` at the modeled pose.
+
+**Fix:** shorten the seat gap or increase the free length within the stock stress limits.
+
+#### E0835 — spring exceeds its shear stress screen
+
+The theoretical nominal solid stress exceeds `0.56 * Rm`, or the corrected stress at the
+modeled operating length exceeds the [wire-specific limit](MATERIALS.md#round-spring-wire).
+
+**Fix:** reduce the travel or change the wire and coil dimensions, turn count, or material.
+
+#### E0836 — unguided spring exceeds its buckling margin
+
+At the modeled pose, `1.1 * (free_length - length)` reaches the theoretical flat-seat
+critical deflection, with no eligible guide. A candidate guide must declare a maximum
+radial play at most half the nominal wire diameter. Its finished coverage and fit require
+geometry evidence.
+
+**Fix:** reduce compression or slenderness, or declare an aligned full-span rod or bore
+with sufficient running clearance and bounded radial play.
 
 ## 5. Phase: module loader (`module.rs`) — imports & the sandbox
 

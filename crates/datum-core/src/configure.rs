@@ -138,7 +138,7 @@ impl ConfigureError {
 /// Map a parameter type to the dimension the configure GUI tunes, if any: EVERY
 /// named dimension ([`Dimension::from_type_name`] — `Length`, `Angle`, `Count`,
 /// `Dimensionless`, `Area`, `Volume`, `Mass`, `Time`, `Force`, `Stress`, `Torque`,
-/// `Stiffness`, `Density`). Anything else (geometry, lists, tuples, structs) is not
+/// `Stiffness`, `Density`, `RotationalStiffness`). Anything else (geometry, lists, tuples, structs) is not
 /// a single number the wrapper can pin.
 fn tunable_dim(ty: &TypeExpr) -> Option<Dimension> {
     match ty {
@@ -540,7 +540,7 @@ const fn canon(s: &'static str) -> ValueUnit {
 /// also as ASCII (`mm2`, `mm^2`, `Nmm`, `N*mm`). A bare number is a `Count` / ratio,
 /// and (as always) a `Length` in mm. One table, scanned linearly (deterministic).
 #[rustfmt::skip]
-const VALUE_UNITS: [(Dimension, &[ValueUnit]); 13] = [
+const VALUE_UNITS: [(Dimension, &[ValueUnit]); 14] = [
     (Dimension::Length, &[canon("mm"), canon("")]),
     (Dimension::Angle, &[ValueUnit::new("deg", std::f64::consts::PI, 180.0), canon("rad")]),
     (Dimension::Count, &[canon("")]),
@@ -561,6 +561,7 @@ const VALUE_UNITS: [(Dimension, &[ValueUnit]); 13] = [
         ValueUnit::pow10("kg/m³", -12), ValueUnit::pow10("kg/m3", -12),
         canon("t/mm³"), canon("t/mm3"),
     ]),
+    (Dimension::RotationalStiffness, &[canon("N·mm/rad"), canon("Nmm/rad"), canon("N*mm/rad")]),
 ];
 
 /// The units a value of `dim` may be typed in, the GUI's display unit first. Empty
@@ -699,6 +700,7 @@ pub fn render_value(q: &Quantity) -> String {
         Dimension::Volume => format!("{v}mm * 1mm * 1mm"),
         Dimension::Torque => format!("{v}N * 1mm"),
         Dimension::Stiffness => format!("{v}N / 1mm"),
+        Dimension::RotationalStiffness => format!("{v}N * 1mm / 1rad"),
         Dimension::Mass => format!("{v} * {}", one_tonne()),
         Dimension::Time => format!("{v} * {}", one_second()),
         Dimension::Density => format!("{v} * {} / (1mm * 1mm * 1mm)", one_tonne()),
@@ -1146,6 +1148,7 @@ fn part_configured() -> Solid {
             tq: Torque = 20N * 10mm,
             k: Stiffness = 5N / 1mm,
             rho: Density = 1.24 * (9806.65N / standard_gravity()) / (1000mm * 1000mm * 1000mm),
+            kr: RotationalStiffness = 5N * 1mm / 1rad,
         ) -> Solid {
             return box(w, w, w);
         }
@@ -1172,6 +1175,7 @@ fn part_configured() -> Solid {
                 Dimension::Torque,
                 Dimension::Stiffness,
                 Dimension::Density,
+                Dimension::RotationalStiffness,
             ]
         );
         // A name-free constant default (`6mm * 1mm`, the only way to write an Area)

@@ -1421,6 +1421,17 @@ impl Checker {
                     }
                 }
             }
+            Type::Spring => match crate::spring::property_dimension(field_name) {
+                Some(dim) => Type::Scalar(dim),
+                None => {
+                    self.error_code(
+                        format!("a spring has no field `{field_name}`"),
+                        span,
+                        "E0121",
+                    );
+                    Type::Error
+                }
+            },
             // A retained joint's features and attachment dimensions (W5).
             Type::Joint => match field_name {
                 "ball" | "socket" | "pin" | "barrel" | "peg" | "lock" | "tongue" | "seat"
@@ -3225,7 +3236,20 @@ impl Scope {
 pub fn is_yielding_builtin(name: &str) -> bool {
     matches!(
         name,
-        "screw" | "turning" | "pivot" | "slide" | "rail" | "rest" | "attach" | "reference"
+        "screw"
+            | "turning"
+            | "pivot"
+            | "slide"
+            | "rail"
+            | "rest"
+            | "attach"
+            | "reference"
+            | "compression_spring"
+            | "spring"
+            | "spring_rod"
+            | "spring_bore"
+            | "wire_tensile_strength"
+            | "spring_force"
     )
 }
 
@@ -3366,6 +3390,29 @@ fn builtin(name: &str) -> Option<Builtin> {
         required: None,
     };
     Some(match name {
+        "compression_spring" => b(
+            vec![
+                Type::length(),
+                Type::length(),
+                Type::length(),
+                Type::count(),
+                Type::Material,
+            ],
+            Type::Spring,
+        ),
+        "spring" => Builtin {
+            required: Some(3),
+            ..b(
+                vec![Type::Face, Type::Face, Type::Spring, Type::SpringGuide],
+                Type::SpringSite,
+            )
+        },
+        "spring_rod" | "spring_bore" => b(vec![Type::Face, Type::length()], Type::SpringGuide),
+        "wire_tensile_strength" => b(
+            vec![Type::Material, Type::length()],
+            Type::Scalar(Dimension::Stress),
+        ),
+        "spring_force" => b(vec![Type::SpringSite], Type::Scalar(Dimension::Force)),
         // Datum / axis construction.
         "datum_z" => b(vec![], Type::Axis),
         // Geometry builders return symbolic stub solids.

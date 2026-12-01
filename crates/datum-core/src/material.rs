@@ -348,6 +348,9 @@ pub const MATERIAL_PROPERTIES: [(&str, Dimension); 11] = [
 
 /// The dimension of the language-readable material property `name`, if any.
 pub fn property_dimension(name: &str) -> Option<Dimension> {
+    if name == "shear_modulus" {
+        return Some(Dimension::Stress);
+    }
     MATERIAL_PROPERTIES
         .iter()
         .find(|(n, _)| *n == name)
@@ -511,7 +514,7 @@ pub fn material_by_ident(ident: &str) -> Option<&'static Material> {
 
 /// Whether `name` is a material source ident.
 pub fn is_material(name: &str) -> bool {
-    material_by_ident(name).is_some()
+    material_by_ident(name).is_some() || WireMaterialId::from_ident(name).is_some()
 }
 
 /// Every material ident, in table order, for diagnostics (`pla, petg, …`).
@@ -522,6 +525,255 @@ pub fn material_idents() -> String {
         .collect::<Vec<_>>()
         .join(", ")
 }
+
+/// Stable identity of an explicitly selected spring wire, independent of the
+/// general-purpose part materials and their optimizer ordering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum WireMaterialId {
+    /// EN 10270-1:2024, cold-drawn DH.
+    Dh,
+    /// EN 10270-3:2011, stainless 1.4310 in the NS strength class.
+    Ns14310,
+}
+
+/// Room-temperature design moduli and stock data for cold-coiled round wire.
+#[derive(Clone, Copy, Debug)]
+pub struct WireMaterial {
+    /// Source identifier.
+    pub ident: &'static str,
+    /// Young's modulus, MPa.
+    pub youngs_modulus: f64,
+    /// Shear modulus, MPa.
+    pub shear_modulus: f64,
+    /// Nominal density, g/cm³.
+    pub density_g_cm3: f64,
+    /// Datum's conservative corrected operating stress limit as a fraction of Rm.
+    pub operating_stress_ratio: f64,
+    min_diameter: f64,
+    tensile_minima: &'static [(f64, f64)],
+    tolerances: &'static [(f64, f64)],
+}
+
+/// Stock guarantees at a selected nominal wire diameter.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WireStock {
+    /// Minimum tensile strength Rm, MPa.
+    pub tensile_min: f64,
+    /// Minimum actual wire diameter, mm.
+    pub diameter_min: f64,
+    /// Maximum actual wire diameter, mm.
+    pub diameter_max: f64,
+}
+
+impl WireMaterialId {
+    /// Resolve the datum source name of an explicit wire material.
+    pub fn from_ident(ident: &str) -> Option<Self> {
+        match ident {
+            "spring_wire_dh" => Some(Self::Dh),
+            "spring_wire_14310" => Some(Self::Ns14310),
+            _ => None,
+        }
+    }
+
+    /// The stock record for this wire.
+    pub fn material(self) -> &'static WireMaterial {
+        match self {
+            Self::Dh => &WIRE_DH,
+            Self::Ns14310 => &WIRE_14310,
+        }
+    }
+}
+
+impl WireMaterial {
+    /// Read the strength minimum and diameter limits in the lower-open,
+    /// upper-closed bands of the cited tables. Returns `None` outside the
+    /// covered stock range or where the tolerance reaches zero diameter.
+    pub fn stock(&self, diameter: f64) -> Option<WireStock> {
+        if !diameter.is_finite() || diameter <= 0.0 || diameter < self.min_diameter {
+            return None;
+        }
+        let (_, tensile_min) = *self.tensile_minima.get(
+            self.tensile_minima
+                .partition_point(|(hi, _)| *hi < diameter),
+        )?;
+        let (_, tolerance) = *self
+            .tolerances
+            .get(self.tolerances.partition_point(|(hi, _)| *hi < diameter))?;
+        (diameter > tolerance).then_some(WireStock {
+            tensile_min,
+            diameter_min: diameter - tolerance,
+            diameter_max: diameter + tolerance,
+        })
+    }
+
+    /// Upper bound on the number of row comparisons in the two binary searches.
+    pub(crate) fn stock_lookup_fuel(&self) -> u64 {
+        u64::from(self.tensile_minima.len().ilog2() + self.tolerances.len().ilog2() + 4)
+    }
+
+    /// A property of the wire stock independent of diameter. Strength requires
+    /// a diameter and is queried with [`Self::stock`].
+    pub fn property(&self, name: &str) -> Option<Quantity> {
+        match name {
+            "density" => Some(Quantity::new(self.density_g_cm3 * 1e-9, Dimension::Density)),
+            "youngs_modulus" => Some(mpa(self.youngs_modulus)),
+            "shear_modulus" => Some(mpa(self.shear_modulus)),
+            _ => None,
+        }
+    }
+}
+
+// EN 10270-1:2024 Table 3, DH minimum Rm and permissible diameter
+// deviations for coiled stock. Adjacent bands with identical data are merged.
+static WIRE_DH: WireMaterial = WireMaterial {
+    ident: "spring_wire_dh",
+    youngs_modulus: 206_000.0,
+    shear_modulus: 81_500.0,
+    density_g_cm3: 7.85,
+    operating_stress_ratio: 0.45,
+    min_diameter: 0.05,
+    tensile_minima: &[
+        (0.20, 2800.0),
+        (0.22, 2770.0),
+        (0.25, 2720.0),
+        (0.28, 2680.0),
+        (0.30, 2660.0),
+        (0.32, 2640.0),
+        (0.34, 2610.0),
+        (0.36, 2590.0),
+        (0.38, 2570.0),
+        (0.40, 2560.0),
+        (0.43, 2530.0),
+        (0.45, 2510.0),
+        (0.48, 2490.0),
+        (0.50, 2480.0),
+        (0.53, 2460.0),
+        (0.56, 2440.0),
+        (0.60, 2410.0),
+        (0.63, 2390.0),
+        (0.65, 2380.0),
+        (0.70, 2360.0),
+        (0.75, 2330.0),
+        (0.80, 2310.0),
+        (0.85, 2290.0),
+        (0.90, 2270.0),
+        (0.95, 2250.0),
+        (1.00, 2230.0),
+        (1.05, 2210.0),
+        (1.10, 2200.0),
+        (1.20, 2170.0),
+        (1.25, 2150.0),
+        (1.30, 2140.0),
+        (1.40, 2110.0),
+        (1.50, 2090.0),
+        (1.60, 2060.0),
+        (1.70, 2040.0),
+        (1.80, 2020.0),
+        (1.90, 2000.0),
+        (2.00, 1980.0),
+        (2.10, 1970.0),
+        (2.25, 1940.0),
+        (2.40, 1920.0),
+        (2.50, 1900.0),
+        (2.60, 1890.0),
+        (2.80, 1860.0),
+        (3.00, 1840.0),
+        (3.20, 1820.0),
+        (3.40, 1790.0),
+        (3.60, 1770.0),
+        (3.80, 1750.0),
+        (4.00, 1740.0),
+        (4.25, 1710.0),
+        (4.50, 1690.0),
+        (4.75, 1680.0),
+        (5.00, 1660.0),
+        (5.30, 1640.0),
+        (5.60, 1620.0),
+        (6.00, 1590.0),
+        (6.30, 1570.0),
+        (6.50, 1560.0),
+        (7.00, 1540.0),
+        (7.50, 1510.0),
+        (8.00, 1490.0),
+        (8.50, 1470.0),
+        (9.00, 1450.0),
+        (9.50, 1430.0),
+        (10.00, 1410.0),
+        (10.50, 1390.0),
+        (11.00, 1380.0),
+        (12.00, 1350.0),
+        (12.50, 1330.0),
+        (13.00, 1320.0),
+        (14.00, 1290.0),
+        (15.00, 1270.0),
+        (16.00, 1240.0),
+        (17.00, 1220.0),
+        (18.00, 1200.0),
+        (19.00, 1180.0),
+        (20.00, 1160.0),
+    ],
+    tolerances: &[
+        (0.09, 0.003),
+        (0.16, 0.004),
+        (0.25, 0.005),
+        (0.63, 0.008),
+        (0.75, 0.010),
+        (1.00, 0.015),
+        (1.70, 0.020),
+        (2.60, 0.025),
+        (4.00, 0.030),
+        (5.60, 0.035),
+        (7.00, 0.040),
+        (9.00, 0.045),
+        (10.00, 0.050),
+        (11.00, 0.070),
+        (14.00, 0.080),
+        (18.00, 0.090),
+        (20.00, 0.100),
+    ],
+};
+
+// EN 10270-3:2011 Table 2 (1.4310 NS minimum Rm), Table 5 (T12, spools/coils).
+static WIRE_14310: WireMaterial = WireMaterial {
+    ident: "spring_wire_14310",
+    youngs_modulus: 185_000.0,
+    shear_modulus: 70_000.0,
+    density_g_cm3: 7.9,
+    operating_stress_ratio: 0.40,
+    min_diameter: 0.0,
+    tensile_minima: &[
+        (0.20, 2200.0),
+        (0.30, 2150.0),
+        (0.40, 2100.0),
+        (0.50, 2050.0),
+        (0.65, 2000.0),
+        (0.80, 1950.0),
+        (1.00, 1900.0),
+        (1.25, 1850.0),
+        (1.50, 1800.0),
+        (1.75, 1750.0),
+        (2.00, 1700.0),
+        (2.50, 1650.0),
+        (3.00, 1600.0),
+        (3.50, 1550.0),
+        (4.25, 1500.0),
+        (5.00, 1450.0),
+        (6.00, 1400.0),
+        (7.00, 1350.0),
+        (8.50, 1300.0),
+        (10.00, 1250.0),
+    ],
+    tolerances: &[
+        (0.25, 0.010),
+        (0.64, 0.015),
+        (1.00, 0.020),
+        (2.25, 0.025),
+        (4.00, 0.030),
+        (6.25, 0.035),
+        (9.00, 0.040),
+        (10.00, 0.045),
+    ],
+};
 
 #[cfg(test)]
 mod tests {

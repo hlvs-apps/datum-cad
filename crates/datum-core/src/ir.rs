@@ -2115,6 +2115,9 @@ pub enum Metric {
     /// `weight(part)` (B14) — the mass times standard gravity
     /// ([`crate::units::STANDARD_GRAVITY`]), in N. Single-part, like [`Metric::Volume`].
     Weight,
+    /// `spring_force(site)` — axial load magnitude at each applicable emitted pose.
+    /// The predicate's `a` and `b` identify the seats' provided shapes.
+    SpringForce(crate::spring::SpringSiteId),
 }
 
 impl Metric {
@@ -2128,6 +2131,7 @@ impl Metric {
             Metric::Volume => "volume",
             Metric::Mass => "mass",
             Metric::Weight => "weight",
+            Metric::SpringForce(_) => "spring force",
         }
     }
 
@@ -2145,7 +2149,7 @@ impl Metric {
             Metric::Interference | Metric::InterferenceWithin | Metric::Volume => "mm³",
             Metric::SafetyFactor(_) => "",
             Metric::Mass => "t",
-            Metric::Weight => "N",
+            Metric::Weight | Metric::SpringForce(_) => "N",
         }
     }
 
@@ -2160,7 +2164,8 @@ impl Metric {
             | Metric::InterferenceWithin
             | Metric::Volume
             | Metric::Mass
-            | Metric::Weight => None,
+            | Metric::Weight
+            | Metric::SpringForce(_) => None,
         }
     }
 }
@@ -2462,6 +2467,11 @@ pub struct Design {
     /// RIDES (W6b): every `ride(...)`, in evaluation order. A
     /// [`ConnectorKind::Ride`] connector indexes into it. See [`crate::ride`].
     pub rides: Vec<RideSpec>,
+    /// Relaxed spring specifications, indexed by [`crate::spring::SpringId`].
+    pub springs: Vec<crate::spring::SpringSpec>,
+    /// Physical force elements, indexed by [`crate::spring::SpringSiteId`].
+    /// The indices remain stable in a [`Design::scoped_to`] copy.
+    pub spring_sites: Vec<crate::spring::SpringSite>,
     /// The deliverable this design's single-root analyses are SCOPED to
     /// ([`Design::scoped_to`]): the root [`crate::assembly::build_graph`], the inferred
     /// lowering ([`crate::geom::lower_with_placements`]) and the insertion order read.
@@ -2598,6 +2608,8 @@ impl std::fmt::Debug for Design {
             joints,
             fem_cases,
             rides,
+            springs,
+            spring_sites,
             scope_root,
             // Presentation metadata (STEP product names), never read by the lowering:
             // not rendered, so the golden IR dumps stay byte-identical.
@@ -2650,6 +2662,12 @@ impl std::fmt::Debug for Design {
         // Omitted while empty (W6b): every ride-free design's IR dump is unchanged.
         if !rides.is_empty() {
             d.field("rides", rides);
+        }
+        if !springs.is_empty() {
+            d.field("springs", springs);
+        }
+        if !spring_sites.is_empty() {
+            d.field("spring_sites", spring_sites);
         }
         // Omitted while empty: only a design with printed threads / mechanism
         // connectors renders them, so every other IR dump is unchanged (D9).

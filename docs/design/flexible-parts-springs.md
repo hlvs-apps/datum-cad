@@ -776,6 +776,10 @@ package and review `golden_check` changes individually.
 
 ## 8. Decisions and open risks
 
+- **P1a wire identity.** `WireMaterialId` selects a separate stock table so drawn-wire tensile minima stay out of bulk-material yield, cost and optimizer APIs.
+- **P1a 1.4310 lower bound.** Require nominal diameter above 0.010 mm so Table 5's first T12 band guarantees a positive minimum wire diameter.
+- **P1a rotational stiffness display.** The new type annotation is `RotationalStiffness`. Reports and IR dumps retain the existing `N·mm/rad` spelling.
+
 - **Closed and ground ends, conservative operating stress screens.** A repeatable bearing model reduces
   ambiguity. Check the pinned wire tables, diameter classes and allowable values before transcribing the
   data.
