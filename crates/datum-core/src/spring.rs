@@ -431,7 +431,7 @@ pub struct SpringBindings<'a> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Owner {
+pub(crate) enum Owner {
     Missing,
     Member(usize),
     Ambiguous,
@@ -541,7 +541,7 @@ impl<'a> SpringBindings<'a> {
         )
     }
 
-    fn owner(&self, frame: PartFrame) -> Owner {
+    pub(crate) fn owner(&self, frame: PartFrame) -> Owner {
         self.design
             .interfaces
             .get(frame.interface)

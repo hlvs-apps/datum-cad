@@ -263,11 +263,14 @@ pub struct PoseSolution {
     /// The rank of the closure Jacobian at the solution (`unknowns − rank` free motions
     /// remain with every driver fixed).
     pub rank: usize,
-    /// The largest residual left (mm; rotations scaled by `ROT_SCALE_MM`).
+    /// The largest residual left in mm. Rotations use a 10 mm arm for the
+    /// geometric solve and a 1 mm arm for spring statics.
     pub residual: f64,
     /// Whether the solver converged (`residual` below `CONVERGED_MM`·10³). A loop that
     /// does not close is reported by `frame_diagnostics` (E0776) from the placement.
     pub converged: bool,
+    /// A spring statics failure at this pose, when a force balance was requested.
+    pub statics_diagnostic: Option<crate::diag::Diagnostic>,
 }
 
 /// One tree edge of the fast walk.
@@ -431,7 +434,16 @@ impl FastWalk {
                     f_from,
                     f_to,
                 } => {
-                    let k = joint_motion(design, *joint, q.get(*joint).map(|v| v.as_slice()).unwrap_or(&[]));
+                    let k = joint_motion(
+                        design,
+                        *joint,
+                        q.get(*joint).map(|v| v.as_slice()).unwrap_or(&[]),
+                    );
+                    // Only the statics walk supplies the fourth, virtual normal
+                    // displacement of a rest, for testing the work of its reaction.
+                    let k = q.get(*joint).and_then(|v| v.get(3)).map_or(k, |&lift| {
+                        k.compose(&Transform::translation(0.0, 0.0, lift))
+                    });
                     let k = if *from_is_a { k } else { k.inverse() };
                     f_from.compose(&k).compose(&f_to.inverse())
                 }
@@ -455,6 +467,170 @@ impl FastWalk {
             constrained_components(c.kind, &e, c.at, &mut r);
         }
         r
+    }
+}
+
+/// A residual row that can carry an observable constraint effort.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum StaticsConstraint {
+    Closure,
+    Driver { joint: usize, component: usize },
+    Rest { joint: usize },
+}
+
+/// The ordinary mechanism spanning tree and cut equations, augmented with
+/// independent rows for prescribed coordinates and a virtual lift at each rest.
+pub(crate) struct StaticsWalk {
+    walk: FastWalk,
+    pub coordinates: Vec<(usize, usize)>,
+    pub drivers: Vec<(usize, usize, f64)>,
+}
+
+impl StaticsWalk {
+    pub fn new(
+        design: &Design,
+        graph: &crate::assembly::AssemblyGraph,
+        overrides: &[CoordOverride],
+    ) -> Self {
+        let modeled = design
+            .mech_joints
+            .iter()
+            .map(|m| vec![0.0; coordinate_count(m.kind)])
+            .collect::<Vec<_>>();
+        let mut walk = FastWalk::build(design, graph, &modeled);
+        let mut coordinates = Vec::new();
+        let mut drivers = Vec::new();
+        let driver = |joint, component, default| {
+            overrides
+                .iter()
+                .rev()
+                .find(|&&(j, c, _)| (j, c) == (joint, component))
+                .map(|&(_, _, v)| v)
+                .or(default)
+        };
+        for edge in &walk.tree {
+            let EdgeMotion::Joint { joint, .. } = edge.motion else {
+                continue;
+            };
+            let Some(spec) = design.mech_joints.get(joint) else {
+                continue;
+            };
+            let count = coordinate_count(spec.kind) + usize::from(spec.kind == MechKind::Rest);
+            for c in 0..count {
+                if coordinates.contains(&(joint, c)) {
+                    continue;
+                }
+                coordinates.push((joint, c));
+                if spec.kind != MechKind::Rest {
+                    if let Some(target) = driver(joint, c, spec.at) {
+                        drivers.push((joint, c, target));
+                    }
+                }
+            }
+        }
+        for cut in &mut walk.cuts {
+            if let Some(j) = cut.joint {
+                if design
+                    .mech_joints
+                    .get(j)
+                    .is_some_and(|s| s.kind != MechKind::Rest)
+                {
+                    cut.at = driver(j, 0, cut.at);
+                }
+            }
+        }
+        Self {
+            walk,
+            coordinates,
+            drivers,
+        }
+    }
+
+    pub fn placements(&self, design: &Design, q: &[Vec<f64>]) -> Vec<Option<Transform>> {
+        self.walk.place(design, q)
+    }
+
+    /// Also validate the true constrained angles. The small-angle residual
+    /// alone can vanish at an inadmissible half turn.
+    pub fn closes(&self, placements: &[Option<Transform>]) -> bool {
+        self.walk.cuts.iter().all(|c| {
+            let a = placements.get(c.member_a).copied().flatten();
+            let b = placements.get(c.member_b).copied().flatten();
+            let (Some(a), Some(b)) = (a, b) else {
+                return false;
+            };
+            let want = a.compose(&c.f_a).compose(&c.k_inv.inverse());
+            let got = b.compose(&c.f_b);
+            let (position, angle) = closure_residual(c.kind, &want, &got);
+            position <= 1e-3 && angle <= 1e-6
+        })
+    }
+
+    pub fn constraints(
+        &self,
+        q: &[Vec<f64>],
+        p: &[Option<Transform>],
+    ) -> Vec<(StaticsConstraint, f64)> {
+        let mut out = Vec::new();
+        let mut rows = Vec::new();
+        for c in &self.walk.cuts {
+            let a = p.get(c.member_a).copied().flatten();
+            let b = p.get(c.member_b).copied().flatten();
+            let (Some(a), Some(b)) = (a, b) else { continue };
+            let e = c
+                .k_inv
+                .compose(&a.compose(&c.f_a).inverse())
+                .compose(&b.compose(&c.f_b));
+            rows.clear();
+            constrained_components(c.kind, &e, c.at, &mut rows);
+            for (i, &v) in rows.iter().enumerate() {
+                let (kind, scale) = match (c.kind, c.joint, i) {
+                    (ConnectorKind::Rest { joint }, _, 0) => {
+                        (StaticsConstraint::Rest { joint }, 1.0)
+                    }
+                    (ConnectorKind::Pivot { .. }, Some(joint), 5) => (
+                        StaticsConstraint::Driver {
+                            joint,
+                            component: 0,
+                        },
+                        ROT_SCALE_MM,
+                    ),
+                    (ConnectorKind::Slide { .. }, Some(joint), 4)
+                    | (ConnectorKind::Rail { .. }, Some(joint), 5) => (
+                        StaticsConstraint::Driver {
+                            joint,
+                            component: 0,
+                        },
+                        1.0,
+                    ),
+                    _ => {
+                        let rotational = match c.kind {
+                            ConnectorKind::Slide { .. } | ConnectorKind::Rail { .. } => i >= 2,
+                            ConnectorKind::Rest { .. } => i >= 1,
+                            _ => i >= 3,
+                        };
+                        (
+                            StaticsConstraint::Closure,
+                            if rotational { ROT_SCALE_MM } else { 1.0 },
+                        )
+                    }
+                };
+                out.push((kind, v / scale));
+            }
+        }
+        for &(joint, component, at) in &self.drivers {
+            if let Some(value) = q.get(joint).and_then(|row| row.get(component)) {
+                out.push((StaticsConstraint::Driver { joint, component }, value - at));
+            }
+        }
+        for &(joint, component) in &self.coordinates {
+            if component == 3 {
+                if let Some(lift) = q.get(joint).and_then(|row| row.get(component)) {
+                    out.push((StaticsConstraint::Rest { joint }, *lift));
+                }
+            }
+        }
+        out
     }
 }
 
@@ -656,6 +832,27 @@ pub fn solve_pose(
     graph: &crate::assembly::AssemblyGraph,
     overrides: &[CoordOverride],
 ) -> PoseSolution {
+    if crate::spring_statics::requested(design) {
+        match crate::spring_statics::solve(design, graph, overrides) {
+            Ok(Some(result)) => return result.pose,
+            Ok(None) => {}
+            Err(diagnostic) => {
+                return PoseSolution {
+                    coords: full_coords(design, &[]),
+                    statics_diagnostic: Some(diagnostic),
+                    ..PoseSolution::default()
+                };
+            }
+        }
+    }
+    solve_geometric_pose(design, graph, overrides)
+}
+
+pub(crate) fn solve_geometric_pose(
+    design: &Design,
+    graph: &crate::assembly::AssemblyGraph,
+    overrides: &[CoordOverride],
+) -> PoseSolution {
     let nj = design.mech_joints.len();
     // The target pose of the drivers; the start = the modeled pose (0).
     let mut target = full_coords(design, &[]);
@@ -836,7 +1033,7 @@ fn levenberg_marquardt(design: &Design, walk: &FastWalk, q: &mut [Vec<f64>], unk
 
 /// Solve the dense `n × n` system `a·x = b` (Gaussian elimination, partial pivoting).
 /// `None` when singular.
-fn solve_dense(a: &[f64], b: &[f64], n: usize) -> Option<Vec<f64>> {
+pub(crate) fn solve_dense(a: &[f64], b: &[f64], n: usize) -> Option<Vec<f64>> {
     let mut m = a.to_vec();
     let mut x = b.to_vec();
     for col in 0..n {

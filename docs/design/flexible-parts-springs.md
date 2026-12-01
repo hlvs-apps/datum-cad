@@ -785,6 +785,10 @@ package and review `golden_check` changes individually.
 - **P1e rail mounting.** A single direct axial carriage can keep its preload hold through installation of a bonded planar end stop, then release along the checked stroke while still engaged and preloaded. This covers the travel fixture with the same relaxed-entry protocol; other later-step holds still need a separate proof.
 - **P1e flattened fallback.** A frozen spring assembly pins its export parameters even as a flattened solid, because shape-slot dependencies alone omit the connector-driven movement of its members.
 
+- **P2a dense solve.** Cap each root at 64 tree coordinates, 512 stop/closure rows and a fixed sampling budget to bound repeated differentiation on large input.
+- **P2a stability and bounds.** Test the second variation on a conservative critical tangent space and probe local branch rank. Curved or singular branches that cannot be resolved get E0843. Report numerical uniqueness for general point reactions, with finite analytic point bounds for affine single-axis contacts. Bearing and continuous travel remain separate P2b proofs.
+- **P2a joint ranges.** Clip tree-coordinate trials at their ranges and check dependent ranges at accepted continuation poses. A clipped endpoint carries reaction only through an actual stop or driver row.
+
 - **Closed and ground ends, conservative operating stress screens.** A repeatable bearing model reduces
   ambiguity. Check the pinned wire tables, diameter classes and allowable values before transcribing the
   data.

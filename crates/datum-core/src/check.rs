@@ -54,7 +54,7 @@ impl CheckResult {
 /// Run all static composition checks over the evaluated design. Frozen entry
 /// point.
 pub fn check_design(design: &Design) -> CheckResult {
-    let root = if design.spring_sites.is_empty() {
+    let root = if design.spring_sites.is_empty() && !crate::spring_statics::requested(design) {
         None
     } else {
         crate::history::assembly_root(design)
@@ -75,8 +75,19 @@ pub(crate) fn check_design_for_roots(
     cx.check_requirements();
     cx.check_ensures();
     cx.check_connections();
-    if !design.spring_sites.is_empty() && cx.diagnostics.is_empty() {
-        cx.check_spring_sites(roots);
+    if cx.diagnostics.is_empty()
+        && (!design.spring_sites.is_empty() || crate::spring_statics::requested(design))
+    {
+        let mut visited = BTreeSet::new();
+        let roots: Vec<_> = roots
+            .into_iter()
+            .filter(|root| visited.insert(*root))
+            .collect();
+        let statics = crate::spring_statics::check_roots(design, &roots);
+        cx.diagnostics.extend(statics.diagnostics);
+        if !design.spring_sites.is_empty() {
+            cx.check_spring_sites(roots, &statics.poses);
+        }
     }
     let deferred = cx.report_obligations();
     CheckResult {
@@ -106,11 +117,14 @@ impl Checker<'_> {
 
     /// Check every force element in each emit that contains both seats. Partial
     /// views are valid when a complete emit exists. Each root uses its own solve.
-    fn check_spring_sites(&mut self, roots: impl IntoIterator<Item = ShapeId>) {
+    fn check_spring_sites(
+        &mut self,
+        roots: Vec<ShapeId>,
+        settled: &std::collections::BTreeMap<ShapeId, Option<crate::assembly::SolveResult>>,
+    ) {
         let design = self.design;
-        let mut visited = BTreeSet::new();
         let mut found = vec![false; design.spring_sites.len()];
-        for root in roots.into_iter().filter(|root| visited.insert(*root)) {
+        for root in roots {
             let graph = crate::assembly::build_graph_for(design, root);
             let bindings = SpringBindings::new(design, &graph);
             let mut solved = None;
@@ -120,12 +134,18 @@ impl Checker<'_> {
                     Ok(Some(members)) => members,
                     Err(diagnostic) => {
                         *found = true;
-                        self.diagnostics.push(diagnostic);
+                        if !self.diagnostics.contains(&diagnostic) {
+                            self.diagnostics.push(diagnostic);
+                        }
                         continue;
                     }
                 };
                 *found = true;
-                let solved = solved.get_or_insert_with(|| crate::assembly::solve(design, &graph));
+                let solved = match settled.get(&root) {
+                    Some(Some(pose)) => pose,
+                    Some(None) => continue,
+                    None => solved.get_or_insert_with(|| crate::assembly::solve(design, &graph)),
+                };
                 let SpringEnd::Located(a) = site.a;
                 let SpringMount::Axial { guide } = site.mount;
                 let err = |message, code| site.diagnostic(design, message, code);
@@ -159,7 +179,14 @@ impl Checker<'_> {
                 let SpringKind::Compression(coil) = spec.kind;
                 let gap = AxialGap::between(a, b);
                 let length = gap.length;
-                let root_label = || format!("at the modeled pose of emit shape #{}", root.0);
+                let root_label = || {
+                    let pose = if settled.contains_key(&root) {
+                        "settled"
+                    } else {
+                        "modeled"
+                    };
+                    format!("at the {pose} pose of emit shape #{}", root.0)
+                };
                 let failure = if !gap.is_aligned() {
                     Some(("E0832", format!(
                         "spring seat gap {length:.6} mm, lateral offset {:.6} mm, tilt {:.6}° {}: require positive gap, lateral offset ≤ {SEAT_LINEAR_TOLERANCE} mm and tilt ≤ {}°",
