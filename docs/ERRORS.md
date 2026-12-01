@@ -845,7 +845,7 @@ and print orientation. When they differ, the diagnostic labels the earlier emit.
 a separate instance if both manufacturing specifications are intended.
 
 The same code fires when ONE part is reached through two `assembly(...)`s (directly, or
-through a shared sub-assembly) that make it differently — another process, other FDM settings,
+through a shared sub-assembly) that make it differently — another process, other settings,
 or another material — so it would otherwise silently follow whichever assembly came first.
 What counts is what the PART resolves to: a sub-assembly placed in two differently-assigned
 assemblies is fine when its parts' own assignments win in both. Message: `` this assembly
@@ -2822,21 +2822,21 @@ exit code reports the checks.
 ### The per-part export band (`datum export <path> -o <dir>`)
 
 `datum export` writes every fabricated part — each single-part deliverable, each leaf member of an
-assembly deliverable — as its own `<part>.step` + `<part>.stl` in the `-o` directory. Every part is
+assembly deliverable — as its own `<part>.step` + `<part>.stl` in the `-o` directory. Each laser-cut plate also gets a cutter SVG and DXF. Every part is
 built BEFORE anything is written (a part that does not build prints its own `E04xx` diagnostics and
 "geometry build failed for part … — nothing was written", exit **1**), so a refused export never leaves
 a partial directory.
 
 | code | meaning | exit |
 |---|---|---|
-| E0508 | `-o` exists and is NOT a directory (e.g. the source file itself, or a previous single-file export) — refused before compiling, the file is untouched; `-o` names a single `.stl` / `.step` / `.stp` file (that is `datum build -o`); or the directory cannot be created | 2 |
+| E0508 | `-o` exists and is NOT a directory (e.g. the source file itself, or a previous single-file export) — refused before compiling, the file is untouched; a new `-o` path ends in `.stl`, `.step`, `.stp`, `.svg` or `.dxf` (that is `datum build -o`); or the directory cannot be created | 2 |
 | E0509 | nothing to export: every emitted deliverable is a purchased standard part (each one is also named in a `note:`) — or, with `--target`, the part function returns no solid or part — nothing is written | 2 |
-| E0510 | writing a part's STEP / STL into the export's uniquely named staging directory failed (file-system or kernel writer error), a target is in the way (e.g. a directory named `<part>.stl` — refused before anything is moved), or moving the staged files into place failed (rolled back). Nothing from this export is kept, the directory's PREVIOUS files are left — or put back — unchanged, and a directory the export created is removed again if left empty | 1 |
-| E0512 | A laser-cut part has no valid through-cut profile along its sheet normal, or its kerf collapses a cut feature. Model a single constant-thickness plate, set `print_up` normal to its stock and check the measured kerf against its smallest openings. | 1 |
+| E0510 | writing a part's STEP, STL, SVG or DXF into the export's uniquely named staging directory failed (file-system or kernel writer error), a target is in the way (e.g. a directory named `<part>.stl` — refused before anything is moved), or moving the staged files into place failed (rolled back). Nothing from this export is kept, the directory's PREVIOUS files are left — or put back — unchanged, and a directory the export created is removed again if left empty | 1 |
+| E0512 | A laser-cut part has no valid through-cut profile along its sheet normal, or its kerf collapses a cut feature. A single-file cutter build also requires one emitted laser-cut plate. Use `datum export` for an assembly. Model a single constant-thickness plate, set `print_up` normal to its stock and check the measured kerf against its smallest openings. | 1 |
 
 **Fix (E0508):** pass a directory path (it is created if missing). **Fix (E0509):** a purchased part
 is ordered, not fabricated — see `datum bom`; `datum build -o x.step` still writes its envelope.
-**Fix (E0510):** make the directory writable / remove what blocks `<part>.step`/`<part>.stl`, then
+**Fix (E0510):** make the directory writable / remove what blocks the named output file, then
 re-run. A bad `--deflection` (not a positive, finite mm value) is a usage error (exit 2) before
 anything runs. Obligations are discharged after the export exactly as for `build` (D0001 → 1, D0002 →
 3); like `build -o`, the parts stay written when an obligation fails.
@@ -2976,7 +2976,7 @@ measured failure — not a false alarm.
 - **`datum bom FILE`** — print a deterministic bill of materials of the design's purchasable standard
   parts (no file written). **0** on success — INCLUDING an empty BOM (a design with no standard parts
   prints the empty-BOM line, not an error); **1** if the design is rejected at compile time.
-- **`datum build FILE -o out.stl|.step|.stp`** — compile + lower + export + discharge.
+- **`datum build FILE -o out.stl|.step|.stp|.svg|.dxf`** — compile + lower + export + discharge.
   - With **no** `-o`: behaves exactly like `check` (0/1).
   - Rejected program → **1**. No-IR internal guard → **2**. Multiple `emit`s + one `-o` → **2**
     (ambiguous: "one output path cannot name which deliverable to write").
@@ -2986,7 +2986,7 @@ measured failure — not a false alarm.
     pass, **1** any hard fail (D0001), **3** any indeterminate (D0002). Without the `occt` feature, a
     design **with** obligations cannot be measured → **3**; with none → **0**.
 - **`datum export FILE -o DIR`** — compile + lower every fabricated part + write `<part>.step` +
-  `<part>.stl` per part into `DIR` + discharge (as `build`).
+  `<part>.stl` per part into `DIR`, plus `<part>.svg` and `<part>.dxf` for each laser-cut plate, then discharge (as `build`).
   - Missing entry → **2**. `-o` an existing non-directory → **2** (`E0508`, checked before
     compiling). Bad `--deflection` → **2** (clap). Rejected program → **1** (nothing written).
   - Only purchased deliverables → **2** (`E0509`). A part that does not build → **1**, nothing

@@ -555,7 +555,7 @@ Notes:
   unmodeled symbol (`z9`) errors.
 - **Laser cutting.** Use `process laser_cut { kerf: 0.16mm };` for sheet stock or
   set `panel.process = laser_cut;` in a mixed assembly. Model through holes in a
-  constant-thickness solid. Run `datum verify`, then `datum export -o parts` for
+  constant-thickness solid. Run `datum verify <design>`, then `datum export <design> -o parts` for
   kerf-compensated SVG and DXF files. [Laser-cut sheet parts](../LANGUAGE.md#laser-cut-sheet-parts)
 - **FDM settings**: `process fdm { infill: 0.2, perimeters: 3,
   running_clearance: 0.3mm };` as the FIRST statement of `fn main` declares the design's
@@ -1377,7 +1377,7 @@ mis-drilled hole pattern), `E0366` (`datum assembly`) a nested part not retained
 robot-plan on located connectors. Assembled export (`datum assembly -o`): `E0501` not `.step`,
 `E0502` writer failure, `E0503` an unplaced member, `E0504` an unplaceable fastener. Per-part
 export (`datum export -o <dir>`): `E0508` `-o` not a directory, `E0509` nothing to fabricate,
-`E0510` a write failed (the export's files are removed). Parametric export (`datum export
+`E0510` a write failed (the export's files are removed), `E0512` invalid laser stock or cut path. Parametric export (`datum export
 --target fusion -o <dir>`, §4e of ERRORS.md): `W0901` a value that moves with a parameter but no
 expression records (exported frozen), `W0910` a subtree exported as a frozen body, `W0911` a
 derived parameter no expression records, `W0912` a decision no expression records, `W0913` a
