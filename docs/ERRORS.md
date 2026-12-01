@@ -1928,6 +1928,11 @@ geometry at export): it does not follow parameters `m`, `w` — a change of them
 re-export``. **Fix:** none needed to export. Re-export after changing those parameters, or build
 the shape from parametric constructs (boxes, profiles, extrudes, cuts …).
 
+An installed compression spring always emits `W0910`: the exact coil is frozen at
+its operating length and seat pose. The Fusion parameter script requires the free
+parameters to stay at their export values while the model contains this frozen coil.
+Re-export with `--set` to change those values.
+
 #### W0911 — a derived parameter is not expressible (warning)
 A parameter's default formula reads other parameters but is computed by something no expression
 records (an `atan2`, a builtin's derived value). The exported model has no such parameter; the
@@ -2210,7 +2215,8 @@ travel to preload the spring.
 #### E0845 — spring geometry cannot form a valid solid
 
 The pose or installation length is outside the coil construction domain, the
-helical sweep or grinding operation failed, or the result is not one valid solid.
+helical sweep or grinding operation failed, the result is not one valid solid, or
+the exact operating coil could not be extracted as a B-rep for parametric export.
 
 **Fix:** adjust the coil dimensions, pitch or travel within the construction limits.
 

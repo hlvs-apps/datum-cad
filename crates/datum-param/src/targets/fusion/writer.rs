@@ -1218,6 +1218,12 @@ impl<'m> Writer<'m> {
                     self.note(format!("component {}: PURCHASED ({designation}) — an empty, marked component (no envelope geometry in the model)", comp.name));
                 }
             }
+            ComponentRole::DeformedElement { .. } => {
+                self.line(&format!(
+                    "{cv}.description = {};",
+                    js("purchased compression spring (frozen at its operating pose)")
+                ));
+            }
             ComponentRole::Reference => {
                 self.line(&format!(
                     "{cv}.description = {};",
@@ -1644,7 +1650,7 @@ impl Writer<'_> {
             return;
         }
         self.line("// ---- every occurrence where the model puts it (rows of [R | t], mm)");
-        self.line("function POSE(o: Occurrence, e: number[], name: string) { const a = o.transform2.asArray(); for (let i = 0; i < 12; i++) { const v = (i % 4 === 3) ? a[i] * 10 : a[i]; if (Math.abs(v - e[i]) > 1e-5 * Math.max(1, Math.abs(e[i]))) throw new Error('occurrence ' + name + ' is not at its datum pose: ' + JSON.stringify(a)); } }");
+        self.line(POSE_CHECK);
         let vars = self.occurrence_vars();
         let mut proxies: BTreeMap<Vec<usize>, String> = BTreeMap::new();
         // (the empty path marks this table: its proxies are `r…`, not the joints' `q…`)
@@ -1653,14 +1659,23 @@ impl Writer<'_> {
             let Some(q) = self.proxy(&p.path.0, &vars, &mut proxies) else {
                 continue;
             };
-            let t = &p.pose;
-            let e: Vec<f64> = (0..3)
-                .flat_map(|r| [t.rot[r][0], t.rot[r][1], t.rot[r][2], t.trans[r]])
-                .map(|v| if v.abs() < 1e-12 { 0.0 } else { v })
-                .collect();
-            self.line(&format!("POSE({q}, {}, {});", nums(&e), js(&p.name)));
+            self.line(&format!(
+                "POSE({q}, {}, {});",
+                pose_matrix(&p.pose),
+                js(&p.name)
+            ));
         }
     }
+}
+
+const POSE_CHECK: &str = "function POSE(o: Occurrence, e: number[], name: string) { const a = o.transform2.asArray(); for (let i = 0; i < 12; i++) { const v = (i % 4 === 3) ? a[i] * 10 : a[i]; if (Math.abs(v - e[i]) > 1e-5 * Math.max(1, Math.abs(e[i]))) throw new Error('occurrence ' + name + ' is not at its datum pose: ' + JSON.stringify(a)); } }";
+
+fn pose_matrix(t: &datum_core::assembly::Transform) -> String {
+    let e: Vec<f64> = (0..3)
+        .flat_map(|r| [t.rot[r][0], t.rot[r][1], t.rot[r][2], t.trans[r]])
+        .map(|v| if v.abs() < 1e-12 { 0.0 } else { v })
+        .collect();
+    nums(&e)
 }
 
 /// An occurrence's place in the model: the component holding it (`None`: the model's own
@@ -1862,6 +1877,18 @@ fn guard_table(model: &ParamModel) -> (Vec<String>, Vec<(String, Option<Span>)>)
         ));
     }
     (rows, unchecked)
+}
+
+fn guard_check(model: &ParamModel) -> &'static str {
+    if model
+        .guards
+        .iter()
+        .any(|g| g.cond.op == CmpOp::Exact && !g.structural)
+    {
+        "checkPinnedGuards"
+    } else {
+        "checkGuards"
+    }
 }
 
 /// The guards of `model` a Fusion script cannot check (see [`guard_table`]): `note (why)`
@@ -2073,7 +2100,10 @@ fn build_script_mode(
     w.line("DESIGN.computeAll();");
     w.line("checkHealth();");
     if guards.is_some() {
-        w.line("checkGuards(GUARDS, {}, 'after the recompute');");
+        w.line(&format!(
+            "{}(GUARDS, {{}}, 'after the recompute');",
+            guard_check(model)
+        ));
     }
     if flatten.is_none() && options.scope == Scope::Assembly {
         w.pose_checks();
@@ -2276,7 +2306,16 @@ pub fn set_parameters_script(
     }
     let head = s;
     let identity = export_identity(model, stem, scope);
-    let mut s = members_ts(&members(model, flatten));
+    let assembly_members = members(model, flatten);
+    let mut s = members_ts(&assembly_members);
+    let check_spring_seats = *scope == Scope::Assembly
+        && model
+            .components
+            .iter()
+            .any(|c| matches!(c.role, ComponentRole::DeformedElement { .. }));
+    if check_spring_seats {
+        let _ = writeln!(s, "\n{POSE_CHECK}");
+    }
     s.push_str("\n\nfunction run() {\n");
     s.push_str("  const t0 = Date.now();\n");
     s.push_str("  DESIGN = adsk.core.Application.get().activeProduct as Design;\n");
@@ -2304,18 +2343,45 @@ pub fn set_parameters_script(
     s.push_str("  for (const d of Object.keys(NAMES)) OLD[NAMES[d]] = ups.itemByName(NAMES[d])!.expression;\n");
     s.push_str("  for (const [d, e, u] of SET) NEW[N(d)] = X(e, u);\n");
     let guards = guards_ts(&guard_rows);
+    let check = guard_check(model);
     if let Some(g) = &guards {
         let _ = writeln!(s, "  {g}");
         s.push_str("  // Decided on ALL the new values together (a value or a derived parameter that refers to another one sees its new value).\n");
         s.push_str("  for (const n of Object.keys(OLD)) AT[n] = has(NEW, n) ? NEW[n] : OLD[n];\n");
-        s.push_str("  checkGuards(GUARDS, AT, 'the new values (nothing was changed)');\n");
+        let _ = writeln!(
+            s,
+            "  {check}(GUARDS, AT, 'the new values (nothing was changed)');"
+        );
     }
     s.push_str("  try {\n");
     s.push_str("    for (const [d] of SET) ups.itemByName(N(d))!.expression = NEW[N(d)];\n");
     s.push_str("    DESIGN.computeAll();\n");
     s.push_str("    checkHealth();\n");
     if guards.is_some() {
-        s.push_str("    checkGuards(GUARDS, {}, 'after the recompute');\n");
+        let _ = writeln!(s, "    {check}(GUARDS, {{}}, 'after the recompute');");
+    }
+    if check_spring_seats {
+        // The guards keep the seat frames fixed within their members. Verify the
+        // members and the operating coil in the assembly frame after recompute.
+        let ev = model.evaluate(&model.default_point());
+        let poses: BTreeMap<_, _> = ev
+            .poses
+            .iter()
+            .map(|p| (p.name.as_str(), &p.pose))
+            .collect();
+        for (i, (name, _)) in assembly_members.iter().enumerate() {
+            let pose = poses.get(name.as_str()).ok_or_else(|| {
+                EmitError::Options(format!(
+                    "cannot verify the spring assembly pose of `{name}`"
+                ))
+            })?;
+            let _ = writeln!(
+                s,
+                "    POSE(occAt(MEMBERS[{i}][1]), {}, {});",
+                pose_matrix(pose),
+                js(name)
+            );
+        }
     }
     s.push_str("  } catch (err) {\n");
     s.push_str("    // Put EVERY parameter back as it was, recompute, then fail.\n");

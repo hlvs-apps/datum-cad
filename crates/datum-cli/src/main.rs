@@ -2948,6 +2948,7 @@ fn draw(
     sections: &[datum_core::draw::SectionSpec],
     emit_span: datum_core::Span,
 ) -> Result<Built, Vec<datum_core::Diagnostic>> {
+    use datum_core::assembly_export::plan_spring_assembly;
     use datum_core::geom::{lower_shape_to_with_warnings, lower_standard_part};
     use datum_core::{Diagnostic, Span};
     use datum_occt::OcctBackend;
@@ -2955,8 +2956,15 @@ fn draw(
     let mut backend = OcctBackend::new();
     let (handle, build_warnings) = match emitted {
         Some(root) => {
-            let lowered = lower_shape_to_with_warnings(design, &mut backend, root)?;
-            (lowered.handle, lowered.warnings)
+            if let Some((plan, warnings)) = plan_spring_assembly(design, root, &mut backend)? {
+                let handle = plan
+                    .compound(&mut backend)
+                    .map_err(|e| vec![e.into_diagnostic(emit_span)])?;
+                (handle, warnings)
+            } else {
+                let lowered = lower_shape_to_with_warnings(design, &mut backend, root)?;
+                (lowered.handle, lowered.warnings)
+            }
         }
         None => {
             let Some(part) = design.standard_parts.last() else {
@@ -4491,19 +4499,45 @@ fn export(
     output: &Path,
     deflection: f64,
 ) -> Result<Built, Vec<datum_core::Diagnostic>> {
+    use datum_core::assembly_export::{plan_spring_assembly, write_named_plan};
     use datum_core::geom::{
         lower_shape_to_with_warnings, lower_standard_part, GeometryBackend, GeometryError,
     };
     use datum_occt::OcctBackend;
 
     let mut backend = OcctBackend::new();
+    let ext = output
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let to_diag = |e: GeometryError| vec![e.into_diagnostic(datum_core::Span::new(0, 0))];
     // Export EXACTLY the emitted deliverable. A made-solid emit lowers its recorded
     // shape; a pure purchased part (no made solid: `emitted` is `None`) exports its
     // envelope. We never fall back to the design's last unconsumed shape.
     let (handle, warnings) = match emitted {
         Some(root) => {
-            let lowered = lower_shape_to_with_warnings(design, &mut backend, root)?;
-            (lowered.handle, lowered.warnings)
+            if let Some((plan, warnings)) = plan_spring_assembly(design, root, &mut backend)? {
+                if matches!(ext.as_str(), "step" | "stp") {
+                    let stem = output
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("part");
+                    write_named_plan(&plan, stem, output, &mut backend)?;
+                    return Ok((
+                        format!(
+                            "OK: wrote {} (STEP, {})",
+                            output.display(),
+                            file_size(output)
+                        ),
+                        warnings,
+                    ));
+                }
+                (plan.compound(&mut backend).map_err(to_diag)?, warnings)
+            } else {
+                let lowered = lower_shape_to_with_warnings(design, &mut backend, root)?;
+                (lowered.handle, lowered.warnings)
+            }
         }
         None => {
             let Some(part) = design.standard_parts.last() else {
@@ -4518,13 +4552,6 @@ fn export(
             (h, Vec::new())
         }
     };
-
-    let to_diag = |e: GeometryError| vec![e.into_diagnostic(datum_core::Span::new(0, 0))];
-    let ext = output
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
 
     match ext.as_str() {
         "stl" => {

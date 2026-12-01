@@ -45,6 +45,8 @@
 //! threads), named by the `emit` (`<emit>_assembly` when a part already has that name).
 //! Its stem is planned in the SAME [`file_stems`] call as the parts' (after them), so it
 //! never overwrites a part's file or another assembly's, whatever the case or sanitizing.
+//! An assembly with a spring also gets a global STEP. The purchased spring appears
+//! there at its installed length and contributes to the BOM.
 //!
 //! **Nothing half-written, nothing lost.** Every part is lowered BEFORE anything touches
 //! the disk (a build failure writes nothing); every file — the assemblies' STEPs included —
@@ -103,9 +105,8 @@ fn same_machine(a: &MachinePrints, b: &MachinePrints) -> bool {
             .all(|(k, n)| a.digested.iter().any(|(ka, na)| ka == k && na == n))
 }
 
-/// The GLOBAL STEP of one mechanism assembly deliverable (printed screws / mechanism
-/// joints, [`datum_core::mounting::applies`]): every member at its solved pose with its real
-/// geometry, written as `<stem>.step` in the same transaction as the parts.
+/// The global STEP of a mechanism or spring assembly, written as `<stem>.step`
+/// with each member and installed spring at its solved pose.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlannedAssembly {
     /// The `emit` deliverable's name (the STEP's top product).
@@ -122,7 +123,7 @@ pub struct PlannedAssembly {
 pub struct PartPlan {
     /// The parts, in emit order, then member order.
     pub parts: Vec<PlannedPart>,
-    /// The mechanism assemblies' global STEPs, in emit order (empty for any other design).
+    /// The mechanism and spring assemblies' global STEPs, in emit order.
     pub assemblies: Vec<PlannedAssembly>,
     /// The names of PURCHASED deliverables (bare standard parts) — not fabricated, so not
     /// exported.
@@ -295,19 +296,19 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
     plan
 }
 
-/// The emits that get a mechanism assembly's global STEP (`name`, `root`), in emit order:
-/// in a mechanism design ([`datum_core::mounting::applies`]) every emitted deliverable
-/// whose own graph (the design scoped to it) has at least two parts.
+/// The emits that get a global STEP, in emit order. Metal springs appear here as
+/// operating bodies only. The print plan above still enumerates the rigid members.
 fn assembly_targets(design: &Design, emits: &[EmittedDeliverable]) -> Vec<(String, ShapeId)> {
-    if !datum_core::mounting::applies(design) {
+    let mechanism = datum_core::mounting::applies(design);
+    if !mechanism && design.spring_sites.is_empty() {
         return Vec::new();
     }
     emits
         .iter()
         .filter_map(|e| e.shape.map(|root| (e, root)))
         .filter(|(_, root)| {
-            let scoped = design.scoped_to(*root);
-            build_graph_for(&scoped, *root).parts.len() >= 2
+            (mechanism && build_graph_for(design, *root).parts.len() >= 2)
+                || datum_core::assembly_export::spring_assembly_graph(design, *root).is_some()
         })
         .map(|(e, root)| (e.name.clone(), root))
         .collect()
@@ -668,7 +669,7 @@ fn stage_and_commit(
             count: part.count,
         });
     }
-    // Each mechanism assembly's global STEP: its own fresh backend (as before), the design
+    // Each assembled STEP: its own fresh backend, the design
     // scoped to the deliverable, staged under its planned stem like a part's STEP.
     let mut written_assemblies = Vec::with_capacity(assemblies.len());
     for a in assemblies {
