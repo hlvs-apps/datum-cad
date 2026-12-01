@@ -486,6 +486,34 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
         self.subtrees_params(&[root])
     }
 
+    /// There is no analytic binding for the coil and both solved seats yet.
+    /// Keep every free parameter at its export value, including any upstream
+    /// driver of a derived parameter.
+    pub(crate) fn guard_spring_parameters(
+        &mut self,
+        span: Span,
+    ) -> Result<Vec<String>, Vec<Diagnostic>> {
+        let mut depends_on = Vec::new();
+        let params = self.builder.model().params.clone();
+        for p in params {
+            let ParamRole::Free { leaf } = p.role else {
+                continue;
+            };
+            if !p.structural {
+                let fixed = self.constant(p.default).map_err(|d| vec![d])?;
+                self.builder.push_guard(ModelGuard {
+                    cond: crate::model::Cond { op: crate::model::CmpOp::Exact, lhs: leaf, rhs: fixed },
+                    outcome: true,
+                    structural: false,
+                    note: format!("frozen spring pose requires `{}` at its export value; re-export to change it", p.name),
+                    span: Some(span),
+                });
+            }
+            depends_on.push(p.name);
+        }
+        Ok(depends_on)
+    }
+
     /// [`LowerCx::subtree_params`] of several subtrees together (each free parameter once,
     /// in declaration order).
     pub fn subtrees_params(&self, roots: &[ShapeId]) -> Vec<String> {
@@ -624,6 +652,24 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
                 .with_code("W0910"),
             );
         }
+        Ok(self.add_frozen_body(
+            component,
+            name,
+            FrozenRef {
+                id: format!("{what} #{}", root.0),
+                brep: Some(desc),
+            },
+            ignores,
+        ))
+    }
+
+    pub(crate) fn add_frozen_body(
+        &mut self,
+        component: ComponentId,
+        name: &str,
+        geometry: FrozenRef,
+        ignores: Vec<String>,
+    ) -> BodyId {
         let body_name = self.unique_name(component, name, false);
         let body = self.builder.body(component, &body_name);
         let feature_name = self.unique_name(component, &format!("frozen_{body_name}"), true);
@@ -632,14 +678,11 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
             &feature_name,
             FeatureKind::Frozen(Frozen {
                 body,
-                geometry: FrozenRef {
-                    id: format!("{what} #{}", root.0),
-                    brep: Some(desc),
-                },
+                geometry,
                 ignores,
             }),
         );
-        Ok(body)
+        body
     }
 
     /// Derive the ranges, validate and return the model with every diagnostic raised.

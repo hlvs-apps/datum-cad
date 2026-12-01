@@ -77,6 +77,50 @@ impl From<Vec<Diagnostic>> for Fail {
 
 type R<T> = Result<T, Fail>;
 
+/// A spring's exact operating B-rep, in the same seat frame as its occurrence.
+pub(crate) fn lower_spring<B: GeometryBackend>(
+    cx: &mut LowerCx<'_, B>,
+    component: ComponentId,
+    name: &str,
+    pose: &datum_core::spring_pose::ElementPose,
+    span: Span,
+    depends_on: &[String],
+) -> Result<(), Vec<Diagnostic>> {
+    let body = datum_core::assembly_export::lower_spring_body(cx.design(), pose, cx.backend)?;
+    let geometry = cx.backend.describe_brep(body).map_err(|e| {
+        vec![Diagnostic::error(
+            format!("cannot extract exact B-rep of `{name}`: {}", e.message),
+            span,
+        )
+        .with_code("E0845")]
+    })?;
+    let dependency = if depends_on.is_empty() {
+        String::new()
+    } else {
+        format!("; re-export to change {}", depends_on.join(", "))
+    };
+    cx.diagnostics.push(
+        Diagnostic::warning(
+            format!(
+                "`{name}` at {:.6} mm is exported as an exact frozen spring body{dependency}",
+                pose.length()
+            ),
+            span,
+        )
+        .with_code("W0910"),
+    );
+    cx.add_frozen_body(
+        component,
+        name,
+        FrozenRef {
+            id: format!("{name} operating coil"),
+            brep: Some(Box::new(geometry)),
+        },
+        depends_on.to_vec(),
+    );
+    Ok(())
+}
+
 /// Fill the (already created, empty) component `component` with the part rooted at
 /// `root` (see the module docs).
 pub fn lower_part<B: GeometryBackend>(

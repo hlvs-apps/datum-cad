@@ -171,6 +171,8 @@ pub enum ComponentRole {
     /// are its simplified envelope (usually one [`FeatureKind::Frozen`] body), or none —
     /// then a target only marks it.
     Purchased { designation: String },
+    /// An installed spring, with an exact frozen operating shape and pose.
+    DeformedElement { depends_on: Vec<String> },
     /// Environment geometry (`reference(…)`, an imported part): placed, not fabricated.
     Reference,
 }

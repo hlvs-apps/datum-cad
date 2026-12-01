@@ -50,7 +50,7 @@ use datum_core::units::{Dimension, Quantity};
 
 use super::cx::{subtree_objects, LowerCx};
 use super::joints::MovedPlan;
-use super::part::lower_part;
+use super::part::{lower_part, lower_spring};
 use crate::model::{
     ComponentId, ComponentRole, Connector, Dof, ExprId, FeatureKind, Frozen, FrozenRef, MateFrame,
     OccPath, Placement, Rotation,
@@ -65,6 +65,8 @@ pub enum Source {
     Reference(ShapeId),
     /// A purchased standard part: `Design::standard_parts[i]`, its envelope frozen.
     Purchased(usize),
+    /// A spring in its seat A frame at the operating length.
+    DeformedElement(Box<datum_core::spring_pose::ElementPose>),
 }
 
 /// One component of the plan (a sub-assembly is not planned: it follows from the paths).
@@ -84,6 +86,8 @@ pub enum Placed {
     Fastener(usize),
     /// The panel nut of connector `i`.
     Nut(usize),
+    /// The stable source application index.
+    Spring(datum_core::spring::SpringSiteId),
 }
 
 /// One occurrence of the plan.
@@ -111,7 +115,7 @@ pub struct AssemblyPlan {
     /// The distinct components, in first-use order.
     pub components: Vec<PlannedComponent>,
     /// Every occurrence in the assembled STEP's order: members (member order), fasteners
-    /// (connector order), panel nuts (connector order).
+    /// (connector order), panel nuts (connector order), springs (site order).
     pub occurrences: Vec<PlannedOccurrence>,
     /// The graph's connector edges between two members, by connector index, with the two
     /// members' occurrence indices.
@@ -441,6 +445,31 @@ pub fn plan_deliverable<B: GeometryBackend>(
             placed: Placed::Nut(n.site.connector),
         });
     }
+    let springs = datum_core::assembly_export::plan_springs(
+        design,
+        &graph,
+        &solved,
+        names
+            .iter()
+            .map(String::as_str)
+            .chain(named.fasteners.iter().map(|f| f.name.as_str()))
+            .chain(named.nuts.iter().map(|n| n.name.as_str())),
+    )?;
+    for spring in springs {
+        let component = plan.components.len();
+        let pose = spring.pose.mount_frames[0];
+        let site = spring.pose.site;
+        plan.components.push(PlannedComponent {
+            name: unique(&mut taken, &spring.name),
+            source: Source::DeformedElement(Box::new(spring.pose)),
+        });
+        plan.occurrences.push(PlannedOccurrence {
+            path: vec![spring.name],
+            component,
+            pose,
+            placed: Placed::Spring(site),
+        });
+    }
     for e in &graph.edges {
         plan.connectors
             .push((e.connector, member_occ[e.a], member_occ[e.b]));
@@ -680,6 +709,7 @@ pub fn lower_deliverable<B: GeometryBackend>(
 ) -> Result<LoweredDeliverable, Vec<Diagnostic>> {
     let design = cx.design();
     let mut components = Vec::with_capacity(plan.components.len());
+    let mut spring_dependencies: Option<Vec<String>> = None;
     for pc in &plan.components {
         let id = match &pc.source {
             Source::Made(root) | Source::Reference(root) => {
@@ -705,6 +735,30 @@ pub fn lower_deliverable<B: GeometryBackend>(
                     },
                 );
                 freeze_envelope(cx, id, *part, &pc.name)?;
+                id
+            }
+            Source::DeformedElement(pose) => {
+                let span = design
+                    .spring_sites
+                    .get(pose.site.0)
+                    .map(|s| s.span)
+                    .ok_or_else(|| {
+                        vec![super::cx::internal(
+                            "missing spring application",
+                            Span::new(0, 0),
+                        )]
+                    })?;
+                let depends_on = match &spring_dependencies {
+                    Some(deps) => deps,
+                    None => spring_dependencies.insert(cx.guard_spring_parameters(span)?),
+                };
+                let id = cx.builder.component(
+                    &pc.name,
+                    ComponentRole::DeformedElement {
+                        depends_on: depends_on.clone(),
+                    },
+                );
+                lower_spring(cx, id, &pc.name, pose, span, depends_on)?;
                 id
             }
         };

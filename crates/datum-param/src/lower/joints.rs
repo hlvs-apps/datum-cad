@@ -715,7 +715,7 @@ pub fn lower_joints<B: GeometryBackend>(
     // The hardware, rigid on the member it is mounted on.
     for (oi, occ) in plan.occurrences.iter().enumerate() {
         let joint = match occ.placed {
-            Placed::Member(_) => continue,
+            Placed::Member(_) | Placed::Spring(_) => continue,
             Placed::Fastener(c) => fastener_joint(&mut sx, plan, paths, &s, oi, c),
             Placed::Nut(c) => nut_joint(&mut sx, plan, paths, &s, oi, c),
         }
@@ -1204,8 +1204,10 @@ pub fn check_poses<B: GeometryBackend>(
             Placed::Member(_) | Placed::Nut(_) => match plan.components[occ.component].source {
                 Source::Made(s) | Source::Reference(s) => design.shapes.get(s.0).map(|s| s.span),
                 Source::Purchased(p) => design.standard_parts.get(p).map(|p| p.span),
+                Source::DeformedElement(ref p) => design.spring_sites.get(p.site.0).map(|s| s.span),
             },
             Placed::Fastener(c) => design.connectors.get(c).map(|c| c.span),
+            Placed::Spring(s) => design.spring_sites.get(s.0).map(|s| s.span),
         }
         .unwrap_or(Span::new(0, 0));
         let base = paths.get(oi).and_then(|p| {

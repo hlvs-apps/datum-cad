@@ -100,6 +100,16 @@ function checkGuards(gs: any[][], sub: any, when: string) {
   }
   if (bad.length) throw new Error(when + ': ' + bad.length + ' of datum\'s conditions decide otherwise than at export, so the model no longer describes the datum design (re-export from datum at these values): ' + bad.join('; '));
 }
+// A frozen coil has no geometry or seat binding that can follow even a small edit.
+function checkPinnedGuards(gs: any[][], sub: any, when: string) {
+  const um = DESIGN.unitsManager;
+  for (const [l, op, r, unit, , , outcome, note] of gs) {
+    if (op !== '===') continue;
+    const a = um.evaluateExpression(subst(E(l), sub), unit), b = um.evaluateExpression(subst(E(r), sub), unit);
+    if ((a === b) !== outcome) throw new Error(when + ': ' + note);
+  }
+  checkGuards(gs, sub, when);
+}
 // A SPLIT export: every data script of THIS export (identity `id`, `n` of them) must have run
 // in this document, each storing its own mark — never an older export's data under the same
 // body names — before anything is built.

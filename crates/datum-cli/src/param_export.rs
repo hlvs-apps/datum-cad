@@ -316,7 +316,7 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
                 .iter()
                 .filter_map(|&c| match plan.components[c].source {
                     Source::Made(s) | Source::Reference(s) => Some(s),
-                    Source::Purchased(_) => None,
+                    Source::Purchased(_) | Source::DeformedElement(_) => None,
                 })
                 .collect()
         }
@@ -688,6 +688,7 @@ fn summary(
             }
             ComponentRole::Made => "made".to_string(),
             ComponentRole::Purchased { designation } => format!("purchased {designation}"),
+            ComponentRole::DeformedElement { .. } => "spring at its operating pose".to_string(),
             ComponentRole::Reference => "reference".to_string(),
         };
         let frozen = c
