@@ -779,6 +779,7 @@ package and review `golden_check` changes individually.
 - **P1a wire identity.** `WireMaterialId` selects a separate stock table so drawn-wire tensile minima stay out of bulk-material yield, cost and optimizer APIs.
 - **P1a 1.4310 lower bound.** Require nominal diameter above 0.010 mm so Table 5's first T12 band guarantees a positive minimum wire diameter.
 - **P1a rotational stiffness display.** The new type annotation is `RotationalStiffness`. Reports and IR dumps retain the existing `N·mm/rad` spelling.
+- **P1b continuous certification.** A direct keyed rail or pivot between two rigid sides supplies the travel bound. A round slide leaves spin uncontrolled. Passive loops, untraced spin and interacting drivers retain sampled failures and report `W0830` for the interval. Continuous bearing proof uses a fully supported enclosing annular band, so narrower pads and moving guides whose alignment cannot be bounded may also need `W0830`.
 
 - **Closed and ground ends, conservative operating stress screens.** A repeatable bearing model reduces
   ambiguity. Check the pinned wire tables, diameter classes and allowable values before transcribing the

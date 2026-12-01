@@ -187,6 +187,16 @@ pub struct BBox {
     pub max: [f64; 3],
 }
 
+/// A finished full-circumference cylindrical surface relative to a guide
+/// locator. The origin lies at locator Z = 0 and the axis points towards +Z.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CylindricalSpan {
+    pub radius: f64,
+    pub origin: [f64; 3],
+    pub axis: [f64; 3],
+    pub axial: [f64; 2],
+}
+
 /// One component of an assembled STEP export
 /// ([`GeometryBackend::write_step_assembly`]): a placed solid, its product name, and
 /// its display colour (linear RGB in `0..=1`).
@@ -1811,6 +1821,38 @@ pub trait GeometryBackend {
     /// A backend that cannot measure returns an `Err`, which the discharge engine
     /// maps to an *indeterminate* result — never a silent pass.
     fn common_volume(&mut self, a: Handle, b: Handle) -> GeometryResult<f64>;
+
+    /// Validate that a derived body is one closed, positive-volume solid.
+    fn valid_single_solid(&mut self, _body: Handle) -> GeometryResult<bool> {
+        Err(GeometryError::new("this backend cannot validate a solid"))
+    }
+
+    /// Measure overlap of a ground pad with finished planar seat material.
+    /// `coil_outward` faces the seat and `seat_inward` points into it. A
+    /// positive area returns a solid mask of just the verified patch footprint,
+    /// clipped to `tolerance` on either side of the coil's bearing plane.
+    fn planar_bearing(
+        &mut self,
+        _coil: Handle,
+        _seat: Handle,
+        _center: [f64; 3],
+        _coil_outward: [f64; 3],
+        _seat_inward: [f64; 3],
+        _tolerance: f64,
+    ) -> GeometryResult<Option<(f64, Handle)>> {
+        Err(GeometryError::new("this backend cannot measure planar spring bearings"))
+    }
+
+    /// Find a finished, continuously cylindrical guide in the locator frame.
+    /// An empty result means no cylindrical guide matches the locator.
+    fn cylindrical_spans(
+        &mut self,
+        _member: Handle,
+        _nominal_radius: f64,
+        _bore: bool,
+    ) -> GeometryResult<Vec<CylindricalSpan>> {
+        Err(GeometryError::new("this backend cannot measure cylindrical spring guides"))
+    }
 
     /// The volume (mm³) of a single solid `h`. This is the measurement the
     /// Milestone-5 optimizer turns into a MASS objective (`mass = volume *

@@ -81,6 +81,9 @@ pub const MAX_SAMPLES: usize = 400;
 /// Overlap above this (mm³) at a sample is a collision.
 pub const MOTION_ALLOWANCE_MM3: f64 = 1.0e-2;
 
+mod springs;
+pub use springs::SpringRange;
+
 /// One pair's verdict over one sweep.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PairMotion {
@@ -111,6 +114,10 @@ pub struct Sweep {
     pub out_of_range: Vec<(usize, f64, f64)>,
     /// The samples at which the loops did not close (driver values).
     pub unsolved: Vec<f64>,
+    /// Bounds for each applicable spring, in stable site order.
+    pub springs: Vec<SpringRange>,
+    /// Localized spring failures and unmeasured intervals for this driver.
+    pub spring_diagnostics: Vec<crate::diag::Diagnostic>,
 }
 
 impl Sweep {
@@ -126,7 +133,7 @@ impl Sweep {
                 Status::Pass => {}
             }
         }
-        st
+        crate::joint::worst(st, crate::spring_pose::status(&self.spring_diagnostics))
     }
 }
 
@@ -142,6 +149,8 @@ pub struct MotionReport {
     pub unswept_free: Vec<usize>,
     /// A failure that prevented the check (geometry could not be built).
     pub error: Option<String>,
+    /// Spring checks that could not be assigned to a ranged driver.
+    pub spring_diagnostics: Vec<crate::diag::Diagnostic>,
 }
 
 impl MotionReport {
@@ -149,7 +158,7 @@ impl MotionReport {
         if self.error.is_some() {
             return Status::Indeterminate;
         }
-        let mut st = Status::Pass;
+        let mut st = crate::spring_pose::status(&self.spring_diagnostics);
         for s in &self.sweeps {
             match s.status() {
                 Status::Fail => return Status::Fail,
@@ -225,8 +234,19 @@ pub fn check_motion(
     graph: &AssemblyGraph,
     backend: &mut impl GeometryBackend,
 ) -> MotionReport {
+    check_motion_in_view(design, design, graph, backend)
+}
+
+/// Use the check view for legacy rigid pairs and finished members for the
+/// spring bearing and guide geometry.
+pub fn check_motion_in_view(
+    design: &Design,
+    actual: &Design,
+    graph: &AssemblyGraph,
+    backend: &mut impl GeometryBackend,
+) -> MotionReport {
     let mut report = MotionReport::default();
-    if design.mech_joints.is_empty() || graph.parts.len() < 2 {
+    if (design.mech_joints.is_empty() && design.spring_sites.is_empty()) || graph.parts.len() < 2 {
         return report;
     }
     let n = graph.parts.len();
@@ -259,6 +279,16 @@ pub fn check_motion(
         .iter()
         .map(|p| placement_of(&lowered, p.shape))
         .collect();
+    let spring_handles = if actual.spring_sites.is_empty() {
+        Vec::new()
+    } else if design.check_view && !std::ptr::eq(design, actual) {
+        let lowered = lower_with_placements_with_warnings(actual, backend).ok();
+        graph.parts.iter().map(|p| {
+            lowered.as_ref().and_then(|l| placement_of(&l.placements, p.shape))
+        }).collect()
+    } else {
+        handles.clone()
+    };
     // A `panel_mount(hole, part, nut)`'s NUT is no member, but it moves with its panel: the
     // panel's body for the sweep is the panel with its nuts, placed at the build pose as the
     // collision check places them — so every moving pair of the panel measures its nuts too.
@@ -289,6 +319,12 @@ pub fn check_motion(
         .map(|h| h.and_then(|h| backend.measure_bbox(h).ok()))
         .collect();
     let base_pl: Vec<Option<Transform>> = base_solved.placements.clone();
+    let spring_scene = springs::Scene::new(
+        actual, graph, &base_solved, &spring_handles, backend,
+    );
+    if let Some(scene) = &spring_scene {
+        report.spring_diagnostics = scene.unswept(&ranged);
+    }
     let local_boxes: Vec<Option<BBox>> = (0..n)
         .map(|m| match (world_boxes[m], base_pl[m]) {
             (Some(b), Some(p)) => Some(moved_box(&b, &p.inverse())),
@@ -375,6 +411,8 @@ pub fn check_motion(
             pairs: Vec::new(),
             out_of_range: Vec::new(),
             unsolved: Vec::new(),
+            springs: Vec::new(),
+            spring_diagnostics: Vec::new(),
         };
         // Loops that did not close, joints out of range, free pivots this sweep turns.
         let values: Vec<Option<Vec<Option<Vec<f64>>>>> = poses
@@ -446,6 +484,10 @@ pub fn check_motion(
                 &untraced,
                 &mut pose_at,
             );
+            if let Some(scene) = &spring_scene {
+                (sweep.springs, sweep.spring_diagnostics) =
+                    scene.check_sweep(j, &qs, &poses, &mut pose_at, backend);
+            }
         }
         report.sweeps.push(sweep);
     }
@@ -937,6 +979,11 @@ trait Sampler {
     /// A bound (mm²) on the area of the moving body's REAL surface within `reach` mm of the
     /// still one at sample `p` ([`grows_within`]); `None` when unknown.
     fn near_area(&mut self, p: &Pt, reach: f64) -> Option<f64>;
+    /// A deforming-body proof supplies its own enclosure and may not use the
+    /// rigid overlap-growth test. `None` selects the original rigid proof.
+    fn bounded_interval(&mut self, _a: &Pt, _m: &Pt, _b: &Pt) -> Option<bool> {
+        None
+    }
 }
 
 /// A bound on how far any point of a body with box `b` (in its own frame) travels from pose
@@ -1060,6 +1107,16 @@ fn certify(pts: &[Pt], mbox: &BBox, lb: [Option<BBox>; 2], budget: usize, allowa
         let last = depth == SUBDIVISION_DEPTH;
         let mut halve: Vec<(Pt, Pt, Pt)> = Vec::new();
         for ((a, b), m) in todo.into_iter().zip(mids) {
+            if let Some(proven) = sampler.bounded_interval(&a, &m, &b) {
+                if !proven {
+                    if !last && out.added + halve.len() < budget {
+                        halve.push((a, m, b));
+                    } else {
+                        out.uncertified.get_or_insert((a.q, b.q, Gap::Unresolved));
+                    }
+                }
+                continue;
+            }
             let (
                 Some(ra),
                 Some(rb),
