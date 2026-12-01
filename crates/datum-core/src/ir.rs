@@ -73,6 +73,10 @@ pub enum Profile {
     Rect { w: Quantity, h: Quantity },
     /// `circle_profile(d)` — a circle of DIAMETER `d`, centred on the origin.
     Circle { d: Quantity },
+    /// Exact ellipse centred at the origin, full diameters along local X and Y.
+    Ellipse { w: Quantity, h: Quantity },
+    /// Closed interpolating spline through section-local landmarks in boundary order.
+    Spline { points: Vec<(Quantity, Quantity)> },
     /// `regular_profile(n, across_flats)` — a regular `n`-gon (`n >= 3`) sized by
     /// its across-flats distance (the inscribed-circle DIAMETER), centred on the
     /// origin. A hex bar / nut profile.
@@ -368,9 +372,19 @@ pub struct SubShapeRef {
     pub tag: String,
 }
 
+/// One placed profile of a loft. Rotate the section in X/Y/Z order before translation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LoftSection {
+    pub profile: ProfileId,
+    pub origin: [Quantity; 3],
+    pub rotation: [Quantity; 3],
+}
+
 /// Which symbolic builder produced a [`Shape`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum ShapeKind {
+    /// Rectangular control net, ordered by row (v) then column (u).
+    SurfacePatch { net: Vec<Vec<[Quantity; 3]>> },
     /// A datum axis (`datum_z()`) — a named construction-history node, not
     /// geometry. Carries no dimensions.
     Axis,
@@ -394,6 +408,8 @@ pub enum ShapeKind {
         top_diameter: Quantity,
         height: Quantity,
     },
+    /// Rectangular UV subdomain relative to the input surface's current domain.
+    TrimSurface { bounds: [Quantity; 4] },
     /// `box(x, y, z)` — an axis-aligned rectangular solid with one corner at the
     /// origin, extents along `+X`/`+Y`/`+Z`. Lowers to [`crate::geom::GeometryBackend::box3`].
     Box {
@@ -594,6 +610,8 @@ pub enum ShapeKind {
     /// self-intersecting sweep — (E0443) is rejected at lowering, mirroring the box
     /// (E0422) positivity guard.
     Sweep { profile: ProfileId, path: PathId },
+    /// A guided sweep with profiles at each authored point or at equally spaced angles.
+    SweepSections { profiles: Vec<ProfileId>, path: PathId },
     /// `loft(profiles, height, axis)` — blend between 2+ 2D [`Profile`] sections
     /// (by `profiles`, indices into [`Design::profiles`]) placed evenly along the
     /// `axis` (`inputs[0]`, the `+Z` datum) over `height`, producing a smoothly
@@ -610,6 +628,12 @@ pub enum ShapeKind {
         profiles: Vec<ProfileId>,
         height: Quantity,
     },
+    /// Sew all input surface patches into one closed solid.
+    Stitch,
+    /// Offset input surface along its oriented normal and close the perimeter.
+    Thicken { distance: Quantity },
+    /// A through-sections solid in independently placed section planes.
+    PlacedLoft { sections: Vec<LoftSection> },
     /// An involute gear blank: `spur_gear(module, teeth, pa, width)` or
     /// `helical_gear(module, teeth, pa, width, helix)`. The backend extrudes the
     /// involute tooth profile (straight, or twisted for a non-zero helix angle).
@@ -954,6 +978,8 @@ impl Signature {
 pub enum StandardPartKind {
     /// An ISO 4762 hexagon socket head cap screw.
     CapScrew,
+    /// ISO 7089 plain washer.
+    PlainWasher,
     /// An ISO 4032 hexagon (regular) nut.
     HexNut,
     /// A deep-groove ball bearing (ISO 15 / DIN 625).
@@ -966,6 +992,7 @@ impl StandardPartKind {
         match self {
             StandardPartKind::CapScrew => "cap screw",
             StandardPartKind::HexNut => "hex nut",
+            StandardPartKind::PlainWasher => "plain washer",
             StandardPartKind::BallBearing => "ball bearing",
         }
     }
@@ -975,6 +1002,7 @@ impl StandardPartKind {
         match self {
             StandardPartKind::CapScrew => "ISO 4762",
             StandardPartKind::HexNut => "ISO 4032",
+            StandardPartKind::PlainWasher => "ISO 7089",
             StandardPartKind::BallBearing => "ISO 15 / DIN 625",
         }
     }
@@ -1363,6 +1391,8 @@ pub enum ConnectorKind {
     /// (coaxial 2T + flush 1T + 2 tilt); leaves spin about the bolt axis (a 2nd
     /// bolt / anti-rotation feature removes that residual spin).
     Bolted { fastener: usize },
+    /// A cap screw bearing on an ISO plain washer on its head side.
+    BoltedWithWasher { fastener: usize, washer: usize },
     /// A gear mesh: fixed center distance `module*(z1+z2)/2`, parallel axes. The
     /// relative placement is fully pinned EXCEPT the gear's intentional spin, so
     /// it removes 5 DOF and declares the remaining spin (`Rz`) as an intentional
@@ -1489,7 +1519,7 @@ impl ConnectorKind {
         match self {
             ConnectorKind::Coaxial => "coaxial",
             ConnectorKind::FaceMate => "face-mate",
-            ConnectorKind::Bolted { .. } => "bolted",
+            ConnectorKind::Bolted { .. } | ConnectorKind::BoltedWithWasher { .. } => "bolted",
             ConnectorKind::GearMesh => "gear-mesh",
             ConnectorKind::Bayonet { .. } => "bayonet",
             ConnectorKind::Glued => "adhesive bond",
@@ -1583,7 +1613,7 @@ impl ConnectorKind {
                 DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Rx, Dof::Ry])
             }
             ConnectorKind::FaceMate => DofSet::from_slice(&[Dof::Tz, Dof::Rx, Dof::Ry]),
-            ConnectorKind::Bolted { .. } | ConnectorKind::GearMesh => {
+            ConnectorKind::Bolted { .. } | ConnectorKind::BoltedWithWasher { .. } | ConnectorKind::GearMesh => {
                 DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Tz, Dof::Rx, Dof::Ry])
             }
             // A bayonet seats like a bolt (Tx Ty Tz Rx Ry) AND its twist LOCKS the
@@ -1720,7 +1750,7 @@ impl Connector {
             // like every non-gear kind, it declares nothing intentionally free.
             ConnectorKind::Coaxial
             | ConnectorKind::FaceMate
-            | ConnectorKind::Bolted { .. }
+            | ConnectorKind::Bolted { .. } | ConnectorKind::BoltedWithWasher { .. }
             | ConnectorKind::Bayonet { .. }
             | ConnectorKind::Glued
             | ConnectorKind::Nested
@@ -1794,11 +1824,27 @@ impl Connector {
         self.kind.removed_dof()
     }
 
+    /// The washer underneath the head of a cap screw, when requested.
+    pub fn washer(&self) -> Option<usize> {
+        match self.kind {
+            ConnectorKind::BoltedWithWasher { washer, .. } => Some(washer),
+            _ => None,
+        }
+    }
+
+    /// Nominal axial stack added beneath this fastener's head.
+    pub fn washer_thickness(&self, design: &Design) -> f64 {
+        self.washer()
+            .and_then(|idx| design.standard_parts.get(idx))
+            .and_then(|p| p.dimensions.get("thickness"))
+            .map_or(0.0, |q| q.value)
+    }
+
     /// The fastener (standard-part index) this connector uses, if it is a
     /// [`ConnectorKind::Bolted`]; `None` otherwise.
     pub fn fastener(&self) -> Option<usize> {
         match self.kind {
-            ConnectorKind::Bolted { fastener } => Some(fastener),
+            ConnectorKind::Bolted { fastener } | ConnectorKind::BoltedWithWasher { fastener, .. } => Some(fastener),
             _ => None,
         }
     }

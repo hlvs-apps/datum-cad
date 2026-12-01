@@ -848,7 +848,7 @@ pub(crate) fn relative_transform(
                 trans: [cd, 0.0, 0.0],
             }
         }
-        ConnectorKind::Bolted { .. } | ConnectorKind::FaceMate => {
+        ConnectorKind::Bolted { .. } | ConnectorKind::BoltedWithWasher { .. } | ConnectorKind::FaceMate => {
             // Stack `to` flush ON TOP of `from` along +Z by the from-part's height.
             // For a BOLTED joint the fastener then passes through both flush faces;
             // for a FACE-MATE the two planar faces sit coincident with the SOLIDS
@@ -2760,6 +2760,16 @@ fn mate_step(
     // For a bolted joint, append the fastener's ISO designation.
     if let Some(fastener) = conn.and_then(|c| c.fastener()) {
         if let Some(part) = design.standard_parts.get(fastener) {
+            if let Some(washer) = conn
+                .and_then(|c| c.washer())
+                .and_then(|i| design.standard_parts.get(i))
+            {
+                return format!(
+                    "{base} Place the {} under the head of the {} and tighten.",
+                    fastener_designation(washer),
+                    fastener_designation(part)
+                );
+            }
             return format!("{} Fasten with {}.", base, fastener_designation(part));
         }
     }

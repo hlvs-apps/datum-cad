@@ -275,11 +275,17 @@ pub(crate) fn frame_sources(
             | ShapeKind::Cone { .. }
             | ShapeKind::Box { .. }
             | ShapeKind::Revolve { .. }
+            | ShapeKind::SurfacePatch { .. }
             | ShapeKind::Sphere { .. }
             | ShapeKind::RevolveProfile { .. }
             | ShapeKind::Extrude { .. }
             | ShapeKind::Sweep { .. }
+            | ShapeKind::SweepSections { .. }
             | ShapeKind::Loft { .. }
+            | ShapeKind::Stitch
+            | ShapeKind::Thicken { .. }
+            | ShapeKind::TrimSurface { .. }
+            | ShapeKind::PlacedLoft { .. }
             | ShapeKind::Gear { .. }
             | ShapeKind::ImportedSolid { .. }
             | ShapeKind::Opaque => break,

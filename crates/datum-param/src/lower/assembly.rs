@@ -642,7 +642,14 @@ fn connector_data(design: &Design, connector: usize) -> (String, Vec<Dof>, Strin
         .collect();
     let mut note = Vec::new();
     match conn.kind {
-        ConnectorKind::Bolted { fastener } => {
+        ConnectorKind::Bolted { fastener } | ConnectorKind::BoltedWithWasher { fastener, .. } => {
+            if let Some(washer) = conn.washer().and_then(|i| design.standard_parts.get(i)) {
+                note.push(format!(
+                    "head washer {} {}",
+                    washer.kind.norm_reference(),
+                    washer.designation
+                ));
+            }
             if let Some(p) = design.standard_parts.get(fastener) {
                 note.push(format!(
                     "fastener {} {}",

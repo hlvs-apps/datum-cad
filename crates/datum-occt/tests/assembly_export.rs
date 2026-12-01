@@ -121,3 +121,199 @@ fn two_writes_in_one_process_are_byte_identical() {
     let _ = std::fs::remove_file(&p1);
     let _ = std::fs::remove_file(&p2);
 }
+
+#[test]
+// Value: protects=located washers and their screws seat on material inside each annulus;
+// fails_when=a remote boss raises the seat or an oversized hole supports a washer;
+// why_new=the existing cover has a uniform top; seam=none; no_claim=bare bolt placement.
+fn located_washers_bear_on_the_cover_at_each_hole() {
+    let src = include_str!("../../../examples/glued_assembly.datum")
+        .replace("let body = cut(l2", "let flat = cut(l2")
+        .replace(
+            "// The lid's hole frames",
+            "let body = fuse(flat, move(box(2mm,2mm,3mm), 56.5mm,4.5mm,t));\n    // The lid's hole frames",
+        )
+        .replace("cap_screw(M2, 6))", "cap_screw(M2, 6), plain_washer(M2))");
+    let export = |source: &str, backend: &mut OcctBackend| {
+        let r = datum_core::pipeline::compile(source);
+        assert!(r.accepted(), "{:?}", r.diagnostics);
+        let design = r.design.unwrap();
+        let graph = build_graph(&design);
+        plan_assembly_export(&design, &graph, &solve(&design, &graph), backend)
+    };
+    let mut backend = OcctBackend::new();
+    let plan = export(&src, &mut backend).unwrap();
+    // The boss is clear of the first washer and under the outer edge of the second.
+    for (name, bottom) in [
+        ("ISO 7089 M2", 14.),
+        ("ISO 4762 M2x6", 8.3),
+        ("ISO 7089 M2-2", 17.),
+        ("ISO 4762 M2x6-2", 11.3),
+    ] {
+        let item = plan.items.iter().find(|item| item.name == name).unwrap();
+        let bbox = backend.measure_bbox_tight(item.handle).unwrap();
+        assert!((bbox.min[2] - bottom).abs() < 1e-6, "{name}: {bbox:?}");
+    }
+
+    // A 6 mm through-hole clears the entire 5 mm outside diameter of an M2 washer.
+    let missing_seat = src.replace("2.4mm, 4.0mm", "6mm, 4.0mm");
+    let errors = export(&missing_seat, &mut backend).unwrap_err();
+    assert!(errors.iter().any(|e| e.code.as_deref() == Some("E0504")), "{errors:?}");
+}
+
+#[test]
+fn washer_seats_under_the_screw_and_counts_each_installation() {
+    // All three located joints reuse one catalog washer binding. The first M2 screw
+    // and ring are centred at (5,5) on the lid's z=14 face.
+    let src = include_str!("../../../examples/glued_assembly.datum")
+        .replace(
+            "bolt(base.h1",
+            "let ring = plain_washer(M2); let screw = cap_screw(M2, 6);\n    bolt(base.h1",
+        )
+        .replace("cap_screw(M2, 6));", "screw, ring);");
+    let r = datum_core::pipeline::compile(&src);
+    assert!(r.accepted(), "{:?}", r.diagnostics);
+    let design = r.design.unwrap();
+    let bom = datum_core::bom::Bom::of(&design);
+    assert_eq!(
+        bom.lines.iter().find(|l| l.norm == "ISO 7089").unwrap().qty,
+        3
+    );
+    assert_eq!(
+        bom.lines.iter().find(|l| l.norm == "ISO 4762").unwrap().qty,
+        3
+    );
+
+    let graph = build_graph(&design);
+    let solved = solve(&design, &graph);
+    let mut backend = OcctBackend::new();
+    let plan = plan_assembly_export(&design, &graph, &solved, &mut backend).unwrap();
+    let locate = |name| plan.items.iter().find(|p| p.name == name).unwrap().handle;
+    let screw = locate("ISO 4762 M2x6");
+    let ring = locate("ISO 7089 M2");
+    let bb = backend.measure_bbox(ring).unwrap();
+    for (got, want) in bb
+        .min
+        .iter()
+        .chain(&bb.max)
+        .zip([2.5, 2.5, 14., 7.5, 7.5, 14.3])
+    {
+        assert!((got - want).abs() < 1e-6, "washer bounds: {bb:?}");
+    }
+    let screw_box = backend.measure_bbox(screw).unwrap();
+    assert!((screw_box.min[2] - 8.3).abs() < 1e-6);
+    assert!((screw_box.max[2] - 16.3).abs() < 1e-6);
+    assert!(backend.common_volume(screw, ring).unwrap() < 1e-7);
+    let volume = std::f64::consts::PI * (5.0_f64.powi(2) - 2.2_f64.powi(2)) * 0.3 / 4.;
+    assert!((backend.volume(ring).unwrap() - volume).abs() < 1e-6);
+}
+
+#[test]
+fn washer_collisions_use_the_installed_annulus_above_the_cover() {
+    // At its original position the pad clears the washer. Moving it onto the
+    // bolt station leaves the lid/pad face contact unchanged but covers the ring.
+    let src = include_str!("../../../examples/glued_assembly.datum").replace(
+        "bolt(base.h1, cover.h1, cap_screw(M2, 6))",
+        "bolt(base.h1, cover.h1, cap_screw(M2, 6), plain_washer(M2))",
+    );
+    for (x, expected) in [(40.0, false), (2.0, true)] {
+        let design = datum_core::pipeline::compile(
+            &src.replace("40.0mm, 26.0mm, t", &format!("{x}mm, 2.0mm, t")),
+        )
+        .design
+        .unwrap();
+        let graph = build_graph(&design);
+        let report = datum_core::assembly_collision::check_collisions(
+            &design,
+            &graph,
+            &mut OcctBackend::new(),
+        );
+        assert_eq!(report.washers.len(), graph.parts.len());
+        assert_eq!(report.has_collision(), expected, "{report:?}");
+        assert_eq!(report.indeterminate(), 0);
+    }
+}
+
+#[test]
+fn adjacent_stations_check_washers_against_other_washers_and_bare_screws() {
+    use datum_core::assembly_collision::{check_collisions_with, PairFilter};
+    use datum_core::discharge::Status;
+    use datum_core::ir::StandardPartKind::{CapScrew, PlainWasher};
+
+    let source = r#"
+        struct Hole { d: Length }
+        fn plate(seat: Length) -> Solid {
+            let first = move(cylinder(9mm, 12mm, datum_z()), 12mm, 12mm, -1mm);
+            let second = move(first, GAP, 0mm, 0mm);
+            let body = cut(cut(box(50mm, 24mm, 10mm), first), second);
+            provide(body.one, Hole { d: 8mm }, move(first, 0mm, 0mm, seat + 1mm));
+            provide(body.two, Hole { d: 8mm }, move(second, 0mm, 0mm, seat + 1mm));
+            return body;
+        }
+        fn main() {
+            let base = plate(10mm);
+            let cover = plate(0mm);
+            bolt(base.one, cover.one, cap_screw(M8, 20), plain_washer(M8));
+            bolt(base.two, cover.two, cap_screw(M8, 20)SECOND_WASHER);
+            emit assembly(base, cover);
+        }
+    "#;
+    for (gap, second_has_washer, colliding) in [
+        ("14mm", true, Some(PlainWasher)), // diameter 16 mm
+        ("13mm", false, Some(CapScrew)),   // bare screw head diameter 13 mm
+        ("20mm", true, None),
+    ] {
+        let second = if second_has_washer {
+            ", plain_washer(M8)"
+        } else {
+            ""
+        };
+        let result = datum_core::pipeline::compile(
+            &source.replace("GAP", gap).replace("SECOND_WASHER", second),
+        );
+        assert!(result.accepted(), "{:?}", result.diagnostics);
+        let design = result.design.unwrap();
+        let graph = build_graph(&design);
+        for filter in [PairFilter::BoundingBox, PairFilter::Exhaustive] {
+            let report = check_collisions_with(&design, &graph, &mut OcctBackend::new(), filter);
+            assert_eq!(report.indeterminate(), 0, "{report:?}");
+            assert_eq!(report.has_collision(), colliding.is_some(), "{report:?}");
+            assert_eq!(
+                report.bolt_hardware.len(),
+                if second_has_washer { 3 } else { 1 }
+            );
+            let failed: Vec<_> = report
+                .bolt_hardware
+                .iter()
+                .filter(|p| p.status == Status::Fail)
+                .map(|p| p.other_kind)
+                .collect();
+            assert_eq!(
+                failed,
+                colliding.into_iter().collect::<Vec<_>>(),
+                "{report:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn bolt_rejects_mismatched_washers_and_non_washers_under_the_head() {
+    for hardware in [
+        "cap_screw(M2, 6), plain_washer(M3)",
+        "cap_screw(M2, 6), hex_nut(M2)",
+        "plain_washer(M2)",
+    ] {
+        let src = include_str!("../../../examples/glued_assembly.datum")
+            .replace("cap_screw(M2, 6)", hardware);
+        let result = datum_core::pipeline::compile(&src);
+        assert!(
+            result
+                .diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E0351")),
+            "{:?}",
+            result.diagnostics
+        );
+    }
+}

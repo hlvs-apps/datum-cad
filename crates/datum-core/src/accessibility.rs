@@ -92,7 +92,7 @@ use crate::assembly::{AssemblyGraph, SolveResult, Transform};
 use crate::assembly_collision::{box_separation, member_box, PairFilter, PRESS_FIT_ALLOWANCE};
 use crate::discharge::{Status, NEAR_BOUNDARY_EPSILON};
 use crate::geom::{lower_with_placements_with_warnings, placement_of, BBox, GeometryBackend, Handle, Placements};
-use crate::ir::{ConnectorKind, Design, ShapeId, StandardPart};
+use crate::ir::{Design, ShapeId, StandardPart};
 
 /// The fixed tool STICK-OUT (mm) added beyond the screw length when sweeping the
 /// tool-clearance cylinder outward from the head. It models the room a tool body /
@@ -335,7 +335,7 @@ struct BoltedFastener {
 }
 
 /// Collect the bolted fasteners to check, in connector source order. Each is a
-/// graph EDGE whose connector is [`ConnectorKind::Bolted`] with a fastener that
+/// graph EDGE whose connector is [`crate::ir::ConnectorKind::Bolted`] with a fastener that
 /// resolves to a real standard part. Deterministic (edge list order, which is
 /// connector source order).
 ///
@@ -354,7 +354,7 @@ fn bolted_fasteners(design: &Design, graph: &AssemblyGraph) -> Vec<BoltedFastene
         let Some(conn) = design.connectors.get(e.connector) else {
             continue;
         };
-        if let ConnectorKind::Bolted { fastener } = conn.kind {
+        if let Some(fastener) = conn.fastener() {
             // Only check a fastener that resolves to a real standard part.
             if design.standard_parts.get(fastener).is_some() {
                 out.push(BoltedFastener {
@@ -449,7 +449,11 @@ fn check_one_fastener(
         }
     };
 
+    // A washer raises the head along its seat axis. Keep the existing conservative
+    // located sweep (starting at the mating plane) and extend its outer end.
+    let washer_height = design.connectors[f.connector].washer_thickness(design);
     if let Some((origin, axis)) = located_axis {
+        let tool_length = tool_length + washer_height;
         let tool = match build_located_tool_volume(backend, tool_diameter, tool_length, origin, axis)
         {
             Ok(h) => h,
@@ -463,7 +467,7 @@ fn check_one_fastener(
     // its head bears on the top face, so the tool reaches DOWN onto that face from
     // above; we sweep the clearance cylinder from the head face OUTWARD (+Z).
     let head_z = match head_face_z(design, graph, solved, f.a, f.b) {
-        Some(z) => z,
+        Some(z) => z + washer_height,
         None => {
             return indeterminate_fastener(
                 f,

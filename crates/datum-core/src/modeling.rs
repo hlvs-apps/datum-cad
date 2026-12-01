@@ -217,7 +217,7 @@ pub enum PointPathFailure {
 /// Classify a backend `sweep_point_path` error message (see [`PointPathFailure`]).
 pub fn classify_point_path_failure(message: &str) -> PointPathFailure {
     const FRAME: [&str; 2] = ["runs parallel to `up`", "`up` directions turn too fast"];
-    const SELF: [&str; 3] = ["folds on itself", "intersects itself", "has a cusp"];
+    const SELF: [&str; 4] = ["folds on itself", "intersects itself", "has a cusp", "section envelope reaches the bend"];
     if FRAME.iter().any(|p| message.contains(p)) {
         PointPathFailure::Frame
     } else if SELF.iter().any(|p| message.contains(p)) {
