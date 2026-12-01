@@ -691,6 +691,29 @@ fn describe_process(ident: &str, settings: &BTreeMap<String, Quantity>) -> Strin
     }
 }
 
+fn assembly_manufacturing_conflict(
+    design: &Design,
+    c: &crate::ir::ManufacturingConflict,
+) -> Diagnostic {
+    let here = design.shapes[c.second.0].span;
+    let there = design.shapes[c.first.0].span;
+    Diagnostic::error(
+        format!(
+            "this assembly makes a member part [{}], but another assembly \
+             containing the same part makes it [{}]; a part has one process and \
+             material — assign them on the part itself, or build a separate \
+             part for each assembly",
+            c.second_makes, c.first_makes
+        ),
+        here,
+    )
+    .with_code("E0707")
+    .with_label(crate::diag::Label::new(
+        there,
+        format!("this assembly makes it [{}]", c.first_makes),
+    ))
+}
+
 /// A fully-evaluated value. The evaluator is total: every expression reduces to
 /// one of these (or to a diagnostic).
 #[derive(Clone, Debug)]
@@ -885,7 +908,7 @@ struct Evaluator<'a> {
     captured_emits: usize,
     /// A newer leaf cannot have contributed to an earlier emit.
     shapes_at_last_emit: usize,
-    captured_parts: BTreeMap<ShapeId, (crate::ir::PartManufacturing, Span)>,
+    captured_parts: BTreeMap<ShapeId, (crate::ir::ObservedManufacturing, Span)>,
     /// The build default process (from `process <ident>;` in `main`).
     default_process: Option<String>,
     /// The process `fn main` declares — its last top-level `process <ident>;` — read
@@ -1217,7 +1240,7 @@ impl<'a> Evaluator<'a> {
             let resolver = self.design.manufacturing_resolver();
             self.design.emitted_manufacturing = std::mem::take(&mut self.captured_parts)
                 .into_iter()
-                .filter_map(|(id, (made, _))| (resolver.part(id) != made).then_some((id, made)))
+                .filter_map(|(id, (made, _))| (resolver.observation(id) != made).then_some((id, made)))
                 .collect();
         }
         self.check_material_process_compatibility();
@@ -1892,14 +1915,13 @@ impl<'a> Evaluator<'a> {
             .filter_map(|e| Some((e.shape?, e.span)))
             .filter(|(root, _)| seen_roots.insert(*root))
             .collect();
-        // One design-wide resolver pass, plus a member/connector walk per compound.
+        // Each emitted compound resolves its own membership and connector graph.
         // Single-part emits only need their own manufacturing lookup.
         let compounds = roots.iter()
             .filter(|(root, _)| matches!(self.design.shapes[root.0].kind, ShapeKind::Union))
             .count();
         let scan = self.design.shapes.len().saturating_add(self.design.connectors.len());
         self.spend_n(scan.saturating_mul(1 + compounds) as u64, span)?;
-        let resolver = self.design.manufacturing_resolver();
         let has_panel_nuts = self.design.connectors.iter().any(|c| c.panel_nut.is_some());
         for (root, emit_span) in roots {
             let mut members = crate::assembly::leaf_members(&self.design, root);
@@ -1914,10 +1936,20 @@ impl<'a> Evaluator<'a> {
                         }),
                 );
             }
+            let scoped = matches!(self.design.shapes[root.0].kind, ShapeKind::Union)
+                .then(|| self.design.emitted_assembly_resolver(root));
+            if let Some(conflict) = scoped.as_ref().and_then(|r| r.conflicts().first()) {
+                self.diagnostics.push(assembly_manufacturing_conflict(&self.design, conflict));
+                self.aborted = true;
+                return Err(Abort);
+            }
             for member in members {
-                let made = resolver.part(member);
+                let made = match &scoped {
+                    Some(resolver) => resolver.observation(member),
+                    None => self.design.emitted_leaf_manufacturing(member),
+                };
                 let (prior, first) = self.captured_parts.entry(member).or_insert((made, emit_span));
-                if *prior != made {
+                if prior.manufacturing != made.manufacturing {
                     let error = Diagnostic::error(
                         "two emits make the same part with different manufacturing settings; \
                          build a separate part for each",
@@ -2464,29 +2496,9 @@ impl<'a> Evaluator<'a> {
     fn check_material_process_compatibility(&mut self) {
         let resolver = self.design.manufacturing_resolver();
         let mut out: Vec<Diagnostic> = Vec::new();
-        for c in resolver.conflicts() {
-            let span_of = |id: ShapeId| self.design.shapes.get(id.0).map(|s| s.span);
-            let (Some(here), Some(there)) = (span_of(c.second), span_of(c.first)) else {
-                continue;
-            };
-            out.push(
-                Diagnostic::error(
-                    format!(
-                        "this assembly makes a member part [{}], but another assembly \
-                         containing the same part makes it [{}]; a part has one process and \
-                         material — assign them on the part itself, or build a separate \
-                         part for each assembly",
-                        c.second_makes, c.first_makes
-                    ),
-                    here,
-                )
-                .with_code("E0707")
-                .with_label(crate::diag::Label::new(
-                    there,
-                    format!("this assembly makes it [{}]", c.first_makes),
-                )),
-            );
-        }
+        out.extend(
+            resolver.conflicts().iter().map(|c| assembly_manufacturing_conflict(&self.design, c)),
+        );
         let m = &self.design.manufacturing;
         let mut has_parent = vec![false; self.design.shapes.len()];
         for a in &m.assemblies {
@@ -14513,6 +14525,52 @@ mod manufacturing_tests {
                 .map(|m| m.ident),
             Some("mild_steel")
         );
+    }
+
+    #[test]
+    fn capturing_emits_checks_their_shared_member_in_each_assembly_context() {
+        for (field, a, b) in [
+            ("process", "laser_cut", "fdm"),
+            ("process", "laser_cut { kerf: 0.1mm }", "laser_cut { kerf: 0.2mm }"),
+            ("material", "pla", "petg"),
+        ] {
+            let src = |emit: &str, second: &str| format!(
+                "fn main() {{
+                    let leaf = box(8mm, 8mm, 3mm);
+                    let left = assembly(leaf, box(7mm, 8mm, 3mm)); left.{field} = {a};
+                    let right = assembly(leaf, box(6mm, 8mm, 3mm)); right.{field} = {second};
+                    {emit}
+                    right.{field} = {a};
+                }}"
+            );
+            for emit in ["emit left; emit right;", "emit assembly(left, right);"] {
+                let r = eval(&src(emit, b));
+                assert_eq!(codes(&r), ["E0707"], "{emit}: {:?}", r.diagnostics);
+                let d = &r.diagnostics[0];
+                assert!(d.labels.iter().any(|label| label.span != d.span));
+                ok(&src(emit, a));
+            }
+            // Only the left branch was emitted before the right was updated.
+            ok(&src("emit left;", b));
+        }
+    }
+
+    #[test]
+    fn emitted_fdm_material_and_its_diagnostic_span_are_captured_together() {
+        for made in ["leaf", "asm"] {
+            let src = format!(
+                "fn main() {{ process fdm;
+                    let leaf = box(8mm, 8mm, 3mm);
+                    let asm = assembly(leaf, box(5mm, 5mm, 3mm));
+                    {made}.material = aluminium_6061; emit asm; {made}.material = pla;
+                }}"
+            );
+            let r = eval(&src);
+            assert_eq!(codes(&r), ["E0708"], "{:?}", r.diagnostics);
+            let d = &r.diagnostics[0];
+            assert!(d.message.contains("material `aluminium_6061`"));
+            assert_eq!(&src[d.span.start..d.span.end], "aluminium_6061");
+        }
     }
 
     #[test]

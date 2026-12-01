@@ -11,7 +11,7 @@ use std::process::ExitCode;
 pub fn verify(design: &Design, roots: &[ShapeId], source: &SourceMap) -> Result<(), ExitCode> {
     let manufacturing = &design.manufacturing;
     if manufacturing.default_process.as_deref() != Some("laser_cut")
-        && !design.emitted_manufacturing.values().any(|p| p.laser_kerf.is_some())
+        && !design.emitted_manufacturing.values().any(|p| p.manufacturing.laser_kerf.is_some())
         && !manufacturing
             .parts
             .values()

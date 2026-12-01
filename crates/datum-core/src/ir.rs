@@ -2453,7 +2453,7 @@ pub struct Design {
     /// [`Design::part_manufacturing`].
     pub manufacturing: Manufacturing,
     /// Emitted members whose manufacturing changed later in `main`.
-    pub emitted_manufacturing: BTreeMap<ShapeId, PartManufacturing>,
+    pub emitted_manufacturing: BTreeMap<ShapeId, ObservedManufacturing>,
     /// RETAINED JOINTS (W5): every `ball_joint(...)` / `hinge_joint(...)` spec, in
     /// evaluation order. A [`ConnectorKind::Ball`] / [`ConnectorKind::Hinge`]
     /// connector indexes into it. See [`crate::joint`].
@@ -2806,6 +2806,22 @@ pub struct PartManufacturing {
     pub print_up: [f64; 3],
 }
 
+/// Manufacturing at one point in evaluation, including the source of its material.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ObservedManufacturing {
+    pub manufacturing: PartManufacturing,
+    pub material_span: Option<Span>,
+}
+
+impl ObservedManufacturing {
+    fn from_context(m: &Manufacturing, c: &MfgContext) -> Self {
+        Self {
+            manufacturing: resolve_context(m, c),
+            material_span: c.material_span,
+        }
+    }
+}
+
 impl std::fmt::Debug for PartManufacturing {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let PartManufacturing {
@@ -3037,7 +3053,7 @@ pub struct ManufacturingResolver<'d> {
 }
 
 impl<'d> ManufacturingResolver<'d> {
-    fn new(design: &'d Design) -> Self {
+    fn new(design: &'d Design, scope: Option<&[bool]>) -> Self {
         use std::rc::Rc;
         let m = &design.manufacturing;
         let n = design.shapes.len();
@@ -3054,7 +3070,7 @@ impl<'d> ManufacturingResolver<'d> {
         // made a part reused in n assemblies O(n²)).
         let mut parents: Vec<Vec<ShapeId>> = vec![Vec::new(); n];
         for (ai, shape) in design.shapes.iter().enumerate() {
-            if !is_container(ai) {
+            if scope.is_some_and(|included| !included[ai]) || !is_container(ai) {
                 continue;
             }
             let a = ShapeId(ai);
@@ -3176,13 +3192,17 @@ impl<'d> ManufacturingResolver<'d> {
     /// [`Design::part_manufacturing`]). An unknown id resolves like an unassigned,
     /// unassembled part.
     pub fn part(&self, part: ShapeId) -> PartManufacturing {
+        self.observation(part).manufacturing
+    }
+
+    pub(crate) fn observation(&self, part: ShapeId) -> ObservedManufacturing {
         if let Some(&captured) = self.design.emitted_manufacturing.get(&part) {
             return captured;
         }
         let m = &self.design.manufacturing;
         match self.ctx.get(part.0).and_then(|cs| cs.first()) {
-            Some(c) => resolve_context(m, c),
-            None => resolve_context(m, &MfgContext::default()),
+            Some(c) => ObservedManufacturing::from_context(m, c),
+            None => ObservedManufacturing::from_context(m, &MfgContext::default()),
         }
     }
 
@@ -3190,8 +3210,8 @@ impl<'d> ManufacturingResolver<'d> {
     /// if any: the innermost of its own and its enclosing assemblies' (through the
     /// first assembly it resolves through).
     pub fn material_source(&self, part: ShapeId) -> Option<(&str, Option<Span>)> {
-        let c = self.ctx.get(part.0)?.first()?;
-        Some((c.material.as_deref()?, c.material_span))
+        let seen = self.observation(part);
+        Some((seen.manufacturing.material?.ident, seen.material_span))
     }
 
     /// Every part / sub-assembly two assemblies make differently, by part id.
@@ -3233,7 +3253,30 @@ impl Design {
     /// Resolve every part's manufacturing in ONE linear pass over the design (see
     /// [`ManufacturingResolver`]).
     pub fn manufacturing_resolver(&self) -> ManufacturingResolver<'_> {
-        ManufacturingResolver::new(self)
+        ManufacturingResolver::new(self, None)
+    }
+
+    /// Manufacturing inherited along the member paths inside this emitted compound.
+    /// Other assemblies can contain the same leaf with different settings.
+    pub(crate) fn emitted_assembly_resolver(&self, root: ShapeId) -> ManufacturingResolver<'_> {
+        let mut included = vec![false; self.shapes.len()];
+        let mut pending = vec![root];
+        while let Some(id) = pending.pop() {
+            if std::mem::replace(&mut included[id.0], true) {
+                continue;
+            }
+            if matches!(self.shapes[id.0].kind, ShapeKind::Union) {
+                pending.extend(self.shapes[id.0].inputs.iter().copied());
+            }
+        }
+        ManufacturingResolver::new(self, Some(&included))
+    }
+
+    /// The assignments and build default of a leaf emitted on its own.
+    pub(crate) fn emitted_leaf_manufacturing(&self, part: ShapeId) -> ObservedManufacturing {
+        let m = &self.manufacturing;
+        let c = MfgContext::default().with(m.parts.get(&part), None);
+        ObservedManufacturing::from_context(m, &c)
     }
 
     /// Allocate a new shape, returning its id. Deterministic: ids are assigned
