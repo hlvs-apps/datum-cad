@@ -782,6 +782,9 @@ package and review `golden_check` changes individually.
 - **P1b continuous certification.** The assembly's DOF and retention checks establish each rigid side, including tightened screws and separated bolts. A direct rail, pivot or round slide between those sides uses the rigid-pair travel bound and refinement. A round slide can use an independent spin restraint or certify a coaxial spring with its annular envelope covering the full roll. Unbounded passive loops, interacting drivers and free spin of off-axis springs still report `W0830` after checking sampled failures. Continuous bearing needs a supported enclosing annular band, and moving guides need bounded alignment.
 - **P1c mounting certification.** The bounded search supports straight coaxial seating and closing with a fixed guide, one coil per closing member, and a completed bond or fastened path before release. L-shaped moves, moved clusters, keyed or elastic closing paths, and load holds spanning later steps remain indeterminate until their transient geometry and restraint can be bounded. Continuous bearing uses an enclosing annular band.
 
+- **P1e rail mounting.** A single direct axial carriage can keep its preload hold through installation of a bonded planar end stop, then release along the checked stroke while still engaged and preloaded. This covers the travel fixture with the same relaxed-entry protocol; other later-step holds still need a separate proof.
+- **P1e flattened fallback.** A frozen spring assembly pins its export parameters even as a flattened solid, because shape-slot dependencies alone omit the connector-driven movement of its members.
+
 - **Closed and ground ends, conservative operating stress screens.** A repeatable bearing model reduces
   ambiguity. Check the pinned wire tables, diameter classes and allowable values before transcribing the
   data.

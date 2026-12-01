@@ -35,18 +35,22 @@ pub struct SpringRange {
     pub site: SpringSiteId,
     pub length: [f64; 2],
     pub force: [f64; 2],
+    /// Driver coordinate intervals associated with the lower and upper force bounds.
+    /// A point interval identifies an attained extremum.
+    pub force_at: [[f64; 2]; 2],
     pub corrected_stress: [f64; 2],
     pub min_bind_margin: f64,
     pub certified: bool,
 }
 
 impl SpringRange {
-    fn new(p: &ElementPose, length: [f64; 2]) -> Self {
+    fn new(p: &ElementPose, length: [f64; 2], force_at: [[f64; 2]; 2]) -> Self {
         let [lo, hi] = length;
         Self {
             site: p.site,
             length,
             force: [p.coil.force(hi), p.coil.force(lo)],
+            force_at,
             corrected_stress: [p.coil.corrected_stress(hi), p.coil.corrected_stress(lo)],
             min_bind_margin: lo - p.coil.min_length(),
             certified: false,
@@ -54,6 +58,13 @@ impl SpringRange {
     }
 
     fn extend(&mut self, other: Self) {
+        for (i, (at, other_at)) in self.force_at.iter_mut().zip(other.force_at).enumerate() {
+            if (i == 0 && other.force[0] < self.force[0])
+                || (i == 1 && other.force[1] > self.force[1])
+            {
+                *at = other_at;
+            }
+        }
         self.length = union(self.length, other.length);
         self.force = union(self.force, other.force);
         self.corrected_stress = union(self.corrected_stress, other.corrected_stress);
@@ -648,17 +659,16 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
         (self.ranges.into_values().collect(), self.diagnostics)
     }
 
-    fn add_range(&mut self, p: &ElementPose, length: [f64; 2]) {
-        let r = SpringRange::new(p, length);
+    fn add_range(&mut self, r: SpringRange) {
         self.ranges
-            .entry(p.site)
+            .entry(r.site)
             .and_modify(|previous| previous.extend(r.clone()))
             .or_insert(r);
     }
 
     fn observe(&mut self, q: f64, poses: &PoseSet) {
         for p in &poses.elements {
-            self.add_range(p, [p.length(); 2]);
+            self.add_range(SpringRange::new(p, [p.length(); 2], [[q; 2]; 2]));
         }
         if !self.failed() {
             if let Some(d) = poses.diagnostics.first().or_else(|| {
@@ -755,8 +765,25 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
         }
         match outcome? {
             Ok(bounds) => {
-                for (p, bounds) in bounds {
-                    self.add_range(&p, bounds);
+                let ranges: Vec<_> = bounds
+                    .into_iter()
+                    .map(|(p, lengths)| {
+                        let at = |length| {
+                            [(a.q, &samples[0].1), (b.q, &samples[2].1)]
+                                .into_iter()
+                                .find_map(|(q, set)| {
+                                    set.elements
+                                        .iter()
+                                        .any(|e| e.site == p.site && e.length() == length)
+                                        .then_some([q; 2])
+                                })
+                                .unwrap_or([a.q, b.q])
+                        };
+                        SpringRange::new(&p, lengths, [at(lengths[1]), at(lengths[0])])
+                    })
+                    .collect();
+                for range in ranges {
+                    self.add_range(range);
                 }
                 Some(true)
             }

@@ -138,9 +138,14 @@ pub fn instructions(
         let spring = order.spring_steps.iter().find(|s| s.closer == m);
         let moving = match (dir, pre, spring) {
             (Some(d), _, Some(s)) => {
+                let hold = if s.release_at_stop.is_some() {
+                    "Maintain that hold through the remaining assembly steps.".to_owned()
+                } else {
+                    format!("Maintain that hold while securing `{}`.", name(m))
+                };
                 parts.push(format!(
-                        "Bring `{}` in {d} until it contacts spring #{}. Compress the spring by {} mm with ≈ {} N at full compression. Maintain that hold while securing `{}`.",
-                        name(m), s.site, fmt(s.stroke), fmt(s.peak_force), name(m)
+                        "Bring `{}` in {d} until it contacts spring #{}. Compress the spring by {} mm with ≈ {} N at full compression. {hold}",
+                        name(m), s.site, fmt(s.stroke), fmt(s.peak_force)
                     ));
                 String::new()
             }
@@ -226,10 +231,17 @@ pub fn instructions(
             "Seat the relaxed spring #{} on `{}` at ({x}, {y}, {z}) mm, moving {}. Hold it on the seat until `{}` makes contact.",
             spring.site, name(spring.seat), direction_words(spring.approach), name(spring.closer)
         )));
-        indexed.push((at, 2, None, format!(
+        if let Some(travel) = spring.release_at_stop {
+            indexed.push((order.order.len(), 2, None, format!(
+                "After the fixed joints have cured, release the preload hold on spring #{} onto the verified rail end stop ({} mm opening travel).",
+                spring.site, fmt(travel)
+            )));
+        } else {
+            indexed.push((at, 2, None, format!(
             "Release the preload hold on spring #{} after `{}` is secured (allow any adhesive joint carrying preload to cure).",
             spring.site, name(spring.closer)
-        )));
+            )));
+        }
     }
     indexed.sort_by_key(|(p, phase, i, _)| (*p, *phase, *i));
     // The final step number of each part's line (the ground is step 1).

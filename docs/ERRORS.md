@@ -2242,7 +2242,9 @@ The bounded mounting search could not establish clearance or a supported
 transition, prove that the closure can hold preload, or finish within its cap.
 
 **Fix:** provide a straight coaxial entry and enough room for the relaxed coil,
-and secure the closing member before releasing the preload hold.
+and secure the closing member before releasing the preload hold. For a supported axial
+carriage, provide a bonded stop with a finished contact face at the opening end of
+the rail and install it while holding preload.
 
 ## 5. Phase: module loader (`module.rs`) — imports & the sandbox
 
@@ -3077,6 +3079,12 @@ After geometry is built, the CLI measures each `obligation(...)` and attaches a 
 A FEM obligation (`safety_factor` / `max_deflection`) that is defective or unmeasured carries its
 specific code instead (§4c): `E0801`–`E0810` for a FAIL caused by a defective load case,
 `W0800`–`W0806` for an INDETERMINATE one.
+
+A `spring_force(site)` obligation uses the axial force at the applicable emitted poses.
+The report gives the worst pose verdict. A failed spring-force obligation blocks geometry
+writes before any files are committed. Fix a force failure by changing the installed gap,
+coil rate, or justified requirement. For an undecided result, resolve the seat poses and
+check whether the comparison is too close to the determinism band.
 
 **Fix for D0001:** the design genuinely violates the obligation as built. Change the design so the
 measured predicate holds (e.g. increase the gap so `clearance >= 0.2mm`). A `D0001` is a real,

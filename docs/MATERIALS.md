@@ -99,6 +99,8 @@ Select these stock materials explicitly in `compression_spring`. Their language 
 are `density`, `youngs_modulus`, and `shear_modulus`. `wire_tensile_strength(wire, d)` reads
 the minimum tensile strength of the drawing grade at the selected nominal diameter. The
 stock records are separate from bulk fabrication materials and optimizer candidates.
+Installed springs appear in the BOM with their wire grade, geometry and axial rating.
+See [Springs](../LANGUAGE.md#96-springs) for the builder and the operating proofs.
 
 | ident | grade and condition | E MPa | G MPa | density g/cm³ | corrected static operating limit |
 |---|---|---:|---:|---:|---|

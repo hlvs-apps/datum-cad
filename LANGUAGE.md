@@ -187,7 +187,8 @@ type := Ident                              ; a named type
 | Mass | `Mass` | (no literal suffix; canonical unit tonne `t`) |
 | Time | `Time` | (no literal suffix; canonical unit `s`) |
 | Density | `Density` | `Mass / Volume` (t/mm³; no literal suffix) |
-| *(derived)* | *(not writable; shown as its unit, e.g. `N·mm/rad`)* | any other product/quotient (`Torque / Angle`, `1 / Length`) |
+| RotationalStiffness | `RotationalStiffness` | `Torque / Angle` (N·mm/rad) |
+| *(derived)* | *(shown as its unit)* | other products or quotients such as `1 / Length` |
 | Bool | `Bool` | a comparison result; arg to `require`/`ensure`/`obligation` |
 | Solid | `Solid` | geometry builders, `union`, fn returns |
 | Part | `Part` | `assembly(...)`; or a `Solid`/`StandardPart` where `Part` is expected |
@@ -207,18 +208,18 @@ type := Ident                              ; a named type
 | ForceLoad | `ForceLoad` | `force(region, (Fx, Fy, Fz))` — a FEM load (§9.2) |
 | LoadCase | `LoadCase` | `load_case(part, fixtures, forces [, mesh_size])` (§9.2) |
 | Joint | `Joint` | `ball_joint(…)` / `hinge_joint(…)` — a retained-joint spec; fields `ball`/`socket` or `pin`/`barrel` (`Solid`) and `mover_top`/`receiver_bottom`/`receiver_width` (`Length`) (§9.3) |
+| Spring, SpringGuide, SpringSite | `Spring`, `SpringGuide`, `SpringSite` | spring specification, optional rod/bore guide, and installed application ([§9.6](#96-springs)) |
 | List | `[T]` | a list literal `[ … ]` |
 | Tuple | `(T1, T2, …)` | a tuple literal `( … )`; multi-value return |
 | Unit | *(shown as `()` in diagnostics)* | statement / void fn; `connect`/`bolt`/`bayonet`/`require`/`ensure`/`obligation` all return Unit (`provide` returns the interface it registers, §9.5) |
 
 **Writable annotation names** (anywhere a `type` is required — `let`, params, struct fields,
 return position): `Length`, `Angle`, `Count`, `Dimensionless`, `Area`, `Volume`, `Force`,
-`Stress`, `Torque`, `Stiffness`, `Mass`, `Time`, `Density`, `Bool`, `Solid`, `Part`, `Axis`,
+`Stress`, `Torque`, `Stiffness`, `RotationalStiffness`, `Mass`, `Time`, `Density`, `Bool`, `Solid`, `Part`, `Axis`,
 `Profile`, `Path`, `FitClass`, `StandardPart`, `Material`, `Fixture`, `ForceLoad`, `LoadCase`,
-any declared struct name, plus
+`Spring`, `SpringGuide`, `SpringSite`, any declared struct name, plus
 `[T]` and `(T, U, …)` built from those. (A `struct` may not take a builtin type's name —
-`struct Force { … }` is `E0120`, and so is a struct named like a process, `struct sla { … }`.) An anonymous derived dimension (`N·mm/rad`) has **no**
-annotation: leave such a `let` unannotated. **`Face`, `FaceSet`, `EdgeSet`, and `Target` are NOT writable as
+`struct Force { … }` is `E0120`, and so is a struct named like a process, `struct sla { … }`.) An anonymous derived dimension such as inverse length has no annotation. **`Face`, `FaceSet`, `EdgeSet`, and `Target` are NOT writable as
 annotations** — they only arise from expressions (a `.face_*`/`.edge_*` access or a builtin).
 `Profile` and `Path` *are* writable (like `Solid`), so a helper may declare
 `fn cross_section() -> Profile` or `fn bend() -> Path`.
@@ -976,6 +977,8 @@ All take **positional arguments only**.
 
 | Builtin | Signature | Returns |
 |---|---|---|
+| `compression_spring(d, D, L0, n, wire)` | `(Length, Length, Length, Count, Material)` | `Spring` (§9.6) |
+| `spring_rod(face, max_play)` / `spring_bore(face, max_play)` | `(Face, Length)` | `SpringGuide` (§9.6) |
 | `datum_z()` | `()` | `Axis` |
 | `cylinder(diameter, height, axis)` | `(Length, Length, Axis)` | `Solid` |
 | `cone(base_diameter, top_diameter, height, axis)` | `(Length, Length, Length, Axis)` | `Solid` |
@@ -1457,6 +1460,8 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
 | `volume(part)` | `(Part)` | `Volume` | the EXACT kernel volume (mm³); an assembly sums its leaf members — same restriction as `clearance` (`E0313`) |
 | `mass(part)` | `(Part)` | `Mass` | Σ density × volume over the leaf members, each with its RESOLVED material (none → `E0709`; datum never assumes one) — `E0313` outside an obligation |
 | `weight(part)` | `(Part)` | `Force` | `mass(part) × standard_gravity()`, in N — `E0313` outside an obligation |
+| `spring_force(site)` | `(SpringSite)` | `Force` | axial force at the applicable emitted poses, inside `obligation` (§9.6) |
+| `wire_tensile_strength(wire, d)` | `(Material, Length)` | `Stress` | tabulated tensile minimum for round spring wire (§9.6) |
 | `standard_gravity()` | `()` | `mm/s²` | the constant g₀ = 9.80665 m/s² (exact) = 9806.65 mm/s²; usable anywhere (`mass × g₀` is a `Force`) |
 
 `mesh`'s `Face` result is what `connect` consumes.
@@ -1559,7 +1564,7 @@ Reserved callee names, parsed as ordinary calls; **positional args only**; all r
 |---|---|---|---|
 | `require(pred)` | 1 | `Bool` | build-time precondition (recorded as a requirement) |
 | `ensure(pred)` | 1 | `Bool` | build-time invariant; `==` uses tolerance-band equality (relative `1e-6`, `1e-6` absolute floor except for `Mass`/`Density`) |
-| `obligation(pred, process)` | 2 | `Bool`, process ident | a **post-build measured** predicate, checked under `process`: ONE measurement call (`clearance`, `interference`, `volume` / `mass` / `weight` — optionally scaled by constants —, `safety_factor`, `max_deflection`) compared, on either side, with ANY expression that evaluates to a number — a literal, a bound name, arithmetic, a call of a function or a module-qualified call (`<= core::chain_hold()`), evaluated exactly as if it were bound first |
+| `obligation(pred, process)` | 2 | `Bool`, process ident | a **post-build measured** predicate, checked under `process`: ONE measurement call (`clearance`, `interference`, `volume` / `mass` / `weight` — optionally scaled by constants —, `safety_factor`, `max_deflection`, `spring_force`) compared, on either side, with ANY expression that evaluates to a number — a literal, a bound name, arithmetic, a call of a function or a module-qualified call (`<= core::chain_hold()`), evaluated exactly as if it were bound first |
 | `provide(face, signature [, locator])` | 2 or 3 | `Face`, `Struct(_)`, optional `Solid` | registers an interface on a face and returns it (one per face, duplicate → `E0332` — except several LOCATED interfaces, each with its own locator, §9.5); the optional `locator` makes it a **located** interface (its mate frame = the locator's construction frame, `E0356` if underivable) |
 | `connect(a, b [, center_distance])` | 2 or 3 | `Face`, `Face`, optional `Length` | joins two **provided** interfaces; 3rd arg overrides the nominal gear-mesh center distance |
 | `bolt(a, b, fastener)` | 3 | `Face`, `Face`, `StandardPart` | joins two **provided** interfaces through a purchased fastener |
@@ -1574,6 +1579,7 @@ Reserved callee names, parsed as ordinary calls; **positional args only**; all r
 | `slide(guide, carriage, lo, hi [, at])` / `rail(…)` | 4–5 | `Face`, `Face` (both **located**), `Length`s | the carriage travels along the guide's `+Z`; a `slide` is round (spin free), a `rail` keyed (§9.5) |
 | `rest(support, part)` | 2 | `Face`, `Face` (both **located**) | SET DOWN, held by gravity: no sinking, no tilt; in-plane free (§9.5) |
 | `attach(part, reference)` | 2 | `Face`, `Face` (both **located**; the second on a `reference(…)` solid) | environment / space-claim geometry fixed to a part (a plug's room, a placeholder) — rigid, never mounted (§9.5) |
+| `spring(a, b, coil [, guide])` | 3–4 | `Face`, `Face`, `Spring`, optional `SpringGuide` | installs a spring between two located interfaces and returns its `SpringSite` (§9.6) |
 
 Key semantics:
 
@@ -2444,6 +2450,98 @@ fn main() {
 }
 ```
 
+### 9.6 Springs
+
+`compression_spring` describes a right-hand, cold-coiled round-wire spring with closed and ground
+ends. Install it between two located interfaces on distinct members of an emitted assembly.
+Position and constrain those members with their own connectors. The spring contributes axial
+force. It supplies no rigid constraint and leaves every declared driver pose `at` exact.
+
+| Form | Argument types | Result |
+|---|---|---|
+| `compression_spring(d, D, L0, n, wire)` | `Length`, `Length`, `Length`, `Count`, `Material` | `Spring` from nominal wire diameter, mean coil diameter, free length, active turns and wire stock |
+| `spring(a, b, coil [, guide])` | `Face`, `Face`, `Spring`, optional `SpringGuide` | `SpringSite`, one physical application |
+| `spring_rod(face, max_play)` | `Face`, `Length` | `SpringGuide` inside the coil |
+| `spring_bore(face, max_play)` | `Face`, `Length` | `SpringGuide` outside the coil |
+| `wire_tensile_strength(wire, d)` | `Material`, `Length` | `Stress`, tabulated minimum tensile strength at the nominal diameter |
+| `spring_force(site)` | `SpringSite` | `Force`, axial load magnitude for use in an obligation |
+
+`Spring` has read-only fields `free_length`, `solid_length`, `min_length`, `inner_d`, and
+`outer_d` (all `Length`), `rate` (`Stiffness`), and `active_coils` (`Count`). The two
+diameters describe the relaxed spring. `SpringGuide` and `SpringSite` are opaque.
+
+- **Stock and working range.** Use `spring_wire_dh` or `spring_wire_14310`. Both expose
+  `density`, `youngs_modulus` and `shear_modulus`. Lengths must be finite and positive,
+  the wire diameter must be in the stock's table and at most 20 mm, `4 ≤ D/d ≤ 20`, and
+  `n ≥ 2` (fractional turns are accepted). The free length must exceed the working
+  minimum. The spring rate uses the EN 13906-1 round-wire law
+  `G d⁴ / (8 D³ n)`. At seat gap `L` the force is the spring rate times `L0 − L`.
+  The working gap must be at least `min_length` and at most `free_length − 0.025 mm`.
+  The strength screen uses corrected operating shear stress and a separate nominal-solid
+  limit. The buckling screen allows credit for a measured guide. See [wire tables and
+  material limits](docs/MATERIALS.md#round-spring-wire).
+- **Seats and guides.** Use `provide(face, signature, locator)` for each seat. Both +Z
+  axes point from A to B, out of A's material and into B's material. The gap is measured
+  along A's +Z, with at most 0.025 mm lateral offset and 0.1° axis tilt. Align each
+  locator origin to its finished bearing plane. The ground end needs a positive planar
+  contact area within 0.025 mm of the plane. A guide's locator identifies a finished
+  cylindrical rod or bore on a rigid side of either seat. The guide proof checks alignment,
+  working span, radial running clearance, and the declared positive radial `max_play`.
+  For buckling credit, `max_play` must be at most half the nominal wire diameter.
+- **Scope and obligations.** A site applies to each emitted root containing both seats.
+  Every site must apply to at least one root, and a complete root must include the
+  declared guide. Compare one plain `spring_force(site)` call with a constant `Force`
+  expression using `>=`, `>`, `<=`, `<` or `==`. Both comparison orders are
+  supported. An obligation takes the worst result across applicable emitted poses
+  (D0001–D0003). The travel certificate reports the force range independently of the
+  author's pose threshold.
+- **Proofs and output.** `check` screens the specification, bindings and modeled
+  poses without the kernel. `assembly` and `verify` measure finished bearings and any
+  guide, check clearance and strength, certify motion, and verify the preload mounting
+  sequence. A spring row gives the operating length, force, bearing, clearance and
+  strength verdicts. For a ranged driver it gives the force bounds and corresponding
+  driver coordinates or intervals. `simulate --motion` runs the operating proofs and
+  sweep without mounting. Keep the relaxed coil accessible and provide room to close
+  the second seat under load. A bounded installation can close under a completed bond
+  or fastened path, or hold a single ground-mounted axial rail carriage until a bonded
+  planar end stop accepts the load at the opening end of the range. General coupled travel and unsupported assembly paths can remain indeterminate.
+- **Writes.** `build -o`, `assembly -o`, `export` and Fusion export gate on the
+  spring proofs and force obligations. A failure exits 1 before writing. An undecided
+  check exits 3 and writes only with `--allow-indeterminate`, still exiting 3.
+  `--no-check-obligations` on build and export skips the force comparison while keeping
+  the spring proofs. Assembled STEP, build and drawing views include the operating coil.
+  Per-part export writes an assembled STEP and fabricated-member files. The coil is bought
+  stock, grouped by specification in `datum bom`. Fusion uses frozen exact geometry at
+  the exported pose (W0910/W0911, E0920 in strict mode for a fallback).
+
+This fixture installs a DH coil with a 32 mm working gap. The pose force is 39.794922 N.
+The [plunger travel example](examples/compression_spring_travel.datum) emits the ends of a
+4 mm rail stroke and certifies 39.794922–66.324870 N.
+
+```datum
+struct Seat { d: Length }
+
+fn spring_fixture(force_min: Force = 39N) -> Part {
+    let post = move(box(8mm, 24mm, 32mm), 40mm, 0mm, 4mm);
+    let pin = move(cylinder(13mm, 34mm, datum_z()), 12mm, 12mm, 4mm);
+    let base = fuse(box(48mm, 24mm, 4mm), post, pin);
+    let hole = move(cylinder(13.6mm, 5mm, datum_z()), 12mm, 12mm, 0mm);
+    let cap = cut(box(48mm, 24mm, 4mm), hole);
+    let deck = move(cylinder(1mm, 1mm, datum_z()), 44mm, 12mm, 36mm);
+    let top = move(cylinder(1mm, 1mm, datum_z()), 44mm, 12mm, 0mm);
+    glue(provide(base.deck, Seat { d: 1mm }, deck), provide(cap.deck, Seat { d: 1mm }, top));
+    let a = provide(base.spring_seat, Seat { d: 18mm }, pin);
+    let b = provide(cap.spring_seat, Seat { d: 18mm }, hole);
+    let rod = provide(base.spring_guide, Seat { d: 13mm }, pin);
+    let coil = compression_spring(2mm, 16mm, 38mm, 6, spring_wire_dh);
+    let bias = spring(a, b, coil, spring_rod(rod, 0.7mm));
+    obligation(spring_force(bias) >= force_min, fdm);
+    return assembly(base, cap);
+}
+
+fn main() { process fdm; emit spring_fixture(); }
+```
+
 ## 10. Standard (norm) parts
 
 Three builders take **bare norm-designation tokens** (an identifier like `M8`, or an integer
@@ -2755,6 +2853,13 @@ fixture, `E0809` an unconstrained piece, `E0810` the fixture exclusion covering 
 tools / kernel missing, `W0802` not converged, `W0803` element cap / timeout, `W0804` pipeline
 failure, `W0805` a FAIL on a mesh-limited upper bound, `W0806` a region the mesh cannot
 resolve. Full entries: `docs/ERRORS.md` §4c.
+
+**Springs (E0830–E0840, E0845, W0830–W0832, §9.6)** — `E0830` stock or dimensions,
+`E0831` binding or accessor, `E0832` alignment, `E0833` below the minimum working
+length, `E0834` loss of preload, `E0835` strength, `E0836` buckling, `E0837` guide
+coverage or fit, `E0838` no bearing patch, `E0839` collision, `E0840` blocked mounting,
+`E0845` coil geometry. `W0830` unresolved travel, `W0831` unmeasured geometry,
+`W0832` unproven mounting. See [the spring diagnostic catalog](docs/ERRORS.md#4f-springs--the-e083x-band).
 
 ---
 

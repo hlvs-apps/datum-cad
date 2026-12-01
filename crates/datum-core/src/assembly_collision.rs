@@ -404,8 +404,23 @@ pub struct SpringPair {
 /// Clearance pairs and localized spring diagnostics, in site/member order.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SpringCollisionReport {
+    pub poses: Vec<SpringPoseRow>,
     pub pairs: Vec<SpringPair>,
     pub diagnostics: Vec<Diagnostic>,
+}
+
+/// Pose and local proofs for one physical spring, in application order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpringPoseRow {
+    pub site: SpringSiteId,
+    pub length: f64,
+    pub force: spring_pose::Effort,
+    pub bearing: Status,
+    pub guide: Option<Status>,
+    pub clearance: Status,
+    pub strength: Status,
+    pub corrected_stress: f64,
+    pub stress_limit: f64,
 }
 
 impl SpringCollisionReport {
@@ -552,6 +567,44 @@ pub(crate) fn spring_pairs_at(
         .collect();
     for (i, (pose, m)) in poses.elements.iter().zip(&measured).enumerate() {
         out.diagnostics.extend(m.diagnostics.iter().cloned());
+        let failed = |code| {
+            m.diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some(code))
+        };
+        out.poses.push(SpringPoseRow {
+            site: pose.site,
+            length: pose.length(),
+            force: pose.effort,
+            bearing: if m.bearings.iter().all(Option::is_some) {
+                Status::Pass
+            } else if failed("E0838") {
+                Status::Fail
+            } else {
+                Status::Indeterminate
+            },
+            guide: pose.guide.map(|_| {
+                if m.guide.is_some() {
+                    Status::Pass
+                } else if failed("E0837") {
+                    Status::Fail
+                } else {
+                    Status::Indeterminate
+                }
+            }),
+            clearance: if m.body.is_some() && measured.iter().all(|other| other.body.is_some()) {
+                Status::Pass
+            } else {
+                Status::Indeterminate
+            },
+            strength: if pose.proof.corrected_stress > pose.proof.stress_limit {
+                Status::Fail
+            } else {
+                Status::Pass
+            },
+            corrected_stress: pose.proof.corrected_stress,
+            stress_limit: pose.proof.stress_limit,
+        });
         let Some(body) = m.body else { continue };
         let bounds = member_box(backend, body);
         let band = active_bands.get(i).and_then(Option::as_ref);
@@ -626,6 +679,23 @@ pub(crate) fn spring_pairs_at(
                     active_bands.get(j).and_then(Option::as_ref),
                 );
             }
+        }
+    }
+    let rows: std::collections::BTreeMap<_, _> = out
+        .poses
+        .iter_mut()
+        .map(|r| (r.site, &mut r.clearance))
+        .collect();
+    let mut rows = rows;
+    for pair in &out.pairs {
+        let mut merge = |site| {
+            if let Some(clearance) = rows.get_mut(&site) {
+                **clearance = crate::joint::worst(**clearance, pair.status);
+            }
+        };
+        merge(pair.site);
+        if let SpringObstacle::Spring(site) = pair.obstacle {
+            merge(site);
         }
     }
     out

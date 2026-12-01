@@ -25,6 +25,8 @@ pub struct SpringStep {
     pub approach: [f64; 3],
     pub stroke: f64,
     pub peak_force: f64,
+    /// Opening travel before a finished rail stop takes the load after the last step.
+    pub release_at_stop: Option<f64>,
 }
 
 #[derive(Clone, Copy)]
@@ -113,6 +115,7 @@ struct Hardware {
 pub(crate) struct Scene<'a> {
     design: &'a Design,
     graph: &'a AssemblyGraph,
+    solved: &'a SolveResult,
     handles: Vec<Option<Handle>>,
     members: Vec<Solid>,
     hardware: Vec<Hardware>,
@@ -215,7 +218,7 @@ impl<'a> Scene<'a> {
     pub(crate) fn new(
         design: &'a Design,
         graph: &'a AssemblyGraph,
-        solved: &SolveResult,
+        solved: &'a SolveResult,
         poses: PoseSet,
         handles: &[Handle],
         backend: &mut impl GeometryBackend,
@@ -223,6 +226,7 @@ impl<'a> Scene<'a> {
         let mut scene = Self {
             design,
             graph,
+            solved,
             handles: handles.iter().copied().map(Some).collect(),
             members: Vec::new(),
             hardware: Vec::new(),
@@ -835,13 +839,17 @@ impl<'a> Scene<'a> {
             }
         }
         self.install_hardware(backend, p, s.envelope, closer, present)?;
-        if !self.secured(present, seat, closer) {
-            return Err(fail(
-                "release of preload",
-                "no completed bond or fastened path holds the closing member to the first seat",
-                false,
-            ));
-        }
+        let release_at_stop = if self.secured(present, seat, closer) {
+            None
+        } else {
+            Some(self.release_on_rail(backend, p, present, out).ok_or_else(|| {
+                fail(
+                    "release of preload",
+                    "no completed bond, fastened path or verified rail end stop holds the closing member",
+                    false,
+                )
+            })?)
+        };
         Ok(SpringStep {
             site: p.site.0,
             seat,
@@ -850,7 +858,108 @@ impl<'a> Scene<'a> {
             approach: out.map(|x| -x),
             stroke,
             peak_force: p.coil.force(length),
+            release_at_stop,
         })
+    }
+
+    /// For one axially driven carriage, keep the hold through the remaining
+    /// fixed parts' installation. The reverse closing stroke already clears the
+    /// parts present during closure. Later parts must lie beyond the carriage's
+    /// end plane, with a finished stop in that plane to accept the preload.
+    fn release_on_rail(
+        &self,
+        backend: &mut impl GeometryBackend,
+        pose: &ElementPose,
+        present: u64,
+        axis: [f64; 3],
+    ) -> Option<f64> {
+        let (seat, carriage) = (pose.members.a, pose.members.b);
+        if self.springs.len() != 1 || !Self::present(present, carriage) || seat != 0 {
+            return None;
+        }
+        let mut rails = self.graph.edges.iter().filter(|e| {
+            self.design
+                .connectors
+                .get(e.connector)
+                .is_some_and(|c| c.kind != ConnectorKind::Glued)
+        });
+        let rail = rails.next()?;
+        if rails.next().is_some() || rail.a != seat || rail.b != carriage {
+            return None;
+        }
+        let conn = self.design.connectors.get(rail.connector)?;
+        let ConnectorKind::Rail { joint } = conn.kind else {
+            return None;
+        };
+        let spec = self.design.mech_joints.get(joint)?;
+        let (_, end) = spec.range?;
+        let travel = end - spec.at?;
+        let rail_frame = world_interface_frame(self.design, self.graph, self.solved, conn.a, seat)?;
+        let same_axis = |a: [f64; 3], b: [f64; 3]| {
+            a.into_iter()
+                .zip(b)
+                .all(|(a, b)| (a - b).abs() <= AXIAL_EPS)
+        };
+        if !same_axis(axis, rail_frame.z_axis())
+            || !same_axis(axis, pose.mount_frames[0].z_axis())
+            || travel < 0.0
+            || pose.length() + travel > pose.coil.max_operating_length()
+        {
+            return None;
+        }
+        let component = axis.iter().position(|v| (v.abs() - 1.0).abs() <= 1e-12)?;
+        let direction = *axis.get(component)?;
+        let bounds: Vec<_> = self.members.iter().map(|m| Some(m.bounds)).collect();
+        let engagement = crate::retention::rail_opening_engagement(
+            self.design,
+            self.graph,
+            self.solved,
+            backend,
+            (&self.handles, &bounds),
+            rail.connector,
+        )?;
+        if travel + AXIAL_EPS >= engagement {
+            return None;
+        }
+
+        let body = self.members.get(carriage)?.handle;
+        let bbox = backend.measure_bbox_tight(body).ok()?;
+        let (_, face) = axial_bounds(&bbox, component, direction)?;
+        let plane = face + travel;
+        let terminal = pose.mount_frames[0].apply([0.0, 0.0, pose.length() + travel]);
+        if direction * terminal.get(component)? > plane + AXIAL_EPS {
+            return None;
+        }
+        let body = crate::mechanism::place(
+            backend,
+            body,
+            &shift(Transform::IDENTITY, axis.map(|v| v * travel)),
+        )
+        .ok()?;
+        let mut point = terminal;
+        *point.get_mut(component)? = direction * plane;
+        let mut stopped = false;
+        for (i, fixed) in self
+            .members
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !Self::present(present, *i))
+        {
+            let bbox = backend.measure_bbox_tight(fixed.handle).ok()?;
+            let (start, _) = axial_bounds(&bbox, component, direction)?;
+            if start < plane - AXIAL_EPS {
+                return None;
+            }
+            if (start - plane).abs() <= AXIAL_EPS
+                && self.secured((1 << self.members.len()) - 1, seat, i)
+                && backend
+                    .planar_bearing(body, fixed.handle, point, axis, axis, SEAT_LINEAR_TOLERANCE)
+                    .is_ok_and(|area| area.is_some())
+            {
+                stopped = true;
+            }
+        }
+        stopped.then_some(travel)
     }
 
     fn bow_clearance(
@@ -991,6 +1100,12 @@ impl<'a> Scene<'a> {
             false,
         ))
     }
+}
+
+fn axial_bounds(b: &BBox, component: usize, direction: f64) -> Option<(f64, f64)> {
+    let a = *b.min.get(component)? * direction;
+    let z = *b.max.get(component)? * direction;
+    (a.is_finite() && z.is_finite()).then_some((a.min(z), a.max(z)))
 }
 
 fn corners(b: BBox) -> [[f64; 3]; 8] {

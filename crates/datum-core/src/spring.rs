@@ -553,7 +553,7 @@ impl<'a> SpringBindings<'a> {
 
 impl SpringSite {
     /// Attach the site operands, `provide` calls, and locator/host spans to a diagnostic.
-    pub(crate) fn diagnostic(
+    pub fn diagnostic(
         &self,
         design: &Design,
         message: impl Into<String>,
@@ -561,7 +561,12 @@ impl SpringSite {
     ) -> Diagnostic {
         let SpringEnd::Located(a) = self.a;
         let SpringMount::Axial { guide } = self.mount;
-        let mut diagnostic = Diagnostic::error(message, self.span).with_code(code);
+        let mut diagnostic = if code.starts_with('W') {
+            Diagnostic::warning(message, self.span)
+        } else {
+            Diagnostic::error(message, self.span)
+        }
+        .with_code(code);
         let frames = [("first seat", a), ("second seat", self.b)]
             .into_iter()
             .chain(guide.map(|g| ("guide", g.frame)));
