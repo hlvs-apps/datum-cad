@@ -450,11 +450,10 @@ pub fn check_motion_in_view(
             .filter(|(_, (p, _))| p.is_some())
             .map(|(q, _)| *q)
             .collect();
+        // Share every subdivided placement between rigid pairs and springs.
+        let mut solved_at: std::collections::BTreeMap<u64, Option<Vec<Option<Transform>>>> =
+            std::collections::BTreeMap::new();
         if pls.len() >= 2 {
-            // The placements at a driver value between two samples (a pair's subdivision),
-            // each solved once.
-            let mut solved_at: std::collections::BTreeMap<u64, Option<Vec<Option<Transform>>>> =
-                std::collections::BTreeMap::new();
             // Every interval's midpoint is posed by every pair that is not apart over the
             // whole sweep ([`interval_travel`]): solved up front, in parallel (each a pure
             // solve of its driver value).
@@ -469,7 +468,9 @@ pub fn check_motion_in_view(
                     .collect();
                 solved_at.extend(mids.into_iter().map(|(q, p)| (q.to_bits(), p)));
             }
-            let mut pose_at = |q: f64| solved_at.entry(q.to_bits()).or_insert_with(|| at(q).0).clone();
+        }
+        let mut pose_at = |q: f64| solved_at.entry(q.to_bits()).or_insert_with(|| at(q).0).clone();
+        if pls.len() >= 2 {
             sweep.pairs = check_pairs(
                 backend,
                 &handles,
@@ -484,10 +485,10 @@ pub fn check_motion_in_view(
                 &untraced,
                 &mut pose_at,
             );
-            if let Some(scene) = &spring_scene {
-                (sweep.springs, sweep.spring_diagnostics) =
-                    scene.check_sweep(j, &qs, &poses, &mut pose_at, backend);
-            }
+        }
+        if let Some(scene) = &spring_scene {
+            (sweep.springs, sweep.spring_diagnostics) =
+                scene.check_sweep(j, &qs, &poses, &mut pose_at, backend);
         }
         report.sweeps.push(sweep);
     }
