@@ -386,6 +386,21 @@ mod ffi {
         fn distance(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
         fn separation(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
         fn common_volume(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<f64>;
+        fn valid_single_solid(self: Pin<&mut OcctCtx>, body: usize) -> Result<bool>;
+        fn planar_bearing(
+            self: Pin<&mut OcctCtx>,
+            coil: usize,
+            seat: usize,
+            plane: &[f64],
+            tolerance: f64,
+            area: &mut f64,
+        ) -> Result<usize>;
+        fn cylindrical_spans(
+            self: Pin<&mut OcctCtx>,
+            member: usize,
+            nominal_radius: f64,
+            bore: bool,
+        ) -> Result<Vec<f64>>;
         fn volume(self: Pin<&mut OcctCtx>, h: usize) -> Result<f64>;
         fn surface_area(self: Pin<&mut OcctCtx>, h: usize) -> Result<f64>;
         fn connected_pieces(self: Pin<&mut OcctCtx>, h: usize) -> Result<usize>;
@@ -1928,6 +1943,64 @@ impl GeometryBackend for OcctBackend {
 
     fn common_volume(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
         self.ctx.pin_mut().common_volume(a.0, b.0).map_err(err)
+    }
+
+    fn valid_single_solid(&mut self, body: Handle) -> GeometryResult<bool> {
+        self.ctx.pin_mut().valid_single_solid(body.0).map_err(err)
+    }
+
+    fn planar_bearing(
+        &mut self,
+        coil: Handle,
+        seat: Handle,
+        center: [f64; 3],
+        coil_outward: [f64; 3],
+        seat_inward: [f64; 3],
+        tolerance: f64,
+    ) -> GeometryResult<Option<(f64, Handle)>> {
+        let [x, y, z] = center;
+        let [nx, ny, nz] = coil_outward;
+        let [sx, sy, sz] = seat_inward;
+        let mut area = 0.0;
+        let h = self
+            .ctx
+            .pin_mut()
+            .planar_bearing(
+                coil.0,
+                seat.0,
+                &[x, y, z, nx, ny, nz, sx, sy, sz],
+                tolerance,
+                &mut area,
+            )
+            .map_err(err)?;
+        Ok((area > 0.0).then_some((area, Handle(h))))
+    }
+
+    fn cylindrical_spans(
+        &mut self,
+        member: Handle,
+        nominal_radius: f64,
+        bore: bool,
+    ) -> GeometryResult<Vec<datum_core::geom::CylindricalSpan>> {
+        let spans = self
+            .ctx
+            .pin_mut()
+            .cylindrical_spans(member.0, nominal_radius, bore)
+            .map_err(err)?;
+        spans
+            .chunks(8)
+            .map(|row| match row {
+                [r, x, y, nx, ny, nz, lo, hi] => Ok(datum_core::geom::CylindricalSpan {
+                    radius: *r,
+                    origin: [*x, *y, 0.0],
+                    axis: [*nx, *ny, *nz],
+                    axial: [*lo, *hi],
+                }),
+                _ => Err(GeometryError::new(
+                    "could not read cylindrical spring guide",
+                )),
+            })
+            .collect()
     }
 
     fn volume(&mut self, h: Handle) -> GeometryResult<f64> {

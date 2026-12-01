@@ -175,6 +175,7 @@ pub mod retention;
 // solver and the closure residuals.
 pub mod mechanism;
 pub mod spring;
+pub mod spring_pose;
 // Mounting instructions written from a VERIFIED insertion order.
 pub mod mounting;
 // The motion check: every declared range swept, no collision anywhere along it.

@@ -2135,7 +2135,7 @@ clusters. A field accessed through a `Spring` parameter must belong to its concr
 **Fix:** emit an assembly containing both seats and the guide, connect the members with
 positioning connectors, and use the accessor for the spring's kind.
 
-#### E0832 — spring seat frames misaligned at the modeled pose
+#### E0832 — spring seat frames misaligned
 
 The signed axial separation must be positive, the lateral offset at most 0.025 mm, and
 the tilt between the two +Z axes at most 0.1°. Twist about the axis is unrestricted.
@@ -2152,26 +2152,75 @@ the static gap allowance.
 
 #### E0834 — spring lacks operating preload
 
-The seat gap exceeds `free_length - 0.025mm` at the modeled pose.
+The seat gap exceeds `free_length - 0.025mm` at the modeled pose or a motion sample.
 
 **Fix:** shorten the seat gap or increase the free length within the stock stress limits.
 
 #### E0835 — spring exceeds its shear stress screen
 
 The theoretical nominal solid stress exceeds `0.56 * Rm`, or the corrected stress at the
-modeled operating length exceeds the [wire-specific limit](MATERIALS.md#round-spring-wire).
+modeled or sampled operating length exceeds the [wire-specific limit](MATERIALS.md#round-spring-wire).
 
 **Fix:** reduce the travel or change the wire and coil dimensions, turn count, or material.
 
 #### E0836 — unguided spring exceeds its buckling margin
 
-At the modeled pose, `1.1 * (free_length - length)` reaches the theoretical flat-seat
+At an operating pose, `1.1 * (free_length - length)` reaches the theoretical flat-seat
 critical deflection, with no eligible guide. A candidate guide must declare a maximum
 radial play at most half the nominal wire diameter. Its finished coverage and fit require
 geometry evidence.
 
 **Fix:** reduce compression or slenderness, or declare an aligned full-span rod or bore
 with sufficient running clearance and bounded radial play.
+
+#### E0837 — finished spring guide cannot maintain its fit
+
+The measured rod or bore does not continuously cover the active coils, its axis
+drifts outside the guide tolerance, or its radial gap is outside the running
+clearance and declared maximum play. The gap includes stock diameter tolerance
+and compression-induced diameter growth.
+
+**Fix:** align and extend the finished guide, resize the rod or bore, or reduce
+the spring's required lateral clearance.
+
+#### E0838 — spring has no finished bearing patch
+
+The ground end has no positive-area contact with a correctly facing planar
+surface of its finished seat within the 0.025 mm bearing slab.
+
+**Fix:** put the seat locator at the finished bearing plane and provide material
+under the ground footprint of the coil.
+
+#### E0839 — spring interferes with another body
+
+The posed coil has measured overlap with a member, fastener, nut or other spring
+outside its verified local bearing allowance. An obstruction can also enter the
+verified guide's active-turn bow envelope.
+
+**Fix:** remove the intrusion or increase clearance throughout the working travel.
+
+#### E0845 — spring geometry cannot form a valid solid
+
+The pose or installation length is outside the coil construction domain, the
+helical sweep or grinding operation failed, or the result is not one valid solid.
+
+**Fix:** adjust the coil dimensions, pitch or travel within the construction limits.
+
+#### W0830 — spring motion interval could not be certified
+
+A passive loop, unswept or combined driver, or an unresolved bearing/guide/obstacle
+interaction prevented a conservative bound between samples. A sampled failure
+still rejects the operating range.
+
+**Fix:** bound or constrain the driver, simplify the spring seats or guides, or
+increase moving clearance over the reported interval.
+
+#### W0831 — finished spring proof could not be measured
+
+The geometry backend could not validate the coil or measure the finished bearing,
+guide, or clearance against an obstacle at the reported pose.
+
+**Fix:** provide measurable finished solids and run with a geometry backend.
 
 ## 5. Phase: module loader (`module.rs`) — imports & the sandbox
 

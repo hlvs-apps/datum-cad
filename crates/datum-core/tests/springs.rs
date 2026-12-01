@@ -271,3 +271,82 @@ fn spring_rejects_bad_dimensions_binding_metrics_and_operating_poses() {
     let candidate = compile(&slender.replace("spring_rod", "spring_bore"));
     assert!(candidate.accepted(), "{:?}", candidate.diagnostics);
 }
+
+#[test]
+fn spring_pose_without_a_kernel_is_indeterminate_and_scope_stable() {
+    use datum_core::assembly_collision::check_collisions;
+    use datum_core::discharge::Status;
+    use datum_core::geom::StubBackend;
+    use datum_core::spring_pose::{resolve_poses, Effort};
+
+    let fixture = FIXTURE.replace(
+        "emit assembly(base, cap);",
+        "emit assembly(base, cap); emit base; emit cap;",
+    );
+    let result = compile(&fixture);
+    assert!(result.accepted(), "{:?}", result.diagnostics);
+    let design = result.design.unwrap();
+    let full = result.emits[0].shape.unwrap();
+    let full_design = design.scoped_to(full);
+    let graph = build_graph_for(&full_design, full);
+    let poses = resolve_poses(&full_design, &graph, &solve(&full_design, &graph));
+    let [pose] = poses.elements.as_slice() else {
+        panic!("{poses:?}")
+    };
+    assert_eq!(pose.site, SpringSiteId(0));
+    let Effort::Force(force) = pose.effort else {
+        panic!("expected axial force")
+    };
+    near(force, 39.794922);
+    assert!(poses.diagnostics.is_empty());
+    let report = check_collisions(&full_design, &graph, &mut StubBackend::new());
+    assert_eq!(report.springs.status(), Status::Indeterminate, "{report:?}");
+    assert!(report
+        .springs
+        .diagnostics
+        .iter()
+        .any(|d| d.code.as_deref() == Some("W0831")));
+    for emit in &result.emits[1..] {
+        let partial = emit.shape.unwrap();
+        let scoped = design.scoped_to(partial);
+        let graph = build_graph_for(&scoped, partial);
+        let report = check_collisions(&scoped, &graph, &mut StubBackend::new());
+        assert_eq!(report.springs, Default::default(), "{report:?}");
+    }
+}
+
+#[test]
+fn spring_travel_without_a_kernel_keeps_the_analytic_range_and_warns() {
+    use datum_core::discharge::Status;
+    use datum_core::geom::StubBackend;
+    use datum_core::motion_check::check_motion;
+
+    let fixture = FIXTURE.replace(
+        "glue(provide(base.deck, Seat { d: 1mm }, deck), provide(cap.deck, Seat { d: 1mm }, zero));",
+        "rail(provide(base.deck, Seat { d: 1mm }, deck), provide(cap.deck, Seat { d: 1mm }, zero), -4mm, 0mm, 0mm);",
+    );
+    let result = compile(&fixture);
+    assert!(result.accepted(), "{:?}", result.diagnostics);
+    let root = result.emits[0].shape.unwrap();
+    let design = result.design.unwrap().scoped_to(root);
+    let graph = build_graph_for(&design, root);
+    let report = check_motion(&design, &graph, &mut StubBackend::new());
+    assert_eq!(report.status(), Status::Indeterminate, "{report:?}");
+    let sweep = &report.sweeps[0];
+    assert!(
+        sweep
+            .spring_diagnostics
+            .iter()
+            .any(|d| d.code.as_deref() == Some("W0830")),
+        "{report:?}"
+    );
+    assert!(
+        sweep
+            .spring_diagnostics
+            .iter()
+            .any(|d| d.code.as_deref() == Some("W0831")),
+        "{report:?}"
+    );
+    assert_eq!(sweep.springs[0].length, [28.0, 32.0]);
+    assert!(!sweep.springs[0].certified);
+}

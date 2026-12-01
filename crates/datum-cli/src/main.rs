@@ -2459,7 +2459,7 @@ fn assemble_deliverable(
 
     // (3) Assembly collision in the solved positions.
     let t_phase = std::time::Instant::now();
-    let collision = collision_report(&check, &graph);
+    let collision = collision_report(&check, design, &graph);
     datum_core::ride_assembly::note("assembly: collision", t_phase);
     for p in &collision.pairs {
         println!(
@@ -2493,16 +2493,28 @@ fn assemble_deliverable(
     if !turn_warnings.is_empty() {
         eprint!("{}", render_all_mapped(&turn_warnings, source));
     }
+    if !collision.springs.diagnostics.is_empty() {
+        eprint!("{}", render_all_mapped(&collision.springs.diagnostics, source));
+    }
 
     // (MECHANISMS) The motion check: every declared range swept with the loops solved at
     // every sample; no two parts may collide anywhere along it, no joint leave its range.
-    let motion = if design.mech_joints.is_empty() {
+    let motion = if design.mech_joints.is_empty() && design.spring_sites.is_empty() {
         None
     } else {
         let t_phase = std::time::Instant::now();
-        let r = motion_report(&check, &graph);
+        let r = motion_report(&check, design, &graph);
         datum_core::ride_assembly::note("assembly: motion", t_phase);
         print_motion(design, &graph, &r);
+        let spring_diagnostics: Vec<_> = r
+            .spring_diagnostics
+            .iter()
+            .chain(r.sweeps.iter().flat_map(|s| &s.spring_diagnostics))
+            .cloned()
+            .collect();
+        if !spring_diagnostics.is_empty() {
+            eprint!("{}", render_all_mapped(&spring_diagnostics, source));
+        }
         Some(r)
     };
 
@@ -4145,9 +4157,11 @@ fn render_insertion_order(order: &[usize]) -> String {
 #[cfg(feature = "occt")]
 fn collision_report(
     design: &datum_core::ir::Design,
+    actual: &datum_core::ir::Design,
     graph: &datum_core::assembly::AssemblyGraph,
 ) -> datum_core::assembly_collision::CollisionReport {
-    with_check_backend(|backend| datum_core::assembly_collision::check_collisions(design, graph, backend))
+    use datum_core::assembly_collision::{check_collisions_in_view, PairFilter};
+    with_check_backend(|backend| check_collisions_in_view(design, actual, graph, backend, PairFilter::BoundingBox))
 }
 
 #[cfg(feature = "occt")]
@@ -4198,19 +4212,21 @@ fn named_assembly_step(
 #[cfg(feature = "occt")]
 fn motion_report(
     design: &datum_core::ir::Design,
+    actual: &datum_core::ir::Design,
     graph: &datum_core::assembly::AssemblyGraph,
 ) -> datum_core::motion_check::MotionReport {
-    with_check_backend(|backend| datum_core::motion_check::check_motion(design, graph, backend))
+    with_check_backend(|backend| datum_core::motion_check::check_motion_in_view(design, actual, graph, backend))
 }
 
 /// Without OCCT the motion cannot be measured: indeterminate, never a silent pass.
 #[cfg(not(feature = "occt"))]
 fn motion_report(
     design: &datum_core::ir::Design,
+    actual: &datum_core::ir::Design,
     graph: &datum_core::assembly::AssemblyGraph,
 ) -> datum_core::motion_check::MotionReport {
     let mut backend = datum_core::geom::StubBackend::new();
-    datum_core::motion_check::check_motion(design, graph, &mut backend)
+    datum_core::motion_check::check_motion_in_view(design, actual, graph, &mut backend)
 }
 
 /// Print the motion report: one line per swept motion, then every pair that collides or
@@ -4300,11 +4316,13 @@ fn print_motion(
 #[cfg(not(feature = "occt"))]
 fn collision_report(
     design: &datum_core::ir::Design,
+    actual: &datum_core::ir::Design,
     graph: &datum_core::assembly::AssemblyGraph,
 ) -> datum_core::assembly_collision::CollisionReport {
+    use datum_core::assembly_collision::{check_collisions_in_view, PairFilter};
     use datum_core::geom::StubBackend;
     let mut backend = StubBackend::new();
-    datum_core::assembly_collision::check_collisions(design, graph, &mut backend)
+    check_collisions_in_view(design, actual, graph, &mut backend, PairFilter::BoundingBox)
 }
 
 /// Write the ASSEMBLED STEP (members at their solved poses + fastener envelopes,
@@ -4793,7 +4811,6 @@ fn discharge_obligations(
 }
 
 /// A human-readable byte size for `path`, or a fallback string.
-#[cfg(feature = "occt")]
 fn file_size(path: &Path) -> String {
     match std::fs::metadata(path) {
         Ok(m) => format!("{} bytes", m.len()),
