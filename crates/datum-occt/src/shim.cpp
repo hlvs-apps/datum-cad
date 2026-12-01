@@ -4717,15 +4717,8 @@ static void tight_box(const TopoDS_Shape& s, double lo[3], double hi[3]) {
   b.Get(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
 }
 
-// True iff `face` is planar and its TRIMMED extent lies on p[axis] = offset: its tight
-// bbox along `axis` sits within SECTION_PLANE_TOL of the plane at both ends. (Comparing a
-// plane's origin + normal is not enough: a face tilted by 0.001° passes a normal test,
-// yet a plane through its origin still cuts material.)
-static bool face_on_plane(const TopoDS_Face& face, std::size_t axis, double offset) {
-  BRepAdaptor_Surface s(face, Standard_False);
-  if (s.GetType() != GeomAbs_Plane) {
-    return false;
-  }
+// A face's trimmed extent must lie within the plane tolerance even at its extremes.
+static bool face_extent_on_plane(const TopoDS_Face& face, std::size_t axis, double offset) {
   Bnd_Box b;
   BRepBndLib::AddOptimal(face, b, Standard_False, Standard_False);
   if (b.IsVoid()) {
@@ -4735,6 +4728,11 @@ static bool face_on_plane(const TopoDS_Face& face, std::size_t axis, double offs
   b.Get(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
   return std::abs(lo[axis] - offset) <= SECTION_PLANE_TOL &&
          std::abs(hi[axis] - offset) <= SECTION_PLANE_TOL;
+}
+
+static bool face_on_plane(const TopoDS_Face& face, std::size_t axis, double offset) {
+  BRepAdaptor_Surface surface(face, Standard_False);
+  return surface.GetType() == GeomAbs_Plane && face_extent_on_plane(face, axis, offset);
 }
 
 // The cutter follows the boundary of a straight prism. Comparing both Boolean
@@ -4802,15 +4800,24 @@ rust::Vec<double> OcctCtx::laser_profile(std::size_t h) {
     const auto& solid = unify.Shape();
     double lo[3], hi[3];
     tight_box(solid, lo, hi);
-    TopoDS_Face top;
+    TopoDS_Face top, bottom;
     for (TopExp_Explorer ex(solid, TopAbs_FACE); ex.More(); ex.Next()) {
       auto f = TopoDS::Face(ex.Current());
-      if (!face_on_plane(f, 2, hi[2])) continue;
+      // An end of a thickened surface patch can be flat even when OCCT
+      // represents it as a spline or an offset surface.
+      if (face_extent_on_plane(f, 2, lo[2])) bottom = f;
+      if (!face_extent_on_plane(f, 2, hi[2])) continue;
       if (!top.IsNull()) throw std::runtime_error("multiple disjoint top faces on a laser plate");
       top = f;
     }
-    if (top.IsNull()) throw std::runtime_error("laser plate needs a flat top normal to print_up");
-    double thickness = hi[2] - lo[2];
+    if (top.IsNull() || bottom.IsNull())
+      throw std::runtime_error("laser plate needs flat ends normal to print_up");
+    // Tight boxes of splines can include a kernel tolerance. Use the actual
+    // endpoints for the stock measurement and verify the whole prism below.
+    TopExp_Explorer upper(top, TopAbs_VERTEX), lower(bottom, TopAbs_VERTEX);
+    if (!upper.More() || !lower.More()) throw std::runtime_error("laser plate has no end vertices");
+    const double thickness = BRep_Tool::Pnt(TopoDS::Vertex(upper.Current())).Z()
+                           - BRep_Tool::Pnt(TopoDS::Vertex(lower.Current())).Z();
     BRepPrimAPI_MakePrism prism(top, gp_Vec(0, 0, -thickness), true);
     if (!prism.IsDone() || !laser_difference_empty(solid, prism.Shape()) ||
         !laser_difference_empty(prism.Shape(), solid))

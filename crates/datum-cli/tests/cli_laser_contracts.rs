@@ -497,3 +497,26 @@ fn fabricated_panel_nuts_get_cut_files_while_purchased_reference_and_fdm_parts_d
     close(extent(nut[0].iter().map(|p| p.x)), 7.0);
     close(extent(nut[1].iter().map(|p| p.x)), 12.0);
 }
+
+#[test]
+fn planar_thickened_surface_patch_cuts_like_rectangular_stock() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let source = r#"fn main() {
+        process laser_cut { kerf: 0.16mm };
+        let face = surface_patch([[(0mm,0mm,0mm),(10mm,0mm,0mm)],
+                                  [(0mm,8mm,0mm),(10mm,8mm,0mm)]]);
+        emit thicken(face, 2mm);
+    }"#;
+    fs::write(dir.join("surface.datum"), source).unwrap();
+    run(dir, &["verify", "surface.datum"], 0);
+    run(dir, &["build", "surface.datum", "-o", "panel.svg"], 0);
+    let svg = read(dir, "panel.svg");
+    close(svg_attribute(&svg, "width"), 10.16);
+    close(svg_attribute(&svg, "height"), 8.16);
+    close(svg_attribute(&svg, "data-stock-mm"), 2.0);
+
+    let warped = source.replace("(10mm,8mm,0mm)", "(10mm,8mm,1mm)");
+    fs::write(dir.join("surface.datum"), warped).unwrap();
+    assert!(run(dir, &["verify", "surface.datum"], 1).contains("E0512"));
+}
