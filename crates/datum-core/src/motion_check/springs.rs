@@ -3,14 +3,15 @@
 use std::collections::BTreeMap;
 
 use super::{box_gap, certify, interval_travel, Probe, Pt, Sampler, MAX_SAMPLES};
-use crate::assembly::{AssemblyGraph, SolveResult, Transform};
+use crate::assembly::{self, AssemblyEdge, AssemblyGraph, SolveResult, Transform};
 use crate::assembly_collision::{
     member_box, spring_hardware, spring_pairs_at, SpringHardware, SPRING_OVERLAP_EPS,
 };
 use crate::diag::{Diagnostic, Label, Severity};
 use crate::discharge::Status;
 use crate::geom::{BBox, GeometryBackend, Handle};
-use crate::ir::{ConnectorKind, Design, MechKind};
+use crate::ir::{ConnectorKind, Design, Dof, DofSet, MechKind};
+use crate::retention::{self, RetentionReport};
 use crate::spring::{
     AxialGap, SpringSiteId, BUCKLING_MARGIN, SEAT_ANGLE_TOLERANCE, SEAT_LINEAR_TOLERANCE,
 };
@@ -73,6 +74,7 @@ pub(super) struct Scene<'a> {
     boxes: Vec<Option<BBox>>,
     hardware: Vec<SpringHardware>,
     hardware_boxes: Vec<Option<BBox>>,
+    retention: RetentionReport,
 }
 
 type Sample = (Option<Vec<Option<Transform>>>, SolveResult);
@@ -101,6 +103,21 @@ impl<'a> Scene<'a> {
             .iter()
             .map(|h| h.handle.as_ref().ok().and_then(|&h| member_box(backend, h)))
             .collect();
+        let retention = if graph.edges.iter().any(|e| {
+            design.connectors.get(e.connector).is_some_and(|c| {
+                matches!(c.kind, ConnectorKind::Nested | ConnectorKind::Rest { .. })
+            })
+        }) {
+            retention::prove_retention(
+                design,
+                graph,
+                base,
+                &assembly::loose_parts(design, graph, base),
+                backend,
+            )
+        } else {
+            RetentionReport::default()
+        };
         Some(Self {
             design,
             graph,
@@ -110,18 +127,24 @@ impl<'a> Scene<'a> {
             boxes,
             hardware,
             hardware_boxes,
+            retention,
         })
     }
 
     pub(super) fn unswept(&self, ranged: &[usize]) -> Vec<Diagnostic> {
         let mut out = self.base_poses.diagnostics.clone();
         if !ranged.iter().any(|&j| self.has_driver(j)) {
+            let sides = self.rigid_sides(None);
             let unswept = self
                 .graph
                 .edges
                 .iter()
-                .filter_map(|e| self.design.connectors.get(e.connector))
-                .find(|c| !fixed(self.design, c.kind));
+                .find(|e| {
+                    [e.a, e.b]
+                        .iter()
+                        .any(|&m| sides.get(m).is_none_or(Option::is_none))
+                })
+                .and_then(|e| self.design.connectors.get(e.connector));
             if let Some(connector) = unswept {
                 out.extend(self.base_poses.elements.iter().map(|p| {
                     p.diagnostic(
@@ -162,10 +185,12 @@ impl<'a> Scene<'a> {
         let Some(joint) = self.design.mech_joints.get(driver) else {
             return Default::default();
         };
+        let motion = self.bounded_motion(driver, joint.kind);
         let mut probe = SweepProbe {
             scene: self,
             driver,
             kind: joint.kind,
+            motion,
             backend,
             pose_at,
             samples: BTreeMap::new(),
@@ -196,7 +221,6 @@ impl<'a> Scene<'a> {
         if probe.failed() {
             return probe.finish(false);
         }
-        let bounded = single_driver(self.design, self.graph, driver);
         if self.boxes.iter().any(Option::is_none) || self.hardware_boxes.iter().any(Option::is_none)
         {
             if let Some(p) = self.base_poses.elements.first() {
@@ -228,7 +252,22 @@ impl<'a> Scene<'a> {
                 return probe.finish(false);
             }
         }
-        if !bounded {
+        let unbounded = match &probe.motion {
+            None => {
+                Some("relative travel of linked, combined or unswept motion has no certified bound")
+            }
+            Some(motion)
+                if self
+                    .base_poses
+                    .elements
+                    .iter()
+                    .any(|p| motion.spin_offsets(p).is_none()) =>
+            {
+                Some("spring seats do not share the axis of the free-spinning slide")
+            }
+            _ => None,
+        };
+        if let Some(why) = unbounded {
             if let Some(p) = pts.get(pts.len() / 2) {
                 probe.measure(&mut [*p]);
             }
@@ -236,7 +275,7 @@ impl<'a> Scene<'a> {
                 probe.unresolved(
                     qs.first().copied().unwrap_or_default(),
                     qs.last().copied().unwrap_or_default(),
-                    "relative travel of linked, combined or unswept motion has no certified bound",
+                    why,
                 );
             }
             return probe.finish(false);
@@ -277,73 +316,284 @@ fn point(q: f64, known: bool) -> Pt {
     }
 }
 
-// Rigid links may form loops. Removing the one moving joint must separate
-// the graph into two rigid sides, so all relative motions are exactly fixed or
-// one screw motion. Numerical closure samples cannot establish that property.
-fn single_driver(design: &Design, graph: &AssemblyGraph, j: usize) -> bool {
-    // A round slide's modeled coordinate leaves spin free. A parallel
-    // spin restraint would need its own loop/relative-motion proof.
-    if !design
-        .mech_joints
-        .get(j)
-        .is_some_and(|joint| matches!(joint.kind, MechKind::Rail | MechKind::Pivot))
-    {
-        return false;
-    }
-    let mut edges = graph.edges.iter().filter(|e| {
-        design
-            .connectors
-            .get(e.connector)
-            .is_some_and(|c| c.kind.mech_joint() == Some(j))
-    });
-    let Some(driver) = edges.next() else {
-        return false;
-    };
-    if edges.next().is_some() {
-        return false;
-    }
-    let mut cluster: Vec<usize> = (0..graph.parts.len()).collect();
-    for e in graph
-        .edges
-        .iter()
-        .filter(|e| e.connector != driver.connector)
-    {
-        if !design
-            .connectors
-            .get(e.connector)
-            .is_some_and(|c| fixed(design, c.kind))
-        {
-            return false;
-        }
-        let (Some(&a), Some(&b)) = (cluster.get(e.a), cluster.get(e.b)) else {
-            return false;
-        };
-        if a != b {
-            for id in &mut cluster {
-                if *id == b {
-                    *id = a;
-                }
-            }
-        }
-    }
-    cluster.get(driver.a) != cluster.get(driver.b)
+struct BoundedMotion {
+    sides: Vec<Option<bool>>,
+    anchors: [usize; 2],
+    free_spin: Option<Transform>,
 }
 
-fn fixed(design: &Design, connector: ConnectorKind) -> bool {
-    match connector {
-        ConnectorKind::Glued
-        | ConnectorKind::Attach
-        | ConnectorKind::Bayonet { .. }
-        | ConnectorKind::PanelMount
-        | ConnectorKind::Peg { .. }
-        | ConnectorKind::Lock { .. } => true,
-        ConnectorKind::Pivot { joint }
-        | ConnectorKind::Rail { joint }
-        | ConnectorKind::Slide { joint } => design
-            .mech_joints
-            .get(joint)
-            .is_some_and(|j| j.range.map_or(j.at.is_some(), |(lo, hi)| lo == hi)),
-        _ => false,
+impl BoundedMotion {
+    fn crosses(&self, a: usize, b: usize) -> bool {
+        self.sides.get(a) != self.sides.get(b)
+    }
+
+    fn follows_sides(&self, deltas: &[[Transform; 3]]) -> bool {
+        deltas.iter().zip(&self.sides).all(|(delta, side)| {
+            side.and_then(|b| self.anchors.get(usize::from(b)))
+                .and_then(|&anchor| deltas.get(anchor))
+                .is_some_and(|anchor| delta.iter().zip(anchor).all(|(a, b)| same_frame(a, b)))
+        })
+    }
+
+    fn spin_offsets(&self, pose: &ElementPose) -> Option<[f64; 2]> {
+        let Some(axis) = self.free_spin else {
+            return Some([0.0; 2]);
+        };
+        let [a, b] = pose.mount_frames.map(|seat| axis.inverse().compose(&seat));
+        // Clocking a compression coil does not change its axial length, force
+        // or annular tube. For parallel seats, bound any small eccentricity
+        // over a full roll as well. A tilted tube has no stationary bearing
+        // plane in the opposite side's frame.
+        let parallel = |f: &Transform| {
+            let [x, y, _] = f.z_axis();
+            x.hypot(y) <= RIGID_EPS
+        };
+        let [ra, rb] = [a, b].map(|f| f.trans[0].hypot(f.trans[1]));
+        (parallel(&a) && parallel(&b) && ra.max(rb) <= SEAT_LINEAR_TOLERANCE).then_some([ra, rb])
+    }
+}
+
+/// A pinned coordinate is an additional constraint. It does not pin the
+/// independent roll of a round slide, or any of a rest's in-plane freedoms.
+fn pinned(design: &Design, kind: ConnectorKind) -> bool {
+    kind.mech_joint()
+        .and_then(|j| design.mech_joints.get(j))
+        .is_some_and(|j| {
+            j.kind != MechKind::Rest && j.range.map_or(j.at.is_some(), |(lo, hi)| lo == hi)
+        })
+}
+
+impl Scene<'_> {
+    fn rigid_sides(&self, driver: Option<AssemblyEdge>) -> Vec<Option<bool>> {
+        let mut sides = vec![None; self.graph.parts.len()];
+        if let Some(e) = driver {
+            if let Some(a) = sides.get_mut(e.a) {
+                *a = Some(false);
+            }
+            if let Some(b) = sides.get_mut(e.b) {
+                *b = Some(true);
+            }
+        } else if let Some(ground) = sides.first_mut() {
+            *ground = Some(false);
+        }
+
+        // Reuse the assembly rank check, but count only actual constraints.
+        // Intentional freedom belongs in a looseness report, not a rigid side.
+        let mut constraints = self.design.clone();
+        for c in &mut constraints.connectors {
+            c.intended_free = if pinned(self.design, c.kind) {
+                crate::ir::Connector::default_intended_free(c.kind)
+            } else {
+                DofSet::EMPTY
+            };
+        }
+        let edges: Vec<_> = self
+            .graph
+            .edges
+            .iter()
+            .copied()
+            .filter(|e| Some(*e) != driver)
+            .filter(|e| {
+                self.design.connectors.get(e.connector).is_some_and(|c| {
+                    c.kind.ride().is_none()
+                        && (!matches!(c.kind, ConnectorKind::Rest { .. })
+                            || self.rest_proven(e.connector))
+                })
+            })
+            .collect();
+
+        // A part can use the combined constraints of several neighbors only
+        // after those neighbors are known to share a rigid frame.
+        for _ in 0..sides.len() {
+            let mut changed = false;
+            for member in 0..sides.len() {
+                if sides.get(member).copied().flatten().is_some() {
+                    continue;
+                }
+                for side in [false, true] {
+                    let holding: Vec<_> = edges
+                        .iter()
+                        .filter_map(|&e| {
+                            let partner = other_end(e, member)?;
+                            (sides.get(partner) == Some(&Some(side))).then_some(e)
+                        })
+                        .collect();
+                    if self.held(&constraints, member, &holding, &sides, side) {
+                        if let Some(slot) = sides.get_mut(member) {
+                            *slot = Some(side);
+                            changed = true;
+                        }
+                        break;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        sides
+    }
+
+    fn held(
+        &self,
+        constraints: &Design,
+        member: usize,
+        holding: &[AssemblyEdge],
+        sides: &[Option<bool>],
+        side: bool,
+    ) -> bool {
+        if holding.iter().any(|e| {
+            constraints
+                .connectors
+                .get(e.connector)
+                .is_some_and(|c| c.removed_dof().union(c.intended_free) == DofSet::ALL)
+        }) {
+            return true;
+        }
+        // Contract the holding side to one anchor for the rank query. The
+        // moving member keeps its own world frame, so all its constraint
+        // rows (including the moment arms of distinct bolts) are unchanged.
+        let (Some(anchor), Some(part)) = (self.graph.parts.first(), self.graph.parts.get(member))
+        else {
+            return false;
+        };
+        let edges: Vec<_> = holding
+            .iter()
+            .filter(|e| {
+                constraints
+                    .connectors
+                    .get(e.connector)
+                    .is_some_and(|c| assembly::connector_is_located(constraints, c))
+            })
+            .map(|e| AssemblyEdge {
+                a: usize::from(e.a == member),
+                b: usize::from(e.b == member),
+                connector: e.connector,
+            })
+            .collect();
+        if edges.is_empty() {
+            return false;
+        }
+        let graph = AssemblyGraph {
+            parts: vec![*anchor, *part],
+            edges,
+            ..Default::default()
+        };
+        let solved = SolveResult {
+            placements: vec![Some(Transform::IDENTITY), self.base.placement(member)],
+            ..Default::default()
+        };
+        assembly::loose_parts(constraints, &graph, &solved)
+            .loose
+            .iter()
+            .all(|l| {
+                l.reason == assembly::LooseReason::PendingRetention
+                    && l.claims.iter().all(|claim| {
+                        // Axial slide-off claims are separate from mobility.
+                        // A nest needs a real stop locked to the same side.
+                        claim.kind == assembly::ClaimKind::Axial
+                            || self.retention.results.iter().any(|proof| {
+                                proof.member == member
+                                    && proof.claim.connector == claim.connector
+                                    && proof.claim.kind == claim.kind
+                                    && proof.status == Status::Pass
+                                    && !proof.blockers.is_empty()
+                                    && proof
+                                        .blockers
+                                        .iter()
+                                        .all(|&b| sides.get(b) == Some(&Some(side)))
+                            })
+                    })
+            })
+    }
+
+    fn rest_proven(&self, connector: usize) -> bool {
+        self.retention
+            .rests
+            .iter()
+            .any(|r| r.connector == connector && r.status == Status::Pass)
+    }
+
+    fn bounded_motion(&self, driver: usize, kind: MechKind) -> Option<BoundedMotion> {
+        let mut edges = self.graph.edges.iter().filter(|e| {
+            self.design
+                .connectors
+                .get(e.connector)
+                .is_some_and(|c| c.kind.mech_joint() == Some(driver))
+        });
+        let edge = *edges.next()?;
+        if edges.next().is_some() || kind == MechKind::Rest {
+            return None;
+        }
+        let sides = self.rigid_sides(Some(edge));
+        if sides.iter().any(Option::is_none) {
+            return None;
+        }
+        let axis = self.mate_frame(edge)?;
+        let mut motion = BoundedMotion {
+            sides,
+            anchors: [edge.a, edge.b],
+            free_spin: (kind == MechKind::Slide).then_some(axis),
+        };
+        for &e in &self.graph.edges {
+            if e == edge || !motion.crosses(e.a, e.b) {
+                continue;
+            }
+            // Only admit cross-side constraints that preserve the entire
+            // translation analytically. A general passive loop can reverse
+            // between witnesses and supplies no certified travel bound.
+            if kind == MechKind::Pivot {
+                return None;
+            }
+            if self.translation_holds_spin(e, axis)? {
+                motion.free_spin = None;
+            }
+        }
+        Some(motion)
+    }
+
+    fn mate_frame(&self, edge: AssemblyEdge) -> Option<Transform> {
+        let c = self.design.connectors.get(edge.connector)?;
+        assembly::world_interface_frame(self.design, self.graph, self.base, c.a, edge.a)
+    }
+
+    /// Does this redundant constraint preserve the slide's translation, and
+    /// if so does it also forbid roll? Use its frame in the driver's frame.
+    fn translation_holds_spin(&self, edge: AssemblyEdge, axis: Transform) -> Option<bool> {
+        let c = self.design.connectors.get(edge.connector)?;
+        if pinned(self.design, c.kind) {
+            return None;
+        }
+        let relative = axis.inverse().compose(&self.mate_frame(edge)?);
+        let [x, y, z] = relative.z_axis();
+        match c.kind {
+            ConnectorKind::Slide { .. } | ConnectorKind::Rail { .. } if x.hypot(y) <= RIGID_EPS => {
+                // A separated parallel axis pins roll just like the second
+                // offset fastener in a two-bolt connection.
+                Some(
+                    c.removed_dof().contains(Dof::Rz)
+                        || relative.trans[0].hypot(relative.trans[1]) > RIGID_EPS,
+                )
+            }
+            ConnectorKind::Rest { .. }
+                if z.abs() <= RIGID_EPS && self.rest_proven(edge.connector) =>
+            {
+                // Translation stays in the resting plane. Base contact alone
+                // does not prove that the rest keeps touching at every phase.
+                Some(false)
+            }
+            _ => None,
+        }
+    }
+}
+
+fn other_end(edge: AssemblyEdge, member: usize) -> Option<usize> {
+    if edge.a == member {
+        Some(edge.b)
+    } else if edge.b == member {
+        Some(edge.a)
+    } else {
+        None
     }
 }
 
@@ -351,6 +601,7 @@ struct SweepProbe<'s, 'd, B> {
     scene: &'s Scene<'d>,
     driver: usize,
     kind: MechKind,
+    motion: Option<BoundedMotion>,
     backend: &'s mut B,
     pose_at: &'s mut dyn FnMut(f64) -> Option<Vec<Option<Transform>>>,
     samples: BTreeMap<u64, (Vec<Option<Transform>>, PoseSet)>,
@@ -481,6 +732,7 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
 
     fn interval(&mut self, points: [&Pt; 3]) -> Option<bool> {
         let [a, m, b] = points;
+        let motion = self.motion.as_ref()?;
         if self.kind == MechKind::Pivot && b.q - a.q > std::f64::consts::PI {
             return Some(false);
         }
@@ -491,9 +743,9 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
         ];
         let pl = samples.map(|s| s.0.as_slice());
         let marks = self.backend.arena_mark();
-        let outcome = self
-            .scene
-            .interval(self.backend, samples.map(|s| &s.1), pl, self.kind);
+        let outcome =
+            self.scene
+                .interval(self.backend, samples.map(|s| &s.1), pl, self.kind, motion);
         if let Err(e) = self.backend.arena_truncate(marks) {
             if let Some(pose) = self.scene.base_poses.elements.first() {
                 self.diagnostics
@@ -590,7 +842,11 @@ fn relative_seat(p: &ElementPose) -> Transform {
     p.mount_frames[0].inverse().compose(&p.mount_frames[1])
 }
 
-fn length_range(poses: [&ElementPose; 3], kind: MechKind) -> Option<([f64; 2], bool)> {
+fn length_range(
+    poses: [&ElementPose; 3],
+    kind: MechKind,
+    spin_lateral: f64,
+) -> Option<([f64; 2], bool)> {
     let [a, _, b] = poses;
     let [ra, rm, rb] = poses.map(relative_seat);
     let [x, y, z] = poses.map(|p| {
@@ -613,7 +869,7 @@ fn length_range(poses: [&ElementPose; 3], kind: MechKind) -> Option<([f64; 2], b
         x.length.min(z.length) - extent,
         x.length.max(z.length) + extent,
     ];
-    let lateral = x.lateral.max(y.lateral).max(z.lateral) + extent;
+    let lateral = x.lateral.max(y.lateral).max(z.lateral).max(spin_lateral) + extent;
     let tilt = x.tilt.max(y.tilt).max(z.tilt) + axis_travel;
     let gap = AxialGap {
         length: lengths[0],
@@ -649,6 +905,7 @@ struct IntervalElement<'a> {
     lengths: [f64; 2],
     linear: bool,
     env: Envelope,
+    spin_reach: f64,
 }
 
 impl Scene<'_> {
@@ -658,17 +915,29 @@ impl Scene<'_> {
         sets: [&PoseSet; 3],
         placements: [&[Option<Transform>]; 3],
         kind: MechKind,
+        motion: &BoundedMotion,
     ) -> Option<Result<Bounds, Diagnostic>> {
         let [a, m, b] = sets;
         if [m, b].iter().any(|s| s.elements.len() != a.elements.len()) {
             return None;
         }
         let deltas = self.member_deltas(placements)?;
+        if !motion.follows_sides(&deltas) {
+            return None;
+        }
         let mut elements = Vec::new();
         for ((a, m), b) in a.elements.iter().zip(&m.elements).zip(&b.elements) {
             let unknown = |why| Some(Err(a.diagnostic(self.design, why, "W0830")));
             let poses = [a, m, b];
-            let Some((lengths, linear)) = length_range(poses, kind) else {
+            let Some([ra, rb]) = motion.spin_offsets(a) else {
+                return unknown("spring seats do not share the axis of the free-spinning slide");
+            };
+            let spin_lateral = if motion.crosses(a.members.a, a.members.b) {
+                ra + rb
+            } else {
+                0.0
+            };
+            let Some((lengths, linear)) = length_range(poses, kind, spin_lateral) else {
                 return unknown("the length, alignment or operating margin straddles a limit");
             };
             let mut env = Envelope {
@@ -685,7 +954,17 @@ impl Scene<'_> {
                 let [Some(g0), Some(gm), Some(g1)] = guide_relative else {
                     return None;
                 };
-                if !coaxial(&[g0, gm, g1])
+                let guide_rolls = motion.free_spin.is_some_and(|axis| {
+                    if !motion.crosses(a.members.a, guide.member) {
+                        return false;
+                    }
+                    let g = axis.inverse().compose(&guide.frame);
+                    ra > RIGID_EPS
+                        || g.trans[0].hypot(g.trans[1]) > RIGID_EPS
+                        || g.z_axis()[0].hypot(g.z_axis()[1]) > RIGID_EPS
+                });
+                if guide_rolls
+                    || !coaxial(&[g0, gm, g1])
                     || !linear
                     || (kind == MechKind::Pivot && (!same_frame(&g0, &gm) || !same_frame(&g0, &g1)))
                 {
@@ -724,12 +1003,20 @@ impl Scene<'_> {
                 lengths,
                 linear,
                 env,
+                spin_reach: 2.0 * ra,
             });
         }
         for (i, element) in elements.iter().enumerate() {
             let p = element.poses[0];
             let unknown = |why: String| Some(Err(p.diagnostic(self.design, why, "W0830")));
             let coil_frames = element.poses.map(|p| p.mount_frames[0]);
+            let spin_reach = |member| {
+                if motion.crosses(p.members.a, member) {
+                    element.spin_reach
+                } else {
+                    0.0
+                }
+            };
             for (j, ((handle, bbox), delta)) in self
                 .members
                 .iter()
@@ -741,7 +1028,7 @@ impl Scene<'_> {
                     return None;
                 };
                 let frames = std::array::from_fn(|i| delta[i].compose(&coil_frames[i]));
-                if !clear_of(backend, element, frames, h, bbox) {
+                if !clear_of(backend, element, frames, h, bbox, spin_reach(j)) {
                     return unknown(format!(
                         "clearance against member #{j} could not be bounded"
                     ));
@@ -750,7 +1037,7 @@ impl Scene<'_> {
                     let terminal = std::array::from_fn(|i| {
                         delta[i].compose(&element.poses[i].contacts[patch].frame)
                     });
-                    if !covers_ground_band(backend, h, terminal, element, patch) {
+                    if !covers_ground_band(backend, h, terminal, element, patch, spin_reach(j)) {
                         return unknown(format!(
                             "continuous bearing on seat member #{j} could not be proven"
                         ));
@@ -758,15 +1045,12 @@ impl Scene<'_> {
                 }
             }
             for (h, bbox) in self.hardware.iter().zip(&self.hardware_boxes) {
-                let (Ok(handle), Some(bbox), Some(delta)) = (
-                    &h.handle,
-                    *bbox,
-                    h.owner.and_then(|owner| deltas.get(owner)),
-                ) else {
+                let (Ok(handle), Some(bbox), Some(owner)) = (&h.handle, *bbox, h.owner) else {
                     return unknown(format!("the path of hardware `{}` is unmeasured", h.name));
                 };
+                let delta = deltas.get(owner)?;
                 let frames = std::array::from_fn(|i| delta[i].compose(&coil_frames[i]));
-                if !clear_of(backend, element, frames, *handle, bbox) {
+                if !clear_of(backend, element, frames, *handle, bbox, spin_reach(owner)) {
                     return unknown(format!(
                         "clearance against hardware `{}` could not be bounded",
                         h.name
@@ -789,6 +1073,7 @@ impl Scene<'_> {
                     frames,
                     tube,
                     other.env.bounds(&Transform::IDENTITY),
+                    spin_reach(other.poses[0].members.a),
                 ) {
                     return unknown(format!(
                         "clearance against spring #{name} could not be bounded"
@@ -826,6 +1111,7 @@ fn covers_ground_band(
     frames: [Transform; 3],
     spring: &IntervalElement<'_>,
     end: usize,
+    spin_reach: f64,
 ) -> bool {
     let [a, m, b] = frames;
     if !coaxial(&frames)
@@ -840,7 +1126,7 @@ fn covers_ground_band(
     let tol = SEAT_LINEAR_TOLERANCE;
     // Bearing uses the nominal, end-ground wire footprint with stock radial
     // bounds. Bow is allowed in the active span and does not move a seated pad.
-    let mut env = spring.poses[0].envelope;
+    let mut env = inflate_radially(spring.poses[0].envelope, spin_reach);
     env.length = 2.0 * tol;
     let prism_tf = a.compose(&Transform::translation(0.0, 0.0, -tol));
     let pad_tf = a.compose(&Transform::translation(
@@ -871,9 +1157,10 @@ fn clear_of(
     poses: [Transform; 3],
     obstacle: Handle,
     bbox: BBox,
+    spin_reach: f64,
 ) -> bool {
     let [a, m, b] = poses;
-    let env = spring.env;
+    let env = inflate_radially(spring.env, spin_reach);
     let body = env.bounds(&Transform::IDENTITY);
     let x = box_gap(&env.bounds(&a), &bbox);
     let y = box_gap(&env.bounds(&b), &bbox);
@@ -916,6 +1203,14 @@ fn clear_of(
     tube.build(backend, &tf)
         .and_then(|h| backend.common_volume(h, obstacle))
         .is_ok_and(|overlap| overlap.is_finite() && (0.0..=SPRING_OVERLAP_EPS).contains(&overlap))
+}
+
+fn inflate_radially(env: Envelope, reach: f64) -> Envelope {
+    Envelope {
+        inner_radius: (env.inner_radius - reach).max(0.0),
+        outer_radius: env.outer_radius + reach,
+        ..env
+    }
 }
 
 fn norm(v: [f64; 3]) -> f64 {

@@ -177,6 +177,118 @@ fn direct_axial_spring_travel_certifies_length_force_strength_and_clearance() {
     });
 }
 
+fn round_slide() -> String {
+    SEATS.replace(
+        "glue(provide(base.deck, Seat { d: 1mm }, deck), provide(cap.deck, Seat { d: 1mm }, marker));",
+        "slide(provide(base.deck, Seat { d: 4mm }, move(deck, 12mm, 12mm, 0mm)), provide(cap.deck, Seat { d: 4.4mm }, move(marker, 12mm, 12mm, 0mm)), -4mm, 0mm, 0mm);",
+    )
+}
+
+fn check_round_slide(source: &str, certified: bool) {
+    inspect(source, |design, root| {
+        let design = design.scoped_to(root);
+        let graph = build_graph_for(&design, root);
+        let report =
+            datum_core::motion_check::check_motion(&design, &graph, &mut OcctBackend::new());
+        let sweep = &report.sweeps[0];
+        assert_eq!(sweep.springs[0].certified, certified, "{report:#?}");
+        assert_eq!(
+            sweep
+                .spring_diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("W0830")),
+            !certified,
+            "{report:#?}"
+        );
+        assert_eq!(sweep.springs[0].length, [28.0, 32.0]);
+        assert!((sweep.springs[0].force[0] - 39.794922).abs() < 1e-5);
+        assert!((sweep.springs[0].force[1] - 66.324870).abs() < 1e-5);
+    });
+}
+
+#[test]
+fn coaxial_spring_certifies_on_a_round_slide() {
+    let source = round_slide();
+    check_round_slide(&source, true);
+    // Both seats are slightly eccentric, but the complete roll still keeps
+    // them within the lateral tolerance and the bearing on solid material.
+    check_round_slide(
+        &source
+            .replace(
+                "let lower = move(marker, 12mm",
+                "let lower = move(marker, 12.01mm",
+            )
+            .replace(
+                "let upper = move(marker, 12mm",
+                "let upper = move(marker, 12.01mm",
+            ),
+        true,
+    );
+}
+
+#[test]
+fn offset_spring_needs_a_spin_restraint_on_a_round_slide() {
+    let source = round_slide()
+        .replace(
+            "let lower = move(marker, 12mm",
+            "let lower = move(marker, 14mm",
+        )
+        .replace(
+            "let upper = move(marker, 12mm",
+            "let upper = move(marker, 14mm",
+        );
+    check_round_slide(&source, false);
+    let restrained = source.replace(
+        "let lower =",
+        "rail(provide(base.rail, Seat { d: 1mm }, deck), provide(cap.rail, Seat { d: 1mm }, marker), -4mm, 0mm);
+         let lower =",
+    );
+    check_round_slide(&restrained, true);
+}
+
+#[test]
+fn round_slide_spring_certifies_with_a_screwed_cap() {
+    let source = round_slide()
+        .replace(
+            "let cap = box(24mm, 24mm, 4mm);",
+            r#"
+            process fdm;
+            let hole = move(printed_thread_hole(6mm, 1mm, 8mm), 4mm, 4mm, 4mm);
+            let carriage = cut(move(box(24mm, 24mm, 10mm), 0mm, 0mm, 4mm), hole);
+            let thread = move(printed_thread(6mm, 1mm, 5mm), 4mm, 4mm, 4mm);
+            let head = move(cylinder(7mm, 1mm, datum_z()), 4mm, 4mm, 3.9mm);
+            let cap = fuse(box(24mm, 24mm, 4mm), head, thread);
+            screw(hole, thread);
+            "#,
+        )
+        .replace("provide(cap.deck", "provide(carriage.deck")
+        .replace("assembly(base, cap)", "assembly(base, carriage, cap)");
+    check_round_slide(&source, true);
+}
+
+#[test]
+fn round_slide_spring_needs_two_separated_bolts_to_hold_the_cap() {
+    let source = round_slide()
+        .replace(
+            "let cap = box(24mm, 24mm, 4mm);",
+            r#"
+            let carriage = move(box(24mm, 24mm, 8mm), 0mm, 0mm, 4mm);
+            let cap = box(24mm, 24mm, 4mm);
+            let bolt_a = move(cylinder(3mm, 1mm, datum_z()), 2.5mm, 2.5mm, 4mm);
+            let bolt_b = move(bolt_a, 19mm, 0mm, 0mm);
+            bolt(provide(carriage.a, Seat { d: 3mm }, bolt_a), provide(cap.a, Seat { d: 3mm }, bolt_a), cap_screw(M3, 10));
+            BOLT_B
+            "#,
+        )
+        .replace("provide(cap.deck", "provide(carriage.deck")
+        .replace("assembly(base, cap)", "assembly(base, carriage, cap)");
+    check_round_slide(&source.replace("BOLT_B", ""), false);
+    check_round_slide(
+        &source.replace("BOLT_B", "bolt(provide(carriage.b, Seat { d: 3mm }, bolt_b), provide(cap.b, Seat { d: 3mm }, bolt_b), cap_screw(M3, 10));"),
+        true,
+    );
+}
+
 // A crank turns around Y. Its link moves the carriage along Z with
 // z(q) = -5 cos(q) + sqrt(30² - (5 sin(q))²).
 const CRANK: &str = r#"
