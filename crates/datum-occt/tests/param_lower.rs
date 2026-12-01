@@ -495,6 +495,109 @@ fn a_rounded_rect_profile_lowers_to_the_exact_outline_datum_builds() {
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
+/// Every native ellipse consumer retains the two source diameters and matches
+/// datum before and after parameter edits, including a Y-major ellipse.
+#[test]
+fn ellipse_profiles_replay_and_emit_driving_fusion_dimensions() {
+    use datum_param::target::{EmitOptions, ParamTarget, Scope};
+    use datum_param::targets::fusion::{set_parameters_script, FusionTarget};
+
+    let cases = [
+        (
+            "extrusion",
+            "extrude(ellipse_profile(w, h), 8mm, datum_z())",
+        ),
+        ("ring", "revolve(ellipse_profile(h, w), 160deg, 23mm)"),
+        (
+            "elbow",
+            "sweep(ellipse_profile(w, h), arc_path(32mm, 75deg))",
+        ),
+        (
+            "blend",
+            "loft([ellipse_profile(w, h), ellipse_profile(0.7 * w,h)], 7mm, datum_z())",
+        ),
+    ];
+    let mut problems = Vec::new();
+    for (name, body) in cases {
+        let src = format!("fn main() {{ emit {name}(); }} fn {name}(w: Length = 13mm, h: Length = 7mm) -> Solid {{ return {body}; }}");
+        let input = CompileInput::Source(&src);
+        let args = BTreeMap::new();
+        let c = compile_parametric(input, Some(name), &args);
+        let r = check_bindings(input, Some(name), &args);
+        let low = lower(&c, &r, name).expect("native parametric ellipse");
+        assert_eq!(model_counts(&low.model).1, 0, "{name} frozen");
+        assert!(
+            low.model.fixed.is_empty() && low.diagnostics.is_empty(),
+            "{:?}",
+            low.diagnostics
+        );
+        assert_eq!(
+            check_geometry(
+                input,
+                name,
+                &c,
+                &r,
+                &low,
+                c.root.unwrap(),
+                name,
+                &mut problems
+            ),
+            2
+        );
+        let scope = Scope::Component(ComponentId(0));
+        let ts = FusionTarget
+            .emit(
+                &low.model,
+                &EmitOptions {
+                    scope: scope.clone(),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .remove(0)
+            .contents;
+        for needle in [
+            "sketchEllipses.add(",
+            "addEllipseMajorRadiusDimension",
+            "addEllipseMinorRadiusDimension",
+            "majorAxisLine",
+            "if((",
+        ] {
+            assert!(ts.contains(needle), "{name}: missing {needle}");
+        }
+        let set = set_parameters_script(&low.model, &args, &scope, name).unwrap();
+        assert!(set.contains("ellipse major axis must remain as exported"));
+        assert!(set.contains("checkGuards(GUARDS, AT"));
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// Equal exported diameters use one circle. Independent drivers still require
+/// the axis-order guard, whereas an intrinsically circular profile has no branch.
+#[test]
+fn circular_ellipse_exports_guard_independent_diameters() {
+    use datum_param::target::Scope;
+    use datum_param::targets::fusion::set_parameters_script;
+
+    for (profile, guarded) in [("ellipse_profile(w, h)", true), ("ellipse_profile(w, w)", false)] {
+        let src = format!("fn main() {{ emit plate(); }}
+            fn plate(w: Length = 8mm, h: Length = 8mm) -> Solid {{
+                return extrude({profile}, 4mm, datum_z());
+            }}");
+        let input = CompileInput::Source(&src);
+        let args = BTreeMap::new();
+        let c = compile_parametric(input, Some("plate"), &args);
+        let r = check_bindings(input, Some("plate"), &args);
+        let low = lower(&c, &r, "plate").expect("equal diameters");
+        assert_eq!(model_counts(&low.model).1, 0);
+        let ts = set_parameters_script(&low.model, &args, &Scope::Component(ComponentId(0)), "plate").unwrap();
+        assert_eq!(ts.contains("ellipse major axis must remain as exported"), guarded);
+        if guarded {
+            assert!(ts.contains("if(({w}) == ({h}); 1; 0)"));
+        }
+    }
+}
+
 /// One real-Fusion acceptance case: (case, example, function, the changed parameters).
 type FusionCase = (
     &'static str,
@@ -590,5 +693,156 @@ fn write_the_lowered_fusion_acceptance_scripts() {
             b.write_step(h, &out.join(format!("{case}.{suffix}.step")))
                 .expect("write the STEP");
         }
+    }
+}
+
+#[test]
+fn the_fusion_thicken_feature_tracks_a_signed_thickness_on_a_curved_patch() {
+    use datum_param::target::{EmitOptions, ParamTarget};
+    use datum_param::targets::fusion::FusionTarget;
+
+    let src = "fn main() { process fdm; emit plate(); }
+        fn plate(thickness: Length = 1mm) -> Solid {
+            let sheet = surface_patch([
+                [(0mm,0mm,0mm), (5mm,0mm,3mm), (10mm,0mm,0mm)],
+                [(0mm,8mm,0mm), (5mm,8mm,3mm), (10mm,8mm,0mm)]]);
+            return thicken(sheet, thickness);
+        }";
+    let input = CompileInput::Source(src);
+    let args = BTreeMap::new();
+    let c = compile_parametric(input, Some("plate"), &args);
+    let report = check_bindings(input, Some("plate"), &args);
+    let low = lower(&c, &report, "plate").expect("lower curved sheet and thicken separately");
+    assert!(matches!(
+        low.model.components[0].features.last().map(|f| &f.kind),
+        Some(FeatureKind::Thicken { .. })
+    ));
+    let mut invalid = low.model.clone();
+    let FeatureKind::Thicken {
+        sheet, thickness, ..
+    } = invalid.components[0].features[1].kind
+    else {
+        panic!("missing thicken");
+    };
+    invalid.components[0].features[0].kind = FeatureKind::Primitive {
+        body: sheet,
+        shape: Primitive::Box {
+            x: thickness,
+            y: thickness,
+            z: thickness,
+        },
+    };
+    assert!(invalid
+        .validate()
+        .unwrap_err()
+        .iter()
+        .any(|e| e.message.contains("surface sheet")));
+    assert!(followed(&low.model).iter().any(|name| name == "thickness"));
+    let script = FusionTarget
+        .emit(
+            &low.model,
+            &EmitOptions {
+                scope: datum_param::target::Scope::Component(ComponentId(0)),
+                ..EmitOptions::default()
+            },
+        )
+        .unwrap()
+        .remove(0)
+        .contents;
+    assert!(script.contains(".features.thickenFeatures"), "{script}");
+    assert!(script.contains("feature.thickness!.expression = expression;"));
+    assert!(
+        script.contains("thicken(root, b0_0[0], '{thickness}')"),
+        "{script}"
+    );
+    let points = [1., 2., -1.].map(|d| BTreeMap::from([("thickness".to_string(), Quantity::mm(d))]));
+    let mapping = DatumMapping {
+        components: vec![(ComponentId(0), c.root.unwrap())],
+        ..DatumMapping::default()
+    };
+    let source = DatumSource {
+        input,
+        function: Some("plate"),
+    };
+    let comparisons = check_against_datum(&low.model, source, &mapping, &points, &mut backend());
+    assert_eq!(comparisons.len(), points.len());
+    for cmp in comparisons {
+        let (expected, replayed) = cmp.outcome.expect("compare the single finished body");
+        let delta = differences(&expected, &replayed);
+        assert!(delta.is_empty(), "{delta:?}");
+    }
+}
+
+#[test]
+fn patch_control_net_and_nested_uv_trims_replay_but_fusion_reports_the_base_sheet_drivers() {
+    use datum_param::target::{EmitOptions, ParamTarget, Scope};
+    use datum_param::targets::fusion::FusionTarget;
+
+    let src = "fn main() { emit tile(); }
+        fn tile(w: Length = 20mm, inset: Dimensionless = 0.1, wall: Length = 1mm, half: Length = w / 2) -> Solid {
+            let patch = surface_patch([
+                [(0mm,0mm,0mm), (half,0mm,2mm), (w,0mm,0mm)],
+                [(0mm,8mm,0mm), (half,8mm,2mm), (w,8mm,0mm)]]);
+            let narrow = trim_surface(patch, inset, 0.9, 0, 1);
+            return thicken(trim_surface(narrow, 0.25, 0.75, 0.1, 0.8), wall);
+        }";
+    let args = BTreeMap::new();
+    let input = CompileInput::Source(src);
+    let c = compile_parametric(input, Some("tile"), &args);
+    let r = check_bindings(input, Some("tile"), &args);
+    let mut low = lower(&c, &r, "tile").expect("lower nested trims into one sheet");
+    let features = &low.model.components[0].features;
+    assert_eq!(features.len(), 2);
+    let FeatureKind::SurfacePatch { net, trims, default_sheet, .. } = &features[0].kind else {
+        panic!("missing sheet feature");
+    };
+    assert_eq!((net.len(), net[0].len(), trims.len()), (2, 3, 2));
+    assert_eq!(default_sheet.loose_faces.len(), 1);
+    assert_eq!(default_sheet.faces.len(), 1);
+    let warning = low.diagnostics.iter().find(|d| d.code.as_deref() == Some("W0910")).unwrap();
+    assert!(warning.message.contains("w, inset") && !warning.message.contains("wall"), "{warning:?}");
+
+    let script = FusionTarget.emit(&low.model, &EmitOptions {
+        scope: Scope::Component(ComponentId(0)), ..Default::default()
+    }).expect("export trimmed NURBS sheet").remove(0).contents;
+    assert!(script.contains(".NurbsSurface.create("));
+    assert!(script.contains("faces.count !== 1"));
+    assert!(script.contains("thicken(root, b0_0[0], '{wall}')"));
+    // A proposed edit to a driven wall is legal; a changed pole/trim driver
+    // must stop the same script before it assigns *any* of the requested edits.
+    use datum_param::targets::fusion::set_parameters_script;
+    let values = BTreeMap::from([
+        ("wall".to_string(), Quantity::mm(2.)),
+        ("w".to_string(), Quantity::mm(24.)),
+        ("inset".to_string(), Quantity::ratio(0.2)),
+    ]);
+    let set = set_parameters_script(&low.model, &values, &Scope::Component(ComponentId(0)), "tile").unwrap();
+    let guards = set.lines().find(|line| line.contains("const GUARDS:")).unwrap();
+    for (name, value) in [("w", "20 mm"), ("inset", "0.1"), ("half", "10 mm")] {
+        assert!(guards.contains(&format!("abs(({{{name}}}) - ({value}))")), "{guards}");
+    }
+    assert!(!guards.contains("{wall}"), "the thicken distance remains editable");
+    assert!(set.find("checkGuards(GUARDS, AT").unwrap() < set.find("expression = NEW[N(d)]").unwrap());
+
+    // A second component without sheets shares this design's parameters. Exporting it
+    // alone must allow their edits, independently of the sheet in the other component.
+    low.model.components.push(Component { name: "unrelated".into(), role: ComponentRole::Made,
+        bodies: vec![], features: vec![], occurrences: vec![] });
+    let other = set_parameters_script(&low.model, &values, &Scope::Component(ComponentId(1)), "other").unwrap();
+    assert!(!other.contains("requires re-export of its fixed NURBS sheet"));
+    low.model.components.pop();
+
+    let points = [BTreeMap::new(), BTreeMap::from([
+        ("w".to_string(), Quantity::mm(24.)),
+        ("inset".to_string(), Quantity::ratio(0.18)),
+        ("wall".to_string(), Quantity::mm(0.6)),
+    ])];
+    let mapping = DatumMapping { components: vec![(ComponentId(0), c.root.unwrap())], ..Default::default() };
+    let copies = check_against_datum(&low.model, DatumSource { input, function: Some("tile") },
+        &mapping, &points, &mut backend());
+    assert_eq!(copies.len(), 2);
+    for cmp in copies {
+        let (expected, replayed) = cmp.outcome.unwrap();
+        assert!(differences(&expected, &replayed).is_empty());
     }
 }

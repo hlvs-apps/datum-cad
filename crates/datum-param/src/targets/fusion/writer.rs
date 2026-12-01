@@ -59,8 +59,9 @@ pub fn capabilities() -> Capabilities {
     Capabilities {
         target: "fusion",
         rows: vec![
+            row(C::SurfacePatch, Partial("exact NURBS sheet and rectangular boundary in a base feature; changes to its poles or trims require re-export"), true),
             row(C::Parameter, Partial("Length / Angle / Count / ratio (and Area, Volume, Force, Stress, Mass, Time); names resolved at run time; ranges are comments and every guard is checked by the scripts (after the recompute; the parameters script also before it assigns); a structural parameter is built in at export (no user parameter)"), true),
-            row(C::Sketch, Partial("base / offset / angled planes and the plane normal to a path start; lines, three-point arcs, circles, rectangles, polygons fully dimensioned; a spline path runs through FIXED points"), true),
+            row(C::Sketch, Partial("base / offset / angled planes and the plane normal to a path start; lines, three-point arcs, circles, ellipses (major-axis order checked), rectangles, polygons fully dimensioned; a spline path runs through FIXED points"), true),
             row(C::Extrude, Parametric, true),
             row(C::Revolve, Parametric, true),
             row(C::Sweep, Partial("along a line / arc chain (parametric) or a spline (fixed points)"), true),
@@ -68,6 +69,8 @@ pub fn capabilities() -> Capabilities {
             row(C::Primitive, Parametric, true),
             row(C::Fillet, Partial("edges picked by key once, on the default geometry; Fusion's topology naming carries them"), true),
             row(C::Chamfer, Partial("edges picked by key once, on the default geometry"), true),
+            row(C::Stitch, Parametric, true),
+            row(C::Thicken, Parametric, true),
             row(C::Shell, Partial("open faces picked by key once, on the default geometry"), true),
             row(C::Combine, Partial("the tools of a body pattern are the copies present at build time"), true),
             row(C::Move, Partial("a rotation axis is fixed at export (the angle follows)"), true),
@@ -527,6 +530,16 @@ impl<'m> Writer<'m> {
         for (k, c) in s.curves.iter().enumerate() {
             let cs = format!("{site}.curves[{k}]");
             match c {
+                Curve::Ellipse { center, width, height } => {
+                    let (u, v) = (self.coord(&cs, center.u), self.coord(&cs, center.v));
+                    let (w, h) = (self.ex(&cs, *width), self.ex(&cs, *height));
+                    let center = nums(&[self.val(center.u), self.val(center.v)]);
+                    let sizes = nums(&[self.val(*width), self.val(*height)]);
+                    self.line(&format!(
+                        "ellipse({fv}, {center}, {sizes}, [{}, {}], [{}, {}]);",
+                        js(&u), js(&v), js(&w), js(&h)
+                    ));
+                }
                 Curve::Circle { center, diameter } => {
                     let (ue, ve) = (self.coord(&cs, center.u), self.coord(&cs, center.v));
                     let de = self.ex(&cs, *diameter);
@@ -814,6 +827,29 @@ impl<'m> Writer<'m> {
                 let d = self.ex(&site, *distance);
                 self.line(&format!("const {fv} = chamfer({cv}, {es}, {});", js(&d)));
             }
+            FeatureKind::Stitch { sheets, body } => {
+                self.line(&format!(
+                    "const {fv} = stitch({cv}, {});", self.bodies_list(ci, sheets)
+                ));
+                self.result(ci, &fv, BodyOp::New(*body));
+                for sheet in sheets {
+                    self.line(&format!("b{ci}_{} = [];", sheet.0));
+                }
+            }
+            FeatureKind::Thicken {
+                sheet,
+                thickness,
+                body,
+            } => {
+                let distance = self.ex(&site, *thickness);
+                self.line(&format!(
+                    "const {fv} = thicken({cv}, b{ci}_{}[0], {});",
+                    sheet.0,
+                    js(&distance)
+                ));
+                self.result(ci, &fv, BodyOp::New(*body));
+                self.line(&format!("b{ci}_{} = [];", sheet.0));
+            }
             FeatureKind::Shell {
                 body,
                 open,
@@ -980,6 +1016,15 @@ impl<'m> Writer<'m> {
                 }
             }
             FeatureKind::Hole(h) => self.hole(ci, cv, fi, &site, &f.name, h),
+            FeatureKind::SurfacePatch { body, default_sheet, .. } => {
+                if self.exact_body(ci, cv, &site, *body, default_sheet, Construct::SurfacePatch).is_none() {
+                    return;
+                }
+                self.line(&format!(
+                    "if (b{ci}_{b}[0].isSolid || b{ci}_{b}[0].faces.count !== 1) throw new Error({});",
+                    js(&format!("{site}: expected a single-face NURBS sheet")), b = body.0,
+                ));
+            }
             FeatureKind::Frozen(fz) => {
                 let Some(desc) = fz.geometry.brep.as_deref() else {
                     self.unsupported(
@@ -989,58 +1034,69 @@ impl<'m> Writer<'m> {
                     );
                     return;
                 };
-                // The frozen body's name doubles as its function's identifier
-                // (`datumFrozen_<name>`): an identifier, unique in the script.
-                let base: String = self
-                    .body_name(ci, fz.body)
-                    .chars()
-                    .map(|c| {
-                        if c.is_ascii_alphanumeric() || c == '_' {
-                            c
-                        } else {
-                            '_'
-                        }
-                    })
-                    .collect();
-                let mut name = if base.is_empty() {
-                    "frozen".to_string()
+                let Some(name) = self.exact_body(ci, cv, &site, fz.body, desc, Construct::Frozen) else {
+                    return;
+                };
+                let ignores = if fz.ignores.is_empty() {
+                    String::new()
                 } else {
-                    base
+                    format!(" (does not follow {})", fz.ignores.join(", "))
                 };
-                let stem = name.clone();
-                let mut k = 2;
-                while self.frozen_names.contains(&name) {
-                    name = format!("{stem}_{k}");
-                    k += 1;
+                self.note(format!(
+                    "{site}: a FROZEN exact body `{}` (base feature frozen_{name}){ignores}",
+                    fz.geometry.id
+                ));
+            }
+        }
+    }
+
+    fn exact_body(&mut self, ci: usize, cv: &str, site: &str, body: BodyId,
+                  desc: &datum_core::geom::BrepDesc, construct: Construct) -> Option<String> {
+        // The frozen body's name doubles as its function's identifier
+        // (`datumFrozen_<name>`): an identifier, unique in the script.
+        let base: String = self
+            .body_name(ci, body)
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '_' {
+                    c
+                } else {
+                    '_'
                 }
-                let built = match self.data_mode {
-                    None => super::brep::frozen_body_ts(desc, &name).map(|ts| (ts, None)),
-                    Some(max) => super::brep::frozen_body_reader(desc, &name, max)
-                        .map(|(ts, slices)| (ts, Some(slices))),
-                };
-                match built {
-                    Ok((ts, slices)) => {
-                        self.frozen_names.push(name.clone());
-                        self.frozen_fns.push(ts);
-                        if let Some(slices) = slices {
-                            self.frozen_data.push((name.clone(), slices));
-                        }
-                        self.line(&format!(
-                            "b{ci}_{} = [datumFrozen_{name}({cv})];",
-                            fz.body.0
-                        ));
-                        let ignores = if fz.ignores.is_empty() {
-                            String::new()
-                        } else {
-                            format!(" (does not follow {})", fz.ignores.join(", "))
-                        };
-                        self.note(format!(
-                            "{site}: a FROZEN exact body `{}` (base feature frozen_{name}){ignores}",
-                            fz.geometry.id
-                        ));
-                    }
-                    Err(e) => self.unsupported(&site, Construct::Frozen, &e.to_string()),
+            })
+            .collect();
+        let mut name = if base.is_empty() {
+            "frozen".to_string()
+        } else {
+            base
+        };
+        let stem = name.clone();
+        let mut k = 2;
+        while self.frozen_names.contains(&name) {
+            name = format!("{stem}_{k}");
+            k += 1;
+        }
+        let built = match self.data_mode {
+            None => super::brep::frozen_body_ts(desc, &name).map(|ts| (ts, None)),
+            Some(max) => super::brep::frozen_body_reader(desc, &name, max)
+                .map(|(ts, slices)| (ts, Some(slices))),
+        };
+        match built {
+            Ok((ts, slices)) => {
+                self.frozen_names.push(name.clone());
+                self.frozen_fns.push(ts);
+                if let Some(slices) = slices {
+                    self.frozen_data.push((name.clone(), slices));
                 }
+                self.line(&format!(
+                    "b{ci}_{} = [datumFrozen_{name}({cv})];",
+                    body.0
+                ));
+                Some(name)
+            }
+            Err(e) => {
+                self.unsupported(site, construct, &e.to_string());
+                None
             }
         }
     }
@@ -1820,7 +1876,7 @@ fn root_component(model: &ParamModel, scope: &Scope) -> Result<Option<usize>, Em
 /// Fusion can move (only constants or structural ones) is left out: it cannot change.
 /// Second: every guard that CANNOT be checked in Fusion (no Fusion unit for its dimension,
 /// an expression it cannot print), as `note (why)` with the guard's source span.
-fn guard_table(model: &ParamModel) -> (Vec<String>, Vec<(String, Option<Span>)>) {
+fn guard_table(model: &ParamModel, component: Option<usize>) -> (Vec<String>, Vec<(String, Option<Span>)>) {
     let printer = Printer::new(model);
     let all = model.params.len();
     let mut rows = Vec::new();
@@ -1875,6 +1931,87 @@ fn guard_table(model: &ParamModel) -> (Vec<String>, Vec<(String, Option<Span>)>)
             js(&g.note)
         ));
     }
+    // A Fusion ellipse has a fixed major-axis direction. Changing the longer
+    // diameter, including moving into or out of a circle, needs a re-export.
+    for (ci, comp) in model.components.iter().enumerate() {
+        if component.is_some_and(|selected| ci != selected) {
+            continue;
+        }
+        // Check a sheet driver once even if this component has several patches using it.
+        // Parameter names, including editable derived names, resolve through the same
+        // OLD+NEW substitution as datum's ordinary guards, before the first assignment.
+        let mut seen = std::collections::BTreeSet::new();
+        for f in &comp.features {
+            let FeatureKind::SurfacePatch { fixed_drivers, .. } = &f.kind else { continue };
+            for driver in fixed_drivers {
+                if !seen.insert(driver) { continue; }
+                let Some(p) = model.param(driver) else { continue };
+                let note = format!("{}/{}: changing {driver} requires re-export of its fixed NURBS sheet", comp.name, f.name);
+                // Fusion computes in cm/radians. Allow conversion roundoff, while
+                // comparing far more tightly than a geometric require/ensure.
+                let roundoff = Quantity::new(64. * f64::EPSILON * p.default.value.abs().max(1.), p.dim);
+                match (literal(p.default), literal(roundoff)) {
+                    (Ok((value, _)), Ok((tol, _))) => rows.push(format!(
+                        "[{}, '==', '1', '', 1, 0, true, {}]",
+                        js(&format!("if(abs(({{{driver}}}) - ({value})) <= ({tol}); 1; 0)")), js(&note)
+                    )),
+                    (Err(e), _) | (_, Err(e)) => unchecked.push((format!("{note} ({})", e.message()), None)),
+                }
+            }
+        }
+        let curves = comp.features.iter().filter_map(|f| match &f.kind {
+            FeatureKind::Sketch(sk) => Some((f.name.as_str(), &sk.curves)),
+            _ => None,
+        });
+        for (name, sketch_curves) in curves {
+            for curve in sketch_curves {
+                let Curve::Ellipse { width, height, .. } = curve else {
+                    continue;
+                };
+                if width == height {
+                    continue;
+                }
+                let mut reads = model.arena.reads(*width);
+                reads.extend(model.arena.reads(*height));
+                if !reads
+                    .iter()
+                    .any(|n| model.param(n).is_some_and(|p| !p.structural))
+                {
+                    continue;
+                }
+                let note = format!(
+                    "{}/{name} ellipse major axis must remain as exported",
+                    comp.name
+                );
+                match (printer.print(*width, all), printer.print(*height, all)) {
+                    (Ok(w), Ok(h)) => {
+                        let Some((x, y)) = model
+                            .default_value(*width)
+                            .zip(model.default_value(*height))
+                        else {
+                            unchecked.push((format!("{note} (unknown diameter)"), None));
+                            continue;
+                        };
+                        let op = match x.value.total_cmp(&y.value) {
+                            std::cmp::Ordering::Less => "<",
+                            std::cmp::Ordering::Equal => "==",
+                            std::cmp::Ordering::Greater => ">",
+                        };
+                        // Evaluate to an integer, so the guard machinery's length
+                        // tolerance cannot mask a change of axis or a switch to a circle.
+                        rows.push(format!(
+                            "[{}, '==', '1', '', 1, 0, true, {}]",
+                            js(&format!("if(({w}) {op} ({h}); 1; 0)")),
+                            js(&note)
+                        ));
+                    }
+                    (Err(e), _) | (_, Err(e)) => {
+                        unchecked.push((format!("{note} ({})", e.message()), None));
+                    }
+                }
+            }
+        }
+    }
     (rows, unchecked)
 }
 
@@ -1882,7 +2019,7 @@ fn guard_table(model: &ParamModel) -> (Vec<String>, Vec<(String, Option<Span>)>)
 /// each with the guard's source span (`None`: a hand-built model) — the export warns about
 /// them (`W0922`) and `--strict` refuses them.
 pub fn unchecked_guards(model: &ParamModel) -> Vec<(String, Option<Span>)> {
-    guard_table(model).1
+    guard_table(model, None).1
 }
 
 /// The `GUARDS` table line of a script (inside `run()`), if the model has a checkable guard.
@@ -2048,7 +2185,7 @@ fn build_script_mode(
     ));
     w.line("const root = DESIGN.rootComponent;");
     w.params(&fusion);
-    let (guard_rows, unchecked) = guard_table(model);
+    let (guard_rows, unchecked) = guard_table(model, flatten);
     let guards = guards_ts(&guard_rows);
     if let Some(g) = &guards {
         w.line("// ---- datum's conditions on the parameters (checked after the recompute)");
@@ -2277,7 +2414,7 @@ pub fn set_parameters_script(
         let (text, _) = literal(*q).map_err(|e| EmitError::Options(e.message()))?;
         rows.push(format!("[{}, {}, {}]", js(name), js(&text), js(unit)));
     }
-    let (guard_rows, unchecked) = guard_table(model);
+    let (guard_rows, unchecked) = guard_table(model, flatten);
     let mut s = String::from(
         "// Generated by datum-param (Fusion 360 target): set parameters of the OPEN document,\n\
          // recompute and report. It changes nothing unless the active design is this export, every\n\

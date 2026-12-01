@@ -14,9 +14,9 @@
 //!   drawings use); fasteners steel grey.
 //! - **Fastener pose** — a LOCATED bolt's screw lies on its mate axis (the base
 //!   side's frame `+Z` points toward the head), its head bearing on the second
-//!   operand's outer face: the face is MEASURED as that part's extent along the axis
-//!   above the mating plane, in the mate frame (a raised boss near the hole can make
-//!   the head float — documented approximation). A legacy (un-located) bolt sits on
+//!   operand's outer face. A washer measures the bearing height within its annular
+//!   footprint. A bare screw uses the full extent along the axis (a raised boss can
+//!   make the head float — documented approximation). A legacy (un-located) bolt sits on
 //!   the `+Z` stack axis with its head on top of the stack — the same head seat the
 //!   accessibility check assumes.
 //! - **Determinism** — fixed member/connector order, a fixed palette, and the
@@ -35,10 +35,10 @@ use crate::assembly::Transform;
 use crate::assembly::{member_display_names, world_interface_frame, AssemblyGraph, SolveResult};
 use crate::diag::Diagnostic;
 use crate::geom::{
-    lower_standard_part, lower_with_placements, placement_of, AssemblyStepItem, GeometryBackend,
-    GeometryResult, Handle,
+    lower_envelope, lower_standard_part, lower_with_placements, placement_of, AssemblyStepItem,
+    BBox, GeometryBackend, GeometryError, GeometryResult, Handle,
 };
-use crate::ir::{ConnectorKind, Design, NutRef, PanelNut, StandardPartKind};
+use crate::ir::{ConnectorKind, Design, Envelope, NutRef, PanelNut, Quantity, StandardPartKind};
 use crate::span::Span;
 
 /// The member colour palette (linear RGB), indexed by member order — the same soft
@@ -265,9 +265,9 @@ pub fn plan_assembly_export(
 /// The SOLVED pose of the envelope of fastener `part` on the bolted `e`: the transform from
 /// the envelope's local frame (shank along `+Z` from 0 to its length, head above) to the
 /// assembly's. A LOCATED bolt lies on its mate axis (the base side's frame `+Z` toward the
-/// head) with its head bearing on the clamped part's outer face — that part's extent above
-/// the mating plane, MEASURED in the mate frame on `clamped` (member `e.b`'s placed solid;
-/// read only for a located bolt); a legacy (un-located) bolt sits on the `+Z` stack axis with
+/// head) with its head bearing on the clamped part or the washer. The bearing height is
+/// measured in the mate frame on `clamped` (member `e.b`'s placed solid), within an
+/// installed washer's footprint. A legacy (un-located) bolt sits on the `+Z` stack axis with
 /// its head on top of the stack. The one pose both assembled STEPs and the parametric export
 /// place a fastener at. `Err` carries the reason (the caller localizes it, `E0504`).
 pub fn fastener_pose(
@@ -290,8 +290,9 @@ pub fn fastener_pose(
         .map(|q| q.value)
         .unwrap_or(0.0);
     let shank_offset = if part.kind == StandardPartKind::CapScrew {
-        length
+        length - conn.washer_thickness(design)
     } else {
+        // A washer's local base is already the bearing face of the plate.
         0.0
     };
     let pose = if crate::assembly::connector_is_located(design, conn) {
@@ -301,12 +302,14 @@ pub fn fastener_pose(
         let Some(b_handle) = clamped else {
             return Err("the clamped part did not build".into());
         };
-        // The clamped part's extent above the mating plane, measured IN the mate
-        // frame (exact for a part square to its own frame).
-        let local = place(backend, b_handle, &w.inverse())
-            .and_then(|h| backend.measure_bbox(h))
-            .map_err(|e| e.message)?;
-        let seat = local.max[2];
+        let local = place(backend, b_handle, &w.inverse()).map_err(|e| e.message)?;
+        let bounds = backend.measure_bbox(local).map_err(|e| e.message)?;
+        let seat = if let Some(washer) = conn.washer() {
+            let ring = design.standard_parts.get(washer).ok_or("its washer is missing")?;
+            washer_seat(backend, local, &bounds, &ring.envelope).map_err(|e| e.message)?
+        } else {
+            bounds.max[2]
+        };
         if !seat.is_finite() {
             return Err("the clamped part's extent is not finite".into());
         }
@@ -340,6 +343,52 @@ pub fn fastener_pose(
     Ok(pose)
 }
 
+/// Height of the clamped material under the washer's bearing annulus in the mate frame.
+fn washer_seat(
+    backend: &mut impl GeometryBackend,
+    clamped: Handle,
+    bounds: &BBox,
+    washer: &Envelope,
+) -> GeometryResult<f64> {
+    let Envelope::AnnularRing { outer_diameter, bore, .. } = washer else {
+        return Err(GeometryError::new("the head washer has no annular envelope"));
+    };
+    // Extend the tool beyond both ends so the boolean's end planes cannot set the seat.
+    let bottom = bounds.min[2] - 1.;
+    let footprint = Envelope::AnnularRing {
+        outer_diameter: *outer_diameter,
+        bore: *bore,
+        width: Quantity::mm(bounds.max[2] + 1. - bottom),
+    };
+    let column = lower_envelope(&footprint, backend)?;
+    let column = backend.translate(column, 0., 0., bottom)?;
+    let support = backend.intersect(clamped, column)?;
+    let volume = backend.volume(support)?;
+    if !volume.is_finite() || volume <= 0. {
+        return Err(GeometryError::new("no clamped material under the washer's bearing annulus"));
+    }
+    Ok(backend.measure_bbox_tight(support)?.max[2])
+}
+
+/// Build a bolt's standard part (screw or head washer) at its seated pose.
+pub(crate) fn placed_fastener(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    e: &crate::assembly::AssemblyEdge,
+    part: &crate::ir::StandardPart,
+    placements: &crate::geom::Placements,
+    backend: &mut impl GeometryBackend,
+) -> Result<Handle, String> {
+    let clamped = graph
+        .parts
+        .get(e.b)
+        .and_then(|p| placement_of(placements, p.shape));
+    let pose = fastener_pose(design, graph, solved, e, part, clamped, backend)?;
+    let envelope = lower_standard_part(part, backend).map_err(|e| e.message)?;
+    place(backend, envelope, &pose).map_err(|e| e.message)
+}
+
 /// The HARDWARE of an assembly at its solved pose: every bolted fastener's norm envelope
 /// (connector order) and every `panel_mount`'s nut (connector order), each named — a
 /// fastener by its designation, a nut by [`panel_nut_name`] — and de-duplicated (`-2`, `-3`
@@ -369,13 +418,8 @@ pub fn place_hardware(
             )
             .with_code("E0504")]
         };
-        let clamped = graph
-            .parts
-            .get(e.b)
-            .and_then(|p| placement_of(placements, p.shape));
-        let pose = fastener_pose(design, graph, solved, e, part, clamped, backend).map_err(fail)?;
-        let envelope = lower_standard_part(part, backend).map_err(|e| fail(e.message))?;
-        let placed = place(backend, envelope, &pose).map_err(|e| fail(e.message))?;
+        let placed =
+            placed_fastener(design, graph, solved, e, part, placements, backend).map_err(fail)?;
         fasteners.push(AssemblyStepItem {
             handle: placed,
             name,
@@ -460,22 +504,21 @@ pub fn hardware(design: &Design, graph: &AssemblyGraph, mut used: Vec<String>) -
         let Some(conn) = design.connectors.get(e.connector) else {
             continue;
         };
-        let ConnectorKind::Bolted { fastener } = conn.kind else {
-            continue;
-        };
-        let Some(part) = design.standard_parts.get(fastener) else {
-            continue;
-        };
-        let name = unique(format!(
-            "{} {}",
-            part.kind.norm_reference(),
-            part.designation
-        ));
-        out.fasteners.push(NamedFastener {
-            edge,
-            part: fastener,
-            name,
-        });
+        for index in conn.fastener().into_iter().chain(conn.washer()) {
+            let Some(part) = design.standard_parts.get(index) else {
+                continue;
+            };
+            let name = unique(format!(
+                "{} {}",
+                part.kind.norm_reference(),
+                part.designation
+            ));
+            out.fasteners.push(NamedFastener {
+                edge,
+                part: index,
+                name,
+            });
+        }
     }
     for site in panel_nut_sites(design, graph) {
         let base = panel_nut_name(design, graph, &site);

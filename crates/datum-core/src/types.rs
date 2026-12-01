@@ -17,6 +17,8 @@ pub enum Type {
     Scalar(Dimension),
     /// A boolean (the result of a comparison; argument to require/ensure).
     Bool,
+    /// A finite parametric surface face. Stitch or thicken it to produce a solid.
+    Surface,
     /// An opaque solid shape (the result of geometry builders / fn returns).
     Solid,
     /// A PART (LANGUAGE v2): a single solid or a hierarchy of sub-parts joined by
@@ -167,6 +169,7 @@ impl Type {
         }
         match name {
             "Bool" => Some(Type::Bool),
+            "Surface" => Some(Type::Surface),
             "Solid" => Some(Type::Solid),
             "Part" => Some(Type::Part),
             "Axis" => Some(Type::Axis),
@@ -252,6 +255,7 @@ impl Type {
             Type::Axis => "Axis".to_string(),
             Type::Profile => "Profile".to_string(),
             Type::Path => "Path".to_string(),
+            Type::Surface => "Surface".to_string(),
             Type::Face => "Face".to_string(),
             Type::FaceSet => "FaceSet".to_string(),
             Type::EdgeSet => "EdgeSet".to_string(),

@@ -336,6 +336,16 @@ fn kind_atoms(
             k.push(Atom::Tag("revolve"));
             quantities(k, &[width, height, angle]);
         }
+        ShapeKind::SurfacePatch { net } => {
+            k.push(Atom::Tag("surface_patch"));
+            k.push(Atom::Int(net.len() as u64));
+            for row in net {
+                k.push(Atom::Int(row.len() as u64));
+                for [x, y, z] in row {
+                    quantities(k, &[x, y, z]);
+                }
+            }
+        }
         ShapeKind::Sphere { diameter } => {
             k.push(Atom::Tag("sphere"));
             quantities(k, &[diameter]);
@@ -408,6 +418,35 @@ fn kind_atoms(
             k.push(Atom::Tag("sweep"));
             profile_atoms(design, *profile, k, 0)?;
             path_atoms(design, *path, k)?;
+        }
+        ShapeKind::Stitch => k.push(Atom::Tag("stitch")),
+        ShapeKind::Thicken { distance } => {
+            k.push(Atom::Tag("thicken"));
+            quantities(k, &[distance]);
+        }
+        ShapeKind::SweepSections { profiles, path } => {
+            k.push(Atom::Tag("sweep_sections"));
+            k.push(Atom::Int(profiles.len() as u64));
+            for p in profiles {
+                profile_atoms(design, *p, k, 0)?;
+            }
+            path_atoms(design, *path, k)?;
+        }
+        ShapeKind::TrimSurface { bounds } => {
+            k.push(Atom::Tag("trim_surface"));
+            for q in bounds {
+                quantities(k, &[q]);
+            }
+        }
+        ShapeKind::PlacedLoft { sections } => {
+            k.push(Atom::Tag("placed_loft"));
+            k.push(Atom::Int(sections.len() as u64));
+            for section in sections {
+                profile_atoms(design, section.profile, k, 0)?;
+                for q in section.origin.iter().chain(&section.rotation) {
+                    quantities(k, &[q]);
+                }
+            }
         }
         ShapeKind::Loft { profiles, height } => {
             k.push(Atom::Tag("loft"));
@@ -605,9 +644,14 @@ fn profile_atoms(design: &Design, id: ProfileId, k: &mut Vec<Atom>, depth: usize
     if depth > MAX_PROFILE_DEPTH {
         return None;
     }
-    match design.profiles.get(id.0)? {
+    let profile = design.profiles.get(id.0)?;
+    match profile {
         Profile::Rect { w, h } => {
             k.push(Atom::Tag("p.rect"));
+            quantities(k, &[w, h]);
+        }
+        Profile::Ellipse { w, h } => {
+            k.push(Atom::Tag("p.ellipse"));
             quantities(k, &[w, h]);
         }
         Profile::Circle { d } => {
@@ -622,8 +666,13 @@ fn profile_atoms(design: &Design, id: ProfileId, k: &mut Vec<Atom>, depth: usize
             k.push(Atom::Tag("p.rounded_rect"));
             quantities(k, &[w, h, r]);
         }
-        Profile::Polygon { points } => {
-            k.push(Atom::Tag("p.polygon"));
+        Profile::Polygon { points } | Profile::Spline { points } => {
+            let tag = if matches!(profile, Profile::Spline { .. }) {
+                "p.spline"
+            } else {
+                "p.polygon"
+            };
+            k.push(Atom::Tag(tag));
             k.push(Atom::Int(points.len() as u64));
             for (x, y) in points {
                 quantities(k, &[x, y]);

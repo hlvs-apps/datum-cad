@@ -17,15 +17,8 @@
 //! "non-standard length") rather than a panic when the designation is outside the
 //! modeled subset, so the evaluator can surface a clean compile diagnostic.
 //!
-//! ## Scope note (deliberate, per the M3 roadmap)
-//!
-//! These factories are Rust, NOT `.datum` source. The full standard-part catalog
-//! and any `.datum` std-lib that names these parts are deferred to **post-v2**
-//! (the current language has no loops/arrays/strings and the surface is about to
-//! change). Only a MINIMAL set of language builders — `cap_screw` / `hex_nut` /
-//! `ball_bearing` — instantiate these from a `.datum` program (see
-//! [`crate::eval`]); the durable model and its data live here in Rust so they
-//! survive the planned language-surface rewrite.
+//! The surface builders `cap_screw`, `hex_nut`, `plain_washer`, and `ball_bearing`
+//! expose these factories through the evaluator.
 
 use std::collections::BTreeMap;
 
@@ -151,6 +144,44 @@ pub fn cap_screw(designation: &str, span: Span) -> Result<StandardPart, BuildErr
         dimensions,
         mounting,
         envelope,
+        span,
+    })
+}
+
+/// Build an ISO 7089 plain washer for a metric screw, with its annular envelope.
+pub fn plain_washer(designation: &str, span: Span) -> Result<StandardPart, BuildError> {
+    let size = norms::parse_metric_thread(designation)
+        .filter(|t| t.length.is_none())
+        .ok_or_else(|| {
+            BuildError::new(format!(
+                "plain washer needs a bare metric size, found `{designation}`"
+            ))
+        })?;
+    let (bore, outer, thickness) = norms::plain_washer(size.nominal).ok_or_else(|| {
+        BuildError::new(format!(
+            "plain washer size {designation} is outside the modeled ISO 7089 subset"
+        ))
+    })?;
+    let dimensions = BTreeMap::from([
+        ("nominal".into(), Quantity::mm(size.nominal)),
+        ("bore".into(), Quantity::mm(bore)),
+        ("outer_diameter".into(), Quantity::mm(outer)),
+        ("thickness".into(), Quantity::mm(thickness)),
+    ]);
+    Ok(StandardPart {
+        designation: size.size_designation(),
+        kind: StandardPartKind::PlainWasher,
+        process: purchased(StandardPartKind::PlainWasher),
+        dimensions,
+        mounting: vec![MountingInterface::provides(
+            "bearing_face",
+            empty_signature("BearingFace"),
+        )],
+        envelope: Envelope::AnnularRing {
+            outer_diameter: Quantity::mm(outer),
+            bore: Quantity::mm(bore),
+            width: Quantity::mm(thickness),
+        },
         span,
     })
 }

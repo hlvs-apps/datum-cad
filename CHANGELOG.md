@@ -15,6 +15,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 - Each emitted part keeps its manufacturing settings. Later assignments cannot change its cutter files, wall check, or material diagnostic. Conflicting manufacturing settings for a shared part report both uses.
 
+## [0.16.0.0] - 2026-12-01
+
+### Added
+
+- `ellipse_profile(width, height)` constructs an ellipse from its full diameters.
+  `spline_profile(points)` interpolates a closed outline through ordered 2D landmarks.
+  Both can be extruded, revolved, swept, or used as loft sections. Fusion exports
+  ellipses in native sketch features with driving dimensions for both radii.
+- `loft_sections([(profile, origin, rotation), …])` blends profiles at independently
+  positioned and rotated stations. Fusion exports these features as frozen geometry.
+- `surface_patch(rows)` constructs a tensor-product B-spline face from a 3D control net.
+  Move an interior control point to reshape its local knot spans. `trim_surface` retains
+  a rectangular UV region. `thicken` gives a face signed thickness, and `stitch`
+  sews faces sharing their boundaries into a closed solid. Fusion exports the trimmed
+  sheet as an exact base feature followed by native Thicken or Stitch. Thickness can
+  be edited in Fusion. Control-net and trim edits require re-export from Datum.
+- `sweep_sections(profiles, path)` varies the section along open or closed point paths,
+  circular arcs, and helices. Each section is pinned to its path station.
+- `plain_washer(M8)` and the optional fourth argument of `bolt` add an ISO 7089
+  head-side washer. Its thickness shifts the screw, and the assembly export and bill
+  of materials include the installed washer.
+
 ## [0.15.0.0] - 2026-11-30
 
 ### Added

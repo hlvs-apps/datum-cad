@@ -1,0 +1,28 @@
+// A hollow oval transition with a round inlet and a tilted, offset outlet.
+// wall is the difference of section radii at each station.
+fn envelope(inlet: Length, outlet_width: Length, outlet_height: Length, shift: Length) -> Solid {
+    return loft_sections([
+        (circle_profile(inlet), (0mm, 0mm, 0mm), (0deg, 0deg, 0deg)),
+        (ellipse_profile((inlet + outlet_width) / 2, (inlet + outlet_height) / 2),
+         (shift / 4, 0mm, 14mm), (0deg, 8deg, 0deg)),
+        (ellipse_profile(outlet_width, outlet_height),
+         (shift, 0mm, 45mm), (0deg, 20deg, 0deg)),
+    ]);
+}
+
+fn offset_duct(inlet: Length = 24mm, outlet_width: Length = 34mm,
+               outlet_height: Length = 18mm, shift: Length = 14mm,
+               wall: Length = 2mm) -> Solid {
+    require(wall > 0mm);
+    require(inlet > 2 * wall);
+    require(outlet_width > 2 * wall);
+    require(outlet_height > 2 * wall);
+    let outside = envelope(inlet, outlet_width, outlet_height, shift);
+    let inside = envelope(inlet - 2 * wall, outlet_width - 2 * wall, outlet_height - 2 * wall, shift);
+    return cut(outside, inside);
+}
+
+fn main() {
+    process fdm;
+    emit offset_duct();
+}

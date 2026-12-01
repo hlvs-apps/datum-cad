@@ -3621,6 +3621,7 @@ fn both_ways_kind(kind: ConnectorKind) -> bool {
         ConnectorKind::Coaxial
             | ConnectorKind::FaceMate
             | ConnectorKind::Bolted { .. }
+            | ConnectorKind::BoltedWithWasher { .. }
             | ConnectorKind::Glued
             | ConnectorKind::Nested
             | ConnectorKind::PanelMount

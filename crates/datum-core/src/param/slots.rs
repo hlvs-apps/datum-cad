@@ -97,6 +97,10 @@ pub enum ShapeField {
     Width,
     Angle,
     AxisOffset,
+    TrimBound(usize),
+    PatchPole { row: usize, col: usize, coord: Coord },
+    SectionOrigin { index: usize, coord: Coord },
+    SectionRotation { index: usize, coord: Coord },
     Bore,
     Radius,
     Distance,
@@ -443,6 +447,32 @@ fn visit_shape(kind: &mut ShapeKind, f: &mut dyn FnMut(ShapeField, &mut Quantity
             f(F::Nz, nz);
         }
         ShapeKind::Extrude { height, .. } | ShapeKind::Loft { height, .. } => f(F::Height, height),
+        ShapeKind::Stitch => {}
+        ShapeKind::Thicken { distance } => f(F::Distance, distance),
+        ShapeKind::TrimSurface { bounds } => {
+            for (i, q) in bounds.iter_mut().enumerate() {
+                f(F::TrimBound(i), q);
+            }
+        }
+        ShapeKind::SurfacePatch { net } => {
+            for (row, points) in net.iter_mut().enumerate() {
+                for (col, point) in points.iter_mut().enumerate() {
+                    for (coord, q) in Coord::XYZ.into_iter().zip(point) {
+                        f(F::PatchPole { row, col, coord }, q);
+                    }
+                }
+            }
+        }
+        ShapeKind::PlacedLoft { sections } => {
+            for (index, section) in sections.iter_mut().enumerate() {
+                for (coord, q) in Coord::XYZ.into_iter().zip(&mut section.origin) {
+                    f(F::SectionOrigin { index, coord }, q);
+                }
+                for (coord, q) in Coord::XYZ.into_iter().zip(&mut section.rotation) {
+                    f(F::SectionRotation { index, coord }, q);
+                }
+            }
+        }
         ShapeKind::Shell { thickness, .. } => f(F::Thickness, thickness),
         ShapeKind::Gear {
             module,
@@ -481,6 +511,7 @@ fn visit_shape(kind: &mut ShapeKind, f: &mut dyn FnMut(ShapeField, &mut Quantity
         }
         ShapeKind::Axis
         | ShapeKind::Sweep { .. }
+            | ShapeKind::SweepSections { .. }
         | ShapeKind::Union
         | ShapeKind::Cut
         | ShapeKind::CutOpt
@@ -497,7 +528,7 @@ fn visit_shape(kind: &mut ShapeKind, f: &mut dyn FnMut(ShapeField, &mut Quantity
 fn visit_profile(p: &mut Profile, f: &mut dyn FnMut(ProfileField, &mut Quantity)) {
     use ProfileField as F;
     match p {
-        Profile::Rect { w, h } => {
+        Profile::Rect { w, h } | Profile::Ellipse { w, h } => {
             f(F::W, w);
             f(F::H, h);
         }
@@ -511,7 +542,7 @@ fn visit_profile(p: &mut Profile, f: &mut dyn FnMut(ProfileField, &mut Quantity)
             f(F::H, h);
             f(F::R, r);
         }
-        Profile::Polygon { points } => {
+        Profile::Polygon { points } | Profile::Spline { points } => {
             for (index, (x, y)) in points.iter_mut().enumerate() {
                 f(
                     F::Point {

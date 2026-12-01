@@ -262,6 +262,8 @@ pub enum Segment {
 pub enum Curve {
     /// A full circle (closed).
     Circle { center: P2, diameter: ExprId },
+    /// A closed ellipse with full diameters along the sketch's u and v axes.
+    Ellipse { center: P2, width: ExprId, height: ExprId },
     /// An axis-aligned rectangle (closed): `corner` and the corner + (`width`, `height`).
     Rect {
         corner: P2,
@@ -465,6 +467,19 @@ pub struct Frozen {
 #[derive(Clone, Debug, PartialEq)]
 pub enum FeatureKind {
     Sketch(Sketch),
+    /// An exact clamped, open-uniform tensor-product sheet. Rows are V, columns U.
+    /// Each rectangular UV window is relative to the preceding window, inner first.
+    SurfacePatch {
+        body: BodyId,
+        net: Vec<Vec<V3>>,
+        trims: Vec<[ExprId; 4]>,
+        /// Parameters a fixed base-feature sheet must hold at their export values.
+        /// Includes dependencies of slots that perturbation found untrackable.
+        fixed_drivers: Vec<String>,
+        /// The exact topology and spline boundaries for targets that materialize the
+        /// sheet in a base feature. Evaluated at this export's default parameter point.
+        default_sheet: Box<datum_core::geom::BrepDesc>,
+    },
     Extrude {
         profile: FeatureId,
         distance: ExprId,
@@ -502,6 +517,14 @@ pub enum FeatureKind {
         edges: EdgeSelection,
         distance: ExprId,
     },
+    /// Sew all input sheets into a single closed solid.
+    Stitch { sheets: Vec<BodyId>, body: BodyId },
+    /// Consume the sheet and create one solid with the signed offset from its face.
+    Thicken {
+        sheet: BodyId,
+        thickness: ExprId,
+        body: BodyId,
+    },
     /// Hollow the body to `thickness` (inwards), removing the `open` faces.
     Shell {
         body: BodyId,
@@ -536,6 +559,7 @@ pub enum FeatureKind {
 /// The construct classes a target reports its support for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Construct {
+    SurfacePatch,
     Parameter,
     Sketch,
     Extrude,
@@ -545,6 +569,8 @@ pub enum Construct {
     Primitive,
     Fillet,
     Chamfer,
+    Stitch,
+    Thicken,
     Shell,
     Combine,
     Move,
@@ -562,7 +588,8 @@ pub enum Construct {
 
 impl Construct {
     /// Every construct, in declaration order.
-    pub const ALL: [Construct; 22] = [
+    pub const ALL: [Construct; 25] = [
+        Construct::SurfacePatch,
         Construct::Parameter,
         Construct::Sketch,
         Construct::Extrude,
@@ -572,6 +599,8 @@ impl Construct {
         Construct::Primitive,
         Construct::Fillet,
         Construct::Chamfer,
+        Construct::Stitch,
+        Construct::Thicken,
         Construct::Shell,
         Construct::Combine,
         Construct::Move,
@@ -590,6 +619,7 @@ impl Construct {
     /// Its lower-case name (`extrude`, …).
     pub fn name(self) -> &'static str {
         match self {
+            Construct::SurfacePatch => "surface patch",
             Construct::Parameter => "parameter",
             Construct::Sketch => "sketch",
             Construct::Extrude => "extrude",
@@ -599,6 +629,8 @@ impl Construct {
             Construct::Primitive => "primitive",
             Construct::Fillet => "fillet",
             Construct::Chamfer => "chamfer",
+            Construct::Stitch => "stitch",
+            Construct::Thicken => "thicken",
             Construct::Shell => "shell",
             Construct::Combine => "combine",
             Construct::Move => "move",
@@ -628,12 +660,15 @@ impl FeatureKind {
             FeatureKind::Primitive { .. } => Construct::Primitive,
             FeatureKind::Fillet { .. } => Construct::Fillet,
             FeatureKind::Chamfer { .. } => Construct::Chamfer,
+            FeatureKind::Stitch { .. } => Construct::Stitch,
+            FeatureKind::Thicken { .. } => Construct::Thicken,
             FeatureKind::Shell { .. } => Construct::Shell,
             FeatureKind::Combine { .. } => Construct::Combine,
             FeatureKind::Move { .. } => Construct::Move,
             FeatureKind::Mirror { .. } => Construct::Mirror,
             FeatureKind::Pattern { .. } => Construct::Pattern,
             FeatureKind::Hole(_) => Construct::Hole,
+            FeatureKind::SurfacePatch { .. } => Construct::SurfacePatch,
             FeatureKind::Frozen(_) => Construct::Frozen,
         }
     }
@@ -963,6 +998,11 @@ impl<'f> Walk<'f> {
                 self.p2("center", *center);
                 self.at("diameter", *diameter, ValueKind::Length);
             }
+            Curve::Ellipse { center, width, height } => {
+                self.p2("center", *center);
+                self.at("width", *width, ValueKind::Length);
+                self.at("height", *height, ValueKind::Length);
+            }
             Curve::Rect {
                 corner,
                 width,
@@ -1012,7 +1052,7 @@ impl<'f> Walk<'f> {
                 self.at("distance", *distance, ValueKind::Length)
             }
             FeatureKind::Revolve { angle, .. } => self.at("angle", *angle, ValueKind::Angle),
-            FeatureKind::Sweep { .. } | FeatureKind::Loft { .. } => {}
+            FeatureKind::Sweep { .. } | FeatureKind::Loft { .. } | FeatureKind::Stitch { .. } => {}
             FeatureKind::Primitive { shape, .. } => match shape {
                 Primitive::Box { x, y, z } => {
                     self.at("x", *x, ValueKind::Length);
@@ -1043,6 +1083,9 @@ impl<'f> Walk<'f> {
             } => {
                 self.edges(edges);
                 self.at("distance", *distance, ValueKind::Length);
+            }
+            FeatureKind::Thicken { thickness, .. } => {
+                self.at("thickness", *thickness, ValueKind::Length)
             }
             FeatureKind::Shell {
                 open, thickness, ..
@@ -1094,6 +1137,18 @@ impl<'f> Walk<'f> {
                 }
                 if let Some(t) = h.tip_angle {
                     self.at("tip_angle", t, ValueKind::Angle);
+                }
+            }
+            FeatureKind::SurfacePatch { net, trims, .. } => {
+                for (v, row) in net.iter().enumerate() {
+                    for (u, point) in row.iter().enumerate() {
+                        self.v3(&format!("pole[{v}][{u}]"), *point, ValueKind::Length);
+                    }
+                }
+                for (i, bounds) in trims.iter().enumerate() {
+                    for (j, bound) in bounds.iter().enumerate() {
+                        self.at(&format!("trim[{i}][{j}]"), *bound, ValueKind::Scalar);
+                    }
                 }
             }
             FeatureKind::Frozen(_) => {}

@@ -3926,7 +3926,7 @@ impl<'a> Evaluator<'a> {
                 untracked,
             ),
             // Standard-part builders read bare designation tokens un-evaluated.
-            "cap_screw" | "hex_nut" | "ball_bearing" => (
+            "cap_screw" | "hex_nut" | "plain_washer" | "ball_bearing" => (
                 Some(self.eval_standard_builder(&name, args, span)),
                 Sym::Const,
             ),
@@ -4527,6 +4527,22 @@ impl<'a> Evaluator<'a> {
                 self.bind_args(IrObject::Shape(id), argv, &[1, 2, 3], span);
                 Ok(Some(Value::Shape(id)))
             }
+            "trim_surface" => {
+                let surface = self.arg_shape(name, argv, 0, span)?;
+                let bounds = [
+                    self.arg_number(name, argv, 1, span)?,
+                    self.arg_number(name, argv, 2, span)?,
+                    self.arg_number(name, argv, 3, span)?,
+                    self.arg_number(name, argv, 4, span)?,
+                ];
+                if !crate::geom::valid_trim(bounds.map(|q| q.value)) {
+                    self.fatal("trim_surface requires 0 <= min < max <= 1 on each axis", span, "E0515");
+                    return Err(Abort);
+                }
+                let id = self.design.add_shape(ShapeKind::TrimSurface { bounds }, span, vec![surface]);
+                self.bind_args(IrObject::Shape(id), argv, &[1, 2, 3, 4], span);
+                Ok(Some(Value::Shape(id)))
+            }
             // --- Profile builders (Pillar 2 Phase 0) -------------------------
             // Each records a 2D `Profile` in the profile arena and returns its id as
             // a `Value::Profile`. Degeneracy (a non-positive dimension; a polygon with
@@ -4543,6 +4559,79 @@ impl<'a> Evaluator<'a> {
                 let d = self.arg_number(name, argv, 0, span)?;
                 let id = geom_stub::circle_profile(&mut self.design, d);
                 self.bind_args(IrObject::Profile(id), argv, &[0], span);
+                Ok(Some(Value::Profile(id)))
+            }
+            "surface_patch" => {
+                let Some((Value::List(rows), at)) = argv.first() else {
+                    return self.bad_arg(name, 0, "a rectangular control net", "another value", span);
+                };
+                let cols = match rows.first() {
+                    Some(Value::List(row)) => row.len(),
+                    _ => 0,
+                };
+                let valid = 2..=crate::geom::MAX_PATCH_SIDE;
+                if !valid.contains(&cols)
+                    || !valid.contains(&rows.len())
+                    || !rows
+                        .iter()
+                        .all(|r| matches!(r, Value::List(row) if row.len() == cols))
+                {
+                    self.fatal(
+                        "surface_patch needs a rectangular grid with 2 to 64 rows and columns",
+                        *at,
+                        "E0512",
+                    );
+                    return Err(Abort);
+                }
+                self.spend_n((rows.len() * cols) as u64, span)?;
+                let mut net = Vec::with_capacity(rows.len());
+                for row in rows {
+                    let Value::List(points) = row else {
+                        return self.bad_arg(name, 0, "control point rows", "another value", *at);
+                    };
+                    let mut poles = Vec::with_capacity(cols);
+                    for value in points {
+                        let Some((x, y, z)) = triple(value) else {
+                            return self.bad_arg(
+                                name,
+                                0,
+                                "(Length, Length, Length) control points",
+                                "another value",
+                                *at,
+                            );
+                        };
+                        let point = [x, y, z];
+                        if !point
+                            .iter()
+                            .all(|q| q.dim == crate::units::Dimension::Length && q.value.is_finite())
+                        {
+                            self.fatal(
+                                "surface_patch needs finite length coordinates",
+                                *at,
+                                "E0512",
+                            );
+                            return Err(Abort);
+                        }
+                        poles.push(point);
+                    }
+                    net.push(poles);
+                }
+                let id = self
+                    .design
+                    .add_shape(ShapeKind::SurfacePatch { net }, span, vec![]);
+                self.bind_args(IrObject::Shape(id), argv, &[0], span);
+                Ok(Some(Value::Shape(id)))
+            }
+            "ellipse_profile" => {
+                let w = self.arg_number(name, argv, 0, span)?;
+                let h = self.arg_number(name, argv, 1, span)?;
+                if let Err(d) = crate::geom::ellipse_radii(w.value, h.value, span) {
+                    self.diagnostics.push(d);
+                    self.aborted = true;
+                    return Err(Abort);
+                }
+                let id = self.design.add_profile(crate::ir::Profile::Ellipse { w, h });
+                self.bind_args(IrObject::Profile(id), argv, &[0, 1], span);
                 Ok(Some(Value::Profile(id)))
             }
             "regular_profile" => {
@@ -4565,16 +4654,25 @@ impl<'a> Evaluator<'a> {
             // call) by the same pure `geom::polygon_points` lowering re-runs. The O(n²)
             // self-intersection test is CHARGED to fuel (`1 + n²/256`, n capped at the
             // point limit) so a loop of big outlines cannot outrun the budget.
-            "polygon_profile" => {
+            "polygon_profile" | "spline_profile" => {
+                if name == "spline_profile" {
+                    if let Some((Value::List(items), _)) = argv.first() {
+                        self.spend_n(items.len() as u64, span)?;
+                    }
+                }
                 let points = self.arg_point_list(name, argv, 0, span)?;
                 let n = points.len().min(crate::geom::MAX_POLYGON_POINTS) as u64;
                 self.spend_n(1 + n * n / 256, span)?;
                 let raw: Vec<(f64, f64)> = points.iter().map(|(x, y)| (x.value, y.value)).collect();
-                if let Err(m) = crate::geom::polygon_points(&raw) {
-                    self.fatal(format!("invalid polygon_profile: {m}"), span, "E0486");
+                if let Err(reason) = crate::geom::landmark_polygon(&raw, name) {
+                    self.fatal(format!("invalid {name}: {reason}"), span, "E0486");
                     return Err(Abort);
                 }
-                let id = geom_stub::polygon_profile(&mut self.design, points);
+                let id = if name == "spline_profile" {
+                    self.design.add_profile(crate::ir::Profile::Spline { points })
+                } else {
+                    geom_stub::polygon_profile(&mut self.design, points)
+                };
                 self.bind_args(IrObject::Profile(id), argv, &[0], span);
                 Ok(Some(Value::Profile(id)))
             }
@@ -4682,6 +4780,125 @@ impl<'a> Evaluator<'a> {
                 let profile = self.arg_profile(name, argv, 0, span)?;
                 let path = self.arg_path(name, argv, 1, span)?;
                 let id = geom_stub::sweep(&mut self.design, profile, path, span);
+                Ok(Some(Value::Shape(id)))
+            }
+            "stitch" => {
+                let Some((Value::List(items), aspan)) = argv.first() else {
+                    return self.bad_arg(
+                        name,
+                        0,
+                        "a list of surface patches",
+                        "another value",
+                        span,
+                    );
+                };
+                if !(2..=crate::geom::MAX_STITCH_PATCHES).contains(&items.len()) {
+                    self.fatal(
+                        format!(
+                            "stitch needs 2 to {} patches (got {})",
+                            crate::geom::MAX_STITCH_PATCHES,
+                            items.len()
+                        ),
+                        *aspan,
+                        "E0513",
+                    );
+                    return Err(Abort);
+                }
+                self.spend_n(items.len() as u64, span)?;
+                let mut patches = Vec::with_capacity(items.len());
+                for item in items {
+                    let Value::Shape(id) = item else {
+                        return self.bad_arg(
+                            name,
+                            0,
+                            "a list of surface patches",
+                            "another element",
+                            *aspan,
+                        );
+                    };
+                    patches.push(*id);
+                }
+                let id = self.design.add_shape(ShapeKind::Stitch, span, patches);
+                Ok(Some(Value::Shape(id)))
+            }
+            "thicken" => {
+                let face = self.arg_shape(name, argv, 0, span)?;
+                let distance = self.arg_number(name, argv, 1, span)?;
+                if !distance.value.is_finite() || distance.value == 0.0 {
+                    self.fatal("thicken needs a finite nonzero offset", span, "E0514");
+                    return Err(Abort);
+                }
+                let id = self
+                    .design
+                    .add_shape(ShapeKind::Thicken { distance }, span, vec![face]);
+                self.bind_args(IrObject::Shape(id), argv, &[1], span);
+                Ok(Some(Value::Shape(id)))
+            }
+            "sweep_sections" => {
+                let path = self.arg_path(name, argv, 1, span)?;
+                let Some((Value::List(items), _)) = argv.first() else {
+                    return self.bad_arg(name, 0, "a list of profiles", "another value", span);
+                };
+                let count = items.len();
+                if !(2..=crate::geom::MAX_PROFILE_SECTIONS).contains(&count) {
+                    self.fatal(format!("a varying sweep needs 2 to {} sections", crate::geom::MAX_PROFILE_SECTIONS), span, "E0442");
+                    return Err(Abort);
+                }
+                if let Some(crate::ir::Path::Points { points, .. }) = self.design.paths.get(path.0) {
+                    if points.len() != count {
+                        self.fatal(format!("a varying sweep needs one profile for each of its {} path points", points.len()), span, "E0442");
+                        return Err(Abort);
+                    }
+                }
+                self.spend_n(count as u64, span)?;
+                let profiles = self.arg_profile_list(name, argv, 0, span)?;
+                let id = self.design.add_shape(
+                    ShapeKind::SweepSections { profiles, path },
+                    span,
+                    vec![],
+                );
+                Ok(Some(Value::Shape(id)))
+            }
+            "loft_sections" => {
+                let Some((Value::List(items), aspan)) = argv.first() else {
+                    return self.bad_arg(
+                        name,
+                        0,
+                        "a list of placed sections",
+                        "another value",
+                        span,
+                    );
+                };
+                if !(2..=crate::geom::MAX_PROFILE_SECTIONS).contains(&items.len()) {
+                    self.fatal(
+                        format!(
+                            "a loft needs 2 to {} sections (got {})",
+                            crate::geom::MAX_PROFILE_SECTIONS,
+                            items.len()
+                        ),
+                        *aspan,
+                        "E0442",
+                    );
+                    return Err(Abort);
+                }
+                self.spend_n(1 + 6 * items.len() as u64, span)?;
+                let Some(sections) = items
+                    .iter()
+                    .map(placed_loft_section)
+                    .collect::<Option<Vec<_>>>()
+                else {
+                    return self.bad_arg(
+                        name,
+                        0,
+                        "a list of (profile, origin, rotation) sections",
+                        "another element",
+                        *aspan,
+                    );
+                };
+                let id = self
+                    .design
+                    .add_shape(ShapeKind::PlacedLoft { sections }, span, vec![]);
+                self.bind_args(IrObject::Shape(id), argv, &[0], span);
                 Ok(Some(Value::Shape(id)))
             }
             // `loft(profiles, height, axis)` blends between the 2+ `profiles` placed
@@ -6602,9 +6819,9 @@ impl<'a> Evaluator<'a> {
 
     fn eval_bolt(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
         let exprs = self.positional_exprs("bolt", args)?;
-        if exprs.len() != 3 {
+        if !(3..=4).contains(&exprs.len()) {
             self.fatal(
-                format!("`bolt` takes 3 arguments, found {}", exprs.len()),
+                format!("`bolt` takes 3 or 4 arguments, found {}", exprs.len()),
                 span,
                 "E0350",
             );
@@ -6627,13 +6844,42 @@ impl<'a> Evaluator<'a> {
                 return Err(Abort);
             }
         };
+        let kind = if let Some(expr) = exprs.get(3) {
+            let Value::StandardPart(washer) = self.eval_expr(expr, scope)? else {
+                self.fatal(
+                    "fourth argument of `bolt` must be a plain washer",
+                    expr.span(),
+                    "E0351",
+                );
+                return Err(Abort);
+            };
+            let screw = &self.design.standard_parts[fastener];
+            let ring = &self.design.standard_parts[washer];
+            if screw.kind != StandardPartKind::CapScrew
+                || ring.kind != StandardPartKind::PlainWasher
+                || screw.dimensions.get("nominal") != ring.dimensions.get("nominal")
+            {
+                self.fatal(
+                    "`bolt` needs a cap screw and a plain washer of the same nominal size",
+                    expr.span(),
+                    "E0351",
+                );
+                return Err(Abort);
+            }
+            ConnectorKind::BoltedWithWasher { fastener, washer }
+        } else {
+            if self.design.standard_parts[fastener].kind == StandardPartKind::PlainWasher {
+                self.fatal(
+                    "a washer belongs in the fourth argument of `bolt`, after its cap screw",
+                    exprs[2].span(),
+                    "E0351",
+                );
+                return Err(Abort);
+            }
+            ConnectorKind::Bolted { fastener }
+        };
         self.check_located_pair("bolt", a, b, span, false, false)?;
-        self.design.add_connector(Connector::new(
-            ConnectorKind::Bolted { fastener },
-            a,
-            b,
-            span,
-        ));
+        self.design.add_connector(Connector::new(kind, a, b, span));
         Ok(Value::Unit)
     }
 
@@ -8993,17 +9239,21 @@ impl<'a> Evaluator<'a> {
                 let designation = format!("{}x{}", size, length);
                 crate::standard::cap_screw(&designation, span)
             }
-            "hex_nut" => {
+            "hex_nut" | "plain_washer" => {
                 if exprs.len() != 1 {
                     self.fatal(
-                        format!("`hex_nut` takes 1 argument, found {}", exprs.len()),
+                        format!("`{name}` takes 1 argument, found {}", exprs.len()),
                         span,
                         "E0341",
                     );
                     return Err(Abort);
                 }
                 let size = self.designation_token(exprs[0])?;
-                crate::standard::hex_nut(&size, span)
+                if name == "plain_washer" {
+                    crate::standard::plain_washer(&size, span)
+                } else {
+                    crate::standard::hex_nut(&size, span)
+                }
             }
             "ball_bearing" => {
                 if exprs.len() != 1 {
@@ -10730,6 +10980,25 @@ fn triple(v: &Value) -> Option<(Quantity, Quantity, Quantity)> {
     }
 }
 
+/// Decode one runtime section tuple after the static type check.
+fn placed_loft_section(value: &Value) -> Option<crate::ir::LoftSection> {
+    let Value::Tuple(fields) = value else {
+        return None;
+    };
+    let [Value::Profile(profile), location, angles] = fields.as_slice() else {
+        return None;
+    };
+    let vector = |value: &Value, dim: crate::units::Dimension| {
+        let (x, y, z) = triple(value)?;
+        [x, y, z].iter().all(|q| q.dim == dim).then_some([x, y, z])
+    };
+    Some(crate::ir::LoftSection {
+        profile: *profile,
+        origin: vector(location, crate::units::Dimension::Length)?,
+        rotation: vector(angles, crate::units::Dimension::Angle)?,
+    })
+}
+
 /// Whether `name` is a built-in library function (geometry builder or measurement
 /// accessor) the evaluator dispatches in [`Evaluator::eval_builtin`]. A built-in
 /// name takes precedence over a same-named user function (matching v1).
@@ -10750,10 +11019,14 @@ fn is_builtin(name: &str) -> bool {
             | "move"
             | "rotate"
             | "rect_profile"
+            | "surface_patch"
+            | "ellipse_profile"
+            | "spline_profile"
             | "circle_profile"
             | "regular_profile"
             | "rounded_rect_profile"
             | "polygon_profile"
+            | "trim_surface"
             | "mirror"
             | "intersect"
             | "cut_opt"
@@ -10766,7 +11039,11 @@ fn is_builtin(name: &str) -> bool {
             | "closed_point_path"
             | "sphere"
             | "sweep"
+            | "sweep_sections"
             | "loft"
+            | "stitch"
+            | "thicken"
+            | "loft_sections"
             | "shell"
             | "fillet_edges"
             | "chamfer_edges"

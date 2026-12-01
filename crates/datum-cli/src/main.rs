@@ -2515,6 +2515,17 @@ fn assemble_deliverable(
             n.detail
         );
     }
+    for w in &collision.washers {
+        println!("{}: washer at connector #{} / part #{} — {}",
+            w.status.tag(), w.connector, w.member, w.detail);
+    }
+    for pair in &collision.bolt_hardware {
+        println!(
+            "{}: washer at connector #{} / {} at connector #{} — {}",
+            pair.status.tag(), pair.washer_connector, pair.other_kind.name(),
+            pair.other_connector, pair.detail
+        );
+    }
     println!(
         "collision: {} pair(s) clear, {} colliding, {} indeterminate",
         collision.passed(),

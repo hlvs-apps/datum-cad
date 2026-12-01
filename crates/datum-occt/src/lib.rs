@@ -162,6 +162,7 @@ mod ffi {
         fn fuse(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<usize>;
         fn fuse_many(self: Pin<&mut OcctCtx>, parts: &[usize]) -> Result<usize>;
         fn intersect(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<usize>;
+        fn trim_surface(self: Pin<&mut OcctCtx>, h: usize, u0: f64, u1: f64, v0: f64, v1: f64) -> Result<usize>;
         fn mirror(self: Pin<&mut OcctCtx>, h: usize, nx: f64, ny: f64, nz: f64) -> Result<usize>;
         fn translate(
             self: Pin<&mut OcctCtx>,
@@ -194,6 +195,9 @@ mod ffi {
         fn fillet(self: Pin<&mut OcctCtx>, h: usize, radius: f64) -> Result<usize>;
         fn chamfer(self: Pin<&mut OcctCtx>, h: usize, distance: f64) -> Result<usize>;
         fn profile(self: Pin<&mut OcctCtx>, pts: &[f64]) -> Result<usize>;
+        fn surface_patch(self: Pin<&mut OcctCtx>, cols: usize, poles: &[f64]) -> Result<usize>;
+        fn profile_ellipse(self: Pin<&mut OcctCtx>, rx: f64, ry: f64) -> Result<usize>;
+        fn profile_spline(self: Pin<&mut OcctCtx>, pts: &[f64]) -> Result<usize>;
         fn profile_outline(self: Pin<&mut OcctCtx>, pts: &[f64]) -> Result<usize>;
         fn face_surface_types(self: Pin<&mut OcctCtx>, h: usize, out: &mut Vec<u8>) -> Result<()>;
         fn offset_profile(self: Pin<&mut OcctCtx>, h: usize, distance: f64) -> Result<usize>;
@@ -316,9 +320,11 @@ mod ffi {
             turns: f64,
             path_pts: &[f64],
         ) -> Result<usize>;
+        fn analytic_sweep_sections(self: Pin<&mut OcctCtx>, profiles: &[usize], radius: f64,
+                                   angle: f64, pitch: f64) -> Result<usize>;
         fn sweep_point_path(
             self: Pin<&mut OcctCtx>,
-            h: usize,
+            profiles: &[usize],
             path_pts: &[f64],
             closed: bool,
             up_dirs: &[f64],
@@ -330,7 +336,9 @@ mod ffi {
             closed: bool,
             params: &[f64],
         ) -> Result<Vec<f64>>;
-        fn loft(self: Pin<&mut OcctCtx>, sections: &[usize]) -> Result<usize>;
+        fn stitch(self: Pin<&mut OcctCtx>, faces: &[usize]) -> Result<usize>;
+        fn thicken(self: Pin<&mut OcctCtx>, face: usize, distance: f64) -> Result<usize>;
+        fn loft(self: Pin<&mut OcctCtx>, sections: &[usize], check_intersections: bool) -> Result<usize>;
         // FEM region queries: 0 = OUT, 1 = ON, 2 = IN per point; and the faces of `h`
         // inside `region` as flat [index, cx, cy, cz, area] records.
         fn classify_points(
@@ -522,6 +530,26 @@ pub struct OcctBackend {
 }
 
 impl OcctBackend {
+    fn point_sweep(&mut self, profiles: &[Handle], path: &PointPathSpec) -> GeometryResult<Handle> {
+        validate_point_path(path)
+            .map_err(|d| GeometryError::new(format!("sweep_point_path: {d}")))?;
+        let mut flat = Vec::with_capacity(path.points.len() * 3);
+        for (x, y, z) in &path.points {
+            flat.extend_from_slice(&[*x, *y, *z]);
+        }
+        // One direction (fixed) or one per point — the shim tells them apart by length.
+        let ups: Vec<f64> = match &path.up {
+            PathUp::Fixed((x, y, z)) => vec![*x, *y, *z],
+            PathUp::PerPoint(v) => v.iter().flat_map(|(x, y, z)| [*x, *y, *z]).collect(),
+        };
+        let ids: Vec<_> = profiles.iter().map(|h| h.0).collect();
+        self.ctx
+            .pin_mut()
+            .sweep_point_path(&ids, &flat, path.closed, &ups)
+            .map(Handle)
+            .map_err(err)
+    }
+
     /// Create a fresh backend with an empty shape arena. The geometry memo is on unless
     /// `DATUM_GEOM_MEMO` is `off` / `0` / `false` / `no` ([`GeomMemo::from_env`]).
     pub fn new() -> Self {
@@ -1247,6 +1275,10 @@ impl GeometryBackend for OcctBackend {
         self.ctx.pin_mut().intersect(a.0, b.0).map(Handle).map_err(err)
     }
 
+    fn trim_surface(&mut self, surface: Handle, [u0, u1, v0, v1]: [f64; 4]) -> GeometryResult<Handle> {
+        self.ctx.pin_mut().trim_surface(surface.0, u0, u1, v0, v1).map(Handle).map_err(err)
+    }
+
     fn mirror(&mut self, h: Handle, nx: f64, ny: f64, nz: f64) -> GeometryResult<Handle> {
         self.ctx
             .pin_mut()
@@ -1335,6 +1367,23 @@ impl GeometryBackend for OcctBackend {
             flat.push(*y);
         }
         self.ctx.pin_mut().profile(&flat).map(Handle).map_err(err)
+    }
+
+    fn surface_patch(&mut self, cols: usize, points: &[[f64; 3]]) -> GeometryResult<Handle> {
+        self.ctx
+            .pin_mut()
+            .surface_patch(cols, points.as_flattened())
+            .map(Handle)
+            .map_err(err)
+    }
+
+    fn profile_ellipse(&mut self, rx: f64, ry: f64) -> GeometryResult<Handle> {
+        self.ctx.pin_mut().profile_ellipse(rx, ry).map(Handle).map_err(err)
+    }
+
+    fn profile_spline(&mut self, points: &[(f64, f64)]) -> GeometryResult<Handle> {
+        let flat: Vec<_> = points.iter().flat_map(|&(x, y)| [x, y]).collect();
+        self.ctx.pin_mut().profile_spline(&flat).map(Handle).map_err(err)
     }
 
     fn profile_outline(
@@ -1663,22 +1712,23 @@ impl GeometryBackend for OcctBackend {
         profile: Handle,
         path: &PointPathSpec,
     ) -> GeometryResult<Handle> {
-        validate_point_path(path)
-            .map_err(|d| GeometryError::new(format!("sweep_point_path: {d}")))?;
-        let mut flat = Vec::with_capacity(path.points.len() * 3);
-        for (x, y, z) in &path.points {
-            flat.extend_from_slice(&[*x, *y, *z]);
-        }
-        // One direction (fixed) or one per point — the shim tells them apart by length.
-        let ups: Vec<f64> = match &path.up {
-            PathUp::Fixed((x, y, z)) => vec![*x, *y, *z],
-            PathUp::PerPoint(v) => v.iter().flat_map(|(x, y, z)| [*x, *y, *z]).collect(),
+        self.point_sweep(&[profile], path)
+    }
+
+    fn analytic_sweep_sections(&mut self, faces: &[Handle], path: &PathSpecKind) -> GeometryResult<Handle> {
+        let ids: Vec<_> = faces.iter().map(|h| h.0).collect();
+        let (r, angle, pitch) = match *path {
+            PathSpecKind::Arc { radius, angle } => (radius, angle, 0.0),
+            PathSpecKind::Helix { radius, pitch, turns } => (radius, turns * std::f64::consts::TAU, pitch),
         };
-        self.ctx
-            .pin_mut()
-            .sweep_point_path(profile.0, &flat, path.closed, &ups)
-            .map(Handle)
-            .map_err(err)
+        self.ctx.pin_mut().analytic_sweep_sections(&ids, r, angle, pitch).map(Handle).map_err(err)
+    }
+
+    fn sweep_sections(&mut self, profiles: &[Handle], path: &PointPathSpec) -> GeometryResult<Handle> {
+        if profiles.len() != path.points.len() || profiles.len() > datum_core::geom::MAX_PROFILE_SECTIONS {
+            return Err(GeometryError::new("one section per point is required"));
+        }
+        self.point_sweep(profiles, path)
     }
 
     fn sample_point_path_spine(
@@ -1865,7 +1915,21 @@ impl GeometryBackend for OcctBackend {
         // The sections are already PLACED at their heights by datum-core; the shim
         // only blends them. Pass the section handles through.
         let idx: Vec<usize> = sections.iter().map(|h| h.0).collect();
-        self.ctx.pin_mut().loft(&idx).map(Handle).map_err(err)
+        self.ctx.pin_mut().loft(&idx, false).map(Handle).map_err(err)
+    }
+
+    fn stitch(&mut self, faces: &[Handle]) -> GeometryResult<Handle> {
+        let ids: Vec<_> = faces.iter().map(|h| h.0).collect();
+        self.ctx.pin_mut().stitch(&ids).map(Handle).map_err(err)
+    }
+
+    fn thicken(&mut self, face: Handle, distance: f64) -> GeometryResult<Handle> {
+        self.ctx.pin_mut().thicken(face.0, distance).map(Handle).map_err(err)
+    }
+
+    fn loft_placed(&mut self, sections: &[Handle]) -> GeometryResult<Handle> {
+        let idx: Vec<_> = sections.iter().map(|h| h.0).collect();
+        self.ctx.pin_mut().loft(&idx, true).map(Handle).map_err(err)
     }
 
     fn write_step_named(

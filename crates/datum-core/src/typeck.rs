@@ -2290,7 +2290,14 @@ impl Checker {
                 }
             }
             "bolt" => {
-                self.expect_arity(name, 3, &arg_types, span);
+                if !(3..=4).contains(&arg_types.len()) {
+                    self.error(format!("`bolt` takes 3 or 4 arguments, found {}", arg_types.len()), span);
+                }
+                if let Some((t, s)) = arg_types.get(3) {
+                    if !matches!(t, Type::StandardPart | Type::Error) {
+                        self.error("fourth argument of `bolt` must be a plain washer".to_string(), *s);
+                    }
+                }
                 for (t, s) in arg_types.iter().take(2) {
                     if !matches!(t, Type::Face | Type::Error) {
                         self.error(
@@ -2698,7 +2705,7 @@ impl Checker {
         Type::Joint
     }
 
-    /// Type-check a standard-part builder call (`cap_screw` / `hex_nut` /
+    /// Type-check a standard-part builder call (`cap_screw` / `hex_nut` / `plain_washer` /
     /// `ball_bearing`). These take a norm DESIGNATION expressed with the existing
     /// token surface (no string literals). The designation arguments are NOT
     /// ordinary expressions (a bare `M8` is not a bound name), so we validate their
@@ -2731,7 +2738,7 @@ impl Checker {
         }
         let want = match name {
             "cap_screw" => 2usize,
-            "hex_nut" | "ball_bearing" => 1usize,
+            "hex_nut" | "plain_washer" | "ball_bearing" => 1usize,
             _ => unreachable!("is_standard_builder gate is exhaustive"),
         };
         if args.len() != want {
@@ -3323,7 +3330,7 @@ fn is_joint_builder(name: &str) -> bool {
 /// Whether `name` is a standard-part builder handled by
 /// [`Checker::check_standard_builder`].
 fn is_standard_builder(name: &str) -> bool {
-    matches!(name, "cap_screw" | "hex_nut" | "ball_bearing")
+    matches!(name, "cap_screw" | "hex_nut" | "plain_washer" | "ball_bearing")
 }
 
 /// Whether an argument expression is a valid norm-DESIGNATION token: a bare
@@ -3465,6 +3472,11 @@ fn builtin(name: &str) -> Option<Builtin> {
             ],
             Type::Solid,
         ),
+        "trim_surface" => b(
+            vec![Type::Surface, Type::dimensionless(), Type::dimensionless(),
+                 Type::dimensionless(), Type::dimensionless()],
+            Type::Surface,
+        ),
         // `intersect(a, b)` -> the boolean common volume (E0490 if empty).
         "intersect" => b(vec![Type::Solid, Type::Solid], Type::Solid),
         // `cut_opt(base, tool)` -> the OPTIONAL difference (a missing tool is W0491).
@@ -3489,7 +3501,12 @@ fn builtin(name: &str) -> Option<Builtin> {
         // mirroring the box (E0422) positivity guard. The dimension checks (a Length
         // where a Length is wanted) are the EXISTING dimensioned-type checker — a
         // `circle_profile(20deg)` is the same error `box(20deg, …)` already gives.
-        "rect_profile" => b(vec![Type::length(), Type::length()], Type::Profile),
+        "rect_profile" | "ellipse_profile" => b(vec![Type::length(), Type::length()], Type::Profile),
+        "surface_patch" => {
+            let point = Type::Tuple(vec![Type::length(); 3]);
+            let row = Type::List(Box::new(point));
+            b(vec![Type::List(Box::new(row))], Type::Surface)
+        }
         "circle_profile" => b(vec![Type::length()], Type::Profile),
         "regular_profile" => b(vec![Type::count(), Type::length()], Type::Profile),
         "rounded_rect_profile" => b(
@@ -3502,7 +3519,7 @@ fn builtin(name: &str) -> Option<Builtin> {
         // profile with round joins (a collapse is E0487 at lowering).
         // (`fillet_profile`'s radius slot is overloaded `Length | [Length]` and is
         // checked inline, like `shell`.)
-        "polygon_profile" => b(
+        "polygon_profile" | "spline_profile" => b(
             vec![Type::List(Box::new(Type::Tuple(vec![
                 Type::length(),
                 Type::length(),
@@ -3533,12 +3550,23 @@ fn builtin(name: &str) -> Option<Builtin> {
         // (E0440), or a kernel build failure — a self-intersecting sweep — (E0443) is
         // rejected at geometry lowering.
         "sweep" => b(vec![Type::Profile, Type::Path], Type::Solid),
+        "sweep_sections" => b(vec![Type::List(Box::new(Type::Profile)), Type::Path], Type::Solid),
         // `loft(profiles, height, axis)` -> a Solid: blend between the 2+ `profiles`
         // placed evenly along `axis` over `height`. `profiles` is a `[Profile]`;
         // `height` a Length. Fewer than 2 profiles (or more than MAX_PROFILE_SECTIONS,
         // the runaway guard) is E0442; a non-positive height (E0441), a degenerate
         // profile (E0439), or a kernel build failure — non-coplanar/incompatible
         // sections — (E0443) is rejected at geometry lowering.
+        "stitch" => b(vec![Type::List(Box::new(Type::Surface))], Type::Solid),
+        "thicken" => b(vec![Type::Surface, Type::length()], Type::Solid),
+        "loft_sections" => b(
+            vec![Type::List(Box::new(Type::Tuple(vec![
+                Type::Profile,
+                Type::Tuple(vec![Type::length(); 3]),
+                Type::Tuple(vec![Type::angle(); 3]),
+            ])))],
+            Type::Solid,
+        ),
         "loft" => b(
             vec![
                 Type::List(Box::new(Type::Profile)),
