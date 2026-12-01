@@ -879,6 +879,20 @@ const BORE_RING_MM: f64 = 0.3;
 /// Rays per ring of [`rod_engagement`].
 const RING_RAYS: usize = 8;
 
+/// Finished engagement in the positive direction of a rail, for preload release.
+pub(crate) fn rail_opening_engagement(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    backend: &mut impl GeometryBackend,
+    (handles, bounds): (&[Option<Handle>], &[Option<BBox>]),
+    connector: usize,
+) -> Option<f64> {
+    rod_engagement(design, graph, solved, backend, handles, bounds, connector)
+        .or_else(|| groove_engagement(design, graph, solved, backend, handles, bounds, connector))
+        .map(|(_, along)| along)
+}
+
 /// The ENGAGEMENT of mechanism connector `ci`'s hub / carriage (its second operand) on its
 /// pin / guide (its first) in the FINISHED (solved) geometry — a pivot's pin in its hub, a
 /// slide's round guide in its carriage's bore, a rail's guide inside its carriage's keyed

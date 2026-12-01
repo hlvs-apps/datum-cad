@@ -126,6 +126,30 @@ fn assembled_exports_use_one_coil_at_each_length_and_bom_counts_one_application(
 }
 
 #[test]
+fn same_site_obligation_reports_its_worst_complete_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("spring.datum");
+    let with_obligation = TWO_VIEWS.replace(
+        "spring(a, b, compression_spring(2mm, 16mm, 38mm, 6, spring_wire_dh));",
+        "let bias = spring(a, b, compression_spring(2mm, 16mm, 38mm, 6, spring_wire_dh));\n    obligation(60N <= spring_force(bias), fdm);",
+    ).replace("emit closed;", "emit closed;\n    emit base;");
+    std::fs::write(&source, &with_obligation).unwrap();
+    run(&source, "check", &[], 0);
+    let (out, err) = run(&source, "verify", &[], 1);
+    assert!(err.contains("D0001"), "{err}");
+    assert!(out.contains("measured spring force 39.794922N violates required >= 60N (spring #0 in emitted pose #1)"), "{out}");
+    assert_eq!(
+        out.lines().filter(|l| l.starts_with("spring #0:")).count(),
+        2
+    );
+
+    std::fs::write(&source, with_obligation.replace("60N", "39N")).unwrap();
+    let (out, err) = run(&source, "verify", &[], 0);
+    assert!(err.contains("D0003"), "{err}");
+    assert!(out.contains("measured spring force 39.794922N satisfies required >= 39N (spring #0 in emitted pose #1)"), "{out}");
+}
+
+#[test]
 fn build_assembly_and_draw_include_the_operating_coil() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("spring.datum");

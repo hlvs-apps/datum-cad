@@ -22,7 +22,8 @@
 //!   rendering omits but a cached verdict's text reads: its manufacturing record (omitted
 //!   for a pre-W2 design) and its member-name tables `union_names` / `spread_names` (the
 //!   order detail and the chain diagnostics name members by them, so a same-length rename
-//!   must miss);
+//!   must miss). The IR includes spring specifications and sites when present,
+//!   so changing either invalidates spring mounting steps cached with a jointed order;
 //! - the CONTENT (SHA-256) of every imported asset file the IR references;
 //! - the deliverable roots (the `emit`s' shapes, in order);
 //! - every switch the proofs read: `DATUM_JOINT_KERNEL`, `DATUM_JOINT_MEMO`,
@@ -229,6 +230,8 @@ struct SpringStepRec {
     approach: [u64; 3],
     stroke: u64,
     peak_force: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    release_at_stop: Option<u64>,
 }
 
 /// One maneuver; its floats `f64::to_bits` like [`LineRec::margin`].
@@ -404,6 +407,7 @@ fn entry_of(key: &CacheKey, v: &Verdict) -> Entry {
                         approach: vec_bits(s.approach),
                         stroke: s.stroke.to_bits(),
                         peak_force: s.peak_force.to_bits(),
+                        release_at_stop: s.release_at_stop.map(f64::to_bits),
                     })
                     .collect(),
                 withdrawal_pre: o
@@ -471,6 +475,7 @@ fn verdict_of(e: Entry) -> Option<Verdict> {
                         approach: vec_of_bits(s.approach),
                         stroke: f64::from_bits(s.stroke),
                         peak_force: f64::from_bits(s.peak_force),
+                        release_at_stop: s.release_at_stop.map(f64::from_bits),
                     })
                     .collect(),
                 withdrawal_pre: o
@@ -698,6 +703,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn spring_spec_and_application_are_part_of_the_key() {
+        let d = design(include_str!("../../../examples/compression_spring.datum"));
+        let key = cache_key(&d, &[], "7.9.2");
+        assert!(!d.springs.is_empty() && !d.spring_sites.is_empty());
+        let mut changed = d.clone();
+        changed.springs.clear();
+        assert_ne!(key, cache_key(&changed, &[], "7.9.2"));
+        let mut changed = d;
+        changed.spring_sites.clear();
+        assert_ne!(key, cache_key(&changed, &[], "7.9.2"));
+    }
+
     // Value: protects=a cached insertion order keeps its withdrawals, maneuvers and L-path
     // legs BIT-EXACTLY, NaN / infinity included (the mounting instructions are written from
     // them); fails_when=a field is dropped on store or load, or stored as a plain JSON number
@@ -768,6 +786,7 @@ mod tests {
                         approach: [-1.0, 0.0, 0.0],
                         stroke: 6.0,
                         peak_force: tight,
+                        release_at_stop: Some(tight),
                     }],
                     withdrawal_pre: vec![
                         None,

@@ -51,6 +51,7 @@ use crate::geom::{
 };
 use crate::ir::{CompareOp, Design, FemCaseId, Metric, Obligation, ObligationPredicate};
 use crate::span::Span;
+use crate::spring::SpringSiteId;
 use crate::units::approx_eq;
 
 /// The near-boundary half-band, in canonical base units (mm for a distance, mm³
@@ -217,30 +218,48 @@ pub fn discharge_with(
     backend: &mut impl GeometryBackend,
     opts: &DischargeOptions,
 ) -> DischargeReport {
-    // Build the assembly once, capturing each member's placed handle so parts are
-    // measured in their assembled positions.
-    let (placements, mut warnings, mut untraced) = match lower_with_placements_with_warnings(design, backend) {
-        Ok(lowered) => (Some(lowered.placements), lowered.warnings, lowered.untraced),
-        Err(diags) => {
-            // The geometry could not be built. We still emit one result per
-            // obligation (never a silent pass): every one is indeterminate,
-            // attributing the lowering failure.
-            let detail = diags
-                .first()
-                .map(|d| format!("geometry could not be built: {}", d.message))
-                .unwrap_or_else(|| "geometry could not be built".to_string());
-            let results = design
+    let spring_forces = SpringForces::collect(design, &opts.roots);
+    if design.obligations.iter().all(is_spring_force) && !design.obligations.is_empty() {
+        return DischargeReport {
+            results: design
                 .obligations
                 .iter()
-                .map(|o| indeterminate_obligation(o, &detail))
-                .collect();
-            return DischargeReport {
-                results,
-                warnings: Vec::new(),
-                notes: Vec::new(),
-            };
-        }
-    };
+                .map(|o| spring_forces.discharge(o))
+                .collect(),
+            ..DischargeReport::default()
+        };
+    }
+    // Build the assembly once, capturing each member's placed handle so parts are
+    // measured in their assembled positions.
+    let (placements, mut warnings, mut untraced) =
+        match lower_with_placements_with_warnings(design, backend) {
+            Ok(lowered) => (Some(lowered.placements), lowered.warnings, lowered.untraced),
+            Err(diags) => {
+                // The geometry could not be built. We still emit one result per
+                // obligation (never a silent pass): every one is indeterminate,
+                // attributing the lowering failure.
+                let detail = diags
+                    .first()
+                    .map(|d| format!("geometry could not be built: {}", d.message))
+                    .unwrap_or_else(|| "geometry could not be built".to_string());
+                let results = design
+                    .obligations
+                    .iter()
+                    .map(|o| {
+                        if is_spring_force(o) {
+                            spring_forces.discharge(o)
+                        } else {
+                            indeterminate_obligation(o, &detail)
+                        }
+                    })
+                    .collect();
+                return DischargeReport {
+                    results,
+                    warnings: Vec::new(),
+                    notes: Vec::new(),
+                };
+            }
+        };
     let mut placements = placements.unwrap_or_default();
     // In a design whose shapes all stay where they were built (no connectors), an operand
     // that is not a member of the emitted union — `obligation(interference(layout) <= 0.0)`
@@ -260,7 +279,10 @@ pub fn discharge_with(
             .enumerate()
             .filter_map(|(i, o)| o.predicate.as_ref().map(|p| (i, p)))
         {
-            if pred.metric.is_physical() || pred.metric.fem_case().is_some() {
+            if pred.metric.is_physical()
+                || pred.metric.fem_case().is_some()
+                || matches!(pred.metric, Metric::SpringForce(_))
+            {
                 continue;
             }
             // A fit pocket's foreign part is seated in the pocket as built (both at the
@@ -299,6 +321,10 @@ pub fn discharge_with(
     let mut volumes = VolumeMemo::new();
     let mut results = Vec::with_capacity(design.obligations.len());
     for (i, obligation) in design.obligations.iter().enumerate() {
+        if is_spring_force(obligation) {
+            results.push(spring_forces.discharge(obligation));
+            continue;
+        }
         if unframed.get(i).copied().unwrap_or(false) {
             results.push(indeterminate_obligation(obligation, UNFRAMED_OPERANDS));
             continue;
@@ -369,6 +395,136 @@ pub fn discharge_with(
         results,
         warnings,
         notes,
+    }
+}
+
+/// Whether this obligation reads the axial force of a spring at its emitted poses.
+pub fn is_spring_force(obligation: &Obligation) -> bool {
+    obligation
+        .predicate
+        .as_ref()
+        .is_some_and(|p| matches!(p.metric, Metric::SpringForce(_)))
+}
+
+/// Discharge the spring-force obligations before a write. The values come from the
+/// same solved poses as the independent spring assembly proofs, without a kernel.
+pub fn discharge_spring_forces(design: &Design, roots: &[crate::ir::ShapeId]) -> DischargeReport {
+    let forces = SpringForces::collect(design, roots);
+    DischargeReport {
+        results: design
+            .obligations
+            .iter()
+            .filter(|o| is_spring_force(o))
+            .map(|o| forces.discharge(o))
+            .collect(),
+        ..DischargeReport::default()
+    }
+}
+
+#[derive(Default)]
+struct SpringForces(std::collections::BTreeMap<SpringSiteId, Vec<(usize, Option<f64>)>>);
+
+impl SpringForces {
+    fn collect(design: &Design, roots: &[crate::ir::ShapeId]) -> Self {
+        use crate::spring_pose::{resolve_poses, Effort};
+
+        let mut forces = Self::default();
+        if !design.obligations.iter().any(is_spring_force) {
+            return forces;
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        let roots = if roots.is_empty() {
+            vec![None]
+        } else {
+            roots.iter().copied().map(Some).collect()
+        };
+        for (i, root) in roots
+            .into_iter()
+            .enumerate()
+            .filter(|(_, r)| seen.insert(*r))
+        {
+            let scoped = crate::joint::scoped_design(design, root);
+            let graph = crate::assembly::build_graph(&scoped);
+            let bindings = crate::spring::SpringBindings::new(&scoped, &graph);
+            let solved = crate::assembly::solve(&scoped, &graph);
+            let poses = resolve_poses(&scoped, &graph, &solved);
+            let values: std::collections::BTreeMap<_, _> = poses
+                .elements
+                .iter()
+                .filter_map(|p| match p.effort {
+                    Effort::Force(force) if p.proof.diagnostic.is_none() && force.is_finite() => {
+                        Some((p.site, force))
+                    }
+                    _ => None,
+                })
+                .collect();
+            for (id, site) in scoped.spring_sites.iter().enumerate() {
+                if matches!(bindings.resolve(site), Ok(None)) {
+                    continue;
+                }
+                let id = SpringSiteId(id);
+                forces
+                    .0
+                    .entry(id)
+                    .or_default()
+                    .push((i + 1, values.get(&id).copied()));
+            }
+        }
+        forces
+    }
+
+    fn discharge(&self, obligation: &Obligation) -> ObligationResult {
+        let Some(pred) = &obligation.predicate else {
+            return indeterminate_obligation(obligation, "spring force predicate is missing");
+        };
+        let Metric::SpringForce(id) = pred.metric else {
+            return indeterminate_obligation(obligation, "expected a spring force predicate");
+        };
+        let Some(poses) = self.0.get(&id) else {
+            return indeterminate_obligation(
+                obligation,
+                "no emitted pose resolves this spring site",
+            );
+        };
+        poses
+            .iter()
+            .map(|(i, force)| {
+                let mut result = match force {
+                    Some(force) => measured_obligation(obligation, pred, *force),
+                    None => indeterminate_obligation(
+                        obligation,
+                        "could not measure the spring force at the solved seats",
+                    ),
+                };
+                if poses.len() > 1 {
+                    result
+                        .detail
+                        .push_str(&format!(" (spring #{} in emitted pose #{i})", id.0));
+                }
+                result
+            })
+            .reduce(|a, b| {
+                let worst = crate::joint::worst(a.status, b.status);
+                // Among equal verdicts, report the least favorable measurement.
+                let b_worse = a
+                    .measured
+                    .zip(b.measured)
+                    .is_some_and(|(x, y)| match pred.op {
+                        CompareOp::Ge | CompareOp::Gt => y < x,
+                        CompareOp::Le | CompareOp::Lt => y > x,
+                        CompareOp::Eq => {
+                            (y - pred.threshold.value).abs() > (x - pred.threshold.value).abs()
+                        }
+                    });
+                if a.status != worst || (b.status == worst && b_worse) {
+                    b
+                } else {
+                    a
+                }
+            })
+            .unwrap_or_else(|| {
+                indeterminate_obligation(obligation, "no emitted pose resolves this spring site")
+            })
     }
 }
 
@@ -1681,7 +1837,15 @@ fn discharge_one(
         }
     };
 
-    // (4) Decide pass/fail/near-boundary against the threshold.
+    measured_obligation(obligation, pred, measured)
+}
+
+/// Decide pass/fail/near-boundary for a pose or a kernel measurement.
+fn measured_obligation(
+    obligation: &Obligation,
+    pred: &ObligationPredicate,
+    measured: f64,
+) -> ObligationResult {
     let status = evaluate_predicate(measured, pred);
     let detail = verdict_detail(status, measured, pred);
     ObligationResult {
@@ -2124,7 +2288,11 @@ fn predicate_holds(measured: f64, threshold: f64, op: CompareOp) -> bool {
 fn verdict_detail(status: Status, measured: f64, pred: &ObligationPredicate) -> String {
     let unit = pred.metric.unit();
     let metric = pred.metric.name();
-    let m = trim(measured);
+    let m = if matches!(pred.metric, Metric::SpringForce(_)) {
+        format!("{measured:.6}")
+    } else {
+        trim(measured)
+    };
     let t = trim(pred.threshold.value);
     let op = pred.op.symbol();
     match status {

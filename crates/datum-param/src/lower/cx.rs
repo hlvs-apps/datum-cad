@@ -631,7 +631,13 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
                 d
             }
         };
-        let ignores = self.subtree_params(root);
+        // A flattened spring assembly also freezes connector-driven member poses.
+        // Shape slots alone cannot account for changes to those poses.
+        let ignores = if datum_core::assembly_export::spring_assembly_graph(design, root).is_some() {
+            self.guard_spring_parameters(shape.span)?
+        } else {
+            self.subtree_params(root)
+        };
         let what = shape_kind_name(&shape.kind);
         if !ignores.is_empty() {
             let names: Vec<String> = ignores.iter().map(|n| format!("`{n}`")).collect();

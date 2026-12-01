@@ -251,11 +251,33 @@ pub fn check_motion_in_view(
     }
     let n = graph.parts.len();
     // The ranged joints, in joint order (rests and free pivots have no range).
+    let mut scoped = Vec::new();
+    if !actual.spring_sites.is_empty() {
+        scoped.resize(design.mech_joints.len(), false);
+        for j in graph
+            .edges
+            .iter()
+            .filter_map(|e| design.connectors.get(e.connector)?.kind.mech_joint())
+        {
+            if let Some(present) = scoped.get_mut(j) {
+                *present = true;
+            }
+        }
+    }
+    let in_scope = |j| scoped.is_empty() || scoped.get(j).copied().unwrap_or(false);
     let ranged: Vec<usize> = (0..design.mech_joints.len())
-        .filter(|&j| design.mech_joints[j].range.is_some() && design.mech_joints[j].kind != MechKind::Rest)
+        .filter(|&j| {
+            in_scope(j)
+                && design.mech_joints[j].range.is_some()
+                && design.mech_joints[j].kind != MechKind::Rest
+        })
         .collect();
     report.unswept_free = (0..design.mech_joints.len())
-        .filter(|&j| design.mech_joints[j].kind == MechKind::Pivot && design.mech_joints[j].range.is_none())
+        .filter(|&j| {
+            in_scope(j)
+                && design.mech_joints[j].kind == MechKind::Pivot
+                && design.mech_joints[j].range.is_none()
+        })
         .collect();
     // The build pose (the handles are lowered there).
     let base_sol = crate::mechanism::solve_pose(design, graph, &[]);

@@ -416,6 +416,7 @@ pub fn export_parts(
     plan: &PartPlan,
     dir: &Path,
     deflection: f64,
+    check_obligations: bool,
 ) -> Result<Exported, ExportError> {
     use datum_core::geom::lower_shape_to_with_warnings;
     use datum_occt::OcctBackend;
@@ -468,7 +469,7 @@ pub fn export_parts(
         design,
         roots,
         source,
-        (&lowered, &plan.assemblies),
+        (&lowered, &plan.assemblies, check_obligations),
         dir,
         deflection,
     )?;
@@ -499,6 +500,7 @@ pub fn export_parts(
     _plan: &PartPlan,
     _dir: &Path,
     _deflection: f64,
+    _check_obligations: bool,
 ) -> Result<Exported, ExportError> {
     Err(ExportError {
         diags: Vec::new(),
@@ -533,16 +535,17 @@ fn write_part_files(
     design: &Design,
     roots: &[ShapeId],
     source: &datum_core::diag::SourceMap,
-    (lowered, assemblies): (
+    (lowered, assemblies, check_obligations): (
         &[(&PlannedPart, datum_core::geom::Handle)],
         &[PlannedAssembly],
+        bool,
     ),
     dir: &Path,
     deflection: f64,
 ) -> Result<(Vec<WrittenPart>, Vec<WrittenAssembly>), ExportError> {
     // D13 — nothing may be written before the gate admits the design.
     let t0 = std::time::Instant::now();
-    let gate = crate::pre_write_gate(design, roots, source);
+    let gate = crate::pre_write_gate(design, roots, source, check_obligations);
     export_profile("pre-write gate (joint proofs + insertion)", t0);
     gate.map_err(|code| ExportError {
         diags: Vec::new(),

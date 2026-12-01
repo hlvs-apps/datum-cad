@@ -342,12 +342,12 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
             }
         }
     }
-    if let Err(code) = crate::pre_write_gate(design, &roots, &source) {
+    if let Err(code) = crate::pre_write_gate(design, &roots, &source, args.check_obligations) {
         eprintln!("error: the design was refused before writing — nothing was written");
         return code;
     }
     if args.check_obligations {
-        let code = crate::discharge_obligations(design, &source, true, args.fem, &roots);
+        let code = crate::discharge_remaining_obligations(design, &source, true, args.fem, &roots);
         if code != ExitCode::SUCCESS {
             eprintln!(
                 "error: the design's obligations did not all pass (see above) — nothing was \
