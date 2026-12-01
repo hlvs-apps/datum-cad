@@ -407,6 +407,29 @@ mod tests {
     }
 
     #[test]
+    fn later_process_changes_preserve_emitted_minimum_walls() {
+        for (initial, later, rejects) in [("fdm", "laser_cut", true), ("laser_cut", "fdm", false)] {
+            let ring = "let ring = bore_hole(cylinder(12mm, 3mm, datum_z()), 10mm, datum_z());";
+            for body in [
+                format!("process {initial}; {ring} emit ring; process {later};
+                         let plate = box(8mm, 8mm, 3mm); plate.process = {later}; emit plate;"),
+                format!("{ring} ring.process = {initial}; emit ring; ring.process = {later};"),
+                format!("{ring} ring.process = {initial};
+                         emit assembly(ring, box(8mm, 8mm, 3mm)); ring.process = {later};"),
+            ] {
+                let src = format!("fn main() {{ {body} }}");
+                let result = crate::pipeline::compile(&src);
+                assert_eq!(result.accepted(), !rejects, "{src}: {:?}", result.diagnostics);
+                if rejects {
+                    let d = result.diagnostics.iter().find(|d| d.code.as_deref() == Some("E0500"))
+                        .expect("E0500 at the bore");
+                    assert!(src[d.span.start..d.span.end].starts_with("bore_hole("));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn each_thin_bore_under_a_root_is_reported_once_in_order() {
         // Two thin-walled bores joined by a union -> two violations, in shape
         // (build) order, each reported exactly once.

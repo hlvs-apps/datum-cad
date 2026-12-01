@@ -345,3 +345,155 @@ fn kernel_independent_kerf_type_and_bounds_have_specific_diagnostics() {
         }
     }
 }
+
+// Value: protects=smooth cut boundaries have at most 0.001 mm chord deflection in either traversal;
+// fails_when=the spline is approximated too coarsely, traversed out of order or the closing segment is omitted;
+// why_new=line and circle fixtures never enter the smooth-curve path; seam=none; no_claim=curves beyond this quadratic.
+#[test]
+fn smooth_curve_chords_follow_the_quadratic_on_both_the_outline_and_the_hole() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    // Exact 3 mm extrusion of a plate bounded by three straight sides and a
+    // quadratic Bézier with control points (0,6), (5,12), (10,6), in mm.
+    fs::write(
+        dir.join("blank.step"),
+        include_bytes!("fixtures/laser_bezier_plate.step"),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("part.datum"),
+        r#"
+        import_geometry blank "blank.step";
+        fn main() {
+            process laser_cut;
+            let positive = cut(blank,move(cylinder(1mm,5mm,datum_z()),1mm,1mm,-1mm));
+            let negative = cut(move(box(16mm,16mm,2mm),-3mm,-3mm,0mm), move(blank,0mm,0mm,-0.5mm));
+            emit positive;
+            emit negative;
+        }"#,
+    )
+    .unwrap();
+    run(dir, &["export", "part.datum", "-o", "out"], 0);
+
+    let parabola = |x: f64| 6.0 + 1.2 * x - 0.12 * x * x;
+    for (file, index) in [("out/positive.dxf", 1), ("out/negative.dxf", 0)] {
+        let contours = polylines(&read(dir, file));
+        assert_eq!(contours.len(), 2);
+        let mut covered = 0.0;
+        for (a, b) in segments(&contours[index]).filter(|(a, b)| a.y.min(b.y) >= 6.0 - 1e-8) {
+            close(a.bulge, 0.0);
+            close(a.y, parabola(a.x));
+            close(b.y, parabola(b.x));
+            let dx = b.x - a.x;
+            let dy = b.y - a.y;
+            // For a quadratic the maximum deviation from a chord occurs at
+            // the chord's horizontal midpoint. Project it onto the normal.
+            let error_y = parabola((a.x + b.x) / 2.0) - (a.y + b.y) / 2.0;
+            let distance = (error_y * dx).abs() / dx.hypot(dy);
+            assert!(
+                distance <= 0.001 + 1e-9,
+                "{file}: chord deflects {distance} mm at {}",
+                (a.x + b.x) / 2.0
+            );
+            covered += dx.abs();
+        }
+        // Traversing the wrong end of a reversed edge, backtracking or
+        // omitting a segment changes the accumulated horizontal travel.
+        close(covered, 10.0);
+    }
+}
+
+// Value: protects=only one constant-section solid can be cut normal to the chosen sheet direction;
+// fails_when=a taper, separated fused bodies or a sideways cylinder is accepted as one plate;
+// why_new=pocket and cavity failures do not exercise solid counting or the top-face requirement; seam=none; no_claim=other stock shapes.
+#[test]
+fn tapered_disconnected_and_misoriented_stock_are_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    for body in [
+        "let p=loft([rect_profile(12mm,10mm),rect_profile(8mm,6mm)],3mm,datum_z());",
+        "let p=fuse(box(5mm,5mm,3mm),move(box(5mm,5mm,3mm),10mm,0mm,0mm));",
+        "let p=cylinder(10mm,3mm,datum_z()); p.print_up=(1,0,0);",
+    ] {
+        fs::write(
+            dir.join("part.datum"),
+            format!("fn main() {{process laser_cut; {body} emit p;}}"),
+        )
+        .unwrap();
+        let log = run(dir, &["verify", "part.datum"], 1);
+        assert!(log.contains("E0512"), "{body}: {log}");
+    }
+}
+
+// Value: protects=invalid single-file and directory destinations leave previous cutter files intact;
+// fails_when=a wrong process or assembly overwrites a file, or either directory exporter treats cutter extensions as a directory;
+// why_new=existing rollback cases reject geometry while staging a multi-part export; seam=none; no_claim=disk or OS failure injection.
+#[test]
+fn single_file_and_directory_exports_refuse_the_wrong_output_contract_atomically() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    for design in [
+        "fn main() {process fdm; emit box(10mm,8mm,2mm);}",
+        "fn main() {process laser_cut; let a=box(10mm,8mm,2mm); let b=box(5mm,6mm,2mm); emit assembly(a,b);}",
+    ] {
+        fs::write(dir.join("part.datum"),design).unwrap();
+        for file in ["existing.svg","existing.dxf"] {
+            fs::write(dir.join(file),"previous cutter file").unwrap();
+            assert!(run(dir,&["build","part.datum","-o",file],1).contains("E0512"));
+            assert_eq!(read(dir,file),"previous cutter file");
+        }
+    }
+    for file in ["parts.SvG", "parts.DxF"] {
+        for target in [&[][..], &["--target", "fusion"][..]] {
+            let mut args = vec!["export", "part.datum", "-o", file];
+            args.extend_from_slice(target);
+            assert!(run(dir, &args, 2).contains("E0508"));
+            assert!(!dir.join(file).exists());
+        }
+    }
+}
+
+// Value: protects=only fabricated laser plates and custom panel nuts are verified and receive cutter files;
+// fails_when=a reference sphere or purchased item blocks export, a nonlaser stud gets cut paths, or its laser nut is omitted;
+// why_new=the previous panel-nut tests count CAD parts without checking laser validation and output; seam=none; no_claim=mounting access.
+#[test]
+fn fabricated_panel_nuts_get_cut_files_while_purchased_reference_and_fdm_parts_do_not() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(
+        dir.join("parts.datum"),
+        r#"
+        struct Panel { d: Length, t: Length }
+        fn main() {
+            process laser_cut;
+            let z=datum_z();
+            let plate=cut(box(20mm,20mm,2mm),move(cylinder(8mm,4mm,z),10mm,10mm,-1mm));
+            provide(plate.hole,Panel {d:8mm,t:2mm},move(cylinder(8mm,1mm,z),10mm,10mm,2mm));
+            let stud=fuse(cylinder(12mm,2mm,z),move(cylinder(7mm,8mm,z),0mm,0mm,-8mm));
+            stud.process=fdm;
+            provide(stud.flange,Panel {d:8mm,t:2mm},cylinder(12mm,1mm,z));
+            let nut=cut(cylinder(12mm,3mm,z),move(cylinder(7mm,5mm,z),0mm,0mm,-1mm));
+            panel_mount(plate.hole,stud.flange,nut);
+            let room=reference(sphere(15mm));
+            emit assembly(plate,stud,room);
+            emit ball_bearing(608);
+        }"#,
+    )
+    .unwrap();
+    assert!(run(dir, &["verify", "parts.datum"], 0).contains("verified 2 plate(s)"));
+    run(dir, &["export", "parts.datum", "-o", "out"], 0);
+    let mut cutters: Vec<_> = fs::read_dir(dir.join("out"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.ends_with(".svg") || n.ends_with(".dxf"))
+        .collect();
+    cutters.sort();
+    assert_eq!(
+        cutters,
+        ["plate.dxf", "plate.svg", "stud_nut.dxf", "stud_nut.svg"]
+    );
+    let nut = polylines(&read(dir, "out/stud_nut.dxf"));
+    assert_eq!(nut.len(), 2);
+    close(extent(nut[0].iter().map(|p| p.x)), 7.0);
+    close(extent(nut[1].iter().map(|p| p.x)), 12.0);
+}

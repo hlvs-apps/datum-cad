@@ -840,6 +840,10 @@ fn main() { let a = box(1mm, 1mm, 1mm); let b = a; a.material = petg; b.material
 ```
 **Fix:** build a separate part (call the builder again) for each process.
 
+Two emits of the same geometry must also agree on its resolved process, settings, material
+and print orientation. When they differ, the diagnostic labels the earlier emit. Build
+a separate instance if both manufacturing specifications are intended.
+
 The same code fires when ONE part is reached through two `assembly(...)`s (directly, or
 through a shared sub-assembly) that make it differently — another process, other FDM settings,
 or another material — so it would otherwise silently follow whichever assembly came first.

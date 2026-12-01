@@ -198,3 +198,59 @@ fn parametric_plate_stack_assembles_and_exports_to_fusion() {
     assert_eq!(script.matches("'process', 'laser_cut'").count(), 2);
     assert_eq!(script.matches("'kerf_mm', '0.16'").count(), 2);
 }
+
+#[test]
+fn export_cuts_only_members_emitted_for_the_laser() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    for (first, last) in [("laser_cut", "fdm"), ("fdm", "laser_cut")] {
+        let source = format!(
+            "fn main() {{
+                process {first}; let early = box(10mm, 9mm, 3mm); emit early;
+                process {last}; let late = box(7mm, 8mm, 3mm); late.process = {last}; emit late;
+            }}"
+        );
+        fs::write(dir.join("part.datum"), source).unwrap();
+        run(dir, &["export", "part.datum", "-o", first], 0);
+        let report = run(dir, &["verify", "part.datum"], 0);
+        assert!(report.contains("verified 1 plate(s)"), "{report}");
+        for (name, process) in [("early", first), ("late", last)] {
+            for ext in ["svg", "dxf"] {
+                assert_eq!(
+                    dir.join(first).join(format!("{name}.{ext}")).exists(),
+                    process == "laser_cut"
+                );
+            }
+        }
+    }
+    let invalid = "fn main() {
+        process laser_cut;
+        let panel = cut(box(20mm,10mm,3mm), move(box(2mm,2mm,2mm), 5mm, 5mm, 2mm));
+        emit panel; process fdm;
+    }";
+    fs::write(dir.join("part.datum"), invalid).unwrap();
+    assert!(run(dir, &["verify", "part.datum"], 1).contains("E0512"));
+    assert!(run(dir, &["export", "part.datum", "-o", "invalid"], 1).contains("E0512"));
+    assert!(!dir.join("invalid").exists());
+}
+
+#[test]
+fn cut_files_keep_emitted_kerf_and_conflicting_reemits_are_localized() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let source = "fn main() {
+        let plate = box(10mm, 9mm, 3mm); plate.process = laser_cut { kerf: 0.2mm };
+        emit plate; plate.process = laser_cut { kerf: 0.4mm };
+    }";
+    fs::write(dir.join("part.datum"), source).unwrap();
+    run(dir, &["build", "part.datum", "-o", "plate.svg"], 0);
+    assert!(fs::read_to_string(dir.join("plate.svg")).unwrap().contains("data-kerf-mm=\"0.2\""));
+    let repeated = source.replace("0.4mm };", "0.4mm }; emit plate;");
+    fs::write(dir.join("part.datum"), &repeated).unwrap();
+    let report = run(dir, &["export", "part.datum", "-o", "parts"], 1);
+    assert!(report.contains("E0707") && report.contains("first emitted here"), "{report}");
+    assert!(!dir.join("parts").exists());
+    fs::write(dir.join("part.datum"), repeated.replace("0.4mm", "0.2mm")).unwrap();
+    run(dir, &["export", "part.datum", "-o", "parts"], 0);
+    assert_eq!(fs::read_dir(dir.join("parts")).unwrap().count(), 4);
+}

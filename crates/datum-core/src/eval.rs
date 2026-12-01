@@ -881,6 +881,11 @@ struct Evaluator<'a> {
     diagnostics: Vec<Diagnostic>,
     /// Declared deliverables (from `emit` in `main`), in source order.
     emits: Vec<EmittedDeliverable>,
+    /// Number of emits captured before a subsequent manufacturing assignment.
+    captured_emits: usize,
+    /// A newer leaf cannot have contributed to an earlier emit.
+    shapes_at_last_emit: usize,
+    captured_parts: BTreeMap<ShapeId, (crate::ir::PartManufacturing, Span)>,
     /// The build default process (from `process <ident>;` in `main`).
     default_process: Option<String>,
     /// The process `fn main` declares — its last top-level `process <ident>;` — read
@@ -1011,6 +1016,9 @@ impl<'a> Evaluator<'a> {
             design,
             diagnostics: Vec::new(),
             emits: Vec::new(),
+            captured_emits: 0,
+            shapes_at_last_emit: 0,
+            captured_parts: BTreeMap::new(),
             default_process: None,
             main_process,
             in_imported_module: false,
@@ -1199,6 +1207,18 @@ impl<'a> Evaluator<'a> {
         self.in_main = false;
         if self.aborted {
             return;
+        }
+        if !self.captured_parts.is_empty() {
+            if self.capture_emitted_parts(main.span).is_err() {
+                return;
+            }
+            // Keep only exceptions to the ordinary final-state resolver. Every
+            // fabrication and verification path then sees the same emitted part.
+            let resolver = self.design.manufacturing_resolver();
+            self.design.emitted_manufacturing = std::mem::take(&mut self.captured_parts)
+                .into_iter()
+                .filter_map(|(id, (made, _))| (resolver.part(id) != made).then_some((id, made)))
+                .collect();
         }
         self.check_material_process_compatibility();
         if self.aborted {
@@ -1851,6 +1871,70 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    fn capture_before_part_assignment(&mut self, shape: ShapeId, span: Span) -> EvalOut<()> {
+        if shape.0 >= self.shapes_at_last_emit
+            && !matches!(self.design.shapes[shape.0].kind, ShapeKind::Union)
+        {
+            return Ok(());
+        }
+        self.capture_emitted_parts(span)
+    }
+
+    /// Before changing manufacturing, record what already-emitted members were
+    /// made of. The common single, final emit needs no snapshot. Several emits
+    /// without an intervening assignment share one resolution pass.
+    fn capture_emitted_parts(&mut self, span: Span) -> EvalOut<()> {
+        if self.captured_emits == self.emits.len() {
+            return Ok(());
+        }
+        let mut seen_roots = std::collections::BTreeSet::new();
+        let roots: Vec<_> = self.emits[self.captured_emits..].iter()
+            .filter_map(|e| Some((e.shape?, e.span)))
+            .filter(|(root, _)| seen_roots.insert(*root))
+            .collect();
+        // One design-wide resolver pass, plus a member/connector walk per compound.
+        // Single-part emits only need their own manufacturing lookup.
+        let compounds = roots.iter()
+            .filter(|(root, _)| matches!(self.design.shapes[root.0].kind, ShapeKind::Union))
+            .count();
+        let scan = self.design.shapes.len().saturating_add(self.design.connectors.len());
+        self.spend_n(scan.saturating_mul(1 + compounds) as u64, span)?;
+        let resolver = self.design.manufacturing_resolver();
+        let has_panel_nuts = self.design.connectors.iter().any(|c| c.panel_nut.is_some());
+        for (root, emit_span) in roots {
+            let mut members = crate::assembly::leaf_members(&self.design, root);
+            if has_panel_nuts && members != [root] {
+                let graph = crate::assembly::build_graph_for(&self.design, root);
+                members.extend(
+                    crate::assembly_export::panel_nut_sites(&self.design, &graph)
+                        .into_iter()
+                        .filter_map(|site| match site.nut.nut {
+                            NutRef::Solid(nut) => Some(nut),
+                            NutRef::Standard(_) => None,
+                        }),
+                );
+            }
+            for member in members {
+                let made = resolver.part(member);
+                let (prior, first) = self.captured_parts.entry(member).or_insert((made, emit_span));
+                if *prior != made {
+                    let error = Diagnostic::error(
+                        "two emits make the same part with different manufacturing settings; \
+                         build a separate part for each",
+                        emit_span,
+                    )
+                    .with_code("E0707")
+                    .with_label(crate::diag::Label::new(*first, "first emitted here"));
+                    self.diagnostics.push(error);
+                    self.aborted = true;
+                    return Err(Abort);
+                }
+            }
+        }
+        self.captured_emits = self.emits.len();
+        Ok(())
+    }
+
     /// `process <ident> [{ settings }];` — set the build DEFAULT process and, with a
     /// block, the design's process SETTINGS (W2). Honored only inside `fn main`;
     /// elsewhere it is a no-op (the type checker already rejects it). Recorded into
@@ -1875,6 +1959,7 @@ impl<'a> Evaluator<'a> {
         let settings = self.eval_settings(ident, fields, scope)?;
         self.check_settings_consistent(ident, &settings, fields, ident_span)?;
         if self.in_main {
+            self.capture_emitted_parts(ident_span)?;
             self.default_process = Some(ident.to_string());
             self.design.manufacturing.default_process = Some(ident.to_string());
             self.design.manufacturing.default_settings = settings;
@@ -2513,6 +2598,7 @@ impl<'a> Evaluator<'a> {
             }
         };
         if self.in_main {
+            self.shapes_at_last_emit = self.design.shapes.len();
             self.emits.push(EmittedDeliverable {
                 name,
                 process,
@@ -2600,6 +2686,7 @@ impl<'a> Evaluator<'a> {
             return Err(Abort);
         };
         if let Some(shape) = current.as_shape() {
+            self.capture_before_part_assignment(shape, value.span())?;
             let serial = scope.lookup_serial(name).unwrap_or(0);
             let written = (process.clone(), settings.clone());
             let writers = self.part_writers.entry(shape).or_default();
@@ -2702,6 +2789,7 @@ impl<'a> Evaluator<'a> {
                 return Err(Abort);
             }
         };
+        self.capture_before_part_assignment(shape, value.span())?;
         let serial = scope.lookup_serial(name).unwrap_or(0);
         let writers = self.part_writers.entry(shape).or_default();
         if let Some(fw) = &writers.material {
@@ -2793,6 +2881,7 @@ impl<'a> Evaluator<'a> {
                 return Err(Abort);
             }
         };
+        self.capture_before_part_assignment(shape, value.span())?;
         let serial = scope.lookup_serial(name).unwrap_or(0);
         let writers = self.part_writers.entry(shape).or_default();
         if let Some(fw) = &writers.print_up {

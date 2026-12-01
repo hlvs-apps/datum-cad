@@ -926,6 +926,10 @@ expr_or_assign := expr ( '=' expr )? ';'
   file), not a print file.
 - `part.process`, `part.material` and `part.print_up` are the **only** assignable forms; any
   other assignment target → `E0100`. Assign them on a `let`-bound part before `emit`-ing it.
+- An `emit` captures the manufacturing settings of its members. A later `process`
+  statement or part assignment applies to subsequent emits. If two emits include the
+  same part with different manufacturing settings, the compiler reports `E0707` at
+  the second emit and labels the first. Call the builder again for a separate part.
 - **A part's process, settings, material and print orientation belong to its geometry.** Two
   names bound to the same geometry (`let b = a;`) are one part: an assignment through either
   applies to both; two BINDINGS that WRITE different processes, settings, materials or print
@@ -2553,7 +2557,8 @@ the waste by half the kerf, so additional CAM compensation should be zero when
 using an already compensated file. A round beam can leave material at a sharp
 inside corner. Verification allows up to one beam radius of corner rounding:
 the entire nominal boundary must lie within one full kerf of the cutter
-centerline. This also catches a tapered slot whose tip the cutter cannot reach.
+centerline. A detail shallower than this rounding allowance can disappear.
+A tapered slot that loses more than the allowance fails verification.
 Lines and circular arcs remain vector primitives.
 Other smooth curves use chords at 0.001 mm deflection before compensation. SVG
 carries physical dimensions and DXF uses closed R2000 lightweight polylines with

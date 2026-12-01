@@ -2452,6 +2452,8 @@ pub struct Design {
     /// assignment, keyed by the part's geometry. Resolve a part with
     /// [`Design::part_manufacturing`].
     pub manufacturing: Manufacturing,
+    /// Emitted members whose manufacturing changed later in `main`.
+    pub emitted_manufacturing: BTreeMap<ShapeId, PartManufacturing>,
     /// RETAINED JOINTS (W5): every `ball_joint(...)` / `hinge_joint(...)` spec, in
     /// evaluation order. A [`ConnectorKind::Ball`] / [`ConnectorKind::Hinge`]
     /// connector indexes into it. See [`crate::joint`].
@@ -2595,6 +2597,7 @@ impl std::fmt::Debug for Design {
             dim_provenance,
             member_names,
             manufacturing,
+            emitted_manufacturing,
             joints,
             fem_cases,
             rides,
@@ -2633,6 +2636,9 @@ impl std::fmt::Debug for Design {
         // not use settings blocks or materials stays byte-identical (D9).
         if manufacturing.uses_settings_or_materials() {
             d.field("manufacturing", manufacturing);
+        }
+        if !emitted_manufacturing.is_empty() {
+            d.field("emitted_manufacturing", emitted_manufacturing);
         }
         // Omitted while empty: only a design that selects a STEP product renders it.
         if !asset_products.is_empty() {
@@ -3170,6 +3176,9 @@ impl<'d> ManufacturingResolver<'d> {
     /// [`Design::part_manufacturing`]). An unknown id resolves like an unassigned,
     /// unassembled part.
     pub fn part(&self, part: ShapeId) -> PartManufacturing {
+        if let Some(&captured) = self.design.emitted_manufacturing.get(&part) {
+            return captured;
+        }
         let m = &self.design.manufacturing;
         match self.ctx.get(part.0).and_then(|cs| cs.first()) {
             Some(c) => resolve_context(m, c),
