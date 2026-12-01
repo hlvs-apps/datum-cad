@@ -506,6 +506,7 @@ fn main() { let s = cap_screw(M7, 20); emit s; }   // [E0343] M7 not in the mode
 **Fix:** stay inside the modeled subsets:
 - **`cap_screw(size, length)`** — sizes **M2–M12**, and `length` must be a **stocked** standard
   length for that size (e.g. `M8x20` valid; `M8x23` rejected). A cap screw **requires** a length.
+- **`plain_washer(size)`** — same nine metric sizes as the cap screws, without a length.
 - **`hex_nut(size)`** — sizes **M2–M12**, **no** length.
 - **`ball_bearing(designation)`** — exactly one of `623 625 608 6000 6200 6201`.
 
@@ -515,9 +516,10 @@ internal, `E0347` no such dimension) are mostly typeck-pre-empted to `E0100`. De
 be a bare identifier (`M8`) or a bare integer (`608`, `20`) — never a dimensioned number (`8.0mm`),
 expression, or fraction.
 
-#### E0350 / E0351 — `bolt` arity / 3rd arg not a fastener *(typeck pre-empts → `E0100`)*
-**Fix:** `bolt(face_a, face_b, fastener)` — exactly 3 args; the 3rd must be a `StandardPart`
-(`cap_screw`/`hex_nut`/`ball_bearing`).
+#### E0350 / E0351 — bolt argument count or incompatible hardware
+Use `bolt(face_a, face_b, fastener)` or `bolt(face_a, face_b, cap_screw(M8, 20), plain_washer(M8))`.
+Type checking catches arity and argument type errors as `E0100`. A washer in the fastener slot,
+a fourth argument of the wrong part family, or a screw/washer nominal size mismatch gives `E0351`.
 
 #### E0352 / E0353 — `bayonet` arity / 3rd arg not an angle *(typeck pre-empts → `E0100`)*
 `bayonet(a, b, angle)` takes exactly 3 args; the 3rd is the locking twist, an `Angle`. Arity
@@ -2358,7 +2360,7 @@ disambiguation.
   (nothing to hollow into) or covers **ALL** the solid's faces (no closed wall left to hollow against).
   **Fix:** open at least one face, but leave at least one face closed (e.g. open just `.face_top` for a
   cup).
-- **`E0439` (geom): degenerate profile.** A profile builder with a non-positive/degenerate dimension
+- **`E0439` (geom/eval): degenerate profile.** For `ellipse_profile` use two positive full diameters. A profile builder with a non-positive/degenerate dimension
   (`rect_profile(0mm, 20mm)`), a `regular_profile(2, …)` (a polygon needs at least 3 sides), a
   `regular_profile` with an implausibly large side count (use `circle_profile` instead), or a
   `rounded_rect_profile` whose corner radius is too large for its width/height. **Fix:** give positive
@@ -2372,13 +2374,14 @@ disambiguation.
 - **`E0441` (geom): degenerate extrude/loft height.** An `extrude(profile, height, axis)` or
   `loft(profiles, height, axis)` with a zero or negative `height` (a zero-volume solid). **Fix:** give a
   positive height length.
-- **`E0442` (geom): too few or too many loft profiles.** A `loft(profiles, …)` with fewer than 2 profiles
+- **`E0442` (geom): too few or too many loft profiles.** A `loft(profiles, …)` or `loft_sections(sections)` with fewer than 2 profiles
   (nothing to blend between) or more than 256 (the runaway guard — the section list is an untrusted input
-  that drives a non-fuel-limited lowering loop). **Fix:** give the loft 2 to 256 profiles to blend.
+  that drives a non-fuel-limited lowering loop). For `sweep_sections`, the section count must also match the number of authored points on
+  a point path. **Fix:** pass 2 to 256 profiles and use one per point for a point-path sweep.
 - **`E0443` (geom): extrude/sweep/loft kernel build failed.** The profile face, prism, swept pipe, or
   lofted solid could not be formed by the kernel (e.g. a self-touching profile wire, a sweep whose path
   bends tighter than the section, a `helix_path` sweep whose profile reaches the helix axis or is taller
-  along the axis than one pitch, or incompatible loft sections). **Fix:** simplify the profile / widen the
+  along the axis than one pitch, incompatible loft sections, or a placed loft folding through itself). **Fix:** simplify the profile / widen the
   bend relative to the section / keep a helix profile within `x > -radius` and under one pitch tall /
   make the loft sections compatible so the kernel can build a clean solid.
 - **`E0444` (geom): `edge_between` does not name exactly one edge.** An `edge_between(a, b)` whose two
@@ -2703,7 +2706,7 @@ disambiguation.
   restate the geometry (`atan2(rise, run)` instead of `tan` when the run can be zero). A wrong argument
   *dimension* (`sin(1.0mm)`, `sqrt(4.0mm)` — `sqrt` needs even exponents, e.g. an `Area`) is typeck
   `E0100`, not `E0485`.
-- **`E0486` (eval): an invalid `polygon_profile`.** Fired at the call (plain `datum check` reports it) by
+- **`E0486` (eval): an invalid `polygon_profile` or `spline_profile` landmark polygon.** Fired at the call (plain `datum check` reports it) by
   the same pure validator lowering re-runs (`geom::polygon_points`). The message names the 0-based point or
   edge indices (`edges 0–1 and 2–3 … cross or touch`). **Fix:** list each corner ONCE (do not close the loop
   by repeating point 0); keep the outline a single simple loop — no figure-eight, no vertex resting on
@@ -2801,6 +2804,12 @@ program (or a shape the rule cannot unambiguously measure) is never falsely reje
   (`>=` semantics). Only a bore drilled into a **plain cylinder** is measured — a gear-blank bore or a
   compound has no single wall and is conservatively skipped.
 
+### E0515 — invalid surface trim
+
+Each UV interval of `trim_surface` needs increasing dimensionless bounds between 0
+and 1, inclusive. For nested trims, express the bounds as fractions of the current
+face's domain. A kernel failure to construct the bounded face also reports E0515.
+
 ### The assembled-STEP export band (`datum assembly <path> -o out.step`)
 
 | code | meaning | exit |
@@ -2808,7 +2817,7 @@ program (or a shape the rule cannot unambiguously measure) is never falsely reje
 | E0501 | `-o` is not a `.step` / `.stp` path (the assembled export is STEP only) | 2 |
 | E0502 | the STEP writer failed (kernel / XCAF / file-system error), or this backend cannot write one | 1 |
 | E0503 | a member has no derived pose (no connector path to ground) or did not build — the file is NOT written | 1 |
-| E0504 | a bolted fastener's envelope could not be placed (its mate frame, or the clamped part's extent along the bolt axis, is unmeasurable) | 1 |
+| E0504 | a bolted fastener's envelope could not be placed. Check the mate frame and the clamped part's extent along the bolt axis. A located washer needs bearing material under its annular footprint. | 1 |
 | E0507 | a `panel_mount(hole, part, nut)` nut could not be placed (the hole's mate frame, or the nut's own extent, is unmeasurable / the nut solid did not build) | 1 |
 
 **Fix (E0503):** connect every member (see `LOOSE: … no path to ground`). **Fix (E0501):** name the
@@ -2835,6 +2844,14 @@ is ordered, not fabricated — see `datum bom`; `datum build -o x.step` still wr
 re-run. A bad `--deflection` (not a positive, finite mm value) is a usage error (exit 2) before
 anything runs. Obligations are discharged after the export exactly as for `build` (D0001 → 1, D0002 →
 3); like `build -o`, the parts stay written when an obligation fails.
+
+### Surface finishing
+
+| code | condition | fix |
+|---|---|---|
+| E0512 | `surface_patch` received a ragged, oversized, or undersized control net, non-finite coordinates, or the kernel could not build a valid face with positive area. | Supply 2–64 equal-length rows of 2–64 control points. Use finite length coordinates and spread them to give the face measurable area and a valid boundary. |
+| E0513 | `stitch` received fewer than 2 or more than 256 patches, or the kernel could not sew every patch into one closed, orientable solid with positive volume. The kernel checks for open seams, deleted faces, non-manifold edges, disconnected shells and self-intersections. | Supply every side once, match adjoining edge curves within the 1e-6 mm sewing tolerance, and remove overlaps or internal faces. |
+| E0514 | `thicken` needs a finite, nonzero signed distance; its offset or the side faces could not form a valid solid. | Use a smaller offset where the patch bends tightly, or change its sign to offset toward the other side. |
 
 ### The parametric-export band (frozen bodies)
 

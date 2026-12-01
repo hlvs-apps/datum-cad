@@ -357,7 +357,7 @@ impl Comp<'_> {
             Some(SlotState::Live(hs)) => Ok(hs),
             Some(SlotState::Empty) => Err(format!("{} is used before it is made", self.name(b))),
             Some(SlotState::Consumed) => Err(format!(
-                "{} was consumed by an earlier combine",
+                "{} was consumed by an earlier feature",
                 self.name(b)
             )),
             None => Err(format!("no body slot #{}", b.0)),
@@ -597,6 +597,12 @@ impl<B: GeometryBackend + ?Sized> Cx<'_, B> {
         let mut out = Vec::with_capacity(s.curves.len());
         for (i, c) in s.curves.iter().enumerate() {
             let lp = match c {
+                Curve::Ellipse { center, width, height } => Loop::Ellipse {
+                    c: self.p2(*center)?,
+                    rx: self.num(*width)? / 2.0,
+                    ry: self.num(*height)? / 2.0,
+                    angle: 0.0,
+                },
                 Curve::Circle { center, diameter } => Loop::Circle {
                     c: self.p2(*center)?,
                     r: self.num(*diameter)? / 2.0,
@@ -878,6 +884,27 @@ impl<B: GeometryBackend + ?Sized> Cx<'_, B> {
                 };
                 st.set(*body, vec![out])
             }
+            FeatureKind::Stitch { sheets, body } => {
+                let faces = sheets.iter().map(|&s| st.single(s)).collect::<Result<Vec<_>, _>>()?;
+                let solid = kernel(self.backend.stitch(&faces))?;
+                st.set(*body, vec![solid])?;
+                for sheet in sheets {
+                    st.slots[sheet.0] = SlotState::Consumed;
+                }
+                Ok(())
+            }
+            FeatureKind::Thicken {
+                sheet,
+                thickness,
+                body,
+            } => {
+                let face = st.single(*sheet)?;
+                let distance = self.num(*thickness)?;
+                let solid = kernel(self.backend.thicken(face, distance))?;
+                st.set(*body, vec![solid])?;
+                st.slots[sheet.0] = SlotState::Consumed;
+                Ok(())
+            }
             FeatureKind::Shell {
                 body,
                 open,
@@ -983,6 +1010,16 @@ impl<B: GeometryBackend + ?Sized> Cx<'_, B> {
             }
             FeatureKind::Pattern { of, layout } => self.pattern(st, of, layout),
             FeatureKind::Hole(h) => self.hole(st, fi, h),
+            FeatureKind::SurfacePatch { body, net, trims, .. } => {
+                let cols = net.first().map_or(0, Vec::len);
+                let poles = net.iter().flatten().map(|p| self.v3(*p)).collect::<Result<Vec<_>, _>>()?;
+                let mut face = kernel(self.backend.surface_patch(cols, &poles))?;
+                for b in trims {
+                    let bounds = [self.num(b[0])?, self.num(b[1])?, self.num(b[2])?, self.num(b[3])?];
+                    face = kernel(self.backend.trim_surface(face, bounds))?;
+                }
+                self.made(st, fi, BodyOp::New(*body), face)
+            }
             FeatureKind::Frozen(fz) => {
                 let desc = fz.geometry.brep.as_deref().ok_or_else(|| {
                     format!("frozen geometry `{}` carries no B-rep", fz.geometry.id)

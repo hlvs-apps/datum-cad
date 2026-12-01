@@ -239,6 +239,23 @@ function circle(f: Frame, cu: number, cv: number, d: number, ue: string, ve: str
   const m = at(f, cu, cv);
   f.sk.sketchDimensions.addDiameterDimension(c, adsk.core.Point3D.create(m.x + d * MM, m.y + d * MM, 0))!.parameter.expression = X(de, 'mm');
 }
+// Full diameters along datum's signed (u,v) sketch axes. Fusion dimensions ellipses
+// by major/minor radius. The axis-order guard protects this assignment on edits.
+function ellipse(f: Frame, c: number[], size: number[], ce: string[], se: string[]) {
+  const [u, v] = c, [w, h] = size;
+  if (w === h) { circle(f, u, v, w, ce[0], ce[1], se[0]); return; }
+  const alongU = w > h, sk = f.sk;
+  const cu = ce[0] === '' ? u : jit(u, 1), cv = ce[1] === '' ? v : jit(v, 2);
+  const x = at(f, cu + w / 2, cv), y = at(f, cu, cv + h / 2);
+  const e = sk.sketchCurves.sketchEllipses.add(at(f, cu, cv), alongU ? x : y, alongU ? y : x)!;
+  pin(f, e.centerSketchPoint, ce[0], u, ce[1], v);
+  const axis = e.majorAxisLine!;
+  if (alongU ? f.xu !== 0 : f.xv !== 0) sk.geometricConstraints.addHorizontal(axis);
+  else sk.geometricConstraints.addVertical(axis);
+  const dims = sk.sketchDimensions;
+  dims.addEllipseMajorRadiusDimension(e, at(f, u + w, v + h))!.parameter.expression = '(' + X(se[alongU ? 0 : 1], 'mm') + ') / 2';
+  dims.addEllipseMinorRadiusDimension(e, at(f, u - w, v + h))!.parameter.expression = '(' + X(se[alongU ? 1 : 0], 'mm') + ') / 2';
+}
 // Closed polyline: vertices drawn off target, then each pinned (FUSION.md §4.2).
 function poly(f: Frame, pts: number[][], ex: string[][]) {
   const L = f.sk.sketchCurves.sketchLines;
@@ -403,6 +420,29 @@ function chamfer(c: Component, edges: BRepEdge[], t: string) {
   const ci = c.features.chamferFeatures.createInput2();
   ci.chamferEdgeSets.addEqualDistanceChamferEdgeSet(edges, V(t, 'mm'), false);
   return c.features.chamferFeatures.add(ci)!;
+}
+function stitch(c: Component, sheets: BRepBody[]) {
+  const fs = c.features.stitchFeatures;
+  const input = fs.createInput(adsk.core.ObjectCollection.createWithArray(sheets), V('0.000001 mm', 'mm'));
+  const feature = fs.add(input)!;
+  if (feature.bodies.count !== 1 || !feature.bodies.item(0)!.isSolid) throw new Error('stitch did not form one closed solid');
+  return feature;
+}
+function thicken(c: Component, sheet: BRepBody, t: string) {
+  const sheets = adsk.core.ObjectCollection.createWithArray([sheet]);
+  const fs = c.features.thickenFeatures;
+  // A parameter named 'thickness' collides with the feature's input expression
+  // during add. Seed its evaluated length in internal cm, then bind the parameter.
+  const expression = X(t, 'mm');
+  const seed = DESIGN.unitsManager.evaluateExpression(expression, 'mm');
+  const input = fs.createInput(sheets, adsk.core.ValueInput.createByReal(seed), false, adsk.fusion.FeatureOperations.NewBodyFeatureOperation);
+  input.isChainSelection = false;
+  const feature = fs.add(input)!;
+  feature.thickness!.expression = expression;
+  // Thicken can retain the construction sheet. Remove it after the feature so
+  // its source remains in the timeline and only the finished solid is exported.
+  if (sheet.isValid && !sheet.isSolid) c.features.removeFeatures.add(sheet);
+  return feature;
 }
 function shell(c: Component, faces: BRepFace[], t: string) {
   const si = c.features.shellFeatures.createInput(faces, false);

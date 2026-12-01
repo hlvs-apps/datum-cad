@@ -1,0 +1,6 @@
+fn part(span: Length = 10mm, thickness: Length = 1mm) -> Solid {
+    let patch = surface_patch([[(0mm,0mm,0mm),(5mm,0mm,0mm),(span,0mm,1mm)],
+                               [(0mm,8mm,0mm),(5mm,8mm,3mm),(span,8mm,1mm)]]);
+    return thicken(trim_surface(patch, 0.1, 0.9, 0.125, 0.875), thickness);
+}
+fn main() { emit part(); }

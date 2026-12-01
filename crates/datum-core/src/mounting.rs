@@ -379,6 +379,9 @@ fn action(
             format!("Mount `{who}` through `{onto}` and tighten its panel nut from behind")
         }
         ConnectorKind::Bolted { .. } => format!("Bolt `{who}` to `{onto}`"),
+        ConnectorKind::BoltedWithWasher { .. } => {
+            format!("Bolt `{who}` to `{onto}` with the plain washer under the screw head")
+        }
         k => format!("Fit `{who}` to `{onto}` ({})", k.name()),
     }
 }
