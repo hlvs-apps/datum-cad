@@ -15,6 +15,7 @@ use crate::span::Span;
 use crate::units::{Dimension, Quantity};
 
 pub mod seal;
+pub mod strip;
 
 /// Stable index into [`crate::ir::Design::springs`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

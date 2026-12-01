@@ -2274,12 +2274,18 @@ swell-inflated section exceeds the measured radial width.
 
 **Fix:** resize the ring or gland, or use the supported swell for the service conditions.
 
-#### E0850 — O-ring dimensions or deformation exceed the numeric model
+#### E0850 — spring or seal dimensions exceed the analytical domain
 
-The positive dimensions or service swell exceed the range in which the ring
-volume, section solve or gland ratios can be represented.
+The dimensions or deformation are outside the model of the spring kind:
 
-**Fix:** bring the dimensions or service swell into the supported range.
+- **disc / wave spring** — the diameter or height ratio, count, gap angle, or
+  wave slope is outside the supported model; derived dimensions and stiffness
+  must be representable, and length intervals must be finite and ordered.
+- **O-ring** — the positive dimensions or service swell exceed the range in
+  which the ring volume, section solve or gland ratios can be represented.
+
+**Fix:** use positive stock properties and bring the specified dimensions,
+travel or service swell into the supported range of the kind.
 
 #### W0830 — spring motion interval could not be certified
 
