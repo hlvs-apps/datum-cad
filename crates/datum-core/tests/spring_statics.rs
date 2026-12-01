@@ -287,3 +287,72 @@ fn spring_statics_scopes_load_cases_without_renumbering_contacts() {
         );
     }
 }
+
+#[test]
+fn a_seated_nest_can_push_in_either_walk_direction() {
+    let source = r#"
+        struct Seat { d: Length }
+        fn main() {
+            let base = box(10mm, 10mm, 4mm);
+            let block = box(8mm, 8mm, 2mm);
+            let floor = move(box(8mm, 8mm, 1mm), 0mm, 0mm, 4mm);
+            let a = provide(base.pocket, Seat { d: 1mm }, floor);
+            let b = provide(block.seat, Seat { d: 1mm }, block);
+            nest(a, b);
+            load(b, (0N, 0N, -10N));
+            emit assembly(base, block);
+        }
+    "#;
+    accepted(source);
+    rejects(&source.replace("-10N", "10N"), "E0841");
+    let reversed = source
+        .replace("load(b,", "load(a,")
+        .replace("assembly(base, block)", "assembly(block, base)");
+    rejects(&reversed, "E0841");
+    accepted(&reversed.replace("-10N", "10N"));
+}
+
+#[test]
+fn statics_rejects_torque_about_an_unmodeled_hinge_or_bolt_axis() {
+    let hinge = r#"
+        struct Seat { d: Length }
+        fn main() {
+            process fdm;
+            let j = hinge_joint(8mm, 12mm, -30deg, 30deg, keyed);
+            let barrel = move(j.barrel, 0mm, 0mm, j.receiver_bottom);
+            let pin = move(j.pin, 0mm, 0mm, j.receiver_bottom);
+            let base = fuse(move(box(14mm, 30mm, 4mm), -7mm, -15mm, -4mm), barrel);
+            let arm = fuse(move(box(30mm, 14mm, 3mm), -15mm, -7mm, j.receiver_bottom + j.mover_top), pin);
+            joint(barrel, pin);
+            let tip = provide(arm.tip, Seat { d: 1mm }, box(1mm, 1mm, 1mm));
+            load(tip, (0N, 0N, 0N), (5N * 1mm, 0N * 1mm, 0N * 1mm));
+            emit assembly(base, arm);
+        }
+    "#;
+    let bolt = r#"
+        struct Hole { d: Length }
+        fn main() {
+            let base = box(10mm, 10mm, 4mm);
+            let block = box(8mm, 8mm, 2mm);
+            let atop = move(cylinder(2mm, 1mm, datum_z()), 4mm, 4mm, 4mm);
+            let bore = move(cylinder(2mm, 1mm, datum_z()), 4mm, 4mm, 0mm);
+            let a = provide(base.hole, Hole { d: 2mm }, atop);
+            let b = provide(block.hole, Hole { d: 2mm }, bore);
+            bolt(a, b, cap_screw(M2, 6));
+            let arm = provide(block.arm, Hole { d: 2mm }, box(1mm, 1mm, 1mm));
+            load(arm, (0N, 5N, 0N));
+            emit assembly(base, block);
+        }
+    "#;
+    for (source, kind) in [(hinge, "hinge"), (bolt, "bolted")] {
+        let report = compile(source);
+        assert!(
+            report.diagnostics.iter().any(|d| {
+                d.code.as_deref() == Some("E0841")
+                    && d.message.contains(&format!("free motion of a {kind}"))
+            }),
+            "{:?}",
+            report.diagnostics
+        );
+    }
+}

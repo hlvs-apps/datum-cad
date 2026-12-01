@@ -748,6 +748,36 @@ fn round4(v: f64) -> f64 {
 /// member of each cluster). Deterministic union-find in member order.
 pub fn rigid_clusters(design: &Design, graph: &AssemblyGraph) -> Vec<usize> {
     use crate::ir::ConnectorKind as K;
+    connector_clusters(design, graph, |c| {
+        matches!(
+            c.kind,
+            K::Screw { .. }
+                | K::Glued
+                | K::Attach
+                | K::Bolted { .. }
+                | K::PanelMount
+                | K::Bayonet { .. }
+                | K::Peg { .. }
+                | K::Lock { .. }
+        )
+    })
+}
+
+/// Conservative six-DOF paths for transferring preload between members.
+pub(crate) fn bilateral_clusters(design: &Design, graph: &AssemblyGraph) -> Vec<usize> {
+    use crate::ir::DofSet;
+    connector_clusters(design, graph, |c| {
+        c.removed_dof() == DofSet::ALL
+            && c.intended_free == DofSet::EMPTY
+            && c.kind.ride().is_none()
+    })
+}
+
+fn connector_clusters(
+    design: &Design,
+    graph: &AssemblyGraph,
+    includes: impl Fn(&crate::ir::Connector) -> bool,
+) -> Vec<usize> {
     let n = graph.parts.len();
     let mut parent: Vec<usize> = (0..n).collect();
     fn find(p: &mut [usize], mut x: usize) -> usize {
@@ -758,19 +788,7 @@ pub fn rigid_clusters(design: &Design, graph: &AssemblyGraph) -> Vec<usize> {
         x
     }
     for e in &graph.edges {
-        let rigid = design.connectors.get(e.connector).is_some_and(|c| {
-            matches!(
-                c.kind,
-                K::Screw { .. }
-                    | K::Glued
-                    | K::Attach
-                    | K::Bolted { .. }
-                    | K::PanelMount
-                    | K::Bayonet { .. }
-                    | K::Peg { .. }
-                    | K::Lock { .. }
-            )
-        });
+        let rigid = design.connectors.get(e.connector).is_some_and(&includes);
         if rigid && e.a < n && e.b < n {
             let (ra, rb) = (find(&mut parent, e.a), find(&mut parent, e.b));
             let (lo, hi) = (ra.min(rb), ra.max(rb));

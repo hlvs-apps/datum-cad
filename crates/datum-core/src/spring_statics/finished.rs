@@ -12,9 +12,9 @@ use crate::assembly::{AssemblyGraph, SolveResult, Transform};
 use crate::diag::Diagnostic;
 use crate::discharge::Status;
 use crate::geom::{GeometryBackend, Handle};
-use crate::ir::{Design, DofSet};
+use crate::ir::Design;
 use crate::mechanism::{self, CoordOverride};
-use crate::spring::{SpringSiteId, SEAT_LINEAR_TOLERANCE};
+use crate::spring::{Owner, SpringSiteId, SEAT_LINEAR_TOLERANCE};
 use crate::spring_pose::{self, FinishedSeats};
 
 const PATCH_DIAMETER: f64 = 1.0;
@@ -26,8 +26,8 @@ const PENETRATION_VOLUME: f64 = 1e-6;
 pub struct VerifiedStop {
     pub state: StopState,
     pub bearing: Status,
-    /// The stop's normal supports the hit cluster against a strictly restoring
-    /// preload, with an independent rigid path from the support to ground.
+    /// The stop's normal has certified restoring spring preload without dead
+    /// loads, with bilateral paths to ground and to the spring-loaded member.
     pub preload_held: bool,
 }
 
@@ -158,6 +158,9 @@ impl FinishedStatics {
             return (None, proof);
         }
         let mut proof = Self::verify(design, graph, base, members, equilibrium, backend);
+        if proof.status() == Status::Pass {
+            finished.credit_preload(design, graph, &mut proof);
+        }
         let finished = (proof.status() == Status::Pass).then_some(finished);
         if finished.is_none() {
             proof.equilibrium = None;
@@ -178,40 +181,89 @@ impl FinishedStatics {
             &SpringBindings::new(design, graph),
             overrides,
             Some(self),
+            true,
         )
     }
 
+    fn credit_preload(&self, design: &Design, graph: &AssemblyGraph, proof: &mut StaticsProof) {
+        let Some(loaded) = &proof.equilibrium else {
+            return;
+        };
+        if !proof
+            .stops
+            .iter()
+            .any(|s| s.state.active && s.state.bounds.lower > 0.0)
+        {
+            return;
+        }
+        let bindings = SpringBindings::new(design, graph);
+        let fixed = crate::retention::bilateral_clusters(design, graph);
+        let Some(&ground) = fixed.first() else { return };
+        let spring_paths: Vec<_> = design
+            .spring_sites
+            .iter()
+            .filter_map(|s| {
+                let owners = bindings.resolve(s).ok()??;
+                let [a, b] = [*fixed.get(owners.a)?, *fixed.get(owners.b)?];
+                (a != b).then_some([a, b])
+            })
+            .collect();
+        if spring_paths.is_empty() {
+            return;
+        }
+        let unloaded;
+        let preload = if design
+            .applied_loads
+            .iter()
+            .any(|l| bindings.owner(l.site) != Owner::Missing)
+        {
+            let Ok(Some(settled)) = solve_root(design, graph, &bindings, &[], Some(self), false)
+            else {
+                return;
+            };
+            // The bearing was measured at the loaded pose. Transfer that
+            // evidence only when the spring-only pose agrees.
+            if !same_placements(&loaded.solved, &settled.solved) {
+                return;
+            }
+            unloaded = settled;
+            &unloaded
+        } else {
+            loaded
+        };
+        for stop in &mut proof.stops {
+            let [support, hit] = stop.state.members;
+            let (Some(&support_cluster), Some(&hit_cluster)) = (fixed.get(support), fixed.get(hit))
+            else {
+                continue;
+            };
+            // Every spring spanning moving sides must act directly on these
+            // two clusters. A seated nest cannot transfer a retention credit.
+            stop.preload_held = stop.state.active
+                && stop.state.bounds.lower > 0.0
+                && support_cluster == ground
+                && hit_cluster != ground
+                && spring_paths
+                    .iter()
+                    .all(|ends| ends.contains(&ground) && ends.contains(&hit_cluster))
+                && !crate::assembly::held_by_nest(design, graph, hit)
+                && preload
+                    .stops
+                    .iter()
+                    .any(|s| s.site == stop.state.site && s.active && s.bounds.lower > 0.0);
+        }
+    }
+
     /// Check the actual contact of each active stop in a sampled pose.
+    /// Preload credit is assigned at the measured build pose.
     pub fn verify(
         design: &Design,
-        graph: &AssemblyGraph,
+        _graph: &AssemblyGraph,
         base: &SolveResult,
         members: &[Option<Handle>],
         equilibrium: Equilibrium,
         backend: &mut impl GeometryBackend,
     ) -> StaticsProof {
-        let clusters = crate::retention::rigid_clusters(design, graph);
-        // A single bolt, for example, leaves axial spin in the DOF analysis.
-        // Require an independently fixed path for the preload normal.
-        let fixed_edges = graph
-            .edges
-            .iter()
-            .copied()
-            .filter(|edge| {
-                design
-                    .connectors
-                    .get(edge.connector)
-                    .is_some_and(|c| c.removed_dof() == DofSet::ALL)
-            })
-            .collect();
-        let fixed = crate::retention::rigid_clusters(
-            design,
-            &AssemblyGraph {
-                parts: graph.parts.clone(),
-                edges: fixed_edges,
-                dangling: Vec::new(),
-            },
-        );
         let mut proof = StaticsProof::default();
         for &state in &equilibrium.stops {
             let Some(spec) = design.spring_stops.get(state.site.0) else {
@@ -243,21 +295,10 @@ impl FinishedStatics {
                     .diagnostics
                     .push(stop_diagnostic(design, spec, e.message, "W0831"));
             }
-            let [support_member, _] = state.members;
-            let [support, hit] = state.members.map(|m| clusters.get(m));
-            // An analytic strictly positive lower reaction in the affine
-            // model gives positive first-order work against normal separation.
-            let preload_held = bearing == Status::Pass
-                && state.active
-                && state.bounds.lower > 0.0
-                && support.is_some()
-                && fixed.get(support_member) == fixed.first()
-                && support == clusters.first()
-                && hit != support;
             proof.stops.push(VerifiedStop {
                 state,
                 bearing,
-                preload_held,
+                preload_held: false,
             });
         }
         proof.equilibrium = Some(equilibrium);

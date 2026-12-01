@@ -6,6 +6,12 @@ use std::process::Command;
 const PLUNGER: &str = include_str!("../../../examples/spring_plunger.datum");
 const CROSSING: &str = include_str!("fixtures/spring-statics/crossing_drivers.datum");
 
+fn review_fixture(name: &str) -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/spring-review-p2")
+        .join(name)
+}
+
 fn run(file: &Path, command: &str, args: &[&str], code: i32) -> (String, String) {
     let output = Command::new(env!("CARGO_BIN_EXE_datum"))
         .arg(command)
@@ -65,6 +71,74 @@ fn a_plunger_settles_against_a_finished_cap_or_opens_under_load() {
         err.contains("LOOSE: part #1") && err.contains("E0844"),
         "{err}"
     );
+}
+
+#[test]
+fn a_stop_cannot_pull_a_part_out_of_its_nest_and_carry_a_reaction() {
+    for name in ["f_nest_tab.datum", "d_nest_pullout.datum"] {
+        let file = review_fixture(name);
+        for (command, args) in [("assembly", &[][..]), ("simulate", &["--motion"][..])] {
+            let (out, err) = run(&file, command, args, 1);
+            assert!(
+                err.contains("E0841") && err.contains("without tension"),
+                "{out}\n{err}"
+            );
+            assert!(
+                !out.contains("PASS: stop_reaction") && !out.contains("preload-held"),
+                "{out}"
+            );
+        }
+    }
+
+    let (out, err) = run(&review_fixture("g_control.datum"), "assembly", &[], 1);
+    assert!(
+        err.contains("E0366") && err.contains("LOOSE: part #3"),
+        "{out}\n{err}"
+    );
+    assert!(
+        out.contains("NOT RETAINED: part #3 nest lift-out"),
+        "{out}\n{err}"
+    );
+    assert!(
+        out.contains("stop #1: 3.264974 N | active, preload-held"),
+        "{out}\n{err}"
+    );
+}
+
+#[test]
+fn a_rest_cannot_carry_an_uncertified_tipping_moment() {
+    let (out, err) = run(&review_fixture("i_rest_tip.datum"), "check", &[], 1);
+    assert!(
+        err.contains("E0841") && err.contains("tipping moment"),
+        "{out}\n{err}"
+    );
+}
+
+#[test]
+fn a_stop_held_by_operating_load_gets_no_preload_credit() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("no_spring.datum");
+    let source = PLUNGER
+        .replace(
+            "spring_stop(provide(base.stop",
+            "let lower_stop = spring_stop(provide(base.stop",
+        )
+        .replace("stop_reaction(stop)", "stop_reaction(lower_stop)");
+    let without_spring = source.replace("spring(a, b, coil, spring_rod(guide, 0.7mm));", "");
+    let with_spring = source.replace("plunger(10N)", "plunger(80N)");
+    for (source, reaction) in [(without_spring, "10.000000"), (with_spring, "13.675130")] {
+        std::fs::write(&file, source).unwrap();
+        let (out, err) = run(&file, "assembly", &[], 0);
+        assert!(
+            out.contains(&format!("stop #0: {reaction} N | active, finished gap")),
+            "{out}\n{err}"
+        );
+        assert!(!out.contains("preload-held"), "{out}\n{err}");
+        assert!(
+            out.contains("PASS: stop_reaction(lower_stop) >= 3N"),
+            "{out}\n{err}"
+        );
+    }
 }
 
 #[test]

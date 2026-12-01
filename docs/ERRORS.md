@@ -2221,11 +2221,14 @@ travel to preload the spring.
 
 A load or stop needs unambiguous located, placed operands in an emitted assembly.
 A drive metric must select one joint with an explicit `at`. Active stop normals
-must agree within 0.1°. A dead couple needs a coaxial rotation and a legacy
-`rest` cannot carry a normal reaction in this statics model.
+must agree within 0.1°. A dead couple needs a coaxial rotation. A seated
+`nest` must balance without tension along its lift axis, and a `rest` cannot
+carry a normal reaction or tipping moment. Statics also rejects connectors
+whose free motion it cannot represent.
 
-**Fix:** use placed bearing sites and a named driver, or replace a loaded
-`rest` with a rail or pivot and a separate `spring_stop`.
+**Fix:** use placed bearing sites and a named driver. Provide an independent
+load path or model separating contact with a rail or pivot and a separate
+`spring_stop`.
 
 #### E0842 — no admissible spring equilibrium
 

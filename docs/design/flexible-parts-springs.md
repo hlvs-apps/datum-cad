@@ -98,18 +98,15 @@ struct Seat { d: Length }
 fn plunger(press: Force) -> Part {
     let key = move(box(6mm, 6mm, 40mm), 37mm, 9mm, 4mm);
     let stop_lo = move(box(12mm, 12mm, 2mm), 34mm, 6mm, 30mm);
-    let pin = move(cylinder(13mm, 37mm, datum_z()), 12mm, 12mm, 4mm);
+    let pin = move(cylinder(13mm, 42mm, datum_z()), 12mm, 12mm, 4mm);
     let base = fuse(box(50mm, 24mm, 4mm), key, stop_lo, pin);
     let way = move(box(7mm, 7mm, 4mm), 36.5mm, 8.5mm, 0mm);
     let clearance_hole = move(cylinder(13.6mm, 5mm, datum_z()), 12mm, 12mm, 0mm);
     let moving = cut(cut(box(50mm, 24mm, 4mm), way), clearance_hole);
     let cap = move(box(12mm, 12mm, 4mm), 34mm, 6mm, 0mm);
-    let rail_origin = move(box(1mm, 1mm, 1mm), 40mm, 12mm, 32mm);
-    let carriage_origin = move(box(1mm, 1mm, 1mm), 40mm, 12mm, 0mm);
-    let key_span = fuse(rail_origin, key);
-    let way_span = fuse(carriage_origin, way);
-    let g = provide(base.way, Seat { d: 6mm }, key_span);
-    let c = provide(moving.way, Seat { d: 7mm }, way_span);
+    let rail_origin = move(cylinder(13mm, 14mm, datum_z()), 12mm, 12mm, 32mm);
+    let g = provide(base.way, Seat { d: 13mm }, rail_origin);
+    let c = provide(moving.way, Seat { d: 13.6mm }, clearance_hole);
     rail(g, c, 0mm, 8mm);
     let cap_seat = move(cylinder(1mm, 1mm, datum_z()), 40mm, 12mm, 0mm);
     let key_end = move(cylinder(1mm, 1mm, datum_z()), 40mm, 12mm, 44mm);
@@ -138,8 +135,8 @@ fn main() {
 ```
 
 At `10N` the stop carries 3.265 N. For an interior-equilibrium fixture use `20N` and an obligation for
-zero stop reaction. The ranged phase-2 example uses a square key. The rail locator's first operand
-supplies its construction frame and the fused prism supplies its engagement span.
+zero stop reaction. The round pin and bore locate the rail and give the finished-geometry check
+an axial engagement span. The square key keeps the carriage from rotating.
 
 ### Phase 3: an integral printed leaf under a sliding contact pad
 
@@ -451,12 +448,14 @@ Transport a load's wrench to whatever reference point is used in the Jacobian.
 A stop uses `g=dot(p_hit−p_support, support.+Z)`. Both +Z axes point into the allowed half-space, as in
 §9.1, and must agree within 0.1° at contact. `g≥0`, reaction `λ≥0`, `λ*g=0`. The force `+λu` acts on the
 hit part. Check face overlap and rigid nonpenetration before accepting an active stop. No tangential
-force is conferred. Existing `rest` uses its existing gravity convention. Authors use a rail/pivot plus
-`spring_stop` where separation must be modeled. Reject a `rest` whose normal participates in force
-balance (`E0841`), since its current placement presumes contact. Explicit dead loads supply any gravity
-force included in a solve. A dead couple is supported on one co-axial rotation (reject a coupled spatial
-rotation with `E0841`). A coordinate range bounds the solution search but supplies no reaction. A driven
-coordinate can supply signed reaction effort.
+force is conferred. A seated `nest` may carry compression along its lift direction. The statics solve
+rejects a seated pose when it cannot balance the nest without tension, since the current placement
+presumes contact. It also rejects a `rest` that must carry a normal reaction or tipping moment, and
+rejects unsupported free connector motions (`E0841`). Use a
+rail or pivot with `spring_stop` where separation must be modeled. Explicit dead loads supply any
+gravity force included in a solve. A dead couple is supported on one co-axial rotation (reject a coupled
+spatial rotation with `E0841`). A coordinate range bounds the solution search but supplies no reaction.
+A driven coordinate can supply signed reaction effort.
 
 For passive directions solve `Qspring+Qload+Jgᵀλ+JCᵀμ+Jatᵀr=0` with closure, complementarity and exact
 posed drivers. Use scaled damped Newton on the active set with the existing deterministic linear solve,
@@ -478,12 +477,15 @@ linear spring and fixed stop can bound reaction from the force law and stop gap.
 convergence at the endpoints and midpoint alone leave branch travel and any dependent retention `W0830`.
 
 For `loose_parts` count a verified active stop as preload-held in its restricted normal only if
-separation has positive restoring work, the support's rigid cluster reaches ground without the held
-cluster, and a certified lower reaction bound is strictly positive for the declared holding poses/load
-cases. A zero-reaction stop provides geometric blocking on its material side only. A spring alone
+separation has positive restoring work, the support is rigidly anchored to ground, and the hit member
+is fixed in all six DOF to the spring-loaded member through bilateral connections. The same finished
+pose must have a certified strictly positive lower reaction bound with every `load(...)` removed.
+Operating reactions and obligations use the declared loads. A zero-reaction stop provides geometric
+blocking on its material side only. A spring alone
 contributes no row to the rigid rank and cannot replace pin/rail lift-out proofs. An intentional release
-can open the stop during motion and must still satisfy ordinary retention. FEM `force` is a different
-form. Keep external rigid wrenches out of per-part FEM until explicitly mapped to physical regions.
+can open the stop during motion and must still satisfy ordinary retention. Nest lift-out and spin
+claims still use the ordinary retention proof. FEM `force` is a different form. Keep external rigid
+wrenches out of per-part FEM until explicitly mapped to physical regions.
 
 For the fixture in §1, `L=28+q`, `q∈[0,8]`. At `P=10 N`, `q=8`, `λ=2k−10=3.264974 N`. At `P=20 N`,
 `q=10−20/k=6.984540 mm`, both stops open, `Fspring=20 N`. At prescribed `q=4 mm` with `P=20 N`,
@@ -731,7 +733,7 @@ the existing `E0736`, `E0740` and `E0741` entries to cover integral features.
 | `E0838` | Real contact patch is missing | Move the locator onto finished bearing material and provide usable bearing area. |
 | `E0839` | Spring envelope collides outside its localized seat allowance | Add clearance to the named obstacle over the reported travel. |
 | `E0840` | All supported mounting sequences have a witnessed obstruction or impossible stroke | Change the closure order/entry or provide room to install and preload the spring. |
-| `E0841` | Invalid load/stop/driver binding or a frictionless model cannot use the declared contact | Bind the load and stop to placed bearing sites and identify one driven joint. |
+| `E0841` | Invalid load/stop/driver binding, unsupported free connector motion, or a seated contact cannot carry the required reaction | Bind the sites to placed bearing faces and use connectors that model the allowed motion and reactions. |
 | `E0842` | No admissible equilibrium or bounded solve fails to converge | Supply a physical stop/restoring load path, adjust the load or pose the driver explicitly. |
 | `E0843` | Settled branch is ambiguous, neutral in a spring-coupled mode, or unstable | Stabilize the mechanism or prescribe the ambiguous driver. |
 | `E0844` | Retention analysis needs a stop claim whose positive restoring preload is disproved | Increase preload or provide independent mechanical retention. |
@@ -801,6 +803,7 @@ package and review `golden_check` changes individually.
 - **P2b finished pose agreement.** Statics re-solves using measured spring planes. Stop locators must coincide with finished planes within the contact tolerance, and a corrected equilibrium that changes exported member placement beyond the pose tolerance is W0831 until the shared lowering path can carry kernel-derived poses.
 - **P2b continuous effort.** A direct prescribed rail separating two rigid sides has affine gaps and monotone effort, so its endpoints bound effort. Coupled or unswept branches use existing motion samples and report W0830 when the branch has no conservative bound.
 - **P2b plunger rail.** The executable example keeps the §1 spring dimensions, travel and loading. It locates the rail on the round pin and uses the square key for anti-rotation, so the existing finished guide-engagement proof can measure it.
+- **Phase 2 review corrections.** A seated nest must balance with compressive lift reactions, and a rest cannot supply a normal reaction or tipping moment in statics. Unsupported free connector motions are rejected at the connector. Preload retention requires a positive certified reaction at the same finished pose with every declared load removed, plus independently rigid paths on the support and hit sides. Reported reactions and obligations still use the declared operating loads.
 
 - **Closed and ground ends, conservative operating stress screens.** A repeatable bearing model reduces
   ambiguity. Check the pinned wire tables, diameter classes and allowable values before transcribing the

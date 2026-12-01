@@ -1,0 +1,12 @@
+struct Seat { d: Length }
+fn main() {
+    let base = box(10mm, 10mm, 4mm);
+    let block = box(10mm, 10mm, 4mm);
+    let top = move(base, 0mm, 0mm, 4mm);
+    let a = provide(base.top, Seat { d: 1mm }, top);
+    let b = provide(block.bottom, Seat { d: 1mm }, block);
+    rest(a, b);
+    // A pure tipping couple about the ground X axis on a block that is only set down.
+    load(b, (0N, 0N, 0N), (500N * 1mm, 0N * 1mm, 0N * 1mm));
+    emit assembly(base, block);
+}

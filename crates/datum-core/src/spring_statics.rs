@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use crate::assembly::{self, AssemblyGraph, SolveResult, Transform};
 use crate::diag::{Diagnostic, Label};
-use crate::ir::{Design, MechKind, Metric, ShapeId};
+use crate::ir::{ConnectorKind, Design, MechKind, Metric, ShapeId};
 use crate::mechanism::{self, CoordOverride, PoseSolution, StaticsConstraint, StaticsWalk};
 use crate::span::Span;
 use crate::spring::{
@@ -328,7 +328,7 @@ pub(crate) fn check_roots(design: &Design, roots: &[ShapeId]) -> CheckedRoots {
                 })
             });
         }
-        match solve_root(design, &graph, &bindings, &[], None) {
+        match solve_root(design, &graph, &bindings, &[], None, true) {
             Ok(Some(result)) => {
                 checked.poses.insert(root, Some(result.solved));
             }
@@ -396,6 +396,7 @@ pub fn solve(
         &SpringBindings::new(design, graph),
         overrides,
         None,
+        true,
     )
 }
 
@@ -459,6 +460,7 @@ fn solve_root(
     bindings: &SpringBindings<'_>,
     overrides: &[CoordOverride],
     finished: Option<&FinishedStatics>,
+    include_loads: bool,
 ) -> Result<Option<Equilibrium>, Diagnostic> {
     let mut stops = Vec::new();
     let mut loads = Vec::new();
@@ -507,7 +509,7 @@ fn solve_root(
             sites: [a.offset(offset_a), b.offset(offset_b)],
         });
     }
-    for &spec in &design.applied_loads {
+    for &spec in design.applied_loads.iter().filter(|_| include_loads) {
         let site = match bindings.owner(spec.site) {
             Owner::Missing => continue,
             Owner::Member(m) => Site::new(design, graph, m, spec.site),
@@ -581,7 +583,7 @@ fn solve_root(
     let Some((span, frames)) = source else {
         return Ok(None);
     };
-    let walk = StaticsWalk::new(design, graph, overrides);
+    let walk = StaticsWalk::new(design, graph, overrides, span)?;
     let model = Model {
         design,
         graph,
@@ -647,8 +649,9 @@ impl Model<'_> {
         };
         self.sample_budget.set(remaining);
         let q = self.expand(base, x);
-        let placements = self.walk.placements(self.design, &q);
-        let constraints = self.walk.constraints(&q, &placements);
+        let virtual_q = x.get(self.walk.coordinates.len()..).unwrap_or_default();
+        let placements = self.walk.placements(self.design, &q, virtual_q);
+        let constraints = self.walk.constraints(&q, &placements, virtual_q);
         let lengths = self
             .springs
             .iter()
@@ -693,12 +696,8 @@ impl Model<'_> {
     fn expand(&self, base: &[Vec<f64>], x: &[f64]) -> Vec<Vec<f64>> {
         let mut q = base.to_vec();
         for (&(j, c), &v) in self.walk.coordinates.iter().zip(x) {
-            if let Some(row) = q.get_mut(j) {
-                if c == 3 && row.len() == 3 {
-                    row.push(v);
-                } else if let Some(slot) = row.get_mut(c) {
-                    *slot = v;
-                }
+            if let Some(slot) = q.get_mut(j).and_then(|row| row.get_mut(c)) {
+                *slot = v;
             }
         }
         q
@@ -805,12 +804,12 @@ impl<'a> System<'a> {
         diff: &'a Linearization,
         active: &[bool],
         gradient: &[f64],
-        include_rest: bool,
+        include_unmodeled: bool,
     ) -> Option<Self> {
         let mut rows = Vec::new();
         let mut constraints = Vec::new();
         for ((kind, value), row) in sample.constraints.iter().zip(&diff.equality) {
-            if include_rest || !matches!(kind, StaticsConstraint::Rest { .. }) {
+            if include_unmodeled || !matches!(kind, StaticsConstraint::UnmodeledReaction { .. }) {
                 rows.push(row.as_slice());
                 constraints.push(*value);
             }
@@ -886,7 +885,8 @@ impl Ramp<'_> {
 impl Model<'_> {
     fn settle(&self, overrides: &[CoordOverride]) -> Result<Equilibrium, Diagnostic> {
         let fail = |why| self.error(why, "E0842");
-        if self.walk.coordinates.len() > MAX_COORDINATES {
+        let coordinate_count = self.walk.coordinates.len() + self.walk.virtual_count;
+        if coordinate_count > MAX_COORDINATES {
             return Err(fail("statics exceeds the bounded dense coordinate budget"));
         }
         let input_pose = mechanism::full_coords(self.design, &[]);
@@ -896,7 +896,8 @@ impl Model<'_> {
                 "E0841",
             )
         })?;
-        if initial.constraints.len().saturating_add(self.stops.len()) > MAX_CONSTRAINTS {
+        if initial.constraints.len() + self.walk.virtual_count + self.stops.len() > MAX_CONSTRAINTS
+        {
             return Err(fail("statics exceeds the bounded dense constraint budget"));
         }
         let mut pose = mechanism::solve_geometric_pose(self.design, self.graph, overrides);
@@ -910,7 +911,7 @@ impl Model<'_> {
             ));
         }
         let base = pose.coords.clone();
-        let seed: Vec<_> = self
+        let mut seed: Vec<_> = self
             .walk
             .coordinates
             .iter()
@@ -921,6 +922,7 @@ impl Model<'_> {
                     .unwrap_or(0.0)
             })
             .collect();
+        seed.resize(coordinate_count, 0.0);
         let mut x = seed.clone();
         self.clamp_ranges(&mut x);
         for &(j, _, at) in &self.walk.drivers {
@@ -1020,8 +1022,8 @@ impl Model<'_> {
             ), "E0842"));
         }
 
-        // A tree driver's value is assigned exactly, and the virtual rest lift
-        // never escapes as part of the assembly coordinates. Recheck all residuals.
+        // A driver is assigned exactly. Virtual motions only test the seated
+        // reactions and cannot change the exported pose.
         for (&(j, c), value) in self.walk.coordinates.iter().zip(&mut x) {
             if let Some((_, _, at)) = self
                 .walk
@@ -1030,9 +1032,10 @@ impl Model<'_> {
                 .find(|&&(dj, dc, _)| (dj, dc) == (j, c))
             {
                 *value = *at;
-            } else if c == 3 {
-                *value = 0.0;
             }
+        }
+        for value in x.iter_mut().skip(self.walk.coordinates.len()) {
+            *value = 0.0;
         }
         let ramp = Ramp {
             base: &base,
@@ -1040,10 +1043,7 @@ impl Model<'_> {
             fraction: 1.0,
         };
         let report = self.finish(&ramp, &x, &active)?;
-        let mut coords = self.expand(&base, &x);
-        for (q, b) in coords.iter_mut().zip(&base) {
-            q.truncate(b.len());
-        }
+        let coords = self.expand(&base, &x);
         let solved = assembly::walk_with(self.design, self.graph, &coords).0;
         if !self.walk.closes(&solved.placements) {
             return Err(fail(
@@ -1052,7 +1052,7 @@ impl Model<'_> {
         }
         let same_frames = self
             .walk
-            .placements(self.design, &coords)
+            .placements(self.design, &coords, &[])
             .iter()
             .zip(&solved.placements)
             .all(|(a, b)| match (a, b) {
@@ -1372,25 +1372,7 @@ impl Model<'_> {
             ), "E0842"));
         }
 
-        // Test that the declared loads admit the same equilibrium with no
-        // normal reaction from a legacy rest.
-        let no_rest = System::new(&sample, &diff, &working, &diff.gradient, false)
-            .ok_or_else(|| fail("could not isolate the rest reactions"))?;
-        if inf_norm(&no_rest.balance) > tolerance || no_rest.stops().any(|(_, l)| l < -tolerance) {
-            let span = sample
-                .constraints
-                .iter()
-                .zip(&system.multipliers)
-                .find_map(|((kind, _), l)| match kind {
-                    StaticsConstraint::Rest { joint } if l.abs() > tolerance => {
-                        self.design.mech_joints.get(*joint).map(|s| s.span)
-                    }
-                    _ => None,
-                })
-                .unwrap_or(self.span);
-            return Err(Diagnostic::error("a legacy rest would carry a normal reaction; use a rail or pivot and spring_stop for this load path",
-                span).with_code("E0841").with_label(Label::new(self.span, "statics declared here")));
-        }
+        self.check_seated_reactions(&sample, &diff, &working, &system)?;
 
         let stability = self.stability(ramp, x, &sample, &diff, &system)?;
         let mut stops = Vec::new();
@@ -1474,6 +1456,79 @@ impl Model<'_> {
             stability,
             residuals,
         })
+    }
+
+    fn check_seated_reactions(
+        &self,
+        sample: &Sample,
+        diff: &Linearization,
+        working: &[bool],
+        system: &System<'_>,
+    ) -> Result<(), Diagnostic> {
+        if !sample.constraints.iter().any(|(kind, _)| {
+            matches!(
+                kind,
+                StaticsConstraint::NestLift { .. } | StaticsConstraint::UnmodeledReaction { .. }
+            )
+        }) {
+            return Ok(());
+        }
+        // A seated solve is admissible only if the required reactions can be
+        // carried without the omitted contact loads and without any nest pulling.
+        let supported = System::new(sample, diff, working, &diff.gradient, false)
+            .ok_or_else(|| self.error("could not isolate the seated contact reactions", "E0841"))?;
+        // A large force elsewhere in the graph cannot justify an unsupported
+        // moment or tensile contact reaction on this member.
+        let tolerance = EQUILIBRIUM_TOL;
+        if inf_norm(&supported.balance) > tolerance
+            || supported.stops().any(|(_, l)| l < -tolerance)
+        {
+            let connector =
+                sample
+                    .constraints
+                    .iter()
+                    .zip(&system.multipliers)
+                    .find_map(|((kind, _), l)| match kind {
+                        StaticsConstraint::UnmodeledReaction { connector } if l.abs() > 0.0 => {
+                            self.design.connectors.get(*connector)
+                        }
+                        _ => None,
+                    });
+            let message = match connector.map(|c| c.kind) {
+                Some(ConnectorKind::Rest { .. }) =>
+                    "a legacy rest would carry a normal reaction or tipping moment. Use a rail or pivot and spring_stop for this load path",
+                Some(ConnectorKind::Nested) =>
+                    "a form-fit nest would need to resist spin through unverified contact",
+                Some(ConnectorKind::Slide { .. }) =>
+                    "a round slide would need to resist spin about its guide",
+                _ => "the seated equilibrium needs an unsupported connector reaction",
+            };
+            return Err(
+                Diagnostic::error(message, connector.map_or(self.span, |c| c.span))
+                    .with_code("E0841")
+                    .with_label(Label::new(self.span, "statics declared here")),
+            );
+        }
+        let supported_rows = sample
+            .constraints
+            .iter()
+            .filter(|(kind, _)| !matches!(kind, StaticsConstraint::UnmodeledReaction { .. }));
+        for ((kind, _), &reaction) in supported_rows.zip(&supported.multipliers) {
+            if let StaticsConstraint::NestLift { connector } = *kind {
+                if reaction < -tolerance {
+                    let span = self
+                        .design
+                        .connectors
+                        .get(connector)
+                        .map_or(self.span, |c| c.span);
+                    return Err(Diagnostic::error(
+                        "could not balance the seated form-fit nest without tension along its lift direction",
+                        span,
+                    ).with_code("E0841").with_label(Label::new(self.span, "statics declared here")));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn stability(
@@ -1665,8 +1720,8 @@ impl Model<'_> {
         let [(joint, 0)] = self.walk.coordinates.as_slice() else {
             return None;
         };
-        let [q] = x else { return None };
-        if !sample.constraints.is_empty()
+        let q = x.first()?;
+        if sample.constraints.len() != self.walk.virtual_count
             || !self
                 .design
                 .mech_joints
@@ -1675,8 +1730,13 @@ impl Model<'_> {
         {
             return None;
         }
-        let a = self.sample(ramp.base, &[0.0])?;
-        let b = self.sample(ramp.base, &[1.0])?;
+        let sample_at = |travel| {
+            let mut probe = vec![0.0; x.len()];
+            *probe.first_mut()? = travel;
+            self.sample(ramp.base, &probe)
+        };
+        let a = sample_at(0.0)?;
+        let b = sample_at(1.0)?;
         let slopes: Vec<_> = a.gaps.iter().zip(&b.gaps).map(|(p, q)| q - p).collect();
         let slope = *slopes.get(i)?;
         // A near-zero projection or a cancellation between opposed contacts
@@ -1703,8 +1763,8 @@ impl Model<'_> {
             return None;
         }
         let dq = (GAP_TOL + sample.gaps.get(i)?.abs() + roundoff) / (slope.abs() - roundoff);
-        let a_lo = self.sample(ramp.base, &[q - dq])?;
-        let a_hi = self.sample(ramp.base, &[q + dq])?;
+        let a_lo = sample_at(q - dq)?;
+        let a_hi = sample_at(q + dq)?;
         let mut lower = 0.0;
         let mut upper = 0.0;
         for ((((at0, at1), lo), hi), s) in a
