@@ -3,7 +3,7 @@ use datum_core::assembly_collision::{check_collisions, SpringObstacle};
 use datum_core::discharge::Status;
 use datum_core::geom::{lower_shape_to, placement_of, GeometryBackend};
 use datum_core::pipeline::compile;
-use datum_core::spring_pose::{measure_pose, pose_geometry, resolve_poses};
+use datum_core::spring_pose::{measure_pose, pose_geometry, resolve_finished_poses};
 use datum_occt::OcctBackend;
 
 const SEATS: &str = r#"
@@ -39,11 +39,6 @@ fn spring_pose_builds_one_ground_solid_with_real_bearings_at_two_lengths() {
             let design = design.scoped_to(root);
             let graph = build_graph_for(&design, root);
             let solved = solve(&design, &graph);
-            let poses = resolve_poses(&design, &graph, &solved);
-            let [pose] = poses.elements.as_slice() else {
-                panic!("{poses:?}")
-            };
-            assert_eq!(pose.length(), f64::from(length));
             let mut kernel = OcctBackend::new();
             let (_, placements) = lower_shape_to(&design, &mut kernel, root).unwrap();
             let members: Vec<_> = graph
@@ -51,6 +46,11 @@ fn spring_pose_builds_one_ground_solid_with_real_bearings_at_two_lengths() {
                 .iter()
                 .map(|p| placement_of(&placements, p.shape))
                 .collect();
+            let poses = resolve_finished_poses(&design, &graph, &solved, &members, &mut kernel);
+            let [pose] = poses.elements.as_slice() else {
+                panic!("{poses:?}")
+            };
+            assert_eq!(pose.length(), f64::from(length));
             let measured = measure_pose(&design, pose, &members, &mut kernel);
             assert_eq!(measured.status(), Status::Pass, "{measured:?}");
             let body = measured.body.unwrap();

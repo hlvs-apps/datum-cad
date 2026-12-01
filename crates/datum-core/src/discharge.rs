@@ -46,8 +46,9 @@
 
 use crate::fem_run::{FemCaseRun, FemRunOptions, FemRunOutcome};
 use crate::geom::{
-    lower_with_placements_with_warnings, placement_of, FemBound, FemIndeterminate, FemInvalid,
-    FemOutcome, FemRegionKind, FemReport, FemStressMode, GeometryBackend, Handle, Placements,
+    lower_with_placements, lower_with_placements_with_warnings, placement_of, FemBound,
+    FemIndeterminate, FemInvalid, FemOutcome, FemRegionKind, FemReport, FemStressMode,
+    GeometryBackend, Handle, Placements,
 };
 use crate::ir::{CompareOp, Design, FemCaseId, Metric, Obligation, ObligationPredicate};
 use crate::span::Span;
@@ -218,7 +219,7 @@ pub fn discharge_with(
     backend: &mut impl GeometryBackend,
     opts: &DischargeOptions,
 ) -> DischargeReport {
-    let spring_forces = SpringForces::collect(design, &opts.roots);
+    let spring_forces = SpringForces::collect(design, &opts.roots, backend);
     if design.obligations.iter().all(is_spring_force) && !design.obligations.is_empty() {
         return DischargeReport {
             results: design
@@ -407,9 +408,13 @@ pub fn is_spring_force(obligation: &Obligation) -> bool {
 }
 
 /// Discharge the spring-force obligations before a write. The values come from the
-/// same solved poses as the independent spring assembly proofs, without a kernel.
-pub fn discharge_spring_forces(design: &Design, roots: &[crate::ir::ShapeId]) -> DischargeReport {
-    let forces = SpringForces::collect(design, roots);
+/// same finished seats as the independent spring assembly proofs.
+pub fn discharge_spring_forces(
+    design: &Design,
+    roots: &[crate::ir::ShapeId],
+    backend: &mut impl GeometryBackend,
+) -> DischargeReport {
+    let forces = SpringForces::collect(design, roots, backend);
     DischargeReport {
         results: design
             .obligations
@@ -425,8 +430,12 @@ pub fn discharge_spring_forces(design: &Design, roots: &[crate::ir::ShapeId]) ->
 struct SpringForces(std::collections::BTreeMap<SpringSiteId, Vec<(usize, Option<f64>)>>);
 
 impl SpringForces {
-    fn collect(design: &Design, roots: &[crate::ir::ShapeId]) -> Self {
-        use crate::spring_pose::{resolve_poses, Effort};
+    fn collect(
+        design: &Design,
+        roots: &[crate::ir::ShapeId],
+        backend: &mut impl GeometryBackend,
+    ) -> Self {
+        use crate::spring_pose::{measure_pose, resolve_finished_poses, Effort};
 
         let mut forces = Self::default();
         if !design.obligations.iter().any(is_spring_force) {
@@ -446,23 +455,41 @@ impl SpringForces {
             let scoped = crate::joint::scoped_design(design, root);
             let graph = crate::assembly::build_graph(&scoped);
             let bindings = crate::spring::SpringBindings::new(&scoped, &graph);
-            let solved = crate::assembly::solve(&scoped, &graph);
-            let poses = resolve_poses(&scoped, &graph, &solved);
-            let values: std::collections::BTreeMap<_, _> = poses
-                .elements
+            let sites: Vec<_> = scoped
+                .spring_sites
                 .iter()
-                .filter_map(|p| match p.effort {
-                    Effort::Force(force) if p.proof.diagnostic.is_none() && force.is_finite() => {
-                        Some((p.site, force))
-                    }
-                    _ => None,
-                })
+                .enumerate()
+                .filter(|(_, site)| !matches!(bindings.resolve(site), Ok(None)))
+                .map(|(i, _)| SpringSiteId(i))
                 .collect();
-            for (id, site) in scoped.spring_sites.iter().enumerate() {
-                if matches!(bindings.resolve(site), Ok(None)) {
-                    continue;
+            if sites.is_empty() {
+                continue;
+            }
+            let solved = crate::assembly::solve(&scoped, &graph);
+            let mut values = std::collections::BTreeMap::new();
+            let mark = backend.arena_mark();
+            if let Ok((_, placements)) = lower_with_placements(&scoped, backend) {
+                let members: Vec<_> = graph
+                    .parts
+                    .iter()
+                    .map(|p| placement_of(&placements, p.shape))
+                    .collect();
+                let poses = resolve_finished_poses(&scoped, &graph, &solved, &members, backend);
+                for p in &poses.elements {
+                    let Effort::Force(force) = p.effort else {
+                        continue;
+                    };
+                    if force.is_finite()
+                        && measure_pose(&scoped, p, &members, backend).status() == Status::Pass
+                    {
+                        values.insert(p.site, force);
+                    }
                 }
-                let id = SpringSiteId(id);
+            }
+            if backend.arena_truncate(mark).is_err() {
+                values.clear();
+            }
+            for id in sites {
                 forces
                     .0
                     .entry(id)

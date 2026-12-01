@@ -47,8 +47,8 @@ fn rig(gap: Length = 32mm, wire: Length = 2mm, seat_gap: Length = hypot(gap, 0mm
     let marker = cylinder(1mm, 1mm, datum_z());
     let deck = move(marker, 0mm, 0mm, seat_gap + 4mm);
     glue(provide(base.deck, Seat { d: 1mm }, deck), provide(cap.deck, Seat { d: 1mm }, marker));
-    let a = provide(base.spring_seat, Seat { d: 18mm }, move(marker, 12mm, 12mm, 4mm));
-    let b = provide(cap.spring_seat, Seat { d: 18mm }, move(marker, 12mm, 12mm, 0mm));
+    let a = provide(base.spring_seat, Seat { d: 18mm }, move(marker, 12mm, 12mm, 4.02mm));
+    let b = provide(cap.spring_seat, Seat { d: 18mm }, move(marker, 12mm, 12mm, -0.02mm));
     spring(a, b, compression_spring(wire, 16mm, 38mm, 6, spring_wire_dh));
     return assembly(base, cap);
 }
@@ -206,6 +206,10 @@ fn frozen_coil_replays_exactly_at_both_exports_and_guards_fusion_updates() {
             .iter()
             .position(|o| matches!(o.placed, Placed::Spring(_)))
             .unwrap();
+        assert_eq!(
+            lowered.plan.occurrences[occurrence].pose.trans,
+            [12.0, 12.0, 4.0]
+        );
         let mapping = DatumMapping {
             hardware: vec![(
                 lowered.deliverable.paths[occurrence].clone(),

@@ -49,9 +49,12 @@ impl SpringRange {
         Self {
             site: p.site,
             length,
-            force: [p.coil.force(hi), p.coil.force(lo)],
+            force: [p.coil.force(hi).max(0.0), p.coil.force(lo).max(0.0)],
             force_at,
-            corrected_stress: [p.coil.corrected_stress(hi), p.coil.corrected_stress(lo)],
+            corrected_stress: [
+                p.coil.corrected_stress(hi).max(0.0),
+                p.coil.corrected_stress(lo).max(0.0),
+            ],
             min_bind_margin: lo - p.coil.min_length(),
             certified: false,
         }
@@ -81,6 +84,8 @@ pub(super) struct Scene<'a> {
     graph: &'a AssemblyGraph,
     base: &'a SolveResult,
     base_poses: PoseSet,
+    nominal_base: PoseSet,
+    finished_seats: spring_pose::FinishedSeats,
     members: &'a [Option<Handle>],
     boxes: Vec<Option<BBox>>,
     hardware: Vec<SpringHardware>,
@@ -101,10 +106,13 @@ impl<'a> Scene<'a> {
         if design.spring_sites.is_empty() {
             return None;
         }
-        let base_poses = spring_pose::resolve_poses(design, graph, base);
-        if base_poses.elements.is_empty() && base_poses.diagnostics.is_empty() {
+        let nominal = spring_pose::resolve_poses(design, graph, base);
+        if nominal.elements.is_empty() && nominal.diagnostics.is_empty() {
             return None;
         }
+        let finished_seats =
+            spring_pose::FinishedSeats::measure(design, &nominal, members, backend);
+        let base_poses = finished_seats.resolve(design, graph, base);
         let boxes = members
             .iter()
             .map(|h| h.and_then(|h| member_box(backend, h)))
@@ -134,6 +142,8 @@ impl<'a> Scene<'a> {
             graph,
             base,
             base_poses,
+            nominal_base: nominal,
+            finished_seats,
             members,
             boxes,
             hardware,
@@ -215,10 +225,10 @@ impl<'a> Scene<'a> {
             .map(|(&q, (valid, sol))| {
                 let sample = valid
                     .as_ref()
-                    .map(|_| spring_pose::resolve_poses(self.design, self.graph, sol));
+                    .map(|_| self.finished_seats.resolve(self.design, self.graph, sol));
                 let pt = point(q, sample.is_some());
                 if let Some(poses) = sample {
-                    probe.observe(q, &poses);
+                    probe.observe(q, &poses, sol);
                     probe
                         .samples
                         .insert(q.to_bits(), (sol.placements.clone(), poses));
@@ -639,7 +649,7 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
     }
 
     fn unresolved(&mut self, a: f64, b: f64, why: &str) {
-        if let Some(p) = self.scene.base_poses.elements.first() {
+        if let Some(p) = self.scene.nominal_base.elements.first() {
             let diagnostic = p.diagnostic(self.scene.design, why, "W0830");
             self.diagnostics.push(self.at_driver(diagnostic, a, b));
         }
@@ -666,9 +676,19 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
             .or_insert(r);
     }
 
-    fn observe(&mut self, q: f64, poses: &PoseSet) {
+    fn observe(&mut self, q: f64, poses: &PoseSet, solved: &SolveResult) {
         for p in &poses.elements {
             self.add_range(SpringRange::new(p, [p.length(); 2], [[q; 2]; 2]));
+        }
+        // Keep locator estimates for an unmeasured site. The bearing diagnostic
+        // prevents interval certification and these estimates cannot reject a pose.
+        if poses.elements.len() < self.scene.nominal_base.elements.len() {
+            let nominal = spring_pose::resolve_poses(self.scene.design, self.scene.graph, solved);
+            for p in &nominal.elements {
+                if !poses.elements.iter().any(|e| e.site == p.site) {
+                    self.add_range(SpringRange::new(p, [p.length(); 2], [[q; 2]; 2]));
+                }
+            }
         }
         if !self.failed() {
             if let Some(d) = poses.diagnostics.first().or_else(|| {
@@ -812,10 +832,13 @@ impl<B: GeometryBackend> Sampler for SweepProbe<'_, '_, B> {
                         placements,
                         ..Default::default()
                     };
-                    let poses =
-                        spring_pose::resolve_poses(self.scene.design, self.scene.graph, &solved);
-                    slot.insert((solved.placements, poses.clone()));
-                    self.observe(q, &poses);
+                    let poses = self.scene.finished_seats.resolve(
+                        self.scene.design,
+                        self.scene.graph,
+                        &solved,
+                    );
+                    slot.insert((solved.placements.clone(), poses.clone()));
+                    self.observe(q, &poses, &solved);
                 }
                 point(q, true)
             })
@@ -1164,7 +1187,8 @@ fn covers_ground_band(
     let Ok(pad) = env.build(backend, &pad_tf) else {
         return false;
     };
-    let Ok(Some((_, mask))) = backend.planar_bearing(pad, seat, a.trans, normal, normal, tol)
+    let Ok(Some((_, mask))) =
+        spring_pose::seated_bearing(backend, pad, seat, a.trans, normal, normal)
     else {
         return false;
     };

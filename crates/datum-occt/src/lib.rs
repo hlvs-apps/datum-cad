@@ -394,6 +394,7 @@ mod ffi {
             plane: &[f64],
             tolerance: f64,
             area: &mut f64,
+            offset: &mut f64,
         ) -> Result<usize>;
         fn cylindrical_spans(
             self: Pin<&mut OcctCtx>,
@@ -1957,11 +1958,12 @@ impl GeometryBackend for OcctBackend {
         coil_outward: [f64; 3],
         seat_inward: [f64; 3],
         tolerance: f64,
-    ) -> GeometryResult<Option<(f64, Handle)>> {
+    ) -> GeometryResult<Option<(f64, Handle, f64)>> {
         let [x, y, z] = center;
         let [nx, ny, nz] = coil_outward;
         let [sx, sy, sz] = seat_inward;
         let mut area = 0.0;
+        let mut offset = 0.0;
         let h = self
             .ctx
             .pin_mut()
@@ -1971,9 +1973,10 @@ impl GeometryBackend for OcctBackend {
                 &[x, y, z, nx, ny, nz, sx, sy, sz],
                 tolerance,
                 &mut area,
+                &mut offset,
             )
             .map_err(err)?;
-        Ok((area > 0.0).then_some((area, Handle(h))))
+        Ok((area > 0.0).then_some((area, Handle(h), offset)))
     }
 
     fn cylindrical_spans(

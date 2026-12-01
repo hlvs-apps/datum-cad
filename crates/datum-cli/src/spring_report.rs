@@ -244,7 +244,11 @@ pub(crate) fn force_obligations(design: &Design, roots: &[ShapeId], source: &Sou
     if design.spring_sites.is_empty() {
         return Status::Pass;
     }
-    let report = discharge::discharge_spring_forces(design, roots);
+    #[cfg(feature = "occt")]
+    let mut backend = datum_occt::OcctBackend::new();
+    #[cfg(not(feature = "occt"))]
+    let mut backend = datum_core::geom::StubBackend::new();
+    let report = discharge::discharge_spring_forces(design, roots, &mut backend);
     if report.results.is_empty() {
         return Status::Pass;
     }

@@ -143,10 +143,42 @@ pub fn instructions(
                 } else {
                     format!("Maintain that hold while securing `{}`.", name(m))
                 };
+                let mut during = Vec::new();
+                for &(connector, entry) in &s.guide_entries {
+                    if let Some(i) = now.iter().position(|&(c, _)| c == connector) {
+                        let (c, other) = now.remove(i);
+                        let text = action(design, graph, c, m, other, &name);
+                        if entry >= s.stroke {
+                            parts.push(format!("{text}, moving {d}."));
+                        } else {
+                            during.push(format!("{text} as the spring compresses."));
+                        }
+                    }
+                }
+                parts.push(if parts.is_empty() {
+                    format!(
+                        "Bring `{}` in {d} until it contacts spring #{}.",
+                        name(m),
+                        s.site
+                    )
+                } else {
+                    format!(
+                        "Continue {d} until `{}` contacts spring #{}.",
+                        name(m),
+                        s.site
+                    )
+                });
+                let compression = if during.is_empty() {
+                    "Compress the spring by"
+                } else {
+                    parts.extend(during);
+                    "Continue to a total spring compression of"
+                };
                 parts.push(format!(
-                        "Bring `{}` in {d} until it contacts spring #{}. Compress the spring by {} mm with ≈ {} N at full compression. {hold}",
-                        name(m), s.site, fmt(s.stroke), fmt(s.peak_force)
-                    ));
+                    "{compression} {} mm with ≈ {} N at full compression. {hold}",
+                    fmt(s.stroke),
+                    fmt(s.peak_force)
+                ));
                 String::new()
             }
             (Some(d), Some((a, l)), _) => format!(
@@ -167,7 +199,7 @@ pub fn instructions(
                 parts.push(format!("{}.", also(design, graph, c, m, o, &name)));
             }
         }
-        if now.is_empty() {
+        if now.is_empty() && spring.is_none_or(|s| s.guide_entries.is_empty()) {
             let first_later = later.iter().min().copied();
             parts.push(match first_later {
                 Some(p) => format!(

@@ -2150,14 +2150,15 @@ seat B, and place B above A along that axis.
 
 #### E0833 — spring is shorter than its minimum working length
 
-The seat gap is below `min_length`, which includes both the theoretical solid length and
-the static gap allowance.
+The finished seat gap is below `min_length`, which includes both the theoretical solid length and
+the static gap allowance. At `check`, even the longest gap allowed by the locator tolerances is too short.
 
 **Fix:** increase the working gap or use a spring with a shorter minimum length.
 
 #### E0834 — spring lacks operating preload
 
-The seat gap exceeds `free_length - 0.025mm` at the modeled pose or a motion sample.
+The finished seat gap exceeds `free_length - 0.025mm` at the modeled pose or a motion sample.
+At `check`, even the shortest gap allowed by the locator tolerances is too long.
 
 **Fix:** shorten the seat gap or increase the free length within the stock stress limits.
 
@@ -2190,17 +2191,18 @@ the spring's required lateral clearance.
 
 #### E0838 — spring has no finished bearing patch
 
-The ground end has no positive-area contact with a correctly facing planar
-surface of its finished seat within the 0.025 mm bearing slab.
+The kernel finds no correctly facing planar seat within 0.025 mm of its locator,
+or the ground end has no positive-area contact at the finished plane.
 
 **Fix:** put the seat locator at the finished bearing plane and provide material
 under the ground footprint of the coil.
 
 #### E0839 — spring interferes with another body
 
-The posed coil has measured overlap with a member, fastener, nut or other spring
-outside its verified local bearing allowance. An obstruction can also enter the
-verified guide's active-turn bow envelope.
+The posed stock-tolerance envelope overlaps a member, fastener, nut or other spring.
+An overlap confined to a seat's terminal slice is checked against the exact ground coil
+and its verified local bearing allowance. An obstruction can also enter the verified guide's
+active-turn bow envelope.
 
 **Fix:** remove the intrusion or increase clearance throughout the working travel.
 
@@ -2232,7 +2234,8 @@ increase moving clearance over the reported interval.
 #### W0831 — finished spring proof could not be measured
 
 The geometry backend could not validate the coil or measure the finished bearing,
-guide, or clearance against an obstacle at the reported pose.
+guide, or clearance against an obstacle at the reported pose. A tilted bearing or
+several candidate bearing heights also prevent measurement of a single finished gap.
 
 **Fix:** provide measurable finished solids and run with a geometry backend.
 

@@ -499,7 +499,7 @@ struct OcctCtx {
   double common_volume(std::size_t a, std::size_t b);
   bool valid_single_solid(std::size_t body);
   std::size_t planar_bearing(std::size_t coil, std::size_t seat, rust::Slice<const double> plane,
-                             double tolerance, double& area);
+                             double tolerance, double& area, double& offset);
   rust::Vec<double> cylindrical_spans(std::size_t member, double nominal_radius, bool bore);
   // Volume of a single solid (M5 mass objective). Finite and non-negative.
   double volume(std::size_t h);

@@ -43,7 +43,7 @@ use crate::geom::{
 use crate::ir::{ConnectorKind, Design, NutRef, PanelNut, ShapeId, StandardPartKind};
 use crate::span::Span;
 use crate::spring::SpringBindings;
-use crate::spring_pose::{pose_geometry, resolve_poses, ElementPose};
+use crate::spring_pose::{pose_geometry, resolve_finished_poses, ElementPose};
 
 /// The member colour palette (linear RGB), indexed by member order — the same soft
 /// hues `datum draw --color` uses for its per-part shading.
@@ -111,8 +111,18 @@ pub fn plan_springs<'a>(
     graph: &AssemblyGraph,
     solved: &SolveResult,
     used: impl IntoIterator<Item = &'a str>,
+    placements: &crate::geom::Placements,
+    backend: &mut impl GeometryBackend,
 ) -> Result<Vec<NamedSpring>, Vec<Diagnostic>> {
-    let poses = resolve_poses(design, graph, solved);
+    if design.spring_sites.is_empty() {
+        return Ok(Vec::new());
+    }
+    let members: Vec<_> = graph
+        .parts
+        .iter()
+        .map(|p| placement_of(placements, p.shape))
+        .collect();
+    let poses = resolve_finished_poses(design, graph, solved, &members, backend);
     let mut diagnostics = poses.diagnostics;
     diagnostics.extend(
         poses
@@ -385,7 +395,14 @@ fn plan_assembly_with_warnings(
     let (n_fasteners, n_nuts) = (fasteners.len(), nuts.len());
     items.extend(fasteners);
     items.extend(nuts);
-    let springs = plan_springs(design, graph, solved, items.iter().map(|i| i.name.as_str()))?;
+    let springs = plan_springs(
+        design,
+        graph,
+        solved,
+        items.iter().map(|i| i.name.as_str()),
+        &placements,
+        backend,
+    )?;
     let n_springs = springs.len();
     for spring in springs {
         let local = lower_spring_body(design, &spring.pose, backend)?;

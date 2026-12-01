@@ -1829,8 +1829,9 @@ pub trait GeometryBackend {
 
     /// Measure overlap of a ground pad with finished planar seat material.
     /// `coil_outward` faces the seat and `seat_inward` points into it. A
-    /// positive area returns a solid mask of just the verified patch footprint,
-    /// clipped to `tolerance` on either side of the coil's bearing plane.
+    /// positive result returns the area, its localized mask and the signed
+    /// offset along `coil_outward`. The mask spans `tolerance` on either side
+    /// of the finished plane. Only a single parallel bearing plane is measurable.
     fn planar_bearing(
         &mut self,
         _coil: Handle,
@@ -1839,8 +1840,10 @@ pub trait GeometryBackend {
         _coil_outward: [f64; 3],
         _seat_inward: [f64; 3],
         _tolerance: f64,
-    ) -> GeometryResult<Option<(f64, Handle)>> {
-        Err(GeometryError::new("this backend cannot measure planar spring bearings"))
+    ) -> GeometryResult<Option<(f64, Handle, f64)>> {
+        Err(GeometryError::new(
+            "this backend cannot measure planar spring bearings",
+        ))
     }
 
     /// Find a finished, continuously cylindrical guide in the locator frame.

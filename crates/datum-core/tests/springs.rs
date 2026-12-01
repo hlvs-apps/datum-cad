@@ -221,7 +221,7 @@ fn spring_rejects_bad_dimensions_binding_metrics_and_operating_poses() {
         ("38mm, 6", "18mm, 6", "E0830"),
         ("38mm, 6", "80mm, 6", "E0835"),
         ("36mm", "22mm", "E0833"),
-        ("36mm", "42mm", "E0834"),
+        ("36mm", "42.1mm", "E0834"),
         ("36mm", "2mm", "E0832"),
         (
             "let lid = move(zero, 12mm",

@@ -230,6 +230,8 @@ struct SpringStepRec {
     approach: [u64; 3],
     stroke: u64,
     peak_force: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    guide_entries: Vec<(usize, u64)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     release_at_stop: Option<u64>,
 }
@@ -407,6 +409,11 @@ fn entry_of(key: &CacheKey, v: &Verdict) -> Entry {
                         approach: vec_bits(s.approach),
                         stroke: s.stroke.to_bits(),
                         peak_force: s.peak_force.to_bits(),
+                        guide_entries: s
+                            .guide_entries
+                            .iter()
+                            .map(|&(c, d)| (c, d.to_bits()))
+                            .collect(),
                         release_at_stop: s.release_at_stop.map(f64::to_bits),
                     })
                     .collect(),
@@ -475,6 +482,11 @@ fn verdict_of(e: Entry) -> Option<Verdict> {
                         approach: vec_of_bits(s.approach),
                         stroke: f64::from_bits(s.stroke),
                         peak_force: f64::from_bits(s.peak_force),
+                        guide_entries: s
+                            .guide_entries
+                            .into_iter()
+                            .map(|(c, d)| (c, f64::from_bits(d)))
+                            .collect(),
                         release_at_stop: s.release_at_stop.map(f64::from_bits),
                     })
                     .collect(),
@@ -786,6 +798,7 @@ mod tests {
                         approach: [-1.0, 0.0, 0.0],
                         stroke: 6.0,
                         peak_force: tight,
+                        guide_entries: vec![(3, tight)],
                         release_at_stop: Some(tight),
                     }],
                     withdrawal_pre: vec![

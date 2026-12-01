@@ -159,25 +159,32 @@ impl Checker<'_> {
                 let SpringKind::Compression(coil) = spec.kind;
                 let gap = AxialGap::between(a, b);
                 let length = gap.length;
+                let min_possible = length - 2.0 * SEAT_LINEAR_TOLERANCE;
+                let max_possible = length + 2.0 * SEAT_LINEAR_TOLERANCE;
                 let root_label = || format!("at the modeled pose of emit shape #{}", root.0);
-                let failure = if !gap.is_aligned() {
+                let failure = if !(AxialGap {
+                    length: max_possible,
+                    ..gap
+                })
+                .is_aligned()
+                {
                     Some(("E0832", format!(
                         "spring seat gap {length:.6} mm, lateral offset {:.6} mm, tilt {:.6}° {}: require positive gap, lateral offset ≤ {SEAT_LINEAR_TOLERANCE} mm and tilt ≤ {}°",
                         gap.lateral, gap.tilt.to_degrees(), root_label(), SEAT_ANGLE_TOLERANCE.to_degrees())))
-                } else if length < coil.min_length() {
+                } else if max_possible < coil.min_length() {
                     Some((
                         "E0833",
                         format!(
-                            "spring length {length:.6} mm {} is below the working minimum {:.6} mm",
+                            "maximum possible spring length {max_possible:.6} mm {} is below the working minimum {:.6} mm",
                             root_label(),
                             coil.min_length()
                         ),
                     ))
-                } else if length > coil.max_operating_length() {
-                    Some(("E0834", format!("spring length {length:.6} mm {} exceeds the preloaded maximum {:.6} mm", root_label(), coil.max_operating_length())))
+                } else if min_possible > coil.max_operating_length() {
+                    Some(("E0834", format!("minimum possible spring length {min_possible:.6} mm {} exceeds the preloaded maximum {:.6} mm", root_label(), coil.max_operating_length())))
                 } else {
-                    let stress = coil.corrected_stress(length);
-                    let deflection = coil.free_length() - length;
+                    let stress = coil.corrected_stress(max_possible);
+                    let deflection = coil.free_length() - max_possible;
                     if stress > coil.operating_stress_limit() {
                         Some(("E0835", format!("corrected spring stress {stress:.6} MPa {} exceeds the operating limit {:.6} MPa", root_label(), coil.operating_stress_limit())))
                     } else {
