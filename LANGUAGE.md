@@ -2649,8 +2649,10 @@ exports nominal contours for compensation in the cutter software.
 Model each plate at its finished dimensions, with its sheet normal along local
 +Z or the part's `print_up`. The stock thickness comes from the solid. `datum verify`
 builds each plate and compares it in both directions against an extrusion of
-its end face. Blind pockets, tapers, enclosed cavities and disconnected bodies
-cannot produce a through-cut plate. A geometric refusal is `E0512`.
+its end face. For a flat `surface_patch` perpendicular to the sheet normal,
+`thicken(patch, 2mm)` and `thicken(patch, -2mm)` both yield 2 mm stock.
+A warped patch, blind pocket, taper, enclosed cavity or disconnected body
+fails the through-cut check with `E0512`.
 
 `datum export <design> -o parts` writes one SVG and one ASCII DXF per laser plate
 alongside its STEP and STL. For one emitted plate, `datum build <design> -o panel.svg`
@@ -2670,8 +2672,8 @@ arc bulges. Each file records the measured stock thickness and the applied kerf
 The cutter operator chooses machine power, feed and sheet layout.
 
 Use the ordinary connectors to assemble sheet parts with one another or with
-parts made by other processes. `datum assembly -o stack.step` gives the solved
-3D assembly. `datum export --target fusion` builds the parametric nominal parts
+parts made by other processes. `datum assembly <design> -o stack.step` gives the solved
+3D assembly. `datum export <design> --target fusion -o fusion` builds the parametric nominal parts
 and joints, and stamps each plate component with `datum` attributes `process`,
 `kerf_mm` and `sheet_normal` at the exported values. Re-export cutter files after
 changing dimensions. The [bonded window assembly](examples/laser_plate_stack.datum)
