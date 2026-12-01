@@ -2550,7 +2550,11 @@ alongside its STEP and STL. For one emitted plate, `datum build <design> -o pane
 or `-o panel.dxf` writes just the chosen cutter file. Both use closed centerlines at
 1:1 scale in millimetres, with holes before the outer contour. Datum offsets into
 the waste by half the kerf, so additional CAM compensation should be zero when
-using an already compensated file. Lines and circular arcs remain vector primitives.
+using an already compensated file. A round beam can leave material at a sharp
+inside corner. Verification allows up to one beam radius of corner rounding:
+the entire nominal boundary must lie within one full kerf of the cutter
+centerline. This also catches a tapered slot whose tip the cutter cannot reach.
+Lines and circular arcs remain vector primitives.
 Other smooth curves use chords at 0.001 mm deflection before compensation. SVG
 carries physical dimensions and DXF uses closed R2000 lightweight polylines with
 arc bulges. Each file records the measured stock thickness and the applied kerf
@@ -2574,10 +2578,11 @@ malformed one. DFM checks run in the `check` phase (so `datum check` and `datum 
 them); unlike an `obligation(...)` (which is *deferred* and measured against built geometry), a DFM
 violation is a **hard compile error** (exit `1`).
 
-A DFM rule fires **only** when the emitted deliverable names a built-in process that declares the
-relevant threshold, and only on the robust symbolic pattern it can measure unambiguously — so a
-process-less program (or a shape the rule cannot measure) is never falsely rejected. On success the
-CLI prints a `DFM: manufacturability checks passed for <part> (<process>)` coverage line.
+DFM checks each assembly member against its resolved process, including any settings it inherits
+from an enclosing assembly. For example, an FDM ring in a laser-cut assembly must meet the FDM
+minimum wall. Laser-cut members have no process-wide minimum wall. Each rule requires a process
+that declares its threshold and a shape that the rule can measure. The CLI summarizes DFM
+coverage for emitted deliverables with a declared minimum-wall process.
 
 | code | rule (v1) |
 |---|---|

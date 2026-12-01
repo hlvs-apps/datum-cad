@@ -135,6 +135,41 @@ fn invalid_stock_and_lost_features_refuse_the_whole_transaction() {
 }
 
 #[test]
+fn tapered_slot_must_remain_reachable_along_its_whole_depth() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    // The slot's two long edge midpoints remain reachable, but a 0.8 mm
+    // beam cannot reach the last 35 mm of its 90 mm depth.
+    fs::write(dir.join("part.datum"), "fn main() {process laser_cut {kerf: 0.8mm}; emit extrude(polygon_profile([(0mm,0mm),(20mm,0mm),(20mm,100mm),(11mm,100mm),(10mm,10mm),(9mm,100mm),(0mm,100mm)]),3mm,datum_z());}").unwrap();
+    assert!(run(dir, &["verify", "part.datum"], 1).contains("E0512"));
+    assert!(run(dir, &["build", "part.datum", "-o", "plate.dxf"], 1).contains("E0512"));
+    assert!(!dir.join("plate.dxf").exists());
+}
+
+#[test]
+fn fine_kerf_preserves_the_compensated_dimensions_of_a_thin_ring() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    for kerf in [0.0, 0.00001] {
+        fs::write(dir.join("part.datum"), format!("fn main() {{process laser_cut {{kerf: {kerf}mm}}; emit cut(cylinder(20mm,0.1mm,datum_z()),move(cylinder(19.8mm,2mm,datum_z()),0mm,0mm,-1mm));}}")).unwrap();
+        run(dir, &["build", "part.datum", "-o", "ring.dxf"], 0);
+        let dxf = fs::read_to_string(dir.join("ring.dxf")).unwrap();
+        let loops: Vec<_> = dxf.split("0\nLWPOLYLINE\n").skip(1).collect();
+        assert_eq!(loops.len(), 2);
+        for (contour, diameter) in loops.into_iter().zip([19.8 - kerf, 20.0 + kerf]) {
+            let groups: Vec<_> = contour.lines().collect();
+            let x: Vec<f64> = groups
+                .chunks_exact(2)
+                .filter(|pair| pair[0] == "10")
+                .map(|pair| pair[1].parse().unwrap())
+                .collect();
+            assert_eq!(x.len(), 2);
+            assert!(((x[0] - x[1]).abs() - diameter).abs() < 1e-9, "{dxf}");
+        }
+    }
+}
+
+#[test]
 fn parametric_plate_stack_assembles_and_exports_to_fusion() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();

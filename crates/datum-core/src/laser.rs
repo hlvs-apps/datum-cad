@@ -1,9 +1,10 @@
 //! Manufacturing contours in the plate's XY cutting frame. Each closed loop
 //! starts at its first vertex. A bulge is tan(signed included angle / 4).
 use crate::geom::{GeometryError, GeometryResult};
+use cavalier_contours::core::math::{angle, delta_angle, Vector2};
 use cavalier_contours::polyline::{
-    seg_distance_is_greater_than, seg_midpoint, PlineContainsResult, PlineSource, PlineSourceMut,
-    Polyline,
+    seg_arc_radius_and_center, seg_closest_point, PlineContainsResult, PlineSource, PlineSourceMut,
+    PlineVertex, Polyline,
 };
 use std::fmt::Write;
 
@@ -133,6 +134,23 @@ impl CutProfile {
 /// Positive offsets run left of the oriented contour. The outer path grows
 /// while holes shrink, regardless of the orientation supplied by the kernel.
 fn offset_boundary(boundary: &Polyline, radius: f64, outer: bool) -> GeometryResult<Polyline> {
+    // Cavalier's intersection predicates have absolute tolerances. Use a
+    // local frame with at least one unit per beam radius so a fine kerf
+    // remains distinct from the original contour, including at a large origin.
+    let origin = boundary[0].pos();
+    let unit = radius.min(1.0);
+    let unresolved =
+        || GeometryError::new("laser kerf is below numeric resolution at this coordinate");
+    let mut local = boundary.clone();
+    for v in &mut local.vertex_data {
+        if [v.x, v.y].into_iter().any(|c| c.abs() + radius == c.abs()) {
+            return Err(unresolved());
+        }
+        v.x = (v.x - origin.x) / unit;
+        v.y = (v.y - origin.y) / unit;
+    }
+    let boundary = &local;
+    let radius = radius / unit;
     let sign = boundary.area().signum();
     let offset = if outer { -sign * radius } else { sign * radius };
     let mut paths = boundary.parallel_offset(offset);
@@ -140,7 +158,7 @@ fn offset_boundary(boundary: &Polyline, radius: f64, outer: bool) -> GeometryRes
     if paths.len() != 1 {
         return Err(fail());
     }
-    let path = paths.pop().ok_or_else(fail)?;
+    let mut path = paths.pop().ok_or_else(fail)?;
     let inside = if outer {
         PlineContainsResult::Pline1InsidePline2
     } else {
@@ -153,24 +171,95 @@ fn offset_boundary(boundary: &Polyline, radius: f64, outer: bool) -> GeometryRes
     {
         return Err(fail());
     }
-    // A narrow open slot can disappear while leaving one closed outer path.
-    // Require a reachable midpoint on every source segment, including arcs.
-    let index = path.create_approx_aabb_index();
-    let reach = radius + 1e-6;
-    for (a, b) in boundary.iter_segments() {
-        let p = seg_midpoint(a, b);
-        let nearby = index.query(p.x - reach, p.y - reach, p.x + reach, p.y + reach);
-        if !nearby.into_iter().any(|i| {
-            !seg_distance_is_greater_than(
-                path[i],
-                path[path.next_wrapping_index(i)],
-                p,
-                reach,
-                1e-8,
-            )
-        }) {
-            return Err(fail());
-        }
+    // The disk swept by the beam may round an inside corner by at most
+    // one beam radius: every nominal point must be within 2r of its centerline.
+    if !boundary_reachable(boundary, &path, 2.0 * radius) {
+        return Err(fail());
+    }
+    for v in &mut path.vertex_data {
+        v.x = v.x.mul_add(unit, origin.x);
+        v.y = v.y.mul_add(unit, origin.y);
     }
     Ok(path)
+}
+
+type Vertex = PlineVertex<f64>;
+
+/// Prove coverage over complete source segments. The spatial index limits the
+/// candidates to cutter segments within reach of the interval midpoint.
+fn boundary_reachable(source: &Polyline, path: &Polyline, reach: f64) -> bool {
+    let index = path.create_approx_aabb_index();
+    let mut pending = Vec::new();
+    for edge in source.iter_segments() {
+        pending.push(edge);
+        while let Some((a, b)) = pending.pop() {
+            let chord = b.pos() - a.pos();
+            let mid = a.pos() + (chord - chord.perp().scale(a.bulge)).scale(0.5);
+            let midpoint_span = (mid - a.pos()).length().max((mid - b.pos()).length());
+            let mut midpoint_reachable = false;
+            let nearby = index.query(mid.x - reach, mid.y - reach, mid.x + reach, mid.y + reach);
+            let covered = nearby.into_iter().any(|i| {
+                let c = path[i];
+                let d = path[path.next_wrapping_index(i)];
+                // Cavalier treats extremely small bulges as lines. Include
+                // their sagitta when using a chord point as a distance witness.
+                let chord_error = if c.bulge_is_zero() {
+                    (d.pos() - c.pos()).length() * c.bulge.abs() / 2.0
+                } else {
+                    0.0
+                };
+                let distance = |p: Vector2<f64>| {
+                    (p - seg_closest_point(c, d, p, f64::EPSILON)).length() + chord_error
+                };
+                let mid_dist = distance(mid);
+                if mid_dist > reach {
+                    return false;
+                }
+                midpoint_reachable = true;
+                // Any point of a line or circular arc (at most a half turn)
+                // is no farther from its midpoint than its farthest endpoint.
+                if mid_dist + midpoint_span <= reach {
+                    return true;
+                }
+                if c.bulge_is_zero() {
+                    // A line's reach is a convex capsule. The sagitta bounds
+                    // the distance between a curved source and its chord.
+                    let sagitta = (b.pos() - a.pos()).length() * a.bulge.abs() / 2.0;
+                    return distance(a.pos()).max(distance(b.pos())) + sagitta <= reach;
+                }
+                if !a.bulge_is_zero() && !a.pos().fuzzy_eq(b.pos()) && !c.pos().fuzzy_eq(d.pos()) {
+                    return arc_distance_bound(a, b, c, d) <= reach;
+                }
+                false
+            });
+            if covered {
+                continue;
+            }
+            if !midpoint_reachable || mid == a.pos() || mid == b.pos() {
+                return false;
+            }
+            let half_bulge = (0.5 * a.bulge.atan()).tan();
+            let middle = Vertex::from_vector2(mid, half_bulge);
+            pending.push((a.with_bulge(half_bulge), middle));
+            pending.push((middle, b));
+        }
+    }
+    true
+}
+
+/// Match source points to the same polar angle on the cutter arc, clamped
+/// to its angular interval. The angle outside that interval bounds the
+/// remaining travel on the cutter circle. Concentric arcs certify in one step
+/// even for long arcs and very small kerfs.
+fn arc_distance_bound(a: Vertex, b: Vertex, c: Vertex, d: Vertex) -> f64 {
+    let (rs, cs) = seg_arc_radius_and_center(a, b);
+    let (rt, ct) = seg_arc_radius_and_center(c, d);
+    let source_half_sweep = 2.0 * a.bulge.atan();
+    let target_half_sweep = 2.0 * c.bulge.atan();
+    let source_angle = angle(cs, a.pos()) + source_half_sweep;
+    let target_angle = angle(ct, c.pos()) + target_half_sweep;
+    let gap = (delta_angle(source_angle, target_angle).abs() + source_half_sweep.abs()
+        - target_half_sweep.abs())
+    .max(0.0);
+    (cs - ct).length() + (rs - rt).abs() + rt * gap
 }
