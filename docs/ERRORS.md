@@ -2266,6 +2266,21 @@ The selected joint is a pivot for `drive_force`, or a rail or slide for
 
 **Fix:** use `drive_torque` for a pivot and `drive_force` for axial drivers.
 
+#### E0849 — O-ring gland exceeds its geometry limits
+
+The ring ID stretches outside 0–5%, its installed cord squeezes outside
+15–30%, the maximum swell fills more than 85% of the gland volume, or the
+swell-inflated section exceeds the measured radial width.
+
+**Fix:** resize the ring or gland, or use the supported swell for the service conditions.
+
+#### E0850 — O-ring dimensions or deformation exceed the numeric model
+
+The positive dimensions or service swell exceed the range in which the ring
+volume, section solve or gland ratios can be represented.
+
+**Fix:** bring the dimensions or service swell into the supported range.
+
 #### W0830 — spring motion interval could not be certified
 
 A passive loop, unswept or combined driver, or an unresolved bearing/guide/obstacle
