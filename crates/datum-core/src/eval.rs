@@ -1231,7 +1231,7 @@ impl<'a> Evaluator<'a> {
         if self.aborted {
             return;
         }
-        if !self.captured_parts.is_empty() {
+        if !self.captured_parts.is_empty() || self.emits_need_manufacturing_comparison() {
             if self.capture_emitted_parts(main.span).is_err() {
                 return;
             }
@@ -1892,6 +1892,34 @@ impl<'a> Evaluator<'a> {
                 Err(Abort)
             }
         }
+    }
+
+    /// Distinct emits can reach the same part with different inherited settings
+    /// even when the last statement is an emit. Trace ownership through unions
+    /// once, so independent deliverables need no additional resolution passes.
+    fn emits_need_manufacturing_comparison(&self) -> bool {
+        if self.emits.len() < 2 || !self.design.manufacturing.parts.keys().any(|id| {
+            matches!(self.design.shapes[id.0].kind, ShapeKind::Union)
+        }) {
+            return false;
+        }
+        let mut owner = vec![None; self.design.shapes.len()];
+        for root in self.emits.iter().filter_map(|e| e.shape) {
+            owner[root.0] = Some(root);
+        }
+        for shape in self.design.shapes.iter().rev() {
+            let Some(root) = owner[shape.id.0] else { continue };
+            if matches!(shape.kind, ShapeKind::Union) {
+                for input in &shape.inputs {
+                    if *owner[input.0].get_or_insert(root) != root {
+                        // A global conflict already has both assembly sites reported
+                        // by check_material_process_compatibility.
+                        return self.design.manufacturing_resolver().conflicts().is_empty();
+                    }
+                }
+            }
+        }
+        false
     }
 
     fn capture_before_part_assignment(&mut self, shape: ShapeId, span: Span) -> EvalOut<()> {
@@ -14552,6 +14580,27 @@ mod manufacturing_tests {
             }
             // Only the left branch was emitted before the right was updated.
             ok(&src("emit left;", b));
+        }
+    }
+
+    #[test]
+    fn nested_and_standalone_emits_agree_with_or_without_a_trailing_assignment() {
+        for tail in ["", "outer.process = laser_cut;"] {
+            let source = |default: &str| format!(
+                "fn main() {{ process {default};
+                    let leaf = box(10mm, 9mm, 3mm);
+                    let inner = assembly(leaf); let outer = assembly(inner);
+                    outer.process = laser_cut; emit inner; emit outer; {tail}
+                }}"
+            );
+            let src = source("cnc_mill");
+            let r = eval(&src);
+            assert_eq!(codes(&r), ["E0707"], "{tail}: {:?}", r.diagnostics);
+            let d = &r.diagnostics[0];
+            assert_eq!(&src[d.span.start..d.span.end], "emit outer;");
+            let first = d.labels[0].span;
+            assert_eq!(&src[first.start..first.end], "emit inner;");
+            ok(&source("laser_cut"));
         }
     }
 
