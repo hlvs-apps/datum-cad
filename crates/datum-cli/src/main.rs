@@ -2570,7 +2570,7 @@ fn assemble_deliverable(
         println!("insertion order: {}", render_insertion_order(&order.order));
         // Printed screws / mechanism joints: the mounting instructions are written from
         // the VERIFIED order (each step was swept along its recorded direction).
-        if datum_core::mounting::applies(design) {
+        if datum_core::mounting::applies(design) || !order.spring_steps.is_empty() {
             let m = datum_core::mounting::instructions(design, &graph, &solved, &order);
             println!("Mounting instructions (verified order):");
             print!("{}", m.render());
