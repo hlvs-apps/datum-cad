@@ -174,6 +174,7 @@ pub mod retention;
 // Mechanism joints (`pivot` / `slide` / `rail` / `rest`): joint coordinates, the loop
 // solver and the closure residuals.
 pub mod mechanism;
+pub mod spring;
 // Mounting instructions written from a VERIFIED insertion order.
 pub mod mounting;
 // The motion check: every declared range swept, no collision anywhere along it.

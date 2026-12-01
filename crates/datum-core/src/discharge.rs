@@ -1396,7 +1396,10 @@ pub fn fem_op_is_sound(metric: Metric, op: CompareOp) -> bool {
     match metric {
         Metric::SafetyFactor(_) => matches!(op, CompareOp::Ge | CompareOp::Gt),
         Metric::MaxDeflection(_) => matches!(op, CompareOp::Le | CompareOp::Lt),
-        Metric::Clearance | Metric::Interference | Metric::InterferenceWithin => true,
+        Metric::Clearance
+        | Metric::Interference
+        | Metric::InterferenceWithin
+        | Metric::SpringForce(_) => true,
         // (Physical properties are judged per part at discharge: a sparse-infill FDM
         // part's solid mass is only an upper bound — see `discharge_physical`.)
         Metric::Volume | Metric::Mass | Metric::Weight => true,
@@ -1817,6 +1820,9 @@ fn measure(
         // run. Defensive, never a number.
         Metric::SafetyFactor(_) | Metric::MaxDeflection(_) => {
             return Err("a FEM metric is measured by its load case, not here".to_string())
+        }
+        Metric::SpringForce(_) => {
+            return Err("spring force requires a spring pose proof".to_owned())
         }
         // Physical properties never reach here: `discharge_with` measures each leaf
         // member on its own (`discharge_physical`). Defensive, never a number.

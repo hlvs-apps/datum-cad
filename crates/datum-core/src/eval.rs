@@ -36,10 +36,15 @@ use crate::ir::{
     MateKind, Metric, NutRef, Obligation, ObligationPredicate, PanelNut, PartId, PartKind, PathId,
     Process, ProfileId, ShapeId, ShapeKind, Signature, StandardPartKind, SubShapeKind, SubShapeRef,
 };
+use crate::material::WireMaterialId;
 use crate::param::slots::{IrMark, IrObject};
 use crate::param::{CmpOp, Cond, ExprId, GuardKind, Op, ParamKind, ParamState, Sym};
 use crate::process::{is_process, seed_targets, BuiltinProcess, FdmSettings, SettingError};
 use crate::span::{Span, Spanned};
+use crate::spring::{
+    Compression, CompressionError, GuideKind, PartFrame, SpringEnd, SpringGuide, SpringId,
+    SpringKind, SpringMount, SpringSite, SpringSiteId, SpringSpec, Wire,
+};
 use crate::units::Quantity;
 
 /// The default step budget for evaluation.
@@ -759,6 +764,14 @@ enum Value {
     },
     /// A tabulated material (`petg`) — W2.
     Material(&'static crate::material::Material),
+    /// Wire stock has diameter-dependent strength and uses the `Material` type.
+    WireMaterial(WireMaterialId),
+    /// A relaxed specification and whether its inputs are constant.
+    Spring(SpringId, bool),
+    /// An applied spring, by stable site ID.
+    SpringSite(SpringSiteId),
+    /// Located rod or bore declaration.
+    SpringGuide(SpringGuide),
     /// A retained-joint spec (W5), by index into [`Design::joints`].
     Joint(usize),
     /// A norm-referenced, PURCHASED standard part, by index into
@@ -819,6 +832,10 @@ impl Value {
             Value::Target(_) => "process",
             Value::ProcessSettings { .. } => "process settings",
             Value::Material(_) => "material",
+            Value::WireMaterial(_) => "spring wire stock",
+            Value::Spring(..) => "spring",
+            Value::SpringSite(_) => "spring site",
+            Value::SpringGuide(_) => "spring guide",
             Value::Joint(_) => "joint",
             Value::StandardPart(_) => "standard part",
             Value::FemFixture { .. } => "fixture",
@@ -3071,6 +3088,9 @@ impl<'a> Evaluator<'a> {
         if let Some(m) = crate::material::material_by_ident(name) {
             return Ok(Value::Material(m));
         }
+        if let Some(material) = WireMaterialId::from_ident(name) {
+            return Ok(Value::WireMaterial(material));
+        }
         if crate::units::is_fit_class(name) {
             return Ok(Value::FitClass(FitSymbol::new(name)));
         }
@@ -3264,6 +3284,38 @@ impl<'a> Evaluator<'a> {
                     Err(Abort)
                 }
             };
+        }
+        if let Value::Spring(id, constant) = base_v {
+            if let Some(q) = self
+                .design
+                .springs
+                .get(id.0)
+                .and_then(|s| s.kind.property(field))
+            {
+                return Ok(if constant {
+                    Value::konst(q)
+                } else {
+                    Value::opaque(q)
+                });
+            }
+            self.fatal(
+                format!("the spring kind has no field `{field}`"),
+                span,
+                "E0831",
+            );
+            return Err(Abort);
+        }
+        if let Value::WireMaterial(id) = base_v {
+            let material = id.material();
+            if let Some(q) = material.property(field) {
+                return Ok(Value::konst(q));
+            }
+            self.fatal(
+                format!("wire material `{}` tabulates no `{field}`", material.ident),
+                span,
+                "E0706",
+            );
+            return Err(Abort);
         }
         // W2: a material property (`petg.youngs_modulus`).
         if let Value::Material(m) = &base_v {
@@ -3734,6 +3786,14 @@ impl<'a> Evaluator<'a> {
         let untracked = Sym::Untracked;
         let (out, derived) = match name.as_str() {
             _ if user_shadows => (None, untracked),
+            "spring_force" => {
+                self.fatal(
+                    "`spring_force` may only appear inside `obligation(...)`",
+                    span,
+                    "E0313",
+                );
+                return Err(Abort);
+            }
             "require" => (Some(self.eval_require(args, span, scope)), untracked),
             "ensure" => (Some(self.eval_ensure(args, span, scope)), untracked),
             "obligation" => (Some(self.eval_obligation(args, span, scope)), untracked),
@@ -4152,6 +4212,11 @@ impl<'a> Evaluator<'a> {
         span: Span,
     ) -> EvalOut<Option<Value>> {
         match name {
+            "compression_spring"
+            | "spring"
+            | "spring_rod"
+            | "spring_bore"
+            | "wire_tensile_strength" => self.eval_spring_builtin(name, argv, span).map(Some),
             "datum_z" => {
                 let id = geom_stub::datum_z(&mut self.design, span);
                 Ok(Some(Value::Shape(id)))
@@ -5830,6 +5895,152 @@ impl<'a> Evaluator<'a> {
         });
     }
 
+    fn eval_spring_builtin(
+        &mut self,
+        name: &str,
+        argv: &[(Value, Span)],
+        span: Span,
+    ) -> EvalOut<Value> {
+        match (name, argv) {
+            (
+                "compression_spring",
+                [(Value::Number(d, ds), d_span), (Value::Number(mean, ms), _), (Value::Number(free, fs), _), (Value::Number(active, ns), _), (Value::WireMaterial(material), _)],
+            ) => {
+                self.spend_n(material.material().stock_lookup_fuel(), *d_span)?;
+                let wire = Wire {
+                    d: d.value,
+                    mean_d: mean.value,
+                    material: *material,
+                };
+                let coil = match Compression::new(wire, free.value, active.value) {
+                    Ok(coil) => coil,
+                    Err(error) => {
+                        let (code, at) = match error {
+                            CompressionError::Stock => ("E0830", *d_span),
+                            CompressionError::SolidStress { .. } => ("E0835", span),
+                            _ => ("E0830", span),
+                        };
+                        self.fatal(format!("invalid compression spring: {error}"), at, code);
+                        return Err(Abort);
+                    }
+                };
+                self.spend(span)?;
+                let id = SpringId(self.design.springs.len());
+                self.design.springs.push(SpringSpec {
+                    kind: SpringKind::Compression(coil),
+                    span,
+                });
+                let constant = [ds, ms, fs, ns]
+                    .into_iter()
+                    .all(|s| matches!(s, Sym::Const));
+                Ok(Value::Spring(id, constant))
+            }
+            (
+                "wire_tensile_strength",
+                [(Value::WireMaterial(material), _), (Value::Number(d, sym), at)],
+            ) => {
+                let material = material.material();
+                self.spend_n(material.stock_lookup_fuel(), *at)?;
+                let Some(stock) = material.stock(d.value) else {
+                    self.fatal(
+                        format!(
+                            "wire diameter {} mm is outside the tabulated range for `{}`",
+                            d.value, material.ident
+                        ),
+                        *at,
+                        "E0830",
+                    );
+                    return Err(Abort);
+                };
+                let stress = Quantity::new(stock.tensile_min, crate::units::Dimension::Stress);
+                Ok(if matches!(sym, Sym::Const) {
+                    Value::konst(stress)
+                } else {
+                    Value::opaque(stress)
+                })
+            }
+            ("spring_rod" | "spring_bore", [face, (Value::Number(play, _), at)]) => {
+                let frame = self.spring_frame(face)?;
+                if !play.value.is_finite() || play.value <= 0.0 {
+                    self.fatal(
+                        "spring guide maximum radial play must be finite and positive",
+                        *at,
+                        "E0830",
+                    );
+                    return Err(Abort);
+                }
+                let kind = if name == "spring_rod" {
+                    GuideKind::Rod
+                } else {
+                    GuideKind::Bore
+                };
+                Ok(Value::SpringGuide(SpringGuide {
+                    kind,
+                    frame,
+                    max_play: play.value,
+                }))
+            }
+            ("spring", [a, b, (Value::Spring(spring, _), _), rest @ ..]) => {
+                let a = self.spring_frame(a)?;
+                let b = self.spring_frame(b)?;
+                let guide = match rest {
+                    [] => None,
+                    [(Value::SpringGuide(guide), _)] => Some(*guide),
+                    _ => {
+                        self.fatal(
+                            "`spring` accepts one optional rod or bore guide",
+                            span,
+                            "E0831",
+                        );
+                        return Err(Abort);
+                    }
+                };
+                self.spend(span)?;
+                let id = SpringSiteId(self.design.spring_sites.len());
+                self.design.spring_sites.push(SpringSite {
+                    spring: *spring,
+                    a: SpringEnd::Located(a),
+                    b,
+                    mount: SpringMount::Axial { guide },
+                    span,
+                });
+                Ok(Value::SpringSite(id))
+            }
+            ("compression_spring" | "wire_tensile_strength", _) => {
+                let wire_at = if name == "compression_spring" { 4 } else { 0 };
+                let at = argv.get(wire_at).map_or(span, |(_, at)| *at);
+                self.fatal(format!("`{name}` requires `spring_wire_dh` or `spring_wire_14310` and valid dimensions"), at, "E0830");
+                Err(Abort)
+            }
+            _ => {
+                self.fatal(format!("invalid arguments to `{name}`"), span, "E0831");
+                Err(Abort)
+            }
+        }
+    }
+
+    fn spring_frame(&mut self, (value, span): &(Value, Span)) -> EvalOut<PartFrame> {
+        if let Value::Interface(interface) = value {
+            if self
+                .design
+                .interfaces
+                .get(*interface)
+                .is_some_and(|i| i.frame.is_some())
+            {
+                return Ok(PartFrame {
+                    interface: *interface,
+                    span: *span,
+                });
+            }
+        }
+        self.fatal(
+            "a spring seat or guide requires a located `provide(face, signature, locator)`",
+            *span,
+            "E0831",
+        );
+        Err(Abort)
+    }
+
     fn eval_obligation(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
         let exprs = self.positional_exprs("obligation", args)?;
         if exprs.len() != 2 {
@@ -5841,7 +6052,18 @@ impl<'a> Evaluator<'a> {
             return Err(Abort);
         }
         let description = describe_expr(exprs[0]);
-        let predicate = self.normalize_obligation_predicate(exprs[0], scope)?;
+        let spring_metric = (self.in_imported_module || !self.fns.contains_key("spring_force"))
+            && mentions_call(exprs[0], |name| name == "spring_force", true);
+        let predicate = if spring_metric {
+            let normalized = self.normalize_spring_force(exprs[0], scope)?;
+            if normalized.is_none() {
+                self.fatal("a spring force obligation must compare one `spring_force(site)` with a constant Force threshold", exprs[0].span(), "E0313");
+                return Err(Abort);
+            }
+            normalized
+        } else {
+            self.normalize_obligation_predicate(exprs[0], scope)?
+        };
         self.check_fem_obligation(exprs[0], predicate.as_ref())?;
         let target_v = self.eval_expr(exprs[1], scope)?;
         let target = match target_v {
@@ -5865,6 +6087,76 @@ impl<'a> Evaluator<'a> {
             span,
         });
         Ok(Value::Unit)
+    }
+
+    /// A spring-force obligation compares exactly one site metric with a scalar threshold.
+    fn normalize_spring_force(
+        &mut self,
+        pred: &Expr,
+        scope: &mut Scope,
+    ) -> EvalOut<Option<ObligationPredicate>> {
+        let Expr::Binary { op, lhs, rhs, span } = pred else {
+            return Ok(None);
+        };
+        let compare = match op {
+            BinOp::Ge => (CompareOp::Ge, CompareOp::Le),
+            BinOp::Gt => (CompareOp::Gt, CompareOp::Lt),
+            BinOp::Le => (CompareOp::Le, CompareOp::Ge),
+            BinOp::Lt => (CompareOp::Lt, CompareOp::Gt),
+            BinOp::Eq => (CompareOp::Eq, CompareOp::Eq),
+            _ => return Ok(None),
+        };
+        for (metric, threshold, op) in [(lhs, rhs, compare.0), (rhs, lhs, compare.1)] {
+            let Expr::Call { callee, args, .. } = metric.as_ref() else {
+                continue;
+            };
+            if !matches!(callee.as_ref(), Expr::Ident { name, .. } if name == "spring_force") {
+                continue;
+            }
+            let [arg] = args.as_slice() else {
+                return Ok(None);
+            };
+            if arg.is_named() || mentions_call(threshold, |name| name == "spring_force", true) {
+                return Ok(None);
+            }
+            let Some(threshold) = self
+                .obligation_constant(threshold, scope)?
+                .filter(|q| q.dim == crate::units::Dimension::Force)
+            else {
+                return Ok(None);
+            };
+            let Value::SpringSite(id) = self.eval_expr(&arg.value, scope)? else {
+                self.fatal(
+                    "`spring_force` requires a SpringSite",
+                    arg.value.span(),
+                    "E0831",
+                );
+                return Err(Abort);
+            };
+            let seats = self.design.spring_sites.get(id.0).and_then(|site| {
+                let SpringEnd::Located(a) = site.a;
+                let a = self.design.interfaces.get(a.interface)?.face.shape;
+                let b = self.design.interfaces.get(site.b.interface)?.face.shape;
+                Some((a, b))
+            });
+            let Some((a, b)) = seats else {
+                self.fatal(
+                    "cannot resolve the spring force metric's site and seats",
+                    arg.value.span(),
+                    "E0831",
+                );
+                return Err(Abort);
+            };
+            return Ok(Some(ObligationPredicate {
+                metric: Metric::SpringForce(id),
+                a,
+                b,
+                op,
+                threshold,
+                span: *span,
+            }));
+        }
+        Ok(None)
     }
 
     fn normalize_obligation_predicate(
@@ -10335,20 +10627,30 @@ const MEASUREMENTS: [&str; 7] = [
 /// Whether `e` calls a measurement ([`MEASUREMENTS`]) anywhere — such a side is never
 /// evaluated as an obligation constant.
 fn mentions_measurement(e: &Expr) -> bool {
+    mentions_call(e, |name| MEASUREMENTS.contains(&name), false)
+}
+
+fn mentions_call(e: &Expr, is_call: impl Fn(&str) -> bool + Copy, descend_all: bool) -> bool {
+    let nested = |e| mentions_call(e, is_call, descend_all);
     match e {
         Expr::Call { callee, args, .. } => {
-            matches!(callee.as_ref(), Expr::Ident { name, .. } if MEASUREMENTS.contains(&name.as_str()))
-                || args.iter().any(|a| mentions_measurement(&a.value))
+            matches!(callee.as_ref(), Expr::Ident { name, .. } if is_call(name))
+                || args.iter().any(|a| nested(&a.value))
         }
-        Expr::Binary { lhs, rhs, .. } => mentions_measurement(lhs) || mentions_measurement(rhs),
-        Expr::Unary { operand, .. } => mentions_measurement(operand),
-        Expr::Field { base, .. } => mentions_measurement(base),
-        Expr::Index { base, index, .. } => {
-            mentions_measurement(base) || mentions_measurement(index)
+        Expr::Binary { lhs, rhs, .. } => nested(lhs) || nested(rhs),
+        Expr::Unary { operand, .. } => nested(operand),
+        Expr::Field { base, .. } => nested(base),
+        Expr::Index { base, index, .. } => nested(base) || nested(index),
+        Expr::Tuple { elems, .. } | Expr::List { elems, .. } => elems.iter().any(nested),
+        Expr::ListComp { elem, iter, .. } if descend_all => {
+            nested(elem)
+                || match iter.as_ref() {
+                    ForIter::Range { start, end } => nested(start) || nested(end),
+                    ForIter::List(list) => nested(list),
+                }
         }
-        Expr::Tuple { elems, .. } | Expr::List { elems, .. } => {
-            elems.iter().any(mentions_measurement)
-        }
+        Expr::StructLit { fields, .. } if descend_all => fields.iter().any(|f| nested(&f.value)),
+        Expr::Spread { list, .. } if descend_all => nested(list),
         _ => false,
     }
 }
@@ -10606,6 +10908,11 @@ fn is_builtin(name: &str) -> bool {
     matches!(
         name,
         "datum_z"
+            | "compression_spring"
+            | "spring"
+            | "spring_rod"
+            | "spring_bore"
+            | "wire_tensile_strength"
             | "cylinder"
             | "cone"
             | "box"

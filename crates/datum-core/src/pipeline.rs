@@ -204,7 +204,10 @@ fn run_semantic_phases(
     }
 
     // --- Phase: Check ---
-    let check = crate::check::check_design(&eval.design);
+    let check = crate::check::check_design_for_roots(
+        &eval.design,
+        result.emits.iter().filter_map(|emit| emit.shape),
+    );
     result.deferred_obligations = check.deferred_obligations;
     result.diagnostics.extend(check.diagnostics);
 

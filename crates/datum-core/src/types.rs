@@ -82,6 +82,12 @@ pub enum Type {
     /// assignable to `part.material`; its properties read as dimensioned values
     /// (`petg.youngs_modulus` is a `Stress`). Annotatable as `Material`.
     Material,
+    /// Immutable spring specification.
+    Spring,
+    /// One physical force element between located seats.
+    SpringSite,
+    /// An opaque rod or bore guide claim.
+    SpringGuide,
     /// A RETAINED JOINT spec (W5): the result of `ball_joint(...)` / `hinge_joint(...)`.
     /// Its fields are the two generated features (`j.ball` / `j.socket`, `j.pin` /
     /// `j.barrel` — `Solid`s in the joint frame) and their attachment dimensions
@@ -180,6 +186,9 @@ impl Type {
             "StandardPart" => Some(Type::StandardPart),
             // A tabulated material (`fn link(m: Material = petg)`).
             "Material" => Some(Type::Material),
+            "Spring" => Some(Type::Spring),
+            "SpringSite" => Some(Type::SpringSite),
+            "SpringGuide" => Some(Type::SpringGuide),
             // A retained-joint spec (`fn link(j: Joint)`).
             "Joint" => Some(Type::Joint),
             // FEM load cases (W4b), annotatable so a helper can build one.
@@ -260,6 +269,9 @@ impl Type {
             Type::Target => "Target".to_string(),
             Type::ProcessSettings => "ProcessSettings".to_string(),
             Type::Material => "Material".to_string(),
+            Type::Spring => "Spring".to_string(),
+            Type::SpringSite => "SpringSite".to_string(),
+            Type::SpringGuide => "SpringGuide".to_string(),
             Type::Joint => "Joint".to_string(),
             Type::StandardPart => "StandardPart".to_string(),
             Type::Fixture => "Fixture".to_string(),
