@@ -2266,6 +2266,15 @@ The selected joint is a pivot for `drive_force`, or a rail or slide for
 
 **Fix:** use `drive_torque` for a pivot and `drive_force` for axial drivers.
 
+#### E0847 — wire end cannot be captured or coiled
+
+An extension spring exceeds the automatic-coiling initial-tension screen, a
+finished pin does not fit or cannot retain its hook, or a finished torsion slot
+does not retain its leg.
+
+**Fix:** reduce initial tension, or resize the pin, retainer or slot so the wire
+end can engage and stay captured through travel.
+
 #### E0849 — O-ring gland exceeds its geometry limits
 
 The ring ID stretches outside 0–5%, its installed cord squeezes outside
@@ -2278,6 +2287,9 @@ swell-inflated section exceeds the measured radial width.
 
 The dimensions or deformation are outside the model of the spring kind:
 
+- **extension / torsion spring** — the deformation or interval is outside the
+  stated domain of the spring law, including excessive pitch relative to the
+  coil diameter.
 - **disc / wave spring** — the diameter or height ratio, count, gap angle, or
   wave slope is outside the supported model; derived dimensions and stiffness
   must be representable, and length intervals must be finite and ordered.

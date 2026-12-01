@@ -3,6 +3,8 @@
 //! A [`SpringSite`] is a force element between located interfaces. It has no
 //! connector edge. All lengths are in mm, forces in N and stresses in MPa.
 
+pub mod wire_ends;
+
 use std::f64::consts::PI;
 use std::fmt;
 use std::sync::OnceLock;
