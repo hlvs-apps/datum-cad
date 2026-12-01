@@ -888,9 +888,21 @@ pub(crate) fn rail_opening_engagement(
     (handles, bounds): (&[Option<Handle>], &[Option<BBox>]),
     connector: usize,
 ) -> Option<f64> {
+    finished_guide_engagement(design, graph, solved, backend, (handles, bounds), connector)
+        .map(|(_, along)| along)
+}
+
+/// Finished slide or rail engagement in both directions, for axial mounting.
+pub(crate) fn finished_guide_engagement(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    backend: &mut impl GeometryBackend,
+    (handles, bounds): (&[Option<Handle>], &[Option<BBox>]),
+    connector: usize,
+) -> Option<(f64, f64)> {
     rod_engagement(design, graph, solved, backend, handles, bounds, connector)
         .or_else(|| groove_engagement(design, graph, solved, backend, handles, bounds, connector))
-        .map(|(_, along)| along)
 }
 
 /// The ENGAGEMENT of mechanism connector `ci`'s hub / carriage (its second operand) on its

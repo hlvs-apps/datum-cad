@@ -306,7 +306,9 @@ original CLI, IR, STEP, BOM and Fusion snapshots byte for byte.
   reports. They measure model alignment. Wire diameter tolerances and explicit running clearances apply
   separately. For compression require `L ≤ L0 − 0.025 mm` in operation so a zero-load spring cannot
   certify preload. `L0` itself is valid during installation.
-- **Contact.** Require the actual bearing patch on the finished solid within 0.025 mm, with material
+- **Contact.** Measure each finished bearing plane within 0.025 mm of its locator. In Phase 1 the
+  signed offsets are rigid in their respective seat members. The spring uses the finished planes for
+  its working length, load, clearances, installation and exported geometry. Require material
   behind the plane and usable contact area (positive area for flat pads, verified contact locus for
   designed edges/round tips). For collision, mask only each intended local patch within a 0.025 mm plane
   slab, or the localized pin/hook or integral root interface. Test the rest of each seat's member. For
@@ -784,6 +786,13 @@ package and review `golden_check` changes individually.
 
 - **P1e rail mounting.** A single direct axial carriage can keep its preload hold through installation of a bonded planar end stop, then release along the checked stroke while still engaged and preloaded. This covers the travel fixture with the same relaxed-entry protocol; other later-step holds still need a separate proof.
 - **P1e flattened fallback.** A frozen spring assembly pins its export parameters even as a flattened solid, because shape-slot dependencies alone omit the connector-driven movement of its members.
+- **Phase 1 review corrections.** Static checks screen operating lengths over the combined locator
+  uncertainty of ±0.05 mm. Kernel proofs require a single parallel bearing height per seat within
+  the terminal annulus, then verify the exact ground pad at the measured plane. Multiple heights
+  or a tilted bearing are indeterminate. If the kernel is unavailable, motion can still report
+  uncertified locator estimates. Static clearance uses the wire-stock envelope at the measured
+  length and verifies terminal-only overlap against the ground coil and its localized bearing mask.
+  Mounting orders guide engagement by finished geometry along the closing stroke.
 
 - **P2a dense solve.** Cap each root at 64 tree coordinates, 512 stop/closure rows and a fixed sampling budget to bound repeated differentiation on large input.
 - **P2a stability and bounds.** Test the second variation on a conservative critical tangent space and probe local branch rank. Curved or singular branches that cannot be resolved get E0843. Report numerical uniqueness for general point reactions, with finite analytic point bounds for affine single-axis contacts. Bearing and continuous travel remain separate P2b proofs.

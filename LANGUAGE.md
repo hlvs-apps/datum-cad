@@ -2483,8 +2483,9 @@ diameters describe the relaxed spring. `SpringGuide` and `SpringSite` are opaque
 - **Seats and guides.** Use `provide(face, signature, locator)` for each seat. Both +Z
   axes point from A to B, out of A's material and into B's material. The gap is measured
   along A's +Z, with at most 0.025 mm lateral offset and 0.1° axis tilt. Align each
-  locator origin to its finished bearing plane. The ground end needs a positive planar
-  contact area within 0.025 mm of the plane. A guide's locator identifies a finished
+  locator origin to its finished bearing plane. The kernel measures one parallel bearing plane
+  within 0.025 mm of each locator and uses the finished gap. The ground end needs positive
+  planar contact area there. A guide's locator identifies a finished
   cylindrical rod or bore on a rigid side of either seat. The guide proof checks alignment,
   working span, radial running clearance, and the declared positive radial `max_play`.
   For buckling credit, `max_play` must be at most half the nominal wire diameter.
@@ -2496,8 +2497,9 @@ diameters describe the relaxed spring. `SpringGuide` and `SpringSite` are opaque
   (D0001–D0003). The travel certificate reports the force range independently of the
   author's pose threshold.
 - **Proofs and output.** `check` screens the specification, bindings and modeled
-  poses without the kernel. `assembly` and `verify` measure finished bearings and any
-  guide, check clearance and strength, certify motion, and verify the preload mounting
+  poses without the kernel, allowing for the unknown seat offsets. `assembly` and
+  `verify` measure finished bearings and any guide, check clearance and strength,
+  certify motion, and verify the preload mounting
   sequence. A spring row gives the operating length, force, bearing, clearance and
   strength verdicts. For a ranged driver it gives the force bounds and corresponding
   driver coordinates or intervals. `simulate --motion` runs the operating proofs and

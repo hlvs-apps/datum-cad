@@ -1,0 +1,23 @@
+struct Seat { d: Length }
+
+fn main() {
+    process fdm;
+    let post = move(box(8mm, 24mm, 32mm), 40mm, 0mm, 4mm);
+    let pin = move(cylinder(13mm, 34mm, datum_z()), 12mm, 12mm, 4mm);
+    // A cup wall around the coil: inner Ø18.05 mm. Nominal loaded OD at 32 mm is
+    // 18.0377 mm, with d_max (2.025 mm) it is 18.0627 mm.
+    let cup = cut(move(cylinder(22mm, 16mm, datum_z()), 12mm, 12mm, 4mm),
+                  move(cylinder(18.05mm, 16mm, datum_z()), 12mm, 12mm, 4mm));
+    let base = fuse(box(48mm, 24mm, 4mm), post, pin, cup);
+    let hole = move(cylinder(13.6mm, 5mm, datum_z()), 12mm, 12mm, 0mm);
+    let cap = cut(box(48mm, 24mm, 4mm), hole);
+    let deck = move(cylinder(1mm, 1mm, datum_z()), 44mm, 12mm, 36mm);
+    let top = move(cylinder(1mm, 1mm, datum_z()), 44mm, 12mm, 0mm);
+    glue(provide(base.deck, Seat { d: 1mm }, deck), provide(cap.deck, Seat { d: 1mm }, top));
+    let a = provide(base.spring_seat, Seat { d: 18mm }, pin);
+    let b = provide(cap.spring_seat, Seat { d: 18mm }, hole);
+    let coil = compression_spring(2mm, 16mm, 38mm, 6, spring_wire_dh);
+    let bias = spring(a, b, coil);
+    obligation(spring_force(bias) >= 39N, fdm);
+    emit assembly(base, cap);
+}

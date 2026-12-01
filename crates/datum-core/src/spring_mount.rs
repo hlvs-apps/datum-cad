@@ -25,6 +25,8 @@ pub struct SpringStep {
     pub approach: [f64; 3],
     pub stroke: f64,
     pub peak_force: f64,
+    /// Connector and distance from the assembled pose where the guide engages.
+    pub guide_entries: Vec<(usize, f64)>,
     /// Opening travel before a finished rail stop takes the load after the last step.
     pub release_at_stop: Option<f64>,
 }
@@ -182,14 +184,7 @@ fn bearing(
     end: usize,
 ) -> GeometryResult<Option<(f64, Handle)>> {
     let normal = frame.z_axis().map(|x| if end == 0 { -x } else { x });
-    backend.planar_bearing(
-        coil,
-        seat,
-        frame.trans,
-        normal,
-        normal,
-        SEAT_LINEAR_TOLERANCE,
-    )
+    spring_pose::seated_bearing(backend, coil, seat, frame.trans, normal, normal)
 }
 
 fn full_bearing_band(
@@ -236,12 +231,17 @@ impl<'a> Scene<'a> {
             // The caller handles unplaced sites and roots without a complete site.
             return Ok(scene);
         };
+        let finished =
+            spring_pose::resolve_finished_poses(design, graph, solved, &scene.handles, backend);
+        if let Some(d) = finished.diagnostics.into_iter().next() {
+            return Err(d);
+        }
         scene.members = handles
             .iter()
             .map(|&h| Solid::new(backend, h))
             .collect::<Result<_, _>>()
             .map_err(|e| scene.diagnostic(first, "mounting obstacles", e.message, false))?;
-        for pose in poses.elements {
+        for pose in finished.elements {
             let measured = spring_pose::measure_pose(design, &pose, &scene.handles, backend);
             if let Some(d) = measured
                 .diagnostics
@@ -583,6 +583,15 @@ impl<'a> Scene<'a> {
                 true,
             ));
         }
+        let guide_entries = self
+            .guide_entries(backend, closer, after, out)
+            .ok_or_else(|| {
+                fail(
+                    "guide entry",
+                    "finished guide engagement could not be measured",
+                    false,
+                )
+            })?;
         // Compression and stress increase monotonically as length falls.
         if p.proof.bind_margin < 0.0 || p.proof.corrected_stress > p.proof.stress_limit {
             return Err(fail(
@@ -858,8 +867,60 @@ impl<'a> Scene<'a> {
             approach: out.map(|x| -x),
             stroke,
             peak_force: p.coil.force(length),
+            guide_entries,
             release_at_stop,
         })
+    }
+
+    fn guide_entries(
+        &self,
+        backend: &mut impl GeometryBackend,
+        closer: usize,
+        present: u64,
+        withdrawal: [f64; 3],
+    ) -> Option<Vec<(usize, f64)>> {
+        let bounds: Vec<_> = self.members.iter().map(|s| Some(s.bounds)).collect();
+        let mut entries = Vec::new();
+        for edge in &self.graph.edges {
+            let (other, side) = if edge.b == closer {
+                (edge.a, 1.0)
+            } else if edge.a == closer {
+                (edge.b, -1.0)
+            } else {
+                continue;
+            };
+            let conn = self.design.connectors.get(edge.connector)?;
+            if !Self::present(present, other)
+                || !matches!(
+                    conn.kind,
+                    ConnectorKind::Slide { .. } | ConnectorKind::Rail { .. }
+                )
+            {
+                continue;
+            }
+            let frame =
+                world_interface_frame(self.design, self.graph, self.solved, conn.a, edge.a)?;
+            let dot: f64 = frame
+                .z_axis()
+                .into_iter()
+                .zip(withdrawal)
+                .map(|(a, b)| a * b * side)
+                .sum();
+            if (dot.abs() - 1.0).abs() > AXIAL_EPS {
+                return None;
+            }
+            let (against, along) = crate::retention::finished_guide_engagement(
+                self.design,
+                self.graph,
+                self.solved,
+                backend,
+                (&self.handles, &bounds),
+                edge.connector,
+            )?;
+            entries.push((edge.connector, if dot > 0.0 { along } else { against }));
+        }
+        entries.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        Some(entries)
     }
 
     /// For one axially driven carriage, keep the hold through the remaining
@@ -952,8 +1013,7 @@ impl<'a> Scene<'a> {
             }
             if (start - plane).abs() <= AXIAL_EPS
                 && self.secured((1 << self.members.len()) - 1, seat, i)
-                && backend
-                    .planar_bearing(body, fixed.handle, point, axis, axis, SEAT_LINEAR_TOLERANCE)
+                && spring_pose::seated_bearing(backend, body, fixed.handle, point, axis, axis)
                     .is_ok_and(|area| area.is_some())
             {
                 stopped = true;

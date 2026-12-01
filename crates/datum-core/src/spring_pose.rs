@@ -1,10 +1,11 @@
 //! Per-deliverable spring poses, using the same coil recipe for proofs and export.
 //!
-//! Resolve the sites against the deliverable's graph and solved placements with
-//! [`resolve_poses`]. The resulting IDs index the original design even in a scoped
+//! Resolve the sites against the deliverable's graph and finished member geometry with
+//! [`resolve_finished_poses`]. The resulting IDs index the original design even in a scoped
 //! copy. [`pose_geometry`] appends a local solid to scratch IR, and
 //! [`measure_pose`] checks its finished bearings and any guide in the kernel.
 
+use std::collections::BTreeMap;
 use std::f64::consts::TAU;
 
 use crate::assembly::{AssemblyGraph, SolveResult, Transform};
@@ -212,7 +213,7 @@ pub struct ElementPose {
     pub spring: SpringId,
     /// Seat A, seat B, and optional guide member indices.
     pub members: SpringMembers,
-    /// World-space frames of the authored seat locators, ordered A then B.
+    /// World-space seat frames, ordered A then B. Kernel consumers use finished planes.
     pub mount_frames: [Transform; 2],
     /// Gap, compression and alignment for this pose.
     pub deformation: Deformation,
@@ -234,10 +235,26 @@ pub struct ElementPose {
 }
 
 impl ElementPose {
+    /// Source span of the spring application.
+    pub fn span(&self) -> Span {
+        self.span
+    }
+
     /// Axial length in mm.
     pub fn length(&self) -> f64 {
         let Deformation::Axial { gap, .. } = self.deformation;
         gap.length
+    }
+
+    /// Stock-tolerance tube at this length, prior to any lateral guide play.
+    pub(crate) fn stock_envelope(&self) -> Envelope {
+        let radius = self.coil.loaded_mean_d(self.length()) / 2.0;
+        let wire_radius = self.coil.stock().diameter_max / 2.0;
+        Envelope {
+            inner_radius: radius - wire_radius,
+            outer_radius: radius + wire_radius,
+            length: self.length(),
+        }
     }
 
     /// Length change of the nominal swept coil plus its radial diameter change.
@@ -280,12 +297,31 @@ pub struct PoseSet {
     pub diagnostics: Vec<Diagnostic>,
 }
 
-/// Resolve and screen springs at the supplied placements, without a kernel.
-/// Use the graph of one emitted root and the placements in that same graph.
+/// Resolve the nominal locator poses without a kernel. Use
+/// [`resolve_finished_poses`] for geometry, load and operating verdicts.
 pub fn resolve_poses(design: &Design, graph: &AssemblyGraph, solved: &SolveResult) -> PoseSet {
+    resolve(design, graph, solved, None)
+}
+
+/// Signed offsets along each locator's +Z, fixed in its own member frame.
+#[derive(Default)]
+pub(crate) struct FinishedSeats {
+    offsets: BTreeMap<SpringSiteId, [f64; 2]>,
+    diagnostics: Vec<Diagnostic>,
+}
+
+fn resolve(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    finished: Option<&FinishedSeats>,
+) -> PoseSet {
     let mut result = PoseSet::default();
     if design.spring_sites.is_empty() {
         return result;
+    }
+    if let Some(finished) = finished {
+        result.diagnostics.clone_from(&finished.diagnostics);
     }
     let bindings = SpringBindings::new(design, graph);
     for (i, site) in design.spring_sites.iter().enumerate() {
@@ -299,7 +335,7 @@ pub fn resolve_poses(design: &Design, graph: &AssemblyGraph, solved: &SolveResul
         };
         let SpringEnd::Located(a) = site.a;
         let SpringMount::Axial { guide } = site.mount;
-        let Some([a, b]) = bindings
+        let Some(frames) = bindings
             .world_frame(solved, a, members.a)
             .zip(bindings.world_frame(solved, site.b, members.b))
             .map(|(a, b)| [a, b])
@@ -310,6 +346,22 @@ pub fn resolve_poses(design: &Design, graph: &AssemblyGraph, solved: &SolveResul
                 "E0831",
             ));
             continue;
+        };
+        let [a, b] = if let Some(finished) = finished {
+            let Some(&[offset_a, offset_b]) = finished.offsets.get(&SpringSiteId(i)) else {
+                continue;
+            };
+            let offset = |frame: Transform, delta| {
+                if delta == 0.0 {
+                    frame
+                } else {
+                    frame.compose(&Transform::translation(0.0, 0.0, delta))
+                }
+            };
+            let [a, b] = frames;
+            [offset(a, offset_a), offset(b, offset_b)]
+        } else {
+            frames
         };
         let guide = match guide {
             Some(spec) => {
@@ -352,8 +404,8 @@ pub fn resolve_poses(design: &Design, graph: &AssemblyGraph, solved: &SolveResul
         };
         let SpringKind::Compression(coil) = spec.kind;
         let gap = AxialGap::between(a, b);
-        let compression = coil.free_length() - gap.length;
-        let force = coil.force(gap.length);
+        let compression = (coil.free_length() - gap.length).max(0.0);
+        let force = coil.force(gap.length).max(0.0);
         let axis = a.z_axis();
         let seat_b_force = b.inverse().apply_dir(axis.map(|x| x * force));
         // For x = L0 - dot(p_b - p_a, u), virtual work adds
@@ -399,7 +451,7 @@ pub fn resolve_poses(design: &Design, graph: &AssemblyGraph, solved: &SolveResul
                 length: gap.length,
             },
             proof: PoseProof {
-                corrected_stress: coil.corrected_stress(gap.length),
+                corrected_stress: coil.corrected_stress(gap.length).max(0.0),
                 stress_limit: coil.operating_stress_limit(),
                 bind_margin: gap.length - coil.min_length(),
                 preload_margin: coil.max_operating_length() - gap.length,
@@ -415,6 +467,133 @@ pub fn resolve_poses(design: &Design, graph: &AssemblyGraph, solved: &SolveResul
         result.elements.push(element);
     }
     result
+}
+
+impl FinishedSeats {
+    pub(crate) fn measure(
+        design: &Design,
+        poses: &PoseSet,
+        members: &[Option<Handle>],
+        backend: &mut impl GeometryBackend,
+    ) -> Self {
+        let mut finished = Self::default();
+        for pose in &poses.elements {
+            let mark = backend.arena_mark();
+            let result = finished_offsets(design, pose, members, backend);
+            if let Err(e) = backend.arena_truncate(mark) {
+                finished
+                    .diagnostics
+                    .push(pose.diagnostic(design, e.message, "W0831"));
+            }
+            match result {
+                Ok(offsets) => {
+                    finished.offsets.insert(pose.site, offsets);
+                }
+                Err(d) => finished.diagnostics.push(d),
+            }
+        }
+        finished
+    }
+
+    pub(crate) fn resolve(
+        &self,
+        design: &Design,
+        graph: &AssemblyGraph,
+        solved: &SolveResult,
+    ) -> PoseSet {
+        resolve(design, graph, solved, Some(self))
+    }
+}
+
+/// Resolve spring poses from the finished seats of one deliverable.
+pub fn resolve_finished_poses(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    members: &[Option<Handle>],
+    backend: &mut impl GeometryBackend,
+) -> PoseSet {
+    let nominal = resolve_poses(design, graph, solved);
+    FinishedSeats::measure(design, &nominal, members, backend).resolve(design, graph, solved)
+}
+
+fn finished_offsets(
+    design: &Design,
+    pose: &ElementPose,
+    members: &[Option<Handle>],
+    backend: &mut impl GeometryBackend,
+) -> Result<[f64; 2], Diagnostic> {
+    let tol = SEAT_LINEAR_TOLERANCE;
+    let band = Envelope {
+        length: 2.0 * tol,
+        ..pose.envelope
+    };
+    let mut offsets = [0.0; 2];
+    for (i, ((offset, frame), member)) in offsets
+        .iter_mut()
+        .zip(pose.mount_frames)
+        .zip([pose.members.a, pose.members.b])
+        .enumerate()
+    {
+        let unmeasured = |why| {
+            pose.diagnostic(
+                design,
+                format!("finished bearing {}: {why}", i + 1),
+                "W0831",
+            )
+        };
+        let seat = members
+            .get(member)
+            .copied()
+            .flatten()
+            .ok_or_else(|| unmeasured("member solid is unavailable".to_string()))?;
+        // The entire terminal band is a search region, independent of length
+        // and clocking. The actual ground pad is checked after seating the coil.
+        let sign = if i == 0 { -1.0 } else { 1.0 };
+        let normal = frame.z_axis().map(|x| sign * x);
+        let pad_frame = if i == 0 {
+            frame
+        } else {
+            frame.compose(&Transform::translation(0.0, 0.0, -band.length))
+        };
+        let pad = band
+            .build(backend, &pad_frame)
+            .map_err(|e| unmeasured(e.message))?;
+        let Some((_, _, delta)) = backend
+            .planar_bearing(pad, seat, frame.trans, normal, normal, tol)
+            .map_err(|e| unmeasured(e.message))?
+        else {
+            return Err(pose.diagnostic(
+                design,
+                format!("finished seat {} has no usable ground bearing area", i + 1),
+                "E0838",
+            ));
+        };
+        *offset = if delta.abs() < 1e-10 {
+            0.0
+        } else {
+            sign * delta
+        };
+    }
+    Ok(offsets)
+}
+
+/// Verify that the actual ground pad bears on its finished plane.
+pub(crate) fn seated_bearing(
+    backend: &mut impl GeometryBackend,
+    body: Handle,
+    seat: Handle,
+    center: [f64; 3],
+    outward: [f64; 3],
+    inward: [f64; 3],
+) -> crate::geom::GeometryResult<Option<(f64, Handle)>> {
+    backend
+        .planar_bearing(body, seat, center, outward, inward, SEAT_LINEAR_TOLERANCE)
+        .map(|bearing| {
+            bearing
+                .filter(|&(_, _, offset)| offset.abs() <= MEASURE_EPS)
+                .map(|(area, mask, _)| (area, mask))
+        })
 }
 
 fn operating_failure(design: &Design, e: &ElementPose, gap: AxialGap) -> Option<Diagnostic> {
@@ -679,13 +858,13 @@ pub fn measure_pose(
             ));
             continue;
         };
-        match backend.planar_bearing(
+        match seated_bearing(
+            backend,
             body,
             seat,
             patch.frame.trans,
             patch.coil_outward,
             patch.seat_inward,
-            SEAT_LINEAR_TOLERANCE,
         ) {
             Ok(Some((area, allowance))) => {
                 *slot = Some(BearingContact {

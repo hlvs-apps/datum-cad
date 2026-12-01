@@ -1605,6 +1605,7 @@ fn solve_spring_order(
     let Some(first) = poses.elements.first() else {
         return InsertionOrder::default();
     };
+    let span = first.span();
     if !geom.design.rides.is_empty() || !geom.design.screws.is_empty() {
         return failure(first.diagnostic(
             geom.design,
@@ -1654,6 +1655,7 @@ fn solve_spring_order(
     let mut search = SpringSearch {
         geom,
         scene,
+        span,
         fixed,
         parents: crate::assembly::parent_edges(geom.graph),
         attempts: MAX_CANDIDATES,
@@ -1687,6 +1689,7 @@ fn solve_spring_order(
 struct SpringSearch<'a> {
     geom: &'a LocatedGeom<'a>,
     scene: crate::spring_mount::Scene<'a>,
+    span: crate::span::Span,
     fixed: u64,
     parents: Vec<Option<usize>>,
     attempts: usize,
@@ -1792,9 +1795,9 @@ impl SpringSearch<'_> {
     }
 
     fn warning(&self, why: &str) -> crate::diag::Diagnostic {
-        self.scene.unresolved(why).unwrap_or_else(|| {
-            crate::diag::Diagnostic::warning(why, crate::span::Span::new(0, 0)).with_code("W0832")
-        })
+        self.scene
+            .unresolved(why)
+            .unwrap_or_else(|| crate::diag::Diagnostic::warning(why, self.span).with_code("W0832"))
     }
 }
 

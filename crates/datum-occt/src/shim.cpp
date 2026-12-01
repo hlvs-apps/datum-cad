@@ -6506,7 +6506,7 @@ static std::vector<TopoDS_Face> bearing_faces(const TopoDS_Shape& shape,
 
 std::size_t OcctCtx::planar_bearing(std::size_t coil, std::size_t seat,
                                    rust::Slice<const double> plane, double tolerance,
-                                   double& area) {
+                                   double& area, double& offset) {
   try {
     if (plane.size() != 9 || !std::isfinite(tolerance) || tolerance <= 0.0) {
       throw std::runtime_error("invalid spring bearing plane");
@@ -6521,6 +6521,7 @@ std::size_t OcctCtx::planar_bearing(std::size_t coil, std::size_t seat,
     BRep_Builder builder;
     builder.MakeCompound(mask);
     area = 0.0;
+    offset = 0.0;
     for (const TopoDS_Face& pad : pads) {
       const gp_Pnt pos = BRepAdaptor_Surface(pad).Plane().Location();
       const double delta = gp_Vec(pos, origin).Dot(gp_Vec(axis));
@@ -6537,6 +6538,14 @@ std::size_t OcctCtx::planar_bearing(std::size_t coil, std::size_t seat,
         if (pad_box.IsOut(seat_box)) {
           continue;
         }
+        const gp_Pln plane = BRepAdaptor_Surface(base).Plane();
+        const gp_Dir normal = plane.Axis().Direction();
+        const double signed_offset =
+            gp_Vec(origin, plane.Location()).Dot(gp_Vec(normal)) / normal.Dot(axis);
+        const bool parallel = gp_Vec(normal).Crossed(gp_Vec(axis)).Magnitude() <= 1e-10;
+        if (parallel && std::abs(signed_offset) > tolerance) {
+          continue;
+        }
         const TopoDS_Shape overlap = bearing_common(base, prism);
         for (TopExp_Explorer f(overlap, TopAbs_FACE); f.More(); f.Next()) {
           GProp_GProps props;
@@ -6546,12 +6555,14 @@ std::size_t OcctCtx::planar_bearing(std::size_t coil, std::size_t seat,
             throw std::runtime_error("non-finite spring bearing area");
           }
           if (patch_area > eps * eps) {
-            const TopoDS_Shape throat = bearing_prism(f.Current(), axis, 2.0 * tolerance);
-            const TopoDS_Shape local = bearing_common(throat, prism);
-            if (!TopExp_Explorer(local, TopAbs_SOLID).More()) {
-              throw std::runtime_error("spring bearing produced no localized mask");
+            if (!parallel || !std::isfinite(signed_offset)) {
+              throw std::runtime_error("finished spring bearing is tilted relative to the coil plane");
             }
-            builder.Add(mask, local);
+            if (area > 0.0 && std::abs(signed_offset - offset) > eps) {
+              throw std::runtime_error("finished spring bearing has more than one height");
+            }
+            offset = signed_offset;
+            builder.Add(mask, bearing_prism(f.Current(), axis, tolerance));
             area += patch_area;
           }
         }

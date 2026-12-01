@@ -504,7 +504,12 @@ fn check_spring_collisions(
         return SpringCollisionReport::default();
     }
     let solved = crate::assembly::solve(design, graph);
-    let poses = spring_pose::resolve_poses(design, graph, &solved);
+    let members: Vec<_> = graph
+        .parts
+        .iter()
+        .map(|p| placement_of(placements, p.shape))
+        .collect();
+    let poses = spring_pose::resolve_finished_poses(design, graph, &solved, &members, backend);
     if poses.elements.is_empty() {
         return SpringCollisionReport {
             diagnostics: poses.diagnostics,
@@ -512,11 +517,6 @@ fn check_spring_collisions(
         };
     }
     let mark = backend.arena_mark();
-    let members: Vec<_> = graph
-        .parts
-        .iter()
-        .map(|p| placement_of(placements, p.shape))
-        .collect();
     let hardware = spring_hardware(design, graph, &solved, &members, backend);
     let mut out = spring_pairs_at(design, graph, &poses, &members, &hardware, backend);
     if let Err(e) = backend.arena_truncate(mark) {
@@ -549,6 +549,20 @@ pub(crate) fn spring_pairs_at(
         .elements
         .iter()
         .map(|p| spring_pose::measure_pose(design, p, members, backend))
+        .collect();
+    let stock_bands: Vec<_> = poses
+        .elements
+        .iter()
+        .zip(&measured)
+        .map(|(p, m)| {
+            m.body.map(|_| {
+                let frame = &p.mount_frames[0];
+                let envelope = p.stock_envelope();
+                envelope
+                    .build(backend, frame)
+                    .map(|h| (h, envelope.bounds(frame)))
+            })
+        })
         .collect();
     let active_bands: Vec<_> = poses
         .elements
@@ -608,8 +622,51 @@ pub(crate) fn spring_pairs_at(
         let Some(body) = m.body else { continue };
         let bounds = member_box(backend, body);
         let band = active_bands.get(i).and_then(Option::as_ref);
-        let mut probe = |obstacle, name: &str, span, other, other_box, mask, other_band| {
-            let overlap = spring_overlap(backend, body, bounds, other, other_box, mask);
+        let mut probe = |obstacle,
+                         name: &str,
+                         span,
+                         other,
+                         other_box,
+                         seat: Option<(usize, Handle)>,
+                         other_band| {
+            let overlap = stock_bands
+                .get(i)
+                .and_then(Option::as_ref)
+                .ok_or_else(|| {
+                    crate::geom::GeometryError::new("spring stock envelope is unavailable")
+                })
+                .and_then(|stock| {
+                    let &(tube, tube_box) = stock.as_ref().map_err(Clone::clone)?;
+                    let volume =
+                        spring_overlap(backend, tube, Some(tube_box), other, other_box, None)?;
+                    let Some((end, contact)) = seat.filter(|_| volume > SPRING_OVERLAP_EPS) else {
+                        return Ok(volume);
+                    };
+                    // Inside the terminal slice the annulus overstates the ground
+                    // pad. Keep the envelope verdict everywhere beyond that slice.
+                    let mut interior = pose.stock_envelope();
+                    let thickness = crate::spring::SEAT_LINEAR_TOLERANCE;
+                    interior.length -= thickness;
+                    let frame =
+                        pose.mount_frames[0].compose(&crate::assembly::Transform::translation(
+                            0.0,
+                            0.0,
+                            if end == 0 { thickness } else { 0.0 },
+                        ));
+                    let inner = interior.build(backend, &frame)?;
+                    let interior_overlap = spring_overlap(
+                        backend,
+                        inner,
+                        Some(interior.bounds(&frame)),
+                        other,
+                        other_box,
+                        None,
+                    )?;
+                    if interior_overlap > SPRING_OVERLAP_EPS {
+                        return Ok(interior_overlap);
+                    }
+                    spring_overlap(backend, body, bounds, other, other_box, Some(contact))
+                });
             let bow = if overlap.as_ref().is_ok_and(|v| *v <= SPRING_OVERLAP_EPS) {
                 let own_guide = pose
                     .guide
@@ -633,12 +690,13 @@ pub(crate) fn spring_pairs_at(
             record_spring_pair(&mut out, design, pose, obstacle, name, span, (overlap, bow));
         };
         for (j, (member, bound)) in members.iter().zip(&boxes).enumerate() {
-            let mask = m
+            let seat = m
                 .bearings
                 .iter()
-                .flatten()
-                .find(|c| c.patch.member == j)
-                .map(|p| p.allowance);
+                .enumerate()
+                .filter_map(|(end, contact)| Some((end, contact.as_ref()?)))
+                .find(|(_, c)| c.patch.member == j)
+                .map(|(end, p)| (end, p.allowance));
             let name = names.get(j).map_or("member", String::as_str);
             let span = graph
                 .parts
@@ -651,7 +709,7 @@ pub(crate) fn spring_pairs_at(
                 span,
                 *member,
                 *bound,
-                mask,
+                seat,
                 None,
             );
         }
@@ -666,15 +724,18 @@ pub(crate) fn spring_pairs_at(
                 None,
             );
         }
-        for (j, (other, m)) in poses.elements.iter().zip(&measured).enumerate().skip(i + 1) {
+        for (j, other) in poses.elements.iter().enumerate().skip(i + 1) {
             let span = design.spring_sites.get(other.site.0).map(|s| s.span);
-            if m.body.is_some() {
+            if let Some(stock) = stock_bands.get(j).and_then(Option::as_ref) {
+                let (handle, bbox) = stock
+                    .as_ref()
+                    .map_or((None, None), |&(h, b)| (Some(h), Some(b)));
                 probe(
                     SpringObstacle::Spring(other.site),
                     &format!("spring #{}", other.site.0),
                     span,
-                    m.body,
-                    None,
+                    handle,
+                    bbox,
                     None,
                     active_bands.get(j).and_then(Option::as_ref),
                 );

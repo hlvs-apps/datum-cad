@@ -369,9 +369,10 @@ pub fn plan_deliverable<B: GeometryBackend>(
             &design.connectors[graph.edges[f.edge].connector],
         )
     });
-    // A located bolt's seat is measured on the clamped member at its solved pose: the
-    // deliverable lowered once, exactly as `datum assembly -o` lowers it.
-    let placements = if located_bolt {
+    // Measure located bolts and springs on the finished members at their solved poses.
+    let placements = if located_bolt
+        || datum_core::assembly_export::spring_assembly_graph(design, root).is_some()
+    {
         datum_core::geom::lower_shape_to(design, backend, root)?.1
     } else {
         Vec::new()
@@ -454,6 +455,8 @@ pub fn plan_deliverable<B: GeometryBackend>(
             .map(String::as_str)
             .chain(named.fasteners.iter().map(|f| f.name.as_str()))
             .chain(named.nuts.iter().map(|n| n.name.as_str())),
+        &placements,
+        backend,
     )?;
     for spring in springs {
         let component = plan.components.len();
@@ -741,11 +744,11 @@ pub fn lower_deliverable<B: GeometryBackend>(
                 let span = design
                     .spring_sites
                     .get(pose.site.0)
-                    .map(|s| s.span)
+                    .map(|site| site.span)
                     .ok_or_else(|| {
                         vec![super::cx::internal(
                             "missing spring application",
-                            Span::new(0, 0),
+                            pose.span(),
                         )]
                     })?;
                 let depends_on = match &spring_dependencies {

@@ -37,6 +37,17 @@ fn spring_reports_are_scoped_and_certify_the_whole_rail_stroke() {
     run(&travel, "check", &[], 0);
     let (fixed_report, _) = run(&fixed, "assembly", &[], 0);
     let (travel_report, _) = run(&travel, "assembly", &[], 0);
+    let closing: Vec<_> = travel_report
+        .lines()
+        .filter(|l| l.contains("contacts spring"))
+        .collect();
+    assert_eq!(closing.len(), 2, "{travel_report}");
+    for line in closing {
+        let guide = line.find("Slide `plunger` onto its guide").unwrap();
+        let contact = line.find("contacts spring").unwrap();
+        let compress = line.find("Compress the spring").unwrap();
+        assert!(guide < contact && contact < compress, "{line}");
+    }
     let (motion, _) = run(&travel, "simulate", &["--motion"], 0);
     let rows = |report: &str| {
         report
@@ -59,6 +70,89 @@ fn spring_reports_are_scoped_and_certify_the_whole_rail_stroke() {
     assert_eq!(
         motion.lines().filter(|l| l.starts_with("spring #")).count(),
         2
+    );
+}
+
+#[test]
+fn rail_engagement_during_compression_is_reported_at_that_stage() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("late-guide.datum");
+    let fixture = include_str!("../../../examples/compression_spring_travel.datum")
+        .replace("13mm, 42mm", "13mm, 36mm")
+        .replace("4mm, 4mm, 43mm", "4mm, 4mm, 36mm");
+    std::fs::write(&source, fixture).unwrap();
+    let (out, _) = run(&source, "assembly", &[], 0);
+    for line in out.lines().filter(|l| l.contains("contacts spring")) {
+        let contact = line.find("contacts spring").unwrap();
+        let guide = line.find("Slide `plunger` onto its guide").unwrap();
+        let compressed = line.find("Continue to a total spring compression").unwrap();
+        assert!(contact < guide && guide < compressed, "{line}");
+    }
+}
+
+#[test]
+fn spring_review_repros_reject_finished_bind_slack_and_stock_interference() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/spring-review");
+    for (name, command, args, code, measurement) in [
+        ("slack_static", "assembly", &[][..], "E0834", "32.000000 mm"),
+        (
+            "slack_travel",
+            "simulate",
+            &["--motion"][..],
+            "E0834",
+            "32.000000 mm",
+        ),
+        (
+            "bind_hidden",
+            "simulate",
+            &["--motion"][..],
+            "E0833",
+            "18.522000 mm",
+        ),
+        (
+            "dmax_wall_unguided",
+            "simulate",
+            &["--motion"][..],
+            "E0839",
+            "32.000000 mm",
+        ),
+        (
+            "dmax_wall_unguided",
+            "assembly",
+            &[][..],
+            "E0839",
+            "32.000000 mm",
+        ),
+    ] {
+        let source = fixtures.join(format!("{name}.datum"));
+        run(&source, "check", &[], 0);
+        let (out, err) = run(&source, command, args, 1);
+        assert!(
+            err.lines()
+                .any(|l| l.contains(code) && l.contains(measurement)),
+            "{out}\n{err}"
+        );
+        assert!(!out.contains(" | certified force range"), "{out}");
+    }
+}
+
+#[test]
+fn acceptable_seat_offsets_use_the_finished_gap_for_mounting_and_force() {
+    let mut source = include_str!("fixtures/spring-review/slack_static.datum")
+        .replace("31.996mm, 6", "38mm, 6")
+        .replace(">= 0.2N", "<= 39.9N");
+    source = source.replace(
+        "    // Finished seat faces are 32.000 mm apart: longer than L0 = 31.996 mm.\n",
+        "",
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("offset-seats.datum");
+    std::fs::write(&path, source).unwrap();
+    let (out, _) = run(&path, "assembly", &[], 0);
+    assert!(out.contains("39.794922 N at 32.000000 mm"), "{out}");
+    assert!(
+        out.contains("Compress the spring by 6 mm with ≈ 39.79 N"),
+        "{out}"
     );
 }
 
