@@ -159,7 +159,9 @@ fn fine_kerf_preserves_the_compensated_dimensions_of_a_thin_ring() {
         for (contour, diameter) in loops.into_iter().zip([19.8 - kerf, 20.0 + kerf]) {
             let groups: Vec<_> = contour.lines().collect();
             let x: Vec<f64> = groups
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .filter(|pair| pair[0] == "10")
                 .map(|pair| pair[1].parse().unwrap())
                 .collect();
