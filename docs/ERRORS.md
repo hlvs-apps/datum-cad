@@ -2266,6 +2266,23 @@ The selected joint is a pivot for `drive_force`, or a rail or slide for
 
 **Fix:** use `drive_torque` for a pivot and `drive_force` for axial drivers.
 
+#### E0847 — wire end cannot be captured or coiled
+
+An extension spring exceeds the automatic-coiling initial-tension screen, a
+finished pin does not fit or cannot retain its hook, or a finished torsion slot
+does not retain its leg.
+
+**Fix:** reduce initial tension, or resize the pin, retainer or slot so the wire
+end can engage and stay captured through travel.
+
+#### E0850 — spring deformation exceeds the analytic domain
+
+The deformation or interval is outside the stated domain of the spring law.
+For wire-end springs this includes excessive pitch relative to coil diameter.
+
+**Fix:** constrain the travel or resize the spring to stay within the model's
+operating range.
+
 #### W0830 — spring motion interval could not be certified
 
 A passive loop, unswept or combined driver, or an unresolved bearing/guide/obstacle

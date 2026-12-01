@@ -802,6 +802,8 @@ package and review `golden_check` changes individually.
 - **P2b continuous effort.** A direct prescribed rail separating two rigid sides has affine gaps and monotone effort, so its endpoints bound effort. Coupled or unswept branches use existing motion samples and report W0830 when the branch has no conservative bound.
 - **P2b plunger rail.** The executable example keeps the §1 spring dimensions, travel and loading. It locates the rail on the round pin and uses the square key for anti-rotation, so the existing finished guide-engagement proof can measure it.
 
+- **P3a wire-end geometry.** One circular point-path sweep joins the helix, hook blends and tangential leads into a solid. Nominally touching turns use a 0.2% wire-diameter allowance plus 0.0001 mm in normal separation for OCCT. The extension bearing points and the analytical dimensions stay fixed. Torsion's small-deflection leg model is limited to tip deflections of 10% of leg length.
+
 - **Closed and ground ends, conservative operating stress screens.** A repeatable bearing model reduces
   ambiguity. Check the pinned wire tables, diameter classes and allowable values before transcribing the
   data.
