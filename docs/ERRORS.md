@@ -2266,6 +2266,15 @@ The selected joint is a pivot for `drive_force`, or a rail or slide for
 
 **Fix:** use `drive_torque` for a pivot and `drive_force` for axial drivers.
 
+#### E0850 — spring dimensions exceed the analytical domain
+
+The diameter or height ratio, count, gap angle, or wave slope is outside the
+supported disc or wave model. Derived dimensions and
+stiffness must be representable, and length intervals must be finite and ordered.
+
+**Fix:** use positive stock properties and bring the specified dimensions or
+travel into the supported kind's range.
+
 #### W0830 — spring motion interval could not be certified
 
 A passive loop, unswept or combined driver, or an unresolved bearing/guide/obstacle

@@ -802,6 +802,8 @@ package and review `golden_check` changes individually.
 - **P2b continuous effort.** A direct prescribed rail separating two rigid sides has affine gaps and monotone effort, so its endpoints bound effort. Coupled or unswept branches use existing motion samples and report W0830 when the branch has no conservative bound.
 - **P2b plunger rail.** The executable example keeps the §1 spring dimensions, travel and loading. It locates the rail on the round pin and uses the square key for anti-rotation, so the existing finished guide-engagement proof can measure it.
 
+- **P3b line bearings and wave bounds.** Rim and crest contacts use narrow backed probes because the modeled contacts have zero area. Check wave spline containment at each modeled pose. A continuous wave clearance proof needs an independent interval bound on sweep approximation.
+
 - **Closed and ground ends, conservative operating stress screens.** A repeatable bearing model reduces
   ambiguity. Check the pinned wire tables, diameter classes and allowable values before transcribing the
   data.
