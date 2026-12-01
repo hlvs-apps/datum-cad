@@ -10,7 +10,7 @@ use datum_core::discharge::{self, Status};
 use datum_core::insertion::InsertionOrder;
 use datum_core::ir::{Design, MechKind, ShapeId};
 use datum_core::joint::{self, JointReport};
-use datum_core::motion_check::MotionReport;
+use datum_core::motion_check::{MotionReport, StaticsRange};
 use datum_core::spring::SpringBindings;
 use datum_core::spring_pose::Effort;
 
@@ -52,7 +52,7 @@ pub(crate) fn check_roots(
     source: &SourceMap,
     mounting: Option<(&JointReport, &[(usize, InsertionOrder)])>,
 ) -> Status {
-    if design.spring_sites.is_empty() {
+    if design.spring_sites.is_empty() && !datum_core::spring_statics::requested(design) {
         return Status::Pass;
     }
     let mut status = Status::Pass;
@@ -70,23 +70,30 @@ pub(crate) fn check_roots(
     {
         let scoped = joint::scoped_design(design, root);
         let graph = assembly::build_graph(&scoped);
-        if graph.parts.len() < 2 {
+        let settled = datum_core::spring_statics::requested(&scoped);
+        if graph.parts.is_empty() || (!settled && graph.parts.len() < 2) {
             continue;
         }
         let bindings = SpringBindings::new(&scoped, &graph);
-        if scoped
+        if !settled && scoped
             .spring_sites
             .iter()
             .all(|s| matches!(bindings.resolve(s), Ok(None)))
         {
             continue;
         }
-        if roots.len() > 1 {
-            println!("Springs in emitted pose #{}:", i + 1);
-        }
         let check = datum_core::mechanism::check_view(&scoped);
         let collisions = crate::collision_report(&check, &scoped, &graph);
         let motion = crate::motion_report(&check, &scoped, &graph);
+        if collisions.springs.poses.is_empty() && collisions.springs.diagnostics.is_empty()
+            && !motion.statics.applies()
+            && (!settled || motion.error.is_none())
+        {
+            continue;
+        }
+        if roots.len() > 1 {
+            println!("Springs in emitted pose #{}:", i + 1);
+        }
         let order = mounting.map(|(joints, orders)| {
             if let Some((_, order)) = orders.iter().find(|(i, _)| {
                 joints
@@ -107,6 +114,25 @@ pub(crate) fn check_roots(
         });
         if !motion.sweeps.is_empty() {
             crate::print_motion(&scoped, &graph, &motion);
+        }
+        if mounting.is_some() && motion.statics.equilibrium.is_some() {
+            let solved = assembly::solve(&scoped, &graph);
+            let mut loose = assembly::loose_parts_with_preload(&scoped, &graph, &solved, &motion.statics.stops);
+            let retained = crate::retention_report(
+                &datum_core::mechanism::retention_view(&scoped), &graph, &solved, &loose,
+            );
+            datum_core::retention::apply_retention(&mut loose, &retained);
+            let mut diagnostics = datum_core::retention::retention_diagnostics(&scoped, &retained);
+            diagnostics.extend(datum_core::retention::preload_diagnostics(&scoped, &graph, &loose, &retained, &motion.statics));
+            if !diagnostics.is_empty() {
+                eprint!("{}", render_all_mapped(&diagnostics, source));
+            }
+            if loose.has_definite_loose() {
+                eprintln!("error: the settled assembly has loose parts");
+                status = Status::Fail;
+            } else if loose.has_pending() {
+                status = joint::worst(status, Status::Indeterminate);
+            }
         }
         status = joint::worst(
             status,
@@ -130,11 +156,15 @@ pub(crate) fn render(
     motion: &MotionReport,
     order: Option<&InsertionOrder>,
 ) -> Status {
-    if collision.poses.is_empty() && collision.diagnostics.is_empty() {
+    if collision.poses.is_empty() && collision.diagnostics.is_empty()
+        && !motion.statics.applies()
+        && (!datum_core::spring_statics::requested(design) || motion.error.is_none())
+    {
         return Status::Pass;
     }
     let mut status = joint::worst(collision.status(), motion.status());
     let mut diags = collision.diagnostics.clone();
+    diags.extend(motion.statics.diagnostics.iter().cloned());
     for d in motion
         .spring_diagnostics
         .iter()
@@ -236,12 +266,66 @@ pub(crate) fn render(
         }
         println!();
     }
+    for stop in &motion.statics.stops {
+        let s = &stop.state;
+        let effort = if let Some(value) = s.reaction.value().filter(|_| stop.bearing == Status::Pass) {
+            format!("{value:.6} N")
+        } else {
+            "indeterminate reaction".into()
+        };
+        let contact = if stop.preload_held {
+            "active, preload-held"
+        } else if s.active {
+            "active"
+        } else {
+            "open"
+        };
+        print!(
+            "stop #{}: {effort} | {contact}, finished gap {:.6} mm, bearing {}",
+            s.site.0, s.gap, stop.bearing.tag()
+        );
+        if stop.bearing == Status::Pass {
+            if let Some(upper) = s.bounds.upper {
+                print!(" | pose bounds {:.6}..{upper:.6} N", s.bounds.lower);
+            }
+            for sweep in &motion.sweeps {
+                for bound in &sweep.statics {
+                    if let StaticsRange::Stop { site, lower, upper } = bound {
+                        if *site == s.site {
+                            print!(" | certified {lower:.6}..{upper:.6} N over driver #{} [{:.6}, {:.6}]", sweep.joint, sweep.lo, sweep.hi);
+                        }
+                    }
+                }
+            }
+        }
+        println!();
+    }
+    if let Some(eq) = &motion.statics.equilibrium {
+        for d in &eq.drivers {
+            let unit = if d.rotational { "N·mm" } else { "N" };
+            let effort = d.effort.value().map_or_else(
+                || "indeterminate effort".to_string(),
+                |v| format!("{v:.6} {unit}"),
+            );
+            print!("drive #{}: {effort}", d.joint);
+            for sweep in &motion.sweeps {
+                for bound in &sweep.statics {
+                    if let StaticsRange::Drive { effort, lower, upper } = bound {
+                        if effort.joint == d.joint && effort.component == d.component {
+                            print!(" | certified {lower:.6}..{upper:.6} {unit} over driver #{} [{:.6}, {:.6}]", sweep.joint, sweep.lo, sweep.hi);
+                        }
+                    }
+                }
+            }
+            println!();
+        }
+    }
     status
 }
 
 /// Print only the obligations that must be discharged before a geometry write.
 pub(crate) fn force_obligations(design: &Design, roots: &[ShapeId], source: &SourceMap) -> Status {
-    if design.spring_sites.is_empty() {
+    if !design.obligations.iter().any(discharge::is_spring_metric) {
         return Status::Pass;
     }
     #[cfg(feature = "occt")]
@@ -251,6 +335,9 @@ pub(crate) fn force_obligations(design: &Design, roots: &[ShapeId], source: &Sou
     let report = discharge::discharge_spring_forces(design, roots, &mut backend);
     if report.results.is_empty() {
         return Status::Pass;
+    }
+    if !report.warnings.is_empty() {
+        eprint!("{}", render_all_mapped(&report.warnings, source));
     }
     crate::print_obligation_results(&report, source);
     if report.has_hard_failure() {

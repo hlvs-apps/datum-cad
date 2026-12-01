@@ -1384,7 +1384,7 @@ fn pre_write_gate(
 
     let (report, orders) = gate_verdict(design, roots);
     let joints = joint_gate(&report, &orders, source, false);
-    if design.spring_sites.is_empty() {
+    if design.spring_sites.is_empty() && !datum_core::spring_statics::requested(design) {
         return joints;
     }
     let physics = spring_report::check_roots(design, roots, source, Some((&report, &orders)));
@@ -2453,7 +2453,13 @@ fn assemble_deliverable(
 
     // (2) No-loose-parts (DOF) check, then the geometric RETENTION proof for every
     // form-fit `nest` (lift out / spin) the DOF tally could not settle by itself.
-    let mut loose = loose_parts(design, &graph, &solved);
+    let settled_motion = datum_core::spring_statics::requested(design)
+        .then(|| motion_report(&check, design, &graph));
+    let mut loose = if let Some(motion) = &settled_motion {
+        datum_core::assembly::loose_parts_with_preload(design, &graph, &solved, &motion.statics.stops)
+    } else {
+        loose_parts(design, &graph, &solved)
+    };
     let t_phase = std::time::Instant::now();
     // The retention proofs run on the SUBSET view (threads thinner, holes wider, screwed
     // parts their turn cores): a part stopped there is stopped by the real parts.
@@ -2479,7 +2485,10 @@ fn assemble_deliverable(
         println!("{tag}: part #{} {on} {what} — {}", r.member, r.detail);
     }
     datum_core::retention::apply_retention(&mut loose, &retention);
-    let retention_diags = datum_core::retention::retention_diagnostics(design, &retention);
+    let mut retention_diags = datum_core::retention::retention_diagnostics(design, &retention);
+    if let Some(motion) = &settled_motion {
+        retention_diags.extend(datum_core::retention::preload_diagnostics(design, &graph, &loose, &retention, &motion.statics));
+    }
     if !retention_diags.is_empty() {
         eprint!("{}", render_all_mapped(&retention_diags, source));
     }
@@ -2544,7 +2553,10 @@ fn assemble_deliverable(
 
     // (MECHANISMS) The motion check: every declared range swept with the loops solved at
     // every sample; no two parts may collide anywhere along it, no joint leave its range.
-    let motion = if design.mech_joints.is_empty() && design.spring_sites.is_empty() {
+    let motion = if let Some(r) = settled_motion {
+        print_motion(design, &graph, &r);
+        Some(r)
+    } else if design.mech_joints.is_empty() && design.spring_sites.is_empty() {
         None
     } else {
         let t_phase = std::time::Instant::now();
@@ -2622,7 +2634,8 @@ fn assemble_deliverable(
         .cloned()
         .collect();
     let has_spring_report =
-        !collision.springs.poses.is_empty() || !collision.springs.diagnostics.is_empty();
+        !collision.springs.poses.is_empty() || !collision.springs.diagnostics.is_empty()
+        || motion.as_ref().is_some_and(|r| r.statics.equilibrium.is_some() || !r.statics.diagnostics.is_empty());
     if output.is_none() && !has_spring_report && !chain.is_empty() {
         eprint!("{}", render_all_mapped(&chain, source));
     }
@@ -2642,7 +2655,14 @@ fn assemble_deliverable(
     let springs = motion
         .as_ref()
         .map_or(datum_core::discharge::Status::Pass, |motion| {
-            spring_report::render(design, source, &collision.springs, motion, Some(&order))
+            let status = spring_report::render(design, source, &collision.springs, motion, Some(&order));
+            if motion.statics.applies() && loose.has_definite_loose() {
+                datum_core::discharge::Status::Fail
+            } else if motion.statics.applies() && loose.has_pending() {
+                datum_core::joint::worst(status, datum_core::discharge::Status::Indeterminate)
+            } else {
+                status
+            }
         });
 
     // (Insertion channels are design-wide nodes: verified once, with the first
@@ -2718,6 +2738,9 @@ fn assemble_deliverable(
     } else if collision.has_collision() {
         eprintln!("error: the assembly has colliding part(s)");
         ExitCode::FAILURE
+    } else if motion.as_ref().is_some_and(|m| m.statics.status() == datum_core::discharge::Status::Fail) {
+        eprintln!("error: the settled assembly failed its spring or stop proofs");
+        ExitCode::FAILURE
     } else if motion
         .as_ref()
         .is_some_and(|m| m.status() == datum_core::discharge::Status::Fail)
@@ -2734,7 +2757,11 @@ fn assemble_deliverable(
         eprintln!("error: the assembly has no collision-free insertion order");
         ExitCode::FAILURE
     } else if force == datum_core::discharge::Status::Fail {
-        eprintln!("error: a spring force obligation failed");
+        if datum_core::spring_statics::requested(design) {
+            eprintln!("error: a spring or settled effort obligation failed");
+        } else {
+            eprintln!("error: a spring force obligation failed");
+        }
         ExitCode::FAILURE
     } else if channels.has_blocked() {
         eprintln!(
@@ -4844,14 +4871,14 @@ fn discharge_remaining_obligations(
     fem: bool,
     roots: &[datum_core::ir::ShapeId],
 ) -> ExitCode {
-    use datum_core::discharge::is_spring_force;
-    if !design.obligations.iter().any(is_spring_force) {
+    use datum_core::discharge::is_spring_metric;
+    if !design.obligations.iter().any(is_spring_metric) {
         return discharge_obligations(design, source, print_build_warnings, fem, roots);
     }
     let remaining: Vec<_> = design
         .obligations
         .iter()
-        .filter(|o| !is_spring_force(o))
+        .filter(|o| !is_spring_metric(o))
         .cloned()
         .collect();
     if remaining.is_empty() {

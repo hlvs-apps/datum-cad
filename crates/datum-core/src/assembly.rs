@@ -1919,6 +1919,17 @@ impl LooseReport {
 /// meshed gear (whose `GearMesh` connector declares its spin intentional) is NOT
 /// flagged. The ground is never loose (it defines the frame).
 pub fn loose_parts(design: &Design, graph: &AssemblyGraph, solved: &SolveResult) -> LooseReport {
+    loose_parts_with_preload(design, graph, solved, &[])
+}
+
+/// Account for verified normal preload without altering connector connectivity
+/// or the mandatory mechanical proofs for a pin or rail.
+pub fn loose_parts_with_preload(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    stops: &[crate::spring_statics::VerifiedStop],
+) -> LooseReport {
     let n = graph.parts.len();
     let mut loose = Vec::new();
 
@@ -1999,7 +2010,7 @@ pub fn loose_parts(design: &Design, graph: &AssemblyGraph, solved: &SolveResult)
         // A member held by LOCATED connectors is analysed in WORLD coordinates (the
         // connector-local DOF labels of differently-oriented frames cannot be merged
         // by set-union without false passes) — see `located_dof`.
-        if let Some(verdict) = located_dof(design, graph, solved, member) {
+        if let Some(verdict) = located_dof(design, graph, solved, member, stops) {
             if let Some(lp) = verdict {
                 loose.push(lp);
             }
@@ -2062,6 +2073,7 @@ fn located_dof(
     graph: &AssemblyGraph,
     solved: &SolveResult,
     member: usize,
+    stops: &[crate::spring_statics::VerifiedStop],
 ) -> Option<Option<LoosePart>> {
     let located = located_edges(design, graph, member);
     if located.is_empty() {
@@ -2083,7 +2095,7 @@ fn located_dof(
             claims: Vec::new(),
         }));
     }
-    located_dof_held(design, graph, solved, member, shape, located)
+    located_dof_held(design, graph, solved, member, shape, located, stops)
 }
 
 /// The LOCATED connectors incident to `member` (both ends members of the graph), in edge
@@ -2171,6 +2183,7 @@ fn located_dof_held(
     member: usize,
     shape: ShapeId,
     located: Vec<&AssemblyEdge>,
+    stops: &[crate::spring_statics::VerifiedStop],
 ) -> Option<Option<LoosePart>> {
     // Gather each located connector's world frame on THIS member's side.
     let mut frames: Vec<(usize, Transform, &Connector, usize, bool)> = Vec::new();
@@ -2228,7 +2241,14 @@ fn located_dof_held(
             0.0,
         ]
     };
-    let mut hard: Vec<TwistRow> = Vec::new();
+    let mut hard: Vec<TwistRow> = stops.iter().filter_map(|s| {
+        let [_, hit] = s.state.members;
+        if !s.preload_held || hit != member {
+            return None;
+        }
+        let [normal, point] = s.state.frames;
+        Some(row_t(&Transform { trans: point.trans, ..normal }, 2))
+    }).collect();
     let mut claims: Vec<(RetentionClaim, TwistRow)> = Vec::new();
     // A pivot's hub / a slide's or rail's carriage must be PROVEN unable to slide off its
     // pin / guide (both ways along the axis) — always, whatever the rank says. The proof

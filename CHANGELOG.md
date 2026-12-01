@@ -18,6 +18,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   to Fusion. See the [fixed-cap example](examples/compression_spring.datum) and
   [two-pose plunger](examples/compression_spring_travel.datum).
 
+- Settle passive spring mechanisms under `load` and unilateral `spring_stop` contact.
+  Assembly verifies finished stop bearings and reports preload-held contact, reaction
+  and signed holding effort. Use `stop_reaction`, `drive_force` and `drive_torque`
+  obligations to check emitted poses before writing geometry.
+  [Settled plunger example](examples/spring_plunger.datum)
+
 ## [0.15.0.0] - 2026-11-30
 
 ### Added

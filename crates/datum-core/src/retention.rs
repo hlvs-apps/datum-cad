@@ -1713,6 +1713,50 @@ fn list(members: &[usize]) -> String {
         .join(", ")
 }
 
+/// Explain an otherwise unretained member whose declared stop provides no
+/// verified restoring normal. Axial retention is always measured separately.
+pub fn preload_diagnostics(
+    design: &Design,
+    graph: &AssemblyGraph,
+    loose: &LooseReport,
+    retention: &RetentionReport,
+    proof: &crate::spring_statics::StaticsProof,
+) -> Vec<Diagnostic> {
+    let clusters = rigid_clusters(design, graph);
+    proof.stops.iter().filter_map(|s| {
+        let [support, hit] = s.state.members.map(|m| clusters.get(m));
+        if s.preload_held || support != clusters.first() || hit == support || s.bearing != Status::Pass {
+            return None;
+        }
+        let member = loose.loose.iter().find(|l| {
+            clusters.get(l.member) == hit
+                && matches!(l.reason, LooseReason::ResidualFreedom | LooseReason::Unretained | LooseReason::SlidesOff)
+        })?;
+        if member.reason == LooseReason::SlidesOff && !retention.results.iter().any(|r| {
+            r.member == member.member
+                && r.status == Status::Fail
+                && r.claim.kind == ClaimKind::Axial
+                && r.claim.axis.into_iter().zip(s.state.frames[0].z_axis())
+                    .map(|(axis, normal)| axis * normal).sum::<f64>() < -1e-6
+        }) {
+            return None;
+        }
+        let spec = design.spring_stops.get(s.state.site.0)?;
+        if s.state.active && s.state.bounds.upper != Some(0.0) {
+            // A missing lower bound is not a disproof of positive preload.
+            return None;
+        }
+        Some(crate::spring_statics::stop_diagnostic(
+            design, spec,
+            format!(
+                "part #{} lacks independent retention and stop #{} supplies no restoring preload (finished gap {:.6} mm)",
+                member.member, s.state.site.0, s.state.gap,
+            ),
+            "E0844",
+        ))
+    }).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

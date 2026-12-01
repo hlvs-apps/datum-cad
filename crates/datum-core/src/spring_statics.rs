@@ -17,7 +17,10 @@ use crate::spring::{
     AxialGap, Compression, Owner, PartFrame, SpringBindings, SpringEnd, SpringKind,
 };
 
+mod finished;
 mod numeric;
+pub use finished::{FinishedStatics, StaticsProof, VerifiedStop};
+pub(crate) use finished::{location as proof_location, stop_diagnostic};
 use numeric::{add_scaled, dot, inf_norm, Basis, Linearization};
 
 const GAP_TOL: f64 = 1e-6;
@@ -150,7 +153,7 @@ impl Equilibrium {
 
 /// Whether any root can need statics. Fully prescribed Phase 1 mechanisms
 /// without Phase 2 declarations keep their geometric pose and legacy checks.
-pub(crate) fn requested(design: &Design) -> bool {
+pub fn requested(design: &Design) -> bool {
     !design.spring_stops.is_empty()
         || !design.applied_loads.is_empty()
         || (!design.spring_sites.is_empty() && design.mech_joints.iter().any(|j| j.at.is_none()))
@@ -264,7 +267,12 @@ fn at_frames(
     message: impl Into<String>,
     code: &str,
 ) -> Diagnostic {
-    let mut out = Diagnostic::error(message, span).with_code(code);
+    let mut out = if code.starts_with('W') {
+        Diagnostic::warning(message, span)
+    } else {
+        Diagnostic::error(message, span)
+    }
+    .with_code(code);
     for f in frames {
         out = out.with_label(Label::new(f.span, "site operand"));
         if let Some(i) = design.interfaces.get(f.interface) {
@@ -320,7 +328,7 @@ pub(crate) fn check_roots(design: &Design, roots: &[ShapeId]) -> CheckedRoots {
                 })
             });
         }
-        match solve_root(design, &graph, &bindings, &[]) {
+        match solve_root(design, &graph, &bindings, &[], None) {
             Ok(Some(result)) => {
                 checked.poses.insert(root, Some(result.solved));
             }
@@ -387,6 +395,7 @@ pub fn solve(
         graph,
         &SpringBindings::new(design, graph),
         overrides,
+        None,
     )
 }
 
@@ -410,6 +419,11 @@ impl Site {
         )
         .ok()??;
         Some(Self { member, local })
+    }
+
+    fn offset(mut self, z: f64) -> Self {
+        self.local = self.local.compose(&Transform::translation(0.0, 0.0, z));
+        self
     }
 
     fn world(self, placements: &[Option<Transform>]) -> Option<Transform> {
@@ -444,6 +458,7 @@ fn solve_root(
     graph: &AssemblyGraph,
     bindings: &SpringBindings<'_>,
     overrides: &[CoordOverride],
+    finished: Option<&FinishedStatics>,
 ) -> Result<Option<Equilibrium>, Diagnostic> {
     let mut stops = Vec::new();
     let mut loads = Vec::new();
@@ -485,10 +500,11 @@ fn solve_root(
             ));
         }
         source.get_or_insert((spec.span, frames.to_vec()));
+        let [offset_a, offset_b] = finished.and_then(|m| m.stop_offsets(StopSiteId(i))).unwrap_or_default();
         stops.push(Stop {
             id: StopSiteId(i),
             spec,
-            sites: [a, b],
+            sites: [a.offset(offset_a), b.offset(offset_b)],
         });
     }
     for &spec in &design.applied_loads {
@@ -540,7 +556,7 @@ fn solve_root(
         return Ok(None);
     }
     let mut springs = Vec::new();
-    for s in &design.spring_sites {
+    for (i, s) in design.spring_sites.iter().enumerate() {
         let Some(m) = bindings.resolve(s)? else {
             continue;
         };
@@ -556,8 +572,9 @@ fn solve_root(
         };
         source.get_or_insert((s.span, vec![a, s.b]));
         let SpringKind::Compression(coil) = spec.kind;
+        let [a, b] = finished.and_then(|m| m.spring_offsets(crate::spring::SpringSiteId(i))).unwrap_or_default();
         springs.push(Elastic {
-            sites: [fa, fb],
+            sites: [fa.offset(a), fb.offset(b)],
             coil,
         });
     }
