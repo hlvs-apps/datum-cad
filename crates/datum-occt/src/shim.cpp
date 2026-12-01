@@ -96,6 +96,7 @@
 #include <BRepBuilderAPI_Sewing.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <ShapeUpgrade_UnifySameDomain.hxx>
 #include <BOPAlgo_ArgumentAnalyzer.hxx>
 #include <Standard_Version.hxx>
 #include <BRepClass3d.hxx>
@@ -4716,15 +4717,8 @@ static void tight_box(const TopoDS_Shape& s, double lo[3], double hi[3]) {
   b.Get(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
 }
 
-// True iff `face` is planar and its TRIMMED extent lies on p[axis] = offset: its tight
-// bbox along `axis` sits within SECTION_PLANE_TOL of the plane at both ends. (Comparing a
-// plane's origin + normal is not enough: a face tilted by 0.001° passes a normal test,
-// yet a plane through its origin still cuts material.)
-static bool face_on_plane(const TopoDS_Face& face, std::size_t axis, double offset) {
-  BRepAdaptor_Surface s(face, Standard_False);
-  if (s.GetType() != GeomAbs_Plane) {
-    return false;
-  }
+// A face's trimmed extent must lie within the plane tolerance even at its extremes.
+static bool face_extent_on_plane(const TopoDS_Face& face, std::size_t axis, double offset) {
   Bnd_Box b;
   BRepBndLib::AddOptimal(face, b, Standard_False, Standard_False);
   if (b.IsVoid()) {
@@ -4734,6 +4728,114 @@ static bool face_on_plane(const TopoDS_Face& face, std::size_t axis, double offs
   b.Get(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
   return std::abs(lo[axis] - offset) <= SECTION_PLANE_TOL &&
          std::abs(hi[axis] - offset) <= SECTION_PLANE_TOL;
+}
+
+static bool face_on_plane(const TopoDS_Face& face, std::size_t axis, double offset) {
+  BRepAdaptor_Surface surface(face, Standard_False);
+  return surface.GetType() == GeomAbs_Plane && face_extent_on_plane(face, axis, offset);
+}
+
+// The cutter follows the boundary of a straight prism. Comparing both Boolean
+// differences catches blind features, internal cavities and undercuts even when
+// the top and bottom faces have identical outlines.
+static bool laser_difference_empty(const TopoDS_Shape& a, const TopoDS_Shape& b) {
+  BRepAlgoAPI_Cut cut;
+  TopTools_ListOfShape objects, tools;
+  objects.Append(a);
+  tools.Append(b);
+  cut.SetArguments(objects);
+  cut.SetTools(tools);
+  cut.SetNonDestructive(true);
+  cut.Build();
+  return cut.IsDone() && !cut.Shape().IsNull() && !TopExp_Explorer(cut.Shape(), TopAbs_SOLID).More();
+}
+
+// Each vertex carries the DXF bulge of its outgoing segment. Circular edges
+// are split into at most half circles, including periodic single-edge holes.
+static void laser_wire(const TopoDS_Wire& wire, double index, rust::Vec<double>& data) {
+  if (!BRep_Tool::IsClosed(wire)) throw std::runtime_error("open laser boundary");
+  int count = 0;
+  auto vertex = [&](const gp_Pnt& p, double bulge) {
+    data.push_back(index);
+    data.push_back(p.X());
+    data.push_back(p.Y());
+    data.push_back(bulge);
+  };
+  for (BRepTools_WireExplorer ex(wire); ex.More(); ex.Next()) {
+    ++count;
+    const auto& edge = ex.Current();
+    BRepAdaptor_Curve curve(edge);
+    double a = curve.FirstParameter(), b = curve.LastParameter();
+    bool reverse = edge.Orientation() == TopAbs_REVERSED;
+    if (reverse) std::swap(a, b);
+    if (curve.GetType() == GeomAbs_Line) {
+      vertex(curve.Value(a), 0);
+    } else if (curve.GetType() == GeomAbs_Circle) {
+      int n = std::max(1, int(std::ceil(std::abs(b-a) / M_PI)));
+      double delta = (b-a) / n;
+      double sign = curve.Circle().Axis().Direction().Z() > 0 ? 1 : -1;
+      for (int i = 0; i < n; ++i) vertex(curve.Value(a + i*delta), std::tan(sign*delta/4));
+    } else {
+      GCPnts_QuasiUniformDeflection sample(curve, 0.001);
+      if (!sample.IsDone() || sample.NbPoints() < 2)
+        throw std::runtime_error("could not approximate a laser boundary curve");
+      for (int i = 1; i < sample.NbPoints(); ++i)
+        vertex(sample.Value(reverse ? sample.NbPoints()+1-i : i), 0);
+    }
+  }
+  int expected = 0;
+  for (TopExp_Explorer ex(wire, TopAbs_EDGE); ex.More(); ex.Next()) ++expected;
+  if (!count || count != expected) throw std::runtime_error("disconnected laser boundary");
+}
+
+rust::Vec<double> OcctCtx::laser_profile(std::size_t h) {
+  try {
+    const auto& shape = at(h);
+    TopExp_Explorer solids(shape, TopAbs_SOLID);
+    if (!solids.More()) throw std::runtime_error("laser cutting requires a solid plate");
+    solids.Next();
+    if (solids.More()) throw std::runtime_error("laser cutting requires one plate per part");
+    ShapeUpgrade_UnifySameDomain unify(BRepBuilderAPI_Copy(shape).Shape(), true, true, false);
+    unify.Build();
+    const auto& solid = unify.Shape();
+    double lo[3], hi[3];
+    tight_box(solid, lo, hi);
+    TopoDS_Face top, bottom;
+    for (TopExp_Explorer ex(solid, TopAbs_FACE); ex.More(); ex.Next()) {
+      auto f = TopoDS::Face(ex.Current());
+      // An end of a thickened surface patch can be flat even when OCCT
+      // represents it as a spline or an offset surface.
+      if (face_extent_on_plane(f, 2, lo[2])) bottom = f;
+      if (!face_extent_on_plane(f, 2, hi[2])) continue;
+      if (!top.IsNull()) throw std::runtime_error("multiple disjoint top faces on a laser plate");
+      top = f;
+    }
+    if (top.IsNull() || bottom.IsNull())
+      throw std::runtime_error("laser plate needs flat ends normal to print_up");
+    // Tight boxes of splines can include a kernel tolerance. Use the actual
+    // endpoints for the stock measurement and verify the whole prism below.
+    TopExp_Explorer upper(top, TopAbs_VERTEX), lower(bottom, TopAbs_VERTEX);
+    if (!upper.More() || !lower.More()) throw std::runtime_error("laser plate has no end vertices");
+    const double thickness = BRep_Tool::Pnt(TopoDS::Vertex(upper.Current())).Z()
+                           - BRep_Tool::Pnt(TopoDS::Vertex(lower.Current())).Z();
+    BRepPrimAPI_MakePrism prism(top, gp_Vec(0, 0, -thickness), true);
+    if (!prism.IsDone() || !laser_difference_empty(solid, prism.Shape()) ||
+        !laser_difference_empty(prism.Shape(), solid))
+      throw std::runtime_error("laser plate must have constant thickness and only through cuts");
+    auto outer = BRepTools::OuterWire(top);
+    if (outer.IsNull()) throw std::runtime_error("laser plate has no outline");
+    rust::Vec<double> data;
+    data.push_back(thickness);
+    int index = 0;
+    for (TopExp_Explorer ex(top, TopAbs_WIRE); ex.More(); ex.Next()) {
+      auto w = TopoDS::Wire(ex.Current());
+      if (!w.IsSame(outer)) laser_wire(w, index++, data);
+    }
+    laser_wire(outer, index, data);
+    return data;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("laser profile: ") + e.GetMessageString());
+  }
 }
 
 // Tessellate one boundary edge of a cut face into `out` as [fi, a.xyz, b.xyz] segments,

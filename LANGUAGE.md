@@ -892,7 +892,7 @@ expr_or_assign := expr ( '=' expr )? ';'
 ```
 
 - **`process <ident>;`** sets the build's default process. Only valid in `fn main`; `<ident>`
-  must be a builtin process (`fdm`, `sla`, `cnc_mill`, `turning`, `casting`).
+  must be a builtin process (`fdm`, `sla`, `cnc_mill`, `turning`, `casting`, `laser_cut`).
 - **`process fdm { infill: 0.2, perimeters: 3, running_clearance: 0.3mm };`** also declares
   the design's process **settings** ([§11.2](#112-process-settings-fdm)): every part made by
   that process inherits them, every unset field keeps its built-in default. A `process`
@@ -927,6 +927,10 @@ expr_or_assign := expr ( '=' expr )? ';'
   file), not a print file.
 - `part.process`, `part.material` and `part.print_up` are the **only** assignable forms; any
   other assignment target → `E0100`. Assign them on a `let`-bound part before `emit`-ing it.
+- An `emit` captures the manufacturing settings of its members. A later `process`
+  statement or part assignment applies to subsequent emits. If two emits include the
+  same part with different manufacturing settings, the compiler reports `E0707` at
+  the second emit and labels the first. Call the builder again for a separate part.
 - **A part's process, settings, material and print orientation belong to its geometry.** Two
   names bound to the same geometry (`let b = a;`) are one part: an assignment through either
   applies to both; two BINDINGS that WRITE different processes, settings, materials or print
@@ -2618,9 +2622,8 @@ requires a k6 shaft seat + H7 housing bore). These are joined with `bolt`/`conne
 
 ## 11. Processes
 
-Five built-in process idents (plain identifiers). Used in `process <id>;`,
-`part.process = <id>;`, and as the 2nd arg of `obligation(pred, <id>)`. Each carries fixed
-parameters (mm / radians) — and `fdm` also has tunable settings (§11.2):
+Six built-in process idents (plain identifiers). Used in `process <id>;`,
+`part.process = <id>;`, and as the 2nd arg of `obligation(pred, <id>)`. Fixed parameters use mm and radians. FDM and laser cutting also have tunable settings.
 
 | ident | kind | parameters |
 |---|---|---|
@@ -2629,9 +2632,53 @@ parameters (mm / radians) — and `fdm` also has tunable settings (§11.2):
 | `cnc_mill` | CNC_MILL | min_wall = 0.8mm, tool_radius = 1.0mm |
 | `turning` | TURNING | min_wall = 0.8mm, tool_radius = 0.4mm |
 | `casting` | CASTING | min_wall = 3.0mm, draft = 2deg |
+| `laser_cut` | LASER_CUT | sheet thickness from geometry, adjustable `kerf` |
 
 Any other ident in a `process` statement is rejected ("expected one of fdm, sla, cnc_mill,
-turning, casting").
+turning, casting, laser_cut").
+
+### Laser-cut sheet parts
+
+Declare `process laser_cut { kerf: 0.16mm };` in `fn main`, or assign
+`plate.process = laser_cut { kerf: 0.16mm };` to a part or assembly. Settings
+inherit through enclosing assemblies. Read the build default with `laser_cut.kerf`.
+Kerf is the **full measured width of the cut** for the material, sheet thickness
+and machine settings. It accepts a Length from 0 to 5 mm. The default of 0 mm
+exports nominal contours for compensation in the cutter software.
+
+Model each plate at its finished dimensions, with its sheet normal along local
++Z or the part's `print_up`. The stock thickness comes from the solid. `datum verify`
+builds each plate and compares it in both directions against an extrusion of
+its end face. For a flat `surface_patch` perpendicular to the sheet normal,
+`thicken(patch, 2mm)` and `thicken(patch, -2mm)` both yield 2 mm stock.
+A warped patch, blind pocket, taper, enclosed cavity or disconnected body
+fails the through-cut check with `E0512`.
+
+`datum export <design> -o parts` writes one SVG and one ASCII DXF per laser plate
+alongside its STEP and STL. For one emitted plate, `datum build <design> -o panel.svg`
+or `-o panel.dxf` writes just the chosen cutter file. Both use closed centerlines at
+1:1 scale in millimetres, with holes before the outer contour. Datum offsets into
+the waste by half the kerf, so additional CAM compensation should be zero when
+using an already compensated file. A round beam can leave material at a sharp
+inside corner. Verification allows up to one beam radius of corner rounding:
+the entire nominal boundary must lie within one full kerf of the cutter
+centerline. A detail shallower than this rounding allowance can disappear.
+A tapered slot that loses more than the allowance fails verification.
+Lines and circular arcs remain vector primitives.
+Other smooth curves use chords at 0.001 mm deflection before compensation. SVG
+carries physical dimensions and DXF uses closed R2000 lightweight polylines with
+arc bulges. Each file records the measured stock thickness and the applied kerf
+(SVG attributes `data-stock-mm` and `data-kerf-mm`, a DXF group 999 comment).
+The cutter operator chooses machine power, feed and sheet layout.
+
+Use the ordinary connectors to assemble sheet parts with one another or with
+parts made by other processes. `datum assembly <design> -o stack.step` gives the solved
+3D assembly. `datum export <design> --target fusion -o fusion` builds the parametric nominal parts
+and joints, and stamps each plate component with `datum` attributes `process`,
+`kerf_mm` and `sheet_normal` at the exported values. Re-export cutter files after
+changing dimensions. The [bonded window assembly](examples/laser_plate_stack.datum)
+uses stacked sheets. The [tab-and-slot stand](examples/laser_slot_stand.datum)
+seats an upright in a through slot and sizes the fit allowance independently of kerf.
 
 ### 11.1 Design-for-manufacture (DFM) checks
 
@@ -2641,10 +2688,11 @@ malformed one. DFM checks run in the `check` phase (so `datum check` and `datum 
 them); unlike an `obligation(...)` (which is *deferred* and measured against built geometry), a DFM
 violation is a **hard compile error** (exit `1`).
 
-A DFM rule fires **only** when the emitted deliverable names a built-in process that declares the
-relevant threshold, and only on the robust symbolic pattern it can measure unambiguously — so a
-process-less program (or a shape the rule cannot measure) is never falsely rejected. On success the
-CLI prints a `DFM: manufacturability checks passed for <part> (<process>)` coverage line.
+DFM checks each assembly member against its resolved process, including any settings it inherits
+from an enclosing assembly. For example, an FDM ring in a laser-cut assembly must meet the FDM
+minimum wall. Laser-cut members have no process-wide minimum wall. Each rule requires a process
+that declares its threshold and a shape that the rule can measure. The CLI summarizes DFM
+coverage for emitted deliverables with a declared minimum-wall process.
 
 | code | rule (v1) |
 |---|---|
@@ -2652,8 +2700,7 @@ CLI prints a `DFM: manufacturability checks passed for <part> (<process>)` cover
 
 ### 11.2 Process settings (FDM)
 
-`fdm` carries tunable print settings (the other processes have none — a settings block on
-them is `E0700`). They are declared once for the design (`process fdm { … };`, first statement
+`fdm` carries tunable print settings. They are declared once for the design (`process fdm { … };`, first statement
 of `fn main`) and overridden per part (`part.process = fdm { … };`); a part's resolved settings
 are the built-in defaults ← the declared block ← its enclosing assemblies' then its own
 `fdm { … }` fields. Joint auto-fits and the print-aware FEM read them; `fdm.<setting>` reads the

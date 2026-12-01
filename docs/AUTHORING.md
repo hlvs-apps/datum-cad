@@ -547,9 +547,9 @@ Notes:
 
 ### 4.5 Processes, materials, fit classes
 
-- **Processes** (bare idents): `fdm`, `sla`, `cnc_mill`, `turning`, `casting`. Use in
+- **Processes** (bare idents): `fdm`, `sla`, `cnc_mill`, `turning`, `casting`, `laser_cut`. Use in
   `process fdm;`, `part.process = cnc_mill;`, and as the 2nd arg of `obligation`. Any
-  other ident is `E0100` ("expected one of fdm, sla, cnc_mill, turning, casting").
+  other ident is `E0100` ("expected one of fdm, sla, cnc_mill, turning, casting, laser_cut").
   Declaring a process also enables **DFM (buildability) checks** — the compiler measures
   manufacturability off the IR and *rejects* a part its process cannot make (a hard
   `check`-phase error, not a deferred obligation). v1: the **minimum wall** of a bored
@@ -564,7 +564,11 @@ Notes:
   the `fit: FitClass` field of an interface struct: `Bore { d: 8.0mm, fit: H7 }`. A
   fit pair needs exactly one hole + one shaft; `H7/H7` (two holes) is invalid. An
   unmodeled symbol (`z9`) errors.
-- **Process settings** (FDM only): `process fdm { infill: 0.2, perimeters: 3,
+- **Laser cutting.** Use `process laser_cut { kerf: 0.16mm };` for sheet stock or
+  set `panel.process = laser_cut;` in a mixed assembly. Model through holes in a
+  constant-thickness solid. Run `datum verify <design>`, then `datum export <design> -o parts` for
+  kerf-compensated SVG and DXF files. [Laser-cut sheet parts](../LANGUAGE.md#laser-cut-sheet-parts)
+- **FDM settings**: `process fdm { infill: 0.2, perimeters: 3,
   running_clearance: 0.3mm };` as the FIRST statement of `fn main` declares the design's
   print settings; `part.process = fdm { infill: 1.0 };` overrides per part (unset fields
   inherit). Settings: `running_clearance`, `print_in_place_clearance`, `xy_tolerance`,
@@ -1384,7 +1388,7 @@ mis-drilled hole pattern), `E0366` (`datum assembly`) a nested part not retained
 robot-plan on located connectors. Assembled export (`datum assembly -o`): `E0501` not `.step`,
 `E0502` writer failure, `E0503` an unplaced member, `E0504` an unplaceable fastener. Per-part
 export (`datum export -o <dir>`): `E0508` `-o` not a directory, `E0509` nothing to fabricate,
-`E0510` a write failed (the export's files are removed). Parametric export (`datum export
+`E0510` a write failed (the export's files are removed), `E0512` invalid laser stock or cut path. Parametric export (`datum export
 --target fusion -o <dir>`, §4e of ERRORS.md): `W0901` a value that moves with a parameter but no
 expression records (exported frozen), `W0910` a subtree exported as a frozen body, `W0911` a
 derived parameter no expression records, `W0912` a decision no expression records, `W0913` a

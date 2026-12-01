@@ -1,0 +1,20 @@
+// A bonded stack of two sheet parts. Only the upper plate has a window.
+// The bonding locators seat the upper plate on the base as stock thickness changes.
+struct Bond { width: Length }
+
+fn main() {
+    process laser_cut { kerf: 0.16mm };
+    emit window_plate_stack();
+}
+
+fn window_plate_stack(stock: Length = 3mm) -> Part {
+    require(stock > 0mm);
+    let base = box(48mm, 32mm, stock);
+    let blank = box(48mm, 32mm, stock);
+    let window = move(cylinder(16mm, stock + 2mm, datum_z()), 16mm, 18mm, -1mm);
+    let frame = cut(blank, window);
+    provide(base.top_bond, Bond { width: 48mm }, move(box(1mm, 1mm, 1mm), 0mm, 0mm, stock));
+    provide(frame.base_bond, Bond { width: 48mm }, box(1mm, 1mm, 1mm));
+    glue(base.top_bond, frame.base_bond);
+    return assembly(base, frame);
+}

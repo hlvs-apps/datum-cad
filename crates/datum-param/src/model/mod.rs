@@ -167,6 +167,11 @@ pub struct FeatureId(pub usize);
 pub enum ComponentRole {
     /// A fabricated part (or a sub-assembly of them).
     Made,
+    /// A fabricated sheet component with its export-time manufacturing settings.
+    LaserCut {
+        kerf_mm: f64,
+        sheet_normal: [f64; 3],
+    },
     /// A purchased standard part (a fastener, a bearing): never fabricated. Its features
     /// are its simplified envelope (usually one [`FeatureKind::Frozen`] body), or none —
     /// then a target only marks it.

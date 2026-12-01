@@ -493,6 +493,7 @@ struct OcctCtx {
   // the ray parameters (t >= 0). The intersector of the last shape is kept (`ray_shape`).
   rust::Vec<double> ray_hits(std::size_t h, rust::Slice<const double> rays);
   // The curves where the plane `p[axis] = offset` cuts `h` (flat, see the definition).
+  rust::Vec<double> laser_profile(std::size_t h);
   rust::Vec<double> section_curves(std::size_t h, std::uint8_t axis, double offset);
   TopoDS_Shape ray_shape;
   std::shared_ptr<IntCurvesFace_ShapeIntersector> ray_isect;

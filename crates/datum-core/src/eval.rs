@@ -691,6 +691,29 @@ fn describe_process(ident: &str, settings: &BTreeMap<String, Quantity>) -> Strin
     }
 }
 
+fn assembly_manufacturing_conflict(
+    design: &Design,
+    c: &crate::ir::ManufacturingConflict,
+) -> Diagnostic {
+    let here = design.shapes[c.second.0].span;
+    let there = design.shapes[c.first.0].span;
+    Diagnostic::error(
+        format!(
+            "this assembly makes a member part [{}], but another assembly \
+             containing the same part makes it [{}]; a part has one process and \
+             material — assign them on the part itself, or build a separate \
+             part for each assembly",
+            c.second_makes, c.first_makes
+        ),
+        here,
+    )
+    .with_code("E0707")
+    .with_label(crate::diag::Label::new(
+        there,
+        format!("this assembly makes it [{}]", c.first_makes),
+    ))
+}
+
 /// A fully-evaluated value. The evaluator is total: every expression reduces to
 /// one of these (or to a diagnostic).
 #[derive(Clone, Debug)]
@@ -881,6 +904,11 @@ struct Evaluator<'a> {
     diagnostics: Vec<Diagnostic>,
     /// Declared deliverables (from `emit` in `main`), in source order.
     emits: Vec<EmittedDeliverable>,
+    /// Number of emits captured before a subsequent manufacturing assignment.
+    captured_emits: usize,
+    /// A newer leaf cannot have contributed to an earlier emit.
+    shapes_at_last_emit: usize,
+    captured_parts: BTreeMap<ShapeId, (crate::ir::ObservedManufacturing, Span)>,
     /// The build default process (from `process <ident>;` in `main`).
     default_process: Option<String>,
     /// The process `fn main` declares — its last top-level `process <ident>;` — read
@@ -1011,6 +1039,9 @@ impl<'a> Evaluator<'a> {
             design,
             diagnostics: Vec::new(),
             emits: Vec::new(),
+            captured_emits: 0,
+            shapes_at_last_emit: 0,
+            captured_parts: BTreeMap::new(),
             default_process: None,
             main_process,
             in_imported_module: false,
@@ -1199,6 +1230,18 @@ impl<'a> Evaluator<'a> {
         self.in_main = false;
         if self.aborted {
             return;
+        }
+        if !self.captured_parts.is_empty() || self.emits_need_manufacturing_comparison() {
+            if self.capture_emitted_parts(main.span).is_err() {
+                return;
+            }
+            // Keep only exceptions to the ordinary final-state resolver. Every
+            // fabrication and verification path then sees the same emitted part.
+            let resolver = self.design.manufacturing_resolver();
+            self.design.emitted_manufacturing = std::mem::take(&mut self.captured_parts)
+                .into_iter()
+                .filter_map(|(id, (made, _))| (resolver.observation(id) != made).then_some((id, made)))
+                .collect();
         }
         self.check_material_process_compatibility();
         if self.aborted {
@@ -1851,6 +1894,113 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// Distinct emits can reach the same part with different inherited settings
+    /// even when the last statement is an emit. Trace ownership through unions
+    /// once, so independent deliverables need no additional resolution passes.
+    fn emits_need_manufacturing_comparison(&self) -> bool {
+        if self.emits.is_empty() || !self.design.manufacturing.parts.keys().any(|id| {
+            matches!(self.design.shapes[id.0].kind, ShapeKind::Union)
+        }) {
+            return false;
+        }
+        let mut owner = vec![None; self.design.shapes.len()];
+        for root in self.emits.iter().filter_map(|e| e.shape) {
+            owner[root.0] = Some(root);
+        }
+        for shape in self.design.shapes.iter().rev() {
+            let Some(root) = owner[shape.id.0] else { continue };
+            if matches!(shape.kind, ShapeKind::Union) {
+                for input in &shape.inputs {
+                    if *owner[input.0].get_or_insert(root) != root {
+                        // A global conflict already has both assembly sites reported
+                        // by check_material_process_compatibility.
+                        return self.design.manufacturing_resolver().conflicts().is_empty();
+                    }
+                }
+            }
+        }
+        // An unexported container can also contain an emitted root or share
+        // a leaf with it. Its assignments belong to that container only.
+        self.design.shapes.iter().any(|shape| {
+            owner[shape.id.0].is_none()
+                && matches!(shape.kind, ShapeKind::Union)
+                && shape.inputs.iter().any(|input| owner[input.0].is_some())
+        })
+    }
+
+    fn capture_before_part_assignment(&mut self, shape: ShapeId, span: Span) -> EvalOut<()> {
+        if shape.0 >= self.shapes_at_last_emit
+            && !matches!(self.design.shapes[shape.0].kind, ShapeKind::Union)
+        {
+            return Ok(());
+        }
+        self.capture_emitted_parts(span)
+    }
+
+    /// Before changing manufacturing, record what already-emitted members were
+    /// made of. The common single, final emit needs no snapshot. Several emits
+    /// without an intervening assignment share one resolution pass.
+    fn capture_emitted_parts(&mut self, span: Span) -> EvalOut<()> {
+        if self.captured_emits == self.emits.len() {
+            return Ok(());
+        }
+        let mut seen_roots = std::collections::BTreeSet::new();
+        let roots: Vec<_> = self.emits[self.captured_emits..].iter()
+            .filter_map(|e| Some((e.shape?, e.span)))
+            .filter(|(root, _)| seen_roots.insert(*root))
+            .collect();
+        // Each emitted compound resolves its own membership and connector graph.
+        // Single-part emits only need their own manufacturing lookup.
+        let compounds = roots.iter()
+            .filter(|(root, _)| matches!(self.design.shapes[root.0].kind, ShapeKind::Union))
+            .count();
+        let scan = self.design.shapes.len().saturating_add(self.design.connectors.len());
+        self.spend_n(scan.saturating_mul(1 + compounds) as u64, span)?;
+        let has_panel_nuts = self.design.connectors.iter().any(|c| c.panel_nut.is_some());
+        for (root, emit_span) in roots {
+            let mut members = crate::assembly::leaf_members(&self.design, root);
+            if has_panel_nuts && members != [root] {
+                let graph = crate::assembly::build_graph_for(&self.design, root);
+                members.extend(
+                    crate::assembly_export::panel_nut_sites(&self.design, &graph)
+                        .into_iter()
+                        .filter_map(|site| match site.nut.nut {
+                            NutRef::Solid(nut) => Some(nut),
+                            NutRef::Standard(_) => None,
+                        }),
+                );
+            }
+            let scoped = matches!(self.design.shapes[root.0].kind, ShapeKind::Union)
+                .then(|| self.design.emitted_assembly_resolver(root));
+            if let Some(conflict) = scoped.as_ref().and_then(|r| r.conflicts().first()) {
+                self.diagnostics.push(assembly_manufacturing_conflict(&self.design, conflict));
+                self.aborted = true;
+                return Err(Abort);
+            }
+            for member in members {
+                let made = match &scoped {
+                    Some(resolver) => resolver.observation(member),
+                    None => self.design.emitted_leaf_manufacturing(member),
+                };
+                let (prior, first) = self.captured_parts.entry(member).or_insert((made, emit_span));
+                if prior.manufacturing != made.manufacturing {
+                    let error = Diagnostic::error(
+                        "two emits make the same part with different manufacturing settings; \
+                         build a separate part for each",
+                        emit_span,
+                    )
+                    .with_code("E0707")
+                    .with_label(crate::diag::Label::new(*first, "first emitted here"));
+                    self.diagnostics.push(error);
+                    self.aborted = true;
+                    return Err(Abort);
+                }
+            }
+        }
+        self.captured_emits = self.emits.len();
+        Ok(())
+    }
+
     /// `process <ident> [{ settings }];` — set the build DEFAULT process and, with a
     /// block, the design's process SETTINGS (W2). Honored only inside `fn main`;
     /// elsewhere it is a no-op (the type checker already rejects it). Recorded into
@@ -1875,6 +2025,7 @@ impl<'a> Evaluator<'a> {
         let settings = self.eval_settings(ident, fields, scope)?;
         self.check_settings_consistent(ident, &settings, fields, ident_span)?;
         if self.in_main {
+            self.capture_emitted_parts(ident_span)?;
             self.default_process = Some(ident.to_string());
             self.design.manufacturing.default_process = Some(ident.to_string());
             self.design.manufacturing.default_settings = settings;
@@ -1991,7 +2142,7 @@ impl<'a> Evaluator<'a> {
         let Some(builtin) = BuiltinProcess::from_ident(process) else {
             return Ok(());
         };
-        if builtin.settings().is_empty() {
+        if builtin != BuiltinProcess::Fdm {
             return Ok(());
         }
         if let Some(msg) = self
@@ -2379,29 +2530,9 @@ impl<'a> Evaluator<'a> {
     fn check_material_process_compatibility(&mut self) {
         let resolver = self.design.manufacturing_resolver();
         let mut out: Vec<Diagnostic> = Vec::new();
-        for c in resolver.conflicts() {
-            let span_of = |id: ShapeId| self.design.shapes.get(id.0).map(|s| s.span);
-            let (Some(here), Some(there)) = (span_of(c.second), span_of(c.first)) else {
-                continue;
-            };
-            out.push(
-                Diagnostic::error(
-                    format!(
-                        "this assembly makes a member part [{}], but another assembly \
-                         containing the same part makes it [{}]; a part has one process and \
-                         material — assign them on the part itself, or build a separate \
-                         part for each assembly",
-                        c.second_makes, c.first_makes
-                    ),
-                    here,
-                )
-                .with_code("E0707")
-                .with_label(crate::diag::Label::new(
-                    there,
-                    format!("this assembly makes it [{}]", c.first_makes),
-                )),
-            );
-        }
+        out.extend(
+            resolver.conflicts().iter().map(|c| assembly_manufacturing_conflict(&self.design, c)),
+        );
         let m = &self.design.manufacturing;
         let mut has_parent = vec![false; self.design.shapes.len()];
         for a in &m.assemblies {
@@ -2513,6 +2644,7 @@ impl<'a> Evaluator<'a> {
             }
         };
         if self.in_main {
+            self.shapes_at_last_emit = self.design.shapes.len();
             self.emits.push(EmittedDeliverable {
                 name,
                 process,
@@ -2600,6 +2732,7 @@ impl<'a> Evaluator<'a> {
             return Err(Abort);
         };
         if let Some(shape) = current.as_shape() {
+            self.capture_before_part_assignment(shape, value.span())?;
             let serial = scope.lookup_serial(name).unwrap_or(0);
             let written = (process.clone(), settings.clone());
             let writers = self.part_writers.entry(shape).or_default();
@@ -2702,6 +2835,7 @@ impl<'a> Evaluator<'a> {
                 return Err(Abort);
             }
         };
+        self.capture_before_part_assignment(shape, value.span())?;
         let serial = scope.lookup_serial(name).unwrap_or(0);
         let writers = self.part_writers.entry(shape).or_default();
         if let Some(fw) = &writers.material {
@@ -2793,6 +2927,7 @@ impl<'a> Evaluator<'a> {
                 return Err(Abort);
             }
         };
+        self.capture_before_part_assignment(shape, value.span())?;
         let serial = scope.lookup_serial(name).unwrap_or(0);
         let writers = self.part_writers.entry(shape).or_default();
         if let Some(fw) = &writers.print_up {
@@ -3304,18 +3439,20 @@ impl<'a> Evaluator<'a> {
         };
         if let Some((ident, overrides)) = process_read {
             let process = BuiltinProcess::from_ident(&ident);
-            if let Some(p) = process.filter(|p| p.setting(field).is_some()) {
-                if let Some(q) = self.resolved_settings(p, &overrides).get(field) {
-                    // A field the settings LITERAL sets may be computed (its tracking is
-                    // not kept): not followed. Otherwise it is the built-in default or
-                    // the design-level block `fn main` declares — evaluated in `main`'s
-                    // scope, which has no parameters: a constant.
-                    return Ok(if overrides.contains_key(field) {
-                        Value::opaque(q)
-                    } else {
-                        Value::konst(q)
-                    });
-                }
+            if let Some((process, spec)) =
+                process.and_then(|p| p.setting(field).map(|spec| (p, spec)))
+            {
+                let q = self
+                    .design
+                    .manufacturing
+                    .setting(process, spec, Some(&overrides));
+                // A literal override may depend on a parameter whose expression
+                // the settings record does not track. Design defaults are constants.
+                return Ok(if overrides.contains_key(field) {
+                    Value::opaque(q)
+                } else {
+                    Value::konst(q)
+                });
             }
             self.fatal(
                 format!("`{}` is not a setting of `{}`", field, ident),
@@ -14524,6 +14661,7 @@ mod manufacturing_tests {
             crate::ir::PartManufacturing {
                 process: None,
                 fdm: None,
+                laser_kerf: None,
                 material: None,
                 print_up: crate::process::BUILD_AXIS,
             }
@@ -14698,6 +14836,73 @@ mod manufacturing_tests {
                 .map(|m| m.ident),
             Some("mild_steel")
         );
+    }
+
+    #[test]
+    fn capturing_emits_checks_their_shared_member_in_each_assembly_context() {
+        for (field, a, b) in [
+            ("process", "laser_cut", "fdm"),
+            ("process", "laser_cut { kerf: 0.1mm }", "laser_cut { kerf: 0.2mm }"),
+            ("material", "pla", "petg"),
+        ] {
+            let src = |emit: &str, second: &str| format!(
+                "fn main() {{
+                    let leaf = box(8mm, 8mm, 3mm);
+                    let left = assembly(leaf, box(7mm, 8mm, 3mm)); left.{field} = {a};
+                    let right = assembly(leaf, box(6mm, 8mm, 3mm)); right.{field} = {second};
+                    {emit}
+                    right.{field} = {a};
+                }}"
+            );
+            for emit in ["emit left; emit right;", "emit assembly(left, right);"] {
+                let r = eval(&src(emit, b));
+                assert_eq!(codes(&r), ["E0707"], "{emit}: {:?}", r.diagnostics);
+                let d = &r.diagnostics[0];
+                assert!(d.labels.iter().any(|label| label.span != d.span));
+                ok(&src(emit, a));
+            }
+            // Only the left branch was emitted before the right was updated.
+            ok(&src("emit left;", b));
+        }
+    }
+
+    #[test]
+    fn nested_and_standalone_emits_agree_with_or_without_a_trailing_assignment() {
+        for tail in ["", "outer.process = laser_cut;"] {
+            let source = |default: &str| format!(
+                "fn main() {{ process {default};
+                    let leaf = box(10mm, 9mm, 3mm);
+                    let inner = assembly(leaf); let outer = assembly(inner);
+                    outer.process = laser_cut; emit inner; emit outer; {tail}
+                }}"
+            );
+            let src = source("cnc_mill");
+            let r = eval(&src);
+            assert_eq!(codes(&r), ["E0707"], "{tail}: {:?}", r.diagnostics);
+            let d = &r.diagnostics[0];
+            assert_eq!(&src[d.span.start..d.span.end], "emit outer;");
+            let first = d.labels[0].span;
+            assert_eq!(&src[first.start..first.end], "emit inner;");
+            ok(&source("laser_cut"));
+        }
+    }
+
+    #[test]
+    fn emitted_fdm_material_and_its_diagnostic_span_are_captured_together() {
+        for made in ["leaf", "asm"] {
+            let src = format!(
+                "fn main() {{ process fdm;
+                    let leaf = box(8mm, 8mm, 3mm);
+                    let asm = assembly(leaf, box(5mm, 5mm, 3mm));
+                    {made}.material = aluminium_6061; emit asm; {made}.material = pla;
+                }}"
+            );
+            let r = eval(&src);
+            assert_eq!(codes(&r), ["E0708"], "{:?}", r.diagnostics);
+            let d = &r.diagnostics[0];
+            assert!(d.message.contains("material `aluminium_6061`"));
+            assert_eq!(&src[d.span.start..d.span.end], "aluminium_6061");
+        }
     }
 
     #[test]

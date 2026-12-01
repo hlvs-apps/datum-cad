@@ -454,6 +454,7 @@ mod ffi {
         fn brep_rebuild(self: Pin<&mut OcctCtx>, data: &[f64]) -> Result<usize>;
         fn brep_check_valid(self: Pin<&mut OcctCtx>, h: usize) -> Result<bool>;
         fn ray_hits(self: Pin<&mut OcctCtx>, h: usize, rays: &[f64]) -> Result<Vec<f64>>;
+        fn laser_profile(self: Pin<&mut OcctCtx>, h: usize) -> Result<Vec<f64>>;
         fn section_curves(
             self: Pin<&mut OcctCtx>,
             h: usize,
@@ -2142,6 +2143,15 @@ impl GeometryBackend for OcctBackend {
             return Err(GeometryError::new("ray_hits: a malformed record"));
         }
         Ok(out)
+    }
+
+    fn laser_profile(
+        &mut self,
+        h: Handle,
+        kerf: f64,
+    ) -> GeometryResult<datum_core::laser::CutProfile> {
+        let data = self.ctx.pin_mut().laser_profile(h.0).map_err(err)?;
+        datum_core::laser::CutProfile::from_records(&data, kerf)
     }
 
     fn section_curves(

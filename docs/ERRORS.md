@@ -128,7 +128,7 @@ Message varies by site. High-frequency cases you will hit, each verified to fire
 | `sqrt(4mm)`, `sqrt(20N)` | `` argument 1 of `sqrt` expects `Dimensionless` or a dimension with a square root (e.g. `Area`), found `Length` `` | `sqrt` halves exponents, so its argument needs even ones: `sqrt(w * w)` is a `Length`. |
 | a 65-factor `mm * mm * …` | `` dimension out of range for `*`: … `` | A dimension exponent is bounded at ±64. Real formulas never get close — restructure the expression. |
 | `emit datum_z()` (an `Axis`) | `` `emit` expects a deliverable (a Solid or Part), found `Axis` `` | `emit` only a `Solid`, `Part`, or `StandardPart`. |
-| `process laser;` | `` `laser` is not a built-in process (expected one of fdm, sla, cnc_mill, turning, casting) `` | Use one of the five processes (§ language ref). |
+| `process laser;` | `` `laser` is not a built-in process (expected one of fdm, sla, cnc_mill, turning, casting, laser_cut) `` | Use one of the six processes (§ language ref). |
 | `p.color = red;` | `` the only assignable fields are a part's `process`, `material` and `print_up` … `` | Only `part.process = …;`, `part.material = …;` and `part.print_up = (x, y, z);` are assignable. |
 | `emit nope;` (undeclared) | `` unknown name `nope` `` | Declare/bind the name, or call a real `fn`/builtin. |
 | `require()` | `` `require` takes 1 argument(s), found 0 `` | Give the exact arity (see contract table §lang). |
@@ -252,7 +252,7 @@ fn main() { let x = cylinder(..[1.0mm], 2.0mm, datum_z()); emit x; }   // [E0119
 A `struct` declaration takes the name of a built-in type (`Length`, `Angle`, `Count`,
 `Dimensionless`, `Area`, `Volume`, `Mass`, `Time`, `Force`, `Stress`, `Torque`, `Stiffness`,
 `Density`, `Bool`, `Solid`, `Part`, `Axis`, `Profile`, `Path`, `FitClass`, `StandardPart`,
-`Material`) or of a built-in process (`fdm`, `sla`, `cnc_mill`, `turning`, `casting`).
+`Material`) or of a built-in process (`fdm`, `sla`, `cnc_mill`, `turning`, `casting`, `laser_cut`).
 Annotations resolve built-ins first, and `sla { … }` is a process settings literal, so such a
 struct could never be named. Message: `` struct `Time` has the name of a built-in type; rename
 the struct … `` / `` struct `sla` has the name of a built-in process; rename the struct … ``.
@@ -662,7 +662,7 @@ its part along its own mate axis, which the planner does not model yet. **Fix:**
 | E0360 | optimizer/CLI override names no argument of `main`'s emitted calls | match an override name to a real argument |
 | E0362 | override dimension incompatible with the argument it replaces | give a same-dimension override value |
 | E0363 | override value is non-finite | give a finite value |
-| E0370 | `process <id>;` where `id` is not a built-in process *(typeck → `E0100`)* | use `fdm`/`sla`/`cnc_mill`/`turning`/`casting` |
+| E0370 | `process <id>;` where `id` is not a built-in process *(typeck → `E0100`)* | use `fdm`/`sla`/`cnc_mill`/`turning`/`casting`/`laser_cut` |
 | E0371 | `emit <e>;` where `e` is not a Solid/Part/StandardPart *(typeck → `E0100`)* | emit only a deliverable |
 | E0372 | assignment target is not `part.process` / `part.material` / `part.print_up` *(typeck → `E0100`)* | the only assignable places are `part.process`, `part.material` and `part.print_up` |
 | E0373 | `part.process = …` / `part.material = …` LHS base isn't a bare name | name the part on the left |
@@ -743,15 +743,15 @@ the material table: [`docs/MATERIALS.md`](MATERIALS.md).
 
 #### E0700 — unknown process setting
 A settings block names a field the process does not have, or gives settings to a process
-that has none (only `fdm` has settings). Also a read of an unknown setting
+that has none (settings are available on `fdm` and `laser_cut`). Also a read of an unknown setting
 (`fdm.infil`). Messages: `` `infil` is not a setting of `fdm` (expected one of
 running_clearance, print_in_place_clearance, xy_tolerance, z_tolerance, line_width,
 layer_height, perimeters, top_layers, bottom_layers, infill, infill_stiffness_exponent) `` /
-`` process `cnc_mill` takes no settings (only `fdm` has settings in this version), found `infill` ``.
+`` process `cnc_mill` takes no settings, found `infill` ``.
 ```
 fn main() { process fdm { infil: 0.2 }; emit box(1mm, 1mm, 1mm); }   // [E0700]
 ```
-**Fix:** spell the setting as listed; write settings only on `fdm`.
+**Fix:** spell the setting as listed; write settings on `fdm` or `laser_cut`.
 
 #### E0701 — process setting has the wrong type
 Clearances, tolerances, `line_width` and `layer_height` are `Length`s; `perimeters`,
@@ -842,8 +842,12 @@ fn main() { let a = box(1mm, 1mm, 1mm); let b = a; a.material = petg; b.material
 ```
 **Fix:** build a separate part (call the builder again) for each process.
 
+Two emits of the same geometry must also agree on its resolved process, settings, material
+and print orientation. When they differ, the diagnostic labels the earlier emit. Build
+a separate instance if both manufacturing specifications are intended.
+
 The same code fires when ONE part is reached through two `assembly(...)`s (directly, or
-through a shared sub-assembly) that make it differently — another process, other FDM settings,
+through a shared sub-assembly) that make it differently — another process, other settings,
 or another material — so it would otherwise silently follow whichever assembly came first.
 What counts is what the PART resolves to: a sub-assembly placed in two differently-assigned
 assemblies is fine when its parts' own assignments win in both. Message: `` this assembly
@@ -2827,20 +2831,21 @@ exit code reports the checks.
 ### The per-part export band (`datum export <path> -o <dir>`)
 
 `datum export` writes every fabricated part — each single-part deliverable, each leaf member of an
-assembly deliverable — as its own `<part>.step` + `<part>.stl` in the `-o` directory. Every part is
+assembly deliverable — as its own `<part>.step` + `<part>.stl` in the `-o` directory. Each laser-cut plate also gets a cutter SVG and DXF. Every part is
 built BEFORE anything is written (a part that does not build prints its own `E04xx` diagnostics and
 "geometry build failed for part … — nothing was written", exit **1**), so a refused export never leaves
 a partial directory.
 
 | code | meaning | exit |
 |---|---|---|
-| E0508 | `-o` exists and is NOT a directory (e.g. the source file itself, or a previous single-file export) — refused before compiling, the file is untouched; `-o` names a single `.stl` / `.step` / `.stp` file (that is `datum build -o`); or the directory cannot be created | 2 |
+| E0508 | `-o` exists and is NOT a directory (e.g. the source file itself, or a previous single-file export) — refused before compiling, the file is untouched; a new `-o` path ends in `.stl`, `.step`, `.stp`, `.svg` or `.dxf` (that is `datum build -o`); or the directory cannot be created | 2 |
 | E0509 | nothing to export: every emitted deliverable is a purchased standard part (each one is also named in a `note:`) — or, with `--target`, the part function returns no solid or part — nothing is written | 2 |
-| E0510 | writing a part's STEP / STL into the export's uniquely named staging directory failed (file-system or kernel writer error), a target is in the way (e.g. a directory named `<part>.stl` — refused before anything is moved), or moving the staged files into place failed (rolled back). Nothing from this export is kept, the directory's PREVIOUS files are left — or put back — unchanged, and a directory the export created is removed again if left empty | 1 |
+| E0510 | writing a part's STEP, STL, SVG or DXF into the export's uniquely named staging directory failed (file-system or kernel writer error), a target is in the way (e.g. a directory named `<part>.stl` — refused before anything is moved), or moving the staged files into place failed (rolled back). Nothing from this export is kept, the directory's PREVIOUS files are left — or put back — unchanged, and a directory the export created is removed again if left empty | 1 |
+| E0512 | A laser-cut part has no valid through-cut profile along its sheet normal, or its kerf collapses a cut feature. A single-file cutter build also requires one emitted laser-cut plate. Use `datum export` for an assembly. Model a single constant-thickness plate, set `print_up` normal to its stock and check the measured kerf against its smallest openings. | 1 |
 
 **Fix (E0508):** pass a directory path (it is created if missing). **Fix (E0509):** a purchased part
 is ordered, not fabricated — see `datum bom`; `datum build -o x.step` still writes its envelope.
-**Fix (E0510):** make the directory writable / remove what blocks `<part>.step`/`<part>.stl`, then
+**Fix (E0510):** make the directory writable / remove what blocks the named output file, then
 re-run. A bad `--deflection` (not a positive, finite mm value) is a usage error (exit 2) before
 anything runs. Obligations are discharged after the export exactly as for `build` (D0001 → 1, D0002 →
 3); like `build -o`, the parts stay written when an obligation fails.
@@ -2988,7 +2993,7 @@ measured failure — not a false alarm.
 - **`datum bom FILE`** — print a deterministic bill of materials of the design's purchasable standard
   parts (no file written). **0** on success — INCLUDING an empty BOM (a design with no standard parts
   prints the empty-BOM line, not an error); **1** if the design is rejected at compile time.
-- **`datum build FILE -o out.stl|.step|.stp`** — compile + lower + export + discharge.
+- **`datum build FILE -o out.stl|.step|.stp|.svg|.dxf`** — compile + lower + export + discharge.
   - With **no** `-o`: behaves exactly like `check` (0/1).
   - Rejected program → **1**. No-IR internal guard → **2**. Multiple `emit`s + one `-o` → **2**
     (ambiguous: "one output path cannot name which deliverable to write").
@@ -2998,7 +3003,7 @@ measured failure — not a false alarm.
     pass, **1** any hard fail (D0001), **3** any indeterminate (D0002). Without the `occt` feature, a
     design **with** obligations cannot be measured → **3**; with none → **0**.
 - **`datum export FILE -o DIR`** — compile + lower every fabricated part + write `<part>.step` +
-  `<part>.stl` per part into `DIR` + discharge (as `build`).
+  `<part>.stl` per part into `DIR`, plus `<part>.svg` and `<part>.dxf` for each laser-cut plate, then discharge (as `build`).
   - Missing entry → **2**. `-o` an existing non-directory → **2** (`E0508`, checked before
     compiling). Bad `--deflection` → **2** (clap). Rejected program → **1** (nothing written).
   - Only purchased deliverables → **2** (`E0509`). A part that does not build → **1**, nothing
