@@ -167,6 +167,8 @@
 //! verdicts. A pair's verdict never depends on the order it was computed in, so the order,
 //! the withdrawals and every verdict are those of the sequential search.
 
+use std::collections::BTreeMap;
+
 use crate::assembly::{AssemblyGraph, SolveResult, Transform};
 use crate::assembly_collision::{
     box_separation, member_box, trusted_box, CoaxialPairs, PREFILTER_MARGIN_MM, PRESS_FIT_ALLOWANCE,
@@ -350,7 +352,7 @@ pub struct InsertionOrder {
     /// When a ride's chain decided the outcome (the rest of the assembly ordered): its
     /// localized diagnostics (`E0763`–`E0767`, `W0750`), to report INSTEAD of a generic
     /// "no order"; when a screwed part the view could not turn left it INDETERMINATE: its
-    /// `W0771` — empty otherwise.
+    /// `W0771`. Spring mounting uses the same localized order-diagnostic channel.
     pub chain_diagnostics: Vec<crate::diag::Diagnostic>,
     /// For an ordered result of the located search: each member's CERTIFIED withdrawal
     /// direction (a unit world vector — it goes IN along the opposite), by member index
@@ -366,6 +368,8 @@ pub struct InsertionOrder {
     /// straight one: the member left along it first, then along its `withdrawals` axis
     /// (so it goes in the other way round). Empty when none was recorded.
     pub withdrawal_pre: Vec<Option<([f64; 3], f64)>>,
+    /// Spring seating and preload actions, in mounting order.
+    pub spring_steps: Vec<crate::spring_mount::SpringStep>,
 }
 
 /// A certified withdrawal: its (last-leg) axis and an L-shaped path's first leg.
@@ -470,6 +474,7 @@ pub fn solve_order_with_unseeded_trials(
     uncertified: &[usize],
 ) -> InsertionOrder {
     if graph.parts.is_empty()
+        || !design.spring_sites.is_empty()
         || !design
             .connectors
             .iter()
@@ -525,6 +530,7 @@ fn fold_untraced(
         withdrawals: Vec::new(),
         maneuvers: Vec::new(),
         withdrawal_pre: Vec::new(),
+        spring_steps: Vec::new(),
     }
 }
 
@@ -550,16 +556,18 @@ fn solve_order_legacy(
             withdrawals: Vec::new(),
             maneuvers: Vec::new(),
             withdrawal_pre: Vec::new(),
+            spring_steps: Vec::new(),
         };
     }
 
     // An assembly with LOCATED (frame-mated) connectors inserts each such part along
     // its own mate axis — a general direction, not `+Z` — via the disassembly search
     // below. A legacy-only assembly takes the exact historical `+Z` path.
-    if design
-        .connectors
-        .iter()
-        .any(|c| crate::assembly::connector_is_located(design, c))
+    if !design.spring_sites.is_empty()
+        || design
+            .connectors
+            .iter()
+            .any(|c| crate::assembly::connector_is_located(design, c))
     {
         return solve_order_located(design, graph, solved, backend, uncertified, search, true);
     }
@@ -587,6 +595,7 @@ fn solve_order_legacy(
                 withdrawals: Vec::new(),
                 maneuvers: Vec::new(),
                 withdrawal_pre: Vec::new(),
+                spring_steps: Vec::new(),
             };
         }
     };
@@ -619,6 +628,7 @@ fn solve_order_legacy(
                     withdrawals: Vec::new(),
                     maneuvers: Vec::new(),
                     withdrawal_pre: Vec::new(),
+                    spring_steps: Vec::new(),
                 };
             }
         }
@@ -647,6 +657,7 @@ fn solve_order_legacy(
                 withdrawals: Vec::new(),
                 maneuvers: Vec::new(),
                 withdrawal_pre: Vec::new(),
+                spring_steps: Vec::new(),
             };
         }
     };
@@ -708,6 +719,7 @@ fn solve_order_legacy(
                 withdrawals: Vec::new(),
                 maneuvers: Vec::new(),
                 withdrawal_pre: Vec::new(),
+                spring_steps: Vec::new(),
             };
         }
 
@@ -777,6 +789,7 @@ fn solve_order_legacy(
             withdrawals: Vec::new(),
             maneuvers: Vec::new(),
             withdrawal_pre: Vec::new(),
+            spring_steps: Vec::new(),
         };
     }
 }
@@ -845,12 +858,22 @@ fn solve_order_located_on(
         outcome: OrderOutcome::Indeterminate,
         order: Vec::new(),
         blocked: (0..n).collect(),
+        chain_diagnostics: if design.spring_sites.is_empty() {
+            Vec::new()
+        } else {
+            crate::spring_mount::unavailable(design, solved, graph, &detail)
+        },
         detail,
-        chain_diagnostics: Vec::new(),
         withdrawals: Vec::new(),
         maneuvers: Vec::new(),
         withdrawal_pre: Vec::new(),
+        spring_steps: Vec::new(),
     };
+    let spring_poses = crate::spring_pose::resolve_poses(design, graph, solved);
+    let with_springs = !spring_poses.elements.is_empty() || !spring_poses.diagnostics.is_empty();
+    if with_springs && (n > MAX_SPRING_MEMBERS || spring_poses.elements.len() > MAX_MOUNT_SITES) {
+        return indeterminate("spring mounting exceeds the member or site cap".into());
+    }
     let placements = match lower_with_placements_with_warnings(design, backend) {
         Ok(l) => {
             *untraced = l.untraced;
@@ -1135,7 +1158,7 @@ fn solve_order_located_on(
     // their straight candidates only.
     let mut cands = cands;
     let mut diag_from: Vec<usize> = cands.iter().map(Vec::len).collect();
-    if crate::mounting::applies(design) {
+    if !with_springs && crate::mounting::applies(design) {
         const WORLD: [[f64; 3]; 6] = [
             [0.0, 0.0, 1.0],
             [0.0, 0.0, -1.0],
@@ -1216,6 +1239,9 @@ fn solve_order_located_on(
         coax: CoaxialPairs::new(design, graph),
         screw_cuts,
     };
+    if with_springs {
+        return solve_spring_order(&geom, solved, spring_poses, backend);
+    }
     crate::ride_assembly::note(
         &format!("insertion order: setup ({n} members, joint motions, collar slides)"),
         t_order,
@@ -1331,6 +1357,7 @@ fn solve_order_located_on(
                 withdrawals: chosen,
                 maneuvers: maneuvers.clone(),
                 withdrawal_pre: chosen_pre,
+                spring_steps: Vec::new(),
             };
         }
         // The first clear LEAF in member order, else the first clear member.
@@ -1542,7 +1569,232 @@ fn solve_order_located_on(
             withdrawals: Vec::new(),
             maneuvers: Vec::new(),
             withdrawal_pre: Vec::new(),
+            spring_steps: Vec::new(),
         };
+    }
+}
+
+const MAX_SPRING_MEMBERS: usize = 32;
+const MAX_MOUNT_SITES: usize = 16;
+
+/// Backtrack over straight located withdrawals. Branches with a certified
+/// spring path can still dead-end later. A failed subset is reusable because
+/// every remaining member and installed coil is in its original seated pose.
+fn solve_spring_order(
+    geom: &LocatedGeom<'_>,
+    solved: &SolveResult,
+    poses: crate::spring_pose::PoseSet,
+    backend: &mut impl GeometryBackend,
+) -> InsertionOrder {
+    const MAX_CANDIDATES: usize = 256;
+    let n = geom.graph.parts.len();
+    let failure = |diagnostic: crate::diag::Diagnostic| InsertionOrder {
+        outcome: if diagnostic.severity == crate::diag::Severity::Error {
+            OrderOutcome::Blocked
+        } else {
+            OrderOutcome::Indeterminate
+        },
+        blocked: (1..n).collect(),
+        detail: diagnostic.message.clone(),
+        chain_diagnostics: vec![diagnostic],
+        ..Default::default()
+    };
+    if let Some(d) = poses.diagnostics.first() {
+        return failure(d.clone());
+    }
+    let Some(first) = poses.elements.first() else {
+        return InsertionOrder::default();
+    };
+    if !geom.design.rides.is_empty() || !geom.design.screws.is_empty() {
+        return failure(first.diagnostic(
+            geom.design,
+            "spring mounting cannot bound a ride or printed screw transition",
+            "W0832",
+        ));
+    }
+    let scene = match crate::spring_mount::Scene::new(
+        geom.design,
+        geom.graph,
+        solved,
+        poses,
+        &geom.handles,
+        backend,
+    ) {
+        Ok(scene) => scene,
+        Err(d) => return failure(d),
+    };
+    let mut fixed = 1u64;
+    let mut present = 1u64;
+    for (m, part) in geom.graph.parts.iter().enumerate().skip(1) {
+        if environment(geom.design, part.shape) {
+            fixed |= 1 << m;
+        } else {
+            present |= 1 << m;
+        }
+    }
+    if let Some(d) = scene.fixed_seats(fixed) {
+        return failure(d);
+    }
+    if geom.graph.edges.iter().any(|e| {
+        let pair = (1 << e.a) | (1 << e.b);
+        pair & fixed & !1 != 0
+            && pair & !fixed != 0
+            && geom
+                .design
+                .connectors
+                .get(e.connector)
+                .is_some_and(|c| c.kind == ConnectorKind::Attach)
+    }) {
+        if let Some(d) = scene
+            .unresolved("the path of reference geometry attached to a moving member is unbounded")
+        {
+            return failure(d);
+        }
+    }
+    let mut search = SpringSearch {
+        geom,
+        scene,
+        fixed,
+        parents: crate::assembly::parent_edges(geom.graph),
+        attempts: MAX_CANDIDATES,
+        failed: BTreeMap::new(),
+        steps: Vec::new(),
+    };
+    match search.withdraw(backend, present) {
+        Err(d) => failure(d),
+        Ok(()) => {
+            let mut withdrawals = vec![None; n];
+            let mut order = vec![0];
+            let mut spring_steps = Vec::new();
+            for (m, axis, step) in search.steps.into_iter().rev() {
+                order.push(m);
+                if let Some(w) = withdrawals.get_mut(m) {
+                    *w = Some(axis);
+                }
+                spring_steps.extend(step);
+            }
+            InsertionOrder {
+                detail: order_detail(&order_excluding_ground(&order)),
+                order,
+                withdrawals,
+                spring_steps,
+                ..Default::default()
+            }
+        }
+    }
+}
+
+struct SpringSearch<'a> {
+    geom: &'a LocatedGeom<'a>,
+    scene: crate::spring_mount::Scene<'a>,
+    fixed: u64,
+    parents: Vec<Option<usize>>,
+    attempts: usize,
+    failed: BTreeMap<u64, crate::diag::Diagnostic>,
+    steps: Vec<(usize, [f64; 3], Option<crate::spring_mount::SpringStep>)>,
+}
+
+impl SpringSearch<'_> {
+    fn withdraw(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        present: u64,
+    ) -> Result<(), crate::diag::Diagnostic> {
+        if present == 1 {
+            return Ok(());
+        }
+        if let Some(d) = self.failed.get(&present) {
+            return Err(d.clone());
+        }
+        let here: Vec<_> = (0..self.parents.len())
+            .map(|m| present & (1 << m) != 0)
+            .collect();
+        let mut members: Vec<_> = (1..self.parents.len())
+            .filter(|&m| here.get(m) == Some(&true))
+            .collect();
+        members.sort_by_key(|&m| has_dependents(self.geom.graph, &self.parents, &here, m));
+        let mut blocked = None;
+        let mut unresolved = None;
+        for m in members {
+            let Some(candidates) = self.geom.cands.get(m) else {
+                continue;
+            };
+            for (k, candidate) in candidates.iter().enumerate() {
+                let Some(next) = self.attempts.checked_sub(1) else {
+                    return Err(
+                        self.warning("the bounded mounting search exhausted its candidate budget")
+                    );
+                };
+                self.attempts = next;
+                if !matches!(self.geom.motions.get(m), Some(JointMotion::Straight))
+                    || self.geom.extra.get(m).is_some_and(|extra| {
+                        extra.unbuilt
+                            || extra.carved_self.is_some()
+                            || !extra.partners.is_empty()
+                            || !extra.press.is_empty()
+                            || !extra.locked_by.is_empty()
+                    })
+                {
+                    unresolved.get_or_insert_with(|| {
+                        self.warning("a keyed or elastic snap transition could not be bounded")
+                    });
+                    continue;
+                }
+                match self.geom.status_exhaustive_along(backend, m, k, &here) {
+                    Status::Fail => continue,
+                    Status::Indeterminate => {
+                        unresolved.get_or_insert_with(|| {
+                            self.warning("a rigid member approach could not be measured")
+                        });
+                        continue;
+                    }
+                    Status::Pass => {}
+                }
+                let mark = backend.arena_mark();
+                let result = self.scene.transition(
+                    backend,
+                    present | self.fixed,
+                    m,
+                    candidate.axis,
+                    candidate.retraction,
+                );
+                if let Err(e) = backend.arena_truncate(mark) {
+                    return Err(self.warning(&e.message));
+                }
+                let result = match result {
+                    Ok(step) => {
+                        self.steps.push((m, candidate.axis, step));
+                        let result = self.withdraw(backend, present & !(1 << m));
+                        if result.is_ok() {
+                            return Ok(());
+                        }
+                        self.steps.pop();
+                        result
+                    }
+                    Err(d) => Err(d),
+                };
+                if let Err(d) = result {
+                    if d.severity == crate::diag::Severity::Error {
+                        blocked.get_or_insert(d);
+                    } else {
+                        unresolved.get_or_insert(d);
+                    }
+                }
+            }
+        }
+        let d = if let Some(d) = unresolved.or(blocked) {
+            d
+        } else {
+            self.warning("no straight rigid withdrawal was available for the spring installation")
+        };
+        self.failed.insert(present, d.clone());
+        Err(d)
+    }
+
+    fn warning(&self, why: &str) -> crate::diag::Diagnostic {
+        self.scene.unresolved(why).unwrap_or_else(|| {
+            crate::diag::Diagnostic::warning(why, crate::span::Span::new(0, 0)).with_code("W0832")
+        })
     }
 }
 

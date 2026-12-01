@@ -780,6 +780,7 @@ package and review `golden_check` changes individually.
 - **P1a 1.4310 lower bound.** Require nominal diameter above 0.010 mm so Table 5's first T12 band guarantees a positive minimum wire diameter.
 - **P1a rotational stiffness display.** The new type annotation is `RotationalStiffness`. Reports and IR dumps retain the existing `N·mm/rad` spelling.
 - **P1b continuous certification.** A direct keyed rail or pivot between two rigid sides supplies the travel bound. A round slide leaves spin uncontrolled. Passive loops, untraced spin and interacting drivers retain sampled failures and report `W0830` for the interval. Continuous bearing proof uses a fully supported enclosing annular band, so narrower pads and moving guides whose alignment cannot be bounded may also need `W0830`.
+- **P1c mounting certification.** The bounded search supports straight coaxial seating and closing with a fixed guide, one coil per closing member, and a completed bond or fastened path before release. L-shaped moves, moved clusters, keyed or elastic closing paths, and load holds spanning later steps remain indeterminate until their transient geometry and restraint can be bounded. Continuous bearing uses an enclosing annular band.
 
 - **Closed and ground ends, conservative operating stress screens.** A repeatable bearing model reduces
   ambiguity. Check the pinned wire tables, diameter classes and allowable values before transcribing the

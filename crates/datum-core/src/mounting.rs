@@ -37,8 +37,7 @@ impl Mounting {
     }
 }
 
-/// Whether a design gets mounting instructions from its verified order (it uses printed
-/// screws or mechanism joints). Every other design keeps its historical output.
+/// Whether a design gets the mechanism-specific mounting instructions and search.
 pub fn applies(design: &Design) -> bool {
     !design.screws.is_empty() || !design.mech_joints.is_empty()
 }
@@ -135,16 +134,24 @@ pub fn instructions(
             .map(|w| direction_words([-w[0], -w[1], -w[2]]));
         // An L-shaped path: in along the reversed second leg, then the first leg reversed.
         let pre = order.withdrawal_pre.get(m).copied().flatten();
-        let moving = match (dir, pre) {
-            (Some(d), Some((a, l))) => format!(
+        let mut parts = Vec::new();
+        let spring = order.spring_steps.iter().find(|s| s.closer == m);
+        let moving = match (dir, pre, spring) {
+            (Some(d), _, Some(s)) => {
+                parts.push(format!(
+                        "Bring `{}` in {d} until it contacts spring #{}. Compress the spring by {} mm with ≈ {} N at full compression. Maintain that hold while securing `{}`.",
+                        name(m), s.site, fmt(s.stroke), fmt(s.peak_force), name(m)
+                    ));
+                String::new()
+            }
+            (Some(d), Some((a, l)), _) => format!(
                 ", moving {d}, then {} mm {} into place",
                 fmt(l),
                 direction_words([-a[0], -a[1], -a[2]])
             ),
-            (Some(d), None) => format!(", moving {d}"),
+            (Some(d), None, _) => format!(", moving {d}"),
             _ => String::new(),
         };
-        let mut parts: Vec<String> = Vec::new();
         // The primary action: the strongest connector to a placed part.
         now.sort_by_key(|&(c, o)| (rank(design, c), c, o));
         for (i, &(c, o)) in now.iter().enumerate() {
@@ -205,20 +212,34 @@ pub fn instructions(
         ));
     }
     // Stable order: by assembly position; a part's line before an undo at the same place.
-    let mut indexed: Vec<(usize, usize, String)> = lines
+    let mut indexed: Vec<_> = lines
         .into_iter()
         .enumerate()
-        .map(|(i, (p, t))| (p, i, t))
+        .map(|(i, (p, t))| (p, 1, Some(i), t))
         .collect();
-    indexed.sort_by_key(|(p, i, _)| (*p, *i));
+    for spring in &order.spring_steps {
+        let Some(at) = position.get(spring.closer).copied().flatten() else {
+            continue;
+        };
+        let [x, y, z] = spring.seat_origin.map(fmt);
+        indexed.push((at, 0, None, format!(
+            "Seat the relaxed spring #{} on `{}` at ({x}, {y}, {z}) mm, moving {}. Hold it on the seat until `{}` makes contact.",
+            spring.site, name(spring.seat), direction_words(spring.approach), name(spring.closer)
+        )));
+        indexed.push((at, 2, None, format!(
+            "Release the preload hold on spring #{} after `{}` is secured (allow any adhesive joint carrying preload to cure).",
+            spring.site, name(spring.closer)
+        )));
+    }
+    indexed.sort_by_key(|(p, phase, i, _)| (*p, *phase, *i));
     // The final step number of each part's line (the ground is step 1).
     let mut number: Vec<usize> = vec![0; order.order.len()];
-    for (k, (p, i, _)) in indexed.iter().enumerate() {
-        if *i < order.order.len().saturating_sub(1) {
+    for (k, (p, _, i, _)) in indexed.iter().enumerate() {
+        if i.is_some_and(|i| i < r) {
             number[*p] = k + 2;
         }
     }
-    for (_, _, t) in indexed {
+    for (_, _, _, t) in indexed {
         let mut out = String::new();
         let mut parts = t.split('\u{0}');
         if let Some(first) = parts.next() {

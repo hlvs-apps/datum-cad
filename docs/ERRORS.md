@@ -2199,6 +2199,14 @@ verified guide's active-turn bow envelope.
 
 **Fix:** remove the intrusion or increase clearance throughout the working travel.
 
+#### E0840 — spring mounting is obstructed
+
+Every supported installation order has a witnessed obstruction or impossible
+stroke. The diagnostic identifies the spring and the blocked action.
+
+**Fix:** clear the relaxed entry, change the closure order, or provide enough
+travel to preload the spring.
+
 #### E0845 — spring geometry cannot form a valid solid
 
 The pose or installation length is outside the coil construction domain, the
@@ -2221,6 +2229,14 @@ The geometry backend could not validate the coil or measure the finished bearing
 guide, or clearance against an obstacle at the reported pose.
 
 **Fix:** provide measurable finished solids and run with a geometry backend.
+
+#### W0832 — spring mounting path could not be certified
+
+The bounded mounting search could not establish clearance or a supported
+transition, prove that the closure can hold preload, or finish within its cap.
+
+**Fix:** provide a straight coaxial entry and enough room for the relaxed coil,
+and secure the closing member before releasing the preload hold.
 
 ## 5. Phase: module loader (`module.rs`) — imports & the sandbox
 

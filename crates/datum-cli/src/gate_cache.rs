@@ -216,6 +216,19 @@ struct OrderRec {
     maneuvers: Vec<ManeuverRec>,
     /// An L-shaped withdrawal's first leg per member (axis, length), `f64::to_bits`.
     withdrawal_pre: Vec<Option<([u64; 3], u64)>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    spring_steps: Vec<SpringStepRec>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SpringStepRec {
+    site: usize,
+    seat: usize,
+    closer: usize,
+    seat_origin: [u64; 3],
+    approach: [u64; 3],
+    stroke: u64,
+    peak_force: u64,
 }
 
 /// One maneuver; its floats `f64::to_bits` like [`LineRec::margin`].
@@ -380,6 +393,19 @@ fn entry_of(key: &CacheKey, v: &Verdict) -> Entry {
                         connector: m.connector,
                     })
                     .collect(),
+                spring_steps: o
+                    .spring_steps
+                    .iter()
+                    .map(|s| SpringStepRec {
+                        site: s.site,
+                        seat: s.seat,
+                        closer: s.closer,
+                        seat_origin: vec_bits(s.seat_origin),
+                        approach: vec_bits(s.approach),
+                        stroke: s.stroke.to_bits(),
+                        peak_force: s.peak_force.to_bits(),
+                    })
+                    .collect(),
                 withdrawal_pre: o
                     .withdrawal_pre
                     .iter()
@@ -432,6 +458,19 @@ fn verdict_of(e: Entry) -> Option<Verdict> {
                         distance: f64::from_bits(m.distance),
                         after_removed: m.after_removed,
                         connector: m.connector,
+                    })
+                    .collect(),
+                spring_steps: o
+                    .spring_steps
+                    .into_iter()
+                    .map(|s| datum_core::spring_mount::SpringStep {
+                        site: s.site,
+                        seat: s.seat,
+                        closer: s.closer,
+                        seat_origin: vec_of_bits(s.seat_origin),
+                        approach: vec_of_bits(s.approach),
+                        stroke: f64::from_bits(s.stroke),
+                        peak_force: f64::from_bits(s.peak_force),
                     })
                     .collect(),
                 withdrawal_pre: o
@@ -721,6 +760,15 @@ mod tests {
                             connector: 2,
                         },
                     ],
+                    spring_steps: vec![datum_core::spring_mount::SpringStep {
+                        site: 2,
+                        seat: 1,
+                        closer: 0,
+                        seat_origin: [tight, -0.0, 0.0],
+                        approach: [-1.0, 0.0, 0.0],
+                        stroke: 6.0,
+                        peak_force: tight,
+                    }],
                     withdrawal_pre: vec![
                         None,
                         Some(([0.0, 1.0, 0.0], 16.5)),
@@ -734,6 +782,7 @@ mod tests {
         let key = cache_key(&d, &[], "7.9.1");
         let json = serde_json::to_vec(&entry_of(&key, &v)).unwrap();
         let back = verdict_of(serde_json::from_slice(&json).unwrap()).unwrap();
+        assert_eq!(back.orders[0].1.spring_steps, v.orders[0].1.spring_steps);
         // NaN != NaN, so compare every float bit for bit
         let bits = |o: &InsertionOrder| {
             let w: Vec<Option<[u64; 3]>> =

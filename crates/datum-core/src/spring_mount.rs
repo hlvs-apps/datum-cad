@@ -1,0 +1,1023 @@
+//! Installation of independent compression coils on straight withdrawal paths.
+//!
+//! In reverse assembly a spring exists whenever both its seats are present.
+//! Withdrawing a seat unloads the coil, lets the other seat hold it, and then
+//! removes the relaxed coil. The search reverses these actions for mounting.
+
+use crate::assembly::{world_interface_frame, AssemblyGraph, SolveResult, Transform};
+use crate::assembly_collision::{member_box, spring_hardware, SPRING_OVERLAP_EPS};
+use crate::diag::{Diagnostic, Label};
+use crate::geom::{BBox, GeometryBackend, GeometryError, GeometryResult, Handle};
+use crate::ir::{ConnectorKind, Design};
+use crate::spring::{AxialGap, BUCKLING_MARGIN, SEAT_LINEAR_TOLERANCE};
+use crate::spring_pose::{self, Deformation, ElementPose, Envelope, PoseSet};
+
+const AXIAL_EPS: f64 = 1e-9;
+const WITNESS_STEPS: usize = 8;
+
+/// The relaxed approach and compression proved before placing `closer`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpringStep {
+    pub site: usize,
+    pub seat: usize,
+    pub closer: usize,
+    pub seat_origin: [f64; 3],
+    pub approach: [f64; 3],
+    pub stroke: f64,
+    pub peak_force: f64,
+}
+
+#[derive(Clone, Copy)]
+struct Solid {
+    handle: Handle,
+    bounds: BBox,
+}
+
+impl Solid {
+    fn new(backend: &mut impl GeometryBackend, handle: Handle) -> GeometryResult<Self> {
+        let bounds = member_box(backend, handle)
+            .ok_or_else(|| GeometryError::new("could not measure a finite obstacle box"))?;
+        Ok(Self { handle, bounds })
+    }
+}
+
+/// A coil path in an obstacle's stationary frame. The deformation and frame
+/// translation are both affine in t. The coil keeps its solved clocking.
+#[derive(Clone, Copy)]
+struct Path {
+    frame: Transform,
+    shift: [f64; 3],
+    lengths: [f64; 2],
+}
+
+impl Path {
+    fn new(frame: Transform, length: f64) -> Self {
+        Self {
+            frame,
+            shift: [0.0; 3],
+            lengths: [length; 2],
+        }
+    }
+
+    fn translated(self, shift: [f64; 3]) -> Self {
+        Self { shift, ..self }
+    }
+
+    fn at(self, t: f64) -> (Transform, f64) {
+        (
+            shift(self.frame, self.shift.map(|v| v * t)),
+            if t == 1.0 {
+                self.lengths[1]
+            } else {
+                self.lengths[0] + (self.lengths[1] - self.lengths[0]) * t
+            },
+        )
+    }
+
+    fn enclosing(self, mut band: Envelope) -> (Envelope, Transform) {
+        let [x, y, z] = self.frame.inverse().apply_dir(self.shift);
+        let side = x.hypot(y);
+        let lo = z.min(0.0);
+        let hi = self.lengths[0].max(self.lengths[1] + z);
+        band.length = hi - lo;
+        band.inner_radius = (band.inner_radius - side).max(0.0);
+        band.outer_radius += side;
+        (
+            band,
+            self.frame.compose(&Transform::translation(0.0, 0.0, lo)),
+        )
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Bow {
+    band: Envelope,
+    end: f64,
+    fraction: f64,
+}
+
+struct Installed {
+    pose: ElementPose,
+    body: Solid,
+    envelope: Envelope,
+}
+
+struct Hardware {
+    name: String,
+    members: [usize; 2],
+    axis: Option<Transform>,
+    solid: Option<Solid>,
+}
+
+/// Finished geometry shared by all branches of the mounting search.
+pub(crate) struct Scene<'a> {
+    design: &'a Design,
+    graph: &'a AssemblyGraph,
+    handles: Vec<Option<Handle>>,
+    members: Vec<Solid>,
+    hardware: Vec<Hardware>,
+    springs: Vec<Installed>,
+}
+
+fn shift(mut frame: Transform, delta: [f64; 3]) -> Transform {
+    frame.trans = std::array::from_fn(|i| frame.trans[i] + delta[i]);
+    frame
+}
+
+fn band_clear(
+    backend: &mut impl GeometryBackend,
+    band: Envelope,
+    frame: &Transform,
+    obstacle: Solid,
+) -> bool {
+    let bounds = band.bounds(frame);
+    // Exact axial half-spaces meet at the ground planes. For other orientations
+    // use the annular solid, so a clear rod or hollow bore can still pass.
+    crate::assembly_collision::box_separation(&bounds, &obstacle.bounds).is_some_and(|g| g > 0.0)
+        || band.build(backend, frame).is_ok_and(|tube| {
+            backend
+                .common_volume(tube, obstacle.handle)
+                .is_ok_and(|v| (0.0..=SPRING_OVERLAP_EPS).contains(&v))
+        })
+}
+
+fn coil_at(
+    backend: &mut impl GeometryBackend,
+    pose: &ElementPose,
+    frame: &Transform,
+    length: f64,
+) -> GeometryResult<Handle> {
+    let mut scratch = Design::default();
+    let shape = spring_pose::coil_geometry(&mut scratch, pose, length)
+        .map_err(|d| GeometryError::new(&d.message))?;
+    let (h, _) = crate::geom::lower_shape_to(&scratch, backend, shape).map_err(|ds| {
+        GeometryError::new(ds.first().map_or("coil lowering failed", |d| &d.message))
+    })?;
+    let h = crate::mechanism::place(backend, h, frame)?;
+    if backend.valid_single_solid(h)? {
+        Ok(h)
+    } else {
+        Err(GeometryError::new(
+            "installation coil is not one valid solid",
+        ))
+    }
+}
+
+fn terminal(frame: Transform, length: f64, end: usize) -> Transform {
+    frame.compose(&Transform::translation(
+        0.0,
+        0.0,
+        if end == 0 { 0.0 } else { length },
+    ))
+}
+
+fn bearing(
+    backend: &mut impl GeometryBackend,
+    coil: Handle,
+    seat: Handle,
+    frame: Transform,
+    end: usize,
+) -> GeometryResult<Option<(f64, Handle)>> {
+    let normal = frame.z_axis().map(|x| if end == 0 { -x } else { x });
+    backend.planar_bearing(
+        coil,
+        seat,
+        frame.trans,
+        normal,
+        normal,
+        SEAT_LINEAR_TOLERANCE,
+    )
+}
+
+fn full_bearing_band(
+    backend: &mut impl GeometryBackend,
+    seat: Solid,
+    frame: Transform,
+    mut band: Envelope,
+    end: usize,
+) -> GeometryResult<bool> {
+    let tol = SEAT_LINEAR_TOLERANCE;
+    band.length = 2.0 * tol;
+    let pad = band.build(backend, &terminal(frame, -band.length, end))?;
+    let Some((_, mask)) = bearing(backend, pad, seat.handle, frame, end)? else {
+        return Ok(false);
+    };
+    let slab = frame.compose(&Transform::translation(0.0, 0.0, -tol));
+    let slab = band.build(backend, &slab)?;
+    let required = std::f64::consts::PI
+        * (band.outer_radius.powi(2) - band.inner_radius.powi(2))
+        * band.length;
+    let covered = backend.common_volume(slab, mask)?;
+    Ok(covered.is_finite() && covered >= required - SPRING_OVERLAP_EPS)
+}
+
+impl<'a> Scene<'a> {
+    pub(crate) fn new(
+        design: &'a Design,
+        graph: &'a AssemblyGraph,
+        solved: &SolveResult,
+        poses: PoseSet,
+        handles: &[Handle],
+        backend: &mut impl GeometryBackend,
+    ) -> Result<Self, Diagnostic> {
+        let mut scene = Self {
+            design,
+            graph,
+            handles: handles.iter().copied().map(Some).collect(),
+            members: Vec::new(),
+            hardware: Vec::new(),
+            springs: Vec::new(),
+        };
+        let Some(first) = poses.elements.first() else {
+            // The caller handles unplaced sites and roots without a complete site.
+            return Ok(scene);
+        };
+        scene.members = handles
+            .iter()
+            .map(|&h| Solid::new(backend, h))
+            .collect::<Result<_, _>>()
+            .map_err(|e| scene.diagnostic(first, "mounting obstacles", e.message, false))?;
+        for pose in poses.elements {
+            let measured = spring_pose::measure_pose(design, &pose, &scene.handles, backend);
+            if let Some(d) = measured
+                .diagnostics
+                .into_iter()
+                .find(|d| d.severity == crate::diag::Severity::Error)
+            {
+                return Err(d);
+            }
+            if measured.bearings.iter().any(Option::is_none)
+                || (pose.guide.is_some() && measured.guide.is_none())
+            {
+                return Err(scene.diagnostic(
+                    &pose,
+                    "installed pose",
+                    "finished guide or bearing could not be measured",
+                    false,
+                ));
+            }
+            let body = measured.body.ok_or_else(|| {
+                scene.diagnostic(
+                    &pose,
+                    "installed pose",
+                    "coil could not be validated",
+                    false,
+                )
+            })?;
+            let body = Solid::new(backend, body)
+                .map_err(|e| scene.diagnostic(&pose, "installed pose", e.message, false))?;
+            scene.springs.push(Installed {
+                pose,
+                body,
+                envelope: measured.envelope,
+            });
+        }
+        let named = crate::assembly_export::hardware(design, graph, vec![]);
+        let attachments = named
+            .fasteners
+            .iter()
+            .filter_map(|f| {
+                let e = graph.edges.get(f.edge)?;
+                let c = design.connectors.get(e.connector)?;
+                Some((
+                    [e.a, e.b],
+                    world_interface_frame(design, graph, solved, c.a, e.a),
+                    1.0,
+                ))
+            })
+            .chain(named.nuts.iter().map(|n| {
+                let s = n.site;
+                let frame = design
+                    .connectors
+                    .get(s.connector)
+                    .and_then(|c| world_interface_frame(design, graph, solved, c.a, s.panel));
+                ([s.panel, s.part], frame, -1.0)
+            }));
+        scene.hardware = spring_hardware(design, graph, solved, &scene.handles, backend)
+            .into_iter()
+            .zip(attachments)
+            .map(|(h, (members, frame, side))| {
+                let axis = frame.map(|f| {
+                    if side > 0.0 {
+                        f
+                    } else {
+                        // Only the axis line and its outwards direction matter.
+                        let mut f = f;
+                        for row in &mut f.rot {
+                            row[1] = -row[1];
+                            row[2] = -row[2];
+                        }
+                        f
+                    }
+                });
+                Hardware {
+                    name: h.name,
+                    members,
+                    axis,
+                    solid: h.handle.ok().and_then(|h| Solid::new(backend, h).ok()),
+                }
+            })
+            .collect();
+        Ok(scene)
+    }
+
+    fn diagnostic(
+        &self,
+        p: &ElementPose,
+        phase: &str,
+        why: impl std::fmt::Display,
+        fail: bool,
+    ) -> Diagnostic {
+        p.diagnostic(
+            self.design,
+            format!("{phase}: {why}"),
+            if fail { "E0840" } else { "W0832" },
+        )
+    }
+
+    fn member_label(&self, d: Diagnostic, member: usize) -> Diagnostic {
+        let Some(shape) = self
+            .graph
+            .parts
+            .get(member)
+            .and_then(|m| self.design.shapes.get(m.shape.0))
+        else {
+            return d;
+        };
+        d.with_label(Label::new(shape.span, format!("mounting member #{member}")))
+    }
+
+    pub(crate) fn unresolved(&self, why: &str) -> Option<Diagnostic> {
+        self.springs
+            .first()
+            .map(|s| self.diagnostic(&s.pose, "mounting search", why, false))
+    }
+
+    pub(crate) fn fixed_seats(&self, fixed: u64) -> Option<Diagnostic> {
+        self.springs
+            .iter()
+            .find(|s| Self::installed(s, fixed))
+            .map(|s| {
+                self.diagnostic(
+                    &s.pose,
+                    "mounting search",
+                    "both seats are fixed during the search",
+                    false,
+                )
+            })
+    }
+
+    fn present(present: u64, m: usize) -> bool {
+        present & (1 << m) != 0
+    }
+
+    fn installed(s: &Installed, present: u64) -> bool {
+        [s.pose.members.a, s.pose.members.b]
+            .into_iter()
+            .all(|m| Self::present(present, m))
+    }
+
+    // Only completed bonds and installed fasteners can secure the hold in
+    // this protocol. The path must exist in the assembly at this step.
+    fn secured(&self, present: u64, from: usize, to: usize) -> bool {
+        let mut reached = 1 << from;
+        for _ in 0..self.members.len() {
+            let before = reached;
+            for e in &self.graph.edges {
+                let pair = (1 << e.a) | (1 << e.b);
+                if pair & present == pair
+                    && pair & reached != 0
+                    && self.design.connectors.get(e.connector).is_some_and(|c| {
+                        matches!(
+                            c.kind,
+                            ConnectorKind::Glued
+                                | ConnectorKind::Bolted { .. }
+                                | ConnectorKind::PanelMount
+                        )
+                    })
+                {
+                    reached |= pair;
+                }
+            }
+            if Self::present(reached, to) {
+                return true;
+            }
+            if before == reached {
+                return false;
+            }
+        }
+        false
+    }
+
+    /// Check the spring actions induced by withdrawing a single member.
+    pub(crate) fn transition(
+        &self,
+        backend: &mut impl GeometryBackend,
+        present: u64,
+        moving: usize,
+        axis: [f64; 3],
+        travel: f64,
+    ) -> Result<Option<SpringStep>, Diagnostic> {
+        let after = present & !(1 << moving);
+        let mut closing = None;
+        for spring in self.springs.iter().filter(|s| Self::installed(s, present)) {
+            let p = &spring.pose;
+            if Self::installed(spring, after) {
+                let Some(obstacle) = self.members.get(moving) else {
+                    continue;
+                };
+                let path =
+                    Path::new(p.mount_frames[0], p.length()).translated(axis.map(|x| -x * travel));
+                self.clearance(
+                    backend,
+                    p,
+                    path,
+                    spring.envelope,
+                    *obstacle,
+                    "later member approach",
+                    None,
+                )
+                .map_err(|d| self.member_label(d, moving))?;
+                self.install_hardware(backend, p, spring.envelope, moving, present)?;
+                continue;
+            }
+            if closing.is_some() {
+                return Err(self.diagnostic(
+                    p,
+                    "closing stroke",
+                    "multiple coils contact the same closing member",
+                    false,
+                ));
+            }
+            closing = Some(self.close(backend, spring, [present, after], moving, axis, travel)?);
+        }
+        Ok(closing)
+    }
+
+    fn install_hardware(
+        &self,
+        backend: &mut impl GeometryBackend,
+        p: &ElementPose,
+        band: Envelope,
+        moving: usize,
+        present: u64,
+    ) -> Result<(), Diagnostic> {
+        for h in self.hardware.iter().filter(|h| {
+            h.members.contains(&moving) && h.members.into_iter().all(|m| Self::present(present, m))
+        }) {
+            // Bound the complete axial approach, including any clocking as the
+            // fastener is tightened, by a cylinder in the mate frame.
+            let (Some(solid), Some(frame)) = (h.solid, h.axis) else {
+                return Err(self.diagnostic(
+                    p,
+                    "hardware installation",
+                    format!("path of `{}` is unmeasured", h.name),
+                    false,
+                ));
+            };
+            let mut radius: f64 = 0.0;
+            let mut lo = f64::INFINITY;
+            for q in corners(solid.bounds).map(|q| frame.inverse().apply(q)) {
+                radius = radius.max(q[0].hypot(q[1]));
+                lo = lo.min(q[2]);
+            }
+            let coil = band.bounds(&p.mount_frames[0]);
+            let hi = corners(coil)
+                .into_iter()
+                .map(|q| frame.inverse().apply(q)[2])
+                .fold(lo, f64::max);
+            if hi <= lo {
+                continue;
+            }
+            let swept = Envelope {
+                inner_radius: 0.0,
+                outer_radius: radius,
+                length: hi - lo,
+            };
+            let coil_body = band
+                .build(backend, &p.mount_frames[0])
+                .map_err(|e| self.diagnostic(p, "hardware installation", e.message, false))?;
+            if !band_clear(
+                backend,
+                swept,
+                &frame.compose(&Transform::translation(0.0, 0.0, lo)),
+                Solid {
+                    handle: coil_body,
+                    bounds: coil,
+                },
+            ) {
+                return Err(self.diagnostic(
+                    p,
+                    "hardware installation",
+                    format!(
+                        "clearance from the spring to the approach of `{}` could not be bounded",
+                        h.name
+                    ),
+                    false,
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn close(
+        &self,
+        backend: &mut impl GeometryBackend,
+        s: &Installed,
+        [present, after]: [u64; 2],
+        closer: usize,
+        axis: [f64; 3],
+        travel: f64,
+    ) -> Result<SpringStep, Diagnostic> {
+        let p = &s.pose;
+        let (end, seat, sign) = if closer == p.members.b {
+            (0, p.members.a, 1.0)
+        } else {
+            (1, p.members.b, -1.0)
+        };
+        let fail = |phase, why, witnessed| {
+            self.member_label(self.diagnostic(p, phase, why, witnessed), closer)
+        };
+        let out = p.mount_frames[0].z_axis().map(|x| x * sign);
+        let gap = AxialGap::between(p.mount_frames[0], p.mount_frames[1]);
+        let error = |direction: [f64; 3]| {
+            axis.into_iter()
+                .zip(direction)
+                .map(|(a, b)| (a - b).powi(2))
+                .sum::<f64>()
+                .sqrt()
+                * travel
+        };
+        if !travel.is_finite() || travel <= 0.0 {
+            return Err(fail(
+                "closing stroke",
+                "the available withdrawal could not be bounded",
+                false,
+            ));
+        }
+        if error(out.map(|x| -x)) <= AXIAL_EPS {
+            return Err(fail(
+                "closing stroke",
+                "the available axial approach comes through the loaded side of the seat",
+                true,
+            ));
+        }
+        if error(out) > AXIAL_EPS || gap.tilt > AXIAL_EPS || gap.lateral > AXIAL_EPS {
+            return Err(fail(
+                "closing stroke",
+                "the seat path is not a traceable coaxial translation",
+                false,
+            ));
+        }
+        let length = p.length();
+        let free = p.coil.free_length();
+        let stroke = free - length;
+        if travel < stroke {
+            return Err(fail(
+                "closing stroke",
+                "available withdrawal cannot unload the coil to its free length",
+                true,
+            ));
+        }
+        // Compression and stress increase monotonically as length falls.
+        if p.proof.bind_margin < 0.0 || p.proof.corrected_stress > p.proof.stress_limit {
+            return Err(fail(
+                "closing stroke",
+                "the minimum length exceeds the bind or strength limit",
+                true,
+            ));
+        }
+        let (Some(base), Some(cap)) = (self.members.get(seat), self.members.get(closer)) else {
+            return Err(fail(
+                "closing stroke",
+                "finished seat solids are unavailable",
+                false,
+            ));
+        };
+        if let Some(g) = p.guide {
+            if !Self::present(after, g.member)
+                || (g.member != seat && !self.secured(after, g.member, seat))
+            {
+                return Err(fail(
+                    "guide entry",
+                    "the guide is not fixed to the first seat during installation",
+                    false,
+                ));
+            }
+        }
+        let frame = p.mount_frames[0];
+        let motion = Path {
+            frame,
+            shift: frame
+                .z_axis()
+                .map(|x| if end == 0 { 0.0 } else { -x * stroke }),
+            lengths: [length, free],
+        };
+        let (relaxed, _) = motion.at(1.0);
+        let relaxed_coil = coil_at(backend, p, &relaxed, free)
+            .map_err(|e| self.diagnostic(p, "relaxed seating", e.message, false))?;
+        match bearing(
+            backend,
+            relaxed_coil,
+            base.handle,
+            terminal(relaxed, free, end),
+            end,
+        ) {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                return Err(fail(
+                    "relaxed seating",
+                    "the first seat has no bearing under the relaxed coil",
+                    true,
+                ))
+            }
+            Err(e) => return Err(self.diagnostic(p, "relaxed seating", e.message, false)),
+        }
+
+        let installed_hardware = self
+            .hardware
+            .iter()
+            .filter(|h| h.members.into_iter().all(|m| Self::present(after, m)));
+        let installed_springs = self.springs.iter().filter(|s| Self::installed(s, after));
+        let entry_length = self
+            .members
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| Self::present(after, *i))
+            .map(|(_, s)| s.bounds)
+            .chain(
+                installed_hardware
+                    .clone()
+                    .filter_map(|h| h.solid.map(|s| s.bounds)),
+            )
+            .chain(
+                installed_springs
+                    .clone()
+                    .map(|s| s.envelope.bounds(&s.pose.mount_frames[0])),
+            )
+            .flat_map(corners)
+            .map(|q| relaxed.inverse().apply(q)[2] * sign)
+            .fold(0.0, f64::max)
+            + free
+            + crate::insertion::RETRACTION_MARGIN_MM;
+        let entry = Path::new(relaxed, free).translated(out.map(|x| x * entry_length));
+        let nominal = p.envelope;
+        let mut bow = None;
+        if p.proof.needs_verified_guide {
+            // At shorter lengths the active span retreats monotonically from
+            // the closing seat. Prove coverage at the onset of buckling credit.
+            let needs_guide_from =
+                free - p.coil.critical_deflection().unwrap_or_default() / BUCKLING_MARGIN;
+            let fraction = ((needs_guide_from - length) / stroke).clamp(0.0, 1.0);
+            let mut at_limit = p.clone();
+            let (frame, length) = motion.at(fraction);
+            let Some(g) = p.guide else {
+                return Err(fail(
+                    "closing stroke",
+                    "the stroke needs an unverified buckling guide",
+                    false,
+                ));
+            };
+            let Deformation::Axial { mut gap, .. } = p.deformation;
+            gap.length = length;
+            at_limit.mount_frames[0] = frame;
+            at_limit.deformation = Deformation::Axial {
+                gap,
+                compression: free - length,
+            };
+            let fit = spring_pose::measure_guide(self.design, &at_limit, g, &self.handles, backend)
+                .map_err(|d| {
+                    self.diagnostic(
+                        p,
+                        "closing stroke guide coverage",
+                        d.message,
+                        d.severity == crate::diag::Severity::Error,
+                    )
+                })?;
+            let (active, _) = fit.active_envelope(&at_limit, g);
+            bow = Some(Bow {
+                band: active,
+                end: (length - active.length) / 2.0,
+                fraction,
+            });
+        }
+        for (i, &obstacle) in self
+            .members
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| Self::present(after, *i))
+        {
+            let contact = (i == seat).then_some(end);
+            self.clearance(
+                backend,
+                p,
+                entry,
+                nominal,
+                obstacle,
+                "relaxed spring entry",
+                contact,
+            )
+            .and_then(|_| {
+                self.clearance(
+                    backend,
+                    p,
+                    motion,
+                    nominal,
+                    obstacle,
+                    "compression stroke",
+                    contact,
+                )?;
+                self.bow_clearance(backend, p, motion, bow, obstacle)
+            })
+            .map_err(|d| self.member_label(d, i))?;
+        }
+        let against_cap =
+            motion.translated(std::array::from_fn(|i| motion.shift[i] - out[i] * stroke));
+        let (touch, _) = against_cap.at(1.0);
+        let cap_entry = Path::new(touch, free).translated(out.map(|x| -x * (travel - stroke)));
+        self.clearance(
+            backend,
+            p,
+            cap_entry,
+            nominal,
+            *cap,
+            "closing member approach",
+            Some(1 - end),
+        )?;
+        self.clearance(
+            backend,
+            p,
+            against_cap,
+            nominal,
+            *cap,
+            "compression against closing member",
+            Some(1 - end),
+        )?;
+        self.bow_clearance(backend, p, against_cap, bow, *cap)?;
+        for (obstacle, ground_end) in [(*base, end), (*cap, 1 - end)] {
+            let terminal = p.contacts.get(ground_end).map(|c| c.frame).unwrap_or(frame);
+            if !full_bearing_band(backend, obstacle, terminal, nominal, ground_end).unwrap_or(false)
+            {
+                return Err(fail(
+                    "closing stroke",
+                    "bearing throughout the stroke could not be bounded",
+                    false,
+                ));
+            }
+        }
+        for h in installed_hardware {
+            let Some(solid) = h.solid else {
+                return Err(self.diagnostic(
+                    p,
+                    "spring approach",
+                    format!("installed `{}` is unmeasured", h.name),
+                    false,
+                ));
+            };
+            self.clearance(
+                backend,
+                p,
+                entry,
+                nominal,
+                solid,
+                &format!("relaxed entry past `{}`", h.name),
+                None,
+            )?;
+            self.clearance(
+                backend,
+                p,
+                motion,
+                nominal,
+                solid,
+                &format!("compression past `{}`", h.name),
+                None,
+            )?;
+            self.bow_clearance(backend, p, motion, bow, solid)?;
+        }
+        for other in installed_springs {
+            let name = format!("spring #{}", other.pose.site.0);
+            for path in [entry, motion] {
+                let band = nominal;
+                self.clearance(
+                    backend,
+                    p,
+                    path,
+                    band,
+                    other.body,
+                    &format!("installation past {name}"),
+                    None,
+                )?;
+                let (swept, frame) = path.enclosing(band);
+                let obstacle = Solid {
+                    handle: other
+                        .envelope
+                        .build(backend, &other.pose.mount_frames[0])
+                        .map_err(|e| self.diagnostic(p, "spring approach", e.message, false))?,
+                    bounds: other.envelope.bounds(&other.pose.mount_frames[0]),
+                };
+                if !band_clear(backend, swept, &frame, obstacle) {
+                    return Err(self.diagnostic(
+                        p,
+                        "spring approach",
+                        format!(
+                            "clearance from the allowed envelope of {name} could not be bounded"
+                        ),
+                        false,
+                    ));
+                }
+                self.bow_clearance(
+                    backend,
+                    p,
+                    path,
+                    bow.filter(|_| path.lengths[0] != path.lengths[1]),
+                    obstacle,
+                )?;
+            }
+        }
+        self.install_hardware(backend, p, s.envelope, closer, present)?;
+        if !self.secured(present, seat, closer) {
+            return Err(fail(
+                "release of preload",
+                "no completed bond or fastened path holds the closing member to the first seat",
+                false,
+            ));
+        }
+        Ok(SpringStep {
+            site: p.site.0,
+            seat,
+            closer,
+            seat_origin: terminal(relaxed, free, end).trans,
+            approach: out.map(|x| -x),
+            stroke,
+            peak_force: p.coil.force(length),
+        })
+    }
+
+    fn bow_clearance(
+        &self,
+        backend: &mut impl GeometryBackend,
+        p: &ElementPose,
+        path: Path,
+        bow: Option<Bow>,
+        obstacle: Solid,
+    ) -> Result<(), Diagnostic> {
+        let Some(Bow {
+            band,
+            end,
+            fraction,
+        }) = bow
+        else {
+            return Ok(());
+        };
+        let active = Path {
+            frame: path.frame.compose(&Transform::translation(0.0, 0.0, end)),
+            shift: path.shift.map(|x| x * fraction),
+            lengths: [path.lengths[0] - 2.0 * end, path.at(fraction).1 - 2.0 * end],
+        };
+        let (swept, frame) = active.enclosing(band);
+        if band_clear(backend, swept, &frame, obstacle) {
+            Ok(())
+        } else {
+            Err(self.diagnostic(
+                p,
+                "closing stroke",
+                "continuous guided bow clearance could not be bounded",
+                false,
+            ))
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn clearance(
+        &self,
+        backend: &mut impl GeometryBackend,
+        p: &ElementPose,
+        path: Path,
+        band: Envelope,
+        obstacle: Solid,
+        phase: &str,
+        contact: Option<usize>,
+    ) -> Result<(), Diagnostic> {
+        let (end_frame, end_length) = path.at(1.0);
+        let start_box = Envelope {
+            length: path.lengths[0],
+            ..band
+        }
+        .bounds(&path.frame);
+        let end_box = Envelope {
+            length: end_length,
+            ..band
+        }
+        .bounds(&end_frame);
+        let bounds = BBox {
+            min: std::array::from_fn(|i| start_box.min[i].min(end_box.min[i])),
+            max: std::array::from_fn(|i| start_box.max[i].max(end_box.max[i])),
+        };
+        let (swept, frame) = path.enclosing(band);
+        if crate::assembly_collision::box_separation(&bounds, &obstacle.bounds)
+            .is_some_and(|g| g > 0.0)
+            || band_clear(backend, swept, &frame, obstacle)
+        {
+            return Ok(());
+        }
+        // An enclosing tube may contain empty spaces between turns. Only a
+        // sampled exact coil can witness obstruction. Clear samples leave W0832.
+        let bounds = band.bounds(&path.frame);
+        let delta = path.shift;
+        let mut start: f64 = 0.0;
+        let mut end: f64 = 1.0;
+        if path.lengths[0] == path.lengths[1] {
+            for (i, d) in delta
+                .into_iter()
+                .enumerate()
+                .filter(|(_, d)| d.abs() > AXIAL_EPS)
+            {
+                let a = (obstacle.bounds.min[i] - bounds.max[i]) / d;
+                let b = (obstacle.bounds.max[i] - bounds.min[i]) / d;
+                start = start.max(a.min(b));
+                end = end.min(a.max(b));
+            }
+        }
+        if end < start {
+            return Ok(());
+        }
+        let fixed = (path.lengths[0] == path.lengths[1])
+            .then(|| coil_at(backend, p, &path.frame, path.lengths[0]))
+            .transpose()
+            .map_err(|e| self.diagnostic(p, phase, e.message, false))?;
+        for j in 0..=WITNESS_STEPS {
+            let t = start + (end - start) * j as f64 / WITNESS_STEPS as f64;
+            let (frame, length) = path.at(t);
+            let mut sample = band;
+            sample.length = length;
+            if crate::assembly_collision::box_separation(&sample.bounds(&frame), &obstacle.bounds)
+                .is_some_and(|g| g > 0.0)
+            {
+                continue;
+            }
+            let mark = backend.arena_mark();
+            let overlap = (|| {
+                let exact = if let Some(h) = fixed {
+                    let [x, y, z] = delta.map(|v| v * t);
+                    backend.translate(h, x, y, z)?
+                } else {
+                    coil_at(backend, p, &frame, length)?
+                };
+                let v = backend.common_volume(exact, obstacle.handle)?;
+                if v > SPRING_OVERLAP_EPS {
+                    if let Some(end) = contact {
+                        let f = terminal(frame, length, end);
+                        if let Some((_, mask)) = bearing(backend, exact, obstacle.handle, f, end)? {
+                            let outside = backend.cut(obstacle.handle, mask)?;
+                            return backend.common_volume(exact, outside);
+                        }
+                    }
+                }
+                Ok(v)
+            })();
+            backend
+                .arena_truncate(mark)
+                .map_err(|e| self.diagnostic(p, phase, e.message, false))?;
+            if let Ok(v) = overlap {
+                if v.is_finite() && v > SPRING_OVERLAP_EPS {
+                    return Err(self.diagnostic(p, phase, format!("coil overlaps the obstacle by {v:.6} mm³ at length {length:.6} mm and {:.6} mm along the checked path", path.shift[0].hypot(path.shift[1]).hypot(path.shift[2]) * t), true));
+                }
+            }
+        }
+        Err(self.diagnostic(
+            p,
+            phase,
+            "clearance could not be bounded between measured poses",
+            false,
+        ))
+    }
+}
+
+fn corners(b: BBox) -> [[f64; 3]; 8] {
+    std::array::from_fn(|i| {
+        std::array::from_fn(|j| {
+            if i & (1 << j) == 0 {
+                b.min[j]
+            } else {
+                b.max[j]
+            }
+        })
+    })
+}
+
+/// Initial geometry failures are localized even before the spring scene exists.
+pub(crate) fn unavailable(
+    design: &Design,
+    solved: &SolveResult,
+    graph: &AssemblyGraph,
+    why: &str,
+) -> Vec<Diagnostic> {
+    let poses = spring_pose::resolve_poses(design, graph, solved);
+    poses
+        .elements
+        .first()
+        .map(|p| p.diagnostic(design, why, "W0832"))
+        .into_iter()
+        .chain(poses.diagnostics)
+        .collect()
+}
