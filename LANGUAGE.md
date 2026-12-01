@@ -2555,17 +2555,22 @@ fn main() { process fdm; emit spring_fixture(); }
 Leave `at` off a passive joint to solve its coordinate from spring effort, applied loads,
 and stop reactions. Its range limits the admissible positions. A physical stop supplies
 a reaction at contact. Add dead loads explicitly, including any weight needed by the solve.
-A dead couple is supported for a coaxial rotation. A loaded normal uses a rail or pivot and
-`spring_stop`. A `rest` retains its existing geometric seating convention.
+A dead couple is supported for a coaxial rotation. Use a rail or pivot and `spring_stop`
+for a separating contact. Statics rejects an equilibrium that requires a `nest` to pull
+along its lift axis or a `rest` to carry a normal reaction or tipping moment (`E0841`).
+Connectors with unsupported free motions, such as a retained hinge or a bolt's spin,
+also produce `E0841` in a statics solve.
 
 Use located interfaces with both stop +Z axes pointing into the allowed half-space.
 The gap is the projection from the support plane to the hit plane along the support's
 +Z. The two axes must agree within 0.1° at contact. Place the origins on the finished
 bearing planes. The kernel checks the planar patch and nonpenetration before certifying
 contact. An open stop has zero reaction. An active stop supports preload along its normal
-only when separation requires positive restoring work, its support is independently
-rigidly anchored to ground, and the certified lower reaction bound is positive. Pin and
-rail slide-off are checked independently, including when a stop is open.
+only when its support is independently rigidly anchored to ground, its hit member is
+fixed in all six DOF to the spring-loaded body, and the certified lower reaction bound
+stays strictly positive at the same finished pose with every `load(...)` removed.
+Reported reactions and `stop_reaction` obligations include the declared loads.
+Pin and rail slide-off and nest retention are checked independently.
 
 Each emit with both operands gets its own check. Use separate emits for separate loads,
 typically by passing a load parameter to the same assembly function. An explicit `at`

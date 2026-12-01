@@ -1235,12 +1235,15 @@ carriage settles under the coil force and the declared dead load. Put a located
 bearing on the cap and another on the carriage. Point both stop axes into the
 allowed half-space and use `spring_stop` on those faces. Bond the cap to the base
 through its own connector so the supporting path reaches ground independently of
-the carriage. Keep the rail mechanically captive if the load opens the stop.
+the carriage. Put the hit face on the spring-loaded body or on a member rigidly
+fixed to it. Keep the rail mechanically captive if the load opens the stop.
 
 Run `datum check examples/spring_plunger.datum`, then
 `datum assembly examples/spring_plunger.datum`. The latter reports the measured
-preload and the stop bearing. The 10 N load holds the upper stop at 3.265 N and
-passes the `>= 3N` obligation. To check a released plunger, use 20 N and compare
+stop reaction and its bearing. With the 10 N load applied, the upper stop carries
+3.265 N and passes the `>= 3N` obligation. Assembly credits preload only when
+the stop has a certified positive lower reaction bound at the same pose with all
+`load(...)` calls removed from the balance. To check a released plunger, use 20 N and compare
 its upper reaction with `== 0N`. The carriage settles at about 6.985 mm. To check
 the effort needed to hold a pose, prescribe `at` on the rail and use
 `drive_force` on its two located interfaces. [Complete plunger example](../examples/spring_plunger.datum)

@@ -2175,6 +2175,18 @@ fn holding_edges<'g>(
         .collect()
 }
 
+/// Whether a nest contributes ordinary retention claims for this member.
+pub(crate) fn held_by_nest(design: &Design, graph: &AssemblyGraph, member: usize) -> bool {
+    holding_edges(design, graph, member, located_edges(design, graph, member))
+        .iter()
+        .any(|e| {
+            design
+                .connectors
+                .get(e.connector)
+                .is_some_and(|c| c.kind == ConnectorKind::Nested)
+        })
+}
+
 /// [`located_dof`] over the connectors that hold `member` ([`holding_edges`], not empty).
 fn located_dof_held(
     design: &Design,

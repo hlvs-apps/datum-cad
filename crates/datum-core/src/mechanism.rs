@@ -20,7 +20,8 @@
 //! and total (every loop is bounded).
 
 use crate::assembly::Transform;
-use crate::ir::{ConnectorKind, Design, MechKind};
+use crate::diag::{Diagnostic, Label};
+use crate::ir::{ConnectorKind, Design, DofSet, MechKind};
 
 /// The number of joint coordinates of a mechanism joint kind.
 pub fn coordinate_count(kind: MechKind) -> usize {
@@ -276,11 +277,49 @@ pub struct PoseSolution {
 /// One tree edge of the fast walk.
 #[derive(Clone, Debug)]
 struct TreeEdge {
+    connector: usize,
     parent: usize,
     child: usize,
+    from_is_a: bool,
     /// For a mechanism joint: `(joint, from_is_a, F_parent, F_child)`; otherwise the fixed
     /// relative transform the regular walk derived.
     motion: EdgeMotion,
+    /// Populated only by the statics walk.
+    virtual_mate: Option<VirtualMate>,
+}
+
+#[derive(Clone, Debug)]
+struct VirtualMate {
+    parent_frame: Transform,
+    start: usize,
+    axes: &'static [VirtualAxis],
+}
+
+#[derive(Clone, Copy, Debug)]
+enum VirtualAxis {
+    Lift,
+    NestLift,
+    TiltX,
+    TiltY,
+    Spin,
+}
+
+impl VirtualAxis {
+    fn motion(self, value: f64) -> Transform {
+        let (s, c) = value.sin_cos();
+        match self {
+            Self::Lift | Self::NestLift => Transform::translation(0.0, 0.0, value),
+            Self::TiltX => Transform {
+                rot: [[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]],
+                trans: [0.0; 3],
+            },
+            Self::TiltY => Transform {
+                rot: [[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]],
+                trans: [0.0; 3],
+            },
+            Self::Spin => rot_z_transform(value),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -297,6 +336,7 @@ enum EdgeMotion {
 /// One loop-closing connector of the fast walk.
 #[derive(Clone, Debug)]
 struct CutEdge {
+    connector: usize,
     kind: ConnectorKind,
     member_a: usize,
     member_b: usize,
@@ -374,9 +414,12 @@ impl FastWalk {
                 None => EdgeMotion::Fixed(relative(&solved, p, m)),
             };
             tree.push(TreeEdge {
+                connector: e.connector,
                 parent: p,
                 child: m,
+                from_is_a: e.a == p,
                 motion,
+                virtual_mate: None,
             });
         }
         let mut cuts = Vec::new();
@@ -405,6 +448,7 @@ impl FastWalk {
                 .filter(|m| m.kind != MechKind::Rest)
                 .and_then(|m| m.at);
             cuts.push(CutEdge {
+                connector: ci,
                 kind: conn.kind,
                 member_a: e.a,
                 member_b: e.b,
@@ -420,6 +464,15 @@ impl FastWalk {
 
     /// Member placements at coordinates `q`.
     fn place(&self, design: &Design, q: &[Vec<f64>]) -> Vec<Option<Transform>> {
+        self.place_with_virtual(design, q, &[])
+    }
+
+    fn place_with_virtual(
+        &self,
+        design: &Design,
+        q: &[Vec<f64>],
+        virtual_q: &[f64],
+    ) -> Vec<Option<Transform>> {
         let mut p: Vec<Option<Transform>> = vec![None; self.n];
         if self.n > 0 {
             p[0] = Some(Transform::IDENTITY);
@@ -439,14 +492,35 @@ impl FastWalk {
                         *joint,
                         q.get(*joint).map(|v| v.as_slice()).unwrap_or(&[]),
                     );
-                    // Only the statics walk supplies the fourth, virtual normal
-                    // displacement of a rest, for testing the work of its reaction.
-                    let k = q.get(*joint).and_then(|v| v.get(3)).map_or(k, |&lift| {
-                        k.compose(&Transform::translation(0.0, 0.0, lift))
-                    });
                     let k = if *from_is_a { k } else { k.inverse() };
                     f_from.compose(&k).compose(&f_to.inverse())
                 }
+            };
+            let rel = if let Some(mate) = &e.virtual_mate {
+                let values = virtual_q.get(mate.start..).unwrap_or_default();
+                let mut motion = Transform::IDENTITY;
+                let mut moved = false;
+                for (&axis, &value) in mate.axes.iter().zip(values) {
+                    if value != 0.0 {
+                        motion = motion.compose(&axis.motion(value));
+                        moved = true;
+                    }
+                }
+                if moved {
+                    let motion = if e.from_is_a {
+                        motion
+                    } else {
+                        motion.inverse()
+                    };
+                    mate.parent_frame
+                        .compose(&motion)
+                        .compose(&mate.parent_frame.inverse())
+                        .compose(&rel)
+                } else {
+                    rel
+                }
+            } else {
+                rel
             };
             p[e.child] = Some(pp.compose(&rel));
         }
@@ -475,15 +549,17 @@ impl FastWalk {
 pub(crate) enum StaticsConstraint {
     Closure,
     Driver { joint: usize, component: usize },
-    Rest { joint: usize },
+    NestLift { connector: usize },
+    UnmodeledReaction { connector: usize },
 }
 
 /// The ordinary mechanism spanning tree and cut equations, augmented with
-/// independent rows for prescribed coordinates and a virtual lift at each rest.
+/// prescribed coordinates and virtual motions for suspect seated reactions.
 pub(crate) struct StaticsWalk {
     walk: FastWalk,
     pub coordinates: Vec<(usize, usize)>,
     pub drivers: Vec<(usize, usize, f64)>,
+    pub virtual_count: usize,
 }
 
 impl StaticsWalk {
@@ -491,7 +567,30 @@ impl StaticsWalk {
         design: &Design,
         graph: &crate::assembly::AssemblyGraph,
         overrides: &[CoordOverride],
-    ) -> Self {
+        source: crate::span::Span,
+    ) -> Result<Self, Diagnostic> {
+        // The geometric walk seats legacy mates as rigid transforms. Reject
+        // freedoms without a statics coordinate or a seated reaction check.
+        for edge in &graph.edges {
+            let Some(conn) = design.connectors.get(edge.connector) else {
+                continue;
+            };
+            let modeled = conn.kind.mech_joint().is_some() || conn.kind == ConnectorKind::Nested;
+            let fixed = conn.removed_dof() == DofSet::ALL
+                && conn.intended_free == DofSet::EMPTY
+                && conn.kind.ride().is_none();
+            if !modeled && !fixed {
+                return Err(Diagnostic::error(
+                    format!(
+                        "spring statics cannot model the free motion of a {} connector",
+                        conn.kind.name()
+                    ),
+                    conn.span,
+                )
+                .with_code("E0841")
+                .with_label(Label::new(source, "statics declared here")));
+            }
+        }
         let modeled = design
             .mech_joints
             .iter()
@@ -508,15 +607,46 @@ impl StaticsWalk {
                 .map(|&(_, _, v)| v)
                 .or(default)
         };
-        for edge in &walk.tree {
+        let mut virtual_count = 0;
+        for edge in &mut walk.tree {
+            if let Some(conn) = design.connectors.get(edge.connector) {
+                use VirtualAxis::*;
+                let axes: &[_] = match conn.kind {
+                    ConnectorKind::Nested => &[NestLift, Spin],
+                    ConnectorKind::Rest { .. } => &[Lift, TiltX, TiltY],
+                    ConnectorKind::Slide { .. } => &[Spin],
+                    _ => &[],
+                };
+                if !axes.is_empty() {
+                    let iface = if edge.from_is_a { conn.a } else { conn.b };
+                    let frame = graph.parts.get(edge.parent).and_then(|p| {
+                        crate::assembly::interface_member_frame(design, iface, p.shape)
+                            .ok()
+                            .flatten()
+                    });
+                    let Some(parent_frame) = frame else {
+                        return Err(Diagnostic::error(
+                            "spring statics requires a located connector frame",
+                            conn.span,
+                        )
+                        .with_code("E0841")
+                        .with_label(Label::new(source, "statics declared here")));
+                    };
+                    edge.virtual_mate = Some(VirtualMate {
+                        parent_frame,
+                        start: virtual_count,
+                        axes,
+                    });
+                    virtual_count += axes.len();
+                }
+            }
             let EdgeMotion::Joint { joint, .. } = edge.motion else {
                 continue;
             };
             let Some(spec) = design.mech_joints.get(joint) else {
                 continue;
             };
-            let count = coordinate_count(spec.kind) + usize::from(spec.kind == MechKind::Rest);
-            for c in 0..count {
+            for c in 0..coordinate_count(spec.kind) {
                 if coordinates.contains(&(joint, c)) {
                     continue;
                 }
@@ -539,15 +669,21 @@ impl StaticsWalk {
                 }
             }
         }
-        Self {
+        Ok(Self {
             walk,
             coordinates,
             drivers,
-        }
+            virtual_count,
+        })
     }
 
-    pub fn placements(&self, design: &Design, q: &[Vec<f64>]) -> Vec<Option<Transform>> {
-        self.walk.place(design, q)
+    pub fn placements(
+        &self,
+        design: &Design,
+        q: &[Vec<f64>],
+        virtual_q: &[f64],
+    ) -> Vec<Option<Transform>> {
+        self.walk.place_with_virtual(design, q, virtual_q)
     }
 
     /// Also validate the true constrained angles. The small-angle residual
@@ -570,6 +706,7 @@ impl StaticsWalk {
         &self,
         q: &[Vec<f64>],
         p: &[Option<Transform>],
+        virtual_q: &[f64],
     ) -> Vec<(StaticsConstraint, f64)> {
         let mut out = Vec::new();
         let mut rows = Vec::new();
@@ -585,9 +722,18 @@ impl StaticsWalk {
             constrained_components(c.kind, &e, c.at, &mut rows);
             for (i, &v) in rows.iter().enumerate() {
                 let (kind, scale) = match (c.kind, c.joint, i) {
-                    (ConnectorKind::Rest { joint }, _, 0) => {
-                        (StaticsConstraint::Rest { joint }, 1.0)
-                    }
+                    (ConnectorKind::Nested, _, 2) => (
+                        StaticsConstraint::NestLift {
+                            connector: c.connector,
+                        },
+                        1.0,
+                    ),
+                    (ConnectorKind::Nested, _, 5) | (ConnectorKind::Rest { .. }, _, _) => (
+                        StaticsConstraint::UnmodeledReaction {
+                            connector: c.connector,
+                        },
+                        if i == 0 { 1.0 } else { ROT_SCALE_MM },
+                    ),
                     (ConnectorKind::Pivot { .. }, Some(joint), 5) => (
                         StaticsConstraint::Driver {
                             joint,
@@ -606,7 +752,6 @@ impl StaticsWalk {
                     _ => {
                         let rotational = match c.kind {
                             ConnectorKind::Slide { .. } | ConnectorKind::Rail { .. } => i >= 2,
-                            ConnectorKind::Rest { .. } => i >= 1,
                             _ => i >= 3,
                         };
                         (
@@ -623,11 +768,18 @@ impl StaticsWalk {
                 out.push((StaticsConstraint::Driver { joint, component }, value - at));
             }
         }
-        for &(joint, component) in &self.coordinates {
-            if component == 3 {
-                if let Some(lift) = q.get(joint).and_then(|row| row.get(component)) {
-                    out.push((StaticsConstraint::Rest { joint }, *lift));
-                }
+        for edge in &self.walk.tree {
+            let Some(mate) = &edge.virtual_mate else {
+                continue;
+            };
+            let values = virtual_q.get(mate.start..).unwrap_or_default();
+            for (&axis, &value) in mate.axes.iter().zip(values) {
+                let connector = edge.connector;
+                let kind = match axis {
+                    VirtualAxis::NestLift => StaticsConstraint::NestLift { connector },
+                    _ => StaticsConstraint::UnmodeledReaction { connector },
+                };
+                out.push((kind, value));
             }
         }
         out
