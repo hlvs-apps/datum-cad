@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.17.0.0] - 2026-12-01
+
+### Added
+
+- **Cut sheet parts from a datum assembly.** Select `laser_cut` to export one millimetre-scale SVG and DXF per plate alongside its STEP and STL. Set `kerf` to the measured cut width, or leave it at zero for compensation in CAM.
+- Verify sheet thickness, through cuts and cutter reach on the built solid. The tab-and-slot stand and bonded window examples show how flat cutter paths correspond to solved 3D assemblies. Fusion exports retain parametric plates and joints and record each plate's kerf and sheet normal.
+
+### Fixed
+
+- Each emitted part keeps its manufacturing settings. Later assignments cannot change its cutter files, wall check, or material diagnostic. Conflicting manufacturing settings for a shared part report both uses.
+
 ## [0.15.0.0] - 2026-11-30
 
 ### Added
