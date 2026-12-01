@@ -2118,6 +2118,12 @@ pub enum Metric {
     /// `spring_force(site)` — axial load magnitude at each applicable emitted pose.
     /// The predicate's `a` and `b` identify the seats' provided shapes.
     SpringForce(crate::spring::SpringSiteId),
+    /// Compressive normal reaction of an emitted stop.
+    StopReaction(crate::spring_statics::StopSiteId),
+    /// Signed force holding an axial driver, identified by its two interface IDs.
+    DriveForce(usize, usize),
+    /// Signed torque holding a pivot driver, identified by its two interface IDs.
+    DriveTorque(usize, usize),
 }
 
 impl Metric {
@@ -2132,6 +2138,9 @@ impl Metric {
             Metric::Mass => "mass",
             Metric::Weight => "weight",
             Metric::SpringForce(_) => "spring force",
+            Metric::StopReaction(_) => "stop reaction",
+            Metric::DriveForce(..) => "drive force",
+            Metric::DriveTorque(..) => "drive torque",
         }
     }
 
@@ -2149,7 +2158,11 @@ impl Metric {
             Metric::Interference | Metric::InterferenceWithin | Metric::Volume => "mm³",
             Metric::SafetyFactor(_) => "",
             Metric::Mass => "t",
-            Metric::Weight | Metric::SpringForce(_) => "N",
+            Metric::Weight
+            | Metric::SpringForce(_)
+            | Metric::StopReaction(_)
+            | Metric::DriveForce(..) => "N",
+            Metric::DriveTorque(..) => "N·mm",
         }
     }
 
@@ -2165,7 +2178,10 @@ impl Metric {
             | Metric::Volume
             | Metric::Mass
             | Metric::Weight
-            | Metric::SpringForce(_) => None,
+            | Metric::SpringForce(_)
+            | Metric::StopReaction(_)
+            | Metric::DriveForce(..)
+            | Metric::DriveTorque(..) => None,
         }
     }
 }
@@ -2472,6 +2488,10 @@ pub struct Design {
     /// Physical force elements, indexed by [`crate::spring::SpringSiteId`].
     /// The indices remain stable in a [`Design::scoped_to`] copy.
     pub spring_sites: Vec<crate::spring::SpringSite>,
+    /// Unilateral contacts with stable site IDs across scoped copies.
+    pub spring_stops: Vec<crate::spring_statics::SpringStop>,
+    /// Dead wrenches in each applicable deliverable's ground axes.
+    pub applied_loads: Vec<crate::spring_statics::AppliedLoad>,
     /// The deliverable this design's single-root analyses are SCOPED to
     /// ([`Design::scoped_to`]): the root [`crate::assembly::build_graph`], the inferred
     /// lowering ([`crate::geom::lower_with_placements`]) and the insertion order read.
@@ -2610,6 +2630,8 @@ impl std::fmt::Debug for Design {
             rides,
             springs,
             spring_sites,
+            spring_stops,
+            applied_loads,
             scope_root,
             // Presentation metadata (STEP product names), never read by the lowering:
             // not rendered, so the golden IR dumps stay byte-identical.
@@ -2668,6 +2690,12 @@ impl std::fmt::Debug for Design {
         }
         if !spring_sites.is_empty() {
             d.field("spring_sites", spring_sites);
+        }
+        if !spring_stops.is_empty() {
+            d.field("spring_stops", spring_stops);
+        }
+        if !applied_loads.is_empty() {
+            d.field("applied_loads", applied_loads);
         }
         // Omitted while empty: only a design with printed threads / mechanism
         // connectors renders them, so every other IR dump is unchanged (D9).

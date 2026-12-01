@@ -86,6 +86,8 @@ pub enum Type {
     Spring,
     /// One physical force element between located seats.
     SpringSite,
+    /// A declared unilateral contact.
+    StopSite,
     /// An opaque rod or bore guide claim.
     SpringGuide,
     /// A RETAINED JOINT spec (W5): the result of `ball_joint(...)` / `hinge_joint(...)`.
@@ -188,6 +190,7 @@ impl Type {
             "Material" => Some(Type::Material),
             "Spring" => Some(Type::Spring),
             "SpringSite" => Some(Type::SpringSite),
+            "StopSite" => Some(Type::StopSite),
             "SpringGuide" => Some(Type::SpringGuide),
             // A retained-joint spec (`fn link(j: Joint)`).
             "Joint" => Some(Type::Joint),
@@ -271,6 +274,7 @@ impl Type {
             Type::Material => "Material".to_string(),
             Type::Spring => "Spring".to_string(),
             Type::SpringSite => "SpringSite".to_string(),
+            Type::StopSite => "StopSite".to_string(),
             Type::SpringGuide => "SpringGuide".to_string(),
             Type::Joint => "Joint".to_string(),
             Type::StandardPart => "StandardPart".to_string(),

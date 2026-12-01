@@ -3250,6 +3250,11 @@ pub fn is_yielding_builtin(name: &str) -> bool {
             | "spring_bore"
             | "wire_tensile_strength"
             | "spring_force"
+            | "spring_stop"
+            | "load"
+            | "stop_reaction"
+            | "drive_force"
+            | "drive_torque"
     )
 }
 
@@ -3413,6 +3418,24 @@ fn builtin(name: &str) -> Option<Builtin> {
             Type::Scalar(Dimension::Stress),
         ),
         "spring_force" => b(vec![Type::SpringSite], Type::Scalar(Dimension::Force)),
+        "spring_stop" => b(vec![Type::Face, Type::Face], Type::StopSite),
+        "load" => Builtin {
+            required: Some(2),
+            ..b(
+                vec![
+                    Type::Face,
+                    Type::Tuple(vec![Type::Scalar(Dimension::Force); 3]),
+                    Type::Tuple(vec![Type::Scalar(Dimension::Torque); 3]),
+                ],
+                Type::Unit,
+            )
+        },
+        "stop_reaction" => b(vec![Type::StopSite], Type::Scalar(Dimension::Force)),
+        "drive_force" => b(vec![Type::Face, Type::Face], Type::Scalar(Dimension::Force)),
+        "drive_torque" => b(
+            vec![Type::Face, Type::Face],
+            Type::Scalar(Dimension::Torque),
+        ),
         // Datum / axis construction.
         "datum_z" => b(vec![], Type::Axis),
         // Geometry builders return symbolic stub solids.

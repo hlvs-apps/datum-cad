@@ -1555,7 +1555,10 @@ pub fn fem_op_is_sound(metric: Metric, op: CompareOp) -> bool {
         Metric::Clearance
         | Metric::Interference
         | Metric::InterferenceWithin
-        | Metric::SpringForce(_) => true,
+        | Metric::SpringForce(_)
+        | Metric::StopReaction(_)
+        | Metric::DriveForce(..)
+        | Metric::DriveTorque(..) => true,
         // (Physical properties are judged per part at discharge: a sparse-infill FDM
         // part's solid mass is only an upper bound — see `discharge_physical`.)
         Metric::Volume | Metric::Mass | Metric::Weight => true,
@@ -1987,6 +1990,9 @@ fn measure(
         }
         Metric::SpringForce(_) => {
             return Err("spring force requires a spring pose proof".to_owned())
+        }
+        Metric::StopReaction(_) | Metric::DriveForce(..) | Metric::DriveTorque(..) => {
+            return Err("this metric requires a settled statics proof".to_owned())
         }
         // Physical properties never reach here: `discharge_with` measures each leaf
         // member on its own (`discharge_physical`). Defensive, never a number.

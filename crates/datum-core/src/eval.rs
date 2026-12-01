@@ -45,6 +45,7 @@ use crate::spring::{
     Compression, CompressionError, GuideKind, PartFrame, SpringEnd, SpringGuide, SpringId,
     SpringKind, SpringMount, SpringSite, SpringSiteId, SpringSpec, Wire,
 };
+use crate::spring_statics::{AppliedLoad, SpringStop, StopSiteId};
 use crate::units::Quantity;
 
 /// The default step budget for evaluation.
@@ -770,6 +771,7 @@ enum Value {
     Spring(SpringId, bool),
     /// An applied spring, by stable site ID.
     SpringSite(SpringSiteId),
+    StopSite(StopSiteId),
     /// Located rod or bore declaration.
     SpringGuide(SpringGuide),
     /// A retained-joint spec (W5), by index into [`Design::joints`].
@@ -835,6 +837,7 @@ impl Value {
             Value::WireMaterial(_) => "spring wire stock",
             Value::Spring(..) => "spring",
             Value::SpringSite(_) => "spring site",
+            Value::StopSite(_) => "stop site",
             Value::SpringGuide(_) => "spring guide",
             Value::Joint(_) => "joint",
             Value::StandardPart(_) => "standard part",
@@ -3786,9 +3789,9 @@ impl<'a> Evaluator<'a> {
         let untracked = Sym::Untracked;
         let (out, derived) = match name.as_str() {
             _ if user_shadows => (None, untracked),
-            "spring_force" => {
+            "spring_force" | "stop_reaction" | "drive_force" | "drive_torque" => {
                 self.fatal(
-                    "`spring_force` may only appear inside `obligation(...)`",
+                    format!("`{name}` may only appear inside `obligation(...)`"),
                     span,
                     "E0313",
                 );
@@ -4217,6 +4220,7 @@ impl<'a> Evaluator<'a> {
             | "spring_rod"
             | "spring_bore"
             | "wire_tensile_strength" => self.eval_spring_builtin(name, argv, span).map(Some),
+            "spring_stop" | "load" => self.eval_statics_builtin(name, argv, span).map(Some),
             "datum_z" => {
                 let id = geom_stub::datum_z(&mut self.design, span);
                 Ok(Some(Value::Shape(id)))
@@ -6041,6 +6045,104 @@ impl<'a> Evaluator<'a> {
         Err(Abort)
     }
 
+    fn eval_statics_builtin(
+        &mut self,
+        name: &str,
+        argv: &[(Value, Span)],
+        span: Span,
+    ) -> EvalOut<Value> {
+        use crate::units::Dimension;
+        match (name, argv) {
+            ("spring_stop", [support, hit]) => {
+                let support = self.statics_frame(support)?;
+                let hit = self.statics_frame(hit)?;
+                self.spend(span)?;
+                let id = StopSiteId(self.design.spring_stops.len());
+                self.design
+                    .spring_stops
+                    .push(SpringStop { support, hit, span });
+                Ok(Value::StopSite(id))
+            }
+            ("load", [site, force, rest @ ..]) => {
+                let site = self.statics_frame(site)?;
+                let force = self.load_vector(force, Dimension::Force)?;
+                let couple = match rest {
+                    [] => [0.0; 3],
+                    [couple] => self.load_vector(couple, Dimension::Torque)?,
+                    _ => {
+                        self.fatal("`load` accepts one optional couple", span, "E0841");
+                        return Err(Abort);
+                    }
+                };
+                self.spend(span)?;
+                self.design.applied_loads.push(AppliedLoad {
+                    site,
+                    force,
+                    couple,
+                    span,
+                });
+                Ok(Value::Unit)
+            }
+            _ => {
+                self.fatal(format!("invalid arguments to `{name}`"), span, "E0841");
+                Err(Abort)
+            }
+        }
+    }
+
+    fn load_vector(
+        &mut self,
+        (value, span): &(Value, Span),
+        dimension: crate::units::Dimension,
+    ) -> EvalOut<[f64; 3]> {
+        if let Some((x, y, z)) = triple(value) {
+            if [x, y, z]
+                .iter()
+                .all(|q| q.dim == dimension && q.value.is_finite())
+            {
+                return Ok([x.value, y.value, z.value].map(|v| if v == 0.0 { 0.0 } else { v }));
+            }
+        }
+        self.fatal(
+            format!(
+                "`load` needs three finite {} components",
+                dimension.type_name()
+            ),
+            *span,
+            "E0841",
+        );
+        Err(Abort)
+    }
+
+    fn statics_frame(&mut self, (value, span): &(Value, Span)) -> EvalOut<PartFrame> {
+        if let Value::Interface(interface) = value {
+            if self
+                .design
+                .interfaces
+                .get(*interface)
+                .is_some_and(|i| i.frame.is_some())
+            {
+                return Ok(PartFrame {
+                    interface: *interface,
+                    span: *span,
+                });
+            }
+        }
+        self.fatal(
+            "a load, stop or drive metric requires a located `provide` interface",
+            *span,
+            "E0841",
+        );
+        Err(Abort)
+    }
+
+    fn is_statics_metric(&self, name: &str) -> bool {
+        matches!(
+            name,
+            "spring_force" | "stop_reaction" | "drive_force" | "drive_torque"
+        ) && (self.in_imported_module || !self.fns.contains_key(name))
+    }
+
     fn eval_obligation(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
         let exprs = self.positional_exprs("obligation", args)?;
         if exprs.len() != 2 {
@@ -6052,12 +6154,20 @@ impl<'a> Evaluator<'a> {
             return Err(Abort);
         }
         let description = describe_expr(exprs[0]);
-        let spring_metric = (self.in_imported_module || !self.fns.contains_key("spring_force"))
-            && mentions_call(exprs[0], |name| name == "spring_force", true);
-        let predicate = if spring_metric {
-            let normalized = self.normalize_spring_force(exprs[0], scope)?;
+        let statics_metric = mentions_call(exprs[0], |name| self.is_statics_metric(name), true);
+        let predicate = if statics_metric {
+            let normalized = self.normalize_statics_metric(exprs[0], scope)?;
             if normalized.is_none() {
-                self.fatal("a spring force obligation must compare one `spring_force(site)` with a constant Force threshold", exprs[0].span(), "E0313");
+                let message = if mentions_call(
+                    exprs[0],
+                    |name| name != "spring_force" && self.is_statics_metric(name),
+                    true,
+                ) {
+                    "a statics obligation must compare one stop or drive metric with a constant threshold of its dimension"
+                } else {
+                    "a spring force obligation must compare one `spring_force(site)` with a constant Force threshold"
+                };
+                self.fatal(message, exprs[0].span(), "E0313");
                 return Err(Abort);
             }
             normalized
@@ -6089,8 +6199,8 @@ impl<'a> Evaluator<'a> {
         Ok(Value::Unit)
     }
 
-    /// A spring-force obligation compares exactly one site metric with a scalar threshold.
-    fn normalize_spring_force(
+    /// Compare exactly one spring, stop, or drive metric with a scalar threshold.
+    fn normalize_statics_metric(
         &mut self,
         pred: &Expr,
         scope: &mut Scope,
@@ -6110,45 +6220,99 @@ impl<'a> Evaluator<'a> {
             let Expr::Call { callee, args, .. } = metric.as_ref() else {
                 continue;
             };
-            if !matches!(callee.as_ref(), Expr::Ident { name, .. } if name == "spring_force") {
+            let Expr::Ident { name, .. } = callee.as_ref() else {
+                continue;
+            };
+            if !self.is_statics_metric(name) {
                 continue;
             }
-            let [arg] = args.as_slice() else {
-                return Ok(None);
-            };
-            if arg.is_named() || mentions_call(threshold, |name| name == "spring_force", true) {
+            if args.iter().any(Arg::is_named)
+                || mentions_call(threshold, |n| self.is_statics_metric(n), true)
+            {
                 return Ok(None);
             }
+            use crate::units::Dimension;
+            let dimension = if name == "drive_torque" {
+                Dimension::Torque
+            } else {
+                Dimension::Force
+            };
             let Some(threshold) = self
                 .obligation_constant(threshold, scope)?
-                .filter(|q| q.dim == crate::units::Dimension::Force)
+                .filter(|q| q.dim == dimension)
             else {
                 return Ok(None);
             };
-            let Value::SpringSite(id) = self.eval_expr(&arg.value, scope)? else {
-                self.fatal(
-                    "`spring_force` requires a SpringSite",
-                    arg.value.span(),
-                    "E0831",
-                );
-                return Err(Abort);
+            let (metric, frames) = match (name.as_str(), args.as_slice()) {
+                ("spring_force", [arg]) => {
+                    let Value::SpringSite(id) = self.eval_expr(&arg.value, scope)? else {
+                        self.fatal(
+                            "`spring_force` requires a SpringSite",
+                            arg.value.span(),
+                            "E0831",
+                        );
+                        return Err(Abort);
+                    };
+                    (
+                        Metric::SpringForce(id),
+                        self.design.spring_sites.get(id.0).map(|site| {
+                            let SpringEnd::Located(a) = site.a;
+                            (a, site.b)
+                        }),
+                    )
+                }
+                ("stop_reaction", [arg]) => {
+                    let Value::StopSite(id) = self.eval_expr(&arg.value, scope)? else {
+                        self.fatal(
+                            "`stop_reaction` requires a StopSite",
+                            arg.value.span(),
+                            "E0841",
+                        );
+                        return Err(Abort);
+                    };
+                    (
+                        Metric::StopReaction(id),
+                        self.design
+                            .spring_stops
+                            .get(id.0)
+                            .map(|s| (s.support, s.hit)),
+                    )
+                }
+                ("drive_force" | "drive_torque", [a, b]) => {
+                    let a = self
+                        .eval_expr(&a.value, scope)
+                        .and_then(|v| self.statics_frame(&(v, a.value.span())))?;
+                    let b = self
+                        .eval_expr(&b.value, scope)
+                        .and_then(|v| self.statics_frame(&(v, b.value.span())))?;
+                    let metric = if name == "drive_force" {
+                        Metric::DriveForce(a.interface, b.interface)
+                    } else {
+                        Metric::DriveTorque(a.interface, b.interface)
+                    };
+                    (metric, Some((a, b)))
+                }
+                _ => return Ok(None),
             };
-            let seats = self.design.spring_sites.get(id.0).and_then(|site| {
-                let SpringEnd::Located(a) = site.a;
+            let seats = frames.and_then(|(a, b)| {
                 let a = self.design.interfaces.get(a.interface)?.face.shape;
-                let b = self.design.interfaces.get(site.b.interface)?.face.shape;
+                let b = self.design.interfaces.get(b.interface)?.face.shape;
                 Some((a, b))
             });
             let Some((a, b)) = seats else {
-                self.fatal(
-                    "cannot resolve the spring force metric's site and seats",
-                    arg.value.span(),
-                    "E0831",
-                );
+                if name == "spring_force" {
+                    self.fatal(
+                        "cannot resolve the spring force metric's site and seats",
+                        args.first().map_or(*span, |arg| arg.value.span()),
+                        "E0831",
+                    );
+                } else {
+                    self.fatal("cannot resolve the statics metric's site", *span, "E0841");
+                }
                 return Err(Abort);
             };
             return Ok(Some(ObligationPredicate {
-                metric: Metric::SpringForce(id),
+                metric,
                 a,
                 b,
                 op,
@@ -10913,6 +11077,8 @@ fn is_builtin(name: &str) -> bool {
             | "spring_rod"
             | "spring_bore"
             | "wire_tensile_strength"
+            | "spring_stop"
+            | "load"
             | "cylinder"
             | "cone"
             | "box"

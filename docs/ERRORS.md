@@ -2212,6 +2212,32 @@ stroke. The diagnostic identifies the spring and the blocked action.
 **Fix:** clear the relaxed entry, change the closure order, or provide enough
 travel to preload the spring.
 
+#### E0841 — invalid spring statics binding or contact model
+
+A load or stop needs unambiguous located, placed operands in an emitted assembly.
+A drive metric must select one joint with an explicit `at`. Active stop normals
+must agree within 0.1°. A dead couple needs a coaxial rotation and a legacy
+`rest` cannot carry a normal reaction in this statics model.
+
+**Fix:** use placed bearing sites and a named driver, or replace a loaded
+`rest` with a rail or pivot and a separate `spring_stop`.
+
+#### E0842 — no admissible spring equilibrium
+
+The geometric loop failed to close, the bounded statics solve failed its
+residual or workspace limits, or the equilibrium lies outside a coordinate
+range. Range endpoints supply no reactions.
+
+**Fix:** provide a physical stop or restoring load path, adjust the load or
+range, simplify the mechanism, or prescribe the driver.
+
+#### E0843 — ambiguous or unstable spring equilibrium
+
+The closure rank changes along the settled branch, or a passive coupled mode
+has negative or unresolved restoring curvature at the equilibrium.
+
+**Fix:** stabilize the mechanism or prescribe the ambiguous driver.
+
 #### E0845 — spring geometry cannot form a valid solid
 
 The pose or installation length is outside the coil construction domain, the
@@ -2219,6 +2245,13 @@ helical sweep or grinding operation failed, the result is not one valid solid, o
 the exact operating coil could not be extracted as a B-rep for parametric export.
 
 **Fix:** adjust the coil dimensions, pitch or travel within the construction limits.
+
+#### E0846 — driver metric has the wrong dimension
+
+The selected joint is a pivot for `drive_force`, or a rail or slide for
+`drive_torque`.
+
+**Fix:** use `drive_torque` for a pivot and `drive_force` for axial drivers.
 
 #### W0830 — spring motion interval could not be certified
 

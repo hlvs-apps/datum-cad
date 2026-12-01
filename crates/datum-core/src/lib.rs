@@ -177,6 +177,7 @@ pub mod mechanism;
 pub mod spring;
 pub mod spring_mount;
 pub mod spring_pose;
+pub mod spring_statics;
 // Mounting instructions written from a VERIFIED insertion order.
 pub mod mounting;
 // The motion check: every declared range swept, no collision anywhere along it.
