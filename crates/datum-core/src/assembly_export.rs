@@ -26,6 +26,8 @@
 //! - **Panel nuts** — a `panel_mount(hole, part, nut)`'s nut is its own named solid
 //!   (`ISO 4032 M8`, or `<part> nut` for a custom nut solid), coaxial with the hole,
 //!   its top on the panel's far side ([`place_panel_nut`]).
+//! - **Springs** — each mounted site contributes one `spring-<n>` product in seat
+//!   A's frame at the operating length of this emit.
 //!
 //! Refusals are localized diagnostics, never a silently partial file: a member with
 //! no derived pose (`E0503`), a fastener envelope that cannot be placed (`E0504`), a
@@ -35,11 +37,13 @@ use crate::assembly::Transform;
 use crate::assembly::{member_display_names, world_interface_frame, AssemblyGraph, SolveResult};
 use crate::diag::Diagnostic;
 use crate::geom::{
-    lower_standard_part, lower_with_placements, placement_of, AssemblyStepItem, GeometryBackend,
-    GeometryResult, Handle,
+    lower_shape_to, lower_standard_part, lower_with_placements_with_warnings, placement_of,
+    AssemblyStepItem, GeometryBackend, GeometryResult, Handle, Lowered,
 };
-use crate::ir::{ConnectorKind, Design, NutRef, PanelNut, StandardPartKind};
+use crate::ir::{ConnectorKind, Design, NutRef, PanelNut, ShapeId, StandardPartKind};
 use crate::span::Span;
+use crate::spring::SpringBindings;
+use crate::spring_pose::{pose_geometry, resolve_poses, ElementPose};
 
 /// The member colour palette (linear RGB), indexed by member order — the same soft
 /// hues `datum draw --color` uses for its per-part shading.
@@ -59,7 +63,7 @@ pub const FASTENER_RGB: [f64; 3] = [0.55, 0.57, 0.60];
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExportPlan {
     /// The components, in order: members (member order), then fasteners (connector
-    /// order), then panel nuts (connector order).
+    /// order), then panel nuts (connector order), then springs (site order).
     pub items: Vec<AssemblyStepItem>,
     /// How many of `items` are assembly members.
     pub members: usize,
@@ -67,6 +71,103 @@ pub struct ExportPlan {
     pub fasteners: usize,
     /// How many are panel nuts (`panel_mount(hole, part, nut)`).
     pub nuts: usize,
+    /// How many are springs at their operating poses.
+    pub springs: usize,
+}
+
+impl ExportPlan {
+    /// The same placed bodies as a single drawing or mesh operand.
+    pub fn compound(&self, backend: &mut impl GeometryBackend) -> GeometryResult<Handle> {
+        let handles: Vec<_> = self.items.iter().map(|item| item.handle).collect();
+        backend.compound(&handles)
+    }
+}
+
+/// One stand-alone spring product in an assembled export.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NamedSpring {
+    pub name: String,
+    pub pose: ElementPose,
+}
+
+/// The graph of this emit if it has a spring application to export.
+pub fn spring_assembly_graph(design: &Design, root: ShapeId) -> Option<AssemblyGraph> {
+    if design.spring_sites.is_empty() {
+        return None;
+    }
+    let graph = crate::assembly::build_graph_for(design, root);
+    let bindings = SpringBindings::new(design, &graph);
+    design
+        .spring_sites
+        .iter()
+        .any(|site| !matches!(bindings.resolve(site), Ok(None)))
+        .then_some(graph)
+}
+
+/// Resolve the springs at the supplied placements, reserving names already used by
+/// members, nested assembly groups and other hardware.
+pub fn plan_springs<'a>(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    used: impl IntoIterator<Item = &'a str>,
+) -> Result<Vec<NamedSpring>, Vec<Diagnostic>> {
+    let poses = resolve_poses(design, graph, solved);
+    let mut diagnostics = poses.diagnostics;
+    diagnostics.extend(
+        poses
+            .elements
+            .iter()
+            .filter_map(|p| p.proof.diagnostic.clone()),
+    );
+    if !diagnostics.is_empty() {
+        return Err(diagnostics);
+    }
+    if poses.elements.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut used: Vec<_> = used
+        .into_iter()
+        .map(|name| {
+            name.split_once('/')
+                .map_or(name, |(group, _)| group)
+                .to_string()
+        })
+        .collect();
+    Ok(poses
+        .elements
+        .into_iter()
+        .map(|pose| NamedSpring {
+            name: unique_name(&mut used, format!("spring-{}", pose.site.0 + 1)),
+            pose,
+        })
+        .collect())
+}
+
+/// Build one valid operating coil in seat A's local frame. Both STEP and
+/// parametric export lower the same scratch IR as the pose proofs.
+pub fn lower_spring_body(
+    design: &Design,
+    pose: &ElementPose,
+    backend: &mut impl GeometryBackend,
+) -> Result<Handle, Vec<Diagnostic>> {
+    let fail = |why: String| vec![pose.diagnostic(design, why, "E0845")];
+    let mut scratch = Design::default();
+    let shape = pose_geometry(&mut scratch, pose).map_err(|d| fail(d.message))?;
+    let (body, _) = lower_shape_to(&scratch, backend, shape).map_err(|diags| {
+        fail(
+            diags
+                .first()
+                .map_or_else(|| "coil lowering failed".into(), |d| d.message.clone()),
+        )
+    })?;
+    if !backend
+        .valid_single_solid(body)
+        .map_err(|e| fail(e.message))?
+    {
+        return Err(fail("ground coil is not one valid solid".into()));
+    }
+    Ok(body)
 }
 
 /// A `panel_mount(hole, part, nut)` whose nut must be placed: which edge, which
@@ -190,8 +291,7 @@ pub fn panel_nut_pose(
     Ok((local, pose))
 }
 
-/// Build the components of the assembled export: every member's placed solid and
-/// every bolted fastener's placed envelope, named and coloured. See the module docs.
+/// Plan the assembled export's placed members, hardware and operating springs.
 pub fn plan_assembly_export(
     design: &Design,
     graph: &AssemblyGraph,
@@ -212,9 +312,10 @@ pub fn plan_assembly_export(
             .iter()
             .map(|&m| format!("#{m} `{}`", names.get(m).map(String::as_str).unwrap_or("?")))
             .collect();
-        let span = graph
-            .parts
-            .get(solved.disconnected[0])
+        let span = solved
+            .disconnected
+            .first()
+            .and_then(|&m| graph.parts.get(m))
             .and_then(|p| design.shapes.get(p.shape.0))
             .map(|s| s.span)
             .unwrap_or(Span::new(0, 0));
@@ -228,10 +329,40 @@ pub fn plan_assembly_export(
         )
         .with_code("E0503")]);
     }
-    let (_root, placements) = lower_with_placements(design, backend)?;
+    plan_assembly_with_warnings(design, graph, solved, None, backend).map(|(plan, _)| plan)
+}
+
+/// The assembly view used by build and draw when this emit includes a spring.
+pub fn plan_spring_assembly(
+    design: &Design,
+    root: ShapeId,
+    backend: &mut impl GeometryBackend,
+) -> Result<Option<(ExportPlan, Vec<Diagnostic>)>, Vec<Diagnostic>> {
+    let Some(graph) = spring_assembly_graph(design, root) else {
+        return Ok(None);
+    };
+    let solved = crate::assembly::solve(design, &graph);
+    plan_assembly_with_warnings(design, &graph, &solved, Some(root), backend).map(Some)
+}
+
+fn plan_assembly_with_warnings(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    root: Option<ShapeId>,
+    backend: &mut impl GeometryBackend,
+) -> Result<(ExportPlan, Vec<Diagnostic>), Vec<Diagnostic>> {
+    let Lowered {
+        placements,
+        warnings,
+        ..
+    } = match root {
+        Some(root) => crate::geom::lower_shape_to_with_warnings(design, backend, root)?,
+        None => lower_with_placements_with_warnings(design, backend)?,
+    };
     let names = member_display_names(design, graph);
     let mut items: Vec<AssemblyStepItem> = Vec::new();
-    for (i, part) in graph.parts.iter().enumerate() {
+    for (i, (part, name)) in graph.parts.iter().zip(&names).enumerate() {
         let Some(handle) = placement_of(&placements, part.shape) else {
             return Err(vec![Diagnostic::error(
                 format!("cannot write the assembled STEP: part #{i} did not build to a solid"),
@@ -245,7 +376,7 @@ pub fn plan_assembly_export(
         };
         items.push(AssemblyStepItem {
             handle,
-            name: names[i].clone(),
+            name: name.clone(),
             rgb: MEMBER_PALETTE[i % MEMBER_PALETTE.len()],
         });
     }
@@ -254,12 +385,28 @@ pub fn plan_assembly_export(
     let (n_fasteners, n_nuts) = (fasteners.len(), nuts.len());
     items.extend(fasteners);
     items.extend(nuts);
-    Ok(ExportPlan {
-        items,
-        members,
-        fasteners: n_fasteners,
-        nuts: n_nuts,
-    })
+    let springs = plan_springs(design, graph, solved, items.iter().map(|i| i.name.as_str()))?;
+    let n_springs = springs.len();
+    for spring in springs {
+        let local = lower_spring_body(design, &spring.pose, backend)?;
+        let handle = place(backend, local, &spring.pose.mount_frames[0])
+            .map_err(|e| vec![spring.pose.diagnostic(design, e.message, "E0845")])?;
+        items.push(AssemblyStepItem {
+            handle,
+            name: spring.name,
+            rgb: FASTENER_RGB,
+        });
+    }
+    Ok((
+        ExportPlan {
+            items,
+            members,
+            fasteners: n_fasteners,
+            nuts: n_nuts,
+            springs: n_springs,
+        },
+        warnings,
+    ))
 }
 
 /// The SOLVED pose of the envelope of fastener `part` on the bolted `e`: the transform from
@@ -445,16 +592,6 @@ pub struct NamedHardware {
 /// display names) and every name before it. The one naming both assembled STEPs and the
 /// parametric export use.
 pub fn hardware(design: &Design, graph: &AssemblyGraph, mut used: Vec<String>) -> NamedHardware {
-    let mut unique = |base: String| {
-        let mut name = base.clone();
-        let mut k = 2;
-        while used.contains(&name) {
-            name = format!("{base}-{k}");
-            k += 1;
-        }
-        used.push(name.clone());
-        name
-    };
     let mut out = NamedHardware::default();
     for (edge, e) in graph.edges.iter().enumerate() {
         let Some(conn) = design.connectors.get(e.connector) else {
@@ -466,11 +603,10 @@ pub fn hardware(design: &Design, graph: &AssemblyGraph, mut used: Vec<String>) -
         let Some(part) = design.standard_parts.get(fastener) else {
             continue;
         };
-        let name = unique(format!(
-            "{} {}",
-            part.kind.norm_reference(),
-            part.designation
-        ));
+        let name = unique_name(
+            &mut used,
+            format!("{} {}", part.kind.norm_reference(), part.designation),
+        );
         out.fasteners.push(NamedFastener {
             edge,
             part: fastener,
@@ -479,10 +615,21 @@ pub fn hardware(design: &Design, graph: &AssemblyGraph, mut used: Vec<String>) -
     }
     for site in panel_nut_sites(design, graph) {
         let base = panel_nut_name(design, graph, &site);
-        let name = unique(base.clone());
+        let name = unique_name(&mut used, base.clone());
         out.nuts.push(NamedNut { site, base, name });
     }
     out
+}
+
+fn unique_name(used: &mut Vec<String>, base: String) -> String {
+    let mut name = base.clone();
+    let mut k = 2;
+    while used.contains(&name) {
+        name = format!("{base}-{k}");
+        k += 1;
+    }
+    used.push(name.clone());
+    name
 }
 
 /// Plan the export and WRITE it to `path` as one STEP whose top product is
@@ -766,7 +913,7 @@ fn place(backend: &mut impl GeometryBackend, h: Handle, tf: &Transform) -> Geome
     backend.translate(rotated, dx, dy, dz)
 }
 
-/// The GLOBAL STEP of a mechanism assembly (`datum export`): every member at its SOLVED
+/// The GLOBAL STEP of a mechanism or spring assembly (`datum export`): every member at its SOLVED
 /// pose with its REAL geometry (threads included), named by its source binding, grouped
 /// by the `/` of nested assemblies, identical parts ONE product placed several times
 /// (`write_step_named`) — then its HARDWARE ([`place_hardware`]: every bolted fastener's
@@ -780,8 +927,21 @@ pub fn write_named_assembly(
     path: &std::path::Path,
     backend: &mut impl GeometryBackend,
 ) -> Result<usize, Vec<Diagnostic>> {
-    let (_root, placements) = lower_with_placements(design, backend)?;
-    let names = crate::assembly::member_display_names(design, graph);
+    let solved = crate::assembly::solve(design, graph);
+    // Per-part export accepts manually positioned members of a compound even
+    // when the solver has no connector path to them.
+    let (plan, _) = plan_assembly_with_warnings(design, graph, &solved, None, backend)?;
+    write_named_plan(&plan, top_name, path, backend)?;
+    Ok(plan.members)
+}
+
+/// Write a previously lowered assembly plan as a named, grouped STEP.
+pub fn write_named_plan(
+    plan: &ExportPlan,
+    top_name: &str,
+    path: &std::path::Path,
+    backend: &mut impl GeometryBackend,
+) -> Result<(), Vec<Diagnostic>> {
     // A trie of the names' `/` groups, in member order.
     #[derive(Default)]
     struct Group {
@@ -794,45 +954,40 @@ pub fn write_named_assembly(
         name: top_name.to_string(),
         ..Group::default()
     };
-    for (part, name) in graph.parts.iter().zip(names.iter()) {
-        let Some(h) = placement_of(&placements, part.shape) else {
-            return Err(vec![Diagnostic::error(
-                format!(
-                    "member `{name}` has no placed geometry; the assembled STEP cannot be written"
-                ),
-                Span::new(0, 0),
-            )
-            .with_code("E0503")]);
-        };
-        let segs: Vec<&str> = name.split('/').collect();
+    for item in plan.items.iter().take(plan.members) {
+        let mut segs = item.name.rsplitn(2, '/');
+        let leaf = segs.next().unwrap_or(&item.name);
+        let groups = segs.next();
         let mut g = &mut root;
-        for seg in &segs[..segs.len() - 1] {
-            let idx = match g.groups.iter().position(|c| c.name == *seg) {
-                Some(i) => i,
-                None => {
-                    g.groups.push(Group {
-                        name: seg.to_string(),
-                        ..Group::default()
-                    });
-                    let i = g.groups.len() - 1;
-                    g.order.push((true, i));
-                    i
-                }
-            };
-            g = &mut g.groups[idx];
-        }
-        g.leaves.push((segs[segs.len() - 1].to_string(), h));
+        if let Some(groups) = groups {
+            for seg in groups.split('/') {
+                let idx = match g.groups.iter().position(|c| c.name == seg) {
+                    Some(i) => i,
+                    None => {
+                        let i = g.groups.len();
+                        g.groups.push(Group {
+                            name: seg.to_string(),
+                            ..Group::default()
+                        });
+                        g.order.push((true, i));
+                        i
+                    }
+                };
+                g = g.groups.get_mut(idx).ok_or_else(|| {
+                    vec![
+                        Diagnostic::error("assembly STEP group is missing", Span::new(0, 0))
+                            .with_code("E0502"),
+                    ]
+                })?;
+            }
+        };
+        g.leaves.push((leaf.to_string(), item.handle));
         let i = g.leaves.len() - 1;
         g.order.push((false, i));
     }
-    // The hardware the export does not print but the machine holds — the bolted fasteners'
-    // envelopes and the `panel_mount` nuts — at its solved pose, placed exactly as the
-    // assembled STEP of `datum assembly -o` places it, each a product of the top assembly
-    // under its full name (never split at a `/`).
-    let solved = crate::assembly::solve(design, graph);
-    let (fasteners, nuts) = place_hardware(design, graph, &solved, &placements, names, backend)?;
-    for item in fasteners.into_iter().chain(nuts) {
-        root.leaves.push((item.name, item.handle));
+    // Hardware and spring products keep their full names at the top assembly.
+    for item in plan.items.iter().skip(plan.members) {
+        root.leaves.push((item.name.clone(), item.handle));
         root.order.push((false, root.leaves.len() - 1));
     }
     fn build(
@@ -843,11 +998,16 @@ pub fn write_named_assembly(
         let mut children = Vec::new();
         for &(is_group, i) in &g.order {
             if is_group {
-                let (h, n) = build(&g.groups[i], backend)?;
+                let group = g.groups.get(i).ok_or_else(|| {
+                    crate::geom::GeometryError::new("assembly STEP group is missing")
+                })?;
+                let (h, n) = build(group, backend)?;
                 handles.push(h);
                 children.push(n);
             } else {
-                let (name, h) = &g.leaves[i];
+                let (name, h) = g.leaves.get(i).ok_or_else(|| {
+                    crate::geom::GeometryError::new("assembly STEP member is missing")
+                })?;
                 handles.push(*h);
                 children.push(crate::step_names::NamedNode {
                     name: name.clone(),
@@ -875,8 +1035,7 @@ pub fn write_named_assembly(
             Span::new(0, 0),
         )
         .with_code("E0502")]
-    })?;
-    Ok(graph.parts.len())
+    })
 }
 
 #[cfg(test)]

@@ -1,9 +1,7 @@
 //! The BILL OF MATERIALS (BOM) — the *buildability* pillar.
 //!
-//! A design's purchasable standard parts should be orderable straight from the
-//! compiler. This module walks [`Design::standard_parts`], GROUPS identical parts
-//! into counted line items, sorts them DETERMINISTICALLY, and renders a stable
-//! columnar text table the CLI prints.
+//! Group standard parts and mounted spring specifications into orderable line
+//! items. The stable columnar table is independent of working spring poses.
 //!
 //! Two parts are *identical* (one line item) when they share a `(kind, norm,
 //! designation)` key — e.g. six `ISO 4762 M8x20` cap screws are ONE line with
@@ -21,6 +19,8 @@
 //! a fabrication model, so the BOM needs no geometry kernel.
 
 use crate::ir::{Design, Process, StandardPart};
+use crate::material::WireMaterialId;
+use crate::spring::{Compression, SpringKind};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
@@ -63,9 +63,8 @@ pub struct Bom {
 }
 
 impl Bom {
-    /// Build the BOM of a [`Design`]: group its standard parts into counted line
-    /// items, sorted deterministically. A design with no standard parts yields an
-    /// empty BOM (`lines.is_empty()`), never an error.
+    /// Group the standard parts and mounted springs of a checked design into
+    /// counted line items, sorted deterministically.
     pub fn of(design: &Design) -> Bom {
         // Group into counted lines with a BTreeMap (NEVER a HashMap) so the order is
         // a deterministic function of the key — same source ⇒ same BOM, byte for byte.
@@ -73,6 +72,14 @@ impl Bom {
         for part in &design.standard_parts {
             let key = line_key(part);
             *groups.entry(key).or_insert(0) += 1;
+        }
+        // Each site in a checked design belongs to at least one emitted assembly.
+        // A site ID is the same physical application in every view of that assembly.
+        for site in &design.spring_sites {
+            if let Some(spec) = design.springs.get(site.spring.0) {
+                let SpringKind::Compression(coil) = spec.kind;
+                *groups.entry(compression_line_key(coil)).or_insert(0) += 1;
+            }
         }
 
         let lines = groups
@@ -200,6 +207,27 @@ fn line_key(part: &StandardPart) -> LineKey {
         designation: part.designation.clone(),
         norm: norm_reference(part),
         kind_name: part.kind.name(),
+    }
+}
+
+fn compression_line_key(coil: Compression) -> LineKey {
+    let wire = coil.wire();
+    let stock = match wire.material {
+        WireMaterialId::Dh => "EN 10270-1 DH",
+        WireMaterialId::Ns14310 => "EN 10270-3 1.4310 NS",
+    };
+    let length = coil.min_length();
+    let load = coil.force(length);
+    // The material and coil-bind limits are properties of the orderable spring.
+    // Guide and buckling checks depend on where it is mounted.
+    let rated = load * (coil.operating_stress_limit() / coil.corrected_stress(length)).min(1.0);
+    LineKey {
+        designation: format!(
+            "{stock}, wire Ø{} mm, mean Ø{} mm, free OD {} mm, free L {} mm, {} active turns, right-hand, closed and ground, {:.3} N/mm, axial rating {:.3} N",
+            wire.d, wire.mean_d, coil.outer_d(), coil.free_length(), coil.active_coils(), coil.rate(), rated,
+        ),
+        norm: "EN 13906-1".into(),
+        kind_name: "compression spring",
     }
 }
 
