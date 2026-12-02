@@ -187,3 +187,42 @@ fn a_requested_fem_check_requires_a_result_before_assembled_export() {
     assert_eq!(missing.status.code(), Some(3), "{missing:?}");
     assert!(String::from_utf8_lossy(&missing.stderr).contains("W0833"));
 }
+
+#[test]
+fn leaf_fem_corroborates_the_worst_rail_pose_before_assembled_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("leaf.datum");
+    let step = dir.path().join("leaf.step");
+    fs::write(
+        &source,
+        LEAF.replace(
+            "    emit assembly",
+            "    spring_fem(bias);\n    emit assembly",
+        ),
+    )
+    .unwrap();
+
+    let (report, diagnostics) = run(
+        &source,
+        "assembly",
+        &["--fem", "-o", step.to_str().unwrap()],
+        0,
+    );
+    let line = report
+        .lines()
+        .find(|line| line.starts_with("PASS: spring #0 FEM | root strain "))
+        .unwrap();
+    let measured: f64 = line
+        .split("root strain ")
+        .nth(1)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(line.contains("(analytic 0.003000)"), "{line}");
+    assert!((0.0024..=0.0036).contains(&measured), "{line}");
+    assert!(!diagnostics.contains("W0833"), "{diagnostics}");
+    assert!(step.is_file());
+}

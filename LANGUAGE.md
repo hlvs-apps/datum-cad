@@ -2756,9 +2756,10 @@ measured operating bodies and guards their free parameters.
 
 Run a requested cross-check with `datum simulate` or `--fem` on
 `assembly`, `verify`, `build -o` or `export`. Missing or inconclusive evidence
-gives W0833 and an indeterminate verdict. Linear FEM screens small elastic
-displacements and material stresses. Long-term creep and fatigue are outside
-that model.
+gives W0833 and an indeterminate verdict. For a leaf, two meshes corroborate
+the nominal root bending strain from displacement gauges in the straight span
+and compare the deflection with the cantilever law. Local corner strength,
+long-term creep and fatigue require separate models.
 
 [Integral leaf and captive sliding pad](examples/printed_leaf_spring.datum) ·
 [Printed coil between a floor and a lid](examples/printed_coil_spring.datum)

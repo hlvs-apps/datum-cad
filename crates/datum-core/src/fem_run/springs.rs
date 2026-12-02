@@ -3,7 +3,7 @@ use std::path::Path;
 use crate::assembly::{build_graph, solve, Transform};
 use crate::diag::Diagnostic;
 use crate::geom::{
-    lower_with_placements, placement_of, FemCase, FemFixture, FemForce, FemOutcome,
+    lower_with_placements, placement_of, FemCase, FemFixture, FemForce, FemLeafGauge, FemOutcome,
     GeometryBackend, GeometryError, Handle,
 };
 use crate::ir::{Design, PartManufacturing, ShapeId};
@@ -21,6 +21,9 @@ pub struct SpringFemReport {
     pub analytical_displacement: f64,
     pub displacement: f64,
     pub strain_screen: f64,
+    /// When present, the strain screen is the measured nominal leaf root
+    /// strain and this is its analytical comparison.
+    pub analytical_root_strain: Option<f64>,
     pub safety_factor: f64,
 }
 
@@ -163,7 +166,7 @@ fn run_case(
         .get(p.site.0)
         .map(|s| s.span)
         .unwrap_or(crate::span::Span::new(0, 0));
-    let (part, region_bounds, force, expected, limit, mfg) = match p.body {
+    let (part, region_bounds, force, expected, limit, mfg, leaf_gauge) = match p.body {
         Body::Leaf(leaf) => {
             let delta = leaf.leaf.nose - length;
             if delta > 0.05 * leaf.leaf.length {
@@ -185,8 +188,14 @@ fn run_case(
                 ],
             ];
             let r = leaf.leaf.nose;
+            let gauge = FemLeafGauge {
+                length: leaf.leaf.length,
+                width: leaf.leaf.width,
+                thickness: leaf.leaf.thickness,
+                nose_radius: r,
+            };
             let load = [
-                [leaf.leaf.length - r, -r, r * 0.65],
+                [leaf.leaf.length - r, -r, r - gauge.cap_height()],
                 [leaf.leaf.length + r, r, r + 0.01],
             ];
             let limit = leaf.check(length).map_err(|(_, why)| unresolved(why))?.1;
@@ -202,6 +211,7 @@ fn run_case(
                     fdm: Some(leaf.fdm),
                     print_up: leaf.up,
                 },
+                Some((gauge, leaf.leaf.strain(delta))),
             )
         }
         Body::PrintedCoil(mount) => {
@@ -238,6 +248,7 @@ fn run_case(
                     fdm: Some(mount.fdm),
                     print_up: c.print_up,
                 },
+                None,
             )
         }
         _ => {
@@ -288,6 +299,43 @@ fn run_case(
         limits: Default::default(),
         vtu,
     };
+    if let Some((gauge, analytic_strain)) = leaf_gauge {
+        let [coarse, refined] = backend.structural_leaf(&case, gauge).map_err(geom)?;
+        let strain = coarse.root_strain.max(refined.root_strain);
+        let displacement = coarse.deflection.max(refined.deflection);
+        let safety_factor = coarse
+            .observed_safety_factor
+            .min(refined.observed_safety_factor);
+        let settled = |[a, b]: [f64; 2], tolerance: f64| {
+            [a, b].into_iter().all(|v| v.is_finite() && v > 0.0)
+                && (a - b).abs() <= tolerance * a.max(b)
+        };
+        if !settled([coarse.root_strain, refined.root_strain], 0.10)
+            || !settled([coarse.deflection, refined.deflection], 0.05)
+        {
+            return Err(unresolved(format!("printed leaf FEM did not settle on both meshes (root strain {:.6} / {:.6}, deflection {:.6} / {:.6} mm)", coarse.root_strain, refined.root_strain, coarse.deflection, refined.deflection)));
+        }
+        let agrees = |measured: f64, analytic: f64| (measured - analytic).abs() <= 0.20 * analytic;
+        if ![coarse, refined].iter().all(|level| {
+            agrees(level.root_strain, analytic_strain) && agrees(level.deflection, expected)
+        }) {
+            return Err(unresolved(format!("printed leaf FEM does not corroborate the model (root strain FEM {strain:.6}, analytic {analytic_strain:.6}; deflection FEM {displacement:.6} mm, analytic {expected:.6} mm)")));
+        }
+        if strain > limit {
+            return Err(p.diagnostic(design, format!("printed leaf nominal root strain {strain:.6} exceeds the repeated limit {limit:.6}"), "E0835"));
+        }
+        if !safety_factor.is_finite() || safety_factor < 1.0 {
+            return Err(unresolved(format!("printed leaf whole-body stress exceeds the material screen on a mesh (observed safety factor {safety_factor:.6})")));
+        }
+        return Ok(SpringFemReport {
+            site: p.site,
+            analytical_displacement: expected,
+            displacement,
+            strain_screen: strain,
+            analytical_root_strain: Some(analytic_strain),
+            safety_factor,
+        });
+    }
     let result = backend.structural(&case).map_err(geom)?;
     let report = match result {
         FemOutcome::Measured(r) => r,
@@ -320,6 +368,7 @@ fn run_case(
         analytical_displacement: expected,
         displacement,
         strain_screen: strain,
+        analytical_root_strain: None,
         safety_factor: report.safety_factor.value,
     })
 }

@@ -71,9 +71,10 @@ pub use brep::{
 
 pub use fem::{
     FemBound, FemCase, FemChanges, FemExtremum, FemFixture, FemFixtureReport, FemForce,
-    FemForceReport, FemIndeterminate, FemInvalid, FemLayerPeak, FemLevel, FemLimits, FemMaterial,
-    FemMeshSpec, FemOutcome, FemPeakSurface, FemPrint, FemQuantity, FemRegionKind, FemReport,
-    FemRun, FemSafetyFactor, FemStage, FemStressMode, FemTimings, FemTool, FemVtu, FemZone,
+    FemForceReport, FemIndeterminate, FemInvalid, FemLayerPeak, FemLeafGauge, FemLeafLevel,
+    FemLevel, FemLimits, FemMaterial, FemMeshSpec, FemOutcome, FemPeakSurface, FemPrint,
+    FemQuantity, FemRegionKind, FemReport, FemRun, FemSafetyFactor, FemStage, FemStressMode,
+    FemTimings, FemTool, FemVtu, FemZone,
 };
 pub use memo::{GeomMemo, MemoSlot, MemoStats, StructId, GEOM_MEMO_ENV};
 
@@ -2103,6 +2104,18 @@ pub trait GeometryBackend {
                 detail: "this backend does not run FEM; FEM needs the OCCT backend".to_string(),
             },
         )))
+    }
+
+    /// Compute the two mesh levels of a printed leaf's nominal bending strain.
+    /// The caller checks convergence of this gauge and the deflection.
+    fn structural_leaf(
+        &mut self,
+        _case: &FemCase,
+        _gauge: FemLeafGauge,
+    ) -> GeometryResult<[FemLeafLevel; 2]> {
+        Err(GeometryError::new(
+            "printed leaf FEM needs the OCCT backend",
+        ))
     }
 
     /// Mark the current END of the shape arena (P3 — bounded memory in long sampling

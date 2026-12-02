@@ -824,7 +824,21 @@ package and review `golden_check` changes individually.
 
 - **P3e printed spring limits.** A printed coil requires explicit positive capture and supports up to 32 active turns to bound sweep work. The free/loaded geometry uses a single upright point-path sweep with smooth pitch transitions at the inactive ends, clipped to ground planes.
 - **P3e working views.** Point-path fitting is checked on the finished working shapes at the measured poses. Direct single-site rail intervals use padded section enclosures for the analytic leaf family and an annular stock bound for the coil. Coupled drivers, interacting springs and unsupported mounting paths remain indeterminate.
-- **P3e FEM.** The linear cross-check clamps the relaxed host behind the root or the coil's lower end and loads the crown or upper end. It screens measured strain against the repeated allowable, and returns W0833 when the mesh, operating range or small-displacement model cannot corroborate the analytic response. Limits are 5% of span for a leaf and the smaller of 10% of free length and 5% of mean diameter for a coil.
+- **P3e FEM.** The linear cross-check uses the worst certified operating load. For a leaf, clamp
+  the finished relaxed host behind the root and spread the load over a symmetric spherical crown
+  cap of height `0.35r`. Measure its area in the solid and check the loaded mesh facets on both
+  levels. Measure axial displacement at quarter-thickness on either side of the neutral axis
+  at `x=3t` and `5t`, across three width positions. Their difference gives outer-fibre bending
+  strain. Extrapolate the midpoint strain to the nominal root using the cantilever moment arm.
+  This keeps the gauge away from the root edge, where the relaxed example's pointwise stress
+  grew under refinement. Locally target mesh size `t/3` and compare it with a second mesh at
+  60% of that size. Require root strain to settle within 10%, deflection within 5%, and both
+  quantities on both meshes to agree with the analytic model within 20%. Report the higher strain
+  and check the repeated allowable. The whole-body safety factor is an observed mesh screen.
+  Local corner strength remains a separate question. Missing coverage, non-convergence, or
+  disagreement reports W0833. Use a separate FEM regression so the plain example stays fast.
+  Linear displacement limits are 5% of span for a leaf and the smaller of 10% of free length and
+  5% of mean diameter for a coil. The coil keeps the general FEM peak-stress gate.
 
 - **Closed and ground ends, conservative operating stress screens.** A repeatable bearing model reduces
   ambiguity. Check the pinned wire tables, diameter classes and allowable values before transcribing the

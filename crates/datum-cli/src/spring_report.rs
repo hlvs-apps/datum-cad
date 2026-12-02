@@ -430,10 +430,19 @@ pub(crate) fn fem_status(
     let mut status = Status::Pass;
     for result in datum_core::fem_run::check_springs(design, roots, run, dir, &mut backend) {
         match result {
-            Ok(r) => println!(
-                "PASS: spring #{} FEM | deflection {:.6} mm (analytic {:.6} mm), strain {:.6}, safety factor {:.6}",
-                r.site.0, r.displacement, r.analytical_displacement, r.strain_screen, r.safety_factor,
-            ),
+            Ok(r) => {
+                if let Some(analytic) = r.analytical_root_strain {
+                    println!(
+                        "PASS: spring #{} FEM | root strain {:.6} (analytic {analytic:.6}), deflection {:.6} mm (analytic {:.6} mm), observed safety factor {:.6}",
+                        r.site.0, r.strain_screen, r.displacement, r.analytical_displacement, r.safety_factor,
+                    );
+                } else {
+                    println!(
+                        "PASS: spring #{} FEM | deflection {:.6} mm (analytic {:.6} mm), strain {:.6}, safety factor {:.6}",
+                        r.site.0, r.displacement, r.analytical_displacement, r.strain_screen, r.safety_factor,
+                    );
+                }
+            }
             Err(d) => {
                 let verdict = if d.severity == datum_core::Severity::Error { Status::Fail } else { Status::Indeterminate };
                 status = joint::worst(status, verdict);

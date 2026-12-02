@@ -101,6 +101,37 @@ pub struct FemCase {
     pub vtu: Option<PathBuf>,
 }
 
+/// A rectangular cantilever gauge in the FEM case frame. X runs from the
+/// root to the crown center, with width along Y and thickness along Z.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FemLeafGauge {
+    pub length: f64,
+    pub width: f64,
+    pub thickness: f64,
+    pub nose_radius: f64,
+}
+
+impl FemLeafGauge {
+    /// The two sampling planes stand clear of the root-edge disturbance.
+    pub fn stations(self) -> [f64; 2] {
+        [3.0 * self.thickness, 5.0 * self.thickness]
+    }
+
+    /// The cap regularizes a sphere/plane point contact as finite traction.
+    pub fn cap_height(self) -> f64 {
+        0.35 * self.nose_radius
+    }
+}
+
+/// Measurements from one mesh for an integral leaf. The safety factor is
+/// the observed whole-body value on that mesh, including corner stresses.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FemLeafLevel {
+    pub root_strain: f64,
+    pub deflection: f64,
+    pub observed_safety_factor: f64,
+}
+
 /// A fixture: the facets of [`FemCase::part`] inside `region` are clamped.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FemFixture {
