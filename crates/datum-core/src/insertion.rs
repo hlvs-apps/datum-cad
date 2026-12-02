@@ -869,6 +869,10 @@ fn solve_order_located_on(
         withdrawal_pre: Vec::new(),
         spring_steps: Vec::new(),
     };
+    let hinges = crate::part_plan::hinge_prints(design, graph);
+    if !hinges.is_empty() {
+        return crate::spring::flexure::mount::order(design, graph, solved, &hinges, backend);
+    }
     let spring_poses = crate::spring_pose::resolve_poses(design, graph, solved);
     let with_springs = !spring_poses.elements.is_empty()
         || !spring_poses.general.is_empty()

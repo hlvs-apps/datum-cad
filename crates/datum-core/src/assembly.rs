@@ -891,6 +891,7 @@ pub(crate) fn relative_transform(
         // anything else), so `located_relative` places them.
         | ConnectorKind::Screw { .. }
         | ConnectorKind::Pivot { .. }
+        | ConnectorKind::Flexure { .. }
         | ConnectorKind::Slide { .. }
         | ConnectorKind::Rail { .. }
         | ConnectorKind::Rest { .. }
@@ -1609,7 +1610,19 @@ fn mechanism_closure_diagnostic(
     let edge = graph.edges.iter().find(|e| e.connector == ci)?;
     let wa = world_interface_frame(design, graph, solved, conn.a, edge.a)?;
     let wb = world_interface_frame(design, graph, solved, conn.b, edge.b)?;
-    let want = wa.compose(&located_twist(design, conn, &solved.coords));
+    let k = if let ConnectorKind::Flexure { joint } = conn.kind {
+        let local = wa.inverse().compose(&wb);
+        let measured = local.rot[1][0].atan2(local.rot[0][0]);
+        let angle = design
+            .mech_joints
+            .get(joint)
+            .and_then(|j| j.at)
+            .unwrap_or(measured);
+        crate::mechanism::joint_motion(design, joint, &[angle])
+    } else {
+        located_twist(design, conn, &solved.coords)
+    };
+    let want = wa.compose(&k);
     let (off, ang) = crate::mechanism::closure_residual(conn.kind, &want, &wb);
     let name = |i: usize| {
         design
@@ -1662,18 +1675,14 @@ fn driver_conflict_diagnostic(
     // The coordinate's error: `(W_a·K(at))⁻¹·W_b` is the joint's own motion past its `at`.
     let e = want.inverse().compose(wb);
     let (err, show): (f64, fn(f64) -> String) = match spec.kind {
-        MechKind::Pivot => (e.rot[1][0].atan2(e.rot[0][0]), |v| {
+        MechKind::Pivot | MechKind::Flexure { .. } => (e.rot[1][0].atan2(e.rot[0][0]), |v| {
             format!("{:.3}°", v.to_degrees())
         }),
         MechKind::Slide | MechKind::Rail => (e.trans[2], |v| format!("{v:.4}mm")),
         // A rest's pose is not a driver.
         MechKind::Rest => return None,
     };
-    let tol = if spec.kind == MechKind::Pivot {
-        1e-6
-    } else {
-        1e-3
-    };
+    let tol = if spec.kind.is_angular() { 1e-6 } else { 1e-3 };
     if !err.is_finite() || err.abs() <= tol {
         return None;
     }
@@ -1734,7 +1743,7 @@ fn driver_conflict_diagnostic(
                 c.kind.name(),
                 name(c.a),
                 name(c.b),
-                if k == MechKind::Pivot {
+                if k.is_angular() {
                     format!("{:.3}°", a.to_degrees())
                 } else {
                     format!("{a:.4}mm")
@@ -2726,6 +2735,9 @@ fn mate_step(
         _ => iface,
     };
     match kind {
+        ConnectorKind::Flexure { .. } => {
+            return format!("Place {who} and {onto_name} together as one living-hinge print.");
+        }
         ConnectorKind::Glued => {
             return format!(
                 "Bond {who} to {onto_name} at `{iface}` with adhesive (adhesive bond — \

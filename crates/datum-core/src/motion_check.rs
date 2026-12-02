@@ -337,13 +337,27 @@ pub fn check_motion_in_view(
     if finished.is_some() {
         // A passive range limits an equilibrium coordinate. It is not a driver
         // and must never be imposed during a sweep.
-        ranged.retain(|&j| design.mech_joints.get(j).is_some_and(|j| j.at.is_some()));
-        if ranged.is_empty() && report.statics.equilibrium.as_ref().is_some_and(|e| {
-            e.stability != crate::spring_statics::Stability::StrictMinimum
-        }) {
-            report.spring_diagnostics.push(crate::spring_statics::proof_location(
-                actual, graph, "a neutral statics mode has no certified motion bound", "W0830",
-            ));
+        ranged.retain(|&j| {
+            design
+                .mech_joints
+                .get(j)
+                .is_some_and(|j| j.at.is_some() || matches!(j.kind, MechKind::Flexure { .. }))
+        });
+        if ranged.is_empty()
+            && report
+                .statics
+                .equilibrium
+                .as_ref()
+                .is_some_and(|e| e.stability != crate::spring_statics::Stability::StrictMinimum)
+        {
+            report
+                .spring_diagnostics
+                .push(crate::spring_statics::proof_location(
+                    actual,
+                    graph,
+                    "a neutral statics mode has no certified motion bound",
+                    "W0830",
+                ));
         }
     }
     if !actual.printed_leaves.is_empty() {
@@ -471,8 +485,16 @@ pub fn check_motion_in_view(
                         .iter()
                         .filter_map(|p| p.get(k).cloned().flatten().and_then(|v| v.first().copied()))
                         .collect();
-                    let pivot = design.mech_joints[k].kind == MechKind::Pivot;
-                    at.iter().any(|&b| at.first().is_some_and(|&a| if pivot { turned(a, b) } else { (a - b).abs() > 1e-6 }))
+                    let pivot = design.mech_joints[k].kind.is_angular();
+                    at.iter().any(|&b| {
+                        at.first().is_some_and(|&a| {
+                            if pivot {
+                                turned(a, b)
+                            } else {
+                                (a - b).abs() > 1e-6
+                            }
+                        })
+                    })
                 }
             })
             .collect();
@@ -551,6 +573,73 @@ pub fn check_motion_in_view(
                     sweep.out_of_range.push((k, *q, x));
                 }
             }
+        }
+        if let Some(site) = crate::spring::flexure::sweep::site_for_joint(actual, j) {
+            match crate::spring::flexure::sweep::certify(
+                actual,
+                graph,
+                &base_solved,
+                &spring_handles,
+                site,
+                [lo, hi],
+                backend,
+            ) {
+                Ok(proof) => {
+                    let [min, max] = proof.effort;
+                    sweep.samples += proof.probes;
+                    sweep.pairs = proof
+                        .pairs
+                        .into_iter()
+                        .map(|(a, b)| PairMotion {
+                            a,
+                            b,
+                            status: Status::Pass,
+                            certified: true,
+                            min_separation: None,
+                            at: None,
+                            detail:
+                                "clear between living-hinge poses within the curved travel bound"
+                                    .into(),
+                        })
+                        .collect();
+                    sweep.springs.push(SpringRange {
+                        site: proof.site,
+                        length: [lo, hi],
+                        force: [min, max],
+                        force_at: [[lo; 2], [hi; 2]],
+                        corrected_stress: proof.strain,
+                        min_bind_margin: crate::spring::flexure::ANGLE_LIMIT
+                            - lo.abs().max(hi.abs()),
+                        certified: true,
+                    });
+                }
+                Err(diagnostic) => sweep.spring_diagnostics.push(diagnostic),
+            }
+            if let Some(model) = &finished {
+                let context = statics::SweepContext {
+                    design: actual,
+                    graph,
+                    model,
+                    base: &base_solved,
+                    members: &spring_handles,
+                    drivers: &ranged,
+                };
+                if actual.obligations.iter().any(|o| {
+                    o.predicate.as_ref().is_some_and(|p| {
+                        matches!(
+                            p.metric,
+                            crate::ir::Metric::DriveTorque(..) | crate::ir::Metric::StopReaction(_)
+                        )
+                    })
+                }) {
+                    let (bounds, diagnostics) =
+                        context.check(j, &qs, sweep.unsolved.first().copied(), backend);
+                    sweep.statics = bounds;
+                    sweep.spring_diagnostics.extend(diagnostics);
+                }
+            }
+            report.sweeps.push(sweep);
+            continue;
         }
         let pls: Vec<&Vec<Option<Transform>>> = poses.iter().filter_map(|(p, _)| p.as_ref()).collect();
         let qv: Vec<f64> = qs

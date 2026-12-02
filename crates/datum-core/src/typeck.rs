@@ -3256,6 +3256,8 @@ pub fn is_yielding_builtin(name: &str) -> bool {
             | "spring_strip"
             | "disc_spring"
             | "wave_spring"
+            | "living_hinge"
+            | "flexure_joint"
             | "printed_leaf"
             | "printed_coil"
             | "leaf_between"
@@ -3478,6 +3480,24 @@ fn builtin(name: &str) -> Option<Builtin> {
             ],
             Type::KnownSpring(SpringFamily::Strip),
         ),
+        "living_hinge" => b(
+            vec![length(), length(), length(), Type::Material],
+            Type::KnownSpring(SpringFamily::Flexure),
+        ),
+        "flexure_joint" => Builtin {
+            required: Some(5),
+            ..b(
+                vec![
+                    Type::Face,
+                    Type::Face,
+                    Type::Spring,
+                    Type::angle(),
+                    Type::angle(),
+                    Type::angle(),
+                ],
+                Type::SpringSite,
+            )
+        },
         "printed_leaf" => b(vec![length(); 5], Type::Solid),
         "printed_coil" => b(
             vec![

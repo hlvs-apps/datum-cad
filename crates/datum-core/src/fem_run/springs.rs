@@ -251,6 +251,11 @@ fn run_case(
                 None,
             )
         }
+        Body::Flexure { .. } => {
+            return Err(unresolved(
+                "living-hinge FEM needs a validated 3D load and fixture model".into(),
+            ));
+        }
         _ => {
             return Err(unresolved(
                 "FEM spring cross-check requires a printed application".into(),

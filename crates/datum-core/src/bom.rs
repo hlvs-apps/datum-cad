@@ -66,6 +66,11 @@ impl Bom {
     /// Group the standard parts and mounted springs of a checked design into
     /// counted line items, sorted deterministically.
     pub fn of(design: &Design) -> Bom {
+        Self::of_roots(design, crate::history::assembly_root(design))
+    }
+
+    /// Count the living-hinge prints shared by the supplied emitted poses.
+    pub fn of_roots(design: &Design, roots: impl IntoIterator<Item = crate::ir::ShapeId>) -> Bom {
         // Group into counted lines with a BTreeMap (NEVER a HashMap) so the order is
         // a deterministic function of the key — same source ⇒ same BOM, byte for byte.
         let mut groups: BTreeMap<LineKey, usize> = BTreeMap::new();
@@ -76,12 +81,21 @@ impl Bom {
         // Each site in a checked design belongs to at least one emitted assembly.
         // A site ID is the same physical application in every view of that assembly.
         for site in &design.spring_sites {
+            if matches!(site.mount, crate::spring::SpringMount::Flexure { .. }) {
+                continue;
+            }
             if let Some(key) = design
                 .springs
                 .get(site.spring.0)
                 .and_then(|spec| spring_line_key(spec.kind))
             {
                 *groups.entry(key).or_insert(0) += 1;
+            }
+        }
+
+        for (print, _, count) in crate::part_plan::distinct_hinge_prints(design, roots) {
+            if let Some(key) = spring_line_key(SpringKind::Flexure(print.hinge)) {
+                *groups.entry(key).or_insert(0) += count;
             }
         }
 
@@ -225,6 +239,14 @@ fn spring_line_key(kind: SpringKind) -> Option<LineKey> {
     let (norm, kind_name, designation) = match kind {
         SpringKind::Compression(coil) => return Some(compression_line_key(coil)),
         SpringKind::Leaf(_) => return None,
+        SpringKind::Flexure(s) => (
+            "FDM",
+            "living hinge print",
+            format!(
+                "{} one-piece hinged assembly, {} × {} × {} mm web",
+                s.material.ident, s.length, s.width, s.thickness
+            ),
+        ),
         SpringKind::PrintedCoil(s) => (
             "FDM",
             "printed coil",

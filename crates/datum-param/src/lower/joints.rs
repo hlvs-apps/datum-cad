@@ -789,6 +789,37 @@ fn member_joint<B: GeometryBackend>(
             _ => (sx.identity()?, sx.identity()?),
         }
     };
+    if matches!(conn.kind, ConnectorKind::Flexure { .. }) {
+        let span = conn.span;
+        sx.cx.diagnostics.push(
+            Diagnostic::warning(
+                "living hinge is frozen at its solved angle and curved translation",
+                span,
+            )
+            .with_code("W0920"),
+        );
+        let relative = p_base.inverse().compose(&p_placed);
+        let fb = sx.constant_frame(&relative)?;
+        let fp = sx.identity()?;
+        return build(
+            sx,
+            Spec {
+                name: placed_name(plan, paths, s.member_occ[m]),
+                kind: JointKind::Rigid,
+                base,
+                placed,
+                p_base,
+                p_placed,
+                fb,
+                fp,
+                angle: None,
+                limits: None,
+                turn: None,
+                connector: Some(ei),
+                note: "living hinge at its solved pose".into(),
+            },
+        );
+    }
     let kind = match joint_kind(conn.intended_free) {
         Some(k) => k,
         None => {

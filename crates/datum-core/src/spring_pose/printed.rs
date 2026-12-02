@@ -510,37 +510,14 @@ pub(crate) fn leaf_views(
                     "E0736",
                 ));
             }
-            let fixed_v = backend.volume(fixed).map_err(measure)?;
-            if fixed_v - backend.common_volume(rigid, fixed).map_err(measure)? > eps {
-                return Err(pose.diagnostic(
-                    design,
-                    "finished host cuts the embedded leaf root",
-                    "E0741",
-                ));
-            }
-            // The rigid solid must hold more than the leaf's own fixed overlap.
-            let rest = backend.cut(rigid, fixed).map_err(measure)?;
-            let rest_volume = backend.volume(rest).map_err(measure)?;
-            if rest_volume <= eps {
-                return Err(pose.diagnostic(
-                    design,
-                    "leaf root has no surrounding host material",
-                    "E0741",
-                ));
-            }
-            let af = backend.surface_area(fixed).map_err(measure)?;
-            let ar = backend.surface_area(rest).map_err(measure)?;
-            let ap = backend.surface_area(rigid).map_err(measure)?;
-            let shared = (af + ar - ap) / 2.0;
             let root_area = leaf.leaf.width * leaf.leaf.thickness;
-            if !shared.is_finite() || shared + (1e-6 * root_area).max(1e-6) < root_area {
-                return Err(pose.diagnostic(design, format!("embedded leaf root shares {shared:.6} mm² with the host and requires {root_area:.6} mm²"), "E0741"));
-            }
-            let joined = backend.fuse(reconstructed, relaxed).map_err(measure)?;
-            let section = (backend.surface_area(reconstructed).map_err(measure)?
-                + backend.surface_area(relaxed).map_err(measure)?
-                - backend.surface_area(joined).map_err(measure)?)
-                / 2.0;
+            printed::prove_embedded_root(backend, rigid, fixed, root_area, eps)
+                .map_err(measure)?
+                .map_err(|why| {
+                    pose.diagnostic(design, format!("embedded leaf root {why}"), "E0741")
+                })?;
+            let (joined, section) =
+                printed::join_section(backend, reconstructed, relaxed).map_err(measure)?;
             let surface_eps = (root_area * 1e-6).max(1e-6);
             if !section.is_finite() || (section - root_area).abs() > surface_eps {
                 return Err(pose.diagnostic(design, format!(

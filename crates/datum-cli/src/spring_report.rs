@@ -8,7 +8,7 @@ use datum_core::assembly_collision::SpringCollisionReport;
 use datum_core::diag::{render_all_mapped, SourceMap};
 use datum_core::discharge::{self, Status};
 use datum_core::insertion::InsertionOrder;
-use datum_core::ir::{Design, MechKind, ShapeId};
+use datum_core::ir::{Design, ShapeId};
 use datum_core::joint::{self, JointReport};
 use datum_core::motion_check::{MotionReport, StaticsRange};
 use datum_core::spring::SpringBindings;
@@ -234,6 +234,7 @@ pub(crate) fn render(
                 Some(SpringKind::Ring(_)) => "O-ring",
                 Some(SpringKind::Leaf(_)) => "printed leaf",
                 Some(SpringKind::PrintedCoil(_)) => "printed coil",
+                Some(SpringKind::Flexure(_)) => "living hinge",
                 _ => "spring",
             };
             let (effort, unit) = match pose.force {
@@ -246,13 +247,14 @@ pub(crate) fn render(
                 _ => (pose.length, ""),
             };
             print!(
-                "spring #{} ({label}): {effort} at {deformation:.6} {unit}{suffix} | bearing {}, clearance {}",
+                "spring #{} ({label}): {effort} at {deformation:.6} {unit}{suffix} | {} {}, clearance {}",
                 pose.site.0,
+                if label == "living hinge" { "roots" } else { "bearing" },
                 pose.bearing.tag(),
                 pose.clearance.tag()
             );
             if !matches!(pose.force, Effort::GeometryOnly) {
-                let measure = if matches!(label, "printed leaf" | "printed coil") {
+                let measure = if matches!(label, "printed leaf" | "printed coil" | "living hinge") {
                     " strain"
                 } else {
                     " MPa"
@@ -283,7 +285,7 @@ pub(crate) fn render(
                 continue;
             };
             swept = true;
-            let unit = if driver.kind == MechKind::Pivot {
+            let unit = if driver.kind.is_angular() {
                 "rad"
             } else {
                 "mm"

@@ -1452,6 +1452,8 @@ pub enum ConnectorKind {
     /// A HUB TURNING ON A PIN (`pivot(axle, hub [, lo, hi [, at]])`): the hub's part
     /// turns about the axle frame's `+Z`; everything else is held. The turn is a JOINT
     /// COORDINATE (index into [`Design::mech_joints`]).
+    /// Integral printed web with one bounded angular coordinate.
+    Flexure { joint: usize },
     Pivot {
         /// Index into [`Design::mech_joints`].
         joint: usize,
@@ -1502,6 +1504,7 @@ impl ConnectorKind {
             ConnectorKind::Ride { .. } => "ride",
             ConnectorKind::Screw { .. } => "printed screw",
             ConnectorKind::Pivot { .. } => "pivot",
+            ConnectorKind::Flexure { .. } => "flexure_joint",
             ConnectorKind::Slide { .. } => "slide",
             ConnectorKind::Rail { .. } => "rail",
             ConnectorKind::Rest { .. } => "rest",
@@ -1514,6 +1517,7 @@ impl ConnectorKind {
     pub fn mech_joint(self) -> Option<usize> {
         match self {
             ConnectorKind::Pivot { joint }
+            | ConnectorKind::Flexure { joint }
             | ConnectorKind::Slide { joint }
             | ConnectorKind::Rail { joint }
             | ConnectorKind::Rest { joint } => Some(joint),
@@ -1618,7 +1622,7 @@ impl ConnectorKind {
             ConnectorKind::Screw { .. } | ConnectorKind::Attach => DofSet::ALL,
             // A pivot holds the hub on its axis (the axial hold is a retention claim the
             // geometry must prove, `crate::retention`); the turn about +Z is free.
-            ConnectorKind::Pivot { .. } => {
+            ConnectorKind::Pivot { .. } | ConnectorKind::Flexure { .. } => {
                 DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Tz, Dof::Rx, Dof::Ry])
             }
             // A round slide holds the carriage on the axis; travel and spin stay free.
@@ -1711,7 +1715,9 @@ impl Connector {
             // A mechanism joint's coordinates are its purpose: the pivot's turn, the
             // travel of a slide / rail (NOT a round slide's spin), a rest's in-plane
             // freedom (set down — reported as such, not loose).
-            ConnectorKind::Pivot { .. } => DofSet::from_slice(&[Dof::Rz]),
+            ConnectorKind::Pivot { .. } | ConnectorKind::Flexure { .. } => {
+                DofSet::from_slice(&[Dof::Rz])
+            }
             ConnectorKind::Slide { .. } | ConnectorKind::Rail { .. } => {
                 DofSet::from_slice(&[Dof::Tz])
             }
@@ -1887,16 +1893,22 @@ impl ScrewSpec {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MechKind {
     Pivot,
+    Flexure { site: crate::spring::SpringSiteId },
     Slide,
     Rail,
     Rest,
 }
 
 impl MechKind {
+    pub fn is_angular(self) -> bool {
+        matches!(self, Self::Pivot | Self::Flexure { .. })
+    }
+
     /// The source form (`pivot`, `slide`, …).
     pub fn form(self) -> &'static str {
         match self {
             MechKind::Pivot => "pivot",
+            MechKind::Flexure { .. } => "flexure_joint",
             MechKind::Slide => "slide",
             MechKind::Rail => "rail",
             MechKind::Rest => "rest",

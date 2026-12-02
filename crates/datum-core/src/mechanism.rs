@@ -26,7 +26,7 @@ use crate::ir::{ConnectorKind, Design, DofSet, MechKind};
 /// The number of joint coordinates of a mechanism joint kind.
 pub fn coordinate_count(kind: MechKind) -> usize {
     match kind {
-        MechKind::Pivot | MechKind::Slide | MechKind::Rail => 1,
+        MechKind::Pivot | MechKind::Flexure { .. } | MechKind::Slide | MechKind::Rail => 1,
         MechKind::Rest => 3,
     }
 }
@@ -57,6 +57,8 @@ pub fn joint_motion(design: &Design, j: usize, q: &[f64]) -> Transform {
     let at = |i: usize| q.get(i).copied().unwrap_or(0.0);
     match spec.kind {
         MechKind::Pivot => rot_z_transform(at(0)),
+        MechKind::Flexure { .. } => crate::spring::flexure::for_joint(design, j)
+            .map_or(Transform::IDENTITY, |hinge| hinge.motion(at(0))),
         MechKind::Slide | MechKind::Rail => Transform::translation(0.0, 0.0, at(0)),
         MechKind::Rest => Transform::translation(at(0), at(1), 0.0).compose(&rot_z_transform(at(2))),
     }
@@ -349,6 +351,19 @@ struct CutEdge {
     /// A cut mechanism joint's driver value (its `at`, or the override that fixes it —
     /// see [`solve_pose`]), checked as an extra equation.
     at: Option<f64>,
+    hinge: Option<crate::spring::flexure::Hinge>,
+}
+
+impl CutEdge {
+    fn error(&self, a: &Transform, b: &Transform) -> Transform {
+        let e = self.k_inv.compose(&a.inverse()).compose(b);
+        if let Some(hinge) = self.hinge {
+            let q = self.at.unwrap_or_else(|| e.rot[1][0].atan2(e.rot[0][0]));
+            hinge.motion(q).inverse().compose(&e)
+        } else {
+            e
+        }
+    }
 }
 
 /// The precomputed walk of one assembly graph: tree edges in visit order and the cuts.
@@ -457,6 +472,10 @@ impl FastWalk {
                 k_inv,
                 joint: conn.kind.mech_joint(),
                 at,
+                hinge: conn
+                    .kind
+                    .mech_joint()
+                    .and_then(|j| crate::spring::flexure::for_joint(design, j)),
             });
         }
         FastWalk { n, tree, cuts }
@@ -537,7 +556,7 @@ impl FastWalk {
             };
             let wa = pa.compose(&c.f_a);
             let wb = pb.compose(&c.f_b);
-            let e = c.k_inv.compose(&wa.inverse()).compose(&wb);
+            let e = c.error(&wa, &wb);
             constrained_components(c.kind, &e, c.at, &mut r);
         }
         r
@@ -697,7 +716,11 @@ impl StaticsWalk {
             };
             let want = a.compose(&c.f_a).compose(&c.k_inv.inverse());
             let got = b.compose(&c.f_b);
-            let (position, angle) = closure_residual(c.kind, &want, &got);
+            let (position, angle) = if c.hinge.is_some() {
+                closure_residual(c.kind, &Transform::IDENTITY, &c.error(&want, &got))
+            } else {
+                closure_residual(c.kind, &want, &got)
+            };
             position <= 1e-3 && angle <= 1e-6
         })
     }
@@ -714,10 +737,7 @@ impl StaticsWalk {
             let a = p.get(c.member_a).copied().flatten();
             let b = p.get(c.member_b).copied().flatten();
             let (Some(a), Some(b)) = (a, b) else { continue };
-            let e = c
-                .k_inv
-                .compose(&a.compose(&c.f_a).inverse())
-                .compose(&b.compose(&c.f_b));
+            let e = c.error(&a.compose(&c.f_a), &b.compose(&c.f_b));
             rows.clear();
             constrained_components(c.kind, &e, c.at, &mut rows);
             for (i, &v) in rows.iter().enumerate() {
@@ -734,7 +754,11 @@ impl StaticsWalk {
                         },
                         if i == 0 { 1.0 } else { ROT_SCALE_MM },
                     ),
-                    (ConnectorKind::Pivot { .. }, Some(joint), 5) => (
+                    (
+                        ConnectorKind::Pivot { .. } | ConnectorKind::Flexure { .. },
+                        Some(joint),
+                        5,
+                    ) => (
                         StaticsConstraint::Driver {
                             joint,
                             component: 0,
@@ -805,6 +829,12 @@ fn constrained_components(kind: ConnectorKind, e: &Transform, at: Option<f64>, o
     let tilt = [m[0][2] * l, m[1][2] * l];
     let spin = (m[1][0] - m[0][1]) / 2.0 * l;
     match kind {
+        ConnectorKind::Flexure { .. } => {
+            out.extend_from_slice(&[p[0], p[1], p[2], tilt[0], tilt[1]]);
+            if at.is_some() {
+                out.push(m[1][0].atan2(m[0][0]) * l);
+            }
+        }
         ConnectorKind::Pivot { .. } => {
             out.extend_from_slice(&[p[0], p[1], p[2], tilt[0], tilt[1]]);
             if let Some(a) = at {
@@ -874,7 +904,7 @@ pub fn joint_values(
         let m = wa.inverse().compose(&wb);
         let th = m.rot[1][0].atan2(m.rot[0][0]);
         out[j] = Some(match design.mech_joints[j].kind {
-            MechKind::Pivot => vec![th],
+            MechKind::Pivot | MechKind::Flexure { .. } => vec![th],
             MechKind::Slide | MechKind::Rail => vec![m.trans[2]],
             MechKind::Rest => vec![m.trans[0], m.trans[1], th],
         });
@@ -937,7 +967,7 @@ pub fn range_diagnostics(
         };
         if x < lo - 1e-7 || x > hi + 1e-7 {
             let show = |v: f64| {
-                if spec.kind == MechKind::Pivot {
+                if spec.kind.is_angular() {
                     format!("{:.3}°", v.to_degrees())
                 } else {
                     format!("{v:.4}mm")
