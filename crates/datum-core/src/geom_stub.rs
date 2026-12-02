@@ -760,11 +760,17 @@ pub fn pitch_diameter(design: &Design, shape: ShapeId) -> Option<Quantity> {
             | ShapeKind::Cone { .. }
             | ShapeKind::Revolve { .. }
             // A sphere / general revolve (W3) is likewise not a meshing primitive.
+            | ShapeKind::SurfacePatch { .. }
             | ShapeKind::Sphere { .. }
             | ShapeKind::RevolveProfile { .. }
             | ShapeKind::Extrude { .. }
             | ShapeKind::Sweep { .. }
+            | ShapeKind::SweepSections { .. }
             | ShapeKind::Loft { .. }
+            | ShapeKind::Stitch
+            | ShapeKind::Thicken { .. }
+            | ShapeKind::TrimSurface { .. }
+            | ShapeKind::PlacedLoft { .. }
             // An intersection's outer size is bounded by BOTH operands, so it has no
             // IR-knowable pitch diameter of its own (it may cut a gear's teeth away):
             // it contributes nothing rather than over-reporting a base's diameter.

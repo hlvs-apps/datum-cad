@@ -470,6 +470,7 @@ impl<'a> Scene<'a> {
                             c.kind,
                             ConnectorKind::Glued
                                 | ConnectorKind::Bolted { .. }
+                                | ConnectorKind::BoltedWithWasher { .. }
                                 | ConnectorKind::PanelMount
                         )
                     })

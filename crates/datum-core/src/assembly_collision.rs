@@ -103,20 +103,38 @@ pub struct PairCollision {
     pub detail: String,
 }
 
-/// One panel nut (`panel_mount(hole, part, nut)`) measured against one member.
+/// A mounted hardware item measured against one assembly member.
 #[derive(Clone, Debug, PartialEq)]
-pub struct NutCollision {
-    /// The panel mount's connector (index into [`Design::connectors`]).
+pub struct HardwareCollision {
+    /// The mounting connector (index into [`Design::connectors`]).
     pub connector: usize,
-    /// The panel-mounted part member the nut is threaded onto.
+    /// The member carrying this hardware.
     pub part: usize,
-    /// The member the nut is measured against (never `part` itself).
+    /// The member measured against the hardware.
     pub member: usize,
     /// The measured common volume (mm³), when a measurement was obtained.
     pub measured: Option<f64>,
     /// The lattice verdict.
     pub status: Status,
     /// A human-readable detail line.
+    pub detail: String,
+}
+
+/// Collision result for a panel nut.
+pub type NutCollision = HardwareCollision;
+
+/// A washer against installed hardware at a different bolt station.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BoltHardwareCollision {
+    /// Connector carrying the washer.
+    pub washer_connector: usize,
+    /// Connector and kind of the other installed item.
+    pub other_connector: usize,
+    pub other_kind: crate::ir::StandardPartKind,
+    /// Clamped members whose motion affects the two items.
+    pub members: [usize; 2],
+    pub measured: Option<f64>,
+    pub status: Status,
     pub detail: String,
 }
 
@@ -130,6 +148,10 @@ pub struct CollisionReport {
     pub nuts: Vec<NutCollision>,
     /// Bearings, guides and collision checks for independent spring bodies.
     pub springs: SpringCollisionReport,
+    /// Each head washer against every assembly member, including its seating face.
+    pub washers: Vec<HardwareCollision>,
+    /// Each washer against the screw and washer at every other bolt station, once per pair.
+    pub bolt_hardware: Vec<BoltHardwareCollision>,
     /// The screwed parts the check view could not turn (`W0771`): measured at their
     /// modeled angle only, so none of their pairs / nuts passes (INDETERMINATE).
     pub untraced: Vec<crate::mechanism::UntracedTurn>,
@@ -145,7 +167,8 @@ impl CollisionReport {
         self.pairs
             .iter()
             .map(|p| p.status)
-            .chain(self.nuts.iter().map(|n| n.status))
+            .chain(self.nuts.iter().chain(&self.washers).map(|n| n.status))
+            .chain(self.bolt_hardware.iter().map(|p| p.status))
             .chain(self.springs.pairs.iter().map(|p| p.status))
             .chain(unpaired)
     }
@@ -244,10 +267,14 @@ pub fn check_collisions_in_view(
                 }
             }
             let nuts = unmeasured_nuts(design, graph, &detail);
+            let (washers, bolt_hardware) =
+                check_washers(design, graph, Err(&detail), &vec![None; n], backend);
             return CollisionReport {
                 pairs,
                 nuts,
                 springs: check_spring_collisions_in_view(design, actual, graph, &Vec::new(), backend),
+                washers,
+                bolt_hardware,
                 untraced: Vec::new(),
             };
         }
@@ -356,13 +383,20 @@ pub fn check_collisions_in_view(
         }
     }
     let mut nuts = check_panel_nuts(design, graph, &placements, &boxes, backend);
+    let (mut washers, mut bolt_hardware) =
+        check_washers(design, graph, Ok(&placements), &boxes, backend);
     // A screwed part the view could not turn stands at its modeled angle: clear there is
     // not clear at every angle (a FAIL stands — the part at that angle lies inside its turn
     // envelope, which would collide too).
     for (members, status, detail) in pairs
         .iter_mut()
         .map(|p| ([p.a, p.b], &mut p.status, &mut p.detail))
-        .chain(nuts.iter_mut().map(|n| ([n.part, n.member], &mut n.status, &mut n.detail)))
+        .chain(
+            nuts.iter_mut()
+                .chain(&mut washers)
+                .map(|n| ([n.part, n.member], &mut n.status, &mut n.detail)),
+        )
+        .chain(bolt_hardware.iter_mut().map(|p| (p.members, &mut p.status, &mut p.detail)))
     {
         if *status != Status::Pass {
             continue;
@@ -382,6 +416,8 @@ pub fn check_collisions_in_view(
             relaxed.as_ref().unwrap_or(&placements),
             backend,
         ),
+        washers,
+        bolt_hardware,
         untraced,
     }
 }
@@ -1333,65 +1369,168 @@ fn check_panel_nuts(
     let mut out = Vec::new();
     for site in &sites {
         let placed = crate::assembly_export::place_panel_nut(design, graph, &solved, site, backend);
-        // The nut's own box — only when the members were boxed (the prefilter is on).
-        let nut_box = match &placed {
-            Ok(h) if boxes.iter().any(Option::is_some) => member_box(backend, *h),
+        let nut_box = match placed {
+            Ok(h) if boxes.iter().any(Option::is_some) => member_box(backend, h),
             _ => None,
         };
         for (member, part) in graph.parts.iter().enumerate() {
             if member == site.part {
                 continue;
             }
-            let row = |measured: Option<f64>, status: Status, detail: String| NutCollision {
+            let (measured, status, detail) = hardware_overlap(
+                "panel nut",
+                &placed,
+                &nut_box,
+                placement_of(placements, part.shape),
+                &boxes[member],
+                backend,
+            );
+            out.push(HardwareCollision {
                 connector: site.connector,
                 part: site.part,
                 member,
                 measured,
                 status,
                 detail,
-            };
-            let nut = match &placed {
-                Ok(h) => *h,
-                Err(why) => {
-                    out.push(row(
-                        None,
-                        Status::Indeterminate,
-                        format!("the panel nut could not be placed: {why}; left indeterminate"),
-                    ));
-                    continue;
-                }
-            };
-            let Some(hm) = placement_of(placements, part.shape) else {
-                out.push(row(
-                    None,
-                    Status::Indeterminate,
-                    "could not resolve the member to built geometry; left indeterminate"
-                        .to_string(),
-                ));
-                continue;
-            };
-            if let Some(gap) = box_gap(&nut_box, boxes.get(member).unwrap_or(&None)) {
-                out.push(row(Some(0.0), Status::Pass, apart_detail(gap)));
-                continue;
-            }
-            match backend.common_volume(nut, hm) {
-                Ok(v) => {
-                    let status = decide(v);
-                    out.push(row(Some(v), status, detail_line(status, v)));
-                }
-                Err(e) => out.push(row(
-                    None,
-                    Status::Indeterminate,
-                    format!(
-                        "could not measure common volume: {}; left indeterminate, not silently \
-                         passed",
-                        e.message
-                    ),
-                )),
-            }
+            });
         }
     }
     out
+}
+
+fn check_washers(
+    design: &Design,
+    graph: &AssemblyGraph,
+    placements: Result<&crate::geom::Placements, &str>,
+    boxes: &[Option<BBox>],
+    backend: &mut impl GeometryBackend,
+) -> (Vec<HardwareCollision>, Vec<BoltHardwareCollision>) {
+    use crate::ir::StandardPartKind::PlainWasher;
+    let sites = graph.edges.iter().filter_map(|edge| {
+        design
+            .connectors
+            .get(edge.connector)
+            .map(|conn| (edge, conn))
+    });
+    if !sites.clone().any(|(_, conn)| conn.washer().is_some()) {
+        return (Vec::new(), Vec::new());
+    }
+    let solved = placements.map(|p| (crate::assembly::solve(design, graph), p));
+    let use_boxes = boxes.iter().any(Option::is_some);
+    let mut hardware = Vec::new();
+    for (edge, conn) in sites {
+        for item in conn
+            .fastener()
+            .into_iter()
+            .chain(conn.washer())
+            .filter_map(|i| design.standard_parts.get(i))
+        {
+            let placed = match &solved {
+                Ok((s, p)) => crate::assembly_export::placed_fastener(
+                    design, graph, s, edge, item, p, backend,
+                ),
+                Err(why) => Err(why.to_string()),
+            };
+            let bbox = match placed {
+                Ok(h) if use_boxes => member_box(backend, h),
+                _ => None,
+            };
+            hardware.push((edge, item.kind, placed, bbox));
+        }
+    }
+
+    let mut members = Vec::new();
+    let mut pairs = Vec::new();
+    for (washer, _, placed, bbox) in hardware
+        .iter()
+        .filter(|(_, kind, _, _)| *kind == PlainWasher)
+    {
+        for (member, part) in graph.parts.iter().enumerate() {
+            let h = placements.ok().and_then(|p| placement_of(p, part.shape));
+            let (measured, status, detail) =
+                hardware_overlap("washer", placed, bbox, h, &boxes[member], backend);
+            members.push(HardwareCollision {
+                connector: washer.connector,
+                part: washer.b,
+                member,
+                measured,
+                status,
+                detail,
+            });
+        }
+        for (other, kind, other_shape, other_box) in &hardware {
+            // The matching screw and washer share a designed seat. For two
+            // washers include the pair only when visiting the earlier connector.
+            if other.connector == washer.connector
+                || (*kind == PlainWasher && other.connector < washer.connector)
+            {
+                continue;
+            }
+            let (measured, status, detail) = match other_shape {
+                Ok(h) => hardware_overlap("washer", placed, bbox, Some(*h), other_box, backend),
+                Err(why) => (
+                    None,
+                    Status::Indeterminate,
+                    format!("could not place {}: {why}", kind.name()),
+                ),
+            };
+            pairs.push(BoltHardwareCollision {
+                washer_connector: washer.connector,
+                other_connector: other.connector,
+                other_kind: *kind,
+                members: [washer.b, other.b],
+                measured,
+                status,
+                detail,
+            });
+        }
+    }
+    (members, pairs)
+}
+
+/// Compare seated hardware to a member using the same volume tolerance and prefilter.
+fn hardware_overlap(
+    name: &str,
+    hardware: &Result<Handle, String>,
+    hardware_box: &Option<BBox>,
+    member: Option<Handle>,
+    member_box: &Option<BBox>,
+    backend: &mut impl GeometryBackend,
+) -> (Option<f64>, Status, String) {
+    let hw = match hardware {
+        Ok(h) => *h,
+        Err(why) => {
+            return (
+                None,
+                Status::Indeterminate,
+                format!("the {name} could not be placed: {why}; left indeterminate"),
+            )
+        }
+    };
+    let Some(member) = member else {
+        return (
+            None,
+            Status::Indeterminate,
+            "could not resolve the member to built geometry; left indeterminate".to_string(),
+        );
+    };
+    if let Some(gap) = box_gap(hardware_box, member_box) {
+        return (Some(0.0), Status::Pass, apart_detail(gap));
+    }
+    match backend.common_volume(hw, member) {
+        Ok(v) => {
+            let status = decide(v);
+            (Some(v), status, detail_line(status, v))
+        }
+        Err(e) => (
+            None,
+            Status::Indeterminate,
+            format!(
+                "could not measure common volume: {}; left indeterminate, not silently passed",
+                e.message
+            ),
+        ),
+    }
 }
 
 /// Every panel-nut row marked INDETERMINATE (the geometry could not be built).

@@ -46,6 +46,7 @@ reads and the writer's acceptance results: [`MODEL.md`](MODEL.md)).
 | `sweep(profile, point_path)` | 3D `sketchFittedSplines` path | **works** (spline through the points; not expression-driven) |
 | `sweep(…, helix_path)` | — | **not possible parametrically**: `coilFeatures` has no `createInput`/`add`; freeze |
 | `loft([profiles], h, z)` | profiles on offset planes + `loftFeatures` | **works** |
+| `ellipse_profile(w,h)` | pinned center, axis-aligned major-axis construction line, two driving radius dimensions; equal diameters give a circle | live revolve and parameter update verified on Fusion 2707.1.7; extrude, revolve, arc sweep and ordinary loft verified by kernel replay |
 | `rect/circle/polygon_profile` | sketch lines/circles pinned by dimensions | **works** (pinning recipe §4.2 — with the perturbation caveat) |
 | `regular_profile(n, af)` | `addScribedPolygon` + construction circle Ø `af` | **works**, `n` fixed at export (not a parameter) |
 | `rounded_rect_profile` / `fillet_profile` | sketch `addFillet` + radial dimension | **works** |
@@ -63,6 +64,14 @@ reads and the writer's acceptance results: [`MODEL.md`](MODEL.md)).
 | `assembly` + connectors | components + occurrences + joints on joint origins (rigid / revolute / slider / cylindrical / planar / ball) | **works** — the writer's joints (§6.1, `docs/targets/JOINTS.md`): poses follow the parameters, limits from datum's ranges |
 | `spur_gear`, `helical_gear`, `printed_thread*`, `import_geometry`, `helix_path` sweeps | — | **freeze** (§7) |
 | frozen geometry | exact `BRepBodyDefinition` in a `BaseFeature` (`datum-param` `targets::fusion::brep`) | **works** for every surface kind datum builds — plane, cylinder, cone, sphere, torus, NURBS — round trip exact (§7.1); STEP file import: **not possible on 2706** (§7) |
+
+An ellipse binds its full X and Y diameters to the corresponding major and minor
+radius dimensions divided by two. The generated parameter script checks the axis
+ordering before assigning edited values. Re-export at values that interchange the
+axes or transition between a circle and an ellipse.
+[Ellipse creation](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/fusion_SketchEllipses_add.htm),
+[major-axis construction line](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/fusion_SketchEllipse_majorAxisLine.htm),
+[driving radius dimensions](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/fusion_SketchDimensions.htm).
 
 ## 2. The script contract (MCP.ExecuteTypeScript, inline)
 
@@ -393,6 +402,18 @@ threads), one surface of extrusion (`insertion_channel`, converted); edges line,
 ellipse, hyperbola (plane ∩ cone, `stand_in_*`), B-spline, degenerate. No periodic or
 rational B-spline occurs.
 
+**Authored surface patches.** A `surface_patch` and its nested `trim_surface` calls lower to
+one sheet feature. The neutral model records the control-net expressions and the trim
+windows from inner to outer. Kernel replay evaluates those at the requested parameters.
+Fusion builds a one-face sheet at the export values in a base feature, using the same
+exact B-rep data encoder as solids. The trimmed edge curves and sheet share the original
+B-spline geometry. A driven pole or trim bound raises `W0910` naming the parameters that
+require re-export. The generated parameter script checks the exported sheets' fixed drivers,
+including live derived parameters, before assigning any proposed edit. Wall thickness in a
+following `ThickenFeature` can still be driven.
+The generated script checks the body has one face and is a sheet before using it.
+[Autodesk BRepBodyDefinition example](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/BRepBodyDefinition_Sample.htm)
+
 **Fusion conventions (probed on 2706.1.14).** `NurbsCurve3D` takes the FULL knot vector
 (n + degree + 1); `NurbsSurface.create(du, dv, nu, nv, poles, …)` takes poles U-MAJOR (pole
 (i, j) at `i·nv + j`, `u` the first index), its natural normal is `∂S/∂u × ∂S/∂v` (as
@@ -524,8 +545,9 @@ added once a desktop run is verified.
 
 ## 11. Gotchas (checklist for the writer)
 
-1. Units: internal cm/rad; `createByString` with explicit units ONLY (`createByReal`
-   rounds). Unitless trig arguments are degrees.
+1. Units: internal cm/rad. Use `createByString` with explicit units for final parameter
+   values. Thicken seeds the operation with the evaluated internal length before assigning
+   its final expression to the feature parameter. Unitless trig arguments are degrees.
 2. Names: resolve at run time (`r`, `pl`, `cd`, `m`, `s`, `T`, … are rejected).
 3. Validate every expression with `isValidExpression` — unitless invalid → silent 0.
 4. `;` separates function arguments; no `atan2`, `hypot`, `pi`; `sign` is broken;
@@ -548,3 +570,13 @@ added once a desktop run is verified.
 14. Joints: the two joint frames coincide; joint-origin offsets act in the origin's own (turned)
     axes; a revolute's `rotationValue` does not survive `computeAll` — put the pose in the joint's
     `angle`, the limits relative to it (§6.1).
+
+
+### Signed sheet thickness
+
+A Datum `thicken(patch, distance)` emits a one-sided Fusion Thicken timeline feature.
+Its signed value expression references the exported user parameters. Fusion receives
+the exact source sheet, creates a new solid, and removes any remaining construction
+sheet in the timeline. This also handles curved patches whose thickened B-rep would
+contain offset surfaces. The generated recipe follows Autodesk’s
+[Thicken API sample](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/thickenFeatures_add_Sample.htm).

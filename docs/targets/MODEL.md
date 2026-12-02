@@ -59,7 +59,7 @@ it follows: [`FUSION.md`](FUSION.md).
   - `PathStart { path }`: normal to a path sketch at its start; its in-plane axes are not
     defined, so it holds only a circle centred on (0, 0) (a pipe section).
 - **Curves** (`Curve`), coordinates as expressions in the plane's `(u, v)`: `Circle`
-  (centre + diameter), `Rect` (corner + width, height), `Polygon` (closed polyline),
+  (centre + diameter), `Ellipse` (centre + full diameters along u and v), `Rect` (corner + width, height), `Polygon` (closed polyline),
   `Outline` (closed chain of `Line` / three-point `Arc` segments — an arc may carry its
   radius expression), `Chain` (open chain: a sweep path), `Spline` (open, through model
   points). A PROFILE sketch holds closed curves only (the first is the outer boundary, the
@@ -75,6 +75,9 @@ it follows: [`FUSION.md`](FUSION.md).
 | `Loft` | through 2+ profile sketches, in order |
 | `Primitive` | kept as primitives in datum's frames: `Box` corner at the origin in +X+Y+Z; `Cylinder` / `Cone` base disc on XY centred, axis +Z (a cone's top may be 0); `Sphere` centred |
 | `Fillet` / `Chamfer` | `EdgeSelection::All` or edge KEYS |
+| `SurfacePatch` | rectangular control net with ordered UV trim windows and the exact boundary of the exported sheet |
+| `Stitch` | consumes the input sheets and creates a single closed solid |
+| `Thicken` | consumes one surface sheet and creates a solid at a signed thickness |
 | `Shell` | inwards by `thickness`, the FACE KEYS open |
 | `Combine` | tools merged into the target (Join / Cut / Intersect) |
 | `Move` | `Translate { offset }` or `Rotate { axis, angle }` about an axis through the origin, right-handed |
@@ -261,7 +264,7 @@ their documented feature sets lead us to EXPECT — **unverified**, no writer ex
 | Construct | Fusion 360 (proven) | Grasshopper / Rhino 8 (expected, unverified) | CATIA V5 Part Design (expected, unverified) | Creo (expected, unverified) |
 | --- | --- | --- | --- | --- |
 | parameter / derived / range | P (ranges as comments, every guard checked by the scripts; structural built in) | P (number sliders + Expression) | P (parameters + formulas, ranges) | P (parameters + relations) |
-| sketch: line / 3-pt arc / circle / rect / polygon | P (fully dimensioned) | P (curve components, recomputed) | P (sketcher constraints) | P (sketcher) |
+| sketch: line / 3-pt arc / circle / ellipse / rect / polygon | P (fully dimensioned) | P (curve components, recomputed) | P (sketcher constraints) | P (sketcher) |
 | spline path | p (fixed points) | P | p | p |
 | extrude | P | P | P (Pad / Pocket) | P |
 | revolve | P | P | P (Shaft / Groove) | P |
@@ -269,6 +272,9 @@ their documented feature sets lead us to EXPECT — **unverified**, no writer ex
 | loft | P (Fusion's loft surface) | P | P (Multi-sections solid) | P (Blend) |
 | primitive box / cylinder / cone / sphere | P (sketch + extrude / revolve) | P (native) | P (sketch-based) | P (sketch-based) |
 | fillet / chamfer (keys) | p (picked once) | P (re-picked by key) | p | p |
+| surface patch / rectangular UV trim | p (exact NURBS sheet with trimmed boundary in a base feature; changing the control net or a trim window requires re-export) | unassessed | unassessed | unassessed |
+| stitch sheets | P (native Stitch, one solid from coincident sheet boundaries) | unassessed | unassessed | unassessed |
+| thicken sheet | P (native signed thickness; changed in Fusion from +1 to +2 to −1 mm) | unassessed | unassessed | unassessed |
 | shell (face keys) | p (picked once) | expected (Rhino 8 shell) | p | p |
 | combine | P | P (solid booleans) | P (Boolean ops) | P (bodies, Creo 7+) |
 | move / rotate | P / p (axis fixed) | P | P (Translate / Rotate) | P |
@@ -282,6 +288,11 @@ their documented feature sets lead us to EXPECT — **unverified**, no writer ex
 | joint (rigid / revolute / slider / cylindrical / planar / ball) | P (joint origins with expression offsets, orientation fixed at export; limits) | P (the joint chain's transform, recomputed) | expected (assembly constraints / kinematic joints) | expected (component placement / mechanism connections) |
 
 ## 6. The Fusion writer
+
+A laser-cut plate keeps its nominal feature history and its solved assembly joint.
+Its component stores `process=laser_cut`, `kerf_mm` and `sheet_normal` as Fusion
+attributes in the `datum` group, measured in the component frame at export.
+[Laser-cut sheet parts](../../LANGUAGE.md#laser-cut-sheet-parts)
 
 `FusionTarget` writes ONE inline TypeScript script for the Fusion MCP's
 `MCP.ExecuteTypeScript` (and `set_parameters_script` writes the second script that sets
@@ -323,6 +334,25 @@ scope), which the parameters script requires; in a split export every data scrip
 parameter named `constructor` is no inherited entry). The CLI writes every file with a first
 MARK line (`// datum export <stem> <FNV-1a of the rest>`) and removes a stale file of an earlier
 export only when its mark is intact.
+
+### Freeform export acceptance in Fusion 2707.1.7
+
+Generated TypeScript ran in a new cloud Fusion document through Autodesk MCP.
+For the [trimmed patch fixture](../../crates/datum-param/tests/acceptance/trimmed_sheet.datum), the parameters script changed the signed thickness twice in
+the same document. Fusion and `datum inspect` returned the following volumes.
+
+| Operation | Fusion volume (mm³) | Datum volume (mm³) |
+| --- | ---: | ---: |
+| Trim a curved 2×3 patch to U=0.1…0.9, V=0.125…0.875, thicken +1 mm | 50.0008 | 50.0008 |
+| Change its thickness to +2 mm | 101.7949 | 101.7949 |
+| Change its thickness to −1 mm | 48.0995 | 48.0995 |
+| Stitch six sheet faces into a 10 × 8 × 6 mm block | 480 | 480 |
+
+The ellipse extrude (10 × 8 mm, height 2 mm) measured 125.6637 mm³ in Fusion.
+A Y-major ellipse revolved 160° around an axis offset 23 mm measured 4590.4627 mm³.
+Editing its two diameters from 13/7 to 15/8 mm produced 6053.3574 mm³.
+A spline extrusion, a placed-section loft, and both open and closed variable-section
+arc sweeps also rebuilt as fixed bodies. The closed sweep exercised split data scripts.
 
 ### Acceptance in real Fusion (engine `Latest` 2706)
 
@@ -447,6 +477,7 @@ Profiles (closed sketch curves):
 | datum | model |
 | --- | --- |
 | `rect_profile(w, h)` | `Rect` corner (−w/2, −h/2) |
+| `ellipse_profile(w,h)` | `Ellipse` with its exact center and both driving diameters in the sketch frame; native in extrude, revolve, arc sweep and ordinary loft. Fusion fixes which axis is major when the sketch is created. |
 | `circle_profile(d)` | the EXACT `Circle` — datum's kernel builds the same exact circle (two half-circle edges, `geom::circle_outline`) |
 | `rounded_rect_profile(w, h, r)` | the exact `Outline` (four lines, four quarter arcs; a stadium drops the sides its arcs meet across) — datum's kernel builds the same exact outline (`geom::rounded_rect_outline`) |
 | `regular_profile(n, af)` | `Polygon` with datum's vertices (vertex 0 at +Y, circumradius `af / 2 / cos(π/n)`); the side count is built in (`FixedNumber` when it reads a parameter) |

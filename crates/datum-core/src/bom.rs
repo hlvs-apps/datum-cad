@@ -74,9 +74,19 @@ impl Bom {
         // Group into counted lines with a BTreeMap (NEVER a HashMap) so the order is
         // a deterministic function of the key — same source ⇒ same BOM, byte for byte.
         let mut groups: BTreeMap<LineKey, usize> = BTreeMap::new();
-        for part in &design.standard_parts {
+        // Each installation consumes its hardware, even when several bolts refer
+        // to the same let-bound catalog part. A loose purchased item counts once.
+        let mut installed = vec![0usize; design.standard_parts.len()];
+        for connector in &design.connectors {
+            for index in connector.fastener().into_iter().chain(connector.washer()) {
+                if let Some(qty) = installed.get_mut(index) {
+                    *qty += 1;
+                }
+            }
+        }
+        for (index, part) in design.standard_parts.iter().enumerate() {
             let key = line_key(part);
-            *groups.entry(key).or_insert(0) += 1;
+            *groups.entry(key).or_insert(0) += installed[index].max(1);
         }
         // Each site in a checked design belongs to at least one emitted assembly.
         // A site ID is the same physical application in every view of that assembly.

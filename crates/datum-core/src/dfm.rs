@@ -55,50 +55,53 @@ use crate::units::{Quantity, DEFAULT_EPSILON};
 
 /// Run every v1 DFM rule over the evaluated design's deliverables.
 ///
-/// Each [`EmittedDeliverable`] carries its EFFECTIVE process (the per-part
-/// override, else the build default) and the root [`ShapeId`] of its geometry.
-/// For every deliverable whose process is a known built-in, we walk the shapes
-/// reachable from its root and apply each rule.
-///
-/// Returns the DFM diagnostics in deterministic order (by emit order, then by
-/// the deterministic shape traversal). An empty `Vec` means every deliverable is
-/// manufacturable for its declared process — or declares no measurable process.
+/// Check the construction history of each fabricated member against its resolved
+/// process. Shared geometry used by several members of the same deliverable and
+/// process is measured once, in shape order.
 pub fn check_dfm(design: &Design, emits: &[EmittedDeliverable]) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
+    let resolver = design
+        .manufacturing
+        .parts
+        .values()
+        .any(|spec| spec.process.is_some())
+        .then(|| design.manufacturing_resolver());
     for emit in emits {
-        // Resolve the deliverable's effective process to a built-in. No process,
-        // or a non-built-in name, means no DFM threshold applies — skip (never a
-        // false positive on a process-less program).
-        let Some(process) = emit
-            .process
-            .as_deref()
-            .and_then(BuiltinProcess::from_ident)
-        else {
-            continue;
-        };
-        // No root geometry (a pure purchased standard part) => nothing to measure.
         let Some(root) = emit.shape else {
             continue;
         };
-        check_min_wall(design, root, process, &mut diagnostics);
+        let default = emit.process.as_deref().and_then(BuiltinProcess::from_ident);
+        // Without any member overrides the emit's process covers the entire tree.
+        let Some(resolver) = &resolver else {
+            if let Some(process) = default {
+                check_min_wall(design, &[root], process, &mut diagnostics);
+            }
+            continue;
+        };
+        let mut members = BTreeMap::<BuiltinProcess, Vec<ShapeId>>::new();
+        for part in crate::assembly::leaf_members(design, root) {
+            if let Some(process) = resolver.part(part).process.or(default) {
+                members.entry(process).or_default().push(part);
+            }
+        }
+        for (process, parts) in members {
+            check_min_wall(design, &parts, process, &mut diagnostics);
+        }
     }
     diagnostics
 }
 
-/// The minimum-wall rule for a bored cylinder, applied to every `BoreHole`
-/// reachable from `root`.
+/// Apply the minimum-wall rule to the members made by one process.
 fn check_min_wall(
     design: &Design,
-    root: ShapeId,
+    roots: &[ShapeId],
     process: BuiltinProcess,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    // If the process declares no min_wall (defensive — every current built-in
-    // does), the rule simply does not fire.
     let Some(min_wall) = process.min_wall() else {
         return;
     };
-    for shape_id in reachable(design, root) {
+    for shape_id in reachable(design, roots) {
         let shape = &design.shapes[shape_id.0];
         let ShapeKind::BoreHole { bore } = &shape.kind else {
             continue;
@@ -170,18 +173,18 @@ fn min_wall_violation(
     ))
 }
 
-/// Every shape reachable from `root` through construction-history inputs,
-/// `root` included, in a deterministic order.
+/// Every shape reachable from the roots through construction-history inputs,
+/// including the roots themselves, in a deterministic order.
 ///
 /// A depth-first walk over the `Vec<ShapeId>` inputs with a `BTreeSet` visited
 /// set (never a `HashMap`). The IR's shape graph is acyclic and the evaluator
 /// already bounded its size, so this terminates; the `BTreeSet` guard makes a
 /// shared sub-shape safe to revisit at most once. Out-of-range ids (which the
 /// well-formedness check rejects upstream) are skipped defensively.
-fn reachable(design: &Design, root: ShapeId) -> Vec<ShapeId> {
+fn reachable(design: &Design, roots: &[ShapeId]) -> Vec<ShapeId> {
     let mut order = Vec::new();
     let mut visited = BTreeSet::new();
-    let mut stack = vec![root];
+    let mut stack = roots.to_vec();
     while let Some(id) = stack.pop() {
         if id.0 >= design.shapes.len() || !visited.insert(id) {
             continue;
@@ -207,7 +210,12 @@ fn reachable(design: &Design, root: ShapeId) -> Vec<ShapeId> {
 pub fn measured_processes(emits: &[EmittedDeliverable]) -> BTreeMap<String, String> {
     let mut m = BTreeMap::new();
     for emit in emits {
-        if let Some(p) = emit.process.as_deref().and_then(BuiltinProcess::from_ident) {
+        if let Some(p) = emit
+            .process
+            .as_deref()
+            .and_then(BuiltinProcess::from_ident)
+            .filter(|p| *p != BuiltinProcess::LaserCut)
+        {
             m.insert(emit.name.clone(), p.ident().to_string());
         }
     }
@@ -362,6 +370,63 @@ mod tests {
         let diags = check_dfm(&d, &[emit_for("combo", Some("fdm"), u)]);
         assert_eq!(diags.len(), 1, "the nested thin-walled bore is found: {diags:?}");
         assert_eq!(diags[0].code.as_deref(), Some("E0500"));
+    }
+
+    #[test]
+    fn mixed_assembly_uses_each_members_resolved_process() {
+        for override_target in ["ring", "stack"] {
+            let source = |default: &str, process: &str| {
+                format!(
+                    "fn main() {{
+                        process {default};
+                        let ring = bore_hole(cylinder(12mm, 3mm, datum_z()), 10mm, datum_z());
+                        let plate = box(8mm, 8mm, 3mm);
+                        let stack = assembly(ring, plate);
+                        {override_target}.process = {process};
+                        let block = box(20mm, 10mm, 3mm);
+                        emit assembly(stack, block);
+                    }}"
+                )
+            };
+            let valid = crate::pipeline::compile(&source("fdm", "laser_cut"));
+            assert!(valid.accepted(), "{:?}", valid.diagnostics);
+
+            let invalid = source("laser_cut", "fdm");
+            let result = crate::pipeline::compile(&invalid);
+            let errors: Vec<_> = result.diagnostics.iter()
+                .filter(|d| d.severity == crate::Severity::Error)
+                .collect();
+            assert_eq!(errors.len(), 1, "{:?}", result.diagnostics);
+            assert_eq!(errors[0].code.as_deref(), Some("E0500"));
+            let span = errors[0].span;
+            assert_eq!(
+                &invalid[span.start..span.end],
+                "bore_hole(cylinder(12mm, 3mm, datum_z()), 10mm, datum_z())"
+            );
+        }
+    }
+
+    #[test]
+    fn later_process_changes_preserve_emitted_minimum_walls() {
+        for (initial, later, rejects) in [("fdm", "laser_cut", true), ("laser_cut", "fdm", false)] {
+            let ring = "let ring = bore_hole(cylinder(12mm, 3mm, datum_z()), 10mm, datum_z());";
+            for body in [
+                format!("process {initial}; {ring} emit ring; process {later};
+                         let plate = box(8mm, 8mm, 3mm); plate.process = {later}; emit plate;"),
+                format!("{ring} ring.process = {initial}; emit ring; ring.process = {later};"),
+                format!("{ring} ring.process = {initial};
+                         emit assembly(ring, box(8mm, 8mm, 3mm)); ring.process = {later};"),
+            ] {
+                let src = format!("fn main() {{ {body} }}");
+                let result = crate::pipeline::compile(&src);
+                assert_eq!(result.accepted(), !rejects, "{src}: {:?}", result.diagnostics);
+                if rejects {
+                    let d = result.diagnostics.iter().find(|d| d.code.as_deref() == Some("E0500"))
+                        .expect("E0500 at the bore");
+                    assert!(src[d.span.start..d.span.end].starts_with("bore_hole("));
+                }
+            }
+        }
     }
 
     #[test]

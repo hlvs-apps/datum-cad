@@ -999,3 +999,41 @@ fn a_file_over_one_call_is_warned() {
     );
     assert!(!dir.join("strict").exists(), "nothing written");
 }
+
+/// Match the timeline exercised on the Fusion engine: six separate sheet bodies,
+/// one Stitch operation, and one solid left for downstream features.
+#[test]
+fn closed_surface_shell_exports_as_native_fusion_stitch() {
+    let dir = tmp("stitched_block");
+    let src = write(&dir, "block.datum", r#"fn part() -> Solid {
+    let o=(0mm,0mm,0mm); let x=(10mm,0mm,0mm); let y=(0mm,8mm,0mm); let xy=(10mm,8mm,0mm);
+    let z=(0mm,0mm,6mm); let xz=(10mm,0mm,6mm); let yz=(0mm,8mm,6mm); let xyz=(10mm,8mm,6mm);
+    return stitch([surface_patch([[o,x],[y,xy]]),surface_patch([[z,xz],[yz,xyz]]),
+        surface_patch([[o,x],[z,xz]]),surface_patch([[y,xy],[yz,xyz]]),
+        surface_patch([[o,y],[z,yz]]),surface_patch([[x,xy],[xz,xyz]])]);
+}
+fn main() { emit part(); }
+"#);
+    let out = dir.join("out");
+    let (code, stdout, stderr) = export(&src, &out, &["--strict"]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    let ts = read(&out.join("part.fusion.ts"));
+    assert!(ts.contains(".features.stitchFeatures"));
+    assert_eq!(ts.matches("expected a single-face NURBS sheet").count(), 6);
+    assert!(ts.contains("stitch did not form one closed solid"));
+}
+
+#[test]
+fn a_curved_offset_exports_as_a_sheet_and_a_driven_thicken() {
+    // Describing the offset face of the finished solid used to fail E0511.
+    let src = repo().join("crates/datum-param/tests/acceptance/trimmed_sheet.datum");
+    let out = tmp("trimmed_sheet");
+    let (code, stdout, stderr) = export(src.to_str().unwrap(), &out, &[]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    assert!(stderr.contains("W0910") && stderr.contains("span"));
+    let build = read(&out.join("part.fusion.ts"));
+    assert!(build.contains("thicken(root, b0_0[0], '{thickness}')"));
+    assert!(build.contains("feature.thickness"));
+    let update = read(&out.join("part.fusion.params.ts"));
+    assert!(update.contains("changing span requires re-export"));
+}

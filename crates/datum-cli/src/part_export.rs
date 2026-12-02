@@ -85,6 +85,7 @@ pub struct PlannedPart {
     /// The part's resolved print orientation (its build direction, part-local): the
     /// STL is turned so it points `+Z` (see the module docs).
     pub print_up: [f64; 3],
+    pub laser_kerf_mm: Option<f64>,
     /// How many identical copies the deliverable holds (mechanism assemblies group
     /// identical parts made and printed the same way into one file; 1 otherwise).
     pub count: usize,
@@ -340,6 +341,7 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
         .map(|((name, root), stem)| PlannedAssembly { name, root, stem })
         .collect();
     for (k, ((name, deliverable, shape), stem)) in named.into_iter().zip(stems).enumerate() {
+        let manufacturing = resolver.part(shape);
         plan.parts.push(PlannedPart {
             name,
             deliverable,
@@ -347,7 +349,11 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
             coil: None,
             hinge: None,
             stem,
-            print_up: resolver.part(shape).print_up,
+            print_up: manufacturing.print_up,
+            laser_kerf_mm: manufacturing
+                .laser_kerf
+                .filter(|_| !design.is_reference(shape))
+                .map(|k| k.value),
             count: counts.get(k).copied().unwrap_or(1),
         });
     }
@@ -360,6 +366,7 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
             hinge: None,
             stem,
             print_up: coil.print_up,
+            laser_kerf_mm: None,
             count,
         });
     }
@@ -377,6 +384,7 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
             hinge: Some(hinge),
             stem,
             print_up: resolver.part(shape).print_up,
+            laser_kerf_mm: None,
             count,
         });
     }
@@ -463,6 +471,8 @@ pub struct WrittenPart {
     pub stl: PathBuf,
     /// The STL's triangle count.
     pub triangles: usize,
+    /// SVG and DXF centerlines, plus measured sheet thickness in mm.
+    pub cut: Option<(PathBuf, PathBuf, f64)>,
     /// The print orientation the STL was turned to (`None`: printed in its own `+Z`,
     /// written as modelled).
     pub print_up: Option<[f64; 3]>,
@@ -684,13 +694,13 @@ fn write_part_files(
         ),
         code: std::process::ExitCode::from(2),
     })?;
-    let e0510 = |e: StageError| ExportError {
+    let stage_error = |e: StageError| ExportError {
         diags: e.diags,
-        message: format!("[E0510] Error: {}", e.why),
+        message: format!("[{}] Error: {}", e.code, e.why),
         code: std::process::ExitCode::FAILURE,
     };
     let result =
-        stage_and_commit(backend, design, (lowered, assemblies), dir, deflection).map_err(e0510);
+        stage_and_commit(backend, design, (lowered, assemblies), dir, deflection).map_err(stage_error);
     if result.is_err() && created {
         // Only succeeds when the directory is empty again — never removes user files.
         let _ = std::fs::remove_dir(dir);
@@ -702,6 +712,7 @@ fn write_part_files(
 /// assembly STEP that could not be written (empty otherwise).
 #[cfg(feature = "occt")]
 struct StageError {
+    code: &'static str,
     why: String,
     diags: Vec<datum_core::Diagnostic>,
 }
@@ -710,6 +721,7 @@ struct StageError {
 impl From<String> for StageError {
     fn from(why: String) -> Self {
         StageError {
+            code: "E0510",
             why,
             diags: Vec::new(),
         }
@@ -778,6 +790,24 @@ fn stage_and_commit(
                 })?,
             None => *handle,
         };
+        let cut = if let Some(kerf) = part.laser_kerf_mm {
+            let profile = backend.laser_profile(mesh, kerf).map_err(|e| StageError {
+                code: "E0512",
+                why: format!("invalid laser plate `{}`", part.name),
+                diags: vec![e
+                    .with_code("E0512")
+                    .into_diagnostic(design.shapes[part.shape.0].span)],
+            })?;
+            let svg = format!("{}.svg", part.stem);
+            let dxf = format!("{}.dxf", part.stem);
+            for (file, content) in [(&svg, profile.svg()), (&dxf, profile.dxf())] {
+                std::fs::write(new_dir.join(file), content)
+                    .map_err(|e| format!("could not stage `{file}`: {e}"))?;
+            }
+            Some((dir.join(svg), dir.join(dxf), profile.thickness_mm))
+        } else {
+            None
+        };
         let t0 = std::time::Instant::now();
         let triangles = backend.write_stl(mesh, &stl, deflection);
         export_profile(&format!("STL `{}`", part.name), t0);
@@ -796,6 +826,7 @@ fn stage_and_commit(
             step,
             stl,
             triangles,
+            cut,
             print_up: rotation.map(|_| part.print_up),
             count: part.count,
         });
@@ -811,6 +842,7 @@ fn stage_and_commit(
         let written = crate::named_assembly_step(&scoped, &graph, &a.name, &staged);
         export_profile(&format!("assembly STEP `{}`", a.name), t0);
         let members = written.map_err(|diags| StageError {
+            code: "E0510",
             why: format!(
                 "could not write the assembled STEP of `{}` — {}",
                 a.name,
@@ -827,6 +859,12 @@ fn stage_and_commit(
     let targets: Vec<PathBuf> = parts
         .iter()
         .flat_map(|p| [p.step.clone(), p.stl.clone()])
+        .chain(
+            parts
+                .iter()
+                .filter_map(|p| p.cut.as_ref())
+                .flat_map(|(svg, dxf, _)| [svg.clone(), dxf.clone()]),
+        )
         .chain(written_assemblies.iter().map(|a| a.step.clone()))
         .collect();
     staging.commit(&targets)?;
@@ -1468,6 +1506,30 @@ mod tests {
             [("table", 1), ("plate", 1), ("p1", 2), ("p3", 1)],
             "{plan:#?}"
         );
+    }
+
+    #[test]
+    fn identical_plates_share_a_cut_file_only_with_the_same_resolved_kerf() {
+        let src = format!(
+            "struct S {{ d: Length }}
+            {}
+            fn main() {{ process laser_cut {{ kerf: 0.18mm }}; emit rig(); }}",
+            machine(
+                "rig",
+                "let first = box(20mm, 10mm, 4mm);
+                 let same = box(20mm, 10mm, 4mm);
+                 same.process = laser_cut { kerf: 0.18mm };
+                 let other = box(20mm, 10mm, 4mm);
+                 other.process = laser_cut { kerf: 0.25mm };",
+                "first, same, other"
+            )
+        );
+        let plan = plan_of(&src);
+        let plates: Vec<_> = plan.parts.iter()
+            .filter(|p| p.name == "first" || p.name == "other")
+            .map(|p| (p.name.as_str(), p.count, p.laser_kerf_mm))
+            .collect();
+        assert_eq!(plates, [("first", 2, Some(0.18)), ("other", 1, Some(0.25))]);
     }
 
     // Value: protects=a SECOND, DIFFERENT machine emitted from the same file is counted (its

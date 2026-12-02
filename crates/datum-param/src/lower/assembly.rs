@@ -696,7 +696,14 @@ fn connector_data(design: &Design, connector: usize) -> (String, Vec<Dof>, Strin
         .collect();
     let mut note = Vec::new();
     match conn.kind {
-        ConnectorKind::Bolted { fastener } => {
+        ConnectorKind::Bolted { fastener } | ConnectorKind::BoltedWithWasher { fastener, .. } => {
+            if let Some(washer) = conn.washer().and_then(|i| design.standard_parts.get(i)) {
+                note.push(format!(
+                    "head washer {} {}",
+                    washer.kind.norm_reference(),
+                    washer.designation
+                ));
+            }
             if let Some(p) = design.standard_parts.get(fastener) {
                 note.push(format!(
                     "fastener {} {}",
@@ -736,11 +743,18 @@ pub fn lower_deliverable<B: GeometryBackend>(
     let mut components = Vec::with_capacity(plan.components.len());
     let mut spring_dependencies: Option<Vec<String>> = None;
     let mut leaf_handles = None;
+    let manufacturing = design.manufacturing_resolver();
     for pc in &plan.components {
         let id = match &pc.source {
             Source::Made(root) | Source::Reference(root) => {
+                let settings = manufacturing.part(*root);
                 let role = if matches!(pc.source, Source::Reference(_)) {
                     ComponentRole::Reference
+                } else if let Some(kerf) = settings.laser_kerf {
+                    ComponentRole::LaserCut {
+                        kerf_mm: kerf.value,
+                        sheet_normal: settings.print_up,
+                    }
                 } else {
                     ComponentRole::Made
                 };

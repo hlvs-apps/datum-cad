@@ -383,6 +383,31 @@ pub fn hex_nut(nominal_mm: f64) -> Option<HexNut> {
     })
 }
 
+/// ISO 7089 normal-series, grade A. Entries are (thread size in tenths of a mm,
+/// bore d1, outside diameter d2, nominal thickness h), matching our cap screws.
+/// Source: Westfield Fasteners, Plain Flat Washer, ISO 7089 dimension table:
+/// <https://www.nutbolt.org/Datasheets/Washer_ISO7089_M.pdf>.
+const PLAIN_WASHERS: &[(u32, f64, f64, f64)] = &[
+    (20, 2.2, 5.0, 0.3),
+    (25, 2.7, 6.0, 0.5),
+    (30, 3.2, 7.0, 0.5),
+    (40, 4.3, 9.0, 0.8),
+    (50, 5.3, 10.0, 1.0),
+    (60, 6.4, 12.0, 1.6),
+    (80, 8.4, 16.0, 1.6),
+    (100, 10.5, 20.0, 2.0),
+    (120, 13.0, 24.0, 2.5),
+];
+
+/// Return (bore, outer diameter, thickness) in millimetres.
+pub fn plain_washer(nominal_mm: f64) -> Option<(f64, f64, f64)> {
+    let n = round_nominal(nominal_mm)?;
+    PLAIN_WASHERS
+        .iter()
+        .find(|row| row.0 == n)
+        .map(|&(_, d1, d2, h)| (d1, d2, h))
+}
+
 // ===========================================================================
 // ISO 15 / DIN 625 — deep-groove ball bearings
 // ===========================================================================

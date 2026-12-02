@@ -62,6 +62,7 @@ pub mod history;
 // data — it lowers to the same `ir::TargetInfo` a v1 `target` produced, so the
 // obligation discharge engine (M2) is unchanged.
 pub mod process;
+pub mod laser;
 
 // LANGUAGE v2: the MODULE LOADER. A module is a directory of `.datum` files
 // sharing one scope (sibling files auto-visible); `import "path"` pulls in another
