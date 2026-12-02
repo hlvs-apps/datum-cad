@@ -124,6 +124,38 @@ fn finished_root_and_closed_loop_drift_are_rejected() {
 }
 
 #[test]
+fn an_end_face_bond_alone_does_not_embed_either_hinge_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let cases = [
+        (
+            "A",
+            "let base = move(box(24mm, 7mm, 8mm), -24mm, -3.5mm, 0mm);",
+            "let backing = move(box(23.9mm, 7mm, 8mm), -24mm, -3.5mm, 0mm);
+             let neck = move(box(0.1mm, 1mm, 8mm), -0.1mm, -0.5mm, 0mm);
+             let base = fuse(backing, neck);",
+        ),
+        (
+            "B",
+            "let jaw = move(box(22mm, 7mm, 8mm), 0mm, -3.5mm, 0mm);",
+            "let backing = move(box(21.9mm, 7mm, 8mm), 0.1mm, -3.5mm, 0mm);
+             let neck = move(box(0.1mm, 1mm, 8mm), 0mm, -0.5mm, 0mm);
+             let jaw = fuse(backing, neck);",
+        ),
+    ];
+    for (root, original, replacement) in cases {
+        let path = design(&dir, &CLIP.replace(original, replacement));
+        run(&path, "check", &[], 0);
+        let output = run(&path, "assembly", &[], 1);
+        assert!(output.contains("[E0741]"), "{output}");
+        assert!(
+            output.contains(&format!("living hinge root {root} failed embedment"))
+                && output.contains("on each broad face"),
+            "{output}"
+        );
+    }
+}
+
+#[test]
 fn passive_hinge_settles_under_couple_and_unbounded_load_is_indeterminate() {
     let dir = tempfile::tempdir().unwrap();
     let passive = CLIP.replace("20deg, angle", "20deg").replace(

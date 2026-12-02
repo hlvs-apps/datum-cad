@@ -2718,6 +2718,7 @@ at about 6.985 mm, with both stops open.
 
 The leaf's relaxed frame has +X along the beam, +Y along its width and +Z toward
 the pad. Embed the section from `−root_overlap` to `0` in the host with `fuse`.
+The host must back both broad faces of the overlap for its full length and width.
 The flexible span runs to `length`, with a spherical crown centered on its tip
 neutral axis. Use `length/thickness ≥ 10` and `thickness ≤ nose_r < length`.
 The pad's +Z must be parallel within 0.1°. At the crown the finished bearing
@@ -2760,6 +2761,11 @@ gives W0833 and an indeterminate verdict. For a leaf, two meshes corroborate
 the nominal root bending strain from displacement gauges in the straight span
 and compare the deflection with the cantilever law. Local corner strength,
 long-term creep and fatigue require separate models.
+
+For a coil, compression must stay within the smaller of 10% of free length and
+5% of mean diameter. The two mesh deflections must settle within 5% and each
+agree with the analytic value within 20%. The linked coil assembly compresses
+by 2 mm and has a 1 mm linear FEM limit.
 
 [Integral leaf and captive sliding pad](examples/printed_leaf_spring.datum) ·
 [Printed coil between a floor and a lid](examples/printed_coil_spring.datum)
@@ -2813,8 +2819,9 @@ strain screen uses the across-layer allowance when the web bends across the
 layers. Use `print_up` parallel to the hinge axis for along-layer bending.
 The check also bounds combined strain when the planar reaction path is
 determinate (E0835). Unbounded reactions or an unsupported FEM cross-check
-report W0833. Assembly verifies each complete root section and its embedded
-material (E0740, E0741), plus operating clearance (E0839, W0830). A direct hinge
+report W0833. Assembly verifies each complete root section and host backing
+on both broad faces of its overlap (E0740, E0741), plus operating clearance
+(E0839, W0830). A direct hinge
 can certify the continuous range when its two sides are rigid and its halves
 stay behind their respective root planes.
 

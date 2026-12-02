@@ -2,7 +2,7 @@
 
 use crate::assembly::Transform;
 use crate::diag::Diagnostic;
-use crate::geom::{lower_shape_to, GeometryBackend, Handle};
+use crate::geom::{GeometryBackend, Handle};
 use crate::ir::{Design, Profile, ShapeId, ShapeKind};
 use crate::material::Material;
 use crate::mechanism::{place, rot_z_transform};
@@ -179,44 +179,43 @@ impl Hinge {
     ) -> Result<(), Diagnostic> {
         for (end, (&frame, half)) in frames.iter().zip(halves).enumerate() {
             let label = if end == 0 { "A" } else { "B" };
-            let fail = |why: String, code| {
+            let fail = |why: String, code: &str| {
                 site.diagnostic(design, format!("living hinge root {label} {why}"), code)
             };
             let measure = |e: crate::geom::GeometryError| fail(e.message, "W0831");
             if !backend.valid_single_solid(half).map_err(measure)? {
                 return Err(fail("must belong to one connected solid".into(), "E0740"));
             }
-            let mut scratch = Design::default();
-            let id = super::printed::box_at(
-                &mut scratch,
-                [EMBED, self.thickness, self.width],
-                [
-                    if end == 0 { -EMBED } else { 0.0 },
-                    -self.thickness / 2.0,
-                    -self.width / 2.0,
-                ],
-                site.span,
-            );
-            let (embed, _) = lower_shape_to(&scratch, backend, id).map_err(|d| {
-                fail(
-                    d.first().map_or_else(
-                        || "could not build its root probe".into(),
-                        |d| d.message.clone(),
-                    ),
-                    "W0831",
-                )
-            })?;
-            let embed = place(backend, embed, &frame).map_err(measure)?;
-            let area = self.width * self.thickness;
-            super::printed::prove_embedded_root(
+            // The common proof expects the overlap along -X, width along Y
+            // and thickness along Z. Root B embeds opposite root A along the
+            // hinge's local X, with both roots backed across the hinge's Y.
+            let outward = if end == 0 { 1.0 } else { -1.0 };
+            let root_frame = frame.compose(&Transform {
+                rot: [[outward, 0.0, 0.0], [0.0, 0.0, -outward], [0.0, 1.0, 0.0]],
+                trans: [0.0; 3],
+            });
+            let embed = backend
+                .box3(EMBED, self.width, self.thickness)
+                .map_err(measure)?;
+            let corner = root_frame.compose(&Transform::translation(
+                -EMBED,
+                -self.width / 2.0,
+                -self.thickness / 2.0,
+            ));
+            let embed = place(backend, embed, &corner).map_err(measure)?;
+            crate::spring_pose::printed::prove_integral_root(
                 backend,
                 half,
                 embed,
-                area,
-                (EMBED * area * 1e-7).max(1e-8),
+                &root_frame,
+                [EMBED, self.width, self.thickness],
+                site.span,
             )
-            .map_err(|e| fail(e.message, "W0831"))?
-            .map_err(|why| fail(why, "E0741"))?;
+            .map_err(|d| {
+                let code = d.code.as_deref().unwrap_or("W0831");
+                fail(format!("failed embedment ({})", d.message), code)
+            })?;
+            let area = self.width * self.thickness;
             let (_, shared) = super::printed::join_section(backend, half, web).map_err(measure)?;
             if !shared.is_finite() || (shared - area).abs() > (1e-6 * area).max(1e-6) {
                 return Err(fail(format!("shares {shared:.6} mm² and requires the complete {area:.6} mm² web section"), "E0741"));

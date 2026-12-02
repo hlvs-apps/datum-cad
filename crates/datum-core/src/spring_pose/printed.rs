@@ -7,6 +7,7 @@ use crate::ir::{Design, ShapeId, ShapeKind};
 use crate::material::Material;
 use crate::mechanism::place;
 use crate::process::FdmSettings;
+use crate::span::Span;
 use crate::spring::{
     printed::{self, Coil, Leaf},
     GuideKind, SpringBindings, SpringEnd, SpringMembers, SpringSite, SEAT_ANGLE_TOLERANCE,
@@ -359,10 +360,47 @@ pub(crate) fn is_leaf(pose: &GeneralPose) -> bool {
     matches!(pose.body, super::general::Body::Leaf(_))
 }
 
+/// Verify an intact rectangular root extending from `-overlap` to zero in its
+/// own frame, with host backing along both bending faces over the full overlap.
+pub(crate) fn prove_integral_root(
+    backend: &mut impl GeometryBackend,
+    rigid: Handle,
+    fixed: Handle,
+    frame: &Transform,
+    [overlap, width, thickness]: [f64; 3],
+    span: Span,
+) -> Result<(), Diagnostic> {
+    let measure = |e: GeometryError| Diagnostic::warning(e.message, span).with_code("W0831");
+    let fail = |why: String| Diagnostic::error(why, span).with_code("E0741");
+    let volume = backend.volume(fixed).map_err(measure)?;
+    let common = backend.common_volume(rigid, fixed).map_err(measure)?;
+    if !(volume > 0.0 && common >= volume * (1.0 - 1e-6)) {
+        return Err(fail("finished host cuts the embedded root".into()));
+    }
+
+    // Probe a thin layer of the host immediately outside each broad face. The
+    // root itself and contact at its far end contribute no volume to either probe.
+    let depth = 0.01;
+    let backing = backend.box3(overlap, width, depth).map_err(measure)?;
+    let area = overlap * width;
+    for z in [-thickness / 2.0 - depth, thickness / 2.0] {
+        let frame = frame.compose(&Transform::translation(-overlap, -width / 2.0, z));
+        let face = place(backend, backing, &frame).map_err(measure)?;
+        let backed = backend.common_volume(rigid, face).map_err(measure)? / depth;
+        if !(backed.is_finite() && backed >= area * (1.0 - 1e-6)) {
+            return Err(fail(format!(
+                "root is not embedded: host backs {backed:.6} mm² and requires {area:.6} mm² on each broad face"
+            )));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct LeafView {
     pub member: usize,
     pub host: ShapeId,
+    pub host_span: Span,
     pub rigid: Handle,
     pub working: Handle,
 }
@@ -389,6 +427,11 @@ pub(crate) fn leaf_views(
         };
         let fail = |why, code| first.diagnostic(design, why, code);
         let measure = |e: GeometryError| fail(e.message, "W0831");
+        let host_span = design
+            .shapes
+            .get(lf.host.0)
+            .ok_or_else(|| fail("leaf host source is unavailable".into(), "E0831"))?
+            .span;
         let host = members
             .get(member)
             .copied()
@@ -452,7 +495,7 @@ pub(crate) fn leaf_views(
                 dz: Quantity::mm(0.0),
             };
             node.inputs = vec![shape];
-            ns.push((pose, leaf, *root, *flexible));
+            ns.push((pose, leaf, *root, *flexible, node.span));
         }
         for node in &mut scratch.shapes {
             if node.kind == ShapeKind::Cut {
@@ -473,7 +516,7 @@ pub(crate) fn leaf_views(
         let rigid = place(backend, local, &host_frame).map_err(measure)?;
         let mut reconstructed = rigid;
         let mut working = rigid;
-        for (pose, leaf, root, flexible) in ns {
+        for (pose, leaf, root, flexible, span) in ns {
             let lower = |backend: &mut _, shape| {
                 lower_shape_to(design, backend, shape)
                     .map(|r| r.0)
@@ -510,12 +553,15 @@ pub(crate) fn leaf_views(
                     "E0736",
                 ));
             }
+            prove_integral_root(
+                backend,
+                rigid,
+                fixed,
+                &pose.frame,
+                [leaf.leaf.overlap, leaf.leaf.width, leaf.leaf.thickness],
+                span,
+            )?;
             let root_area = leaf.leaf.width * leaf.leaf.thickness;
-            printed::prove_embedded_root(backend, rigid, fixed, root_area, eps)
-                .map_err(measure)?
-                .map_err(|why| {
-                    pose.diagnostic(design, format!("embedded leaf root {why}"), "E0741")
-                })?;
             let (joined, section) =
                 printed::join_section(backend, reconstructed, relaxed).map_err(measure)?;
             let surface_eps = (root_area * 1e-6).max(1e-6);
@@ -548,6 +594,7 @@ pub(crate) fn leaf_views(
         views.push(LeafView {
             member,
             host: lf.host,
+            host_span,
             rigid,
             working,
         });

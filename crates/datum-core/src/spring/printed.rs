@@ -466,34 +466,6 @@ pub(super) fn translate(
     )
 }
 
-/// Verify full root embedment and a real load-transfer interface to the host.
-pub(crate) fn prove_embedded_root(
-    backend: &mut impl crate::geom::GeometryBackend,
-    host: crate::geom::Handle,
-    root: crate::geom::Handle,
-    area: f64,
-    epsilon: f64,
-) -> crate::geom::GeometryResult<Result<(), String>> {
-    if backend.volume(root)? - backend.common_volume(host, root)? > epsilon {
-        return Ok(Err(
-            "is missing material from the full embedded section".into()
-        ));
-    }
-    let rest = backend.cut(host, root)?;
-    if backend.volume(rest)? <= epsilon {
-        return Ok(Err("has no surrounding host material".into()));
-    }
-    let shared = (backend.surface_area(root)? + backend.surface_area(rest)?
-        - backend.surface_area(host)?)
-        / 2.0;
-    if !shared.is_finite() || shared + (area * 1e-6).max(1e-6) < area {
-        return Ok(Err(format!(
-            "shares {shared:.6} mm² with the host and requires {area:.6} mm²"
-        )));
-    }
-    Ok(Ok(()))
-}
-
 pub(crate) fn join_section(
     backend: &mut impl crate::geom::GeometryBackend,
     a: crate::geom::Handle,

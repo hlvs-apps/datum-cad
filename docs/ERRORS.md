@@ -1107,7 +1107,10 @@ relaxed fabrication group failing to form one connected solid.
 
 #### E0741 — a joint feature is barely attached to its part (kernel)
 
-For an integral leaf, keep the full embedded root intact and provide a fused interface of at least the designed beam section area.
+For an integral leaf, keep the full root overlap intact, back both broad faces of
+the overlap with host material, and fuse the complete designed beam section at
+the start of the flexible span. A root fused by its far end face leaves the
+overlap free to bend and fails this check.
 The part is one piece, but a joint feature shares only a hairline interface with the rest of
 it (a thin stem, a sliver of overlap). The contact area is measured exactly —
 `(A(feature) + A(rest) − A(part)) / 2` from the kernel's face areas — and must reach the
@@ -1127,8 +1130,8 @@ measured contact and the floor.
 deeper).
 
 A living hinge checks the full designed `width × thickness` section at each
-root and at least 0.1 mm of finished material behind it. Move the root to the
-finished face and leave the full section backed by the rigid half.
+root with at least 0.1 mm of overlap into the rigid half. Leave finished host
+material backing both broad faces throughout that overlap.
 
 #### E0737 — a jointed assembly cannot be put together (before a write)
 The joints' assembly motion — a snap joint's straight push through its hooks, a keyed joint's
