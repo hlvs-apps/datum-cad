@@ -1,0 +1,6 @@
+struct Cfg { tb: Length }
+fn mk(t: Length) -> Cfg { return Cfg { tb: t }; }
+context c: Cfg = mk(3mm);
+fn board() -> Solid { return box(c.tb, c.tb, c.tb); }
+fn two() -> Solid { return board(c: mk(5mm)); }
+fn main() { process fdm; emit two(); }

@@ -126,7 +126,7 @@ mod tests {
     #[test]
     fn keywords_and_punctuation() {
         let toks =
-            lex_kinds("import pub fn struct let return process emit { } ( ) :: : ; , . ->");
+            lex_kinds("import pub fn struct let return process emit context { } ( ) :: : ; , . ->");
         assert_eq!(
             toks,
             vec![
@@ -138,6 +138,7 @@ mod tests {
                 Token::Return,
                 Token::Process,
                 Token::Emit,
+                Token::Context,
                 Token::LBrace,
                 Token::RBrace,
                 Token::LParen,

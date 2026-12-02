@@ -72,6 +72,8 @@ pub struct CompileResult {
     /// single-source compile. Render through [`CompileResult::source_map`] so a caret
     /// raised inside an IMPORTED file shows that file's path and line.
     pub files: Vec<crate::diag::SourceFile>,
+    /// Every module `context` and the functions that read it ([`crate::context`]).
+    pub contexts: Vec<crate::context::ContextInfo>,
 }
 
 impl CompileResult {
@@ -158,6 +160,14 @@ pub fn compile_up_to_with_overrides(
     let parsed = crate::parser::parse(lexed.tokens, source.len());
     result.program = parsed.program;
     result.diagnostics.extend(parsed.errors);
+    // Module contexts lower to ordinary parameters (the module loader does this for
+    // a module compile; a single source is one module) — part of the front end, so a
+    // `Parse`-phase compile hands on the lowered program like `module::load` does.
+    if !result.has_errors() {
+        let report = crate::context::lower(&mut result.program);
+        result.diagnostics.extend(report.diagnostics);
+        result.contexts = report.contexts;
+    }
     result.reached = Some(Phase::Parse);
     if up_to == Phase::Parse || result.has_errors() {
         return result;
@@ -333,6 +343,7 @@ pub fn compile_path_up_to_with_overrides(
         source: loaded.source,
         diagnostics: loaded.diagnostics,
         files: loaded.files,
+        contexts: loaded.contexts,
         ..CompileResult::default()
     };
     // The loader has done lex + parse + flatten. Treat that as having reached the
@@ -356,6 +367,7 @@ pub fn compile_path_with_sibling(entry: &Path, sibling: &Path, text: &str) -> Co
         source: loaded.source,
         diagnostics: loaded.diagnostics,
         files: loaded.files,
+        contexts: loaded.contexts,
         ..CompileResult::default()
     };
     result.reached = Some(Phase::Parse);

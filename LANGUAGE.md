@@ -52,6 +52,11 @@ Generating any of these is a compile error. They are called out here so you neve
   `part.process`, `part.material` and `part.print_up` ([§7.4](#74-process-emit-and-the-per-part-process)).
   `xs[i] = v;` parses but is rejected.
 - **`let` requires an initializer.** No uninitialized or top-level `let`.
+- **No global variables and no top-level parameters.** The ONLY module-level value is a
+  `context` ([§3.7](#37-context--a-module-context-parameter)): typed, with a default, read by the
+  module's functions, passed down automatically, and set only where the module is entered from
+  outside (`lib::maschine(0mm, c: lib::cfg(tb: 4mm))`). Inside its module it cannot be set
+  (`E0123`), and no binding may reuse its name (`E0122`).
 - **A non-unit function must contain a `return`.** Bodies are flat (no implicit
   last-expression return). A `fn` declaring a return type but with no `return` is `E0100`.
 - **`fn main` takes no parameters and returns unit.** Only `main` may contain `process` and
@@ -66,7 +71,7 @@ top-level header and no top-level statements or `let`.
 
 ```ebnf
 program := item*
-item    := import | struct | fn
+item    := import | import_geometry | import_assembly | struct | fn | context
 ```
 
 ### 1.1 Whitespace and comments
@@ -80,7 +85,7 @@ lexes `/` and `*` as the division and multiplication operators.
 These cannot be used as identifiers:
 
 ```
-import   pub   struct   fn   let   return   process   emit
+import   pub   struct   fn   let   return   process   emit   context
 if   else   for   in
 ```
 
@@ -547,6 +552,79 @@ a `Part` (many bodies), it **never casts back to a single `Solid`**.
 The point of a multi-body import is **assembly-motion inference**: `datum robot-plan … --infer`
 (§14) recovers the insertion — and any lock twist — directly from the mounted geometry, with **no
 declared connector**.
+
+### 3.7 `context` — a module context parameter
+
+```ebnf
+context := 'context' Ident ':' type '=' expr ';'
+```
+
+A context is the module's shared configuration, declared ONCE, typed, with a default:
+
+```datum
+// lib/params.datum
+pub struct Cfg { tb: Length, ty: Length, ll: Length }
+pub fn cfg(tb: Length = 3mm, ty: Length = 3mm, ll: Length = 14mm) -> Cfg {
+    return Cfg { tb: tb, ty: ty, ll: ll };
+}
+context c: Cfg = cfg();
+
+// lib/parts.datum — same module: reads `c` without declaring it
+pub fn board(len: Length) -> Solid { return box(16mm, len, c.tb); }
+pub fn maschine(hub: Length) -> Part { … board(40mm) … }   // `c` passed on to `board`
+
+// main.datum — OUTSIDE the module: set it by name where the module is entered
+import "lib";
+fn main() {
+    process fdm;
+    emit lib::maschine(0mm);                              // c = the default `cfg()`
+    // emit lib::maschine(0mm, c: lib::cfg(tb: 4mm));     // c = cfg() with tb = 4 mm
+}
+```
+
+The rules (each violation is a localized error, `docs/ERRORS.md` E0122–E0128):
+
+1. **Read anywhere in the module.** Every function of the declaring module (all its files) reads
+   `c` like a parameter — `c.tb`, `c` — including in its parameters' defaults
+   (`fn board(t: Length = c.tb)`). A module that does not declare it never sees it (`E0100`
+   `unknown name`).
+2. **Passed down automatically** to every call into a function of a module that declares the same
+   context — the same NAME and TYPE (`E0125` for the same name with another type) — the declaring
+   module's own functions and those of imported modules alike.
+3. **Never set inside the module.** `f(…, c: …)` from a function of a module that declares `c` is
+   `E0123`. A one-off variant is an ordinary parameter of that function. No parameter, `let`, loop
+   or comprehension variable, and no top-level item of the module may be named `c` (`E0122`).
+4. **Set only where the module is entered from outside** — from `fn main`, or from a function of a
+   module that does not declare it — by NAMED argument at that call: `lib::maschine(0mm, c: v)`.
+   Omitted there, it is the declared default. A positional argument never sets it; setting it at a
+   function that does not read it is `E0124`. `fn main` itself cannot read it (`E0127`).
+5. **The default** is evaluated in the declaring module with no locals in scope, each time the
+   module is entered without the context being set; it must have the declared type (`E0128`) and
+   must not read a context of its own module (`E0126`).
+
+Because `cfg` takes its values as DEFAULT ARGUMENTS, overriding only what differs needs no extra
+syntax: `c: lib::cfg(tb: 4mm)`. That makes robustness checks a loop in a test file's `fn main`:
+
+```datum
+for tb in [2.5mm, 3mm, 4mm] {
+    let m = lib::maschine(0mm, c: lib::cfg(tb: tb));
+    …
+}
+```
+
+**Who gets it.** Only the functions that read the context — directly, or through a call into a
+function that reads it — receive it (inferred over the call graph, which is exact: there are no
+function values). A function that reads no context keeps exactly the signature it was written
+with. Every call from outside into a function that reads a context is reported by the note `N0002`
+(`datum check` prints it): which context, which of its fields the function reads (through its
+calls), and whether the call sets it or uses the default — the hidden dependency shown where the
+module is entered.
+
+**Lowering.** A context is sugar over ordinary parameters (the same IR): each reading function
+gets a leading parameter `c: Cfg` whose default is the context's default, and each call between
+functions of modules declaring it passes `c: c`. So `datum configure`, `--set` and the parametric
+export (`datum export --target fusion`) see the context as an argument of the exported function —
+see [§14](#14-cli-and-exit-codes) and `docs/targets/MODEL.md`.
 
 ---
 
@@ -2809,6 +2887,13 @@ collection / control-flow band carries precise codes:
 | `E0119` | bad spread (non-variadic target, non-list, or outside arg position) |
 | `E0120` | a struct named like a built-in type or process |
 | `E0121` | a struct field read names a field the struct does not declare (§3.2) |
+| `E0122` | a module context's name reused in its module (binding, item, second `context`) (§3.7) |
+| `E0123` | a module context set (`c: …`) inside a module that declares it (§3.7) |
+| `E0124` | a context set at a call whose function does not read it (§3.7) |
+| `E0125` | the same context name with another type across modules (§3.7) |
+| `E0126` | a context default reads a context of its own module (§3.7) |
+| `E0127` | `fn main` reads a context (§3.7) |
+| `E0128` | a context default of the wrong type (§3.7) |
 
 **Evaluator (`E03xx`)** — notable: `E0300` fuel exhausted, `E0301` arithmetic, `E0302` unbound
 name, `E0305` division by zero, `E0310` unknown function, `E0311`–`E0314` builder/accessor,

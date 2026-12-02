@@ -88,6 +88,8 @@ struct ParamSpec {
     name: String,
     ty: Type,
     has_default: bool,
+    /// A module context parameter ([`crate::context`]): bound by name only.
+    context: bool,
 }
 
 /// A declared function signature: its ordered parameter specs and return type.
@@ -153,6 +155,12 @@ struct Checker {
     /// `prefix·name`): there a yielding builtin ([`is_yielding_builtin`]) stays the
     /// builtin — an unmangled user function of its name is the ENTRY module's.
     in_imported_module: bool,
+    /// Every declared module `context`: name → the modules declaring it (for the
+    /// "unknown name" hint in a module that does not declare it).
+    contexts: BTreeMap<String, Vec<String>>,
+    /// The context whose synthesized default function is being checked (its
+    /// `return` is the default: a mismatch is `E0128`).
+    context_default: Option<String>,
 }
 
 impl Checker {
@@ -168,6 +176,8 @@ impl Checker {
             expr_depth: 0,
             depth_exceeded: false,
             in_imported_module: false,
+            contexts: BTreeMap::new(),
+            context_default: None,
         }
     }
 
@@ -221,6 +231,14 @@ impl Checker {
                     // multi-member `Part` (assembly-motion inference M0). Record the name
                     // so a free identifier referencing it types as `Part`.
                     self.module_parts.insert(d.name.node.clone());
+                }
+                // A module context lowered to parameters (crate::context); its type and
+                // default are checked through its synthesized default function.
+                Item::Context(d) => {
+                    self.contexts
+                        .entry(d.name.node.clone())
+                        .or_default()
+                        .push(crate::context::module_display(&d.module));
                 }
             }
         }
@@ -308,8 +326,15 @@ impl Checker {
             .iter()
             .map(|p| ParamSpec {
                 name: p.name.node.clone(),
-                ty: self.resolve_type_expr(&p.ty),
+                // A context parameter's type is the context's (reported once, at its
+                // default function's return type).
+                ty: if p.context {
+                    self.resolve_type_quiet(&p.ty)
+                } else {
+                    self.resolve_type_expr(&p.ty)
+                },
                 has_default: p.has_default(),
+                context: p.context,
             })
             .collect();
         let ret = match &f.ret {
@@ -360,13 +385,16 @@ impl Checker {
                 Item::Struct(_)
                 | Item::Import(_)
                 | Item::ImportGeometry(_)
-                | Item::ImportAssembly(_) => {}
+                | Item::ImportAssembly(_)
+                | Item::Context(_) => {}
             }
         }
     }
 
     fn check_fn(&mut self, f: &FnDecl) {
         self.in_imported_module = crate::module::is_imported_symbol(&f.name.node);
+        self.context_default =
+            crate::context::default_fn_context(&f.name.node).map(str::to_string);
         let ret = self.fns.get(&f.name.node).map(|s| s.ret.clone());
         let ret = ret.unwrap_or(Type::Unit);
         let is_main = f.is_main();
@@ -402,7 +430,11 @@ impl Checker {
                     p.name.span,
                 );
             }
-            let ty = self.resolve_type_expr(&p.ty);
+            let ty = if p.context {
+                self.resolve_type_quiet(&p.ty)
+            } else {
+                self.resolve_type_expr(&p.ty)
+            };
             // A default value must be assignable to the parameter's declared type.
             if let Some(default) = &p.default {
                 let got = self.infer_expr(default, &mut scope);
@@ -556,6 +588,21 @@ impl Checker {
                                 got.display()
                             ),
                             *span,
+                        );
+                    }
+                } else if let Some(name) = self.context_default.clone() {
+                    // The synthesized default function of a module context: its
+                    // `return` is the context's default.
+                    if !got.assignable_to(ret) && !matches!(got, Type::Error) {
+                        self.error_code(
+                            format!(
+                                "the default of context `{name}` is `{}`, but the context is \
+                                 declared `{}`",
+                                got.display(),
+                                ret.display()
+                            ),
+                            value.span(),
+                            "E0128",
                         );
                     }
                 } else {
@@ -1154,8 +1201,29 @@ impl Checker {
         if crate::units::is_fit_class(name) {
             return Type::FitClass;
         }
+        if let Some(modules) = self.contexts.get(name) {
+            self.error(
+                format!(
+                    "unknown name `{name}`: `{name}` is a context of {} — only the functions of \
+                     a module that declares `context {name}` can read it; pass it to this \
+                     function as an ordinary argument",
+                    modules.join(", ")
+                ),
+                span,
+            );
+            return Type::Error;
+        }
         self.error(format!("unknown name `{}`", name), span);
         Type::Error
+    }
+
+    /// [`Self::resolve_type_expr`] without its diagnostics (they are reported once
+    /// elsewhere — a context parameter's type at the context's default function).
+    fn resolve_type_quiet(&mut self, t: &TypeExpr) -> Type {
+        let n = self.diagnostics.len();
+        let ty = self.resolve_type_expr(t);
+        self.diagnostics.truncate(n);
+        ty
     }
 
     /// Type a `module::name` path reference. Full cross-module resolution is the
@@ -1913,18 +1981,34 @@ impl Checker {
                         );
                         continue;
                     }
-                    // Bind to the next unfilled position.
-                    match bound.iter().position(|b| !b) {
+                    // Bind to the next unfilled position (a module context parameter
+                    // is set by name only, never by position).
+                    match bound
+                        .iter()
+                        .zip(params)
+                        .position(|(b, p)| !b && !p.context)
+                    {
                         Some(i) => {
                             bound[i] = true;
                             self.check_arg_type(name, &params[i], at, *aspan);
                         }
                         None => {
+                            let ctx: Vec<&str> = params
+                                .iter()
+                                .filter(|p| p.context)
+                                .map(|p| p.name.as_str())
+                                .collect();
+                            let hint = match ctx.first() {
+                                Some(k) => format!(
+                                    " (its context `{k}` is set by name only: `{k}: …`)"
+                                ),
+                                None => String::new(),
+                            };
                             self.error(
                                 format!(
-                                    "`{}` takes {} argument(s), but more were given",
+                                    "`{}` takes {} argument(s), but more were given{hint}",
                                     name,
-                                    params.len()
+                                    params.iter().filter(|p| !p.context).count()
                                 ),
                                 *aspan,
                             );

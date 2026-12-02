@@ -1,0 +1,4 @@
+struct Cfg { tb: Length }
+context c: Cfg = grow();
+fn grow() -> Cfg { return Cfg { tb: c.tb + 1mm }; }
+fn main() { process fdm; emit box(1mm, 1mm, 1mm); }

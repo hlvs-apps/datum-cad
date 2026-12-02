@@ -72,6 +72,9 @@ pub mod laser;
 // visibility-checks every `module::name` path), so typeck/eval/check are
 // unchanged. Pure file-system + AST rewriting — no kernel.
 pub mod module;
+/// Module context parameters (`context c: T = default;`): lowered to ordinary
+/// leading parameters before typeck.
+pub mod context;
 
 // Milestone 3: norm (ISO/DIN) data tables for standard, purchasable parts. Pure
 // data + parsing — no kernel, no global state. The durable semantic layer behind

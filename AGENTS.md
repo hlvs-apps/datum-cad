@@ -149,6 +149,11 @@ unsupported form — avoid it up front. From `docs/AUTHORING.md` / `LANGUAGE.md`
 - **No boolean operators** (`&& || !`), no `!=`, no `%`, no exponent, no bitwise,
   no ternary. The operator set is exactly `+ - * / >= > <= < == =`. Booleans come
   only from comparisons — there are no `true`/`false` literals.
+- **No globals.** The only module-level value is a `context c: Cfg = cfg();`
+  (LANGUAGE.md §3.7): every function of the module reads `c`; it is passed down
+  automatically, set only by name where the module is entered from outside
+  (`lib::f(…, c: lib::cfg(tb: 4mm))`), never inside it (`E0123`), and no
+  binding there may be named `c` (`E0122`).
 - **No user types beyond `struct`** (interface signatures and records: fields read as
   `s.field`, typed as declared, `E0121` for an undeclared one; an imported module's
   `pub struct` is `alias::Name` in types and literals). No enums, type
@@ -183,6 +188,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     param/ (mod.rs expr.rs)  parametric export, phase 1: the hash-consed expression graph over a part fn's parameters + the evaluator's symbolic shadow of every number, guards, structural params (`Design::param`, `compile_parametric`, E0901)
     gear.rs                  involute gear geometry helpers
     module.rs                Go-style module loader (import, pub visibility)
+    context.rs               module `context` parameters: lowered to leading fn parameters + passing at calls (E0122–E0128, N0002)
     geom.rs geom_stub.rs     geometry backend trait + OCCT-free stub
     geom/fem.rs              FEM contract: FemCase → GeometryBackend::structural → FemOutcome
     geom/memo.rs             backend geometry memo (P2): structural key → one kernel build, private copies

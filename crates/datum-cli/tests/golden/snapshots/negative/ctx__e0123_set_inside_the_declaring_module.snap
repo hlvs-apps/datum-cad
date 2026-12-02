@@ -1,0 +1,31 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/ctx__e0123_set_inside_the_declaring_module.datum
+exit: 1
+stdout: 0 bytes
+stderr: 3498 bytes, sha256 0edc6b1c74e41b370367ca73a7dcabac36ae3cd2ca27f912dcbc2c15dc9b27b1
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0123] Error: the context `c` cannot be set inside a module that declares it: it is passed down to `board` as it is — for a one-off variant give that function an ordinary parameter
+   ╭─[ crates/datum-cli/tests/golden/negative/ctx__e0123_set_inside_the_declaring_module.datum:5:34 ]
+   │
+ 5 │ fn two() -> Solid { return board(c: mk(5mm)); }
+   │                                  ┬  
+   │                                  ╰── the context `c` cannot be set inside a module that declares it: it is passed down to `board` as it is — for a one-off variant give that function an ordinary parameter
+───╯
+
+[N0002] Advice: `two` reads the context `c: Cfg` of the entry module (fields `tb`): not set here, so it is the default `mk(3mm)`
+   ╭─[ crates/datum-cli/tests/golden/negative/ctx__e0123_set_inside_the_declaring_module.datum:6:31 ]
+   │
+ 3 │ context c: Cfg = mk(3mm);
+   │         ┬  
+   │         ╰── the context
+   │ 
+ 6 │ fn main() { process fdm; emit two(); }
+   │                               ──┬──  
+   │                                 ╰──── `two` reads the context `c: Cfg` of the entry module (fields `tb`): not set here, so it is the default `mk(3mm)`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/ctx__e0123_set_inside_the_declaring_module.datum` rejected with 1 error
+----- end -----

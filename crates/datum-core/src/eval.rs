@@ -5650,7 +5650,10 @@ impl<'a> Evaluator<'a> {
                         );
                         return Err(Abort);
                     }
-                    while next_pos < slot.len() && slot[next_pos].is_some() {
+                    // A module context parameter is set by name only.
+                    while next_pos < slot.len()
+                        && (slot[next_pos].is_some() || params[next_pos].context)
+                    {
                         next_pos += 1;
                     }
                     if next_pos >= slot.len() {
@@ -5658,7 +5661,7 @@ impl<'a> Evaluator<'a> {
                             format!(
                                 "`{}` takes {} argument(s), but more were given",
                                 f.name.node,
-                                params.len()
+                                params.iter().filter(|p| !p.context).count()
                             ),
                             arg.value.span(),
                             "E0314",

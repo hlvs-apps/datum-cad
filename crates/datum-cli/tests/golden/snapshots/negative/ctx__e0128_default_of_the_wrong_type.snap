@@ -1,0 +1,31 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/ctx__e0128_default_of_the_wrong_type.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2856 bytes, sha256 49378a0fce71eac0c324d8f442f982abc436e04dc9ae2a0ac18a106b9b74ebf1
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0128] Error: the default of context `c` is `Length`, but the context is declared `Cfg`
+   ╭─[ crates/datum-cli/tests/golden/negative/ctx__e0128_default_of_the_wrong_type.datum:2:18 ]
+   │
+ 2 │ context c: Cfg = 3mm;
+   │                  ─┬─  
+   │                   ╰─── the default of context `c` is `Length`, but the context is declared `Cfg`
+───╯
+
+[N0002] Advice: `board` reads the context `c: Cfg` of the entry module (fields `tb`): not set here, so it is the default `3mm`
+   ╭─[ crates/datum-cli/tests/golden/negative/ctx__e0128_default_of_the_wrong_type.datum:4:31 ]
+   │
+ 2 │ context c: Cfg = 3mm;
+   │         ┬  
+   │         ╰── the context
+   │ 
+ 4 │ fn main() { process fdm; emit board(); }
+   │                               ───┬───  
+   │                                  ╰───── `board` reads the context `c: Cfg` of the entry module (fields `tb`): not set here, so it is the default `3mm`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/ctx__e0128_default_of_the_wrong_type.datum` rejected with 1 error
+----- end -----

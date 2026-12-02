@@ -9,8 +9,9 @@
 //! Grammar (v2), informally:
 //! ```text
 //! program   := item*
-//! item      := import | struct | fn
+//! item      := import | struct | fn | context
 //! import    := 'import' string ';'
+//! context   := 'context' ident ':' type '=' expr ';'
 //! struct    := 'pub'? 'struct' ident '{' struct_fields '}'
 //! fn        := 'pub'? 'fn' ident '(' fn_params ')' ('->' type)? block
 //! fn_param  := ident ':' type ('=' expr)?
@@ -391,6 +392,7 @@ fn item_parser() -> impl Parser<Token, Item, Error = PErr> + Clone {
                 name,
                 ty,
                 default,
+                context: false,
                 span: span.into(),
             },
         );
@@ -419,12 +421,32 @@ fn item_parser() -> impl Parser<Token, Item, Error = PErr> + Clone {
             },
         );
 
+    // context name: Type = default;   (a module-level context parameter, crate::context)
+    let context_decl = just(Token::Context)
+        .ignore_then(ident())
+        .then_ignore(just(Token::Colon))
+        .then(type_expr.clone())
+        .then_ignore(just(Token::Eq))
+        .then(expr_parser())
+        .then_ignore(just(Token::Semi))
+        .map_with_span(|((name, ty), default), span: std::ops::Range<usize>| {
+            Item::Context(ContextDecl {
+                name,
+                ty,
+                default,
+                // Filled by the module loader (the declaring module's prefix).
+                module: String::new(),
+                span: span.into(),
+            })
+        });
+
     choice((
         import_assembly,
         import_geometry,
         import,
         struct_decl,
         fn_decl,
+        context_decl,
     ))
 }
 

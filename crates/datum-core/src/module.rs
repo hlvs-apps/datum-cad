@@ -90,6 +90,9 @@ pub struct LoadedModule {
     /// configure` uses it to resolve `--fn alias::name` / a qualified `emit` target
     /// and to write the `import` a generated wrapper needs.
     pub entry_imports: Vec<EntryImport>,
+    /// Every module `context` and the functions that read it
+    /// ([`crate::context::lower`], already applied to [`LoadedModule::program`]).
+    pub contexts: Vec<crate::context::ContextInfo>,
 }
 
 /// One `import` of the ENTRY module, resolved (see [`LoadedModule::entry_imports`]).
@@ -697,6 +700,7 @@ impl Loader {
                 diagnostics: self.diagnostics,
                 files,
                 entry_imports: Vec::new(),
+                contexts: Vec::new(),
             };
         }
         let aliases = self.collect_aliases(&bases);
@@ -710,6 +714,7 @@ impl Loader {
                 diagnostics: self.diagnostics,
                 files,
                 entry_imports: Vec::new(),
+                contexts: Vec::new(),
             };
         }
 
@@ -763,12 +768,22 @@ impl Loader {
             }
         }
 
+        // Module contexts lower to ordinary parameters on the FLAT program (they pass
+        // across module boundaries). Only a cleanly loaded program is lowered.
+        let mut contexts = Vec::new();
+        if !self.has_errors() {
+            let report = crate::context::lower(&mut program);
+            self.diagnostics.extend(report.diagnostics);
+            contexts = report.contexts;
+        }
+
         LoadedModule {
             program,
             source,
             diagnostics: self.diagnostics,
             files,
             entry_imports: self.entry_imports,
+            contexts,
         }
     }
 
@@ -812,7 +827,9 @@ impl Loader {
                         // multi-member `Part`). Registered like `import_geometry` — mangled
                         // per-module, duplicate-checked, module-private (never `pub`).
                         Item::ImportAssembly(d) => (d.name.node.clone(), d.name.span, false),
-                        Item::Import(_) => continue,
+                        // A `context` binds no top-level symbol: its name is read like a
+                        // parameter (crate::context checks it against the module's items).
+                        Item::Import(_) | Item::Context(_) => continue,
                     };
                     let mangled = mangle(&prefix, &name);
                     if let Some(prev) = local.get(&name) {
@@ -1258,6 +1275,23 @@ impl Rewriter<'_> {
             Item::ImportAssembly(d) => self.rewrite_import_assembly(d).map(Item::ImportAssembly),
             Item::Struct(s) => Some(Item::Struct(self.rewrite_struct(s))),
             Item::Fn(f) => Some(Item::Fn(self.rewrite_fn(f))),
+            Item::Context(c) => Some(Item::Context(self.rewrite_context(c))),
+        }
+    }
+
+    /// Rewrite a `context name: T = default;` item: its type and default resolve in
+    /// this module (mangled like a function's), its name stays as written (it is the
+    /// parameter name functions read and callers set), and it records the module.
+    fn rewrite_context(&mut self, c: crate::ast::ContextDecl) -> crate::ast::ContextDecl {
+        let mark = self.locals.len();
+        let default = self.rewrite_expr(c.default);
+        self.locals.truncate(mark);
+        crate::ast::ContextDecl {
+            name: Spanned::new(c.name.node, self.sp(c.name.span)),
+            ty: self.rewrite_type(c.ty),
+            default,
+            module: self.prefix.to_string(),
+            span: self.sp(c.span),
         }
     }
 
@@ -1400,6 +1434,7 @@ impl Rewriter<'_> {
             name: Spanned::new(p.name.node, self.sp(p.name.span)),
             ty: self.rewrite_type(p.ty),
             default,
+            context: p.context,
             span: self.sp(p.span),
         }
     }

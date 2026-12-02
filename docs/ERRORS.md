@@ -271,6 +271,84 @@ fn w(s: Seat) -> Length { return s.width; }   // [E0121]
 ```
 **Fix:** read a declared field, or add it to the struct (and to every literal of it).
 
+### Module contexts — `E0122`–`E0128` (`context.rs`, LANGUAGE.md §3.7)
+
+`context c: Cfg = cfg();` declares a module CONTEXT: every function of the module reads `c`
+without declaring it; it is passed down to every call into a function of a module that declares
+the same context; it is set only where the module is entered from outside (`fn main`, or a module
+that does not declare it) by named argument `c: …`, else it is the default. These codes come from
+lowering the contexts (before typeck), so they arrive together and before any `E0100`.
+
+### E0122 — the context's name is reused in its module
+A parameter, `let` / tuple `let`, `for` variable or comprehension variable named like the
+module's context, a top-level item (`fn`, `struct`, `import_geometry`) of that name, or the same
+`context` declared twice in one module. Inside the module the name always means the context.
+Messages: `` `c` is this module's context; a parameter or local binding cannot reuse its name ``,
+`` context `board` has the name of a top-level item of this module ``,
+`` context `c` is declared more than once in this module ``.
+```
+context c: Cfg = cfg();
+fn board(c: Length) -> Solid { … }       // [E0122]
+fn f() -> Length { let c = 2mm; … }      // [E0122]
+```
+**Fix:** rename the binding (or the context); the old `let c = cfg();` line goes — `c` is there.
+
+### E0123 — a context set inside a module that declares it
+A named argument `c: …` at a call from a function of a module that declares context `c` into a
+function that reads it (or of a module that declares it). Inside, the context is passed down as it
+is — it is never overridden. Message: `` the context `c` cannot be set inside a module that
+declares it: it is passed down to `board` as it is … ``.
+```
+fn two() -> Solid { return board(c: cfg(tb: 5mm)); }   // [E0123]
+```
+**Fix:** for a one-off variant give that function an ORDINARY parameter (`fn board(t: Length =
+c.tb)`) and pass it; to vary the context for the whole module, set it where the module is entered
+(`lib::maschine(0mm, c: lib::cfg(tb: 4mm))` in `fn main`).
+
+### E0124 — a context set at a call whose function does not read it
+`f(…, c: …)` from outside where `f`'s module declares context `c` but neither `f` nor any
+function it calls reads it — the value would be ignored. Message: `` `lib::plain` does not read
+the context `c` of lib (neither it nor a function it calls reads `c`), so it cannot be set here ``.
+**Fix:** drop the `c: …` argument (or call the function that reads it).
+
+### E0125 — the same context name with another type across modules
+A function of a module that declares `context c: A` calls a function of another module that reads
+its `context c: B`, `A` ≠ `B`. A context passes down only between modules that declare it with the
+same name AND type. Message: `` `lib::board` reads the context `c` of lib as `Cfg`, but this module
+declares `c` as `Other` … ``.
+**Fix:** declare the context with the other module's type (`context c: lib::Cfg = lib::cfg();`),
+or rename one of the two contexts (then the call ENTERS the other module: its context is its
+default or set there by `c: …`).
+
+### E0126 — a context default reads a context of its own module
+The default expression (directly, or through a function it calls) reads a context of the same
+module — it would need itself. Message: `` the default of context `c` reads the context `c` of the
+same module (directly or through a call) … ``.
+```
+context c: Cfg = grow();
+fn grow() -> Cfg { return Cfg { tb: c.tb + 1mm }; }   // [E0126] at `grow()`
+```
+**Fix:** compute the default from constants and context-free functions (`cfg()` with default
+arguments).
+
+### E0127 — `fn main` reads a context
+`fn main` is outside every module's context (it has no parameters), so it cannot read one, even in
+a module that declares it. Message: `` `fn main` cannot read the context `c`: `main` is outside
+every module's context … ``.
+**Fix:** read it in a function of the module (`fn thickness() -> Length { return c.tb; }`) and call
+that; set it at the call (`thickness(c: cfg(tb: 4mm))`).
+
+### E0128 — a context default of the wrong type
+The default expression's type is not assignable to the declared type. Message: `` the default of
+context `c` is `Length`, but the context is declared `Cfg` ``.
+**Fix:** make the default produce the declared type (`context c: Cfg = cfg();`).
+
+Not new codes: an unknown field `c.x` is `E0121`; a module WITHOUT the declaration reading `c` is
+`E0100` `` unknown name `c`: `c` is a context of lib … `` (pass it as an ordinary argument); a value
+of the wrong type at `c: …` is `E0100` (argument type); a POSITIONAL argument never binds a context
+(`E0100` `` `lib::board` takes 0 argument(s), but more were given (its context `c` is set by name
+only …) ``); a `context` without `= default` is the parse error `E0002`.
+
 ---
 
 ## 4. Phase: eval (`eval.rs`) — the `E03xx` band
@@ -2992,6 +3070,14 @@ NOT part of `check`/`build`; it is driven by the robot-plan CLI surface. Every f
 A note printed when obligations were recorded for post-build discharge. Message: `N obligation(s)
 deferred to post-build`. **This does not affect the exit code of `check`** — a `check` that prints
 `N0001` still exits 0. Do not treat it as a failure.
+
+### N0002 — a call that enters a module context (informational, NOT an error)
+A note at every call from OUTSIDE a module (from `fn main`, or from a module that does not declare
+the context) into a function that reads a module `context`: which function, which context and
+type, the fields it reads (through its calls), and whether the call sets it (`c: …`) or runs with
+the declared default. Message: `` `lib::maschine` reads the context `c: Cfg` of lib (26 of its
+fields): not set here, so it is the default `cfg()` ``. It makes the hidden dependency visible
+where the module is entered. **Exit code unchanged** — not a failure.
 
 ### W0420 — gear chain tilted off-axis (warning, non-fatal)
 A solved gear member sits off the mesh axis (an even-tooth driven-gear phase tilt). The meshes stay

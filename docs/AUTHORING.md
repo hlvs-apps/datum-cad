@@ -41,7 +41,7 @@ syntax. If a form is not shown here, it does not exist.
 ## 2. Program skeleton
 
 A program is a set of top-level **items**: `import`, `import_geometry`,
-`import_assembly`, `struct`, and `fn` (in any order, no top-level header). The entry
+`import_assembly`, `struct`, `fn` and `context` (in any order, no top-level header). The entry
 point is `fn main`, which:
 
 - takes **no parameters** and returns unit;
@@ -300,6 +300,30 @@ established it is **INDETERMINATE** (exit 3, no `plan.json`), never a fabricated
 without it, exit 3.
 
 ---
+
+### Shared configuration: a module `context`
+
+A module's dimensions live in ONE struct value that every function of the module reads — declare
+it once as a **context** (LANGUAGE.md §3.7):
+
+```datum
+// lib/params.datum
+pub struct Cfg { tb: Length, ll: Length }
+pub fn cfg(tb: Length = 3mm, ll: Length = 14mm) -> Cfg { return Cfg { tb: tb, ll: ll }; }
+context c: Cfg = cfg();
+// lib/parts.datum — any function of `lib` reads `c` (no parameter, no `let c = cfg();`)
+pub fn board(len: Length) -> Solid { return box(16mm, len, c.tb); }
+```
+
+- Inside the module `c` is passed down by itself; **never** write `f(c: …)` there (`E0123`) and
+  never name a parameter / `let` / loop variable `c` (`E0122`).
+- From OUTSIDE (`fn main`, a test file, a module without the declaration) set it by NAME where you
+  enter the module, overriding only what differs through `cfg`'s default arguments:
+  `lib::board(40mm, c: lib::cfg(tb: 4mm))`. Omitted, it is the default `cfg()`.
+- `fn main` cannot read `c` itself (`E0127`); call a function of the module that returns what you
+  need. A one-off variant inside the module is an ordinary parameter (`fn board(len: Length,
+  t: Length = c.tb)`).
+- `datum check` prints a note `N0002` at every call that enters the context.
 
 ## 3. The type system (what is assignable to what)
 
@@ -1255,6 +1279,9 @@ is `E0119`. A spread anywhere else (`let x = ..xs;`, `[..xs]`) is a parse error
 - **No maps/dicts/sets.** Only homogeneous lists `[T]` and fixed tuples `(T, U, …)`.
 - **No user types beyond `struct`.** No enums, type aliases, unions, generics,
   function types, optionals.
+- **No globals, no top-level `let` / parameters.** The only module-level value is a
+  `context c: T = default;` (§2): read by the module's functions, set only by name
+  where the module is entered from outside, never inside it (`E0123`).
 - **No general strings.** The only string literal is the `import "path";` path.
 - **No indexed assignment** (`xs[i] = v;` is rejected). The only assignable forms are
   `part.process = <process>;`, `part.material = <material>;` and
