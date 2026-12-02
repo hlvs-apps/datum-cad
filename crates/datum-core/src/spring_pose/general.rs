@@ -378,11 +378,12 @@ pub(crate) fn resolve(
                 ));
             }
             let up = crate::spring::flexure::print_up(design, bindings, site, members, hinge)?;
-            let stress = hinge
-                .limits(q, up, 0.0, 0.0)
-                .map_err(|(code, why)| fail(why, code))?;
             let load =
                 crate::spring::flexure::reaction_bound(design, bindings, site, members, a, q);
+            let bound = load.unwrap_or(0.0);
+            let stress = hinge
+                .limits(q, up, bound, bound)
+                .map_err(|(code, why)| fail(why, code))?;
             (
                 a,
                 q,
@@ -672,20 +673,14 @@ pub(crate) fn finish(
 ) -> Result<(), Diagnostic> {
     let [a, b] = p.frames;
     match p.body {
-        Body::Flexure { hinge, up, load } => {
-            let Some(load) = load else {
-                return Err(p.diagnostic(
-                    design,
-                    "living-hinge reactions lack a bounded planar load path",
-                    "W0833",
-                ));
-            };
-            p.stress = Some(
-                hinge
-                    .limits(p.length, up, load, load)
-                    .map_err(|(code, why)| p.diagnostic(design, why, code))?,
-            );
+        Body::Flexure { load: None, .. } => {
+            return Err(p.diagnostic(
+                design,
+                "living-hinge reactions lack a bounded planar load path",
+                "W0833",
+            ));
         }
+        Body::Flexure { .. } => {}
         Body::Leaf(leaf) => {
             let [_, pad] = member_pair(design, p.site, p.members, handles)?;
             let offset = leaf.pad_offset(design, p, pad, backend)?;
@@ -1572,6 +1567,24 @@ pub(crate) fn static_limits(
     let [lo, hi] = [p.length - span, p.length + span];
     let failure = |why, code| p.diagnostic(design, why, code);
     match kind {
+        SpringKind::Flexure(_) => {
+            if let Body::Flexure { hinge, up, load } = p.body {
+                let Some(SpringMount::Flexure { joint }) =
+                    design.spring_sites.get(p.site.0).map(|site| site.mount)
+                else {
+                    return Err(failure("living-hinge coordinate is unavailable".into(), "E0831"));
+                };
+                let Some((lo, hi)) = design.mech_joints.get(joint).and_then(|j| j.range) else {
+                    return Err(failure("living-hinge range is unavailable".into(), "E0831"));
+                };
+                let bound = load.unwrap_or(0.0);
+                for angle in [lo, hi] {
+                    hinge
+                        .limits(angle, up, bound, bound)
+                        .map_err(|(code, why)| failure(why, code))?;
+                }
+            }
+        }
         SpringKind::Leaf(_) => {
             if let Body::Leaf(leaf) = p.body {
                 if lo >= leaf.leaf.nose {

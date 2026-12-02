@@ -1270,14 +1270,19 @@ let hinge = flexure_joint(ra, rb, web, 0deg, 20deg, 10deg);
 obligation(spring_torque(hinge) >= 14N * 1mm, fdm);
 ```
 
-- Keep the flexible span at least ten times the thickness. Use at least two
-  extrusion widths of thickness and two layers of width.
+- Keep the flexible span at least ten times the thickness. For a flat print,
+  use at least two layers of thickness and two extrusion widths of web width.
+  When printing with the hinge axis vertical, use at least two extrusion
+  widths of thickness and two layers of web width.
 - Keep the full operating range within ±30°. A longer web reduces strain for
   the same angle within that range. The repeated strain limit can narrow the
   range further.
-- Align both resolved print directions with the hinge axis so the bending
-  strain runs along the layers. A tilted build direction incurs the
-  across-layer knockdown.
+- For along-layer bending, keep both resolved build directions perpendicular
+  to the relaxed web span. A build direction with a component along that span
+  incurs the across-layer knockdown.
+- Supplying `at` holds the angle externally. Under an applied load, the
+  external hold must supply the drive torque reported by `datum assembly`
+  (W0834). Omit `at` to solve for a passive equilibrium.
 - Emit both members in one `assembly`. Verify with `datum check` and
   `datum assembly`. Use `datum export` for the one connected, straight print
   and the separate working assembly with the curved web.

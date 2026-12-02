@@ -158,9 +158,12 @@ See [Springs](../LANGUAGE.md#96-springs) for the builder and the operating proof
 
 Living hinges use the filament's tabulated Young's modulus for the web's
 rotational stiffness and its repeated snap-strain limit for the bending
-screen. The across-layer limit applies when the build direction has a
-component in the bending plane. Both printed halves must resolve to the
-same filament, print orientation in their relaxed root frames and FDM settings.
+screen. Classify the fibres along +X in the relaxed web frame. A flat print
+builds through the web thickness (+Y), so bending runs along the layers.
+Building along the hinge axis (+Z) also keeps those fibres along the layers.
+Use the across-layer allowance when the build direction has a component
+along the relaxed span. Both printed halves must resolve to the same
+filament, relaxed print direction and FDM settings.
 
 ## FDM process settings
 

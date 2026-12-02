@@ -1449,11 +1449,11 @@ pub enum ConnectorKind {
         /// Index into [`Design::screws`].
         screw: usize,
     },
+    /// Integral printed web with one bounded angular coordinate.
+    Flexure { joint: usize },
     /// A HUB TURNING ON A PIN (`pivot(axle, hub [, lo, hi [, at]])`): the hub's part
     /// turns about the axle frame's `+Z`; everything else is held. The turn is a JOINT
     /// COORDINATE (index into [`Design::mech_joints`]).
-    /// Integral printed web with one bounded angular coordinate.
-    Flexure { joint: usize },
     Pivot {
         /// Index into [`Design::mech_joints`].
         joint: usize,

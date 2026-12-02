@@ -71,6 +71,21 @@ impl Bom {
 
     /// Count the living-hinge prints shared by the supplied emitted poses.
     pub fn of_roots(design: &Design, roots: impl IntoIterator<Item = crate::ir::ShapeId>) -> Bom {
+        Self::with_print_plan(design, || {
+            let roots: Vec<_> = roots
+                .into_iter()
+                .map(|root| ("assembly", Some(root)))
+                .collect();
+            crate::part_plan::plan_named_parts(design, &roots)
+        })
+    }
+
+    /// Use the same fabrication plan and file stems as the per-part export.
+    pub fn of_emits(design: &Design, emits: &[crate::eval::EmittedDeliverable]) -> Bom {
+        Self::with_print_plan(design, || crate::part_plan::plan_parts(design, emits))
+    }
+
+    fn with_print_plan(design: &Design, plan: impl FnOnce() -> crate::part_plan::PartPlan) -> Bom {
         // Group into counted lines with a BTreeMap (NEVER a HashMap) so the order is
         // a deterministic function of the key — same source ⇒ same BOM, byte for byte.
         let mut groups: BTreeMap<LineKey, usize> = BTreeMap::new();
@@ -80,8 +95,10 @@ impl Bom {
         }
         // Each site in a checked design belongs to at least one emitted assembly.
         // A site ID is the same physical application in every view of that assembly.
+        let mut has_hinge = false;
         for site in &design.spring_sites {
             if matches!(site.mount, crate::spring::SpringMount::Flexure { .. }) {
+                has_hinge = true;
                 continue;
             }
             if let Some(key) = design
@@ -93,9 +110,21 @@ impl Bom {
             }
         }
 
-        for (print, _, count) in crate::part_plan::distinct_hinge_prints(design, roots) {
-            if let Some(key) = spring_line_key(SpringKind::Flexure(print.hinge)) {
-                *groups.entry(key).or_insert(0) += count;
+        if has_hinge {
+            for part in plan().parts {
+                let Some(print) = part.hinge else {
+                    continue;
+                };
+                let s = print.hinge;
+                let key = LineKey {
+                    norm: "FDM".into(),
+                    kind_name: "living hinge print",
+                    designation: format!(
+                        "{} — {} one-piece hinged assembly, {} × {} × {} mm web",
+                        part.stem, s.material.ident, s.length, s.width, s.thickness
+                    ),
+                };
+                *groups.entry(key).or_insert(0) += part.count;
             }
         }
 
@@ -238,15 +267,7 @@ fn spring_line_key(kind: SpringKind) -> Option<LineKey> {
     use crate::spring::strip::StripSpring;
     let (norm, kind_name, designation) = match kind {
         SpringKind::Compression(coil) => return Some(compression_line_key(coil)),
-        SpringKind::Leaf(_) => return None,
-        SpringKind::Flexure(s) => (
-            "FDM",
-            "living hinge print",
-            format!(
-                "{} one-piece hinged assembly, {} × {} × {} mm web",
-                s.material.ident, s.length, s.width, s.thickness
-            ),
-        ),
+        SpringKind::Leaf(_) | SpringKind::Flexure(_) => return None,
         SpringKind::PrintedCoil(s) => (
             "FDM",
             "printed coil",

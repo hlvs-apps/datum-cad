@@ -140,6 +140,7 @@ pub struct Equilibrium {
     pub drivers: Vec<DriverEffort>,
     pub stability: Stability,
     pub residuals: Residuals,
+    loaded_flexure_drives: Vec<usize>,
 }
 
 impl Equilibrium {
@@ -332,6 +333,18 @@ pub(crate) fn check_roots(design: &Design, roots: &[ShapeId]) -> CheckedRoots {
         }
         match solve_root(design, &graph, &bindings, &[], None, true) {
             Ok(Some(result)) => {
+                for joint in result.loaded_flexure_drives {
+                    if let Some(j) = design.mech_joints.get(joint) {
+                        let d = Diagnostic::warning(
+                            "`at` on this loaded living hinge models an external hold that must carry the reported drive torque",
+                            j.span,
+                        )
+                        .with_code("W0834");
+                        if !checked.diagnostics.contains(&d) {
+                            checked.diagnostics.push(d);
+                        }
+                    }
+                }
                 checked.poses.insert(root, Some(result.solved));
             }
             Ok(None) => {}
@@ -1022,7 +1035,7 @@ impl Model<'_> {
             .collect();
         seed.resize(coordinate_count, 0.0);
         let mut x = seed.clone();
-        self.clamp_ranges(&mut x);
+        self.clamp_ranges(&mut x, false);
         for &(j, _, at) in &self.walk.drivers {
             if self
                 .design
@@ -1056,6 +1069,7 @@ impl Model<'_> {
         // half size, always from the last successful continuation point.
         let mut fraction = 0.0_f64;
         let mut step = 0.25_f64;
+        let mut range_blocker = None;
         for _ in 0..MAX_CONTINUATION {
             let next = (fraction + step).min(1.0);
             let ramp = Ramp {
@@ -1069,6 +1083,11 @@ impl Model<'_> {
                 step /= 2.0;
                 continue;
             }
+            if let Some(d) = self.flexure_range_limit(&trial) {
+                range_blocker = Some((next, d));
+                step /= 2.0;
+                continue;
+            }
             let coordinates = self.expand(&base, &trial);
             let placed = assembly::walk_with(self.design, self.graph, &coordinates).0;
             if self.outside_range(&placed).is_some() {
@@ -1078,6 +1097,12 @@ impl Model<'_> {
             x = trial;
             active = contacts;
             fraction = next;
+            if range_blocker
+                .as_ref()
+                .is_some_and(|(blocked, _)| fraction >= *blocked)
+            {
+                range_blocker = None;
+            }
             let sample = self
                 .sample(&base, &x)
                 .ok_or_else(|| fail("the continuation pose could not be evaluated"))?;
@@ -1114,6 +1139,9 @@ impl Model<'_> {
             step = (step * 2.0).min(0.25);
         }
         if fraction < 1.0 {
+            if let Some((_, d)) = range_blocker {
+                return Err(d);
+            }
             return Err(self.error(format!(
                 "bounded equilibrium continuation stopped at {:.4}% load after {MAX_CONTINUATION} steps",
                 100.0 * fraction,
@@ -1189,6 +1217,7 @@ impl Model<'_> {
             drivers: report.drivers,
             stability: report.stability,
             residuals: report.residuals,
+            loaded_flexure_drives: report.loaded_flexure_drives,
         })
     }
 
@@ -1198,14 +1227,45 @@ impl Model<'_> {
             .find(|d| d.code.as_deref() == Some("E0777"))
     }
 
-    fn clamp_ranges(&self, x: &mut [f64]) {
+    fn flexure_range_limit(&self, x: &[f64]) -> Option<Diagnostic> {
+        self.walk.coordinates.iter().zip(x).find_map(|(&(joint, component), &q)| {
+            let j = self.design.mech_joints.get(joint)?;
+            let (lo, hi) = j.range?;
+            (component == 0
+                && matches!(j.kind, MechKind::Flexure { .. })
+                && (q < lo - 1e-7 || q > hi + 1e-7))
+                .then(|| Diagnostic::error(
+                    format!(
+                        "the living-hinge equilibrium reaches its range limit as load increases ({:.6}° is outside {:.6}° .. {:.6}°). The range supplies no reaction",
+                        q.to_degrees(), lo.to_degrees(), hi.to_degrees()
+                    ),
+                    j.span,
+                ).with_code("E0777"))
+        })
+    }
+
+    fn clamp_ranges(&self, x: &mut [f64], probe_flexures: bool) {
         for (&(joint, component), v) in self.walk.coordinates.iter().zip(x) {
             if component != 0 {
                 continue;
             }
-            if let Some((lo, hi)) = self.design.mech_joints.get(joint).and_then(|j| j.range) {
-                *v = v.max(lo).min(hi);
+            let Some(spec) = self.design.mech_joints.get(joint) else {
+                continue;
+            };
+            let Some((mut lo, mut hi)) = spec.range else {
+                continue;
+            };
+            if probe_flexures
+                && matches!(spec.kind, MechKind::Flexure { .. })
+                && !self.walk.drivers.iter().any(|&(j, c, _)| (j, c) == (joint, component))
+            {
+                // Probe beyond the declared range to distinguish a converged
+                // out-of-range equilibrium from a failed solve. Keep the
+                // trial angles well inside the unwrapped frame convention.
+                hi = 2.0 * crate::spring::flexure::ANGLE_LIMIT;
+                lo = -hi;
             }
+            *v = v.max(lo).min(hi);
         }
     }
 
@@ -1264,7 +1324,7 @@ impl Model<'_> {
             let accepted = (0..=MAX_BACKTRACKS).find_map(|k| {
                 let mut trial = x.clone();
                 add_scaled(&mut trial, &step, 0.5_f64.powi(k));
-                self.clamp_ranges(&mut trial);
+                self.clamp_ranges(&mut trial, true);
                 let next = self.sample(ramp.base, &trial)?;
                 let df = self.difference(ramp.base, &trial, &next)?;
                 let gradient = ramp.gradient(&df, &trial);
@@ -1412,6 +1472,7 @@ struct Report {
     drivers: Vec<DriverEffort>,
     stability: Stability,
     residuals: Residuals,
+    loaded_flexure_drives: Vec<usize>,
 }
 
 impl Model<'_> {
@@ -1548,11 +1609,29 @@ impl Model<'_> {
             })
             .collect();
 
+        let loaded_flexure_drives = self
+            .walk
+            .coordinates
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &(joint, component))| {
+                let spec = self.design.mech_joints.get(joint)?;
+                (component == 0
+                    && spec.at.is_some()
+                    && matches!(spec.kind, MechKind::Flexure { .. })
+                    && self.loads.iter().zip(&diff.angular).any(|(load, turns)| {
+                        (load.spec.force != [0.0; 3] || load.spec.couple != [0.0; 3])
+                            && turns.get(i).is_some_and(|turn| inf_norm(turn) > RANK_TOL)
+                    }))
+                .then_some(joint)
+            })
+            .collect();
         Ok(Report {
             stops,
             drivers,
             stability,
             residuals,
+            loaded_flexure_drives,
         })
     }
 

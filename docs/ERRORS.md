@@ -1190,7 +1190,11 @@ linkage cannot reach that pose. **Fix:** check the feature positions and the dri
 
 #### E0777 — a joint is pushed out of its range (check)
 In the solved pose a ranged joint the drivers move through its loop lies outside its range.
-**Fix:** widen the range or change the drivers.
+A passive living hinge can also reach the limit of its range as the applied load increases.
+The declared range supplies no reaction torque.
+
+**Fix:** widen the range within the hinge's strain limit, change the drivers or load,
+or model a physical hold.
 
 #### E0782 — `attach` to something that is not a reference (eval)
 `attach(part, reference)` fixes ENVIRONMENT geometry to a part; its second operand must be an
@@ -2311,7 +2315,8 @@ The leaf or rectangular coil has dimensions outside its documented ratios,
 the selected material or process lacks the FDM filament settings, the section
 is below the FDM minimum wall, or a leaf bends more than 10% of its span.
 A living hinge requires a span of at least ten thicknesses, travel within
-±30°, at least two extrusion widths of thickness and two layers of width.
+±30°, and web dimensions large enough for the two-extrusion-width and
+two-layer minima projected into the relaxed print orientation.
 `spring_fem` also requires a printed application.
 
 **Fix:** assign a supported filament and manufacturing process, resize the
@@ -2387,6 +2392,14 @@ validated load and fixture model.
 **Fix:** use a determinate load path or a requirement decided by the full
 certified interval. For FEM, use `--fem` or `datum simulate` with gmsh and CalculiX
 installed and keep the case within the small-displacement domain.
+
+#### W0834 — loaded living hinge requires an external hold
+
+A load acts on a living hinge whose angle is prescribed by `at`. The external
+hold must carry the drive torque reported by the statics solve.
+
+**Fix:** provide a hold sized for the reported torque, or omit `at` to solve
+for a passive equilibrium within the operating range.
 
 ## 5. Phase: module loader (`module.rs`) — imports & the sandbox
 

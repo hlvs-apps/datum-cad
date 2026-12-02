@@ -85,10 +85,10 @@ impl Hinge {
         let bending = (self.rate() * angle.abs() + self.length * tr) * self.thickness
             / (2.0 * self.rigidity());
         let strain = ax / (m.youngs_modulus.value * area) + bending;
-        // Bound the projection onto the layer normal over the whole curved
-        // tangent family. Its in-plane magnitude bounds it at every section.
-        let projection = up[0].hypot(up[1]).min(1.0);
-        let across = projection > 1e-7;
+        // The layers turn with the web. Its load fibres run along +X in
+        // the relaxed print, as for a printed leaf.
+        let projection = up[0].abs().min(1.0);
+        let across = projection > 1e-6;
         let allowable = self
             .material
             .snap_strain(true, across)
@@ -267,8 +267,19 @@ pub(crate) fn print_up(
     let Some(fdm) = fa else {
         return Err(fail("living hinge requires FDM settings"));
     };
-    if hinge.thickness < 2.0 * fdm.line_width.value || hinge.width < 2.0 * fdm.layer_height.value {
-        return Err(site.diagnostic(design, "living hinge requires at least two extrusion widths of thickness and two layers of width", "E0848"));
+    let [x, y, z] = up;
+    // Project the two-road, two-layer minimum onto each section dimension.
+    let minimum = |in_plane, along_build: f64| {
+        2.0 * (fdm.line_width.value * in_plane + fdm.layer_height.value * along_build.abs())
+    };
+    let min_thickness = minimum(x.hypot(z), y);
+    let min_width = minimum(x.hypot(y), z);
+    if hinge.thickness < min_thickness || hinge.width < min_width {
+        return Err(site.diagnostic(
+            design,
+            format!("living-hinge print orientation requires at least {min_thickness:.6} mm thickness and {min_width:.6} mm width for two extrusion widths or layers projected onto the web"),
+            "E0848",
+        ));
     }
     Ok(up)
 }
