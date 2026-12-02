@@ -1421,15 +1421,20 @@ impl Checker {
                     }
                 }
             }
-            Type::Spring => match crate::spring::property_dimension(field_name) {
-                Some(dim) => Type::Scalar(dim),
-                None => {
-                    self.error_code(
-                        format!("a spring has no field `{field_name}`"),
-                        span,
-                        "E0121",
-                    );
-                    Type::Error
+            Type::Spring | Type::KnownSpring(_) => {
+                match crate::spring::property_dimension(field_name).filter(|_| match base_ty {
+                    Type::KnownSpring(family) => family.has_property(field_name),
+                    _ => true,
+                }) {
+                    Some(dim) => Type::Scalar(dim),
+                    None => {
+                        self.error_code(
+                            format!("a spring has no field `{field_name}`"),
+                            span,
+                            "E0121",
+                        );
+                        Type::Error
+                    }
                 }
             },
             // A retained joint's features and attachment dimensions (W5).
@@ -3245,6 +3250,15 @@ pub fn is_yielding_builtin(name: &str) -> bool {
             | "attach"
             | "reference"
             | "compression_spring"
+            | "extension_spring"
+            | "torsion_spring"
+            | "torsion_on"
+            | "spring_strip"
+            | "disc_spring"
+            | "wave_spring"
+            | "o_ring"
+            | "o_ring_gland"
+            | "spring_torque"
             | "spring"
             | "spring_rod"
             | "spring_bore"
@@ -3296,6 +3310,9 @@ fn join(a: &Type, b: &Type) -> Option<Type> {
     }
     if a == b {
         return Some(a.clone());
+    }
+    if matches!((a, b), (Type::KnownSpring(_), Type::KnownSpring(_))) && a != b {
+        return Some(Type::Spring);
     }
     if a.assignable_to(b) {
         return Some(b.clone()); // b is wider (e.g. Part)
@@ -3394,7 +3411,85 @@ fn builtin(name: &str) -> Option<Builtin> {
         variadic_min: None,
         required: None,
     };
+    use crate::spring::SpringFamily;
+    let length = Type::length;
+    let force = Type::Scalar(Dimension::Force);
+    let torque = Type::Scalar(Dimension::Torque);
+    let stress = Type::Scalar(Dimension::Stress);
     Some(match name {
+        "extension_spring" => b(
+            vec![
+                length(),
+                length(),
+                Type::count(),
+                force.clone(),
+                length(),
+                Type::Material,
+            ],
+            Type::KnownSpring(SpringFamily::Extension),
+        ),
+        "torsion_spring" => b(
+            vec![
+                length(),
+                length(),
+                Type::count(),
+                length(),
+                length(),
+                Type::Material,
+            ],
+            Type::KnownSpring(SpringFamily::Torsion),
+        ),
+        "torsion_on" => Builtin {
+            required: Some(6),
+            ..b(
+                vec![
+                    Type::Face,
+                    Type::Face,
+                    Type::Face,
+                    Type::Face,
+                    Type::Spring,
+                    Type::angle(),
+                    Type::SpringGuide,
+                ],
+                Type::SpringSite,
+            )
+        },
+        "spring_strip" => b(
+            vec![stress.clone(), Type::dimensionless(), stress],
+            Type::SpringStrip,
+        ),
+        "disc_spring" => b(
+            vec![length(), length(), length(), length(), Type::SpringStrip],
+            Type::KnownSpring(SpringFamily::Strip),
+        ),
+        "wave_spring" => b(
+            vec![
+                length(),
+                length(),
+                length(),
+                length(),
+                Type::count(),
+                Type::angle(),
+                Type::SpringStrip,
+            ],
+            Type::KnownSpring(SpringFamily::Strip),
+        ),
+        "o_ring" => b(
+            vec![length(), length()],
+            Type::KnownSpring(SpringFamily::Ring),
+        ),
+        "o_ring_gland" => b(
+            vec![
+                Type::Face,
+                Type::Face,
+                Type::Spring,
+                length(),
+                length(),
+                Type::dimensionless(),
+            ],
+            Type::SpringSite,
+        ),
+        "spring_torque" => b(vec![Type::SpringSite], torque),
         "compression_spring" => b(
             vec![
                 Type::length(),
@@ -3403,7 +3498,7 @@ fn builtin(name: &str) -> Option<Builtin> {
                 Type::count(),
                 Type::Material,
             ],
-            Type::Spring,
+            Type::KnownSpring(SpringFamily::Compression),
         ),
         "spring" => Builtin {
             required: Some(3),

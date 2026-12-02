@@ -13,9 +13,7 @@ use crate::diag::{Diagnostic, Label};
 use crate::ir::{ConnectorKind, Design, MechKind, Metric, ShapeId};
 use crate::mechanism::{self, CoordOverride, PoseSolution, StaticsConstraint, StaticsWalk};
 use crate::span::Span;
-use crate::spring::{
-    AxialGap, Compression, Owner, PartFrame, SpringBindings, SpringEnd, SpringKind,
-};
+use crate::spring::{AxialGap, Owner, PartFrame, SpringBindings, SpringEnd, SpringKind};
 
 mod finished;
 mod numeric;
@@ -156,7 +154,11 @@ impl Equilibrium {
 pub fn requested(design: &Design) -> bool {
     !design.spring_stops.is_empty()
         || !design.applied_loads.is_empty()
-        || (!design.spring_sites.is_empty() && design.mech_joints.iter().any(|j| j.at.is_none()))
+        || (design
+            .spring_sites
+            .iter()
+            .any(|site| is_elastic(design, site))
+            && design.mech_joints.iter().any(|j| j.at.is_none()))
         || design.obligations.iter().any(|o| {
             o.predicate
                 .as_ref()
@@ -451,7 +453,56 @@ struct Load {
 
 struct Elastic {
     sites: [Site; 2],
-    coil: Compression,
+    kind: SpringKind,
+    pivot: Option<(usize, f64)>,
+}
+
+fn is_elastic(design: &Design, site: &crate::spring::SpringSite) -> bool {
+    design
+        .springs
+        .get(site.spring.0)
+        .is_some_and(|s| !matches!(s.kind, SpringKind::Ring(_)))
+}
+
+impl Elastic {
+    /// Signed force along increasing gap, or moment along increasing wind.
+    fn effort(&self, deformation: f64) -> f64 {
+        match self.kind {
+            SpringKind::Compression(s) => s.force(deformation).max(0.0),
+            SpringKind::Extension(s) => {
+                if deformation < s.free_length() {
+                    0.0
+                } else {
+                    -(s.initial_tension() + s.rate() * (deformation - s.free_length()))
+                }
+            }
+            SpringKind::Strip(s) => s.force(deformation).max(0.0),
+            SpringKind::Torsion(s) => -s.angular_rate() * deformation.max(0.0),
+            SpringKind::Ring(_) => 0.0,
+        }
+    }
+
+    fn deformation(
+        &self,
+        placements: &[Option<Transform>],
+        coordinates: &[Vec<f64>],
+    ) -> Option<AxialGap> {
+        let [a, b] = frame_pair(self.sites, placements)?;
+        if let Some((joint, wind)) = self.pivot {
+            let reference = *coordinates.get(joint)?.first()?;
+            let relative = a.inverse().compose(&b);
+            let principal = relative.rot[1][0].atan2(relative.rot[0][0]);
+            let turn = std::f64::consts::TAU;
+            let q = principal + ((reference - principal) / turn).round() * turn;
+            Some(AxialGap {
+                length: wind + q,
+                lateral: 0.0,
+                tilt: 0.0,
+            })
+        } else {
+            Some(AxialGap::between(a, b))
+        }
+    }
 }
 
 fn solve_root(
@@ -554,7 +605,13 @@ fn solve_root(
             .and_then(|j| design.mech_joints.get(j))
             .is_some_and(|j| j.at.is_none())
     });
-    if source.is_none() && (!passive || design.spring_sites.is_empty()) {
+    if source.is_none()
+        && (!passive
+            || !design
+                .spring_sites
+                .iter()
+                .any(|site| is_elastic(design, site)))
+    {
         return Ok(None);
     }
     let mut springs = Vec::new();
@@ -572,12 +629,23 @@ fn solve_root(
         let Some(spec) = design.springs.get(s.spring.0) else {
             return Err(s.diagnostic(design, "spring specification is missing", "E0831"));
         };
+        if matches!(spec.kind, SpringKind::Ring(_)) {
+            continue;
+        }
         source.get_or_insert((s.span, vec![a, s.b]));
-        let SpringKind::Compression(coil) = spec.kind;
-        let [a, b] = finished.and_then(|m| m.spring_offsets(crate::spring::SpringSiteId(i))).unwrap_or_default();
+        let pivot = match s.mount {
+            crate::spring::SpringMount::Pivot { wind_at_zero, .. } => {
+                Some((bindings.pivot(s)?, wind_at_zero))
+            }
+            _ => None,
+        };
+        let [a, b] = finished
+            .and_then(|m| m.spring_offsets(crate::spring::SpringSiteId(i)))
+            .unwrap_or_default();
         springs.push(Elastic {
             sites: [fa.offset(a), fb.offset(b)],
-            coil,
+            kind: spec.kind,
+            pivot,
         });
     }
     let Some((span, frames)) = source else {
@@ -655,10 +723,7 @@ impl Model<'_> {
         let lengths = self
             .springs
             .iter()
-            .map(|s| {
-                let [a, b] = frame_pair(s.sites, &placements)?;
-                Some(AxialGap::between(a, b))
-            })
+            .map(|s| s.deformation(&placements, &q))
             .collect::<Option<Vec<_>>>()?;
         let stops = self
             .stops
@@ -710,13 +775,13 @@ impl Model<'_> {
             sample.gaps.len(),
             self.loads.len(),
         );
-        // U = (k/2) max(0, L0 - L)^2. Its gradient is -F dL/dq,
-        // equivalent to virtual work of ElementPose's two seat wrenches.
+        // Each law supplies the negative derivative of its stored energy.
+        // Project that effort onto the coordinates by virtual work.
         let force = self
             .springs
             .iter()
             .zip(&sample.lengths)
-            .map(|(s, g)| s.coil.force(g.length).max(0.0))
+            .map(|(s, g)| s.effort(g.length))
             .collect::<Vec<_>>();
         let mut perturbed = x.to_vec();
         for (j, &v) in x.iter().enumerate() {
@@ -1776,11 +1841,16 @@ impl Model<'_> {
             .zip(&self.springs)
         {
             let dlen = (at1.length - at0.length) / slope;
-            let f_lo = s.coil.force(lo.length).max(0.0);
-            let f_hi = s.coil.force(hi.length).max(0.0);
+            // The analytic certification currently assumes a compression coil
+            // and its affine axial force along the entire uncertainty interval.
+            let SpringKind::Compression(coil) = s.kind else {
+                return None;
+            };
+            let f_lo = coil.force(lo.length).max(0.0);
+            let f_hi = coil.force(hi.length).max(0.0);
             let (lt, ht) = (-dlen * f_lo, -dlen * f_hi);
             let error =
-                roundoff * (s.coil.rate() + f_lo.max(f_hi)) * (2.0 + dlen.abs()) / slope.abs();
+                roundoff * (coil.rate() + f_lo.max(f_hi)) * (2.0 + dlen.abs()) / slope.abs();
             lower += lt.min(ht) - error;
             upper += lt.max(ht) + error;
         }

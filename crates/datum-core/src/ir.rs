@@ -2118,6 +2118,8 @@ pub enum Metric {
     /// `spring_force(site)` — axial load magnitude at each applicable emitted pose.
     /// The predicate's `a` and `b` identify the seats' provided shapes.
     SpringForce(crate::spring::SpringSiteId),
+    /// Measured magnitude of a torsional element’s elastic moment.
+    SpringTorque(crate::spring::SpringSiteId),
     /// Compressive normal reaction of an emitted stop.
     StopReaction(crate::spring_statics::StopSiteId),
     /// Signed force holding an axial driver, identified by its two interface IDs.
@@ -2138,6 +2140,7 @@ impl Metric {
             Metric::Mass => "mass",
             Metric::Weight => "weight",
             Metric::SpringForce(_) => "spring force",
+            Metric::SpringTorque(_) => "spring torque",
             Metric::StopReaction(_) => "stop reaction",
             Metric::DriveForce(..) => "drive force",
             Metric::DriveTorque(..) => "drive torque",
@@ -2162,7 +2165,7 @@ impl Metric {
             | Metric::SpringForce(_)
             | Metric::StopReaction(_)
             | Metric::DriveForce(..) => "N",
-            Metric::DriveTorque(..) => "N·mm",
+            Metric::DriveTorque(..) | Metric::SpringTorque(_) => "N·mm",
         }
     }
 
@@ -2179,6 +2182,7 @@ impl Metric {
             | Metric::Mass
             | Metric::Weight
             | Metric::SpringForce(_)
+            | Metric::SpringTorque(_)
             | Metric::StopReaction(_)
             | Metric::DriveForce(..)
             | Metric::DriveTorque(..) => None,

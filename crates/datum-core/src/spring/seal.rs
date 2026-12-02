@@ -678,6 +678,7 @@ fn measure_gland(
         ));
     }
     let mut planes = [0.0; 2];
+    let mut incomplete = None;
     for (plane, (name, body, z, sign)) in planes
         .iter_mut()
         .zip([("floor", floor, 0.0, -1.0), ("lid", lid, locator_gap, 1.0)])
@@ -700,9 +701,11 @@ fn measure_gland(
             )));
         }
         if covered < area * (1.0 - MEASURE_EPS) {
-            return Err(SealError::Surface(format!(
-                "{name} covers {covered:.6} mm² of the required {area:.6} mm² annulus"
-            )));
+            incomplete.get_or_insert_with(|| {
+                SealError::Surface(format!(
+                    "{name} covers {covered:.6} mm² of the required {area:.6} mm² annulus"
+                ))
+            });
         }
         *plane = z + sign * delta;
     }
@@ -739,6 +742,11 @@ fn measure_gland(
         if volume > tolerance {
             return Err(SealError::Intrusion { member, volume });
         }
+    }
+    // A boss fused to the lid interrupts its planar face. Prefer a witnessed
+    // cavity intrusion over the secondary loss of planar bearing area.
+    if let Some(error) = incomplete {
+        return Err(error);
     }
     Ok(MeasuredGland {
         gland: Gland::new(wall_d, width, spec.swell)?,

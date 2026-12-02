@@ -1204,7 +1204,9 @@ pub fn check_poses<B: GeometryBackend>(
             Placed::Member(_) | Placed::Nut(_) => match plan.components[occ.component].source {
                 Source::Made(s) | Source::Reference(s) => design.shapes.get(s.0).map(|s| s.span),
                 Source::Purchased(p) => design.standard_parts.get(p).map(|p| p.span),
-                Source::DeformedElement(ref p) => design.spring_sites.get(p.site.0).map(|s| s.span),
+                Source::DeformedElement(ref p) => {
+                    design.spring_sites.get(p.site().0).map(|s| s.span)
+                }
             },
             Placed::Fastener(c) => design.connectors.get(c).map(|c| c.span),
             Placed::Spring(s) => design.spring_sites.get(s.0).map(|s| s.span),

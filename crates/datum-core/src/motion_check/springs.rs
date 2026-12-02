@@ -107,7 +107,10 @@ impl<'a> Scene<'a> {
             return None;
         }
         let nominal = spring_pose::resolve_poses(design, graph, base);
-        if nominal.elements.is_empty() && nominal.diagnostics.is_empty() {
+        if nominal.elements.is_empty()
+            && nominal.general.is_empty()
+            && nominal.diagnostics.is_empty()
+        {
             return None;
         }
         let finished_seats =
@@ -167,6 +170,17 @@ impl<'a> Scene<'a> {
                 })
                 .and_then(|e| self.design.connectors.get(e.connector));
             if let Some(connector) = unswept {
+                out.extend(self.base_poses.general.iter().map(|p| {
+                    p.diagnostic(
+                        self.design,
+                        format!(
+                            "spring range may change with unswept {}",
+                            connector.kind.name()
+                        ),
+                        "W0830",
+                    )
+                    .with_label(Label::new(connector.span, "unswept connector"))
+                }));
                 out.extend(self.base_poses.elements.iter().map(|p| {
                     p.diagnostic(
                         self.design,
@@ -270,6 +284,28 @@ impl<'a> Scene<'a> {
                 if p.probe == Probe::Unmeasured {
                     probe.unresolved(p.q, p.q, "finished spring geometry is unmeasured");
                 }
+                return probe.finish(false);
+            }
+        }
+        if !self.base_poses.general.is_empty() {
+            if self.base_poses.elements.is_empty() && joint.kind == MechKind::Rail {
+                if let [Some(a), Some(m), Some(b)] =
+                    [pts.first(), pts.get(pts.len() / 2), pts.last()]
+                {
+                    if let Some(range) = probe.disc_interval([a, m, b]) {
+                        probe.add_range(range);
+                        return probe.finish(true);
+                    }
+                }
+            }
+            if let Some(p) = pts.get(pts.len() / 2) {
+                probe.measure(&mut [*p]);
+            }
+            if !probe.failed() {
+                probe.unresolved(qs.first().copied().unwrap_or_default(), qs.last().copied().unwrap_or_default(),
+                    "general spring capture or clearance between these poses has no certified travel bound");
+            }
+            if self.base_poses.elements.is_empty() || probe.failed() {
                 return probe.finish(false);
             }
         }
@@ -649,9 +685,21 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
     }
 
     fn unresolved(&mut self, a: f64, b: f64, why: &str) {
-        if let Some(p) = self.scene.nominal_base.elements.first() {
-            let diagnostic = p.diagnostic(self.scene.design, why, "W0830");
-            self.diagnostics.push(self.at_driver(diagnostic, a, b));
+        let d = self
+            .scene
+            .nominal_base
+            .general
+            .first()
+            .map(|p| p.diagnostic(self.scene.design, why, "W0830"))
+            .or_else(|| {
+                self.scene
+                    .nominal_base
+                    .elements
+                    .first()
+                    .map(|p| p.diagnostic(self.scene.design, why, "W0830"))
+            });
+        if let Some(d) = d {
+            self.diagnostics.push(self.at_driver(d, a, b));
         }
     }
 
@@ -734,20 +782,46 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
                 }
             })
             .collect();
+        let mut finished = poses.clone();
+        self.scene.finished_seats.finish_general(
+            self.scene.design,
+            &mut finished,
+            &members,
+            self.backend,
+        );
         let measured = spring_pairs_at(
             self.scene.design,
             self.scene.graph,
-            poses,
+            &finished,
             &members,
             &hardware,
             self.backend,
         );
         let status = measured.status();
+        let q = p.q;
+        for p in &finished.general {
+            let value = match p.effort {
+                spring_pose::Effort::Force(v) | spring_pose::Effort::Torque(v) => v,
+                spring_pose::Effort::GeometryOnly => 0.0,
+            };
+            self.add_range(SpringRange {
+                site: p.site,
+                length: [p.length; 2],
+                force: [value; 2],
+                force_at: [[q; 2]; 2],
+                corrected_stress: [p.stress.map_or(0.0, |s| s.0); 2],
+                min_bind_margin: 0.0,
+                certified: false,
+            });
+        }
         for d in measured.diagnostics {
             self.diagnostics.push(self.at_driver(d, p.q, p.q));
         }
         if let Err(e) = self.backend.arena_truncate(mark) {
-            if let Some(element) = poses.elements.first() {
+            if let Some(element) = finished.general.first() {
+                self.diagnostics
+                    .push(element.diagnostic(self.scene.design, e.message, "W0831"));
+            } else if let Some(element) = finished.elements.first() {
                 self.diagnostics
                     .push(element.diagnostic(self.scene.design, e.message, "W0831"));
             }
@@ -758,6 +832,109 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
             Status::Indeterminate => Probe::Unmeasured,
             Status::Fail => Probe::Collide(SPRING_OVERLAP_EPS),
         }
+    }
+
+    /// One direct rail moves two rigid sides affinely. An unslotted disc is a
+    /// constant radial annulus, so the endpoint envelopes bound the complete
+    /// sweep in each obstacle's relative frame.
+    fn disc_interval(&mut self, points: [&Pt; 3]) -> Option<SpringRange> {
+        use crate::spring::strip::{LengthUse, StripSpring};
+        use spring_pose::general::Body;
+        let [first, _, last] = points;
+        let motion = self.motion.as_ref()?;
+        let [a, m, b] = points.map(|p| self.samples.get(&p.q.to_bits()));
+        let samples = [a?, m?, b?];
+        let [[a], [m], [b]] = samples.map(|s| s.1.general.as_slice()) else {
+            return None;
+        };
+        let Body::Strip(_, spec @ StripSpring::Disc(_)) = a.body else {
+            return None;
+        };
+        let offsets = self.scene.finished_seats.offsets.get(&a.site)?;
+        let frames =
+            [a, m, b].map(|p| p.frames[0].compose(&Transform::translation(0.0, 0.0, offsets[0])));
+        let lengths = [a, m, b].map(|p| p.length + offsets[1] - offsets[0]);
+        let [lo, hi] = [lengths[0].min(lengths[2]), lengths[0].max(lengths[2])];
+        let proof = spec.prove([lo, hi], LengthUse::Operating).ok()?;
+        proof.check().ok()?;
+        let envelope = spec.envelope([lo, hi]).ok()?.tube;
+        let deltas = self.scene.member_deltas(samples.map(|s| s.0.as_slice()))?;
+        if motion.free_spin.is_some() || !motion.follows_sides(&deltas) || !coaxial(&frames) {
+            return None;
+        }
+        let mark = self.backend.arena_mark();
+        let clear = (|| {
+            let tol = SEAT_LINEAR_TOLERANCE;
+            for (i, &h) in self.scene.members.iter().enumerate() {
+                let body = h?;
+                let delta = deltas.get(i)?;
+                let relative = std::array::from_fn(|k| delta[k].compose(&frames[k]));
+                if !disc_clear(self.backend, envelope, lengths, relative, body) {
+                    return None;
+                }
+                let radius = if i == a.members.a {
+                    envelope.outer_radius
+                } else if i == a.members.b {
+                    envelope.inner_radius
+                } else {
+                    continue;
+                };
+                let z = if i == a.members.a { [-tol; 3] } else { lengths };
+                let backing: [Transform; 3] = std::array::from_fn(|k| {
+                    relative[k].compose(&Transform::translation(0.0, 0.0, z[k]))
+                });
+                if !backing.iter().all(|f| same_frame(f, &backing[0])) {
+                    return None;
+                }
+                let band = Envelope {
+                    inner_radius: radius - tol,
+                    outer_radius: radius + tol,
+                    length: tol,
+                };
+                let witness = band.build(self.backend, &backing[0]).ok()?;
+                let [volume, covered] = [
+                    self.backend.volume(witness).ok()?,
+                    self.backend.common_volume(witness, body).ok()?,
+                ];
+                if !volume.is_finite()
+                    || !covered.is_finite()
+                    || volume <= 0.0
+                    || covered < volume - SPRING_OVERLAP_EPS
+                {
+                    return None;
+                }
+            }
+            for hw in &self.scene.hardware {
+                let delta = deltas.get(hw.owner?)?;
+                let relative = std::array::from_fn(|k| delta[k].compose(&frames[k]));
+                if !disc_clear(
+                    self.backend,
+                    envelope,
+                    lengths,
+                    relative,
+                    *hw.handle.as_ref().ok()?,
+                ) {
+                    return None;
+                }
+            }
+            Some(())
+        })();
+        self.backend.arena_truncate(mark).ok()?;
+        clear?;
+        let force_at = if lengths[0] <= lengths[2] {
+            [[last.q; 2], [first.q; 2]]
+        } else {
+            [[first.q; 2], [last.q; 2]]
+        };
+        Some(SpringRange {
+            site: a.site,
+            length: [lo, hi],
+            force: proof.force,
+            force_at,
+            corrected_stress: [0.0, proof.stress_limit - proof.stress_margin()],
+            min_bind_margin: proof.travel_margin,
+            certified: false,
+        })
     }
 
     fn interval(&mut self, points: [&Pt; 3]) -> Option<bool> {
@@ -863,6 +1040,36 @@ impl<B: GeometryBackend> Sampler for SweepProbe<'_, '_, B> {
         // Even a missing sample must use the deforming proof path.
         Some(!self.failed() && self.interval([a, m, b]).unwrap_or(false))
     }
+}
+
+fn disc_clear(
+    backend: &mut impl GeometryBackend,
+    mut tube: Envelope,
+    lengths: [f64; 3],
+    frames: [Transform; 3],
+    obstacle: Handle,
+) -> bool {
+    if !coaxial(&frames) {
+        return false;
+    }
+    let base = frames[0];
+    let shifts = frames.map(|f| base.inverse().apply(f.trans)[2]);
+    let low = shifts.into_iter().fold(f64::INFINITY, f64::min);
+    let high = shifts
+        .into_iter()
+        .zip(lengths)
+        .map(|(z, l)| z + l)
+        .fold(f64::NEG_INFINITY, f64::max);
+    tube.length = high - low;
+    let Ok(bound) = tube.build(
+        backend,
+        &base.compose(&Transform::translation(0.0, 0.0, low)),
+    ) else {
+        return false;
+    };
+    backend
+        .common_volume(bound, obstacle)
+        .is_ok_and(|v| (0.0..=SPRING_OVERLAP_EPS).contains(&v))
 }
 
 fn move_handle(

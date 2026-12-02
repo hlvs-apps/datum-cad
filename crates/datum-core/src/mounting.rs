@@ -135,7 +135,10 @@ pub fn instructions(
         // An L-shaped path: in along the reversed second leg, then the first leg reversed.
         let pre = order.withdrawal_pre.get(m).copied().flatten();
         let mut parts = Vec::new();
-        let spring = order.spring_steps.iter().find(|s| s.closer == m);
+        let spring = order
+            .spring_steps
+            .iter()
+            .find(|s| s.closer == m && s.action == crate::spring_mount::MountAction::CompressCoil);
         let moving = match (dir, pre, spring) {
             (Some(d), _, Some(s)) => {
                 let hold = if s.release_at_stop.is_some() {
@@ -258,6 +261,32 @@ pub fn instructions(
         let Some(at) = position.get(spring.closer).copied().flatten() else {
             continue;
         };
+        use crate::spring_mount::MountAction;
+        let direction = direction_words(spring.approach);
+        let stroke = fmt(spring.stroke);
+        let force = fmt(spring.peak_force);
+        let seat = name(spring.seat);
+        let closer = name(spring.closer);
+        let site = spring.site;
+        let general = match spring.action {
+            MountAction::CompressCoil => None,
+            MountAction::CompressDisc | MountAction::CompressWave => Some(format!(
+                "Seat spring #{site} on `{seat}`, moving {direction}. During installation of `{closer}`, compress it {stroke} mm with up to {force} N and hold until the closure is secured."
+            )),
+            MountAction::SqueezeRing => Some(format!(
+                "Stretch O-ring #{site} onto the inner wall of the groove in `{seat}`, moving {direction}. Install `{closer}` axially and squeeze the ring by {stroke} mm."
+            )),
+            MountAction::HookOn => Some(format!(
+                "Stretch spring #{site} by {stroke} mm with up to {force} N. Slide both hooks onto the pins, moving {direction}, and fit keeper `{closer}` before releasing the hold."
+            )),
+            MountAction::WindLegs => Some(format!(
+                "Prewind spring #{site} through {stroke} rad with up to {force} N·mm. Slide it onto the axle, moving {direction}, and engage the closing leg with `{closer}` while holding the wind."
+            )),
+        };
+        if let Some(text) = general {
+            indexed.push((at, 0, None, text));
+            continue;
+        }
         let [x, y, z] = spring.seat_origin.map(fmt);
         indexed.push((at, 0, None, format!(
             "Seat the relaxed spring #{} on `{}` at ({x}, {y}, {z}) mm, moving {}. Hold it on the seat until `{}` makes contact.",

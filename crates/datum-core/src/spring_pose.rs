@@ -16,10 +16,12 @@ use crate::ir::{Design, Path, Profile, ShapeId, ShapeKind};
 use crate::span::Span;
 use crate::spring::{
     AxialGap, Compression, GuideKind, SpringBindings, SpringEnd, SpringGuide, SpringId, SpringKind,
-    SpringMembers, SpringMount, SpringSiteId, BUCKLING_MARGIN, SEAT_ANGLE_TOLERANCE,
-    SEAT_LINEAR_TOLERANCE,
+    SpringMembers, SpringSiteId, BUCKLING_MARGIN, SEAT_ANGLE_TOLERANCE, SEAT_LINEAR_TOLERANCE,
 };
 use crate::units::{Dimension, Quantity};
+
+pub(crate) mod general;
+pub use general::GeneralPose;
 
 const END_SEAM: f64 = 1e-4;
 const MEASURE_EPS: f64 = 1e-6;
@@ -294,6 +296,7 @@ impl ElementPose {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PoseSet {
     pub elements: Vec<ElementPose>,
+    pub general: Vec<GeneralPose>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -333,8 +336,31 @@ fn resolve(
                 continue;
             }
         };
+        let id = SpringSiteId(i);
+        match general::resolve(design, solved, &bindings, id, site, members) {
+            Ok(Some(pose)) => {
+                if let Some(finished) = finished {
+                    if finished.offsets.contains_key(&id)
+                        || !matches!(
+                            pose.body,
+                            general::Body::Strip(..) | general::Body::Extension(_)
+                        )
+                    {
+                        result.general.push(pose);
+                    }
+                } else {
+                    result.general.push(pose);
+                }
+                continue;
+            }
+            Err(d) => {
+                result.diagnostics.push(d);
+                continue;
+            }
+            Ok(None) => {}
+        }
         let SpringEnd::Located(a) = site.a;
-        let SpringMount::Axial { guide } = site.mount;
+        let guide = site.mount.guide();
         let Some(frames) = bindings
             .world_frame(solved, a, members.a)
             .zip(bindings.world_frame(solved, site.b, members.b))
@@ -402,7 +428,9 @@ fn resolve(
             ));
             continue;
         };
-        let SpringKind::Compression(coil) = spec.kind;
+        let SpringKind::Compression(coil) = spec.kind else {
+            continue;
+        };
         let gap = AxialGap::between(a, b);
         let compression = (coil.free_length() - gap.length).max(0.0);
         let force = coil.force(gap.length).max(0.0);
@@ -492,7 +520,47 @@ impl FinishedSeats {
                 Err(d) => finished.diagnostics.push(d),
             }
         }
+        for pose in &poses.general {
+            let mark = backend.arena_mark();
+            match general::seat_offsets(design, pose, members, backend) {
+                Ok(offsets) => {
+                    finished.offsets.insert(pose.site, offsets);
+                }
+                Err(diagnostic) => finished.diagnostics.push(diagnostic),
+            }
+            if let Err(e) = backend.arena_truncate(mark) {
+                finished
+                    .diagnostics
+                    .push(pose.diagnostic(design, e.message, "W0831"));
+            }
+        }
         finished
+    }
+
+    /// Rebuild general spring poses on the measured bearings. A moving gland
+    /// is measured at each sampled pose because its finished cavity can change.
+    pub(crate) fn finish_general(
+        &self,
+        design: &Design,
+        poses: &mut PoseSet,
+        members: &[Option<Handle>],
+        backend: &mut impl GeometryBackend,
+    ) {
+        poses.general.retain_mut(|pose| {
+            let offsets = self.offsets.get(&pose.site).copied().unwrap_or_default();
+            let mark = backend.arena_mark();
+            let result = general::finish(design, pose, offsets, members, backend);
+            if let Err(e) = backend.arena_truncate(mark) {
+                poses
+                    .diagnostics
+                    .push(pose.diagnostic(design, e.message, "W0831"));
+            }
+            if let Err(d) = result {
+                poses.diagnostics.push(d);
+                return false;
+            }
+            true
+        });
     }
 
     pub(crate) fn resolve(
@@ -514,7 +582,10 @@ pub fn resolve_finished_poses(
     backend: &mut impl GeometryBackend,
 ) -> PoseSet {
     let nominal = resolve_poses(design, graph, solved);
-    FinishedSeats::measure(design, &nominal, members, backend).resolve(design, graph, solved)
+    let seats = FinishedSeats::measure(design, &nominal, members, backend);
+    let mut poses = seats.resolve(design, graph, solved);
+    seats.finish_general(design, &mut poses, members, backend);
+    poses
 }
 
 fn finished_offsets(

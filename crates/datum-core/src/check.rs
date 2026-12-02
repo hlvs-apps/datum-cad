@@ -28,8 +28,8 @@ use crate::fit::{self, FitClassKind};
 use crate::ir::{Connection, Design, Interface, ShapeId, Signature};
 use crate::span::Span;
 use crate::spring::{
-    AxialGap, SpringBindings, SpringEnd, SpringKind, SpringMount, BUCKLING_MARGIN,
-    SEAT_ANGLE_TOLERANCE, SEAT_LINEAR_TOLERANCE,
+    AxialGap, SpringBindings, SpringEnd, SpringKind, BUCKLING_MARGIN, SEAT_ANGLE_TOLERANCE,
+    SEAT_LINEAR_TOLERANCE,
 };
 use crate::units::{Dimension, Quantity};
 
@@ -128,7 +128,9 @@ impl Checker<'_> {
             let graph = crate::assembly::build_graph_for(design, root);
             let bindings = SpringBindings::new(design, &graph);
             let mut solved = None;
-            for (site, found) in design.spring_sites.iter().zip(&mut found) {
+            for (site_index, (site, found)) in
+                design.spring_sites.iter().zip(&mut found).enumerate()
+            {
                 let members = match bindings.resolve(site) {
                     Ok(None) => continue,
                     Ok(Some(members)) => members,
@@ -147,7 +149,7 @@ impl Checker<'_> {
                     None => solved.get_or_insert_with(|| crate::assembly::solve(design, &graph)),
                 };
                 let SpringEnd::Located(a) = site.a;
-                let SpringMount::Axial { guide } = site.mount;
+                let guide = site.mount.guide();
                 let err = |message, code| site.diagnostic(design, message, code);
                 let (Some(a), Some(b)) = (
                     bindings.world_frame(solved, a, members.a),
@@ -176,7 +178,23 @@ impl Checker<'_> {
                     ));
                     continue;
                 };
-                let SpringKind::Compression(coil) = spec.kind;
+                let SpringKind::Compression(coil) = spec.kind else {
+                    let result = crate::spring_pose::general::resolve(
+                        design,
+                        solved,
+                        &bindings,
+                        crate::spring::SpringSiteId(site_index),
+                        site,
+                        members,
+                    )
+                    .and_then(|pose| {
+                        crate::spring_pose::general::static_limits(design, spec.kind, pose.as_ref())
+                    });
+                    if let Err(diagnostic) = result {
+                        self.diagnostics.push(diagnostic);
+                    }
+                    continue;
+                };
                 let gap = AxialGap::between(a, b);
                 let length = gap.length;
                 let min_possible = length - 2.0 * SEAT_LINEAR_TOLERANCE;

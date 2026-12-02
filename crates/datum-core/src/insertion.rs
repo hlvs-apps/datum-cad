@@ -870,8 +870,13 @@ fn solve_order_located_on(
         spring_steps: Vec::new(),
     };
     let spring_poses = crate::spring_pose::resolve_poses(design, graph, solved);
-    let with_springs = !spring_poses.elements.is_empty() || !spring_poses.diagnostics.is_empty();
-    if with_springs && (n > MAX_SPRING_MEMBERS || spring_poses.elements.len() > MAX_MOUNT_SITES) {
+    let with_springs = !spring_poses.elements.is_empty()
+        || !spring_poses.general.is_empty()
+        || !spring_poses.diagnostics.is_empty();
+    if with_springs
+        && (n > MAX_SPRING_MEMBERS
+            || spring_poses.elements.len() + spring_poses.general.len() > MAX_MOUNT_SITES)
+    {
         return indeterminate("spring mounting exceeds the member or site cap".into());
     }
     let placements = match lower_with_placements_with_warnings(design, backend) {
@@ -1602,10 +1607,15 @@ fn solve_spring_order(
     if let Some(d) = poses.diagnostics.first() {
         return failure(d.clone());
     }
-    let Some(first) = poses.elements.first() else {
+    let first_site = poses
+        .elements
+        .first()
+        .map(|p| p.site)
+        .or_else(|| poses.general.first().map(|p| p.site));
+    let Some(first) = first_site.and_then(|id| geom.design.spring_sites.get(id.0)) else {
         return InsertionOrder::default();
     };
-    let span = first.span();
+    let span = first.span;
     if !geom.design.rides.is_empty() || !geom.design.screws.is_empty() {
         return failure(first.diagnostic(
             geom.design,
@@ -1694,7 +1704,7 @@ struct SpringSearch<'a> {
     parents: Vec<Option<usize>>,
     attempts: usize,
     failed: BTreeMap<u64, crate::diag::Diagnostic>,
-    steps: Vec<(usize, [f64; 3], Option<crate::spring_mount::SpringStep>)>,
+    steps: Vec<(usize, [f64; 3], Vec<crate::spring_mount::SpringStep>)>,
 }
 
 impl SpringSearch<'_> {

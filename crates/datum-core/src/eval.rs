@@ -774,6 +774,7 @@ enum Value {
     StopSite(StopSiteId),
     /// Located rod or bore declaration.
     SpringGuide(SpringGuide),
+    SpringStrip(crate::spring::strip::StripStock, bool),
     /// A retained-joint spec (W5), by index into [`Design::joints`].
     Joint(usize),
     /// A norm-referenced, PURCHASED standard part, by index into
@@ -839,6 +840,7 @@ impl Value {
             Value::SpringSite(_) => "spring site",
             Value::StopSite(_) => "stop site",
             Value::SpringGuide(_) => "spring guide",
+            Value::SpringStrip(..) => "spring strip stock",
             Value::Joint(_) => "joint",
             Value::StandardPart(_) => "standard part",
             Value::FemFixture { .. } => "fixture",
@@ -3789,7 +3791,7 @@ impl<'a> Evaluator<'a> {
         let untracked = Sym::Untracked;
         let (out, derived) = match name.as_str() {
             _ if user_shadows => (None, untracked),
-            "spring_force" | "stop_reaction" | "drive_force" | "drive_torque" => {
+            "spring_force" | "spring_torque" | "stop_reaction" | "drive_force" | "drive_torque" => {
                 self.fatal(
                     format!("`{name}` may only appear inside `obligation(...)`"),
                     span,
@@ -4216,6 +4218,14 @@ impl<'a> Evaluator<'a> {
     ) -> EvalOut<Option<Value>> {
         match name {
             "compression_spring"
+            | "extension_spring"
+            | "torsion_spring"
+            | "torsion_on"
+            | "spring_strip"
+            | "disc_spring"
+            | "wave_spring"
+            | "o_ring"
+            | "o_ring_gland"
             | "spring"
             | "spring_rod"
             | "spring_bore"
@@ -5999,17 +6009,75 @@ impl<'a> Evaluator<'a> {
                         return Err(Abort);
                     }
                 };
-                self.spend(span)?;
-                let id = SpringSiteId(self.design.spring_sites.len());
-                self.design.spring_sites.push(SpringSite {
-                    spring: *spring,
-                    a: SpringEnd::Located(a),
-                    b,
-                    mount: SpringMount::Axial { guide },
-                    span,
-                });
-                Ok(Value::SpringSite(id))
+                let kind = self.design.springs.get(spring.0).map(|spec| spec.kind);
+                if !(matches!(kind, Some(SpringKind::Compression(_)))
+                    || guide.is_none()
+                        && matches!(kind, Some(SpringKind::Extension(_) | SpringKind::Strip(_))))
+                {
+                    self.fatal("spring requires an axial kind; the optional guide is supported for compression coils", span, "E0831");
+                    return Err(Abort);
+                }
+                self.register_spring_site(*spring, a, b, SpringMount::Axial { guide }, span)
             }
+            (
+                "torsion_on",
+                [axle, hub, leg_a, leg_b, (Value::Spring(spring, _), at), (Value::Number(wind, _), _), rest @ ..],
+            ) => {
+                if !matches!(
+                    self.design.springs.get(spring.0).map(|spec| spec.kind),
+                    Some(SpringKind::Torsion(_))
+                ) {
+                    self.fatal("torsion_on requires a torsion spring", *at, "E0831");
+                    return Err(Abort);
+                }
+                let guide = match rest {
+                    [] => None,
+                    [(Value::SpringGuide(guide), _)] => Some(*guide),
+                    _ => {
+                        self.fatal("torsion_on accepts one optional guide", span, "E0831");
+                        return Err(Abort);
+                    }
+                };
+                let a = self.spring_frame(axle)?;
+                let b = self.spring_frame(hub)?;
+                let legs = [self.spring_frame(leg_a)?, self.spring_frame(leg_b)?];
+                self.register_spring_site(
+                    *spring,
+                    a,
+                    b,
+                    SpringMount::Pivot {
+                        legs,
+                        wind_at_zero: wind.value,
+                        guide,
+                    },
+                    span,
+                )
+            }
+            (
+                "o_ring_gland",
+                [floor, lid, (Value::Spring(spring, _), at), (Value::Number(d, _), _), (Value::Number(w, _), _), (Value::Number(swell, _), _)],
+            ) => {
+                if !matches!(
+                    self.design.springs.get(spring.0).map(|spec| spec.kind),
+                    Some(SpringKind::Ring(_))
+                ) {
+                    self.fatal("o_ring_gland requires an O-ring", *at, "E0831");
+                    return Err(Abort);
+                }
+                let gland = crate::spring::seal::Gland::new(d.value, w.value, swell.value)
+                    .map_err(|error| {
+                        self.fatal(error.to_string(), span, error.code());
+                        Abort
+                    })?;
+                let a = self.spring_frame(floor)?;
+                let b = self.spring_frame(lid)?;
+                self.register_spring_site(*spring, a, b, SpringMount::Gland(gland), span)
+            }
+            (
+                "extension_spring" | "torsion_spring" | "disc_spring" | "wave_spring" | "o_ring"
+                | "spring_strip",
+                _,
+            ) => self.eval_general_spring_builder(name, argv, span),
             ("compression_spring" | "wire_tensile_strength", _) => {
                 let wire_at = if name == "compression_spring" { 4 } else { 0 };
                 let at = argv.get(wire_at).map_or(span, |(_, at)| *at);
@@ -6021,6 +6089,81 @@ impl<'a> Evaluator<'a> {
                 Err(Abort)
             }
         }
+    }
+
+    fn register_spring_site(
+        &mut self,
+        spring: SpringId,
+        a: PartFrame,
+        b: PartFrame,
+        mount: SpringMount,
+        span: Span,
+    ) -> EvalOut<Value> {
+        self.spend(span)?;
+        let id = SpringSiteId(self.design.spring_sites.len());
+        self.design.spring_sites.push(SpringSite {
+            spring,
+            a: SpringEnd::Located(a),
+            b,
+            mount,
+            span,
+        });
+        Ok(Value::SpringSite(id))
+    }
+
+    fn eval_general_spring_builder(
+        &mut self,
+        name: &str,
+        argv: &[(Value, Span)],
+        span: Span,
+    ) -> EvalOut<Value> {
+        use crate::spring::seal::Ring;
+        use crate::spring::strip::{DiscSpring, StripSpring, StripStock, WaveSpring};
+        use crate::spring::wire_ends::{Extension, Torsion};
+        let kind = match (name, argv) {
+            ("extension_spring" | "torsion_spring", [(Value::Number(d, _), at), (Value::Number(mean, _), _), (Value::Number(turns, _), _), (Value::Number(a, _), _), (Value::Number(b, _), _), (Value::WireMaterial(material), _)]) => {
+                self.spend_n(material.material().stock_lookup_fuel(), *at)?;
+                let wire = Wire { d: d.value, mean_d: mean.value, material: *material };
+                let spec = if name == "extension_spring" {
+                    Extension::new(wire, turns.value, a.value, b.value).map(SpringKind::Extension)
+                } else {
+                    Torsion::new(wire, turns.value, [a.value, b.value]).map(SpringKind::Torsion)
+                };
+                spec.map_err(|e| (e.code(), e.to_string()))
+            }
+            ("spring_strip", [(Value::Number(e, es), _), (Value::Number(nu, ns), _), (Value::Number(proof, ps), _)]) => {
+                let stock = StripStock::new(e.value, nu.value, proof.value).map_err(|error| {
+                    self.fatal(error.to_string(), span, error.code());
+                    Abort
+                })?;
+                return Ok(Value::SpringStrip(stock, [es, ns, ps].into_iter().all(|s| matches!(s, Sym::Const))));
+            }
+            ("disc_spring", [(Value::Number(od, _), _), (Value::Number(id, _), _), (Value::Number(t, _), _), (Value::Number(h, _), _), (Value::SpringStrip(stock, _), _)]) => {
+                DiscSpring::new(od.value, id.value, t.value, h.value, *stock)
+                    .map(|s| SpringKind::Strip(StripSpring::Disc(s))).map_err(|e| (e.code(), e.to_string()))
+            }
+            ("wave_spring", [(Value::Number(d, _), _), (Value::Number(w, _), _), (Value::Number(t, _), _), (Value::Number(free, _), _), (Value::Number(n, _), _), (Value::Number(gap, _), _), (Value::SpringStrip(stock, _), _)]) => {
+                WaveSpring::new(d.value, w.value, t.value, free.value, n.value, gap.value, *stock)
+                    .map(|s| SpringKind::Strip(StripSpring::Wave(s))).map_err(|e| (e.code(), e.to_string()))
+            }
+            ("o_ring", [(Value::Number(id, _), _), (Value::Number(cord, _), _)]) => {
+                Ring::new(id.value, cord.value).map(SpringKind::Ring).map_err(|e| (e.code(), e.to_string()))
+            }
+            _ => Err(("E0830", format!("invalid stock or dimensions for `{name}`"))),
+        }.map_err(|(code, message)| {
+            self.fatal(message, span, code);
+            Abort
+        })?;
+        self.spend(span)?;
+        let id = SpringId(self.design.springs.len());
+        self.design.springs.push(SpringSpec { kind, span });
+        let constant = argv.iter().all(|(value, _)| {
+            matches!(
+                value,
+                Value::Number(_, Sym::Const) | Value::WireMaterial(_) | Value::SpringStrip(_, true)
+            )
+        });
+        Ok(Value::Spring(id, constant))
     }
 
     fn spring_frame(&mut self, (value, span): &(Value, Span)) -> EvalOut<PartFrame> {
@@ -6139,7 +6282,7 @@ impl<'a> Evaluator<'a> {
     fn is_statics_metric(&self, name: &str) -> bool {
         matches!(
             name,
-            "spring_force" | "stop_reaction" | "drive_force" | "drive_torque"
+            "spring_force" | "spring_torque" | "stop_reaction" | "drive_force" | "drive_torque"
         ) && (self.in_imported_module || !self.fns.contains_key(name))
     }
 
@@ -6160,10 +6303,19 @@ impl<'a> Evaluator<'a> {
             if normalized.is_none() {
                 let message = if mentions_call(
                     exprs[0],
-                    |name| name != "spring_force" && self.is_statics_metric(name),
+                    |name| {
+                        !matches!(name, "spring_force" | "spring_torque")
+                            && self.is_statics_metric(name)
+                    },
                     true,
                 ) {
                     "a statics obligation must compare one stop or drive metric with a constant threshold of its dimension"
+                } else if mentions_call(
+                    exprs[0],
+                    |name| name == "spring_torque" && self.is_statics_metric(name),
+                    true,
+                ) {
+                    "a spring torque obligation must compare one `spring_torque(site)` with a constant Torque threshold"
                 } else {
                     "a spring force obligation must compare one `spring_force(site)` with a constant Force threshold"
                 };
@@ -6232,7 +6384,7 @@ impl<'a> Evaluator<'a> {
                 return Ok(None);
             }
             use crate::units::Dimension;
-            let dimension = if name == "drive_torque" {
+            let dimension = if matches!(name.as_str(), "drive_torque" | "spring_torque") {
                 Dimension::Torque
             } else {
                 Dimension::Force
@@ -6244,17 +6396,48 @@ impl<'a> Evaluator<'a> {
                 return Ok(None);
             };
             let (metric, frames) = match (name.as_str(), args.as_slice()) {
-                ("spring_force", [arg]) => {
+                ("spring_force" | "spring_torque", [arg]) => {
                     let Value::SpringSite(id) = self.eval_expr(&arg.value, scope)? else {
                         self.fatal(
-                            "`spring_force` requires a SpringSite",
+                            format!("`{name}` requires a SpringSite"),
                             arg.value.span(),
                             "E0831",
                         );
                         return Err(Abort);
                     };
+                    let kind = self
+                        .design
+                        .spring_sites
+                        .get(id.0)
+                        .and_then(|site| self.design.springs.get(site.spring.0))
+                        .map(|spec| spec.kind);
+                    let torque = name == "spring_torque";
+                    let matches_kind = if torque {
+                        matches!(kind, Some(SpringKind::Torsion(_)))
+                    } else {
+                        matches!(
+                            kind,
+                            Some(
+                                SpringKind::Compression(_)
+                                    | SpringKind::Extension(_)
+                                    | SpringKind::Strip(_)
+                            )
+                        )
+                    };
+                    if !matches_kind {
+                        self.fatal(
+                            format!("`{name}` does not match the site's spring kind"),
+                            arg.value.span(),
+                            "E0846",
+                        );
+                        return Err(Abort);
+                    }
                     (
-                        Metric::SpringForce(id),
+                        if torque {
+                            Metric::SpringTorque(id)
+                        } else {
+                            Metric::SpringForce(id)
+                        },
                         self.design.spring_sites.get(id.0).map(|site| {
                             let SpringEnd::Located(a) = site.a;
                             (a, site.b)
@@ -11073,6 +11256,14 @@ fn is_builtin(name: &str) -> bool {
         name,
         "datum_z"
             | "compression_spring"
+            | "extension_spring"
+            | "torsion_spring"
+            | "torsion_on"
+            | "spring_strip"
+            | "disc_spring"
+            | "wave_spring"
+            | "o_ring"
+            | "o_ring_gland"
             | "spring"
             | "spring_rod"
             | "spring_bore"

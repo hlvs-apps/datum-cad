@@ -286,7 +286,14 @@ pub fn discharge_with(
         {
             if pred.metric.is_physical()
                 || pred.metric.fem_case().is_some()
-                || matches!(pred.metric, Metric::SpringForce(_) | Metric::StopReaction(_) | Metric::DriveForce(..) | Metric::DriveTorque(..))
+                || matches!(
+                    pred.metric,
+                    Metric::SpringForce(_)
+                        | Metric::SpringTorque(_)
+                        | Metric::StopReaction(_)
+                        | Metric::DriveForce(..)
+                        | Metric::DriveTorque(..)
+                )
             {
                 continue;
             }
@@ -409,7 +416,7 @@ pub fn is_spring_force(obligation: &Obligation) -> bool {
     obligation
         .predicate
         .as_ref()
-        .is_some_and(|p| matches!(p.metric, Metric::SpringForce(_)))
+        .is_some_and(|p| matches!(p.metric, Metric::SpringForce(_) | Metric::SpringTorque(_)))
 }
 
 /// Whether an obligation must be discharged before a geometry write.
@@ -637,6 +644,21 @@ impl SpringForces {
                         values.insert(p.site, force);
                     }
                 }
+                if statics_verified {
+                    for p in &poses.general {
+                        let value = match p.effort {
+                            Effort::Force(v) | Effort::Torque(v) => v,
+                            Effort::GeometryOnly => continue,
+                        };
+                        if value.is_finite()
+                            && p.lower_world(&scoped, backend)
+                                .and_then(|body| p.bearing(&scoped, body, &members, backend))
+                                .is_ok()
+                        {
+                            values.insert(p.site, value);
+                        }
+                    }
+                }
             }
             if backend.arena_truncate(mark).is_err() {
                 values.clear();
@@ -656,7 +678,7 @@ impl SpringForces {
         let Some(pred) = &obligation.predicate else {
             return indeterminate_obligation(obligation, "spring force predicate is missing");
         };
-        let Metric::SpringForce(id) = pred.metric else {
+        let (Metric::SpringForce(id) | Metric::SpringTorque(id)) = pred.metric else {
             return indeterminate_obligation(obligation, "expected a spring force predicate");
         };
         let Some(poses) = self.0.get(&id) else {
@@ -672,7 +694,11 @@ impl SpringForces {
                     Some(force) => measured_obligation(obligation, pred, *force),
                     None => indeterminate_obligation(
                         obligation,
-                        "could not measure the spring force at the solved seats",
+                        if matches!(pred.metric, Metric::SpringTorque(_)) {
+                            "could not measure the spring torque at the solved pivot"
+                        } else {
+                            "could not measure the spring force at the solved seats"
+                        },
                     ),
                 };
                 if poses.len() > 1 {
@@ -1735,6 +1761,7 @@ pub fn fem_op_is_sound(metric: Metric, op: CompareOp) -> bool {
         | Metric::Interference
         | Metric::InterferenceWithin
         | Metric::SpringForce(_)
+        | Metric::SpringTorque(_)
         | Metric::StopReaction(_)
         | Metric::DriveForce(..)
         | Metric::DriveTorque(..) => true,
@@ -2167,7 +2194,7 @@ fn measure(
         Metric::SafetyFactor(_) | Metric::MaxDeflection(_) => {
             return Err("a FEM metric is measured by its load case, not here".to_string())
         }
-        Metric::SpringForce(_) => {
+        Metric::SpringForce(_) | Metric::SpringTorque(_) => {
             return Err("spring force requires a spring pose proof".to_owned())
         }
         Metric::StopReaction(_) | Metric::DriveForce(..) | Metric::DriveTorque(..) => {
@@ -2473,7 +2500,10 @@ fn predicate_holds(measured: f64, threshold: f64, op: CompareOp) -> bool {
 fn verdict_detail(status: Status, measured: f64, pred: &ObligationPredicate) -> String {
     let unit = pred.metric.unit();
     let metric = pred.metric.name();
-    let m = if matches!(pred.metric, Metric::SpringForce(_)) {
+    let m = if matches!(
+        pred.metric,
+        Metric::SpringForce(_) | Metric::SpringTorque(_)
+    ) {
         format!("{measured:.6}")
     } else {
         trim(measured)

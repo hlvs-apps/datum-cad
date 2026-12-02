@@ -412,6 +412,7 @@ pub struct SpringCollisionReport {
 /// Pose and local proofs for one physical spring, in application order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpringPoseRow {
+    pub general: bool,
     pub site: SpringSiteId,
     pub length: f64,
     pub force: spring_pose::Effort,
@@ -510,7 +511,7 @@ fn check_spring_collisions(
         .map(|p| placement_of(placements, p.shape))
         .collect();
     let poses = spring_pose::resolve_finished_poses(design, graph, &solved, &members, backend);
-    if poses.elements.is_empty() {
+    if poses.elements.is_empty() && poses.general.is_empty() {
         return SpringCollisionReport {
             diagnostics: poses.diagnostics,
             ..Default::default()
@@ -587,6 +588,7 @@ pub(crate) fn spring_pairs_at(
                 .any(|d| d.code.as_deref() == Some(code))
         };
         out.poses.push(SpringPoseRow {
+            general: false,
             site: pose.site,
             length: pose.length(),
             force: pose.effort,
@@ -742,6 +744,173 @@ pub(crate) fn spring_pairs_at(
             }
         }
     }
+    let mut additional: Vec<_> = measured
+        .iter()
+        .zip(&poses.elements)
+        .zip(&active_bands)
+        .filter_map(|((m, p), band)| m.body.map(|h| (p.site, h, band.clone())))
+        .collect();
+    for pose in &poses.general {
+        let diagnostic = |message: String, code| pose.diagnostic(design, message, code);
+        let mut row = SpringPoseRow {
+            general: true,
+            site: pose.site,
+            length: pose.length,
+            force: pose.effort,
+            bearing: Status::Indeterminate,
+            guide: None,
+            clearance: Status::Indeterminate,
+            strength: Status::Pass,
+            corrected_stress: pose.stress.map_or(0.0, |s| s.0),
+            stress_limit: pose.stress.map_or(0.0, |s| s.1),
+        };
+        match pose.lower_world(design, backend) {
+            Err(d) => out.diagnostics.push(d),
+            Ok(body) => {
+                match pose.bearing(design, body, members, backend) {
+                    Ok(()) => row.bearing = Status::Pass,
+                    Err(d) => {
+                        row.bearing = if d.severity == crate::diag::Severity::Error {
+                            Status::Fail
+                        } else {
+                            Status::Indeterminate
+                        };
+                        out.diagnostics.push(d);
+                    }
+                }
+                let body_box = member_box(backend, body);
+                let service = (pose.effort == spring_pose::Effort::GeometryOnly).then(|| {
+                    pose.clearance_body(body, backend).and_then(|h| {
+                        member_box(backend, h)
+                            .map(|bounds| (h, bounds))
+                            .ok_or_else(|| {
+                                crate::geom::GeometryError::new(
+                                    "service envelope bounds are unavailable",
+                                )
+                            })
+                    })
+                });
+                let mut measure =
+                    |obstacle,
+                     name: &str,
+                     span,
+                     other,
+                     other_box,
+                     seat,
+                     other_band: Option<&ActiveBand>| {
+                        let exact = spring_overlap(backend, body, body_box, other, other_box, None);
+                        let status = match &exact {
+                            Ok(v) if *v > SPRING_OVERLAP_EPS => {
+                                let mut d = diagnostic(
+                                    format!("working spring overlaps `{name}` by {v:.6} mm³"),
+                                    "E0839",
+                                );
+                                if let Some(span) = span {
+                                    d = d.with_label(Label::new(span, "obstacle"));
+                                }
+                                out.diagnostics.push(d);
+                                Status::Fail
+                            }
+                            Ok(_) => {
+                                // A finished gland has already bounded service
+                                // swell against its own floor and lid.
+                                let service = if seat { None } else { service.as_ref() };
+                                let band = spring_bow_overlap(
+                                    backend,
+                                    service,
+                                    other,
+                                    other_box,
+                                    other_band,
+                                    (body, body_box),
+                                );
+                                match band {
+                                    Ok(v) if v.is_none_or(|v| v <= SPRING_OVERLAP_EPS) => {
+                                        Status::Pass
+                                    }
+                                    Ok(Some(v)) => {
+                                        out.diagnostics.push(diagnostic(
+                                            format!(
+                                                "clearance envelope meets `{name}` by {v:.6} mm³"
+                                            ),
+                                            "W0831",
+                                        ));
+                                        Status::Indeterminate
+                                    }
+                                    Ok(None) => Status::Pass,
+                                    Err(e) => {
+                                        out.diagnostics.push(diagnostic(
+                                        format!("clearance envelope against `{name}` is unmeasured: {}", e.message),
+                                        "W0831",
+                                    ));
+                                        Status::Indeterminate
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                out.diagnostics.push(diagnostic(
+                                    format!(
+                                        "clearance against `{name}` is unmeasured: {}",
+                                        e.message
+                                    ),
+                                    "W0831",
+                                ));
+                                Status::Indeterminate
+                            }
+                        };
+                        out.pairs.push(SpringPair {
+                            site: pose.site,
+                            obstacle,
+                            overlap: exact.ok(),
+                            bow_overlap: None,
+                            status,
+                        });
+                    };
+                for (i, (&other, &other_box)) in members.iter().zip(&boxes).enumerate() {
+                    let name = names.get(i).map_or("member", String::as_str);
+                    let span = graph
+                        .parts
+                        .get(i)
+                        .and_then(|p| design.shapes.get(p.shape.0))
+                        .map(|s| s.span);
+                    measure(
+                        SpringObstacle::Member(i),
+                        name,
+                        span,
+                        other,
+                        other_box,
+                        i == pose.members.a || i == pose.members.b,
+                        None,
+                    );
+                }
+                for hw in hardware {
+                    measure(
+                        SpringObstacle::Hardware(hw.name.clone()),
+                        &hw.name,
+                        Some(hw.span),
+                        hw.handle.as_ref().ok().copied(),
+                        None,
+                        false,
+                        None,
+                    );
+                }
+                for (id, other, band) in &additional {
+                    measure(
+                        SpringObstacle::Spring(*id),
+                        &format!("spring #{}", id.0),
+                        None,
+                        Some(*other),
+                        None,
+                        false,
+                        band.as_ref(),
+                    );
+                }
+                additional.push((pose.site, body, service));
+                row.clearance = Status::Pass;
+            }
+        }
+        out.poses.push(row);
+    }
+    out.poses.sort_by_key(|r| r.site);
     let rows: std::collections::BTreeMap<_, _> = out
         .poses
         .iter_mut()

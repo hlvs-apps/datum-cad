@@ -18,6 +18,7 @@ const WITNESS_STEPS: usize = 8;
 /// The relaxed approach and compression proved before placing `closer`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpringStep {
+    pub action: MountAction,
     pub site: usize,
     pub seat: usize,
     pub closer: usize,
@@ -30,6 +31,21 @@ pub struct SpringStep {
     /// Opening travel before a finished rail stop takes the load after the last step.
     pub release_at_stop: Option<f64>,
 }
+
+/// The verified installation operation for a spring site.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MountAction {
+    #[default]
+    CompressCoil,
+    CompressDisc,
+    CompressWave,
+    SqueezeRing,
+    HookOn,
+    WindLegs,
+}
+
+mod general;
+use general::GeneralInstalled;
 
 #[derive(Clone, Copy)]
 struct Solid {
@@ -122,6 +138,7 @@ pub(crate) struct Scene<'a> {
     members: Vec<Solid>,
     hardware: Vec<Hardware>,
     springs: Vec<Installed>,
+    general: Vec<GeneralInstalled>,
 }
 
 fn shift(mut frame: Transform, delta: [f64; 3]) -> Transform {
@@ -226,10 +243,22 @@ impl<'a> Scene<'a> {
             members: Vec::new(),
             hardware: Vec::new(),
             springs: Vec::new(),
+            general: Vec::new(),
         };
-        let Some(first) = poses.elements.first() else {
-            // The caller handles unplaced sites and roots without a complete site.
-            return Ok(scene);
+        let fail = |why: String| {
+            poses
+                .elements
+                .first()
+                .map(|p| scene.diagnostic(p, "mounting obstacles", &why, false))
+                .or_else(|| {
+                    poses
+                        .general
+                        .first()
+                        .map(|p| p.diagnostic(design, &why, "W0832"))
+                })
+                .unwrap_or_else(|| {
+                    Diagnostic::warning(why, crate::span::Span::new(0, 0)).with_code("W0832")
+                })
         };
         let finished =
             spring_pose::resolve_finished_poses(design, graph, solved, &scene.handles, backend);
@@ -240,7 +269,7 @@ impl<'a> Scene<'a> {
             .iter()
             .map(|&h| Solid::new(backend, h))
             .collect::<Result<_, _>>()
-            .map_err(|e| scene.diagnostic(first, "mounting obstacles", e.message, false))?;
+            .map_err(|e| fail(e.message))?;
         for pose in finished.elements {
             let measured = spring_pose::measure_pose(design, &pose, &scene.handles, backend);
             if let Some(d) = measured
@@ -275,6 +304,17 @@ impl<'a> Scene<'a> {
                 body,
                 envelope: measured.envelope,
             });
+        }
+        for pose in finished.general {
+            let body = pose.lower_world(design, backend)?;
+            pose.bearing(design, body, &scene.handles, backend)?;
+            scene.general.push(GeneralInstalled::new(
+                design,
+                pose,
+                body,
+                &scene.handles,
+                backend,
+            )?);
         }
         let named = crate::assembly_export::hardware(design, graph, vec![]);
         let attachments = named
@@ -355,6 +395,11 @@ impl<'a> Scene<'a> {
         self.springs
             .first()
             .map(|s| self.diagnostic(&s.pose, "mounting search", why, false))
+            .or_else(|| {
+                self.general
+                    .first()
+                    .map(|s| s.pose.diagnostic(self.design, why, "W0832"))
+            })
     }
 
     pub(crate) fn fixed_seats(&self, fixed: u64) -> Option<Diagnostic> {
@@ -368,6 +413,15 @@ impl<'a> Scene<'a> {
                     "both seats are fixed during the search",
                     false,
                 )
+            })
+            .or_else(|| {
+                self.general.iter().find(|s| s.installed(fixed)).map(|s| {
+                    s.pose.diagnostic(
+                        self.design,
+                        "all spring retainers are fixed during the mounting search",
+                        "W0832",
+                    )
+                })
             })
     }
 
@@ -421,7 +475,7 @@ impl<'a> Scene<'a> {
         moving: usize,
         axis: [f64; 3],
         travel: f64,
-    ) -> Result<Option<SpringStep>, Diagnostic> {
+    ) -> Result<Vec<SpringStep>, Diagnostic> {
         let after = present & !(1 << moving);
         let mut closing = None;
         for spring in self.springs.iter().filter(|s| Self::installed(s, present)) {
@@ -455,7 +509,16 @@ impl<'a> Scene<'a> {
             }
             closing = Some(self.close(backend, spring, [present, after], moving, axis, travel)?);
         }
-        Ok(closing)
+        if closing.is_some() {
+            if let Some(other) = self.general.iter().find(|s| s.installed(present)) {
+                return Err(other.pose.diagnostic(self.design,
+                    "simultaneous clearance of a compression stroke and an installed general spring is unbounded",
+                    "W0832"));
+            }
+        }
+        let mut steps = Vec::from_iter(closing);
+        self.general_transition(backend, present, moving, axis, travel, &mut steps)?;
+        Ok(steps)
     }
 
     fn install_hardware(
@@ -860,6 +923,7 @@ impl<'a> Scene<'a> {
             })?)
         };
         Ok(SpringStep {
+            action: MountAction::CompressCoil,
             site: p.site.0,
             seat,
             closer,
@@ -1200,6 +1264,12 @@ pub(crate) fn unavailable(
         .elements
         .first()
         .map(|p| p.diagnostic(design, why, "W0832"))
+        .or_else(|| {
+            poses
+                .general
+                .first()
+                .map(|p| p.diagnostic(design, why, "W0832"))
+        })
         .into_iter()
         .chain(poses.diagnostics)
         .collect()
