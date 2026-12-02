@@ -2139,11 +2139,15 @@ bodies against datum's own exact build of it, recorded at export (solids, volume
 1e-6 relative, tight box to 1e-4 mm, in Fusion's Y-up frame) — and every DOCUMENTS assembly
 script checks that each inserted occurrence lies where datum's solved pose puts it (its box
 along the pose's axes, 1e-4 mm). A difference stops the run, exit 1, and nothing more of that
-part or assembly is saved. Message: ``fusion-push: `<script>` failed in Fusion: … datum check:
+part or assembly is saved — with `--keep-going` a part that differs is saved anyway, the run goes
+on, and it ends with this code naming every such part (`… part(s) do not match datum's geometry
+(saved anyway, --keep-going): <parts>`). Message: ``fusion-push: `<script>` failed in Fusion: … datum check:
 part joch does not match datum's geometry: 42 solid(s) in 42 bodies, datum built 1; volume …
 mm3, datum … mm3 — its bodies: joch (…), box_877 (1) (…), …``. **Fix:** the export (or Fusion)
 built other geometry than datum — a writer bug: report it with the message; the extra bodies'
-names point to the construct.
+names point to the construct. A small difference (1e-6 – 1e-5) on a frozen body can be Fusion's
+own volume of datum's exact B-rep (docs/targets/FUSION.md §13: measure its STEP export with
+`datum inspect`).
 
 ## 5. Phase: module loader (`module.rs`) — imports & the sandbox
 

@@ -631,7 +631,8 @@ bodies; a body that is not a solid is a mismatch), the volume (relative 1e-6), t
 `measureManager.getOrientedBoundingBox`, tight on cylinders and arcs). On a mismatch the script
 throws `datum check: part <name> does not match datum's geometry: <what differs, actual and
 datum's values> — its bodies: <name (volume)>, …`; `datum fusion-push` stops with **`E0926`**
-(`docs/ERRORS.md`) and saves nothing of that part. A passing check is printed per part
+(`docs/ERRORS.md`) and saves nothing of that part (with `--keep-going` it saves the part,
+goes on and ends `E0926` naming every such part, §13.5). A passing check is printed per part
 (`check `<part>`: OK — …`, the measured values next to datum's) and reported in the script's
 result (`checks`). A component the export has no measurement of (a backend that cannot measure)
 is not checked — the script's header says so.
@@ -665,7 +666,7 @@ rows of those five parts (two at 45°) passed, and the same rows with one transl
 ## 13. Fewer, smaller scripts (measured 2026-12-02)
 
 The Verschalung (`hardware/hochhaus-verschalung`, 27 part documents + assembly) went from
-**656 scripts / 19 MB to 64 scripts / 1.5 MB** (`--documents --no-references`). Where the
+**656 scripts / 18.3 MB to 66 scripts / 1.55 MB** (`--documents --no-references`). Where the
 bytes went before: 90 % frozen B-rep data — every printed thread hole of every part carried
 datum's exact B-rep again (an M6 × 6 hole cutter: 14 278 numbers, 222 KB of text; a post with
 seven of them 1.7 MB) — and 10 KB of helpers in every one of ~650 calls.
@@ -673,16 +674,35 @@ seven of them 1.7 MB) — and 10 KB of helpers in every one of ~650 calls.
 | step | scripts | bytes |
 | --- | --- | --- |
 | before | 656 | 18.3 MB |
-| equal frozen data once per script (`D_<key>()`), packed (below) | — | — |
-| frozen data in a LIBRARY document, once per session (§13.2) | 111 | 2.8 MB |
+| (threads built by Fusion instead — rejected, §13.1) | (83) | (2.1 MB) |
+| frozen data packed, equal data once, once per SESSION in a library document (§13.2) | 111 | 2.8 MB |
 | constant moves folded, operation codes, minified (§13.3, §13.4) | 81 | 1.97 MB |
-| rigidly moved NURBS copies, straight degree-1 edges as lines (§13.2) | **64** | **1.5 MB** |
+| rigidly moved NURBS copies, straight degree-1 edges as lines (§13.2) | 64 | 1.5 MB |
+| helix sweeps and three small threaded parts frozen again (§13.1) | **66** | **1.55 MB** |
+
+The full push (2026-12-02, folder `Hochhaus-Verschalung v2`): 20 library scripts, 26 of 27
+parts check OK (volume and area within 4e-7, boxes to 1e-7 mm), the assembly inserted and
+checked every occurrence (`checked 46`, no `invalid argument transform`). `einsatzmutter` (the
+M10 nut, frozen whole: datum's exact B-rep) measures 729.078168 mm³ in Fusion against datum's
+729.082167 (5.5e-6): Fusion's own volume of that B-rep — its STEP export measures 729.0829 in
+datum (`datum inspect`), the same body as datum's to 1e-6. The same nut cut alone reproduces
+it; `doFullHealing` off changes nothing; an M8 nut of the same make passes. Saved with
+`fusion-push --keep-going`.
 
 `datum export … --target fusion --explain-frozen` prints, per frozen body, why it is frozen
 and its faces and bytes.
 
 ### 13.1 What stays frozen, and why
 
+- **A boolean where a thread runs OUT of another operand** (a through-threaded nut, a screw
+  through its flange) when the crossing threads hold more than a tenth of the part's volume:
+  Fusion intersects the helical faces there (a frozen cutter cut through a nut: 4.7e-5 of the
+  cutter's volume, a screw through its flange 2e-5, a board 8e-6) — frozen whole
+  (`lower::part` `thread_crossing`; measured on datum's build: a helical face with vertices
+  inside the other operand and outside its box by ≥ 0.05 mm). A blind hole (the cutter's
+  helical faces inside the material, only its entry cone crossing the face it enters) and a
+  hole into a pocket stay Fusion cuts (posts, boards, the head: ≤ 4e-7). In the Verschalung:
+  `einsatz`, `einsatzmutter`, `plattenschraube`.
 - **Printed threads** (`printed_thread`, `printed_thread_hole`): built in Fusion from a groove
   swept along the exact helix (§1, exact) and Fusion's own cut / fuse / intersect, a thread is
   off by ~1e-5 of its volume (§11 item 17): `plattenschraube` 441.38423 mm³ against datum's
@@ -733,3 +753,14 @@ Every written script is minified with oxc (`oxc_parser` + `oxc_codegen`, whitesp
 comments only — nothing is renamed and no type is stripped, §11 item 18); the leading `//`
 lines (the mark, the run order) stay. The split into stages measures the MINIFIED size.
 `--readable` writes the scripts as generated, for debugging (they may need more calls).
+
+### 13.5 Pushing 66 scripts
+
+`datum fusion-push` runs the library first, then every part in its own document (saved,
+closed), then the assembly; ~2 s per call, the whole Verschalung in ~15 minutes. Twice a
+call hung inside Fusion (a frozen body that builds in 2 s in a fresh session ran past 250 s
+late in a long one); a session the command started and that gets stuck (a call over 240 s, a
+lost engine) is replaced once per part — a fresh session, the library again, the part from
+its first script. The MCP transport drops long polls now and then (`io: Peer disconnected`);
+the wait is retried. `--keep-going` saves a part whose datum check fails (the assembly needs
+every document) and ends `E0926` naming it.

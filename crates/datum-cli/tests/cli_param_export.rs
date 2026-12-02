@@ -44,6 +44,7 @@ fn export(src: &str, out: &Path, extra: &[&str]) -> (Option<i32>, String, String
         src,
         "--target",
         "fusion",
+        "--readable",
         "-o",
         out.to_str().unwrap(),
     ];
@@ -121,7 +122,11 @@ fn a_single_part_is_one_component_and_a_parameters_script() {
 fn a_nested_assembly_with_copies_and_purchased_fasteners() {
     let dir = tmp("nested");
     let out = dir.join("out");
-    let (code, stdout, stderr) = export(&example("sub_assembly.datum"), &out, &[]);
+    // As shipped (minified): one script.
+    let (code, stdout, stderr) = run(
+        &["export", &example("sub_assembly.datum"), "--target", "fusion", "-o", out.to_str().unwrap()],
+        &[],
+    );
     assert_eq!(code, Some(0), "{stdout}\n{stderr}");
     for line in [
         "component `a` (made): 3 occurrences `br/a`, `br/b`, `cover`;",
@@ -142,6 +147,16 @@ fn a_nested_assembly_with_copies_and_purchased_fasteners() {
         "{ts}"
     );
     assert_eq!(ts.matches("occurrences.addExistingComponent(").count(), 5);
+    assert_eq!(ts.matches("root.joints.add(").count(), 6, "{ts}");
+    // The same export readable (comments, layout), for its text.
+    let out = dir.join("readable");
+    let (code, stdout, stderr) = export(&example("sub_assembly.datum"), &out, &[]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    let ts: String = files(&out)
+        .iter()
+        .filter(|f| f.ends_with(".ts"))
+        .map(|f| read(&out.join(f)))
+        .collect();
     assert!(ts.contains(".partNumber = 'ISO 4762 M8x40';"));
     assert!(ts.contains("//   [0] bolted br/a <-> br/b"), "{ts}");
     // Every placed part has its joint; the sub-assembly and the ground are grounded.
@@ -264,7 +279,7 @@ fn strict_refuses_fallbacks_and_writes_nothing() {
     assert!(main.contains(". glued_assembly.fusion.stage-01.ts … "), "{main}");
     let o = out.to_str().unwrap().to_string();
     let (code, stdout, stderr) = run(
-        &["export", &glued, "--target", "fusion", "-o", &o, "--strict"],
+        &["export", &glued, "--target", "fusion", "--readable", "-o", &o, "--strict"],
         &[("DATUM_FUSION_CALL_BYTES", "60000")],
     );
     assert_eq!(code, Some(0), "{stdout}\n{stderr}");
@@ -451,7 +466,7 @@ fn a_failing_pre_write_gate_writes_nothing() {
     assert!(!out.exists(), "a failing joint must not be exported");
     let ok = write(&dir, "pair.datum", &joint_pair(false));
     let off = [("DATUM_JOINT_KERNEL", "off")];
-    let target = ["export", &ok, "--target", "fusion", "-o"];
+    let target = ["export", &ok, "--target", "fusion", "--readable", "-o"];
     let mut args = target.to_vec();
     let o = out.to_str().unwrap().to_string();
     args.push(&o);
@@ -544,7 +559,7 @@ fn a_script_too_large_for_one_call_is_split() {
     let src = example("sub_assembly.datum");
     let o = out.to_str().unwrap().to_string();
     let (code, stdout, stderr) = run(
-        &["export", &src, "--target", "fusion", "-o", &o],
+        &["export", &src, "--target", "fusion", "--readable", "-o", &o],
         &[("DATUM_FUSION_CALL_BYTES", "8000")],
     );
     assert_eq!(code, Some(0), "{stdout}\n{stderr}");
@@ -558,10 +573,9 @@ fn a_script_too_large_for_one_call_is_split() {
     );
     let data = read(&out.join("product.fusion.data-01.ts"));
     assert!(data.contains("app.documents.add("), "{data}");
-    assert!(
-        data.contains("design.attributes.add('datum_frozen', \"ISO_4762_M8x40#0\""),
-        "{data}"
-    );
+    // The data under its content key (equal data is stored once), packed.
+    assert!(data.contains("design.attributes.add('datum_frozen', \"d"), "{data}");
+    assert!(data.contains("|"), "{data}");
     let ts = read(&out.join("product.fusion.ts"));
     assert!(ts.contains("SPLIT for the size of one call"), "{ts}");
     // The header names the data scripts exactly, in run order (no glob).
@@ -572,7 +586,7 @@ fn a_script_too_large_for_one_call_is_split() {
         "builds in the active document"
     );
     assert!(
-        ts.contains("design.attributes.itemByName('datum_frozen', \"ISO_4762_M8x40\" + '#' + k)")
+        ts.contains("design.attributes.itemByName('datum_frozen', 'd")
     );
     // The data script carries the export's identity; the main script checks it first.
     let id = ts
@@ -605,11 +619,11 @@ fn usage_errors() {
     let (code, _, _) = run(&["export", &src, "-o", &o, "--strict"], &[]);
     assert_eq!(code, Some(2));
     let file = write(&dir, "taken.ts", "x");
-    let (code, _, stderr) = run(&["export", &src, "--target", "fusion", "-o", &file], &[]);
+    let (code, _, stderr) = run(&["export", &src, "--target", "fusion", "--readable", "-o", &file], &[]);
     assert_eq!(code, Some(2), "{stderr}");
     assert!(stderr.contains("E0508"), "{stderr}");
     let (code, _, _) = run(
-        &["export", "nope.datum", "--target", "fusion", "-o", &o],
+        &["export", "nope.datum", "--target", "fusion", "--readable", "-o", &o],
         &[],
     );
     assert_eq!(code, Some(2));
@@ -736,6 +750,7 @@ fn a_re_export_removes_the_stale_files_of_an_earlier_one() {
         src.as_str(),
         "--target",
         "fusion",
+        "--readable",
         "-o",
         o.as_str(),
     ];
@@ -988,7 +1003,7 @@ fn a_file_over_one_call_is_warned() {
     let src = example("box_plate.datum");
     let o = out.to_str().unwrap().to_string();
     let (code, stdout, stderr) = run(
-        &["export", &src, "--target", "fusion", "-o", &o],
+        &["export", &src, "--target", "fusion", "--readable", "-o", &o],
         &[("DATUM_FUSION_CALL_BYTES", "1000")],
     );
     assert_eq!(code, Some(0), "{stdout}\n{stderr}");
@@ -998,7 +1013,7 @@ fn a_file_over_one_call_is_warned() {
     }
     let o2 = dir.join("strict").to_str().unwrap().to_string();
     let (code, stdout, stderr) = run(
-        &["export", &src, "--target", "fusion", "-o", &o2, "--strict"],
+        &["export", &src, "--target", "fusion", "--readable", "-o", &o2, "--strict"],
         &[("DATUM_FUSION_CALL_BYTES", "1000")],
     );
     assert_eq!(code, Some(1), "{stdout}\n{stderr}");
