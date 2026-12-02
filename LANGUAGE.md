@@ -2589,12 +2589,14 @@ Use `spring_torque` for torsion. A mismatched metric, including either metric on
   capture and excessive initial tension.
 - **Torsion.** Pass the two interfaces of a `pivot` in axle-to-hub order. The spring winds by
   `wind0 + q` using the signed pivot coordinate. Put a locator inside each finished slot at the
-  nominal tip position, with +Z along the axle and +X across the slot. The leg can slide along the
-  slot and travel axially as the coil grows. Back both side walls and both axial walls, and keep the
+  nominal tip position, with +X across the slot and +Y perpendicular to the axle. Use +Z along
+  the axle for a straight slot, or tilt the slot about +Y so its bearing wall follows the leg as
+  the coil grows. Keep +Z pointing toward the hub. Back both side walls and both axial walls, and keep the
   loaded side wall within the contact tolerance along the travel. A cover rigidly attached to the
-  same side can complete a slot after installation. The axle and any guide need finished cylindrical
-  coverage and running clearance through the highest wind. A direct pivot between two rigid sides
-  can certify continuous torque, strength, capture and clearance. Unbounded motion reports W0830.
+  same side can complete a slot after installation. Operating wind must produce at least 0.025 mm
+  of tip arc on the shorter rated arm. The axle and any guide need a finished cylindrical span
+  matching its locator and the owning part's running clearance through the highest wind.
+  A direct pivot between two rigid sides can certify continuous torque, strength, capture and clearance. Unbounded motion reports W0830.
   Provide an axial entry for the relaxed coil, then room for prewinding and axial hub closure or
   for winding with the hub parked and turning it into position. An unresolved installation reports W0832.
 - **Strip springs.** Put seat A below the disc outer rim or wave troughs, and seat B above the
@@ -2603,11 +2605,13 @@ Use `spring_torque` for torsion. A mismatched metric, including either metric on
   and a positive minimum formed-stock proof stress. Disc travel is limited to 75% of cone height,
   with positive tangent stiffness. The wave supports 2–10 whole waves and a gap in `(0°, 30°]`,
   with travel at most 60% of the free rise, subject to seam, fold and stress screens.
-  The application supports a single disc or a single-turn wave.
+  The application supports a single disc or a single-turn wave. Both require at least 0.025 mm
+  of operating compression.
 - **O-ring.** Locate the floor and lid on the finished planes with both +Z axes toward the lid.
   Provide both uninterrupted groove walls in the floor member. `swell` is maximum fractional
   volume growth in service. The kernel measures stretch, squeeze, fill and radial room, and
-  checks the cavity for intrusions. E0849 identifies a failed gland limit. Provide axial entry
+  checks the cavity for intrusions. Static checking rejects gland limits that fail throughout
+  the locator and dimensional tolerances. E0849 identifies a failed gland limit. Provide axial entry
   to the open groove and room to squeeze the ring as the lid closes.
 
 The following snippets demonstrate the relaxed builders and typed fields. The linked assemblies

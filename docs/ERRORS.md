@@ -2166,10 +2166,12 @@ the static gap allowance. At `check`, even the longest gap allowed by the locato
 
 #### E0834 — spring lacks operating preload
 
-The finished seat gap exceeds `free_length - 0.025mm` at the modeled pose or a motion sample.
-At `check`, even the shortest gap allowed by the locator tolerances is too long.
+A compression, disc or wave spring needs at least 0.025 mm of compression. An extension spring
+needs at least 0.025 mm of extension. A torsion spring needs closing wind of at least
+`0.025 mm / min(leg_a, leg_b)` radians. Finished wire-end bearings must also maintain contact.
+Static axial checks allow for the seat locator tolerances.
 
-**Fix:** shorten the seat gap or increase the free length within the stock stress limits.
+**Fix:** increase the operating deflection or wind, or correct the bearing surfaces.
 
 #### E0835 — spring exceeds its shear stress screen
 
@@ -2194,7 +2196,8 @@ The measured rod or bore does not continuously cover the active coils, its axis
 drifts outside the guide tolerance, or its radial gap is outside the running
 clearance and declared maximum play. The gap includes stock diameter tolerance
 and compression-induced diameter growth. Torsion mandrel checks also bound diameter
-contraction and axial growth during winding.
+contraction and axial growth during winding. The finished torsion mandrel and any optional guide
+must match their cylindrical locators and supply the running clearance of their owning parts.
 
 **Fix:** align and extend the finished guide, resize the rod or bore, or reduce
 the spring's required lateral clearance.
@@ -2306,7 +2309,8 @@ section and working range, or request FEM on a printed spring site.
 
 The ring ID stretches outside 0–5%, its installed cord squeezes outside
 15–30%, the maximum swell fills more than 85% of the gland volume, or the
-swell-inflated section exceeds the measured radial width.
+swell-inflated section exceeds the measured radial width. Static checking rejects these
+limits when even favorable dimensional and locator tolerances fail.
 
 **Fix:** resize the ring or gland, or use the supported swell for the service conditions.
 

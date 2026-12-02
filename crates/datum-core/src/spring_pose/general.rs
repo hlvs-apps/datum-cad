@@ -38,6 +38,7 @@ pub(crate) enum Body {
         pose: Box<TorsionPose>,
         legs: [Transform; 2],
         guide_frame: Option<Transform>,
+        running_clearance: [f64; 2],
         slot_members: Box<[Vec<usize>; 2]>,
     },
     Strip(StripPose, StripSpring),
@@ -121,6 +122,95 @@ impl GeneralPose {
         place(backend, body, &self.frame).map_err(|e| self.diagnostic(design, e.message, "E0845"))
     }
 
+    pub(crate) fn wire_growth(&self) -> f64 {
+        let (stock, nominal) = match self.body {
+            Body::Extension(pose) => (pose.spec().stock(), pose.spec().wire().d),
+            Body::Torsion { ref pose, .. } => (pose.spec().stock(), pose.spec().wire().d),
+            _ => return 0.0,
+        };
+        (stock.diameter_max - nominal) / 2.0 + wire_ends::PIPE_MARGIN
+    }
+
+    pub(crate) fn extension_stock_body(
+        &self,
+        backend: &mut impl GeometryBackend,
+    ) -> crate::geom::GeometryResult<Handle> {
+        use crate::geom::GeometryError;
+        let Body::Extension(pose) = self.body else {
+            return Err(GeometryError::new("spring is not an extension coil"));
+        };
+        let mut scratch = Design::default();
+        let id = pose
+            .stock_geometry(&mut scratch, Span::new(0, 0))
+            .map_err(|e| GeometryError::new(e.to_string()))?;
+        let (h, _) = lower_shape_to(&scratch, backend, id).map_err(|d| {
+            GeometryError::new(
+                d.first()
+                    .map_or("could not sweep largest-stock wire", |d| &d.message),
+            )
+        })?;
+        if !backend.valid_single_solid(h)? {
+            return Err(GeometryError::new(
+                "largest-stock wire sweep is not a single solid",
+            ));
+        }
+        place(backend, h, &self.frame)
+    }
+
+    pub(crate) fn extension_stock_pin_masks(
+        &self,
+        design: &Design,
+        members: &[Option<Handle>],
+        backend: &mut impl GeometryBackend,
+    ) -> Result<[Handle; 2], Diagnostic> {
+        let Body::Extension(pose) = self.body else {
+            return Err(self.diagnostic(
+                design,
+                "extension spring application is missing",
+                "E0831",
+            ));
+        };
+        let [a, b] = extension_pins(design, self, pose, members, backend)?;
+        let mut make = |pin: Pin| {
+            let [lo, hi] = pin.span;
+            let frame = pin.frame.compose(&Transform::translation(0.0, 0.0, lo));
+            let cylinder = backend
+                .cylinder(2.0 * pin.radius, hi - lo)
+                .map_err(|e| self.diagnostic(design, e.message, "W0831"))?;
+            place(backend, cylinder, &frame)
+                .map_err(|e| self.diagnostic(design, e.message, "W0831"))
+        };
+        Ok([make(a)?, make(b)?])
+    }
+
+    /// The torsion coil's nominal pitch can be tighter than its largest
+    /// stock wire. Enclose individual sections even when their envelopes
+    /// overlap each other and cannot form a single swept solid.
+    pub(crate) fn torsion_stock_clear(
+        &self,
+        backend: &mut impl GeometryBackend,
+        obstacle: Handle,
+        member: Option<usize>,
+    ) -> crate::geom::GeometryResult<bool> {
+        use crate::geom::GeometryError;
+        let Body::Torsion {
+            ref pose,
+            legs,
+            ref slot_members,
+            ..
+        } = self.body
+        else {
+            return Err(GeometryError::new("torsion spring application is missing"));
+        };
+        let slot = member
+            .and_then(|m| slot_members.iter().position(|side| side.contains(&m)))
+            .and_then(|side| legs.get(side).copied().map(|frame| (side, frame)));
+        let span = wire_ends::TorsionSpan::new(pose.spec(), [pose.wind(); 2])
+            .map_err(|e| GeometryError::new(e.to_string()))?;
+        let axis = wire_ends::TorsionSpan::axis(**pose, self.frame);
+        torsion_clear(backend, &span, axis, 0.0, [0.0; 2], obstacle, slot)
+    }
+
     /// The service section covers the nominal ring as well as allowed swell.
     pub(crate) fn clearance_body(
         &self,
@@ -181,21 +271,21 @@ impl GeneralPose {
                 measured: Some(_), ..
             } => Ok(()),
             Body::Extension(pose) => extension_capture(design, self, pose, body, members, backend),
-            Body::Torsion {
-                ref pose,
-                legs,
-                guide_frame,
-                ..
-            } => torsion_capture(
-                design,
-                self,
-                **pose,
-                legs,
-                guide_frame,
-                body,
-                members,
-                backend,
-            ),
+            Body::Torsion { ref pose, legs, .. } => {
+                self.torsion_guides(design, members, [**pose; 2], backend)?;
+                let seats = self.torsion_slot_bodies(design, members, backend)?;
+                let failure = |why, code| self.diagnostic(design, why, code);
+                for ((leg, frame), seat) in pose.legs().into_iter().zip(legs).zip(seats) {
+                    let fit = slot_fit(backend, self, leg, frame, [body, seat])
+                        .map_err(|(code, message)| failure(message, code))?;
+                    check_limits(
+                        leg.capture(fit)
+                            .map_err(|e| failure(e.to_string(), e.code()))?,
+                        failure,
+                    )?;
+                }
+                Ok(())
+            }
             Body::Ring { .. } => {
                 Err(self.diagnostic(design, "finished gland was not measured", "W0831"))
             }
@@ -351,6 +441,20 @@ pub(crate) fn resolve(
             if guide.is_some() && guide_frame.is_none() {
                 return Err(fail("torsion guide frame is unplaced".into(), "E0831"));
             }
+            let running = |member| {
+                bindings
+                    .member_shape(member)
+                    .map(|shape| super::guide_running_clearance(design, shape))
+                    .ok_or_else(|| fail("torsion axle or guide member is missing".into(), "E0831"))
+            };
+            let running_clearance = [
+                running(members.a)?,
+                members
+                    .guide
+                    .map(running)
+                    .transpose()?
+                    .unwrap_or(super::MEASURE_EPS),
+            ];
             let frame = p
                 .frame_for_leg_a(a, la.trans)
                 .map_err(|e| fail(e.to_string(), e.code()))?;
@@ -361,6 +465,7 @@ pub(crate) fn resolve(
                     pose: Box::new(p),
                     legs: [la, lb],
                     guide_frame,
+                    running_clearance,
                     slot_members: Box::new(bindings.torsion_slot_members(members)),
                 },
                 Effort::Torque(p.torque()),
@@ -615,25 +720,18 @@ pub(crate) fn finish(
             };
             let SpringEnd::Located(axle) = site.a;
             let [seat, _] = member_pair(design, p.site, p.members, handles)?;
-            let unmeasured =
-                |e: crate::geom::GeometryError| p.diagnostic(design, e.message, "W0831");
-            let diameter =
-                crate::mechanism::locator_diameter(design, axle.interface).ok_or_else(|| {
-                    p.diagnostic(design, "torsion axle needs a cylindrical locator", "E0831")
-                })?;
-            let local = place(backend, seat, &a.inverse()).map_err(unmeasured)?;
-            let spans = backend
-                .cylindrical_spans(local, diameter / 2.0, false)
-                .map_err(unmeasured)?;
-            let Some(span) = spans
-                .into_iter()
-                .filter(|s| s.axis[0].hypot(s.axis[1]) <= 1e-8)
-                .max_by(|a, b| (a.axial[1] - a.axial[0]).total_cmp(&(b.axial[1] - b.axial[0])))
-            else {
-                return Err(p.diagnostic(design, "no finished coaxial torsion axle", "E0837"));
-            };
+            let measured = finished_guide(
+                design,
+                backend,
+                p,
+                axle.interface,
+                a,
+                seat,
+                GuideKind::Rod,
+                [**pose; 2],
+            )?;
             let axle = Transform {
-                trans: a.apply(span.origin),
+                trans: measured.origin,
                 ..a
             };
             p.frame = pose
@@ -840,74 +938,10 @@ fn extension_capture(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn torsion_capture(
-    design: &Design,
-    p: &GeneralPose,
-    pose: TorsionPose,
-    slots: [Transform; 2],
-    guide_frame: Option<Transform>,
-    body: Handle,
-    handles: &[Option<Handle>],
-    backend: &mut impl GeometryBackend,
-) -> Result<(), Diagnostic> {
-    let fail = |why, code| p.diagnostic(design, why, code);
-    let Some(site) = design.spring_sites.get(p.site.0) else {
-        return Err(fail("torsion application is missing".into(), "E0831"));
-    };
-    let SpringEnd::Located(axle) = site.a;
-    let [a, _] = member_pair(design, p.site, p.members, handles)?;
-    let guide_fit = |backend: &mut _, claim, frame: Transform, body, kind, play| {
-        finished_guide(design, backend, p, claim, frame, body, kind, play, 1e-6)
-    };
-    let (fit, room) = guide_fit(
-        backend,
-        axle.interface,
-        p.frames[0],
-        a,
-        GuideKind::Rod,
-        None,
-    )?;
-    check_limits(
-        pose.mandrel(pose, fit, room)
-            .map_err(|e| fail(e.to_string(), e.code()))?,
-        fail,
-    )?;
-    if let Some((guide, frame)) = site.mount.guide().zip(guide_frame) {
-        let body = p
-            .members
-            .guide
-            .and_then(|m| handles.get(m).copied().flatten())
-            .ok_or_else(|| fail("finished torsion guide is unavailable".into(), "W0831"))?;
-        let (fit, _) = guide_fit(
-            backend,
-            guide.frame.interface,
-            frame,
-            body,
-            guide.kind,
-            Some(guide.max_play),
-        )?;
-        check_limits(
-            pose.guide(pose, guide.kind, fit)
-                .map_err(|e| fail(e.to_string(), e.code()))?,
-            fail,
-        )?;
-    }
-    for ((leg, frame), seat) in pose
-        .legs()
-        .into_iter()
-        .zip(slots)
-        .zip(p.torsion_slot_bodies(design, handles, backend)?)
-    {
-        let limits = slot_fit(backend, p, leg, frame, [body, seat])
-            .map_err(|(code, message)| fail(message, code))?;
-        check_limits(
-            leg.capture(limits)
-                .map_err(|e| fail(e.to_string(), e.code()))?,
-            fail,
-        )?;
-    }
-    Ok(())
+struct FinishedGuide {
+    fit: wire_ends::GuideFit,
+    origin: [f64; 3],
+    room: f64,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -919,10 +953,12 @@ fn finished_guide(
     frame: Transform,
     body: Handle,
     kind: GuideKind,
-    max_play: Option<f64>,
-    running: f64,
-) -> Result<(wire_ends::GuideFit, f64), Diagnostic> {
+    winds: [TorsionPose; 2],
+) -> Result<FinishedGuide, Diagnostic> {
     let fail = |why, code| p.diagnostic(design, why, code);
+    let Body::Torsion { ref pose, .. } = p.body else {
+        return Err(fail("torsion application is missing".into(), "E0831"));
+    };
     let r = crate::mechanism::locator_diameter(design, claim).ok_or_else(|| {
         fail(
             "torsion axle and guide need cylindrical locators".into(),
@@ -934,7 +970,9 @@ fn finished_guide(
         .cylindrical_spans(local, r, kind == GuideKind::Bore)
         .map_err(|e| fail(e.message, "W0831"))?;
     let into_coil = p.frame.inverse().compose(&frame);
-    let Some((radius, covered_span, drift)) = spans
+    let [_, highest] = winds;
+    let [bottom, top] = highest.guide_band();
+    let measured = spans
         .into_iter()
         .filter_map(|s| {
             let axis = into_coil.apply_dir(s.axis);
@@ -945,26 +983,43 @@ fn finished_guide(
                 .axial
                 .map(|z| into_coil.apply(add(s.origin, scale(s.axis, z / s.axis[2]))));
             let span = [lo[2].min(hi[2]), lo[2].max(hi[2])];
+            let covered_span = pose.guide_span(winds, span);
+            if covered_span[0] > bottom || covered_span[1] < top {
+                return None;
+            }
             let drift = lo[0].hypot(lo[1]).max(hi[0].hypot(hi[1]));
-            Some((s.radius, span, drift))
+            Some(FinishedGuide {
+                fit: wire_ends::GuideFit {
+                    radius: [s.radius; 2],
+                    drift,
+                    covered_span,
+                    running_clearance: super::MEASURE_EPS,
+                    max_play: None,
+                },
+                origin: frame.apply(s.origin),
+                room: span[1] - span[0],
+            })
         })
-        .max_by(|a, b| (a.1[1] - a.1[0]).total_cmp(&(b.1[1] - b.1[0])))
-    else {
-        return Err(fail(
+        .min_by(|a, b| {
+            let near = |g: &FinishedGuide| (g.fit.radius[0] - r).abs();
+            near(a)
+                .total_cmp(&near(b))
+                .then(a.fit.drift.total_cmp(&b.fit.drift))
+        });
+    let measured = measured.ok_or_else(|| {
+        fail(
             "no finished coaxial cylinder covers the torsion coil".into(),
             "E0837",
+        )
+    })?;
+    let [radius, _] = measured.fit.radius;
+    if (2.0 * (radius - r)).abs() > SEAT_LINEAR_TOLERANCE {
+        return Err(fail(
+            format!("finished torsion guide diameter {:.6} mm differs from its locator diameter {:.6} mm", 2.0 * radius, 2.0 * r),
+            "E0837",
         ));
-    };
-    Ok((
-        wire_ends::GuideFit {
-            radius: [radius; 2],
-            drift,
-            covered_span,
-            running_clearance: running,
-            max_play,
-        },
-        covered_span[1] - covered_span[0],
-    ))
+    }
+    Ok(measured)
 }
 
 impl GeneralPose {
@@ -1003,24 +1058,30 @@ impl GeneralPose {
         Ok([collect(a, backend)?, collect(b, backend)?])
     }
 
-    pub(crate) fn torsion_guide_range(
+    pub(crate) fn torsion_guides(
         &self,
         design: &Design,
         members: &[Option<Handle>],
-        span: &wire_ends::TorsionSpan,
+        winds: [TorsionPose; 2],
         backend: &mut impl GeometryBackend,
     ) -> Result<(), Diagnostic> {
-        let Body::Torsion { guide_frame, .. } = self.body else {
-            return Err(self.diagnostic(design, "torsion application is missing", "E0831"));
-        };
-        let [lo, hi] = span.ends;
         let fail = |why, code| self.diagnostic(design, why, code);
+        let Body::Torsion {
+            guide_frame,
+            running_clearance,
+            ..
+        } = self.body
+        else {
+            return Err(fail("torsion application is missing".into(), "E0831"));
+        };
+        let [lo, hi] = winds;
+        let [axle_clearance, guide_clearance] = running_clearance;
         let Some(site) = design.spring_sites.get(self.site.0) else {
             return Err(fail("torsion application is missing".into(), "E0831"));
         };
         let SpringEnd::Located(axle) = site.a;
         let [seat, _] = member_pair(design, self.site, self.members, members)?;
-        let (mut fit, room) = finished_guide(
+        let FinishedGuide { mut fit, room, .. } = finished_guide(
             design,
             backend,
             self,
@@ -1028,15 +1089,9 @@ impl GeneralPose {
             self.frames[0],
             seat,
             GuideKind::Rod,
-            None,
-            1e-6,
+            winds,
         )?;
-        // The modeled lower coil plane moves with the lead as A remains at
-        // fixed height. Use the smallest available span at either endpoint.
-        let Body::Torsion { ref pose, .. } = self.body else {
-            return Err(fail("torsion application is missing".into(), "E0831"));
-        };
-        fit.covered_span = span.guide_span(**pose, fit.covered_span);
+        fit.running_clearance = axle_clearance;
         check_limits(
             hi.mandrel(lo, fit, room)
                 .map_err(|e| fail(e.to_string(), e.code()))?,
@@ -1048,7 +1103,7 @@ impl GeneralPose {
                 .guide
                 .and_then(|m| members.get(m).copied().flatten())
                 .ok_or_else(|| fail("finished torsion guide is unavailable".into(), "W0831"))?;
-            let (mut fit, _) = finished_guide(
+            let FinishedGuide { mut fit, .. } = finished_guide(
                 design,
                 backend,
                 self,
@@ -1056,10 +1111,10 @@ impl GeneralPose {
                 frame,
                 body,
                 guide.kind,
-                Some(guide.max_play),
-                1e-6,
+                winds,
             )?;
-            fit.covered_span = span.guide_span(**pose, fit.covered_span);
+            fit.running_clearance = guide_clearance;
+            fit.max_play = Some(guide.max_play);
             check_limits(
                 hi.guide(lo, guide.kind, fit)
                     .map_err(|e| fail(e.to_string(), e.code()))?,
@@ -1079,7 +1134,6 @@ impl GeneralPose {
         let Body::Torsion { legs, .. } = self.body else {
             return false;
         };
-        let [lo, _] = span.ends;
         legs.into_iter()
             .zip(seats)
             .zip(span.mid.legs())
@@ -1089,22 +1143,27 @@ impl GeneralPose {
                 let turn =
                     crate::mechanism::rot_z_transform(-spin * (span.mid.wind() - self.length));
                 let relative = marker.inverse().compose(&axis).compose(&turn);
-                if norm(sub(relative.z_axis(), [0., 0., 1.])) > 1e-8 {
+                if !torsion_slot_axis(relative.z_axis()) {
                     return false;
                 }
-                let Some(tip) = span.leg_box(end, [1.0; 2], spin, relative) else {
+                let Some(tip) = span.leg_box(end, [wire_ends::END_STATIONS; 2], spin, relative)
+                else {
                     return false;
                 };
                 let Some(reach) = span.bearing_reach(end, relative, spin) else {
                     return false;
                 };
                 let [yl, yh] = [tip.min[1], tip.max[1]].map(|y| y - relative.trans[1]);
-                let radial = lo.spec().outer_d() / 2.0
-                    + lo.spec().leg_lengths().into_iter().fold(0.0, f64::max);
+                let Some(radial) = span.farthest_tip_radius(end) else {
+                    return false;
+                };
+                // The slot's Y is horizontal. The horizontal projection of
+                // its X has length equal to the cosine of the slot's tilt.
+                let load_leverage = 0.25 * radial / relative.z_axis()[2];
                 let load = if end == 0 { [-yh, -yl] } else { [yl, yh] };
-                let wall = if load[0] > 0.25 * radial {
+                let wall = if load[0] > load_leverage {
                     1
-                } else if load[1] < -0.25 * radial {
+                } else if load[1] < -load_leverage {
                     0
                 } else {
                     return false;
@@ -1137,6 +1196,7 @@ pub(crate) fn torsion_clear(
     spin: f64,
     motion: [f64; 2],
     obstacle: Handle,
+    slot: Option<(usize, Transform)>,
 ) -> crate::geom::GeometryResult<bool> {
     let [turn, slide] = motion;
     let (radial, [low, high]) = span.coil();
@@ -1155,34 +1215,84 @@ pub(crate) fn torsion_clear(
     }
     let turn = crate::mechanism::rot_z_transform(turn);
     for end in 0..2 {
-        let phase = span.root_phase(end);
-        let frame = axis
-            .compose(&turn)
-            .compose(&crate::mechanism::rot_z_transform(phase));
-        let local = place(backend, obstacle, &frame.inverse())?;
+        let at = axis.compose(&turn);
+        let frame = slot
+            .filter(|&(leg, _)| leg == end)
+            .map(|(_, frame)| frame)
+            .unwrap_or_else(|| {
+                at.compose(&crate::mechanism::rot_z_transform(span.root_phase(end)))
+            });
+        let inverse = frame.inverse();
+        let local = place(backend, obstacle, &inverse)?;
         let obstacle_box = backend.measure_bbox_tight(local)?;
-        let relative = crate::mechanism::rot_z_transform(-phase);
-        for i in 0..LEG_CLEAR_CHUNKS {
-            let u = [i, i + 1].map(|n| n as f64 / LEG_CLEAR_CHUNKS as f64);
-            let Some(mut bounds) = span.leg_box(end, u, spin, relative) else {
+        let relative = inverse.compose(&at);
+        let offset = relative.apply_dir([0.0, 0.0, slide]);
+        let sloped = offset[0].hypot(offset[1]) > 1e-8;
+        let stations = wire_ends::END_STATIONS;
+        let group = stations / LEG_CLEAR_CHUNKS;
+        let mut sections: Vec<_> = (0..LEG_CLEAR_CHUNKS)
+            .rev()
+            .map(|j| (j * group, (j + 1) * group))
+            .collect();
+        while let Some((first, last)) = sections.pop() {
+            let Some(bounds) = span.leg_box(end, [first, last], spin, relative) else {
                 return Err(crate::geom::GeometryError::new(
                     "could not enclose torsion leg",
                 ));
             };
-            bounds.min[2] += slide.min(0.0);
-            bounds.max[2] += slide.max(0.0);
-            if (0..3)
-                .any(|j| bounds.max[j] < obstacle_box.min[j] || bounds.min[j] > obstacle_box.max[j])
-            {
+            if leg_translation_clear(backend, bounds, offset, local, obstacle_box, sloped)? {
                 continue;
             }
-            let probe = box_at(backend, bounds, Transform::IDENTITY)?;
-            if !clear_of(backend, probe, local)? {
+            if last - first == 1 {
                 return Ok(false);
             }
+            let mid = (first + last) / 2;
+            sections.extend([(mid, last), (first, mid)]);
         }
     }
     Ok(true)
+}
+
+/// Enclose a straight translation by boxes in the slot frame. An inclined
+/// slot needs subdivisions to preserve the coupling of transverse and axial
+/// travel. A midpoint interference rejects only this enclosure.
+fn leg_translation_clear(
+    backend: &mut impl GeometryBackend,
+    bounds: BBox,
+    delta: [f64; 3],
+    obstacle: Handle,
+    obstacle_box: BBox,
+    sloped: bool,
+) -> crate::geom::GeometryResult<bool> {
+    let mut work = vec![([0.0, 1.0], 0)];
+    for _ in 0..256 {
+        let Some(([lo, hi], depth)) = work.pop() else {
+            return Ok(true);
+        };
+        let hull = |lo: f64, hi: f64| BBox {
+            min: std::array::from_fn(|i| bounds.min[i] + (lo * delta[i]).min(hi * delta[i])),
+            max: std::array::from_fn(|i| bounds.max[i] + (lo * delta[i]).max(hi * delta[i])),
+        };
+        let swept = hull(lo, hi);
+        if (0..3).any(|i| swept.max[i] < obstacle_box.min[i] || swept.min[i] > obstacle_box.max[i])
+        {
+            continue;
+        }
+        let probe = box_at(backend, swept, Transform::IDENTITY)?;
+        if clear_of(backend, probe, obstacle)? {
+            continue;
+        }
+        if !sloped || depth == 12 {
+            return Ok(false);
+        }
+        let mid = 0.5 * (lo + hi);
+        let witness = box_at(backend, hull(mid, mid), Transform::IDENTITY)?;
+        if !clear_of(backend, witness, obstacle)? {
+            return Ok(false);
+        }
+        work.extend([([mid, hi], depth + 1), ([lo, mid], depth + 1)]);
+    }
+    Ok(work.is_empty())
 }
 
 fn clear_of(
@@ -1193,7 +1303,7 @@ fn clear_of(
     // There are at most two series of leg boxes and one body annulus.
     // Allocate the overlap allowance across them for their complete union.
     let allowance =
-        crate::assembly_collision::SPRING_OVERLAP_EPS / (2 * LEG_CLEAR_CHUNKS + 1) as f64;
+        crate::assembly_collision::SPRING_OVERLAP_EPS / (2 * wire_ends::END_STATIONS + 1) as f64;
     Ok((0.0..=allowance).contains(&backend.common_volume(a, b)?))
 }
 
@@ -1250,14 +1360,10 @@ impl LegSlot {
         let [xl, yl, zl] = tip.min;
         let [xh, yh, zh] = tip.max;
         let r = leg.max_wire_radius;
-        let cap = wire_ends::SlotFit {
-            radial: [x0 - xl, x1 - xh],
-            axial: [z0 - zl, z1 - zh],
-            engagement: leg.min_wire_d / 4.0,
-            throat_max: 0.0,
-            bearing_gap: 0.0,
-        };
-        for limit in leg.capture(cap).map_err(|e| (e.code(), e.to_string()))? {
+        let capacity = leg
+            .slot_capacity([x0 - xl, x1 - xh], [z0 - zl, z1 - zh])
+            .map_err(|e| (e.code(), e.to_string()))?;
+        for limit in capacity {
             if !limit.passes() {
                 return Err(("E0847", limit.to_string()));
             }
@@ -1330,6 +1436,12 @@ fn box_at(
     )
 }
 
+// Permit a wall to slope in the axle's axial direction. Its longitudinal
+// axis stays perpendicular to the axle, and +Z still points toward the hub.
+fn torsion_slot_axis([_, y, z]: [f64; 3]) -> bool {
+    y.abs() <= 1e-8 && z > 0.0
+}
+
 fn slot_fit(
     backend: &mut impl GeometryBackend,
     p: &GeneralPose,
@@ -1341,11 +1453,11 @@ fn slot_fit(
     let transverse = marker.apply_dir([1.0, 0.0, 0.0]);
     let load = p.frame.apply_dir(leg.load_dir);
     let projection = dot(load, transverse);
-    if norm(sub(marker.z_axis(), axis)) > crate::spring::SEAT_ANGLE_TOLERANCE
-        || projection.abs() < 0.25
-    {
+    let local_axis = marker.inverse().apply_dir(axis);
+    let aligned = norm(sub(local_axis, [0.0, 0.0, 1.0])) <= crate::spring::SEAT_ANGLE_TOLERANCE;
+    if !(aligned || torsion_slot_axis(local_axis)) || projection.abs() < 0.25 {
         return Err(slot_escape(
-            "leg slot needs axial +Z and transverse walls that oppose its tangential load",
+            "leg slot needs a horizontal +Y, an upward +Z and a wall that opposes tangential load",
         ));
     }
     let slot = LegSlot::measure(backend, seat, marker, 2.0 * leg.max_wire_radius)?;
@@ -1365,8 +1477,6 @@ fn slot_fit(
     Ok(wire_ends::SlotFit {
         radial: [x0 - x, x1 - x],
         axial: [z0 - z, z1 - z],
-        engagement: leg.min_wire_d / 4.0,
-        throat_max: 0.0,
         bearing_gap: backend.distance(body, probe).map_err(slot_unknown)?,
     })
 }
@@ -1425,7 +1535,7 @@ pub(crate) fn static_limits(
                 }
             }
         }
-        SpringKind::Strip(s) if hi < s.min_length() || lo >= s.free_length() => {
+        SpringKind::Strip(s) if hi < s.min_length() || lo > s.max_operating_length() => {
             let nearest = if hi < s.min_length() { hi } else { lo };
             s.prove([nearest; 2], LengthUse::Operating)
                 .map_err(|e| failure(e.to_string(), e.code()))?;
@@ -1452,6 +1562,15 @@ pub(crate) fn static_limits(
             } else if lo >= s.free_length() {
                 let p = s.at(lo).map_err(|e| failure(e.to_string(), e.code()))?;
                 check_limits(p.strength, failure)?;
+            }
+        }
+        SpringKind::Ring(ring) => {
+            if let Some(SpringMount::Gland(gland)) =
+                design.spring_sites.get(p.site.0).map(|site| site.mount)
+            {
+                gland
+                    .check_possible_height(ring, [lo, hi])
+                    .map_err(|e| failure(e.to_string(), e.code()))?;
             }
         }
         _ => {}

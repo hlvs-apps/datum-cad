@@ -27,6 +27,15 @@ pub use general::GeneralPose;
 const END_SEAM: f64 = 1e-4;
 const MEASURE_EPS: f64 = 1e-6;
 
+fn guide_running_clearance(design: &Design, shape: ShapeId) -> f64 {
+    design
+        .part_manufacturing(shape)
+        .fdm
+        .map_or(MEASURE_EPS, |fdm| {
+            fdm.running_clearance.value.max(MEASURE_EPS)
+        })
+}
+
 /// Deformation and measured seat alignment in canonical units.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Deformation {
@@ -990,12 +999,7 @@ pub(crate) fn measure_guide(
     let a_from_guide = pose.mount_frames[0].inverse().compose(&guide.frame);
     let end = pose.coil.wire().d + END_SEAM;
     let active = [end, pose.length() - end];
-    let running = design
-        .part_manufacturing(guide.shape)
-        .fdm
-        .map_or(MEASURE_EPS, |fdm| {
-            fdm.running_clearance.value.max(MEASURE_EPS)
-        });
+    let running = guide_running_clearance(design, guide.shape);
     let mut coverage = None;
     for CylindricalSpan {
         radius,

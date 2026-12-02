@@ -1049,7 +1049,12 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
             && pivot_axis.z_axis()[2] >= 1.0 - RIGID_EPS;
         let span = TorsionSpan::new(pose.spec(), [wind0 + first, wind0 + last]).ok();
         let proof = span.as_ref().map(|span| {
-            base.torsion_guide_range(self.scene.design, self.scene.members, span, self.backend)
+            base.torsion_guides(
+                self.scene.design,
+                self.scene.members,
+                span.ends,
+                self.backend,
+            )
         });
         self.backend.arena_truncate(mark).ok()?;
         if !coaxial {
@@ -1059,6 +1064,9 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
             self.diagnostics.push(self.at_driver(d, first, last));
             return Some(false);
         }
+        let Body::Torsion { legs, .. } = base.body else {
+            return None;
+        };
         let obstacles: Vec<_> = self
             .scene
             .members
@@ -1072,7 +1080,8 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
                     .map(|h| (h.owner, h.handle.as_ref().ok().copied())),
             )
             .map(|(member, handle)| {
-                Some((f64::from(motion.crosses(base.members.a, member?)), handle?))
+                let side = usize::from(motion.crosses(base.members.a, member?));
+                Some((side, *legs.get(side)?, handle?))
             })
             .collect::<Option<_>>()?;
         let mut work = vec![(first, last, 0)];
@@ -1091,7 +1100,8 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
                 if !base.torsion_slots_clear(&span, axis, seats, self.backend) {
                     return Some(false);
                 }
-                for &(spin, obstacle) in &obstacles {
+                for &(side, marker, obstacle) in &obstacles {
+                    let spin = side as f64;
                     if !spring_pose::general::torsion_clear(
                         self.backend,
                         &span,
@@ -1099,6 +1109,7 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
                         spin,
                         [-spin * (mid - q), 0.0],
                         obstacle,
+                        Some((side, marker)),
                     )
                     .ok()?
                     {
@@ -1308,10 +1319,20 @@ impl<B: GeometryBackend> Sampler for SweepProbe<'_, '_, B> {
                     let Some(placements) = (self.pose_at)(q) else {
                         return point(q, false);
                     };
-                    let solved = SolveResult {
+                    let mut solved = SolveResult {
                         placements,
                         ..Default::default()
                     };
+                    if self.kind == MechKind::Pivot {
+                        // A torsion witness needs the signed (unwrapped) driver value.
+                        // A placement alone would use the pivot's build coordinate.
+                        solved
+                            .coords
+                            .resize(self.scene.design.mech_joints.len(), Vec::new());
+                        if let Some(coord) = solved.coords.get_mut(self.driver) {
+                            coord.push(q);
+                        }
+                    }
                     let poses = self.scene.finished_seats.resolve(
                         self.scene.design,
                         self.scene.graph,

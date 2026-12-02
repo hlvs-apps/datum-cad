@@ -288,7 +288,7 @@ pub fn instructions(
                 "Stretch spring #{site} by {stroke} mm with up to {force} N. Slide both hooks onto the pins, moving {direction}, and fit keeper `{closer}` before releasing the hold."
             )),
             MountAction::WindLegs => {
-                let entry = format!("Slide relaxed spring #{site} onto the axle, moving {direction}, and seat leg A in `{seat}`.");
+                let entry = format!("Slide relaxed spring #{site} onto the axle, moving {direction}, and hold leg A in its slot in `{seat}`.");
                 let winding = if let Some(angle) = spring.hub_entry_angle {
                     let entry_angle = fmt(angle.to_degrees());
                     let take_up = fmt((spring.stroke + angle).to_degrees());

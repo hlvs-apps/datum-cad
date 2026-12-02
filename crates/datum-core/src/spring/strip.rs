@@ -540,6 +540,10 @@ impl StripSpring {
         }
     }
 
+    pub(crate) fn max_operating_length(self) -> f64 {
+        self.free_length() - SEAT_LINEAR_TOLERANCE
+    }
+
     fn check_lengths(self, [lo, hi]: [f64; 2], mode: LengthUse) -> Result<(), StripError> {
         if !lo.is_finite() || !hi.is_finite() || lo > hi {
             return Err(StripError::LengthRange);
@@ -550,10 +554,14 @@ impl StripSpring {
                 minimum: self.min_length(),
             });
         }
-        if hi > self.free_length() || (hi == self.free_length() && mode == LengthUse::Operating) {
+        let maximum = match mode {
+            LengthUse::Operating => self.max_operating_length(),
+            LengthUse::Installation => self.free_length(),
+        };
+        if hi > maximum {
             return Err(StripError::Preload {
                 length: hi,
-                free: self.free_length(),
+                maximum,
             });
         }
         Ok(())
@@ -810,8 +818,8 @@ pub enum StripError {
     LengthRange,
     /// The modeled gap is too short.
     Travel { length: f64, minimum: f64 },
-    /// The modeled gap gives no preload or is beyond the relaxed pose.
-    Preload { length: f64, free: f64 },
+    /// The modeled gap exceeds the permitted operating or installation length.
+    Preload { length: f64, maximum: f64 },
     /// Disc tangent is non-positive.
     Tangent { tangent: f64 },
     /// The wave end sections cannot be kept apart in the seam screen.
@@ -875,7 +883,7 @@ impl fmt::Display for StripError {
             Self::Numerics => write!(f, "spring dimensions or stock exceed the numeric range of the strip model"),
             Self::LengthRange => write!(f, "strip spring requires a finite ordered length interval"),
             Self::Travel { length, minimum } => write!(f, "gap {length:.6} mm is below the working minimum {minimum:.6} mm"),
-            Self::Preload { length, free } => write!(f, "gap {length:.6} mm reaches or exceeds the relaxed length {free:.6} mm"),
+            Self::Preload { length, maximum } => write!(f, "gap {length:.6} mm exceeds the maximum {maximum:.6} mm for this pose"),
             Self::Tangent { tangent } => write!(f, "strip spring tangent {tangent:.6} N/mm is non-positive"),
             Self::Seam { clearance } => write!(f, "wave spring seam fails the separation screen ({clearance:.6} mm margin)"),
             Self::Fold { margin } => write!(f, "wave spring sweep fails the local fold screen ({margin:.6} margin)"),

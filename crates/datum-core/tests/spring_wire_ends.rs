@@ -104,7 +104,9 @@ fn torsion_wind_is_signed_and_unwrapped() {
     assert_eq!(relaxed.torque(), 0.0);
     assert_eq!(relaxed.preload.code, "E0834");
     assert!(!relaxed.preload.passes());
-    assert!(almost.preload.passes());
+    assert!(!almost.preload.passes());
+    close(almost.preload.bound, 0.025 / 5.0);
+    assert!(spec.at(almost.preload.bound).unwrap().preload.passes());
     assert!(almost.torque() > 0.0);
     assert_eq!(spec.at_pivot(0.1, -0.2).unwrap_err().code(), "E0834");
     assert_eq!(spec.at(f64::INFINITY).unwrap_err().code(), "E0834");
@@ -247,13 +249,11 @@ fn torsion_checks_mandrel_growth_and_leg_escape() {
     let slot = SlotFit {
         radial: [-1.25, 1.3],
         axial: [-1.3, 1.25],
-        engagement: 2.0,
-        throat_max: 1.8,
         bearing_gap: 0.0,
     };
     assert!(leg.capture(slot).unwrap().into_iter().all(|m| m.passes()));
     let loose = SlotFit {
-        throat_max: 2.0,
+        radial: [-1.25, 0.98],
         bearing_gap: 0.04,
         ..slot
     };

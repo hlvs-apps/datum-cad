@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 
 use crate::assembly::{AssemblyGraph, SolveResult, Transform};
 use crate::diag::{Diagnostic, Label};
-use crate::ir::Design;
+use crate::ir::{Design, ShapeId};
 use crate::material::{WireMaterialId, WireStock};
 use crate::span::Span;
 use crate::units::{Dimension, Quantity};
@@ -663,8 +663,8 @@ impl<'a> SpringBindings<'a> {
         }))
     }
 
-    pub(crate) fn member_shape(&self, member: usize) -> Option<crate::ir::ShapeId> {
-        self.graph.parts.get(member).map(|p| p.shape)
+    pub(crate) fn member_shape(&self, member: usize) -> Option<ShapeId> {
+        self.graph.parts.get(member).map(|part| part.shape)
     }
 
     pub(crate) fn torsion_slot_members(&self, members: SpringMembers) -> [Vec<usize>; 2] {

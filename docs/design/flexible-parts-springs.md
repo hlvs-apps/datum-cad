@@ -814,13 +814,28 @@ package and review `golden_check` changes individually.
   On a direct torsion pivot, endpoint wind bounds torque, preload, stress, the minimum coil bore and
   axial growth. The helix fits a concentric annulus. Bound the leads separately in each obstacle's
   frame, including the hub's co-rotation, and verify that the swept tips stay inside backed slots
-  and in bearing. The flap example certifies 60° of travel. Passive loops, interacting drivers and
+  and in bearing. An inclined slot can follow transverse motion during axial growth. Bound the
+  circular wire sections in the slot's frame using the spline's local tangent and curvature.
+  The flap example certifies 60° of travel. Passive loops, interacting drivers and
   geometry whose capture or clearance enclosure stays unresolved report W0830.
 - **P3d torsion mounting.** Slide the relaxed coil onto the axle with leg A in its slot. Prove the
   in-place prewind and axial hub closure, or try axial hub entry at an allowed parked angle followed
   by winding and a checked turn. Rigidly bonded slot covers can follow the spring if their approach
   clears the mounted spring. The instructions specify the angle, torque and when to keep the hold.
   Report W0832 when the search cannot prove either installation.
+- **P3d operating margins.** A disc or wave spring needs at least 0.025 mm of compression. A
+  torsion spring needs winding of at least `0.025 mm / min(leg_a, leg_b)` radians. Each tangential
+  leg's length is a lower bound on its tip radius, so both arcs are at least 0.025 mm. Installation
+  can start relaxed. The finished mandrel and any optional guide use the owning part's process
+  running clearance. The cylinder must match its locator and cover the coil at maximum wind.
+- **P3d fixed-pose stock and capture.** Extension clearance uses the largest-stock wire on its
+  working spine, with a measured pin mask at each accepted hook bearing. Torsion can use
+  envelopes around its stock-sized sections when an enlarged sweep would overlap its own turns.
+  A stock envelope that cannot establish clearance is indeterminate. The backed side and axial
+  walls supply the slot capture evidence.
+- **P3d static gland screen.** Reject a declared O-ring gland when even favorable locator and
+  dimensional tolerances fail stretch, squeeze, fill or radial room. Assembly measures the actual
+  walls, floor and lid.
 - **P3d axial mounts.** Extension uses pin restraints and the strip springs use bearing-plane restraints. The optional axial rod/bore declaration remains available for compression coils. Strip and gland installation require a straight closing member and a secured closure.
 
 - **P3e printed spring limits.** A printed coil requires explicit positive capture and supports up to 32 active turns to bound sweep work. The free/loaded geometry uses a single upright point-path sweep with smooth pitch transitions at the inactive ends, clipped to ground planes.
