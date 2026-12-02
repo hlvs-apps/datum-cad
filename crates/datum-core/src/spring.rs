@@ -16,6 +16,7 @@ use crate::material::{WireMaterialId, WireStock};
 use crate::span::Span;
 use crate::units::{Dimension, Quantity};
 
+pub mod printed;
 pub mod seal;
 pub mod strip;
 
@@ -92,6 +93,8 @@ pub enum SpringKind {
     Torsion(wire_ends::Torsion),
     Strip(strip::StripSpring),
     Ring(seal::Ring),
+    Leaf(printed::Leaf),
+    PrintedCoil(printed::Coil),
 }
 
 /// Kind information retained by inferred spring values in the type checker.
@@ -102,12 +105,13 @@ pub enum SpringFamily {
     Torsion,
     Strip,
     Ring,
+    PrintedCoil,
 }
 
 impl SpringFamily {
     pub(crate) fn has_property(self, field: &str) -> bool {
         match self {
-            Self::Compression => matches!(
+            Self::Compression | Self::PrintedCoil => matches!(
                 field,
                 "free_length"
                     | "solid_length"
@@ -158,6 +162,17 @@ impl SpringKind {
                 "inner_d" => spring.inner_d(),
                 "angular_rate" => spring.angular_rate(),
                 "active_coils" => spring.active_coils(),
+                _ => return None,
+            },
+            Self::Leaf(_) => return None,
+            Self::PrintedCoil(coil) => match field {
+                "free_length" => coil.free,
+                "solid_length" => coil.solid_length(),
+                "min_length" => coil.min_length(crate::process::FdmSettings::defaults()),
+                "inner_d" => coil.diameter - coil.width,
+                "outer_d" => coil.diameter + coil.width,
+                "rate" => coil.rate(),
+                "active_coils" => coil.turns,
                 _ => return None,
             },
             Self::Compression(spring) => match field {
@@ -220,13 +235,15 @@ pub enum SpringMount {
     },
     /// Geometry-only O-ring in a rectangular face gland.
     Gland(seal::Gland),
+    /// A cantilever fused into the member that owns its first frame.
+    Leaf,
 }
 
 impl SpringMount {
     pub(crate) fn guide(self) -> Option<SpringGuide> {
         match self {
             Self::Axial { guide } | Self::Pivot { guide, .. } => guide,
-            Self::Gland(_) => None,
+            Self::Gland(_) | Self::Leaf => None,
         }
     }
 }
@@ -584,6 +601,25 @@ impl<'a> SpringBindings<'a> {
                 "E0831",
             ));
         }
+        if site.mount == SpringMount::Leaf {
+            let placed = self
+                .design
+                .interfaces
+                .get(a.interface)
+                .map(|i| i.face.shape);
+            let host = self.graph.parts.get(a_member).map(|p| p.shape);
+            if !host.zip(placed).is_some_and(|(host, placed)| {
+                host != placed
+                    && !self.design.is_reference(host)
+                    && printed::has_material(self.design, host, placed)
+            }) {
+                return Err(site.diagnostic(
+                    self.design,
+                    "printed leaf must be a material feature fused into its host",
+                    "E0831",
+                ));
+            }
+        }
         if let SpringMount::Pivot { legs, .. } = site.mount {
             if legs.map(|leg| self.owner(leg)) != [owner_a, owner_b] {
                 return Err(site.diagnostic(
@@ -625,6 +661,10 @@ impl<'a> SpringBindings<'a> {
             b: b_member,
             guide,
         }))
+    }
+
+    pub(crate) fn member_shape(&self, member: usize) -> Option<crate::ir::ShapeId> {
+        self.graph.parts.get(member).map(|p| p.shape)
     }
 
     pub(crate) fn torsion_slot_members(&self, members: SpringMembers) -> [Vec<usize>; 2] {

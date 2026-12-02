@@ -346,6 +346,34 @@ pub fn check_motion_in_view(
             ));
         }
     }
+    if !actual.printed_leaves.is_empty() {
+        let poses = crate::spring_pose::resolve_finished_poses(
+            actual,
+            graph,
+            &base_solved,
+            &spring_handles,
+            backend,
+        );
+        match crate::spring_pose::printed::leaf_views(
+            actual,
+            &base_solved.placements,
+            &poses.general,
+            &spring_handles,
+            backend,
+        ) {
+            Ok(views) => {
+                for view in views {
+                    if let Some(h) = handles.get_mut(view.member) {
+                        *h = Some(view.rigid);
+                    }
+                }
+            }
+            Err(d) => {
+                report.spring_diagnostics.push(d);
+                return report;
+            }
+        }
+    }
     // A `panel_mount(hole, part, nut)`'s NUT is no member, but it moves with its panel: the
     // panel's body for the sweep is the panel with its nuts, placed at the build pose as the
     // collision check places them — so every moving pair of the panel measures its nuts too.

@@ -297,7 +297,10 @@ impl<'a> Scene<'a> {
                 if let [Some(a), Some(m), Some(b)] =
                     [pts.first(), pts.get(pts.len() / 2), pts.last()]
                 {
-                    if let Some(range) = probe.disc_interval([a, m, b]) {
+                    if let Some(range) = probe
+                        .printed_interval([a, m, b])
+                        .or_else(|| probe.disc_interval([a, m, b]))
+                    {
                         probe.add_range(range);
                         return probe.finish(true);
                     }
@@ -797,6 +800,7 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
         let measured = spring_pairs_at(
             self.scene.design,
             self.scene.graph,
+            placements,
             &finished,
             &members,
             &hardware,
@@ -837,6 +841,168 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
             Status::Indeterminate => Probe::Unmeasured,
             Status::Fail => Probe::Collide(SPRING_OVERLAP_EPS),
         }
+    }
+
+    /// A direct rail translates two rigid groups. Bound the coil with its
+    /// annular envelope, or the leaf by its swept rectangular sections and
+    /// crown in each obstacle's frame.
+    fn printed_interval(&mut self, points: [&Pt; 3]) -> Option<SpringRange> {
+        use spring_pose::general::Body;
+        let [first, middle, last] = points;
+        let motion = self.motion.as_ref()?;
+        if motion.free_spin.is_some() {
+            return None;
+        }
+        let samples = [first, middle, last].map(|p| self.samples.get(&p.q.to_bits()));
+        let [Some(a), Some(m), Some(b)] = samples else {
+            return None;
+        };
+        let samples = [a, m, b];
+        let [[a], [m], [b]] = samples.map(|s| s.1.general.as_slice()) else {
+            return None;
+        };
+        let deltas = self.scene.member_deltas(samples.map(|s| s.0.as_slice()))?;
+        if !motion.follows_sides(&deltas) {
+            return None;
+        }
+        let [lo_offset, hi_offset] = *self.scene.finished_seats.offsets.get(&a.site)?;
+        let lengths = [a, m, b].map(|p| p.length + hi_offset - lo_offset);
+        let [lo, hi] = [lengths[0].min(lengths[2]), lengths[0].max(lengths[2])];
+        let frames = [a, m, b].map(|p| {
+            p.frame
+                .compose(&Transform::translation(0.0, 0.0, lo_offset))
+        });
+        let mark = self.backend.arena_mark();
+        let result = (|| {
+            let measures = match a.body {
+                Body::Leaf(leaf) => {
+                    let [s_hi, s_lo] = [leaf.check(lo).ok()?.0, leaf.check(hi).ok()?.0];
+                    let base = spring_pose::resolve_finished_poses(
+                        self.scene.design,
+                        self.scene.graph,
+                        self.scene.base,
+                        self.scene.members,
+                        self.backend,
+                    );
+                    let views = spring_pose::printed::leaf_views(
+                        self.scene.design,
+                        &self.scene.base.placements,
+                        &base.general,
+                        self.scene.members,
+                        self.backend,
+                    )
+                    .ok()?;
+                    for (i, &h) in self.scene.members.iter().enumerate() {
+                        let body = views
+                            .iter()
+                            .find(|v| v.member == i)
+                            .map(|v| v.rigid)
+                            .or(h)?;
+                        let d = deltas.get(i)?;
+                        let relative = [0, 2].map(|k| d[k].compose(&frames[k]));
+                        let pad = i == a.members.b;
+                        if !spring_pose::printed::leaf_clear(
+                            self.backend,
+                            leaf.leaf,
+                            [lengths[0], lengths[2]],
+                            relative,
+                            body,
+                            pad,
+                        )
+                        .ok()?
+                        {
+                            return None;
+                        }
+                    }
+                    for hw in &self.scene.hardware {
+                        let d = deltas.get(hw.owner?)?;
+                        let relative = [0, 2].map(|k| d[k].compose(&frames[k]));
+                        if !spring_pose::printed::leaf_clear(
+                            self.backend,
+                            leaf.leaf,
+                            [lengths[0], lengths[2]],
+                            relative,
+                            *hw.handle.as_ref().ok()?,
+                            false,
+                        )
+                        .ok()?
+                        {
+                            return None;
+                        }
+                    }
+                    (
+                        [
+                            leaf.leaf.rate(leaf.material) * (leaf.leaf.nose - hi),
+                            leaf.leaf.rate(leaf.material) * (leaf.leaf.nose - lo),
+                        ],
+                        [s_lo, s_hi],
+                        (0.1 * leaf.leaf.length - (leaf.leaf.nose - lo)).min(leaf.leaf.nose - hi),
+                    )
+                }
+                Body::PrintedCoil(coil) => {
+                    if !coaxial(&frames) {
+                        return None;
+                    }
+                    let stress = [
+                        coil.coil.limits(coil.fdm, hi).ok()?.0,
+                        coil.coil.limits(coil.fdm, lo).ok()?.0,
+                    ];
+                    let envelope = coil.envelope(hi);
+                    for (i, &h) in self.scene.members.iter().enumerate() {
+                        let d = deltas.get(i)?;
+                        let relative = std::array::from_fn(|k| d[k].compose(&frames[k]));
+                        if !disc_clear(self.backend, envelope, lengths, relative, h?) {
+                            return None;
+                        }
+                        if i == a.members.a || i == a.members.b {
+                            let z = if i == a.members.a { [0.0; 3] } else { lengths };
+                            let terminals = std::array::from_fn::<_, 3, _>(|k| {
+                                relative[k].compose(&Transform::translation(0.0, 0.0, z[k]))
+                            });
+                            if !terminals.iter().all(|f| same_frame(f, &terminals[0])) {
+                                return None;
+                            }
+                        }
+                    }
+                    for hw in &self.scene.hardware {
+                        let d = deltas.get(hw.owner?)?;
+                        let relative = std::array::from_fn(|k| d[k].compose(&frames[k]));
+                        if !disc_clear(
+                            self.backend,
+                            envelope,
+                            lengths,
+                            relative,
+                            *hw.handle.as_ref().ok()?,
+                        ) {
+                            return None;
+                        }
+                    }
+                    (
+                        [coil.coil.force(hi), coil.coil.force(lo)],
+                        stress,
+                        lo - coil.coil.min_length(coil.fdm),
+                    )
+                }
+                _ => return None,
+            };
+            let (force, corrected_stress, min_bind_margin) = measures;
+            let force_at = if lengths[0] <= lengths[2] {
+                [[last.q; 2], [first.q; 2]]
+            } else {
+                [[first.q; 2], [last.q; 2]]
+            };
+            Some(SpringRange {
+                site: a.site,
+                length: [lo, hi],
+                force,
+                force_at,
+                corrected_stress,
+                min_bind_margin,
+                certified: false,
+            })
+        })();
+        self.backend.arena_truncate(mark).ok()?;
+        result
     }
 
     fn torsion_sweep(&mut self, pts: &[Pt]) -> Option<bool> {

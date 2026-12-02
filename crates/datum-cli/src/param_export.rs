@@ -315,7 +315,7 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
             components
                 .iter()
                 .filter_map(|&c| match plan.components[c].source {
-                    Source::Made(s) | Source::Reference(s) => Some(s),
+                    Source::Made(s) | Source::Reference(s) | Source::LeafHost(s) => Some(s),
                     Source::Purchased(_) | Source::DeformedElement(_) => None,
                 })
                 .collect()
@@ -342,7 +342,9 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
             }
         }
     }
-    if let Err(code) = crate::pre_write_gate(design, &roots, &source, args.check_obligations) {
+    if let Err(code) =
+        crate::pre_write_gate(design, &roots, &source, args.check_obligations, args.fem)
+    {
         eprintln!("error: the design was refused before writing — nothing was written");
         return code;
     }

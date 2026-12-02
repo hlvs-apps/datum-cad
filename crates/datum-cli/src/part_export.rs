@@ -77,6 +77,8 @@ pub struct PlannedPart {
     pub deliverable: String,
     /// The part's geometry, lowered on its own (its modeling frame).
     pub shape: ShapeId,
+    /// A derived print built at the coil's free length.
+    pub coil: Option<datum_core::spring::printed::Coil>,
     /// The collision-free file stem (`<stem>.step` / `<stem>.stl`).
     pub stem: String,
     /// The part's resolved print orientation (its build direction, part-local): the
@@ -260,7 +262,38 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
             &mut counts,
         );
     }
+    let mut coils = Vec::<(datum_core::spring::printed::Coil, String, ShapeId, usize)>::new();
+    let mut sites = BTreeSet::new();
+    if design
+        .springs
+        .iter()
+        .any(|s| matches!(s.kind, datum_core::spring::SpringKind::PrintedCoil(_)))
+    {
+        for emit in emits {
+            let Some(root) = emit.shape else {
+                continue;
+            };
+            let graph = build_graph_for(design, root);
+            let bindings = datum_core::spring::SpringBindings::new(design, &graph);
+            for (i, site) in design.spring_sites.iter().enumerate() {
+                let Some(datum_core::spring::SpringKind::PrintedCoil(coil)) =
+                    design.springs.get(site.spring.0).map(|s| s.kind)
+                else {
+                    continue;
+                };
+                if !matches!(bindings.resolve(site), Ok(Some(_))) || !sites.insert(i) {
+                    continue;
+                }
+                if let Some((_, _, _, count)) = coils.iter_mut().find(|p| p.0 == coil) {
+                    *count += 1;
+                } else {
+                    coils.push((coil, emit.name.clone(), root, 1));
+                }
+            }
+        }
+    }
     let mut names: Vec<String> = named.iter().map(|(n, _, _)| n.clone()).collect();
+    names.extend((1..=coils.len()).map(|i| format!("printed-coil-{i}")));
     // A mechanism assembly also gets its GLOBAL STEP, named by its `emit` — `<emit>_assembly`
     // when that is already a part's name. ONE `file_stems` call over the parts' and the
     // assemblies' names makes every stem distinct (parts first, so theirs are unchanged).
@@ -277,7 +310,8 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
         }
     }
     let mut stems = file_stems(&names);
-    let assembly_stems = stems.split_off(named.len());
+    let assembly_stems = stems.split_off(named.len() + coils.len());
+    let coil_stems = stems.split_off(named.len());
     plan.assemblies = assemblies
         .into_iter()
         .zip(assembly_stems)
@@ -288,9 +322,21 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
             name,
             deliverable,
             shape,
+            coil: None,
             stem,
             print_up: resolver.part(shape).print_up,
             count: counts.get(k).copied().unwrap_or(1),
+        });
+    }
+    for ((coil, deliverable, shape, count), stem) in coils.into_iter().zip(coil_stems) {
+        plan.parts.push(PlannedPart {
+            name: stem.clone(),
+            deliverable,
+            shape,
+            coil: Some(coil),
+            stem,
+            print_up: coil.print_up,
+            count,
         });
     }
     plan
@@ -406,6 +452,13 @@ pub struct Exported {
     pub warnings: Vec<datum_core::Diagnostic>,
 }
 
+/// Checks required before the staged files can be written.
+#[derive(Clone, Copy)]
+pub struct ExportChecks {
+    pub obligations: bool,
+    pub fem: bool,
+}
+
 /// Lower every planned part (nothing is written if one fails), then write them all
 /// through [`write_part_files`].
 #[cfg(feature = "occt")]
@@ -416,7 +469,7 @@ pub fn export_parts(
     plan: &PartPlan,
     dir: &Path,
     deflection: f64,
-    check_obligations: bool,
+    checks: ExportChecks,
 ) -> Result<Exported, ExportError> {
     use datum_core::geom::lower_shape_to_with_warnings;
     use datum_occt::OcctBackend;
@@ -435,14 +488,41 @@ pub fn export_parts(
         (datum_core::geom::Handle, Vec<datum_core::Diagnostic>),
     > = std::collections::BTreeMap::new();
     for part in &plan.parts {
-        let key = canon.id(part.shape);
+        let key = if part.coil.is_some() {
+            None
+        } else {
+            canon.id(part.shape)
+        };
         if let Some((h, w)) = key.and_then(|k| built_once.get(&k)) {
             warnings.extend(w.iter().cloned());
             lowered.push((part, *h));
             continue;
         }
         let t0 = std::time::Instant::now();
-        let built = lower_shape_to_with_warnings(design, &mut backend, part.shape);
+        let built = if let Some(coil) = part.coil {
+            let mut scratch = Design::default();
+            let span = design
+                .shapes
+                .get(part.shape.0)
+                .map_or(datum_core::span::Span::new(0, 0), |s| s.span);
+            let shape = coil.geometry(&mut scratch, coil.free, span);
+            lower_shape_to_with_warnings(&scratch, &mut backend, shape).and_then(|l| {
+                use datum_core::geom::GeometryBackend;
+                match backend.valid_single_solid(l.handle) {
+                    Ok(true) => Ok(l),
+                    Ok(false) => Err(vec![datum_core::Diagnostic::error(
+                        "relaxed printed coil is not one solid",
+                        span,
+                    )
+                    .with_code("E0845")]),
+                    Err(e) => Err(vec![
+                        datum_core::Diagnostic::error(e.message, span).with_code("E0845")
+                    ]),
+                }
+            })
+        } else {
+            lower_shape_to_with_warnings(design, &mut backend, part.shape)
+        };
         export_profile(&format!("lower part `{}`", part.name), t0);
         match built {
             Ok(l) => {
@@ -469,7 +549,7 @@ pub fn export_parts(
         design,
         roots,
         source,
-        (&lowered, &plan.assemblies, check_obligations),
+        (&lowered, &plan.assemblies, checks),
         dir,
         deflection,
     )?;
@@ -500,7 +580,7 @@ pub fn export_parts(
     _plan: &PartPlan,
     _dir: &Path,
     _deflection: f64,
-    _check_obligations: bool,
+    _checks: ExportChecks,
 ) -> Result<Exported, ExportError> {
     Err(ExportError {
         diags: Vec::new(),
@@ -535,17 +615,17 @@ fn write_part_files(
     design: &Design,
     roots: &[ShapeId],
     source: &datum_core::diag::SourceMap,
-    (lowered, assemblies, check_obligations): (
+    (lowered, assemblies, checks): (
         &[(&PlannedPart, datum_core::geom::Handle)],
         &[PlannedAssembly],
-        bool,
+        ExportChecks,
     ),
     dir: &Path,
     deflection: f64,
 ) -> Result<(Vec<WrittenPart>, Vec<WrittenAssembly>), ExportError> {
     // D13 — nothing may be written before the gate admits the design.
     let t0 = std::time::Instant::now();
-    let gate = crate::pre_write_gate(design, roots, source, check_obligations);
+    let gate = crate::pre_write_gate(design, roots, source, checks.obligations, checks.fem);
     export_profile("pre-write gate (joint proofs + insertion)", t0);
     gate.map_err(|code| ExportError {
         diags: Vec::new(),
@@ -618,7 +698,12 @@ fn stage_and_commit(
         let t0 = std::time::Instant::now();
         // A union deliverable (an assembled layout) is written as a named, grouped STEP:
         // one sub-assembly per nested union, one named component per member.
-        let written = match datum_core::step_names::named_tree(design, part.shape, &part.stem) {
+        let tree = if part.coil.is_none() {
+            datum_core::step_names::named_tree(design, part.shape, &part.stem)
+        } else {
+            None
+        };
+        let written = match tree {
             Some(tree) => backend.write_step_named(*handle, &tree, &step),
             None => backend.write_step(*handle, &step),
         };

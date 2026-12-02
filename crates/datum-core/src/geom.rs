@@ -71,9 +71,10 @@ pub use brep::{
 
 pub use fem::{
     FemBound, FemCase, FemChanges, FemExtremum, FemFixture, FemFixtureReport, FemForce,
-    FemForceReport, FemIndeterminate, FemInvalid, FemLayerPeak, FemLevel, FemLimits, FemMaterial,
-    FemMeshSpec, FemOutcome, FemPeakSurface, FemPrint, FemQuantity, FemRegionKind, FemReport,
-    FemRun, FemSafetyFactor, FemStage, FemStressMode, FemTimings, FemTool, FemVtu, FemZone,
+    FemForceReport, FemIndeterminate, FemInvalid, FemLayerPeak, FemLeafGauge, FemLeafLevel,
+    FemLevel, FemLimits, FemMaterial, FemMeshSpec, FemOutcome, FemPeakSurface, FemPrint,
+    FemQuantity, FemRegionKind, FemReport, FemRun, FemSafetyFactor, FemStage, FemStressMode,
+    FemTimings, FemTool, FemVtu, FemZone,
 };
 pub use memo::{GeomMemo, MemoSlot, MemoStats, StructId, GEOM_MEMO_ENV};
 
@@ -2103,6 +2104,18 @@ pub trait GeometryBackend {
                 detail: "this backend does not run FEM; FEM needs the OCCT backend".to_string(),
             },
         )))
+    }
+
+    /// Compute the two mesh levels of a printed leaf's nominal bending strain.
+    /// The caller checks convergence of this gauge and the deflection.
+    fn structural_leaf(
+        &mut self,
+        _case: &FemCase,
+        _gauge: FemLeafGauge,
+    ) -> GeometryResult<[FemLeafLevel; 2]> {
+        Err(GeometryError::new(
+            "printed leaf FEM needs the OCCT backend",
+        ))
     }
 
     /// Mark the current END of the shape arena (P3 — bounded memory in long sampling
@@ -5182,7 +5195,7 @@ fn lower_root(
                 warnings.extend(untraced.iter().map(|u| u.warning(design)));
                 // The unions that hold a turned part — the root among them — are rebuilt
                 // from it, so `clearance(machine, x)` reads the envelope too.
-                recompose_turned_unions(design, backend, &before, &mut placements);
+                recompose_placed_unions(design, backend, &before, &mut placements);
                 if let Some(r) = placement_of(&placements, root) {
                     handle = r;
                 }
@@ -5218,7 +5231,7 @@ fn lower_root(
 /// INDETERMINATE, never a pass). The entries are in bottom-up order (a union's members are
 /// recorded while it is lowered, before it is), so one forward pass rebuilds nested unions
 /// before the unions that hold them.
-fn recompose_turned_unions(
+pub(crate) fn recompose_placed_unions(
     design: &Design,
     backend: &mut impl GeometryBackend,
     before: &[(ShapeId, Handle)],

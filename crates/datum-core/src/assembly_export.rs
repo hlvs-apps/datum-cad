@@ -156,6 +156,56 @@ pub fn spring_assembly_graph(design: &Design, root: ShapeId) -> Option<AssemblyG
         .then_some(graph)
 }
 
+/// Finished leaf hosts in their member-local frames for exact-body exporters.
+pub fn lower_working_leaf_hosts(
+    design: &Design,
+    root: ShapeId,
+    backend: &mut impl GeometryBackend,
+) -> Result<Vec<(ShapeId, Handle)>, Vec<Diagnostic>> {
+    if design.printed_leaves.is_empty() {
+        return Ok(Vec::new());
+    }
+    let scoped = design.scoped_to(root);
+    let graph = crate::assembly::build_graph_for(&scoped, root);
+    let solved = crate::assembly::solve(&scoped, &graph);
+    let (_, placements) = lower_shape_to(&scoped, backend, root)?;
+    let members: Vec<_> = graph
+        .parts
+        .iter()
+        .map(|p| placement_of(&placements, p.shape))
+        .collect();
+    let poses = resolve_finished_poses(&scoped, &graph, &solved, &members, backend);
+    if !poses.diagnostics.is_empty() {
+        return Err(poses.diagnostics);
+    }
+    crate::spring_pose::printed::leaf_views(
+        &scoped,
+        &solved.placements,
+        &poses.general,
+        &members,
+        backend,
+    )
+    .map_err(|d| vec![d])?
+    .into_iter()
+    .map(|view| {
+        let frame = solved.placement(view.member).ok_or_else(|| {
+            vec![
+                Diagnostic::error("working leaf host is unplaced", Span::new(0, 0))
+                    .with_code("E0845"),
+            ]
+        })?;
+        let local = place(backend, view.working, &frame.inverse()).map_err(|e| {
+            let span = design
+                .shapes
+                .get(view.host.0)
+                .map_or(Span::new(0, 0), |s| s.span);
+            vec![Diagnostic::error(e.message, span).with_code("E0845")]
+        })?;
+        Ok((view.host, local))
+    })
+    .collect()
+}
+
 /// Resolve the springs at the supplied placements, reserving names already used by
 /// members, nested assembly groups and other hardware.
 pub fn plan_springs<'a>(
@@ -204,6 +254,7 @@ pub fn plan_springs<'a>(
             poses
                 .general
                 .into_iter()
+                .filter(|p| !crate::spring_pose::printed::is_leaf(p))
                 .map(|p| SpringBody::General(Box::new(p))),
         )
         .collect();
@@ -430,7 +481,7 @@ fn plan_assembly_with_warnings(
     backend: &mut impl GeometryBackend,
 ) -> Result<(ExportPlan, Vec<Diagnostic>), Vec<Diagnostic>> {
     let Lowered {
-        placements,
+        mut placements,
         warnings,
         ..
     } = match root {
@@ -438,6 +489,16 @@ fn plan_assembly_with_warnings(
         None => lower_with_placements_with_warnings(design, backend)?,
     };
     let names = member_display_names(design, graph);
+    let relaxed = (!design.printed_leaves.is_empty()).then(|| placements.clone());
+    crate::spring_pose::printed::apply_working_members(
+        design,
+        graph,
+        solved,
+        &mut placements,
+        true,
+        backend,
+    )
+    .map_err(|d| vec![d])?;
     let mut items: Vec<AssemblyStepItem> = Vec::new();
     for (i, (part, name)) in graph.parts.iter().zip(&names).enumerate() {
         let Some(handle) = placement_of(&placements, part.shape) else {
@@ -467,7 +528,7 @@ fn plan_assembly_with_warnings(
         graph,
         solved,
         items.iter().map(|i| i.name.as_str()),
-        &placements,
+        relaxed.as_ref().unwrap_or(&placements),
         backend,
     )?;
     let n_springs = springs.len();

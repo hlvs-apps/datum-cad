@@ -1054,6 +1054,8 @@ silently. **Fix:** do not cut or fuse over the placed joint features; keep the b
 socket / barrel intact around its opening.
 
 #### E0736 — a joint feature is not intact in its part (kernel)
+
+An integral printed leaf also fails here if a cut removes material from the flexible gauge, if host material enters that gauge, or if the split and recombination cannot reproduce the relaxed host.
 A placed joint feature (ball, socket — its fingers and lips —, pin, barrel) lost material in
 its final part: a later `cut` or trim removed part of it, so the analytic proofs (which read
 the builder's geometry) no longer describe the part. The message names the feature, the
@@ -1083,6 +1085,8 @@ keep the part's other material out of the joint's space (do not fuse collars, po
 bodies into the socket / barrel or the room its fingers flex into).
 
 #### E0740 — a jointed part is not one piece (kernel)
+
+For an integral leaf, the relaxed host and leaf must print as one connected solid.
 `build -o` / `export` / `assembly` / `verify`: a part that carries a joint feature is two or
 more separate pieces of material — typically the socket / ball placed so it does not meet
 the part's body (`move(j.socket, …, 5mm + j.receiver_bottom)` over a 4 mm plate leaves a
@@ -1099,6 +1103,8 @@ let cup = fuse(move(box(20mm, 12mm, 4mm), 0mm, -6mm, 0mm), sock);  // [E0740] 2 
 `z = j.mover_top` above it — or remove the stray piece.
 
 #### E0741 — a joint feature is barely attached to its part (kernel)
+
+For an integral leaf, keep the full embedded root intact and provide a fused interface of at least the designed beam section area.
 The part is one piece, but a joint feature shares only a hairline interface with the rest of
 it (a thin stem, a sliver of overlap). The contact area is measured exactly —
 `(A(feature) + A(rest) − A(part)) / 2` from the kernel's face areas — and must reach the
@@ -2283,6 +2289,16 @@ does not retain its leg.
 **Fix:** reduce initial tension, or resize the pin, retainer or slot so the wire
 end can engage and stay captured through travel.
 
+#### E0848 — printed spring outside its print or analytical domain
+
+The leaf or rectangular coil has dimensions outside its documented ratios,
+the selected material or process lacks the FDM filament settings, the section
+is below the FDM minimum wall, or a leaf bends more than 10% of its span.
+`spring_fem` also requires a printed application.
+
+**Fix:** assign a supported filament and manufacturing process, resize the
+section and working range, or request FEM on a printed spring site.
+
 #### E0849 — O-ring gland exceeds its geometry limits
 
 The ring ID stretches outside 0–5%, its installed cord squeezes outside
@@ -2339,13 +2355,17 @@ the rail and install it while holding preload. Hook-on requires a common removab
 and an unobstructed slide. Strip and O-ring closure require a straight axial path. A
 torsion winding transition without a swept clearance certificate remains indeterminate.
 
-#### W0833 — settled effort could not decide the obligation
+#### W0833 — settled effort or requested spring FEM is unresolved
 
 The equilibrium leaves multiple allocations of the contact reactions or driver
-efforts, and the certified bounds cannot decide the comparison.
+efforts, and the certified bounds cannot decide the comparison. A requested
+printed-spring FEM check also reports W0833 when it was skipped, the operating
+load or mesh could not be resolved, or the available linear result did not
+corroborate the model.
 
 **Fix:** use a determinate load path or a requirement decided by the full
-certified interval.
+certified interval. For FEM, use `--fem` or `datum simulate` with gmsh and CalculiX
+installed and keep the case within the small-displacement domain.
 
 ## 5. Phase: module loader (`module.rs`) — imports & the sandbox
 

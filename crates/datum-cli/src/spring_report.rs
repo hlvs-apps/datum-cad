@@ -226,12 +226,14 @@ pub(crate) fn render(
                 .and_then(|s| design.springs.get(s.spring.0))
                 .map(|s| s.kind);
             use datum_core::spring::{strip::StripSpring, SpringKind};
-            let kind = match kind {
+            let label = match kind {
                 Some(SpringKind::Extension(_)) => "extension",
                 Some(SpringKind::Torsion(_)) => "torsion",
                 Some(SpringKind::Strip(StripSpring::Disc(_))) => "disc",
                 Some(SpringKind::Strip(StripSpring::Wave(_))) => "wave",
                 Some(SpringKind::Ring(_)) => "O-ring",
+                Some(SpringKind::Leaf(_)) => "printed leaf",
+                Some(SpringKind::PrintedCoil(_)) => "printed coil",
                 _ => "spring",
             };
             let (effort, unit) = match pose.force {
@@ -239,16 +241,24 @@ pub(crate) fn render(
                 Effort::Torque(value) => (format!("{value:.6} N·mm"), "rad"),
                 Effort::GeometryOnly => ("geometry only".into(), "mm"),
             };
+            let (deformation, suffix) = match kind {
+                Some(SpringKind::Leaf(leaf)) => (leaf.nose - pose.length, " deflection"),
+                _ => (pose.length, ""),
+            };
             print!(
-                "spring #{} ({kind}): {effort} at {:.6} {unit} | bearing {}, clearance {}",
+                "spring #{} ({label}): {effort} at {deformation:.6} {unit}{suffix} | bearing {}, clearance {}",
                 pose.site.0,
-                pose.length,
                 pose.bearing.tag(),
                 pose.clearance.tag()
             );
             if !matches!(pose.force, Effort::GeometryOnly) {
+                let measure = if matches!(label, "printed leaf" | "printed coil") {
+                    " strain"
+                } else {
+                    " MPa"
+                };
                 print!(
-                    ", strength {} ({:.6}/{:.6} MPa)",
+                    ", strength {} ({:.6}/{:.6}{measure})",
                     pose.strength.tag(),
                     pose.corrected_stress,
                     pose.stress_limit
@@ -401,4 +411,44 @@ pub(crate) fn force_obligations(design: &Design, roots: &[ShapeId], source: &Sou
     } else {
         Status::Pass
     }
+}
+
+pub(crate) fn fem_status(
+    design: &Design,
+    roots: &[ShapeId],
+    source: &SourceMap,
+    run: bool,
+    dir: Option<&std::path::Path>,
+) -> Status {
+    if design.fem_springs.is_empty() {
+        return Status::Pass;
+    }
+    #[cfg(feature = "occt")]
+    let mut backend = datum_occt::OcctBackend::new();
+    #[cfg(not(feature = "occt"))]
+    let mut backend = datum_core::geom::StubBackend::new();
+    let mut status = Status::Pass;
+    for result in datum_core::fem_run::check_springs(design, roots, run, dir, &mut backend) {
+        match result {
+            Ok(r) => {
+                if let Some(analytic) = r.analytical_root_strain {
+                    println!(
+                        "PASS: spring #{} FEM | root strain {:.6} (analytic {analytic:.6}), deflection {:.6} mm (analytic {:.6} mm), observed safety factor {:.6}",
+                        r.site.0, r.strain_screen, r.displacement, r.analytical_displacement, r.safety_factor,
+                    );
+                } else {
+                    println!(
+                        "PASS: spring #{} FEM | deflection {:.6} mm (analytic {:.6} mm), strain {:.6}, safety factor {:.6}",
+                        r.site.0, r.displacement, r.analytical_displacement, r.strain_screen, r.safety_factor,
+                    );
+                }
+            }
+            Err(d) => {
+                let verdict = if d.severity == datum_core::Severity::Error { Status::Fail } else { Status::Indeterminate };
+                status = joint::worst(status, verdict);
+                eprint!("{}", render_all_mapped(&[d], source));
+            }
+        }
+    }
+    status
 }

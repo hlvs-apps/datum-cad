@@ -1202,7 +1202,9 @@ pub fn check_poses<B: GeometryBackend>(
         let names: Vec<String> = params.iter().map(|n| format!("`{n}`")).collect();
         let span = match occ.placed {
             Placed::Member(_) | Placed::Nut(_) => match plan.components[occ.component].source {
-                Source::Made(s) | Source::Reference(s) => design.shapes.get(s.0).map(|s| s.span),
+                Source::Made(s) | Source::Reference(s) | Source::LeafHost(s) => {
+                    design.shapes.get(s.0).map(|s| s.span)
+                }
                 Source::Purchased(p) => design.standard_parts.get(p).map(|p| p.span),
                 Source::DeformedElement(ref p) => {
                     design.spring_sites.get(p.site().0).map(|s| s.span)
