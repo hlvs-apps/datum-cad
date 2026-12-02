@@ -18,6 +18,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   to Fusion. See the [fixed-cap example](examples/compression_spring.datum) and
   [two-pose plunger](examples/compression_spring_travel.datum).
 
+- Add pull springs on measured pins, torsion springs on pivots, single-disc and
+  single-turn wave springs, and geometry-only O-ring face glands. Check
+  kind-specific force, torque, capture and fit, and include the working shapes in
+  assembled STEP, Fusion export and the BOM.
 - Settle passive spring mechanisms under `load` and unilateral `spring_stop` contact.
   Assembly verifies finished stop bearings and reports preload-held contact, reaction
   and signed holding effort. Use `stop_reaction`, `drive_force` and `drive_torque`

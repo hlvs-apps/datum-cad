@@ -2184,7 +2184,8 @@ with sufficient running clearance and bounded radial play.
 The measured rod or bore does not continuously cover the active coils, its axis
 drifts outside the guide tolerance, or its radial gap is outside the running
 clearance and declared maximum play. The gap includes stock diameter tolerance
-and compression-induced diameter growth.
+and compression-induced diameter growth. Torsion mandrel checks also bound diameter
+contraction and axial growth during winding.
 
 **Fix:** align and extend the finished guide, resize the rod or bore, or reduce
 the spring's required lateral clearance.
@@ -2195,7 +2196,9 @@ The kernel finds no correctly facing planar seat within 0.025 mm of its locator,
 or the ground end has no positive-area contact at the finished plane. A stop
 locator can miss the measured plane by more than the 0.000001 mm contact tolerance.
 An active stop also fails when the finished faces lack overlap at the contact
-point or the two finished solids interpenetrate.
+point or the two finished solids interpenetrate. For strip springs the rim or crest must
+have backed line contact. An extension hook needs a measurable finished pin bearing. Both
+gland walls and lid coverage must be measurable for an O-ring.
 
 **Fix:** put the locators on the finished bearing planes and provide material
 under the grounded coil end or at the stop contact.
@@ -2262,12 +2265,14 @@ the exact operating coil could not be extracted as a B-rep for parametric export
 
 **Fix:** adjust the coil dimensions, pitch or travel within the construction limits.
 
-#### E0846 — driver metric has the wrong dimension
+#### E0846 — metric has the wrong effort dimension
 
 The selected joint is a pivot for `drive_force`, or a rail or slide for
-`drive_torque`.
+`drive_torque`. A force or torque obligation can also select the wrong kind of spring.
+An O-ring application has no effort metric.
 
-**Fix:** use `drive_torque` for a pivot and `drive_force` for axial drivers.
+**Fix:** use `drive_torque` for a pivot and `drive_force` for axial drivers. Use
+`spring_torque` for torsion and `spring_force` for axial springs.
 
 #### E0847 — wire end cannot be captured or coiled
 
@@ -2306,7 +2311,8 @@ travel or service swell into the supported range of the kind.
 
 A passive loop, unswept or combined driver, or an unresolved bearing/guide/obstacle
 interaction prevented a conservative bound between samples. A sampled failure
-still rejects the operating range.
+still rejects the operating range. A successful force or torque calculation alone cannot
+certify hook or leg capture, wave sweep containment, or clearance over a changing gland.
 
 **Fix:** bound or constrain the driver, simplify the spring seats or guides, or
 increase moving clearance over the reported interval.
@@ -2329,7 +2335,9 @@ transition, prove that the closure can hold preload, or finish within its cap.
 **Fix:** provide a straight coaxial entry and enough room for the relaxed coil,
 and secure the closing member before releasing the preload hold. For a supported axial
 carriage, provide a bonded stop with a finished contact face at the opening end of
-the rail and install it while holding preload.
+the rail and install it while holding preload. Hook-on requires a common removable keeper
+and an unobstructed slide. Strip and O-ring closure require a straight axial path. A
+torsion winding transition without a swept clearance certificate remains indeterminate.
 
 #### W0833 — settled effort could not decide the obligation
 

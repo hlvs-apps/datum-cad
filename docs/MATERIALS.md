@@ -93,9 +93,19 @@ Language property names: `density`, `youngs_modulus`, `poisson_ratio`,
   (repeated 0.39 %). For every material the permissible strain is below the break strain in
   the same direction (a unit test enforces it).
 
+## Formed spring strip
+
+Use `spring_strip(E, nu, Rp02)` for a disc or wave spring. Specify Young's
+modulus, Poisson's ratio and the minimum 0.2% proof stress of the finished
+stock. The screen allows up to 80% of that proof stress in operation. The
+BOM records all three stock properties with the spring dimensions. Use
+formed-stock data for the chosen sheet or flat wire and its treatment.
+[Strip spring forms and limits](../LANGUAGE.md#general-spring-kinds-and-seals)
+
 ## Round spring wire
 
-Select these stock materials explicitly in `compression_spring`. Their language properties
+Select these stock materials explicitly in `compression_spring`, `extension_spring`, or
+`torsion_spring`. Their language properties
 are `density`, `youngs_modulus`, and `shear_modulus`. `wire_tensile_strength(wire, d)` reads
 the minimum tensile strength of the drawing grade at the selected nominal diameter. The
 stock records are separate from bulk fabrication materials and optimizer candidates.

@@ -1228,6 +1228,36 @@ read the certified bounds with `datum simulate --motion`. The two-pose
 [plunger example](../examples/compression_spring_travel.datum) gives 39.794922 N at
 32 mm and 66.324870 N at 28 mm. See [Springs](../LANGUAGE.md#96-springs).
 
+#### A pull spring on two pins
+
+Place the pins with ordinary rigid connectors. Locate the bearing points with +Z along
+the pull and +Y along both pins. Use `spring(a, b, pull)` and leave a common pin end
+accessible until both hooks are seated. Install the backing keeper before releasing
+the preload. [Extension fixture](../examples/extension_spring.datum)
+
+#### A torsion-sprung lid
+
+Use the existing axle and hub from `pivot`. Locate one retaining slot on each
+corresponding member and set the winding preload with `torsion_on`. Compare
+`spring_torque(site)` with a constant `Torque` threshold. Check the finished leg
+bearing and mandrel clearance. The torsion fixture passes the working-pose checks
+and exits 3 from assembly when its winding path and continuous capture remain
+indeterminate. [Torsion fixture](../examples/torsion_spring.datum)
+
+#### A disc spring under a cap
+
+Apply one `disc_spring` between the lower outer rim seat and the upper inner rim seat.
+Make both planes continuous across their respective rims, and leave the full insertion
+stroke before fastening the cap. Disc stacks and multi-turn wave springs are outside
+the supported model. [Disc fixture](../examples/disc_spring.datum), [wave fixture](../examples/wave_spring.datum)
+
+#### An O-ring face seal
+
+Cut a rectangular groove with uninterrupted cylindrical walls in the floor member.
+Locate the floor and lid on their finished planes. Use `o_ring_gland` with a fractional
+service swell and allow straight lid closure from the open groove. The report checks
+geometry and leaves sealing pressure unspecified. [Face seal fixture](../examples/spring_o_ring.datum)
+
 ### 6.15 A plunger held closed by its spring
 
 Use a captive rail with a round guide and an anti-rotation key. Omit `at` so the
@@ -1498,7 +1528,9 @@ region).
       `Solid`.
 - [ ] Standard parts within the modeled subset; `cap_screw` has a length, `hex_nut`
       does not.
-- [ ] For each spring, emit both located seats and any guide in a complete assembly.
+- [ ] Emit the whole spring application in one assembly with both seats, any guide and both torsion leg slots.
+- [ ] Use `spring_force` for axial springs and `spring_torque` for torsion. Use geometry checks for O-rings.
+- [ ] Keep hook-on, winding or groove entry accessible before installing the last keeper or lid.
 - [ ] Put stop locators on finished bearing planes and use a support rigidly anchored to ground.
 - [ ] Apply operating loads in the ground axes. Use a separate emitted pose for each load case.
 - [ ] Keep pin and rail retention when a stop opens. Run `datum assembly` to verify it.
