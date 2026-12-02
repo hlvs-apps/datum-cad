@@ -92,13 +92,28 @@ impl FinishedStatics {
         let mark = backend.arena_mark();
         let nominal_springs = spring_pose::resolve_poses(design, graph, base);
         let springs = FinishedSeats::measure(design, &nominal_springs, members, backend);
-        let poses = springs.resolve(design, graph, base);
+        let mut poses = springs.resolve(design, graph, base);
+        springs.finish_general(design, &mut poses, members, backend);
         proof.diagnostics.extend(poses.diagnostics);
         for pose in &poses.elements {
             let mark = backend.arena_mark();
             proof
                 .diagnostics
                 .extend(spring_pose::measure_pose(design, pose, members, backend).diagnostics);
+            if let Err(e) = backend.arena_truncate(mark) {
+                proof
+                    .diagnostics
+                    .push(pose.diagnostic(design, e.message, "W0831"));
+            }
+        }
+        for pose in &poses.general {
+            let mark = backend.arena_mark();
+            if let Err(d) = pose
+                .lower_world(design, backend)
+                .and_then(|body| pose.bearing(design, body, members, backend))
+            {
+                proof.diagnostics.push(d);
+            }
             if let Err(e) = backend.arena_truncate(mark) {
                 proof
                     .diagnostics

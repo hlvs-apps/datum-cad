@@ -77,8 +77,7 @@ impl Bom {
         // A site ID is the same physical application in every view of that assembly.
         for site in &design.spring_sites {
             if let Some(spec) = design.springs.get(site.spring.0) {
-                let SpringKind::Compression(coil) = spec.kind;
-                *groups.entry(compression_line_key(coil)).or_insert(0) += 1;
+                *groups.entry(spring_line_key(spec.kind)).or_insert(0) += 1;
             }
         }
 
@@ -210,12 +209,75 @@ fn line_key(part: &StandardPart) -> LineKey {
     }
 }
 
-fn compression_line_key(coil: Compression) -> LineKey {
-    let wire = coil.wire();
-    let stock = match wire.material {
+fn wire_stock(material: WireMaterialId) -> &'static str {
+    match material {
         WireMaterialId::Dh => "EN 10270-1 DH",
         WireMaterialId::Ns14310 => "EN 10270-3 1.4310 NS",
+    }
+}
+
+fn spring_line_key(kind: SpringKind) -> LineKey {
+    use crate::spring::strip::StripSpring;
+    let (norm, kind_name, designation) = match kind {
+        SpringKind::Compression(coil) => return compression_line_key(coil),
+        SpringKind::Extension(s) => {
+            let wire = s.wire();
+            ("EN 13906-2", "extension spring", format!(
+                "{}, wire Ø{} mm, mean Ø{} mm, free bearing gap {} mm, {} body turns, full machine hooks, bend radius {} mm, initial tension {} N",
+                wire_stock(wire.material), wire.d, wire.mean_d, s.free_length(), s.body_turns(), s.bend_radius(), s.initial_tension()))
+        }
+        SpringKind::Torsion(s) => {
+            let wire = s.wire();
+            let [a, b] = s.leg_lengths();
+            (
+                "EN 13906-3",
+                "torsion spring",
+                format!(
+                    "{}, wire Ø{} mm, mean Ø{} mm, {} turns, tangential legs {a} × {b} mm",
+                    wire_stock(wire.material),
+                    wire.d,
+                    wire.mean_d,
+                    s.active_coils()
+                ),
+            )
+        }
+        SpringKind::Strip(s) => {
+            let stock = s.stock();
+            let dims = format!("OD {} mm, ID {} mm, thickness {} mm, free height {} mm, E {} MPa, ν {}, Rp0.2 {} MPa",
+                s.outer_d(), s.inner_d(), s.solid_length(), s.free_length(), stock.youngs_modulus(), stock.poisson_ratio(), stock.proof_stress());
+            match s {
+                StripSpring::Disc(d) => (
+                    "EN 16984",
+                    "disc spring",
+                    format!("{dims}, cone height {} mm", d.cone_height()),
+                ),
+                StripSpring::Wave(w) => (
+                    "—",
+                    "wave spring",
+                    format!(
+                        "{dims}, single turn, {} waves, end gap {:.6}°",
+                        w.waves(),
+                        w.gap().to_degrees()
+                    ),
+                ),
+            }
+        }
+        SpringKind::Ring(s) => (
+            "—",
+            "O-ring",
+            format!("ID × cord {} × {} mm", s.inner_d(), s.cord()),
+        ),
     };
+    LineKey {
+        norm: norm.into(),
+        kind_name,
+        designation,
+    }
+}
+
+fn compression_line_key(coil: Compression) -> LineKey {
+    let wire = coil.wire();
+    let stock = wire_stock(wire.material);
     let length = coil.min_length();
     let load = coil.force(length);
     // The material and coil-bind limits are properties of the orderable spring.

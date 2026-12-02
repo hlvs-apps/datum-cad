@@ -214,17 +214,56 @@ pub(crate) fn render(
     }
 
     for pose in &collision.poses {
-        let Effort::Force(force) = pose.force else {
-            continue;
+        let effort_unit = match pose.force {
+            Effort::Force(_) => "N",
+            Effort::Torque(_) => "N·mm",
+            Effort::GeometryOnly => "",
         };
-        let guide = pose
-            .guide
-            .map_or(String::new(), |s| format!(", guide {}", s.tag()));
-        print!(
+        if pose.general {
+            let kind = design
+                .spring_sites
+                .get(pose.site.0)
+                .and_then(|s| design.springs.get(s.spring.0))
+                .map(|s| s.kind);
+            use datum_core::spring::{strip::StripSpring, SpringKind};
+            let kind = match kind {
+                Some(SpringKind::Extension(_)) => "extension",
+                Some(SpringKind::Torsion(_)) => "torsion",
+                Some(SpringKind::Strip(StripSpring::Disc(_))) => "disc",
+                Some(SpringKind::Strip(StripSpring::Wave(_))) => "wave",
+                Some(SpringKind::Ring(_)) => "O-ring",
+                _ => "spring",
+            };
+            let (effort, unit) = match pose.force {
+                Effort::Force(value) => (format!("{value:.6} N"), "mm"),
+                Effort::Torque(value) => (format!("{value:.6} N·mm"), "rad"),
+                Effort::GeometryOnly => ("geometry only".into(), "mm"),
+            };
+            print!(
+                "spring #{} ({kind}): {effort} at {:.6} {unit} | bearing {}, clearance {}",
+                pose.site.0,
+                pose.length,
+                pose.bearing.tag(),
+                pose.clearance.tag()
+            );
+            if !matches!(pose.force, Effort::GeometryOnly) {
+                print!(
+                    ", strength {} ({:.6}/{:.6} MPa)",
+                    pose.strength.tag(),
+                    pose.corrected_stress,
+                    pose.stress_limit
+                );
+            }
+        } else if let Effort::Force(force) = pose.force {
+            let guide = pose
+                .guide
+                .map_or(String::new(), |s| format!(", guide {}", s.tag()));
+            print!(
             "spring #{}: {:.6} N at {:.6} mm | bearing {}, clearance {}, strength {} ({:.6}/{:.6} MPa){guide}",
             pose.site.0, force, pose.length, pose.bearing.tag(), pose.clearance.tag(),
             pose.strength.tag(), pose.corrected_stress, pose.stress_limit
         );
+        }
         let mut swept = false;
         for sweep in &motion.sweeps {
             let Some(range) = sweep.springs.iter().find(|s| s.site == pose.site) else {
@@ -253,8 +292,23 @@ pub(crate) fn render(
             };
             let [min, max] = range.force;
             let [at_min, at_max] = range.force_at;
+            if pose.force == Effort::GeometryOnly {
+                print!(
+                    " | {evidence} gland height for {} #{}: {:.6}..{:.6} mm",
+                    driver.kind.form(),
+                    sweep.joint,
+                    range.length[0],
+                    range.length[1]
+                );
+                continue;
+            }
+            let metric = if matches!(pose.force, Effort::Torque(_)) {
+                "torque"
+            } else {
+                "force"
+            };
             print!(
-                " | {evidence} force range for {} #{}: {min:.6} N at {} to {max:.6} N at {}",
+                " | {evidence} {metric} range for {} #{}: {min:.6} {effort_unit} at {} to {max:.6} {effort_unit} at {}",
                 driver.kind.form(),
                 sweep.joint,
                 coord(at_min),

@@ -66,7 +66,7 @@ pub enum Source {
     /// A purchased standard part: `Design::standard_parts[i]`, its envelope frozen.
     Purchased(usize),
     /// A spring in its seat A frame at the operating length.
-    DeformedElement(Box<datum_core::spring_pose::ElementPose>),
+    DeformedElement(Box<datum_core::assembly_export::SpringBody>),
 }
 
 /// One component of the plan (a sub-assembly is not planned: it follows from the paths).
@@ -460,8 +460,8 @@ pub fn plan_deliverable<B: GeometryBackend>(
     )?;
     for spring in springs {
         let component = plan.components.len();
-        let pose = spring.pose.mount_frames[0];
-        let site = spring.pose.site;
+        let pose = spring.pose.frame();
+        let site = spring.pose.site();
         plan.components.push(PlannedComponent {
             name: unique(&mut taken, &spring.name),
             source: Source::DeformedElement(Box::new(spring.pose)),
@@ -743,12 +743,12 @@ pub fn lower_deliverable<B: GeometryBackend>(
             Source::DeformedElement(pose) => {
                 let span = design
                     .spring_sites
-                    .get(pose.site.0)
+                    .get(pose.site().0)
                     .map(|site| site.span)
                     .ok_or_else(|| {
                         vec![super::cx::internal(
                             "missing spring application",
-                            pose.span(),
+                            pose.span(design),
                         )]
                     })?;
                 let depends_on = match &spring_dependencies {

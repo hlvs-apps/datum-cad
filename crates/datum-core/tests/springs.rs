@@ -253,8 +253,17 @@ fn spring_rejects_bad_dimensions_binding_metrics_and_operating_poses() {
         expect_code(&fixture.replace(needle, replacement), code);
     }
     expect_code(
-        &FIXTURE.replace("coil.active_coils", "coil.angular_rate"),
+        &FIXTURE.replace("coil.active_coils", "coil.missing_property"),
         "E0121",
+    );
+    // An abstract Spring accepts fields shared with other kinds in the
+    // checker. The evaluator still rejects the field on a compression coil.
+    expect_code(
+        &FIXTURE.replace(
+            "coil.active_coils == 6",
+            "coil.angular_rate == 1N * 1mm / 1deg",
+        ),
+        "E0831",
     );
     let stress = fixture
         .replace("38mm, 6", "48mm, 6")

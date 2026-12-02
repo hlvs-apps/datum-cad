@@ -88,21 +88,88 @@ pub struct SpringSpec {
 pub enum SpringKind {
     /// Cold-coiled, right-hand round wire with closed and ground ends.
     Compression(Compression),
+    Extension(wire_ends::Extension),
+    Torsion(wire_ends::Torsion),
+    Strip(strip::StripSpring),
+    Ring(seal::Ring),
+}
+
+/// Kind information retained by inferred spring values in the type checker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpringFamily {
+    Compression,
+    Extension,
+    Torsion,
+    Strip,
+    Ring,
+}
+
+impl SpringFamily {
+    pub(crate) fn has_property(self, field: &str) -> bool {
+        match self {
+            Self::Compression => matches!(
+                field,
+                "free_length"
+                    | "solid_length"
+                    | "min_length"
+                    | "outer_d"
+                    | "inner_d"
+                    | "rate"
+                    | "active_coils"
+            ),
+            Self::Extension => matches!(
+                field,
+                "free_length" | "outer_d" | "inner_d" | "rate" | "active_coils" | "initial_tension"
+            ),
+            Self::Torsion => matches!(
+                field,
+                "outer_d" | "inner_d" | "angular_rate" | "active_coils"
+            ),
+            Self::Strip => matches!(
+                field,
+                "free_length" | "solid_length" | "min_length" | "outer_d" | "inner_d" | "rate"
+            ),
+            Self::Ring => matches!(field, "inner_d" | "cord"),
+        }
+    }
 }
 
 impl SpringKind {
     /// Read a relaxed, kind-specific property in its canonical dimension.
     pub fn property(self, field: &str) -> Option<Quantity> {
-        let Self::Compression(spring) = self;
-        let value = match field {
-            "free_length" => spring.free_length(),
-            "solid_length" => spring.solid_length(),
-            "min_length" => spring.min_length(),
-            "outer_d" => spring.outer_d(),
-            "inner_d" => spring.inner_d(),
-            "rate" => spring.rate(),
-            "active_coils" => spring.active_coils(),
-            _ => return None,
+        let value = match self {
+            Self::Strip(spring) => return spring.property(field),
+            Self::Ring(ring) => match field {
+                "inner_d" => ring.inner_d(),
+                "cord" => ring.cord(),
+                _ => return None,
+            },
+            Self::Extension(spring) => match field {
+                "free_length" => spring.free_length(),
+                "outer_d" => spring.outer_d(),
+                "inner_d" => spring.inner_d(),
+                "rate" => spring.rate(),
+                "active_coils" => spring.active_coils(),
+                "initial_tension" => spring.initial_tension(),
+                _ => return None,
+            },
+            Self::Torsion(spring) => match field {
+                "outer_d" => spring.outer_d(),
+                "inner_d" => spring.inner_d(),
+                "angular_rate" => spring.angular_rate(),
+                "active_coils" => spring.active_coils(),
+                _ => return None,
+            },
+            Self::Compression(spring) => match field {
+                "free_length" => spring.free_length(),
+                "solid_length" => spring.solid_length(),
+                "min_length" => spring.min_length(),
+                "outer_d" => spring.outer_d(),
+                "inner_d" => spring.inner_d(),
+                "rate" => spring.rate(),
+                "active_coils" => spring.active_coils(),
+                _ => return None,
+            },
         };
         Some(Quantity::new(value, property_dimension(field)?))
     }
@@ -111,8 +178,12 @@ impl SpringKind {
 /// Dimension of a spring property supported by the surface language.
 pub(crate) fn property_dimension(field: &str) -> Option<Dimension> {
     Some(match field {
-        "free_length" | "solid_length" | "min_length" | "outer_d" | "inner_d" => Dimension::Length,
+        "free_length" | "solid_length" | "min_length" | "outer_d" | "inner_d" | "cord" => {
+            Dimension::Length
+        }
         "rate" => Dimension::Stiffness,
+        "initial_tension" => Dimension::Force,
+        "angular_rate" => Dimension::RotationalStiffness,
         "active_coils" => Dimension::Count,
         _ => return None,
     })
@@ -141,6 +212,23 @@ pub enum SpringMount {
         /// The guide claim in the same deliverable as both seats.
         guide: Option<SpringGuide>,
     },
+    /// A torsion coil and its two leg slots on an existing pivot.
+    Pivot {
+        legs: [PartFrame; 2],
+        wind_at_zero: f64,
+        guide: Option<SpringGuide>,
+    },
+    /// Geometry-only O-ring in a rectangular face gland.
+    Gland(seal::Gland),
+}
+
+impl SpringMount {
+    pub(crate) fn guide(self) -> Option<SpringGuide> {
+        match self {
+            Self::Axial { guide } | Self::Pivot { guide, .. } => guide,
+            Self::Gland(_) => None,
+        }
+    }
 }
 
 /// A rejected relaxed compression specification.
@@ -496,7 +584,17 @@ impl<'a> SpringBindings<'a> {
                 "E0831",
             ));
         }
-        let SpringMount::Axial { guide } = site.mount;
+        if let SpringMount::Pivot { legs, .. } = site.mount {
+            if legs.map(|leg| self.owner(leg)) != [owner_a, owner_b] {
+                return Err(site.diagnostic(
+                    self.design,
+                    "each torsion leg slot must belong to its corresponding pivot member",
+                    "E0831",
+                ));
+            }
+            self.pivot(site)?;
+        }
+        let guide = site.mount.guide();
         let guide = if let Some(guide) = guide {
             let Owner::Member(guide_member) = self.owner(guide.frame) else {
                 return Err(site.diagnostic(
@@ -527,6 +625,30 @@ impl<'a> SpringBindings<'a> {
             b: b_member,
             guide,
         }))
+    }
+
+    /// Select the uniquely named pivot in its declared axle-to-hub direction.
+    pub(crate) fn pivot(&self, site: &SpringSite) -> Result<usize, Diagnostic> {
+        let SpringEnd::Located(a) = site.a;
+        let mut pivots = self.graph.edges.iter().filter_map(|edge| {
+            let connector = self.design.connectors.get(edge.connector)?;
+            if (connector.a, connector.b) != (a.interface, site.b.interface) {
+                return None;
+            }
+            let joint = connector.kind.mech_joint()?;
+            (self.design.mech_joints.get(joint)?.kind == crate::ir::MechKind::Pivot)
+                .then_some(joint)
+        });
+        if let Some(joint) = pivots.next() {
+            if pivots.next().is_none() {
+                return Ok(joint);
+            }
+        }
+        Err(site.diagnostic(
+            self.design,
+            "torsion_on must name one existing pivot in its declared axle-to-hub order",
+            "E0831",
+        ))
     }
 
     /// Place one resolved interface in the selected pose. A disconnected member
@@ -565,7 +687,11 @@ impl SpringSite {
         code: &str,
     ) -> Diagnostic {
         let SpringEnd::Located(a) = self.a;
-        let SpringMount::Axial { guide } = self.mount;
+        let guide = self.mount.guide();
+        let legs = match self.mount {
+            SpringMount::Pivot { legs: [a, b], .. } => Some([("first leg", a), ("second leg", b)]),
+            _ => None,
+        };
         let mut diagnostic = if code.starts_with('W') {
             Diagnostic::warning(message, self.span)
         } else {
@@ -574,7 +700,8 @@ impl SpringSite {
         .with_code(code);
         let frames = [("first seat", a), ("second seat", self.b)]
             .into_iter()
-            .chain(guide.map(|g| ("guide", g.frame)));
+            .chain(guide.map(|g| ("guide", g.frame)))
+            .chain(legs.into_iter().flatten());
         for (role, frame) in frames {
             diagnostic = diagnostic.with_label(Label::new(frame.span, format!("spring {role}")));
             if let Some(interface) = design.interfaces.get(frame.interface) {

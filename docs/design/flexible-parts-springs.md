@@ -808,6 +808,11 @@ package and review `golden_check` changes individually.
 - **P3b line bearings and wave bounds.** Rim and crest contacts use narrow backed probes because the modeled contacts have zero area. Check wave spline containment at each modeled pose. A continuous wave clearance proof needs an independent interval bound on sweep approximation.
 - **P3a wire-end geometry.** One circular point-path sweep joins the helix, hook blends and tangential leads into a solid. Nominally touching turns use a 0.2% wire-diameter allowance plus 0.0001 mm in normal separation for OCCT. The extension bearing points and the analytical dimensions stay fixed. Torsion's small-deflection leg model is limited to tip deflections of 10% of leg length.
 
+- **P3d hook installation.** Certify the common-entry case with both pins in place. Stretch outside the assembly, slide both hooks on their parallel pin axes, then install the common removable keeper.
+- **P3d spring motion.** Certify a single disc on a direct coaxial rail from the exact annular bound. Other general-kind sweeps report W0830 where fitted ends or deforming clearance lack an interval bound. The torsion fixture has verified point geometry and torque, with W0830 for continuous capture and W0832 for its unavailable axial installation certificate.
+- **P3d torsion mounting.** Try prewind outside the assembly, then pure axial axle entry and hub closure using exact swept obstruction solids. Fixed closed slots can require a coordinated winding and hub-turn maneuver, which this planner leaves W0832.
+- **P3d axial mounts.** Extension uses pin restraints and the strip springs use bearing-plane restraints. The optional axial rod/bore declaration remains available for compression coils. Strip and gland installation require a straight closing member and a secured closure.
+
 - **Closed and ground ends, conservative operating stress screens.** A repeatable bearing model reduces
   ambiguity. Check the pinned wire tables, diameter classes and allowable values before transcribing the
   data.

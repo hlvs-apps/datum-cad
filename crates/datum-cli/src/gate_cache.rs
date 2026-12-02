@@ -221,8 +221,14 @@ struct OrderRec {
     spring_steps: Vec<SpringStepRec>,
 }
 
+fn is_zero(x: &u8) -> bool {
+    *x == 0
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 struct SpringStepRec {
+    #[serde(default, skip_serializing_if = "is_zero")]
+    action: u8,
     site: usize,
     seat: usize,
     closer: usize,
@@ -402,6 +408,14 @@ fn entry_of(key: &CacheKey, v: &Verdict) -> Entry {
                     .spring_steps
                     .iter()
                     .map(|s| SpringStepRec {
+                        action: match s.action {
+                            datum_core::spring_mount::MountAction::CompressCoil => 0,
+                            datum_core::spring_mount::MountAction::CompressDisc => 1,
+                            datum_core::spring_mount::MountAction::CompressWave => 2,
+                            datum_core::spring_mount::MountAction::SqueezeRing => 3,
+                            datum_core::spring_mount::MountAction::HookOn => 4,
+                            datum_core::spring_mount::MountAction::WindLegs => 5,
+                        },
                         site: s.site,
                         seat: s.seat,
                         closer: s.closer,
@@ -475,6 +489,14 @@ fn verdict_of(e: Entry) -> Option<Verdict> {
                     .spring_steps
                     .into_iter()
                     .map(|s| datum_core::spring_mount::SpringStep {
+                        action: match s.action {
+                            1 => datum_core::spring_mount::MountAction::CompressDisc,
+                            2 => datum_core::spring_mount::MountAction::CompressWave,
+                            3 => datum_core::spring_mount::MountAction::SqueezeRing,
+                            4 => datum_core::spring_mount::MountAction::HookOn,
+                            5 => datum_core::spring_mount::MountAction::WindLegs,
+                            _ => datum_core::spring_mount::MountAction::CompressCoil,
+                        },
                         site: s.site,
                         seat: s.seat,
                         closer: s.closer,
@@ -736,6 +758,18 @@ mod tests {
     // why_new=the round trip only covered values serde_json happens to read back exactly;
     // seam=none; no_claim=the CLI's cache-hit path (unit round trip only)
     #[test]
+    fn gland_swell_and_ring_stock_are_part_of_the_key() {
+        let source = include_str!("../../../examples/spring_o_ring.datum");
+        let original = cache_key(&design(source), &[], "7.9.2");
+        for changed in [
+            source.replace("width, 0.20", "width, 0.10"),
+            source.replace("o_ring(20mm, 2mm)", "o_ring(20mm, 2.01mm)"),
+        ] {
+            assert_ne!(original, cache_key(&design(&changed), &[], "7.9.2"));
+        }
+    }
+
+    #[test]
     fn stop_and_load_declarations_are_part_of_the_key() {
         let d = design(include_str!("../../../examples/spring_plunger.datum"));
         let key = cache_key(&d, &[], "7.9.2");
@@ -804,6 +838,7 @@ mod tests {
                         },
                     ],
                     spring_steps: vec![datum_core::spring_mount::SpringStep {
+                        action: datum_core::spring_mount::MountAction::CompressCoil,
                         site: 2,
                         seat: 1,
                         closer: 0,

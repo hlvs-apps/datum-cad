@@ -209,6 +209,7 @@ type := Ident                              ; a named type
 | LoadCase | `LoadCase` | `load_case(part, fixtures, forces [, mesh_size])` (§9.2) |
 | Joint | `Joint` | `ball_joint(…)` / `hinge_joint(…)` — a retained-joint spec; fields `ball`/`socket` or `pin`/`barrel` (`Solid`) and `mover_top`/`receiver_bottom`/`receiver_width` (`Length`) (§9.3) |
 | Spring, SpringGuide, SpringSite | `Spring`, `SpringGuide`, `SpringSite` | spring specification, optional rod/bore guide, and installed application ([§9.6](#96-springs)) |
+| SpringStrip | `SpringStrip` | stock properties for formed disc and wave springs ([§9.6](#96-springs)) |
 | StopSite | `StopSite` | unilateral contact created by `spring_stop` ([§9.6](#96-springs)) |
 | List | `[T]` | a list literal `[ … ]` |
 | Tuple | `(T1, T2, …)` | a tuple literal `( … )`; multi-value return |
@@ -2550,6 +2551,115 @@ fn spring_fixture(force_min: Force = 39N) -> Part {
 fn main() { process fdm; emit spring_fixture(); }
 ```
 
+#### General spring kinds and seals
+
+The force elements share the same assembly scope and write gates. Extension and strip springs
+use `spring(a, b, s)`. A torsion spring uses an existing pivot. An O-ring occupies a measured
+gland and supplies geometry only. All five leave the rigid connector graph unchanged.
+
+| Form | Argument types in order | Result |
+|---|---|---|
+| `extension_spring(d, D, n_body, F0, bend_r, wire)` | `Length`, `Length`, `Count`, `Force`, `Length`, `Material` | `Spring` with a close-wound body and two full machine hooks |
+| `torsion_spring(d, D, n, leg_a, leg_b, wire)` | `Length`, `Length`, `Count`, `Length`, `Length`, `Material` | `Spring` with tangential legs |
+| `torsion_on(axle, hub, leg_a, leg_b, s, wind0 [, guide])` | four located `Face` values, `Spring`, `Angle`, optional `SpringGuide` | `SpringSite` on the existing pivot |
+| `spring_torque(site)` | `SpringSite` | `Torque` magnitude for use in an obligation |
+| `spring_strip(e, nu, proof)` | `Stress`, `Dimensionless`, `Stress` | opaque `SpringStrip` for formed strip stock |
+| `disc_spring(od, id, t, cone_h, stock)` | four `Length` values, `SpringStrip` | `Spring` from one constant-thickness conical disc |
+| `wave_spring(D, b, t, L0, waves, gap, stock)` | four `Length` values, `Count`, `Angle`, `SpringStrip` | `Spring` from one gapped turn of flat wire |
+| `o_ring(id, cord)` | two `Length` values | geometry-only `Spring` |
+| `o_ring_gland(floor, lid, s, inner_wall_d, width, swell)` | two located `Face` values, `Spring`, two `Length` values, `Dimensionless` | `SpringSite` in a rectangular axial face gland |
+
+| Kind | Read-only fields |
+|---|---|
+| Extension | `free_length`, `inner_d`, `outer_d` (Length), `rate` (Stiffness), `active_coils` (effective Count), `initial_tension` (Force) |
+| Torsion | `inner_d`, `outer_d` (Length), `active_coils` (Count), `angular_rate` (RotationalStiffness) |
+| Disc and wave | `free_length`, `solid_length`, `min_length`, `inner_d`, `outer_d` (Length), `rate` (Stiffness) |
+| O-ring | `inner_d`, `cord` (Length) |
+
+`RotationalStiffness` is torque per angle in N·mm/rad. Multiply it by an `Angle` to obtain
+`Torque`. The disc `rate` is its initial tangent stiffness. Field access on an inferred spring
+kind is checked with E0121. A function accepting a general `Spring` checks the field's concrete
+kind during evaluation (E0831). Use `spring_force` for extension, compression, disc and wave.
+Use `spring_torque` for torsion. A mismatched metric, including either metric on an O-ring, is E0846.
+
+- **Extension.** Use bearing-point locators with +Z along the pull axis and +Y along both pins.
+  Use a cylindrical marker with the pin diameter. The kernel measures the pin, its uninterrupted
+  span, the backed axial restraints and the hook opening. Provide parallel accessible pin ends
+  with a common removable keeper for the supported hook-on path. E0847 covers insufficient
+  capture and excessive initial tension.
+- **Torsion.** Pass the two interfaces of a `pivot` in its declared axle-to-hub order.
+  The spring winds by `wind0 + q` using the signed pivot coordinate. Set each leg locator on its
+  finished tip target, with +Z parallel to the axle and +X across the slot. The axle and any
+  declared guide need finished cylindrical coverage. Each slot needs backed transverse and
+  axial walls and a bearing wall within the contact tolerance. An unresolved winding or capture
+  path reports W0832, and an unresolved motion interval reports W0830.
+- **Strip springs.** Put seat A below the disc outer rim or wave troughs, and seat B above the
+  disc inner rim or wave crests. Both seat axes follow the same axial convention as compression.
+  The kernel measures backed line contacts and the finished gap. Use `e > 0`, `−1 < nu < 0.5`
+  and a positive minimum formed-stock proof stress. Disc travel is limited to 75% of cone height,
+  with positive tangent stiffness. The wave supports 2–10 whole waves and a gap in `(0°, 30°]`,
+  with travel at most 60% of the free rise, subject to seam, fold and stress screens.
+  The application supports a single disc or a single-turn wave.
+- **O-ring.** Locate the floor and lid on the finished planes with both +Z axes toward the lid.
+  Provide both uninterrupted groove walls in the floor member. `swell` is maximum fractional
+  volume growth in service. The kernel measures stretch, squeeze, fill and radial room, and
+  checks the cavity for intrusions. E0849 identifies a failed gland limit. Provide axial entry
+  to the open groove and room to squeeze the ring as the lid closes.
+
+The following snippets demonstrate the relaxed builders and typed fields. The linked assemblies
+show the corresponding installed applications.
+
+[Pull spring on two pins](examples/extension_spring.datum)
+
+```datum
+fn main() {
+    let pull = extension_spring(2mm, 16mm, 6, 10N, 4mm, spring_wire_dh);
+    require(pull.initial_tension >= 10N);
+    emit cylinder(pull.outer_d, 1mm, datum_z());
+}
+```
+
+[Torsion-sprung lid](examples/torsion_spring.datum)
+
+```datum
+fn main() {
+    let coil = torsion_spring(2mm, 16mm, 6, 5mm, 5mm, spring_wire_dh);
+    let rate: RotationalStiffness = coil.angular_rate;
+    require(rate * 30deg >= 280N * 1mm);
+    emit cylinder(coil.outer_d, 1mm, datum_z());
+}
+```
+
+[Single disc spring](examples/disc_spring.datum)
+
+```datum
+fn main() {
+    let stock = spring_strip(206000MPa, 0.30, 1600MPa);
+    let disc = disc_spring(25mm, 12.5mm, 1.25mm, 0.5mm, stock);
+    emit cut(cylinder(disc.outer_d, disc.free_length, datum_z()),
+             cylinder(disc.inner_d, disc.free_length, datum_z()));
+}
+```
+
+[Single-turn wave spring](examples/wave_spring.datum)
+
+```datum
+fn main() {
+    let stock = spring_strip(206000MPa, 0.30, 1600MPa);
+    let wave = wave_spring(20mm, 3mm, 0.6mm, 1.8mm, 3, 10deg, stock);
+    emit cylinder(wave.outer_d, wave.free_length, datum_z());
+}
+```
+
+[O-ring face seal](examples/spring_o_ring.datum)
+
+```datum
+fn main() {
+    let ring = o_ring(20mm, 2mm);
+    emit cylinder(ring.inner_d + 2 * ring.cord, ring.cord, datum_z());
+}
+```
+
 #### Settled poses, stops and loads
 
 Leave `at` off a passive joint to solve its coordinate from spring effort, applied loads,
@@ -2904,7 +3014,7 @@ tools / kernel missing, `W0802` not converged, `W0803` element cap / timeout, `W
 failure, `W0805` a FAIL on a mesh-limited upper bound, `W0806` a region the mesh cannot
 resolve. Full entries: `docs/ERRORS.md` §4c.
 
-**Springs (E0830–E0846, W0830–W0833, §9.6)** — `E0830` stock or dimensions,
+**Springs (E0830–E0850, W0830–W0833, §9.6)** — `E0830` stock or dimensions,
 `E0831` binding or accessor, `E0832` alignment, `E0833` below the minimum working
 length, `E0834` loss of preload, `E0835` strength, `E0836` buckling, `E0837` guide
 coverage or fit, `E0838` no bearing patch, `E0839` collision, `E0840` blocked mounting,

@@ -82,7 +82,7 @@ pub(crate) fn lower_spring<B: GeometryBackend>(
     cx: &mut LowerCx<'_, B>,
     component: ComponentId,
     name: &str,
-    pose: &datum_core::spring_pose::ElementPose,
+    pose: &datum_core::assembly_export::SpringBody,
     span: Span,
     depends_on: &[String],
 ) -> Result<(), Vec<Diagnostic>> {
@@ -99,11 +99,11 @@ pub(crate) fn lower_spring<B: GeometryBackend>(
     } else {
         format!("; re-export to change {}", depends_on.join(", "))
     };
+    let (deformation, unit) = pose.deformation();
     cx.diagnostics.push(
         Diagnostic::warning(
             format!(
-                "`{name}` at {:.6} mm is exported as an exact frozen spring body{dependency}",
-                pose.length()
+                "`{name}` at {deformation:.6} {unit} is exported as an exact frozen spring body{dependency}"
             ),
             span,
         )

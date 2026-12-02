@@ -1,0 +1,45 @@
+struct Seat { d: Length }
+
+// An open-ended slot with lateral bearing and two axial retaining walls.
+fn leg_slot(roof: Length, relief_z: Length) -> Solid {
+    let blank = move(box(4.5mm, 1.00mm, roof), -2.25mm, -0.50mm, -2.0mm);
+    let socket = move(box(2.04mm, 2.2mm, 2.10mm), -1.02mm, -1.10mm, -1.05mm);
+    let relief = move(box(2.82mm, 2mm, 2.5mm), -3mm, -1mm, relief_z);
+    return cut(cut(blank, socket), relief);
+}
+
+fn spring_fixture(roof: Length = 4mm) -> Part {
+    let rod = move(cylinder(10mm, 24mm, datum_z()), 0mm, 0mm, -4mm);
+    let foot = move(cylinder(24mm, 2mm, datum_z()), 0mm, 0mm, -6mm);
+    let tip_a = move(cylinder(1mm, 1mm, datum_z()), 7.883101mm, -5mm, -0.136159mm);
+    let slot_a = move(leg_slot(roof, 0.55mm), 7.883101mm, -5mm, -0.136159mm);
+    let support = move(box(1mm, 2mm, 2.1mm), 8.97mm, -5.3mm, -4mm);
+    let shoulder = move(cylinder(14mm, 2mm, datum_z()), 0mm, 0mm, 15mm);
+    let axle = fuse(foot, rod, support, slot_a, shoulder);
+
+    let bearing = move(cylinder(10.7mm, 2mm, datum_z()), 0mm, 0mm, 17mm);
+    let wheel = cut(move(cylinder(15mm, 2mm, datum_z()), 0mm, 0mm, 17mm), bearing);
+    let tip_b = move(rotate(cylinder(1mm, 1mm, datum_z()), 0, 0, 1, 29deg),
+                     4.340365mm, 8.264655mm, 12.337223mm);
+    let reverse_slot = rotate(leg_slot(4mm, -3.05mm), 0, 0, 1, 29deg);
+    let slot_b = move(reverse_slot, 4.340365mm, 8.264655mm, 12.337223mm);
+    let arm = move(box(5mm, 7mm, 2mm), 1mm, 5mm, 17mm);
+    let bracket = move(box(1.4mm, 1.4mm, 5mm), 4.3mm, 8.2mm, 14mm);
+    let hub = fuse(wheel, arm, bracket, slot_b);
+
+    let cap = cylinder(14mm, 2mm, datum_z());
+    let zero = cylinder(1mm, 1mm, datum_z());
+    glue(provide(axle.top, Seat { d: 1mm }, move(zero, 0mm, 0mm, 20mm)),
+         provide(cap.bottom, Seat { d: 1mm }, zero));
+    let a = provide(axle.axis, Seat { d: 10mm }, rod);
+    let b = provide(hub.bore, Seat { d: 10.7mm }, move(bearing, 0mm, 0mm, -21mm));
+    pivot(a, b, -0.01deg, 0.01deg, 0deg);
+    let stock = torsion_spring(2mm, 16mm, 6, 5mm, 5mm, spring_wire_dh);
+    let rate: RotationalStiffness = stock.angular_rate;
+    let bias = torsion_on(a, b, provide(axle.slot, Seat { d: 1mm }, tip_a),
+                         provide(hub.slot, Seat { d: 1mm }, tip_b), stock, 30deg);
+    obligation(spring_torque(bias) >= rate * 29deg, fdm);
+    return assembly(axle, hub, cap);
+}
+
+fn main() { process fdm; emit spring_fixture(); }

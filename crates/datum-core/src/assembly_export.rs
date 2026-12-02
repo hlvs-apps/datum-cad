@@ -43,7 +43,7 @@ use crate::geom::{
 use crate::ir::{ConnectorKind, Design, NutRef, PanelNut, ShapeId, StandardPartKind};
 use crate::span::Span;
 use crate::spring::SpringBindings;
-use crate::spring_pose::{pose_geometry, resolve_finished_poses, ElementPose};
+use crate::spring_pose::{pose_geometry, resolve_finished_poses, ElementPose, GeneralPose};
 
 /// The member colour palette (linear RGB), indexed by member order — the same soft
 /// hues `datum draw --color` uses for its per-part shading.
@@ -87,7 +87,59 @@ impl ExportPlan {
 #[derive(Clone, Debug, PartialEq)]
 pub struct NamedSpring {
     pub name: String,
-    pub pose: ElementPose,
+    pub pose: SpringBody,
+}
+
+/// The exact local shape and placement shared by the assembled export targets.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SpringBody {
+    Compression(Box<ElementPose>),
+    General(Box<GeneralPose>),
+}
+
+impl SpringBody {
+    pub fn site(&self) -> crate::spring::SpringSiteId {
+        match self {
+            Self::Compression(p) => p.site,
+            Self::General(p) => p.site,
+        }
+    }
+
+    pub fn frame(&self) -> Transform {
+        match self {
+            Self::Compression(p) => p.mount_frames[0],
+            Self::General(p) => p.frame,
+        }
+    }
+
+    pub fn deformation(&self) -> (f64, &'static str) {
+        match self {
+            Self::Compression(p) => (p.length(), "mm"),
+            Self::General(p) => (
+                p.length,
+                if matches!(p.effort, crate::spring_pose::Effort::Torque(_)) {
+                    "rad"
+                } else {
+                    "mm"
+                },
+            ),
+        }
+    }
+
+    pub fn span(&self, design: &Design) -> crate::span::Span {
+        design
+            .spring_sites
+            .get(self.site().0)
+            .map(|s| s.span)
+            .unwrap_or(crate::span::Span::new(0, 0))
+    }
+
+    fn diagnostic(&self, design: &Design, message: String, code: &str) -> Diagnostic {
+        match self {
+            Self::Compression(p) => p.diagnostic(design, message, code),
+            Self::General(p) => p.diagnostic(design, message, code),
+        }
+    }
 }
 
 /// The graph of this emit if it has a spring application to export.
@@ -133,7 +185,7 @@ pub fn plan_springs<'a>(
     if !diagnostics.is_empty() {
         return Err(diagnostics);
     }
-    if poses.elements.is_empty() {
+    if poses.elements.is_empty() && poses.general.is_empty() {
         return Ok(Vec::new());
     }
     let mut used: Vec<_> = used
@@ -144,11 +196,22 @@ pub fn plan_springs<'a>(
                 .to_string()
         })
         .collect();
-    Ok(poses
+    let mut bodies: Vec<_> = poses
         .elements
         .into_iter()
+        .map(|p| SpringBody::Compression(Box::new(p)))
+        .chain(
+            poses
+                .general
+                .into_iter()
+                .map(|p| SpringBody::General(Box::new(p))),
+        )
+        .collect();
+    bodies.sort_by_key(SpringBody::site);
+    Ok(bodies
+        .into_iter()
         .map(|pose| NamedSpring {
-            name: unique_name(&mut used, format!("spring-{}", pose.site.0 + 1)),
+            name: unique_name(&mut used, format!("spring-{}", pose.site().0 + 1)),
             pose,
         })
         .collect())
@@ -158,9 +221,13 @@ pub fn plan_springs<'a>(
 /// parametric export lower the same scratch IR as the pose proofs.
 pub fn lower_spring_body(
     design: &Design,
-    pose: &ElementPose,
+    pose: &SpringBody,
     backend: &mut impl GeometryBackend,
 ) -> Result<Handle, Vec<Diagnostic>> {
+    let pose = match pose {
+        SpringBody::Compression(pose) => pose,
+        SpringBody::General(pose) => return pose.lower_local(design, backend).map_err(|d| vec![d]),
+    };
     let fail = |why: String| vec![pose.diagnostic(design, why, "E0845")];
     let mut scratch = Design::default();
     let shape = pose_geometry(&mut scratch, pose).map_err(|d| fail(d.message))?;
@@ -406,7 +473,7 @@ fn plan_assembly_with_warnings(
     let n_springs = springs.len();
     for spring in springs {
         let local = lower_spring_body(design, &spring.pose, backend)?;
-        let handle = place(backend, local, &spring.pose.mount_frames[0])
+        let handle = place(backend, local, &spring.pose.frame())
             .map_err(|e| vec![spring.pose.diagnostic(design, e.message, "E0845")])?;
         items.push(AssemblyStepItem {
             handle,

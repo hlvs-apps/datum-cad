@@ -84,6 +84,10 @@ pub enum Type {
     Material,
     /// Immutable spring specification.
     Spring,
+    /// A spring builder whose kind is known at type checking time.
+    KnownSpring(crate::spring::SpringFamily),
+    /// Formed strip stock for disc and wave springs.
+    SpringStrip,
     /// One physical force element between located seats.
     SpringSite,
     /// A declared unilateral contact.
@@ -189,6 +193,7 @@ impl Type {
             // A tabulated material (`fn link(m: Material = petg)`).
             "Material" => Some(Type::Material),
             "Spring" => Some(Type::Spring),
+            "SpringStrip" => Some(Type::SpringStrip),
             "SpringSite" => Some(Type::SpringSite),
             "StopSite" => Some(Type::StopSite),
             "SpringGuide" => Some(Type::SpringGuide),
@@ -232,7 +237,7 @@ impl Type {
             // v2: a `Solid` auto-casts to a `Part` where a `Part` is expected
             // (`-> Part { return some_solid; }`, `emit some_solid;`). A
             // `StandardPart` (a purchased norm part) is also a `Part`.
-            (Type::Solid, Type::Part) => true,
+            (Type::Solid, Type::Part) | (Type::KnownSpring(_), Type::Spring) => true,
             (Type::StandardPart, Type::Part) => true,
             // Covariant in the element under the SAME assignability rule, so
             // `[Solid]` -> `[Part]` and `[Count]` -> `[Dimensionless]` compose
@@ -272,7 +277,8 @@ impl Type {
             Type::Target => "Target".to_string(),
             Type::ProcessSettings => "ProcessSettings".to_string(),
             Type::Material => "Material".to_string(),
-            Type::Spring => "Spring".to_string(),
+            Type::Spring | Type::KnownSpring(_) => "Spring".to_string(),
+            Type::SpringStrip => "SpringStrip".to_string(),
             Type::SpringSite => "SpringSite".to_string(),
             Type::StopSite => "StopSite".to_string(),
             Type::SpringGuide => "SpringGuide".to_string(),
