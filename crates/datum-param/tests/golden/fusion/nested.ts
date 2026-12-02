@@ -11,6 +11,8 @@
 //   - occurrence cover: its pose is a fixed transform at export (no joint places it)
 //   - occurrence s1: its pose is a fixed transform at export (no joint places it)
 //   - component cap_screw_M8x40: PURCHASED (ISO 4762 M8x40) — an empty, marked component (no envelope geometry in the model)
+//   - component plate: NOT checked against datum's geometry (the export has no measurement of it)
+//   - component lid: NOT checked against datum's geometry (the export has no measurement of it)
 type Design = import('@adsk/fusion').adsk.fusion.Design;
 type Component = import('@adsk/fusion').adsk.fusion.Component;
 type Occurrence = import('@adsk/fusion').adsk.fusion.Occurrence;
@@ -134,6 +136,7 @@ function pin(f: Frame, pt: SketchPoint, ue: string, u: number, ve: string, v: nu
   else dm.addDistanceDimension(o, pt, Vt, P(x + 3, y / 2))!.parameter.expression = yn >= 0 ? X(ye, 'mm') : neg(X(ye, 'mm'));
 }
 
+
 // Circle: centre pinned, diameter dimensioned.
 function circle(f: Frame, cu: number, cv: number, d: number, ue: string, ve: string, de: string) {
   const sk = f.sk;
@@ -156,11 +159,11 @@ function profileOf(f: Frame, loops: number): Profile {
 }
 
 // ---- features -------------------------------------------------------------------------
-function extrude(c: Component, f: Frame, prof: Profile, t: string, positive: boolean, op: number, target: BRepBody | null) {
+function extrude(c: Component, f: Frame, prof: Profile, t: string, positive: boolean, op: number, target: BRepBody[] | null) {
   const ei = c.features.extrudeFeatures.createInput(prof, op);
   if (positive !== f.flip) ei.setDistanceExtent(false, V(t, 'mm'));
   else ei.setOneSideExtent(adsk.fusion.DistanceExtentDefinition.create(V(t, 'mm')), adsk.fusion.ExtentDirections.NegativeExtentDirection);
-  if (target) ei.participantBodies = [target];
+  if (target) ei.participantBodies = target;
   return c.features.extrudeFeatures.add(ei)!;
 }
 function bodiesOf(feat: any): BRepBody[] {
@@ -168,13 +171,15 @@ function bodiesOf(feat: any): BRepBody[] {
   for (let i = 0; i < feat.bodies.count; i++) r.push(feat.bodies.item(i));
   return r;
 }
+// A slot's bodies: `name`, or `name (1)`, … (what `BN` takes back), via temporary names.
 function named(bs: BRepBody[], name: string): BRepBody[] {
+  bs.forEach((b, i) => { b.name = '~datum ' + name + ' ' + i; });
   bs.forEach((b, i) => { b.name = bs.length === 1 ? name : name + ' (' + (i + 1) + ')'; });
   return bs;
 }
 // A hole at a pinned sketch point; it runs against the neutral plane normal.
 function hole(c: Component, f: Frame, u: number, v: number, ue: string, ve: string, kind: number, d: string,
-              a: string, b: string, depth: string, tip: string, target: BRepBody) {
+              a: string, b: string, depth: string, tip: string, target: BRepBody[]) {
   const sp = f.sk.sketchPoints.add(at(f, ue === '' ? u : jit(u, 1), ve === '' ? v : jit(v, 2)));
   pin(f, sp, ue, u, ve, v);
   const H = c.features.holeFeatures;
@@ -185,8 +190,21 @@ function hole(c: Component, f: Frame, u: number, v: number, ue: string, ve: stri
   else hi.setDistanceExtent(V(depth, 'mm'));
   hi.tipAngle = V(tip, 'deg');
   if (f.flip) hi.isDefaultDirection = false;
-  hi.participantBodies = [target];
+  hi.participantBodies = target;
   return H.add(hi)!;
+}
+
+// datum Z-up → Fusion Y-up: ONE −90° turn about X ends every timeline (FUSION.md §12).
+function upright(c: Component) {
+  const bs: BRepBody[] = [];
+  for (let i = 0; i < c.bRepBodies.count; i++) bs.push(c.bRepBodies.item(i));
+  if (!bs.length) return;
+  let ax: any = c.xConstructionAxis;
+  const o = DESIGN.rootComponent.allOccurrencesByComponent(c);
+  if (c.id !== DESIGN.rootComponent.id && o.count) ax = ax.createForAssemblyContext(o.item(0));
+  const mi = c.features.moveFeatures.createInput2(bs);
+  mi.defineAsRotate(ax, adsk.core.ValueInput.createByString('-90 deg'));
+  c.features.moveFeatures.add(mi)!.name = 'datum Z up';
 }
 
 // ---- components and measuring ------------------------------------------------------
@@ -264,7 +282,7 @@ function run() {
   app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType);
   DESIGN = app.activeProduct as Design;
   DESIGN.designType = adsk.fusion.DesignTypes.ParametricDesignType;
-  DESIGN.attributes.add('datum', 'export', 'nested (assembly) 15798a3be5f5a96b');
+  DESIGN.attributes.add('datum', 'export', 'nested (assembly) 1e2637dc56057e89');
   const root = DESIGN.rootComponent;
   // ---- parameters (datum name, Fusion name, expression, unit, note, expected internal value)
   param('plate_d', 'plate_d', '40 mm', 'mm', '', 4);
@@ -290,12 +308,14 @@ function run() {
   // bore: hole
   const pl0_0 = offsetPlane(c0, 0, '{plate_h}', [0, 0, 1], 'plane pl0_0');
   const s0_1 = frame(c0, pl0_0, 'bore point', [0, 0, 6], [1, 0, 0], [0, 1, 0]);
-  const f0_1 = hole(c0, s0_1, 0, 0, '', '', 0, '{bore}', '', '', '', '180 deg', b0_0[0]);
+  const f0_1 = hole(c0, s0_1, 0, 0, '', '', 0, '{bore}', '', '', '', '180 deg', b0_0);
+  // datum's Z-up frame turned to Fusion's Y-up (FUSION.md §12)
+  upright(c0);
   // occurrence b
-  const o2 = c1.occurrences.addExistingComponent(c0, M([1, 0, 0], [0, 1, 0], [0, 0, 1], [0, 0, 6]))!;
+  const o2 = c1.occurrences.addExistingComponent(c0, M([1, 0, 0], [0, 1, 0], [0, 0, 1], [0, 6, 0]))!;
   tag(o2, 2);
   // occurrence cover
-  const o3 = root.occurrences.addNewComponent(M([1, 0, 0], [0, 1, 0], [0, 0, 1], [0, 0, 12]))!;
+  const o3 = root.occurrences.addNewComponent(M([1, 0, 0], [0, 1, 0], [0, 0, 1], [0, 12, 0]))!;
   tag(o3, 3);
   const c2 = o3.component;
   c2.name = 'lid';
@@ -305,19 +325,23 @@ function run() {
   circle(s2_0, 0, 0, 40, '', '', '{plate_d}');
   const f2_0 = extrude(c2, s2_0, profileOf(s2_0, 1), '{plate_h}', true, adsk.fusion.FeatureOperations.NewBodyFeatureOperation, null);
   b2_0 = named(bodiesOf(f2_0), 'lid');
+  // datum's Z-up frame turned to Fusion's Y-up (FUSION.md §12)
+  upright(c2);
   // occurrence s1
-  const o4 = root.occurrences.addNewComponent(M([1, 0, 0], [0, -1, 0], [0, 0, -1], [0, 0, 18]))!;
+  const o4 = root.occurrences.addNewComponent(M([1, 0, 0], [0, -1, 0], [0, 0, -1], [0, 18, 0]))!;
   tag(o4, 4);
   const c3 = o4.component;
   c3.name = 'cap_screw_M8x40';
   c3.partNumber = 'ISO 4762 M8x40';
   c3.description = 'purchased (not fabricated)';
   // occurrence s2
-  const o5 = root.occurrences.addExistingComponent(c3, M([1, 0, 0], [0, 1, 0], [0, 0, 1], [0, 0, -1]))!;
+  const o5 = root.occurrences.addExistingComponent(c3, M([1, 0, 0], [0, 1, 0], [0, 0, 1], [0, -1, 0]))!;
   tag(o5, 5);
   DESIGN.computeAll();
   checkHealth();
-  report({ model: 'product', ms: Date.now() - t0, params: paramReport(), bodies: measureAll(MEMBERS), parts: measureParts() });
+  // ---- every part against datum's own build of it (FUSION.md §12)
+  const CHECKS: any[] = [];
+  report({ model: 'product', ms: Date.now() - t0, params: paramReport(), bodies: measureAll(MEMBERS), parts: measureParts(), checks: CHECKS });
 }
 
 run();

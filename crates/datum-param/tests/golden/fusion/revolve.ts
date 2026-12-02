@@ -3,6 +3,8 @@
 // declares the user parameters, builds the timeline, recomputes, checks every timeline
 // item's health and reports (adsk.result) the parameters and every body's measures.
 // Model: ring
+// Not parametric in Fusion (fixed at export):
+//   - component ring: NOT checked against datum's geometry (the export has no measurement of it)
 type Design = import('@adsk/fusion').adsk.fusion.Design;
 type Component = import('@adsk/fusion').adsk.fusion.Component;
 type Occurrence = import('@adsk/fusion').adsk.fusion.Occurrence;
@@ -130,9 +132,8 @@ function frame(c: Component, plane: any, name: string, o: number[], u: number[],
 }
 // The sketch-space point of plane coordinates (u, v) (mm).
 function at(f: Frame, u: number, v: number) { return P(f.xu * u + f.xv * v, f.yu * u + f.yv * v); }
-// Drawn slightly off the target (FUSION.md §4.2): exactly on it, two vertices sharing a
-// coordinate over-constrain the next dimension. The sign is kept; a zero moves by 0.1k mm.
-function jit(c: number, k: number) { return Math.abs(c) < 1e-9 ? 0.1 * k : c * (1 + 0.01 * k); }
+// Chain / polygon vertices: a FIXED 0.1 µm·k off, sign kept (FUSION.md §11 item 16).
+function jitc(c: number, k: number) { return Math.abs(c) < 1e-9 ? 0.01 * k : c + Math.sign(c) * 1e-4 * k; }
 
 // Pin sketch point `pt` to plane coordinates: `ue` / `ve` are expression templates ('' =
 // structurally zero), `u` / `v` their default values. A dimension is signed relative to
@@ -151,16 +152,24 @@ function pin(f: Frame, pt: SketchPoint, ue: string, u: number, ve: string, v: nu
   else dm.addDistanceDimension(o, pt, Vt, P(x + 3, y / 2))!.parameter.expression = yn >= 0 ? X(ye, 'mm') : neg(X(ye, 'mm'));
 }
 
+// A distance pin is unsigned: the solved vertex must be its target.
+function solvedAt(f: Frame, pt: SketchPoint, u: number, v: number) {
+  const g = pt.geometry, w = at(f, u, v);
+  if (Math.hypot(g.x - w.x, g.y - w.y) > 1e-6)
+    throw new Error('sketch ' + f.sk.name + ': a vertex solved to (' + (g.x / MM).toFixed(4) + ', ' + (g.y / MM).toFixed(4) + ') instead of (' + (w.x / MM).toFixed(4) + ', ' + (w.y / MM).toFixed(4) + ') (sketch coordinates, mm)');
+}
+
 // Closed polyline: vertices drawn off target, then each pinned (FUSION.md §4.2).
 function poly(f: Frame, pts: number[][], ex: string[][]) {
   const L = f.sk.sketchCurves.sketchLines;
-  const D = (i: number) => at(f, jit(pts[i][0], 2 * i + 1), jit(pts[i][1], 2 * i + 2));
+  const D = (i: number) => at(f, jitc(pts[i][0], 2 * i + 1), jitc(pts[i][1], 2 * i + 2));
   let prev = L.addByTwoPoints(D(0), D(1));
   const first = prev;
   const vs: SketchPoint[] = [prev.startSketchPoint, prev.endSketchPoint];
   for (let i = 2; i < pts.length; i++) { prev = L.addByTwoPoints(prev.endSketchPoint, D(i)); vs.push(prev.endSketchPoint); }
   L.addByTwoPoints(prev.endSketchPoint, first.startSketchPoint);
   for (let i = 0; i < pts.length; i++) pin(f, vs[i], ex[i][0], pts[i][0], ex[i][1], pts[i][1]);
+  for (let i = 0; i < pts.length; i++) solvedAt(f, vs[i], pts[i][0], pts[i][1]);
 }
 // The sketch's region bounded by all its `loops` closed curves (outer + holes).
 function profileOf(f: Frame, loops: number): Profile {
@@ -175,10 +184,10 @@ function profileOf(f: Frame, loops: number): Profile {
   return best;
 }
 
-function revolve(c: Component, prof: Profile, axis: number, t: string, op: number, target: BRepBody | null) {
+function revolve(c: Component, prof: Profile, axis: number, t: string, op: number, target: BRepBody[] | null) {
   const ri = c.features.revolveFeatures.createInput(prof, baseAxis(c, axis), op);
   ri.setAngleExtent(false, V(t, 'deg'));
-  if (target) ri.participantBodies = [target];
+  if (target) ri.participantBodies = target;
   return c.features.revolveFeatures.add(ri)!;
 }
 function bodiesOf(feat: any): BRepBody[] {
@@ -186,9 +195,24 @@ function bodiesOf(feat: any): BRepBody[] {
   for (let i = 0; i < feat.bodies.count; i++) r.push(feat.bodies.item(i));
   return r;
 }
+// A slot's bodies: `name`, or `name (1)`, … (what `BN` takes back), via temporary names.
 function named(bs: BRepBody[], name: string): BRepBody[] {
+  bs.forEach((b, i) => { b.name = '~datum ' + name + ' ' + i; });
   bs.forEach((b, i) => { b.name = bs.length === 1 ? name : name + ' (' + (i + 1) + ')'; });
   return bs;
+}
+
+// datum Z-up → Fusion Y-up: ONE −90° turn about X ends every timeline (FUSION.md §12).
+function upright(c: Component) {
+  const bs: BRepBody[] = [];
+  for (let i = 0; i < c.bRepBodies.count; i++) bs.push(c.bRepBodies.item(i));
+  if (!bs.length) return;
+  let ax: any = c.xConstructionAxis;
+  const o = DESIGN.rootComponent.allOccurrencesByComponent(c);
+  if (c.id !== DESIGN.rootComponent.id && o.count) ax = ax.createForAssemblyContext(o.item(0));
+  const mi = c.features.moveFeatures.createInput2(bs);
+  mi.defineAsRotate(ax, adsk.core.ValueInput.createByString('-90 deg'));
+  c.features.moveFeatures.add(mi)!.name = 'datum Z up';
 }
 
 function measure(b: BRepBody) {
@@ -254,7 +278,7 @@ function run() {
   app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType);
   DESIGN = app.activeProduct as Design;
   DESIGN.designType = adsk.fusion.DesignTypes.ParametricDesignType;
-  DESIGN.attributes.add('datum', 'export', 'revolve (assembly) ec91e83a72275348');
+  DESIGN.attributes.add('datum', 'export', 'revolve (assembly) bcf2cf0839a2c4f9');
   const root = DESIGN.rootComponent;
   // ---- parameters (datum name, Fusion name, expression, unit, note, expected internal value)
   param('ri', 'ri', '10 mm', 'mm', '', 1);
@@ -271,10 +295,14 @@ function run() {
   // revolve: revolve
   const f0_1 = revolve(root, profileOf(s0_0, 1), 2, '{a}', adsk.fusion.FeatureOperations.NewBodyFeatureOperation, null);
   b0_0 = named(bodiesOf(f0_1), 'ring');
+  // datum's Z-up frame turned to Fusion's Y-up (FUSION.md §12)
+  upright(root);
   DESIGN.computeAll();
   checkHealth();
   checkGuards(GUARDS, {}, 'after the recompute');
-  report({ model: 'ring', ms: Date.now() - t0, params: paramReport(), bodies: measureAll(MEMBERS), parts: measureParts() });
+  // ---- every part against datum's own build of it (FUSION.md §12)
+  const CHECKS: any[] = [];
+  report({ model: 'ring', ms: Date.now() - t0, params: paramReport(), bodies: measureAll(MEMBERS), parts: measureParts(), checks: CHECKS });
 }
 
 run();

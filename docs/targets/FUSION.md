@@ -51,8 +51,8 @@ reads and the writer's acceptance results: [`MODEL.md`](MODEL.md)).
 | `regular_profile(n, af)` | `addScribedPolygon` + construction circle Ø `af` | **works**, `n` fixed at export (not a parameter) |
 | `rounded_rect_profile` / `fillet_profile` | sketch `addFillet` + radial dimension | **works** |
 | `offset_profile` | `sketch.offset` + its auto dimension, source → construction | **works** |
-| `cut` / `fuse` / `intersect` | `combineFeatures` (or an extrude with Cut/Join/Intersect operation) | **works** |
-| `union` | separate bodies (NewBody) | **works** |
+| `cut` / `fuse` / `intersect` | `combineFeatures` (or an extrude with Cut/Join/Intersect operation); the result is EVERY body the feature leaves (a join of bodies that do not touch is several bodies, §11 item 15) | **works** |
+| `union` | separate bodies (NewBody); a union / pattern / disjoint fuse used as a tool or moved acts as all its bodies | **works** |
 | `move` | `moveFeatures` `defineAsTranslateXYZ` with expressions | **works**, parametric |
 | `rotate(s, ax, ay, az, a)` | `defineAsRotate(axis, expr)`; arbitrary axis = construction axis through origin + a SKETCH point; in a component other than the root the axis must be the proxy of an occurrence of it (`createForAssemblyContext`), else `Invalid entity` (measured 2026-12-01; the turn still acts in the component's frame) | **works**, angle parametric (axis direction fixed) |
 | `mirror(s, nx, ny, nz)` | `mirrorFeatures` + `removeFeatures` on the source | **works-with-caveat**: proven on the origin planes; another normal needs a construction plane through the origin (e.g. `setByThreePoints` on sketch points — untested) |
@@ -570,6 +570,21 @@ added once a desktop run is verified.
 14. Joints: the two joint frames coincide; joint-origin offsets act in the origin's own (turned)
     axes; a revolute's `rotationValue` does not survive `computeAll` — put the pose in the joint's
     `angle`, the limits relative to it (§6.1).
+15. A Combine JOIN of bodies that do not touch leaves SEVERAL bodies, not one body with several
+    lumps: target `A` joined with two separate boxes gives `A`, `A (1)`, `A (2)`; the target's
+    `BRepBody` is only the first (measured 2026-12-02, `Latest`); the feature's `bodies` lists
+    all of them (and, with `isKeepToolBodies`, the kept tools too). A cut can split its target
+    the same way. The writer's `combine` returns every body the feature leaves (no kept tool)
+    and the slot takes them all, named `n` / `n (1)`, `n (2)`, … (`named`) — what a later
+    stage takes back (`BN`: the exact name and the numbered ones). Before this, a fused group
+    of cutters lost every member but the first: the members stayed loose bodies, unmoved by
+    the group's later moves, and were never cut away (the `joch`, `kopf`, `fadenfuehrung`, the
+    posts of the Verschalung).
+16. A chain's / polygon's vertices are drawn a FIXED tiny offset (0.1 µm · k) off their targets,
+    never an offset that grows with the coordinate and the index: `c · (1 + 0.001 k)` drew the
+    35th vertex of a 66 mm arc 5 mm off while its neighbours were 1.4 mm apart, and the solver
+    met the unsigned distance pins with every other vertex on the MIRRORED side (the `joch`
+    ear). After pinning, every vertex is checked at its target (`solvedAt`).
 
 
 ### Signed sheet thickness
@@ -580,3 +595,61 @@ the exact source sheet, creates a new solid, and removes any remaining construct
 sheet in the timeline. This also handles curved patches whose thickened B-rep would
 contain offset surfaces. The generated recipe follows Autodesk’s
 [Thicken API sample](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/thickenFeatures_add_Sample.htm).
+
+## 12. Up is up, and every part is checked against datum (the export boundary)
+
+**Orientation.** datum is Z-up; Fusion shows Y-up (its headless "Z up" preference does not
+change the view of a saved document — measured 2026-12-02). The export applies ONE rigid turn
+`U` at the boundary: datum `+X` stays `+X`, `+Z` becomes `+Y`, `+Y` becomes `−Z`
+(`(x, y, z) ↦ (x, z, −y)`, a −90° turn about X; `writer::up`). Every component's timeline is
+built in datum's frame, exactly as before (sketches, parameters and expressions unchanged), and
+ends with ONE Move feature `datum Z up` that turns all its bodies by `U` (`upright`). So a part
+document opened alone stands upright, and everything placed in Fusion is placed in the turned
+frame: an occurrence's transform is `U · T · Uᵀ` (rotation conjugated, translation `U · t`),
+the joint origins' axes are `U · z`, `U · x` (their offsets along those axes are unchanged), the
+pose checks and the DOCUMENTS assembly's insert matrices are conjugated the same way. Only
+placement changes; no parameter expression does. A body pattern whose count a parameter
+changes later adds copies after the turn's body list was fixed: re-export (already so for a
+combine that takes the copies).
+
+**The datum check.** The export records, per part, datum's OWN build of it from its exact
+B-rep (`PartExpect`, measured by the OCCT backend when the model is lowered): the number of
+solids, the volume, the area and the tight bounding box, in the part's own frame. Each build
+script, after the recompute, the health check and the guards, compares every component's bodies
+with it in Fusion's frame (`checkPart`, a row of 9 numbers per part): the solids (lumps over all
+bodies; a body that is not a solid is a mismatch), the volume (relative 1e-6), the area
+(relative 1e-6), the tight box (1e-4 mm; each body's box along the world axes from
+`measureManager.getOrientedBoundingBox`, tight on cylinders and arcs). On a mismatch the script
+throws `datum check: part <name> does not match datum's geometry: <what differs, actual and
+datum's values> — its bodies: <name (volume)>, …`; `datum fusion-push` stops with **`E0926`**
+(`docs/ERRORS.md`) and saves nothing of that part. A passing check is printed per part
+(`check `<part>`: OK — …`, the measured values next to datum's) and reported in the script's
+result (`checks`). A component the export has no measurement of (a backend that cannot measure)
+is not checked — the script's header says so.
+
+The DOCUMENTS assembly scripts check every inserted occurrence: its bodies boxed along the
+axes of datum's solved pose (`getOrientedBoundingBox` with the pose's x and y) must be the
+part's own box moved by that pose, to 1e-4 mm (exact for any rotation, no world-box
+approximation). The pose the check uses is carried apart from the insert matrix (`POSES`: the
+origin and the images of the part's x and y axes in Fusion's world, computed from datum's pose
+directly, not by conjugating the matrix), so a wrong matrix is caught too; else `datum check: assembly script <k>: … occurrence(s) are not where datum
+places them: <member> (<part>): box … in its pose frame, datum …` (`E0926`).
+
+Measured in Fusion (`Latest`, 2026-12-02), the Verschalung parts that were wrong before, each
+pushed alone (`fusion-push --only`) and checked:
+
+| part | solids | volume Fusion / datum (mm³) | rel. |
+| --- | --- | --- | --- |
+| `joch` | 1 / 1 | 66207.585042 / 66207.585261 | 3e-9 |
+| `fadenfuehrung` | 1 / 1 | 5015.323053 / 5015.324648 | 3e-7 |
+| `pfosten_a_doppel` | 1 / 1 | 24599.533858 / 24599.529199 | 2e-7 |
+| `bein` | 1 / 1 | 131433.234570 / 131433.235185 | 5e-9 |
+| `kopf` | 1 / 1 | 302749.099233 / 302749.121411 | 7e-8 |
+
+Areas agreed to ≤ 1e-7 relative, the boxes to the 1e-7 mm of OCCT's tight box. The same
+check passed on `examples/sub_assembly`, `glued_assembly` and `laser_plate_stack` (one script
+with joints: every part checked, every pose check passed in the turned frame) and on the
+DOCUMENTS assemblies of `glued_assembly` and `sub_assembly`; the Verschalung's own assembly
+rows of those five parts (two at 45°) passed, and the same rows with one translation moved
+0.01 mm failed with `E0926` naming the occurrence.
+

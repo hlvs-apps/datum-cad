@@ -607,6 +607,8 @@ fn freeze_envelope<B: GeometryBackend>(
         .backend
         .describe_brep(handle)
         .map_err(|e| vec![e.into_diagnostic(p.span)])?;
+    let expect = cx.measure_handle(handle);
+    cx.builder.expect(component, expect);
     let body_name = cx.unique_name(component, name, false);
     let body = cx.builder.body(component, &body_name);
     let feature = cx.unique_name(component, &format!("envelope_{body_name}"), true);
@@ -708,6 +710,8 @@ pub fn lower_deliverable<B: GeometryBackend>(
                 } else {
                     lower_part(cx, id, *root)?;
                 }
+                let expect = cx.measure_shape(*root);
+                cx.builder.expect(id, expect);
                 id
             }
             Source::Purchased(part) => {

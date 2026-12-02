@@ -635,3 +635,131 @@ fn a_gear_is_frozen_and_the_move_of_it_stays_parametric() {
     assert!(d.is_empty(), "the gear follows no parameter: {d:?}");
     assert_eq!(m.components[0].bodies, ["p"]);
 }
+
+// ---- Fusion: groups (unions, patterns, disjoint fuses) as combine tools and moved -------
+// Fusion splits a combine's result per lump (a join of bodies that do not touch is SEVERAL
+// bodies, measured 2026-12-02) and a slot holds every one of them: each body slot the
+// script makes is re-taken from the combine / pattern that changed it, so a later move,
+// cut or stage acts on all of it — never on its first body only.
+
+/// The Fusion script of part `p` alone (built in the root).
+fn fusion_script(params: &str, body: &str) -> String {
+    let (m, _) = part(params, body);
+    let opts = crate::target::EmitOptions {
+        stem: "p".into(),
+        scope: crate::target::Scope::Component(ComponentId(0)),
+        report: true,
+    };
+    let files = crate::targets::fusion::emit_calls(&m, &opts, usize::MAX).expect("emitted");
+    files.into_iter().map(|f| f.contents).collect()
+}
+
+/// The line of `s` (trimmed) that starts with `head`.
+fn line_of<'s>(s: &'s str, head: &str) -> &'s str {
+    s.lines()
+        .map(str::trim)
+        .find(|l| l.starts_with(head))
+        .unwrap_or_else(|| panic!("no line `{head}…` in\n{s}"))
+}
+
+/// The position of the line of `s` that contains `needle`.
+fn at_line(s: &str, needle: &str) -> usize {
+    s.lines()
+        .position(|l| l.contains(needle))
+        .unwrap_or_else(|| panic!("no `{needle}` in\n{s}"))
+}
+
+#[test]
+fn a_cut_by_a_union_of_boxes_takes_every_box_and_keeps_every_piece() {
+    let s = fusion_script(
+        "",
+        "return cut(box(40mm, 40mm, 5mm), union(move(box(5mm, 5mm, 10mm), 5mm, 5mm, -1mm), \
+         move(box(5mm, 5mm, 10mm), 25mm, 25mm, -1mm)));",
+    );
+    // The cut takes BOTH boxes, and its result is the target slot again — every body of it.
+    let cut = line_of(&s, "b0_0 = named(combine(root, b0_0, ");
+    assert!(cut.contains("[...b0_1, ...b0_2]") && cut.contains("CutFeatureOperation"), "{cut}");
+    assert!(cut.ends_with(", 'p');"), "{cut}");
+    // No feature reads only the first body of a slot.
+    assert!(!s.contains("b0_0[0]") && !s.contains("b0_1[0]"), "{s}");
+    // The combine helper keeps every body the feature leaves (and none of a kept tool).
+    assert!(s.contains("for (const b of bodiesOf(f)) if (!tool[b.entityToken]) out.push(b);"));
+}
+
+#[test]
+fn a_fuse_of_parts_that_do_not_touch_is_moved_whole() {
+    let s = fusion_script(
+        "dz: Length = 10mm",
+        "return move(fuse(box(5mm, 5mm, 5mm), move(box(5mm, 5mm, 5mm), 20mm, 0mm, 0mm)), \
+         0mm, 0mm, dz);",
+    );
+    // The join re-takes the slot (Fusion leaves two bodies) BEFORE the move moves it.
+    let join = at_line(&s, "b0_0 = named(combine(root, b0_0, b0_1, adsk.fusion.FeatureOperations.JoinFeatureOperation");
+    let mv = at_line(&s, "= translate(root, b0_0, '0 mm', '0 mm', '{dz}');");
+    assert!(join < mv, "{s}");
+    // A slot of several bodies joins them all into its first.
+    assert!(s.contains("ts = [targets[0]]; tl = targets.slice(1).concat(tools);"));
+}
+
+#[test]
+fn a_cut_by_a_pattern_of_copies_takes_every_copy() {
+    let s = fusion_script(
+        "n: Count = 4",
+        "return cut(box(10mm, 10mm, 60mm), move(linear_pattern(cylinder(3mm, 4mm, z), n, 10mm, z), \
+         5mm, 5mm, 5mm));",
+    );
+    // The pattern's copies join the slot under its name; the move and the cut take them all.
+    let pat = line_of(&s, "b0_1 = named(uniqueBodies(b0_1.concat(bodiesOf(");
+    assert!(pat.contains("), 'cylinder"), "{pat}");
+    let mv = at_line(&s, "= translate(root, b0_1, '5 mm', '5 mm', '5 mm');");
+    let cut = at_line(&s, "b0_0 = named(combine(root, b0_0, b0_1, adsk.fusion.FeatureOperations.CutFeatureOperation");
+    assert!(at_line(&s, "b0_1 = named(uniqueBodies(") < mv && mv < cut, "{s}");
+}
+
+#[test]
+fn a_group_that_crosses_a_stage_boundary_is_taken_back_whole() {
+    // Forty cutters fused into one group (bodies that do not touch: several in Fusion),
+    // then cut: too large for one call, so the group crosses into a later stage.
+    let cutters: Vec<String> = (0..40)
+        .map(|k| format!("move(cylinder(2mm, 10mm, z), {}mm, {}mm, -1mm)", 5 + (k % 8) * 10, 5 + (k / 8) * 10))
+        .collect();
+    let (m, _) = part(
+        "",
+        &format!(
+            "let holes = fuse({});\n    return cut(box(90mm, 60mm, 5mm), holes);",
+            cutters.join(", ")
+        ),
+    );
+    let opts = crate::target::EmitOptions {
+        stem: "p".into(),
+        scope: crate::target::Scope::Component(ComponentId(0)),
+        report: true,
+    };
+    let one = crate::targets::fusion::emit_calls(&m, &opts, usize::MAX).expect("one")[0]
+        .contents
+        .len();
+    let files = crate::targets::fusion::emit_calls(&m, &opts, one * 2 / 3).expect("staged");
+    assert!(files.len() >= 2, "{}", files.len());
+    let last = &files.last().expect("main").contents;
+    // The stage that cuts takes the fused group back by its name — EVERY body of it: the
+    // exact name and the numbered ones (`cylinder_1 (1)`, …), in order.
+    let group = m.components[0].bodies[1].clone();
+    let staged: Vec<&String> = files.iter().map(|f| &f.contents).collect();
+    let taker = staged
+        .iter()
+        .find(|s| s.contains(&format!("let b0_1: BRepBody[] = BN(root, '{group}');")))
+        .unwrap_or_else(|| panic!("no stage takes `{group}` back"));
+    assert!(taker.contains("return r.concat(m.map((x) => x[1]));"), "{taker}");
+    assert!(taker.contains("b0_0 = named(combine(root, b0_0, b0_1, adsk.fusion.FeatureOperations.CutFeatureOperation"));
+    assert!(last.contains("report({") && staged.iter().any(|s| s.contains("upright(root);")));
+}
+
+#[test]
+fn every_part_is_turned_upright_once_and_checked_against_datum() {
+    let s = fusion_script("", "return box(10mm, 20mm, 30mm);");
+    // One turn, after the whole timeline, before the checks.
+    assert_eq!(s.matches("upright(root);").count(), 1);
+    assert!(at_line(&s, "upright(root);") < at_line(&s, "DESIGN.computeAll();"));
+    // The stub backend measures nothing: no check, said in the header.
+    assert!(s.contains("NOT checked against datum's geometry"), "{s}");
+}

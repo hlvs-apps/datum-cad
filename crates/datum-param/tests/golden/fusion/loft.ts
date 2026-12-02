@@ -5,6 +5,7 @@
 // Model: transition
 // Not parametric in Fusion (fixed at export):
 //   - transition/loft: the loft's surfaces are Fusion's own blend through the sections (datum's kernel may blend them otherwise: MODEL.md §6)
+//   - component transition: NOT checked against datum's geometry (the export has no measurement of it)
 type Design = import('@adsk/fusion').adsk.fusion.Design;
 type Component = import('@adsk/fusion').adsk.fusion.Component;
 type Occurrence = import('@adsk/fusion').adsk.fusion.Occurrence;
@@ -127,6 +128,7 @@ function pin(f: Frame, pt: SketchPoint, ue: string, u: number, ve: string, v: nu
   else dm.addDistanceDimension(o, pt, Vt, P(x + 3, y / 2))!.parameter.expression = yn >= 0 ? X(ye, 'mm') : neg(X(ye, 'mm'));
 }
 
+
 // ---- sketch curves -----------------------------------------------------------------
 // Axis-aligned rectangle: corner (u0, v0), size (w, h) along (u, v) — FUSION.md §4.2.
 function rect(f: Frame, u0: number, v0: number, w: number, h: number, ue: string, ve: string, we: string, he: string) {
@@ -178,10 +180,10 @@ function profileOf(f: Frame, loops: number): Profile {
   return best;
 }
 
-function loft(c: Component, profs: Profile[], op: number, target: BRepBody | null) {
+function loft(c: Component, profs: Profile[], op: number, target: BRepBody[] | null) {
   const li = c.features.loftFeatures.createInput(op);
   for (const p of profs) li.loftSections.add(p);
-  if (target) li.participantBodies = [target];
+  if (target) li.participantBodies = target;
   return c.features.loftFeatures.add(li)!;
 }
 function bodiesOf(feat: any): BRepBody[] {
@@ -189,9 +191,24 @@ function bodiesOf(feat: any): BRepBody[] {
   for (let i = 0; i < feat.bodies.count; i++) r.push(feat.bodies.item(i));
   return r;
 }
+// A slot's bodies: `name`, or `name (1)`, … (what `BN` takes back), via temporary names.
 function named(bs: BRepBody[], name: string): BRepBody[] {
+  bs.forEach((b, i) => { b.name = '~datum ' + name + ' ' + i; });
   bs.forEach((b, i) => { b.name = bs.length === 1 ? name : name + ' (' + (i + 1) + ')'; });
   return bs;
+}
+
+// datum Z-up → Fusion Y-up: ONE −90° turn about X ends every timeline (FUSION.md §12).
+function upright(c: Component) {
+  const bs: BRepBody[] = [];
+  for (let i = 0; i < c.bRepBodies.count; i++) bs.push(c.bRepBodies.item(i));
+  if (!bs.length) return;
+  let ax: any = c.xConstructionAxis;
+  const o = DESIGN.rootComponent.allOccurrencesByComponent(c);
+  if (c.id !== DESIGN.rootComponent.id && o.count) ax = ax.createForAssemblyContext(o.item(0));
+  const mi = c.features.moveFeatures.createInput2(bs);
+  mi.defineAsRotate(ax, adsk.core.ValueInput.createByString('-90 deg'));
+  c.features.moveFeatures.add(mi)!.name = 'datum Z up';
 }
 
 function measure(b: BRepBody) {
@@ -257,7 +274,7 @@ function run() {
   app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType);
   DESIGN = app.activeProduct as Design;
   DESIGN.designType = adsk.fusion.DesignTypes.ParametricDesignType;
-  DESIGN.attributes.add('datum', 'export', 'loft (assembly) 8b41f9e14b83e029');
+  DESIGN.attributes.add('datum', 'export', 'loft (assembly) 9c79cdeb44bb8b70');
   const root = DESIGN.rootComponent;
   // ---- parameters (datum name, Fusion name, expression, unit, note, expected internal value)
   param('lw', 'lw', '40 mm', 'mm', '', 4);
@@ -276,9 +293,13 @@ function run() {
   // loft: loft
   const f0_2 = loft(root, [profileOf(s0_0, 1), profileOf(s0_1, 1)], adsk.fusion.FeatureOperations.NewBodyFeatureOperation, null);
   b0_0 = named(bodiesOf(f0_2), 'transition');
+  // datum's Z-up frame turned to Fusion's Y-up (FUSION.md §12)
+  upright(root);
   DESIGN.computeAll();
   checkHealth();
-  report({ model: 'transition', ms: Date.now() - t0, params: paramReport(), bodies: measureAll(MEMBERS), parts: measureParts() });
+  // ---- every part against datum's own build of it (FUSION.md §12)
+  const CHECKS: any[] = [];
+  report({ model: 'transition', ms: Date.now() - t0, params: paramReport(), bodies: measureAll(MEMBERS), parts: measureParts(), checks: CHECKS });
 }
 
 run();

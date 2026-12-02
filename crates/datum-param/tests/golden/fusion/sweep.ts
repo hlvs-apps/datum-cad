@@ -3,6 +3,8 @@
 // declares the user parameters, builds the timeline, recomputes, checks every timeline
 // item's health and reports (adsk.result) the parameters and every body's measures.
 // Model: elbow
+// Not parametric in Fusion (fixed at export):
+//   - component elbow: NOT checked against datum's geometry (the export has no measurement of it)
 type Design = import('@adsk/fusion').adsk.fusion.Design;
 type Component = import('@adsk/fusion').adsk.fusion.Component;
 type Occurrence = import('@adsk/fusion').adsk.fusion.Occurrence;
@@ -102,10 +104,8 @@ function frame(c: Component, plane: any, name: string, o: number[], u: number[],
 }
 // The sketch-space point of plane coordinates (u, v) (mm).
 function at(f: Frame, u: number, v: number) { return P(f.xu * u + f.xv * v, f.yu * u + f.yv * v); }
-// A chain's points are drawn ten times closer: a three-point arc drawn through points 1 %·k
-// off turns another way, and its pins then over-constrain the sketch (VCS_SKETCH_OVER_
-// CONSTRAINTS on a lowered profile fillet, 2706); 0.1 %·k still keeps shared coordinates apart.
-function jitc(c: number, k: number) { return Math.abs(c) < 1e-9 ? 0.01 * k : c * (1 + 0.001 * k); }
+// Chain / polygon vertices: a FIXED 0.1 µm·k off, sign kept (FUSION.md §11 item 16).
+function jitc(c: number, k: number) { return Math.abs(c) < 1e-9 ? 0.01 * k : c + Math.sign(c) * 1e-4 * k; }
 
 // Pin sketch point `pt` to plane coordinates: `ue` / `ve` are expression templates ('' =
 // structurally zero), `u` / `v` their default values. A dimension is signed relative to
@@ -122,6 +122,13 @@ function pin(f: Frame, pt: SketchPoint, ue: string, u: number, ve: string, v: nu
   else dm.addDistanceDimension(o, pt, H, P(x / 2, y + 3))!.parameter.expression = xn >= 0 ? X(xe, 'mm') : neg(X(xe, 'mm'));
   if (ye === '') gc.addHorizontalPoints(o, pt);
   else dm.addDistanceDimension(o, pt, Vt, P(x + 3, y / 2))!.parameter.expression = yn >= 0 ? X(ye, 'mm') : neg(X(ye, 'mm'));
+}
+
+// A distance pin is unsigned: the solved vertex must be its target.
+function solvedAt(f: Frame, pt: SketchPoint, u: number, v: number) {
+  const g = pt.geometry, w = at(f, u, v);
+  if (Math.hypot(g.x - w.x, g.y - w.y) > 1e-6)
+    throw new Error('sketch ' + f.sk.name + ': a vertex solved to (' + (g.x / MM).toFixed(4) + ', ' + (g.y / MM).toFixed(4) + ') instead of (' + (w.x / MM).toFixed(4) + ', ' + (w.y / MM).toFixed(4) + ') (sketch coordinates, mm)');
 }
 
 // A chain of lines / three-point arcs from `s` = [u, v, ue, ve]; each segment is
@@ -160,6 +167,7 @@ function chain(f: Frame, s: any[], segs: any[][], closed: boolean): SketchCurve[
     }
   }
   for (const [pt, c] of pins) pin(f, pt, c[2], c[0], c[3], c[1]);
+  for (const [pt, c] of pins) solvedAt(f, pt, c[0], c[1]);
   return curves;
 }
 // A pipe section: a circle on the plane normal to `path` at its start `s` (model mm).
@@ -184,9 +192,9 @@ function profileOf(f: Frame, loops: number): Profile {
   return best;
 }
 
-function sweep(c: Component, prof: Profile, path: any, op: number, target: BRepBody | null) {
+function sweep(c: Component, prof: Profile, path: any, op: number, target: BRepBody[] | null) {
   const si = c.features.sweepFeatures.createInput(prof, path, op);
-  if (target) si.participantBodies = [target];
+  if (target) si.participantBodies = target;
   return c.features.sweepFeatures.add(si)!;
 }
 function bodiesOf(feat: any): BRepBody[] {
@@ -194,9 +202,24 @@ function bodiesOf(feat: any): BRepBody[] {
   for (let i = 0; i < feat.bodies.count; i++) r.push(feat.bodies.item(i));
   return r;
 }
+// A slot's bodies: `name`, or `name (1)`, … (what `BN` takes back), via temporary names.
 function named(bs: BRepBody[], name: string): BRepBody[] {
+  bs.forEach((b, i) => { b.name = '~datum ' + name + ' ' + i; });
   bs.forEach((b, i) => { b.name = bs.length === 1 ? name : name + ' (' + (i + 1) + ')'; });
   return bs;
+}
+
+// datum Z-up → Fusion Y-up: ONE −90° turn about X ends every timeline (FUSION.md §12).
+function upright(c: Component) {
+  const bs: BRepBody[] = [];
+  for (let i = 0; i < c.bRepBodies.count; i++) bs.push(c.bRepBodies.item(i));
+  if (!bs.length) return;
+  let ax: any = c.xConstructionAxis;
+  const o = DESIGN.rootComponent.allOccurrencesByComponent(c);
+  if (c.id !== DESIGN.rootComponent.id && o.count) ax = ax.createForAssemblyContext(o.item(0));
+  const mi = c.features.moveFeatures.createInput2(bs);
+  mi.defineAsRotate(ax, adsk.core.ValueInput.createByString('-90 deg'));
+  c.features.moveFeatures.add(mi)!.name = 'datum Z up';
 }
 
 function measure(b: BRepBody) {
@@ -262,7 +285,7 @@ function run() {
   app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType);
   DESIGN = app.activeProduct as Design;
   DESIGN.designType = adsk.fusion.DesignTypes.ParametricDesignType;
-  DESIGN.attributes.add('datum', 'export', 'sweep (assembly) 6150b9ae79841bb3');
+  DESIGN.attributes.add('datum', 'export', 'sweep (assembly) 06eb621c8ca35dd4');
   const root = DESIGN.rootComponent;
   // ---- parameters (datum name, Fusion name, expression, unit, note, expected internal value)
   param('pipe_d', 'pipe_d', '6 mm', 'mm', '', 0.6000000000000001);
@@ -279,9 +302,13 @@ function run() {
   // sweep: sweep
   const f0_2 = sweep(root, profileOf(s0_1, 1), pa0_0, adsk.fusion.FeatureOperations.NewBodyFeatureOperation, null);
   b0_0 = named(bodiesOf(f0_2), 'elbow');
+  // datum's Z-up frame turned to Fusion's Y-up (FUSION.md §12)
+  upright(root);
   DESIGN.computeAll();
   checkHealth();
-  report({ model: 'elbow', ms: Date.now() - t0, params: paramReport(), bodies: measureAll(MEMBERS), parts: measureParts() });
+  // ---- every part against datum's own build of it (FUSION.md §12)
+  const CHECKS: any[] = [];
+  report({ model: 'elbow', ms: Date.now() - t0, params: paramReport(), bodies: measureAll(MEMBERS), parts: measureParts(), checks: CHECKS });
 }
 
 run();

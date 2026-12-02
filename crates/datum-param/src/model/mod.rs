@@ -194,6 +194,28 @@ pub struct Component {
     pub features: Vec<Feature>,
     /// Child occurrences (a sub-assembly), placed in this component's frame.
     pub occurrences: Vec<Occurrence>,
+    /// What datum's own kernel built for this part, in its own modeling frame (`None`: a
+    /// sub-assembly, a hand-built model, or a backend that cannot measure): a target checks
+    /// its build against it ([`PartExpect`]).
+    pub expect: Option<PartExpect>,
+}
+
+/// datum's exact build of one part, measured on its B-rep in the part's own modeling
+/// frame (mm, mm², mm³): what a target's build of the component must reproduce. The
+/// Fusion scripts compare their bodies with it after the recompute (docs/targets/FUSION.md
+/// §12) and fail naming the part when they differ.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PartExpect {
+    /// The number of solids.
+    pub solids: usize,
+    /// The total volume.
+    pub volume: f64,
+    /// The total face area.
+    pub area: f64,
+    /// The tight axis-aligned bounding box: minimum corner.
+    pub min: [f64; 3],
+    /// The tight axis-aligned bounding box: maximum corner.
+    pub max: [f64; 3],
 }
 
 /// One timeline feature.

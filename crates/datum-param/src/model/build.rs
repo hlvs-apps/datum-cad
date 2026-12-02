@@ -306,8 +306,16 @@ impl ModelBuilder {
             bodies: Vec::new(),
             features: Vec::new(),
             occurrences: Vec::new(),
+            expect: None,
         });
         ComponentId(self.m.components.len() - 1)
+    }
+
+    /// Record what datum's kernel built for component `c` ([`Component::expect`]).
+    pub fn expect(&mut self, c: ComponentId, expect: Option<PartExpect>) {
+        if let Some(comp) = self.m.components.get_mut(c.0) {
+            comp.expect = expect;
+        }
     }
 
     /// A new body slot of component `c`.

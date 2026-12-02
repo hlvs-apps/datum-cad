@@ -827,7 +827,7 @@ fn patch_control_net_and_nested_uv_trims_replay_but_fusion_reports_the_base_shee
     // A second component without sheets shares this design's parameters. Exporting it
     // alone must allow their edits, independently of the sheet in the other component.
     low.model.components.push(Component { name: "unrelated".into(), role: ComponentRole::Made,
-        bodies: vec![], features: vec![], occurrences: vec![] });
+        bodies: vec![], features: vec![], occurrences: vec![], expect: None });
     let other = set_parameters_script(&low.model, &values, &Scope::Component(ComponentId(1)), "other").unwrap();
     assert!(!other.contains("requires re-export of its fixed NURBS sheet"));
     low.model.components.pop();

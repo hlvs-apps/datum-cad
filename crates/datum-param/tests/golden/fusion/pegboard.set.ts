@@ -52,6 +52,8 @@ function checkHealth() {
 
 
 
+
+
 function measure(b: BRepBody) {
   const pp = b.getPhysicalProperties(adsk.fusion.CalculationAccuracy.VeryHighCalculationAccuracy);
   const bb = b.boundingBox, c = pp.centerOfMass;
@@ -112,7 +114,7 @@ const MEMBERS: [string, number[]][] = [['b', [0]], ['p1', [1]], ['p2', [2]]];
 function run() {
   const t0 = Date.now();
   DESIGN = adsk.core.Application.get().activeProduct as Design;
-  const ID = 'pegboard (assembly) 01f49cbcd80903f6';
+  const ID = 'pegboard (assembly) d937b65c1108e200';
   const mark = DESIGN ? DESIGN.attributes.itemByName('datum', 'export') : null;
   if (!mark || mark.value !== ID) throw new Error('the active design is not the datum export ' + ID + ' (it is ' + (mark ? mark.value : 'no datum export') + '): open the document its build script made — nothing was changed');
   const ups = DESIGN.userParameters;

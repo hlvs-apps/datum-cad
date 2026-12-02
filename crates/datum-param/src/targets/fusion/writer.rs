@@ -115,6 +115,41 @@ fn cross(a: Vec3, b: Vec3) -> Vec3 {
     ]
 }
 
+/// datum's frame → Fusion's: the ONE rigid turn at the export boundary (datum is Z-up,
+/// Fusion shows Y-up): datum +X stays +X, +Z becomes +Y, +Y becomes −Z (FUSION.md §12).
+pub(super) fn up(v: Vec3) -> Vec3 {
+    [v[0], v[2], -v[1]]
+}
+
+/// A rotation (row-major) seen in Fusion's frame: `U · r · Uᵀ` ([`up`]).
+pub(super) fn up_rot(r: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    // Columns: U r Uᵀ e_x = U r e_x, e_y ↦ U r e_z, e_z ↦ −U r e_y.
+    let col = |c: usize| up([r[0][c], r[1][c], r[2][c]]);
+    let (cx, cy, cz) = (col(0), col(2), col(1).map(|v| -v));
+    let mut out = [[0.0; 3]; 3];
+    for i in 0..3 {
+        out[i] = [cx[i], cy[i], cz[i]];
+    }
+    out
+}
+
+/// A part's [`PartExpect`] as the `checkPart` row, in Fusion's frame ([`up`]): `[solids,
+/// volume, area, min x y z, max x y z]`.
+pub(super) fn expect_row(e: &PartExpect) -> String {
+    let (lo, hi) = (e.min, e.max);
+    nums(&[
+        e.solids as f64,
+        e.volume,
+        e.area,
+        lo[0],
+        lo[2],
+        -hi[1],
+        hi[0],
+        hi[2],
+        -lo[1],
+    ])
+}
+
 fn axis_vec(a: Axis) -> Vec3 {
     match a {
         Axis::X => [1.0, 0.0, 0.0],
@@ -655,15 +690,15 @@ impl<'m> Writer<'m> {
             ),
             BodyOp::Join(_) => (
                 "adsk.fusion.FeatureOperations.JoinFeatureOperation",
-                format!("b{ci}_{b}[0]"),
+                format!("b{ci}_{b}"),
             ),
             BodyOp::Cut(_) => (
                 "adsk.fusion.FeatureOperations.CutFeatureOperation",
-                format!("b{ci}_{b}[0]"),
+                format!("b{ci}_{b}"),
             ),
             BodyOp::Intersect(_) => (
                 "adsk.fusion.FeatureOperations.IntersectFeatureOperation",
-                format!("b{ci}_{b}[0]"),
+                format!("b{ci}_{b}"),
             ),
         }
     }
@@ -698,14 +733,14 @@ impl<'m> Writer<'m> {
 
     fn edges(&mut self, ci: usize, site: &str, body: BodyId, e: &EdgeSelection) -> (String, bool) {
         match e {
-            EdgeSelection::All => (format!("allEdges(b{ci}_{}[0])", body.0), true),
+            EdgeSelection::All => (format!("allEdges(b{ci}_{})", body.0), true),
             EdgeSelection::Keys(keys) => {
                 self.note("edge / face references are picked by geometric key ONCE, on the default geometry; Fusion's own topology naming carries them through a change".to_string());
                 let parts: Vec<String> = keys
                     .iter()
                     .map(|k| {
                         format!(
-                            "edgeByKey(b{ci}_{}[0], {}, {})",
+                            "edgeByKey(b{ci}_{}, {}, {})",
                             body.0,
                             nums(&self.v3(k.point)),
                             nums(&self.v3(k.direction))
@@ -860,7 +895,7 @@ impl<'m> Writer<'m> {
                     .iter()
                     .map(|k| {
                         format!(
-                            "faceByKey({cv}, b{ci}_{}[0], {}, {})",
+                            "faceByKey({cv}, b{ci}_{}, {}, {})",
                             body.0,
                             nums(&self.v3(k.point)),
                             nums(&self.v3(k.normal))
@@ -888,10 +923,14 @@ impl<'m> Writer<'m> {
                     }
                 };
                 let tl = self.bodies_list(ci, tools);
+                // Every body the combine leaves is the target slot's (a join of bodies that
+                // do not touch leaves several in Fusion), named for a later stage.
                 self.line(&format!(
-                    "const {fv} = combine({cv}, b{ci}_{}[0], {tl}, {o}, {keep_tools});",
-                    target.0
+                    "b{ci}_{t} = named(combine({cv}, b{ci}_{t}, {tl}, {o}, {keep_tools}), {});",
+                    js(&self.body_name(ci, *target)),
+                    t = target.0
                 ));
+                let _ = fv;
                 if !keep_tools {
                     for t in tools {
                         self.line(&format!("b{ci}_{} = [];", t.0));
@@ -1004,8 +1043,10 @@ impl<'m> Writer<'m> {
                 }
                 if let PatternOf::Bodies(b) = of {
                     self.line(&format!(
-                        "b{ci}_{} = uniqueBodies(b{ci}_{}.concat(bodiesOf({fv})));",
-                        b.0, b.0
+                        "b{ci}_{} = named(uniqueBodies(b{ci}_{}.concat(bodiesOf({fv}))), {});",
+                        b.0,
+                        b.0,
+                        js(&self.body_name(ci, *b))
                     ));
                     let uses = comp.features[fi + 1..].iter().any(|g| {
                         matches!(&g.kind, FeatureKind::Combine { tools, .. } if tools.contains(b))
@@ -1243,7 +1284,7 @@ impl<'m> Writer<'m> {
             None => "180 deg".to_string(),
         };
         let l = format!(
-            "const {fv} = hole({cv}, {sv}, {}, {}, {}, {}, {kind}, {}, {}, {}, {}, {}, b{ci}_{}[0]);",
+            "const {fv} = hole({cv}, {sv}, {}, {}, {}, {}, {kind}, {}, {}, {}, {}, {}, b{ci}_{});",
             number(self.val(h.at.u)),
             number(self.val(h.at.v)),
             js(&ue),
@@ -1304,6 +1345,10 @@ impl<'m> Writer<'m> {
         for (fi, f) in comp.features.iter().enumerate() {
             self.feature(ci, cv, fi, f);
         }
+        if !comp.bodies.is_empty() {
+            self.line("// datum's Z-up frame turned to Fusion's Y-up (FUSION.md §12)");
+            self.line(&format!("upright({cv});"));
+        }
         for (j, occ) in comp.occurrences.iter().enumerate() {
             self.occurrence(cv, (Some(ci), j), occ);
         }
@@ -1361,6 +1406,8 @@ impl<'m> Writer<'m> {
         let Some((x, y, z, t)) = self.pose(&site, &occ.placement) else {
             return;
         };
+        // In Fusion's frame (`up`): U · [x y z | t] · Uᵀ.
+        let (x, y, z, t) = (up(x), up(z), up(y).map(|v| -v), up(t));
         let m = format!("M({}, {}, {}, {})", nums(&x), nums(&y), nums(&z), nums(&t));
         let Some(&id) = self.occ_ids.get(&key) else {
             self.unsupported(&site, Construct::Occurrence, "no script id (internal)");
@@ -1501,6 +1548,9 @@ impl Writer<'_> {
             ));
         }
         let y = cross(z, x);
+        // The axes the joint origin turns onto, in Fusion's frame (`up`; the offsets along
+        // them — dot products — are the same in either frame).
+        let (zf, xf) = (up(z), up(x));
         // Fusion's frame: z along an axis entity (flipped when negative), x along another,
         // then turned by `angle` about z (FUSION.md §6.1, `15-joint-origins.ts`).
         let axis_of = |v: Vec3| -> Option<(usize, f64)> {
@@ -1511,15 +1561,15 @@ impl Writer<'_> {
             "yConstructionAxis",
             "zConstructionAxis",
         ];
-        let (z_ent, flip) = match axis_of(z) {
+        let (z_ent, flip) = match axis_of(zf) {
             Some((2, s)) => (String::new(), s < 0.0),
             Some((i, s)) => (format!("{cv}.{}", base[i]), s < 0.0),
-            None => (format!("AXL({cv}, {})", nums(&z)), false),
+            None => (format!("AXL({cv}, {})", nums(&zf)), false),
         };
-        let (x_ent, turn) = match axis_of(x) {
+        let (x_ent, turn) = match axis_of(xf) {
             Some((0, s)) if z_ent.is_empty() => (String::new(), s < 0.0),
             Some((i, s)) => (format!("{cv}.{}", base[i]), s < 0.0),
-            None => (format!("AXL({cv}, {})", nums(&x)), false),
+            None => (format!("AXL({cv}, {})", nums(&xf)), false),
         };
         // The offsets: the origin's coordinates along the frame's own x, y, z.
         let mut off = Vec::with_capacity(3);
@@ -1723,12 +1773,43 @@ impl Writer<'_> {
             let Some(q) = self.proxy(&p.path.0, &vars, &mut proxies) else {
                 continue;
             };
-            let t = &p.pose;
+            let (rot, trans) = (up_rot(p.pose.rot), up(p.pose.trans));
             let e: Vec<f64> = (0..3)
-                .flat_map(|r| [t.rot[r][0], t.rot[r][1], t.rot[r][2], t.trans[r]])
+                .flat_map(|r| [rot[r][0], rot[r][1], rot[r][2], trans[r]])
                 .map(|v| if v.abs() < 1e-12 { 0.0 } else { v })
                 .collect();
             self.line(&format!("POSE({q}, {}, {});", nums(&e), js(&p.name)));
+        }
+    }
+}
+
+impl Writer<'_> {
+    /// After the recompute: every built component against datum's own build of it
+    /// ([`PartExpect`], in Fusion's frame) — `checkPart` throws naming the part, the values
+    /// and its bodies when they differ (FUSION.md §12). `CHECKS` holds what each measured.
+    fn part_checks(&mut self) {
+        let model = self.model;
+        self.line("// ---- every part against datum's own build of it (FUSION.md §12)");
+        self.line("const CHECKS: any[] = [];");
+        for (ci, comp) in model.components.iter().enumerate() {
+            let Some(cv) = self.comp_var.get(&ci).cloned() else {
+                continue;
+            };
+            match &comp.expect {
+                Some(e) => {
+                    let row = expect_row(e);
+                    self.line(&format!(
+                        "CHECKS.push(checkPart({}, {cv}, {row}));",
+                        js(&comp.name)
+                    ));
+                }
+                None if !comp.features.is_empty() => self.note(format!(
+                    "component {}: NOT checked against datum's geometry (the export has no \
+                     measurement of it)",
+                    comp.name
+                )),
+                None => {}
+            }
         }
     }
 }
@@ -2229,9 +2310,10 @@ fn build_script_mode(
     if flatten.is_none() && options.scope == Scope::Assembly {
         w.pose_checks();
     }
+    w.part_checks();
     if options.report {
         w.line(&format!(
-            "report({{ model: {}, ms: Date.now() - t0, params: paramReport(), bodies: measureAll(MEMBERS), parts: measureParts() }});",
+            "report({{ model: {}, ms: Date.now() - t0, params: paramReport(), bodies: measureAll(MEMBERS), parts: measureParts(), checks: CHECKS }});",
             js(&model.name)
         ));
     }
@@ -2550,5 +2632,39 @@ mod tests {
         assert!(!s.contains(['\n', '\r', '\u{2028}', '\u{2029}']));
         let c = comment(raw);
         assert!(!c.contains(['\n', '\r', '\u{2028}', '\u{2029}']), "{c:?}");
+    }
+
+    #[test]
+    fn datum_up_is_fusion_up() {
+        // +Z → +Y, +Y → −Z, +X stays.
+        assert_eq!(up([0.0, 0.0, 1.0]), [0.0, 1.0, 0.0]);
+        assert_eq!(up([0.0, 1.0, 0.0]), [0.0, 0.0, -1.0]);
+        assert_eq!(up([1.0, 0.0, 0.0]), [1.0, 0.0, 0.0]);
+        // A quarter turn about datum Z is a quarter turn about Fusion Y (same sense).
+        let rz = [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
+        let ry = up_rot(rz);
+        let p = [2.0, 3.0, 5.0];
+        let turned = |r: [[f64; 3]; 3], v: [f64; 3]| {
+            [0, 1, 2].map(|i| r[i][0] * v[0] + r[i][1] * v[1] + r[i][2] * v[2])
+        };
+        let a = up(turned(rz, p));
+        let b = turned(ry, up(p));
+        for i in 0..3 {
+            assert!((a[i] - b[i]).abs() < 1e-12, "{a:?} {b:?}");
+        }
+        assert!((ry[1][1] - 1.0).abs() < 1e-12, "{ry:?}");
+    }
+
+    #[test]
+    fn the_check_row_is_datums_build_in_fusions_frame() {
+        let e = PartExpect {
+            solids: 2,
+            volume: 6000.0,
+            area: 2200.0,
+            min: [0.0, -5.0, 1.0],
+            max: [10.0, 20.0, 30.0],
+        };
+        // The box x stays, z becomes y, y becomes −z (min and max swap there).
+        assert_eq!(expect_row(&e), "[2, 6000, 2200, 0, 1, -20, 10, 30, 5]");
     }
 }

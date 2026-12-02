@@ -2126,9 +2126,24 @@ another HTTP error or no reply; a tool call failed; a script reported a failure 
 error and logs are printed — `Ran out of stack space trying to match the regular expression` at
 stage `transport` is a script over the Fusion MCP's ~30 KB per call: re-export with the default
 `DATUM_FUSION_CALL_BYTES`); the project could not be found or created. `--start-at <k>` (with
-`--session`) resumes at the `k`-th script after a failure. A session the command started is stopped
+`--session`) resumes at the `k`-th script after a failure; `--only <part>` (repeatable) builds and
+saves only those parts of a documents export, and no assembly; `--only` on another export, or
+naming no part of it, is this error. A session the command started is stopped
 again unless `--keep-session`. **Fix:** the one the message names; a fresh token for an expired
 login.
+
+#### E0926 — the Fusion build does not match datum's geometry
+`datum fusion-push` ran an export's scripts and Fusion built them, but a part is not what datum
+builds: every build script ends with the datum check (docs/targets/FUSION.md §12) — each part's
+bodies against datum's own exact build of it, recorded at export (solids, volume and area to
+1e-6 relative, tight box to 1e-4 mm, in Fusion's Y-up frame) — and every DOCUMENTS assembly
+script checks that each inserted occurrence lies where datum's solved pose puts it (its box
+along the pose's axes, 1e-4 mm). A difference stops the run, exit 1, and nothing more of that
+part or assembly is saved. Message: ``fusion-push: `<script>` failed in Fusion: … datum check:
+part joch does not match datum's geometry: 42 solid(s) in 42 bodies, datum built 1; volume …
+mm3, datum … mm3 — its bodies: joch (…), box_877 (1) (…), …``. **Fix:** the export (or Fusion)
+built other geometry than datum — a writer bug: report it with the message; the extra bodies'
+names point to the construct.
 
 ## 5. Phase: module loader (`module.rs`) — imports & the sandbox
 
@@ -3036,7 +3051,7 @@ measured failure — not a false alarm.
   `W0910`–`W0913`, `W0920`–`W0923`, `W0940`, `W0941`) never change the exit code — under
   `--strict` each is an `E0920` refusal.
 - **`datum fusion-push SCRIPT`** — runs an export's scripts in cloud Fusion: **0** every script ran
-  (and, with `--project`, the document was saved), **1** the first failure (`E0925`).
+  (and, with `--project`, the document was saved), **1** the first failure (`E0925`; a build that does not match datum's geometry: `E0926`).
 - **`datum verify FILE`** — compile + measure obligations, no export. Rejected → **1**; then
   discharge → **0** all-pass, **1** any hard fail, **3** any indeterminate. A design with **no**
   obligations verifies at **0**.

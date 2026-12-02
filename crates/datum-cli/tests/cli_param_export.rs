@@ -173,14 +173,15 @@ fn copies_made_differently_are_two_components_and_their_poses_follow_the_joints(
         "{stdout}"
     );
     let ts = read(&out.join("bolted_assembly.fusion.ts"));
-    // b's joint origin on a is a's height; the screws hang 40 mm below b's top.
+    // b's joint origin on a is a's height; the screws hang 40 mm below b's top. In Fusion's
+    // Y-up frame (FUSION.md §12) the origin's z axis is the component's +Y.
     assert!(
-        ts.contains("JO(c0, '0 mm', '0 mm', '({plate_height})', null, null, false, false);"),
+        ts.contains("JO(c0, '0 mm', '0 mm', '({plate_height})', c0.yConstructionAxis, c0.xConstructionAxis, false, false);"),
         "{ts}"
     );
     assert!(ts.contains("ji1.offset = V('-40 mm', 'mm');"), "{ts}");
     assert!(
-        ts.contains("POSE(o2, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, -28], 'ISO 4762 M8x40');"),
+        ts.contains("POSE(o2, [1, 0, 0, 0, 0, 1, 0, -28, 0, 0, 1, 0], 'ISO 4762 M8x40');"),
         "{ts}"
     );
 }
@@ -762,7 +763,8 @@ fn a_re_export_removes_the_stale_files_of_an_earlier_one() {
     write(&out, "product.fusion.data-99.ts", "// my own notes\n");
     let edited = format!("{}// edited\n", marked("product.fusion", "// stale\n"));
     write(&out, "product.fusion.data-04.ts", &edited);
-    let (code, stdout, stderr) = run(&args, &[]);
+    // A limit the whole script fits: no data script this time.
+    let (code, stdout, stderr) = run(&args, &[("DATUM_FUSION_CALL_BYTES", "1000000")]);
     assert_eq!(code, Some(0), "{stdout}\n{stderr}");
     assert_eq!(
         files(&out),

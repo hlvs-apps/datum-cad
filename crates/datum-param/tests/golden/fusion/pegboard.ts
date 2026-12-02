@@ -9,6 +9,8 @@
 // Not parametric in Fusion (fixed at export):
 //   - occurrence p1: its pose is a fixed transform at export (no joint places it)
 //   - occurrence p2: its pose is a fixed transform at export (no joint places it)
+//   - component base: NOT checked against datum's geometry (the export has no measurement of it)
+//   - component peg: NOT checked against datum's geometry (the export has no measurement of it)
 type Design = import('@adsk/fusion').adsk.fusion.Design;
 type Component = import('@adsk/fusion').adsk.fusion.Component;
 type Occurrence = import('@adsk/fusion').adsk.fusion.Occurrence;
@@ -121,6 +123,7 @@ function pin(f: Frame, pt: SketchPoint, ue: string, u: number, ve: string, v: nu
   else dm.addDistanceDimension(o, pt, Vt, P(x + 3, y / 2))!.parameter.expression = yn >= 0 ? X(ye, 'mm') : neg(X(ye, 'mm'));
 }
 
+
 // ---- sketch curves -----------------------------------------------------------------
 // Axis-aligned rectangle: corner (u0, v0), size (w, h) along (u, v) — FUSION.md §4.2.
 function rect(f: Frame, u0: number, v0: number, w: number, h: number, ue: string, ve: string, we: string, he: string) {
@@ -173,11 +176,11 @@ function profileOf(f: Frame, loops: number): Profile {
 }
 
 // ---- features -------------------------------------------------------------------------
-function extrude(c: Component, f: Frame, prof: Profile, t: string, positive: boolean, op: number, target: BRepBody | null) {
+function extrude(c: Component, f: Frame, prof: Profile, t: string, positive: boolean, op: number, target: BRepBody[] | null) {
   const ei = c.features.extrudeFeatures.createInput(prof, op);
   if (positive !== f.flip) ei.setDistanceExtent(false, V(t, 'mm'));
   else ei.setOneSideExtent(adsk.fusion.DistanceExtentDefinition.create(V(t, 'mm')), adsk.fusion.ExtentDirections.NegativeExtentDirection);
-  if (target) ei.participantBodies = [target];
+  if (target) ei.participantBodies = target;
   return c.features.extrudeFeatures.add(ei)!;
 }
 function bodiesOf(feat: any): BRepBody[] {
@@ -185,9 +188,24 @@ function bodiesOf(feat: any): BRepBody[] {
   for (let i = 0; i < feat.bodies.count; i++) r.push(feat.bodies.item(i));
   return r;
 }
+// A slot's bodies: `name`, or `name (1)`, … (what `BN` takes back), via temporary names.
 function named(bs: BRepBody[], name: string): BRepBody[] {
+  bs.forEach((b, i) => { b.name = '~datum ' + name + ' ' + i; });
   bs.forEach((b, i) => { b.name = bs.length === 1 ? name : name + ' (' + (i + 1) + ')'; });
   return bs;
+}
+
+// datum Z-up → Fusion Y-up: ONE −90° turn about X ends every timeline (FUSION.md §12).
+function upright(c: Component) {
+  const bs: BRepBody[] = [];
+  for (let i = 0; i < c.bRepBodies.count; i++) bs.push(c.bRepBodies.item(i));
+  if (!bs.length) return;
+  let ax: any = c.xConstructionAxis;
+  const o = DESIGN.rootComponent.allOccurrencesByComponent(c);
+  if (c.id !== DESIGN.rootComponent.id && o.count) ax = ax.createForAssemblyContext(o.item(0));
+  const mi = c.features.moveFeatures.createInput2(bs);
+  mi.defineAsRotate(ax, adsk.core.ValueInput.createByString('-90 deg'));
+  c.features.moveFeatures.add(mi)!.name = 'datum Z up';
 }
 
 // ---- components and measuring ------------------------------------------------------
@@ -265,7 +283,7 @@ function run() {
   app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType);
   DESIGN = app.activeProduct as Design;
   DESIGN.designType = adsk.fusion.DesignTypes.ParametricDesignType;
-  DESIGN.attributes.add('datum', 'export', 'pegboard (assembly) 01f49cbcd80903f6');
+  DESIGN.attributes.add('datum', 'export', 'pegboard (assembly) d937b65c1108e200');
   const root = DESIGN.rootComponent;
   // ---- parameters (datum name, Fusion name, expression, unit, note, expected internal value)
   param('w', 'w', '60 mm', 'mm', '', 6);
@@ -285,8 +303,10 @@ function run() {
   rect(s0_0, 0, 0, 60, 30, '', '', '{w}', '{d}');
   const f0_0 = extrude(c0, s0_0, profileOf(s0_0, 1), '{t}', true, adsk.fusion.FeatureOperations.NewBodyFeatureOperation, null);
   b0_0 = named(bodiesOf(f0_0), 'base');
+  // datum's Z-up frame turned to Fusion's Y-up (FUSION.md §12)
+  upright(c0);
   // occurrence p1
-  const o1 = root.occurrences.addNewComponent(M([1, 0, 0], [0, 1, 0], [0, 0, 1], [15, 15, 5]))!;
+  const o1 = root.occurrences.addNewComponent(M([1, 0, 0], [0, 1, 0], [0, 0, 1], [15, 5, -15]))!;
   tag(o1, 1);
   const c1 = o1.component;
   c1.name = 'peg';
@@ -296,12 +316,16 @@ function run() {
   circle(s1_0, 0, 0, 6, '', '', '{peg_d}');
   const f1_0 = extrude(c1, s1_0, profileOf(s1_0, 1), '{peg_h}', true, adsk.fusion.FeatureOperations.NewBodyFeatureOperation, null);
   b1_0 = named(bodiesOf(f1_0), 'peg');
+  // datum's Z-up frame turned to Fusion's Y-up (FUSION.md §12)
+  upright(c1);
   // occurrence p2
-  const o2 = root.occurrences.addExistingComponent(c1, M([1, 0, 0], [0, 1, 0], [0, 0, 1], [45, 15, 5]))!;
+  const o2 = root.occurrences.addExistingComponent(c1, M([1, 0, 0], [0, 1, 0], [0, 0, 1], [45, 5, -15]))!;
   tag(o2, 2);
   DESIGN.computeAll();
   checkHealth();
-  report({ model: 'pegboard', ms: Date.now() - t0, params: paramReport(), bodies: measureAll(MEMBERS), parts: measureParts() });
+  // ---- every part against datum's own build of it (FUSION.md §12)
+  const CHECKS: any[] = [];
+  report({ model: 'pegboard', ms: Date.now() - t0, params: paramReport(), bodies: measureAll(MEMBERS), parts: measureParts(), checks: CHECKS });
 }
 
 run();

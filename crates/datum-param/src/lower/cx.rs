@@ -37,7 +37,7 @@ use datum_core::units::Quantity;
 
 use crate::model::{
     BodyId, BuilderMark, ComponentId, ExprId, FeatureKind, Frozen, FrozenRef, ModelBuilder,
-    ModelGuard, Node, ParamModel, ParamRole,
+    ModelGuard, Node, ParamModel, ParamRole, PartExpect,
 };
 
 /// The state of one lowering (see the module docs).
@@ -583,6 +583,30 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
                 self.described.insert(root, d.clone());
                 d
             }
+        })
+    }
+
+    /// datum's own build of shape `root` measured as a [`PartExpect`] (`None`: the backend
+    /// cannot build or measure it — the stub backend).
+    pub fn measure_shape(&mut self, root: ShapeId) -> Option<PartExpect> {
+        let (h, _) = datum_core::geom::lower_shape_to(self.design, &mut *self.backend, root).ok()?;
+        self.measure_handle(h)
+    }
+
+    /// A built shape measured as a [`PartExpect`] (`None`: the backend cannot measure it).
+    pub fn measure_handle(&mut self, h: datum_core::geom::Handle) -> Option<PartExpect> {
+        let b = &mut *self.backend;
+        let volume = b.volume(h).ok()?;
+        let area = b.surface_area(h).ok()?;
+        let bbox = b.measure_bbox_tight(h).ok()?;
+        let solids = b.solids_of(h).ok()?.len();
+        let finite = bbox.min.iter().chain(bbox.max.iter()).all(|v| v.is_finite());
+        (volume.is_finite() && area.is_finite() && finite).then_some(PartExpect {
+            solids,
+            volume,
+            area,
+            min: bbox.min,
+            max: bbox.max,
         })
     }
 

@@ -179,10 +179,8 @@ function at(f: Frame, u: number, v: number) { return P(f.xu * u + f.xv * v, f.yu
 // Drawn slightly off the target (FUSION.md §4.2): exactly on it, two vertices sharing a
 // coordinate over-constrain the next dimension. The sign is kept; a zero moves by 0.1k mm.
 function jit(c: number, k: number) { return Math.abs(c) < 1e-9 ? 0.1 * k : c * (1 + 0.01 * k); }
-// A chain's points are drawn ten times closer: a three-point arc drawn through points 1 %·k
-// off turns another way, and its pins then over-constrain the sketch (VCS_SKETCH_OVER_
-// CONSTRAINTS on a lowered profile fillet, 2706); 0.1 %·k still keeps shared coordinates apart.
-function jitc(c: number, k: number) { return Math.abs(c) < 1e-9 ? 0.01 * k : c * (1 + 0.001 * k); }
+// Chain / polygon vertices: a FIXED 0.1 µm·k off, sign kept (FUSION.md §11 item 16).
+function jitc(c: number, k: number) { return Math.abs(c) < 1e-9 ? 0.01 * k : c + Math.sign(c) * 1e-4 * k; }
 
 // Pin sketch point `pt` to plane coordinates: `ue` / `ve` are expression templates ('' =
 // structurally zero), `u` / `v` their default values. A dimension is signed relative to
@@ -199,6 +197,13 @@ function pin(f: Frame, pt: SketchPoint, ue: string, u: number, ve: string, v: nu
   else dm.addDistanceDimension(o, pt, H, P(x / 2, y + 3))!.parameter.expression = xn >= 0 ? X(xe, 'mm') : neg(X(xe, 'mm'));
   if (ye === '') gc.addHorizontalPoints(o, pt);
   else dm.addDistanceDimension(o, pt, Vt, P(x + 3, y / 2))!.parameter.expression = yn >= 0 ? X(ye, 'mm') : neg(X(ye, 'mm'));
+}
+
+// A distance pin is unsigned: the solved vertex must be its target.
+function solvedAt(f: Frame, pt: SketchPoint, u: number, v: number) {
+  const g = pt.geometry, w = at(f, u, v);
+  if (Math.hypot(g.x - w.x, g.y - w.y) > 1e-6)
+    throw new Error('sketch ' + f.sk.name + ': a vertex solved to (' + (g.x / MM).toFixed(4) + ', ' + (g.y / MM).toFixed(4) + ') instead of (' + (w.x / MM).toFixed(4) + ', ' + (w.y / MM).toFixed(4) + ') (sketch coordinates, mm)');
 }
 
 // ---- sketch curves -----------------------------------------------------------------
@@ -259,13 +264,14 @@ function ellipse(f: Frame, c: number[], size: number[], ce: string[], se: string
 // Closed polyline: vertices drawn off target, then each pinned (FUSION.md §4.2).
 function poly(f: Frame, pts: number[][], ex: string[][]) {
   const L = f.sk.sketchCurves.sketchLines;
-  const D = (i: number) => at(f, jit(pts[i][0], 2 * i + 1), jit(pts[i][1], 2 * i + 2));
+  const D = (i: number) => at(f, jitc(pts[i][0], 2 * i + 1), jitc(pts[i][1], 2 * i + 2));
   let prev = L.addByTwoPoints(D(0), D(1));
   const first = prev;
   const vs: SketchPoint[] = [prev.startSketchPoint, prev.endSketchPoint];
   for (let i = 2; i < pts.length; i++) { prev = L.addByTwoPoints(prev.endSketchPoint, D(i)); vs.push(prev.endSketchPoint); }
   L.addByTwoPoints(prev.endSketchPoint, first.startSketchPoint);
   for (let i = 0; i < pts.length; i++) pin(f, vs[i], ex[i][0], pts[i][0], ex[i][1], pts[i][1]);
+  for (let i = 0; i < pts.length; i++) solvedAt(f, vs[i], pts[i][0], pts[i][1]);
 }
 // A chain of lines / three-point arcs from `s` = [u, v, ue, ve]; each segment is
 // ['L', u, v, ue, ve] or ['A', mu, mv, mue, mve, u, v, ue, ve, radius ('' = pin the
@@ -303,6 +309,7 @@ function chain(f: Frame, s: any[], segs: any[][], closed: boolean): SketchCurve[
     }
   }
   for (const [pt, c] of pins) pin(f, pt, c[2], c[0], c[3], c[1]);
+  for (const [pt, c] of pins) solvedAt(f, pt, c[0], c[1]);
   return curves;
 }
 // An open fitted spline through model points (mm) — not expression-driven.
@@ -343,28 +350,28 @@ function profileOf(f: Frame, loops: number): Profile {
 }
 
 // ---- features -------------------------------------------------------------------------
-function extrude(c: Component, f: Frame, prof: Profile, t: string, positive: boolean, op: number, target: BRepBody | null) {
+function extrude(c: Component, f: Frame, prof: Profile, t: string, positive: boolean, op: number, target: BRepBody[] | null) {
   const ei = c.features.extrudeFeatures.createInput(prof, op);
   if (positive !== f.flip) ei.setDistanceExtent(false, V(t, 'mm'));
   else ei.setOneSideExtent(adsk.fusion.DistanceExtentDefinition.create(V(t, 'mm')), adsk.fusion.ExtentDirections.NegativeExtentDirection);
-  if (target) ei.participantBodies = [target];
+  if (target) ei.participantBodies = target;
   return c.features.extrudeFeatures.add(ei)!;
 }
-function revolve(c: Component, prof: Profile, axis: number, t: string, op: number, target: BRepBody | null) {
+function revolve(c: Component, prof: Profile, axis: number, t: string, op: number, target: BRepBody[] | null) {
   const ri = c.features.revolveFeatures.createInput(prof, baseAxis(c, axis), op);
   ri.setAngleExtent(false, V(t, 'deg'));
-  if (target) ri.participantBodies = [target];
+  if (target) ri.participantBodies = target;
   return c.features.revolveFeatures.add(ri)!;
 }
-function sweep(c: Component, prof: Profile, path: any, op: number, target: BRepBody | null) {
+function sweep(c: Component, prof: Profile, path: any, op: number, target: BRepBody[] | null) {
   const si = c.features.sweepFeatures.createInput(prof, path, op);
-  if (target) si.participantBodies = [target];
+  if (target) si.participantBodies = target;
   return c.features.sweepFeatures.add(si)!;
 }
-function loft(c: Component, profs: Profile[], op: number, target: BRepBody | null) {
+function loft(c: Component, profs: Profile[], op: number, target: BRepBody[] | null) {
   const li = c.features.loftFeatures.createInput(op);
   for (const p of profs) li.loftSections.add(p);
-  if (target) li.participantBodies = [target];
+  if (target) li.participantBodies = target;
   return c.features.loftFeatures.add(li)!;
 }
 function bodiesOf(feat: any): BRepBody[] {
@@ -372,16 +379,18 @@ function bodiesOf(feat: any): BRepBody[] {
   for (let i = 0; i < feat.bodies.count; i++) r.push(feat.bodies.item(i));
   return r;
 }
+// A slot's bodies: `name`, or `name (1)`, … (what `BN` takes back), via temporary names.
 function named(bs: BRepBody[], name: string): BRepBody[] {
+  bs.forEach((b, i) => { b.name = '~datum ' + name + ' ' + i; });
   bs.forEach((b, i) => { b.name = bs.length === 1 ? name : name + ' (' + (i + 1) + ')'; });
   return bs;
 }
 // Edge key: the edge whose tangent at its midpoint is parallel to `dir` and whose midpoint
 // is nearest `p` (mm) — FUSION.md §5.
-function edgeByKey(body: BRepBody, p: number[], dir: number[]): BRepEdge {
+function edgeByKey(bodies: BRepBody[], p: number[], dir: number[]): BRepEdge {
   let best: BRepEdge | null = null, bestD = 1e30;
   const q = P(p[0], p[1], p[2]), n = Math.hypot(dir[0], dir[1], dir[2]);
-  for (let i = 0; i < body.edges.count; i++) {
+  for (const body of bodies) for (let i = 0; i < body.edges.count; i++) {
     const e = body.edges.item(i);
     const [, s, t] = e.evaluator.getParameterExtents();
     const [, tan] = e.evaluator.getTangent((s + t) / 2);
@@ -394,18 +403,18 @@ function edgeByKey(body: BRepBody, p: number[], dir: number[]): BRepEdge {
   if (!best || bestD > 1e-3) throw new Error('no edge at key ' + p + ' dir ' + dir);
   return best;
 }
-function allEdges(body: BRepBody): BRepEdge[] {
+function allEdges(bodies: BRepBody[]): BRepEdge[] {
   const r: BRepEdge[] = [];
-  for (let i = 0; i < body.edges.count; i++) r.push(body.edges.item(i));
+  for (const body of bodies) for (let i = 0; i < body.edges.count; i++) r.push(body.edges.item(i));
   return r;
 }
 // Face key: the face of `body` through `p` (mm) whose OUTWARD normal there is `n`.
-function faceByKey(c: Component, body: BRepBody, p: number[], n: number[]): BRepFace {
+function faceByKey(c: Component, bodies: BRepBody[], p: number[], n: number[]): BRepFace {
   const pt = P(p[0], p[1], p[2]);
   const hits = c.findBRepUsingPoint(pt, adsk.fusion.BRepEntityTypes.BRepFaceEntityType, 1e-4, false);
   for (let i = 0; i < hits.count; i++) {
     const f = hits.item(i) as BRepFace;
-    if (f.body !== body && f.body.entityToken !== body.entityToken) continue;
+    if (!bodies.some((body) => f.body === body || f.body.entityToken === body.entityToken)) continue;
     const [ok, nn] = f.evaluator.getNormalAtPoint(pt);
     if (ok && dot(nn, n) > 0.9999 * Math.hypot(n[0], n[1], n[2])) return f;
   }
@@ -449,11 +458,23 @@ function shell(c: Component, faces: BRepFace[], t: string) {
   si.insideThickness = V(t, 'mm');
   return c.features.shellFeatures.add(si)!;
 }
-function combine(c: Component, target: BRepBody, tools: BRepBody[], op: number, keep: boolean) {
-  const ci = c.features.combineFeatures.createInput(target, adsk.core.ObjectCollection.createWithArray(tools));
-  ci.operation = op;
-  ci.isKeepToolBodies = keep;
-  return c.features.combineFeatures.add(ci)!;
+// The target slot's bodies after the combine: ALL the feature leaves (FUSION.md §11 item 15).
+function combine(c: Component, targets: BRepBody[], tools: BRepBody[], op: number, keep: boolean): BRepBody[] {
+  if (targets.length === 0) throw new Error('combine: the target body slot is empty');
+  let ts = targets, tl = tools;
+  if (op === adsk.fusion.FeatureOperations.JoinFeatureOperation) { ts = [targets[0]]; tl = targets.slice(1).concat(tools); }
+  if (tl.length === 0) return targets;
+  const out: BRepBody[] = [];
+  ts.forEach((t, k) => {
+    const ci = c.features.combineFeatures.createInput(t, adsk.core.ObjectCollection.createWithArray(tl));
+    ci.operation = op;
+    ci.isKeepToolBodies = keep || k < ts.length - 1;
+    const f = c.features.combineFeatures.add(ci)!;
+    const tool: { [t: string]: boolean } = {};
+    if (ci.isKeepToolBodies) for (const b of tl) if (b.isValid) tool[b.entityToken] = true;
+    for (const b of bodiesOf(f)) if (!tool[b.entityToken]) out.push(b);
+  });
+  return uniqueBodies(out);
 }
 function translate(c: Component, bs: BRepBody[], x: string, y: string, z: string) {
   const mi = c.features.moveFeatures.createInput2(bs);
@@ -526,7 +547,7 @@ function cirPattern(c: Component, ents: any[], k: number, n: string, a: string) 
 }
 // A hole at a pinned sketch point; it runs against the neutral plane normal.
 function hole(c: Component, f: Frame, u: number, v: number, ue: string, ve: string, kind: number, d: string,
-              a: string, b: string, depth: string, tip: string, target: BRepBody) {
+              a: string, b: string, depth: string, tip: string, target: BRepBody[]) {
   const sp = f.sk.sketchPoints.add(at(f, ue === '' ? u : jit(u, 1), ve === '' ? v : jit(v, 2)));
   pin(f, sp, ue, u, ve, v);
   const H = c.features.holeFeatures;
@@ -537,8 +558,46 @@ function hole(c: Component, f: Frame, u: number, v: number, ue: string, ve: stri
   else hi.setDistanceExtent(V(depth, 'mm'));
   hi.tipAngle = V(tip, 'deg');
   if (f.flip) hi.isDefaultDirection = false;
-  hi.participantBodies = [target];
+  hi.participantBodies = target;
   return H.add(hi)!;
+}
+
+// datum Z-up → Fusion Y-up: ONE −90° turn about X ends every timeline (FUSION.md §12).
+function upright(c: Component) {
+  const bs: BRepBody[] = [];
+  for (let i = 0; i < c.bRepBodies.count; i++) bs.push(c.bRepBodies.item(i));
+  if (!bs.length) return;
+  let ax: any = c.xConstructionAxis;
+  const o = DESIGN.rootComponent.allOccurrencesByComponent(c);
+  if (c.id !== DESIGN.rootComponent.id && o.count) ax = ax.createForAssemblyContext(o.item(0));
+  const mi = c.features.moveFeatures.createInput2(bs);
+  mi.defineAsRotate(ax, adsk.core.ValueInput.createByString('-90 deg'));
+  c.features.moveFeatures.add(mi)!.name = 'datum Z up';
+}
+// c's bodies vs datum's build e = [solids, mm³, mm², box min, max] (FUSION.md §12).
+function checkPart(part: string, c: Component, e: number[]) {
+  let n = 0, vol = 0, area = 0;
+  const lo = [1e99, 1e99, 1e99], hi = [-1e99, -1e99, -1e99], bs: string[] = [], bad: string[] = [];
+  const mm = adsk.core.Application.get().measureManager, X1 = adsk.core.Vector3D.create(1, 0, 0), Y1 = adsk.core.Vector3D.create(0, 1, 0);
+  for (let i = 0; i < c.bRepBodies.count; i++) {
+    const b = c.bRepBodies.item(i), pp = b.getPhysicalProperties(adsk.fusion.CalculationAccuracy.VeryHighCalculationAccuracy);
+    n += b.lumps.count; vol += pp.volume * 1000; area += pp.area * 100;
+    bs.push(b.name + ' (' + (pp.volume * 1000).toFixed(4) + ' mm3' + (b.isSolid ? ')' : ', NOT a solid)'));
+    if (!b.isSolid) bad.push(b.name + ' is not a solid');
+    const ob = mm.getOrientedBoundingBox(b, X1, Y1), m = ob.centerPoint.asArray(), x = [ob.length, ob.width, ob.height];
+    for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], (m[k] - x[k] / 2) * 10); hi[k] = Math.max(hi[k], (m[k] + x[k] / 2) * 10); }
+  }
+  const off = (a: number, b: number, t: number) => !(Math.abs(a - b) <= t);
+  const f = (q: number[]) => '(' + q.map((v) => v.toFixed(4)).join(', ') + ')';
+  if (n !== e[0]) bad.push(n + ' solid(s) in ' + bs.length + ' bodies, datum built ' + e[0]);
+  if (off(vol, e[1], 1e-6 * Math.max(1, e[1]))) bad.push('volume ' + vol.toFixed(6) + ' mm3, datum ' + e[1].toFixed(6));
+  if (off(area, e[2], 1e-6 * Math.max(1, e[2]))) bad.push('area ' + area.toFixed(6) + ' mm2, datum ' + e[2].toFixed(6));
+  if ([0, 1, 2].some((k) => off(lo[k], e[3 + k], 1e-4) || off(hi[k], e[6 + k], 1e-4)))
+    bad.push('box ' + f(lo) + '..' + f(hi) + ' mm, datum ' + f(e.slice(3, 6)) + '..' + f(e.slice(6, 9)));
+  if (bad.length) throw new Error('datum check: part ' + part + ' does not match datum\'s geometry: ' + bad.join('; ') + ' — its bodies: ' + bs.join(', '));
+  const r6 = (v: number) => +v.toFixed(6);
+  return { part, solids: n, bodies: bs.length, volume_mm3: r6(vol), area_mm2: r6(area), min: lo.map(r6), max: hi.map(r6),
+    datum: { solids: e[0], volume_mm3: e[1], area_mm2: e[2], min: e.slice(3, 6), max: e.slice(6, 9) } };
 }
 
 // ---- components and measuring ------------------------------------------------------

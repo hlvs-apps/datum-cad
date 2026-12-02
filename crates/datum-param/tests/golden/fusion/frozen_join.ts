@@ -5,6 +5,7 @@
 // Model: frozen_join
 // Not parametric in Fusion (fixed at export):
 //   - frozen_join/block: a FROZEN exact body `move(box(12mm, 8mm, 5mm), 3mm, 4mm, 0mm)` (base feature frozen_block)
+//   - component frozen_join: NOT checked against datum's geometry (the export has no measurement of it)
 type Design = import('@adsk/fusion').adsk.fusion.Design;
 type Component = import('@adsk/fusion').adsk.fusion.Component;
 type Occurrence = import('@adsk/fusion').adsk.fusion.Occurrence;
@@ -114,6 +115,7 @@ function pin(f: Frame, pt: SketchPoint, ue: string, u: number, ve: string, v: nu
   else dm.addDistanceDimension(o, pt, Vt, P(x + 3, y / 2))!.parameter.expression = yn >= 0 ? X(ye, 'mm') : neg(X(ye, 'mm'));
 }
 
+
 // ---- sketch curves -----------------------------------------------------------------
 // Axis-aligned rectangle: corner (u0, v0), size (w, h) along (u, v) — FUSION.md §4.2.
 function rect(f: Frame, u0: number, v0: number, w: number, h: number, ue: string, ve: string, we: string, he: string) {
@@ -158,11 +160,11 @@ function profileOf(f: Frame, loops: number): Profile {
 }
 
 // ---- features -------------------------------------------------------------------------
-function extrude(c: Component, f: Frame, prof: Profile, t: string, positive: boolean, op: number, target: BRepBody | null) {
+function extrude(c: Component, f: Frame, prof: Profile, t: string, positive: boolean, op: number, target: BRepBody[] | null) {
   const ei = c.features.extrudeFeatures.createInput(prof, op);
   if (positive !== f.flip) ei.setDistanceExtent(false, V(t, 'mm'));
   else ei.setOneSideExtent(adsk.fusion.DistanceExtentDefinition.create(V(t, 'mm')), adsk.fusion.ExtentDirections.NegativeExtentDirection);
-  if (target) ei.participantBodies = [target];
+  if (target) ei.participantBodies = target;
   return c.features.extrudeFeatures.add(ei)!;
 }
 function bodiesOf(feat: any): BRepBody[] {
@@ -170,15 +172,47 @@ function bodiesOf(feat: any): BRepBody[] {
   for (let i = 0; i < feat.bodies.count; i++) r.push(feat.bodies.item(i));
   return r;
 }
+// A slot's bodies: `name`, or `name (1)`, … (what `BN` takes back), via temporary names.
 function named(bs: BRepBody[], name: string): BRepBody[] {
+  bs.forEach((b, i) => { b.name = '~datum ' + name + ' ' + i; });
   bs.forEach((b, i) => { b.name = bs.length === 1 ? name : name + ' (' + (i + 1) + ')'; });
   return bs;
 }
-function combine(c: Component, target: BRepBody, tools: BRepBody[], op: number, keep: boolean) {
-  const ci = c.features.combineFeatures.createInput(target, adsk.core.ObjectCollection.createWithArray(tools));
-  ci.operation = op;
-  ci.isKeepToolBodies = keep;
-  return c.features.combineFeatures.add(ci)!;
+// The target slot's bodies after the combine: ALL the feature leaves (FUSION.md §11 item 15).
+function combine(c: Component, targets: BRepBody[], tools: BRepBody[], op: number, keep: boolean): BRepBody[] {
+  if (targets.length === 0) throw new Error('combine: the target body slot is empty');
+  let ts = targets, tl = tools;
+  if (op === adsk.fusion.FeatureOperations.JoinFeatureOperation) { ts = [targets[0]]; tl = targets.slice(1).concat(tools); }
+  if (tl.length === 0) return targets;
+  const out: BRepBody[] = [];
+  ts.forEach((t, k) => {
+    const ci = c.features.combineFeatures.createInput(t, adsk.core.ObjectCollection.createWithArray(tl));
+    ci.operation = op;
+    ci.isKeepToolBodies = keep || k < ts.length - 1;
+    const f = c.features.combineFeatures.add(ci)!;
+    const tool: { [t: string]: boolean } = {};
+    if (ci.isKeepToolBodies) for (const b of tl) if (b.isValid) tool[b.entityToken] = true;
+    for (const b of bodiesOf(f)) if (!tool[b.entityToken]) out.push(b);
+  });
+  return uniqueBodies(out);
+}
+function uniqueBodies(bs: BRepBody[]): BRepBody[] {
+  const seen: { [t: string]: boolean } = {}, r: BRepBody[] = [];
+  for (const b of bs) { if (!seen[b.entityToken]) { seen[b.entityToken] = true; r.push(b); } }
+  return r;
+}
+
+// datum Z-up → Fusion Y-up: ONE −90° turn about X ends every timeline (FUSION.md §12).
+function upright(c: Component) {
+  const bs: BRepBody[] = [];
+  for (let i = 0; i < c.bRepBodies.count; i++) bs.push(c.bRepBodies.item(i));
+  if (!bs.length) return;
+  let ax: any = c.xConstructionAxis;
+  const o = DESIGN.rootComponent.allOccurrencesByComponent(c);
+  if (c.id !== DESIGN.rootComponent.id && o.count) ax = ax.createForAssemblyContext(o.item(0));
+  const mi = c.features.moveFeatures.createInput2(bs);
+  mi.defineAsRotate(ax, adsk.core.ValueInput.createByString('-90 deg'));
+  c.features.moveFeatures.add(mi)!.name = 'datum Z up';
 }
 
 function measure(b: BRepBody) {
@@ -388,7 +422,7 @@ function run() {
   app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType);
   DESIGN = app.activeProduct as Design;
   DESIGN.designType = adsk.fusion.DesignTypes.ParametricDesignType;
-  DESIGN.attributes.add('datum', 'export', 'frozen_join (assembly) 3847db7cbd27ef4e');
+  DESIGN.attributes.add('datum', 'export', 'frozen_join (assembly) ce433d67b70bad6d');
   const root = DESIGN.rootComponent;
   // ---- parameters (datum name, Fusion name, expression, unit, note, expected internal value)
   param('plate_t', 'plate_t', '3 mm', 'mm', '', 0.30000000000000004);
@@ -403,11 +437,15 @@ function run() {
   // block: frozen
   b0_1 = [datumFrozen_block(root)];
   // join: combine
-  const f0_3 = combine(root, b0_0[0], b0_1, adsk.fusion.FeatureOperations.JoinFeatureOperation, false);
+  b0_0 = named(combine(root, b0_0, b0_1, adsk.fusion.FeatureOperations.JoinFeatureOperation, false), 'plate');
   b0_1 = [];
+  // datum's Z-up frame turned to Fusion's Y-up (FUSION.md §12)
+  upright(root);
   DESIGN.computeAll();
   checkHealth();
-  report({ model: 'frozen_join', ms: Date.now() - t0, params: paramReport(), bodies: measureAll(MEMBERS), parts: measureParts() });
+  // ---- every part against datum's own build of it (FUSION.md §12)
+  const CHECKS: any[] = [];
+  report({ model: 'frozen_join', ms: Date.now() - t0, params: paramReport(), bodies: measureAll(MEMBERS), parts: measureParts(), checks: CHECKS });
 }
 
 run();

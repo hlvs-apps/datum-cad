@@ -6,7 +6,10 @@
 //! makes an assembly with many frozen bodies impractical to run by hand. This command sends the
 //! files itself: the frozen-data and stage scripts in the order the main script's header
 //! lists, then the main script, each as one `invoke_fusion` call (a long call is collected with
-//! `fusion_call_result`). A script that reports `ok: false` stops the run (`E0925`).
+//! `fusion_call_result`). A script that reports `ok: false` stops the run (`E0925`); one whose
+//! build fails the scripts' datum check — a part or an occurrence that is not what datum
+//! builds (docs/targets/FUSION.md §12) — is `E0926`. Each passing part check is printed.
+//! `--only <part>` builds and saves only those parts of a documents export.
 //!
 //! Transport: MCP Streamable HTTP (JSON-RPC over POST; a reply is JSON or an SSE stream).
 //! Authentication: a bearer token for the Fusion MCP server's resource, from
@@ -27,6 +30,37 @@ use serde_json::{json, Value};
 const DEFAULT_URL: &str = "https://developer.api.autodesk.com/da/v3/mcp/fusion";
 const PROTOCOL: &str = "2025-06-18";
 
+/// What a script's error starts with when its build does not match datum's geometry.
+const CHECK_MARK: &str = "datum check: ";
+
+/// One line per part check a script's reply reports (`result.checks`): the measured values
+/// next to datum's.
+fn print_checks(reply: &Value) {
+    let Some(checks) = reply.pointer("/result/checks").and_then(Value::as_array) else {
+        return;
+    };
+    for c in checks {
+        let g = |k: &str| c.get(k).cloned().unwrap_or(Value::Null);
+        let d = |k: &str| c.pointer(&format!("/datum/{k}")).cloned().unwrap_or(Value::Null);
+        println!(
+            "check `{}`: OK — {} solid(s) in {} bod(ies) (datum {}), volume {} mm³ (datum {}), \
+             area {} mm² (datum {}), box {} .. {} mm (datum {} .. {})",
+            c.get("part").and_then(Value::as_str).unwrap_or("?"),
+            g("solids"),
+            g("bodies"),
+            d("solids"),
+            g("volume_mm3"),
+            d("volume_mm3"),
+            g("area_mm2"),
+            d("area_mm2"),
+            g("min"),
+            g("max"),
+            d("min"),
+            d("max"),
+        );
+    }
+}
+
 /// `datum fusion-push`'s arguments.
 pub struct PushArgs<'a> {
     /// The main script `<design>.fusion.ts`.
@@ -45,6 +79,8 @@ pub struct PushArgs<'a> {
     pub start_at: usize,
     /// A documents export: save into this folder (an id) instead of a new one.
     pub folder: Option<&'a str>,
+    /// A documents export: only these parts (none: every part and the assembly).
+    pub only: &'a [String],
 }
 
 /// A push failure: one line, printed as `[E0925] Error: …`.
@@ -60,7 +96,11 @@ pub fn run(args: &PushArgs<'_>) -> ExitCode {
     match push(args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(PushError(m)) => {
-            eprintln!("[E0925] Error: fusion-push: {m}");
+            // A build that ran but does not match datum's own geometry (the scripts' `datum
+            // check`, docs/targets/FUSION.md §12) is its own code: the export is wrong, not
+            // the transport.
+            let code = if m.contains(CHECK_MARK) { "E0926" } else { "E0925" };
+            eprintln!("[{code}] Error: fusion-push: {m}");
             ExitCode::FAILURE
         }
     }
@@ -544,6 +584,20 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
     } else {
         Vec::new()
     };
+    if docs.is_none() && !args.only.is_empty() {
+        return Err(PushError(
+            "--only selects parts of a documents export (`datum export --documents`)".into(),
+        ));
+    }
+    if let Some((parts, _)) = &docs {
+        if let Some(bad) = args.only.iter().find(|o| !parts.iter().any(|(n, _)| n == *o)) {
+            let names: Vec<&str> = parts.iter().map(|(n, _)| n.as_str()).collect();
+            return Err(PushError(format!(
+                "--only `{bad}` is no part of this export (its parts: {})",
+                names.join(", ")
+            )));
+        }
+    }
     if docs.is_some() && args.project.is_none() && args.folder.is_none() {
         return Err(PushError(
             "a documents export saves every part: pass --project (or --folder)".into(),
@@ -579,12 +633,13 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
             };
             let n = parts.len();
             for (k, (name, main)) in parts.iter().enumerate() {
-                if k + 1 < args.start_at {
+                if k + 1 < args.start_at || !(args.only.is_empty() || args.only.contains(name)) {
                     continue;
                 }
                 println!("part {}/{n} `{name}`", k + 1);
                 let order = run_order(main)?;
-                run_scripts(&mut mcp, &session, &order, 1, None)?;
+                let built = run_scripts(&mut mcp, &session, &order, 1, None)?;
+                print_checks(&built);
                 save_as(&mut mcp, &session, name, &folder)?;
                 small(
                     &mut mcp,
@@ -594,6 +649,10 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
                      adsk.result = JSON.stringify({ ok: true }); } run();",
                 )?;
                 println!("saved part `{name}`");
+            }
+            if !args.only.is_empty() {
+                println!("--only: the assembly is not built");
+                return Ok(());
             }
             let last = run_scripts(
                 &mut mcp,
@@ -611,6 +670,7 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
             return Ok(());
         }
         let last = run_scripts(&mut mcp, &session, &order, args.start_at, None)?;
+        print_checks(&last);
         if let Some(res) = last.get("result") {
             let summary = json!({
                 "parameters": res.get("params").and_then(Value::as_array).map(Vec::len),

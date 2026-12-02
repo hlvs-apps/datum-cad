@@ -303,7 +303,9 @@ enum Command {
     ///
     /// Sends the frozen-data scripts the main script's header lists, in order, then the
     /// main script, each as one `MCP.ExecuteTypeScript` call over the Fusion MCP server
-    /// (no ~30 KB limit: nothing is retyped). A script that fails stops the run (`E0925`).
+    /// (no ~30 KB limit: nothing is retyped). A script that fails stops the run (`E0925`); a
+    /// part or assembly that Fusion built differently from datum's own geometry fails the
+    /// scripts' datum check (`E0926`, docs/targets/FUSION.md §12).
     /// With `--project` the built document is saved into that project of the active hub
     /// (created when missing). Login: `DATUM_FUSION_TOKEN` (a bearer token for the Fusion
     /// MCP server); server: `DATUM_FUSION_MCP_URL` (default Autodesk's).
@@ -332,6 +334,10 @@ enum Command {
         /// folder id) instead of a new folder in `--project` (to resume with `--start-at`).
         #[arg(long)]
         folder: Option<String>,
+        /// A documents export: build and save ONLY this part (a `PART` name of the main
+        /// script's list; repeatable), and no assembly.
+        #[arg(long = "only")]
+        only: Vec<String>,
     },
 
     Assembly {
@@ -652,6 +658,7 @@ fn main() -> ExitCode {
             keep_session,
             start_at,
             folder,
+            only,
         } => fusion_push::run(&fusion_push::PushArgs {
             script: &script,
             session: session.as_deref(),
@@ -660,6 +667,7 @@ fn main() -> ExitCode {
             keep_session,
             start_at,
             folder: folder.as_deref(),
+            only: &only,
         }),
         Command::Optimize {
             file,
