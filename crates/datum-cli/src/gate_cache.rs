@@ -239,6 +239,8 @@ struct SpringStepRec {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     guide_entries: Vec<(usize, u64)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    hub_entry_angle: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     release_at_stop: Option<u64>,
 }
 
@@ -422,6 +424,7 @@ fn entry_of(key: &CacheKey, v: &Verdict) -> Entry {
                         seat_origin: vec_bits(s.seat_origin),
                         approach: vec_bits(s.approach),
                         stroke: s.stroke.to_bits(),
+                        hub_entry_angle: s.hub_entry_angle.map(f64::to_bits),
                         peak_force: s.peak_force.to_bits(),
                         guide_entries: s
                             .guide_entries
@@ -503,6 +506,7 @@ fn verdict_of(e: Entry) -> Option<Verdict> {
                         seat_origin: vec_of_bits(s.seat_origin),
                         approach: vec_of_bits(s.approach),
                         stroke: f64::from_bits(s.stroke),
+                        hub_entry_angle: s.hub_entry_angle.map(f64::from_bits),
                         peak_force: f64::from_bits(s.peak_force),
                         guide_entries: s
                             .guide_entries
@@ -844,6 +848,7 @@ mod tests {
                         closer: 0,
                         seat_origin: [tight, -0.0, 0.0],
                         approach: [-1.0, 0.0, 0.0],
+                        hub_entry_angle: None,
                         stroke: 6.0,
                         peak_force: tight,
                         guide_entries: vec![(3, tight)],

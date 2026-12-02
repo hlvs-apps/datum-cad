@@ -288,6 +288,11 @@ impl<'a> Scene<'a> {
             }
         }
         if !self.base_poses.general.is_empty() {
+            if joint.kind == MechKind::Pivot {
+                if let Some(proven) = probe.torsion_sweep(&pts) {
+                    return probe.finish(proven);
+                }
+            }
             if self.base_poses.elements.is_empty() && joint.kind == MechKind::Rail {
                 if let [Some(a), Some(m), Some(b)] =
                     [pts.first(), pts.get(pts.len() / 2), pts.last()]
@@ -832,6 +837,138 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
             Status::Indeterminate => Probe::Unmeasured,
             Status::Fail => Probe::Collide(SPRING_OVERLAP_EPS),
         }
+    }
+
+    fn torsion_sweep(&mut self, pts: &[Pt]) -> Option<bool> {
+        use crate::spring::{wire_ends::TorsionSpan, SpringBindings};
+        use spring_pose::general::Body;
+        let [base] = self.scene.base_poses.general.as_slice() else {
+            return None;
+        };
+        let Body::Torsion { ref pose, .. } = base.body else {
+            return None;
+        };
+        if !self.scene.base_poses.elements.is_empty() {
+            return None;
+        }
+        let motion = self.motion.as_ref()?;
+        let site = self.scene.design.spring_sites.get(base.site.0)?;
+        if SpringBindings::new(self.scene.design, self.scene.graph)
+            .pivot(site)
+            .ok()?
+            != self.driver
+        {
+            return None;
+        }
+        let first = pts.first()?.q;
+        let last = pts.last()?.q;
+        let q = self.scene.base.coords.get(self.driver)?.first().copied()?;
+        let wind0 = pose.wind() - q;
+        let mut finished = self.scene.base_poses.clone();
+        let mark = self.backend.arena_mark();
+        self.scene.finished_seats.finish_general(
+            self.scene.design,
+            &mut finished,
+            self.scene.members,
+            self.backend,
+        );
+        let [base] = finished.general.as_slice() else {
+            self.backend.arena_truncate(mark).ok()?;
+            return None;
+        };
+        let axis = TorsionSpan::axis(**pose, base.frame);
+        let pivot_axis = base.frames[0].inverse().compose(&axis);
+        // An eccentric axle does not give a common stationary annulus.
+        let coaxial = pivot_axis.trans[0].hypot(pivot_axis.trans[1]) <= RIGID_EPS
+            && pivot_axis.z_axis()[2] >= 1.0 - RIGID_EPS;
+        let span = TorsionSpan::new(pose.spec(), [wind0 + first, wind0 + last]).ok();
+        let proof = span.as_ref().map(|span| {
+            base.torsion_guide_range(self.scene.design, self.scene.members, span, self.backend)
+        });
+        self.backend.arena_truncate(mark).ok()?;
+        if !coaxial {
+            return None;
+        }
+        if let Err(d) = proof? {
+            self.diagnostics.push(self.at_driver(d, first, last));
+            return Some(false);
+        }
+        let obstacles: Vec<_> = self
+            .scene
+            .members
+            .iter()
+            .enumerate()
+            .map(|(i, h)| (Some(i), *h))
+            .chain(
+                self.scene
+                    .hardware
+                    .iter()
+                    .map(|h| (h.owner, h.handle.as_ref().ok().copied())),
+            )
+            .map(|(member, handle)| {
+                Some((f64::from(motion.crosses(base.members.a, member?)), handle?))
+            })
+            .collect::<Option<_>>()?;
+        let mut work = vec![(first, last, 0)];
+        let mut unresolved = None;
+        for _ in 0..MAX_SAMPLES {
+            let Some((lo, hi, depth)) = work.pop() else {
+                break;
+            };
+            let mid = (lo + hi) / 2.0;
+            let mark = self.backend.arena_mark();
+            let clear = (|| {
+                let span = TorsionSpan::new(pose.spec(), [wind0 + lo, wind0 + hi]).ok()?;
+                let seats = base
+                    .torsion_slot_bodies(self.scene.design, self.scene.members, self.backend)
+                    .ok()?;
+                if !base.torsion_slots_clear(&span, axis, seats, self.backend) {
+                    return Some(false);
+                }
+                for &(spin, obstacle) in &obstacles {
+                    if !spring_pose::general::torsion_clear(
+                        self.backend,
+                        &span,
+                        axis,
+                        spin,
+                        [-spin * (mid - q), 0.0],
+                        obstacle,
+                    )
+                    .ok()?
+                    {
+                        return Some(false);
+                    }
+                }
+                Some(true)
+            })();
+            self.backend.arena_truncate(mark).ok()?;
+            if clear == Some(true) {
+                continue;
+            }
+            // Only a kernel witness can reject a design. A conservative
+            // enclosure touching a wall triggers refinement.
+            if depth == 0 || depth >= 8 {
+                let mut sample = self.pose(&[mid]);
+                self.measure(&mut sample);
+                if self.failed() {
+                    return Some(false);
+                }
+            }
+            if depth >= 8 || clear.is_none() {
+                unresolved = Some((lo, hi));
+                break;
+            }
+            work.extend([(mid, hi, depth + 1), (lo, mid, depth + 1)]);
+        }
+        if let Some((lo, hi)) = unresolved.or_else(|| work.last().map(|&(lo, hi, _)| (lo, hi))) {
+            self.unresolved(
+                lo,
+                hi,
+                "the torsion leg or coil enclosure could not prove capture and clearance",
+            );
+            return Some(false);
+        }
+        Some(true)
     }
 
     /// One direct rail moves two rigid sides affinely. An unslotted disc is a

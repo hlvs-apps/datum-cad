@@ -26,6 +26,8 @@ pub struct SpringStep {
     pub approach: [f64; 3],
     pub stroke: f64,
     pub peak_force: f64,
+    /// Signed offset of the hub's entry angle from its assembled angle.
+    pub hub_entry_angle: Option<f64>,
     /// Connector and distance from the assembled pose where the guide engages.
     pub guide_entries: Vec<(usize, f64)>,
     /// Opening travel before a finished rail stop takes the load after the last step.
@@ -467,6 +469,11 @@ impl<'a> Scene<'a> {
         false
     }
 
+    pub(crate) fn torsion_hub(&self, present: u64, moving: usize) -> bool {
+        matches!(self.general.as_slice(), [spring]
+            if self.springs.is_empty() && spring.is_torsion_hub(present, moving))
+    }
+
     /// Check the spring actions induced by withdrawing a single member.
     pub(crate) fn transition(
         &self,
@@ -475,6 +482,7 @@ impl<'a> Scene<'a> {
         moving: usize,
         axis: [f64; 3],
         travel: f64,
+        rigid_clear: bool,
     ) -> Result<Vec<SpringStep>, Diagnostic> {
         let after = present & !(1 << moving);
         let mut closing = None;
@@ -517,7 +525,14 @@ impl<'a> Scene<'a> {
             }
         }
         let mut steps = Vec::from_iter(closing);
-        self.general_transition(backend, present, moving, axis, travel, &mut steps)?;
+        let transition = general::Transition {
+            present,
+            moving,
+            axis,
+            travel,
+            rigid_clear,
+        };
+        self.general_transition(backend, transition, &mut steps)?;
         Ok(steps)
     }
 
@@ -932,6 +947,7 @@ impl<'a> Scene<'a> {
             stroke,
             peak_force: p.coil.force(length),
             guide_entries,
+            hub_entry_angle: None,
             release_at_stop,
         })
     }

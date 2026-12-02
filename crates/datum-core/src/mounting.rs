@@ -279,9 +279,19 @@ pub fn instructions(
             MountAction::HookOn => Some(format!(
                 "Stretch spring #{site} by {stroke} mm with up to {force} N. Slide both hooks onto the pins, moving {direction}, and fit keeper `{closer}` before releasing the hold."
             )),
-            MountAction::WindLegs => Some(format!(
-                "Prewind spring #{site} through {stroke} rad with up to {force} N·mm. Slide it onto the axle, moving {direction}, and engage the closing leg with `{closer}` while holding the wind."
-            )),
+            MountAction::WindLegs => {
+                let entry = format!("Slide relaxed spring #{site} onto the axle, moving {direction}, and seat leg A in `{seat}`.");
+                let winding = if let Some(angle) = spring.hub_entry_angle {
+                    let entry_angle = fmt(angle.to_degrees());
+                    let take_up = fmt((spring.stroke + angle).to_degrees());
+                    let close = fmt(-angle.to_degrees());
+                    format!("Slide `{closer}` on at {entry_angle}° from its final angle. Wind leg B by {take_up}° into its slot and turn the hub by {close}° to its final position. Use about {force} N·mm at peak wind.")
+                } else {
+                    let degrees = fmt(spring.stroke.to_degrees());
+                    format!("Wind leg B by {degrees}° with about {force} N·mm. Slide `{closer}` axially onto leg B.")
+                };
+                Some(format!("{entry} {winding} Maintain the hold until the retainers are in place."))
+            }
         };
         if let Some(text) = general {
             indexed.push((at, 0, None, text));

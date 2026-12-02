@@ -627,6 +627,17 @@ impl<'a> SpringBindings<'a> {
         }))
     }
 
+    pub(crate) fn torsion_slot_members(&self, members: SpringMembers) -> [Vec<usize>; 2] {
+        let clusters = crate::retention::bilateral_clusters(self.design, self.graph);
+        [members.a, members.b].map(|owner| {
+            clusters
+                .iter()
+                .enumerate()
+                .filter_map(|(i, cluster)| (Some(cluster) == clusters.get(owner)).then_some(i))
+                .collect()
+        })
+    }
+
     /// Select the uniquely named pivot in its declared axle-to-hub direction.
     pub(crate) fn pivot(&self, site: &SpringSite) -> Result<usize, Diagnostic> {
         let SpringEnd::Located(a) = site.a;
