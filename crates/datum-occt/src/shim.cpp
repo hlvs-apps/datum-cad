@@ -8029,6 +8029,48 @@ bool brep_put_surface(rust::Vec<double>& out, Handle(Geom_Surface) s, const Topo
                      ", which has no exact plane / cylinder / cone / sphere / torus / B-spline "
                      "description");
   }
+  // A periodic B-spline (a closed NURBS face as imported STEPs carry it) becomes a clamped one
+  // over the face's own parameter range in each periodic direction. Segment is an exact knot
+  // insertion that keeps the parameter values, so the face's pcurves stay valid; consumers
+  // (Fusion's BRepBodyDefinition) take clamped NURBS only.
+  if (bs->IsUPeriodic() || bs->IsVPeriodic()) {
+    double u0, u1, v0, v1;
+    BRepTools::UVBounds(face, u0, u1, v0, v1);
+    double su0, su1, sv0, sv1;
+    bs->Bounds(su0, su1, sv0, sv1);
+    if (bs->IsUPeriodic()) {
+      u1 = std::min(u1, u0 + bs->UPeriod());
+    } else {
+      u0 = su0;
+      u1 = su1;
+    }
+    if (bs->IsVPeriodic()) {
+      v1 = std::min(v1, v0 + bs->VPeriod());
+    } else {
+      v0 = sv0;
+      v1 = sv1;
+    }
+    bs = Handle(Geom_BSplineSurface)::DownCast(bs->Copy());
+    bs->Segment(u0, u1, v0, v1);
+    if (bs->IsUPeriodic()) bs->SetUNotPeriodic();
+    if (bs->IsVPeriodic()) bs->SetVNotPeriodic();
+    // Segment may land a whole period away (a face starting a rounding error below a knot is
+    // segmented one period up): shift the knots back so the parameters equal the pcurves'.
+    const auto shift = [](Handle(Geom_BSplineSurface)& s, bool u, double want) {
+      const double have = u ? s->UKnot(1) : s->VKnot(1);
+      if (std::abs(have - want) <= Precision::PConfusion()) return;
+      const Standard_Integer n = u ? s->NbUKnots() : s->NbVKnots();
+      TColStd_Array1OfReal k(1, n);
+      for (Standard_Integer i = 1; i <= n; ++i) k(i) = (u ? s->UKnot(i) : s->VKnot(i)) - have + want;
+      if (u) {
+        s->SetUKnots(k);
+      } else {
+        s->SetVKnots(k);
+      }
+    };
+    shift(bs, true, u0);
+    shift(bs, false, v0);
+  }
   const bool rational = bs->IsURational() || bs->IsVRational();
   const Standard_Integer nu = bs->NbUPoles(), nv = bs->NbVPoles();
   out.push_back(6.0);

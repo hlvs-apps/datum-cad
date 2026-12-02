@@ -474,6 +474,13 @@ function rotate(c: Component, bs: BRepBody[], k: number, dir: number[], t: strin
     axis = c.constructionAxes.add(ai)!;
     axis.name = name + ' axis';
   }
+  // In a component other than the root a Move takes its axis only in the assembly context
+  // of an occurrence of that component (else `Invalid entity`); it still turns the bodies
+  // about the axis in the component's own frame (measured 2026-12-01, FUSION.md §6).
+  if (c.id !== DESIGN.rootComponent.id) {
+    const occ = DESIGN.rootComponent.allOccurrencesByComponent(c);
+    if (occ.count > 0) axis = axis.createForAssemblyContext(occ.item(0));
+  }
   const mi = c.features.moveFeatures.createInput2(bs);
   mi.defineAsRotate(axis, V(t, 'deg'));
   return c.features.moveFeatures.add(mi)!;
@@ -482,8 +489,19 @@ function rotate(c: Component, bs: BRepBody[], k: number, dir: number[], t: strin
 function mirror(c: Component, bs: BRepBody[], k: number): BRepBody[] {
   const plane = k === 0 ? c.yZConstructionPlane : k === 1 ? c.xZConstructionPlane : c.xYConstructionPlane;
   const mi = c.features.mirrorFeatures.createInput(bs, plane);
-  const out = bodiesOf(c.features.mirrorFeatures.add(mi)!);
+  // The mirror feature lists the SOURCE bodies too (measured 2026-12-02): keep only the
+  // copies, taken again after the sources are removed — a later feature on a listed source
+  // loses its body reference on recompute.
+  const src: { [t: string]: boolean } = {};
+  for (const b of bs) src[b.entityToken] = true;
+  const copies: string[] = [];
+  for (const b of bodiesOf(c.features.mirrorFeatures.add(mi)!)) if (!src[b.entityToken]) copies.push(b.entityToken);
   for (const b of bs) c.features.removeFeatures.add(b);
+  const out: BRepBody[] = [];
+  for (let i = 0; i < c.bRepBodies.count; i++) {
+    const b = c.bRepBodies.item(i);
+    if (copies.indexOf(b.entityToken) >= 0) out.push(b);
+  }
   return out;
 }
 function uniqueBodies(bs: BRepBody[]): BRepBody[] {

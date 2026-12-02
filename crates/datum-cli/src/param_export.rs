@@ -84,6 +84,11 @@ pub struct TargetArgs<'a> {
     pub strict: bool,
     pub check_obligations: bool,
     pub fem: bool,
+    /// `--no-references`: leave the environment out (`LowerOptions::drop_references`).
+    pub no_references: bool,
+    /// `--documents`: one Fusion document per distinct part plus an assembly document
+    /// (`datum_param::targets::fusion::documents`).
+    pub documents: bool,
 }
 
 /// The warning codes of a FALLBACK — what `--strict` refuses (see the module docs).
@@ -409,7 +414,10 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
         &target,
         &options,
         &scope_of,
-        &LowerOptions::default(),
+        &LowerOptions {
+            drop_references: args.no_references,
+            ..LowerOptions::default()
+        },
     ) {
         Ok(x) => x,
         Err(diags) => {
@@ -431,14 +439,24 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
             return exit_of(&diags);
         }
     };
-    let mut out: Vec<(String, String)> = files.into_iter().map(|f| (f.path, f.contents)).collect();
+    let mut out: Vec<(String, String)> = if args.documents {
+        match documents_files(model, &stem, tag, &target) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("[E0922] Error: the documents export could not be written: {e} — nothing was written");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        files.into_iter().map(|f| (f.path, f.contents)).collect()
+    };
     let defaults: BTreeMap<String, Quantity> = model
         .params
         .iter()
         .filter(|p| !p.structural && matches!(p.role, datum_param::model::ParamRole::Free { .. }))
         .map(|p| (p.name.clone(), p.default))
         .collect();
-    if !defaults.is_empty() {
+    if !defaults.is_empty() && !args.documents {
         match datum_param::targets::fusion::set_parameters_script(
             model, &defaults, &scope, &file_stem,
         ) {
@@ -588,6 +606,65 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
     crate::joint_exit(ExitCode::SUCCESS)
 }
 
+/// The files of a `--documents` export: every part's own scripts (`<stem>.<part>.<tag>*`, built
+/// alone like `--part`, each split for one call) and the assembly scripts — the last is
+/// `<stem>.<tag>.ts`, the earlier `<stem>.<tag>.stage-NN.ts`. The last one's header lists the
+/// parts (`//   PART <name>: <file>`) and the assembly scripts (`//   ASSEMBLY <k>: <file>`) in
+/// run order for `datum fusion-push`.
+#[cfg(feature = "occt")]
+fn documents_files(
+    model: &datum_param::model::ParamModel,
+    stem: &str,
+    tag: &str,
+    target: &datum_param::targets::fusion::FusionCallsTarget,
+) -> Result<Vec<(String, String)>, String> {
+    use datum_param::target::{EmitOptions, ParamTarget, Scope};
+    use datum_param::targets::fusion::documents::{assembly_scripts, part_documents};
+    let parts = part_documents(model);
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut index = String::from(
+        "// DOCUMENTS: run every part's scripts in a NEW document and save it under its name into \
+         the target folder, then the assembly scripts in order (the runner puts the folder in):\n",
+    );
+    for (id, name) in &parts {
+        let part_stem = format!("{stem}.{}.{tag}", datum_core::part_plan::sanitize(name));
+        let files = target
+            .emit(
+                model,
+                &EmitOptions {
+                    stem: part_stem.clone(),
+                    scope: Scope::Component(*id),
+                    report: true,
+                },
+            )
+            .map_err(|e| format!("part `{name}`: {e:?}"))?;
+        index.push_str(&format!("//   PART {name}: {part_stem}.ts\n"));
+        out.extend(files.into_iter().map(|f| (f.path, f.contents)));
+    }
+    let file_stem = format!("{stem}.{tag}");
+    let identity = datum_param::targets::fusion::export_identity(model, &file_stem, &Scope::Assembly);
+    let mut scripts = assembly_scripts(model, &identity, &parts, target.max_call_bytes.saturating_sub(4096))
+        .map_err(|e| format!("{e:?}"))?;
+    let n = scripts.len();
+    let names: Vec<String> = (1..=n)
+        .map(|k| {
+            if k == n {
+                format!("{file_stem}.ts")
+            } else {
+                datum_param::targets::fusion::stage_script_name(&file_stem, k)
+            }
+        })
+        .collect();
+    for (k, name) in names.iter().enumerate() {
+        index.push_str(&format!("//   ASSEMBLY {}: {name}\n", k + 1));
+    }
+    if let Some(last) = scripts.last_mut() {
+        *last = index + last;
+    }
+    out.extend(names.into_iter().zip(scripts));
+    Ok(out)
+}
+
 /// The `E0923` refusal of a `--part` name that names nothing (`names`: the components).
 #[cfg_attr(not(feature = "occt"), allow(dead_code))]
 fn unknown_part(want: &str, model: &str, names: &[String]) -> Vec<datum_core::Diagnostic> {
@@ -645,19 +722,20 @@ fn written_unchanged(path: &Path, stem: &str) -> bool {
 }
 
 /// Whether `name` is a file an export with file stem `stem` writes: `<stem>.ts`,
-/// `<stem>.params.ts` or a data script `<stem>.data-<digits>.ts` (exactly these — never
+/// `<stem>.params.ts`, a data script `<stem>.data-<digits>.ts` or a stage script
+/// `<stem>.stage-<digits>.ts` (exactly these — never
 /// another stem's, nor a `--part` export's `<design>.<part>.fusion.*`).
 #[cfg_attr(not(feature = "occt"), allow(dead_code))]
 fn is_export_file(name: &str, stem: &str) -> bool {
     let Some(rest) = name.strip_prefix(stem).and_then(|r| r.strip_prefix('.')) else {
         return false;
     };
-    rest == "ts"
-        || rest == "params.ts"
-        || rest
-            .strip_prefix("data-")
+    let numbered = |prefix: &str| {
+        rest.strip_prefix(prefix)
             .and_then(|r| r.strip_suffix(".ts"))
             .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+    };
+    rest == "ts" || rest == "params.ts" || numbered("data-") || numbered("stage-")
 }
 
 /// The most bytes one script call carries: `DATUM_FUSION_CALL_BYTES` (a positive number;

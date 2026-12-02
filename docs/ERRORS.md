@@ -2115,6 +2115,21 @@ does not evaluate at the `--set` values, its errors come first. **Fix:** a cause
 parameter or `fn main`'s settings is an export that runs the design otherwise than `datum
 build` — report it with the source (as any other cause: an internal error).
 
+#### E0925 — `datum fusion-push` could not run the export in Fusion
+`datum fusion-push <design>.fusion.ts` sends a `datum export --target fusion` export's scripts
+(the data and stage scripts the main script's header lists, then the main script) to cloud Fusion
+over the Fusion MCP server, and with `--project` saves the result. It stops at the first problem,
+exit 1, with one line naming it: the file is no export script (its first line is not the
+`// datum export` mark) or a listed script is missing; no login (`DATUM_FUSION_TOKEN` unset) or
+the server refused it (HTTP 401 / 403: expired, or for another server); the server answered
+another HTTP error or no reply; a tool call failed; a script reported a failure in Fusion (its
+error and logs are printed — `Ran out of stack space trying to match the regular expression` at
+stage `transport` is a script over the Fusion MCP's ~30 KB per call: re-export with the default
+`DATUM_FUSION_CALL_BYTES`); the project could not be found or created. `--start-at <k>` (with
+`--session`) resumes at the `k`-th script after a failure. A session the command started is stopped
+again unless `--keep-session`. **Fix:** the one the message names; a fresh token for an expired
+login.
+
 ## 5. Phase: module loader (`module.rs`) — imports & the sandbox
 
 These fire when resolving `import "…";` and `module::name` references. Note: a **missing _entry_
@@ -3020,6 +3035,8 @@ measured failure — not a false alarm.
   (`E0920`) or a failed write (`E0510`) → **1**, nothing written; else **0**. Warnings (`W0901`,
   `W0910`–`W0913`, `W0920`–`W0923`, `W0940`, `W0941`) never change the exit code — under
   `--strict` each is an `E0920` refusal.
+- **`datum fusion-push SCRIPT`** — runs an export's scripts in cloud Fusion: **0** every script ran
+  (and, with `--project`, the document was saved), **1** the first failure (`E0925`).
 - **`datum verify FILE`** — compile + measure obligations, no export. Rejected → **1**; then
   discharge → **0** all-pass, **1** any hard fail, **3** any indeterminate. A design with **no**
   obligations verifies at **0**.

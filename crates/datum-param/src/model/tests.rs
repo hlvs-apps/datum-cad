@@ -479,3 +479,95 @@ fn a_turn_inside_its_range_stays_where_it_is() {
     assert!(close(value("minimumValue = "), deg(-360.0)), "{line}");
     assert!(close(value("maximumValue = "), 0.0), "{line}");
 }
+
+/// A field (REFERENCE) the base is jointed to, a sub-assembly holding a lever jointed to the
+/// base and a reference plug, a connector to each.
+fn with_environment() -> ParamModel {
+    let mut b = ModelBuilder::new("env");
+    let field = b.component("field", ComponentRole::Reference);
+    let base = b.component("base", ComponentRole::Made);
+    let plug = b.component("plug", ComponentRole::Reference);
+    let lever = b.component("lever", ComponentRole::Made);
+    let asm = b.component("asm", ComponentRole::Made);
+    let id = b.identity().unwrap();
+    b.occurrence(None, "field", field, id);
+    b.occurrence(None, "base", base, id);
+    b.occurrence(Some(asm), "plug", plug, id);
+    b.occurrence(Some(asm), "lever", lever, id);
+    b.occurrence(None, "asm", asm, id);
+    let frame = |b: &mut ModelBuilder| MateFrame {
+        origin: b.v3("0mm", "0mm", "0mm").unwrap(),
+        z: b.v3("0", "0", "1").unwrap(),
+        x: b.v3("1", "0", "0").unwrap(),
+    };
+    let connector = |b: &mut ModelBuilder, a: Vec<usize>, c: Vec<usize>, kind: &str| Connector {
+        kind: kind.into(),
+        a: OccPath(a),
+        b: OccPath(c),
+        frame_a: frame(b),
+        frame_b: frame(b),
+        free: Vec::new(),
+        note: String::new(),
+    };
+    let c0 = connector(&mut b, vec![0], vec![1], "rest");
+    b.connector(c0);
+    let c1 = connector(&mut b, vec![1], vec![2, 1], "pivot");
+    b.connector(c1);
+    for (name, base_p, placed_p, conn) in [
+        ("base", vec![0], vec![1], 0),
+        ("lever", vec![1], vec![2, 1], 1),
+    ] {
+        let (fb, fp) = (frame(&mut b), frame(&mut b));
+        let (angle, offset) = (b.e("0deg").unwrap(), b.e("0mm").unwrap());
+        b.joint(Joint {
+            name: name.into(),
+            kind: JointKind::Rigid,
+            base: OccPath(base_p),
+            placed: OccPath(placed_p),
+            frame_base: fb,
+            frame_placed: fp,
+            angle,
+            offset,
+            limits: None,
+            connector: Some(conn),
+            note: String::new(),
+        });
+    }
+    b.finish().unwrap()
+}
+
+// Value: protects=`--no-references` leaves only made parts, every path / id renumbered and
+// the jointed part whose base was the environment grounded at its pose; fails_when=a path,
+// component id or connector index is not remapped, or a reference survives;
+// why_new=`datum export --target fusion --no-references`; seam=none; no_claim=the writer
+#[test]
+fn dropping_the_references_renumbers_paths_components_and_connectors() {
+    let mut m = with_environment();
+    let removed = m.drop_references();
+    assert_eq!(removed, ["field", "asm/plug"]);
+    m.validate().expect("still a valid model");
+    let names: Vec<&str> = m.components.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["base", "lever", "asm"]);
+    let walked: Vec<(Vec<usize>, String, usize)> = walk_occurrences(&m, MAX_OCCURRENCES)
+        .into_iter()
+        .map(|(p, n, o)| (p.0, n, o.component.0))
+        .collect();
+    assert_eq!(
+        walked,
+        [
+            (vec![0], "base".to_string(), 0),
+            (vec![1], "asm".to_string(), 2),
+            (vec![1, 0], "asm/lever".to_string(), 1),
+        ]
+    );
+    // The field's connector and the joint based on it are gone: `base` is grounded.
+    assert_eq!(m.connectors.len(), 1);
+    assert_eq!(m.connectors[0].a, OccPath(vec![0]));
+    assert_eq!(m.connectors[0].b, OccPath(vec![1, 0]));
+    assert_eq!(m.joints.len(), 1);
+    let j = &m.joints[0];
+    assert_eq!((j.base.clone(), j.placed.clone()), (OccPath(vec![0]), OccPath(vec![1, 0])));
+    assert_eq!(j.connector, Some(0));
+    // Nothing more to drop.
+    assert!(m.drop_references().is_empty());
+}

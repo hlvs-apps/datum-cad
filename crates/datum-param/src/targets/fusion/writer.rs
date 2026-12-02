@@ -90,7 +90,7 @@ pub fn capabilities() -> Capabilities {
 
 /// A JavaScript single-quoted string literal (`brep::js_quoted`'s escaping: control
 /// characters and the line terminators U+2028 / U+2029 included).
-fn js(s: &str) -> String {
+pub(super) fn js(s: &str) -> String {
     super::brep::js_quoted(s, '\'')
 }
 
@@ -2277,8 +2277,11 @@ pub const MAX_CALL_BYTES: usize = 30_000;
 /// ([`data_script_name`]; run first, in order — the main script's header lists them by
 /// name: the first opens the document, each stores data in its attributes,
 /// [`super::brep::frozen_data_scripts`]) and `<stem>.ts` reads it back and builds in that
-/// active document. A script that is too large without any frozen body stays one file
-/// (the caller checks every file — the split main script too — against the limit).
+/// active document. A build still too large is split into STAGE scripts
+/// `<stem>.stage-01.ts`, … ([`stage_script_name`], [`super::stages::split_stages`]: whole
+/// sections per call, run after the data scripts, before `<stem>.ts`, which lists them all);
+/// one that does not split so stays one file (the caller checks every file against the
+/// limit).
 /// Deterministic, like [`FusionTarget`]'s emit (which is this without a limit).
 pub fn emit_calls(
     model: &ParamModel,
@@ -2296,11 +2299,12 @@ pub fn emit_calls(
     // Each data script's own lines (comments, `run()`) take well under 1 KB.
     let budget = max_bytes.saturating_sub(1024).max(1024);
     let (main, data) = build_script_mode(model, options, Some(budget))?;
-    if data.is_empty() {
-        return Ok(vec![one(single)]);
-    }
     let identity = export_identity(model, &options.stem, &options.scope);
-    let scripts = super::brep::frozen_data_scripts(&data, budget, &identity);
+    let (main, scripts) = if data.is_empty() {
+        (single, Vec::new())
+    } else {
+        (main, super::brep::frozen_data_scripts(&data, budget, &identity))
+    };
     // A FIXED zero-pad width (`data-01` …), so the run order is the names' order and a
     // re-export never writes the same script under another name.
     let mut out: Vec<OutputFile> = scripts
@@ -2311,18 +2315,68 @@ pub fn emit_calls(
             contents,
         })
         .collect();
-    let list: String = out
-        .iter()
-        .enumerate()
-        .map(|(k, f)| format!("//   {}. {}\n", k + 1, comment(&f.path)))
-        .collect();
     let count = out.len().to_string();
+    // Still too large: the build itself in STAGES (whole sections per call), when it splits.
+    // (Room for the run-order lines and the `// datum export` mark a caller puts first.)
+    let staged = if main.len() > max_bytes {
+        super::stages::split_stages(&main, max_bytes.saturating_sub(512), DATA_SCRIPTS_MARK)
+    } else {
+        None
+    };
+    let is_staged = staged.is_some();
+    let main = match staged {
+        Some(mut stages) => {
+            let last = stages.pop().unwrap_or_default();
+            for (k, contents) in stages.into_iter().enumerate() {
+                out.push(OutputFile {
+                    path: stage_script_name(&options.stem, k + 1),
+                    contents,
+                });
+            }
+            last
+        }
+        None if out.is_empty() => return Ok(vec![one(main)]),
+        None => main,
+    };
+    let list: String = if is_staged {
+        // Compact (the list must fit the main script's own call): one numbered RANGE per
+        // kind, `//   a–b. <first> … <last>` — the files in between are the same name with
+        // each number (zero-padded to two digits).
+        let n_data = out.len() - out.iter().filter(|f| f.path.contains(".stage-")).count();
+        let mut l = String::new();
+        for (a, b) in [(0, n_data), (n_data, out.len())] {
+            if a < b {
+                l.push_str(&format!(
+                    "//   {}–{}. {} … {}\n",
+                    a + 1,
+                    b,
+                    comment(&out[a].path),
+                    comment(&out[b - 1].path)
+                ));
+            }
+        }
+        l
+    } else {
+        out.iter()
+            .enumerate()
+            .map(|(k, f)| format!("//   {}. {}\n", k + 1, comment(&f.path)))
+            .collect()
+    };
+    for f in &mut out {
+        f.contents = f.contents.replacen(DATA_COUNT_MARK, &count, 1);
+    }
     out.push(one(main.replacen(DATA_SCRIPTS_MARK, &list, 1).replacen(
         DATA_COUNT_MARK,
         &count,
         1,
     )));
     Ok(out)
+}
+
+/// The name of the `k`-th (from 1) STAGE script of a staged build ([`super::stages`]):
+/// `<stem>.stage-NN.ts`, run after the data scripts and before `<stem>.ts`.
+pub fn stage_script_name(stem: &str, k: usize) -> String {
+    format!("{stem}.stage-{k:02}.ts")
 }
 
 /// The name of the `k`-th (from 1) data script of a split export with file stem `stem`:

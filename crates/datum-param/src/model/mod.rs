@@ -30,6 +30,7 @@
 
 mod build;
 mod eval;
+mod prune;
 mod validate;
 
 pub use build::{BuildError, BuilderMark, ModelBuilder};

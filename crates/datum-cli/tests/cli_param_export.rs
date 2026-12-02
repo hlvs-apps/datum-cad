@@ -243,17 +243,24 @@ fn strict_refuses_fallbacks_and_writes_nothing() {
     assert!(stderr.contains("[W0920]"), "{stderr}");
     assert!(stderr.contains("nothing was written"), "{stderr}");
     assert!(!out.exists(), "nothing written");
-    // No parameter at all: nothing falls back — but its joints take its script past one
-    // call, and moving the frozen screws' data out leaves the main script over it still:
-    // W0923, which --strict refuses; with a limit it fits, it is written as one script.
+    // No parameter at all: nothing falls back — its joints take its script past one call,
+    // and moving the frozen screws' data out leaves the main script over it still, so the
+    // build is written in STAGES (every file within the call, no W0923); with a limit it
+    // fits, it is written as one script and the stage files of the earlier export go.
     let glued = example("glued_assembly.datum");
     let (code, stdout, stderr) = export(&glued, &out, &["--strict"]);
-    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    assert!(!stderr.contains("W0923"), "{stderr}");
+    let staged = files(&out);
     assert!(
-        stderr.contains("[W0923]") && stderr.contains("`glued_assembly.fusion.ts` is"),
-        "{stderr}"
+        staged.iter().any(|f| f.starts_with("glued_assembly.fusion.stage-")),
+        "{staged:?}"
     );
-    assert!(!out.exists(), "nothing written");
+    for f in &staged {
+        assert!(read(&out.join(f)).len() <= 30_000, "{f} over one call");
+    }
+    let main = read(&out.join("glued_assembly.fusion.ts"));
+    assert!(main.contains(". glued_assembly.fusion.stage-01.ts … "), "{main}");
     let o = out.to_str().unwrap().to_string();
     let (code, stdout, stderr) = run(
         &["export", &glued, "--target", "fusion", "-o", &o, "--strict"],

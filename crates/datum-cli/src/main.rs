@@ -48,6 +48,7 @@ use datum_core::pipeline::{compile_path, CompileResult};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod fusion_push;
 mod gate_cache;
 mod inspect;
 mod laser;
@@ -205,6 +206,18 @@ enum Command {
         /// component the target could not build.
         #[arg(long, requires = "target")]
         strict: bool,
+
+        /// With `--target`: leave the environment out — every `reference(…)` / imported
+        /// member (a playing field, a bought motor) and its connectors; the parts it placed
+        /// stay at their solved poses, grounded.
+        #[arg(long = "no-references", requires = "target")]
+        no_references: bool,
+
+        /// With `--target`: one Fusion DOCUMENT per distinct part (built alone, like
+        /// `--part`) plus assembly scripts that insert the saved parts at their solved
+        /// poses — run and saved by `datum fusion-push --project`.
+        #[arg(long, requires = "target", conflicts_with = "part")]
+        documents: bool,
     },
 
     /// Compile and discharge obligations against built geometry (no export).
@@ -286,6 +299,41 @@ enum Command {
     /// `assembly(a, b, …)` bindings) plus every bolted fastener's envelope, under a
     /// top assembly product. The file is byte-deterministic. It is written even when
     /// a check fails (it shows the solved assembly); the exit code reports the checks.
+    /// Run a `datum export --target fusion` export in cloud Fusion and save it (optional).
+    ///
+    /// Sends the frozen-data scripts the main script's header lists, in order, then the
+    /// main script, each as one `MCP.ExecuteTypeScript` call over the Fusion MCP server
+    /// (no ~30 KB limit: nothing is retyped). A script that fails stops the run (`E0925`).
+    /// With `--project` the built document is saved into that project of the active hub
+    /// (created when missing). Login: `DATUM_FUSION_TOKEN` (a bearer token for the Fusion
+    /// MCP server); server: `DATUM_FUSION_MCP_URL` (default Autodesk's).
+    FusionPush {
+        /// The main script, `<design>.fusion.ts`.
+        script: PathBuf,
+        /// Reuse this engine session (else one is started, and stopped at the end).
+        #[arg(long)]
+        session: Option<String>,
+        /// Save the built document into this project of the active hub (created when
+        /// missing).
+        #[arg(long)]
+        project: Option<String>,
+        /// The saved document's name (default: the export's design name); for a documents
+        /// export also the new folder's.
+        #[arg(long)]
+        name: Option<String>,
+        /// Keep a session this command started running.
+        #[arg(long)]
+        keep_session: bool,
+        /// Resume after a failure: skip the scripts before this one (1-based, in run
+        /// order); use with `--session` (they ran in its active document).
+        #[arg(long, default_value_t = 1)]
+        start_at: usize,
+        /// A documents export: save the parts and the assembly into this folder (a Fusion
+        /// folder id) instead of a new folder in `--project` (to resume with `--start-at`).
+        #[arg(long)]
+        folder: Option<String>,
+    },
+
     Assembly {
         /// The .datum source file to analyze.
         file: PathBuf,
@@ -571,6 +619,8 @@ fn main() -> ExitCode {
             set,
             part,
             strict,
+            no_references,
+            documents,
             ..
         } => run_target_export(&param_export::TargetArgs {
             target,
@@ -582,6 +632,8 @@ fn main() -> ExitCode {
             strict,
             check_obligations: !no_check_obligations,
             fem,
+            no_references,
+            documents,
         }),
         Command::Export {
             file,
@@ -592,6 +644,23 @@ fn main() -> ExitCode {
             ..
         } => run_export(&file, &output, deflection, !no_check_obligations, fem),
         Command::Assembly { file, output, .. } => run_assembly(&file, output.as_deref()),
+        Command::FusionPush {
+            script,
+            session,
+            project,
+            name,
+            keep_session,
+            start_at,
+            folder,
+        } => fusion_push::run(&fusion_push::PushArgs {
+            script: &script,
+            session: session.as_deref(),
+            project: project.as_deref(),
+            name: name.as_deref(),
+            keep_session,
+            start_at,
+            folder: folder.as_deref(),
+        }),
         Command::Optimize {
             file,
             var,

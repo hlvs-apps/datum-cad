@@ -54,7 +54,7 @@ reads and the writer's acceptance results: [`MODEL.md`](MODEL.md)).
 | `cut` / `fuse` / `intersect` | `combineFeatures` (or an extrude with Cut/Join/Intersect operation) | **works** |
 | `union` | separate bodies (NewBody) | **works** |
 | `move` | `moveFeatures` `defineAsTranslateXYZ` with expressions | **works**, parametric |
-| `rotate(s, ax, ay, az, a)` | `defineAsRotate(axis, expr)`; arbitrary axis = construction axis through origin + a SKETCH point | **works**, angle parametric (axis direction fixed) |
+| `rotate(s, ax, ay, az, a)` | `defineAsRotate(axis, expr)`; arbitrary axis = construction axis through origin + a SKETCH point; in a component other than the root the axis must be the proxy of an occurrence of it (`createForAssemblyContext`), else `Invalid entity` (measured 2026-12-01; the turn still acts in the component's frame) | **works**, angle parametric (axis direction fixed) |
 | `mirror(s, nx, ny, nz)` | `mirrorFeatures` + `removeFeatures` on the source | **works-with-caveat**: proven on the origin planes; another normal needs a construction plane through the origin (e.g. `setByThreePoints` on sketch points — untested) |
 | `fillet` (all edges) | all `body.edges` into one constant-radius edge set | **works** |
 | `fillet_edges` / `chamfer_edges` / `fillet_in` / `chamfer_in` / `edge_between` | edges picked by geometric key (§5) | **works**, survives recompute |
@@ -282,7 +282,7 @@ direction / normal. In the script:
 | Move translate | `moveFeatures.createInput2([body])`, `defineAsTranslateXYZ(V('mx'), V('0 mm'), V('mz'), true)` | parametric: moved with the parameters |
 | Move rotate | `defineAsRotate(root.zConstructionAxis, V('rot'))`; arbitrary direction: `constructionAxes … setByTwoPoints(root.originConstructionPoint, sketchPoint)` | parametric angle (30° → 60° centroid exact) |
 | Free move | `defineAsFreeMove(Matrix3D)` | works, NOT parametric |
-| Mirror | `mirrorFeatures.createInput([body], root.yZConstructionPlane)` then `removeFeatures.add(source)` | mirrored copy follows the source's parameters |
+| Mirror | `mirrorFeatures.createInput([body], root.yZConstructionPlane)` then `removeFeatures.add(source)` | mirrored copy follows the source's parameters. The mirror feature's `bodies` lists the SOURCE bodies too: take the copies (by `entityToken`, not a source's) from `bRepBodies` again after the removal, else a later feature on a removed source loses its reference on recompute (measured 2026-12-02) |
 | Rectangular pattern | `rectangularPatternFeatures.createInput([body], axis, V('n'), V('pitch'), SpacingPatternDistanceType)` **+ `setDirectionTwo(otherAxis, V('1'), V('0 mm'))`** | 4 → 6 copies, pitch 10 → 7 mm |
 | Circular pattern | `circularPatternFeatures.createInput([body or feature], root.zConstructionAxis)`, `quantity = V('n')`, `totalAngle = V('360 deg')`, `isSymmetric = false` | 6 → 8 bodies; feature pattern of a cut 5 → 7 holes, volume exact |
 | Hole | `holeFeatures.createSimpleInput(V('hole_d'))` / `createCounterboreInput(d, cb_d, cb_depth)` / `createCountersinkInput(d, cs_d, cs_angle)`; `setPositionBySketchPoint(p)` (point on a construction plane at the top, pinned); `setDistanceExtent(V('depth'))` or `setAllExtent(PositiveExtentDirection)`; `tipAngle = V('180 deg')` for a flat bottom (default 118° drill point); `participantBodies` | all three exact before and after |
@@ -464,7 +464,7 @@ number: about 0.3–0.6 KB per planar face and 2–3 KB per B-spline face of a s
 `printed_thread(6mm, 1mm, 12mm)` 162 faces → 429 KB, the shortest printed M6 thread
 (4 mm, 58 faces) → 157 KB. Fusion itself is not the limit (building ran at ≈ 0.8 ms per
 planar face; the design attributes take ≥ 100 KB per value — `maxAttributeBytes` 2 MB);
-the limit is the call that carries the code. Every call here was ≤ 31 KB; the bodies over
+the limit is the call that carries the code (measured 2026-12-01 on `Latest` with `datum fusion-push`, which sends files programmatically: a script of ~40 KB or more — even one that is nothing but comments — fails at stage `transport` with `Ran out of stack space trying to match the regular expression`; 30 KB runs; a source over 120 000 characters is refused outright; so ~30 KB is the transport's limit, not only an agent's — a large build is split into STAGE scripts, `targets::fusion::stages`). Every call here was ≤ 31 KB; the bodies over
 ~30 KB were not run whole because the script text of an MCP call has to be produced by
 the caller (an agent cannot retype hundreds of KB). **Split strategy
 (`frozen_body_chunks(desc, name, max_bytes)`):** part 1 opens a new parametric design,

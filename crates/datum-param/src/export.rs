@@ -169,6 +169,10 @@ pub struct LowerOptions {
     /// Re-run the design with each parameter moved and warn (`W0920`) for every pose its
     /// joints do not follow there (on by default).
     pub check_poses: bool,
+    /// Leave the environment out: every reference occurrence (`reference(…)`, an imported
+    /// part) and what only it needs ([`ParamModel::drop_references`]). [`Lowered::plan`] and
+    /// [`Lowered::deliverable`] still describe the whole deliverable.
+    pub drop_references: bool,
 }
 
 impl Default for LowerOptions {
@@ -176,6 +180,7 @@ impl Default for LowerOptions {
         LowerOptions {
             freeze: BTreeSet::new(),
             check_poses: true,
+            drop_references: false,
         }
     }
 }
@@ -267,7 +272,10 @@ pub fn lower<B: GeometryBackend>(
             moved,
         },
     )?;
-    let (model, diagnostics) = cx.finish()?;
+    let (mut model, diagnostics) = cx.finish()?;
+    if opts.drop_references {
+        model.drop_references();
+    }
     Ok(Lowered {
         model,
         diagnostics,
