@@ -204,7 +204,7 @@ pub fn prove_retention(
     };
     // A screwed part the view could not reduce to its turn core (W0771) stands at its
     // modeled angle: never a stop, and no claim of its own passes.
-    let (placements, untraced) = match lower_with_placements_with_warnings(design, backend) {
+    let (mut placements, untraced) = match lower_with_placements_with_warnings(design, backend) {
         Ok(l) => (l.placements, l.untraced),
         Err(d) => {
             let why = d
@@ -214,6 +214,18 @@ pub fn prove_retention(
             return indeterminate_all(&why);
         }
     };
+    if !design.printed_leaves.is_empty() {
+        if let Err(d) = crate::spring_pose::printed::apply_working_members(
+            design,
+            graph,
+            _solved,
+            &mut placements,
+            false,
+            backend,
+        ) {
+            return indeterminate_all(&d.message);
+        }
+    }
     let handles: Vec<Option<Handle>> = graph
         .parts
         .iter()

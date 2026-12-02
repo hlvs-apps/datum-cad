@@ -221,7 +221,7 @@ pub fn check_collisions_in_view(
     let t_lower = std::time::Instant::now();
     let lowered = lower_with_placements_with_warnings(design, backend);
     crate::ride_assembly::note("  collision: the geometry", t_lower);
-    let (placements, untraced) = match lowered {
+    let (mut placements, untraced) = match lowered {
         Ok(l) => (l.placements, l.untraced),
         Err(diags) => {
             // The geometry could not be built: report every pair as indeterminate
@@ -252,6 +252,20 @@ pub fn check_collisions_in_view(
             };
         }
     };
+
+    let relaxed = (!actual.printed_leaves.is_empty()).then(|| placements.clone());
+    if relaxed.is_some() {
+        let solved = crate::assembly::solve(design, graph);
+        // Diagnostics for this split are emitted by the spring-pair check.
+        let _ = spring_pose::printed::apply_working_members(
+            design,
+            graph,
+            &solved,
+            &mut placements,
+            false,
+            backend,
+        );
+    }
 
     let n = graph.parts.len();
     // Each member's conservative box, measured ONCE (n box queries instead of n²
@@ -361,7 +375,13 @@ pub fn check_collisions_in_view(
     CollisionReport {
         pairs,
         nuts,
-        springs: check_spring_collisions_in_view(design, actual, graph, &placements, backend),
+        springs: check_spring_collisions_in_view(
+            design,
+            actual,
+            graph,
+            relaxed.as_ref().unwrap_or(&placements),
+            backend,
+        ),
         untraced,
     }
 }
@@ -519,7 +539,15 @@ fn check_spring_collisions(
     }
     let mark = backend.arena_mark();
     let hardware = spring_hardware(design, graph, &solved, &members, backend);
-    let mut out = spring_pairs_at(design, graph, &poses, &members, &hardware, backend);
+    let mut out = spring_pairs_at(
+        design,
+        graph,
+        &solved.placements,
+        &poses,
+        &members,
+        &hardware,
+        backend,
+    );
     if let Err(e) = backend.arena_truncate(mark) {
         if let Some(pose) = poses.elements.first() {
             out.diagnostics
@@ -532,6 +560,7 @@ fn check_spring_collisions(
 pub(crate) fn spring_pairs_at(
     design: &Design,
     graph: &AssemblyGraph,
+    frames: &[Option<crate::assembly::Transform>],
     poses: &spring_pose::PoseSet,
     members: &[Option<Handle>],
     hardware: &[SpringHardware],
@@ -541,6 +570,24 @@ pub(crate) fn spring_pairs_at(
         diagnostics: poses.diagnostics.clone(),
         ..Default::default()
     };
+    let mut rigid = Vec::new();
+    if !design.printed_leaves.is_empty() {
+        match spring_pose::printed::leaf_views(design, frames, &poses.general, members, backend) {
+            Ok(views) => {
+                rigid = members.to_vec();
+                for view in views {
+                    if let Some(h) = rigid.get_mut(view.member) {
+                        *h = Some(view.rigid);
+                    }
+                }
+            }
+            Err(d) => {
+                out.diagnostics.push(d);
+                return out;
+            }
+        }
+    }
+    let members = if rigid.is_empty() { members } else { &rigid };
     let names = crate::assembly::member_display_names(design, graph);
     let boxes: Vec<_> = members
         .iter()

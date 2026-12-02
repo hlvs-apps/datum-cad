@@ -1780,6 +1780,14 @@ impl GeometryBackend for OcctBackend {
         fem::structural(self, case)
     }
 
+    fn structural_leaf(
+        &mut self,
+        case: &FemCase,
+        gauge: datum_core::geom::FemLeafGauge,
+    ) -> GeometryResult<[datum_core::geom::FemLeafLevel; 2]> {
+        fem::structural_leaf(self, case, gauge)
+    }
+
     fn arena_mark(&self) -> ArenaMark {
         ArenaMark {
             len: self.ctx.arena_len(),

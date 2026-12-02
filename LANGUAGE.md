@@ -2710,6 +2710,84 @@ and two stops. A 10 N closing load gives a 3.264974 N reaction at the upper stop
 With 20 N and an obligation for zero reaction, the carriage settles inside the range
 at about 6.985 mm, with both stops open.
 
+#### Printed leaf and rectangular coil springs
+
+| Form | Argument types in order | Result |
+|---|---|---|
+| `printed_leaf(length, width, thickness, root_overlap, nose_r)` | five `Length` values | relaxed integral leaf `Solid` |
+| `leaf_between(placed_leaf, pad)` | `Solid` placed with `move` or `rotate`, located `Face` | `SpringSite` |
+| `printed_coil(D, b, t, L0, n, filament, print_up)` | four `Length` values, `Count`, `Material`, three-component direction | rectangular compression `Spring` |
+| `spring(a, b, coil, guide)` | two located `Face` values, `Spring`, `SpringGuide` | `SpringSite` with finished rod or bore capture |
+| `spring_fem(site)` | printed `SpringSite` | `Unit`, requests a linear FEM cross-check |
+
+The leaf's relaxed frame has +X along the beam, +Y along its width and +Z toward
+the pad. Embed the section from `−root_overlap` to `0` in the host with `fuse`.
+The flexible span runs to `length`, with a spherical crown centered on its tip
+neutral axis. Use `length/thickness ≥ 10` and `thickness ≤ nose_r < length`.
+The pad's +Z must be parallel within 0.1°. At the crown the finished bearing
+plane needs 0.025 mm edge margin. It can slide tangentially while it covers that
+footprint. The deflection is the crown radius minus the measured pad height
+above the root. Keep it positive and at most 10% of the span across the operating
+range. Force follows the cantilever law and root strain is checked against the
+host filament's repeated limit in its resolved `print_up`.
+
+The rectangular wire has radial width `b`, axial thickness `t` and relaxed mean
+diameter `D`. Use `1 ≤ b/t ≤ 10`, `D/b ≥ 6`, `L0/D ≤ 2`,
+`(L0 − 2t)/(n π D) ≤ 0.1` and 2–32 active turns. There are two inactive turns.
+The printed coil requires a design-level FDM process and a supported filament.
+Its two ground ends share the axial seat convention used for round-wire coils.
+Provide a measured rod or bore with running clearance over the operating
+diameter range. Keep the operating length below `L0` and at least
+`(n + 2)t + n × max(layer_height, 0.1t)`. The `min_length` specification
+field uses the default FDM layer height. The application uses the active process
+settings. Other fields are `free_length`, `solid_length`, `inner_d`, `outer_d`,
+`rate` and `active_coils`. The operating check uses rectangular-section torsion
+and screens repeated strain and interlayer normal and shear stresses.
+
+Use `spring_force(site)` for the force magnitude of either printed kind.
+Both sections must meet the FDM minimum wall. E0848 covers unsupported print
+practice, geometry or leaf travel. E0835 covers excessive strain or interlayer
+stress. E0736 covers a damaged or obstructed integral gauge. E0740 and E0741
+cover disconnected material and insufficient root attachment. The finished
+geometry also participates in the bearing, clearance, retention and mounting
+proofs. Direct rail sweeps can certify ranges. Unresolved intervals report W0830.
+
+`datum assembly -o`, drawing, clearance and assembled export use the finished
+working leaf fused to its host. The exported host STEP/STL for fabrication
+uses its relaxed fused shape. An integral leaf adds no BOM line. A separate
+printed coil has a relaxed STEP/STL pair and an FDM BOM line. Fusion freezes the
+measured operating bodies and guards their free parameters.
+
+Run a requested cross-check with `datum simulate` or `--fem` on
+`assembly`, `verify`, `build -o` or `export`. Missing or inconclusive evidence
+gives W0833 and an indeterminate verdict. For a leaf, two meshes corroborate
+the nominal root bending strain from displacement gauges in the straight span
+and compare the deflection with the cantilever law. Local corner strength,
+long-term creep and fatigue require separate models.
+
+[Integral leaf and captive sliding pad](examples/printed_leaf_spring.datum) ·
+[Printed coil between a floor and a lid](examples/printed_coil_spring.datum)
+
+```datum
+fn main() {
+    process fdm;
+    let foot = box(8mm, 12mm, 4mm);
+    let cantilever = move(printed_leaf(30mm, 8mm, 1.2mm, 4mm, 1.5mm), 8mm, 6mm, 2mm);
+    let part = fuse(foot, cantilever);
+    part.material = petg;
+    part.print_up = (0, 0, 1);
+    emit part;
+}
+```
+
+```datum
+fn main() {
+    let coil = printed_coil(20mm, 3mm, 1.2mm, 14mm, 5, pla, (0, 0, 1));
+    require(coil.free_length > coil.min_length);
+    emit cylinder(coil.outer_d, 1mm, datum_z());
+}
+```
+
 ## 10. Standard (norm) parts
 
 Three builders take **bare norm-designation tokens** (an identifier like `M8`, or an integer
@@ -3027,9 +3105,10 @@ resolve. Full entries: `docs/ERRORS.md` §4c.
 length, `E0834` loss of preload, `E0835` strength, `E0836` buckling, `E0837` guide
 coverage or fit, `E0838` no bearing patch, `E0839` collision, `E0840` blocked mounting,
 `E0841` statics binding, `E0842` no admissible equilibrium, `E0843` ambiguous or unstable equilibrium,
-`E0844` missing restoring preload, `E0845` coil geometry, `E0846` drive dimension.
+`E0844` missing restoring preload, `E0845` working geometry, `E0846` drive dimension,
+`E0848` printed-spring practice or domain.
 `W0830` unresolved travel, `W0831` unmeasured geometry, `W0832` unproven mounting,
-`W0833` unresolved effort. See [the spring diagnostic catalog](docs/ERRORS.md#4f-springs--the-e083x-band).
+`W0833` unresolved effort or requested FEM. See [the spring diagnostic catalog](docs/ERRORS.md#4f-springs--the-e083x-band).
 
 ---
 

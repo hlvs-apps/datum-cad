@@ -1,0 +1,33 @@
+struct Seat { d: Length }
+
+fn main() {
+    process fdm;
+    let foot = box(8mm, 24mm, 6mm);
+    let floor = move(box(40mm, 24mm, 2mm), 0mm, 0mm, -2mm);
+    let pin = move(cylinder(5mm, 15mm, datum_z()), 35mm, 4mm, 0mm);
+    let shoulder = move(cylinder(9mm, 4mm, datum_z()), 35mm, 4mm, 0mm);
+    let key = move(box(4mm, 4mm, 15mm), 42mm, 2mm, 0mm);
+    let deck = move(box(8mm, 8mm, 2mm), 40mm, 0mm, -1mm);
+    let leaf = move(printed_leaf(30mm, 8mm, 1.2mm, 4mm, 1.5mm), 8mm, 16mm, 4mm);
+    let base = fuse(foot, floor, pin, shoulder, deck, key, leaf);
+    base.material = petg;
+    base.print_up = (0, 0, 1);
+
+    let bore = move(cylinder(5.5mm, 5mm, datum_z()), 35mm, 4mm, 0mm);
+    let slot = move(box(4.5mm, 4.5mm, 5mm), 41.75mm, 1.75mm, 0mm);
+    let pad = cut(cut(move(box(21mm, 20mm, 3mm), 28mm, 0mm, 0mm), bore), slot);
+    let slide_a = provide(base.slide, Seat { d: 5mm }, pin);
+    let slide_b = provide(pad.slide, Seat { d: 5.5mm }, bore);
+    rail(slide_a, slide_b, 4mm, 4.5mm, 4.5mm);
+
+    let keeper_bore = move(cylinder(5.1mm, 4mm, datum_z()), 35mm, 4mm, 0mm);
+    let keeper = cut(move(cylinder(9mm, 3mm, datum_z()), 35mm, 4mm, 0mm), keeper_bore);
+    let keeper_seat = move(cylinder(1mm, 1mm, datum_z()), 35mm, 4mm, 7.5mm);
+    glue(provide(base.keeper_seat, Seat { d: 5mm }, keeper_seat),
+         provide(keeper.mount, Seat { d: 5mm }, keeper_bore));
+
+    let tip = move(cylinder(1mm, 1mm, datum_z()), 38mm, 16mm, 0mm);
+    let bias = leaf_between(leaf, provide(pad.tip, Seat { d: 3mm }, tip));
+    obligation(spring_force(bias) >= 0.15N, fdm);
+    emit assembly(base, pad, keeper);
+}

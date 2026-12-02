@@ -297,6 +297,9 @@ enum Command {
         /// A failed check exits 1 before writing.
         #[arg(long)]
         allow_indeterminate: bool,
+        /// Run any requested printed spring FEM cross-checks.
+        #[arg(long)]
+        fem: bool,
     },
 
     /// Choose a design PARAM or a MATERIAL from declared constraints (Milestone 5).
@@ -592,7 +595,9 @@ fn main() -> ExitCode {
             fem,
             ..
         } => run_export(&file, &output, deflection, !no_check_obligations, fem),
-        Command::Assembly { file, output, .. } => run_assembly(&file, output.as_deref()),
+        Command::Assembly {
+            file, output, fem, ..
+        } => run_assembly(&file, output.as_deref(), fem),
         Command::Optimize {
             file,
             var,
@@ -1282,7 +1287,13 @@ fn run_build(
     emit_layout_warnings(design, &source);
 
     // D13: the shared pre-write gate runs BEFORE the file is written.
-    if let Err(code) = pre_write_gate(design, &emit_roots(&result), &source, check_obligations) {
+    if let Err(code) = pre_write_gate(
+        design,
+        &emit_roots(&result),
+        &source,
+        check_obligations,
+        fem,
+    ) {
         return code;
     }
     match export(design, emitted, output, deflection) {
@@ -1379,6 +1390,7 @@ fn pre_write_gate(
     roots: &[datum_core::ir::ShapeId],
     source: &SourceMap,
     check_obligations: bool,
+    fem: bool,
 ) -> Result<(), ExitCode> {
     use datum_core::discharge::Status;
 
@@ -1393,7 +1405,9 @@ fn pre_write_gate(
     } else {
         Status::Pass
     };
-    let springs = spring_report::allow_write(datum_core::joint::worst(physics, force));
+    let fem = spring_report::fem_status(design, roots, source, fem, None);
+    let status = datum_core::joint::worst(datum_core::joint::worst(physics, force), fem);
+    let springs = spring_report::allow_write(status);
     match combine_exit(
         joints.err().unwrap_or(ExitCode::SUCCESS),
         springs.err().unwrap_or(ExitCode::SUCCESS),
@@ -1866,7 +1880,10 @@ fn run_export(
         &plan,
         output,
         deflection,
-        check_obligations,
+        part_export::ExportChecks {
+            obligations: check_obligations,
+            fem,
+        },
     ) {
         Ok(exported) => {
             render_warnings(&exported.warnings, &source);
@@ -2039,6 +2056,10 @@ fn run_verify(file: &Path, fem: bool) -> ExitCode {
     let spring_status =
         spring_report::check_roots(design, &roots, &source, Some((&joints, &orders)));
     let discharged = discharge_obligations(design, &source, true, fem, &roots);
+    let spring_status = datum_core::joint::worst(
+        spring_status,
+        spring_report::fem_status(design, &roots, &source, fem, None),
+    );
     let discharged = combine_exit(discharged, status_exit(spring_status));
     match joint_verdict {
         Some(datum_core::discharge::Status::Fail) => {
@@ -2101,6 +2122,13 @@ fn run_simulate(file: &Path, output: Option<&Path>, motion: bool, fem: bool) -> 
     let mut backend = datum_occt::OcctBackend::new();
     #[cfg(not(feature = "occt"))]
     let mut backend = datum_core::geom::StubBackend::new();
+    let spring_fem = spring_report::fem_status(
+        design,
+        &emit_roots(&result),
+        &source,
+        !motion || fem,
+        output,
+    );
     if !motion {
         let code = simulate::simulate(design, &result.emits, &source, output, &mut backend);
         if !design.rides.is_empty() {
@@ -2109,7 +2137,7 @@ fn run_simulate(file: &Path, output: Option<&Path>, motion: bool, fem: bool) -> 
                 design.rides.len()
             );
         }
-        return code;
+        return combine_exit(code, status_exit(spring_fem));
     }
     let fem_code = if fem {
         Some(simulate::simulate(
@@ -2131,7 +2159,10 @@ fn run_simulate(file: &Path, output: Option<&Path>, motion: bool, fem: bool) -> 
     };
     combine_exit(
         fem_code.unwrap_or(ExitCode::SUCCESS),
-        status_exit(datum_core::joint::worst(springs, rides)),
+        status_exit(datum_core::joint::worst(
+            datum_core::joint::worst(springs, rides),
+            spring_fem,
+        )),
     )
 }
 
@@ -2211,7 +2242,7 @@ fn with_motion(code: ExitCode, file: &Path, motion: bool, springs_checked: bool)
 ///     result is not a pass, so it surfaces non-zero, mirroring `verify`/`build`
 ///     obligation discharge (which also exits `3` on indeterminate);
 ///   - `0` otherwise (genuinely all-clear: every result measured, none failing).
-fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
+fn run_assembly(file: &Path, output: Option<&Path>, fem: bool) -> ExitCode {
     // A missing path is a usage / I/O error (exit 2), not a compile rejection (exit 1).
     if let Some(code) = missing_file_guard(file) {
         return code;
@@ -2303,6 +2334,10 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
         .unwrap_or_else(|| "assembly".to_string());
     let several = targets.len() > 1;
     let force = spring_report::force_obligations(design, &roots, &source);
+    let support = datum_core::joint::worst(
+        force,
+        spring_report::fem_status(design, &roots, &source, fem, None),
+    );
     let mut code = ExitCode::SUCCESS;
     for (i, t) in targets.iter().enumerate() {
         if several {
@@ -2321,11 +2356,11 @@ fn run_assembly(file: &Path, output: Option<&Path>) -> ExitCode {
             &top,
             joints,
             (&all_joints.scopes, &all_orders),
-            (i == 0, force),
+            (i == 0, support),
         );
         code = combine_exit(code, c);
     }
-    spring_report::written_exit(combine_exit(code, status_exit(force)))
+    spring_report::written_exit(combine_exit(code, status_exit(support)))
 }
 
 /// One assembly `datum assembly` analyses: an emitted deliverable's name and shape

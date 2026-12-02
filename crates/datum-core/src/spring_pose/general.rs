@@ -1,5 +1,6 @@
 //! Working poses of the general spring kinds. The finished geometry and
 //! the assembled exports share the same local shape recipe.
+use super::printed::{self, CoilPose, LeafPose};
 use super::{Effort, LocalWrench};
 use crate::assembly::{SolveResult, Transform};
 use crate::diag::Diagnostic;
@@ -31,6 +32,8 @@ pub struct GeneralPose {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Body {
     Extension(ExtensionPose),
+    Leaf(LeafPose),
+    PrintedCoil(CoilPose),
     Torsion {
         pose: Box<TorsionPose>,
         legs: [Transform; 2],
@@ -63,6 +66,10 @@ impl GeneralPose {
             .map(|site| site.span)
             .unwrap_or(Span::new(0, 0));
         match self.body {
+            Body::Leaf(p) => Ok(p
+                .leaf
+                .working_span(scratch, p.leaf.nose - self.length, span)),
+            Body::PrintedCoil(p) => Ok(p.coil.geometry(scratch, self.length, span)),
             Body::Extension(pose) => pose
                 .pose_geometry(scratch, span)
                 .map_err(|e| e.diagnostic(span)),
@@ -246,6 +253,20 @@ impl GeneralPose {
                     .map(|_| ())
                     .map_err(|e| self.diagnostic(design, e.to_string(), e.code()))
             }
+            Body::Leaf(leaf) => {
+                let offset = leaf.pad_offset(design, self, pair[1], backend)?;
+                let measure =
+                    |e: crate::geom::GeometryError| self.diagnostic(design, e.message, "W0831");
+                if offset.abs() > 1e-5 || backend.distance(body, pair[1]).map_err(measure)? > 1e-5 {
+                    return Err(self.diagnostic(
+                        design,
+                        "working leaf crown misses its finished pad",
+                        "E0838",
+                    ));
+                }
+                Ok(())
+            }
+            Body::PrintedCoil(coil) => coil.bearing(design, self, body, pair, members, backend),
             Body::Ring {
                 measured: Some(_), ..
             } => Ok(()),
@@ -327,6 +348,28 @@ pub(crate) fn resolve(
     let frames = [a, b];
     let gap = AxialGap::between(a, b);
     let (frame, length, body, effort, stress) = match (spec.kind, site.mount) {
+        (SpringKind::Leaf(leaf), SpringMount::Leaf) => {
+            let height = printed::gap_check(site, design, a, b, true)?;
+            let p = LeafPose::new(design, solved, bindings, site, members, a, leaf)?;
+            (
+                a,
+                height,
+                Body::Leaf(p),
+                p.effort(height),
+                p.check(height).ok(),
+            )
+        }
+        (SpringKind::PrintedCoil(coil), SpringMount::Axial { .. }) => {
+            let length = printed::gap_check(site, design, a, b, false)?;
+            let p = CoilPose::new(design, solved, bindings, site, members, coil)?;
+            (
+                a,
+                length,
+                Body::PrintedCoil(p),
+                Effort::Force(coil.force(length).max(0.0)),
+                coil.limits(p.fdm, length).ok(),
+            )
+        }
         (SpringKind::Extension(spring), SpringMount::Axial { .. }) => {
             Extension::pin_gap(a, b).map_err(|e| fail(e.to_string(), e.code()))?;
             let p = spring
@@ -458,7 +501,7 @@ pub(crate) fn resolve(
             ))
         }
     };
-    let local_wrenches = wrenches(frames, &body, effort);
+    let local_wrenches = wrenches(frames, &body, length, effort);
     Ok(Some(GeneralPose {
         site: id,
         members,
@@ -472,13 +515,31 @@ pub(crate) fn resolve(
     }))
 }
 
-fn wrenches([a, b]: [Transform; 2], body: &Body, effort: Effort) -> [LocalWrench; 2] {
+fn wrenches([a, b]: [Transform; 2], body: &Body, length: f64, effort: Effort) -> [LocalWrench; 2] {
     let zero = LocalWrench {
         force: [0.0; 3],
         moment: [0.0; 3],
     };
     match effort {
         Effort::Force(force) => {
+            if let Body::Leaf(p) = body {
+                let point = a.apply([p.leaf.length, 0.0, length]);
+                let arm = b.inverse().apply(point);
+                let on_pad = b.inverse().apply_dir(a.z_axis().map(|z| force * z));
+                return [
+                    LocalWrench {
+                        force: [0.0, 0.0, -force],
+                        moment: [0.0, force * p.leaf.length, 0.0],
+                    },
+                    LocalWrench {
+                        force: on_pad,
+                        moment: std::array::from_fn(|i| {
+                            arm[(i + 1) % 3] * on_pad[(i + 2) % 3]
+                                - arm[(i + 2) % 3] * on_pad[(i + 1) % 3]
+                        }),
+                    },
+                ];
+            }
             let f = if matches!(body, Body::Extension(_)) {
                 -force
             } else {
@@ -537,6 +598,14 @@ pub(crate) fn seat_offsets(
             )
         }));
     }
+    if let Body::Leaf(leaf) = p.body {
+        let [_, pad] = member_pair(design, p.site, p.members, handles)?;
+        return Ok([0.0, leaf.pad_offset(design, p, pad, backend)?]);
+    }
+    if let Body::PrintedCoil(coil) = p.body {
+        let seats = member_pair(design, p.site, p.members, handles)?;
+        return coil.offsets(design, p, seats, backend);
+    }
     let Body::Strip(pose, _) = p.body else {
         return Ok([0.0; 2]);
     };
@@ -560,6 +629,29 @@ pub(crate) fn finish(
 ) -> Result<(), Diagnostic> {
     let [a, b] = p.frames;
     match p.body {
+        Body::Leaf(leaf) => {
+            let [_, pad] = member_pair(design, p.site, p.members, handles)?;
+            let offset = leaf.pad_offset(design, p, pad, backend)?;
+            p.length += offset;
+            p.frames[1] = b.compose(&Transform::translation(0.0, 0.0, offset));
+            p.stress = Some(
+                leaf.check(p.length)
+                    .map_err(|(code, why)| p.diagnostic(design, why, code))?,
+            );
+            p.effort = leaf.effort(p.length);
+        }
+        Body::PrintedCoil(coil) => {
+            let [lo, hi] = offsets;
+            p.length += hi - lo;
+            p.frame = a.compose(&Transform::translation(0.0, 0.0, lo));
+            p.frames = [p.frame, b.compose(&Transform::translation(0.0, 0.0, hi))];
+            p.stress = Some(
+                coil.coil
+                    .limits(coil.fdm, p.length)
+                    .map_err(|(code, why)| p.diagnostic(design, why, code))?,
+            );
+            p.effort = Effort::Force(coil.coil.force(p.length));
+        }
         Body::Strip(_, spec) => {
             let [lo, hi] = offsets;
             p.length += hi - lo;
@@ -647,7 +739,7 @@ pub(crate) fn finish(
                 .map_err(|e| p.diagnostic(design, e.to_string(), e.code()))?;
         }
     }
-    p.local_wrenches = wrenches(p.frames, &p.body, p.effort);
+    p.local_wrenches = wrenches(p.frames, &p.body, p.length, p.effort);
     Ok(())
 }
 
@@ -1423,6 +1515,26 @@ pub(crate) fn static_limits(
     let [lo, hi] = [p.length - span, p.length + span];
     let failure = |why, code| p.diagnostic(design, why, code);
     match kind {
+        SpringKind::Leaf(_) => {
+            if let Body::Leaf(leaf) = p.body {
+                if lo >= leaf.leaf.nose {
+                    leaf.check(lo).map_err(|(code, why)| failure(why, code))?;
+                } else if hi < leaf.leaf.nose {
+                    leaf.check(hi).map_err(|(code, why)| failure(why, code))?;
+                }
+            }
+        }
+        SpringKind::PrintedCoil(coil) => {
+            if let Body::PrintedCoil(mount) = p.body {
+                if lo >= coil.free {
+                    coil.limits(mount.fdm, lo)
+                        .map_err(|(code, why)| failure(why, code))?;
+                } else if hi < coil.free {
+                    coil.limits(mount.fdm, hi)
+                        .map_err(|(code, why)| failure(why, code))?;
+                }
+            }
+        }
         SpringKind::Strip(s) if hi < s.min_length() || lo > s.max_operating_length() => {
             let nearest = if hi < s.min_length() { hi } else { lo };
             s.prove([nearest; 2], LengthUse::Operating)

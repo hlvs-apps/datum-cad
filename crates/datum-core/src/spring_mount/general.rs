@@ -10,6 +10,7 @@ use crate::spring::{
     strip::{LengthUse, StripSpring},
     SEAT_LINEAR_TOLERANCE,
 };
+use crate::spring_pose::printed::{CoilPose, LeafPose};
 use crate::spring_pose::{
     general::{self, dot, norm, scale, sub, Body, Pin},
     Envelope, GeneralPose,
@@ -26,6 +27,8 @@ pub(super) struct GeneralInstalled {
 
 enum Mount {
     Strip(StripSpring),
+    Leaf(LeafPose, Solid),
+    PrintedCoil(CoilPose),
     Ring(MountingPath),
     Hooks {
         pins: Box<[Pin; 2]>,
@@ -45,6 +48,28 @@ impl GeneralInstalled {
         let fail = |why: String| pose.diagnostic(design, why, "W0832");
         let body = Solid::new(backend, body).map_err(|e| fail(e.message))?;
         let mount = match pose.body {
+            Body::Leaf(p) => {
+                let mut scratch = Design::default();
+                let span = design
+                    .spring_sites
+                    .get(pose.site.0)
+                    .map(|s| s.span)
+                    .unwrap_or(crate::span::Span::new(0, 0));
+                let shape = p.leaf.working_span(&mut scratch, 0.0, span);
+                let (relaxed, _) =
+                    crate::geom::lower_shape_to(&scratch, backend, shape).map_err(|d| {
+                        fail(d.first().map_or_else(
+                            || "relaxed leaf could not be built".into(),
+                            |d| d.message.clone(),
+                        ))
+                    })?;
+                let relaxed = place(backend, relaxed, &pose.frame).map_err(|e| fail(e.message))?;
+                Mount::Leaf(
+                    p,
+                    Solid::new(backend, relaxed).map_err(|e| fail(e.message))?,
+                )
+            }
+            Body::PrintedCoil(p) => Mount::PrintedCoil(p),
             Body::Strip(_, spec) => Mount::Strip(spec),
             Body::Ring {
                 ring,
@@ -124,6 +149,141 @@ impl GeneralInstalled {
         }
     }
 
+    fn leaf_path(
+        &self,
+        scene: &Scene<'_>,
+        transition: Transition,
+        leaf: LeafPose,
+        backend: &mut impl GeometryBackend,
+    ) -> Result<SpringStep, Diagnostic> {
+        let Transition {
+            present,
+            moving,
+            axis,
+            travel,
+            ..
+        } = transition;
+        let p = &self.pose;
+        let up = p.frame.z_axis();
+        let delta = leaf.leaf.nose - p.length;
+        let fail = |why, witnessed| self.diag(scene, why, witnessed);
+        if moving != p.members.b || norm(sub(up, axis)) * travel > 1e-6 {
+            return Err(fail(
+                "leaf mounting needs the pad to close along the leaf normal".into(),
+                false,
+            ));
+        }
+        if travel < delta {
+            return Err(fail(
+                "there is insufficient stroke to unload the printed leaf".into(),
+                true,
+            ));
+        }
+        let release = if scene.secured(present, p.members.a, p.members.b) {
+            None
+        } else {
+            // A ranged rail with a proven seated stop can transfer the hold
+            // to its keeper. This reuses the same stop proof as compression coils.
+            Some(
+                scene
+                    .rail_release(
+                        backend,
+                        p.members,
+                        p.frame,
+                        [p.length, leaf.leaf.nose - SEAT_LINEAR_TOLERANCE],
+                        present,
+                        up,
+                    )
+                    .ok_or_else(|| {
+                        fail(
+                            "the printed leaf pad has no verified closure or release stop".into(),
+                            false,
+                        )
+                    })?,
+            )
+        };
+        let measure = |e: GeometryError| fail(e.message, false);
+        let fixed = [p.frame; 2];
+        let sliding = [p.frame, shift(p.frame, scale(up, -delta))];
+        let heights = [p.length, leaf.leaf.nose];
+        let clear = |backend: &mut _, body, frames, pad| {
+            crate::spring_pose::printed::leaf_clear(backend, leaf.leaf, heights, frames, body, pad)
+                .map_err(measure)
+        };
+        for (i, member) in scene.members.iter().enumerate() {
+            if !Scene::present(present, i) {
+                continue;
+            }
+            let pad = i == moving;
+            if !clear(
+                backend,
+                member.handle,
+                if pad { sliding } else { fixed },
+                pad,
+            )? {
+                return Err(fail(
+                    format!("leaf mounting envelope reaches member #{i}"),
+                    false,
+                ));
+            }
+            if pad
+                && !crate::spring_pose::printed::leaf_clear(
+                    backend,
+                    leaf.leaf,
+                    [leaf.leaf.nose; 2],
+                    [sliding[1], shift(p.frame, scale(up, -travel))],
+                    member.handle,
+                    false,
+                )
+                .map_err(measure)?
+            {
+                return Err(fail(
+                    "pad approach reaches the relaxed leaf outside its crown".into(),
+                    false,
+                ));
+            }
+        }
+        for h in scene
+            .hardware
+            .iter()
+            .filter(|h| h.members.into_iter().all(|m| Scene::present(present, m)))
+        {
+            let solid = h
+                .solid
+                .ok_or_else(|| fail("the mounting hardware is unmeasured".into(), false))?;
+            if !clear(backend, solid.handle, fixed, false)? {
+                return Err(fail(
+                    format!("leaf mounting envelope reaches hardware `{}`", h.name),
+                    false,
+                ));
+            }
+        }
+        for other in scene
+            .general
+            .iter()
+            .filter(|s| s.pose.site != p.site && s.installed(present))
+        {
+            if !clear(backend, other.body.handle, fixed, false)? {
+                return Err(fail(
+                    format!(
+                        "leaf mounting envelope reaches spring #{}",
+                        other.pose.site.0
+                    ),
+                    false,
+                ));
+            }
+        }
+        let mut step = self.step(
+            MountAction::FlexLeaf,
+            moving,
+            scale(axis, -1.0),
+            delta,
+            leaf.leaf.rate(leaf.material) * delta,
+        );
+        step.release_at_stop = release;
+        Ok(step)
+    }
+
     fn axial_path(
         &self,
         scene: &Scene<'_>,
@@ -160,6 +320,23 @@ impl GeneralInstalled {
         }
         let mut entry_profile = None;
         let (action, stroke, peak, mut tube) = match self.mount {
+            Mount::PrintedCoil(c) => {
+                if c.guide.member != p.members.a
+                    && !scene.secured(present & !(1 << moving), c.guide.member, p.members.a)
+                {
+                    return Err(fail(
+                        "printed coil guide must be fixed to the first seat during installation"
+                            .into(),
+                        false,
+                    ));
+                }
+                (
+                    MountAction::CompressPrintedCoil,
+                    c.coil.free - p.length,
+                    c.coil.force(p.length),
+                    c.envelope(c.coil.free),
+                )
+            }
             Mount::Strip(s) => {
                 let free = s.free_length();
                 let installation = [p.length, free];
@@ -783,6 +960,43 @@ impl Scene<'_> {
             ..
         } = transition;
         let after = present & !(1 << moving);
+        for s in &self.general {
+            let Mount::Leaf(_, leaf) = s.mount else {
+                continue;
+            };
+            let m = s.pose.members;
+            if !Self::present(present, m.a) || Self::present(present, m.b) {
+                continue;
+            }
+            let fail = |e: GeometryError| s.diag(self, e.message, false);
+            let delta = scale(axis, travel);
+            if moving == m.a {
+                let sweep = swept_box(backend, leaf.bounds, delta).map_err(fail)?;
+                for (i, fixed) in self.members.iter().enumerate() {
+                    if i != moving
+                        && Self::present(present, i)
+                        && overlap(backend, sweep, fixed.handle).map_err(fail)?
+                    {
+                        return Err(s.diag(
+                            self,
+                            "host insertion crosses another member with its relaxed leaf",
+                            false,
+                        ));
+                    }
+                }
+                self.hardware_clear(backend, present, &[sweep])
+                    .map_err(fail)?;
+            } else if let Some(member) = self.members.get(moving) {
+                let sweep = swept_box(backend, member.bounds, delta).map_err(fail)?;
+                if overlap(backend, sweep, leaf.handle).map_err(fail)? {
+                    return Err(s.diag(
+                        self,
+                        "member insertion reaches the relaxed leaf before the pad is installed",
+                        false,
+                    ));
+                }
+            }
+        }
         for s in self.general.iter().filter(|s| s.installed(present)) {
             self.general_hardware_entry(backend, present, moving, s)
                 .map_err(|e| s.diag(self, e.message, false))?;
@@ -825,7 +1039,10 @@ impl Scene<'_> {
                 }
             } else {
                 match s.mount {
-                    Mount::Strip(_) | Mount::Ring(_) => s.axial_path(self, transition, backend)?,
+                    Mount::Leaf(leaf, _) => s.leaf_path(self, transition, leaf, backend)?,
+                    Mount::PrintedCoil(_) | Mount::Strip(_) | Mount::Ring(_) => {
+                        s.axial_path(self, transition, backend)?
+                    }
                     Mount::Hooks { ref pins, keepers } => {
                         s.hook_path(self, pins, keepers, transition, backend)?
                     }

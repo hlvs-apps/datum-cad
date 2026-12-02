@@ -21,6 +21,7 @@ use crate::spring::{
 use crate::units::{Dimension, Quantity};
 
 pub(crate) mod general;
+pub(crate) mod printed;
 pub use general::GeneralPose;
 
 const END_SEAM: f64 = 1e-4;
@@ -352,7 +353,10 @@ fn resolve(
                     if finished.offsets.contains_key(&id)
                         || !matches!(
                             pose.body,
-                            general::Body::Strip(..) | general::Body::Extension(_)
+                            general::Body::Strip(..)
+                                | general::Body::Extension(_)
+                                | general::Body::Leaf(_)
+                                | general::Body::PrintedCoil(_)
                         )
                     {
                         result.general.push(pose);

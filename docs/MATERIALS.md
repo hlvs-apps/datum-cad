@@ -93,6 +93,14 @@ Language property names: `density`, `youngs_modulus`, `poisson_ratio`,
   (repeated 0.39 %). For every material the permissible strain is below the break strain in
   the same direction (a unit test enforces it).
 
+Printed leaf and rectangular coil springs reuse the repeated snap-fit strain
+data, including the across-layer knockdown and cap. The leaf uses its host's
+resolved filament and print direction. The coil uses its specified filament and
+print direction and also screens the projected interlayer stresses. These data
+screen recoverable elastic deformation. PETG inputs are provisional as
+described above, and creep and fatigue life require separate data.
+
+
 ## Formed spring strip
 
 Use `spring_strip(E, nu, Rp02)` for a disc or wave spring. Specify Young's

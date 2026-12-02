@@ -270,7 +270,15 @@ pub fn instructions(
         let site = spring.site;
         let general = match spring.action {
             MountAction::CompressCoil => None,
-            MountAction::CompressDisc | MountAction::CompressWave => Some(format!(
+            MountAction::FlexLeaf => {
+                let hold = if spring.release_at_stop.is_some() {
+                    "Hold until the rail keeper is secured."
+                } else {
+                    "Hold until the pad is secured."
+                };
+                Some(format!("Bring `{closer}` in {direction} to preload the integral leaf #{site} on `{seat}` by {stroke} mm with {force} N. {hold}"))
+            }
+            MountAction::CompressPrintedCoil | MountAction::CompressDisc | MountAction::CompressWave => Some(format!(
                 "Seat spring #{site} on `{seat}`, moving {direction}. During installation of `{closer}`, compress it {stroke} mm with up to {force} N and hold until the closure is secured."
             )),
             MountAction::SqueezeRing => Some(format!(
