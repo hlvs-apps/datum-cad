@@ -6,6 +6,8 @@ use std::process::Command;
 
 const LEAF: &str = include_str!("../../../examples/printed_leaf_spring.datum");
 const COIL: &str = include_str!("../../../examples/printed_coil_spring.datum");
+const EXPOSED_ROOT: &str = include_str!("fixtures/spring-review-p3e/leaf_exposedroot_fem.datum");
+const COIL_FEM: &str = include_str!("fixtures/spring-review-p3e/coil_fem.datum");
 
 fn run(source: &Path, command: &str, args: &[&str], code: i32) -> (String, String) {
     let output = Command::new(env!("CARGO_BIN_EXE_datum"))
@@ -13,6 +15,7 @@ fn run(source: &Path, command: &str, args: &[&str], code: i32) -> (String, Strin
         .arg(source)
         .args(args)
         .env("DATUM_GATE_CACHE", "off")
+        .env("DATUM_FEM_CACHE", "off")
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -87,6 +90,45 @@ fn detached_thin_and_obstructed_leaves_fail_on_the_finished_geometry() {
         let (_, diagnostics) = run(&path, "assembly", &[], 1);
         assert!(diagnostics.contains(code), "{diagnostics}");
     }
+}
+
+#[test]
+fn end_face_bond_leaves_the_root_free_to_bend() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("exposed_root.datum");
+    let step = dir.path().join("assembly.step");
+    let plain = EXPOSED_ROOT.replace("    spring_fem(bias);\n", "");
+    for (source, args) in [
+        (plain.as_str(), vec![]),
+        (EXPOSED_ROOT, vec!["--fem", "-o", step.to_str().unwrap()]),
+    ] {
+        fs::write(&path, source).unwrap();
+        run(&path, "check", &[], 0);
+        let (report, diagnostics) = run(&path, "assembly", &args, 1);
+        assert!(diagnostics.contains("E0741"), "{diagnostics}");
+        assert!(
+            diagnostics.contains("host backs 0.000000 mm² and requires 32.000000 mm²"),
+            "{diagnostics}"
+        );
+        assert!(!report.contains("PASS: spring_force(bias)"), "{report}");
+    }
+    assert!(!step.exists());
+}
+
+#[test]
+fn spring_design_doc_leaf_example_assembles() {
+    let doc = include_str!("../../../docs/design/flexible-parts-springs.md");
+    let (_, section) = doc
+        .split_once("### Phase 3: an integral printed leaf under a sliding contact pad")
+        .unwrap();
+    let (_, snippet) = section.split_once("```datum\n").unwrap();
+    let (source, _) = snippet.split_once("```").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("doc_leaf.datum");
+    fs::write(&path, source).unwrap();
+    run(&path, "check", &[], 0);
+    let (report, _) = run(&path, "assembly", &[], 0);
+    assert!(report.contains("0.192000 N"), "{report}");
 }
 
 #[test]
@@ -225,4 +267,26 @@ fn leaf_fem_corroborates_the_worst_rail_pose_before_assembled_export() {
     assert!((0.0024..=0.0036).contains(&measured), "{line}");
     assert!(!diagnostics.contains("W0833"), "{diagnostics}");
     assert!(step.is_file());
+}
+
+#[test]
+fn coil_fem_disagreement_is_indeterminate_and_blocks_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("coil.datum");
+    let step = dir.path().join("assembly.step");
+    fs::write(&source, COIL_FEM).unwrap();
+    let (report, diagnostics) = run(
+        &source,
+        "assembly",
+        &["--fem", "-o", step.to_str().unwrap()],
+        3,
+    );
+    assert!(diagnostics.contains("W0833"), "{diagnostics}");
+    assert!(
+        diagnostics.contains("printed coil FEM does not corroborate the model")
+            && diagnostics.contains("analytic 0.900000 mm, tolerance 20%"),
+        "{diagnostics}"
+    );
+    assert!(!report.contains("PASS: spring #0 FEM"), "{report}");
+    assert!(!step.exists());
 }

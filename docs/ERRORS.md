@@ -1104,7 +1104,10 @@ let cup = fuse(move(box(20mm, 12mm, 4mm), 0mm, -6mm, 0mm), sock);  // [E0740] 2 
 
 #### E0741 — a joint feature is barely attached to its part (kernel)
 
-For an integral leaf, keep the full embedded root intact and provide a fused interface of at least the designed beam section area.
+For an integral leaf, keep the full root overlap intact, back both broad faces of
+the overlap with host material, and fuse the complete designed beam section at
+the start of the flexible span. A root fused by its far end face leaves the
+overlap free to bend and fails this check.
 The part is one piece, but a joint feature shares only a hairline interface with the rest of
 it (a thin stem, a sliver of overlap). The contact area is measured exactly —
 `(A(feature) + A(rest) − A(part)) / 2` from the kernel's face areas — and must reach the

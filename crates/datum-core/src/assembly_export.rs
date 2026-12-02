@@ -190,17 +190,12 @@ pub fn lower_working_leaf_hosts(
     .map(|view| {
         let frame = solved.placement(view.member).ok_or_else(|| {
             vec![
-                Diagnostic::error("working leaf host is unplaced", Span::new(0, 0))
+                Diagnostic::error("working leaf host is unplaced", view.host_span)
                     .with_code("E0845"),
             ]
         })?;
-        let local = place(backend, view.working, &frame.inverse()).map_err(|e| {
-            let span = design
-                .shapes
-                .get(view.host.0)
-                .map_or(Span::new(0, 0), |s| s.span);
-            vec![Diagnostic::error(e.message, span).with_code("E0845")]
-        })?;
+        let local = place(backend, view.working, &frame.inverse())
+            .map_err(|e| vec![Diagnostic::error(e.message, view.host_span).with_code("E0845")])?;
         Ok((view.host, local))
     })
     .collect()

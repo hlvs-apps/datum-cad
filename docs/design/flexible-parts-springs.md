@@ -147,7 +147,7 @@ fn main() {
     process fdm;
     let foot = box(8mm, 20mm, 6mm);
     let side = move(box(34mm, 4mm, 1mm), 8mm, 0mm, 0mm);
-    let leaf = move(printed_leaf(30mm, 8mm, 1mm, 4mm, 1.5mm), 8mm, 10mm, 3mm);
+    let leaf = move(printed_leaf(30mm, 8mm, 1.2mm, 4mm, 1.5mm), 8mm, 10mm, 3mm);
     let base = fuse(foot, side, leaf);
     base.material = petg;
     base.print_up = (0, 0, 1);
@@ -677,12 +677,13 @@ split reconstructs A in the relaxed pose, and that no other material enters the 
 the gauge or a fused rib across the split fails `E0736`. Following `joint::feature_attached`, require
 one connected solid (`E0740`) and a finite shared face of the fixed material and the leaf at the root
 (`E0741`). Measure the localized interface by surface-area difference with the split pieces. Require the
-complete designed root section `width*t` within kernel tolerance, with embedded root material behind it.
-This supports the fixed-section model and the root bending strain check. Distinguish the shared root
-from side contacts with the host. Use `W0831` when the check cannot be measured. For a hinge use the
-same local section requirement at both ends, prove the relaxed fusion yields one solid, and measure
-non-root overlap with either half during motion. The working models use the two rigid halves and the
-deformed web.
+complete designed root section `width*t` within kernel tolerance. Over the full overlap, the finished
+host must back both broad bending faces. Measure the host material in a 0.01 mm layer immediately
+outside each face, whose area is `root_overlap*width`. An end-face bond alone leaves a longer free span
+and fails `E0741`. Use `W0831` when the check cannot be measured. For a hinge, use the same local
+section and embedding requirements at both ends, prove the relaxed fusion yields one solid, and
+measure non-root overlap with either half during motion. The working models use the two rigid halves
+and the deformed web.
 
 **Exports and counts.** `assembly_export::plan_assembly_export` and `write_assembly_step` /
 `write_named_assembly` append stand-alone spring bodies, replace A's product with its working leaf
@@ -825,9 +826,9 @@ package and review `golden_check` changes individually.
 - **P3e printed spring limits.** A printed coil requires explicit positive capture and supports up to 32 active turns to bound sweep work. The free/loaded geometry uses a single upright point-path sweep with smooth pitch transitions at the inactive ends, clipped to ground planes.
 - **P3e working views.** Point-path fitting is checked on the finished working shapes at the measured poses. Direct single-site rail intervals use padded section enclosures for the analytic leaf family and an annular stock bound for the coil. Coupled drivers, interacting springs and unsupported mounting paths remain indeterminate.
 - **P3e FEM.** The linear cross-check uses the worst certified operating load. For a leaf, clamp
-  the finished relaxed host behind the root and spread the load over a symmetric spherical crown
-  cap of height `0.35r`. Measure its area in the solid and check the loaded mesh facets on both
-  levels. Measure axial displacement at quarter-thickness on either side of the neutral axis
+  the finished relaxed host behind the root, excluding the leaf overlap, and spread the load over a
+  symmetric spherical crown cap of height `0.35r`. Measure its area in the solid and check the loaded
+  mesh facets on both levels. Measure axial displacement at quarter-thickness on either side of the neutral axis
   at `x=3t` and `5t`, across three width positions. Their difference gives outer-fibre bending
   strain. Extrapolate the midpoint strain to the nominal root using the cantilever moment arm.
   This keeps the gauge away from the root edge, where the relaxed example's pointwise stress
@@ -838,7 +839,11 @@ package and review `golden_check` changes individually.
   Local corner strength remains a separate question. Missing coverage, non-convergence, or
   disagreement reports W0833. Use a separate FEM regression so the plain example stays fast.
   Linear displacement limits are 5% of span for a leaf and the smaller of 10% of free length and
-  5% of mean diameter for a coil. The coil keeps the general FEM peak-stress gate.
+  5% of mean diameter for a coil. The shipped printed coil compresses by 2 mm, beyond its 1 mm
+  linear FEM limit. For coils, keep the general FEM peak-stress gate and require deflection to
+  settle within 5% and agree with the analytical deflection within 20% on both meshes. The linear
+  mesh leaves the end-turn gaps open. If the measured response disagrees with the inactive-turn
+  model, the cross-check reports W0833.
 
 - **Closed and ground ends, conservative operating stress screens.** A repeatable bearing model reduces
   ambiguity. Check the pinned wire tables, diameter classes and allowable values before transcribing the
