@@ -1,45 +1,65 @@
 struct Seat { d: Length }
 
-// An open-ended slot with lateral bearing and two axial retaining walls.
-fn leg_slot(roof: Length, relief_z: Length) -> Solid {
-    let blank = move(box(4.5mm, 1.00mm, roof), -2.25mm, -0.50mm, -2.0mm);
-    let socket = move(box(2.04mm, 2.2mm, 2.10mm), -1.02mm, -1.10mm, -1.05mm);
-    let relief = move(box(2.82mm, 2mm, 2.5mm), -3mm, -1mm, relief_z);
-    return cut(cut(blank, socket), relief);
+// The slots run along Y. Their side walls carry torque, and the roofs
+// leave room for the increase in coil height as the flap opens.
+fn leg_slot(roof: Length, below: Length, above: Length) -> Solid {
+    let block = move(box(1.20mm, 0.18mm, roof), -0.75mm, -0.09mm, -0.42mm);
+    let pocket = move(box(0.808mm, 0.24mm, below + above), -0.60mm, -0.12mm, 0mm - below);
+    return cut(block, pocket);
 }
 
-fn spring_fixture(roof: Length = 4mm) -> Part {
-    let rod = move(cylinder(10mm, 24mm, datum_z()), 0mm, 0mm, -4mm);
-    let foot = move(cylinder(24mm, 2mm, datum_z()), 0mm, 0mm, -6mm);
-    let tip_a = move(cylinder(1mm, 1mm, datum_z()), 7.883101mm, -5mm, -0.136159mm);
-    let slot_a = move(leg_slot(roof, 0.55mm), 7.883101mm, -5mm, -0.136159mm);
-    let support = move(box(1mm, 2mm, 2.1mm), 8.97mm, -5.3mm, -4mm);
-    let shoulder = move(cylinder(14mm, 2mm, datum_z()), 0mm, 0mm, 15mm);
-    let axle = fuse(foot, rod, support, slot_a, shoulder);
+fn spring_fixture(roof: Length = 0.26mm, axle_d: Length = 1.0mm) -> Part {
+    let pin = cylinder(axle_d, 12.45mm, datum_z());
+    let foot = move(cylinder(7mm, 1mm, datum_z()), 0mm, 0mm, -1mm);
+    let tip_a = move(cylinder(0.1mm, 0.1mm, datum_z()), 1.197778mm, -1.60mm, 0.8mm);
+    let socket_a = move(leg_slot(0.68mm, 0.26mm, 0.26mm), 1.197778mm, -1.60mm, 0.8mm);
+    let support_a = move(box(0.3mm, 0.5mm, 0.6mm), 1.48mm, -1.85mm, 0mm);
+    let shoulder = move(cylinder(1.86mm, 1.25mm, datum_z()), 0mm, 0mm, 10.20mm);
+    // The closed flap bears against this stop. Opening turns it away.
+    let stop = move(box(0.55mm, 0.65mm, 12mm), 2.6mm, 1.30mm, 0mm);
+    let base = fuse(foot, pin, socket_a, support_a, shoulder);
 
-    let bearing = move(cylinder(10.7mm, 2mm, datum_z()), 0mm, 0mm, 17mm);
-    let wheel = cut(move(cylinder(15mm, 2mm, datum_z()), 0mm, 0mm, 17mm), bearing);
-    let tip_b = move(rotate(cylinder(1mm, 1mm, datum_z()), 0, 0, 1, 29deg),
-                     4.340365mm, 8.264655mm, 12.337223mm);
-    let reverse_slot = rotate(leg_slot(4mm, -3.05mm), 0, 0, 1, 29deg);
-    let slot_b = move(reverse_slot, 4.340365mm, 8.264655mm, 12.337223mm);
-    let arm = move(box(5mm, 7mm, 2mm), 1mm, 5mm, 17mm);
-    let bracket = move(box(1.4mm, 1.4mm, 5mm), 4.3mm, 8.2mm, 14mm);
-    let hub = fuse(wheel, arm, bracket, slot_b);
+    let bearing_d = axle_d + 0.40mm;
+    let hole = move(cylinder(bearing_d, 1mm, datum_z()), 0mm, 0mm, 11.45mm);
+    let hub = move(cylinder(3mm, 1mm, datum_z()), 0mm, 0mm, 11.45mm);
+    let socket = cut(leg_slot(0.92mm, 0.26mm, 0.29mm), move(box(2mm, 1mm, 0.24mm), -1mm, -0.5mm, -0.50mm));
+    let local_slot = rotate(socket, 0, 0, 1, 9.959013deg);
+    let tip_b = move(rotate(cylinder(0.1mm, 0.1mm, datum_z()), 0, 0, 1, 9.959013deg),
+                     0.903019mm, 1.783039mm, 9.706718mm);
+    let socket_b = move(local_slot, 0.903019mm, 1.783039mm, 9.706718mm);
+    let support_b = move(box(0.22mm, 0.28mm, 2.0mm), 1.155mm, 1.78mm, 9.7mm);
+    let paddle = move(box(4mm, 8mm, 1mm), -1.4mm, 0.70mm, 11.45mm);
+    let flap = cut(fuse(hub, paddle, socket_b, support_b), hole);
 
-    let cap = cylinder(14mm, 2mm, datum_z());
-    let zero = cylinder(1mm, 1mm, datum_z());
-    glue(provide(axle.top, Seat { d: 1mm }, move(zero, 0mm, 0mm, 20mm)),
-         provide(cap.bottom, Seat { d: 1mm }, zero));
-    let a = provide(axle.axis, Seat { d: 10mm }, rod);
-    let b = provide(hub.bore, Seat { d: 10.7mm }, move(bearing, 0mm, 0mm, -21mm));
-    pivot(a, b, -0.01deg, 0.01deg, 0deg);
-    let stock = torsion_spring(2mm, 16mm, 6, 5mm, 5mm, spring_wire_dh);
-    let rate: RotationalStiffness = stock.angular_rate;
-    let bias = torsion_on(a, b, provide(axle.slot, Seat { d: 1mm }, tip_a),
-                         provide(hub.slot, Seat { d: 1mm }, tip_b), stock, 30deg);
-    obligation(spring_torque(bias) >= rate * 29deg, fdm);
-    return assembly(axle, hub, cap);
+    let cap = cylinder(2.7mm, 0.6mm, datum_z());
+    let marker = cylinder(0.1mm, 0.1mm, datum_z());
+    glue(provide(base.top, Seat { d: 0.1mm }, move(marker, 0mm, 0mm, 12.45mm)),
+         provide(cap.bottom, Seat { d: 0.1mm }, marker));
+
+    let stop_mate = move(marker, 2.85mm, 1.55mm, 0mm);
+    glue(provide(base.stop_mount, Seat { d: 0.1mm }, stop_mate),
+         provide(stop.bottom, Seat { d: 0.1mm }, stop_mate));
+
+    // Bond the covers after inserting the spring and flap.
+    let roof_a = move(box(1.20mm, 0.18mm, 0.18mm), 0.447778mm, -1.69mm, 0.8mm + roof);
+    glue(provide(base.socket_top, Seat { d: 0.1mm }, tip_a),
+         provide(roof_a.install, Seat { d: 0.1mm }, tip_a));
+
+    let floor = move(box(1.20mm, 0.18mm, 0.16mm), -0.75mm, -0.09mm, -0.42mm);
+    let floor_b = move(rotate(floor, 0, 0, 1, 9.959013deg), 0.903019mm, 1.783039mm, 9.706718mm);
+    let side = move(rotate(marker, 1, 0, 0, -90deg), 0.903019mm, 1.783039mm, 9.706718mm);
+    glue(provide(flap.socket_floor, Seat { d: 0.1mm }, side),
+         provide(floor_b.install, Seat { d: 0.1mm }, side));
+
+    let a = provide(base.axis, Seat { d: axle_d }, pin);
+    let b = provide(flap.bore, Seat { d: bearing_d }, move(hole, 0mm, 0mm, -11.45mm));
+    pivot(a, b, 0deg, 60deg, 0deg);
+
+    let stock = torsion_spring(0.4mm, 2.4mm, 22, 1.6mm, 1.6mm, spring_wire_dh);
+    let bias = torsion_on(a, b, provide(base.slot, Seat { d: 0.1mm }, tip_a),
+                         provide(flap.slot, Seat { d: 0.1mm }, tip_b), stock, 10deg);
+    obligation(spring_torque(bias) >= 0.25N * 1mm, fdm);
+    return assembly(base, flap, roof_a, floor_b, cap, stop);
 }
 
 fn main() { process fdm; emit spring_fixture(); }

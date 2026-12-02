@@ -1766,15 +1766,14 @@ impl SpringSearch<'_> {
                     });
                     continue;
                 }
-                match self.geom.status_exhaustive_along(backend, m, k, &here) {
-                    Status::Fail => continue,
-                    Status::Indeterminate => {
+                let rigid = self.geom.status_exhaustive_along(backend, m, k, &here);
+                if rigid != Status::Pass && !self.scene.torsion_hub(present | self.fixed, m) {
+                    if rigid == Status::Indeterminate {
                         unresolved.get_or_insert_with(|| {
                             self.warning("a rigid member approach could not be measured")
                         });
-                        continue;
                     }
-                    Status::Pass => {}
+                    continue;
                 }
                 let mark = backend.arena_mark();
                 let result = self.scene.transition(
@@ -1783,6 +1782,7 @@ impl SpringSearch<'_> {
                     m,
                     candidate.axis,
                     candidate.retraction,
+                    rigid == Status::Pass,
                 );
                 if let Err(e) = backend.arena_truncate(mark) {
                     return Err(self.warning(&e.message));

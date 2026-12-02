@@ -115,6 +115,12 @@ impl GeneralInstalled {
         }
     }
 
+    pub(super) fn is_torsion_hub(&self, present: u64, moving: usize) -> bool {
+        matches!(self.mount, Mount::Torsion)
+            && self.pose.members.b == moving
+            && self.installed(present)
+    }
+
     fn diag(&self, scene: &Scene<'_>, why: impl Into<String>, witnessed: bool) -> Diagnostic {
         self.pose
             .diagnostic(scene.design, why, if witnessed { "E0840" } else { "W0832" })
@@ -137,6 +143,7 @@ impl GeneralInstalled {
             approach,
             stroke,
             peak_force,
+            hub_entry_angle: None,
             guide_entries: Vec::new(),
             release_at_stop: None,
         }
@@ -154,6 +161,7 @@ impl GeneralInstalled {
             moving,
             axis,
             travel,
+            ..
         } = transition;
         let p = &self.pose;
         let up = p.frame.z_axis();
@@ -287,6 +295,7 @@ impl GeneralInstalled {
             moving,
             axis,
             travel,
+            ..
         } = transition;
         let p = &self.pose;
         let fail = |why, witnessed| self.diag(scene, why, witnessed);
@@ -455,6 +464,7 @@ impl GeneralInstalled {
             moving,
             axis,
             travel,
+            ..
         } = transition;
         let fail = |why, witnessed| self.diag(scene, why, witnessed);
         let Body::Extension(p) = self.pose.body else {
@@ -600,21 +610,22 @@ impl GeneralInstalled {
             path.peak_force,
         ))
     }
-    /// Hold the coil at the checked closing wind outside the assembly, slide
-    /// onto the axle, then engage the closing leg as its rigid owner comes in.
-    /// The kernel sweeps the obstacles in the coil frame so the narrow slots
-    /// and mandrel void remain available in the proof.
+    /// Slide on the relaxed coil, hold A, wind with the hub removed, then
+    /// close the hub axially while holding B. Slot covers can be added later
+    /// if their actual insertion clears the mounted spring.
     fn leg_path(
         &self,
         scene: &Scene<'_>,
         transition: Transition,
         backend: &mut impl GeometryBackend,
     ) -> Result<SpringStep, Diagnostic> {
+        use crate::spring::wire_ends::TorsionSpan;
         let Transition {
             present,
             moving,
             axis,
             travel,
+            ..
         } = transition;
         let p = &self.pose;
         let fail = |why: String| self.diag(scene, why, false);
@@ -624,8 +635,9 @@ impl GeneralInstalled {
         let path = pose
             .leg_wind()
             .map_err(|e| p.diagnostic(scene.design, e.to_string(), e.code()))?;
-        let up = p.frame.apply_dir(path.axle_axis);
-        if moving != p.members.b || dot(up, axis).abs() < 1.0 - 1e-8 || travel <= 0.0 {
+        let coil_axis = TorsionSpan::axis(**pose, p.frame);
+        let axial = dot(coil_axis.z_axis(), axis);
+        if moving != p.members.b || axial.abs() < 1.0 - 1e-8 || travel <= 0.0 {
             return Err(fail(
                 "leg capture needs a straight axial hub approach in this winding protocol".into(),
             ));
@@ -633,7 +645,7 @@ impl GeneralInstalled {
         let installed = present & !(1 << moving);
         let reach = entry_travel(
             backend,
-            p.frame,
+            coil_axis,
             Envelope {
                 inner_radius: 0.0,
                 outer_radius: 1.0,
@@ -644,100 +656,263 @@ impl GeneralInstalled {
         )
         .map_err(|e| fail(e.message))?
             + norm(sub(self.body.bounds.max, self.body.bounds.min));
-        let swept = swept_box(backend, self.body.bounds, scale(axis, reach))
-            .map_err(|e| fail(e.message))?;
-        let clearance = (|| {
-            for (i, member) in scene.members.iter().enumerate() {
-                if !Scene::present(present, i) {
-                    continue;
-                }
-                let delta = if i == moving {
-                    scale(axis, travel)
-                } else {
-                    scale(axis, -reach)
-                };
-                // Build the exact sweep only when the swept bounding boxes
-                // could intersect. This also keeps large unconnected walls
-                // out of the expensive swept-solid kernel operation.
-                let envelope = swept_box(backend, member.bounds, delta)?;
-                if overlap(backend, self.body.handle, envelope)? {
-                    let [x, y, z] = delta;
-                    let obstruction = backend.prism_solid(member.handle, x, y, z)?;
-                    if overlap(backend, self.body.handle, obstruction)? {
-                        return Ok(Some(format!(
-                            "axle entry or leg engagement crosses member #{i}"
-                        )));
-                    }
-                }
-            }
-            scene.hardware_clear(backend, installed, &[swept])?;
-            for other in scene
-                .general
+        let relaxed = TorsionSpan::new(pose.spec(), [0.0; 2]).map_err(|e| fail(e.to_string()))?;
+        let wound =
+            TorsionSpan::new(pose.spec(), [path.wind[1]; 2]).map_err(|e| fail(e.to_string()))?;
+        let clear = |backend: &mut _, span: &TorsionSpan, slide, obstacle| {
+            general::torsion_clear(backend, span, coil_axis, 0.0, [0.0, slide], obstacle)
+        };
+        let mark = backend.arena_mark();
+        let try_path = (|| {
+            let hubs = scene
+                .members
+                .get(moving)
+                .ok_or_else(|| GeometryError::new("finished torsion hub is unavailable"))?;
+            let carried_hardware = scene
+                .hardware
                 .iter()
-                .filter(|s| s.pose.site != p.site && s.installed(present))
-            {
-                if overlap(backend, swept, other.body.handle)? {
-                    return Ok(Some(format!(
-                        "axle entry crosses spring #{}",
-                        other.pose.site.0
-                    )));
-                }
-            }
-            for other in scene
+                .filter(|h| h.members.into_iter().all(|m| Scene::present(installed, m)))
+                .map(|h| {
+                    h.solid.map(|s| s.handle).ok_or_else(|| {
+                        GeometryError::new(format!("hardware `{}` is unmeasured", h.name))
+                    })
+                });
+            let members = scene
+                .members
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| Scene::present(installed, *i))
+                .map(|(_, m)| Ok(m.handle));
+            let other_coils = scene
                 .springs
                 .iter()
-                .filter(|s| Scene::installed(s, present))
-            {
-                if overlap(backend, swept, other.body.handle)? {
-                    return Ok(Some(format!(
-                        "axle entry crosses spring #{}",
-                        other.pose.site.0
-                    )));
+                .filter(|s| Scene::installed(s, installed))
+                .map(|s| Ok(s.body.handle));
+            let other_springs = scene
+                .general
+                .iter()
+                .filter(|s| s.pose.site != p.site && s.installed(installed))
+                .map(|s| Ok(s.body.handle));
+            let obstacles = members
+                .chain(carried_hardware)
+                .chain(other_coils)
+                .chain(other_springs)
+                .collect::<GeometryResult<Vec<_>>>()?;
+            for &obstacle in &obstacles {
+                if !clear(backend, &relaxed, axial * reach, obstacle)? {
+                    return Err(GeometryError::new(
+                        "relaxed axle entry crosses a finished obstacle",
+                    ));
                 }
             }
-            Ok(None)
-        })()
-        .map_err(|e: GeometryError| fail(e.message))?;
-        if let Some(why) = clearance {
-            // A different strategy may allow the spring to wind in place
-            // while fitting the legs. This search has not ruled it out.
-            return Err(fail(why));
-        }
-        Ok(self.step(
+            let prewind = (|| {
+                for i in 0..16 {
+                    let winds = [i, i + 1].map(|j| path.wind[1] * f64::from(j) / 16.0);
+                    let span = TorsionSpan::new(pose.spec(), winds)
+                        .map_err(|e| GeometryError::new(e.to_string()))?;
+                    for &obstacle in &obstacles {
+                        if !clear(backend, &span, 0.0, obstacle)? {
+                            return Ok(false);
+                        }
+                    }
+                }
+                clear(backend, &wound, -axial * travel, hubs.handle)
+            })();
+            if transition.rigid_clear && prewind == Ok(true) {
+                return Ok((None, path.peak_torque));
+            }
+            self.hub_first(
+                scene,
+                backend,
+                coil_axis,
+                transition,
+                &obstacles,
+                hubs.handle,
+                **pose,
+            )?
+            .map(|(entry, torque)| (Some(entry), torque))
+            .ok_or_else(|| {
+                GeometryError::new(
+                    "could not prove either prewind and axial closure or hub-first winding",
+                )
+            })
+        })();
+        backend.arena_truncate(mark).map_err(|e| fail(e.message))?;
+        let (entry, torque) = try_path.map_err(|e| fail(e.message))?;
+        let mut step = self.step(
             MountAction::WindLegs,
             moving,
             scale(axis, -1.0),
             path.wind[1],
-            path.peak_torque,
-        ))
+            torque,
+        );
+        step.hub_entry_angle = entry;
+        Ok(step)
+    }
+    /// Slide in at a parked angle, take up the initial wind while the hub
+    /// stays parked, then turn the captured spring and hub together.
+    #[allow(clippy::too_many_arguments)]
+    fn hub_first(
+        &self,
+        scene: &Scene<'_>,
+        backend: &mut impl GeometryBackend,
+        axis: Transform,
+        transition: Transition,
+        obstacles: &[Handle],
+        hub: Handle,
+        pose: crate::spring::wire_ends::TorsionPose,
+    ) -> GeometryResult<Option<(f64, f64)>> {
+        use crate::spring::{wire_ends::TorsionSpan, SpringBindings};
+        let Some(site) = scene.design.spring_sites.get(self.pose.site.0) else {
+            return Ok(None);
+        };
+        let Ok(joint) = SpringBindings::new(scene.design, scene.graph).pivot(site) else {
+            return Ok(None);
+        };
+        let Some((lo, hi)) = scene.design.mech_joints.get(joint).and_then(|j| j.range) else {
+            return Ok(None);
+        };
+        let Some(q) = scene
+            .solved
+            .coords
+            .get(joint)
+            .and_then(|c| c.first())
+            .copied()
+        else {
+            return Ok(None);
+        };
+        let relative = self.pose.frames[0].inverse().compose(&axis);
+        if relative.trans[0].hypot(relative.trans[1]) > 1e-8
+            || norm(sub(relative.z_axis(), [0.0, 0.0, 1.0])) > 1e-8
+        {
+            return Ok(None);
+        }
+        let spin = axis.z_axis();
+        let displacement = dot(spin, transition.axis) * transition.travel;
+        // A rigid hub cover present during the turn would need its own rigid
+        // motion and insertion proof. The search can install it afterward.
+        let Body::Torsion {
+            ref slot_members, ..
+        } = self.pose.body
+        else {
+            return Ok(None);
+        };
+        let [_, hub_side] = slot_members.as_ref();
+        if hub_side
+            .iter()
+            .any(|&i| i != self.pose.members.b && Scene::present(transition.present, i))
+            || scene.hardware.iter().any(|h| {
+                h.members.contains(&self.pose.members.b)
+                    && h.members
+                        .into_iter()
+                        .all(|i| Scene::present(transition.present, i))
+            })
+        {
+            return Ok(None);
+        }
+        let relaxed = TorsionSpan::new(pose.spec(), [0.0; 2])
+            .map_err(|e| GeometryError::new(e.to_string()))?;
+        for entry in [lo, hi, 0.5 * (lo + hi), q] {
+            let turn = entry - q;
+            if turn == 0.0 && !transition.rigid_clear {
+                continue;
+            }
+            let peak = pose.wind().max(pose.wind() + turn);
+            let Ok(entry_pose) = pose.spec().at(pose.wind() + turn) else {
+                continue;
+            };
+            if entry_pose.wind() <= 0.0 || entry_pose.leg_wind().is_err() {
+                continue;
+            }
+            let mark = backend.arena_mark();
+            let candidate = (|| {
+                if !general::torsion_clear(
+                    backend,
+                    &relaxed,
+                    axis,
+                    0.0,
+                    [-turn, -displacement],
+                    hub,
+                )? {
+                    return Ok(false);
+                }
+                let parked =
+                    crate::insertion::rotate_about_axis(backend, hub, spin, axis.trans, turn)?;
+                if turn != 0.0 {
+                    let [dx, dy, dz] = scale(transition.axis, transition.travel);
+                    let prism = backend.prism_solid(parked, dx, dy, dz)?;
+                    for &obstacle in obstacles {
+                        if overlap(backend, prism, obstacle)? {
+                            return Ok(false);
+                        }
+                    }
+                    if !hub_turn_clear(backend, hub, obstacles, axis, turn)? {
+                        return Ok(false);
+                    }
+                }
+                for i in 0..32 {
+                    let wind = |j| entry_pose.wind() * f64::from(j) / 32.0;
+                    let span = TorsionSpan::new(pose.spec(), [wind(i), wind(i + 1)])
+                        .map_err(|e| GeometryError::new(e.to_string()))?;
+                    if !general::torsion_clear(backend, &span, axis, 0.0, [-turn, 0.0], hub)? {
+                        return Ok(false);
+                    }
+                    for &obstacle in obstacles {
+                        if !general::torsion_clear(backend, &span, axis, 0.0, [0.0; 2], obstacle)? {
+                            return Ok(false);
+                        }
+                    }
+                }
+                let [from, to] = [entry_pose.wind().min(pose.wind()), peak];
+                for i in 0..32 {
+                    let wind = |j| from + (to - from) * f64::from(j) / 32.0;
+                    let span = TorsionSpan::new(pose.spec(), [wind(i), wind(i + 1)])
+                        .map_err(|e| GeometryError::new(e.to_string()))?;
+                    let offset = pose.wind() - span.mid.wind();
+                    if !general::torsion_clear(backend, &span, axis, 1.0, [offset, 0.0], hub)? {
+                        return Ok(false);
+                    }
+                    for &obstacle in obstacles {
+                        if !general::torsion_clear(backend, &span, axis, 0.0, [0.0; 2], obstacle)? {
+                            return Ok(false);
+                        }
+                    }
+                }
+                Ok::<_, GeometryError>(true)
+            })();
+            backend.arena_truncate(mark)?;
+            if candidate.unwrap_or(false) {
+                return Ok(Some((turn, pose.spec().angular_rate() * peak)));
+            }
+        }
+        Ok(None)
     }
 }
 
 #[derive(Clone, Copy)]
-struct Transition {
-    present: u64,
-    moving: usize,
-    axis: [f64; 3],
-    travel: f64,
+pub(super) struct Transition {
+    pub(super) present: u64,
+    pub(super) moving: usize,
+    pub(super) axis: [f64; 3],
+    pub(super) travel: f64,
+    pub(super) rigid_clear: bool,
 }
 
 impl Scene<'_> {
     pub(super) fn general_transition(
         &self,
         backend: &mut impl GeometryBackend,
-        present: u64,
-        moving: usize,
-        axis: [f64; 3],
-        travel: f64,
+        transition: Transition,
         steps: &mut Vec<SpringStep>,
     ) -> Result<(), Diagnostic> {
-        let after = present & !(1 << moving);
-        let transition = Transition {
+        let Transition {
             present,
             moving,
             axis,
             travel,
-        };
+            ..
+        } = transition;
+        let after = present & !(1 << moving);
         for s in &self.general {
             let Mount::Leaf(_, leaf) = s.mount else {
                 continue;
@@ -883,6 +1058,46 @@ impl Scene<'_> {
         }
         Ok(())
     }
+}
+
+/// A point of the rigid hub travels at most R times the angle to the midpoint.
+/// A larger measured distance proves the entire angular segment unobstructed.
+fn hub_turn_clear(
+    backend: &mut impl GeometryBackend,
+    hub: Handle,
+    obstacles: &[Handle],
+    axis: Transform,
+    turn: f64,
+) -> GeometryResult<bool> {
+    let radius = crate::joint::reach_from(axis.trans, &backend.measure_bbox_tight(hub)?);
+    let mut pending = vec![(0.0, turn, 0)];
+    for _ in 0..256 {
+        let Some((a, b, depth)) = pending.pop() else {
+            return Ok(true);
+        };
+        let mid = 0.5 * (a + b);
+        let mark = backend.arena_mark();
+        let clear = (|| {
+            let at =
+                crate::insertion::rotate_about_axis(backend, hub, axis.z_axis(), axis.trans, mid)?;
+            for &obstacle in obstacles {
+                if overlap(backend, at, obstacle)?
+                    || backend.distance(at, obstacle)? <= radius * (a - b).abs() / 2.0 + 1e-6
+                {
+                    return Ok(false);
+                }
+            }
+            Ok::<_, GeometryError>(true)
+        })();
+        backend.arena_truncate(mark)?;
+        if !clear? {
+            if depth >= 8 {
+                return Ok(false);
+            }
+            pending.extend([(mid, b, depth + 1), (a, mid, depth + 1)]);
+        }
+    }
+    Ok(pending.is_empty())
 }
 
 fn overlap(backend: &mut impl GeometryBackend, a: Handle, b: Handle) -> GeometryResult<bool> {

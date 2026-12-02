@@ -2587,12 +2587,16 @@ Use `spring_torque` for torsion. A mismatched metric, including either metric on
   span, the backed axial restraints and the hook opening. Provide parallel accessible pin ends
   with a common removable keeper for the supported hook-on path. E0847 covers insufficient
   capture and excessive initial tension.
-- **Torsion.** Pass the two interfaces of a `pivot` in its declared axle-to-hub order.
-  The spring winds by `wind0 + q` using the signed pivot coordinate. Set each leg locator on its
-  finished tip target, with +Z parallel to the axle and +X across the slot. The axle and any
-  declared guide need finished cylindrical coverage. Each slot needs backed transverse and
-  axial walls and a bearing wall within the contact tolerance. An unresolved winding or capture
-  path reports W0832, and an unresolved motion interval reports W0830.
+- **Torsion.** Pass the two interfaces of a `pivot` in axle-to-hub order. The spring winds by
+  `wind0 + q` using the signed pivot coordinate. Put a locator inside each finished slot at the
+  nominal tip position, with +Z along the axle and +X across the slot. The leg can slide along the
+  slot and travel axially as the coil grows. Back both side walls and both axial walls, and keep the
+  loaded side wall within the contact tolerance along the travel. A cover rigidly attached to the
+  same side can complete a slot after installation. The axle and any guide need finished cylindrical
+  coverage and running clearance through the highest wind. A direct pivot between two rigid sides
+  can certify continuous torque, strength, capture and clearance. Unbounded motion reports W0830.
+  Provide an axial entry for the relaxed coil, then room for prewinding and axial hub closure or
+  for winding with the hub parked and turning it into position. An unresolved installation reports W0832.
 - **Strip springs.** Put seat A below the disc outer rim or wave troughs, and seat B above the
   disc inner rim or wave crests. Both seat axes follow the same axial convention as compression.
   The kernel measures backed line contacts and the finished gap. Use `e > 0`, `−1 < nu < 0.5`

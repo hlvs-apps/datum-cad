@@ -22,7 +22,7 @@ const RING: &str = include_str!("../../../examples/spring_o_ring.datum");
 
 const EXAMPLES: [(&str, &str, i32, &str); 5] = [
     ("extension", EXTENSION, 0, "28.666612 N"),
-    ("torsion", TORSION, 3, "280.019574 N·mm"),
+    ("torsion", TORSION, 0, "0.271261 N·mm"),
     ("disc", DISC, 0, "1079.975197 N"),
     ("wave", WAVE, 0, "117.821475 N"),
     ("O-ring", RING, 0, "geometry only"),
@@ -64,10 +64,16 @@ fn general_kinds_report_operating_pose_and_mounting_evidence() {
         assert!(row.contains("bearing PASS, clearance PASS"), "{row}");
         if name == "torsion" {
             assert!(
-                diagnostics.contains("W0830") && diagnostics.contains("W0832"),
+                !diagnostics.contains("W0830") && !diagnostics.contains("W0832"),
                 "{diagnostics}"
             );
-            assert!(report.contains("measured spring torque 280.019574N·mm"));
+            assert!(row.contains("certified torque range for pivot #0"), "{row}");
+            assert!(row.contains("1.898825 N·mm at 1.047198 rad"), "{row}");
+            assert!(
+                report.contains("Wind leg B by 10° with about 0.27 N·mm"),
+                "{report}"
+            );
+            assert!(report.contains("measured spring torque 0.271261N·mm"));
         }
         let (bom, _) = run(&path, "bom", &[], 0);
         assert!(bom.contains(name), "{bom}");
@@ -80,7 +86,6 @@ fn capture_travel_and_finished_gland_fail_with_their_own_codes() {
     let path = dir.path().join("spring.datum");
     for (src, args, check, code) in [
         (EXTENSION, "26mm", 0, "E0847"),
-        (TORSION, "3mm", 0, "E0847"),
         (DISC, "1.25mm", 1, "E0833"),
         (WAVE, "0.9mm", 1, "E0833"),
         (RING, "0.15mm", 0, "E0839"),
@@ -97,6 +102,44 @@ fn capture_travel_and_finished_gland_fail_with_their_own_codes() {
         let (_, diagnostics) = run(&path, "assembly", &[], 1);
         assert!(diagnostics.contains(code), "{diagnostics}");
     }
+}
+
+#[test]
+fn torsion_rejects_leg_escape_and_mandrel_interference_during_motion() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("spring.datum");
+    let short_roof = TORSION.replace("0.26mm, 0.29mm", "0.26mm, 0.24mm");
+    let tight_axle = TORSION.replace("axle_d: Length = 1.0mm", "axle_d: Length = 1.978mm");
+    for (source, code) in [(short_roof, "E0847"), (tight_axle, "E0837")] {
+        std::fs::write(&path, source).unwrap();
+        run(&path, "check", &[], 0);
+        let (report, diagnostics) = run(&path, "assembly", &[], 1);
+        assert!(
+            diagnostics.contains(code) && diagnostics.contains("at driver #0"),
+            "{diagnostics}"
+        );
+        let row = report
+            .lines()
+            .find(|line| line.starts_with("spring #0 ("))
+            .unwrap();
+        assert!(row.contains("bearing PASS"), "{row}");
+    }
+}
+
+#[test]
+fn torsion_on_a_passive_loop_reports_uncertified_motion() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("spring.datum");
+    let coupled = TORSION.replace(
+        "pivot(a, b, 0deg, 60deg, 0deg);",
+        "pivot(a, b, 0deg, 60deg, 0deg);
+    pivot(provide(base.loop_axis, Seat { d: axle_d }, pin),
+          provide(flap.loop_bore, Seat { d: bearing_d }, move(hole, 0mm, 0mm, -11.45mm)));",
+    );
+    std::fs::write(&path, coupled).unwrap();
+    run(&path, "check", &[], 0);
+    let (_, diagnostics) = run(&path, "assembly", &[], 3);
+    assert!(diagnostics.contains("W0830"), "{diagnostics}");
 }
 
 #[test]
