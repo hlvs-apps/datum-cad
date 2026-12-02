@@ -697,6 +697,29 @@ fn describe_process(ident: &str, settings: &BTreeMap<String, Quantity>) -> Strin
     }
 }
 
+fn assembly_manufacturing_conflict(
+    design: &Design,
+    c: &crate::ir::ManufacturingConflict,
+) -> Diagnostic {
+    let here = design.shapes[c.second.0].span;
+    let there = design.shapes[c.first.0].span;
+    Diagnostic::error(
+        format!(
+            "this assembly makes a member part [{}], but another assembly \
+             containing the same part makes it [{}]; a part has one process and \
+             material — assign them on the part itself, or build a separate \
+             part for each assembly",
+            c.second_makes, c.first_makes
+        ),
+        here,
+    )
+    .with_code("E0707")
+    .with_label(crate::diag::Label::new(
+        there,
+        format!("this assembly makes it [{}]", c.first_makes),
+    ))
+}
+
 /// A fully-evaluated value. The evaluator is total: every expression reduces to
 /// one of these (or to a diagnostic).
 #[derive(Clone, Debug)]
@@ -903,6 +926,11 @@ struct Evaluator<'a> {
     diagnostics: Vec<Diagnostic>,
     /// Declared deliverables (from `emit` in `main`), in source order.
     emits: Vec<EmittedDeliverable>,
+    /// Number of emits captured before a subsequent manufacturing assignment.
+    captured_emits: usize,
+    /// A newer leaf cannot have contributed to an earlier emit.
+    shapes_at_last_emit: usize,
+    captured_parts: BTreeMap<ShapeId, (crate::ir::ObservedManufacturing, Span)>,
     /// The build default process (from `process <ident>;` in `main`).
     default_process: Option<String>,
     /// The process `fn main` declares — its last top-level `process <ident>;` — read
@@ -1033,6 +1061,9 @@ impl<'a> Evaluator<'a> {
             design,
             diagnostics: Vec::new(),
             emits: Vec::new(),
+            captured_emits: 0,
+            shapes_at_last_emit: 0,
+            captured_parts: BTreeMap::new(),
             default_process: None,
             main_process,
             in_imported_module: false,
@@ -1221,6 +1252,18 @@ impl<'a> Evaluator<'a> {
         self.in_main = false;
         if self.aborted {
             return;
+        }
+        if !self.captured_parts.is_empty() || self.emits_need_manufacturing_comparison() {
+            if self.capture_emitted_parts(main.span).is_err() {
+                return;
+            }
+            // Keep only exceptions to the ordinary final-state resolver. Every
+            // fabrication and verification path then sees the same emitted part.
+            let resolver = self.design.manufacturing_resolver();
+            self.design.emitted_manufacturing = std::mem::take(&mut self.captured_parts)
+                .into_iter()
+                .filter_map(|(id, (made, _))| (resolver.observation(id) != made).then_some((id, made)))
+                .collect();
         }
         self.check_material_process_compatibility();
         if self.aborted {
@@ -1873,6 +1916,113 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// Distinct emits can reach the same part with different inherited settings
+    /// even when the last statement is an emit. Trace ownership through unions
+    /// once, so independent deliverables need no additional resolution passes.
+    fn emits_need_manufacturing_comparison(&self) -> bool {
+        if self.emits.is_empty() || !self.design.manufacturing.parts.keys().any(|id| {
+            matches!(self.design.shapes[id.0].kind, ShapeKind::Union)
+        }) {
+            return false;
+        }
+        let mut owner = vec![None; self.design.shapes.len()];
+        for root in self.emits.iter().filter_map(|e| e.shape) {
+            owner[root.0] = Some(root);
+        }
+        for shape in self.design.shapes.iter().rev() {
+            let Some(root) = owner[shape.id.0] else { continue };
+            if matches!(shape.kind, ShapeKind::Union) {
+                for input in &shape.inputs {
+                    if *owner[input.0].get_or_insert(root) != root {
+                        // A global conflict already has both assembly sites reported
+                        // by check_material_process_compatibility.
+                        return self.design.manufacturing_resolver().conflicts().is_empty();
+                    }
+                }
+            }
+        }
+        // An unexported container can also contain an emitted root or share
+        // a leaf with it. Its assignments belong to that container only.
+        self.design.shapes.iter().any(|shape| {
+            owner[shape.id.0].is_none()
+                && matches!(shape.kind, ShapeKind::Union)
+                && shape.inputs.iter().any(|input| owner[input.0].is_some())
+        })
+    }
+
+    fn capture_before_part_assignment(&mut self, shape: ShapeId, span: Span) -> EvalOut<()> {
+        if shape.0 >= self.shapes_at_last_emit
+            && !matches!(self.design.shapes[shape.0].kind, ShapeKind::Union)
+        {
+            return Ok(());
+        }
+        self.capture_emitted_parts(span)
+    }
+
+    /// Before changing manufacturing, record what already-emitted members were
+    /// made of. The common single, final emit needs no snapshot. Several emits
+    /// without an intervening assignment share one resolution pass.
+    fn capture_emitted_parts(&mut self, span: Span) -> EvalOut<()> {
+        if self.captured_emits == self.emits.len() {
+            return Ok(());
+        }
+        let mut seen_roots = std::collections::BTreeSet::new();
+        let roots: Vec<_> = self.emits[self.captured_emits..].iter()
+            .filter_map(|e| Some((e.shape?, e.span)))
+            .filter(|(root, _)| seen_roots.insert(*root))
+            .collect();
+        // Each emitted compound resolves its own membership and connector graph.
+        // Single-part emits only need their own manufacturing lookup.
+        let compounds = roots.iter()
+            .filter(|(root, _)| matches!(self.design.shapes[root.0].kind, ShapeKind::Union))
+            .count();
+        let scan = self.design.shapes.len().saturating_add(self.design.connectors.len());
+        self.spend_n(scan.saturating_mul(1 + compounds) as u64, span)?;
+        let has_panel_nuts = self.design.connectors.iter().any(|c| c.panel_nut.is_some());
+        for (root, emit_span) in roots {
+            let mut members = crate::assembly::leaf_members(&self.design, root);
+            if has_panel_nuts && members != [root] {
+                let graph = crate::assembly::build_graph_for(&self.design, root);
+                members.extend(
+                    crate::assembly_export::panel_nut_sites(&self.design, &graph)
+                        .into_iter()
+                        .filter_map(|site| match site.nut.nut {
+                            NutRef::Solid(nut) => Some(nut),
+                            NutRef::Standard(_) => None,
+                        }),
+                );
+            }
+            let scoped = matches!(self.design.shapes[root.0].kind, ShapeKind::Union)
+                .then(|| self.design.emitted_assembly_resolver(root));
+            if let Some(conflict) = scoped.as_ref().and_then(|r| r.conflicts().first()) {
+                self.diagnostics.push(assembly_manufacturing_conflict(&self.design, conflict));
+                self.aborted = true;
+                return Err(Abort);
+            }
+            for member in members {
+                let made = match &scoped {
+                    Some(resolver) => resolver.observation(member),
+                    None => self.design.emitted_leaf_manufacturing(member),
+                };
+                let (prior, first) = self.captured_parts.entry(member).or_insert((made, emit_span));
+                if prior.manufacturing != made.manufacturing {
+                    let error = Diagnostic::error(
+                        "two emits make the same part with different manufacturing settings; \
+                         build a separate part for each",
+                        emit_span,
+                    )
+                    .with_code("E0707")
+                    .with_label(crate::diag::Label::new(*first, "first emitted here"));
+                    self.diagnostics.push(error);
+                    self.aborted = true;
+                    return Err(Abort);
+                }
+            }
+        }
+        self.captured_emits = self.emits.len();
+        Ok(())
+    }
+
     /// `process <ident> [{ settings }];` — set the build DEFAULT process and, with a
     /// block, the design's process SETTINGS (W2). Honored only inside `fn main`;
     /// elsewhere it is a no-op (the type checker already rejects it). Recorded into
@@ -1897,6 +2047,7 @@ impl<'a> Evaluator<'a> {
         let settings = self.eval_settings(ident, fields, scope)?;
         self.check_settings_consistent(ident, &settings, fields, ident_span)?;
         if self.in_main {
+            self.capture_emitted_parts(ident_span)?;
             self.default_process = Some(ident.to_string());
             self.design.manufacturing.default_process = Some(ident.to_string());
             self.design.manufacturing.default_settings = settings;
@@ -2013,7 +2164,7 @@ impl<'a> Evaluator<'a> {
         let Some(builtin) = BuiltinProcess::from_ident(process) else {
             return Ok(());
         };
-        if builtin.settings().is_empty() {
+        if builtin != BuiltinProcess::Fdm {
             return Ok(());
         }
         if let Some(msg) = self
@@ -2401,29 +2552,9 @@ impl<'a> Evaluator<'a> {
     fn check_material_process_compatibility(&mut self) {
         let resolver = self.design.manufacturing_resolver();
         let mut out: Vec<Diagnostic> = Vec::new();
-        for c in resolver.conflicts() {
-            let span_of = |id: ShapeId| self.design.shapes.get(id.0).map(|s| s.span);
-            let (Some(here), Some(there)) = (span_of(c.second), span_of(c.first)) else {
-                continue;
-            };
-            out.push(
-                Diagnostic::error(
-                    format!(
-                        "this assembly makes a member part [{}], but another assembly \
-                         containing the same part makes it [{}]; a part has one process and \
-                         material — assign them on the part itself, or build a separate \
-                         part for each assembly",
-                        c.second_makes, c.first_makes
-                    ),
-                    here,
-                )
-                .with_code("E0707")
-                .with_label(crate::diag::Label::new(
-                    there,
-                    format!("this assembly makes it [{}]", c.first_makes),
-                )),
-            );
-        }
+        out.extend(
+            resolver.conflicts().iter().map(|c| assembly_manufacturing_conflict(&self.design, c)),
+        );
         let m = &self.design.manufacturing;
         let mut has_parent = vec![false; self.design.shapes.len()];
         for a in &m.assemblies {
@@ -2535,6 +2666,7 @@ impl<'a> Evaluator<'a> {
             }
         };
         if self.in_main {
+            self.shapes_at_last_emit = self.design.shapes.len();
             self.emits.push(EmittedDeliverable {
                 name,
                 process,
@@ -2622,6 +2754,7 @@ impl<'a> Evaluator<'a> {
             return Err(Abort);
         };
         if let Some(shape) = current.as_shape() {
+            self.capture_before_part_assignment(shape, value.span())?;
             let serial = scope.lookup_serial(name).unwrap_or(0);
             let written = (process.clone(), settings.clone());
             let writers = self.part_writers.entry(shape).or_default();
@@ -2724,6 +2857,7 @@ impl<'a> Evaluator<'a> {
                 return Err(Abort);
             }
         };
+        self.capture_before_part_assignment(shape, value.span())?;
         let serial = scope.lookup_serial(name).unwrap_or(0);
         let writers = self.part_writers.entry(shape).or_default();
         if let Some(fw) = &writers.material {
@@ -2815,6 +2949,7 @@ impl<'a> Evaluator<'a> {
                 return Err(Abort);
             }
         };
+        self.capture_before_part_assignment(shape, value.span())?;
         let serial = scope.lookup_serial(name).unwrap_or(0);
         let writers = self.part_writers.entry(shape).or_default();
         if let Some(fw) = &writers.print_up {
@@ -3361,18 +3496,20 @@ impl<'a> Evaluator<'a> {
         };
         if let Some((ident, overrides)) = process_read {
             let process = BuiltinProcess::from_ident(&ident);
-            if let Some(p) = process.filter(|p| p.setting(field).is_some()) {
-                if let Some(q) = self.resolved_settings(p, &overrides).get(field) {
-                    // A field the settings LITERAL sets may be computed (its tracking is
-                    // not kept): not followed. Otherwise it is the built-in default or
-                    // the design-level block `fn main` declares — evaluated in `main`'s
-                    // scope, which has no parameters: a constant.
-                    return Ok(if overrides.contains_key(field) {
-                        Value::opaque(q)
-                    } else {
-                        Value::konst(q)
-                    });
-                }
+            if let Some((process, spec)) =
+                process.and_then(|p| p.setting(field).map(|spec| (p, spec)))
+            {
+                let q = self
+                    .design
+                    .manufacturing
+                    .setting(process, spec, Some(&overrides));
+                // A literal override may depend on a parameter whose expression
+                // the settings record does not track. Design defaults are constants.
+                return Ok(if overrides.contains_key(field) {
+                    Value::opaque(q)
+                } else {
+                    Value::konst(q)
+                });
             }
             self.fatal(
                 format!("`{}` is not a setting of `{}`", field, ident),
@@ -3860,7 +3997,7 @@ impl<'a> Evaluator<'a> {
                 untracked,
             ),
             // Standard-part builders read bare designation tokens un-evaluated.
-            "cap_screw" | "hex_nut" | "ball_bearing" => (
+            "cap_screw" | "hex_nut" | "plain_washer" | "ball_bearing" => (
                 Some(self.eval_standard_builder(&name, args, span)),
                 Sym::Const,
             ),
@@ -4481,6 +4618,22 @@ impl<'a> Evaluator<'a> {
                 self.bind_args(IrObject::Shape(id), argv, &[1, 2, 3], span);
                 Ok(Some(Value::Shape(id)))
             }
+            "trim_surface" => {
+                let surface = self.arg_shape(name, argv, 0, span)?;
+                let bounds = [
+                    self.arg_number(name, argv, 1, span)?,
+                    self.arg_number(name, argv, 2, span)?,
+                    self.arg_number(name, argv, 3, span)?,
+                    self.arg_number(name, argv, 4, span)?,
+                ];
+                if !crate::geom::valid_trim(bounds.map(|q| q.value)) {
+                    self.fatal("trim_surface requires 0 <= min < max <= 1 on each axis", span, "E0515");
+                    return Err(Abort);
+                }
+                let id = self.design.add_shape(ShapeKind::TrimSurface { bounds }, span, vec![surface]);
+                self.bind_args(IrObject::Shape(id), argv, &[1, 2, 3, 4], span);
+                Ok(Some(Value::Shape(id)))
+            }
             // --- Profile builders (Pillar 2 Phase 0) -------------------------
             // Each records a 2D `Profile` in the profile arena and returns its id as
             // a `Value::Profile`. Degeneracy (a non-positive dimension; a polygon with
@@ -4497,6 +4650,79 @@ impl<'a> Evaluator<'a> {
                 let d = self.arg_number(name, argv, 0, span)?;
                 let id = geom_stub::circle_profile(&mut self.design, d);
                 self.bind_args(IrObject::Profile(id), argv, &[0], span);
+                Ok(Some(Value::Profile(id)))
+            }
+            "surface_patch" => {
+                let Some((Value::List(rows), at)) = argv.first() else {
+                    return self.bad_arg(name, 0, "a rectangular control net", "another value", span);
+                };
+                let cols = match rows.first() {
+                    Some(Value::List(row)) => row.len(),
+                    _ => 0,
+                };
+                let valid = 2..=crate::geom::MAX_PATCH_SIDE;
+                if !valid.contains(&cols)
+                    || !valid.contains(&rows.len())
+                    || !rows
+                        .iter()
+                        .all(|r| matches!(r, Value::List(row) if row.len() == cols))
+                {
+                    self.fatal(
+                        "surface_patch needs a rectangular grid with 2 to 64 rows and columns",
+                        *at,
+                        "E0512",
+                    );
+                    return Err(Abort);
+                }
+                self.spend_n((rows.len() * cols) as u64, span)?;
+                let mut net = Vec::with_capacity(rows.len());
+                for row in rows {
+                    let Value::List(points) = row else {
+                        return self.bad_arg(name, 0, "control point rows", "another value", *at);
+                    };
+                    let mut poles = Vec::with_capacity(cols);
+                    for value in points {
+                        let Some((x, y, z)) = triple(value) else {
+                            return self.bad_arg(
+                                name,
+                                0,
+                                "(Length, Length, Length) control points",
+                                "another value",
+                                *at,
+                            );
+                        };
+                        let point = [x, y, z];
+                        if !point
+                            .iter()
+                            .all(|q| q.dim == crate::units::Dimension::Length && q.value.is_finite())
+                        {
+                            self.fatal(
+                                "surface_patch needs finite length coordinates",
+                                *at,
+                                "E0512",
+                            );
+                            return Err(Abort);
+                        }
+                        poles.push(point);
+                    }
+                    net.push(poles);
+                }
+                let id = self
+                    .design
+                    .add_shape(ShapeKind::SurfacePatch { net }, span, vec![]);
+                self.bind_args(IrObject::Shape(id), argv, &[0], span);
+                Ok(Some(Value::Shape(id)))
+            }
+            "ellipse_profile" => {
+                let w = self.arg_number(name, argv, 0, span)?;
+                let h = self.arg_number(name, argv, 1, span)?;
+                if let Err(d) = crate::geom::ellipse_radii(w.value, h.value, span) {
+                    self.diagnostics.push(d);
+                    self.aborted = true;
+                    return Err(Abort);
+                }
+                let id = self.design.add_profile(crate::ir::Profile::Ellipse { w, h });
+                self.bind_args(IrObject::Profile(id), argv, &[0, 1], span);
                 Ok(Some(Value::Profile(id)))
             }
             "regular_profile" => {
@@ -4519,16 +4745,25 @@ impl<'a> Evaluator<'a> {
             // call) by the same pure `geom::polygon_points` lowering re-runs. The O(n²)
             // self-intersection test is CHARGED to fuel (`1 + n²/256`, n capped at the
             // point limit) so a loop of big outlines cannot outrun the budget.
-            "polygon_profile" => {
+            "polygon_profile" | "spline_profile" => {
+                if name == "spline_profile" {
+                    if let Some((Value::List(items), _)) = argv.first() {
+                        self.spend_n(items.len() as u64, span)?;
+                    }
+                }
                 let points = self.arg_point_list(name, argv, 0, span)?;
                 let n = points.len().min(crate::geom::MAX_POLYGON_POINTS) as u64;
                 self.spend_n(1 + n * n / 256, span)?;
                 let raw: Vec<(f64, f64)> = points.iter().map(|(x, y)| (x.value, y.value)).collect();
-                if let Err(m) = crate::geom::polygon_points(&raw) {
-                    self.fatal(format!("invalid polygon_profile: {m}"), span, "E0486");
+                if let Err(reason) = crate::geom::landmark_polygon(&raw, name) {
+                    self.fatal(format!("invalid {name}: {reason}"), span, "E0486");
                     return Err(Abort);
                 }
-                let id = geom_stub::polygon_profile(&mut self.design, points);
+                let id = if name == "spline_profile" {
+                    self.design.add_profile(crate::ir::Profile::Spline { points })
+                } else {
+                    geom_stub::polygon_profile(&mut self.design, points)
+                };
                 self.bind_args(IrObject::Profile(id), argv, &[0], span);
                 Ok(Some(Value::Profile(id)))
             }
@@ -4636,6 +4871,125 @@ impl<'a> Evaluator<'a> {
                 let profile = self.arg_profile(name, argv, 0, span)?;
                 let path = self.arg_path(name, argv, 1, span)?;
                 let id = geom_stub::sweep(&mut self.design, profile, path, span);
+                Ok(Some(Value::Shape(id)))
+            }
+            "stitch" => {
+                let Some((Value::List(items), aspan)) = argv.first() else {
+                    return self.bad_arg(
+                        name,
+                        0,
+                        "a list of surface patches",
+                        "another value",
+                        span,
+                    );
+                };
+                if !(2..=crate::geom::MAX_STITCH_PATCHES).contains(&items.len()) {
+                    self.fatal(
+                        format!(
+                            "stitch needs 2 to {} patches (got {})",
+                            crate::geom::MAX_STITCH_PATCHES,
+                            items.len()
+                        ),
+                        *aspan,
+                        "E0513",
+                    );
+                    return Err(Abort);
+                }
+                self.spend_n(items.len() as u64, span)?;
+                let mut patches = Vec::with_capacity(items.len());
+                for item in items {
+                    let Value::Shape(id) = item else {
+                        return self.bad_arg(
+                            name,
+                            0,
+                            "a list of surface patches",
+                            "another element",
+                            *aspan,
+                        );
+                    };
+                    patches.push(*id);
+                }
+                let id = self.design.add_shape(ShapeKind::Stitch, span, patches);
+                Ok(Some(Value::Shape(id)))
+            }
+            "thicken" => {
+                let face = self.arg_shape(name, argv, 0, span)?;
+                let distance = self.arg_number(name, argv, 1, span)?;
+                if !distance.value.is_finite() || distance.value == 0.0 {
+                    self.fatal("thicken needs a finite nonzero offset", span, "E0514");
+                    return Err(Abort);
+                }
+                let id = self
+                    .design
+                    .add_shape(ShapeKind::Thicken { distance }, span, vec![face]);
+                self.bind_args(IrObject::Shape(id), argv, &[1], span);
+                Ok(Some(Value::Shape(id)))
+            }
+            "sweep_sections" => {
+                let path = self.arg_path(name, argv, 1, span)?;
+                let Some((Value::List(items), _)) = argv.first() else {
+                    return self.bad_arg(name, 0, "a list of profiles", "another value", span);
+                };
+                let count = items.len();
+                if !(2..=crate::geom::MAX_PROFILE_SECTIONS).contains(&count) {
+                    self.fatal(format!("a varying sweep needs 2 to {} sections", crate::geom::MAX_PROFILE_SECTIONS), span, "E0442");
+                    return Err(Abort);
+                }
+                if let Some(crate::ir::Path::Points { points, .. }) = self.design.paths.get(path.0) {
+                    if points.len() != count {
+                        self.fatal(format!("a varying sweep needs one profile for each of its {} path points", points.len()), span, "E0442");
+                        return Err(Abort);
+                    }
+                }
+                self.spend_n(count as u64, span)?;
+                let profiles = self.arg_profile_list(name, argv, 0, span)?;
+                let id = self.design.add_shape(
+                    ShapeKind::SweepSections { profiles, path },
+                    span,
+                    vec![],
+                );
+                Ok(Some(Value::Shape(id)))
+            }
+            "loft_sections" => {
+                let Some((Value::List(items), aspan)) = argv.first() else {
+                    return self.bad_arg(
+                        name,
+                        0,
+                        "a list of placed sections",
+                        "another value",
+                        span,
+                    );
+                };
+                if !(2..=crate::geom::MAX_PROFILE_SECTIONS).contains(&items.len()) {
+                    self.fatal(
+                        format!(
+                            "a loft needs 2 to {} sections (got {})",
+                            crate::geom::MAX_PROFILE_SECTIONS,
+                            items.len()
+                        ),
+                        *aspan,
+                        "E0442",
+                    );
+                    return Err(Abort);
+                }
+                self.spend_n(1 + 6 * items.len() as u64, span)?;
+                let Some(sections) = items
+                    .iter()
+                    .map(placed_loft_section)
+                    .collect::<Option<Vec<_>>>()
+                else {
+                    return self.bad_arg(
+                        name,
+                        0,
+                        "a list of (profile, origin, rotation) sections",
+                        "another element",
+                        *aspan,
+                    );
+                };
+                let id = self
+                    .design
+                    .add_shape(ShapeKind::PlacedLoft { sections }, span, vec![]);
+                self.bind_args(IrObject::Shape(id), argv, &[0], span);
                 Ok(Some(Value::Shape(id)))
             }
             // `loft(profiles, height, axis)` blends between the 2+ `profiles` placed
@@ -7376,9 +7730,9 @@ impl<'a> Evaluator<'a> {
 
     fn eval_bolt(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
         let exprs = self.positional_exprs("bolt", args)?;
-        if exprs.len() != 3 {
+        if !(3..=4).contains(&exprs.len()) {
             self.fatal(
-                format!("`bolt` takes 3 arguments, found {}", exprs.len()),
+                format!("`bolt` takes 3 or 4 arguments, found {}", exprs.len()),
                 span,
                 "E0350",
             );
@@ -7401,13 +7755,42 @@ impl<'a> Evaluator<'a> {
                 return Err(Abort);
             }
         };
+        let kind = if let Some(expr) = exprs.get(3) {
+            let Value::StandardPart(washer) = self.eval_expr(expr, scope)? else {
+                self.fatal(
+                    "fourth argument of `bolt` must be a plain washer",
+                    expr.span(),
+                    "E0351",
+                );
+                return Err(Abort);
+            };
+            let screw = &self.design.standard_parts[fastener];
+            let ring = &self.design.standard_parts[washer];
+            if screw.kind != StandardPartKind::CapScrew
+                || ring.kind != StandardPartKind::PlainWasher
+                || screw.dimensions.get("nominal") != ring.dimensions.get("nominal")
+            {
+                self.fatal(
+                    "`bolt` needs a cap screw and a plain washer of the same nominal size",
+                    expr.span(),
+                    "E0351",
+                );
+                return Err(Abort);
+            }
+            ConnectorKind::BoltedWithWasher { fastener, washer }
+        } else {
+            if self.design.standard_parts[fastener].kind == StandardPartKind::PlainWasher {
+                self.fatal(
+                    "a washer belongs in the fourth argument of `bolt`, after its cap screw",
+                    exprs[2].span(),
+                    "E0351",
+                );
+                return Err(Abort);
+            }
+            ConnectorKind::Bolted { fastener }
+        };
         self.check_located_pair("bolt", a, b, span, false, false)?;
-        self.design.add_connector(Connector::new(
-            ConnectorKind::Bolted { fastener },
-            a,
-            b,
-            span,
-        ));
+        self.design.add_connector(Connector::new(kind, a, b, span));
         Ok(Value::Unit)
     }
 
@@ -9769,17 +10152,21 @@ impl<'a> Evaluator<'a> {
                 let designation = format!("{}x{}", size, length);
                 crate::standard::cap_screw(&designation, span)
             }
-            "hex_nut" => {
+            "hex_nut" | "plain_washer" => {
                 if exprs.len() != 1 {
                     self.fatal(
-                        format!("`hex_nut` takes 1 argument, found {}", exprs.len()),
+                        format!("`{name}` takes 1 argument, found {}", exprs.len()),
                         span,
                         "E0341",
                     );
                     return Err(Abort);
                 }
                 let size = self.designation_token(exprs[0])?;
-                crate::standard::hex_nut(&size, span)
+                if name == "plain_washer" {
+                    crate::standard::plain_washer(&size, span)
+                } else {
+                    crate::standard::hex_nut(&size, span)
+                }
             }
             "ball_bearing" => {
                 if exprs.len() != 1 {
@@ -11516,6 +11903,25 @@ fn triple(v: &Value) -> Option<(Quantity, Quantity, Quantity)> {
     }
 }
 
+/// Decode one runtime section tuple after the static type check.
+fn placed_loft_section(value: &Value) -> Option<crate::ir::LoftSection> {
+    let Value::Tuple(fields) = value else {
+        return None;
+    };
+    let [Value::Profile(profile), location, angles] = fields.as_slice() else {
+        return None;
+    };
+    let vector = |value: &Value, dim: crate::units::Dimension| {
+        let (x, y, z) = triple(value)?;
+        [x, y, z].iter().all(|q| q.dim == dim).then_some([x, y, z])
+    };
+    Some(crate::ir::LoftSection {
+        profile: *profile,
+        origin: vector(location, crate::units::Dimension::Length)?,
+        rotation: vector(angles, crate::units::Dimension::Angle)?,
+    })
+}
+
 /// Whether `name` is a built-in library function (geometry builder or measurement
 /// accessor) the evaluator dispatches in [`Evaluator::eval_builtin`]. A built-in
 /// name takes precedence over a same-named user function (matching v1).
@@ -11557,10 +11963,14 @@ fn is_builtin(name: &str) -> bool {
             | "move"
             | "rotate"
             | "rect_profile"
+            | "surface_patch"
+            | "ellipse_profile"
+            | "spline_profile"
             | "circle_profile"
             | "regular_profile"
             | "rounded_rect_profile"
             | "polygon_profile"
+            | "trim_surface"
             | "mirror"
             | "intersect"
             | "cut_opt"
@@ -11573,7 +11983,11 @@ fn is_builtin(name: &str) -> bool {
             | "closed_point_path"
             | "sphere"
             | "sweep"
+            | "sweep_sections"
             | "loft"
+            | "stitch"
+            | "thicken"
+            | "loft_sections"
             | "shell"
             | "fillet_edges"
             | "chamfer_edges"
@@ -15185,6 +15599,7 @@ mod manufacturing_tests {
             crate::ir::PartManufacturing {
                 process: None,
                 fdm: None,
+                laser_kerf: None,
                 material: None,
                 print_up: crate::process::BUILD_AXIS,
             }
@@ -15359,6 +15774,73 @@ mod manufacturing_tests {
                 .map(|m| m.ident),
             Some("mild_steel")
         );
+    }
+
+    #[test]
+    fn capturing_emits_checks_their_shared_member_in_each_assembly_context() {
+        for (field, a, b) in [
+            ("process", "laser_cut", "fdm"),
+            ("process", "laser_cut { kerf: 0.1mm }", "laser_cut { kerf: 0.2mm }"),
+            ("material", "pla", "petg"),
+        ] {
+            let src = |emit: &str, second: &str| format!(
+                "fn main() {{
+                    let leaf = box(8mm, 8mm, 3mm);
+                    let left = assembly(leaf, box(7mm, 8mm, 3mm)); left.{field} = {a};
+                    let right = assembly(leaf, box(6mm, 8mm, 3mm)); right.{field} = {second};
+                    {emit}
+                    right.{field} = {a};
+                }}"
+            );
+            for emit in ["emit left; emit right;", "emit assembly(left, right);"] {
+                let r = eval(&src(emit, b));
+                assert_eq!(codes(&r), ["E0707"], "{emit}: {:?}", r.diagnostics);
+                let d = &r.diagnostics[0];
+                assert!(d.labels.iter().any(|label| label.span != d.span));
+                ok(&src(emit, a));
+            }
+            // Only the left branch was emitted before the right was updated.
+            ok(&src("emit left;", b));
+        }
+    }
+
+    #[test]
+    fn nested_and_standalone_emits_agree_with_or_without_a_trailing_assignment() {
+        for tail in ["", "outer.process = laser_cut;"] {
+            let source = |default: &str| format!(
+                "fn main() {{ process {default};
+                    let leaf = box(10mm, 9mm, 3mm);
+                    let inner = assembly(leaf); let outer = assembly(inner);
+                    outer.process = laser_cut; emit inner; emit outer; {tail}
+                }}"
+            );
+            let src = source("cnc_mill");
+            let r = eval(&src);
+            assert_eq!(codes(&r), ["E0707"], "{tail}: {:?}", r.diagnostics);
+            let d = &r.diagnostics[0];
+            assert_eq!(&src[d.span.start..d.span.end], "emit outer;");
+            let first = d.labels[0].span;
+            assert_eq!(&src[first.start..first.end], "emit inner;");
+            ok(&source("laser_cut"));
+        }
+    }
+
+    #[test]
+    fn emitted_fdm_material_and_its_diagnostic_span_are_captured_together() {
+        for made in ["leaf", "asm"] {
+            let src = format!(
+                "fn main() {{ process fdm;
+                    let leaf = box(8mm, 8mm, 3mm);
+                    let asm = assembly(leaf, box(5mm, 5mm, 3mm));
+                    {made}.material = aluminium_6061; emit asm; {made}.material = pla;
+                }}"
+            );
+            let r = eval(&src);
+            assert_eq!(codes(&r), ["E0708"], "{:?}", r.diagnostics);
+            let d = &r.diagnostics[0];
+            assert!(d.message.contains("material `aluminium_6061`"));
+            assert_eq!(&src[d.span.start..d.span.end], "aluminium_6061");
+        }
     }
 
     #[test]

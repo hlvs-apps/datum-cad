@@ -1,0 +1,755 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check examples/laser_slot_stand.datum
+exit: 0
+stdout: 190 bytes, sha256 01b6eb0c7068bde67e9b4b0f5e7c1787b38409d4445422e432407d59dc1feb95
+stderr: 0 bytes
+----- stdout (ANSI styling stripped) -----
+OK: slot_stand [laser_cut] {assembly: 2 parts joined by 1 connector(s); positions derived — see `datum assembly`} compiled; 0 obligations deferred to post-build; default process laser_cut
+----- stderr (ANSI styling stripped) -----
+----- evaluated values (in-process compile_path, {:#?}) -----
+default_process: Some("laser_cut")
+deferred_obligations: 0
+emits: [
+    EmittedDeliverable {
+        name: "slot_stand",
+        process: Some(
+            "laser_cut",
+        ),
+        part: Some(
+            PartId(
+                2,
+            ),
+        ),
+        shape: Some(
+            ShapeId(
+                11,
+            ),
+        ),
+        span: 315..333,
+    },
+]
+args of `slot_stand`: Ok(
+    ArgModel {
+        fn_name: "slot_stand",
+        callee: "slot_stand",
+        import: None,
+        ret: Some(
+            "Part",
+        ),
+        rows: [
+            ArgRow {
+                name: "stock",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 3.0,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+            },
+            ArgRow {
+                name: "tab",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 16.0,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+            },
+            ArgRow {
+                name: "allowance",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 0.1,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+            },
+        ],
+    },
+)
+assembly_graph: AssemblyGraph {
+    parts: [
+        SubPart {
+            shape: ShapeId(
+                3,
+            ),
+            index: 0,
+        },
+        SubPart {
+            shape: ShapeId(
+                7,
+            ),
+            index: 1,
+        },
+    ],
+    edges: [
+        AssemblyEdge {
+            a: 0,
+            b: 1,
+            connector: 0,
+        },
+    ],
+    dangling: [],
+}
+assembly_solve: SolveResult {
+    placements: [
+        Some(
+            Transform {
+                rot: [
+                    [
+                        1.0,
+                        0.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        1.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        0.0,
+                        1.0,
+                    ],
+                ],
+                trans: [
+                    0.0,
+                    0.0,
+                    0.0,
+                ],
+            },
+        ),
+        Some(
+            Transform {
+                rot: [
+                    [
+                        1.0,
+                        0.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        1.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        0.0,
+                        1.0,
+                    ],
+                ],
+                trans: [
+                    12.0,
+                    10.0,
+                    0.0,
+                ],
+            },
+        ),
+    ],
+    disconnected: [],
+    redundant_connectors: [],
+}
+design: Design {
+    shapes: [
+        Shape {
+            id: ShapeId(
+                0,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 16.2,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 3.2,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 5.0,
+                    dim: Length,
+                },
+            },
+            span: 560..620,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                1,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 11.9,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 9.9,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: -1.0,
+                    dim: Length,
+                },
+            },
+            span: 555..683,
+            inputs: [
+                ShapeId(
+                    0,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                2,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 40.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 23.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 3.0,
+                    dim: Length,
+                },
+            },
+            span: 704..740,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                3,
+            ),
+            kind: Cut,
+            span: 700..747,
+            inputs: [
+                ShapeId(
+                    2,
+                ),
+                ShapeId(
+                    1,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                4,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 28.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 3.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 20.0,
+                    dim: Length,
+                },
+            },
+            span: 774..802,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                5,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: -6.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 3.0,
+                    dim: Length,
+                },
+            },
+            span: 769..821,
+            inputs: [
+                ShapeId(
+                    4,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                6,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 16.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 3.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 3.0,
+                    dim: Length,
+                },
+            },
+            span: 846..868,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                7,
+            ),
+            kind: Fuse,
+            span: 841..879,
+            inputs: [
+                ShapeId(
+                    6,
+                ),
+                ShapeId(
+                    5,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                8,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 1.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 1.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 1.0,
+                    dim: Length,
+                },
+            },
+            span: 933..951,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                9,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 12.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 10.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 3.0,
+                    dim: Length,
+                },
+            },
+            span: 999..1030,
+            inputs: [
+                ShapeId(
+                    8,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                10,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 3.0,
+                    dim: Length,
+                },
+            },
+            span: 1082..1111,
+            inputs: [
+                ShapeId(
+                    8,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                11,
+            ),
+            kind: Union,
+            span: 1160..1183,
+            inputs: [
+                ShapeId(
+                    3,
+                ),
+                ShapeId(
+                    7,
+                ),
+            ],
+        },
+    ],
+    profiles: [],
+    paths: [],
+    imported_assets: [],
+    interfaces: [
+        Interface {
+            face: FaceRef {
+                shape: ShapeId(
+                    3,
+                ),
+                name: "seat",
+            },
+            signature: Generic {
+                struct_name: "Shoulder",
+                fields: {
+                    "tab": Quantity {
+                        value: 16.0,
+                        dim: Length,
+                    },
+                },
+            },
+            span: 957..1031,
+            frame: Some(
+                MateFrame {
+                    rot: [
+                        [
+                            1.0,
+                            0.0,
+                            0.0,
+                        ],
+                        [
+                            0.0,
+                            1.0,
+                            0.0,
+                        ],
+                        [
+                            0.0,
+                            0.0,
+                            1.0,
+                        ],
+                    ],
+                    origin: [
+                        12.0,
+                        10.0,
+                        3.0,
+                    ],
+                },
+            ),
+            locator: Some(
+                ShapeId(
+                    9,
+                ),
+            ),
+        },
+        Interface {
+            face: FaceRef {
+                shape: ShapeId(
+                    7,
+                ),
+                name: "foot",
+            },
+            signature: Generic {
+                struct_name: "Shoulder",
+                fields: {
+                    "tab": Quantity {
+                        value: 16.0,
+                        dim: Length,
+                    },
+                },
+            },
+            span: 1037..1112,
+            frame: Some(
+                MateFrame {
+                    rot: [
+                        [
+                            1.0,
+                            0.0,
+                            0.0,
+                        ],
+                        [
+                            0.0,
+                            1.0,
+                            0.0,
+                        ],
+                        [
+                            0.0,
+                            0.0,
+                            1.0,
+                        ],
+                    ],
+                    origin: [
+                        0.0,
+                        0.0,
+                        3.0,
+                    ],
+                },
+            ),
+            locator: Some(
+                ShapeId(
+                    10,
+                ),
+            ),
+        },
+    ],
+    connections: [],
+    connectors: [
+        Connector {
+            kind: Glued,
+            a: 0,
+            b: 1,
+            intended_free: DofSet {
+                bits: 0,
+            },
+            cd_override: None,
+            panel_nut: None,
+            span: 1118..1147,
+        },
+    ],
+    parts: [
+        Part {
+            id: PartId(
+                0,
+            ),
+            kind: Solid(
+                ShapeId(
+                    3,
+                ),
+            ),
+            process: None,
+            span: 1169..1173,
+        },
+        Part {
+            id: PartId(
+                1,
+            ),
+            kind: Solid(
+                ShapeId(
+                    7,
+                ),
+            ),
+            process: None,
+            span: 1175..1182,
+        },
+        Part {
+            id: PartId(
+                2,
+            ),
+            kind: Assembly {
+                children: [
+                    PartId(
+                        0,
+                    ),
+                    PartId(
+                        1,
+                    ),
+                ],
+                connectors: [
+                    0,
+                ],
+            },
+            process: None,
+            span: 1160..1183,
+        },
+    ],
+    requirements: [
+        Requirement {
+            holds: true,
+            description: "stock > 0mm",
+            span: 441..452,
+        },
+        Requirement {
+            holds: true,
+            description: "tab > 0mm",
+            span: 467..476,
+        },
+        Requirement {
+            holds: true,
+            description: "allowance >= 0mm",
+            span: 491..507,
+        },
+        Requirement {
+            holds: true,
+            description: "allowance < 2mm",
+            span: 522..537,
+        },
+    ],
+    ensures: [],
+    obligations: [],
+    standard_parts: [],
+    targets: {
+        "casting": TargetInfo {
+            kind: "CASTING",
+            fields: {
+                "draft": Quantity {
+                    value: 0.03490658503988659,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 3.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "cnc_mill": TargetInfo {
+            kind: "CNC_MILL",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 1.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "fdm": TargetInfo {
+            kind: "FDM",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.7853981633974483,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 1.2,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "laser_cut": TargetInfo {
+            kind: "LASER_CUT",
+            fields: {},
+            span: 0..0,
+        },
+        "sla": TargetInfo {
+            kind: "SLA",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.5235987755982988,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 0.6,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "turning": TargetInfo {
+            kind: "TURNING",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 0.4,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+    },
+    dim_provenance: [],
+    member_names: [
+        (
+            ShapeId(
+                3,
+            ),
+            "base",
+        ),
+        (
+            ShapeId(
+                7,
+            ),
+            "upright",
+        ),
+    ],
+    manufacturing: Manufacturing {
+        default_process: Some(
+            "laser_cut",
+        ),
+        default_settings: {
+            "kerf": Quantity {
+                value: 0.18,
+                dim: Length,
+            },
+        },
+        parts: {
+            ShapeId(
+                7,
+            ): PartSpec {
+                process: None,
+                settings: {},
+                material: None,
+                material_span: None,
+                print_up: [
+                    0.0,
+                    1.0,
+                    0.0,
+                ],
+            },
+        },
+        assemblies: {
+            ShapeId(
+                11,
+            ),
+        },
+    },
+}
+manufacturing of `slot_stand` part ShapeId(3): PartManufacturing {
+    process: Some(
+        LaserCut,
+    ),
+    fdm: None,
+    material: None,
+    laser_kerf: Quantity {
+        value: 0.18,
+        dim: Length,
+    },
+}
+manufacturing of `slot_stand` part ShapeId(7): PartManufacturing {
+    process: Some(
+        LaserCut,
+    ),
+    fdm: None,
+    material: None,
+    laser_kerf: Quantity {
+        value: 0.18,
+        dim: Length,
+    },
+    print_up: [
+        0.0,
+        1.0,
+        0.0,
+    ],
+}
+----- end -----

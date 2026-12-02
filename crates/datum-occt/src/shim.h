@@ -115,6 +115,7 @@ struct OcctCtx {
   // Reflect `h` across the plane through the origin with normal (nx, ny, nz)
   // (gp_Trsf::SetMirror). Requires a non-zero finite normal and a VALID result of
   // positive volume (an inside-out solid is re-oriented); throws otherwise.
+  std::size_t trim_surface(std::size_t h, double u0, double u1, double v0, double v1);
   std::size_t mirror(std::size_t h, double nx, double ny, double nz);
   std::size_t fuse(std::size_t a, std::size_t b);
   std::size_t fuse_many(rust::Slice<const std::size_t> parts);
@@ -169,6 +170,9 @@ struct OcctCtx {
   // (arc = 1, one GC_MakeArcOfCircle edge — a true circle, so a revolve of it is a true
   // torus / sphere and an extrude a true cylinder). Adjacent edges share their vertex.
   // REQUIRES a closed wire, a valid planar face and a positive area, else it throws.
+  std::size_t surface_patch(std::size_t cols, rust::Slice<const double> poles);
+  std::size_t profile_ellipse(double rx, double ry);
+  std::size_t profile_spline(rust::Slice<const double> pts);
   std::size_t profile_outline(rust::Slice<const double> pts);
 
   // The surface type of every face of `h` in its canonical face map
@@ -415,7 +419,10 @@ struct OcctCtx {
   // profile's reach toward it (a local FOLD), a sweep that passes through itself
   // (non-adjacent pieces of the solid touch), a bad profile, or a kernel failure / invalid
   // result.
-  std::size_t sweep_point_path(std::size_t h, rust::Slice<const double> path_pts,
+  // Multiple profiles spaced evenly in angle. A zero pitch denotes a circular arc.
+  std::size_t analytic_sweep_sections(rust::Slice<const std::size_t> profiles,
+                                      double radius, double angle, double pitch);
+  std::size_t sweep_point_path(rust::Slice<const std::size_t> profiles, rust::Slice<const double> path_pts,
                                bool closed, rust::Slice<const double> up_dirs);
 
   // SAMPLE the spine sweep_point_path fits for these points (W6 cross-check of the pure-Rust
@@ -431,7 +438,9 @@ struct OcctCtx {
   // (and a non-null solid) before returning. Needs >= 2 sections (the caller enforces
   // it; the shim re-guards). An incompatible/non-coplanar set, or a kernel failure,
   // throws (-> a Rust Err), never a crash.
-  std::size_t loft(rust::Slice<const std::size_t> sections);
+  std::size_t stitch(rust::Slice<const std::size_t> faces);
+  std::size_t thicken(std::size_t face, double distance);
+  std::size_t loft(rust::Slice<const std::size_t> sections, bool check_intersections);
 
   // Assembly.
   std::size_t compound(rust::Slice<const std::size_t> parts);
@@ -484,6 +493,7 @@ struct OcctCtx {
   // the ray parameters (t >= 0). The intersector of the last shape is kept (`ray_shape`).
   rust::Vec<double> ray_hits(std::size_t h, rust::Slice<const double> rays);
   // The curves where the plane `p[axis] = offset` cuts `h` (flat, see the definition).
+  rust::Vec<double> laser_profile(std::size_t h);
   rust::Vec<double> section_curves(std::size_t h, std::uint8_t axis, double offset);
   TopoDS_Shape ray_shape;
   std::shared_ptr<IntCurvesFace_ShapeIntersector> ray_isect;

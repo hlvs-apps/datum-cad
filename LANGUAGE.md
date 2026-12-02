@@ -196,6 +196,7 @@ type := Ident                              ; a named type
 | Face | *(not writable as an annotation)* | field access on a Solid/Part (`body.inner`); `mesh(...)`; `provide(...)` (the interface it registers) |
 | FaceSet | *(not writable as an annotation)* | a `.face_<tag>` access on a Solid/Part (`b.face_top`) — a deterministic set of faces |
 | EdgeSet | *(not writable as an annotation)* | a `.edge_<tag>` access (`b.edge_vertical`) or `edge_between(...)` — a deterministic set of edges |
+| Surface | `Surface` | a 3D patch built by `surface_patch` or `trim_surface`, finished with `stitch` or `thicken` |
 | Profile | `Profile` | a `*_profile(...)` builtin (`rect_profile`, `circle_profile`, …) — an opaque closed 2D section |
 | Path | `Path` | a `*_path(...)` builtin (`arc_path`, `helix_path`, `point_path`, `closed_point_path`) — an opaque sweep path |
 | FitClass | `FitClass` | a fit symbol ident (`H7`, `g6`) |
@@ -894,7 +895,7 @@ expr_or_assign := expr ( '=' expr )? ';'
 ```
 
 - **`process <ident>;`** sets the build's default process. Only valid in `fn main`; `<ident>`
-  must be a builtin process (`fdm`, `sla`, `cnc_mill`, `turning`, `casting`).
+  must be a builtin process (`fdm`, `sla`, `cnc_mill`, `turning`, `casting`, `laser_cut`).
 - **`process fdm { infill: 0.2, perimeters: 3, running_clearance: 0.3mm };`** also declares
   the design's process **settings** ([§11.2](#112-process-settings-fdm)): every part made by
   that process inherits them, every unset field keeps its built-in default. A `process`
@@ -929,6 +930,10 @@ expr_or_assign := expr ( '=' expr )? ';'
   file), not a print file.
 - `part.process`, `part.material` and `part.print_up` are the **only** assignable forms; any
   other assignment target → `E0100`. Assign them on a `let`-bound part before `emit`-ing it.
+- An `emit` captures the manufacturing settings of its members. A later `process`
+  statement or part assignment applies to subsequent emits. If two emits include the
+  same part with different manufacturing settings, the compiler reports `E0707` at
+  the second emit and labels the first. Call the builder again for a separate part.
 - **A part's process, settings, material and print orientation belong to its geometry.** Two
   names bound to the same geometry (`let b = a;`) are one part: an assignment through either
   applies to both; two BINDINGS that WRITE different processes, settings, materials or print
@@ -1003,6 +1008,12 @@ All take **positional arguments only**.
 | `chamfer_in(solid, distance, region)` | `(Solid, Length, Solid)` | `Solid` |
 | `edge_between(a, b)` | `(FaceSet, FaceSet)` | `EdgeSet` |
 | `shell(solid, open, thickness)` | `(Solid, FaceSet \| [FaceSet], Length)` | `Solid` |
+| `surface_patch(rows)` | `([[(Length, Length, Length)]])` | `Surface` |
+| `trim_surface(surface, u_min, u_max, v_min, v_max)` | `(Surface, Number, Number, Number, Number)` | `Surface` |
+| `stitch(patches)` | `([Surface])` | `Solid` |
+| `thicken(surface, distance)` | `(Surface, Length)` | `Solid` |
+| `ellipse_profile(width, height)` | `(Length, Length)` | `Profile` |
+| `spline_profile(points)` | `([(Length, Length)])` | `Profile` |
 | `rect_profile(w, h)` | `(Length, Length)` | `Profile` |
 | `circle_profile(diameter)` | `(Length)` | `Profile` |
 | `regular_profile(sides, across_flats)` | `(Count, Length)` | `Profile` |
@@ -1016,6 +1027,8 @@ All take **positional arguments only**.
 | `point_path(points, up)` | `([(Length, Length, Length)], (n, n, n) \| [(n, n, n)])` | `Path` |
 | `closed_point_path(points, up)` | `([(Length, Length, Length)], (n, n, n) \| [(n, n, n)])` | `Path` |
 | `sweep(profile, path)` | `(Profile, Path)` | `Solid` |
+| `sweep_sections(profiles, path)` | `([Profile], Path)` | `Solid` |
+| `loft_sections(sections)` | `([(Profile, (Length, Length, Length), (Angle, Angle, Angle))])` | `Solid` |
 | `loft(profiles, height, axis)` | `([Profile], Length, Axis)` | `Solid` |
 | `linear_pattern(solid, count, spacing, axis)` | `(Solid, Count, Length, Axis)` | `Solid` |
 | `circular_pattern(solid, count, radius, axis)` | `(Solid, Count, Length, Axis)` | `Solid` |
@@ -1221,6 +1234,36 @@ holds); see the tag catalog in §8.3.
   real pipe (no polygon facets). A rounded rect is **exact** too: four straight sides and four
   true quarter-arc corners (`2r == h` drops the two sides the arcs meet across — a stadium;
   `2r == w == h` is the circle).
+- `surface_patch(rows: [[(Length, Length, Length)]]) -> Surface` creates a tensor-product
+  B-spline face from a rectangular net of control points in the part's modeling frame. Supply
+  2–64 rows of 2–64 columns with finite length coordinates. Columns run along **u**, rows
+  along **v**, and the face normal follows the cross product of those two tangents. In each
+  direction with `n` poles the degree is `min(3, n - 1)`. The distinct knots are evenly
+  spaced from 0 to 1, each end knot has multiplicity degree + 1 and every internal knot
+  has multiplicity 1. Weights are all 1. The four corners interpolate the corner poles.
+  Interior poles pull the surface over their local knot spans. A 4×4 net is one bicubic
+  Bézier patch. A larger net has interior knots for localized edits. A function may return
+  `Surface` or accept it in a list. A surface must be converted to a solid for fabrication.
+  A ragged or oversized net, or a zero-area or invalid face on build, gives `E0512`.
+  Fusion export puts the patch and any nested rectangular trims in one exact sheet
+  base feature. Changing a parameter that drives its poles or trim bounds requires
+  re-export (`W0910`); a constant sheet can feed a parametric thicken.
+  Example of a bilinear patch:
+  `surface_patch([[(0mm,0mm,0mm),(20mm,0mm,0mm)],[(0mm,10mm,0mm),(20mm,10mm,4mm)]])`.
+- `ellipse_profile(width: Length, height: Length)` builds an exact ellipse centered at the origin.
+  The arguments are the full diameters along local X and Y, in either size order. Both must be
+  positive (`E0439`). Example: `extrude(ellipse_profile(36mm, 24mm), 4mm, datum_z())`.
+  In native Fusion extrusions, revolutions, arc sweeps and ordinary lofts, the center and
+  orientation are constrained and both radii follow the diameter expressions. An ellipse
+  with equal diameters is exported as a circle. Re-export if an edit changes which
+  diameter is longer, including entering or leaving the circular case.
+- `spline_profile(points: [(Length, Length)])` builds a periodic interpolating B-spline through
+  3–1024 section-local landmarks. List them in boundary order, clockwise or counterclockwise,
+  and leave off the repeated endpoint. The landmark polygon must pass the same simplicity and
+  area checks as `polygon_profile` (`E0486`). The smooth curve may extend beyond the landmarks.
+  A curve that crosses itself between landmarks fails when built (`E0443`). For example,
+  `spline_profile([(6mm, 0mm), (2mm, 4mm), (-5mm, 2mm), (-4mm, -2mm), (0mm, -3mm)])`.
+  In Fusion export a closed spline uses the frozen-body fallback.
 - `polygon_profile([(x, y), …])` builds an **arbitrary simple polygon** through section-local
   `(Length, Length)` points in authored order (either winding — it is normalized to CCW keeping
   point 0 first). The first point is **not** repeated at the end. Vertices may be computed
@@ -1253,6 +1296,12 @@ holds); see the tag catalog in §8.3.
 - `extrude(profile, height, axis)` drags a `Profile` straight along `axis` (`+Z`) for `height`
   (a prism) — the degenerate, path-free sweep. height **positive** (`E0441`); a kernel build
   failure → `E0443`. Example: `extrude(regular_profile(6, 12.0mm), 25.0mm, datum_z())` — a hex post.
+- `trim_surface(surface, u_min, u_max, v_min, v_max) -> Surface` takes the rectangular
+  subdomain of a surface. U runs across control-net columns and V along rows.
+  Each pair of dimensionless bounds must satisfy `0 <= min < max <= 1` (E0515).
+  The retained face follows the original surface exactly. Another trim uses fractions
+  of that retained domain. For example, `trim_surface(s, 0.5, 1, 0, 1)` keeps the
+  second half in U. Use `thicken` or `stitch` to finish the face as a solid.
 - `arc_path(radius, angle)` / `helix_path(radius, pitch, turns)` build a **`Path`**: a circular
   arc (an elbow/bend) or a helix (a spring/thread, axial rise `pitch` per turn). radius **positive**
   and the arc angle in `(0, 2π]` (else `E0440`); a runaway helix turn count is also `E0440`.
@@ -1314,6 +1363,50 @@ holds); see the tag catalog in §8.3.
   point count / builder, the same ops) blend corner-to-corner in order, so author them starting
   from the corresponding corner. Mixed structures are matched by the kernel (may twist).
   Example: `loft([rect_profile(40.0mm, 20.0mm), circle_profile(15.0mm)], 30.0mm, datum_z())`.
+- `stitch(patches: [Surface]) -> Solid` sews 2–256 patches along coincident boundary
+  curves (1e-6 mm sewing tolerance), closes their shell, and orients it outward. Shared
+  edges can meet at a deliberate crease. The result must contain every supplied patch,
+  form one closed manifold shell, and pass the kernel's solid and self-intersection
+  checks. An open seam, extra patch, or disconnected shell is `E0513`. Fusion export
+  sews the sheet bodies with a native Stitch feature at the same tolerance.
+  For a smooth join between two bicubic Bézier patches, give them the same four
+  boundary poles in corresponding order. For each boundary pole B, choose the
+  adjacent control poles A and C on opposite sides so that C − B = B − A.
+  This matches the cross-boundary derivatives as well as positions. Stitching
+  alone also accepts a crease.
+- `thicken(patch: Surface, distance: Length) -> Solid` offsets a patch by a signed distance
+  along its normal and closes the perimeter to form a solid. The positive normal is
+  the cross product of increasing column and row directions. A negative length grows
+  material on the other side. Zero distance or an invalid result is `E0514`.
+  For example, `thicken(surface_patch([[(0mm,0mm,0mm), (10mm,0mm,0mm)],
+  [(0mm,8mm,0mm), (10mm,8mm,0mm)]]), 2mm)` makes a 10 × 8 × 2 mm slab above XY.
+  Fusion export emits a native one-sided Thicken feature with a signed thickness expression.
+- `sweep_sections(profiles: [Profile], path: Path) -> Solid` sweeps between successive
+  sections along the spine. Supply 2–256 compatible closed profiles. On a point path, profile
+  `i` lies at point `i` in its tangent/up frame, including a per-point bank. On an arc or
+  helix the stations are equally spaced in angle. A partial arc and a helix include both
+  endpoints. A full-turn arc with `n` sections puts them at `360deg * i / n`. Closed paths
+  join the final section back to the first. Each span uses a separate guided pipe so a
+  change in taper can form a crease at a station. A helix uses the same radial/axial frame
+  and section clearance rules as `sweep`. On a point path, both endpoint profiles must
+  clear the inside bend throughout their span. This conservative check can reject a taper
+  that would fit at its local width. Add a smaller station near the bend or increase its
+  radius. Fusion exports the result as a frozen body.
+  Example: `sweep_sections([circle_profile(8mm), ellipse_profile(12mm, 6mm),
+  circle_profile(5mm)], arc_path(40mm, 90deg))`.
+- `loft_sections([(profile, (x, y, z), (rx, ry, rz)), …]) -> Solid` blends profiles through
+  independently placed section planes in list order. Each profile starts in XY. The angles turn
+  the outline about the fixed part-local X axis, then Y, then Z, through the origin. The three
+  lengths then translate it to the section origin. Sections may tilt and be spaced unevenly.
+  The fit between stations is at most cubic. When every outline has the same number of
+  edges, the loft preserves their order. For spline sections, start at corresponding
+  landmarks and keep their winding consistent. With unequal edge counts the kernel
+  subdivides and matches the outlines.
+  For example, an offset transition ending on a tilted plane:
+  `loft_sections([(rect_profile(24mm, 12mm), (0mm, 0mm, 0mm), (0deg, 0deg, 0deg)), (circle_profile(14mm), (8mm, 0mm, 30mm), (0deg, 15deg, 0deg))])`.
+  Supply 2–256 sections (`E0442`). Incompatible sections, invalid solids and detected
+  self-intersections fail during geometry build (`E0443`). Parametric Fusion export uses
+  a frozen body for this operation.
 - `linear_pattern(solid, count, spacing, axis)` makes a **compound** of `count` copies of `solid`,
   copy `k` translated `k·spacing` along `axis` (`+Z`) — a row. It is a compound (never a boolean
   fuse), robust even when copies touch; `count == 1` is just the base. `count >= 1` (`E0423`),
@@ -1569,7 +1662,7 @@ Reserved callee names, parsed as ordinary calls; **positional args only**; all r
 | `obligation(pred, process)` | 2 | `Bool`, process ident | a **post-build measured** predicate, checked under `process`: ONE measurement call (`clearance`, `interference`, `volume` / `mass` / `weight` — optionally scaled by constants —, `safety_factor`, `max_deflection`, `spring_force`) compared, on either side, with ANY expression that evaluates to a number — a literal, a bound name, arithmetic, a call of a function or a module-qualified call (`<= core::chain_hold()`), evaluated exactly as if it were bound first |
 | `provide(face, signature [, locator])` | 2 or 3 | `Face`, `Struct(_)`, optional `Solid` | registers an interface on a face and returns it (one per face, duplicate → `E0332` — except several LOCATED interfaces, each with its own locator, §9.5); the optional `locator` makes it a **located** interface (its mate frame = the locator's construction frame, `E0356` if underivable) |
 | `connect(a, b [, center_distance])` | 2 or 3 | `Face`, `Face`, optional `Length` | joins two **provided** interfaces; 3rd arg overrides the nominal gear-mesh center distance |
-| `bolt(a, b, fastener)` | 3 | `Face`, `Face`, `StandardPart` | joins two **provided** interfaces through a purchased fastener |
+| `bolt(a, b, fastener[, washer])` | 3–4 | `Face`, `Face`, `StandardPart`[, `StandardPart`] | joins two provided interfaces. With four arguments, use a cap screw and matching plain washer. |
 | `bayonet(a, b, angle)` | 3 | `Face`, `Face`, `Angle` | joins two **provided** interfaces with a coaxial seat LOCKED by a twist of `angle`; `angle` must be in `(0, 2π]` (else `E0354`) |
 | `joint(receiver, mover)` | 2 | `Solid`, `Solid` (the PLACED features of one `ball_joint` / `hinge_joint` / `tongue_joint`; a locked joint's collar as a third) | a RETAINED JOINT (§9.3): a ball held in its socket / a pin in its barrel, free to move inside its operating range and PROVEN unable to come apart (`E0723` for bad operands) |
 | `ride(track, path, links, phase [, tensioner])` | 4–5 | `Solid`, `Path` (a `closed_point_path`), `[Solid]`, `Length`, optional `Tensioner` | a CLOSED CHAIN of `links` riding the track path, its loop closed by the tensioner (§9.4) — the links' poses are SOLVED, never stated |
@@ -2867,13 +2960,14 @@ fn main() { process fdm; emit hinged_clip(); }
 
 ## 10. Standard (norm) parts
 
-Three builders take **bare norm-designation tokens** (an identifier like `M8`, or an integer
+Four builders take **bare norm-designation tokens** (an identifier like `M8`, or an integer
 like `608` / `20`) — **not** ordinary expressions. A dimensioned number, an expression, or a
 fractional/negative number is rejected (`E0344`/`E0345`). They return `StandardPart`.
 
 | Builder | Arity | Example | Norm |
 |---|---|---|---|
 | `cap_screw(size, length)` | 2 | `cap_screw(M8, 20)` → M8×20 | ISO 4762 socket-head cap screw |
+| `plain_washer(size)` | 1 | `plain_washer(M8)` | ISO 7089 normal-series plain washer |
 | `hex_nut(size)` | 1 | `hex_nut(M8)` | ISO 4032 hex nut |
 | `ball_bearing(designation)` | 1 | `ball_bearing(608)` | ISO 15 / DIN 625 deep-groove bearing |
 
@@ -2896,6 +2990,19 @@ Only the modeled subsets exist; outside them is `E0343` at eval/check.
   | 8 | 13.0 | 8 | 6.0 | 1.25 | 12,16,20,25,30,35,40,50,60,70,80 |
   | 10 | 16.0 | 10 | 8.0 | 1.5 | 16,20,25,30,35,40,50,60,70,80,100 |
   | 12 | 18.0 | 12 | 10.0 | 1.75 | 20,25,30,35,40,50,60,70,80,100,120 |
+
+- **Plain washers (ISO 7089)** cover the same nine screw sizes. The washer exposes
+  `nominal`, `bore`, `outer_diameter`, and `thickness` as lengths. For example,
+  `plain_washer(M8)` gives an 8.4 mm bore, 16 mm outer diameter, and 1.6 mm thickness.
+  In `bolt(base.hole, cover.hole, cap_screw(M8, 20), plain_washer(M8))` the washer sits
+  against the cover and raises the screw head one washer thickness along the bolt axis.
+  At a located bolt the washer seats on the highest cover material under its annular
+  footprint. A footprint with no bearing material fails assembled STEP export (`E0504`).
+  Both appear in the assembly export and BOM. The BOM counts each installed screw and washer
+  even if several bolts reuse a catalog binding. Assembly measures each washer's overlap with
+  every assembly member and with the screws and washers at other bolt stations, using the
+  usual collision allowance. A size or family mismatch is `E0351`.
+  [Westfield Fasteners ISO 7089 dimension table](https://www.nutbolt.org/Datasheets/Washer_ISO7089_M.pdf)
 
 - **Hex nuts (ISO 4032), M2–M12.** A nut must **not** carry a length.
 
@@ -2936,9 +3043,8 @@ requires a k6 shaft seat + H7 housing bore). These are joined with `bolt`/`conne
 
 ## 11. Processes
 
-Five built-in process idents (plain identifiers). Used in `process <id>;`,
-`part.process = <id>;`, and as the 2nd arg of `obligation(pred, <id>)`. Each carries fixed
-parameters (mm / radians) — and `fdm` also has tunable settings (§11.2):
+Six built-in process idents (plain identifiers). Used in `process <id>;`,
+`part.process = <id>;`, and as the 2nd arg of `obligation(pred, <id>)`. Fixed parameters use mm and radians. FDM and laser cutting also have tunable settings.
 
 | ident | kind | parameters |
 |---|---|---|
@@ -2947,9 +3053,53 @@ parameters (mm / radians) — and `fdm` also has tunable settings (§11.2):
 | `cnc_mill` | CNC_MILL | min_wall = 0.8mm, tool_radius = 1.0mm |
 | `turning` | TURNING | min_wall = 0.8mm, tool_radius = 0.4mm |
 | `casting` | CASTING | min_wall = 3.0mm, draft = 2deg |
+| `laser_cut` | LASER_CUT | sheet thickness from geometry, adjustable `kerf` |
 
 Any other ident in a `process` statement is rejected ("expected one of fdm, sla, cnc_mill,
-turning, casting").
+turning, casting, laser_cut").
+
+### Laser-cut sheet parts
+
+Declare `process laser_cut { kerf: 0.16mm };` in `fn main`, or assign
+`plate.process = laser_cut { kerf: 0.16mm };` to a part or assembly. Settings
+inherit through enclosing assemblies. Read the build default with `laser_cut.kerf`.
+Kerf is the **full measured width of the cut** for the material, sheet thickness
+and machine settings. It accepts a Length from 0 to 5 mm. The default of 0 mm
+exports nominal contours for compensation in the cutter software.
+
+Model each plate at its finished dimensions, with its sheet normal along local
++Z or the part's `print_up`. The stock thickness comes from the solid. `datum verify`
+builds each plate and compares it in both directions against an extrusion of
+its end face. For a flat `surface_patch` perpendicular to the sheet normal,
+`thicken(patch, 2mm)` and `thicken(patch, -2mm)` both yield 2 mm stock.
+A warped patch, blind pocket, taper, enclosed cavity or disconnected body
+fails the through-cut check with `E0512`.
+
+`datum export <design> -o parts` writes one SVG and one ASCII DXF per laser plate
+alongside its STEP and STL. For one emitted plate, `datum build <design> -o panel.svg`
+or `-o panel.dxf` writes just the chosen cutter file. Both use closed centerlines at
+1:1 scale in millimetres, with holes before the outer contour. Datum offsets into
+the waste by half the kerf, so additional CAM compensation should be zero when
+using an already compensated file. A round beam can leave material at a sharp
+inside corner. Verification allows up to one beam radius of corner rounding:
+the entire nominal boundary must lie within one full kerf of the cutter
+centerline. A detail shallower than this rounding allowance can disappear.
+A tapered slot that loses more than the allowance fails verification.
+Lines and circular arcs remain vector primitives.
+Other smooth curves use chords at 0.001 mm deflection before compensation. SVG
+carries physical dimensions and DXF uses closed R2000 lightweight polylines with
+arc bulges. Each file records the measured stock thickness and the applied kerf
+(SVG attributes `data-stock-mm` and `data-kerf-mm`, a DXF group 999 comment).
+The cutter operator chooses machine power, feed and sheet layout.
+
+Use the ordinary connectors to assemble sheet parts with one another or with
+parts made by other processes. `datum assembly <design> -o stack.step` gives the solved
+3D assembly. `datum export <design> --target fusion -o fusion` builds the parametric nominal parts
+and joints, and stamps each plate component with `datum` attributes `process`,
+`kerf_mm` and `sheet_normal` at the exported values. Re-export cutter files after
+changing dimensions. The [bonded window assembly](examples/laser_plate_stack.datum)
+uses stacked sheets. The [tab-and-slot stand](examples/laser_slot_stand.datum)
+seats an upright in a through slot and sizes the fit allowance independently of kerf.
 
 ### 11.1 Design-for-manufacture (DFM) checks
 
@@ -2959,10 +3109,11 @@ malformed one. DFM checks run in the `check` phase (so `datum check` and `datum 
 them); unlike an `obligation(...)` (which is *deferred* and measured against built geometry), a DFM
 violation is a **hard compile error** (exit `1`).
 
-A DFM rule fires **only** when the emitted deliverable names a built-in process that declares the
-relevant threshold, and only on the robust symbolic pattern it can measure unambiguously — so a
-process-less program (or a shape the rule cannot measure) is never falsely rejected. On success the
-CLI prints a `DFM: manufacturability checks passed for <part> (<process>)` coverage line.
+DFM checks each assembly member against its resolved process, including any settings it inherits
+from an enclosing assembly. For example, an FDM ring in a laser-cut assembly must meet the FDM
+minimum wall. Laser-cut members have no process-wide minimum wall. Each rule requires a process
+that declares its threshold and a shape that the rule can measure. The CLI summarizes DFM
+coverage for emitted deliverables with a declared minimum-wall process.
 
 | code | rule (v1) |
 |---|---|
@@ -2970,8 +3121,7 @@ CLI prints a `DFM: manufacturability checks passed for <part> (<process>)` cover
 
 ### 11.2 Process settings (FDM)
 
-`fdm` carries tunable print settings (the other processes have none — a settings block on
-them is `E0700`). They are declared once for the design (`process fdm { … };`, first statement
+`fdm` carries tunable print settings. They are declared once for the design (`process fdm { … };`, first statement
 of `fn main`) and overridden per part (`part.process = fdm { … };`); a part's resolved settings
 are the built-in defaults ← the declared block ← its enclosing assemblies' then its own
 `fdm { … }` fields. Joint auto-fits and the print-aware FEM read them; `fdm.<setting>` reads the

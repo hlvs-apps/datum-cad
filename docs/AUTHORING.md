@@ -304,8 +304,8 @@ without it, exit 3.
 ## 3. The type system (what is assignable to what)
 
 Types you can write as an annotation: `Length`, `Angle`, `Count`, `Dimensionless`,
-`Bool`, `Solid`, `Part`, `Axis`, `FitClass`, `StandardPart`, `Material`, `Spring`,
-`SpringGuide`, `SpringSite`, `StopSite`, any declared
+`Bool`, `Solid`, `Part`, `Axis`, `Profile`, `Path`, `Surface`, `FitClass`, `StandardPart`, `Material`,
+`Spring`, `SpringGuide`, `SpringSite`, `StopSite`, any declared
 **struct name** (an imported module's `pub struct` as `alias::Name`, e.g. `lib::Seat`), plus
 list `[T]` and tuple `(T, U, …)` forms. A struct value is also a RECORD: read its fields with
 `s.field` (typed as declared; an undeclared field is `E0121`), so shared configuration can be
@@ -391,6 +391,9 @@ parameters require `mm`-dimensioned values; `Angle` parameters require `deg`/`ra
 | `circle_profile(d: Length)` | `Profile` | `circle_profile(12.0mm)` — a closed circle of **diameter** `d`, built as the **exact** circle (no polygon facets). `d` **positive** else `E0439` |
 | `regular_profile(n: Count, across_flats: Length)` | `Profile` | `regular_profile(6, 18.0mm)` — a regular `n`-gon sized by its **across-flats** distance (the hex-bar spanner size). `n >= 3` else `E0439` |
 | `rounded_rect_profile(w: Length, h: Length, r: Length)` | `Profile` | `rounded_rect_profile(40.0mm, 20.0mm, 5.0mm)` — a `w`x`h` rectangle with corner radius `r` (a slot): **exact** straight sides and true quarter-arc corners (`2r == h` is a stadium). dims **positive**, `2r <= w` and `2r <= h`, else `E0439` |
+| `surface_patch(rows: [[(Length, Length, Length)]])` | `Surface` | Draw a 2×2 through 64×64 rectangular control net in the modeling frame. Columns run along u and rows along v. Each interior pole influences its local knot spans. A 2×2 net produces a bilinear face, a 4×4 net a bicubic Bézier face. Convert the face to a solid to emit it. |
+| `ellipse_profile(width: Length, height: Length)` | `Profile` | `ellipse_profile(38mm, 22mm)` — an exact ellipse centered at the origin, full diameters along X and Y. Both positive (`E0439`). Fusion keeps both diameters editable in extrusions, revolutions, arc sweeps and ordinary lofts. Re-export if the major axis changes or the diameters become equal. |
+| `spline_profile(points: [(Length, Length)])` | `Profile` | `spline_profile([(6mm,0mm),(2mm,4mm),(-5mm,2mm),(-4mm,-2mm),(0mm,-3mm)])` — smooth closed outline through 3–1024 ordered landmarks. Omit the repeated endpoint. A degenerate or crossed landmark polygon gives `E0486`, a self-crossing interpolant gives `E0443` on build. |
 | `polygon_profile(points: [(Length, Length)])` | `Profile` | `polygon_profile([(0.0mm, 0.0mm), (40.0mm, 0.0mm), (40.0mm, 8.0mm), (0.0mm, 20.0mm)])` — an **arbitrary** closed outline through section-local points (either winding; do **not** repeat the first point). Vertices may be computed (`(w - h * tan(lean), h)`). < 3 / > 1024 points, a repeated point, zero area or a self-intersection → `E0486` at `datum check` |
 | `offset_profile(p: Profile, d: Length)` | `Profile` | `offset_profile(outline, 0.4mm)` — grow `p` outward by `d` (round convex corners), shrink when `d < 0`. An inward offset that collapses/splits the outline → `E0487` |
 | `fillet_profile(p: Profile, r: Length \| [Length])` | `Profile` | `fillet_profile(rect_profile(40.0mm, 20.0mm), 3.0mm)` rounds every sharp corner; `fillet_profile(poly, [0.0mm, 2.0mm, 2.0mm, 0.0mm])` one radius **per corner** in order (polygon: authored order; rect: CCW from lower-left; `0mm` = sharp). A radius that does not fit, a wrong count, or a round base → `E0488` |
@@ -399,7 +402,12 @@ parameters require `mm`-dimensioned values; `Angle` parameters require `deg`/`ra
 | `helix_path(radius: Length, pitch: Length, turns: Count)` | `Path` | `helix_path(20.0mm, 8.0mm, 5)` — a **helical** sweep path of `radius`, axial rise `pitch` per turn, for `turns` revolutions (a spring/thread). radius/pitch/turns **positive** (and not a runaway turn count) else `E0440`. `sweep` takes the profile as the helix's **axial section** (local `+X` radially outward, `+Y` along the axis, origin on the helix; the axis runs through `(-radius, 0, 0)`, a right-hand helix) — a V profile on a core is a screw thread; taller than `pitch` or reaching the axis → `E0443` |
 | `point_path(points: [(Length, Length, Length)], up)` / `closed_point_path(points, up)` | `Path` | `closed_point_path([(30mm * cos(i * 15deg), 20mm * sin(i * 15deg), 0mm) for i in 0..24], (0, 0, 1))` — a **smooth 3D spine through the points** (open, or a closed loop — do not repeat the first point). `up` keeps a swept profile upright: one unit-less direction `(x, y, z)`, or a `[(x, y, z)]` with **one per point** (for a path that climbs vertically or banks). < 2 (closed: 3) or > 10000 points, a repeated point, a collinear loop, a zero `up`, a wrong `up` count, or `up`s > 90° apart → `E0494` |
 | `sweep(profile: Profile, path: Path)` | `Solid` | `sweep(circle_profile(10.0mm), arc_path(30.0mm, 90deg))` — **drag** a 2D `profile` along a curved `path` (a pipe/elbow/spring). A degenerate profile → `E0439`; a degenerate path → `E0440`; a self-intersecting sweep (the path bends tighter than the section) → `E0443` |
+| `trim_surface(s: Surface, u_min, u_max, v_min, v_max)` | `Surface` | `trim_surface(s, 0.25, 0.75, 0, 1)` keeps the middle half in U over the full V range. Bounds are dimensionless fractions of the input surface's UV domain. Each interval must satisfy `0 <= min < max <= 1` (E0515). |
+| `sweep_sections(profiles: [Profile], path: Path)` | `Solid` | `sweep_sections([circle_profile(6mm), circle_profile(12mm)], arc_path(30mm,90deg))` builds a widening elbow. Give one profile per point of a point path, or 2–256 at equal angular intervals on an arc/helix. Closed paths wrap back to the first section. |
 | `loft(profiles: [Profile], height: Length, axis: Axis)` | `Solid` | `loft([rect_profile(40.0mm, 20.0mm), circle_profile(15.0mm)], 30.0mm, datum_z())` — **blend** between 2+ `profiles` placed evenly along `axis` (`+Z`) over `height` (a square-to-round transition). Fewer than 2 (or more than 256) profiles → `E0442`; height **positive** else `E0441`; incompatible sections → `E0443` |
+| `stitch(patches: [Surface])` | `Solid` | Sew 2–256 patch faces into one closed solid. Share the boundary curves along a seam. A missing side, duplicate patch, or disconnected shell fails with `E0513`. |
+| `thicken(patch: Surface, distance: Length)` | `Solid` | Offset one patch along its normal and close the sides. A negative length offsets the opposite way. A zero distance or failed solid is `E0514`. |
+| `loft_sections([(profile, (x, y, z), (rx, ry, rz)), …])` | `Solid` | Blend 2–256 independently placed sections, in list order. Give each origin in lengths and each rotation in angles about fixed X, Y, Z in that order. For parallel horizontal sections use `(0deg, 0deg, 0deg)`. |
 | `shell(solid: Solid, open: FaceSet \| [FaceSet], thickness: Length)` | `Solid` | `shell(b, b.face_top, 2.0mm)` — **hollow** `solid` to a uniform wall `thickness`, removing the named open faces (an open-top cup). The open faces are **face sets** from `.face_<tag>` on a `box`: `top` / `bottom` / `xmin` / `xmax` / `ymin` / `ymax` / `all`. A tag naming no face → `E0434`; thickness **positive** and under half the smallest extent else `E0437`; the open set non-empty and not all faces else `E0438` |
 | `fillet_edges(edges: EdgeSet, radius: Length)` | `Solid` | `fillet_edges(b.edge_vertical, 5.0mm)` — round **only** the named edges of a solid at a uniform `radius` (the **selective** fillet). `edges` is an **edge set** from `.edge_<tag>` on a `box`: `top` (4 top-rim) / `bottom` (4 bottom-rim) / `vertical` (4 uprights) / `all` (12) — or an `edge_between(...)`. A tag naming no edge → `E0434`; radius **positive** else `E0435`; too large for the smallest selected edge → `E0436` |
 | `chamfer_edges(edges: EdgeSet, distance: Length)` | `Solid` | `chamfer_edges(b.edge_top, 2.0mm)` — bevel **only** the named edges at a uniform setback `distance` (the **selective** chamfer). Same edge sets and error codes as `fillet_edges` |
@@ -457,6 +465,7 @@ These take **bare norm tokens** (an identifier like `M8`, or an integer like `60
 | Signature | Returns | Use it like this |
 |---|---|---|
 | `cap_screw(size, length)` | `StandardPart` | `cap_screw(M8, 20)` → ISO 4762 M8x20 (length is **required**) |
+| `plain_washer(size)` | `StandardPart` | `plain_washer(M8)` → ISO 7089 plain washer for an M8 screw |
 | `hex_nut(size)` | `StandardPart` | `hex_nut(M8)` → ISO 4032 (must **not** carry a length) |
 | `ball_bearing(designation)` | `StandardPart` | `ball_bearing(608)` → ISO 15 / DIN 625 |
 
@@ -467,6 +476,8 @@ Modeled subsets — outside these ⇒ `E0343`:
   M8 ∈ {12,16,20,25,30,35,40,50,60,70,80}). **M2.5 is written `M2_5`** (`M2.5` is not one
   token) and designated `M2.5x8`. `cap_screw(M7, 20)` → E0343 (unmodeled size);
   `cap_screw(M8, 23)` → E0343 (non-standard length).
+- **Plain washers** use the same nine sizes as cap screws. Read `nominal`, `bore`, `outer_diameter`, and `thickness`. For M8 these are 8, 8.4, 16, and 1.6 mm.
+  At a located bolt, provide bearing material under the washer's ring and leave room for nearby hardware. Two M8 washers on the same flat face intersect at 14 mm centre spacing. Run `datum assembly` to check the seated parts.
 - **Hex nuts** sizes `M2 M2_5 M3 M4 M5 M6 M8 M10 M12`.
 - **Ball bearings** exactly `623 625 608 6000 6200 6201`.
 
@@ -489,7 +500,7 @@ A `StandardPart` exposes named nominal dimensions via field access, each a `Leng
 | `nest(pocket: Face, part: Face)` | form-fit nest — located, NOT fastened; must be retained by a part closed over it | `nest(bin.coil_seat, coil.seat);` |
 | `panel_mount(hole: Face, part: Face[, nut])` | bought part through a panel hole, clamped by its own nut (all 6 DOF); the optional `nut` (`hex_nut(M…)` or a nut `Solid`) is placed under the panel, exported and collision-checked — needs `t: Length` in the hole's signature | `panel_mount(bin.socket_hole, socket.flange, hex_nut(M8));` |
 | `connect(a: Face, b: Face [, cd: Length])` | join two interfaces (opt. centre dist) | `connect(mesh(g1), mesh(g2));` or `connect(mesh(g1), mesh(g2), 48.0mm);` |
-| `bolt(a: Face, b: Face, fastener: StandardPart)` | join two interfaces through a fastener | `bolt(plate_a.inner, plate_b.inner, screw);` |
+| `bolt(a: Face, b: Face, fastener: StandardPart[, washer: StandardPart])` | join two interfaces through a fastener, optionally seating a matching washer beneath a cap screw head | `bolt(plate_a.inner, plate_b.inner, cap_screw(M8, 20), plain_washer(M8));` |
 | `bayonet(a: Face, b: Face, angle: Angle)` | join two interfaces with a coaxial seat LOCKED by a twist | `bayonet(sock.inner, pin.seat, 30deg);` |
 | `joint(receiver: Solid, mover: Solid [, lock: Solid])` | a RETAINED joint between the PLACED features of one `ball_joint` / `hinge_joint` / `peg_joint` / `tongue_joint` (idiom 6.11); the third operand is a locked joint's placed collar | `joint(sock, ball);` / `joint(sock, ball, lock);` |
 | `ride(track: Solid, path: Path, links: [Solid], phase: Length [, t: Tensioner])` | a CLOSED chain of jointed links riding a closed track path, the loop closed by a `tensioner(points, (x, y, z), lo, hi [, idler])` (idiom 6.12) | `ride(track, path, [a0, b1, a2, b3], 0mm, slide);` |
@@ -539,9 +550,9 @@ Notes:
 
 ### 4.5 Processes, materials, fit classes
 
-- **Processes** (bare idents): `fdm`, `sla`, `cnc_mill`, `turning`, `casting`. Use in
+- **Processes** (bare idents): `fdm`, `sla`, `cnc_mill`, `turning`, `casting`, `laser_cut`. Use in
   `process fdm;`, `part.process = cnc_mill;`, and as the 2nd arg of `obligation`. Any
-  other ident is `E0100` ("expected one of fdm, sla, cnc_mill, turning, casting").
+  other ident is `E0100` ("expected one of fdm, sla, cnc_mill, turning, casting, laser_cut").
   Declaring a process also enables **DFM (buildability) checks** — the compiler measures
   manufacturability off the IR and *rejects* a part its process cannot make (a hard
   `check`-phase error, not a deferred obligation). v1: the **minimum wall** of a bored
@@ -556,7 +567,11 @@ Notes:
   the `fit: FitClass` field of an interface struct: `Bore { d: 8.0mm, fit: H7 }`. A
   fit pair needs exactly one hole + one shaft; `H7/H7` (two holes) is invalid. An
   unmodeled symbol (`z9`) errors.
-- **Process settings** (FDM only): `process fdm { infill: 0.2, perimeters: 3,
+- **Laser cutting.** Use `process laser_cut { kerf: 0.16mm };` for sheet stock or
+  set `panel.process = laser_cut;` in a mixed assembly. Model through holes in a
+  constant-thickness solid. Run `datum verify <design>`, then `datum export <design> -o parts` for
+  kerf-compensated SVG and DXF files. [Laser-cut sheet parts](../LANGUAGE.md#laser-cut-sheet-parts)
+- **FDM settings**: `process fdm { infill: 0.2, perimeters: 3,
   running_clearance: 0.3mm };` as the FIRST statement of `fn main` declares the design's
   print settings; `part.process = fdm { infill: 1.0 };` overrides per part (unset fields
   inherit). Settings: `running_clearance`, `print_in_place_clearance`, `xy_tolerance`,
@@ -1537,7 +1552,7 @@ mis-drilled hole pattern), `E0366` (`datum assembly`) a nested part not retained
 robot-plan on located connectors. Assembled export (`datum assembly -o`): `E0501` not `.step`,
 `E0502` writer failure, `E0503` an unplaced member, `E0504` an unplaceable fastener. Per-part
 export (`datum export -o <dir>`): `E0508` `-o` not a directory, `E0509` nothing to fabricate,
-`E0510` a write failed (the export's files are removed). Parametric export (`datum export
+`E0510` a write failed (the export's files are removed), `E0512` invalid laser stock or cut path. Parametric export (`datum export
 --target fusion -o <dir>`, §4e of ERRORS.md): `W0901` a value that moves with a parameter but no
 expression records (exported frozen), `W0910` a subtree exported as a frozen body, `W0911` a
 derived parameter no expression records, `W0912` a decision no expression records, `W0913` a

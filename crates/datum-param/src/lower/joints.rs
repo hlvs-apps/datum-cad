@@ -776,7 +776,7 @@ fn member_joint<B: GeometryBackend>(
         }
     } else {
         match conn.kind {
-            ConnectorKind::Bolted { .. } | ConnectorKind::FaceMate => {
+            ConnectorKind::Bolted { .. } | ConnectorKind::BoltedWithWasher { .. } | ConnectorKind::FaceMate => {
                 (stack(sx, shape(from))?, sx.identity()?)
             }
             ConnectorKind::GearMesh => match gear_cd(sx, e.connector)? {

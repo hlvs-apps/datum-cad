@@ -358,6 +358,34 @@ fn different_machines_contribute_every_hinge_copy_to_export_and_bom() {
 }
 
 #[test]
+fn a_laser_plate_and_a_living_hinge_export_with_their_own_processes() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = include_str!("fixtures/spring_flexure/shared_hinge.datum").replace(
+        "support.material = petg;",
+        "support.process = laser_cut { kerf: 0.18mm };",
+    );
+    let input = design(&dir, &source);
+    let out = dir.path().join("parts");
+    let output = run(&input, "export", &["-o", out.to_str().unwrap()], 0);
+    assert!(output.contains("base-lid-living-hinge` × 2"), "{output}");
+    for extension in ["svg", "dxf"] {
+        for stem in ["support", "support-2"] {
+            assert!(out.join(format!("{stem}.{extension}")).is_file(), "{output}");
+        }
+        assert!(!out.join(format!("base-lid-living-hinge.{extension}")).exists());
+    }
+    for extension in ["step", "stl"] {
+        assert!(out.join(format!("base-lid-living-hinge.{extension}")).is_file());
+    }
+    let bom = run(&input, "bom", &[], 0);
+    assert!(bom.lines().any(|line| {
+        line.trim_start().starts_with("2 ")
+            && line.contains("base-lid-living-hinge")
+            && line.contains("living hinge print")
+    }), "{bom}");
+}
+
+#[test]
 fn fusion_freezes_the_web_and_connector_at_the_working_pose() {
     let dir = tempfile::tempdir().unwrap();
     let input = design(&dir, CLIP);

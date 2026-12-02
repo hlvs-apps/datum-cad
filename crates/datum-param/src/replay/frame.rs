@@ -192,6 +192,13 @@ pub(crate) enum Loop {
     Outline(Vec<OutlinePoint>),
     /// An exact circle.
     Circle { c: (f64, f64), r: f64 },
+    /// Exact ellipse. Its first semi-axis makes angle `angle` with local +X.
+    Ellipse {
+        c: (f64, f64),
+        rx: f64,
+        ry: f64,
+        angle: f64,
+    },
 }
 
 impl Loop {
@@ -209,6 +216,16 @@ impl Loop {
                     .collect(),
             ),
             Loop::Circle { c, r } => Loop::Circle { c: f(*c), r: *r },
+            Loop::Ellipse { c, rx, ry, angle } => {
+                let center = f(*c);
+                let x = f((c.0 + angle.cos(), c.1 + angle.sin()));
+                Loop::Ellipse {
+                    c: center,
+                    rx: *rx,
+                    ry: *ry,
+                    angle: (x.1 - center.1).atan2(x.0 - center.0),
+                }
+            }
         }
     }
 
@@ -221,7 +238,7 @@ impl Loop {
                 .iter()
                 .flat_map(|v| std::iter::once(v.at).chain(v.arc_through))
                 .collect(),
-            Loop::Circle { c, .. } => vec![*c],
+            Loop::Circle { c, .. } | Loop::Ellipse { c, .. } => vec![*c],
         }
     }
 
@@ -237,6 +254,12 @@ impl Loop {
                 } else {
                     m - r
                 }
+            }
+            Loop::Ellipse { c, rx, ry, angle } => {
+                let (sa, ca) = angle.sin_cos();
+                let radius = (rx * (ca * q.0 + sa * q.1)).hypot(ry * (-sa * q.0 + ca * q.1));
+                let mid = s(*c);
+                if mid >= 0.0 { mid + radius } else { mid - radius }
             }
             _ => self
                 .points()
@@ -262,6 +285,19 @@ impl Loop {
             Loop::Outline(o) => {
                 let ccw = outline_ccw(o).map_err(|m| format!("an invalid outline: {m}"))?;
                 kernel(backend.profile_outline(&ccw))
+            }
+            Loop::Ellipse { c, rx, ry, angle } => {
+                if ![rx, ry].iter().all(|v| v.is_finite() && **v > 0.0) {
+                    return Err("ellipse diameters must be finite and positive".to_string());
+                }
+                let mut h = kernel(backend.profile_ellipse(*rx, *ry))?;
+                if *angle != 0.0 {
+                    h = kernel(backend.rotate_z(h, *angle))?;
+                }
+                if *c != (0.0, 0.0) {
+                    h = kernel(backend.translate(h, c.0, c.1, 0.0))?;
+                }
+                Ok(h)
             }
             Loop::Circle { c, r } => {
                 if !(r.is_finite() && *r > 0.0) {

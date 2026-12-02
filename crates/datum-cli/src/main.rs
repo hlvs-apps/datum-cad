@@ -51,6 +51,7 @@ use std::process::ExitCode;
 mod gate_cache;
 mod spring_report;
 mod inspect;
+mod laser;
 mod motion;
 mod param_export;
 mod part_export;
@@ -99,7 +100,7 @@ enum Command {
         /// The .datum source file to compile.
         file: PathBuf,
 
-        /// Output file. Extension selects the format: `.stl`, `.step`, `.stp`.
+        /// Output file: .stl, .step, .stp, or .svg / .dxf for a single laser_cut plate.
         #[arg(short, long)]
         output: Option<PathBuf>,
 
@@ -155,7 +156,7 @@ enum Command {
         file: PathBuf,
 
         /// Output DIRECTORY (REQUIRED; created if missing). Receives `<part>.step` +
-        /// `<part>.stl` per part. An existing non-directory is refused (E0508).
+        /// `<part>.stl` per part, plus SVG and DXF cut paths for laser plates. An existing non-directory is refused (E0508).
         #[arg(short, long)]
         output: PathBuf,
 
@@ -1296,6 +1297,15 @@ fn run_build(
     ) {
         return code;
     }
+    if !output
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("svg") || s.eq_ignore_ascii_case("dxf"))
+    {
+        if let Err(code) = laser::verify(design, &emit_roots(&result), &source) {
+            return code;
+        }
+    }
     match export(design, emitted, output, deflection) {
         Ok((message, warnings)) => {
             render_warnings(&warnings, &source);
@@ -1813,7 +1823,7 @@ fn run_export(
         );
         return ExitCode::from(2);
     }
-    if !output.is_dir() && matches!(ext.as_str(), "stl" | "step" | "stp") {
+    if !output.is_dir() && matches!(ext.as_str(), "stl" | "step" | "stp" | "svg" | "dxf") {
         eprintln!(
             "[E0508] Error: `datum export -o` writes a DIRECTORY of per-part files; `{}` \
              names a single `.{ext}` file — pass a directory (or use `datum build -o` for \
@@ -1913,6 +1923,14 @@ fn run_export(
                     p.stl.display(),
                     p.triangles
                 );
+                if let Some((svg, dxf, thickness)) = &p.cut {
+                    println!(
+                        "  laser cut ({} mm stock): {} + {}",
+                        datum_core::ir::format_value(*thickness),
+                        svg.display(),
+                        dxf.display()
+                    );
+                }
             }
             // A mechanism assembly also gets its GLOBAL STEP (every part at its solved
             // pose, real threads, identical parts one product placed many times), planned
@@ -1927,8 +1945,14 @@ fn run_export(
                 );
             }
             let n = exported.parts.len();
+            let plates = exported.parts.iter().filter(|p| p.cut.is_some()).count();
+            let cuts = if plates > 0 {
+                format!(" + {plates} SVG + {plates} DXF")
+            } else {
+                String::new()
+            };
             println!(
-                "OK: wrote {n} part{} to {} ({n} STEP + {n} STL)",
+                "OK: wrote {n} part{} to {} ({n} STEP + {n} STL{cuts})",
                 if n == 1 { "" } else { "s" },
                 output.display()
             );
@@ -1984,7 +2008,12 @@ fn run_target_export(args: &param_export::TargetArgs<'_>) -> ExitCode {
         );
         return ExitCode::from(2);
     }
-    if !output.is_dir() && matches!(ext.as_str(), "stl" | "step" | "stp" | "ts" | "js") {
+    if !output.is_dir()
+        && matches!(
+            ext.as_str(),
+            "stl" | "step" | "stp" | "svg" | "dxf" | "ts" | "js"
+        )
+    {
         eprintln!(
             "[E0508] Error: `datum export -o` writes a DIRECTORY of files; `{}` names a single \
              `.{ext}` file — pass a directory",
@@ -2035,6 +2064,9 @@ fn run_verify(file: &Path, fem: bool) -> ExitCode {
         eprintln!("error: internal: compile succeeded but produced no IR to verify");
         return ExitCode::from(2);
     };
+    if let Err(code) = laser::verify(design, &emit_roots(&result), &source) {
+        return code;
+    }
     // A tilted gear chain still discharges (meshes are interference-free), so warn
     // about the off-axis layout here rather than let `verify` pass it silently.
     emit_layout_warnings(design, &source);
@@ -2313,6 +2345,9 @@ fn run_assembly(file: &Path, output: Option<&Path>, fem: bool) -> ExitCode {
         );
         return ExitCode::from(2);
     }
+    if let Err(code) = laser::verify(design, &emit_roots(&result), &source) {
+        return code;
+    }
     // The joint proofs run once for every deliverable; each section shows its own rows.
     // The gate's verdict (every deliverable's joint proofs + jointed insertion orders),
     // computed once — or reused from the gate-verdict cache.
@@ -2570,6 +2605,17 @@ fn assemble_deliverable(
             n.part,
             n.member,
             n.detail
+        );
+    }
+    for w in &collision.washers {
+        println!("{}: washer at connector #{} / part #{} — {}",
+            w.status.tag(), w.connector, w.member, w.detail);
+    }
+    for pair in &collision.bolt_hardware {
+        println!(
+            "{}: washer at connector #{} / {} at connector #{} — {}",
+            pair.status.tag(), pair.washer_connector, pair.other_kind.name(),
+            pair.other_connector, pair.detail
         );
     }
     println!(
@@ -4677,6 +4723,8 @@ fn export(
     };
 
     match ext.as_str() {
+        "svg" | "dxf" => laser::write_single(design, emitted, &mut backend, handle, output, &ext)
+            .map(|message| (message, warnings)),
         "stl" => {
             // The STL is a print file: a SINGLE part is written in its print orientation
             // (W7 B7, like `datum export`); an assembly's STL is the assembled picture.
@@ -4729,7 +4777,7 @@ fn export(
             Ok((message, warnings))
         }
         other => {
-            eprintln!("error: unsupported output extension `.{other}` (use .stl, .step, or .stp)");
+            eprintln!("error: unsupported output extension `.{other}` (use .stl, .step, .stp, .svg, or .dxf)");
             Err(vec![])
         }
     }

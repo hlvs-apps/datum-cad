@@ -595,6 +595,25 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
         }
     }
 
+    /// The kernel's exact default boundary geometry, shared by fixed bodies and sheets.
+    pub fn describe_shape(&mut self, root: ShapeId, span: Span) -> Result<Box<BrepDesc>, Vec<Diagnostic>> {
+        let design = self.design;
+        Ok(match self.described.get(&root) {
+            Some(d) => d.clone(),
+            None => {
+                let (handle, _) =
+                    datum_core::geom::lower_shape_to(design, &mut *self.backend, root)?;
+                let d = Box::new(
+                    self.backend
+                        .describe_brep(handle)
+                        .map_err(|e| vec![e.into_diagnostic(span)])?,
+                );
+                self.described.insert(root, d.clone());
+                d
+            }
+        })
+    }
+
     /// [`Self::freeze`], with the reason the subtree has no parametric form (said in the
     /// `W0910`).
     pub fn freeze_because(
@@ -617,20 +636,7 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
                 shape.span,
             )]);
         }
-        let desc = match self.described.get(&root) {
-            Some(d) => d.clone(),
-            None => {
-                let (handle, _) =
-                    datum_core::geom::lower_shape_to(design, &mut *self.backend, root)?;
-                let d = Box::new(
-                    self.backend
-                        .describe_brep(handle)
-                        .map_err(|e| vec![e.into_diagnostic(shape.span)])?,
-                );
-                self.described.insert(root, d.clone());
-                d
-            }
-        };
+        let desc = self.describe_shape(root, shape.span)?;
         // A flattened spring assembly also freezes connector-driven member poses.
         // Shape slots alone cannot account for changes to those poses.
         let ignores = if datum_core::assembly_export::spring_assembly_graph(design, root).is_some() {
@@ -758,6 +764,13 @@ pub fn subtree_objects(design: &Design, root: ShapeId) -> BTreeSet<IrObject> {
             ShapeKind::Sweep { profile, path } => {
                 profiles.push(*profile);
                 paths.push(*path);
+            }
+            ShapeKind::SweepSections { profiles: ps, path } => {
+                profiles.extend(ps.iter().copied());
+                paths.push(*path);
+            }
+            ShapeKind::PlacedLoft { sections } => {
+                profiles.extend(sections.iter().map(|s| s.profile))
             }
             ShapeKind::Loft { profiles: ps, .. } => profiles.extend(ps.iter().copied()),
             _ => {}

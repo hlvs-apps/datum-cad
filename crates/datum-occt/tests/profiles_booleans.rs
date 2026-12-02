@@ -598,3 +598,313 @@ fn a_fillet_of_an_offset_round_profile_is_already_round_at_check() {
         );
     }
 }
+
+#[test]
+fn ellipse_profile_preserves_diameters_and_exact_area_in_either_orientation() {
+    for (width, height) in [(12, 6), (6, 12), (10, 10)] {
+        let body =
+            format!("return extrude(ellipse_profile({width}mm, {height}mm), 5mm, datum_z());");
+        let (mut backend, prism) = build(&body).unwrap();
+        close(
+            backend.volume(prism).unwrap(),
+            PI * f64::from(width * height) * 1.25,
+            1e-8,
+            "elliptical prism",
+        );
+        let bounds = backend.measure_bbox_tight(prism).unwrap();
+        close(
+            bounds.max[0] - bounds.min[0],
+            width.into(),
+            1e-6,
+            "X diameter",
+        );
+        close(
+            bounds.max[1] - bounds.min[1],
+            height.into(),
+            1e-6,
+            "Y diameter",
+        );
+    }
+}
+
+#[test]
+fn spline_profile_interpolates_the_landmarks_in_both_windings() {
+    let points = "[(8mm,0mm),(3mm,6mm),(-6mm,4mm),(-7mm,-2mm),(0mm,-5mm)]";
+    let (mut backend, prism) = build(&format!(
+        "return extrude(spline_profile({points}), 3mm, datum_z());"
+    ))
+    .unwrap();
+    // The smoothly joined spans pass through every authored point.
+    let sample = [
+        [8., 0., 1.],
+        [3., 6., 1.],
+        [-6., 4., 1.],
+        [-7., -2., 1.],
+        [0., -5., 1.],
+    ];
+    let classes = backend.classify_points(prism, &sample, 1e-6).unwrap();
+    assert!(
+        classes
+            .iter()
+            .all(|c| *c == datum_core::geom::PointClass::OnBoundary),
+        "{classes:?}"
+    );
+    let cw = volume_of("return extrude(spline_profile([(8mm,0mm),(0mm,-5mm),(-7mm,-2mm),(-6mm,4mm),(3mm,6mm)]), 3mm, datum_z());");
+    close(cw, backend.volume(prism).unwrap(), 1e-8, "clockwise spline");
+}
+
+#[test]
+fn invalid_smooth_profile_inputs_are_local_check_errors() {
+    for (profile, code) in [
+        ("ellipse_profile(0mm, 12mm)", "E0439"),
+        (
+            "spline_profile([(0mm,0mm),(5mm,0mm),(3mm,6mm),(0mm,0mm)])",
+            "E0486",
+        ),
+        ("spline_profile([(0mm,0mm),(1mm,0mm),(3mm,0mm)])", "E0486"),
+        ("spline_profile([(0mm,0mm),(5deg,0mm),(3mm,6mm)])", "E0114"),
+    ] {
+        let result = compile(&format!(
+            "fn main() {{ process fdm; emit extrude({profile}, 3mm, datum_z()); }}"
+        ));
+        assert!(!result.accepted());
+        assert!(
+            result
+                .diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some(code)),
+            "{profile}: {:?}",
+            result.diagnostics
+        );
+    }
+}
+
+#[test]
+fn placed_loft_passes_through_the_offset_middle_section_at_its_authored_height() {
+    // At z=3 the 12 mm diameter section is centered at x=2, so the exact crossings
+    // of the ray at y=1 are x=2 ± sqrt(35), regardless of kernel interpolation.
+    let (mut b, h) = build(
+        "let flat = (0deg, 0deg, 0deg);
+         return loft_sections([(circle_profile(10mm), (0mm, 0mm, 0mm), flat),
+                               (circle_profile(12mm), (2mm, 0mm, 3mm), flat),
+                               (circle_profile(9mm), (6mm, 0mm, 14mm), flat)]);",
+    )
+    .expect("three placed sections loft");
+    let hits = b.ray_hits(h, &[[-20., 1., 3., 1., 0., 0.]]).expect("ray");
+    assert_eq!(hits[0].len(), 2, "{hits:?}");
+    close(hits[0][0], 22. - 35.0_f64.sqrt(), 1e-6, "middle left");
+    close(hits[0][1], 22. + 35.0_f64.sqrt(), 1e-6, "middle right");
+}
+
+#[test]
+fn placed_loft_rotates_about_fixed_axes_before_moving_the_section() {
+    // X +90 then Z +90 turns local X to world Y, Y to Z and Z to X.
+    // The result is a 6 x 4 x 2 prism along X. Check its location as well as volume.
+    let (mut b, h) = build(
+        "let p = rect_profile(4mm, 2mm);
+         let r = (90deg, 0deg, 90deg);
+         return loft_sections([(p, (10mm, 5mm, 3mm), r), (p, (16mm, 5mm, 3mm), r)]);",
+    )
+    .expect("oriented loft");
+    let bb = b.measure_bbox(h).expect("bounds");
+    for (got, want) in bb
+        .min
+        .into_iter()
+        .chain(bb.max)
+        .zip([10., 3., 2., 16., 7., 4.])
+    {
+        assert!((got - want).abs() < 1e-6, "{bb:?}");
+    }
+    close(b.volume(h).expect("volume"), 48., 1e-7, "turned loft");
+}
+
+#[test]
+fn placed_loft_rejects_flat_geometry_and_bad_section_lists() {
+    lower_err(
+        "let p = rect_profile(5mm, 5mm);
+               let r = (0deg, 0deg, 0deg);
+               return loft_sections([(p, (0mm, 0mm, 0mm), r), (p, (12mm, 0mm, 0mm), r)]);",
+        "E0443",
+    );
+    lower_err(
+        "let p = rect_profile(12mm, 12mm);
+               return loft_sections([(p, (0mm, 0mm, 0mm), (0deg, 0deg, 0deg)),
+                                     (p, (0mm, 0mm, 2mm), (80deg, 0deg, 0deg))]);",
+        "E0443",
+    );
+    for (sections, code) in [
+        ("[(p, (0mm, 0mm, 0mm), (0deg, 0deg, 0deg))]", "E0442"),
+        (
+            "[(p, (0mm, 0mm, 0mm), (0deg, 0deg, 0deg)) for i in 0..257]",
+            "E0442",
+        ),
+        ("[(p, (0mm, 0mm, 0mm), (0mm, 0mm, 0mm))]", "E0100"),
+    ] {
+        let result = compile(&format!(
+            "fn main() {{ let p = circle_profile(4mm); emit loft_sections({sections}); }}"
+        ));
+        assert!(
+            result
+                .diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some(code)),
+            "{:?}",
+            result.diagnostics
+        );
+    }
+}
+
+#[test]
+fn smooth_profiles_feed_sweep_revolve_and_loft() {
+    // Sweeping the exact ellipse through a 90° elbow: centroid distance times area.
+    close(
+        volume_of("return sweep(ellipse_profile(4mm, 6mm), arc_path(30mm,90deg));"),
+        PI * 6.0 * 30.0 * PI / 2.0,
+        1e-6,
+        "elliptical elbow",
+    );
+    let profile = "spline_profile([(6mm,0mm),(2mm,4mm),(-5mm,2mm),(-4mm,-2mm),(0mm,-3mm)])";
+    let (mut reference, prism) =
+        build(&format!("return extrude({profile}, 8mm, datum_z());")).unwrap();
+    let (mut backend, loft) = build(&format!(
+        "let p = {profile}; return loft([p,p], 8mm, datum_z());"
+    ))
+    .unwrap();
+    close(
+        backend.volume(loft).unwrap(),
+        reference.volume(prism).unwrap(),
+        1e-6,
+        "parallel spline loft",
+    );
+    // Compare the actual interpolated boundary between stations. These rays miss
+    // both section seams and the spline landmarks.
+    let rays = [[-20., 1., 4., 1., 0., 0.], [1., -20., 4., 0., 1., 0.]];
+    let expected = reference.ray_hits(prism, &rays).unwrap();
+    let actual = backend.ray_hits(loft, &rays).unwrap();
+    for (a, b) in actual.iter().zip(expected) {
+        assert_eq!(a.len(), 2);
+        assert_eq!(b.len(), 2);
+        for (&hit, want) in a.iter().zip(b) {
+            assert!((hit - want).abs() < 1e-5, "boundary {hit} vs {want}");
+        }
+    }
+    let ring = volume_of(&format!("return revolve({profile}, 360deg, 20mm);"));
+    assert!(ring > 100.0 * reference.volume(prism).unwrap() / 8.0);
+}
+
+#[test]
+fn spline_that_crosses_between_simple_landmarks_is_rejected_by_the_kernel() {
+    // The thin tongue between the two tall arms folds across its neighboring arm
+    // under interpolation, though all edges of the landmark polygon are disjoint.
+    lower_err("return extrude(spline_profile([(0mm,0mm),(20mm,0mm),(20mm,20mm),(11mm,20mm),(11mm,1mm),(10mm,1mm),(10mm,20mm),(0mm,20mm)]), 3mm, datum_z());", "E0443");
+}
+
+#[test]
+fn varying_sweep_follows_the_curved_spine_and_meets_each_section() {
+    // All three point-path stations lie in XY. Local Y is world +Z. The
+    // middle station rises 12 mm from the chord and is 10 mm tall.
+    let (mut b, h) = build(
+        "let path = point_path([(0mm, 0mm, 0mm), (20mm, 12mm, 0mm), (40mm, 0mm, 0mm)], (0,0,1));
+         return sweep_sections([rect_profile(4mm, 2mm), rect_profile(6mm, 10mm),
+                                rect_profile(2mm, 4mm)], path);",
+    ).unwrap();
+    let mut hits = b.ray_hits(h, &[[20., 12., -20., 0., 0., 1.], [20., 0., -20., 0., 0., 1.]]).unwrap();
+    // A ray on a shared edge sees one hit on each adjacent face.
+    for ray in &mut hits { ray.dedup_by(|a, b| (*a - *b).abs() < 1e-6); }
+    assert_eq!(hits[0].len(), 2, "{hits:?}");
+    close(hits[0][0], 15., 1e-5, "middle bottom");
+    close(hits[0][1], 25., 1e-5, "middle top");
+    assert!(hits[1].is_empty(), "the sweep must leave the straight chord clear");
+}
+
+#[test]
+fn varying_sweep_between_two_circles_is_a_frustum_on_a_straight_path() {
+    let v = volume_of(
+        "return sweep_sections([circle_profile(4mm), circle_profile(8mm)],
+                point_path([(0mm, 0mm, 0mm), (30mm, 0mm, 0mm)], (0,0,1)));",
+    );
+    close(v, PI * 30. * (4. + 8. + 16.) / 3., 1e-5, "tapered round sweep");
+}
+
+#[test]
+fn closed_varying_sweep_has_a_bore_and_meets_its_seam_section() {
+    let (mut b, h) = build(
+        "let ring = closed_point_path([(30mm,0mm,0mm), (0mm,30mm,0mm),
+                                       (-30mm,0mm,0mm), (0mm,-30mm,0mm)], (0,0,1));
+         return sweep_sections([circle_profile(4mm), circle_profile(6mm),
+                                circle_profile(8mm), circle_profile(6mm)], ring);",
+    ).unwrap();
+    let rays = [[30.,0.,-20.,0.,0.,1.], [-30.,0.,-20.,0.,0.,1.], [0.,0.,-20.,0.,0.,1.]];
+    let mut hits = b.ray_hits(h, &rays).unwrap();
+    // A ray on a shared edge sees one hit on each adjacent face.
+    for ray in &mut hits { ray.dedup_by(|a, b| (*a - *b).abs() < 1e-6); }
+    assert_eq!(hits[0].len(), 2, "{hits:?}");
+    assert_eq!(hits[1].len(), 2, "{hits:?}");
+    close(hits[0][1] - hits[0][0], 4., 1e-5, "seam section");
+    close(hits[1][1] - hits[1][0], 8., 1e-5, "opposite section");
+    assert!(hits[2].is_empty());
+}
+
+#[test]
+fn varying_sweep_requires_one_section_per_point() {
+    let r = compile("fn main() { let p = circle_profile(4mm);
+        let path = point_path([(0mm,0mm,0mm), (10mm,0mm,0mm), (20mm,0mm,0mm)], (0,0,1));
+        emit sweep_sections([p,p], path); }");
+    assert!(r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0442")), "{:?}", r.diagnostics);
+}
+
+#[test]
+fn varying_analytic_sweeps_recover_exact_arc_and_helix_volumes_for_equal_sections() {
+    for (spine, length) in [
+        ("arc_path(20mm,90deg)", PI * 10.),
+        ("arc_path(20mm,360deg)", PI * 40.),
+        ("helix_path(20mm,10mm,2)", PI * 80.),
+    ] {
+        let v = volume_of(&format!(
+            "let p = rect_profile(2mm,4mm); return sweep_sections([p,p,p],{spine});"
+        ));
+        close(v, length * 8., 2e-4, spine);
+    }
+}
+
+#[test]
+// Value: protects=the measured bounds contain the outer rim of a full-turn sweep;
+// fails_when=the surface extremum at a quarter turn is missed;
+// why_new=the equal-section volume cannot detect incorrect bounds; seam=none;
+// no_claim=other profiles and spines.
+fn closed_analytic_sweep_bounds_include_the_outer_rim_between_sections() {
+    let (mut backend, ring) = build(
+        "let p = ellipse_profile(4mm, 4mm); return sweep_sections([p, p], arc_path(20mm, 360deg));",
+    )
+    .unwrap();
+    let crossings = backend.ray_hits(ring, &[[20., 0., 0., 0., 0., 1.]]).unwrap();
+    let rim = crossings[0].iter().copied().max_by(f64::total_cmp).unwrap();
+    close(rim, 22., 1e-6, "outer radius on the positive Z ray");
+    let bounds = backend.measure_bbox_tight(ring).unwrap();
+    close(bounds.max[2], rim, 1e-6, "tight upper Z bound");
+}
+
+#[test]
+fn varying_analytic_arc_meets_its_middle_profile() {
+    let (mut b, h) = build("return sweep_sections([circle_profile(4mm), circle_profile(10mm),
+        circle_profile(6mm)], arc_path(20mm,180deg));").unwrap();
+    let mut hits = b.ray_hits(h, &[[20.,-20.,20.,0.,1.,0.]]).unwrap();
+    hits[0].dedup_by(|a,b| (*a-*b).abs() < 1e-6);
+    assert_eq!(hits[0].len(), 2);
+    close(hits[0][1] - hits[0][0], 10., 1e-5, "middle diameter on analytic arc");
+}
+
+#[test]
+fn varying_helix_pins_the_middle_meridian_section() {
+    // At half a turn the station lies at x=-40, y=0, z=10. A horizontal
+    // ray cuts its full radial width in the helix's meridian plane.
+    let (mut b, h) = build("return sweep_sections([rect_profile(2mm,2mm), rect_profile(8mm,4mm),
+        rect_profile(4mm,2mm)], helix_path(20mm,20mm,1));").unwrap();
+    let mut hits = b.ray_hits(h, &[[-60.,0.,10.,1.,0.,0.]]).unwrap();
+    hits[0].dedup_by(|a,b| (*a-*b).abs() < 1e-6);
+    assert_eq!(hits[0].len(), 2, "{hits:?}");
+    close(hits[0][0], 16., 1e-5, "middle outside flank");
+    close(hits[0][1], 24., 1e-5, "middle inside flank");
+    lower_err("return sweep_sections([circle_profile(4mm), circle_profile(12mm)],
+               helix_path(20mm,10mm,1));", "E0443");
+}

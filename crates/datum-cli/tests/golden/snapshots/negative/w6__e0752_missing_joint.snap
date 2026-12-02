@@ -5223,6 +5223,11 @@ design: Design {
             },
             span: 0..0,
         },
+        "laser_cut": TargetInfo {
+            kind: "LASER_CUT",
+            fields: {},
+            span: 0..0,
+        },
         "sla": TargetInfo {
             kind: "SLA",
             fields: {

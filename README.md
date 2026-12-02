@@ -38,6 +38,11 @@ Real artifacts: `artifacts/bushing.stl`, `artifacts/gear_pair.step`
 
 ---
 
+Laser-cut parts use `process laser_cut { kerf: 0.16mm };`. To try it,
+run `cargo run -p datum-cli -- export examples/laser_plate_stack.datum -o parts`.
+Each plate gets a millimetre-scale SVG and DXF with compensated cut paths.
+[Laser cutting and plate assemblies](LANGUAGE.md#laser-cut-sheet-parts)
+
 ## Quick start
 
 ```sh
@@ -74,13 +79,13 @@ Each command takes a `.datum` FILE or a module DIRECTORY (`<PATH>`).
 | Command                          | What it does                                                                          |
 | -------------------------------- | ------------------------------------------------------------------------------------- |
 | `datum check <PATH>`             | Parse, type-check, and check composition. Exit `0` accepted, `1` rejected.        |
-| `datum build <PATH> [-o <out>]`  | Full pipeline: compile + OCCT build + obligation discharge. Exports only with `-o` (`.stl`/`.step`); with no `-o` it behaves like `check`. Exit `3` if an obligation could not be MEASURED (indeterminate). With a single `emit`, `-o` exports the EMITTED shape; with multiple `emit`s, `-o` is a usage error (exit `2`) — disambiguate. |
+| `datum build <PATH> [-o <out>]`  | Full pipeline: compile + OCCT build + obligation discharge. With `-o` it writes STL, STEP, or a cutter SVG or DXF for a single laser-cut plate. With no `-o` it behaves like `check`. Exit `3` if an obligation could not be MEASURED (indeterminate). With a single `emit`, `-o` exports the EMITTED shape; with multiple `emit`s, `-o` is a usage error (exit `2`) — disambiguate. |
 | `datum verify <PATH>`            | Compile and discharge obligations against built geometry (no export). Nonzero if any obligation hard-FAILs; exit `3` if any obligation could not be MEASURED (indeterminate). |
 | `datum assembly <PATH>`          | Solve the connector graph: assembly instructions, no-loose-parts, collision, and fastener tool-accessibility. Exit `1` on a loose/colliding/obstructed part or no insertion order; exit `3` if a collision / accessibility / insertion result could not be MEASURED (indeterminate). |
 | `datum optimize <PATH> ...`      | Choose a design parameter (`--var`/`--range`/`--minimize`/`--maximize`) or a material (`--material <g>`) from declared constraints. |
 | `datum bom <PATH>`               | Emit a deterministic **bill of materials** of the design's purchasable standard parts and springs — identical parts grouped into counted, sorted line items (`Qty \| Norm \| Designation \| Kind`) with a total. A design with no standard parts prints an empty-BOM line (still exit `0`); exit `1` if rejected at compile time, `2` on a missing file. |
 | `datum inspect <PATH>`           | Measure a `.step` / `.stp` / `.stl` file or a design's built deliverables: per-body volume, box, topology; `--section` curves, `--ray` crossings, `--thread` fits (pitch, diameters, matching ISO 68-1 profile) and screw / hole pairs (flank gap, axial play, engagement). See `AGENTS.md`. |
-| `datum export <PATH> -o <dir>`   | Write one `<part>.step` + `<part>.stl` per fabricated part into a directory. With `--target fusion [--fn <part>] [--set name=value]… [--part <name>] [--strict]` it is instead a **parametric** export to Autodesk Fusion: a TypeScript script (`<design>.fusion.ts`, plus `<design>.fusion.params.ts`) that rebuilds the design with its parameters as Fusion user parameters, assemblies as components placed by joints. Joint proofs, spring proofs and obligations run before anything is written. See [`docs/targets/FUSION.md`](docs/targets/FUSION.md). |
+| `datum export <PATH> -o <dir>`   | Write one `<part>.step` + `<part>.stl` per fabricated part into a directory, plus SVG and DXF for each laser-cut plate. With `--target fusion [--fn <part>] [--set name=value]… [--part <name>] [--strict]` it is instead a **parametric** export to Autodesk Fusion: a TypeScript script (`<design>.fusion.ts`, plus `<design>.fusion.params.ts`) that rebuilds the design with its parameters as Fusion user parameters, assemblies as components placed by joints. Joint proofs, spring proofs and obligations run before anything is written. See [`docs/targets/FUSION.md`](docs/targets/FUSION.md). |
 | `datum lex <PATH>`               | Print the token stream (front-end debugging).                                         |
 
 Exit codes:

@@ -1148,6 +1148,28 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// Restrict a rectangular surface to a fraction of its present U and V ranges.
+    fn trim_surface(&mut self, _surface: Handle, _bounds: [f64; 4]) -> GeometryResult<Handle> {
+        Err(GeometryError::new("this backend does not trim surfaces"))
+    }
+
+    /// Build a clamped, non-rational tensor-product B-spline face from row-major poles.
+    /// Both parameter intervals are [0,1], with degree min(3,count-1) per direction.
+    fn surface_patch(&mut self, _cols: usize, _points: &[[f64; 3]]) -> GeometryResult<Handle> {
+        Err(GeometryError::new("this backend does not build B-spline surface patches"))
+    }
+
+    /// Build an ellipse face with semi-axes along X/Y. The stub uses a display polygon.
+    fn profile_ellipse(&mut self, rx: f64, ry: f64) -> GeometryResult<Handle> {
+        self.profile(&ellipse_polygon(rx, ry))
+    }
+
+    /// Build the face of a closed spline through ordered CCW landmarks.
+    /// The stub uses the landmark polygon.
+    fn profile_spline(&mut self, points: &[(f64, f64)]) -> GeometryResult<Handle> {
+        self.profile(points)
+    }
+
     /// Build a planar FACE from a closed builder OUTLINE of straight segments and EXACT
     /// circular arcs ([`crate::ir::Profile::Outline`], a `circle_profile` as its two
     /// half arcs — [`circle_outline`] — and a `rounded_rect_profile` as its lines and
@@ -1646,6 +1668,16 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// Sweep sections at equally spaced angles on an analytic arc or helix.
+    fn analytic_sweep_sections(&mut self, _faces: &[Handle], _path: &PathSpecKind) -> GeometryResult<Handle> {
+        Err(GeometryError::new("this backend does not support varying analytic sweeps"))
+    }
+
+    /// Sweep one section per path point, pinning each in the point's tangent/up frame.
+    fn sweep_sections(&mut self, _faces: &[Handle], _path: &PointPathSpec) -> GeometryResult<Handle> {
+        Err(GeometryError::new("this backend does not support varying sweeps"))
+    }
+
     /// SAMPLE the spine [`sweep_point_path`](Self::sweep_point_path) fits for `path`: the
     /// point and first derivative (`dP/du`) at each spine parameter in `params` (the
     /// spine's own chord-length parameter, `0 ..= U`; a loop's `U` includes the closing
@@ -1682,6 +1714,22 @@ pub trait GeometryBackend {
         Err(GeometryError::new(
             "this backend does not support lofting (loft unimplemented)",
         ))
+    }
+
+    /// Sew the supplied faces into one closed, manifold solid.
+    fn stitch(&mut self, _faces: &[Handle]) -> GeometryResult<Handle> {
+        Err(GeometryError::new("this backend does not stitch surfaces"))
+    }
+
+    /// Build a solid by offsetting a face along its normal and closing the sides.
+    fn thicken(&mut self, _face: Handle, _distance: f64) -> GeometryResult<Handle> {
+        Err(GeometryError::new("this backend does not thicken surfaces"))
+    }
+
+    /// Loft arbitrarily placed sections. A measuring kernel also checks the result for
+    /// self-intersection, since the section planes can turn back through the solid.
+    fn loft_placed(&mut self, sections: &[Handle]) -> GeometryResult<Handle> {
+        self.loft(sections)
     }
 
     /// Read a foreign STEP B-rep from `path` (Pillar 5), returning the imported
@@ -2008,6 +2056,17 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// Closed cutter centerlines of a constant-section plate oriented in XY.
+    fn laser_profile(
+        &mut self,
+        _h: Handle,
+        _kerf: f64,
+    ) -> GeometryResult<crate::laser::CutProfile> {
+        Err(GeometryError::new(
+            "laser profile requires a geometry kernel",
+        ))
+    }
+
     /// The curves where the axis-aligned plane `p[axis] = offset` (0/1/2 = X/Y/Z) cuts `h`
     /// ([`crate::inspect::SectionCurve`]: lines and circles exact, other curves sampled
     /// within 1e-4 mm). A plane that misses `h` gives none. The default errors.
@@ -2298,6 +2357,10 @@ pub enum StubNode {
         height: f64,
         angle: f64,
     },
+    /// One rectangular subdomain of a surface.
+    TrimSurface { face: Handle, bounds: [f64; 4] },
+    /// A tensor-product patch with the given pole counts.
+    SurfacePatch { rows: usize, cols: usize },
     /// `sphere(diameter)` — a sphere centred on the origin.
     Sphere { diameter: f64 },
     /// `revolve_profile(profile, axis, angle)` — a profile face revolved about an
@@ -2314,6 +2377,8 @@ pub enum StubNode {
         path_points: usize,
         closed: bool,
     },
+    /// One profile at each authored point, on its tangent/up frame.
+    SweepSections { faces: Vec<Handle>, closed: bool },
     /// `cut(a, b)`.
     Cut { a: Handle, b: Handle },
     /// `fuse(a, b)`.
@@ -2430,6 +2495,8 @@ pub enum StubNode {
     /// `loft(sections)` — the ordered profile-face sections blended (the stub records
     /// the section count, not the geometry).
     Loft { sections: Vec<Handle> },
+    Stitch { faces: Vec<Handle> },
+    Thicken { face: Handle, distance: f64 },
     /// `compound(parts)`.
     Compound { parts: Vec<Handle> },
     /// `gear_prism(profile, height, twist)` — an extruded gear (the stub records
@@ -2715,6 +2782,27 @@ impl GeometryBackend for StubBackend {
         Ok(self.push(StubNode::Chamfer { inner: h, distance }))
     }
 
+    fn trim_surface(&mut self, face: Handle, bounds: [f64; 4]) -> GeometryResult<Handle> {
+        self.require(face)?;
+        if !valid_trim(bounds) {
+            return Err(GeometryError::new("invalid UV domain"));
+        }
+        Ok(self.push(StubNode::TrimSurface { face, bounds }))
+    }
+
+    fn surface_patch(&mut self, cols: usize, points: &[[f64; 3]]) -> GeometryResult<Handle> {
+        if !(2..=MAX_PATCH_SIDE).contains(&cols)
+            || !points.len().is_multiple_of(cols)
+            || !(2..=MAX_PATCH_SIDE).contains(&(points.len() / cols))
+        {
+            return Err(GeometryError::new("invalid patch control net"));
+        }
+        Ok(self.push(StubNode::SurfacePatch {
+            rows: points.len() / cols,
+            cols,
+        }))
+    }
+
     fn profile(&mut self, polygon: &[(f64, f64)]) -> GeometryResult<Handle> {
         // A closed planar polygon needs at least 3 distinct vertices. The lowerer
         // already enforces this (E0439), but the backend mirrors the kernel's own
@@ -2955,6 +3043,42 @@ impl GeometryBackend for StubBackend {
         Ok(self.push(StubNode::PointPathSweep {
             inner: profile,
             path_points: path.points.len(),
+            closed: path.closed,
+        }))
+    }
+
+    fn stitch(&mut self, faces: &[Handle]) -> GeometryResult<Handle> {
+        for &face in faces {
+            self.require(face)?;
+        }
+        Ok(self.push(StubNode::Stitch {
+            faces: faces.to_vec(),
+        }))
+    }
+
+    fn thicken(&mut self, face: Handle, distance: f64) -> GeometryResult<Handle> {
+        self.require(face)?;
+        Ok(self.push(StubNode::Thicken { face, distance }))
+    }
+
+    fn analytic_sweep_sections(&mut self, faces: &[Handle], path: &PathSpecKind) -> GeometryResult<Handle> {
+        for h in faces {
+            self.require(*h)?;
+        }
+        let closed = matches!(path, PathSpecKind::Arc { angle, .. } if (*angle - std::f64::consts::TAU).abs() < 1e-12);
+        Ok(self.push(StubNode::SweepSections { faces: faces.to_vec(), closed }))
+    }
+
+    fn sweep_sections(&mut self, faces: &[Handle], path: &PointPathSpec) -> GeometryResult<Handle> {
+        validate_point_path(path).map_err(|d| GeometryError::new(d.to_string()))?;
+        if faces.len() != path.points.len() || faces.len() > MAX_PROFILE_SECTIONS {
+            return Err(GeometryError::new("invalid varying sweep station count"));
+        }
+        for h in faces {
+            self.require(*h)?;
+        }
+        Ok(self.push(StubNode::SweepSections {
+            faces: faces.to_vec(),
             closed: path.closed,
         }))
     }
@@ -3632,6 +3756,9 @@ pub const MAX_PROFILE_SIDES: u32 = 4096;
 /// of stages is better modeled another way) while bounding the lowering cost.
 pub const MAX_PROFILE_SECTIONS: usize = 256;
 
+/// Upper bound on the number of faces sewn in a single kernel operation.
+pub const MAX_STITCH_PATCHES: usize = 256;
+
 /// The number of straight segments used to discretize a sweep PATH per quarter-turn
 /// (a 90° arc, or one quarter of a helix turn). Fixed and deterministic so the SAME
 /// source yields the SAME path wire — and therefore the same swept geometry — across
@@ -3655,6 +3782,9 @@ pub const MAX_PATH_SEGMENTS: u32 = 100_000;
 /// computed section while bounding the check to ~0.5 M segment pairs.
 pub const MAX_POLYGON_POINTS: usize = 1024;
 
+/// Maximum number of control poles per direction of a surface patch.
+pub const MAX_PATCH_SIDE: usize = 64;
+
 /// Validate a `polygon_profile` outline and normalize it to CCW winding — THE single
 /// source of truth used by the evaluator (so `datum check` reports `E0486` at the
 /// call) and by lowering (defense in depth). `points` are section-local `(x, y)` mm in
@@ -3674,19 +3804,26 @@ pub const MAX_POLYGON_POINTS: usize = 1024;
 /// depend on the units' scale. A CW outline is reversed KEEPING point 0 first
 /// (`[p0, p(n-1), …, p1]`), so every authored vertex keeps its coordinates.
 pub fn polygon_points(points: &[(f64, f64)]) -> Result<Vec<(f64, f64)>, String> {
+    landmark_polygon(points, "polygon_profile")
+}
+
+pub(crate) fn landmark_polygon(
+    points: &[(f64, f64)],
+    kind: &str,
+) -> Result<Vec<(f64, f64)>, String> {
     let n = points.len();
     if n < 3 {
         return Err(format!(
-            "a polygon_profile needs at least 3 points (got {n}): an outline is a triangle or more"
+            "a {kind} needs at least 3 points (got {n}): an outline is a triangle or more"
         ));
     }
     if n > MAX_POLYGON_POINTS {
         return Err(format!(
-            "a polygon_profile has {n} points, more than the maximum of {MAX_POLYGON_POINTS}"
+            "a {kind} has {n} points, more than the maximum of {MAX_POLYGON_POINTS}"
         ));
     }
     if let Some(i) = points.iter().position(|(x, y)| !x.is_finite() || !y.is_finite()) {
-        return Err(format!("point {i} of the polygon_profile is not finite"));
+        return Err(format!("point {i} of the {kind} is not finite"));
     }
     let (mut minx, mut maxx) = (f64::INFINITY, f64::NEG_INFINITY);
     let (mut miny, mut maxy) = (f64::INFINITY, f64::NEG_INFINITY);
@@ -3706,12 +3843,12 @@ pub fn polygon_points(points: &[(f64, f64)]) -> Result<Vec<(f64, f64)>, String> 
         if dist(points[i], points[j]) <= len_eps {
             if j == 0 {
                 return Err(format!(
-                    "the last point (point {i}) repeats the first: a polygon_profile closes \
+                    "the last point (point {i}) repeats the first: a {kind} closes \
                      itself — do not repeat the first point at the end"
                 ));
             }
             return Err(format!(
-                "points {i} and {j} of the polygon_profile coincide (a zero-length edge)"
+                "points {i} and {j} of the {kind} coincide (a zero-length edge)"
             ));
         }
     }
@@ -3724,7 +3861,7 @@ pub fn polygon_points(points: &[(f64, f64)]) -> Result<Vec<(f64, f64)>, String> 
     }
     if area2.abs() <= 2.0 * area_eps {
         return Err(
-            "the polygon_profile has zero area (its points are collinear)".to_string(),
+            format!("the {kind} has zero area (its points are collinear)"),
         );
     }
 
@@ -3748,7 +3885,7 @@ pub fn polygon_points(points: &[(f64, f64)]) -> Result<Vec<(f64, f64)>, String> 
                 let dot = u.0 * w.0 + u.1 * w.1;
                 if dot > 0.0 && cross.abs() <= 1e-9 * u.0.hypot(u.1) * w.0.hypot(w.1) {
                     return Err(format!(
-                        "edges {} and {} of the polygon_profile fold back over each other \
+                        "edges {} and {} of the {kind} fold back over each other \
                          (a zero-width spike at point {})",
                         name(i),
                         name(j),
@@ -3761,7 +3898,7 @@ pub fn polygon_points(points: &[(f64, f64)]) -> Result<Vec<(f64, f64)>, String> 
             let (c, d) = edge(j);
             if segments_touch(a, b, c, d, area_eps) {
                 return Err(format!(
-                    "edges {} and {} of the polygon_profile cross or touch (the outline \
+                    "edges {} and {} of the {kind} cross or touch (the outline \
                      self-intersects; a profile must be one simple closed loop)",
                     name(i),
                     name(j)
@@ -3867,6 +4004,11 @@ pub fn fillet_corners(
     let corners: Vec<(f64, f64)> = match profile {
         Profile::Polygon { points } => points.iter().map(|(x, y)| (x.value, y.value)).collect(),
         Profile::Rect { .. } | Profile::Regular { .. } => profile_polygon(profile, span)?,
+        Profile::Ellipse { .. } | Profile::Spline { .. } => {
+            return Err(fail(
+                "fillet_profile's base is a smooth closed curve with no sharp corners".into(),
+            ));
+        }
         Profile::Circle { .. } | Profile::RoundedRect { .. } | Profile::Outline { .. } => {
             return Err(fail(
                 "fillet_profile's base is already round (a circle_profile / \
@@ -4019,6 +4161,31 @@ pub fn offset_chain_len(design: &Design, pid: ProfileId) -> u64 {
     n
 }
 
+pub(crate) fn valid_trim([u0, u1, v0, v1]: [f64; 4]) -> bool {
+    0.0 <= u0 && u0 < u1 && u1 <= 1.0 && 0.0 <= v0 && v0 < v1 && v1 <= 1.0
+}
+
+pub(crate) fn ellipse_radii(w: f64, h: f64, span: Span) -> Result<(f64, f64), Diagnostic> {
+    finite_param(w, "ellipse_profile width", span)?;
+    finite_param(h, "ellipse_profile height", span)?;
+    if w <= 0.0 || h <= 0.0 {
+        return Err(
+            Diagnostic::error("ellipse_profile needs positive X and Y diameters", span)
+                .with_code("E0439"),
+        );
+    }
+    Ok((w / 2.0, h / 2.0))
+}
+
+fn ellipse_polygon(rx: f64, ry: f64) -> Vec<(f64, f64)> {
+    (0..64)
+        .map(|i| {
+            let angle = std::f64::consts::TAU * f64::from(i) / 64.0;
+            (rx * angle.cos(), ry * angle.sin())
+        })
+        .collect()
+}
+
 /// A `circle_profile`'s radius, its diameter validated: a non-finite or non-positive
 /// diameter is `E0439` (a degenerate profile has no area).
 fn circle_radius(d: f64, span: Span) -> Result<f64, Diagnostic> {
@@ -4104,6 +4271,17 @@ pub fn profile_polygon(profile: &Profile, span: Span) -> Result<Vec<(f64, f64)>,
             let (hw, hh) = (w.value / 2.0, h.value / 2.0);
             // CCW from the lower-left corner, centred on the origin.
             Ok(vec![(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)])
+        }
+        Profile::Ellipse { w, h } => {
+            let (rx, ry) = ellipse_radii(w.value, h.value, span)?;
+            Ok(ellipse_polygon(rx, ry))
+        }
+        Profile::Spline { points } => {
+            // Validate and orient the landmark loop. The geometry path interpolates
+            // these landmarks with one periodic curve.
+            let raw: Vec<_> = points.iter().map(|(x, y)| (x.value, y.value)).collect();
+            landmark_polygon(&raw, "spline_profile")
+                .map_err(|m| Diagnostic::error(m, span).with_code("E0486"))
         }
         // A circle's polygon is its deterministic approximation (the kernel face is the
         // EXACT circle — `Lowerer::profile_face` builds [`circle_outline`]).
@@ -5871,6 +6049,25 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             }
             // W3: `sphere(d)` and the general `revolve(profile, angle, axis_offset)` —
             // validation + kernel-failure -> E-code mapping live in `crate::modeling`.
+            ShapeKind::SurfacePatch { net } => {
+                let cols = net.first().map_or(0, Vec::len);
+                if !(2..=MAX_PATCH_SIDE).contains(&cols)
+                    || !(2..=MAX_PATCH_SIDE).contains(&net.len())
+                    || net.iter().any(|r| r.len() != cols)
+                {
+                    return Err(
+                        Diagnostic::error("invalid surface_patch control net", span).with_code("E0512")
+                    );
+                }
+                let points: Vec<_> = net.iter().flatten().map(|p| p.map(|q| q.value)).collect();
+                self.backend.surface_patch(cols, &points).map_err(|e| {
+                    Diagnostic::error(
+                        format!("could not build surface_patch: {}", e.message),
+                        span,
+                    )
+                    .with_code("E0512")
+                })?
+            }
             ShapeKind::Sphere { diameter } => {
                 crate::modeling::build_sphere(&mut *self.backend, diameter.value, span)?
             }
@@ -5925,6 +6122,84 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 self.lower_chamfer_edges(shape, edges, distance.value, span)?
             }
             ShapeKind::Sweep { profile, path } => self.lower_sweep(*profile, *path, span)?,
+            ShapeKind::Stitch => {
+                if !(2..=MAX_STITCH_PATCHES).contains(&shape.inputs.len()) {
+                    return Err(
+                        Diagnostic::error("stitch needs 2 to 256 patches", span).with_code("E0513")
+                    );
+                }
+                let mut faces = Vec::with_capacity(shape.inputs.len());
+                for &id in &shape.inputs {
+                    faces.push(self.lower_shape(id)?.ok_or_else(|| {
+                        Diagnostic::error("a stitch input is not a surface", span)
+                            .with_code("E0513")
+                    })?);
+                }
+                self.backend.stitch(&faces).map_err(|e| {
+                    Diagnostic::error(
+                        format!(
+                            "could not stitch the patches into one closed solid: {}",
+                            e.message
+                        ),
+                        span,
+                    )
+                    .with_code("E0513")
+                })?
+            }
+            ShapeKind::TrimSurface { bounds } => {
+                let error = |message: &str| Diagnostic::error(message, span).with_code("E0515");
+                let bounds = bounds.map(|q| q.value);
+                if !valid_trim(bounds) {
+                    return Err(error("trim_surface requires 0 <= min < max <= 1 on each axis"));
+                }
+                let [patch] = shape.inputs.as_slice() else {
+                    return Err(error("trim_surface needs one surface"));
+                };
+                let face = self.lower_shape(*patch)?.ok_or_else(|| error("missing surface geometry"))?;
+                self.backend.trim_surface(face, bounds).map_err(|e| error(&e.message))?
+            }
+            ShapeKind::Thicken { distance } => {
+                let [patch] = shape.inputs.as_slice() else {
+                    return Err(
+                        Diagnostic::error("thicken needs one surface", span).with_code("E0514")
+                    );
+                };
+                let face = self.lower_shape(*patch)?.ok_or_else(|| {
+                    Diagnostic::error("the thicken input is not a surface", span).with_code("E0514")
+                })?;
+                self.backend.thicken(face, distance.value).map_err(|e| {
+                    Diagnostic::error(
+                        format!("could not thicken the patch into a solid: {}", e.message),
+                        span,
+                    )
+                    .with_code("E0514")
+                })?
+            }
+            ShapeKind::SweepSections { profiles, path } => {
+                if !(2..=MAX_PROFILE_SECTIONS).contains(&profiles.len()) {
+                    return Err(Diagnostic::error("a varying sweep needs 2 to 256 sections", span).with_code("E0442"));
+                }
+                let faces: Vec<_> = profiles.iter().map(|p| self.profile_face(*p, span, "a sweep section"))
+                    .collect::<Result<_, _>>()?;
+                let spine = self.design.paths.get(path.0).ok_or_else(||
+                    Diagnostic::error("a varying sweep has a missing path", span).with_code("E0440"))?;
+                if let crate::ir::Path::Points { points, up, closed } = spine {
+                    if profiles.len() != points.len() {
+                        return Err(Diagnostic::error("a varying sweep needs one profile per path point", span).with_code("E0442"));
+                    }
+                    let spec = crate::modeling::point_path_spec(points, *closed, up);
+                    crate::modeling::check_point_path("sweep_sections", &spec, span)?;
+                    self.backend.sweep_sections(&faces, &spec)
+                        .map_err(|e| crate::modeling::point_path_kernel_error(e, span))?
+                } else {
+                    let spec = path_wire(spine, span)?;
+                    self.backend.analytic_sweep_sections(&faces, &spec.kind).map_err(|e| {
+                        Diagnostic::error(format!("could not sweep the sections along the path: {}", e.message), span)
+                            .with_code("E0443")
+                    })?
+                }
+            }
+            ShapeKind::PlacedLoft { sections } => self.lower_placed_loft(sections, span)?,
             ShapeKind::Loft { profiles, height } => {
                 self.lower_loft(shape, profiles, height.value, span)?
             }
@@ -6740,6 +7015,14 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 })?;
                 self.backend.profile_outline(&outline)
             }
+            Profile::Ellipse { w, h } => {
+                let (rx, ry) = ellipse_radii(w.value, h.value, span)?;
+                self.backend.profile_ellipse(rx, ry)
+            }
+            Profile::Spline { .. } => {
+                let points = profile_polygon(base, span)?;
+                self.backend.profile_spline(&points)
+            }
             // A circle is the EXACT circle: two true half-circle edges, no polygon.
             Profile::Circle { d } => {
                 let r = circle_radius(d.value, span)?;
@@ -6991,6 +7274,66 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             let span = e.span.unwrap_or(span);
             Diagnostic::error(
                 format!("could not loft the sections into a solid (kernel: {})", e.message),
+                span,
+            )
+            .with_code("E0443")
+        })
+    }
+
+    fn lower_placed_loft(
+        &mut self,
+        sections: &[crate::ir::LoftSection],
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        if !(2..=MAX_PROFILE_SECTIONS).contains(&sections.len()) {
+            return Err(Diagnostic::error(
+                format!("a loft needs 2 to {MAX_PROFILE_SECTIONS} sections"),
+                span,
+            )
+            .with_code("E0442"));
+        }
+        let mut faces = Vec::with_capacity(sections.len());
+        for (i, section) in sections.iter().enumerate() {
+            let placement_error = |e: GeometryError| {
+                Diagnostic::error(
+                    format!(
+                        "could not place loft section {} (kernel: {})",
+                        i + 1,
+                        e.message
+                    ),
+                    span,
+                )
+                .with_code("E0443")
+            };
+            let mut face = self.profile_face(section.profile, span, "a loft section face")?;
+            for ([x, y, z], angle) in [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]
+                .into_iter()
+                .zip(section.rotation)
+            {
+                finite_param(angle.value, "section rotation", span)?;
+                if angle.value != 0. {
+                    face = self
+                        .backend
+                        .rotate(face, x, y, z, angle.value)
+                        .map_err(placement_error)?;
+                }
+            }
+            let [x, y, z] = section.origin.map(|q| q.value);
+            for v in [x, y, z] {
+                finite_param(v, "section origin", span)?;
+            }
+            faces.push(
+                self.backend
+                    .translate(face, x, y, z)
+                    .map_err(placement_error)?,
+            );
+        }
+        self.backend.loft_placed(&faces).map_err(|e| {
+            Diagnostic::error(
+                format!(
+                    "could not loft the placed sections into a solid (kernel: {})",
+                    e.message
+                ),
                 span,
             )
             .with_code("E0443")
@@ -10960,9 +11303,12 @@ mod tests {
                 StubNode::Cone { .. } => "cone",
                 StubNode::Box { .. } => "box",
                 StubNode::Revolve { .. } => "revolve",
+                StubNode::SurfacePatch { .. } => "surface_patch",
+                StubNode::TrimSurface { .. } => "trim_surface",
                 StubNode::Sphere { .. } => "sphere",
                 StubNode::RevolveProfile { .. } => "revolve_profile",
                 StubNode::PointPathSweep { .. } => "sweep_point_path",
+                StubNode::SweepSections { .. } => "sweep_sections",
                 StubNode::Cut { .. } => "cut",
                 StubNode::Fuse { .. } => "fuse",
                 StubNode::Intersect { .. } => "intersect",
@@ -10988,6 +11334,8 @@ mod tests {
                 StubNode::ChamferIn { .. } => "chamfer_in",
                 StubNode::Sweep { .. } => "sweep",
                 StubNode::Loft { .. } => "loft",
+                StubNode::Stitch { .. } => "stitch",
+                StubNode::Thicken { .. } => "thicken",
                 StubNode::Imported { .. } => "imported",
                 StubNode::MemoInstance { .. } => "memo_instance",
             })

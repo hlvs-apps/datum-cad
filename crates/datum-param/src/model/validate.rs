@@ -211,6 +211,12 @@ impl<'m> Check<'m> {
                 Curve::Outline { segments, .. } => segments.len() < 2,
                 Curve::Chain { segments, .. } => segments.is_empty(),
                 Curve::Spline { points } => points.len() < 2,
+                Curve::Ellipse { width, height, .. } => {
+                    if [width, height].iter().any(|id| self.model.default_value(**id).is_some_and(|q| q.value <= 0.0)) {
+                        self.err(format!("{site}.curves[{i}]"), "an ellipse needs positive diameters");
+                    }
+                    false
+                }
                 Curve::Circle { .. } | Curve::Rect { .. } => false,
             };
             if short {
@@ -222,6 +228,7 @@ impl<'m> Check<'m> {
     fn component(&mut self, comp: &Component) {
         let mut names = BTreeSet::new();
         let mut slots = vec![SlotState::Empty; comp.bodies.len()];
+        let mut sheet_slots = BTreeSet::new();
         for (at, f) in comp.features.iter().enumerate() {
             let site = format!("{}/{}", comp.name, f.name);
             if !names.insert(f.name.as_str()) {
@@ -286,6 +293,36 @@ impl<'m> Check<'m> {
                     }
                     op(*o, &mut uses, &mut defines);
                 }
+                FeatureKind::Stitch { sheets, body } => {
+                    if !(2..=256).contains(&sheets.len()) {
+                        self.err(&site, "stitch needs two through 256 sheets");
+                    }
+                    if sheets.iter().any(|sheet| !sheet_slots.contains(sheet)) {
+                        self.err(&site, "stitch requires surface sheet slots");
+                    }
+                    uses.extend(sheets.iter().copied());
+                    consumes.extend(sheets.iter().copied());
+                    defines.push(*body);
+                }
+                FeatureKind::Thicken {
+                    sheet,
+                    thickness,
+                    body,
+                } => {
+                    if !sheet_slots.contains(sheet) {
+                        self.err(&site, "thicken requires a surface sheet slot");
+                    }
+                    if self
+                        .model
+                        .default_value(*thickness)
+                        .is_some_and(|q| q.value == 0.0)
+                    {
+                        self.err(&site, "thicken requires a nonzero thickness");
+                    }
+                    uses.push(*sheet);
+                    consumes.push(*sheet);
+                    defines.push(*body);
+                }
                 FeatureKind::Primitive { body, .. } => defines.push(*body),
                 FeatureKind::Fillet { body, .. }
                 | FeatureKind::Chamfer { body, .. }
@@ -337,7 +374,26 @@ impl<'m> Check<'m> {
                         self.err(&site, "a hole cannot start on a path-start plane");
                     }
                 }
-                FeatureKind::Frozen(fz) => defines.push(fz.body),
+                FeatureKind::SurfacePatch { body, net, default_sheet, .. } => {
+                    let cols = net.first().map_or(0, Vec::len);
+                    if !(2..=64).contains(&cols) || !(2..=64).contains(&net.len())
+                        || net.iter().any(|r| r.len() != cols) {
+                        self.err(&site, "a surface patch needs a rectangular 2–64 by 2–64 control net");
+                    }
+                    if default_sheet.faces.len() != 1 || !default_sheet.solids.is_empty() {
+                        self.err(&site, "a surface patch needs a single-face default sheet");
+                    }
+                    sheet_slots.insert(*body);
+                    defines.push(*body);
+                }
+                FeatureKind::Frozen(fz) => {
+                    if fz.geometry.brep.as_ref().is_some_and(|sheet| {
+                        sheet.solids.is_empty() && sheet.faces.len() == 1
+                    }) {
+                        sheet_slots.insert(fz.body);
+                    }
+                    defines.push(fz.body);
+                }
             }
             for b in uses {
                 match slots.get(b.0) {
@@ -348,7 +404,7 @@ impl<'m> Check<'m> {
                     ),
                     Some(SlotState::Consumed) => self.err(
                         &site,
-                        format!("body slot #{} was consumed by an earlier combine", b.0),
+                        format!("body slot #{} was consumed by an earlier feature", b.0),
                     ),
                     None => self.err(&site, format!("no body slot #{}", b.0)),
                 }

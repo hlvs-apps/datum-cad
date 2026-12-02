@@ -767,6 +767,7 @@ pub fn rigid_clusters(design: &Design, graph: &AssemblyGraph) -> Vec<usize> {
                 | K::Glued
                 | K::Attach
                 | K::Bolted { .. }
+                | K::BoltedWithWasher { .. }
                 | K::PanelMount
                 | K::Bayonet { .. }
                 | K::Peg { .. }

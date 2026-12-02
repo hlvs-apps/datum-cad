@@ -1,0 +1,29 @@
+// A perpendicular tab-and-slot joint. The upright's shoulders sit on the
+// base and are bonded there. Slot allowance is per side on the finished
+// parts. The separate kerf setting compensates the cutter path on both parts.
+struct Shoulder { tab: Length }
+
+fn main() {
+    process laser_cut { kerf: 0.18mm };
+    emit slot_stand();
+}
+
+fn slot_stand(stock: Length = 3mm, tab: Length = 16mm, allowance: Length = 0.1mm) -> Part {
+    require(stock > 0mm);
+    require(tab > 0mm);
+    require(allowance >= 0mm);
+    require(allowance < 2mm);
+    let slot = move(box(tab + 2 * allowance, stock + 2 * allowance, stock + 2mm),
+                    12mm - allowance, 10mm - allowance, -1mm);
+    let base = cut(box(tab + 24mm, stock + 20mm, stock), slot);
+
+    let shoulder = move(box(tab + 12mm, stock, 20mm), -6mm, 0mm, stock);
+    let upright = fuse(box(tab, stock, stock), shoulder);
+    upright.print_up = (0, 1, 0);
+
+    let marker = box(1mm, 1mm, 1mm);
+    provide(base.seat, Shoulder { tab: tab }, move(marker, 12mm, 10mm, stock));
+    provide(upright.foot, Shoulder { tab: tab }, move(marker, 0mm, 0mm, stock));
+    glue(base.seat, upright.foot);
+    return assembly(base, upright);
+}

@@ -201,6 +201,8 @@ pub struct PlannedPart {
     /// The part's resolved print orientation (its build direction, part-local): the
     /// STL is turned so it points `+Z` (see the module docs).
     pub print_up: [f64; 3],
+    /// Full cut width for a fabricated laser plate, in mm.
+    pub laser_kerf_mm: Option<f64>,
     /// How many identical copies the deliverable holds (mechanism assemblies group
     /// identical parts made and printed the same way into one file; 1 otherwise).
     pub count: usize,
@@ -493,6 +495,7 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
         .map(|((name, root), stem)| PlannedAssembly { name, root, stem })
         .collect();
     for (k, ((name, deliverable, shape), stem)) in named.into_iter().zip(stems).enumerate() {
+        let manufacturing = resolver.part(shape);
         plan.parts.push(PlannedPart {
             name,
             deliverable,
@@ -500,7 +503,11 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
             coil: None,
             hinge: None,
             stem,
-            print_up: resolver.part(shape).print_up,
+            print_up: manufacturing.print_up,
+            laser_kerf_mm: manufacturing
+                .laser_kerf
+                .filter(|_| !design.is_reference(shape))
+                .map(|kerf| kerf.value),
             count: counts.get(k).copied().unwrap_or(1),
         });
     }
@@ -513,6 +520,7 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
             hinge: None,
             stem,
             print_up: coil.print_up,
+            laser_kerf_mm: None,
             count,
         });
     }
@@ -526,6 +534,7 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
             hinge: Some(hinge),
             stem,
             print_up: resolver.part(shape).print_up,
+            laser_kerf_mm: None,
             count,
         });
     }
