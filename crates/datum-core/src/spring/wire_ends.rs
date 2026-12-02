@@ -20,7 +20,7 @@ const MAX_PITCH_RATIO: f64 = 0.1;
 const MAX_LEG_DEFLECTION_RATIO: f64 = 0.1;
 const SEAM: f64 = 1e-4;
 const STATIONS_PER_TURN: usize = 4 * PATH_ARC_SEGMENTS_PER_QUARTER as usize;
-const END_STATIONS: usize = 64;
+pub(crate) const END_STATIONS: usize = 64;
 const HOOK_START: f64 = FRAC_PI_2;
 const HOOK_END: f64 = 7.0 * PI / 4.0;
 
@@ -1319,8 +1319,11 @@ pub(crate) struct TorsionSpan {
     radius: [f64; 2],
     pitch: [f64; 2],
     lift: [[f64; 2]; 2],
+    radial_rate: [f64; 2],
     clock_rate: [f64; 2],
-    spline: [f64; 3],
+    coil_spline: f64,
+    leg_spline: [[f64; END_STATIONS]; 2],
+    leg_tilt: [[f64; END_STATIONS]; 2],
     half_step: f64,
     cap_tilt: [f64; 2],
 }
@@ -1370,47 +1373,67 @@ impl TorsionSpan {
             let slope = 1.5 * hi.leg_deflections[i] / spec.legs[i];
             (1.0 + slope.powi(2) + (pitch[1] / (TAU * radius[0])).powi(2)).sqrt()
         });
-        let [a_bend, b_bend] = std::array::from_fn(|i| {
+        let bend = |i: usize, first: usize| {
             let l = spec.legs[i];
-            // ||T'|| <= ||P''||/||P'||, and the tangential component of P' is l.
-            (3.0 * hi.leg_deflections[i] / l + 4.0 * pitch[1] * l / (TAU * radius[0].powi(2)))
-                / END_STATIONS as f64
-        });
-        let [ca, cb] = chord;
-        // Chord directions lie in the cone swept by the unit tangent. At an
-        // end, the clamped slope is the four-point Lagrange derivative. Its
-        // coefficients on chord directions sum to 1, with total absolute
-        // weight under 4 for the leg chord ratios admitted here (1..1.03).
+            let u = first as f64 / END_STATIONS as f64;
+            // The path has a constant tangential component l. Bound the
+            // curvature from the lateral cantilever and the axial tanh lead.
+            let dz = 2.0 * l * u / radius[1];
+            let axial = 4.0 * pitch[1] * l / (TAU * radius[0].powi(2) * dz.cosh().powi(2));
+            (3.0 * hi.leg_deflections[i] * (1.0 - u) / l + axial) / END_STATIONS as f64
+        };
+        // At an end, the clamped slope is the four-point Lagrange derivative.
+        // Its coefficients on the three chord directions sum to 1, with total
+        // absolute weight under 4 for leg chord ratios in 1..1.03.
         if sa > 1.03 || sb > 1.03 || turn >= FRAC_PI_2 || coil_min <= 0.0 {
             return Err(Error::Unmeasured(
                 "torsion spine interval is outside the interpolation bound",
             ));
         }
-        let end_tilt = [12.0 * a_bend, 12.0 * b_bend];
-        let qa = (6.0 * a_bend / ca).max(6.0 * end_tilt[0] / ca);
-        let qb = (6.0 * b_bend / cb).max(6.0 * end_tilt[1] / cb);
+        let terminal_bend = [0, 1].map(|i| bend(i, END_STATIONS - 3));
+        let end_tilt = terminal_bend.map(|v| 12.0 * v);
         let q_coil = 6.0 * turn / coil_min;
-        let join_a = 6.0 * (turn + a_bend) / (coil_min + ca);
-        let join_b = 6.0 * (turn + b_bend) / (coil_min + cb);
-        // For the chord-length cubic spline, each moment equation divided by
-        // its chord sum has diagonal 2 and off-diagonal weights summing to 1.
-        // Its maximum moment is bounded by the maximum RHS. Inside a leg the
-        // influence of the coil/leg junction decreases by at least 1/2 per knot.
-        let global = qa.max(qb).max(q_coil).max(join_a).max(join_b);
-        let spline = [
-            global * coil_chord.powi(2) / 8.0,
-            global.max(qa) * (sa * ca).powi(2) / 8.0,
-            global.max(qb) * (sb * cb).powi(2) / 8.0,
-        ];
-        let cap_tilt = [a_bend * 3.0 + end_tilt[0], b_bend * 3.0 + end_tilt[1]];
+        let global = [0, 1].into_iter().fold(q_coil, |max, i| {
+            max.max(6.0 * bend(i, 0) / chord[i])
+                .max(6.0 * end_tilt[i] / chord[i])
+                .max(6.0 * (turn + bend(i, 0)) / (coil_min + chord[i]))
+        });
+        // After dividing each moment equation by its chord sum, the diagonal
+        // is 2 and the off-diagonal weights sum to 1. A local RHS bound plus
+        // the global bound attenuated by 1/2 per outward step bounds a moment.
+        // This keeps the sharply bending root from padding the straight tip.
+        let moments: [[f64; END_STATIONS]; 2] = std::array::from_fn(|i| {
+            std::array::from_fn(|k| {
+                let first = k.saturating_sub(12);
+                if first < 2 {
+                    global
+                } else {
+                    let local =
+                        (6.0 * bend(i, first - 2) / chord[i]).max(6.0 * end_tilt[i] / chord[i]);
+                    global.min(local + global / 4096.0)
+                }
+            })
+        });
+        let [ca, cb] = chord;
+        let h = [sa * ca, sb * cb];
+        let leg_spline = std::array::from_fn(|i| moments[i].map(|m| m * h[i].powi(2) / 8.0));
+        // The chord slope is the average spline derivative. Its difference
+        // from the derivative anywhere on this span is at most h*M/2, by
+        // integrating the moment bound. Normalizing costs at most a factor 2.
+        let leg_tilt =
+            std::array::from_fn(|i| std::array::from_fn(|k| h[i] * moments[i][k] + bend(i, k)));
+        let cap_tilt = std::array::from_fn(|i| 15.0 * terminal_bend[i]);
         Ok(Self {
             ends: [lo, hi],
             mid,
             radius,
             pitch,
             lift,
+            radial_rate,
             clock_rate,
-            spline,
+            coil_spline: global * coil_chord.powi(2) / 8.0,
+            leg_spline,
+            leg_tilt,
             half_step: turn / 2.0,
             cap_tilt,
         })
@@ -1436,7 +1459,7 @@ impl TorsionSpan {
 
     pub(crate) fn coil(&self) -> ([f64; 2], [f64; 2]) {
         let [_, hi] = self.ends;
-        let pad = hi.spec.stock.diameter_max / 2.0 + self.spline[0] + PIPE_MARGIN;
+        let pad = hi.spec.stock.diameter_max / 2.0 + self.coil_spline + PIPE_MARGIN;
         (
             [
                 (self.radius[0] * self.half_step.cos() - pad).max(0.0),
@@ -1454,48 +1477,97 @@ impl TorsionSpan {
     pub(crate) fn leg_box(
         &self,
         end: usize,
-        u: [f64; 2],
+        [first, last]: [usize; 2],
         spin: f64,
         relative: Transform,
     ) -> Option<BBox> {
+        let [_, hi] = self.ends;
+        let data = self.leg_data(end, spin)?;
+        let u = [first, last].map(|i| i as f64 / END_STATIONS as f64);
+        let mut min = [f64::INFINITY; 3];
+        let mut max = [f64::NEG_INFINITY; 3];
+        for i in first..=last {
+            let t = i as f64 / END_STATIONS as f64;
+            let f = t * t * (3.0 - t) / 2.0;
+            let x = self.leg_x(end, f)?;
+            let y = data.sign * t * data.length;
+            let lift = self.lift_at(t * data.length);
+            let mut z = plus(data.axial, ordered_pair(lift.map(|z| data.sign * z)));
+            let closest = if x[0] <= 0.0 && x[1] >= 0.0 {
+                0.0
+            } else {
+                x[0].abs().min(x[1].abs())
+            };
+            let radius = [y.hypot(closest), y.hypot(x[0].abs().max(x[1].abs()))];
+            let angle = if end == 0 && i == END_STATIONS {
+                // A defines the reference azimuth and height. In this frame
+                // its tip moves radially, even when the root rotates.
+                z = [0.0; 2];
+                self.phases(0.0, [-spin; 2])
+            } else {
+                let mid_x = self.mid.mean_d / 2.0 - self.mid.leg_deflections.get(end)? * f;
+                let mid_angle = data.phase + y.atan2(mid_x);
+                let bend_rate = hi.spec.rate
+                    * hi.spec.leg_compliances.get(end)?
+                    * arm(hi.spec.wire, data.length);
+                let offset_rate = product(
+                    self.radial_rate.map(|r| r + bend_rate * f),
+                    ordered_pair(radius.map(|r| y / r.powi(2))),
+                );
+                self.phases(mid_angle, plus(data.rate, offset_rate))
+            };
+            for (j, row) in relative.rot.into_iter().enumerate() {
+                let [low, high] = project_leg(angle, row, [radius, [0.0; 2], z]);
+                min[j] = min[j].min(low + relative.trans[j]);
+                max[j] = max[j].max(high + relative.trans[j]);
+            }
+        }
+        let mut bounds = BBox { min, max };
+        if first != last {
+            let spline = self.leg_spline.get(end)?.get(first..last)?;
+            let tilt = self.leg_tilt.get(end)?.get(first..last)?;
+            let max_bound = |bounds: &[f64]| bounds.iter().copied().fold(0.0, f64::max);
+            let radius = hi.spec.stock.diameter_max / 2.0;
+            for (i, row) in relative.rot.into_iter().enumerate() {
+                let (tangent, speed) = self.tangent_projection(end, &data, u, row)?;
+                let closest = if tangent[0] <= 0.0 && tangent[1] >= 0.0 {
+                    0.0
+                } else {
+                    tangent[0].abs().min(tangent[1].abs())
+                };
+                let normal = (closest / speed - max_bound(tilt)).clamp(0.0, 1.0);
+                let pad = radius * (1.0 - normal * normal).sqrt() + max_bound(spline) + PIPE_MARGIN;
+                bounds.min[i] -= pad;
+                bounds.max[i] += pad;
+            }
+        }
+        Some(bounds)
+    }
+
+    fn leg_x(&self, end: usize, shape: f64) -> Option<[f64; 2]> {
         let [lo, hi] = self.ends;
-        let EndData {
-            angle,
-            length,
-            sign,
-            axial,
-        } = self.leg_data(end, spin)?;
-        let f = u.map(|t| t * t * (3.0 - t) / 2.0);
-        let x = [
-            self.radius[0] - hi.leg_deflections.get(end)? * f[1],
-            self.radius[1] - lo.leg_deflections.get(end)? * f[0],
-        ];
-        let y = ordered_pair(u.map(|t| sign * t * length));
-        let lift = [
-            self.pitch[0] / (2.0 * TAU) * (2.0 * u[0] * length / self.radius[1]).tanh(),
-            self.pitch[1] / (2.0 * TAU) * (2.0 * u[1] * length / self.radius[0]).tanh(),
-        ];
-        let z = if end == 0 && u == [1.0; 2] {
-            [0.0; 2]
-        } else {
-            plus(axial, ordered_pair(lift.map(|z| sign * z)))
-        };
-        let phase = relative.rot[1][0].atan2(relative.rot[0][0]);
-        let [s, c] = sin_cos_bounds(plus(angle, [phase; 2]));
-        let pad = if u[0] == 1.0 {
-            0.0
-        } else {
-            hi.spec.stock.diameter_max / 2.0 + self.spline.get(end + 1)? + PIPE_MARGIN
-        };
-        let bounds = [
-            plus(product(c, x), product(s, [-y[1], -y[0]])),
-            plus(product(s, x), product(c, y)),
-            z,
-        ];
-        Some(BBox {
-            min: std::array::from_fn(|i| bounds[i][0] + relative.trans[i] - pad),
-            max: std::array::from_fn(|i| bounds[i][1] + relative.trans[i] + pad),
-        })
+        Some([
+            self.radius[0] - hi.leg_deflections.get(end)? * shape,
+            self.radius[1] - lo.leg_deflections.get(end)? * shape,
+        ])
+    }
+
+    pub(crate) fn farthest_tip_radius(&self, end: usize) -> Option<f64> {
+        let [left, right] = self.leg_x(end, 1.0)?;
+        Some(
+            left.abs()
+                .max(right.abs())
+                .hypot(*self.mid.spec.legs.get(end)?),
+        )
+    }
+
+    fn lift_at(&self, run: f64) -> [f64; 2] {
+        let [r0, r1] = self.radius;
+        let [p0, p1] = self.pitch;
+        [
+            p0 / (2.0 * TAU) * (2.0 * run / r1).tanh(),
+            p1 / (2.0 * TAU) * (2.0 * run / r0).tanh(),
+        ]
     }
 
     fn leg_data(&self, end: usize, spin: f64) -> Option<EndData> {
@@ -1510,39 +1582,64 @@ impl TorsionSpan {
         let clock_mid = lo.spec.legs[0].atan2(self.mid.mean_d / 2.0 - self.mid.leg_deflections[0]);
         let sign = if end == 0 { -1.0 } else { 1.0 };
         let rate = self.clock_rate.map(|r| r + body - spin);
-        let angle = plus(
-            [phase + clock_mid; 2],
-            product(rate, [(lo.wind - hi.wind) / 2.0, (hi.wind - lo.wind) / 2.0]),
-        );
         let axial = if end == 0 {
             self.lift[0]
         } else {
             plus(self.lift[0], [lo.turns * lo.pitch, hi.turns * hi.pitch])
         };
         Some(EndData {
-            angle,
+            phase: phase + clock_mid,
+            rate,
             length,
             sign,
             axial,
         })
     }
 
+    fn phases(&self, phase: f64, rate: [f64; 2]) -> [f64; 2] {
+        let half = (self.ends[1].wind - self.ends[0].wind) / 2.0;
+        plus([phase; 2], product(rate, [-half, half]))
+    }
+
+    fn tangent_projection(
+        &self,
+        end: usize,
+        data: &EndData,
+        [first, last]: [f64; 2],
+        row: Point,
+    ) -> Option<([f64; 2], f64)> {
+        let [lo, hi] = self.ends;
+        let slope = |u: f64| 1.5 * u * (2.0 - u);
+        let x = [
+            -hi.leg_deflections.get(end)? * slope(last) / data.length,
+            -lo.leg_deflections.get(end)? * slope(first) / data.length,
+        ];
+        let [r0, r1] = self.radius;
+        let [p0, p1] = self.pitch;
+        let axial = |u: f64, r: f64| (2.0 * u * data.length / r).cosh().recip().powi(2);
+        let z = ordered_pair([
+            data.sign * p0 / (TAU * r1) * axial(last, r0),
+            data.sign * p1 / (TAU * r0) * axial(first, r1),
+        ]);
+        let angle = self.phases(data.phase, data.rate);
+        let projection = project_leg(angle, row, [x, [data.sign; 2], z]);
+        let speed = x[0].hypot(1.0).hypot(z[0].abs().max(z[1].abs()));
+        Some((projection, speed))
+    }
+
     /// Disk support at the terminal spine station, in the slot's X direction.
     pub(crate) fn bearing_reach(&self, end: usize, relative: Transform, spin: f64) -> Option<f64> {
         let data = self.leg_data(end, spin)?;
-        let phase = relative.rot[1][0].atan2(relative.rot[0][0]);
-        let [s, c] = sin_cos_bounds(plus(data.angle, [phase; 2]));
-        let hi = self.ends[1];
-        let max_abs = |v: [f64; 2]| v.into_iter().map(f64::abs).fold(0.0, f64::max);
-        let tangent_x = max_abs(s)
-            + max_abs(c) * hi.leg_deflections.get(end)? * 1.5 / data.length
-            + self.cap_tilt.get(end)?;
-        Some(hi.spec.wire.d / 2.0 * (1.0 - tangent_x.min(1.0).powi(2)).sqrt() - PIPE_MARGIN)
+        let ([lo, hi], _) = self.tangent_projection(end, &data, [1.0; 2], relative.rot[0])?;
+        // The tangent has speed at least 1 from its tangential run term.
+        let tilt = lo.abs().max(hi.abs()) + self.cap_tilt.get(end)?;
+        Some(self.mid.spec.wire.d / 2.0 * (1.0 - tilt.min(1.0).powi(2)).sqrt() - PIPE_MARGIN)
     }
 }
 
 struct EndData {
-    angle: [f64; 2],
+    phase: f64,
+    rate: [f64; 2],
     length: f64,
     sign: f64,
     axial: [f64; 2],
@@ -1562,6 +1659,14 @@ fn product([a, b]: [f64; 2], [c, d]: [f64; 2]) -> [f64; 2] {
         corners.into_iter().fold(f64::INFINITY, f64::min),
         corners.into_iter().fold(f64::NEG_INFINITY, f64::max),
     ]
+}
+
+/// Projection of a leg-local interval after its bounded azimuth rotation.
+fn project_leg(angle: [f64; 2], [rx, ry, rz]: Point, [x, y, z]: [[f64; 2]; 3]) -> [f64; 2] {
+    let heading = ry.atan2(rx);
+    let [s, c] = sin_cos_bounds(plus(angle, [-heading; 2]));
+    let xy = plus(product(c, x), product(s, [-y[1], -y[0]]));
+    plus(product([rx.hypot(ry); 2], xy), product([rz; 2], z))
 }
 
 fn sin_cos_bounds([a, b]: [f64; 2]) -> [[f64; 2]; 2] {

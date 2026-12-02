@@ -813,7 +813,9 @@ package and review `golden_check` changes individually.
   On a direct torsion pivot, endpoint wind bounds torque, preload, stress, the minimum coil bore and
   axial growth. The helix fits a concentric annulus. Bound the leads separately in each obstacle's
   frame, including the hub's co-rotation, and verify that the swept tips stay inside backed slots
-  and in bearing. The flap example certifies 60° of travel. Passive loops, interacting drivers and
+  and in bearing. An inclined slot can follow transverse motion during axial growth. Bound the
+  circular wire sections in the slot's frame using the spline's local tangent and curvature.
+  The flap example certifies 60° of travel. Passive loops, interacting drivers and
   geometry whose capture or clearance enclosure stays unresolved report W0830.
 - **P3d torsion mounting.** Slide the relaxed coil onto the axle with leg A in its slot. Prove the
   in-place prewind and axial hub closure, or try axial hub entry at an allowed parked angle followed

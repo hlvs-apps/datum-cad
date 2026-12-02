@@ -987,7 +987,6 @@ impl GeneralPose {
         let Body::Torsion { legs, .. } = self.body else {
             return false;
         };
-        let [lo, _] = span.ends;
         legs.into_iter()
             .zip(seats)
             .zip(span.mid.legs())
@@ -997,22 +996,27 @@ impl GeneralPose {
                 let turn =
                     crate::mechanism::rot_z_transform(-spin * (span.mid.wind() - self.length));
                 let relative = marker.inverse().compose(&axis).compose(&turn);
-                if norm(sub(relative.z_axis(), [0., 0., 1.])) > 1e-8 {
+                if !torsion_slot_axis(relative.z_axis()) {
                     return false;
                 }
-                let Some(tip) = span.leg_box(end, [1.0; 2], spin, relative) else {
+                let Some(tip) = span.leg_box(end, [wire_ends::END_STATIONS; 2], spin, relative)
+                else {
                     return false;
                 };
                 let Some(reach) = span.bearing_reach(end, relative, spin) else {
                     return false;
                 };
                 let [yl, yh] = [tip.min[1], tip.max[1]].map(|y| y - relative.trans[1]);
-                let radial = lo.spec().outer_d() / 2.0
-                    + lo.spec().leg_lengths().into_iter().fold(0.0, f64::max);
+                let Some(radial) = span.farthest_tip_radius(end) else {
+                    return false;
+                };
+                // The slot's Y is horizontal. The horizontal projection of
+                // its X has length equal to the cosine of the slot's tilt.
+                let load_leverage = 0.25 * radial / relative.z_axis()[2];
                 let load = if end == 0 { [-yh, -yl] } else { [yl, yh] };
-                let wall = if load[0] > 0.25 * radial {
+                let wall = if load[0] > load_leverage {
                     1
-                } else if load[1] < -0.25 * radial {
+                } else if load[1] < -load_leverage {
                     0
                 } else {
                     return false;
@@ -1045,6 +1049,7 @@ pub(crate) fn torsion_clear(
     spin: f64,
     motion: [f64; 2],
     obstacle: Handle,
+    slot: Option<(usize, Transform)>,
 ) -> crate::geom::GeometryResult<bool> {
     let [turn, slide] = motion;
     let (radial, [low, high]) = span.coil();
@@ -1063,34 +1068,84 @@ pub(crate) fn torsion_clear(
     }
     let turn = crate::mechanism::rot_z_transform(turn);
     for end in 0..2 {
-        let phase = span.root_phase(end);
-        let frame = axis
-            .compose(&turn)
-            .compose(&crate::mechanism::rot_z_transform(phase));
-        let local = place(backend, obstacle, &frame.inverse())?;
+        let at = axis.compose(&turn);
+        let frame = slot
+            .filter(|&(leg, _)| leg == end)
+            .map(|(_, frame)| frame)
+            .unwrap_or_else(|| {
+                at.compose(&crate::mechanism::rot_z_transform(span.root_phase(end)))
+            });
+        let inverse = frame.inverse();
+        let local = place(backend, obstacle, &inverse)?;
         let obstacle_box = backend.measure_bbox_tight(local)?;
-        let relative = crate::mechanism::rot_z_transform(-phase);
-        for i in 0..LEG_CLEAR_CHUNKS {
-            let u = [i, i + 1].map(|n| n as f64 / LEG_CLEAR_CHUNKS as f64);
-            let Some(mut bounds) = span.leg_box(end, u, spin, relative) else {
+        let relative = inverse.compose(&at);
+        let offset = relative.apply_dir([0.0, 0.0, slide]);
+        let sloped = offset[0].hypot(offset[1]) > 1e-8;
+        let stations = wire_ends::END_STATIONS;
+        let group = stations / LEG_CLEAR_CHUNKS;
+        let mut sections: Vec<_> = (0..LEG_CLEAR_CHUNKS)
+            .rev()
+            .map(|j| (j * group, (j + 1) * group))
+            .collect();
+        while let Some((first, last)) = sections.pop() {
+            let Some(bounds) = span.leg_box(end, [first, last], spin, relative) else {
                 return Err(crate::geom::GeometryError::new(
                     "could not enclose torsion leg",
                 ));
             };
-            bounds.min[2] += slide.min(0.0);
-            bounds.max[2] += slide.max(0.0);
-            if (0..3)
-                .any(|j| bounds.max[j] < obstacle_box.min[j] || bounds.min[j] > obstacle_box.max[j])
-            {
+            if leg_translation_clear(backend, bounds, offset, local, obstacle_box, sloped)? {
                 continue;
             }
-            let probe = box_at(backend, bounds, Transform::IDENTITY)?;
-            if !clear_of(backend, probe, local)? {
+            if last - first == 1 {
                 return Ok(false);
             }
+            let mid = (first + last) / 2;
+            sections.extend([(mid, last), (first, mid)]);
         }
     }
     Ok(true)
+}
+
+/// Enclose a straight translation by boxes in the slot frame. An inclined
+/// slot needs subdivisions to preserve the coupling of transverse and axial
+/// travel. A midpoint interference rejects only this enclosure.
+fn leg_translation_clear(
+    backend: &mut impl GeometryBackend,
+    bounds: BBox,
+    delta: [f64; 3],
+    obstacle: Handle,
+    obstacle_box: BBox,
+    sloped: bool,
+) -> crate::geom::GeometryResult<bool> {
+    let mut work = vec![([0.0, 1.0], 0)];
+    for _ in 0..256 {
+        let Some(([lo, hi], depth)) = work.pop() else {
+            return Ok(true);
+        };
+        let hull = |lo: f64, hi: f64| BBox {
+            min: std::array::from_fn(|i| bounds.min[i] + (lo * delta[i]).min(hi * delta[i])),
+            max: std::array::from_fn(|i| bounds.max[i] + (lo * delta[i]).max(hi * delta[i])),
+        };
+        let swept = hull(lo, hi);
+        if (0..3).any(|i| swept.max[i] < obstacle_box.min[i] || swept.min[i] > obstacle_box.max[i])
+        {
+            continue;
+        }
+        let probe = box_at(backend, swept, Transform::IDENTITY)?;
+        if clear_of(backend, probe, obstacle)? {
+            continue;
+        }
+        if !sloped || depth == 12 {
+            return Ok(false);
+        }
+        let mid = 0.5 * (lo + hi);
+        let witness = box_at(backend, hull(mid, mid), Transform::IDENTITY)?;
+        if !clear_of(backend, witness, obstacle)? {
+            return Ok(false);
+        }
+        work.extend([([mid, hi], depth + 1), ([lo, mid], depth + 1)]);
+    }
+    Ok(work.is_empty())
 }
 
 fn clear_of(
@@ -1101,7 +1156,7 @@ fn clear_of(
     // There are at most two series of leg boxes and one body annulus.
     // Allocate the overlap allowance across them for their complete union.
     let allowance =
-        crate::assembly_collision::SPRING_OVERLAP_EPS / (2 * LEG_CLEAR_CHUNKS + 1) as f64;
+        crate::assembly_collision::SPRING_OVERLAP_EPS / (2 * wire_ends::END_STATIONS + 1) as f64;
     Ok((0.0..=allowance).contains(&backend.common_volume(a, b)?))
 }
 
@@ -1238,6 +1293,12 @@ fn box_at(
     )
 }
 
+// Permit a wall to slope in the axle's axial direction. Its longitudinal
+// axis stays perpendicular to the axle, and +Z still points toward the hub.
+fn torsion_slot_axis([_, y, z]: [f64; 3]) -> bool {
+    y.abs() <= 1e-8 && z > 0.0
+}
+
 fn slot_fit(
     backend: &mut impl GeometryBackend,
     p: &GeneralPose,
@@ -1249,11 +1310,11 @@ fn slot_fit(
     let transverse = marker.apply_dir([1.0, 0.0, 0.0]);
     let load = p.frame.apply_dir(leg.load_dir);
     let projection = dot(load, transverse);
-    if norm(sub(marker.z_axis(), axis)) > crate::spring::SEAT_ANGLE_TOLERANCE
-        || projection.abs() < 0.25
-    {
+    let local_axis = marker.inverse().apply_dir(axis);
+    let aligned = norm(sub(local_axis, [0.0, 0.0, 1.0])) <= crate::spring::SEAT_ANGLE_TOLERANCE;
+    if !(aligned || torsion_slot_axis(local_axis)) || projection.abs() < 0.25 {
         return Err(slot_escape(
-            "leg slot needs axial +Z and transverse walls that oppose its tangential load",
+            "leg slot needs a horizontal +Y, an upward +Z and a wall that opposes tangential load",
         ));
     }
     let slot = LegSlot::measure(backend, seat, marker, 2.0 * leg.max_wire_radius)?;

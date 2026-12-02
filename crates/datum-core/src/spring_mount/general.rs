@@ -452,7 +452,7 @@ impl GeneralInstalled {
         } = transition;
         let p = &self.pose;
         let fail = |why: String| self.diag(scene, why, false);
-        let Body::Torsion { ref pose, .. } = p.body else {
+        let Body::Torsion { ref pose, legs, .. } = p.body else {
             return Err(fail("torsional mounting geometry is missing".into()));
         };
         let path = pose
@@ -482,8 +482,8 @@ impl GeneralInstalled {
         let relaxed = TorsionSpan::new(pose.spec(), [0.0; 2]).map_err(|e| fail(e.to_string()))?;
         let wound =
             TorsionSpan::new(pose.spec(), [path.wind[1]; 2]).map_err(|e| fail(e.to_string()))?;
-        let clear = |backend: &mut _, span: &TorsionSpan, slide, obstacle| {
-            general::torsion_clear(backend, span, coil_axis, 0.0, [0.0, slide], obstacle)
+        let clear = |backend: &mut _, span: &TorsionSpan, slide, obstacle, slot| {
+            general::torsion_clear(backend, span, coil_axis, 0.0, [0.0, slide], obstacle, slot)
         };
         let mark = backend.arena_mark();
         let try_path = (|| {
@@ -522,7 +522,13 @@ impl GeneralInstalled {
                 .chain(other_springs)
                 .collect::<GeometryResult<Vec<_>>>()?;
             for &obstacle in &obstacles {
-                if !clear(backend, &relaxed, axial * reach, obstacle)? {
+                if !clear(
+                    backend,
+                    &relaxed,
+                    axial * reach,
+                    obstacle,
+                    Some((0, legs[0])),
+                )? {
                     return Err(GeometryError::new(
                         "relaxed axle entry crosses a finished obstacle",
                     ));
@@ -534,12 +540,18 @@ impl GeneralInstalled {
                     let span = TorsionSpan::new(pose.spec(), winds)
                         .map_err(|e| GeometryError::new(e.to_string()))?;
                     for &obstacle in &obstacles {
-                        if !clear(backend, &span, 0.0, obstacle)? {
+                        if !clear(backend, &span, 0.0, obstacle, Some((0, legs[0])))? {
                             return Ok(false);
                         }
                     }
                 }
-                clear(backend, &wound, -axial * travel, hubs.handle)
+                clear(
+                    backend,
+                    &wound,
+                    -axial * travel,
+                    hubs.handle,
+                    Some((1, legs[1])),
+                )
             })();
             if transition.rigid_clear && prewind == Ok(true) {
                 return Ok((None, path.peak_torque));
@@ -615,7 +627,9 @@ impl GeneralInstalled {
         // A rigid hub cover present during the turn would need its own rigid
         // motion and insertion proof. The search can install it afterward.
         let Body::Torsion {
-            ref slot_members, ..
+            ref slot_members,
+            legs,
+            ..
         } = self.pose.body
         else {
             return Ok(None);
@@ -656,6 +670,7 @@ impl GeneralInstalled {
                     0.0,
                     [-turn, -displacement],
                     hub,
+                    Some((1, legs[1])),
                 )? {
                     return Ok(false);
                 }
@@ -677,11 +692,27 @@ impl GeneralInstalled {
                     let wind = |j| entry_pose.wind() * f64::from(j) / 32.0;
                     let span = TorsionSpan::new(pose.spec(), [wind(i), wind(i + 1)])
                         .map_err(|e| GeometryError::new(e.to_string()))?;
-                    if !general::torsion_clear(backend, &span, axis, 0.0, [-turn, 0.0], hub)? {
+                    if !general::torsion_clear(
+                        backend,
+                        &span,
+                        axis,
+                        0.0,
+                        [-turn, 0.0],
+                        hub,
+                        Some((1, legs[1])),
+                    )? {
                         return Ok(false);
                     }
                     for &obstacle in obstacles {
-                        if !general::torsion_clear(backend, &span, axis, 0.0, [0.0; 2], obstacle)? {
+                        if !general::torsion_clear(
+                            backend,
+                            &span,
+                            axis,
+                            0.0,
+                            [0.0; 2],
+                            obstacle,
+                            Some((0, legs[0])),
+                        )? {
                             return Ok(false);
                         }
                     }
@@ -692,11 +723,27 @@ impl GeneralInstalled {
                     let span = TorsionSpan::new(pose.spec(), [wind(i), wind(i + 1)])
                         .map_err(|e| GeometryError::new(e.to_string()))?;
                     let offset = pose.wind() - span.mid.wind();
-                    if !general::torsion_clear(backend, &span, axis, 1.0, [offset, 0.0], hub)? {
+                    if !general::torsion_clear(
+                        backend,
+                        &span,
+                        axis,
+                        1.0,
+                        [offset, 0.0],
+                        hub,
+                        Some((1, legs[1])),
+                    )? {
                         return Ok(false);
                     }
                     for &obstacle in obstacles {
-                        if !general::torsion_clear(backend, &span, axis, 0.0, [0.0; 2], obstacle)? {
+                        if !general::torsion_clear(
+                            backend,
+                            &span,
+                            axis,
+                            0.0,
+                            [0.0; 2],
+                            obstacle,
+                            Some((0, legs[0])),
+                        )? {
                             return Ok(false);
                         }
                     }
@@ -743,8 +790,28 @@ impl Scene<'_> {
                 let Some(member) = self.members.get(moving) else {
                     continue;
                 };
-                let result = swept_box(backend, member.bounds, scale(axis, travel))
-                    .and_then(|h| overlap(backend, h, s.body.handle));
+                let delta = scale(axis, travel);
+                let result = swept_box(backend, member.bounds, delta)
+                    .and_then(|h| overlap(backend, h, s.body.handle))
+                    .and_then(|hit| {
+                        if let (true, Body::Torsion { legs, .. }) = (hit, &s.pose.body) {
+                            for &slot in legs {
+                                let inverse = slot.inverse();
+                                let local = place(backend, member.handle, &inverse)?;
+                                let bounds = backend.measure_bbox_tight(local)?;
+                                let sweep = swept_box(backend, bounds, inverse.apply_dir(delta))?;
+                                let spring = place(backend, s.body.handle, &inverse)?;
+                                if !overlap(backend, sweep, spring)? {
+                                    return Ok(false);
+                                }
+                            }
+                            let [dx, dy, dz] = delta;
+                            let sweep = backend.prism_solid(member.handle, dx, dy, dz)?;
+                            overlap(backend, sweep, s.body.handle)
+                        } else {
+                            Ok(hit)
+                        }
+                    });
                 match result {
                     Ok(false) => continue,
                     Ok(true) => {

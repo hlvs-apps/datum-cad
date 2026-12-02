@@ -2589,8 +2589,9 @@ Use `spring_torque` for torsion. A mismatched metric, including either metric on
   capture and excessive initial tension.
 - **Torsion.** Pass the two interfaces of a `pivot` in axle-to-hub order. The spring winds by
   `wind0 + q` using the signed pivot coordinate. Put a locator inside each finished slot at the
-  nominal tip position, with +Z along the axle and +X across the slot. The leg can slide along the
-  slot and travel axially as the coil grows. Back both side walls and both axial walls, and keep the
+  nominal tip position, with +X across the slot and +Y perpendicular to the axle. Use +Z along
+  the axle for a straight slot, or tilt the slot about +Y so its bearing wall follows the leg as
+  the coil grows. Keep +Z pointing toward the hub. Back both side walls and both axial walls, and keep the
   loaded side wall within the contact tolerance along the travel. A cover rigidly attached to the
   same side can complete a slot after installation. The axle and any guide need finished cylindrical
   coverage and running clearance through the highest wind. A direct pivot between two rigid sides

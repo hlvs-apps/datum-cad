@@ -1238,14 +1238,18 @@ the preload. [Extension fixture](../examples/extension_spring.datum)
 #### A torsion-sprung lid
 
 Reuse the axle and hub from a ranged `pivot`. Put one locator inside each slot
-with +Z along the axle and +X across the slot. Use `torsion_on` to set the
-preload at the closed stop, then compare `spring_torque(site)` with a
+with +X across the slot and +Y perpendicular to the axle. Use `torsion_on` to
+set the preload at the closed stop, then compare `spring_torque(site)` with a
 `Torque` threshold. Allow the tip to move inside the backed slot as the spring
-shrinks radially and grows axially. Leave a straight entry for the relaxed coil
-and allow the hub to close onto leg B while you hold the wind. The example uses
-separate slot covers that go on after the coil and flap. `datum assembly`
-certifies the 60° operating range and reports the winding angle and torque in
-the verified mounting order. [Torsion-sprung flap](../examples/torsion_spring.datum)
+shrinks radially and grows axially. A sloped bearing wall can follow the leg's
+transverse movement as it rises.
+
+The example uses a 1.2 mm wire spring with a 6 mm mean diameter, eight active
+turns, and 25 mm and 10 mm legs. Its 60° flap has a bore sized with
+`fdm.running_clearance`. The cheek and covers leave an axial entry for the
+relaxed coil and go on after the coil and flap. `datum assembly` certifies its
+54–190 N·mm torque range and reports the winding angle and torque in the
+verified mounting order. [Torsion-sprung flap](../examples/torsion_spring.datum)
 
 #### A disc spring under a cap
 
