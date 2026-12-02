@@ -2054,7 +2054,7 @@ not follow its parameters (`W0910`), a derived parameter (`W0911`) or a decision
 expression records, a feature exported in its form at export (`W0913`: a dropped `cut_opt`, …), a
 pose its joint does not follow (`W0920`), a component the target could not build (`W0921`), a
 condition Fusion cannot check (`W0922`), a file over the size of one call (`W0923`), a loop the
-joints cannot keep closed (`W0940`), a freedom exported rigid (`W0941`), or a STRUCTURAL parameter
+joints keep closed only in a target that solves loops (`W0940`), a freedom exported rigid (`W0941`), or a STRUCTURAL parameter
 (built in at export). The message lists every
 one; nothing is written, exit 1. **Fix:** remove the fallbacks (each warning names its fix), or
 export without `--strict`.
@@ -2071,17 +2071,21 @@ any component — an occurrence, a parameter — it cannot build), the model bro
 rules (an internal error), or its parameters script could not be written. Nothing is written, exit
 1. **Fix:** the message names the construct; report an internal error with the source.
 
-#### W0940 — a connector closes a loop that moves; it is no joint of the export (warning)
+#### W0940 — a connector closes a loop that moves; it is a LOOP joint (warning)
 A connector that closes a loop of the connector graph (datum's solve reaches its second part by
-another path first: a parallelogram's fourth pivot, a second bearing) places nothing, so it is no
-joint of the export — a target's joints form a tree. Where the loop holds a FREE motion (a
-revolute / slider / … joint on it, or the connector's own intended freedom), moving that joint in
-the target opens the loop; the export holds the loop at datum's solved pose. A loop of rigid joints
-(the second bolt of a plate) is not reported: nothing in it moves. Message: ``the `pivot` connector
-between `k2` and `koppel` closes a loop that moves (revolute joints): it is no joint of the export
-— a target's joints form a tree — so moving the loop in the target opens it; the export holds it at
-its solved pose``. **Fix:** none needed to export; drive the mechanism in datum (`at`) and
-re-export each pose, or move the loop's joints together in the target.
+another path first: a parallelogram's fourth pivot, a second bearing) places nothing: the
+export's PLACING joints form a tree. Where the loop holds a FREE motion (a revolute / slider / …
+joint on it, or the connector's own intended freedom), the connector is exported as a LOOP joint
+(`ParamModel::loop_joints`, docs/targets/JOINTS.md §1, §6) at datum's solved pose: Fusion
+creates it and closes the loop when the mechanism moves (measured: the Verschalung's 16
+parallelograms follow the yoke's slider to 5e-8 mm); a target that does not solve loops opens it.
+A loop of rigid joints (the second bolt of a plate) is not reported: nothing in it moves. A loop
+joint between two members a placing joint already connects is left out (Fusion refuses a second
+joint on a pair). Message: ``the `pivot` connector between `k2` and `koppel` closes a loop that
+moves (revolute joints): it places no part — the target's placing joints form a tree — and is
+exported as a LOOP joint at its solved pose; a target that does not solve loops opens the loop
+when it moves``. **Fix:** none needed; check the moved mechanism with `--motion name=value`
+(docs/targets/JOINTS.md §6).
 
 #### W0941 — a connector's freedom has no joint kind (warning)
 The connector leaves a motion free on purpose (`Connector::intended_free`) that no joint kind of the
@@ -2135,19 +2139,33 @@ login.
 #### E0926 — the Fusion build does not match datum's geometry
 `datum fusion-push` ran an export's scripts and Fusion built them, but a part is not what datum
 builds: every build script ends with the datum check (docs/targets/FUSION.md §12) — each part's
-bodies against datum's own exact build of it, recorded at export (solids, volume and area to
-1e-6 relative, tight box to 1e-4 mm, in Fusion's Y-up frame) — and every DOCUMENTS assembly
-script checks that each inserted occurrence lies where datum's solved pose puts it (its box
-along the pose's axes, 1e-4 mm). A difference stops the run, exit 1, and nothing more of that
-part or assembly is saved — with `--keep-going` a part that differs is saved anyway, the run goes
-on, and it ends with this code naming every such part (`… part(s) do not match datum's geometry
-(saved anyway, --keep-going): <parts>`). Message: ``fusion-push: `<script>` failed in Fusion: … datum check:
-part joch does not match datum's geometry: 42 solid(s) in 42 bodies, datum built 1; volume …
-mm3, datum … mm3 — its bodies: joch (…), box_877 (1) (…), …``. **Fix:** the export (or Fusion)
-built other geometry than datum — a writer bug: report it with the message; the extra bodies'
-names point to the construct. A small difference (1e-6 – 1e-5) on a frozen body can be Fusion's
-own volume of datum's exact B-rep (docs/targets/FUSION.md §13: measure its STEP export with
-`datum inspect`).
+bodies against datum's own exact build of it, recorded at export, to a SURFACE TOLERANCE of
+1e-4 mm (solids equal; tight box to 1e-4 mm; volume within 1e-4 mm × area; area within 1e-4 mm ×
+the surface's turning — the bounds a surface within 1e-4 mm of datum's satisfies, in Fusion's
+Y-up frame) — every joint origin a part script puts on its geometry must be datum's joint frame
+to 1e-4 mm (`joint origin … is not datum's frame`, `no circular edge / planar face at …`), every
+DOCUMENTS assembly checks after the recompute that each occurrence — placed by its joints — is
+where datum's solved pose puts it (its transform to 1e-4 mm, rotation entries to 1e-6, and its
+box along the pose's axes to 1e-4 mm), and every MOTION script that, with its driving joints
+moved, each occurrence is where datum's solve at that parameter value puts it. A difference
+stops the run, exit 1, and nothing more of that part or assembly is saved — with `--keep-going`
+a part that differs is saved anyway, the run goes on, and it ends with this code naming every
+such part (`… part(s) do not match datum's geometry (saved anyway, --keep-going): <parts>`).
+Message: ``fusion-push: `<script>` failed in Fusion: … datum check: part joch does not match
+datum's geometry: 42 solid(s) in 42 bodies, datum built 1; volume … mm3, datum … mm3 (within …)
+— its bodies: joch (…), box_877 (1) (…), …``. **Fix:** the export (or Fusion) built other
+geometry than datum — a writer bug: report it with the message; the extra bodies' names point to
+the construct. A motion mismatch names the occurrences that did not follow: a loop Fusion did not
+close (docs/targets/JOINTS.md §6).
+
+#### E0927 — a motion check cannot be stated
+`datum export --target fusion --motion <param>=<value>` re-plans the deliverable at that value to
+check the exported mechanism against datum's own solve there (docs/targets/JOINTS.md §6), but
+datum's plan at that value has another structure (other parts, another component tree) or does
+not solve. Nothing is written, exit 1. Message: `` the motion check at `hub = 9mm` cannot be
+stated: datum's plan there is another structure (or fails) — pick a value inside the mechanism's
+range ``. **Fix:** pick a value inside the driving joint's range (`slide(…, lo, hi, at)`), where the
+design builds the same parts.
 
 ## 5. Phase: module loader (`module.rs`) — imports & the sandbox
 

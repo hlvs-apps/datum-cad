@@ -79,11 +79,11 @@ pub fn capabilities() -> Capabilities {
             row(C::Hole, Parametric, true),
             row(C::Frozen, Partial("an exact fixed body: BRepBodyDefinition in a base feature (FUSION.md §7); follows no parameter; needs the B-rep in the model, else reported"), true),
             row(C::Component, Parametric, true),
-            row(C::Occurrence, Partial("placed by its joint (the ground and sub-assemblies grounded at their pose); the script checks every pose after recompute"), true),
+            row(C::Occurrence, Partial("placed by its joint (the ground, sub-assemblies and parts no joint places grounded at their pose); the script checks every pose after recompute (1e-4 mm)"), true),
             row(C::SubAssembly, Partial("nested components, grounded at the identity; their members jointed in the root's context"), true),
             row(C::Purchased, Partial("an empty component marked with its designation, or its frozen envelope"), true),
             row(C::Connector, Partial("kept as data in the script header; the one that places a part is its joint"), true),
-            row(C::Joint, Partial("joint origins whose offsets are expressions (their orientation fixed at export); rigid / revolute / slider / cylindrical / planar / ball motions; a rigid twist as the joint's angle / offset (expressions); limits on a revolute / slider coordinate, relative to the exported pose"), true),
+            row(C::Joint, Partial("documents: joint origins on each part's own geometry (a circular edge on the axis, a planar face through the origin; picked at export, followed by Fusion's topological naming), loop joints of moving loops (Fusion closes them), motion checks of the driving joints; one timeline: joint origins at the component origin whose offsets are expressions (orientation fixed at export); rigid / revolute / slider / cylindrical / planar / ball motions; limits on a revolute / slider coordinate, relative to the exported pose; a joint VALUE is no parameter (Fusion resets it on recompute)"), true),
         ],
     }
 }
@@ -134,9 +134,19 @@ pub(super) fn up_rot(r: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
 }
 
 /// A part's [`PartExpect`] as the `checkPart` row, in Fusion's frame ([`up`]): `[solids,
-/// volume, area, min x y z, max x y z]`.
+/// volume, area, min x y z, max x y z, |ΔV|, |ΔA|]` — the last two the volume and area
+/// bounds of a surface within [`SURFACE_TOL_MM`] of datum's ([`PartExpect::tolerances`]).
 pub(super) fn expect_row(e: &PartExpect) -> String {
     let (lo, hi) = (e.min, e.max);
+    let (dv, da) = e.tolerances(SURFACE_TOL_MM);
+    // The bounds rounded UP to 4 significant digits (a short literal, never tighter).
+    let up4 = |v: f64| {
+        if v <= 0.0 || !v.is_finite() {
+            return v;
+        }
+        let m = 10f64.powi(3 - v.log10().floor() as i32);
+        (v * m).ceil() / m
+    };
     nums(&[
         e.solids as f64,
         e.volume,
@@ -147,6 +157,8 @@ pub(super) fn expect_row(e: &PartExpect) -> String {
         hi[0],
         hi[2],
         -lo[1],
+        up4(dv),
+        up4(da),
     ])
 }
 
@@ -230,6 +242,9 @@ struct Writer<'m> {
     planes: BTreeMap<(usize, String), String>,
     /// Per (component, path sketch): the path start, model mm.
     path_start: BTreeMap<(usize, usize), Vec3>,
+    /// The guide rail of each helix path sketch `(component, feature)`: the profile-plane
+    /// point `(u, v)` (mm) whose helix guides the sweep along it.
+    helix_rails: BTreeMap<(usize, usize), (f64, f64)>,
     /// The script id of every occurrence ([`occurrence_ids`]): its variable `o<id>` and its
     /// `tag` (what the report finds it by).
     occ_ids: OccIds,
@@ -658,6 +673,28 @@ impl<'m> Writer<'m> {
                         self.path_start.insert((ci, fi), p);
                     }
                 }
+                Curve::Helix { radius, pitch, turns } => {
+                    if self.varies(&[*radius, *pitch, *turns]) {
+                        self.note(format!(
+                            "{site}: the helix path is a NURBS curve FIXED at export (its radius, pitch and turns do not follow)"
+                        ));
+                    }
+                    let (r, p, t) = (self.val(*radius), self.val(*pitch), self.val(*turns));
+                    // The guide rail: the helix the profile's outermost point runs on (the
+                    // same screw motion), so the sweep turns the profile with the screw.
+                    let (ru, rv) = self.helix_rails.get(&(ci, fi)).copied().unwrap_or((r, 0.0));
+                    self.line(&format!(
+                        "const k{ci}_{fi} = helix({fv}, {}, {}, {}, {}, {});",
+                        number(r),
+                        number(p),
+                        number(t),
+                        number(ru),
+                        number(rv)
+                    ));
+                    self.line(&format!(
+                        "const pa{ci}_{fi} = pathOf({cv}, k{ci}_{fi}[0]);"
+                    ));
+                }
                 Curve::Spline { points } => {
                     let pts: Vec<String> = points.iter().map(|p| nums(&self.v3(*p))).collect();
                     if self.varies(&points.iter().flatten().copied().collect::<Vec<_>>()) {
@@ -846,8 +883,15 @@ impl<'m> Writer<'m> {
                     }
                 }
                 let (o, t) = self.op_args(ci, *op);
+                let helix = matches!(comp.features.get(path.0).map(|f| &f.kind),
+                    Some(FeatureKind::Sketch(s)) if matches!(s.curves.first(), Some(Curve::Helix { .. })));
+                let rail = if helix {
+                    format!("k{ci}_{}[1]", path.0)
+                } else {
+                    "null".to_string()
+                };
                 let l = format!(
-                    "const {fv} = sweep({cv}, {}, pa{ci}_{}, {o}, {t});",
+                    "const {fv} = sweep({cv}, {}, pa{ci}_{}, {o}, {t}, {rail});",
                     self.profile(ci, *profile),
                     path.0
                 );
@@ -1736,7 +1780,8 @@ impl Writer<'_> {
                 ),
             }
         }
-        for (k, j) in model.joints.iter().enumerate() {
+        // The placing joints, then the loop joints (Fusion closes the loops, JOINTS.md §6).
+        for (k, j) in model.joints.iter().chain(&model.loop_joints).enumerate() {
             let site = format!("joint[{k}] {}", j.name);
             let (Some(ob), Some(op)) = (model.occurrence(&j.base), model.occurrence(&j.placed))
             else {
@@ -1848,8 +1893,8 @@ impl Writer<'_> {
             self.unsupported("joints", Construct::Joint, "the poses do not evaluate");
             return;
         }
-        self.line("// ---- every occurrence where the model puts it (rows of [R | t], mm)");
-        self.line("function POSE(o: Occurrence, e: number[], name: string) { const a = o.transform2.asArray(); for (let i = 0; i < 12; i++) { const v = (i % 4 === 3) ? a[i] * 10 : a[i]; if (Math.abs(v - e[i]) > 1e-5 * Math.max(1, Math.abs(e[i]))) throw new Error('occurrence ' + name + ' is not at its datum pose: ' + JSON.stringify(a)); } }");
+        self.line("// ---- every occurrence where the model puts it (rows of [R | t], mm): positions to 1e-4 mm, rotation entries to 1e-6 (0.1 µm at 100 mm)");
+        self.line("function POSE(o: Occurrence, e: number[], name: string) { const a = o.transform2.asArray(); for (let i = 0; i < 12; i++) { const v = (i % 4 === 3) ? a[i] * 10 : a[i]; if (Math.abs(v - e[i]) > ((i % 4 === 3) ? 1e-4 : 1e-6)) throw new Error('occurrence ' + name + ' is not at its datum pose: ' + JSON.stringify(a)); } }");
         let vars = self.occurrence_vars();
         let mut proxies: BTreeMap<Vec<usize>, String> = BTreeMap::new();
         // (the empty path marks this table: its proxies are `r…`, not the joints' `q…`)
@@ -2319,6 +2364,71 @@ fn rigid_ts(m: &super::fold::Rigid) -> String {
     nums(&v)
 }
 
+/// For every helix path sketch `(component, feature)` a sweep runs along: the radial
+/// offset (mm, at the export values) of the outermost point of the swept profile — where
+/// the guide rail runs that turns the profile with the screw motion.
+fn helix_rails(model: &ParamModel) -> BTreeMap<(usize, usize), (f64, f64)> {
+    let val = |id: ExprId| model.arena.value(id).map_or(0.0, |q| q.value);
+    let mut out = BTreeMap::new();
+    for (ci, comp) in model.components.iter().enumerate() {
+        for f in &comp.features {
+            let FeatureKind::Sweep { profile, path, .. } = &f.kind else {
+                continue;
+            };
+            let sketch = |id: FeatureId| match comp.features.get(id.0).map(|f| &f.kind) {
+                Some(FeatureKind::Sketch(s)) => Some(s),
+                _ => None,
+            };
+            if !matches!(sketch(*path).and_then(|s| s.curves.first()), Some(Curve::Helix { .. })) {
+                continue;
+            }
+            // The profile's points that bound it (vertices, arc points, a circle's extremes).
+            let mut pts: Vec<(f64, f64)> = Vec::new();
+            for c in sketch(*profile).map(|s| s.curves.as_slice()).unwrap_or(&[]) {
+                let p = |q: &P2| (val(q.u), val(q.v));
+                match c {
+                    Curve::Polygon { vertices } => pts.extend(vertices.iter().map(p)),
+                    Curve::Outline { start, segments } | Curve::Chain { start, segments } => {
+                        pts.push(p(start));
+                        for g in segments {
+                            match g {
+                                Segment::Line { to } => pts.push(p(to)),
+                                Segment::Arc { mid, to, .. } => pts.extend([p(mid), p(to)]),
+                            }
+                        }
+                    }
+                    Curve::Rect { corner, width, height } => {
+                        let (u, v) = p(corner);
+                        pts.extend([(u, v), (u + val(*width), v + val(*height))]);
+                    }
+                    Curve::Circle { center, diameter } => {
+                        let ((u, v), r) = (p(center), val(*diameter) / 2.0);
+                        pts.extend([(u - r, v - r), (u + r, v + r)]);
+                    }
+                    Curve::Ellipse { center, width, height } => {
+                        let ((u, v), a, b) = (p(center), val(*width) / 2.0, val(*height) / 2.0);
+                        pts.extend([(u - a, v - b), (u + a, v + b)]);
+                    }
+                    Curve::Spline { .. } | Curve::Helix { .. } => {}
+                }
+            }
+            // The rail runs through the centre of the profile's box: through a vertex
+            // Fusion's sweep fails (ASM_SWEEP_INTERNAL_ERROR, measured 2026-12-02); inside
+            // or outside the section it turns the profile the same.
+            let pts: Vec<(f64, f64)> = pts.into_iter().filter(|q| q.0.is_finite() && q.1.is_finite()).collect();
+            if !pts.is_empty() {
+                let (mut lo, mut hi) = ((f64::INFINITY, f64::INFINITY), (f64::NEG_INFINITY, f64::NEG_INFINITY));
+                for q in pts {
+                    lo = (lo.0.min(q.0), lo.1.min(q.1));
+                    hi = (hi.0.max(q.0), hi.1.max(q.1));
+                }
+                out.insert((ci, path.0), ((lo.0 + hi.0) / 2.0, (lo.1 + hi.1) / 2.0));
+            }
+        }
+    }
+    out
+}
+
 fn build_script(model: &ParamModel, options: &EmitOptions) -> Result<String, EmitError> {
     build_script_mode(model, options, None, None).map(|(s, _)| s)
 }
@@ -2347,6 +2457,7 @@ fn build_script_mode(
         comp_var: BTreeMap::new(),
         planes: BTreeMap::new(),
         path_start: BTreeMap::new(),
+        helix_rails: helix_rails(model),
         occ_ids: occurrence_ids(model, flatten),
         frozen_names: Vec::new(),
         frozen_fns: Vec::new(),
@@ -2422,9 +2533,19 @@ fn build_script_mode(
         w.pose_checks();
     }
     w.part_checks();
+    if let Some(ci) = flatten {
+        // The part's joint origins on its own geometry, where the assembly's joints attach
+        // (docs/targets/JOINTS.md §5): after the check, on the finished (upright) bodies.
+        let sites = super::documents::joint_sites(model);
+        let rows = super::documents::site_rows(&sites, ci);
+        if !rows.is_empty() {
+            w.line("// ---- the joint origins of the assembly's joints, on this part's geometry (JOINTS.md §5)");
+            w.line(&format!("jointOrigins(root, [{}]);", rows.join(", ")));
+        }
+    }
     if options.report {
         w.line(&format!(
-            "report({{ model: {}, ms: Date.now() - t0, params: paramReport(), bodies: measureAll(MEMBERS), parts: measureParts(), checks: CHECKS }});",
+            "report({{ model: {}, ms: Date.now() - t0, params: paramReport(), bodies: measureAll(MEMBERS), parts: measureParts(), checks: CHECKS, joint_origins: JO_REPORT }});",
             js(&model.name)
         ));
     }
@@ -2826,8 +2947,13 @@ mod tests {
             area: 2200.0,
             min: [0.0, -5.0, 1.0],
             max: [10.0, 20.0, 30.0],
+            turning: 100.0,
         };
-        // The box x stays, z becomes y, y becomes −z (min and max swap there).
-        assert_eq!(expect_row(&e), "[2, 6000, 2200, 0, 1, -20, 10, 30, 5]");
+        // The box x stays, z becomes y, y becomes −z (min and max swap there); then the
+        // bounds: 1e-4 mm × 2200 mm² (+ floor) and 1e-4 mm × 100 mm (+ floor).
+        assert_eq!(
+            expect_row(&e),
+            "[2, 6000, 2200, 0, 1, -20, 10, 30, 5, 0.2201, 0.01001]"
+        );
     }
 }

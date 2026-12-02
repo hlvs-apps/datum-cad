@@ -243,6 +243,9 @@ function measureParts() {
   }
   return out;
 }
+// ---- joint origins on the part's geometry (docs/targets/JOINTS.md §5) ----------------
+// What the part's joint origins sit on (the script's report: `joint_origins`).
+const JO_REPORT: any = { circle: 0, plane: 0, origin: [] as string[] };
 function paramReport() {
   const r: any[] = [];
   for (const k of Object.keys(NAMES)) {
@@ -260,7 +263,7 @@ function run() {
   app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType);
   DESIGN = app.activeProduct as Design;
   DESIGN.designType = adsk.fusion.DesignTypes.ParametricDesignType;
-  DESIGN.attributes.add('datum', 'export', 'derived (assembly) 1c9a29416c951b10');
+  DESIGN.attributes.add('datum', 'export', 'derived (assembly) ccde9f96ef17c297');
   const root = DESIGN.rootComponent;
   // ---- parameters (datum name, Fusion name, expression, unit, note, expected internal value)
   param('w', 'w', '40 mm', 'mm', '', 4);
@@ -279,7 +282,7 @@ function run() {
   checkHealth();
   // ---- every part against datum's own build of it (FUSION.md §12)
   const CHECKS: any[] = [];
-  report({ model: 'block', ms: Date.now() - t0, params: paramReport(), bodies: measureAll(MEMBERS), parts: measureParts(), checks: CHECKS });
+  report({ model: 'block', ms: Date.now() - t0, params: paramReport(), bodies: measureAll(MEMBERS), parts: measureParts(), checks: CHECKS, joint_origins: JO_REPORT });
 }
 
 run();

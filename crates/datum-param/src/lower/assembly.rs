@@ -513,6 +513,9 @@ pub struct DeliverableOptions {
     /// every joint pose that does not follow is `W0920` ([`super::joints::check_poses`]);
     /// empty = not checked.
     pub moved: Vec<MovedPlan>,
+    /// The deliverable re-run at the MOTION check points (a parameter that drives a
+    /// mechanism joint at other values): each becomes a [`crate::model::MotionCheck`].
+    pub motions: Vec<MovedPlan>,
 }
 
 fn translation(
@@ -827,6 +830,7 @@ pub fn lower_deliverable<B: GeometryBackend>(
     // parameters like datum's solve.
     super::joints::lower_joints(cx, plan, &paths)?;
     super::joints::check_poses(cx, plan, &paths, &opts.moved)?;
+    super::joints::motion_checks(cx, plan, &paths, &opts.motions)?;
     Ok(LoweredDeliverable {
         components,
         sub_assemblies,

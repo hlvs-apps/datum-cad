@@ -44,7 +44,7 @@ reads and the writer's acceptance results: [`MODEL.md`](MODEL.md)).
 | `revolve(profile, angle[, offset])` / `revolve(w, h, angle, axis)` | sketch on XZ + `revolveFeatures` about `zConstructionAxis` | **works** |
 | `sweep(profile, arc_path)` | path sketch + profile on `setByDistanceOnPath` plane + `sweepFeatures` | **works** |
 | `sweep(profile, point_path)` | 3D `sketchFittedSplines` path | **works** (spline through the points; not expression-driven) |
-| `sweep(…, helix_path)` | — | **freeze**. Measured 2026-12-02: the profile on XZ (the helix's axial section) swept along the helix as fixed NURBS curves (one per half turn, degree-9 Bézier pieces of the exact helix) with a GUIDE RAIL (a helix through the profile), `PerpendicularOrientationType`, is exact for a thread-sized groove (a 10-turn M6 groove 113.40553877 mm³ vs Pappus 113.40553869, area to 1e-11) but WRONG for a large, steep section (the funnel ramp, 11.6 × 21 mm at 76 mm pitch: 9120 vs 13469 mm³); a rail through a profile vertex fails (`ASM_SWEEP_INTERNAL_ERROR`), no rail self-intersects; `coilFeatures.createInput` exists now but makes circle / square / triangle sections only |
+| `sweep(…, helix_path)` | the profile on XZ (the helix's axial section) swept along the helix as fixed NURBS curves (one per half turn, degree-9 Bézier pieces of the exact helix) with a GUIDE RAIL (a helix through the profile's box centre), `PerpendicularOrientationType` | **works for a printed thread's groove** (a 10-turn M6 groove 113.40553877 mm³ vs Pappus 113.40553869, area to 1e-11); every other helix sweep **freezes**: a large, steep section comes out WRONG (the funnel ramp, 11.6 × 21 mm at 76 mm pitch: 9120 vs 13469 mm³; measured 2026-12-02). A rail through a profile vertex fails (`ASM_SWEEP_INTERNAL_ERROR`); `coilFeatures.createInput` makes circle / square / triangle sections only. The helix is fixed at export (its radius, pitch and turns do not follow) |
 | `loft([profiles], h, z)` | profiles on offset planes + `loftFeatures` | **works** |
 | `ellipse_profile(w,h)` | pinned center, axis-aligned major-axis construction line, two driving radius dimensions; equal diameters give a circle | live revolve and parameter update verified on Fusion 2707.1.7; extrude, revolve, arc sweep and ordinary loft verified by kernel replay |
 | `rect/circle/polygon_profile` | sketch lines/circles pinned by dimensions | **works** (pinning recipe §4.2 — with the perturbation caveat) |
@@ -62,7 +62,8 @@ reads and the writer's acceptance results: [`MODEL.md`](MODEL.md)).
 | `bore_hole` / through holes | `holeFeatures` at a pinned sketch point | **works** (`tipAngle = 180 deg` for flat bottoms) |
 | `linear_pattern` / `circular_pattern` | `rectangularPatternFeatures` / `circularPatternFeatures` on bodies | **works-with-caveat** (rect pattern needs an explicit direction two) |
 | `assembly` + connectors | components + occurrences + joints on joint origins (rigid / revolute / slider / cylindrical / planar / ball) | **works** — the writer's joints (§6.1, `docs/targets/JOINTS.md`): poses follow the parameters, limits from datum's ranges |
-| `spur_gear`, `helical_gear`, `printed_thread*`, `import_geometry` | — | **freeze** (§7); a printed thread although Fusion sweeps its groove exactly: §13.1 |
+| `printed_thread*` | its own IR: a groove swept along the exact helix (above), cut / fused by Fusion | **works** — within the 1e-4 mm surface tolerance of the check (§12, §13.1) |
+| `spur_gear`, `helical_gear`, `import_geometry` | — | **freeze** (§7) |
 | frozen geometry | exact `BRepBodyDefinition` in a `BaseFeature` (`datum-param` `targets::fusion::brep`) | **works** for every surface kind datum builds — plane, cylinder, cone, sphere, torus, NURBS — round trip exact (§7.1); STEP file import: **not possible on 2706** (§7) |
 
 An ellipse binds its full X and Y diameters to the corresponding major and minor
@@ -583,7 +584,8 @@ added once a desktop run is verified.
 17. Fusion's own BOOLEANS on helical (helicoid) faces are ~1e-5 off: an exactly swept groove
     cut from a rod measured 92.24913 mm³ against the exact 92.24610 (`body.volume` and
     `getPhysicalProperties` even disagree by 1e-3 mm³; every accuracy level gives the same).
-    A threaded part built that way fails the 1e-6 check — keep threads frozen (§13.1).
+    That is far inside the check's 1e-4 mm surface tolerance (§12): threads are built, not
+    frozen (§13.1).
 18. The script is TYPE-CHECKED with the full `@adsk/fusion` declarations (a type error is a
     compile failure; implicit `any` is allowed): never strip types, never alias a `const enum`.
     There is no `eval` / `Function`, and nothing defined in one call (a global, a function) is
@@ -623,27 +625,51 @@ combine that takes the copies).
 
 **The datum check.** The export records, per part, datum's OWN build of it from its exact
 B-rep (`PartExpect`, measured by the OCCT backend when the model is lowered): the number of
-solids, the volume, the area and the tight bounding box, in the part's own frame. Each build
-script, after the recompute, the health check and the guards, compares every component's bodies
-with it in Fusion's frame (`checkPart`, a row of 9 numbers per part): the solids (lumps over all
-bodies; a body that is not a solid is a mismatch), the volume (relative 1e-6), the area
-(relative 1e-6), the tight box (1e-4 mm; each body's box along the world axes from
-`measureManager.getOrientedBoundingBox`, tight on cylinders and arcs). On a mismatch the script
-throws `datum check: part <name> does not match datum's geometry: <what differs, actual and
-datum's values> — its bodies: <name (volume)>, …`; `datum fusion-push` stops with **`E0926`**
-(`docs/ERRORS.md`) and saves nothing of that part (with `--keep-going` it saves the part,
-goes on and ends `E0926` naming every such part, §13.5). A passing check is printed per part
-(`check `<part>`: OK — …`, the measured values next to datum's) and reported in the script's
-result (`checks`). A component the export has no measurement of (a backend that cannot measure)
-is not checked — the script's header says so.
+solids, the volume, the area, the tight bounding box and the surface's TURNING (below), in the
+part's own frame. Each build script, after the recompute, the health check and the guards,
+compares every component's bodies with it in Fusion's frame (`checkPart`, a row of 11 numbers
+per part) to a SURFACE TOLERANCE `ε = 1e-4 mm` (`model::SURFACE_TOL_MM`; 0.1 µm — far below
+anything that can be fabricated, and above the ~1e-5 mm Fusion's own booleans on helical faces
+come out off, §11 item 17):
 
-The DOCUMENTS assembly scripts check every inserted occurrence: its bodies boxed along the
-axes of datum's solved pose (`getOrientedBoundingBox` with the pose's x and y) must be the
-part's own box moved by that pose, to 1e-4 mm (exact for any rotation, no world-box
-approximation). The pose the check uses is carried apart from the insert matrix (`POSES`: the
-origin and the images of the part's x and y axes in Fusion's world, computed from datum's pose
-directly, not by conjugating the matrix), so a wrong matrix is caught too; else `datum check: assembly script <k>: … occurrence(s) are not where datum
-places them: <member> (<part>): box … in its pose frame, datum …` (`E0926`).
+- the solids (lumps over all bodies; a body that is not a solid is a mismatch) — equal;
+- the tight box (each body's box along the world axes from `measureManager.getOrientedBoundingBox`,
+  tight on cylinders and arcs) — every side to `ε`: a surface within `ε` moves no extreme
+  further;
+- the VOLUME — `|ΔV| ≤ ε · A` (+ 1e-6 mm³ + 1e-9 relative for the measurement's round-off): two
+  solids whose surfaces lie within `ε` of each other differ only inside the shell of thickness
+  `ε` round the surface, whose volume is `ε · A` to first order;
+- the AREA — `|ΔA| ≤ ε · T` (+ 1e-6 mm² + 1e-9 relative), `T` the surface's total absolute
+  TURNING `∫ |κ₁ + κ₂| dA + Σ ℓ · |θ|` (mm; `θ` the angle between the faces' normals at a sharp
+  edge of length `ℓ`): a surface moved along its normal by `h`, `|h| ≤ ε`, changes its area by
+  `∫ 2H h dA` plus `ℓ θ h` at each sharp edge (Steiner's formula of an offset body). `T` is
+  measured at export on a mesh of datum's build (0.01 mm deflection; `model::mesh_turning`:
+  `Σ ℓ θ` over the mesh's edges — exact for a polyhedron, `2πL` for a cylinder of length `L` at
+  any resolution). A 10 mm cube: `T = 12 · 10 · π/2`, so `|ΔA| ≤ 0.019 mm²`; the Verschalung's M6 plate
+  screw (527 mm², `T` ≈ 680 mm): `|ΔV| ≤ 0.053 mm³`, `|ΔA| ≤ 0.068 mm²` — its Fusion build
+  (threads swept and cut by Fusion) is 0.024 mm³ and 0.0009 mm² off.
+
+The two bounds are computed at export (`PartExpect::tolerances`, rounded UP to 4 digits) and
+carried in the row; on a mismatch the script throws `datum check: part <name> does not match
+datum's geometry: <what differs, actual and datum's values (within the bound)> — its bodies:
+<name (volume)>, …`; `datum fusion-push` stops with **`E0926`** (`docs/ERRORS.md`) and saves
+nothing of that part (with `--keep-going` it saves the part, goes on and ends `E0926` naming
+every such part, §13.5). A passing check is printed per part (`check `<part>`: OK — …`, the
+measured values next to datum's) and reported in the script's result (`checks`). A component
+the export has no measurement of (a backend that cannot measure) is not checked — the script's
+header says so. The one-timeline writer's pose check (`POSE`) compares every occurrence's
+transform to the same tolerance: positions to 1e-4 mm, rotation entries to 1e-6 (0.1 µm at
+100 mm).
+
+The DOCUMENTS assembly places every occurrence by JOINTS on the parts' own geometry
+([`JOINTS.md`](JOINTS.md) §5) and its CHECK scripts recompute and check every occurrence: its
+`transform2` must be datum's solved pose (positions to 1e-4 mm, rotation entries to 1e-6) and its
+bodies, boxed along the axes of that pose (`getOrientedBoundingBox` with the pose's x and y),
+must be the part's own box moved by the pose, to 1e-4 mm (exact for any rotation, no world-box
+approximation) — so a joint that lands elsewhere and a wrong part are both caught; else `datum
+check: assembly: … occurrence(s) are not where datum places them: <member> (<part>): transform …
+/ box … in its pose frame, datum …` (`E0926`). The MOTION scripts check the moved mechanism the
+same way (JOINTS.md §6).
 
 Measured in Fusion (`Latest`, 2026-12-02), the Verschalung parts that were wrong before, each
 pushed alone (`fusion-push --only`) and checked:
@@ -694,26 +720,33 @@ and its faces and bytes.
 
 ### 13.1 What stays frozen, and why
 
-- **A boolean where a thread runs OUT of another operand** (a through-threaded nut, a screw
-  through its flange) when the crossing threads hold more than a tenth of the part's volume:
-  Fusion intersects the helical faces there (a frozen cutter cut through a nut: 4.7e-5 of the
-  cutter's volume, a screw through its flange 2e-5, a board 8e-6) — frozen whole
-  (`lower::part` `thread_crossing`; measured on datum's build: a helical face with vertices
-  inside the other operand and outside its box by ≥ 0.05 mm). A blind hole (the cutter's
-  helical faces inside the material, only its entry cone crossing the face it enters) and a
-  hole into a pocket stay Fusion cuts (posts, boards, the head: ≤ 4e-7). In the Verschalung:
-  `einsatz`, `einsatzmutter`, `plattenschraube`.
-- **Printed threads** (`printed_thread`, `printed_thread_hole`): built in Fusion from a groove
-  swept along the exact helix (§1, exact) and Fusion's own cut / fuse / intersect, a thread is
-  off by ~1e-5 of its volume (§11 item 17): `plattenschraube` 441.38423 mm³ against datum's
-  441.36033 (5e-5), `einsatzmutter` 1.2e-5, `brett_a` 3.3e-6, `fadenfuehrung` 1e-5 — the big
-  parts (`kopf` 2.8e-7, `bein` 4.6e-7, `pfosten_a_1` 3.4e-7) pass only because the threads are
-  a small share. Frozen, the cutter is datum's exact B-rep and Fusion's cut of it into the part
-  touches no helical face (the helix lies inside the material): checks pass at ≤ 3e-7.
-- **Point-path sweeps** (`point_path`): Fusion's fitted spline is another curve than datum's.
-- **Helix sweeps** (`helix_path`): Fusion's sweep along a helix is right only for a small
-  section (§1); the funnel's ramps came out 32 % short. Frozen, the funnel checks at 4e-7.
+Since the check compares at a 1e-4 mm SURFACE tolerance (§12), nothing is frozen any more for
+being 1e-5 off. Measured 2026-12-02 (Verschalung, `Latest`): every printed thread is built by
+Fusion — its groove swept along the exact helix (§1) and cut / fused by Fusion's own booleans —
+and every part checks:
+
+| part | ΔV Fusion − datum (mm³) | bound `ε·A` | ΔA (mm²) | bound `ε·T` |
+| --- | --- | --- | --- | --- |
+| `plattenschraube` (M6 screw, through its flange — the closest) | +0.0239 | 0.0527 | −0.0009 | 0.068 |
+| `einsatzmutter` (M10 nut, through-threaded; failed at 1e-6 before) | −0.0086 | 0.0821 | +0.0041 | 0.081 |
+| `einsatz` | −0.0064 | 0.0926 | +0.0017 | 0.101 |
+| `fadenfuehrung` | −0.0516 | 0.361 | +0.00002 | 0.252 |
+| `pfosten_mitte_1` | −0.0679 | 1.634 | +0.0068 | 0.910 |
+| `bein` | +0.0606 | 2.468 | +0.0076 | 0.401 |
+| `kopf` (the head, 25 threads) | +0.0844 | 11.65 | +0.0648 | 3.629 |
+
+What stays frozen:
+
+- **Helix sweeps that are no printed thread** (`helix_path`): Fusion's sweep along a helix is
+  right only for a small section (§1); the funnel's ramps came out 32 % short — a real shape
+  error, not a tolerance. Only the sweeps inside a printed thread's subtree are built
+  (`lower::part`). In the Verschalung: the four ramps of `trichter`.
+- **Point-path sweeps** (`point_path`): Fusion's fitted spline is another curve than datum's
+  (`trichter`).
 - Gears, imports, `pocket_to_fit`, insertion bevels / channels, `fillet_in`, joint geometry (§1).
+
+`datum export … --target fusion --explain-frozen` lists exactly these (the Verschalung: the
+eight `trichter` sweeps).
 
 ### 13.2 The frozen-data LIBRARY and packed data
 
@@ -764,3 +797,24 @@ lost engine) is replaced once per part — a fresh session, the library again, t
 its first script. The MCP transport drops long polls now and then (`io: Peer disconnected`);
 the wait is retried. `--keep-going` saves a part whose datum check fails (the assembly needs
 every document) and ends `E0926` naming it.
+
+### 13.6 One parameter for several part documents (measured 2026-12-02, not built yet)
+
+With one document per part, a parameter several parts use must be changeable in ONE place.
+Fusion has no expression across documents; the headless way that works is a PARAMETER document
+the part documents DERIVE from — measured end to end in the cloud session:
+
+1. a parameter document holds the shared parameters as FAVORITE user parameters
+   (`userParameters.add(…).isFavorite = true`), saved;
+2. each part document derives them: `deriveFeatures.createInput(paramsDesign)` with
+   `isIncludeFavoriteParameters = true` — each appears as a `DerivedParameter` `<name>_Ref` that
+   the part's own expressions (or a user parameter `<name>` = `<name>_Ref`) read;
+3. a change: set the parameter in the parameter document and save it; open each part document,
+   `updateAllReferences()` (the derived value follows: 20 → 25 mm), `computeAll()`, save; then in
+   the assembly document `updateAllReferences()` and `computeAll()` — a joint whose origin sits on
+   a part's geometry follows the moved geometry (a pin jointed to a hole's rim followed the hole
+   from x = 10 to 15 mm).
+
+It is not wired into the export: the Verschalung has no parameter that changes a part — its
+dimensions are constants of `lib/params.datum` (`cfg()`), and only the part function's
+arguments become export parameters (`hub`, which drives a joint value, not a part; JOINTS.md §6).

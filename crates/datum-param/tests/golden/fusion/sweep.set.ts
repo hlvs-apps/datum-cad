@@ -101,6 +101,9 @@ function measureParts() {
   }
   return out;
 }
+// ---- joint origins on the part's geometry (docs/targets/JOINTS.md §5) ----------------
+// What the part's joint origins sit on (the script's report: `joint_origins`).
+const JO_REPORT: any = { circle: 0, plane: 0, origin: [] as string[] };
 function paramReport() {
   const r: any[] = [];
   for (const k of Object.keys(NAMES)) {
@@ -115,7 +118,7 @@ const MEMBERS: [string, number[]][] = [];
 function run() {
   const t0 = Date.now();
   DESIGN = adsk.core.Application.get().activeProduct as Design;
-  const ID = 'sweep (assembly) 06eb621c8ca35dd4';
+  const ID = 'sweep (assembly) df3746b74d5b746b';
   const mark = DESIGN ? DESIGN.attributes.itemByName('datum', 'export') : null;
   if (!mark || mark.value !== ID) throw new Error('the active design is not the datum export ' + ID + ' (it is ' + (mark ? mark.value : 'no datum export') + '): open the document its build script made — nothing was changed');
   const ups = DESIGN.userParameters;

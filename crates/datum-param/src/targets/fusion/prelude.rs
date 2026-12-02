@@ -327,6 +327,52 @@ function spline(f: Frame, pts: number[][]): SketchCurve[] {
   for (const p of pts) oc.add(f.sk.modelToSketchSpace(P(p[0], p[1], p[2])));
   return [f.sk.sketchCurves.sketchFittedSplines.add(oc)!];
 }
+// datum's helix_path(r, p, turns) (axis +Z through (-r, 0, 0), from the origin, right-
+// handed) as fixed NURBS curves, and the helix through the profile point (ru, rv) (axial
+// section: ru radially outward, rv along the axis) — the guide rail that turns a swept axial
+// section with the screw. Returns [path curves, rail curves], one curve per HALF TURN: a
+// multi-turn helicoidal face loses its crossings with a cylinder in a boolean (a rod cut by
+// a 8-turn groove kept 0.08 mm³ too much, measured 2026-12-02; datum's kernel splits the
+// same way). Each 1/16 turn is a degree-9 Bezier piece of the exact helix (Taylor
+// coefficients: off by < 1e-10 of the radius), its ends exactly on the helix.
+function helix(f: Frame, r: number, p: number, turns: number, ru: number, rv: number): SketchCurve[][] {
+  const D = 9, n = Math.max(1, Math.ceil(turns * 2 - 1e-9)), per = 8, h = turns * 2 * Math.PI / (n * per);
+  const C = (a: number, k: number) => { let v = 1; for (let i = 1; i <= k; i++) v = v * (a - k + i) / i; return v; };
+  const bern = (a: number[]) => a.map((_x, i) => { let s = 0; for (let k = 0; k <= i; k++) s += C(i, k) / C(D, k) * a[k]; return s; });
+  const at3 = (R: number, z: number, c: number, s: number, t: number) => f.sk.modelToSketchSpace(P(R * c - r, R * s, z + p * t / (2 * Math.PI)));
+  const curves = (R: number, z: number) => {
+    const out: SketchCurve[] = [];
+    for (let q = 0; q < n; q++) {
+      const pts: any[] = [], kn: number[] = [];
+      for (let j = 0; j < per; j++) {
+        const a0 = (q * per + j) * h, c: number[] = [], s: number[] = [], t: number[] = [];
+        let fk = 1;
+        for (let k = 0; k <= D; k++) {
+          if (k > 0) fk *= k;
+          const w = Math.pow(h, k) / fk, m = k % 4;
+          c.push(w * [Math.cos(a0), -Math.sin(a0), -Math.cos(a0), Math.sin(a0)][m]);
+          s.push(w * [Math.sin(a0), Math.cos(a0), -Math.sin(a0), -Math.cos(a0)][m]);
+          t.push(k === 0 ? a0 : k === 1 ? h : 0);
+        }
+        const bc = bern(c), bs = bern(s), bt = bern(t), a1 = a0 + h;
+        for (let i = j === 0 ? 0 : 1; i < D; i++) pts.push(at3(R, z, bc[i], bs[i], bt[i]));
+        pts.push(at3(R, z, Math.cos(a1), Math.sin(a1), a1));
+      }
+      for (let i = 0; i <= D; i++) kn.push(0);
+      for (let j = 1; j < per; j++) for (let i = 0; i < D; i++) kn.push(j);
+      for (let i = 0; i <= D; i++) kn.push(per);
+      out.push(f.sk.sketchCurves.sketchFixedSplines.addByNurbsCurve(adsk.core.NurbsCurve3D.createNonRational(pts, D, kn, false)!)!);
+    }
+    return out;
+  };
+  return [curves(r, 0), curves(r + ru, rv)];
+}
+// A path through every curve of `cs`, in order.
+function pathOf(c: Component, cs: SketchCurve[]) {
+  const oc = adsk.core.ObjectCollection.create();
+  for (const x of cs) oc.add(x);
+  return c.features.createPath(oc, false);
+}
 // sphere(d): a half disc on XZ (04 recipe, sketch coordinates; sketch x = model X).
 function halfDisc(f: Frame, d: number, re: string) {
   const sk = f.sk;
@@ -377,8 +423,9 @@ function revolve(c: Component, prof: Profile, axis: number, t: string, op: numbe
   if (target) ri.participantBodies = target;
   return c.features.revolveFeatures.add(ri)!;
 }
-function sweep(c: Component, prof: Profile, path: any, op: number, target: BRepBody[] | null) {
+function sweep(c: Component, prof: Profile, path: any, op: number, target: BRepBody[] | null, rail: SketchCurve[] | null) {
   const si = c.features.sweepFeatures.createInput(prof, path, OP(op));
+  if (rail) { si.orientation = adsk.fusion.SweepOrientationTypes.PerpendicularOrientationType; si.guideRail = pathOf(c, rail); }
   if (target) si.participantBodies = target;
   return c.features.sweepFeatures.add(si)!;
 }
@@ -609,7 +656,9 @@ function upright(c: Component) {
   mi.defineAsRotate(ax, adsk.core.ValueInput.createByString('-90 deg'));
   c.features.moveFeatures.add(mi)!.name = 'datum Z up';
 }
-// c's bodies vs datum's build e = [solids, mm³, mm², box min, max] (FUSION.md §12).
+// c's bodies vs datum's build e = [solids, mm³, mm², box min, max, |ΔV|, |ΔA|] (FUSION.md §12):
+// a surface within 1e-4 mm of datum's — the box to 1e-4 mm, the volume and area to the bounds
+// that tolerance gives (export-time, `PartExpect::tolerances`).
 function checkPart(part: string, c: Component, e: number[]) {
   let n = 0, vol = 0, area = 0;
   const lo = [1e99, 1e99, 1e99], hi = [-1e99, -1e99, -1e99], bs: string[] = [], bad: string[] = [];
@@ -625,14 +674,14 @@ function checkPart(part: string, c: Component, e: number[]) {
   const off = (a: number, b: number, t: number) => !(Math.abs(a - b) <= t);
   const f = (q: number[]) => '(' + q.map((v) => v.toFixed(4)).join(', ') + ')';
   if (n !== e[0]) bad.push(n + ' solid(s) in ' + bs.length + ' bodies, datum built ' + e[0]);
-  if (off(vol, e[1], 1e-6 * Math.max(1, e[1]))) bad.push('volume ' + vol.toFixed(6) + ' mm3, datum ' + e[1].toFixed(6));
-  if (off(area, e[2], 1e-6 * Math.max(1, e[2]))) bad.push('area ' + area.toFixed(6) + ' mm2, datum ' + e[2].toFixed(6));
+  if (off(vol, e[1], e[9])) bad.push('volume ' + vol.toFixed(6) + ' mm3, datum ' + e[1].toFixed(6) + ' (within ' + e[9] + ')');
+  if (off(area, e[2], e[10])) bad.push('area ' + area.toFixed(6) + ' mm2, datum ' + e[2].toFixed(6) + ' (within ' + e[10] + ')');
   if ([0, 1, 2].some((k) => off(lo[k], e[3 + k], 1e-4) || off(hi[k], e[6 + k], 1e-4)))
     bad.push('box ' + f(lo) + '..' + f(hi) + ' mm, datum ' + f(e.slice(3, 6)) + '..' + f(e.slice(6, 9)));
   if (bad.length) throw new Error('datum check: part ' + part + ' does not match datum\'s geometry: ' + bad.join('; ') + ' — its bodies: ' + bs.join(', '));
   const r6 = (v: number) => +v.toFixed(6);
   return { part, solids: n, bodies: bs.length, volume_mm3: r6(vol), area_mm2: r6(area), min: lo.map(r6), max: hi.map(r6),
-    datum: { solids: e[0], volume_mm3: e[1], area_mm2: e[2], min: e.slice(3, 6), max: e.slice(6, 9) } };
+    datum: { solids: e[0], volume_mm3: e[1], area_mm2: e[2], min: e.slice(3, 6), max: e.slice(6, 9), tol_volume_mm3: e[9], tol_area_mm2: e[10] } };
 }
 
 // ---- components and measuring ------------------------------------------------------
@@ -692,6 +741,120 @@ function measureParts() {
     for (let j = 0; j < c.bRepBodies.count; j++) { const m: any = measure(c.bRepBodies.item(j)); m.component = c.name; out.push(m); }
   }
   return out;
+}
+// ---- joint origins on the part's geometry (docs/targets/JOINTS.md §5) ----------------
+// What the part's joint origins sit on (the script's report: `joint_origins`).
+const JO_REPORT: any = { circle: 0, plane: 0, origin: [] as string[] };
+// The edge / face a joint frame sits on (mm, Fusion frame): k 1 = the circular edge datum's
+// build has there (centre p, normal ±n, radius r), else any circular edge centred on the
+// frame's axis (o, z) — nearest along it, then the larger; k 2 (or no circle) = a planar face
+// with normal ±z through o (the one whose box holds o, else the nearest). Fusion merges faces
+// a kernel boolean may leave split (an edge datum's build has can be gone): hence the search.
+function anchorEntity(c: Component, k: number, p: number[], n: number[], r: number, o: number[], z: number[]): any {
+  const dt = (a: number[], b: number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const sb = (a: number[], b: number[]) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+  let best: any = null, bk = [Infinity, Infinity];
+  if (k === 1) {
+    for (let i = 0; i < c.bRepBodies.count; i++) {
+      const b = c.bRepBodies.item(i)!;
+      for (let j = 0; j < b.edges.count; j++) {
+        const e = b.edges.item(j)!, g: any = e.geometry;
+        if (g.objectType !== adsk.core.Circle3D.classType() && g.objectType !== adsk.core.Arc3D.classType()) continue;
+        if (Math.abs(dt(g.normal.asArray(), z)) < 1 - 1e-6) continue;
+        const cc = g.center.asArray().map((v: number) => v * 10), d = sb(o, cc), al = dt(d, z);
+        if (Math.hypot(d[0] - al * z[0], d[1] - al * z[1], d[2] - al * z[2]) > 1e-3) continue;
+        const exact = Math.hypot(...sb(cc, p)) <= 1e-3 && Math.abs(g.radius * 10 - r) <= 1e-3;
+        const key = exact ? [-1, 0] : [Math.abs(al), -g.radius];
+        if (key[0] < bk[0] - 1e-6 || (Math.abs(key[0] - bk[0]) <= 1e-6 && key[1] < bk[1] - 1e-6)) { bk = key; best = e; }
+      }
+    }
+    if (best) return best;
+  }
+  for (let i = 0; i < c.bRepBodies.count; i++) {
+    const b = c.bRepBodies.item(i)!;
+    for (let j = 0; j < b.faces.count; j++) {
+      const f = b.faces.item(j)!, g: any = f.geometry;
+      if (g.objectType !== adsk.core.Plane.classType()) continue;
+      const nv = g.normal.asArray();
+      if (Math.abs(dt(nv, z)) < 1 - 1e-6) continue;
+      const q = g.origin.asArray().map((v: number) => v * 10);
+      if (Math.abs(dt(sb(o, q), nv)) > 1e-3) continue;
+      const lo = f.boundingBox.minPoint.asArray(), hi = f.boundingBox.maxPoint.asArray();
+      let d = 0;
+      for (let m = 0; m < 3; m++) d += Math.max(lo[m] * 10 - o[m], 0, o[m] - hi[m] * 10) ** 2;
+      if (d < bk[0]) { bk = [d, 0]; best = f; }
+    }
+  }
+  return best;
+}
+// One joint origin per row [name, k, p(3), n(3), r, o(3), z(3), x(3)] (mm, Fusion frame): on the
+// geometry (anchorEntity; none found, or k 0: on the component origin — reported), flipped /
+// turned / offset so that its frame IS datum's (o, z, x) — checked to 1e-4 mm. Fusion's frame
+// of an entity: z = primary, x = secondary axis; isFlipped gives (x, −y, −z), angle turns x
+// toward y about that z, the offsets act along the turned axes (measured 2026-12-02).
+function jointOrigins(c: Component, rows: any[]) {
+  const dt = (a: number[], b: number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const cr = (a: number[], b: number[]) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const sc = (a: number[], s: number) => a.map((v) => v * s);
+  for (const r of rows) {
+    const name: string = r[0], k: number = r[1], p = r.slice(2, 5), n = r.slice(5, 8), o = r.slice(9, 12), z = r.slice(12, 15), x = r.slice(15, 18);
+    const e = k ? anchorEntity(c, k, p, n, r[8], o, z) : null;
+    let g: any;
+    if (e && e.objectType === adsk.fusion.BRepEdge.classType()) { g = adsk.fusion.JointGeometry.createByCurve(e, adsk.fusion.JointKeyPointTypes.CenterKeyPoint); JO_REPORT.circle++; }
+    else if (e) { g = adsk.fusion.JointGeometry.createByPlanarFace(e, null, adsk.fusion.JointKeyPointTypes.CenterKeyPoint); JO_REPORT.plane++; }
+    else {
+      // No entity: the component origin, its axes on construction sketch lines along datum's
+      // z and x, the offsets the origin's coordinates along the resulting axes.
+      JO_REPORT.origin.push(name);
+      const sk = c.sketches.add(c.xYConstructionPlane)!, L = (v: number[]) => { const l = sk.sketchCurves.sketchLines.addByTwoPoints(P(0, 0, 0), P(10 * v[0], 10 * v[1], 10 * v[2])); l.isConstruction = true; return l; };
+      const i = c.jointOrigins.createInput(adsk.fusion.JointGeometry.createByPoint(c.originConstructionPoint)!);
+      i.zAxisEntity = L(z); i.xAxisEntity = L(x);
+      const jo = c.jointOrigins.add(i)!;
+      jo.name = name;
+      const t0 = jo.transform.asArray(), axs = [0, 1, 2].map((q) => [t0[q], t0[4 + q], t0[8 + q]]);
+      jo.offsetX.expression = dt(o, axs[0]) + ' mm'; jo.offsetY.expression = dt(o, axs[1]) + ' mm'; jo.offsetZ.expression = dt(o, axs[2]) + ' mm';
+      const t = jo.transform.asArray(), to = [t[3] * 10, t[7] * 10, t[11] * 10];
+      if (Math.hypot(to[0] - o[0], to[1] - o[1], to[2] - o[2]) > 1e-4 || dt([t[0], t[4], t[8]], x) < 1 - 1e-9 || dt([t[2], t[6], t[10]], z) < 1 - 1e-9)
+        throw new Error('datum check: joint origin ' + name + ' of ' + c.name + ' is not datum\'s frame: ' + JSON.stringify(t));
+      continue;
+    }
+    const go = g.origin.asArray().map((v: number) => v * 10), gz = g.primaryAxisVector.asArray(), gx = g.secondaryAxisVector.asArray(), gy = cr(gz, gx);
+    // datum's z along the entity's ±z: flipped when opposite (an origin: turned by its axes).
+    let ax = [gx, gy, gz];
+    if (Math.abs(Math.abs(dt(z, gz)) - 1) <= 1e-6) {
+      if (dt(z, gz) < 0) ax = [gx, sc(gy, -1), sc(gz, -1)];
+    } else throw new Error('datum check: joint origin ' + name + ' of ' + c.name + ': its axis is not its entity\'s');
+    const flip = ax[2] !== gz;
+    const ang = Math.atan2(dt(x, ax[1]), dt(x, ax[0])), cs = Math.cos(ang), sn = Math.sin(ang);
+    const X = [0, 1, 2].map((q) => cs * ax[0][q] + sn * ax[1][q]), Y = [0, 1, 2].map((q) => -sn * ax[0][q] + cs * ax[1][q]);
+    const d = [o[0] - go[0], o[1] - go[1], o[2] - go[2]];
+    // Made, measured and — where Fusion turned it otherwise (its flip of some entities turns
+    // the frame the other way round z: the head's motor groove, 2026-12-02) — made again with
+    // the flip, the angle and the offsets corrected from the measured frame.
+    const make = (fl: boolean, a: number, off: number[]) => {
+      const i = c.jointOrigins.createInput(g);
+      i.isFlipped = fl;
+      i.angle = adsk.core.ValueInput.createByString((a * 180 / Math.PI) + ' deg');
+      i.offsetX = adsk.core.ValueInput.createByString(off[0] + ' mm');
+      i.offsetY = adsk.core.ValueInput.createByString(off[1] + ' mm');
+      i.offsetZ = adsk.core.ValueInput.createByString(off[2] + ' mm');
+      const jo = c.jointOrigins.add(i)!, t = jo.transform.asArray();
+      return { jo, fl, a, off, o: [t[3] * 10, t[7] * 10, t[11] * 10], x: [t[0], t[4], t[8]], y: [t[1], t[5], t[9]], z: [t[2], t[6], t[10]] };
+    };
+    const again = (m: any, fl: boolean, a: number, off: number[]) => { m.jo.deleteMe(); return make(fl, a, off); };
+    let m = make(flip, ang, [dt(d, X), dt(d, Y), dt(d, ax[2])]);
+    if (dt(m.z, z) < 0) m = again(m, !m.fl, m.a, m.off);
+    if (dt(m.x, x) < 1 - 1e-12) {
+      const da = Math.atan2(dt(x, m.y), dt(x, m.x)), a0 = m.a;
+      m = again(m, m.fl, a0 + da, m.off);
+      if (dt(m.x, x) < 1 - 1e-9) m = again(m, m.fl, a0 - da, m.off);
+    }
+    const dd = [o[0] - m.o[0], o[1] - m.o[1], o[2] - m.o[2]];
+    if (Math.hypot(dd[0], dd[1], dd[2]) > 1e-6) m = again(m, m.fl, m.a, [m.off[0] + dt(dd, m.x), m.off[1] + dt(dd, m.y), m.off[2] + dt(dd, m.z)]);
+    m.jo.name = name;
+    if (Math.hypot(m.o[0] - o[0], m.o[1] - o[1], m.o[2] - o[2]) > 1e-4 || dt(m.x, x) < 1 - 1e-9 || dt(m.z, z) < 1 - 1e-9)
+      throw new Error('datum check: joint origin ' + name + ' of ' + c.name + ' is not datum\'s frame: ' + JSON.stringify(m.jo.transform.asArray()));
+  }
 }
 function paramReport() {
   const r: any[] = [];

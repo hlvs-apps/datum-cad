@@ -278,6 +278,7 @@ fn hinged_at(turn: &str, lo: &str, hi: &str) -> ParamModel {
         limits: Some(JointLimits { lo, hi }),
         connector: None,
         note: String::new(),
+        anchors: [None, None],
     });
     let f0 = frame(&mut b, "0mm", "0mm", "0mm");
     let f1 = frame(&mut b, "0mm", "0mm", "0mm");
@@ -294,6 +295,7 @@ fn hinged_at(turn: &str, lo: &str, hi: &str) -> ParamModel {
         limits: None,
         connector: None,
         note: String::new(),
+        anchors: [None, None],
     });
     b.finish().unwrap()
 }
@@ -531,6 +533,7 @@ fn with_environment() -> ParamModel {
             limits: None,
             connector: Some(conn),
             note: String::new(),
+            anchors: [None, None],
         });
     }
     b.finish().unwrap()
@@ -566,8 +569,120 @@ fn dropping_the_references_renumbers_paths_components_and_connectors() {
     assert_eq!(m.connectors[0].b, OccPath(vec![1, 0]));
     assert_eq!(m.joints.len(), 1);
     let j = &m.joints[0];
-    assert_eq!((j.base.clone(), j.placed.clone()), (OccPath(vec![0]), OccPath(vec![1, 0])));
+    assert_eq!(
+        (j.base.clone(), j.placed.clone()),
+        (OccPath(vec![0]), OccPath(vec![1, 0]))
+    );
     assert_eq!(j.connector, Some(0));
     // Nothing more to drop.
     assert!(m.drop_references().is_empty());
+}
+
+/// A closed `a × a × a` cube as a kernel mesh: each face its own four corners (repeated per
+/// face, as a kernel mesh does), two triangles per face.
+fn cube_mesh(a: f64) -> (Vec<[f64; 3]>, Vec<[u32; 3]>) {
+    let mut pos: Vec<[f64; 3]> = Vec::new();
+    let mut tris: Vec<[u32; 3]> = Vec::new();
+    // Each face: an outward normal axis k and sign s, its corners counter-clockwise from out.
+    for k in 0..3 {
+        for s in [0.0, a] {
+            let (u, v) = ((k + 1) % 3, (k + 2) % 3);
+            let mut c = Vec::new();
+            for (du, dv) in [(0.0, 0.0), (a, 0.0), (a, a), (0.0, a)] {
+                let mut p = [0.0; 3];
+                p[k] = s;
+                p[u] = du;
+                p[v] = dv;
+                c.push(p);
+            }
+            if s == 0.0 {
+                c.reverse();
+            }
+            let b = pos.len() as u32;
+            pos.extend(c);
+            tris.push([b, b + 1, b + 2]);
+            tris.push([b, b + 2, b + 3]);
+        }
+    }
+    (pos, tris)
+}
+
+#[test]
+fn a_cubes_turning_is_its_edges_times_a_right_angle() {
+    let (pos, tris) = cube_mesh(10.0);
+    // 12 edges of 10 mm, each turning π/2; the face diagonals are flat (0).
+    let t = mesh_turning(&pos, &tris);
+    assert!(
+        (t - 12.0 * 10.0 * std::f64::consts::FRAC_PI_2).abs() < 1e-9,
+        "{t}"
+    );
+}
+
+#[test]
+fn a_cylinders_turning_is_2_pi_its_length_at_any_resolution() {
+    for n in [8, 64] {
+        let (r, l) = (3.0, 10.0);
+        let mut pos: Vec<[f64; 3]> = Vec::new();
+        let mut tris: Vec<[u32; 3]> = Vec::new();
+        let ring = |z: f64| -> Vec<[f64; 3]> {
+            (0..n)
+                .map(|i| {
+                    let a = std::f64::consts::TAU * i as f64 / n as f64;
+                    [r * a.cos(), r * a.sin(), z]
+                })
+                .collect()
+        };
+        pos.extend(ring(0.0));
+        pos.extend(ring(l));
+        let n32 = n as u32;
+        for i in 0..n32 {
+            let j = (i + 1) % n32;
+            tris.push([i, j, n32 + j]);
+            tris.push([i, n32 + j, n32 + i]);
+        }
+        // The caps: a centre point each.
+        pos.push([0.0, 0.0, 0.0]);
+        pos.push([0.0, 0.0, l]);
+        for i in 0..n32 {
+            let j = (i + 1) % n32;
+            tris.push([2 * n32, j, i]);
+            tris.push([2 * n32 + 1, n32 + i, n32 + j]);
+        }
+        // The side: 2π L; the two rim edges turn π/2 each over the polygon's perimeter.
+        let perim = 2.0 * n as f64 * r * (std::f64::consts::PI / n as f64).sin();
+        let want = std::f64::consts::TAU * l + 2.0 * perim * std::f64::consts::FRAC_PI_2;
+        let t = mesh_turning(&pos, &tris);
+        assert!((t - want).abs() < 1e-7 * want, "n {n}: {t} vs {want}");
+    }
+}
+
+#[test]
+fn the_check_bounds_are_the_surface_tolerance_times_area_and_turning() {
+    let e = PartExpect {
+        solids: 1,
+        volume: 1000.0,
+        area: 600.0,
+        min: [0.0; 3],
+        max: [10.0; 3],
+        turning: 60.0 * std::f64::consts::PI,
+    };
+    let (dv, da) = e.tolerances(SURFACE_TOL_MM);
+    // |ΔV| ≤ ε A: a 10 mm cube offset by 1e-4 mm gains 6 · 100 · 1e-4 = 0.06 mm³.
+    assert!((dv - (0.06 + 1e-6 + 1e-6)).abs() < 1e-12, "{dv}");
+    // |ΔA| ≤ ε · turning: offset by ε its area grows by ε · 12 · 10 · π/2 (+ O(ε²)).
+    assert!(
+        (da - (1e-4 * 60.0 * std::f64::consts::PI + 1e-6 + 6e-7)).abs() < 1e-12,
+        "{da}"
+    );
+    // The real offset cube is inside both bounds.
+    let eps = SURFACE_TOL_MM;
+    let a = 10.0 + 2.0 * eps;
+    let grown_v = a * a * a
+        - 4.0 * 3.0 * 10.0 * eps * eps * (1.0 - std::f64::consts::FRAC_PI_4)
+        - 8.0 * eps.powi(3) * (1.0 - std::f64::consts::PI / 6.0);
+    assert!((grown_v - 1000.0).abs() <= dv * 1.001, "{grown_v}");
+    let grown_a = 600.0
+        + 12.0 * 10.0 * std::f64::consts::FRAC_PI_2 * eps
+        + 4.0 * std::f64::consts::PI * eps * eps;
+    assert!((grown_a - 600.0) <= da, "{grown_a}");
 }

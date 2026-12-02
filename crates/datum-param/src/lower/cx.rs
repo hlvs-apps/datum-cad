@@ -40,6 +40,10 @@ use crate::model::{
     ModelGuard, Node, ParamModel, ParamRole, PartExpect,
 };
 
+/// The mesh deflection (mm) the surface turning of a part is measured at
+/// ([`crate::model::PartExpect::turning`]): fine enough for a printed thread's flanks.
+const TURNING_DEFLECTION_MM: f64 = 0.01;
+
 /// The state of one lowering (see the module docs).
 pub struct LowerCx<'a, B: GeometryBackend> {
     /// The parametric compile (its design carries `param: Some`).
@@ -601,13 +605,22 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
         let bbox = b.measure_bbox_tight(h).ok()?;
         let solids = b.solids_of(h).ok()?.len();
         let finite = bbox.min.iter().chain(bbox.max.iter()).all(|v| v.is_finite());
-        (volume.is_finite() && area.is_finite() && finite).then_some(PartExpect {
-            solids,
-            volume,
-            area,
-            min: bbox.min,
-            max: bbox.max,
-        })
+        // The surface's turning (the area bound of the check, `PartExpect::tolerances`),
+        // on a mesh fine enough for a thread's flanks.
+        let turning = b
+            .triangulate(h, TURNING_DEFLECTION_MM)
+            .map(|m| crate::model::mesh_turning(&m.positions, &m.tris))
+            .ok()?;
+        (volume.is_finite() && area.is_finite() && finite && turning.is_finite()).then_some(
+            PartExpect {
+                solids,
+                volume,
+                area,
+                min: bbox.min,
+                max: bbox.max,
+                turning,
+            },
+        )
     }
 
     /// [`Self::freeze`], with the reason the subtree has no parametric form (said in the

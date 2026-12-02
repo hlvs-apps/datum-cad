@@ -173,6 +173,9 @@ pub struct LowerOptions {
     /// part) and what only it needs ([`ParamModel::drop_references`]). [`Lowered::plan`] and
     /// [`Lowered::deliverable`] still describe the whole deliverable.
     pub drop_references: bool,
+    /// MOTION check points `(parameter, value)`: the deliverable re-planned there, each a
+    /// [`crate::model::MotionCheck`] (`docs/targets/JOINTS.md` §6).
+    pub motions: Vec<(String, Quantity)>,
 }
 
 impl Default for LowerOptions {
@@ -181,6 +184,7 @@ impl Default for LowerOptions {
             freeze: BTreeSet::new(),
             check_poses: true,
             drop_references: false,
+            motions: Vec::new(),
         }
     }
 }
@@ -195,6 +199,36 @@ pub struct Lowered {
     pub plan: AssemblyPlan,
     /// Where each planned component / occurrence went in the model.
     pub deliverable: LoweredDeliverable,
+}
+
+/// The deliverable planned with the caller's pins and `param = value` (a run that fails to
+/// plan: a plan with no occurrence).
+fn plan_at<B: GeometryBackend>(
+    prepared: &Prepared<'_>,
+    name: &str,
+    backend: &mut B,
+    param: &str,
+    value: Quantity,
+) -> MovedPlan {
+    let mut pins = prepared.compile.set.clone();
+    pins.insert(param.to_string(), value);
+    let moved = compile_parametric(prepared.input, prepared.target.as_deref(), &pins);
+    let plan = match (moved.design.as_ref(), moved.root) {
+        (Some(d), Some(root)) => plan_deliverable(d, None, root, name, backend).ok(),
+        _ => None,
+    };
+    MovedPlan {
+        param: param.to_string(),
+        value,
+        plan: plan.unwrap_or_else(|| AssemblyPlan {
+            root: ShapeId(0),
+            members: Vec::new(),
+            single: false,
+            components: Vec::new(),
+            occurrences: Vec::new(),
+            connectors: Vec::new(),
+        }),
+    }
 }
 
 /// The plans of the deliverable re-run with each free, non-structural parameter moved by
@@ -263,6 +297,11 @@ pub fn lower<B: GeometryBackend>(
     } else {
         Vec::new()
     };
+    let motions: Vec<MovedPlan> = opts
+        .motions
+        .iter()
+        .map(|(p, v)| plan_at(prepared, &name, backend, p, *v))
+        .collect();
     let mut cx = LowerCx::new(&prepared.compile, &prepared.report, backend, &name)?;
     let deliverable = lower_deliverable(
         &mut cx,
@@ -270,6 +309,7 @@ pub fn lower<B: GeometryBackend>(
         &DeliverableOptions {
             freeze: opts.freeze.clone(),
             moved,
+            motions,
         },
     )?;
     let (mut model, diagnostics) = cx.finish()?;

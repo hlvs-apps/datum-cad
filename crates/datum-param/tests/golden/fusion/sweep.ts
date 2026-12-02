@@ -170,6 +170,12 @@ function chain(f: Frame, s: any[], segs: any[][], closed: boolean): SketchCurve[
   for (const [pt, c] of pins) solvedAt(f, pt, c[0], c[1]);
   return curves;
 }
+// A path through every curve of `cs`, in order.
+function pathOf(c: Component, cs: SketchCurve[]) {
+  const oc = adsk.core.ObjectCollection.create();
+  for (const x of cs) oc.add(x);
+  return c.features.createPath(oc, false);
+}
 // A pipe section: a circle on the plane normal to `path` at its start `s` (model mm).
 function pathCircle(c: Component, path: any, s: number[], d: number, de: string, name: string): Frame {
   const sk = c.sketches.add(pathPlane(c, path, name + ' plane'))!;
@@ -198,8 +204,9 @@ function OP(k: number) {
   return k === 0 ? adsk.fusion.FeatureOperations.NewBodyFeatureOperation : k === 1 ? adsk.fusion.FeatureOperations.JoinFeatureOperation
     : k === 2 ? adsk.fusion.FeatureOperations.CutFeatureOperation : adsk.fusion.FeatureOperations.IntersectFeatureOperation;
 }
-function sweep(c: Component, prof: Profile, path: any, op: number, target: BRepBody[] | null) {
+function sweep(c: Component, prof: Profile, path: any, op: number, target: BRepBody[] | null, rail: SketchCurve[] | null) {
   const si = c.features.sweepFeatures.createInput(prof, path, OP(op));
+  if (rail) { si.orientation = adsk.fusion.SweepOrientationTypes.PerpendicularOrientationType; si.guideRail = pathOf(c, rail); }
   if (target) si.participantBodies = target;
   return c.features.sweepFeatures.add(si)!;
 }
@@ -275,6 +282,9 @@ function measureParts() {
   }
   return out;
 }
+// ---- joint origins on the part's geometry (docs/targets/JOINTS.md §5) ----------------
+// What the part's joint origins sit on (the script's report: `joint_origins`).
+const JO_REPORT: any = { circle: 0, plane: 0, origin: [] as string[] };
 function paramReport() {
   const r: any[] = [];
   for (const k of Object.keys(NAMES)) {
@@ -292,7 +302,7 @@ function run() {
   app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType);
   DESIGN = app.activeProduct as Design;
   DESIGN.designType = adsk.fusion.DesignTypes.ParametricDesignType;
-  DESIGN.attributes.add('datum', 'export', 'sweep (assembly) 06eb621c8ca35dd4');
+  DESIGN.attributes.add('datum', 'export', 'sweep (assembly) df3746b74d5b746b');
   const root = DESIGN.rootComponent;
   // ---- parameters (datum name, Fusion name, expression, unit, note, expected internal value)
   param('pipe_d', 'pipe_d', '6 mm', 'mm', '', 0.6000000000000001);
@@ -307,7 +317,7 @@ function run() {
   // section: sketch
   const s0_1 = pathCircle(root, pa0_0, [0, 0, 0], 6, '{pipe_d}', 'section');
   // sweep: sweep
-  const f0_2 = sweep(root, profileOf(s0_1, 1), pa0_0, 0, null);
+  const f0_2 = sweep(root, profileOf(s0_1, 1), pa0_0, 0, null, null);
   b0_0 = named(bodiesOf(f0_2), 'elbow');
   // datum's Z-up frame turned to Fusion's Y-up (FUSION.md §12)
   upright(root);
@@ -315,7 +325,7 @@ function run() {
   checkHealth();
   // ---- every part against datum's own build of it (FUSION.md §12)
   const CHECKS: any[] = [];
-  report({ model: 'elbow', ms: Date.now() - t0, params: paramReport(), bodies: measureAll(MEMBERS), parts: measureParts(), checks: CHECKS });
+  report({ model: 'elbow', ms: Date.now() - t0, params: paramReport(), bodies: measureAll(MEMBERS), parts: measureParts(), checks: CHECKS, joint_origins: JO_REPORT });
 }
 
 run();

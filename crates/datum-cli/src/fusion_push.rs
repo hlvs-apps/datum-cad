@@ -36,6 +36,29 @@ const CHECK_MARK: &str = "datum check: ";
 /// One line per part check a script's reply reports (`result.checks`): the measured values
 /// next to datum's.
 fn print_checks(reply: &Value) {
+    if let Some(jo) = reply.pointer("/result/joint_origins") {
+        let origin: Vec<&str> = jo
+            .get("origin")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        let (c, p) = (
+            jo.get("circle").and_then(Value::as_u64).unwrap_or(0),
+            jo.get("plane").and_then(Value::as_u64).unwrap_or(0),
+        );
+        if c + p > 0 || !origin.is_empty() {
+            println!(
+                "joint origins: {c} on a circular edge, {p} on a planar face, {} on the component \
+                 origin{}",
+                origin.len(),
+                if origin.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (no matching geometry: {})", origin.join(", "))
+                }
+            );
+        }
+    }
     let Some(checks) = reply.pointer("/result/checks").and_then(Value::as_array) else {
         return;
     };
@@ -577,17 +600,17 @@ fn save_as(mcp: &mut Mcp, session: &str, name: &str, folder: &str) -> Result<Val
     )
 }
 
-/// The library scripts, parts (`name`, main script) and assembly scripts a DOCUMENTS export's
-/// main script lists (`//   LIBRARY <k>: <file>`, `//   PART <name>: <file>`, `//   ASSEMBLY
-/// <k>: <file>`), or `None`.
-type Documents = (Vec<PathBuf>, Vec<(String, PathBuf)>, Vec<PathBuf>);
+/// The library scripts, parts (`name`, main script), assembly scripts and motion checks a
+/// DOCUMENTS export's main script lists (`//   LIBRARY <k>: <file>`, `//   PART <name>:
+/// <file>`, `//   ASSEMBLY <k>: <file>`, `//   MOTION <k>: <file>`), or `None`.
+type Documents = (Vec<PathBuf>, Vec<(String, PathBuf)>, Vec<PathBuf>, Vec<PathBuf>);
 fn documents(script: &Path) -> Result<Option<Documents>, PushError> {
     let text = std::fs::read_to_string(script)?;
     if !text.lines().any(|l| l.starts_with("// DOCUMENTS:")) {
         return Ok(None);
     }
     let dir = script.parent().unwrap_or(Path::new("."));
-    let (mut lib, mut parts, mut asm) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut lib, mut parts, mut asm, mut motion) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for l in text.lines().take_while(|l| l.starts_with("//")) {
         let r = l.trim_start_matches('/').trim();
         if let Some(r) = r.strip_prefix("LIBRARY ") {
@@ -602,14 +625,18 @@ fn documents(script: &Path) -> Result<Option<Documents>, PushError> {
             if let Some((_, file)) = r.split_once(": ") {
                 asm.push(dir.join(file.trim()));
             }
+        } else if let Some(r) = r.strip_prefix("MOTION ") {
+            if let Some((_, file)) = r.split_once(": ") {
+                motion.push(dir.join(file.trim()));
+            }
         }
     }
-    for p in lib.iter().chain(parts.iter().map(|(_, p)| p)).chain(&asm) {
+    for p in lib.iter().chain(parts.iter().map(|(_, p)| p)).chain(&asm).chain(&motion) {
         if !p.is_file() {
             return Err(PushError(format!("`{}` (listed) does not exist", p.display())));
         }
     }
-    Ok(Some((lib, parts, asm)))
+    Ok(Some((lib, parts, asm, motion)))
 }
 
 fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
@@ -624,7 +651,7 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
             "--only selects parts of a documents export (`datum export --documents`)".into(),
         ));
     }
-    if let Some((_, parts, _)) = &docs {
+    if let Some((_, parts, _, _)) = &docs {
         if let Some(bad) = args.only.iter().find(|o| !parts.iter().any(|(n, _)| n == *o)) {
             let names: Vec<&str> = parts.iter().map(|(n, _)| n.as_str()).collect();
             return Err(PushError(format!(
@@ -654,7 +681,7 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
     println!("fusion session {session}");
     let result = (|| -> Result<(), PushError> {
         let doc = args.name.unwrap_or(&design).to_string();
-        if let Some((lib, parts, asm)) = &docs {
+        if let Some((lib, parts, asm, motion)) = &docs {
             // Every part in its own document, saved into one new folder; then the assembly.
             let folder = match (args.folder, args.project) {
                 (Some(f), _) => f.to_string(),
@@ -742,6 +769,18 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
                 )),
             )?;
             println!("assembly: {}", last.get("result").unwrap_or(&Value::Null));
+            // The motion checks: the mechanism moved by its driving joints, every occurrence
+            // against datum's solve there; each sets the joints back (the document is saved
+            // at the exported pose).
+            for (k, m) in motion.iter().enumerate() {
+                let r = run_scripts(&mut mcp, &session, std::slice::from_ref(m), 1, None)?;
+                println!(
+                    "motion {}/{}: {}",
+                    k + 1,
+                    motion.len(),
+                    r.get("result").unwrap_or(&Value::Null)
+                );
+            }
             let saved = save_as(&mut mcp, &session, &doc, &folder)?;
             println!("saved `{doc}`: {saved}");
             close_library(&mut mcp, &session, !lib.is_empty())?;

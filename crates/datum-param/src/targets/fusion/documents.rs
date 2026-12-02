@@ -59,7 +59,8 @@ pub fn library_data(model: &ParamModel, parts: &[(ComponentId, String)]) -> Vec<
                 FeatureKind::SurfacePatch { default_sheet, .. } => Some(&**default_sheet),
                 _ => None,
             };
-            let Some(packed) = desc.and_then(|d| super::brep::packed_data(d, "library").ok()) else {
+            let Some(packed) = desc.and_then(|d| super::brep::packed_data(d, "library").ok())
+            else {
                 continue;
             };
             let key = super::brep::data_key(&packed);
@@ -71,6 +72,108 @@ pub fn library_data(model: &ParamModel, parts: &[(ComponentId, String)]) -> Vec<
     out
 }
 
+/// One joint frame of a part document: where the assembly's joints attach (a named
+/// `JointOrigin` the part script creates on the part's own geometry, `docs/targets/JOINTS.md`
+/// §5).
+#[derive(Clone, Debug, PartialEq)]
+pub struct JointSite {
+    /// The component.
+    pub component: usize,
+    /// Its `JointOrigin`'s name in the part document (`datum:<k>`, `k` its index among the
+    /// component's sites).
+    pub name: String,
+    /// The frame in the component's own (datum) frame, at the export values: origin, z, x.
+    pub frame: [[f64; 3]; 3],
+    /// The entity it sits on.
+    pub anchor: Option<crate::model::Anchor>,
+}
+
+/// The joint frames of every joint (placing, then loop joints; base then placed side), one
+/// [`JointSite`] per distinct frame of a component, in first-use order.
+pub fn joint_sites(model: &ParamModel) -> Vec<JointSite> {
+    let val = |v: crate::model::V3| v.map(|id| model.arena.value(id).map_or(f64::NAN, |q| q.value));
+    let mut out: Vec<JointSite> = Vec::new();
+    for j in model.joints.iter().chain(&model.loop_joints) {
+        for (side, (path, f)) in [(&j.base, &j.frame_base), (&j.placed, &j.frame_placed)]
+            .into_iter()
+            .enumerate()
+        {
+            let Some(occ) = model.occurrence(path) else {
+                continue;
+            };
+            let c = occ.component.0;
+            let frame = [val(f.origin), val(f.z), val(f.x)];
+            if site_of(&out, c, &frame).is_some() {
+                continue;
+            }
+            let k = out.iter().filter(|s| s.component == c).count();
+            out.push(JointSite {
+                component: c,
+                name: format!("datum:{k}"),
+                frame,
+                anchor: j.anchors[side],
+            });
+        }
+    }
+    out
+}
+
+/// The site of component `c` with frame `frame` (equal to 1e-9).
+pub fn site_of<'s>(
+    sites: &'s [JointSite],
+    c: usize,
+    frame: &[[f64; 3]; 3],
+) -> Option<&'s JointSite> {
+    sites.iter().find(|s| {
+        s.component == c
+            && s.frame
+                .iter()
+                .flatten()
+                .zip(frame.iter().flatten())
+                .all(|(a, b)| (a - b).abs() <= 1e-9 || (a.is_nan() && b.is_nan()))
+    })
+}
+
+/// A unit vector (a frame axis) normalized; `[0, 0, 0]` stays.
+fn unit(v: [f64; 3]) -> [f64; 3] {
+    let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if n > 1e-12 {
+        v.map(|c| c / n)
+    } else {
+        v
+    }
+}
+
+/// The `jointOrigins` rows of component `c` (the prelude's helper): `[name, kind, point(3),
+/// normal(3), radius, origin(3), z(3), x(3)]` in Fusion's frame (`writer::up`; mm).
+pub fn site_rows(sites: &[JointSite], c: usize) -> Vec<String> {
+    use crate::model::AnchorKind;
+    let up = super::writer::up;
+    sites
+        .iter()
+        .filter(|s| s.component == c)
+        .map(|s| {
+            let (k, p, n, r) = match s.anchor {
+                Some(a) => match a.kind {
+                    AnchorKind::Circle { radius, .. } => (1, up(a.point), up(a.normal), radius),
+                    AnchorKind::Plane => (2, up(a.point), up(a.normal), 0.0),
+                },
+                None => (0, [0.0; 3], [0.0; 3], 0.0),
+            };
+            let nums: Vec<String> = p
+                .iter()
+                .chain(&n)
+                .chain(&[r])
+                .chain(&up(s.frame[0]))
+                .chain(&up(unit(s.frame[1])))
+                .chain(&up(unit(s.frame[2])))
+                .map(|&v| num(v))
+                .collect();
+            format!("[{}, {k}, {}]", super::writer::js(&s.name), nums.join(", "))
+        })
+        .collect()
+}
+
 /// A length (mm) as short as it stays exact to 1e-9.
 fn num(v: f64) -> String {
     let r = (v * 1e9).round() / 1e9;
@@ -78,10 +181,21 @@ fn num(v: f64) -> String {
     format!("{r}")
 }
 
-/// The assembly scripts (in run order): every leaf occurrence of `model` placed as a
-/// referenced component of its part's saved document (`parts`: component → document name)
-/// at its solved pose (the model's default point), grounded — at most about `max_bytes` per
-/// script. `identity` is the export's identity (every script checks the document is it).
+/// The assembly scripts (in run order), each at most about `max_bytes`:
+///
+/// 1. INSERT: every leaf occurrence of `model` as a referenced component of its part's saved
+///    document (`parts`: component → document name) at its solved pose (the model's default
+///    point), tagged with its row; an occurrence no joint places (the ground, a part with no
+///    connector path) grounded;
+/// 2. JOINTS: every joint of the model ([`ParamModel::joints`], then the loop joints) between
+///    the occurrences' `JointOrigin`s that the part scripts created on their geometry
+///    ([`joint_sites`]) — the motion kind, the twist at the pose, the limits;
+/// 3. CHECK: after the recompute, every occurrence where datum places it — its transform to
+///    1e-4 mm (rotation entries 1e-6) and its bodies, boxed along its pose's axes, its part's
+///    box moved by the pose to 1e-4 mm (`E0926` on a mismatch).
+///
+/// `identity` is the export's identity (every script after the first checks the document is
+/// it).
 pub fn assembly_scripts(
     model: &ParamModel,
     identity: &str,
@@ -101,11 +215,12 @@ pub fn assembly_scripts(
         .map(|(k, (c, _))| (c.0, k))
         .collect();
     let walked = walk_occurrences(model, MAX_OCCURRENCES);
-    // One row per leaf occurrence: [document index, 9 rotation entries, 3 translations (mm)].
-    // With it, datum's pose for the check, computed apart from the matrix (so a wrong matrix
-    // is caught): the origin and the images of the part's own Fusion x and y axes (datum's x
-    // and z) in Fusion's world, `[o, x, y]` (mm / unit, 9 numbers).
-    let mut rows: Vec<(String, String, String)> = Vec::new();
+    let placed: std::collections::BTreeSet<&[usize]> =
+        model.joints.iter().map(|j| j.placed.0.as_slice()).collect();
+    // One row per leaf occurrence: [document index, 9 rotation entries, 3 translations (mm),
+    // grounded]; its label; its path.
+    let mut rows: Vec<(String, String)> = Vec::new();
+    let mut row_of: BTreeMap<Vec<usize>, usize> = BTreeMap::new();
     for (path, name, occ) in &walked {
         let Some(&doc) = doc_of.get(&occ.component.0) else {
             continue;
@@ -115,30 +230,14 @@ pub fn assembly_scripts(
             .iter()
             .find(|p| p.path == *path)
             .ok_or_else(|| EmitError::Options(format!("no pose for `{name}`")))?;
-        // The pose in Fusion's frame (datum Z-up turned Y-up, `writer::up`): U · [r | t] · Uᵀ.
-        let r = super::writer::up_rot(pose.pose.rot);
-        let t = super::writer::up(pose.pose.trans);
-        // Rotation entries in full precision: Fusion refuses (`invalid argument transform`)
-        // a matrix that is not orthonormal to its tolerance, as a rounded 45° turn is not.
-        // Round-off below 1e-15 (a 90° turn's cos) is an exact 0.
-        let nums: Vec<String> = r
-            .iter()
-            .flatten()
-            .map(|&v| if v.abs() < 1e-15 { "0".to_string() } else { format!("{v}") })
-            .chain(t.iter().map(|&v| num(v)))
-            .collect();
-        let rot = &pose.pose.rot;
-        let col = |c: usize| super::writer::up([rot[0][c], rot[1][c], rot[2][c]]);
-        let expect: Vec<String> = super::writer::up(pose.pose.trans)
-            .into_iter()
-            .chain(col(0))
-            .chain(col(2))
-            .map(num)
-            .collect();
+        row_of.insert(path.0.clone(), rows.len());
         rows.push((
-            format!("[{doc}, {}]", nums.join(", ")),
+            format!(
+                "[{doc}, {}, {}]",
+                pose_nums(&pose.pose),
+                u8::from(!placed.contains(path.0.as_slice()))
+            ),
             super::writer::js(name),
-            format!("[{}]", expect.join(", ")),
         ));
     }
     let names: Vec<String> = parts.iter().map(|(_, n)| super::writer::js(n)).collect();
@@ -146,56 +245,51 @@ pub fn assembly_scripts(
     // its occurrences' bodies must lie in their pose frames.
     let boxes: Vec<String> = parts
         .iter()
-        .map(|(c, _)| match model.components.get(c.0).and_then(|c| c.expect.as_ref()) {
-            Some(e) => {
-                let (lo, hi) = (e.min, e.max);
-                let b = [lo[0], lo[2], -hi[1], hi[0], hi[2], -lo[1]];
-                let v: Vec<String> = b.iter().map(|&v| num(v)).collect();
-                format!("[{}]", v.join(", "))
-            }
-            None => "[]".to_string(),
-        })
+        .map(
+            |(c, _)| match model.components.get(c.0).and_then(|c| c.expect.as_ref()) {
+                Some(e) => {
+                    let (lo, hi) = (e.min, e.max);
+                    let b = [lo[0], lo[2], -hi[1], hi[0], hi[2], -lo[1]];
+                    let v: Vec<String> = b.iter().map(|&v| num(v)).collect();
+                    format!("[{}]", v.join(", "))
+                }
+                None => "[]".to_string(),
+            },
+        )
         .collect();
-    let head = |k: usize, n: usize| -> String {
-        let mut s = String::from(
-            "// Generated by datum-param (Fusion 360 target, DOCUMENTS). Do not edit: re-export \
-             instead.\n",
-        );
-        s.push_str(&format!(
-            "// Assembly script {} of {n}: inserts the saved part documents (folder set by the \
-             runner) as referenced components at datum's solved poses, grounded.\n",
-            k + 1
-        ));
-        s
-    };
-    let body = |k: usize, rows: &[(String, String, String)]| -> String {
-        let data: Vec<&str> = rows.iter().map(|(r, _, _)| r.as_str()).collect();
-        let labels: Vec<&str> = rows.iter().map(|(_, l, _)| l.as_str()).collect();
-        let poses: Vec<&str> = rows.iter().map(|(_, _, p)| p.as_str()).collect();
-        let open = if k == 0 {
-            format!(
-                "  app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType);\n  const \
-                 d = app.activeProduct as Design;\n  d.designType = \
-                 adsk.fusion.DesignTypes.ParametricDesignType;\n  d.attributes.add('datum', \
-                 'export', {id});\n",
-                id = super::writer::js(identity)
-            )
-        } else {
-            format!(
-                "  const d = app.activeProduct as Design;\n  const a = \
-                 d.attributes.itemByName('datum', 'export');\n  if (!a || a.value !== {id}) \
-                 throw new Error('the active document is not this export: run its scripts in \
-                 order, in one session');\n",
-                id = super::writer::js(identity)
-            )
-        };
+    let joints = joint_rows(model, &row_of)?;
+
+    let id = super::writer::js(identity);
+    let open_doc = format!(
+        "  app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType);\n  const d = \
+         app.activeProduct as Design;\n  d.designType = \
+         adsk.fusion.DesignTypes.ParametricDesignType;\n  d.attributes.add('datum', 'export', \
+         {id});\n"
+    );
+    let same_doc = format!(
+        "  const d = app.activeProduct as Design;\n  const a = d.attributes.itemByName('datum', \
+         'export');\n  if (!a || a.value !== {id}) throw new Error('the active document is not \
+         this export: run its scripts in order, in one session');\n"
+    );
+    // Every inserted occurrence by its row.
+    const OCCS: &str = "  const root = d.rootComponent, occ: any[] = [];\n  for (let i = 0; i < \
+         root.occurrences.count; i++) { const o = root.occurrences.item(i)!, t = \
+         o.attributes.itemByName('datum', 'row'); if (t) occ[+t.value] = o; }\n";
+    let head =
+        "// Generated by datum-param (Fusion 360 target, DOCUMENTS). Do not edit: re-export \
+                instead.\n";
+    let mut scripts: Vec<String> = Vec::new();
+    // 1. INSERT.
+    let insert = |first: bool, from: usize, part: &[(String, String)]| -> String {
+        let data: Vec<&str> = part.iter().map(|(r, _)| r.as_str()).collect();
+        let labels: Vec<&str> = part.iter().map(|(_, l)| l.as_str()).collect();
         format!(
-            "type Design = import('@adsk/fusion').adsk.fusion.Design;\n\
+            "{head}// Assembly: inserts the saved part documents (folder set by the runner) as \
+             referenced components at datum's solved poses (rows {from}..).\n\
+             type Design = import('@adsk/fusion').adsk.fusion.Design;\n\
              const DOCS: string[] = [{docs}];\n\
-             const BOXES: number[][] = [{boxes}];\n\
              const ROWS: number[][] = [{data}];\n\
              const LABELS: string[] = [{labels}];\n\
-             const POSES: number[][] = [{poses}];\n\
              function run() {{\n  const app = adsk.core.Application.get();\n{open}\
              \x20 const folder = app.data.findFolderById('{FOLDER_MARK}');\n\
              \x20 if (!folder) throw new Error('no target folder');\n\
@@ -203,7 +297,6 @@ pub fn assembly_scripts(
              \x20 for (let i = 0; i < folder.dataFiles.count; i++) {{ const f = \
              folder.dataFiles.item(i); files[f.name] = f; }}\n\
              \x20 const root = d.rootComponent;\n\
-             \x20 const occs: any[] = [];\n\
              \x20 for (let i = 0; i < ROWS.length; i++) {{\n\
              \x20   const r = ROWS[i];\n\
              \x20   const f = files[DOCS[r[0]]];\n\
@@ -214,20 +307,104 @@ pub fn assembly_scripts(
              r[7], r[8], r[9], r[12] / 10, 0, 0, 0, 1]);\n\
              \x20   const o = root.occurrences.addByInsert(f, m, true);\n\
              \x20   if (!o) throw new Error('could not insert ' + LABELS[i]);\n\
-             \x20   o.isGrounded = true;\n\
-             \x20   occs.push(o);\n\
+             \x20   o.attributes.add('datum', 'row', String({from} + i));\n\
+             \x20   if (r[13]) o.isGrounded = true;\n\
              \x20 }}\n\
+             \x20 adsk.result = JSON.stringify({{ ok: true, inserted: ROWS.length, occurrences: \
+             root.occurrences.count }});\n}}\n\nrun();\n",
+            docs = names.join(", "),
+            data = data.join(", "),
+            labels = labels.join(", "),
+            open = if first { &open_doc } else { &same_doc },
+        )
+    };
+    for (from, to) in chunk(&rows, max_bytes, |f, p| insert(f == 0, f, p).len()) {
+        scripts.push(insert(from == 0, from, &rows[from..to]));
+    }
+    // 2. JOINTS.
+    let joint_script = |part: &[(String, String)]| -> String {
+        let data: Vec<&str> = part.iter().map(|(r, _)| r.as_str()).collect();
+        let labels: Vec<&str> = part.iter().map(|(_, l)| l.as_str()).collect();
+        format!(
+            "{head}// Assembly: the joints (docs/targets/JOINTS.md) between the joint origins the \
+             part documents carry on their geometry.\n\
+             type Design = import('@adsk/fusion').adsk.fusion.Design;\n\
+             // [placed row, base row, kind (0 rigid 1 revolute 2 slider 3 cylindrical 4 planar 5 \
+             ball), axis (0 x 1 y 2 z), angle (deg), offset (mm), limits lo, hi (rad | mm; none: \
+             equal)]\n\
+             const JOINTS: number[][] = [{data}];\n\
+             // [placed joint origin, base joint origin, joint name]\n\
+             const NAMES: string[][] = [{labels}];\n\
+             function run() {{\n  const app = adsk.core.Application.get();\n{same_doc}{OCCS}\
+             \x20 const D = [adsk.fusion.JointDirections.XAxisJointDirection, \
+             adsk.fusion.JointDirections.YAxisJointDirection, \
+             adsk.fusion.JointDirections.ZAxisJointDirection];\n\
+             \x20 const jo = (o: any, n: string, w: string) => {{ const j = \
+             o.component.jointOrigins.itemByName(n); if (!j) throw new Error('joint ' + w + ': \
+             no joint origin ' + n + ' in ' + o.component.name); return \
+             j.createForAssemblyContext(o); }};\n\
+             \x20 for (let i = 0; i < JOINTS.length; i++) {{\n\
+             \x20   const r = JOINTS[i], n = NAMES[i], op = occ[r[0]], ob = occ[r[1]];\n\
+             \x20   if (!op || !ob) throw new Error('joint ' + n[2] + ': an occurrence is not \
+             inserted');\n\
+             \x20   const ji = root.joints.createInput(jo(op, n[0], n[2]), jo(ob, n[1], n[2]));\n\
+             \x20   const k = r[2], ax = D[r[3]];\n\
+             \x20   if (k === 0) ji.setAsRigidJointMotion(); else if (k === 1) \
+             ji.setAsRevoluteJointMotion(ax); else if (k === 2) ji.setAsSliderJointMotion(ax); \
+             else if (k === 3) ji.setAsCylindricalJointMotion(ax); else if (k === 4) \
+             ji.setAsPlanarJointMotion(ax); else ji.setAsBallJointMotion(D[2], D[0]);\n\
+             \x20   if (r[4]) ji.angle = adsk.core.ValueInput.createByString(r[4] + ' deg');\n\
+             \x20   if (r[5]) ji.offset = adsk.core.ValueInput.createByString(r[5] + ' mm');\n\
+             \x20   const j = root.joints.add(ji);\n\
+             \x20   if (!j) throw new Error('joint ' + n[2] + ' was refused');\n\
+             \x20   j.name = n[2];\n\
+             \x20   if (r[6] !== r[7]) {{ const L = (j.jointMotion as any)[k === 1 ? \
+             'rotationLimits' : 'slideLimits']; L.isMinimumValueEnabled = true; L.minimumValue \
+             = r[6]; L.isMaximumValueEnabled = true; L.maximumValue = r[7]; }}\n\
+             \x20 }}\n\
+             \x20 adsk.result = JSON.stringify({{ ok: true, joints: JOINTS.length, total: \
+             root.joints.count }});\n}}\n\nrun();\n",
+            data = data.join(", "),
+            labels = labels.join(", "),
+        )
+    };
+    for (from, to) in chunk(&joints, max_bytes, |_, p| joint_script(p).len()) {
+        scripts.push(joint_script(&joints[from..to]));
+    }
+    // 3. CHECK.
+    let check = |from: usize, part: &[(String, String)]| -> String {
+        let data: Vec<&str> = part.iter().map(|(r, _)| r.as_str()).collect();
+        let labels: Vec<&str> = part.iter().map(|(_, l)| l.as_str()).collect();
+        format!(
+            "{head}// Assembly: the datum check (FUSION.md §12) after the recompute — every \
+             occurrence (rows {from}..) where datum's solve places it.\n\
+             type Design = import('@adsk/fusion').adsk.fusion.Design;\n\
+             const DOCS: string[] = [{docs}];\n\
+             const BOXES: number[][] = [{boxes}];\n\
+             const ROWS: number[][] = [{data}];\n\
+             const LABELS: string[] = [{labels}];\n\
+             function run() {{\n  const app = adsk.core.Application.get();\n{same_doc}{OCCS}\
              \x20 d.computeAll();\n\
-             \x20 // datum check (FUSION.md §12): every occurrence's bodies, boxed along its pose's own \
-             axes, must fill its part's box (datum's build) moved by datum's solved pose, to 1e-4 mm.\n\
              \x20 const mm = app.measureManager, bad: string[] = [];\n\
+             \x20 let worst = 0;\n\
              \x20 for (let i = 0; i < ROWS.length; i++) {{\n\
-             \x20   const r = ROWS[i], e = BOXES[r[0]];\n\
+             \x20   const r = ROWS[i], o = occ[{from} + i], e = BOXES[r[0]];\n\
+             \x20   if (!o) {{ bad.push(LABELS[i] + ': not inserted'); continue; }}\n\
+             \x20   // its transform: datum's pose (rotation entries to 1e-6, positions to 1e-4 mm)\n\
+             \x20   const t = o.transform2.asArray(), want = [r[1], r[2], r[3], r[10], r[4], r[5], \
+             r[6], r[11], r[7], r[8], r[9], r[12]];\n\
+             \x20   let off = 0;\n\
+             \x20   for (let k = 0; k < 12; k++) {{ const v = k % 4 === 3 ? t[k] * 10 : t[k], dv = \
+             Math.abs(v - want[k]); if (k % 4 === 3) off = Math.max(off, dv); if (dv > (k % 4 \
+             === 3 ? 1e-4 : 1e-6)) {{ bad.push(LABELS[i] + ' (' + DOCS[r[0]] + '): transform ' + \
+             JSON.stringify(t) + ', datum ' + JSON.stringify(want)); break; }} }}\n\
+             \x20   worst = Math.max(worst, off);\n\
              \x20   if (!e.length) continue;\n\
-             \x20   const p = POSES[i], ax = [p.slice(3, 6), p.slice(6, 9), [p[4] * p[8] - p[5] * p[7], p[5] * \
-             p[6] - p[3] * p[8], p[3] * p[7] - p[4] * p[6]]];\n\
+             \x20   // its bodies boxed along the pose's own axes: the part's box moved by the pose\n\
+             \x20   const p = [r[10], r[11], r[12]], ax = [[r[1], r[4], r[7]], [r[2], r[5], r[8]], \
+             [r[3], r[6], r[9]]];\n\
              \x20   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];\n\
-             \x20   const bs = occs[i].bRepBodies;\n\
+             \x20   const bs = o.bRepBodies;\n\
              \x20   for (let j = 0; j < bs.count; j++) {{\n\
              \x20     const ob = mm.getOrientedBoundingBox(bs.item(j), adsk.core.Vector3D.create(ax[0][0], \
              ax[0][1], ax[0][2]), adsk.core.Vector3D.create(ax[1][0], ax[1][1], ax[1][2]));\n\
@@ -241,44 +418,246 @@ pub fn assembly_scripts(
              JSON.stringify(lo) + ' .. ' + JSON.stringify(hi) + ' in its pose frame, datum ' + \
              JSON.stringify(e)); break; }}\n\
              \x20 }}\n\
-             \x20 if (bad.length) throw new Error('datum check: assembly script {k1}: ' + bad.length + ' \
+             \x20 if (bad.length) throw new Error('datum check: assembly: ' + bad.length + ' \
              occurrence(s) are not where datum places them: ' + bad.join('; '));\n\
-             \x20 adsk.result = JSON.stringify({{ ok: true, script: {k1}, inserted: ROWS.length, \
-             checked: ROWS.filter((r) => BOXES[r[0]].length > 0).length, occurrences: \
+             \x20 adsk.result = JSON.stringify({{ ok: true, checked: ROWS.length, \
+             worst_offset_mm: worst, joints: root.joints.count, occurrences: \
              root.occurrences.count }});\n}}\n\nrun();\n",
             docs = names.join(", "),
             boxes = boxes.join(", "),
             data = data.join(", "),
             labels = labels.join(", "),
-            poses = poses.join(", "),
-            k1 = k + 1,
         )
     };
-    // Pack the rows greedily (the header names the count, so render twice).
-    let mut chunks: Vec<(usize, usize)> = Vec::new();
-    let mut from = 0;
-    while from < rows.len() || chunks.is_empty() {
-        let k = chunks.len();
-        let mut to = from;
-        while to < rows.len() {
-            let trial = head(k, 99) + &body(k, &rows[from..to + 1]);
-            if trial.len() > max_bytes && to > from {
-                break;
-            }
-            to += 1;
-        }
-        chunks.push((from, to));
-        from = to;
-        if from >= rows.len() {
-            break;
+    for (from, to) in chunk(&rows, max_bytes, |f, p| check(f, p).len()) {
+        scripts.push(check(from, &rows[from..to]));
+    }
+    Ok(scripts)
+}
+
+/// The MOTION scripts (`docs/targets/JOINTS.md` §6), run on the finished assembly document:
+/// per [`crate::model::MotionCheck`], set the driving joints' motion values (Fusion's joint
+/// solver moves the rest and closes the loops), check every occurrence against datum's solve
+/// at that parameter value — its transform to 1e-4 mm, rotation entries to 1e-6 — then set
+/// them back and recompute (the document stays at the exported pose). At most about
+/// `max_bytes` each (a check's occurrences over several scripts, each moving and resetting).
+pub fn motion_scripts(
+    model: &ParamModel,
+    identity: &str,
+    parts: &[(ComponentId, String)],
+    max_bytes: usize,
+) -> Vec<String> {
+    let doc_of: std::collections::BTreeSet<usize> = parts.iter().map(|(c, _)| c.0).collect();
+    let walked = walk_occurrences(model, MAX_OCCURRENCES);
+    // The rows of the insert scripts (the same walk, the same filter).
+    let rows: Vec<(crate::model::OccPath, String)> = walked
+        .iter()
+        .filter(|(_, _, o)| doc_of.contains(&o.component.0))
+        .map(|(p, n, _)| (p.clone(), n.clone()))
+        .collect();
+    let id = super::writer::js(identity);
+    let mut out = Vec::new();
+    for m in &model.motions {
+        let drives: Vec<String> = m
+            .drives
+            .iter()
+            .map(|(n, v)| format!("[{}, {}]", super::writer::js(n), num(*v)))
+            .collect();
+        let items: Vec<(String, String)> = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(k, (p, n))| {
+                let t = m.poses.iter().find(|(q, _)| q == p)?.1;
+                Some((format!("[{k}, {}]", pose_nums(&t)), super::writer::js(n)))
+            })
+            .collect();
+        let what = format!(
+            "{} = {}",
+            m.param,
+            datum_core::ir::format_quantity(&m.value)
+        );
+        let script = |part: &[(String, String)]| -> String {
+            let data: Vec<&str> = part.iter().map(|(r, _)| r.as_str()).collect();
+            let labels: Vec<&str> = part.iter().map(|(_, l)| l.as_str()).collect();
+            format!(
+                "// Generated by datum-param (Fusion 360 target, DOCUMENTS). Do not edit: re-export \
+                 instead.\n\
+                 // Motion check {what}: the driving joints moved, every occurrence where datum's solve \
+                 at that value places it (docs/targets/JOINTS.md §6).\n\
+                 type Design = import('@adsk/fusion').adsk.fusion.Design;\n\
+                 const WHAT = {w};\n\
+                 // [joint, motion value (mm | rad) from the exported pose]\n\
+                 const DRIVES: any[][] = [{drives}];\n\
+                 // [row, 9 rotation entries, 3 translations (mm)] — datum's pose there\n\
+                 const ROWS: number[][] = [{data}];\n\
+                 const LABELS: string[] = [{labels}];\n\
+                 function run() {{\n  const app = adsk.core.Application.get();\n\
+                 \x20 const d = app.activeProduct as Design;\n\
+                 \x20 const a = d.attributes.itemByName('datum', 'export');\n\
+                 \x20 if (!a || a.value !== {id}) throw new Error('the active document is not this \
+                 export: run its scripts in order, in one session');\n\
+                 \x20 const root = d.rootComponent, occ: any[] = [];\n\
+                 \x20 for (let i = 0; i < root.occurrences.count; i++) {{ const o = \
+                 root.occurrences.item(i)!, t = o.attributes.itemByName('datum', 'row'); if (t) \
+                 occ[+t.value] = o; }}\n\
+                 \x20 const set = (back: boolean) => {{ for (const [n, v] of DRIVES) {{ const j = \
+                 root.joints.itemByName(n); if (!j) throw new Error('motion ' + WHAT + ': no joint ' \
+                 + n); const m: any = j.jointMotion, x = back ? 0 : v; if (m.jointType === \
+                 adsk.fusion.JointTypes.RevoluteJointType) m.rotationValue = x; else m.slideValue = \
+                 x / 10; }} }};\n\
+                 \x20 set(false);\n\
+                 \x20 const bad: string[] = [];\n\
+                 \x20 let worst = 0, rot = 0;\n\
+                 \x20 for (let i = 0; i < ROWS.length; i++) {{\n\
+                 \x20   const r = ROWS[i], o = occ[r[0]];\n\
+                 \x20   if (!o) {{ bad.push(LABELS[i] + ': not inserted'); continue; }}\n\
+                 \x20   const t = o.transform2.asArray(), want = [r[1], r[2], r[3], r[10], r[4], r[5], \
+                 r[6], r[11], r[7], r[8], r[9], r[12]];\n\
+                 \x20   let off = 0, ro = 0;\n\
+                 \x20   for (let k = 0; k < 12; k++) {{ const v = k % 4 === 3 ? t[k] * 10 : t[k], dv = \
+                 Math.abs(v - want[k]); if (k % 4 === 3) off = Math.max(off, dv); else ro = \
+                 Math.max(ro, dv); }}\n\
+                 \x20   worst = Math.max(worst, off); rot = Math.max(rot, ro);\n\
+                 \x20   if (off > 1e-4 || ro > 1e-6) bad.push(LABELS[i] + ' ' + off.toExponential(2) + ' \
+                 mm off');\n\
+                 \x20 }}\n\
+                 \x20 set(true);\n\
+                 \x20 d.computeAll();\n\
+                 \x20 if (bad.length) throw new Error('datum check: motion ' + WHAT + ': ' + \
+                 bad.length + ' occurrence(s) are not where datum solves them (worst ' + worst + ' \
+                 mm): ' + bad.slice(0, 40).join('; '));\n\
+                 \x20 adsk.result = JSON.stringify({{ ok: true, motion: WHAT, checked: ROWS.length, \
+                 worst_offset_mm: worst, worst_rotation: rot }});\n}}\n\nrun();\n",
+                w = super::writer::js(&what),
+                drives = drives.join(", "),
+                data = data.join(", "),
+                labels = labels.join(", "),
+            )
+        };
+        for (from, to) in chunk(&items, max_bytes, |_, p| script(p).len()) {
+            out.push(script(&items[from..to]));
         }
     }
-    let n = chunks.len();
-    Ok(chunks
+    out
+}
+
+/// A pose in Fusion's frame (`writer::up`: `U · [r | t] · Uᵀ`): 9 rotation entries (full
+/// precision — Fusion refuses a matrix that is not orthonormal to its tolerance, as a rounded
+/// 45° turn is not; round-off below 1e-15 an exact 0) and 3 translations (mm).
+fn pose_nums(pose: &datum_core::assembly::Transform) -> String {
+    let r = super::writer::up_rot(pose.rot);
+    let t = super::writer::up(pose.trans);
+    let v: Vec<String> = r
         .iter()
-        .enumerate()
-        .map(|(k, &(f, t))| head(k, n) + &body(k, &rows[f..t]))
-        .collect())
+        .flatten()
+        .map(|&v| {
+            if v.abs() < 1e-15 {
+                "0".to_string()
+            } else {
+                format!("{v}")
+            }
+        })
+        .chain(t.iter().map(|&v| num(v)))
+        .collect();
+    v.join(", ")
+}
+
+/// `[from, to)` ranges of `items` packed greedily so that `render(from, items[from..to])`
+/// stays within `max` bytes (at least one item each).
+fn chunk<T>(items: &[T], max: usize, render: impl Fn(usize, &[T]) -> usize) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while from < items.len() {
+        let mut to = from + 1;
+        while to < items.len() && render(from, &items[from..to + 1]) <= max {
+            to += 1;
+        }
+        out.push((from, to));
+        from = to;
+    }
+    out
+}
+
+/// The joint rows of the JOINTS scripts: `[placed row, base row, kind, axis, angle (deg),
+/// offset (mm), lo, hi]` and `[placed site, base site, joint name]` — every placing joint,
+/// then every loop joint, whose two occurrences are inserted rows.
+fn joint_rows(
+    model: &ParamModel,
+    row_of: &BTreeMap<Vec<usize>, usize>,
+) -> Result<Vec<(String, String)>, EmitError> {
+    use crate::model::{Axis, JointKind};
+    let sites = joint_sites(model);
+    let val = |id: crate::model::ExprId| model.arena.value(id).map_or(f64::NAN, |q| q.value);
+    let v3 = |v: crate::model::V3| v.map(val);
+    let mut out = Vec::new();
+    for j in model.joints.iter().chain(&model.loop_joints) {
+        let (Some(&rp), Some(&rb)) = (row_of.get(&j.placed.0), row_of.get(&j.base.0)) else {
+            continue;
+        };
+        let site = |path: &crate::model::OccPath, f: &crate::model::MateFrame| {
+            let c = model.occurrence(path)?.component.0;
+            site_of(&sites, c, &[v3(f.origin), v3(f.z), v3(f.x)]).map(|s| s.name.clone())
+        };
+        let (Some(sp), Some(sb)) = (
+            site(&j.placed, &j.frame_placed),
+            site(&j.base, &j.frame_base),
+        ) else {
+            return Err(EmitError::Options(format!(
+                "joint `{}` has no joint origin",
+                j.name
+            )));
+        };
+        let (kind, axis) = match j.kind {
+            JointKind::Rigid => (0, Axis::Z),
+            JointKind::Revolute { axis } => (1, axis),
+            JointKind::Slider { axis } => (2, axis),
+            JointKind::Cylindrical { axis } => (3, axis),
+            JointKind::Planar { normal } => (4, normal),
+            JointKind::Ball => (5, Axis::Z),
+        };
+        let (ang, off) = (val(j.angle), val(j.offset));
+        if j.kind.axis() != Axis::Z && (ang != 0.0 || off != 0.0) {
+            return Err(EmitError::Options(format!(
+                "joint `{}`: a twist about an axis other than the frames' z",
+                j.name
+            )));
+        }
+        // Fusion's motion is 0 at the exported pose: the range relative to it (rad / cm).
+        let (lo, hi) = match j.limits {
+            Some(l) => {
+                let (lo, hi) = (val(l.lo), val(l.hi));
+                match j.kind {
+                    JointKind::Revolute { .. } => {
+                        let at = crate::model::turn_within(ang, lo, hi);
+                        (lo - at, hi - at)
+                    }
+                    _ => ((lo - off) / 10.0, (hi - off) / 10.0),
+                }
+            }
+            None => (0.0, 0.0),
+        };
+        let axis = match axis {
+            Axis::X => 0,
+            Axis::Y => 1,
+            Axis::Z => 2,
+        };
+        out.push((
+            format!(
+                "[{rp}, {rb}, {kind}, {axis}, {}, {}, {}, {}]",
+                num(ang.to_degrees()),
+                num(off),
+                num(lo),
+                num(hi)
+            ),
+            format!(
+                "[{}, {}, {}]",
+                super::writer::js(&sp),
+                super::writer::js(&sb),
+                super::writer::js(&j.name)
+            ),
+        ));
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -328,17 +707,34 @@ mod tests {
         let m = pegs();
         let parts = part_documents(&m);
         let s = assembly_scripts(&m, "pegs.fusion (assembly) 0", &parts, 1 << 20).unwrap();
-        assert_eq!(s.len(), 1);
-        let s = &s[0];
-        assert!(s.contains("const DOCS: string[] = ['base', 'peg'];"), "{s}");
+        // One insert script and one check script (no joint).
+        assert_eq!(s.len(), 2);
+        let ins = &s[0];
+        assert!(
+            ins.contains("const DOCS: string[] = ['base', 'peg'];"),
+            "{ins}"
+        );
         // base at the origin, the nested peg at datum (5, 5, 2), the other at (15, 5, 2) —
-        // in Fusion's Y-up frame (x, z, −y).
-        assert!(s.contains("[0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]"), "{s}");
-        assert!(s.contains("[1, 1, 0, 0, 0, 1, 0, 0, 0, 1, 5, 2, -5]"), "{s}");
-        assert!(s.contains("[1, 1, 0, 0, 0, 1, 0, 0, 0, 1, 15, 2, -5]"), "{s}");
-        assert!(s.contains("datum check: assembly"), "{s}");
-        assert!(s.contains(FOLDER_MARK));
-        assert!(s.contains("'asm/p1'"), "members are labelled by their path");
+        // in Fusion's Y-up frame (x, z, −y); every one grounded (no joint places it).
+        assert!(
+            ins.contains("[0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]"),
+            "{ins}"
+        );
+        assert!(
+            ins.contains("[1, 1, 0, 0, 0, 1, 0, 0, 0, 1, 5, 2, -5, 1]"),
+            "{ins}"
+        );
+        assert!(
+            ins.contains("[1, 1, 0, 0, 0, 1, 0, 0, 0, 1, 15, 2, -5, 1]"),
+            "{ins}"
+        );
+        assert!(ins.contains(FOLDER_MARK));
+        assert!(
+            ins.contains("'asm/p1'"),
+            "members are labelled by their path"
+        );
+        assert!(s[1].contains("datum check: assembly"), "{}", s[1]);
+        assert!(s[1].contains("d.computeAll()"));
     }
 
     #[test]
@@ -347,8 +743,170 @@ mod tests {
         let parts = part_documents(&m);
         let one = assembly_scripts(&m, "x", &parts, 1 << 20).unwrap()[0].len();
         let s = assembly_scripts(&m, "x", &parts, one - 60).unwrap();
-        assert!(s.len() >= 2, "{}", s.len());
+        assert!(s.len() >= 3, "{}", s.len());
         assert!(s[0].contains("app.documents.add("));
         assert!(s[1..].iter().all(|x| x.contains("is not this export")));
+    }
+
+    /// A plate with a lever on a pivot (placing joint, anchored on a rim of the plate) and a
+    /// link that closes a loop back to the plate (a loop joint).
+    fn levers() -> ParamModel {
+        let mut b = ModelBuilder::new("levers");
+        let part = |b: &mut ModelBuilder, n: &str| {
+            let c = b.component(n, ComponentRole::Made);
+            let body = b.body(c, n);
+            let shape = Primitive::Box {
+                x: b.e("10mm").unwrap(),
+                y: b.e("10mm").unwrap(),
+                z: b.e("2mm").unwrap(),
+            };
+            b.feature(c, n, FeatureKind::Primitive { shape, body });
+            c
+        };
+        let (plate, lever) = (part(&mut b, "plate"), part(&mut b, "lever"));
+        let id = b.identity().unwrap();
+        b.occurrence(None, "plate", plate, id);
+        let at = b.at("0mm", "0mm", "2mm").unwrap();
+        b.occurrence(None, "lever", lever, at);
+        b.occurrence(None, "link", lever, at);
+        let frame = |b: &mut ModelBuilder, z: &str| MateFrame {
+            origin: b.v3("5mm", "5mm", z).unwrap(),
+            z: b.v3("0", "0", "1").unwrap(),
+            x: b.v3("1", "0", "0").unwrap(),
+        };
+        let (top, bottom) = (frame(&mut b, "2mm"), frame(&mut b, "0mm"));
+        let zero = b.e("0deg").unwrap();
+        let zl = b.e("0mm").unwrap();
+        let rim = Anchor {
+            kind: AnchorKind::Circle {
+                radius: 1.5,
+                along: 0.0,
+            },
+            point: [5.0, 5.0, 2.0],
+            normal: [0.0, 0.0, 1.0],
+        };
+        let (lo, hi) = (b.e("-10deg").unwrap(), b.e("30deg").unwrap());
+        let joint = |name: &str, kind, placed: usize, limits, anchors| Joint {
+            name: name.into(),
+            kind,
+            base: OccPath(vec![0]),
+            placed: OccPath(vec![placed]),
+            frame_base: top,
+            frame_placed: bottom,
+            angle: zero,
+            offset: zl,
+            limits,
+            connector: None,
+            note: String::new(),
+            anchors,
+        };
+        b.joint(joint(
+            "lever",
+            JointKind::Revolute { axis: Axis::Z },
+            1,
+            Some(JointLimits { lo, hi }),
+            [Some(rim), None],
+        ));
+        b.joint(joint("link", JointKind::Rigid, 2, None, [Some(rim), None]));
+        b.loop_joint(Joint {
+            base: OccPath(vec![1]),
+            frame_base: bottom,
+            ..joint(
+                "link (loop 3)",
+                JointKind::Revolute { axis: Axis::Z },
+                2,
+                None,
+                [None, None],
+            )
+        });
+        b.finish().unwrap()
+    }
+
+    #[test]
+    fn every_distinct_frame_of_a_part_is_one_named_joint_origin_on_its_anchor() {
+        let m = levers();
+        let sites = joint_sites(&m);
+        // The plate's top frame (on its rim) once although two joints use it; the lever's
+        // bottom frame once although three joint sides use it.
+        let names: Vec<(usize, &str)> = sites
+            .iter()
+            .map(|s| (s.component, s.name.as_str()))
+            .collect();
+        assert_eq!(names, [(0, "datum:0"), (1, "datum:0")]);
+        let plate = site_rows(&sites, 0);
+        // A circle (1) at datum (5, 5, 2) → Fusion (5, 2, −5), normal +Y, radius 1.5; the frame
+        // origin the same, z +Y, x +X.
+        assert_eq!(
+            plate,
+            ["['datum:0', 1, 5, 2, -5, 0, 1, 0, 1.5, 5, 2, -5, 0, 1, 0, 1, 0, 0]"]
+        );
+        // No anchor: on the component origin (0), the frame's numbers carry it.
+        assert!(
+            site_rows(&sites, 1)[0].starts_with("['datum:0', 0, 0, 0, 0, 0, 0, 0, 0, 5, 0, -5,")
+        );
+    }
+
+    #[test]
+    fn the_joints_script_joins_the_named_origins_with_their_kinds_and_limits() {
+        let m = levers();
+        let parts = part_documents(&m);
+        let s = assembly_scripts(&m, "x", &parts, 1 << 20).unwrap();
+        assert_eq!(s.len(), 3, "insert, joints, check");
+        // Only the plate is grounded: the lever and the link are placed by joints.
+        assert!(
+            s[0].contains("[0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]"),
+            "{}",
+            s[0]
+        );
+        assert!(
+            s[0].contains("[1, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2, 0, 0]"),
+            "{}",
+            s[0]
+        );
+        let j = &s[1];
+        // The revolute: placed row 1 on row 0, kind 1 about z, limits −10° … 30° in rad.
+        assert!(
+            j.contains("[1, 0, 1, 2, 0, 0, -0.174532925, 0.523598776]"),
+            "{j}"
+        );
+        // The rigid one and the LOOP joint (link on lever) after the placing joints.
+        assert!(j.contains("[2, 0, 0, 2, 0, 0, 0, 0]"), "{j}");
+        assert!(j.contains("[2, 1, 1, 2, 0, 0, 0, 0]"), "{j}");
+        assert!(j.contains("['datum:0', 'datum:0', 'link (loop 3)']"), "{j}");
+        assert!(j.find("'lever']").unwrap() < j.find("(loop 3)").unwrap());
+    }
+
+    #[test]
+    fn a_motion_check_moves_its_driving_joints_and_checks_every_pose() {
+        let mut m = levers();
+        let mut moved = datum_core::assembly::Transform::IDENTITY;
+        moved.trans = [0.0, 0.0, 2.0];
+        m.motions.push(MotionCheck {
+            param: "hub".into(),
+            value: Quantity::mm(3.0),
+            drives: vec![("lever".into(), 0.25)],
+            poses: vec![
+                (OccPath(vec![0]), datum_core::assembly::Transform::IDENTITY),
+                (OccPath(vec![1]), moved),
+            ],
+        });
+        let parts = part_documents(&m);
+        let s = motion_scripts(&m, "x", &parts, 1 << 20);
+        assert_eq!(s.len(), 1);
+        assert!(
+            s[0].contains("const DRIVES: any[][] = [['lever', 0.25]];"),
+            "{}",
+            s[0]
+        );
+        // Only the occurrences datum solved there (the link has no pose in this check).
+        assert!(
+            s[0].contains(
+                "[0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0], [1, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2, 0]"
+            ),
+            "{}",
+            s[0]
+        );
+        assert!(s[0].contains("datum check: motion"));
+        assert!(s[0].contains("set(true);"), "the joints are set back");
     }
 }

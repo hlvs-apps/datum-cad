@@ -6,7 +6,7 @@ impl ParamModel {
     /// Remove every REFERENCE occurrence (environment geometry: `reference(…)`, an imported
     /// part — [`ComponentRole::Reference`]) at every level, the reference components no
     /// occurrence uses any more, and the connectors and joints that touch a removed
-    /// occurrence. An occurrence whose placing joint was based on a removed one keeps its
+    /// occurrence (loop joints too). An occurrence whose placing joint was based on a removed one keeps its
     /// solved pose: no joint places it, so a target grounds it at its placement. Every
     /// [`OccPath`] and [`ComponentId`] is renumbered. Returns the removed members' names
     /// (`/`-joined paths), in walk order.
@@ -58,16 +58,34 @@ impl ParamModel {
         }
         // Joints: keep those between two kept occurrences (the list order — every base
         // before its placed — is kept).
-        let mut joints = Vec::with_capacity(self.joints.len());
-        for j in &self.joints {
-            if let (Some(base), Some(placed)) = (remap(self, &j.base), remap(self, &j.placed)) {
-                let mut j = j.clone();
-                j.base = base;
-                j.placed = placed;
-                j.connector = j.connector.and_then(|k| connector_new[k]);
-                joints.push(j);
+        let keep_joints = |list: &[super::Joint]| {
+            let mut out = Vec::with_capacity(list.len());
+            for j in list {
+                if let (Some(base), Some(placed)) = (remap(self, &j.base), remap(self, &j.placed)) {
+                    let mut j = j.clone();
+                    j.base = base;
+                    j.placed = placed;
+                    j.connector = j.connector.and_then(|k| connector_new[k]);
+                    out.push(j);
+                }
             }
-        }
+            out
+        };
+        let joints = keep_joints(&self.joints);
+        let motions: Vec<super::MotionCheck> = self
+            .motions
+            .iter()
+            .map(|m| {
+                let mut m = m.clone();
+                m.poses = m
+                    .poses
+                    .iter()
+                    .filter_map(|(p, t)| remap(self, p).map(|q| (q, *t)))
+                    .collect();
+                m
+            })
+            .collect();
+        let loop_joints = keep_joints(&self.loop_joints);
 
         // Occurrences: remove the references at every level.
         let roles: Vec<bool> = self
@@ -82,6 +100,8 @@ impl ParamModel {
         }
         self.connectors = connectors;
         self.joints = joints;
+        self.loop_joints = loop_joints;
+        self.motions = motions;
 
         // Components: drop the reference components no occurrence uses any more.
         let mut used = vec![false; self.components.len()];

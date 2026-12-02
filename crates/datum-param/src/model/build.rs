@@ -82,6 +82,8 @@ impl ModelBuilder {
                 occurrences: Vec::new(),
                 connectors: Vec::new(),
                 joints: Vec::new(),
+                loop_joints: Vec::new(),
+                motions: Vec::new(),
                 fixed: Vec::new(),
             },
         }
@@ -104,6 +106,11 @@ impl ModelBuilder {
     /// The model so far.
     pub fn model(&self) -> &ParamModel {
         &self.m
+    }
+
+    /// The model so far, to annotate what was added (a joint's anchors).
+    pub fn model_mut(&mut self) -> &mut ParamModel {
+        &mut self.m
     }
 
     /// A FREE parameter with its default; returns its leaf.
@@ -403,6 +410,16 @@ impl ModelBuilder {
     /// A joint (after the one placing its base).
     pub fn joint(&mut self, j: Joint) {
         self.m.joints.push(j);
+    }
+
+    /// Add a motion check ([`ParamModel::motions`]).
+    pub fn motion(&mut self, m: MotionCheck) {
+        self.m.motions.push(m);
+    }
+
+    /// Add a joint that closes a loop ([`ParamModel::loop_joints`]).
+    pub fn loop_joint(&mut self, j: Joint) {
+        self.m.loop_joints.push(j);
     }
 
     /// Derive the ranges, validate, and return the model.

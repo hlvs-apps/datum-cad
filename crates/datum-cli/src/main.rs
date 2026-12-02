@@ -229,6 +229,13 @@ enum Command {
         /// minified — for debugging; a readable script may need more calls.
         #[arg(long, requires = "target")]
         readable: bool,
+
+        /// With `--documents`: a MOTION check, `--motion name=value` (`--set`'s syntax) —
+        /// datum re-solves the design at that value; a motion script moves the mechanism's
+        /// driving joints there in Fusion and checks every occurrence against that solve
+        /// (docs/targets/JOINTS.md §6). Repeatable.
+        #[arg(long = "motion", requires = "documents")]
+        motion: Vec<String>,
     },
 
     /// Compile and discharge obligations against built geometry (no export).
@@ -645,6 +652,7 @@ fn main() -> ExitCode {
             documents,
             explain_frozen,
             readable,
+            motion,
             ..
         } => run_target_export(&param_export::TargetArgs {
             target,
@@ -660,6 +668,7 @@ fn main() -> ExitCode {
             documents,
             explain_frozen,
             readable,
+            motions: &motion,
         }),
         Command::Export {
             file,

@@ -93,6 +93,8 @@ pub struct TargetArgs<'a> {
     pub explain_frozen: bool,
     /// `--readable`: write the scripts as generated (comments, layout), not minified.
     pub readable: bool,
+    /// `--motion name=value`: the motion check points (`--set`'s syntax).
+    pub motions: &'a [String],
 }
 
 /// The warning codes of a FALLBACK — what `--strict` refuses (see the module docs).
@@ -266,6 +268,14 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
         Ok(p) => p,
         Err(code) => return code,
     };
+    // Each `--motion` on its own (the same parameter may be checked at several values).
+    let mut motions: Vec<(String, Quantity)> = Vec::new();
+    for m in args.motions {
+        match pins(file, args.fn_name, std::slice::from_ref(m)) {
+            Ok(p) => motions.extend(p),
+            Err(code) => return code,
+        }
+    }
     let input = datum_core::pipeline::CompileInput::Path(file);
     let prepared = match prepare(input, args.fn_name, &pinned) {
         Ok(p) => p,
@@ -464,6 +474,7 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
         &scope_of,
         &LowerOptions {
             drop_references: args.no_references,
+            motions,
             ..LowerOptions::default()
         },
     ) {
@@ -728,6 +739,16 @@ fn documents_files(
     for (k, name) in names.iter().enumerate() {
         index.push_str(&format!("//   ASSEMBLY {}: {name}\n", k + 1));
     }
+    // The motion checks, run on the finished assembly (before it is saved).
+    let motion = datum_param::targets::fusion::documents::motion_scripts(
+        model,
+        &identity,
+        &parts,
+        target.max_call_bytes.saturating_sub(4096),
+    );
+    for k in 0..motion.len() {
+        index.push_str(&format!("//   MOTION {}: {file_stem}.motion-{:02}.ts\n", k + 1, k + 1));
+    }
     if target.minify {
         for sc in &mut scripts {
             *sc = datum_param::targets::fusion::minify::minify(sc);
@@ -737,6 +758,12 @@ fn documents_files(
         *last = index + last;
     }
     out.extend(names.into_iter().zip(scripts));
+    for (k, mut sc) in motion.into_iter().enumerate() {
+        if target.minify {
+            sc = datum_param::targets::fusion::minify::minify(&sc);
+        }
+        out.push((format!("{file_stem}.motion-{:02}.ts", k + 1), sc));
+    }
     Ok(out)
 }
 
@@ -810,7 +837,12 @@ fn is_export_file(name: &str, stem: &str) -> bool {
             .and_then(|r| r.strip_suffix(".ts"))
             .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
     };
-    rest == "ts" || rest == "params.ts" || numbered("data-") || numbered("stage-")
+    rest == "ts"
+        || rest == "params.ts"
+        || numbered("data-")
+        || numbered("stage-")
+        || numbered("lib-")
+        || numbered("motion-")
 }
 
 /// The most bytes one script call carries: `DATUM_FUSION_CALL_BYTES` (a positive number;
