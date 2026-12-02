@@ -53,6 +53,7 @@ args of `product`: Ok(
                 formula: None,
             },
         ],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {

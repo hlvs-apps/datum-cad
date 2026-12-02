@@ -65,6 +65,7 @@ args of `blocked_screw`: Ok(
                 formula: None,
             },
         ],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {

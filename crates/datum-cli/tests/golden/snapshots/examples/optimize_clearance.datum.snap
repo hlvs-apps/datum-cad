@@ -109,6 +109,7 @@ args of `spaced_gears`: Ok(
                 formula: None,
             },
         ],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {

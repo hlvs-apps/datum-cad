@@ -32,8 +32,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use datum_core::diag::{Diagnostic, Severity};
 use datum_core::geom::GeometryBackend;
 use datum_core::ir::{Design, ShapeId};
-use datum_core::param::check::{check_bindings, DependencyReport};
-use datum_core::param::{check_against_build, compile_parametric, ParametricCompile};
+use datum_core::param::check::{check_bindings_only, DependencyReport};
+use datum_core::param::{check_against_build, compile_parametric_only, ParametricCompile};
 use datum_core::pipeline::CompileInput;
 use datum_core::span::Span;
 use datum_core::units::Quantity;
@@ -55,6 +55,8 @@ pub struct Prepared<'a> {
     pub target: Option<String>,
     /// The caller's pins.
     pub pinned: BTreeMap<String, Quantity>,
+    /// The parameters exported (`None`: every one; [`compile_parametric_only`]).
+    pub only: Option<BTreeSet<String>>,
     /// The parametric compile (its design is the exported one).
     pub compile: ParametricCompile,
     /// Its perturbation check.
@@ -79,7 +81,18 @@ pub fn prepare<'a>(
     target: Option<&str>,
     pinned: &BTreeMap<String, Quantity>,
 ) -> Result<Prepared<'a>, Vec<Diagnostic>> {
-    let compile = compile_parametric(input, target, pinned);
+    prepare_only(input, target, pinned, None)
+}
+
+/// [`prepare`] exporting only the parameters `only` names (rows: `hub`, `c.tb`); every
+/// other one is held at its value, a constant of the model (`None`: every one).
+pub fn prepare_only<'a>(
+    input: CompileInput<'a>,
+    target: Option<&str>,
+    pinned: &BTreeMap<String, Quantity>,
+    only: Option<&BTreeSet<String>>,
+) -> Result<Prepared<'a>, Vec<Diagnostic>> {
+    let compile = compile_parametric_only(input, target, pinned, only);
     if compile.has_errors() || compile.design.is_none() {
         let mut d = compile.diagnostics;
         if errors(&d).is_empty() {
@@ -122,7 +135,7 @@ pub fn prepare<'a>(
         d.append(&mut errors);
         return Err(d);
     }
-    let report = check_bindings(input, target, pinned);
+    let report = check_bindings_only(input, target, pinned, only);
     if report.has_internal_errors() || report.function.is_none() {
         return Err(report.diagnostics);
     }
@@ -130,6 +143,7 @@ pub fn prepare<'a>(
         input,
         target: target.map(str::to_string),
         pinned: pinned.clone(),
+        only: only.cloned(),
         compile,
         report,
     })
@@ -212,7 +226,12 @@ fn plan_at<B: GeometryBackend>(
 ) -> MovedPlan {
     let mut pins = prepared.compile.set.clone();
     pins.insert(param.to_string(), value);
-    let moved = compile_parametric(prepared.input, prepared.target.as_deref(), &pins);
+    let moved = compile_parametric_only(
+        prepared.input,
+        prepared.target.as_deref(),
+        &pins,
+        prepared.only.as_ref(),
+    );
     let plan = match (moved.design.as_ref(), moved.root) {
         (Some(d), Some(root)) => plan_deliverable(d, None, root, name, backend).ok(),
         _ => None,
@@ -256,7 +275,12 @@ fn moved_plans<B: GeometryBackend>(
         let mut pins = prepared.compile.set.clone();
         let value = Quantity::new(decl.value.value + step, decl.value.dim);
         pins.insert(check.name.clone(), value);
-        let moved = compile_parametric(prepared.input, prepared.target.as_deref(), &pins);
+        let moved = compile_parametric_only(
+            prepared.input,
+            prepared.target.as_deref(),
+            &pins,
+            prepared.only.as_ref(),
+        );
         let plan = match (moved.design.as_ref(), moved.root) {
             (Some(d), Some(root)) => plan_deliverable(d, None, root, name, backend).ok(),
             _ => None,

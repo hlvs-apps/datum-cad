@@ -73,6 +73,7 @@ args of `plate`: Ok(
                 formula: None,
             },
         ],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {

@@ -76,6 +76,7 @@ args of `slot_stand`: Ok(
                 formula: None,
             },
         ],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {

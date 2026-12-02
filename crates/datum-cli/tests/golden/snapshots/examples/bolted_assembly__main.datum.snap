@@ -65,6 +65,7 @@ args of `bolted_assembly`: Ok(
                 formula: None,
             },
         ],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {

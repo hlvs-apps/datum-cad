@@ -1061,3 +1061,47 @@ fn a_curved_offset_exports_as_a_sheet_and_a_driven_thicken() {
     let update = read(&out.join("part.fusion.params.ts"));
     assert!(update.contains("changing span requires re-export"));
 }
+
+// Value: protects=a module `context` is an argument of the exported function: one Fusion
+// parameter per constructor field (`c.tb` → `c_tb`), `--set c.tb=…` pins one, `--param`
+// exports only the named ones, an unknown one is a usage error; fails_when=a context is
+// refused (E0475) or exported as a constant, or `--param` is ignored; why_new=module
+// contexts (LANGUAGE.md §3.7); seam=the binary; no_claim=Fusion runs the script
+#[test]
+fn a_module_context_exports_its_fields_and_param_selects() {
+    let dir = tmp("context");
+    std::fs::create_dir_all(dir.join("lib")).unwrap();
+    write(
+        &dir.join("lib"),
+        "params.datum",
+        "pub struct Cfg { tb: Length, wb: Length }\n\
+         pub fn cfg(tb: Length = 3mm, wb: Length = 16mm) -> Cfg { return Cfg { tb: tb, wb: wb }; }\n\
+         context c: Cfg = cfg();\n\
+         pub fn board(len: Length) -> Solid { return box(c.wb, len, c.tb); }\n",
+    );
+    let src = write(
+        &dir,
+        "main.datum",
+        "import \"lib\";\nfn main() { process fdm; emit lib::board(40mm, c: lib::cfg(wb: 20mm)); }\n",
+    );
+    let out = dir.join("out");
+    let (code, stdout, stderr) = export(&src, &out, &["--set", "c.tb=4mm"]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains("export: `board` to fusion (c.tb = 4mm, c.wb = 20mm, len = 40mm)"),
+        "{stdout}"
+    );
+    let ts = read(&out.join("board.fusion.ts"));
+    assert!(ts.contains("param('c.tb', 'c_tb', '4 mm'"), "{ts}");
+    assert!(ts.contains("param('c.wb', 'c_wb', '20 mm'"), "{ts}");
+    let only = dir.join("only");
+    let (code, stdout, stderr) = export(&src, &only, &["--param", "c.tb"]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    assert!(stdout.contains("export: `board` to fusion (c.tb = 3mm)"), "{stdout}");
+    let ts = read(&only.join("board.fusion.ts"));
+    assert!(!ts.contains("'c.wb'") && !ts.contains("param('len'"), "{ts}");
+    let (code, _, stderr) = export(&src, &dir.join("bad"), &["--param", "c.nope"]);
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stderr.contains("E0477") && stderr.contains("c.nope"), "{stderr}");
+    assert!(!dir.join("bad").exists());
+}

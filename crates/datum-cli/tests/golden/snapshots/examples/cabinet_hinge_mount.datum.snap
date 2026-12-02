@@ -335,6 +335,7 @@ args of `cabinet_hinge_mount`: Ok(
                 formula: None,
             },
         ],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {

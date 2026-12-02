@@ -265,6 +265,29 @@ pub(crate) struct ParametricEval {
     pub bound: BTreeMap<String, Quantity>,
 }
 
+/// Where a field of a flattened struct parameter got its value
+/// (`Evaluator::eval_flat_struct`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FlatRole {
+    /// A pin / `--set` / override of `<param>.<field>`.
+    Fixed,
+    /// The caller's own constructor call (`c: cfg(tb: 4mm)`).
+    Passed,
+    /// The default call's argument, or the constructor's own default.
+    Default,
+}
+
+/// What a field of a flattened struct parameter is in a parametric record.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum FlatDecl {
+    /// A free parameter (its own `Param` leaf).
+    Free(crate::param::ParamOrigin),
+    /// A derived parameter (its formula's expression).
+    Derived,
+    /// No parameter of the export.
+    Hidden,
+}
+
 /// How a parametric compile runs the part function it exports
 /// ([`evaluate_entry_point`], built by [`crate::param::compile_parametric`]).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -287,6 +310,9 @@ pub(crate) struct EntrySpec {
     /// `process …;` as the ordinary compile ends with it — seeded before the function
     /// runs, so its settings reads see what the build's do.
     pub build_process: Option<(String, BTreeMap<String, Quantity>)>,
+    /// `Some(names)`: only these parameters (rows — `hub`, `c.tb`) are parameters of the
+    /// export; every other one is held at its value (a constant). `None`: every one.
+    pub only: Option<std::collections::BTreeSet<String>>,
 }
 
 /// The build default process (and its settings block) `fn main` ends with: an ordinary
@@ -366,6 +392,7 @@ pub(crate) fn evaluate_entry_point(
             ev.design.manufacturing.default_settings = settings.clone();
         }
         ev.seed_imports();
+        ev.entry_only = spec.only.clone();
         let ret = ev.run_parametric(&spec.symbol, &spec.pinned, &spec.set);
         let root = ret.as_ref().and_then(Value::as_shape);
         if !ev.aborted {
@@ -982,6 +1009,8 @@ struct Evaluator<'a> {
     /// The exported call's parameters bound to a value (pinned, passed, or a constant
     /// default), by name.
     entry_bound: BTreeMap<String, Quantity>,
+    /// [`EntrySpec::only`] of a direct parametric run ([`Self::run_parametric`]).
+    entry_only: Option<std::collections::BTreeSet<String>>,
     /// Whether the parametric shadow records decisions now: while the exported function
     /// runs (outside it no value can depend on a parameter, and a decision on an untracked
     /// value there is none of the export's).
@@ -1063,6 +1092,7 @@ impl<'a> Evaluator<'a> {
             entry: None,
             entry_value: None,
             entry_bound: BTreeMap::new(),
+            entry_only: None,
             param_live: false,
             override_call: None,
         }
@@ -4176,6 +4206,22 @@ impl<'a> Evaluator<'a> {
         self.in_imported_module = crate::module::is_imported_symbol(fn_name);
         let mut scope = Scope::new();
         for p in &f.params {
+            if dimension_of_type(&p.ty).is_none() {
+                // A struct argument / module context, flattened through its constructor
+                // (its pinned fields `c.tb`, the rest the constructor's defaults).
+                let sp = match crate::configure::struct_param(self.program, f, p) {
+                    Ok(sp) => sp,
+                    Err(e) => {
+                        self.fatal(e.message(), p.name.span, e.code());
+                        return None;
+                    }
+                };
+                let v = self
+                    .eval_flat_struct(&sp, pinned, None, p.name.span, &|_, _, _| FlatDecl::Hidden)
+                    .ok()?;
+                scope.bind_prov(p.name.node.clone(), v, crate::ir::Provenance::None);
+                continue;
+            }
             let q = match pinned.get(&p.name.node).copied() {
                 Some(q) => q,
                 // Fall back to the parameter's default. Evaluate it against the
@@ -4225,9 +4271,39 @@ impl<'a> Evaluator<'a> {
         use crate::param::ParamOrigin;
         let f = self.fns.get(fn_name).copied()?;
         self.in_imported_module = crate::module::is_imported_symbol(fn_name);
+        let only = self.entry_only.clone();
         let mut scope = Scope::new();
         for p in &f.params {
             let name = p.name.node.as_str();
+            if dimension_of_type(&p.ty).is_none() {
+                // A struct argument / module context, flattened (`c.tb`): every pinned
+                // field free, every other one its constructor's formula.
+                let sp = match crate::configure::struct_param(self.program, f, p) {
+                    Ok(sp) => sp,
+                    Err(e) => {
+                        self.fatal(e.message(), p.name.span, e.code());
+                        return None;
+                    }
+                };
+                let decide = |key: &str, role: FlatRole, _: Option<&Expr>| -> FlatDecl {
+                    if only.as_ref().is_some_and(|o| !o.contains(key)) {
+                        return FlatDecl::Hidden;
+                    }
+                    match role {
+                        FlatRole::Fixed if set.contains_key(key) => {
+                            FlatDecl::Free(ParamOrigin::Pinned)
+                        }
+                        FlatRole::Fixed => FlatDecl::Free(ParamOrigin::Default),
+                        _ => FlatDecl::Derived,
+                    }
+                };
+                let v = self
+                    .eval_flat_struct(&sp, pinned, None, p.name.span, &decide)
+                    .ok()?;
+                scope.bind(p.name.node.clone(), v);
+                continue;
+            }
+            let hidden = only.as_ref().is_some_and(|o| !o.contains(name));
             let origin = if set.contains_key(name) {
                 ParamOrigin::Pinned
             } else if pinned.contains_key(name) {
@@ -4236,6 +4312,7 @@ impl<'a> Evaluator<'a> {
                 ParamOrigin::Derived
             };
             let (q, sym, kind) = match pinned.get(name).copied() {
+                Some(q) if hidden => (q, Sym::Const, ParamKind::Derived { expr: Sym::Const }),
                 Some(q) => {
                     let (n0, g0) = self
                         .param
@@ -4266,7 +4343,7 @@ impl<'a> Evaluator<'a> {
                 },
             };
             self.resolved_args.insert(p.name.node.clone(), q);
-            if let Some(st) = self.param.as_mut() {
+            if let Some(st) = self.param.as_mut().filter(|_| !hidden) {
                 st.declare(name, q, kind, origin);
             }
             scope.bind(p.name.node.clone(), Value::Number(q, sym));
@@ -5714,9 +5791,75 @@ impl<'a> Evaluator<'a> {
             Caller(&'e Expr),
             Default(&'e Expr),
             Override(Quantity),
+            /// A flattened struct parameter with overridden fields (`c.tb`): its
+            /// constructor call, the caller's own constructor arguments if it passed one.
+            Flat(crate::configure::StructParam, BTreeMap<String, Quantity>, Option<&'e [Arg]>),
         }
         let mut sources: Vec<(String, Source)> = Vec::with_capacity(params.len());
         for (i, p) in params.iter().enumerate() {
+            if apply_overrides && dimension_of_type(&p.ty).is_none() {
+                let prefix = format!("{}.", p.name.node);
+                let fields: BTreeMap<String, Quantity> = self
+                    .overrides
+                    .range(prefix.clone()..)
+                    .take_while(|(k, _)| k.starts_with(&prefix))
+                    .map(|(k, q)| (k.clone(), *q))
+                    .collect();
+                if !fields.is_empty() {
+                    let sp = match crate::configure::struct_param(self.program, f, p) {
+                        Ok(sp) => sp,
+                        Err(e) => {
+                            self.fatal(e.message(), span, e.code());
+                            return Err(Abort);
+                        }
+                    };
+                    let passed = match slot[i] {
+                        None => None,
+                        Some(Expr::Call { callee, args, .. })
+                            if matches!(callee.as_ref(), Expr::Ident { name, .. } if *name == sp.ctor) =>
+                        {
+                            Some(args.as_slice())
+                        }
+                        Some(other) => {
+                            self.fatal(
+                                format!(
+                                    "`{}` is overridden field by field, but the call passes it a \
+                                     value that is not a call of its constructor `{}`",
+                                    p.name.node,
+                                    unmangle_name(&sp.ctor)
+                                ),
+                                other.span(),
+                                "E0474",
+                            );
+                            return Err(Abort);
+                        }
+                    };
+                    let ctor = self.fns.get(sp.ctor.as_str()).copied();
+                    let mut checked = BTreeMap::new();
+                    for (k, q) in &fields {
+                        let field = &k[prefix.len()..];
+                        let reference = ctor
+                            .and_then(|c| c.params.iter().find(|q| q.name.node == field))
+                            .and_then(|q| self.param_reference_quantity(None, q.default.as_ref(), &q.ty));
+                        let Some(reference) = reference.or_else(|| {
+                            ctor.and_then(|c| c.params.iter().find(|q| q.name.node == field))
+                                .and_then(|q| dimension_of_type(&q.ty))
+                                .map(|d| Quantity::new(0.0, d))
+                        }) else {
+                            continue; // not a field: reported as an unmatched override
+                        };
+                        match self.validate_override(k, *q, Some(reference), span) {
+                            Ok(qq) => {
+                                self.overrides_applied.insert(k.clone());
+                                checked.insert(k.clone(), qq);
+                            }
+                            Err(()) => return Err(Abort),
+                        }
+                    }
+                    sources.push((p.name.node.clone(), Source::Flat(sp, checked, passed)));
+                    continue;
+                }
+            }
             if apply_overrides {
                 if let Some(q) = self.overrides.get(&p.name.node).copied() {
                     let reference =
@@ -5775,6 +5918,16 @@ impl<'a> Evaluator<'a> {
                     (v?, crate::ir::Provenance::None)
                 }
                 Source::Override(q) => (Value::konst(q), crate::ir::Provenance::None),
+                Source::Flat(sp, fields, passed) => {
+                    let v = self.eval_flat_struct(
+                        &sp,
+                        &fields,
+                        passed.map(|a| (a, &mut *scope)),
+                        span,
+                        &|_, _, _| FlatDecl::Hidden,
+                    )?;
+                    (v, crate::ir::Provenance::None)
+                }
             };
             if self.prov_active {
                 callee_scope.bind_prov(param_name, v, prov);
@@ -5783,6 +5936,137 @@ impl<'a> Evaluator<'a> {
             }
         }
         self.run_fn_body(f, callee_scope)
+    }
+
+    /// The value of the FLATTENED struct parameter `sp` (a module context or a struct
+    /// argument tunable through its constructor, [`crate::configure::StructParam`]):
+    /// its constructor called with each constructor parameter `q` bound to — in this
+    /// order — `fixed["<param>.<q>"]` (a pin, a `--set`, an override), the argument
+    /// the caller's own constructor call `passed` gives it (evaluated in the caller's
+    /// scope), the default call's (constant) argument, else `q`'s own default in the
+    /// constructor's frame. With the parametric shadow on, `decide` says per field
+    /// whether it is a FREE parameter (its own `Param` leaf), a DERIVED one (declared
+    /// with its expression) or no parameter at all (its value, untouched).
+    fn eval_flat_struct<'p>(
+        &mut self,
+        sp: &crate::configure::StructParam,
+        fixed: &BTreeMap<String, Quantity>,
+        passed: Option<(&'p [Arg], &mut Scope)>,
+        span: Span,
+        decide: &dyn Fn(&str, FlatRole, Option<&Expr>) -> FlatDecl,
+    ) -> EvalOut<Value> {
+        let Some(ctor) = self.fns.get(sp.ctor.as_str()).copied() else {
+            self.fatal(
+                format!("unknown function `{}`", unmangle_name(&sp.ctor)),
+                span,
+                "E0310",
+            );
+            return Err(Abort);
+        };
+        let (passed_args, mut caller_scope) = match passed {
+            Some((args, scope)) => (args, Some(scope)),
+            None => (&[][..], None),
+        };
+        // The passed constructor call's arguments, by constructor parameter.
+        let mut by_name: Vec<(&str, &'p Expr)> = Vec::new();
+        let mut pos = 0usize;
+        for a in passed_args {
+            let q = match &a.name {
+                Some(n) => Some(n.node.as_str()),
+                None => {
+                    pos += 1;
+                    ctor.params.get(pos - 1).map(|q| q.name.node.as_str())
+                }
+            };
+            if let Some(q) = q {
+                by_name.push((q, &a.value));
+            }
+        }
+        let ctor_module = crate::module::is_imported_symbol(&ctor.name.node);
+        let mut ctor_scope = Scope::new();
+        for q in &ctor.params {
+            let qn = q.name.node.as_str();
+            let key = format!("{}.{}", sp.param, qn);
+            let (v, role, src) = if let Some(val) = fixed.get(&key) {
+                (Value::konst(*val), FlatRole::Fixed, None)
+            } else if let Some((_, e)) = by_name.iter().find(|(n, _)| *n == qn) {
+                let v = match caller_scope.as_deref_mut() {
+                    Some(sc) => self.eval_expr(e, sc)?,
+                    None => self.eval_expr(e, &mut Scope::new())?,
+                };
+                (v, FlatRole::Passed, Some(*e))
+            } else if let Some((_, e)) = sp.default_args.iter().find(|(n, _)| n == qn) {
+                // A constant (configure admits no other): it evaluates the same anywhere.
+                (self.eval_expr(e, &mut Scope::new())?, FlatRole::Default, None)
+            } else if let Some(d) = &q.default {
+                let caller = std::mem::replace(&mut self.in_imported_module, ctor_module);
+                let v = self.eval_expr(d, &mut ctor_scope);
+                self.in_imported_module = caller;
+                (v?, FlatRole::Default, None)
+            } else {
+                self.fatal(
+                    format!(
+                        "`{}` is missing argument `{qn}` (the field `{key}` of the struct \
+                         parameter `{}`)",
+                        unmangle_name(&ctor.name.node),
+                        sp.param
+                    ),
+                    span,
+                    "E0314",
+                );
+                return Err(Abort);
+            };
+            let Value::Number(qv, sym) = v else {
+                self.fatal(
+                    format!("`{key}` is a {}, not a number", v.kind_name()),
+                    src.map_or(span, Expr::span),
+                    "E0474",
+                );
+                return Err(Abort);
+            };
+            let decision = decide(&key, role, src);
+            let sym = match (&decision, self.param.is_some()) {
+                (FlatDecl::Free(origin), true) => {
+                    let (n0, g0) = self
+                        .param
+                        .as_ref()
+                        .map_or((0, 0), |st| (st.nodes(), st.guard_count()));
+                    let leaf = self
+                        .param
+                        .as_mut()
+                        .map_or(Sym::Const, |st| st.leaf(&key, qv));
+                    self.charge_param(n0, g0, q.name.span)?;
+                    let kind = match leaf {
+                        Sym::Tracked(l) => ParamKind::Free { leaf: l },
+                        other => ParamKind::Derived { expr: other },
+                    };
+                    if let Some(st) = self.param.as_mut() {
+                        st.declare(&key, qv, kind, origin.clone());
+                    }
+                    leaf
+                }
+                (FlatDecl::Derived, true) => {
+                    if let Some(st) = self.param.as_mut() {
+                        st.declare(
+                            &key,
+                            qv,
+                            ParamKind::Derived { expr: sym },
+                            crate::param::ParamOrigin::Derived,
+                        );
+                    }
+                    sym
+                }
+                // No parameter of the export (or no shadow): a constant keeps `Const`, a
+                // formula its tracking over the free parameters.
+                _ => sym,
+            };
+            if matches!(decision, FlatDecl::Free(_)) {
+                self.entry_bound.insert(key.clone(), qv);
+            }
+            self.resolved_args.insert(key, qv);
+            ctor_scope.bind(qn.to_string(), Value::Number(qv, sym));
+        }
+        self.run_fn_body(ctor, ctor_scope)
     }
 
     /// Run the body of the user function `f` in its bound `callee_scope` (one call level
@@ -5842,8 +6126,8 @@ impl<'a> Evaluator<'a> {
         scope: &mut Scope,
     ) -> EvalOut<Value> {
         use crate::param::ParamOrigin;
-        let (set, constant_defaults) = match &self.entry {
-            Some(e) => (e.set.clone(), e.constant_defaults.clone()),
+        let (set, constant_defaults, only) = match &self.entry {
+            Some(e) => (e.set.clone(), e.constant_defaults.clone(), e.only.clone()),
             None => Default::default(),
         };
         let callee_module = crate::module::is_imported_symbol(&f.name.node);
@@ -5852,6 +6136,66 @@ impl<'a> Evaluator<'a> {
         for (i, p) in f.params.iter().enumerate() {
             let name = p.name.node.as_str();
             let bound = slot.get(i).copied().flatten();
+            // A struct argument / module context: flattened through its constructor,
+            // one parameter per field (`c.tb`).
+            if dimension_of_type(&p.ty).is_none() {
+                let sp = match crate::configure::struct_param(self.program, f, p) {
+                    Ok(sp) => sp,
+                    Err(e) => {
+                        self.fatal(e.message(), p.name.span, e.code());
+                        return Err(Abort);
+                    }
+                };
+                let passed = match bound {
+                    None => None,
+                    Some(Expr::Call { callee, args, .. })
+                        if matches!(callee.as_ref(), Expr::Ident { name: n, .. } if *n == sp.ctor) =>
+                    {
+                        Some(args.as_slice())
+                    }
+                    Some(other) => {
+                        self.fatal(
+                            format!(
+                                "the exported call passes `{name}` a value that is not a call of \
+                                 its constructor `{}` — only `{name}: {}(…)`, its fields as \
+                                 arguments, can be exported",
+                                unmangle_name(&sp.ctor),
+                                unmangle_name(&sp.ctor)
+                            ),
+                            other.span(),
+                            "E0474",
+                        );
+                        return Err(Abort);
+                    }
+                };
+                let decide = |key: &str, role: FlatRole, src: Option<&Expr>| -> FlatDecl {
+                    if only.as_ref().is_some_and(|o| !o.contains(key)) {
+                        return FlatDecl::Hidden;
+                    }
+                    match role {
+                        FlatRole::Fixed => FlatDecl::Free(ParamOrigin::Pinned),
+                        FlatRole::Passed => FlatDecl::Free(ParamOrigin::Emitted {
+                            computed: src
+                                .filter(|e| !is_number_literal(e))
+                                .map(crate::pretty::format_expr),
+                        }),
+                        FlatRole::Default if constant_defaults.contains(key) => {
+                            FlatDecl::Free(ParamOrigin::Default)
+                        }
+                        FlatRole::Default => FlatDecl::Derived,
+                    }
+                };
+                let v = self.eval_flat_struct(
+                    &sp,
+                    &set,
+                    passed.map(|a| (a, &mut *scope)),
+                    span,
+                    &decide,
+                )?;
+                callee_scope.bind(name.to_string(), v);
+                continue;
+            }
+            let hidden = only.as_ref().is_some_and(|o| !o.contains(name));
             let pinned = match set.get(name).copied() {
                 Some(q) => {
                     let reference = self.param_reference_quantity(bound, p.default.as_ref(), &p.ty);
@@ -5913,6 +6257,12 @@ impl<'a> Evaluator<'a> {
                 None
             };
             let (q, sym, kind, origin) = match free {
+                Some((q, _)) if hidden => {
+                    // Not a parameter of the export: held at its value.
+                    self.resolved_args.insert(name.to_string(), q);
+                    callee_scope.bind(name.to_string(), Value::konst(q));
+                    continue;
+                }
                 Some((q, origin)) => {
                     let (n0, g0) = self
                         .param
@@ -5966,7 +6316,7 @@ impl<'a> Evaluator<'a> {
                 }
             };
             self.resolved_args.insert(name.to_string(), q);
-            if let Some(st) = self.param.as_mut() {
+            if let Some(st) = self.param.as_mut().filter(|_| !hidden) {
                 st.declare(name, q, kind, origin);
             }
             callee_scope.bind(name.to_string(), Value::Number(q, sym));

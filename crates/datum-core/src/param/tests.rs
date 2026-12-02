@@ -934,3 +934,83 @@ fn a_design_that_is_not_datum_s_build_is_e0924() {
         e.message
     );
 }
+
+// ---- struct arguments and module contexts, flattened through their constructor ----
+
+const CTX: &str = "struct Cfg { tb: Length, wb: Length, half: Length }\n\
+    fn cfg(tb: Length = 3mm, wb: Length = 16mm, half: Length = wb / 2.0) -> Cfg {\n\
+        return Cfg { tb: tb, wb: wb, half: half };\n\
+    }\n\
+    context c: Cfg = cfg(wb: 18mm);\n\
+    fn board(len: Length = 40mm) -> Solid { return box(c.wb, len, c.tb + c.half); }\n\
+    fn main() { process fdm; emit board(); }\n";
+
+#[test]
+fn a_context_flattens_into_one_parameter_per_constructor_field() {
+    let r = compile_parametric(CompileInput::Source(CTX), None, &BTreeMap::new());
+    assert!(!r.has_errors(), "{:#?}", r.diagnostics);
+    let rec = r.record().unwrap();
+    let names: Vec<(&str, bool)> = rec
+        .params
+        .iter()
+        .map(|p| (p.name.as_str(), matches!(p.kind, ParamKind::Free { .. })))
+        .collect();
+    // the default call's own argument (wb) and the constant default (tb) are free, the
+    // constructor's formula (half) derived; then the written parameter
+    assert_eq!(
+        names,
+        vec![("c.tb", true), ("c.wb", true), ("c.half", false), ("len", true)]
+    );
+    assert_eq!(rec.param("c.wb").unwrap().value, Quantity::mm(18.0));
+    assert_eq!(rec.param("c.half").unwrap().value, Quantity::mm(9.0));
+    // the bindings follow every field: moved, the re-run is predicted exactly
+    let report = check_bindings(CompileInput::Source(CTX), None, &BTreeMap::new());
+    assert!(report.mismatches.is_empty(), "{:#?}", report.mismatches);
+    assert!(report.frozen.is_empty(), "{:#?}", report.frozen);
+    assert!(check_against_build(&r).is_ok());
+}
+
+#[test]
+fn a_pinned_field_is_the_build_with_that_constructor_argument() {
+    let p = pins(&[("c.tb", Quantity::mm(4.5))]);
+    let r = compile_parametric(CompileInput::Source(CTX), None, &p);
+    assert!(!r.has_errors(), "{:#?}", r.diagnostics);
+    assert_eq!(r.record().unwrap().param("c.tb").unwrap().value, Quantity::mm(4.5));
+    // the reference build applies the pin as an override of the emitted call's context
+    assert!(check_against_build(&r).is_ok(), "{:#?}", check_against_build(&r).err());
+    // the same as writing it in source
+    let written = CTX.replace("emit board();", "emit board(c: cfg(tb: 4.5mm, wb: 18mm));");
+    let w = compile_parametric(CompileInput::Source(&written), None, &BTreeMap::new());
+    let (mut a, mut b) = (r.design.unwrap(), w.design.unwrap());
+    a.param = None;
+    b.param = None;
+    assert_eq!(a.shapes, b.shapes);
+}
+
+#[test]
+fn only_the_selected_parameters_are_exported() {
+    let only: BTreeSet<String> = ["c.tb".to_string()].into_iter().collect();
+    let r = compile_parametric_only(CompileInput::Source(CTX), None, &BTreeMap::new(), Some(&only));
+    assert!(!r.has_errors(), "{:#?}", r.diagnostics);
+    let names: Vec<&str> = r.record().unwrap().params.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, vec!["c.tb"]);
+    let bad: BTreeSet<String> = ["c.zz".to_string()].into_iter().collect();
+    let e = compile_parametric_only(CompileInput::Source(CTX), None, &BTreeMap::new(), Some(&bad));
+    assert!(e
+        .diagnostics
+        .iter()
+        .any(|d| d.code.as_deref() == Some("E0477") && d.message.contains("c.zz")));
+}
+
+#[test]
+fn a_struct_without_a_constructor_default_is_e0474_and_a_non_number_field_e0491() {
+    let lit = CTX.replace("context c: Cfg = cfg(wb: 18mm);", "context c: Cfg = Cfg { tb: 3mm, wb: 18mm, half: 9mm };");
+    let r = compile_parametric(CompileInput::Source(&lit), None, &BTreeMap::new());
+    assert!(r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0474")), "{:#?}", r.diagnostics);
+    let solid = "struct S { b: Solid }\n\
+        fn mk(b: Solid = box(1mm, 1mm, 1mm)) -> S { return S { b: b }; }\n\
+        fn part(s: S = mk()) -> Solid { return s.b; }\n\
+        fn main() { process fdm; emit part(); }\n";
+    let r = compile_parametric(CompileInput::Source(solid), None, &BTreeMap::new());
+    assert!(r.diagnostics.iter().any(|d| d.code.as_deref() == Some("E0491")), "{:#?}", r.diagnostics);
+}

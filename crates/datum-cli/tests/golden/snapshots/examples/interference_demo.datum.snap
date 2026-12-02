@@ -97,6 +97,7 @@ args of `interference_demo`: Ok(
                 formula: None,
             },
         ],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {

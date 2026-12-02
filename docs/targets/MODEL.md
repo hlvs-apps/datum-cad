@@ -29,6 +29,14 @@ it follows: [`FUSION.md`](FUSION.md).
     no user parameter, a header note, `set_parameters_script` refuses it).
   - `range`: the constant bounds of the guards of the form `parameter op constant`
     (`ParamModel::derive_ranges`, tightest bound kept).
+- Where the parameters come from (`datum_core::param::compile_parametric`): every number
+  parameter of the exported function, and every FIELD of a struct parameter / module `context`
+  flattened through its constructor call (LANGUAGE.md §3.7): `c.tb` free when its value is a
+  constant (the default call's argument or the constructor's constant default), derived when the
+  constructor computes it from its earlier parameters. A Fusion user parameter is `c_tb`
+  (`targets::fusion::names`: the dot an underscore). `--param <name>` (`compile_parametric_only`,
+  `export::prepare_only`) exports only the named parameters: every other one is held at its value
+  — a constant of the model, never a parameter, never perturbed by the binding check.
 - `guards: Vec<ModelGuard>`: every condition (`cond`, `outcome`) the parameters must
   satisfy for the model to describe the design (datum's `require`s and decisions).
   `evaluate` reports each as `Holds` / `Violated` / `Error`.

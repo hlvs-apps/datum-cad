@@ -61,6 +61,7 @@ args of `bolted_plate`: Ok(
                 formula: None,
             },
         ],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {

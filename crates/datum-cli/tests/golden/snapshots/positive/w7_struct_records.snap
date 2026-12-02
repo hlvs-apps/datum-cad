@@ -54,9 +54,10 @@ emits: [
     },
 ]
 args of `ring`: Err(
-    NonTunableParam {
+    NoConstructor {
         param: "s",
-        ty: "lib#0·Seat",
+        ty: "Seat",
+        why: "the parameter has no default",
     },
 )
 args of `move`: Err(

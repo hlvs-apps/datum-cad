@@ -626,6 +626,20 @@ functions of modules declaring it passes `c: c`. So `datum configure`, `--set` a
 export (`datum export --target fusion`) see the context as an argument of the exported function —
 see [§14](#14-cli-and-exit-codes) and `docs/targets/MODEL.md`.
 
+**As parameters (configure / export).** A struct-typed context — or an ordinary struct argument —
+whose default is a CONSTRUCTOR call (`cfg()`, `cfg(n: 4)`: a user function whose parameters are
+all numbers of a named dimension, called with constant arguments, in the function's own module or
+the entry module, `pub` when imported) flattens into one parameter per constructor parameter,
+named `<context>.<parameter>` — `c.tb`, `c.ll`. A field whose value is a constant (an argument of
+the default call, else the constructor's constant default) is FREE; one the constructor computes
+from its earlier parameters (`half: Length = tb / 2.0`) is DERIVED and follows them. So `--set
+c.tb=4mm` means `c: lib::cfg(tb: 4mm, …the default call's arguments…)`, the configure wrapper
+writes exactly that call, and the Fusion export names the user parameter `c_tb`. What cannot
+flatten is a usage error: `E0474` (the default is no constructor call, the call passes a
+non-constant, the constructor lives in another module or is private, or the exported call passes
+the context something other than a constructor call), `E0491` (a constructor parameter that is not
+a number of a named dimension).
+
 ---
 
 ## 4. Calls and arguments
@@ -3002,9 +3016,11 @@ Subcommands (each accepts a `.datum` file or a module directory):
   (An `.stl` of a single part is written in its print orientation, §7.4.)
 - `datum export FILE -o DIR` — one `<part>.step` (modeling frame) + `<part>.stl` (IN PRINT
   ORIENTATION: turned so the part's `print_up` points `+Z`, §7.4) per fabricated part.
-- `datum export FILE --target fusion -o DIR [--fn <part>] [--set name=value]… [--part <name>]
-  [--strict]` — PARAMETRIC export to Autodesk Fusion: the part function (default the first
-  `emit`), pinned like `datum configure` (its defaults, `--set`), as `<design>.fusion.ts` (a
+- `datum export FILE --target fusion -o DIR [--fn <part>] [--set name=value]… [--param name]…
+  [--part <name>] [--strict]` — PARAMETRIC export to Autodesk Fusion: the part function (default
+  the first `emit`), pinned like `datum configure` (its defaults, `--set`; a struct argument or
+  module context through its constructor's fields, `--set c.tb=4mm`; `--param` exports only the
+  named parameters, every other one a constant), as `<design>.fusion.ts` (a
   script that rebuilds it with the parameters as Fusion user parameters) +
   `<design>.fusion.params.ts`. An assembly becomes one component per distinct part, its copies
   occurrences at the solved poses, each placed by a joint that follows the parameters

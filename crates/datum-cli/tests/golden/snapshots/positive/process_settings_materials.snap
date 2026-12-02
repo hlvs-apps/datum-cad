@@ -70,6 +70,7 @@ args of `link`: Ok(
                 formula: None,
             },
         ],
+        structs: [],
     },
 )
 args of `tray`: Ok(
@@ -81,6 +82,7 @@ args of `tray`: Ok(
             "Part",
         ),
         rows: [],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {

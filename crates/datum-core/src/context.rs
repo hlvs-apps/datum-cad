@@ -47,7 +47,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::ast::{Arg, Block, ContextDecl, Expr, FnDecl, FnParam, ForIter, Item, Program, Stmt, TypeExpr};
+use crate::ast::{
+    Arg, Block, ContextDecl, Expr, FnDecl, FnParam, ForIter, Item, Program, Stmt, TypeExpr,
+};
 use crate::diag::{Diagnostic, Label};
 use crate::span::{Span, Spanned};
 
@@ -201,7 +203,10 @@ pub fn lower(program: &mut Program) -> ContextReport {
         if let Some(prev) = ctxs.get(&d.name.node) {
             report.diagnostics.push(
                 Diagnostic::error(
-                    format!("context `{}` is declared more than once in this module", d.name.node),
+                    format!(
+                        "context `{}` is declared more than once in this module",
+                        d.name.node
+                    ),
                     d.name.span,
                 )
                 .with_code("E0122")
@@ -316,7 +321,12 @@ pub fn lower(program: &mut Program) -> ContextReport {
     // uses[f]: context name → the fields read (None = the whole value).
     let mut uses: Vec<BTreeMap<String, Option<BTreeSet<String>>>> = facts
         .iter()
-        .map(|fx| fx.reads.iter().map(|(k, (fl, _))| (k.clone(), fl.clone())).collect())
+        .map(|fx| {
+            fx.reads
+                .iter()
+                .map(|(k, (fl, _))| (k.clone(), fl.clone()))
+                .collect()
+        })
         .collect();
     let mut mismatch: BTreeSet<(usize, usize, String)> = BTreeSet::new();
     loop {
@@ -330,12 +340,18 @@ pub fn lower(program: &mut Program) -> ContextReport {
                 continue;
             }
             for (ci, call) in facts[fi].calls.iter().enumerate() {
-                let Some(&gi) = index.get(call.callee.as_str()) else { continue };
+                let Some(&gi) = index.get(call.callee.as_str()) else {
+                    continue;
+                };
                 let theirs = ctx_of(&fns[gi].name.node);
-                let callee_uses: Vec<(String, Option<BTreeSet<String>>)> =
-                    uses[gi].iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+                let callee_uses: Vec<(String, Option<BTreeSet<String>>)> = uses[gi]
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
                 for (k, fields) in callee_uses {
-                    let Some(my_decl) = mine.get(&k) else { continue };
+                    let Some(my_decl) = mine.get(&k) else {
+                        continue;
+                    };
                     if !same_type(&my_decl.ty, &theirs[&k].ty) {
                         mismatch.insert((fi, ci, k));
                         continue;
@@ -397,7 +413,9 @@ pub fn lower(program: &mut Program) -> ContextReport {
         let mine = ctx_of(&f.name.node);
         let inside = !f.is_main();
         for call in &facts[fi].calls {
-            let Some(&gi) = index.get(call.callee.as_str()) else { continue };
+            let Some(&gi) = index.get(call.callee.as_str()) else {
+                continue;
+            };
             let g = fns[gi];
             let theirs = ctx_of(&g.name.node);
             for (n, nspan) in &call.named {
@@ -465,7 +483,9 @@ pub fn lower(program: &mut Program) -> ContextReport {
     for (fi, f) in fns.iter().enumerate().take(first_synth) {
         let mine = ctx_of(&f.name.node);
         for call in &facts[fi].calls {
-            let Some(&gi) = index.get(call.callee.as_str()) else { continue };
+            let Some(&gi) = index.get(call.callee.as_str()) else {
+                continue;
+            };
             for (k, fl) in &uses[gi] {
                 let passed = !f.is_main() && mine.contains_key(k);
                 if passed {
@@ -482,7 +502,10 @@ pub fn lower(program: &mut Program) -> ContextReport {
                 let what = match fl {
                     Some(set) if !set.is_empty() && set.len() <= 8 => format!(
                         " (fields {})",
-                        set.iter().map(|s| format!("`{s}`")).collect::<Vec<_>>().join(", ")
+                        set.iter()
+                            .map(|s| format!("`{s}`"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
                     ),
                     Some(set) if !set.is_empty() => format!(" ({} of its fields)", set.len()),
                     _ => String::new(),
@@ -543,7 +566,11 @@ pub fn lower(program: &mut Program) -> ContextReport {
                 let passes: Vec<String> = if f.is_main() {
                     Vec::new()
                 } else {
-                    order.iter().filter(|(om, _)| *om == m).map(|(_, k)| k.clone()).collect()
+                    order
+                        .iter()
+                        .filter(|(om, _)| *om == m)
+                        .map(|(_, k)| k.clone())
+                        .collect()
                 };
                 if let Some(ks) = uses_by_name.get(&f.name.node) {
                     let mut lead: Vec<FnParam> = ks
@@ -571,16 +598,23 @@ pub fn lower(program: &mut Program) -> ContextReport {
                 }
                 if !passes.is_empty() {
                     let mut pass = |callee: &str, args: &mut Vec<Arg>, span: Span| {
-                        let Some(ks) = uses_by_name.get(callee) else { return };
+                        let Some(ks) = uses_by_name.get(callee) else {
+                            return;
+                        };
                         for k in ks {
                             if !passes.contains(k)
-                                || args.iter().any(|a| a.name.as_ref().is_some_and(|n| &n.node == k))
+                                || args
+                                    .iter()
+                                    .any(|a| a.name.as_ref().is_some_and(|n| &n.node == k))
                             {
                                 continue;
                             }
                             args.push(Arg {
                                 name: Some(Spanned::new(k.clone(), span)),
-                                value: Expr::Ident { name: k.clone(), span },
+                                value: Expr::Ident {
+                                    name: k.clone(),
+                                    span,
+                                },
                                 span,
                             });
                         }
@@ -644,8 +678,16 @@ fn same_type(a: &TypeExpr, b: &TypeExpr) -> bool {
             x.len() == y.len() && x.iter().zip(y).all(|(a, b)| same_type(a, b))
         }
         (
-            TypeExpr::Path { module: m1, name: n1, .. },
-            TypeExpr::Path { module: m2, name: n2, .. },
+            TypeExpr::Path {
+                module: m1,
+                name: n1,
+                ..
+            },
+            TypeExpr::Path {
+                module: m2,
+                name: n2,
+                ..
+            },
         ) => m1.node == m2.node && n1.node == n2.node,
         _ => false,
     }
@@ -711,7 +753,9 @@ fn scan_block(
                     scan_block(e, mine, index, fx, binds);
                 }
             }
-            Stmt::For { var, iter, body, .. } => {
+            Stmt::For {
+                var, iter, body, ..
+            } => {
                 scan_iter(iter, mine, index, fx, binds);
                 binds.push(var.clone());
                 scan_block(body, mine, index, fx, binds);
@@ -812,12 +856,16 @@ fn scan_expr(
                 scan_expr(x, mine, index, fx, binds);
             }
         }
-        Expr::ListComp { elem, var, iter, .. } => {
+        Expr::ListComp {
+            elem, var, iter, ..
+        } => {
             scan_iter(iter, mine, index, fx, binds);
             binds.push(var.clone());
             scan_expr(elem, mine, index, fx, binds);
         }
-        Expr::Index { base, index: ix, .. } => {
+        Expr::Index {
+            base, index: ix, ..
+        } => {
             scan_expr(base, mine, index, fx, binds);
             scan_expr(ix, mine, index, fx, binds);
         }
@@ -970,15 +1018,25 @@ mod tests {
     fn a_call_inside_the_module_passes_the_context_on() {
         let r = compile(SRC);
         let via = fn_of(&r.program, "via");
-        let Stmt::Return { value, .. } = &via.body.stmts[0] else { panic!() };
-        let Expr::Binary { lhs, .. } = value else { panic!() };
-        let Expr::Call { args, .. } = lhs.as_ref() else { panic!() };
+        let Stmt::Return { value, .. } = &via.body.stmts[0] else {
+            panic!()
+        };
+        let Expr::Binary { lhs, .. } = value else {
+            panic!()
+        };
+        let Expr::Call { args, .. } = lhs.as_ref() else {
+            panic!()
+        };
         assert_eq!(args.len(), 1);
         assert_eq!(args[0].name.as_ref().unwrap().node, "c");
         assert!(matches!(&args[0].value, Expr::Ident { name, .. } if name == "c"));
         // main's call is an ENTRY: its own `c: …` is kept, nothing is added
         let main = fn_of(&r.program, "main");
-        let Stmt::Emit { value: Expr::Call { args, .. }, .. } = &main.body.stmts[1] else {
+        let Stmt::Emit {
+            value: Expr::Call { args, .. },
+            ..
+        } = &main.body.stmts[1]
+        else {
             panic!()
         };
         assert_eq!(args.len(), 2);
@@ -993,7 +1051,9 @@ mod tests {
             .filter(|d| d.code.as_deref() == Some("N0002"))
             .collect();
         assert_eq!(notes.len(), 1);
-        assert!(notes[0].message.contains("`board` reads the context `c: Cfg`"));
+        assert!(notes[0]
+            .message
+            .contains("`board` reads the context `c: Cfg`"));
         assert!(notes[0].message.contains("set here"));
         let plain = "fn main() { process fdm; emit box(1mm, 1mm, 1mm); }\n";
         let mut p = crate::parser::parse_source(plain).program;
@@ -1022,7 +1082,10 @@ mod tests {
         assert_eq!(default_fn_context("lib#0\u{00B7}context#c"), Some("c"));
         assert_eq!(default_fn_context("context#c"), Some("c"));
         assert_eq!(default_fn_context("lib#0\u{00B7}cfg"), None);
-        assert_eq!(demangle_text("lib#0\u{00B7}cfg(tb: 4mm)", "lib#0"), "cfg(tb: 4mm)");
+        assert_eq!(
+            demangle_text("lib#0\u{00B7}cfg(tb: 4mm)", "lib#0"),
+            "cfg(tb: 4mm)"
+        );
         assert_eq!(demangle_text("lib#0\u{00B7}cfg()", ""), "lib::cfg()");
     }
 }

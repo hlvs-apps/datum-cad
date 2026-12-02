@@ -85,6 +85,7 @@ args of `peg_row`: Ok(
                 formula: None,
             },
         ],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {

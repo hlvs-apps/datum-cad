@@ -101,6 +101,7 @@ args of `clip_body`: Ok(
                 formula: None,
             },
         ],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {

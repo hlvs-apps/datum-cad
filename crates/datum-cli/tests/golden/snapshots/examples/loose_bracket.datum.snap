@@ -89,6 +89,7 @@ args of `loose_bracket`: Ok(
                 formula: None,
             },
         ],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {

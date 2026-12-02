@@ -236,6 +236,12 @@ enum Command {
         /// (docs/targets/JOINTS.md §6). Repeatable.
         #[arg(long = "motion", requires = "documents")]
         motion: Vec<String>,
+
+        /// With `--target`: export ONLY this parameter (a parameter name, or a field of a
+        /// struct argument / module context: `--param hub --param c.tb`). Repeatable; every
+        /// parameter not named is a constant at its value. Default: every parameter.
+        #[arg(long = "param", requires = "target")]
+        param: Vec<String>,
     },
 
     /// Compile and discharge obligations against built geometry (no export).
@@ -653,6 +659,7 @@ fn main() -> ExitCode {
             explain_frozen,
             readable,
             motion,
+            param,
             ..
         } => run_target_export(&param_export::TargetArgs {
             target,
@@ -669,6 +676,7 @@ fn main() -> ExitCode {
             explain_frozen,
             readable,
             motions: &motion,
+            params: &param,
         }),
         Command::Export {
             file,

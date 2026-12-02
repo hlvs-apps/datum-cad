@@ -62,6 +62,7 @@ args of `gear_pair`: Ok(
                 formula: None,
             },
         ],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {

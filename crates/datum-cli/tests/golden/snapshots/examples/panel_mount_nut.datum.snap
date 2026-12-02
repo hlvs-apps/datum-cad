@@ -101,6 +101,7 @@ args of `socket_block`: Ok(
                 formula: None,
             },
         ],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {

@@ -73,6 +73,7 @@ args of `gear_chain`: Ok(
                 formula: None,
             },
         ],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {

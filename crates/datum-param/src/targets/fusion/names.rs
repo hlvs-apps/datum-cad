@@ -68,6 +68,13 @@ pub(crate) fn fusion_names<'a>(
         if !base.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
             base.insert_str(0, "p_");
         }
+        // A flattened struct field (`c.tb`, a module context's field) reads as
+        // `c_tb` when that is free.
+        if n.contains('.') && clean(&base) && !taken.contains(&base) {
+            taken.insert(base.clone());
+            out.insert(n.to_string(), base);
+            continue;
+        }
         let mut cand = format!("{base}_");
         while RESERVED.contains(&cand.as_str()) || taken.contains(&cand) {
             cand.push('_');
@@ -93,5 +100,9 @@ mod tests {
         assert_eq!(m["pl"], "pl_");
         assert_eq!(m["2x"], "p_2x_");
         assert_eq!(m["PI"], "PI_");
+        // a struct field: the dot an underscore, unless taken
+        let m = fusion_names(["c.tb", "c.ty", "c_ty"]);
+        assert_eq!(m["c.tb"], "c_tb");
+        assert_eq!(m["c.ty"], "c_ty_");
     }
 }

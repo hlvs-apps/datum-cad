@@ -89,6 +89,7 @@ args of `colliding_gears`: Ok(
                 formula: None,
             },
         ],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {

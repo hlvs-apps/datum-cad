@@ -95,6 +95,8 @@ pub struct TargetArgs<'a> {
     pub readable: bool,
     /// `--motion name=value`: the motion check points (`--set`'s syntax).
     pub motions: &'a [String],
+    /// `--param name`: export only these parameters (empty: every one).
+    pub params: &'a [String],
 }
 
 /// The warning codes of a FALLBACK — what `--strict` refuses (see the module docs).
@@ -104,7 +106,9 @@ pub const FALLBACK_CODES: [&str; 11] = [
 ];
 
 /// The diagnostic codes that are USAGE errors of the invocation (exit 2).
-const USAGE_CODES: [&str; 6] = ["E0473", "E0475", "E0477", "E0478", "E0509", "E0923"];
+const USAGE_CODES: [&str; 8] = [
+    "E0473", "E0474", "E0475", "E0477", "E0478", "E0491", "E0509", "E0923",
+];
 
 /// The exit code of a refusal carrying `diags`: 2 for a usage error, else 1.
 fn exit_of(diags: &[datum_core::Diagnostic]) -> ExitCode {
@@ -242,7 +246,7 @@ fn run_inner(_args: &TargetArgs<'_>) -> ExitCode {
 
 #[cfg(feature = "occt")]
 fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
-    use datum_param::export::{emit, prepare, LowerOptions};
+    use datum_param::export::{emit, prepare_only, LowerOptions};
     use datum_param::target::{EmitOptions, Scope};
 
     let (file, output) = (args.file, args.output);
@@ -277,7 +281,9 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
         }
     }
     let input = datum_core::pipeline::CompileInput::Path(file);
-    let prepared = match prepare(input, args.fn_name, &pinned) {
+    let only: Option<std::collections::BTreeSet<String>> =
+        (!args.params.is_empty()).then(|| args.params.iter().cloned().collect());
+    let prepared = match prepare_only(input, args.fn_name, &pinned, only.as_ref()) {
         Ok(p) => p,
         Err(diags) => {
             eprint!("{}", render_all_mapped(&diags, &source));

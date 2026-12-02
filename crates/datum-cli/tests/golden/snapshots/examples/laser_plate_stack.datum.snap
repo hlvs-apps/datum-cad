@@ -52,6 +52,7 @@ args of `window_plate_stack`: Ok(
                 formula: None,
             },
         ],
+        structs: [],
     },
 )
 assembly_graph: AssemblyGraph {

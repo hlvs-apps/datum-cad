@@ -687,6 +687,7 @@ mod tests {
                     formula: None,
                 },
             ],
+            structs: Vec::new(),
         }
     }
 
