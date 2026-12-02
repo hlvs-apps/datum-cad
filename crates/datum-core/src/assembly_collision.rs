@@ -748,7 +748,10 @@ pub(crate) fn spring_pairs_at(
         .iter()
         .zip(&poses.elements)
         .zip(&active_bands)
-        .filter_map(|((m, p), band)| m.body.map(|h| (p.site, h, band.clone())))
+        .filter_map(|((m, p), band)| {
+            m.body
+                .map(|h| (p.site, h, band.clone(), WireClearance::default()))
+        })
         .collect();
     for pose in &poses.general {
         let diagnostic = |message: String, code| pose.diagnostic(design, message, code);
@@ -790,81 +793,149 @@ pub(crate) fn spring_pairs_at(
                             })
                     })
                 });
-                let mut measure =
-                    |obstacle,
-                     name: &str,
-                     span,
-                     other,
-                     other_box,
-                     seat,
-                     other_band: Option<&ActiveBand>| {
-                        let exact = spring_overlap(backend, body, body_box, other, other_box, None);
-                        let status = match &exact {
-                            Ok(v) if *v > SPRING_OVERLAP_EPS => {
-                                let mut d = diagnostic(
-                                    format!("working spring overlaps `{name}` by {v:.6} mm³"),
-                                    "E0839",
-                                );
-                                if let Some(span) = span {
-                                    d = d.with_label(Label::new(span, "obstacle"));
-                                }
-                                out.diagnostics.push(d);
-                                Status::Fail
+                let stock = WireClearance {
+                    growth: pose.wire_growth(),
+                    stock_body: matches!(pose.body, spring_pose::general::Body::Extension(_))
+                        .then(|| pose.extension_stock_body(backend).ok())
+                        .flatten(),
+                };
+                let pin_masks = if stock.stock_body.is_some() && row.bearing == Status::Pass {
+                    pose.extension_stock_pin_masks(design, members, backend)
+                        .ok()
+                } else {
+                    None
+                };
+                let empty_stock = WireClearance::default();
+                let mut measure = |obstacle,
+                                   name: &str,
+                                   span,
+                                   other,
+                                   other_box,
+                                   seat,
+                                   other_band: Option<&ActiveBand>,
+                                   other_stock: &WireClearance| {
+                    let exact = spring_overlap(backend, body, body_box, other, other_box, None);
+                    let status = match &exact {
+                        Ok(v) if *v > SPRING_OVERLAP_EPS => {
+                            let mut d = diagnostic(
+                                format!("working spring overlaps `{name}` by {v:.6} mm³"),
+                                "E0839",
+                            );
+                            if let Some(span) = span {
+                                d = d.with_label(Label::new(span, "obstacle"));
                             }
-                            Ok(_) => {
-                                // A finished gland has already bounded service
-                                // swell against its own floor and lid.
-                                let service = if seat { None } else { service.as_ref() };
-                                let band = spring_bow_overlap(
-                                    backend,
-                                    service,
-                                    other,
-                                    other_box,
-                                    other_band,
-                                    (body, body_box),
-                                );
-                                match band {
-                                    Ok(v) if v.is_none_or(|v| v <= SPRING_OVERLAP_EPS) => {
-                                        Status::Pass
+                            out.diagnostics.push(d);
+                            Status::Fail
+                        }
+                        Ok(_) => {
+                            // A finished gland has already bounded service
+                            // swell against its own floor and lid.
+                            let service = if seat { None } else { service.as_ref() };
+                            let band = spring_bow_overlap(
+                                backend,
+                                service,
+                                other,
+                                other_box,
+                                other_band,
+                                (body, body_box),
+                            );
+                            match band {
+                                Ok(v) if v.is_none_or(|v| v <= SPRING_OVERLAP_EPS) => {
+                                    let member = if let SpringObstacle::Member(i) = obstacle {
+                                        Some(i)
+                                    } else {
+                                        None
+                                    };
+                                    let end = member.and_then(|i| {
+                                        let ends = [pose.members.a, pose.members.b];
+                                        ends.into_iter().position(|m| i == m)
+                                    });
+                                    let mask =
+                                        end.and_then(|i| pin_masks.and_then(|m| m.get(i).copied()));
+                                    let result = wire_clearance(
+                                            backend, pose, (body, body_box), (other, other_box),
+                                            member, [stock, *other_stock], mask,
+                                        ).and_then(|v| {
+                                            if v > SPRING_OVERLAP_EPS {
+                                                return Ok(v);
+                                            }
+                                            // Test both changes at once when a spring's guide or
+                                            // seal service envelope faces stock-sized wire.
+                                            let own_band = service
+                                                .and_then(|band| band.as_ref().ok())
+                                                .filter(|_| other_stock.growth > 0.0);
+                                            let mate_band = other_band
+                                                .and_then(|band| band.as_ref().ok())
+                                                .filter(|_| stock.growth > 0.0);
+                                            for (a, b, bounds) in own_band
+                                                .map(|&(h, bbox)| ((h, Some(bbox)), (other, other_box), [empty_stock, *other_stock]))
+                                                .into_iter()
+                                                .chain(mate_band.map(|&(h, bbox)| ((body, body_box), (Some(h), Some(bbox)), [stock, empty_stock])))
+                                            {
+                                                if wire_clearance(backend, pose, a, b, None, bounds, None)? > SPRING_OVERLAP_EPS {
+                                                    return Err(crate::geom::GeometryError::new("largest-stock wire enters the other spring's service envelope"));
+                                                }
+                                            }
+                                            Ok(v)
+                                        });
+                                    match result {
+                                        Ok(v) if v <= SPRING_OVERLAP_EPS => Status::Pass,
+                                        Ok(v) => {
+                                            let mut d = diagnostic(
+                                                    format!("largest-stock wire overlaps `{name}` by {v:.6} mm³ outside its pin bearing"),
+                                                    "E0839",
+                                                );
+                                            if let Some(span) = span {
+                                                d = d.with_label(Label::new(span, "obstacle"));
+                                            }
+                                            out.diagnostics.push(d);
+                                            Status::Fail
+                                        }
+                                        Err(e) => {
+                                            out.diagnostics.push(diagnostic(
+                                                    format!("largest-stock wire clearance against `{name}` is unmeasured: {}", e.message),
+                                                    "W0831",
+                                                ));
+                                            Status::Indeterminate
+                                        }
                                     }
-                                    Ok(Some(v)) => {
-                                        out.diagnostics.push(diagnostic(
-                                            format!(
-                                                "clearance envelope meets `{name}` by {v:.6} mm³"
-                                            ),
-                                            "W0831",
-                                        ));
-                                        Status::Indeterminate
-                                    }
-                                    Ok(None) => Status::Pass,
-                                    Err(e) => {
-                                        out.diagnostics.push(diagnostic(
-                                        format!("clearance envelope against `{name}` is unmeasured: {}", e.message),
+                                }
+                                Ok(Some(v)) => {
+                                    out.diagnostics.push(diagnostic(
+                                        format!("clearance envelope meets `{name}` by {v:.6} mm³"),
                                         "W0831",
                                     ));
-                                        Status::Indeterminate
-                                    }
+                                    Status::Indeterminate
+                                }
+                                Ok(None) => Status::Pass,
+                                Err(e) => {
+                                    out.diagnostics.push(diagnostic(
+                                        format!(
+                                            "clearance envelope against `{name}` is unmeasured: {}",
+                                            e.message
+                                        ),
+                                        "W0831",
+                                    ));
+                                    Status::Indeterminate
                                 }
                             }
-                            Err(e) => {
-                                out.diagnostics.push(diagnostic(
-                                    format!(
-                                        "clearance against `{name}` is unmeasured: {}",
-                                        e.message
-                                    ),
-                                    "W0831",
-                                ));
-                                Status::Indeterminate
-                            }
-                        };
-                        out.pairs.push(SpringPair {
-                            site: pose.site,
-                            obstacle,
-                            overlap: exact.ok(),
-                            bow_overlap: None,
-                            status,
-                        });
+                        }
+                        Err(e) => {
+                            out.diagnostics.push(diagnostic(
+                                format!("clearance against `{name}` is unmeasured: {}", e.message),
+                                "W0831",
+                            ));
+                            Status::Indeterminate
+                        }
                     };
+                    out.pairs.push(SpringPair {
+                        site: pose.site,
+                        obstacle,
+                        overlap: exact.ok(),
+                        bow_overlap: None,
+                        status,
+                    });
+                };
                 for (i, (&other, &other_box)) in members.iter().zip(&boxes).enumerate() {
                     let name = names.get(i).map_or("member", String::as_str);
                     let span = graph
@@ -880,6 +951,7 @@ pub(crate) fn spring_pairs_at(
                         other_box,
                         i == pose.members.a || i == pose.members.b,
                         None,
+                        &empty_stock,
                     );
                 }
                 for hw in hardware {
@@ -891,9 +963,10 @@ pub(crate) fn spring_pairs_at(
                         None,
                         false,
                         None,
+                        &empty_stock,
                     );
                 }
-                for (id, other, band) in &additional {
+                for (id, other, band, other_stock) in &additional {
                     measure(
                         SpringObstacle::Spring(*id),
                         &format!("spring #{}", id.0),
@@ -902,9 +975,10 @@ pub(crate) fn spring_pairs_at(
                         None,
                         false,
                         band.as_ref(),
+                        other_stock,
                     );
                 }
-                additional.push((pose.site, body, service));
+                additional.push((pose.site, body, service, stock));
                 row.clearance = Status::Pass;
             }
         }
@@ -929,6 +1003,72 @@ pub(crate) fn spring_pairs_at(
         }
     }
     out
+}
+
+#[derive(Clone, Copy, Default)]
+struct WireClearance {
+    growth: f64,
+    stock_body: Option<Handle>,
+}
+
+/// A larger wire section lies within its radial increment of the nominal
+/// section. When that distance is insufficient, measure the largest extension
+/// sweep or use the torsion coil's individual section envelopes.
+fn wire_clearance(
+    backend: &mut impl GeometryBackend,
+    pose: &spring_pose::GeneralPose,
+    (body, body_box): (Handle, Option<BBox>),
+    (other, other_box): (Option<Handle>, Option<BBox>),
+    member: Option<usize>,
+    [own, opposite]: [WireClearance; 2],
+    pin_mask: Option<Handle>,
+) -> GeometryResult<f64> {
+    use crate::geom::GeometryError;
+    let reach = own.growth + opposite.growth;
+    if reach == 0.0 {
+        return Ok(0.0);
+    }
+    let obstacle = other.ok_or_else(|| GeometryError::new("obstacle solid is unavailable"))?;
+    if box_gap(&body_box, &other_box).is_some_and(|gap| gap > reach)
+        || backend.distance(body, obstacle)? > reach
+    {
+        return Ok(0.0);
+    }
+    // A pin's already-verified bearing permits the stock wire to seat in
+    // tolerance on that cylinder. Any other material on the pin owner must
+    // clear the stock wire, including a wall on the same solid.
+    let stock = |w: WireClearance, nominal| {
+        if w.growth == 0.0 {
+            Some(nominal)
+        } else {
+            w.stock_body
+        }
+    };
+    if let (Some(a), Some(b)) = (stock(own, body), stock(opposite, obstacle)) {
+        let overlap = spring_overlap(backend, a, None, Some(b), None, None)?;
+        if overlap > SPRING_OVERLAP_EPS
+            && matches!(pose.body, spring_pose::general::Body::Extension(_))
+            && member.is_some_and(|m| [pose.members.a, pose.members.b].contains(&m))
+        {
+            let mask = pin_mask.ok_or_else(|| {
+                GeometryError::new("the pin bearing could not be separated from stock-wire overlap")
+            })?;
+            if backend.common_volume(a, mask)? > SPRING_OVERLAP_EPS {
+                let outside = backend.cut(a, mask)?;
+                return spring_overlap(backend, outside, None, Some(b), None, None);
+            }
+        }
+        return Ok(overlap);
+    }
+    if opposite.growth == 0.0
+        && matches!(pose.body, spring_pose::general::Body::Torsion { .. })
+        && pose.torsion_stock_clear(backend, obstacle, member)?
+    {
+        return Ok(0.0);
+    }
+    Err(GeometryError::new(
+        "the nominal gap is smaller than the stock envelope",
+    ))
 }
 
 type ActiveBand = GeometryResult<(Handle, BBox)>;

@@ -883,7 +883,12 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
             && pivot_axis.z_axis()[2] >= 1.0 - RIGID_EPS;
         let span = TorsionSpan::new(pose.spec(), [wind0 + first, wind0 + last]).ok();
         let proof = span.as_ref().map(|span| {
-            base.torsion_guide_range(self.scene.design, self.scene.members, span, self.backend)
+            base.torsion_guides(
+                self.scene.design,
+                self.scene.members,
+                span.ends,
+                self.backend,
+            )
         });
         self.backend.arena_truncate(mark).ok()?;
         if !coaxial {

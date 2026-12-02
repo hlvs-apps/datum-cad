@@ -77,6 +77,12 @@ fn general_kinds_report_operating_pose_and_mounting_evidence() {
         }
         let (bom, _) = run(&path, "bom", &[], 0);
         assert!(bom.contains(name), "{bom}");
+        if name == "torsion" {
+            assert!(
+                bom.contains("right-hand") && bom.contains("free leg angle 156.458° A→B"),
+                "{bom}"
+            );
+        }
     }
 }
 
@@ -109,13 +115,18 @@ fn torsion_rejects_leg_escape_and_mandrel_interference_during_motion() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("spring.datum");
     let short_roof = TORSION.replace("roof_b: Length = 1.25mm", "roof_b: Length = 0.70mm");
-    let tight_axle = TORSION.replace("axle_d: Length = 3.2mm", "axle_d: Length = 4.70mm");
-    for (source, code) in [(short_roof, "E0847"), (tight_axle, "E0837")] {
+    let tight_axle = TORSION.replace("axle_d: Length = 3.2mm", "axle_d: Length = 4.10mm");
+    for (source, code, message) in [
+        (short_roof, "E0847", "slot upper axial capacity"),
+        (tight_axle, "E0837", "require at least 0.300000"),
+    ] {
         std::fs::write(&path, source).unwrap();
         run(&path, "check", &[], 0);
         let (report, diagnostics) = run(&path, "assembly", &[], 1);
         assert!(
-            diagnostics.contains(code) && diagnostics.contains("at driver #0"),
+            diagnostics.contains(code)
+                && diagnostics.contains(message)
+                && diagnostics.contains("at driver #0"),
             "{diagnostics}"
         );
         let row = report
@@ -140,6 +151,94 @@ fn torsion_on_a_passive_loop_reports_uncertified_motion() {
     run(&path, "check", &[], 0);
     let (_, diagnostics) = run(&path, "assembly", &[], 3);
     assert!(diagnostics.contains("W0830"), "{diagnostics}");
+}
+
+#[test]
+fn phase_three_review_repro_verdicts() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("spring.datum");
+    let case = |source, command, check, code, message: &str| {
+        std::fs::write(&path, source).unwrap();
+        if command != "check" {
+            run(&path, "check", &[], check);
+        }
+        let (report, diagnostics) = run(&path, command, &[], 1);
+        assert!(
+            diagnostics.contains(code) && diagnostics.contains(message),
+            "{diagnostics}"
+        );
+        report
+    };
+    case(
+        include_str!("fixtures/spring_review/tor_sleeve18.datum"),
+        "assembly",
+        0,
+        "E0837",
+        "finished torsion guide diameter 1.800000 mm differs from its locator diameter 1.000000 mm",
+    );
+    case(
+        include_str!("fixtures/spring_review/ring_stretch.datum"),
+        "check",
+        1,
+        "E0849",
+        "gland stretch",
+    );
+    case(
+        include_str!("fixtures/spring_review/disc_zero.datum"),
+        "assembly",
+        0,
+        "E0834",
+        "maximum 1.725000 mm",
+    );
+    let wall = case(
+        include_str!("fixtures/spring_review/ext_wall_9000.datum"),
+        "assembly",
+        0,
+        "E0839",
+        "largest-stock wire overlaps `base`",
+    );
+    assert!(wall.contains("bearing PASS, clearance FAIL"), "{wall}");
+}
+
+#[test]
+fn wave_and_torsion_need_operating_preload() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("spring.datum");
+    let wave = WAVE.replace("gap: Length = 1.55mm", "gap: Length = 1.799mm");
+    std::fs::write(&path, wave).unwrap();
+    run(&path, "check", &[], 0);
+    let (_, diagnostics) = run(&path, "assembly", &[], 1);
+    assert!(
+        diagnostics.contains("E0834") && diagnostics.contains("maximum 1.775000 mm"),
+        "{diagnostics}"
+    );
+
+    let torsion = TORSION.replace("stock, 24deg", "stock, 0.01deg");
+    std::fs::write(&path, torsion).unwrap();
+    let (_, diagnostics) = run(&path, "check", &[], 1);
+    assert!(
+        diagnostics.contains("E0834") && diagnostics.contains("operating closing wind"),
+        "{diagnostics}"
+    );
+}
+
+#[test]
+fn torsion_slot_requires_its_finished_fourth_wall() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("spring.datum");
+    // The marker ray still hits the roof. Its patch is too narrow to retain the leg.
+    let missing = TORSION.replace(
+        "box(4.6mm, 0.65mm, 0.8mm), -2.8mm, -0.30mm, 0.90mm",
+        "box(4.6mm, 0.06mm, 0.8mm), -2.8mm, -0.03mm, 0.90mm",
+    );
+    std::fs::write(&path, missing).unwrap();
+    run(&path, "check", &[], 0);
+    let (_, diagnostics) = run(&path, "assembly", &[], 1);
+    assert!(
+        diagnostics.contains("E0847")
+            && diagnostics.contains("interrupted retaining or bearing wall"),
+        "{diagnostics}"
+    );
 }
 
 #[test]

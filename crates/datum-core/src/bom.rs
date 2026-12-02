@@ -233,11 +233,12 @@ fn spring_line_key(kind: SpringKind) -> LineKey {
                 "EN 13906-3",
                 "torsion spring",
                 format!(
-                    "{}, wire Ø{} mm, mean Ø{} mm, {} turns, tangential legs {a} × {b} mm",
+                    "{}, wire Ø{} mm, mean Ø{} mm, {} turns, right-hand, tangential legs {a} × {b} mm, free leg angle {:.3}° A→B",
                     wire_stock(wire.material),
                     wire.d,
                     wire.mean_d,
-                    s.active_coils()
+                    s.active_coils(),
+                    s.free_leg_angle().to_degrees()
                 ),
             )
         }

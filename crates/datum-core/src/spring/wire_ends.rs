@@ -519,6 +519,13 @@ impl Torsion {
     pub fn leg_lengths(self) -> [f64; 2] {
         self.legs
     }
+    /// Right-hand angle from relaxed leg A's tip ray to leg B's, in radians.
+    pub fn free_leg_angle(self) -> f64 {
+        let [a, b] = self.legs;
+        let radius = self.wire.mean_d / 2.0;
+        (TAU * self.turns.rem_euclid(1.0) + a.atan2(radius) + b.atan2(radius)).rem_euclid(TAU)
+    }
+
     /// Spring rate including both legs, in N·mm/rad.
     pub fn angular_rate(self) -> f64 {
         self.rate
@@ -585,8 +592,11 @@ impl Torsion {
             preload: Limit::new(
                 "operating closing wind (rad)",
                 wind,
-                0.0,
-                Sense::Greater,
+                // The radius of either tip is at least its tangential leg
+                // length, even when bending and mandrel shrink reduce the
+                // radial component. Use the shorter arm for a safe arc margin.
+                SEAT_LINEAR_TOLERANCE / la.min(lb),
+                Sense::AtLeast,
                 "E0834",
             ),
             strength: [
@@ -628,7 +638,7 @@ pub struct TorsionPose {
     pitch: f64,
     axial_max: f64,
     leg_deflections: [f64; 2],
-    /// E0834 at zero wind; negative wind is rejected by the law.
+    /// E0834 below the minimum operating tip arc; negative wind is outside the law.
     pub preload: Limit,
     /// E0835 screens in order: body bending, A leg root, B leg root.
     pub strength: [Limit; 3],
@@ -836,33 +846,17 @@ pub struct SlotFit {
     pub radial: [f64; 2],
     /// Signed axial limits relative to the posed tip.
     pub axial: [f64; 2],
-    /// Smallest positive depth of engagement blocking tangential pull-through.
-    pub engagement: f64,
-    /// Maximum escape throat on the load side, allowing for stock tolerance.
-    pub throat_max: f64,
     /// Signed contact gap at the tangential bearing locus.
     pub bearing_gap: f64,
 }
 
 impl Leg {
-    /// Check slot coverage and escape (E0847) and loss of operating bearing
-    /// (E0834). The same checks accept conservative worst-case measurements
-    /// for a whole certified motion segment.
-    pub fn capture(self, fit: SlotFit) -> Result<[Limit; 7], Error> {
-        let SlotFit {
-            radial: [r0, r1],
-            axial: [z0, z1],
-            engagement,
-            throat_max,
-            bearing_gap,
-        } = fit;
-        if ![r0, r1, z0, z1, engagement, throat_max, bearing_gap]
-            .into_iter()
-            .all(f64::is_finite)
-            || r0 > r1
-            || z0 > z1
-            || throat_max < 0.0
-        {
+    pub(crate) fn slot_capacity(
+        self,
+        [r0, r1]: [f64; 2],
+        [z0, z1]: [f64; 2],
+    ) -> Result<[Limit; 4], Error> {
+        if ![r0, r1, z0, z1].into_iter().all(f64::is_finite) || r0 > r1 || z0 > z1 {
             return Err(Error::Unmeasured(
                 "invalid or unavailable finished leg-slot measurements",
             ));
@@ -874,22 +868,19 @@ impl Leg {
             limit("slot outward radial capacity (mm)", r1),
             limit("slot lower axial capacity (mm)", -z0),
             limit("slot upper axial capacity (mm)", z1),
-            Limit::new(
-                "slot engagement (mm)",
-                engagement,
-                0.0,
-                Sense::Greater,
-                "E0847",
-            ),
-            Limit::new(
-                "slot escape throat (mm)",
-                self.min_wire_d,
-                throat_max,
-                Sense::Greater,
-                "E0847",
-            ),
-            contact(bearing_gap, "E0834"),
         ])
+    }
+
+    /// Check clearance to the four slot planes (E0847) and operating bearing
+    /// (E0834). The kernel separately witnesses that the walls are backed.
+    pub fn capture(self, fit: SlotFit) -> Result<[Limit; 5], Error> {
+        if !fit.bearing_gap.is_finite() {
+            return Err(Error::Unmeasured(
+                "invalid or unavailable finished leg bearing gap",
+            ));
+        }
+        let [left, right, bottom, top] = self.slot_capacity(fit.radial, fit.axial)?;
+        Ok([left, right, bottom, top, contact(fit.bearing_gap, "E0834")])
     }
 }
 
@@ -933,6 +924,21 @@ impl TorsionPose {
             "E0837",
         ));
         Ok(limits)
+    }
+
+    pub(crate) fn guide_band(self) -> [f64; 2] {
+        let wire = self.spec.stock.diameter_max;
+        [-wire / 2.0, self.turns * self.pitch.max(wire) + wire / 2.0]
+    }
+
+    pub(crate) fn guide_span(self, [least, most]: [Self; 2], [low, high]: [f64; 2]) -> [f64; 2] {
+        // With leg A held at fixed height, its increasingly steep lead raises
+        // the coil origin monotonically as the coil shrinks and pitch grows.
+        let lift = |p: Self| -p.leg_curves()[0].point(1.0)[2];
+        [
+            low + lift(self) - lift(least),
+            high + lift(self) - lift(most),
+        ]
     }
 
     /// Check continuous rod or bore fit across an independently bounded wind
@@ -980,6 +986,7 @@ impl TorsionPose {
                 r1 - (self.mean_d + stock.diameter_min) / 2.0 + drift,
             ),
         };
+        let [bottom, top] = self.guide_band();
         let mut limits = vec![
             Limit::new(
                 "minimum guide gap (mm)",
@@ -992,14 +999,14 @@ impl TorsionPose {
             Limit::new(
                 "guide coverage below coil origin (mm)",
                 -lo,
-                stock.diameter_max / 2.0,
+                -bottom,
                 Sense::AtLeast,
                 "E0837",
             ),
             Limit::new(
                 "guide coverage above coil origin (mm)",
                 hi,
-                self.turns * self.pitch.max(stock.diameter_max) + stock.diameter_max / 2.0,
+                top,
                 Sense::AtLeast,
                 "E0837",
             ),
@@ -1229,6 +1236,14 @@ impl ExtensionPose {
         self.model()?.append(scratch, span)
     }
 
+    /// Largest-stock wire swept along the same working spine. Keep this
+    /// clearance view separate from the nominal solid used for export.
+    pub(crate) fn stock_geometry(self, scratch: &mut Design, span: Span) -> Result<ShapeId, Error> {
+        let mut model = self.model()?;
+        model.d = model.d_max;
+        model.append(scratch, span)
+    }
+
     /// Compute the body and individual hook clearance envelopes.
     pub fn envelope(self) -> Result<Envelope, Error> {
         Ok(self.model()?.envelope())
@@ -1330,7 +1345,7 @@ pub(crate) struct TorsionSpan {
 
 // The interpolation tolerance used for the circular pipe sections. Reserve extra
 // room for the kernel's spline and solid tolerances at transitions between sections.
-const PIPE_MARGIN: f64 = 0.0002;
+pub(crate) const PIPE_MARGIN: f64 = 0.0002;
 
 impl TorsionSpan {
     pub(crate) fn new(spec: Torsion, wind: [f64; 2]) -> Result<Self, Error> {
@@ -1444,12 +1459,6 @@ impl TorsionSpan {
         frame
             .compose(&Transform::translation(0.0, 0.0, a.tip[2]))
             .compose(&crate::mechanism::rot_z_transform(a.tip[1].atan2(a.tip[0])))
-    }
-
-    pub(crate) fn guide_span(&self, at: TorsionPose, [low, high]: [f64; 2]) -> [f64; 2] {
-        let [leg, _] = at.legs();
-        let lift = -leg.tip[2];
-        [low + lift - self.lift[0][0], high + lift - self.lift[0][1]]
     }
 
     pub(crate) fn root_phase(&self, end: usize) -> f64 {

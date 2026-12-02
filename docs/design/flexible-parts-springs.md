@@ -822,6 +822,19 @@ package and review `golden_check` changes individually.
   by winding and a checked turn. Rigidly bonded slot covers can follow the spring if their approach
   clears the mounted spring. The instructions specify the angle, torque and when to keep the hold.
   Report W0832 when the search cannot prove either installation.
+- **P3d operating margins.** A disc or wave spring needs at least 0.025 mm of compression. A
+  torsion spring needs winding of at least `0.025 mm / min(leg_a, leg_b)` radians. Each tangential
+  leg's length is a lower bound on its tip radius, so both arcs are at least 0.025 mm. Installation
+  can start relaxed. The finished mandrel and any optional guide use the owning part's process
+  running clearance. The cylinder must match its locator and cover the coil at maximum wind.
+- **P3d fixed-pose stock and capture.** Extension clearance uses the largest-stock wire on its
+  working spine, with a measured pin mask at each accepted hook bearing. Torsion can use
+  envelopes around its stock-sized sections when an enlarged sweep would overlap its own turns.
+  A stock envelope that cannot establish clearance is indeterminate. The backed side and axial
+  walls supply the slot capture evidence.
+- **P3d static gland screen.** Reject a declared O-ring gland when even favorable locator and
+  dimensional tolerances fail stretch, squeeze, fill or radial room. Assembly measures the actual
+  walls, floor and lid.
 - **P3d axial mounts.** Extension uses pin restraints and the strip springs use bearing-plane restraints. The optional axial rod/bore declaration remains available for compression coils. Strip and gland installation require a straight closing member and a secured closure.
 
 - **Closed and ground ends, conservative operating stress screens.** A repeatable bearing model reduces

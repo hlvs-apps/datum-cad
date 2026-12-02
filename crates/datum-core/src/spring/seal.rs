@@ -21,6 +21,8 @@ use crate::units::{Dimension, Quantity};
 
 const MEASURE_EPS: f64 = 1e-6;
 const CHORD_LIMIT: f64 = 0.005;
+const MIN_SQUEEZE: f64 = 0.15;
+const MAX_STRETCH: f64 = 0.05;
 
 /// Cause of a failed or indeterminate seal proof.
 #[derive(Clone, Debug, PartialEq)]
@@ -247,11 +249,11 @@ impl Gland {
             stretch: Screen {
                 value: stretch,
                 min: Some(0.0),
-                max: Some(0.05),
+                max: Some(MAX_STRETCH),
             },
             squeeze: Screen {
                 value: squeeze,
-                min: Some(0.15),
+                min: Some(MIN_SQUEEZE),
                 max: Some(0.30),
             },
             fill: Screen {
@@ -267,6 +269,69 @@ impl Gland {
             nominal,
             service,
         })
+    }
+
+    /// Reject only when the locator and dimensional tolerances cannot pass.
+    pub(crate) fn check_possible_height(
+        self,
+        ring: Ring,
+        [lo, hi]: [f64; 2],
+    ) -> Result<(), SealError> {
+        // Finished radial walls can differ from their nominal radii by the
+        // locator tolerance. Keep the whole interval that could pass stretch,
+        // rounding outwards past the proof's ratio tolerance.
+        let tolerance = 16.0 * f64::EPSILON;
+        let diameter_tolerance = 2.0 * SEAT_LINEAR_TOLERANCE;
+        let wall_lo = self.inner_wall_d - diameter_tolerance;
+        let wall_hi = self.inner_wall_d + diameter_tolerance;
+        let closest = ring.inner_d.clamp(wall_lo, wall_hi);
+        let stretch = (closest - ring.inner_d) / ring.inner_d;
+        if stretch < -tolerance || stretch > MAX_STRETCH + tolerance {
+            return Err(SealError::Limit {
+                kind: GlandLimit::Stretch,
+                screen: Screen {
+                    value: stretch,
+                    min: Some(0.0),
+                    max: Some(MAX_STRETCH),
+                },
+            });
+        }
+        let smallest_wall = wall_lo.max(ring.inner_d * (1.0 - tolerance));
+        let largest_wall = wall_hi.min(ring.inner_d * (1.0 + MAX_STRETCH + tolerance));
+        let fattest_cord = installed_cord(smallest_wall, ring.volume_factor)?;
+        let squeeze_ceiling = fattest_cord * (1.0 - MIN_SQUEEZE + tolerance);
+        if lo > squeeze_ceiling {
+            return Err(SealError::Limit {
+                kind: GlandLimit::Squeeze,
+                screen: Screen {
+                    value: 1.0 - lo / fattest_cord,
+                    min: Some(MIN_SQUEEZE),
+                    max: Some(0.30),
+                },
+            });
+        }
+        // Fill, spill and maximum squeeze all improve with height, wall
+        // diameter and width. Combine their most favorable allowed bounds.
+        let optimistic = Self {
+            inner_wall_d: largest_wall,
+            width: self.width + SEAT_LINEAR_TOLERANCE,
+            ..self
+        }
+        .proof(ring, hi.min(squeeze_ceiling))?;
+        for failure in optimistic.violations() {
+            match failure {
+                SealError::Limit {
+                    kind: GlandLimit::Stretch,
+                    ..
+                } => {}
+                SealError::Limit {
+                    kind: GlandLimit::Squeeze,
+                    screen,
+                } if screen.value < MIN_SQUEEZE => {}
+                _ => return Err(failure),
+            }
+        }
+        Ok(())
     }
 
     /// Measure the finished gland at this pose. The two member handles are
@@ -821,6 +886,26 @@ mod tests {
                 kind
             })
             .collect()
+    }
+
+    #[test]
+    fn static_gland_screen_allows_a_tolerated_height_and_wall() {
+        let ring = Ring::new(20.0, 2.0).unwrap();
+        let gland = Gland::new(21.01, 3.1, 0.0).unwrap();
+        assert!(gland
+            .proof(ring, 1.73)
+            .unwrap()
+            .violations()
+            .next()
+            .is_some());
+        assert!(gland.check_possible_height(ring, [1.63, 1.73]).is_ok());
+        assert!(matches!(
+            gland.check_possible_height(ring, [1.81, 1.91]),
+            Err(SealError::Limit {
+                kind: GlandLimit::Squeeze,
+                ..
+            })
+        ));
     }
 
     #[test]
