@@ -156,6 +156,12 @@ See [Springs](../LANGUAGE.md#96-springs) for the builder and the operating proof
   [EN 13906-1:2013, §§7–10](https://cdn.standards.iteh.ai/samples/38074/dc919140f4c049d693d94831cb248018/SIST-EN-13906-1-2014.pdf)
   · [SCHERDEL Compression Springs, pp. 6–10](https://federfibel.scherdel.com/English/90_Druckversion/compression_springs.pdf)
 
+Living hinges use the filament's tabulated Young's modulus for the web's
+rotational stiffness and its repeated snap-strain limit for the bending
+screen. The across-layer limit applies when the build direction has a
+component in the bending plane. Both printed halves must resolve to the
+same filament, print orientation in their relaxed root frames and FDM settings.
+
 ## FDM process settings
 
 `process fdm { … };` (first statement of `fn main`) and `part.process = fdm { … };`. A part's

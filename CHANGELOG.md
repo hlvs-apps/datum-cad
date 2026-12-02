@@ -27,6 +27,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   layer orientation, and request a linear cross-check with `spring_fem`. Assembled
   STEP shows the working shape. Fabrication STEP/STL preserves the relaxed print.
   [Integral leaf](examples/printed_leaf_spring.datum) · [Printed coil](examples/printed_coil_spring.datum)
+- Use `living_hinge` and `flexure_joint` for a one-piece FDM hinge with curved
+  working poses. Verify both finished roots, repeated strain and clearance over
+  the supported range, and measure its moment with `spring_torque`. Export one
+  relaxed STEP/STL print and the bent assembly. [Example](examples/printed_living_hinge.datum)
 - Settle passive spring mechanisms under `load` and unilateral `spring_stop` contact.
   Assembly verifies finished stop bearings and reports preload-held contact, reaction
   and signed holding effort. Use `stop_reaction`, `drive_force` and `drive_torque`
