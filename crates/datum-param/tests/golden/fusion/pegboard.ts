@@ -176,8 +176,13 @@ function profileOf(f: Frame, loops: number): Profile {
 }
 
 // ---- features -------------------------------------------------------------------------
+// A body operation by its code: 0 new body, 1 join, 2 cut, 3 intersect.
+function OP(k: number) {
+  return k === 0 ? adsk.fusion.FeatureOperations.NewBodyFeatureOperation : k === 1 ? adsk.fusion.FeatureOperations.JoinFeatureOperation
+    : k === 2 ? adsk.fusion.FeatureOperations.CutFeatureOperation : adsk.fusion.FeatureOperations.IntersectFeatureOperation;
+}
 function extrude(c: Component, f: Frame, prof: Profile, t: string, positive: boolean, op: number, target: BRepBody[] | null) {
-  const ei = c.features.extrudeFeatures.createInput(prof, op);
+  const ei = c.features.extrudeFeatures.createInput(prof, OP(op));
   if (positive !== f.flip) ei.setDistanceExtent(false, V(t, 'mm'));
   else ei.setOneSideExtent(adsk.fusion.DistanceExtentDefinition.create(V(t, 'mm')), adsk.fusion.ExtentDirections.NegativeExtentDirection);
   if (target) ei.participantBodies = target;
@@ -194,6 +199,7 @@ function named(bs: BRepBody[], name: string): BRepBody[] {
   bs.forEach((b, i) => { b.name = bs.length === 1 ? name : name + ' (' + (i + 1) + ')'; });
   return bs;
 }
+
 
 // datum Z-up → Fusion Y-up: ONE −90° turn about X ends every timeline (FUSION.md §12).
 function upright(c: Component) {
@@ -301,7 +307,7 @@ function run() {
   // plate: primitive
   const s0_0 = frame(c0, c0.xYConstructionPlane, 'plate sketch', [0, 0, 0], [1, 0, 0], [0, 1, 0]);
   rect(s0_0, 0, 0, 60, 30, '', '', '{w}', '{d}');
-  const f0_0 = extrude(c0, s0_0, profileOf(s0_0, 1), '{t}', true, adsk.fusion.FeatureOperations.NewBodyFeatureOperation, null);
+  const f0_0 = extrude(c0, s0_0, profileOf(s0_0, 1), '{t}', true, 0, null);
   b0_0 = named(bodiesOf(f0_0), 'base');
   // datum's Z-up frame turned to Fusion's Y-up (FUSION.md §12)
   upright(c0);
@@ -314,7 +320,7 @@ function run() {
   // pin: primitive
   const s1_0 = frame(c1, c1.xYConstructionPlane, 'pin sketch', [0, 0, 0], [1, 0, 0], [0, 1, 0]);
   circle(s1_0, 0, 0, 6, '', '', '{peg_d}');
-  const f1_0 = extrude(c1, s1_0, profileOf(s1_0, 1), '{peg_h}', true, adsk.fusion.FeatureOperations.NewBodyFeatureOperation, null);
+  const f1_0 = extrude(c1, s1_0, profileOf(s1_0, 1), '{peg_h}', true, 0, null);
   b1_0 = named(bodiesOf(f1_0), 'peg');
   // datum's Z-up frame turned to Fusion's Y-up (FUSION.md §12)
   upright(c1);

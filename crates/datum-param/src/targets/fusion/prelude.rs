@@ -273,6 +273,15 @@ function poly(f: Frame, pts: number[][], ex: string[][]) {
   for (let i = 0; i < pts.length; i++) pin(f, vs[i], ex[i][0], pts[i][0], ex[i][1], pts[i][1]);
   for (let i = 0; i < pts.length; i++) solvedAt(f, vs[i], pts[i][0], pts[i][1]);
 }
+// A closed polyline drawn AT its vertices [u0, v0, u1, v1, …] (no parameter moves it, so
+// nothing pins it).
+function polyAt(f: Frame, uv: number[]) {
+  const L = f.sk.sketchCurves.sketchLines, n = uv.length / 2;
+  const first = L.addByTwoPoints(at(f, uv[0], uv[1]), at(f, uv[2], uv[3]));
+  let prev = first;
+  for (let i = 2; i < n; i++) prev = L.addByTwoPoints(prev.endSketchPoint, at(f, uv[2 * i], uv[2 * i + 1]));
+  L.addByTwoPoints(prev.endSketchPoint, first.startSketchPoint);
+}
 // A chain of lines / three-point arcs from `s` = [u, v, ue, ve]; each segment is
 // ['L', u, v, ue, ve] or ['A', mu, mv, mue, mve, u, v, ue, ve, radius ('' = pin the
 // mid point)]. `closed`: the last segment ends at the start. Returns the curves in order.
@@ -318,6 +327,52 @@ function spline(f: Frame, pts: number[][]): SketchCurve[] {
   for (const p of pts) oc.add(f.sk.modelToSketchSpace(P(p[0], p[1], p[2])));
   return [f.sk.sketchCurves.sketchFittedSplines.add(oc)!];
 }
+// datum's helix_path(r, p, turns) (axis +Z through (-r, 0, 0), from the origin, right-
+// handed) as fixed NURBS curves, and the helix through the profile point (ru, rv) (axial
+// section: ru radially outward, rv along the axis) — the guide rail that turns a swept axial
+// section with the screw. Returns [path curves, rail curves], one curve per HALF TURN: a
+// multi-turn helicoidal face loses its crossings with a cylinder in a boolean (a rod cut by
+// a 8-turn groove kept 0.08 mm³ too much, measured 2026-12-02; datum's kernel splits the
+// same way). Each 1/16 turn is a degree-9 Bezier piece of the exact helix (Taylor
+// coefficients: off by < 1e-10 of the radius), its ends exactly on the helix.
+function helix(f: Frame, r: number, p: number, turns: number, ru: number, rv: number): SketchCurve[][] {
+  const D = 9, n = Math.max(1, Math.ceil(turns * 2 - 1e-9)), per = 8, h = turns * 2 * Math.PI / (n * per);
+  const C = (a: number, k: number) => { let v = 1; for (let i = 1; i <= k; i++) v = v * (a - k + i) / i; return v; };
+  const bern = (a: number[]) => a.map((_x, i) => { let s = 0; for (let k = 0; k <= i; k++) s += C(i, k) / C(D, k) * a[k]; return s; });
+  const at3 = (R: number, z: number, c: number, s: number, t: number) => f.sk.modelToSketchSpace(P(R * c - r, R * s, z + p * t / (2 * Math.PI)));
+  const curves = (R: number, z: number) => {
+    const out: SketchCurve[] = [];
+    for (let q = 0; q < n; q++) {
+      const pts: any[] = [], kn: number[] = [];
+      for (let j = 0; j < per; j++) {
+        const a0 = (q * per + j) * h, c: number[] = [], s: number[] = [], t: number[] = [];
+        let fk = 1;
+        for (let k = 0; k <= D; k++) {
+          if (k > 0) fk *= k;
+          const w = Math.pow(h, k) / fk, m = k % 4;
+          c.push(w * [Math.cos(a0), -Math.sin(a0), -Math.cos(a0), Math.sin(a0)][m]);
+          s.push(w * [Math.sin(a0), Math.cos(a0), -Math.sin(a0), -Math.cos(a0)][m]);
+          t.push(k === 0 ? a0 : k === 1 ? h : 0);
+        }
+        const bc = bern(c), bs = bern(s), bt = bern(t), a1 = a0 + h;
+        for (let i = j === 0 ? 0 : 1; i < D; i++) pts.push(at3(R, z, bc[i], bs[i], bt[i]));
+        pts.push(at3(R, z, Math.cos(a1), Math.sin(a1), a1));
+      }
+      for (let i = 0; i <= D; i++) kn.push(0);
+      for (let j = 1; j < per; j++) for (let i = 0; i < D; i++) kn.push(j);
+      for (let i = 0; i <= D; i++) kn.push(per);
+      out.push(f.sk.sketchCurves.sketchFixedSplines.addByNurbsCurve(adsk.core.NurbsCurve3D.createNonRational(pts, D, kn, false)!)!);
+    }
+    return out;
+  };
+  return [curves(r, 0), curves(r + ru, rv)];
+}
+// A path through every curve of `cs`, in order.
+function pathOf(c: Component, cs: SketchCurve[]) {
+  const oc = adsk.core.ObjectCollection.create();
+  for (const x of cs) oc.add(x);
+  return c.features.createPath(oc, false);
+}
 // sphere(d): a half disc on XZ (04 recipe, sketch coordinates; sketch x = model X).
 function halfDisc(f: Frame, d: number, re: string) {
   const sk = f.sk;
@@ -350,26 +405,32 @@ function profileOf(f: Frame, loops: number): Profile {
 }
 
 // ---- features -------------------------------------------------------------------------
+// A body operation by its code: 0 new body, 1 join, 2 cut, 3 intersect.
+function OP(k: number) {
+  return k === 0 ? adsk.fusion.FeatureOperations.NewBodyFeatureOperation : k === 1 ? adsk.fusion.FeatureOperations.JoinFeatureOperation
+    : k === 2 ? adsk.fusion.FeatureOperations.CutFeatureOperation : adsk.fusion.FeatureOperations.IntersectFeatureOperation;
+}
 function extrude(c: Component, f: Frame, prof: Profile, t: string, positive: boolean, op: number, target: BRepBody[] | null) {
-  const ei = c.features.extrudeFeatures.createInput(prof, op);
+  const ei = c.features.extrudeFeatures.createInput(prof, OP(op));
   if (positive !== f.flip) ei.setDistanceExtent(false, V(t, 'mm'));
   else ei.setOneSideExtent(adsk.fusion.DistanceExtentDefinition.create(V(t, 'mm')), adsk.fusion.ExtentDirections.NegativeExtentDirection);
   if (target) ei.participantBodies = target;
   return c.features.extrudeFeatures.add(ei)!;
 }
 function revolve(c: Component, prof: Profile, axis: number, t: string, op: number, target: BRepBody[] | null) {
-  const ri = c.features.revolveFeatures.createInput(prof, baseAxis(c, axis), op);
+  const ri = c.features.revolveFeatures.createInput(prof, baseAxis(c, axis), OP(op));
   ri.setAngleExtent(false, V(t, 'deg'));
   if (target) ri.participantBodies = target;
   return c.features.revolveFeatures.add(ri)!;
 }
-function sweep(c: Component, prof: Profile, path: any, op: number, target: BRepBody[] | null) {
-  const si = c.features.sweepFeatures.createInput(prof, path, op);
+function sweep(c: Component, prof: Profile, path: any, op: number, target: BRepBody[] | null, rail: SketchCurve[] | null) {
+  const si = c.features.sweepFeatures.createInput(prof, path, OP(op));
+  if (rail) { si.orientation = adsk.fusion.SweepOrientationTypes.PerpendicularOrientationType; si.guideRail = pathOf(c, rail); }
   if (target) si.participantBodies = target;
   return c.features.sweepFeatures.add(si)!;
 }
 function loft(c: Component, profs: Profile[], op: number, target: BRepBody[] | null) {
-  const li = c.features.loftFeatures.createInput(op);
+  const li = c.features.loftFeatures.createInput(OP(op));
   for (const p of profs) li.loftSections.add(p);
   if (target) li.participantBodies = target;
   return c.features.loftFeatures.add(li)!;
@@ -462,12 +523,12 @@ function shell(c: Component, faces: BRepFace[], t: string) {
 function combine(c: Component, targets: BRepBody[], tools: BRepBody[], op: number, keep: boolean): BRepBody[] {
   if (targets.length === 0) throw new Error('combine: the target body slot is empty');
   let ts = targets, tl = tools;
-  if (op === adsk.fusion.FeatureOperations.JoinFeatureOperation) { ts = [targets[0]]; tl = targets.slice(1).concat(tools); }
+  if (op === 1) { ts = [targets[0]]; tl = targets.slice(1).concat(tools); }
   if (tl.length === 0) return targets;
   const out: BRepBody[] = [];
   ts.forEach((t, k) => {
     const ci = c.features.combineFeatures.createInput(t, adsk.core.ObjectCollection.createWithArray(tl));
-    ci.operation = op;
+    ci.operation = OP(op);
     ci.isKeepToolBodies = keep || k < ts.length - 1;
     const f = c.features.combineFeatures.add(ci)!;
     const tool: { [t: string]: boolean } = {};
@@ -560,6 +621,27 @@ function hole(c: Component, f: Frame, u: number, v: number, ue: string, ve: stri
   if (f.flip) hi.isDefaultDirection = false;
   hi.participantBodies = target;
   return H.add(hi)!;
+}
+
+// A box / cylinder built where its constant moves put it (writer fold.rs): the footprint
+// `uv` (polygon, model mm) or the circle `circ` = [x, y, d] on XY, extruded from `z0` up by
+// `h`.
+function prismAt(c: Component, name: string, uv: number[] | null, circ: number[] | null, z0: number, h: number): BRepBody[] {
+  const f = frame(c, c.xYConstructionPlane, name + ' sketch', [0, 0, 0], [1, 0, 0], [0, 1, 0]);
+  if (uv) polyAt(f, uv);
+  else if (circ) f.sk.sketchCurves.sketchCircles.addByCenterRadius(at(f, circ[0], circ[1]), circ[2] / 2 * MM);
+  const ei = c.features.extrudeFeatures.createInput(profileOf(f, 1), OP(0));
+  if (z0 !== 0) ei.startExtent = adsk.fusion.OffsetStartDefinition.create(V(String(z0) + ' mm', 'mm'));
+  ei.setDistanceExtent(false, V(String(h) + ' mm', 'mm'));
+  return named(bodiesOf(c.features.extrudeFeatures.add(ei)!), name);
+}
+// ONE move of `bs` by the constant rigid motion m = [r | t] (row-major, t in mm).
+function moveM(c: Component, bs: BRepBody[], m: number[]) {
+  const t = adsk.core.Matrix3D.create();
+  t.setWithArray([m[0], m[1], m[2], m[3] * MM, m[4], m[5], m[6], m[7] * MM, m[8], m[9], m[10], m[11] * MM, 0, 0, 0, 1]);
+  const mi = c.features.moveFeatures.createInput2(bs);
+  mi.defineAsFreeMove(t);
+  return c.features.moveFeatures.add(mi)!;
 }
 
 // datum Z-up → Fusion Y-up: ONE −90° turn about X ends every timeline (FUSION.md §12).

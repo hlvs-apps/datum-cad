@@ -170,6 +170,12 @@ function chain(f: Frame, s: any[], segs: any[][], closed: boolean): SketchCurve[
   for (const [pt, c] of pins) solvedAt(f, pt, c[0], c[1]);
   return curves;
 }
+// A path through every curve of `cs`, in order.
+function pathOf(c: Component, cs: SketchCurve[]) {
+  const oc = adsk.core.ObjectCollection.create();
+  for (const x of cs) oc.add(x);
+  return c.features.createPath(oc, false);
+}
 // A pipe section: a circle on the plane normal to `path` at its start `s` (model mm).
 function pathCircle(c: Component, path: any, s: number[], d: number, de: string, name: string): Frame {
   const sk = c.sketches.add(pathPlane(c, path, name + ' plane'))!;
@@ -192,8 +198,15 @@ function profileOf(f: Frame, loops: number): Profile {
   return best;
 }
 
-function sweep(c: Component, prof: Profile, path: any, op: number, target: BRepBody[] | null) {
-  const si = c.features.sweepFeatures.createInput(prof, path, op);
+// ---- features -------------------------------------------------------------------------
+// A body operation by its code: 0 new body, 1 join, 2 cut, 3 intersect.
+function OP(k: number) {
+  return k === 0 ? adsk.fusion.FeatureOperations.NewBodyFeatureOperation : k === 1 ? adsk.fusion.FeatureOperations.JoinFeatureOperation
+    : k === 2 ? adsk.fusion.FeatureOperations.CutFeatureOperation : adsk.fusion.FeatureOperations.IntersectFeatureOperation;
+}
+function sweep(c: Component, prof: Profile, path: any, op: number, target: BRepBody[] | null, rail: SketchCurve[] | null) {
+  const si = c.features.sweepFeatures.createInput(prof, path, OP(op));
+  if (rail) { si.orientation = adsk.fusion.SweepOrientationTypes.PerpendicularOrientationType; si.guideRail = pathOf(c, rail); }
   if (target) si.participantBodies = target;
   return c.features.sweepFeatures.add(si)!;
 }
@@ -208,6 +221,7 @@ function named(bs: BRepBody[], name: string): BRepBody[] {
   bs.forEach((b, i) => { b.name = bs.length === 1 ? name : name + ' (' + (i + 1) + ')'; });
   return bs;
 }
+
 
 // datum Z-up → Fusion Y-up: ONE −90° turn about X ends every timeline (FUSION.md §12).
 function upright(c: Component) {
@@ -300,7 +314,7 @@ function run() {
   // section: sketch
   const s0_1 = pathCircle(root, pa0_0, [0, 0, 0], 6, '{pipe_d}', 'section');
   // sweep: sweep
-  const f0_2 = sweep(root, profileOf(s0_1, 1), pa0_0, adsk.fusion.FeatureOperations.NewBodyFeatureOperation, null);
+  const f0_2 = sweep(root, profileOf(s0_1, 1), pa0_0, 0, null, null);
   b0_0 = named(bodiesOf(f0_2), 'elbow');
   // datum's Z-up frame turned to Fusion's Y-up (FUSION.md §12)
   upright(root);

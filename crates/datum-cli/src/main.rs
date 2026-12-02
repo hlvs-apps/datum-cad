@@ -218,6 +218,17 @@ enum Command {
         /// poses — run and saved by `datum fusion-push --project`.
         #[arg(long, requires = "target", conflicts_with = "part")]
         documents: bool,
+
+        /// With `--target`: say, for every FROZEN body (exact geometry at export, no
+        /// feature history), why the construct has no parametric form, and how many faces
+        /// and bytes of script data it costs (`note:` lines on stderr).
+        #[arg(long = "explain-frozen", requires = "target")]
+        explain_frozen: bool,
+
+        /// With `--target`: write the scripts readable (comments, indentation) instead of
+        /// minified — for debugging; a readable script may need more calls.
+        #[arg(long, requires = "target")]
+        readable: bool,
     },
 
     /// Compile and discharge obligations against built geometry (no export).
@@ -627,6 +638,8 @@ fn main() -> ExitCode {
             strict,
             no_references,
             documents,
+            explain_frozen,
+            readable,
             ..
         } => run_target_export(&param_export::TargetArgs {
             target,
@@ -640,6 +653,8 @@ fn main() -> ExitCode {
             fem,
             no_references,
             documents,
+            explain_frozen,
+            readable,
         }),
         Command::Export {
             file,

@@ -8,12 +8,14 @@
 pub mod brep;
 pub mod documents;
 mod expr;
+mod fold;
+pub mod minify;
 mod names;
 mod prelude;
 pub mod stages;
 pub mod writer;
 
 pub use writer::{
-    capabilities, data_script_name, emit_calls, stage_script_name, export_identity, set_parameters_script,
+    capabilities, data_script_name, emit_calls, emit_calls_with, stage_script_name, export_identity, set_parameters_script,
     unchecked_guards, FusionCallsTarget, FusionTarget, MAX_CALL_BYTES,
 };

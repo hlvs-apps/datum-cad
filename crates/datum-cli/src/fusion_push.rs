@@ -535,6 +535,24 @@ fn new_folder(
     }
 }
 
+/// Close the frozen-data library document (unsaved) when the export has one.
+fn close_library(mcp: &mut Mcp, session: &str, has: bool) -> Result<(), PushError> {
+    if !has {
+        return Ok(());
+    }
+    small(
+        mcp,
+        session,
+        "could not close the library document",
+        "function run() { const ds = adsk.core.Application.get().documents; let n = 0; \
+         for (let i = ds.count - 1; i >= 0; i--) { const d = ds.item(i); const p: any = \
+         d.products.itemByProductType('DesignProductType'); if (p && \
+         p.attributes.itemByName('datum', 'library')) { d.close(false); n++; } } \
+         adsk.result = JSON.stringify({ ok: true, closed: n }); } run();",
+    )?;
+    Ok(())
+}
+
 /// Save the active document as `name` into `folder`.
 fn save_as(mcp: &mut Mcp, session: &str, name: &str, folder: &str) -> Result<Value, PushError> {
     mcp.tool(
@@ -547,19 +565,24 @@ fn save_as(mcp: &mut Mcp, session: &str, name: &str, folder: &str) -> Result<Val
     )
 }
 
-/// The parts (`name`, main script) and assembly scripts a DOCUMENTS export's main script
-/// lists (`//   PART <name>: <file>`, `//   ASSEMBLY <k>: <file>`), or `None`.
-type Documents = (Vec<(String, PathBuf)>, Vec<PathBuf>);
+/// The library scripts, parts (`name`, main script) and assembly scripts a DOCUMENTS export's
+/// main script lists (`//   LIBRARY <k>: <file>`, `//   PART <name>: <file>`, `//   ASSEMBLY
+/// <k>: <file>`), or `None`.
+type Documents = (Vec<PathBuf>, Vec<(String, PathBuf)>, Vec<PathBuf>);
 fn documents(script: &Path) -> Result<Option<Documents>, PushError> {
     let text = std::fs::read_to_string(script)?;
     if !text.lines().any(|l| l.starts_with("// DOCUMENTS:")) {
         return Ok(None);
     }
     let dir = script.parent().unwrap_or(Path::new("."));
-    let (mut parts, mut asm) = (Vec::new(), Vec::new());
+    let (mut lib, mut parts, mut asm) = (Vec::new(), Vec::new(), Vec::new());
     for l in text.lines().take_while(|l| l.starts_with("//")) {
         let r = l.trim_start_matches('/').trim();
-        if let Some(r) = r.strip_prefix("PART ") {
+        if let Some(r) = r.strip_prefix("LIBRARY ") {
+            if let Some((_, file)) = r.split_once(": ") {
+                lib.push(dir.join(file.trim()));
+            }
+        } else if let Some(r) = r.strip_prefix("PART ") {
             if let Some((name, file)) = r.rsplit_once(": ") {
                 parts.push((name.to_string(), dir.join(file.trim())));
             }
@@ -569,12 +592,12 @@ fn documents(script: &Path) -> Result<Option<Documents>, PushError> {
             }
         }
     }
-    for p in parts.iter().map(|(_, p)| p).chain(&asm) {
+    for p in lib.iter().chain(parts.iter().map(|(_, p)| p)).chain(&asm) {
         if !p.is_file() {
             return Err(PushError(format!("`{}` (listed) does not exist", p.display())));
         }
     }
-    Ok(Some((parts, asm)))
+    Ok(Some((lib, parts, asm)))
 }
 
 fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
@@ -589,7 +612,7 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
             "--only selects parts of a documents export (`datum export --documents`)".into(),
         ));
     }
-    if let Some((parts, _)) = &docs {
+    if let Some((_, parts, _)) = &docs {
         if let Some(bad) = args.only.iter().find(|o| !parts.iter().any(|(n, _)| n == *o)) {
             let names: Vec<&str> = parts.iter().map(|(n, _)| n.as_str()).collect();
             return Err(PushError(format!(
@@ -619,7 +642,7 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
     println!("fusion session {session}");
     let result = (|| -> Result<(), PushError> {
         let doc = args.name.unwrap_or(&design).to_string();
-        if let Some((parts, asm)) = &docs {
+        if let Some((lib, parts, asm)) = &docs {
             // Every part in its own document, saved into one new folder; then the assembly.
             let folder = match (args.folder, args.project) {
                 (Some(f), _) => f.to_string(),
@@ -631,6 +654,12 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
                 }
                 (None, None) => unreachable!("checked above"),
             };
+            // The frozen-data library first: one document the part scripts read, open until
+            // the end (unsaved).
+            if !lib.is_empty() {
+                run_scripts(&mut mcp, &session, lib, 1, None)?;
+                println!("library: {} script(s)", lib.len());
+            }
             let n = parts.len();
             for (k, (name, main)) in parts.iter().enumerate() {
                 if k + 1 < args.start_at || !(args.only.is_empty() || args.only.contains(name)) {
@@ -651,6 +680,7 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
                 println!("saved part `{name}`");
             }
             if !args.only.is_empty() {
+                close_library(&mut mcp, &session, !lib.is_empty())?;
                 println!("--only: the assembly is not built");
                 return Ok(());
             }
@@ -667,6 +697,7 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
             println!("assembly: {}", last.get("result").unwrap_or(&Value::Null));
             let saved = save_as(&mut mcp, &session, &doc, &folder)?;
             println!("saved `{doc}`: {saved}");
+            close_library(&mut mcp, &session, !lib.is_empty())?;
             return Ok(());
         }
         let last = run_scripts(&mut mcp, &session, &order, args.start_at, None)?;

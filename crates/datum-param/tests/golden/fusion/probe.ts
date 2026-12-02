@@ -209,8 +209,13 @@ function profileOf(f: Frame, loops: number): Profile {
 }
 
 // ---- features -------------------------------------------------------------------------
+// A body operation by its code: 0 new body, 1 join, 2 cut, 3 intersect.
+function OP(k: number) {
+  return k === 0 ? adsk.fusion.FeatureOperations.NewBodyFeatureOperation : k === 1 ? adsk.fusion.FeatureOperations.JoinFeatureOperation
+    : k === 2 ? adsk.fusion.FeatureOperations.CutFeatureOperation : adsk.fusion.FeatureOperations.IntersectFeatureOperation;
+}
 function extrude(c: Component, f: Frame, prof: Profile, t: string, positive: boolean, op: number, target: BRepBody[] | null) {
-  const ei = c.features.extrudeFeatures.createInput(prof, op);
+  const ei = c.features.extrudeFeatures.createInput(prof, OP(op));
   if (positive !== f.flip) ei.setDistanceExtent(false, V(t, 'mm'));
   else ei.setOneSideExtent(adsk.fusion.DistanceExtentDefinition.create(V(t, 'mm')), adsk.fusion.ExtentDirections.NegativeExtentDirection);
   if (target) ei.participantBodies = target;
@@ -266,6 +271,7 @@ function hole(c: Component, f: Frame, u: number, v: number, ue: string, ve: stri
   hi.participantBodies = target;
   return H.add(hi)!;
 }
+
 
 // datum Z-up → Fusion Y-up: ONE −90° turn about X ends every timeline (FUSION.md §12).
 function upright(c: Component) {
@@ -362,7 +368,7 @@ function run() {
   const s0_0 = frame(root, root.xYConstructionPlane, 'plate', [0, 0, 0], [1, 0, 0], [0, 1, 0]);
   rect(s0_0, 0, 0, 60, 40, '', '', '{w}', '{d}');
   // plate extrude: extrude
-  const f0_1 = extrude(root, s0_0, profileOf(s0_0, 1), '{t}', true, adsk.fusion.FeatureOperations.NewBodyFeatureOperation, null);
+  const f0_1 = extrude(root, s0_0, profileOf(s0_0, 1), '{t}', true, 0, null);
   b0_0 = named(bodiesOf(f0_1), 'probe_plate');
   // round corners: fillet
   const f0_2 = fillet(root, [edgeByKey(b0_0, [0, 0, 4], [0, 0, 1]), edgeByKey(b0_0, [60, 0, 4], [0, 0, 1]), edgeByKey(b0_0, [60, 40, 4], [0, 0, 1]), edgeByKey(b0_0, [0, 40, 4], [0, 0, 1])], '{r}', false);
@@ -374,7 +380,7 @@ function run() {
   const s0_4 = frame(root, pl0_0, 'pocket', [0, 0, 8], [1, 0, 0], [0, 1, 0]);
   rect(s0_4, 30, 10, 18, 20, '{w} / 2', '({d} - {pocket_w}) / 2', '{pocket_l}', '{pocket_w}');
   // pocket cut: extrude
-  const f0_5 = extrude(root, s0_4, profileOf(s0_4, 1), '{pocket_depth}', false, adsk.fusion.FeatureOperations.CutFeatureOperation, b0_0);
+  const f0_5 = extrude(root, s0_4, profileOf(s0_4, 1), '{pocket_depth}', false, 2, b0_0);
   // datum's Z-up frame turned to Fusion's Y-up (FUSION.md §12)
   upright(root);
   DESIGN.computeAll();

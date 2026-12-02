@@ -152,8 +152,13 @@ function profileOf(f: Frame, loops: number): Profile {
 }
 
 // ---- features -------------------------------------------------------------------------
+// A body operation by its code: 0 new body, 1 join, 2 cut, 3 intersect.
+function OP(k: number) {
+  return k === 0 ? adsk.fusion.FeatureOperations.NewBodyFeatureOperation : k === 1 ? adsk.fusion.FeatureOperations.JoinFeatureOperation
+    : k === 2 ? adsk.fusion.FeatureOperations.CutFeatureOperation : adsk.fusion.FeatureOperations.IntersectFeatureOperation;
+}
 function extrude(c: Component, f: Frame, prof: Profile, t: string, positive: boolean, op: number, target: BRepBody[] | null) {
-  const ei = c.features.extrudeFeatures.createInput(prof, op);
+  const ei = c.features.extrudeFeatures.createInput(prof, OP(op));
   if (positive !== f.flip) ei.setDistanceExtent(false, V(t, 'mm'));
   else ei.setOneSideExtent(adsk.fusion.DistanceExtentDefinition.create(V(t, 'mm')), adsk.fusion.ExtentDirections.NegativeExtentDirection);
   if (target) ei.participantBodies = target;
@@ -177,6 +182,7 @@ function cirPattern(c: Component, ents: any[], k: number, n: string, a: string) 
   pi.isSymmetric = false;
   return c.features.circularPatternFeatures.add(pi)!;
 }
+
 
 // datum Z-up → Fusion Y-up: ONE −90° turn about X ends every timeline (FUSION.md §12).
 function upright(c: Component) {
@@ -267,14 +273,14 @@ function run() {
   // disc: primitive
   const s0_0 = frame(root, root.xYConstructionPlane, 'disc sketch', [0, 0, 0], [1, 0, 0], [0, 1, 0]);
   circle(s0_0, 0, 0, 80, '', '', '{plate_d}');
-  const f0_0 = extrude(root, s0_0, profileOf(s0_0, 1), '{plate_t}', true, adsk.fusion.FeatureOperations.NewBodyFeatureOperation, null);
+  const f0_0 = extrude(root, s0_0, profileOf(s0_0, 1), '{plate_t}', true, 0, null);
   b0_0 = named(bodiesOf(f0_0), 'flange');
   // hole: sketch
   const pl0_0 = offsetPlane(root, 0, '{plate_t}', [0, 0, 1], 'plane pl0_0');
   const s0_1 = frame(root, pl0_0, 'hole', [0, 0, 4], [1, 0, 0], [0, 1, 0]);
   circle(s0_1, 30, 0, 5, '{bc_r}', '', '{hole_d}');
   // hole cut: extrude
-  const f0_2 = extrude(root, s0_1, profileOf(s0_1, 1), '{plate_t}', false, adsk.fusion.FeatureOperations.CutFeatureOperation, b0_0);
+  const f0_2 = extrude(root, s0_1, profileOf(s0_1, 1), '{plate_t}', false, 2, b0_0);
   // bolt circle: pattern
   const f0_3 = cirPattern(root, [f0_2], 2, '{n}', '360 deg');
   // datum's Z-up frame turned to Fusion's Y-up (FUSION.md §12)

@@ -141,8 +141,13 @@ function profileOf(f: Frame, loops: number): Profile {
 }
 
 // ---- features -------------------------------------------------------------------------
+// A body operation by its code: 0 new body, 1 join, 2 cut, 3 intersect.
+function OP(k: number) {
+  return k === 0 ? adsk.fusion.FeatureOperations.NewBodyFeatureOperation : k === 1 ? adsk.fusion.FeatureOperations.JoinFeatureOperation
+    : k === 2 ? adsk.fusion.FeatureOperations.CutFeatureOperation : adsk.fusion.FeatureOperations.IntersectFeatureOperation;
+}
 function extrude(c: Component, f: Frame, prof: Profile, t: string, positive: boolean, op: number, target: BRepBody[] | null) {
-  const ei = c.features.extrudeFeatures.createInput(prof, op);
+  const ei = c.features.extrudeFeatures.createInput(prof, OP(op));
   if (positive !== f.flip) ei.setDistanceExtent(false, V(t, 'mm'));
   else ei.setOneSideExtent(adsk.fusion.DistanceExtentDefinition.create(V(t, 'mm')), adsk.fusion.ExtentDirections.NegativeExtentDirection);
   if (target) ei.participantBodies = target;
@@ -172,6 +177,7 @@ function linPattern(c: Component, ents: any[], k: number, n: string, d: string) 
   pi.setDirectionTwo(baseAxis(c, (k + 1) % 3), V('1', ''), V('0 mm', 'mm'));
   return c.features.rectangularPatternFeatures.add(pi)!;
 }
+
 
 // datum Z-up → Fusion Y-up: ONE −90° turn about X ends every timeline (FUSION.md §12).
 function upright(c: Component) {
@@ -261,7 +267,7 @@ function run() {
   // peg: primitive
   const s0_0 = frame(root, root.xYConstructionPlane, 'peg sketch', [0, 0, 0], [1, 0, 0], [0, 1, 0]);
   circle(s0_0, 0, 0, 4, '', '', '{peg_d}');
-  const f0_0 = extrude(root, s0_0, profileOf(s0_0, 1), '{peg_h}', true, adsk.fusion.FeatureOperations.NewBodyFeatureOperation, null);
+  const f0_0 = extrude(root, s0_0, profileOf(s0_0, 1), '{peg_h}', true, 0, null);
   b0_0 = named(bodiesOf(f0_0), 'pegs');
   // row: pattern
   const f0_1 = linPattern(root, b0_0, 2, '{n_lin}', '{pitch}');

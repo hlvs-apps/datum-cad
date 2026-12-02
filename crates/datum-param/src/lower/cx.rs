@@ -667,6 +667,7 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
                     brep: Some(desc),
                 },
                 ignores,
+                reason: why.unwrap_or("").to_string(),
             }),
         );
         Ok(body)

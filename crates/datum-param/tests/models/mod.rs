@@ -817,6 +817,7 @@ pub fn frozen_join() -> ParamModel {
                 brep: Some(Box::new(box_desc([3.0, 4.0, 0.0], [15.0, 12.0, 5.0]))),
             },
             ignores: Vec::new(),
+            reason: String::new(),
         }),
     );
     b.feature(

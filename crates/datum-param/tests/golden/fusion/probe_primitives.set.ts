@@ -89,6 +89,7 @@ function checkHealth() {
 
 
 
+
 function measure(b: BRepBody) {
   const pp = b.getPhysicalProperties(adsk.fusion.CalculationAccuracy.VeryHighCalculationAccuracy);
   const bb = b.boundingBox, c = pp.centerOfMass;

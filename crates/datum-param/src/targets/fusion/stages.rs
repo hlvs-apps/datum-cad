@@ -195,6 +195,17 @@ const ABOUT_BYTES: usize = 3000;
 /// order; the LAST is the main script (it keeps the `run_order_mark` line, where the caller
 /// lists every script to run before it). `None` when the script cannot be split so.
 pub fn split_stages(main: &str, max_bytes: usize, run_order_mark: &str) -> Option<Vec<String>> {
+    split_stages_measured(main, max_bytes, run_order_mark, &|s: &str| s.len())
+}
+
+/// [`split_stages`], a stage's size taken by `measure` (the minified size, when the scripts
+/// are minified after the split).
+pub fn split_stages_measured(
+    main: &str,
+    max_bytes: usize,
+    run_order_mark: &str,
+    measure: &dyn Fn(&str) -> usize,
+) -> Option<Vec<String>> {
     let lines: Vec<&str> = main.lines().collect();
     let run_start = lines.iter().position(|l| *l == "function run() {")?;
     let run_end = run_start + lines[run_start..].iter().position(|l| *l == "}")?;
@@ -342,6 +353,12 @@ pub fn split_stages(main: &str, max_bytes: usize, run_order_mark: &str) -> Optio
                 r.strip_suffix("');")
                     .and_then(|r| r.rsplit_once(", '"))
                     .map(|(_, n)| SlotState::Named(n.to_string()))
+            } else if let Some(r) = init.strip_prefix("prismAt(") {
+                // `prismAt(c, 'name', …)` names its bodies `name`.
+                r.split_once(", '")
+                    .and_then(|(_, r)| r.split_once('\''))
+                    .filter(|(n, _)| !n.contains('\\'))
+                    .map(|(n, _)| SlotState::Named(n.to_string()))
             } else if let Some(r) = init.strip_prefix('[') {
                 let f = word(r);
                 frozen_name
@@ -570,7 +587,7 @@ pub fn split_stages(main: &str, max_bytes: usize, run_order_mark: &str) -> Optio
     // Greedy: each stage takes whole groups while the rendered stage fits.
     let total = units.len();
     let fits = |k: usize, from: usize, to: usize| -> bool {
-        render(k, to == total, from, to).is_some_and(|s| s.len() <= max_bytes)
+        render(k, to == total, from, to).is_some_and(|s| measure(&s) <= max_bytes)
     };
     let mut stages: Vec<(usize, usize)> = Vec::new();
     let (mut from, mut to) = (0usize, 0usize);
@@ -595,7 +612,7 @@ pub fn split_stages(main: &str, max_bytes: usize, run_order_mark: &str) -> Optio
     let mut out = Vec::with_capacity(n);
     for (k, &(f, t)) in stages.iter().enumerate() {
         let s = render(k, k + 1 == n, f, t)?;
-        if s.len() > max_bytes {
+        if measure(&s) > max_bytes {
             return None;
         }
         out.push(s);

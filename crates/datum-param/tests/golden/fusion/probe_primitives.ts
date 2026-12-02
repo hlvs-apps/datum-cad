@@ -206,8 +206,13 @@ function profileOf(f: Frame, loops: number): Profile {
 }
 
 // ---- features -------------------------------------------------------------------------
+// A body operation by its code: 0 new body, 1 join, 2 cut, 3 intersect.
+function OP(k: number) {
+  return k === 0 ? adsk.fusion.FeatureOperations.NewBodyFeatureOperation : k === 1 ? adsk.fusion.FeatureOperations.JoinFeatureOperation
+    : k === 2 ? adsk.fusion.FeatureOperations.CutFeatureOperation : adsk.fusion.FeatureOperations.IntersectFeatureOperation;
+}
 function extrude(c: Component, f: Frame, prof: Profile, t: string, positive: boolean, op: number, target: BRepBody[] | null) {
-  const ei = c.features.extrudeFeatures.createInput(prof, op);
+  const ei = c.features.extrudeFeatures.createInput(prof, OP(op));
   if (positive !== f.flip) ei.setDistanceExtent(false, V(t, 'mm'));
   else ei.setOneSideExtent(adsk.fusion.DistanceExtentDefinition.create(V(t, 'mm')), adsk.fusion.ExtentDirections.NegativeExtentDirection);
   if (target) ei.participantBodies = target;
@@ -251,12 +256,12 @@ function fillet(c: Component, edges: BRepEdge[], t: string, chain: boolean) {
 function combine(c: Component, targets: BRepBody[], tools: BRepBody[], op: number, keep: boolean): BRepBody[] {
   if (targets.length === 0) throw new Error('combine: the target body slot is empty');
   let ts = targets, tl = tools;
-  if (op === adsk.fusion.FeatureOperations.JoinFeatureOperation) { ts = [targets[0]]; tl = targets.slice(1).concat(tools); }
+  if (op === 1) { ts = [targets[0]]; tl = targets.slice(1).concat(tools); }
   if (tl.length === 0) return targets;
   const out: BRepBody[] = [];
   ts.forEach((t, k) => {
     const ci = c.features.combineFeatures.createInput(t, adsk.core.ObjectCollection.createWithArray(tl));
-    ci.operation = op;
+    ci.operation = OP(op);
     ci.isKeepToolBodies = keep || k < ts.length - 1;
     const f = c.features.combineFeatures.add(ci)!;
     const tool: { [t: string]: boolean } = {};
@@ -275,6 +280,7 @@ function uniqueBodies(bs: BRepBody[]): BRepBody[] {
   for (const b of bs) { if (!seen[b.entityToken]) { seen[b.entityToken] = true; r.push(b); } }
   return r;
 }
+
 
 // datum Z-up → Fusion Y-up: ONE −90° turn about X ends every timeline (FUSION.md §12).
 function upright(c: Component) {
@@ -370,29 +376,29 @@ function run() {
   // plate: primitive
   const s0_0 = frame(root, root.xYConstructionPlane, 'plate sketch', [0, 0, 0], [1, 0, 0], [0, 1, 0]);
   rect(s0_0, 0, 0, 60, 40, '', '', '{w}', '{d}');
-  const f0_0 = extrude(root, s0_0, profileOf(s0_0, 1), '{t}', true, adsk.fusion.FeatureOperations.NewBodyFeatureOperation, null);
+  const f0_0 = extrude(root, s0_0, profileOf(s0_0, 1), '{t}', true, 0, null);
   b0_0 = named(bodiesOf(f0_0), 'probe_plate');
   // round corners: fillet
   const f0_1 = fillet(root, [edgeByKey(b0_0, [0, 0, 4], [0, 0, 1]), edgeByKey(b0_0, [60, 0, 4], [0, 0, 1]), edgeByKey(b0_0, [60, 40, 4], [0, 0, 1]), edgeByKey(b0_0, [0, 40, 4], [0, 0, 1])], '{r}', false);
   // hole cylinder: primitive
   const s0_2 = frame(root, root.xYConstructionPlane, 'hole cylinder sketch', [0, 0, 0], [1, 0, 0], [0, 1, 0]);
   circle(s0_2, 0, 0, 10, '', '', '{hole_d}');
-  const f0_2 = extrude(root, s0_2, profileOf(s0_2, 1), '{t} + 2 mm', true, adsk.fusion.FeatureOperations.NewBodyFeatureOperation, null);
+  const f0_2 = extrude(root, s0_2, profileOf(s0_2, 1), '{t} + 2 mm', true, 0, null);
   b0_1 = named(bodiesOf(f0_2), 'hole tool');
   // place hole: move
   const f0_3 = translate(root, b0_1, '{w} / 4', '{d} / 2', '-1 mm');
   // cut hole: combine
-  b0_0 = named(combine(root, b0_0, b0_1, adsk.fusion.FeatureOperations.CutFeatureOperation, false), 'probe_plate');
+  b0_0 = named(combine(root, b0_0, b0_1, 2, false), 'probe_plate');
   b0_1 = [];
   // pocket box: primitive
   const s0_5 = frame(root, root.xYConstructionPlane, 'pocket box sketch', [0, 0, 0], [1, 0, 0], [0, 1, 0]);
   rect(s0_5, 0, 0, 18, 20, '', '', '{pocket_l}', '{pocket_w}');
-  const f0_5 = extrude(root, s0_5, profileOf(s0_5, 1), '{pocket_depth} + 1 mm', true, adsk.fusion.FeatureOperations.NewBodyFeatureOperation, null);
+  const f0_5 = extrude(root, s0_5, profileOf(s0_5, 1), '{pocket_depth} + 1 mm', true, 0, null);
   b0_2 = named(bodiesOf(f0_5), 'pocket tool');
   // place pocket: move
   const f0_6 = translate(root, b0_2, '{w} / 2', '({d} - {pocket_w}) / 2', '{t} - {pocket_depth}');
   // cut pocket: combine
-  b0_0 = named(combine(root, b0_0, b0_2, adsk.fusion.FeatureOperations.CutFeatureOperation, false), 'probe_plate');
+  b0_0 = named(combine(root, b0_0, b0_2, 2, false), 'probe_plate');
   b0_2 = [];
   // datum's Z-up frame turned to Fusion's Y-up (FUSION.md §12)
   upright(root);

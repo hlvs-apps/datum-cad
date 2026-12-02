@@ -43,6 +43,34 @@ pub fn part_documents(model: &ParamModel) -> Vec<(ComponentId, String)> {
         .collect()
 }
 
+/// The distinct frozen data `(key, packed)` of the part documents' timelines, in order of
+/// first use (every frozen body and every surface patch's sheet — the data the writer's
+/// `D_<key>()` reads in library mode): what [`super::brep::library_scripts`] stores once.
+pub fn library_data(model: &ParamModel, parts: &[(ComponentId, String)]) -> Vec<(String, String)> {
+    use crate::model::FeatureKind;
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (c, _) in parts {
+        let Some(comp) = model.components.get(c.0) else {
+            continue;
+        };
+        for f in &comp.features {
+            let desc = match &f.kind {
+                FeatureKind::Frozen(fz) => fz.geometry.brep.as_deref(),
+                FeatureKind::SurfacePatch { default_sheet, .. } => Some(&**default_sheet),
+                _ => None,
+            };
+            let Some(packed) = desc.and_then(|d| super::brep::packed_data(d, "library").ok()) else {
+                continue;
+            };
+            let key = super::brep::data_key(&packed);
+            if !out.iter().any(|(k, _)| *k == key) {
+                out.push((key, packed));
+            }
+        }
+    }
+    out
+}
+
 /// A length (mm) as short as it stays exact to 1e-9.
 fn num(v: f64) -> String {
     let r = (v * 1e9).round() / 1e9;

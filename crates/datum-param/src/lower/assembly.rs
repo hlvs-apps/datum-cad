@@ -622,6 +622,7 @@ fn freeze_envelope<B: GeometryBackend>(
                 brep: Some(Box::new(desc)),
             },
             ignores: Vec::new(),
+            reason: "a purchased part's envelope (no feature history)".to_string(),
         }),
     );
     Ok(())

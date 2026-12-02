@@ -230,6 +230,9 @@ struct Writer<'m> {
     planes: BTreeMap<(usize, String), String>,
     /// Per (component, path sketch): the path start, model mm.
     path_start: BTreeMap<(usize, usize), Vec3>,
+    /// The guide rail of each helix path sketch `(component, feature)`: the profile-plane
+    /// point `(u, v)` (mm) whose helix guides the sweep along it.
+    helix_rails: BTreeMap<(usize, usize), (f64, f64)>,
     /// The script id of every occurrence ([`occurrence_ids`]): its variable `o<id>` and its
     /// `tag` (what the report finds it by).
     occ_ids: OccIds,
@@ -241,8 +244,17 @@ struct Writer<'m> {
     /// attributes (stored by the data scripts, slices of at most this many bytes) instead
     /// of carrying it inline.
     data_mode: Option<usize>,
-    /// In split mode: each frozen body's name and data slices, in emission order.
+    /// In split mode: each distinct frozen data's key and slices, in emission order.
     frozen_data: Vec<(String, Vec<String>)>,
+    /// The keys of the frozen data emitted so far (`D_<key>()` once per distinct data).
+    data_keys: Vec<String>,
+    /// LIBRARY mode (a documents export): the frozen data is read from the open library
+    /// document of this identity (`brep::LIB_RUNTIME`), not carried by the script.
+    library: Option<String>,
+    /// The current component's folds ([`super::fold`]).
+    plan: super::fold::Plan,
+    /// The pose the next frozen body is built at (a fold).
+    frozen_at: Option<super::fold::Rigid>,
 }
 
 impl<'m> Writer<'m> {
@@ -609,6 +621,11 @@ impl<'m> Writer<'m> {
                     );
                     self.line(&l);
                 }
+                Curve::Polygon { vertices } if !self.varies(&vertices.iter().flat_map(|v| [v.u, v.v]).collect::<Vec<_>>()) => {
+                    // No parameter moves it: drawn exactly at its vertices, no dimensions.
+                    let uv: Vec<f64> = vertices.iter().flat_map(|v| [self.val(v.u), self.val(v.v)]).collect();
+                    self.line(&format!("polyAt({fv}, {});", nums(&uv)));
+                }
                 Curve::Polygon { vertices } => {
                     let mut pts = Vec::new();
                     let mut exs = Vec::new();
@@ -643,6 +660,28 @@ impl<'m> Writer<'m> {
                         let p = f3.point(self.val(start.u), self.val(start.v));
                         self.path_start.insert((ci, fi), p);
                     }
+                }
+                Curve::Helix { radius, pitch, turns } => {
+                    if self.varies(&[*radius, *pitch, *turns]) {
+                        self.note(format!(
+                            "{site}: the helix path is a NURBS curve FIXED at export (its radius, pitch and turns do not follow)"
+                        ));
+                    }
+                    let (r, p, t) = (self.val(*radius), self.val(*pitch), self.val(*turns));
+                    // The guide rail: the helix the profile's outermost point runs on (the
+                    // same screw motion), so the sweep turns the profile with the screw.
+                    let (ru, rv) = self.helix_rails.get(&(ci, fi)).copied().unwrap_or((r, 0.0));
+                    self.line(&format!(
+                        "const k{ci}_{fi} = helix({fv}, {}, {}, {}, {}, {});",
+                        number(r),
+                        number(p),
+                        number(t),
+                        number(ru),
+                        number(rv)
+                    ));
+                    self.line(&format!(
+                        "const pa{ci}_{fi} = pathOf({cv}, k{ci}_{fi}[0]);"
+                    ));
                 }
                 Curve::Spline { points } => {
                     let pts: Vec<String> = points.iter().map(|p| nums(&self.v3(*p))).collect();
@@ -685,19 +724,19 @@ impl<'m> Writer<'m> {
         let b = op.body().0;
         match op {
             BodyOp::New(_) => (
-                "adsk.fusion.FeatureOperations.NewBodyFeatureOperation",
+                "0",
                 "null".to_string(),
             ),
             BodyOp::Join(_) => (
-                "adsk.fusion.FeatureOperations.JoinFeatureOperation",
+                "1",
                 format!("b{ci}_{b}"),
             ),
             BodyOp::Cut(_) => (
-                "adsk.fusion.FeatureOperations.CutFeatureOperation",
+                "2",
                 format!("b{ci}_{b}"),
             ),
             BodyOp::Intersect(_) => (
-                "adsk.fusion.FeatureOperations.IntersectFeatureOperation",
+                "3",
                 format!("b{ci}_{b}"),
             ),
         }
@@ -770,11 +809,24 @@ impl<'m> Writer<'m> {
         let comp = &model.components[ci];
         let site = format!("{}/{}", comp.name, f.name);
         let fv = format!("f{ci}_{fi}");
+        if self.plan.skip.contains(&fi) {
+            self.line(&format!("// {}: move (folded into an earlier feature)", comment(&f.name)));
+            return;
+        }
         self.line(&format!(
             "// {}: {}",
             comment(&f.name),
             f.kind.construct().name()
         ));
+        if let (Some(m), FeatureKind::Primitive { shape, body }) = (self.plan.placed.get(&fi).copied(), &f.kind) {
+            self.placed_primitive(ci, cv, shape, *body, &m);
+            return;
+        }
+        if let (Some(m), FeatureKind::Move { bodies, .. }) = (self.plan.merged.get(&fi).copied(), &f.kind) {
+            let bl = self.bodies_list(ci, bodies);
+            self.line(&format!("const {fv} = moveM({cv}, {bl}, {});", rigid_ts(&m)));
+            return;
+        }
         match &f.kind {
             FeatureKind::Sketch(s) => self.sketch(ci, cv, fi, &f.name, s),
             FeatureKind::Extrude {
@@ -819,8 +871,15 @@ impl<'m> Writer<'m> {
                     }
                 }
                 let (o, t) = self.op_args(ci, *op);
+                let helix = matches!(comp.features.get(path.0).map(|f| &f.kind),
+                    Some(FeatureKind::Sketch(s)) if matches!(s.curves.first(), Some(Curve::Helix { .. })));
+                let rail = if helix {
+                    format!("k{ci}_{}[1]", path.0)
+                } else {
+                    "null".to_string()
+                };
                 let l = format!(
-                    "const {fv} = sweep({cv}, {}, pa{ci}_{}, {o}, {t});",
+                    "const {fv} = sweep({cv}, {}, pa{ci}_{}, {o}, {t}, {rail});",
                     self.profile(ci, *profile),
                     path.0
                 );
@@ -916,11 +975,9 @@ impl<'m> Writer<'m> {
                 keep_tools,
             } => {
                 let o = match op {
-                    CombineOp::Join => "adsk.fusion.FeatureOperations.JoinFeatureOperation",
-                    CombineOp::Cut => "adsk.fusion.FeatureOperations.CutFeatureOperation",
-                    CombineOp::Intersect => {
-                        "adsk.fusion.FeatureOperations.IntersectFeatureOperation"
-                    }
+                    CombineOp::Join => "1",
+                    CombineOp::Cut => "2",
+                    CombineOp::Intersect => "3",
                 };
                 let tl = self.bodies_list(ci, tools);
                 // Every body the combine leaves is the target slot's (a join of bodies that
@@ -1075,6 +1132,7 @@ impl<'m> Writer<'m> {
                     );
                     return;
                 };
+                self.frozen_at = self.plan.frozen.get(&fi).copied();
                 let Some(name) = self.exact_body(ci, cv, &site, fz.body, desc, Construct::Frozen) else {
                     return;
                 };
@@ -1089,6 +1147,50 @@ impl<'m> Writer<'m> {
                 ));
             }
         }
+    }
+
+    /// A constant move's rigid motion (`None`: a parameter drives it).
+    fn rigid(&self, m: &Motion) -> Option<super::fold::Rigid> {
+        match m {
+            Motion::Translate { offset } => (!self.varies(offset)).then(|| super::fold::Rigid {
+                t: self.v3(*offset),
+                ..super::fold::Rigid::ID
+            }),
+            Motion::Rotate { axis, angle } => {
+                let ids = [axis[0], axis[1], axis[2], *angle];
+                let a = self.v3(*axis);
+                (!self.varies(&ids) && a != [0.0; 3])
+                    .then(|| super::fold::Rigid::rotation(a, self.val(*angle)))
+            }
+        }
+    }
+
+    /// A constant `box` / `cylinder` built at its final pose `m` (vertical, [`super::fold`]):
+    /// its footprint drawn where it ends up and extruded up from its final bottom.
+    fn placed_primitive(&mut self, ci: usize, cv: &str, shape: &Primitive, body: BodyId, m: &super::fold::Rigid) {
+        let name = js(&self.body_name(ci, body));
+        let (foot, circ, lo, hi) = match *shape {
+            Primitive::Box { x, y, z } => {
+                let (x, y, z) = (self.val(x), self.val(y), self.val(z));
+                let corners = [[0.0, 0.0], [x, 0.0], [x, y], [0.0, y]];
+                let bottom: Vec<Vec3> = corners.iter().map(|c| m.apply([c[0], c[1], 0.0])).collect();
+                let top = m.apply([0.0, 0.0, z]);
+                let uv: Vec<f64> = bottom.iter().flat_map(|p| [p[0], p[1]]).collect();
+                (nums(&uv), "null".to_string(), bottom[0][2].min(top[2]), bottom[0][2].max(top[2]))
+            }
+            Primitive::Cylinder { diameter, height } => {
+                let (d, h) = (self.val(diameter), self.val(height));
+                let (b, t) = (m.apply([0.0; 3]), m.apply([0.0, 0.0, h]));
+                ("null".to_string(), nums(&[b[0], b[1], d]), b[2].min(t[2]), b[2].max(t[2]))
+            }
+            _ => return,
+        };
+        self.line(&format!(
+            "b{ci}_{} = prismAt({cv}, {name}, {foot}, {circ}, {}, {});",
+            body.0,
+            number(lo),
+            number(hi - lo)
+        ));
     }
 
     fn exact_body(&mut self, ci: usize, cv: &str, site: &str, body: BodyId,
@@ -1117,29 +1219,38 @@ impl<'m> Writer<'m> {
             name = format!("{stem}_{k}");
             k += 1;
         }
-        let built = match self.data_mode {
-            None => super::brep::frozen_body_ts(desc, &name).map(|ts| (ts, None)),
-            Some(max) => super::brep::frozen_body_reader(desc, &name, max)
-                .map(|(ts, slices)| (ts, Some(slices))),
-        };
-        match built {
-            Ok((ts, slices)) => {
-                self.frozen_names.push(name.clone());
-                self.frozen_fns.push(ts);
-                if let Some(slices) = slices {
-                    self.frozen_data.push((name.clone(), slices));
-                }
-                self.line(&format!(
-                    "b{ci}_{} = [datumFrozen_{name}({cv})];",
-                    body.0
-                ));
-                Some(name)
-            }
+        let packed = match super::brep::packed_data(desc, &name) {
+            Ok(p) => p,
             Err(e) => {
                 self.unsupported(site, construct, &e.to_string());
-                None
+                return None;
+            }
+        };
+        // Equal data is carried once (`D_<key>()`): a part's identical threaded holes share it.
+        let key = super::brep::data_key(&packed);
+        if !self.data_keys.contains(&key) {
+            self.data_keys.push(key.clone());
+            match (&self.library, self.data_mode) {
+                (Some(lib), _) => self.frozen_fns.push(super::brep::data_fn_library(&key, lib)),
+                (None, None) => self.frozen_fns.push(super::brep::data_fn_inline(&key, &packed)),
+                (None, Some(max)) => {
+                    let (f, slices) = super::brep::data_fn_reader(&key, &packed, max);
+                    self.frozen_fns.push(f);
+                    self.frozen_data.push((key.clone(), slices));
+                }
             }
         }
+        self.frozen_names.push(name.clone());
+        self.frozen_fns.push(super::brep::body_fn(desc, &name, &key));
+        match self.frozen_at.take() {
+            Some(m) => self.line(&format!(
+                "b{ci}_{} = [datumFrozen_{name}({cv}, {})];",
+                body.0,
+                rigid_ts(&m)
+            )),
+            None => self.line(&format!("b{ci}_{} = [datumFrozen_{name}({cv})];", body.0)),
+        }
+        Some(name)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1156,7 +1267,7 @@ impl<'m> Writer<'m> {
         let fv = format!("f{ci}_{fi}");
         let sv = format!("s{ci}_{fi}");
         let bn = js(&self.body_name(ci, body));
-        let new = "adsk.fusion.FeatureOperations.NewBodyFeatureOperation";
+        let new = "0";
         let sk = js(&format!("{name} sketch"));
         let half = |s: &str| format!("({s}) / 2");
         match *shape {
@@ -1342,9 +1453,15 @@ impl<'m> Writer<'m> {
                 .collect();
             self.line(&format!("let {};", decl.join(", ")));
         }
+        self.plan = {
+            let motion = |m: &Motion| self.rigid(m);
+            let constant = |p: &Primitive| !self.varies(&primitive_exprs(p));
+            super::fold::plan(comp, &motion, &constant)
+        };
         for (fi, f) in comp.features.iter().enumerate() {
             self.feature(ci, cv, fi, f);
         }
+        self.plan = super::fold::Plan::default();
         if !comp.bodies.is_empty() {
             self.line("// datum's Z-up frame turned to Fusion's Y-up (FUSION.md §12)");
             self.line(&format!("upright({cv});"));
@@ -2213,8 +2330,94 @@ fn header(model: &ParamModel, notes: &[String]) -> String {
     h
 }
 
+/// The expressions of a primitive's sizes.
+fn primitive_exprs(p: &Primitive) -> Vec<ExprId> {
+    match *p {
+        Primitive::Box { x, y, z } => vec![x, y, z],
+        Primitive::Cylinder { diameter, height } => vec![diameter, height],
+        Primitive::Cone { base_diameter, top_diameter, height } => vec![base_diameter, top_diameter, height],
+        Primitive::Sphere { diameter } => vec![diameter],
+    }
+}
+
+/// A rigid motion as the 12 numbers `[r | t]` row-major (t in mm) the prelude's `moveM` and
+/// the frozen bodies take.
+fn rigid_ts(m: &super::fold::Rigid) -> String {
+    let mut v = Vec::with_capacity(12);
+    for i in 0..3 {
+        v.extend_from_slice(&m.r[i]);
+        v.push(m.t[i]);
+    }
+    nums(&v)
+}
+
+/// For every helix path sketch `(component, feature)` a sweep runs along: the radial
+/// offset (mm, at the export values) of the outermost point of the swept profile — where
+/// the guide rail runs that turns the profile with the screw motion.
+fn helix_rails(model: &ParamModel) -> BTreeMap<(usize, usize), (f64, f64)> {
+    let val = |id: ExprId| model.arena.value(id).map_or(0.0, |q| q.value);
+    let mut out = BTreeMap::new();
+    for (ci, comp) in model.components.iter().enumerate() {
+        for f in &comp.features {
+            let FeatureKind::Sweep { profile, path, .. } = &f.kind else {
+                continue;
+            };
+            let sketch = |id: FeatureId| match comp.features.get(id.0).map(|f| &f.kind) {
+                Some(FeatureKind::Sketch(s)) => Some(s),
+                _ => None,
+            };
+            if !matches!(sketch(*path).and_then(|s| s.curves.first()), Some(Curve::Helix { .. })) {
+                continue;
+            }
+            // The profile's points that bound it (vertices, arc points, a circle's extremes).
+            let mut pts: Vec<(f64, f64)> = Vec::new();
+            for c in sketch(*profile).map(|s| s.curves.as_slice()).unwrap_or(&[]) {
+                let p = |q: &P2| (val(q.u), val(q.v));
+                match c {
+                    Curve::Polygon { vertices } => pts.extend(vertices.iter().map(p)),
+                    Curve::Outline { start, segments } | Curve::Chain { start, segments } => {
+                        pts.push(p(start));
+                        for g in segments {
+                            match g {
+                                Segment::Line { to } => pts.push(p(to)),
+                                Segment::Arc { mid, to, .. } => pts.extend([p(mid), p(to)]),
+                            }
+                        }
+                    }
+                    Curve::Rect { corner, width, height } => {
+                        let (u, v) = p(corner);
+                        pts.extend([(u, v), (u + val(*width), v + val(*height))]);
+                    }
+                    Curve::Circle { center, diameter } => {
+                        let ((u, v), r) = (p(center), val(*diameter) / 2.0);
+                        pts.extend([(u - r, v - r), (u + r, v + r)]);
+                    }
+                    Curve::Ellipse { center, width, height } => {
+                        let ((u, v), a, b) = (p(center), val(*width) / 2.0, val(*height) / 2.0);
+                        pts.extend([(u - a, v - b), (u + a, v + b)]);
+                    }
+                    Curve::Spline { .. } | Curve::Helix { .. } => {}
+                }
+            }
+            // The rail runs through the centre of the profile's box: through a vertex
+            // Fusion's sweep fails (ASM_SWEEP_INTERNAL_ERROR, measured 2026-12-02); inside
+            // or outside the section it turns the profile the same.
+            let pts: Vec<(f64, f64)> = pts.into_iter().filter(|q| q.0.is_finite() && q.1.is_finite()).collect();
+            if !pts.is_empty() {
+                let (mut lo, mut hi) = ((f64::INFINITY, f64::INFINITY), (f64::NEG_INFINITY, f64::NEG_INFINITY));
+                for q in pts {
+                    lo = (lo.0.min(q.0), lo.1.min(q.1));
+                    hi = (hi.0.max(q.0), hi.1.max(q.1));
+                }
+                out.insert((ci, path.0), ((lo.0 + hi.0) / 2.0, (lo.1 + hi.1) / 2.0));
+            }
+        }
+    }
+    out
+}
+
 fn build_script(model: &ParamModel, options: &EmitOptions) -> Result<String, EmitError> {
-    build_script_mode(model, options, None).map(|(s, _)| s)
+    build_script_mode(model, options, None, None).map(|(s, _)| s)
 }
 
 /// Every frozen body's name and data slices (split mode).
@@ -2227,6 +2430,7 @@ fn build_script_mode(
     model: &ParamModel,
     options: &EmitOptions,
     data_mode: Option<usize>,
+    library: Option<&str>,
 ) -> Result<(String, FrozenData), EmitError> {
     model.validate().map_err(EmitError::Invalid)?;
     let flatten = root_component(model, &options.scope)?;
@@ -2240,11 +2444,16 @@ fn build_script_mode(
         comp_var: BTreeMap::new(),
         planes: BTreeMap::new(),
         path_start: BTreeMap::new(),
+        helix_rails: helix_rails(model),
         occ_ids: occurrence_ids(model, flatten),
         frozen_names: Vec::new(),
         frozen_fns: Vec::new(),
         data_mode,
         frozen_data: Vec::new(),
+        data_keys: Vec::new(),
+        library: library.map(str::to_string),
+        plan: super::fold::Plan::default(),
+        frozen_at: None,
     };
     w.line("const t0 = Date.now();");
     w.line("const app = adsk.core.Application.get();");
@@ -2340,6 +2549,10 @@ fn build_script_mode(
         // The frozen-body interpreter once, then one function per frozen body.
         s.push_str(super::brep::RUNTIME);
         s.push('\n');
+        if w.library.is_some() {
+            s.push_str(super::brep::LIB_RUNTIME);
+            s.push('\n');
+        }
         for f in &w.frozen_fns {
             s.push_str(f);
             s.push('\n');
@@ -2370,17 +2583,62 @@ pub fn emit_calls(
     options: &EmitOptions,
     max_bytes: usize,
 ) -> Result<Vec<OutputFile>, EmitError> {
-    let single = build_script(model, options)?;
+    emit_calls_with(model, options, max_bytes, None, true)
+}
+
+/// [`emit_calls`]; with `library` (a documents export, [`super::documents`]) every frozen
+/// body reads its data from the open library document of that identity instead of carrying
+/// it (`brep::library_scripts` writes the library). `minify`: every file without comments
+/// and spare whitespace ([`super::minify`], sizes taken minified); else the readable text.
+pub fn emit_calls_with(
+    model: &ParamModel,
+    options: &EmitOptions,
+    max_bytes: usize,
+    library: Option<&str>,
+    minify: bool,
+) -> Result<Vec<OutputFile>, EmitError> {
+    let files = split_calls(model, options, max_bytes, library, &|s: &str| {
+        if minify {
+            super::minify::minify(s).len()
+        } else {
+            s.len()
+        }
+    })?;
+    Ok(if minify {
+        files
+            .into_iter()
+            .map(|f| OutputFile {
+                contents: super::minify::minify(&f.contents),
+                ..f
+            })
+            .collect()
+    } else {
+        files
+    })
+}
+
+fn split_calls(
+    model: &ParamModel,
+    options: &EmitOptions,
+    max_bytes: usize,
+    library: Option<&str>,
+    measure: &dyn Fn(&str) -> usize,
+) -> Result<Vec<OutputFile>, EmitError> {
+    let single = build_script_mode(model, options, None, library)?.0;
     let one = |contents: String| OutputFile {
         path: format!("{}.ts", options.stem),
         contents,
     };
-    if single.len() <= max_bytes {
+    if measure(&single) <= max_bytes {
         return Ok(vec![one(single)]);
     }
     // Each data script's own lines (comments, `run()`) take well under 1 KB.
     let budget = max_bytes.saturating_sub(1024).max(1024);
-    let (main, data) = build_script_mode(model, options, Some(budget))?;
+    let (main, data) = if library.is_some() {
+        (single.clone(), Vec::new())
+    } else {
+        build_script_mode(model, options, Some(budget), None)?
+    };
     let identity = export_identity(model, &options.stem, &options.scope);
     let (main, scripts) = if data.is_empty() {
         (single, Vec::new())
@@ -2400,8 +2658,8 @@ pub fn emit_calls(
     let count = out.len().to_string();
     // Still too large: the build itself in STAGES (whole sections per call), when it splits.
     // (Room for the run-order lines and the `// datum export` mark a caller puts first.)
-    let staged = if main.len() > max_bytes {
-        super::stages::split_stages(&main, max_bytes.saturating_sub(512), DATA_SCRIPTS_MARK)
+    let staged = if measure(&main) > max_bytes {
+        super::stages::split_stages_measured(&main, max_bytes.saturating_sub(512), DATA_SCRIPTS_MARK, measure)
     } else {
         None
     };
@@ -2472,12 +2730,15 @@ pub fn data_script_name(stem: &str, k: usize) -> String {
 pub struct FusionCallsTarget {
     /// The most bytes one script may carry (about; [`MAX_CALL_BYTES`] for the Fusion MCP).
     pub max_call_bytes: usize,
+    /// Minify every script ([`super::minify`]); `false` writes the readable text.
+    pub minify: bool,
 }
 
 impl Default for FusionCallsTarget {
     fn default() -> Self {
         FusionCallsTarget {
             max_call_bytes: MAX_CALL_BYTES,
+            minify: true,
         }
     }
 }
@@ -2496,7 +2757,7 @@ impl ParamTarget for FusionCallsTarget {
         model: &ParamModel,
         options: &EmitOptions,
     ) -> Result<Vec<OutputFile>, EmitError> {
-        emit_calls(model, options, self.max_call_bytes)
+        emit_calls_with(model, options, self.max_call_bytes, None, self.minify)
     }
 }
 

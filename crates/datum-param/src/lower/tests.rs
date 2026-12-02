@@ -650,7 +650,7 @@ fn fusion_script(params: &str, body: &str) -> String {
         scope: crate::target::Scope::Component(ComponentId(0)),
         report: true,
     };
-    let files = crate::targets::fusion::emit_calls(&m, &opts, usize::MAX).expect("emitted");
+    let files = crate::targets::fusion::emit_calls_with(&m, &opts, usize::MAX, None, false).expect("emitted");
     files.into_iter().map(|f| f.contents).collect()
 }
 
@@ -678,7 +678,7 @@ fn a_cut_by_a_union_of_boxes_takes_every_box_and_keeps_every_piece() {
     );
     // The cut takes BOTH boxes, and its result is the target slot again — every body of it.
     let cut = line_of(&s, "b0_0 = named(combine(root, b0_0, ");
-    assert!(cut.contains("[...b0_1, ...b0_2]") && cut.contains("CutFeatureOperation"), "{cut}");
+    assert!(cut.contains("[...b0_1, ...b0_2], 2, false)"), "{cut}");
     assert!(cut.ends_with(", 'p');"), "{cut}");
     // No feature reads only the first body of a slot.
     assert!(!s.contains("b0_0[0]") && !s.contains("b0_1[0]"), "{s}");
@@ -694,7 +694,7 @@ fn a_fuse_of_parts_that_do_not_touch_is_moved_whole() {
          0mm, 0mm, dz);",
     );
     // The join re-takes the slot (Fusion leaves two bodies) BEFORE the move moves it.
-    let join = at_line(&s, "b0_0 = named(combine(root, b0_0, b0_1, adsk.fusion.FeatureOperations.JoinFeatureOperation");
+    let join = at_line(&s, "b0_0 = named(combine(root, b0_0, b0_1, 1, false)");
     let mv = at_line(&s, "= translate(root, b0_0, '0 mm', '0 mm', '{dz}');");
     assert!(join < mv, "{s}");
     // A slot of several bodies joins them all into its first.
@@ -712,7 +712,7 @@ fn a_cut_by_a_pattern_of_copies_takes_every_copy() {
     let pat = line_of(&s, "b0_1 = named(uniqueBodies(b0_1.concat(bodiesOf(");
     assert!(pat.contains("), 'cylinder"), "{pat}");
     let mv = at_line(&s, "= translate(root, b0_1, '5 mm', '5 mm', '5 mm');");
-    let cut = at_line(&s, "b0_0 = named(combine(root, b0_0, b0_1, adsk.fusion.FeatureOperations.CutFeatureOperation");
+    let cut = at_line(&s, "b0_0 = named(combine(root, b0_0, b0_1, 2, false)");
     assert!(at_line(&s, "b0_1 = named(uniqueBodies(") < mv && mv < cut, "{s}");
 }
 
@@ -735,10 +735,10 @@ fn a_group_that_crosses_a_stage_boundary_is_taken_back_whole() {
         scope: crate::target::Scope::Component(ComponentId(0)),
         report: true,
     };
-    let one = crate::targets::fusion::emit_calls(&m, &opts, usize::MAX).expect("one")[0]
+    let one = crate::targets::fusion::emit_calls_with(&m, &opts, usize::MAX, None, false).expect("one")[0]
         .contents
         .len();
-    let files = crate::targets::fusion::emit_calls(&m, &opts, one * 2 / 3).expect("staged");
+    let files = crate::targets::fusion::emit_calls_with(&m, &opts, one / 2, None, false).expect("staged");
     assert!(files.len() >= 2, "{}", files.len());
     let last = &files.last().expect("main").contents;
     // The stage that cuts takes the fused group back by its name — EVERY body of it: the
@@ -748,9 +748,9 @@ fn a_group_that_crosses_a_stage_boundary_is_taken_back_whole() {
     let taker = staged
         .iter()
         .find(|s| s.contains(&format!("let b0_1: BRepBody[] = BN(root, '{group}');")))
-        .unwrap_or_else(|| panic!("no stage takes `{group}` back"));
+        .unwrap_or_else(|| panic!("no stage takes `{group}` back: {staged:#?}"));
     assert!(taker.contains("return r.concat(m.map((x) => x[1]));"), "{taker}");
-    assert!(taker.contains("b0_0 = named(combine(root, b0_0, b0_1, adsk.fusion.FeatureOperations.CutFeatureOperation"));
+    assert!(taker.contains("b0_0 = named(combine(root, b0_0, b0_1, 2, false)"));
     assert!(last.contains("report({") && staged.iter().any(|s| s.contains("upright(root);")));
 }
 

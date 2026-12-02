@@ -89,6 +89,10 @@ pub struct TargetArgs<'a> {
     /// `--documents`: one Fusion document per distinct part plus an assembly document
     /// (`datum_param::targets::fusion::documents`).
     pub documents: bool,
+    /// `--explain-frozen`: a `note:` per frozen body — why, and what it costs.
+    pub explain_frozen: bool,
+    /// `--readable`: write the scripts as generated (comments, layout), not minified.
+    pub readable: bool,
 }
 
 /// The warning codes of a FALLBACK — what `--strict` refuses (see the module docs).
@@ -110,6 +114,43 @@ fn exit_of(diags: &[datum_core::Diagnostic]) -> ExitCode {
         ExitCode::from(2)
     } else {
         ExitCode::FAILURE
+    }
+}
+
+/// `--explain-frozen`: one `note:` per frozen body of the model — the component, the
+/// feature, what it froze, why, its faces and the bytes of script data it costs.
+fn explain_frozen(model: &datum_param::model::ParamModel) {
+    use datum_param::model::FeatureKind;
+    let mut n = 0;
+    for c in &model.components {
+        for f in &c.features {
+            let FeatureKind::Frozen(fz) = &f.kind else {
+                continue;
+            };
+            n += 1;
+            let why = if fz.reason.is_empty() {
+                "no parametric form recorded".to_string()
+            } else {
+                fz.reason.clone()
+            };
+            let cost = match fz.geometry.brep.as_deref() {
+                Some(d) => {
+                    let faces = d.faces.len();
+                    let bytes = datum_param::targets::fusion::brep::frozen_body_ts(d, "x")
+                        .map(|t| format!("{} bytes of script data", t.len()))
+                        .unwrap_or_else(|e| format!("not writable: {e}"));
+                    format!("{faces} faces, {bytes}")
+                }
+                None => "no B-rep".to_string(),
+            };
+            eprintln!(
+                "note: frozen in `{}`: {} ({}): {why} — {cost}",
+                c.name, f.name, fz.geometry.id
+            );
+        }
+    }
+    if n == 0 {
+        eprintln!("note: nothing is frozen");
     }
 }
 
@@ -407,6 +448,7 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
     };
     let target = datum_param::targets::fusion::FusionCallsTarget {
         max_call_bytes: call_bytes(),
+        minify: !args.readable,
     };
     let (lowered, files) = match emit(
         &prepared,
@@ -430,6 +472,9 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
         eprint!("{}", render_all_mapped(&lowered.diagnostics, &source));
     }
     let model = &lowered.model;
+    if args.explain_frozen {
+        explain_frozen(model);
+    }
 
     // The files: the build script, the parameters script, the frozen-data scripts.
     let scope = match scope_of(model) {
@@ -618,31 +663,50 @@ fn documents_files(
     tag: &str,
     target: &datum_param::targets::fusion::FusionCallsTarget,
 ) -> Result<Vec<(String, String)>, String> {
-    use datum_param::target::{EmitOptions, ParamTarget, Scope};
+    use datum_param::target::{EmitOptions, Scope};
     use datum_param::targets::fusion::documents::{assembly_scripts, part_documents};
     let parts = part_documents(model);
     let mut out: Vec<(String, String)> = Vec::new();
     let mut index = String::from(
-        "// DOCUMENTS: run every part's scripts in a NEW document and save it under its name into \
-         the target folder, then the assembly scripts in order (the runner puts the folder in):\n",
+        "// DOCUMENTS: run the LIBRARY scripts first (they open the frozen-data library document, \
+         kept open while the parts build), then every part's scripts in a NEW document and save \
+         it under its name into the target folder, then the assembly scripts in order (the \
+         runner puts the folder in):\n",
     );
+    let file_stem = format!("{stem}.{tag}");
+    let identity = datum_param::targets::fusion::export_identity(model, &file_stem, &Scope::Assembly);
+    // The frozen data every part shares, stored ONCE per session in the library document.
+    let budget = target.max_call_bytes.saturating_sub(1024).max(1024);
+    let lib = datum_param::targets::fusion::documents::library_data(model, &parts);
+    let library = !lib.is_empty();
+    if library {
+        let scripts = datum_param::targets::fusion::brep::library_scripts(&lib, budget, &identity);
+        for (k, mut contents) in scripts.into_iter().enumerate() {
+            if target.minify {
+                contents = datum_param::targets::fusion::minify::minify(&contents);
+            }
+            let name = format!("{file_stem}.lib-{:02}.ts", k + 1);
+            index.push_str(&format!("//   LIBRARY {}: {name}\n", k + 1));
+            out.push((name, contents));
+        }
+    }
     for (id, name) in &parts {
         let part_stem = format!("{stem}.{}.{tag}", datum_core::part_plan::sanitize(name));
-        let files = target
-            .emit(
-                model,
-                &EmitOptions {
-                    stem: part_stem.clone(),
-                    scope: Scope::Component(*id),
-                    report: true,
-                },
-            )
-            .map_err(|e| format!("part `{name}`: {e:?}"))?;
+        let files = datum_param::targets::fusion::emit_calls_with(
+            model,
+            &EmitOptions {
+                stem: part_stem.clone(),
+                scope: Scope::Component(*id),
+                report: true,
+            },
+            target.max_call_bytes,
+            library.then_some(identity.as_str()),
+            target.minify,
+        )
+        .map_err(|e| format!("part `{name}`: {e:?}"))?;
         index.push_str(&format!("//   PART {name}: {part_stem}.ts\n"));
         out.extend(files.into_iter().map(|f| (f.path, f.contents)));
     }
-    let file_stem = format!("{stem}.{tag}");
-    let identity = datum_param::targets::fusion::export_identity(model, &file_stem, &Scope::Assembly);
     let mut scripts = assembly_scripts(model, &identity, &parts, target.max_call_bytes.saturating_sub(4096))
         .map_err(|e| format!("{e:?}"))?;
     let n = scripts.len();
@@ -657,6 +721,11 @@ fn documents_files(
         .collect();
     for (k, name) in names.iter().enumerate() {
         index.push_str(&format!("//   ASSEMBLY {}: {name}\n", k + 1));
+    }
+    if target.minify {
+        for sc in &mut scripts {
+            *sc = datum_param::targets::fusion::minify::minify(sc);
+        }
     }
     if let Some(last) = scripts.last_mut() {
         *last = index + last;
