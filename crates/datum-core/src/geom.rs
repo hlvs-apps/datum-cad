@@ -5182,7 +5182,7 @@ fn lower_root(
                 warnings.extend(untraced.iter().map(|u| u.warning(design)));
                 // The unions that hold a turned part — the root among them — are rebuilt
                 // from it, so `clearance(machine, x)` reads the envelope too.
-                recompose_turned_unions(design, backend, &before, &mut placements);
+                recompose_placed_unions(design, backend, &before, &mut placements);
                 if let Some(r) = placement_of(&placements, root) {
                     handle = r;
                 }
@@ -5218,7 +5218,7 @@ fn lower_root(
 /// INDETERMINATE, never a pass). The entries are in bottom-up order (a union's members are
 /// recorded while it is lowered, before it is), so one forward pass rebuilds nested unions
 /// before the unions that hold them.
-fn recompose_turned_unions(
+pub(crate) fn recompose_placed_unions(
     design: &Design,
     backend: &mut impl GeometryBackend,
     before: &[(ShapeId, Handle)],

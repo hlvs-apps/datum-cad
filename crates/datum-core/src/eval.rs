@@ -4224,6 +4224,10 @@ impl<'a> Evaluator<'a> {
             | "spring_strip"
             | "disc_spring"
             | "wave_spring"
+            | "printed_leaf"
+            | "printed_coil"
+            | "leaf_between"
+            | "spring_fem"
             | "o_ring"
             | "o_ring_gland"
             | "spring"
@@ -5994,6 +5998,9 @@ impl<'a> Evaluator<'a> {
                     max_play: play.value,
                 }))
             }
+            ("printed_leaf" | "printed_coil" | "leaf_between" | "spring_fem", _) => {
+                self.eval_printed_spring(name, argv, span)
+            }
             ("spring", [a, b, (Value::Spring(spring, _), _), rest @ ..]) => {
                 let a = self.spring_frame(a)?;
                 let b = self.spring_frame(b)?;
@@ -6010,11 +6017,13 @@ impl<'a> Evaluator<'a> {
                     }
                 };
                 let kind = self.design.springs.get(spring.0).map(|spec| spec.kind);
-                if !(matches!(kind, Some(SpringKind::Compression(_)))
-                    || guide.is_none()
-                        && matches!(kind, Some(SpringKind::Extension(_) | SpringKind::Strip(_))))
+                if !(matches!(
+                    kind,
+                    Some(SpringKind::Compression(_) | SpringKind::PrintedCoil(_))
+                ) || guide.is_none()
+                    && matches!(kind, Some(SpringKind::Extension(_) | SpringKind::Strip(_))))
                 {
-                    self.fatal("spring requires an axial kind; the optional guide is supported for compression coils", span, "E0831");
+                    self.fatal("spring requires an axial kind; the optional guide is supported for round-wire and printed compression coils", span, "E0831");
                     return Err(Abort);
                 }
                 self.register_spring_site(*spring, a, b, SpringMount::Axial { guide }, span)
@@ -6086,6 +6095,177 @@ impl<'a> Evaluator<'a> {
             }
             _ => {
                 self.fatal(format!("invalid arguments to `{name}`"), span, "E0831");
+                Err(Abort)
+            }
+        }
+    }
+
+    fn eval_printed_spring(
+        &mut self,
+        name: &str,
+        argv: &[(Value, Span)],
+        span: Span,
+    ) -> EvalOut<Value> {
+        use crate::spring::printed::{self, Coil, Leaf};
+        match (name, argv) {
+            (
+                "printed_leaf",
+                [(Value::Number(l, _), _), (Value::Number(b, _), _), (Value::Number(t, _), _), (Value::Number(root, _), _), (Value::Number(r, _), _)],
+            ) => {
+                let Some(leaf) = Leaf::new([l.value, b.value, t.value, root.value, r.value]) else {
+                    self.fatal(
+                        "printed leaf needs len/t ≥ 10, width ≥ t and t ≤ nose radius < len",
+                        span,
+                        "E0848",
+                    );
+                    return Err(Abort);
+                };
+                self.spend_n(9, span)?;
+                let mark = self.ir_mark();
+                let shape = leaf.relaxed(&mut self.design, span);
+                let derived = if argv
+                    .iter()
+                    .all(|(v, _)| matches!(v, Value::Number(_, Sym::Const)))
+                {
+                    Sym::Const
+                } else {
+                    Sym::Untracked
+                };
+                self.bind_since(mark, derived, span);
+                self.design.printed_leaves.insert(shape, leaf);
+                Ok(Value::Shape(shape))
+            }
+            (
+                "printed_coil",
+                [(Value::Number(d, _), _), (Value::Number(b, _), _), (Value::Number(t, _), _), (Value::Number(l, _), _), (Value::Number(n, _), _), (Value::Material(material), _), (Value::Tuple(up), _)],
+            ) => {
+                let [Value::Number(x, _), Value::Number(y, _), Value::Number(z, _)] = up.as_slice()
+                else {
+                    self.fatal(
+                        "printed coil needs a nonzero print direction",
+                        span,
+                        "E0848",
+                    );
+                    return Err(Abort);
+                };
+                let Some(coil) = Coil::new(
+                    [d.value, b.value, t.value, l.value, n.value],
+                    material,
+                    [x.value, y.value, z.value],
+                ) else {
+                    self.fatal("printed coil dimensions, filament or print direction are outside the supported model", span, "E0848");
+                    return Err(Abort);
+                };
+                self.spend(span)?;
+                let id = SpringId(self.design.springs.len());
+                self.design.springs.push(SpringSpec {
+                    kind: SpringKind::PrintedCoil(coil),
+                    span,
+                });
+                let constant = argv.iter().all(|(v, _)| match v {
+                    Value::Material(_) | Value::Number(_, Sym::Const) => true,
+                    Value::Tuple(items) => items
+                        .iter()
+                        .all(|v| matches!(v, Value::Number(_, Sym::Const))),
+                    _ => false,
+                });
+                Ok(Value::Spring(id, constant))
+            }
+            ("leaf_between", [(placed, at), b]) => {
+                self.spend_n(self.design.shapes.len() as u64, span)?;
+                let Some(placed) = placed.as_shape() else {
+                    self.fatal(
+                        "leaf_between needs a placed printed_leaf feature",
+                        *at,
+                        "E0831",
+                    );
+                    return Err(Abort);
+                };
+                let Some((_, leaf, tf)) = printed::trace(&self.design, placed) else {
+                    self.fatal(
+                        "leaf_between needs a printed_leaf placed with move or rotate",
+                        *at,
+                        "E0831",
+                    );
+                    return Err(Abort);
+                };
+                self.spend_n(self.design.spring_sites.len() as u64, span)?;
+                if self.design.spring_sites.iter().any(|site| {
+                    let SpringEnd::Located(a) = site.a;
+                    site.mount == SpringMount::Leaf
+                        && self
+                            .design
+                            .interfaces
+                            .get(a.interface)
+                            .is_some_and(|i| i.face.shape == placed)
+                }) {
+                    self.fatal(
+                        "this placed leaf already has a pad application",
+                        *at,
+                        "E0831",
+                    );
+                    return Err(Abort);
+                }
+                let b = self.spring_frame(b)?;
+                self.spend_n(2, span)?;
+                let mark = self.ir_mark();
+                let interface = self.design.interfaces.len();
+                self.design.interfaces.push(crate::ir::Interface {
+                    face: crate::ir::FaceRef {
+                        shape: placed,
+                        name: "root".into(),
+                    },
+                    signature: crate::ir::Signature::Generic {
+                        struct_name: "printed_leaf".into(),
+                        fields: BTreeMap::new(),
+                    },
+                    span: *at,
+                    frame: Some(crate::ir::MateFrame {
+                        rot: tf.rot,
+                        origin: tf.trans,
+                    }),
+                    locator: None,
+                });
+                self.bind_since(mark, Sym::Untracked, span);
+                let id = SpringId(self.design.springs.len());
+                self.design.springs.push(SpringSpec {
+                    kind: SpringKind::Leaf(leaf),
+                    span,
+                });
+                self.register_spring_site(
+                    id,
+                    PartFrame {
+                        interface,
+                        span: *at,
+                    },
+                    b,
+                    SpringMount::Leaf,
+                    span,
+                )
+            }
+            ("spring_fem", [(Value::SpringSite(id), at)]) => {
+                let kind = self
+                    .design
+                    .spring_sites
+                    .get(id.0)
+                    .and_then(|s| self.design.springs.get(s.spring.0))
+                    .map(|s| s.kind);
+                if !matches!(kind, Some(SpringKind::Leaf(_) | SpringKind::PrintedCoil(_))) {
+                    self.fatal(
+                        "spring_fem requires a printed spring application",
+                        *at,
+                        "E0848",
+                    );
+                    return Err(Abort);
+                }
+                self.spend_n(self.design.fem_springs.len().saturating_add(1) as u64, span)?;
+                if !self.design.fem_springs.contains(id) {
+                    self.design.fem_springs.push(*id);
+                }
+                Ok(Value::Unit)
+            }
+            _ => {
+                self.fatal(format!("invalid arguments to `{name}`"), span, "E0848");
                 Err(Abort)
             }
         }
@@ -6421,6 +6601,8 @@ impl<'a> Evaluator<'a> {
                                 SpringKind::Compression(_)
                                     | SpringKind::Extension(_)
                                     | SpringKind::Strip(_)
+                                    | SpringKind::Leaf(_)
+                                    | SpringKind::PrintedCoil(_)
                             )
                         )
                     };
@@ -11262,6 +11444,10 @@ fn is_builtin(name: &str) -> bool {
             | "spring_strip"
             | "disc_spring"
             | "wave_spring"
+            | "printed_leaf"
+            | "printed_coil"
+            | "leaf_between"
+            | "spring_fem"
             | "o_ring"
             | "o_ring_gland"
             | "spring"

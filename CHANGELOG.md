@@ -22,6 +22,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   single-turn wave springs, and geometry-only O-ring face glands. Check
   kind-specific force, torque, capture and fit, and include the working shapes in
   assembled STEP, Fusion export and the BOM.
+- Fuse a printed leaf spring into its host or apply a separate rectangular printed
+  coil. Check finished root attachment, installed clearance, repeated strain and
+  layer orientation, and request a linear cross-check with `spring_fem`. Assembled
+  STEP shows the working shape. Fabrication STEP/STL preserves the relaxed print.
+  [Integral leaf](examples/printed_leaf_spring.datum) · [Printed coil](examples/printed_coil_spring.datum)
 - Settle passive spring mechanisms under `load` and unilateral `spring_stop` contact.
   Assembly verifies finished stop bearings and reports preload-held contact, reaction
   and signed holding effort. Use `stop_reaction`, `drive_force` and `drive_torque`

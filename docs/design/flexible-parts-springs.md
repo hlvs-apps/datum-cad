@@ -813,6 +813,10 @@ package and review `golden_check` changes individually.
 - **P3d torsion mounting.** Try prewind outside the assembly, then pure axial axle entry and hub closure using exact swept obstruction solids. Fixed closed slots can require a coordinated winding and hub-turn maneuver, which this planner leaves W0832.
 - **P3d axial mounts.** Extension uses pin restraints and the strip springs use bearing-plane restraints. The optional axial rod/bore declaration remains available for compression coils. Strip and gland installation require a straight closing member and a secured closure.
 
+- **P3e printed spring limits.** A printed coil requires explicit positive capture and supports up to 32 active turns to bound sweep work. The free/loaded geometry uses a single upright point-path sweep with smooth pitch transitions at the inactive ends, clipped to ground planes.
+- **P3e working views.** Point-path fitting is checked on the finished working shapes at the measured poses. Direct single-site rail intervals use padded section enclosures for the analytic leaf family and an annular stock bound for the coil. Coupled drivers, interacting springs and unsupported mounting paths remain indeterminate.
+- **P3e FEM.** The linear cross-check clamps the relaxed host behind the root or the coil's lower end and loads the crown or upper end. It screens measured strain against the repeated allowable, and returns W0833 when the mesh, operating range or small-displacement model cannot corroborate the analytic response. Limits are 5% of span for a leaf and the smaller of 10% of free length and 5% of mean diameter for a coil.
+
 - **Closed and ground ends, conservative operating stress screens.** A repeatable bearing model reduces
   ambiguity. Check the pinned wire tables, diameter classes and allowable values before transcribing the
   data.

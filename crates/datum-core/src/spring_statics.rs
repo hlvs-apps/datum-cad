@@ -454,6 +454,7 @@ struct Load {
 struct Elastic {
     sites: [Site; 2],
     kind: SpringKind,
+    leaf_rate: Option<f64>,
     pivot: Option<(usize, f64)>,
 }
 
@@ -479,6 +480,10 @@ impl Elastic {
             SpringKind::Strip(s) => s.force(deformation).max(0.0),
             SpringKind::Torsion(s) => -s.angular_rate() * deformation.max(0.0),
             SpringKind::Ring(_) => 0.0,
+            SpringKind::PrintedCoil(s) => s.force(deformation).max(0.0),
+            SpringKind::Leaf(s) => {
+                self.leaf_rate.unwrap_or_default() * (s.nose - deformation).max(0.0)
+            }
         }
     }
 
@@ -500,7 +505,17 @@ impl Elastic {
                 tilt: 0.0,
             })
         } else {
-            Some(AxialGap::between(a, b))
+            let mut gap = AxialGap::between(a, b);
+            if let SpringKind::Leaf(leaf) = self.kind {
+                let b_up = b.z_axis();
+                let along = dot(&a.z_axis(), &b_up);
+                if along <= 1e-9 {
+                    return None;
+                }
+                let point = a.apply([leaf.length, 0.0, 0.0]);
+                gap.length = dot(&sub(b.trans, point), &b_up) / along;
+            }
+            Some(gap)
         }
     }
 }
@@ -642,9 +657,25 @@ fn solve_root(
         let [a, b] = finished
             .and_then(|m| m.spring_offsets(crate::spring::SpringSiteId(i)))
             .unwrap_or_default();
+        let leaf_rate = if let SpringKind::Leaf(leaf) = spec.kind {
+            let Some(material) = bindings
+                .member_shape(m.a)
+                .and_then(|host| design.part_manufacturing(host).material)
+            else {
+                return Err(s.diagnostic(
+                    design,
+                    "printed leaf host needs an FDM filament",
+                    "E0848",
+                ));
+            };
+            Some(leaf.rate(material))
+        } else {
+            None
+        };
         springs.push(Elastic {
             sites: [fa.offset(a), fb.offset(b)],
             kind: spec.kind,
+            leaf_rate,
             pivot,
         });
     }

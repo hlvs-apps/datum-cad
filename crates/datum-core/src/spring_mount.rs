@@ -39,6 +39,8 @@ pub enum MountAction {
     CompressCoil,
     CompressDisc,
     CompressWave,
+    CompressPrintedCoil,
+    FlexLeaf,
     SqueezeRing,
     HookOn,
     WindLegs,
@@ -265,7 +267,19 @@ impl<'a> Scene<'a> {
         if let Some(d) = finished.diagnostics.into_iter().next() {
             return Err(d);
         }
-        scene.members = handles
+        let mut rigid = handles.to_vec();
+        for view in spring_pose::printed::leaf_views(
+            design,
+            &solved.placements,
+            &finished.general,
+            &scene.handles,
+            backend,
+        )? {
+            if let Some(h) = rigid.get_mut(view.member) {
+                *h = view.rigid;
+            }
+        }
+        scene.members = rigid
             .iter()
             .map(|&h| Solid::new(backend, h))
             .collect::<Result<_, _>>()
@@ -389,6 +403,10 @@ impl<'a> Scene<'a> {
             return d;
         };
         d.with_label(Label::new(shape.span, format!("mounting member #{member}")))
+    }
+
+    pub(crate) fn rigid_members(&self) -> impl Iterator<Item = (Handle, BBox)> + '_ {
+        self.members.iter().map(|s| (s.handle, s.bounds))
     }
 
     pub(crate) fn unresolved(&self, why: &str) -> Option<Diagnostic> {
@@ -998,8 +1016,30 @@ impl<'a> Scene<'a> {
         present: u64,
         axis: [f64; 3],
     ) -> Option<f64> {
-        let (seat, carriage) = (pose.members.a, pose.members.b);
-        if self.springs.len() != 1 || !Self::present(present, carriage) || seat != 0 {
+        if self.springs.len() != 1 {
+            return None;
+        }
+        self.rail_release(
+            backend,
+            pose.members,
+            pose.mount_frames[0],
+            [pose.length(), pose.coil.max_operating_length()],
+            present,
+            axis,
+        )
+    }
+
+    fn rail_release(
+        &self,
+        backend: &mut impl GeometryBackend,
+        members: crate::spring::SpringMembers,
+        frame: Transform,
+        [length, max_length]: [f64; 2],
+        present: u64,
+        axis: [f64; 3],
+    ) -> Option<f64> {
+        let (seat, carriage) = (members.a, members.b);
+        if !Self::present(present, carriage) || seat != 0 {
             return None;
         }
         let mut rails = self.graph.edges.iter().filter(|e| {
@@ -1034,9 +1074,9 @@ impl<'a> Scene<'a> {
                 .all(|(a, b)| (a - b).abs() <= AXIAL_EPS)
         };
         if !same_axis(axis, rail_frame.z_axis())
-            || !same_axis(axis, pose.mount_frames[0].z_axis())
+            || !same_axis(axis, frame.z_axis())
             || travel < 0.0
-            || pose.length() + travel > pose.coil.max_operating_length()
+            || length + travel > max_length
         {
             return None;
         }
@@ -1059,7 +1099,7 @@ impl<'a> Scene<'a> {
         let bbox = backend.measure_bbox_tight(body).ok()?;
         let (_, face) = axial_bounds(&bbox, component, direction)?;
         let plane = face + travel;
-        let terminal = pose.mount_frames[0].apply([0.0, 0.0, pose.length() + travel]);
+        let terminal = frame.apply([0.0, 0.0, length + travel]);
         if direction * terminal.get(component)? > plane + AXIAL_EPS {
             return None;
         }

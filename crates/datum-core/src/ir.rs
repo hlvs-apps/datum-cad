@@ -2492,6 +2492,10 @@ pub struct Design {
     /// Physical force elements, indexed by [`crate::spring::SpringSiteId`].
     /// The indices remain stable in a [`Design::scoped_to`] copy.
     pub spring_sites: Vec<crate::spring::SpringSite>,
+    /// Relaxed leaf builders, keyed by their feature shape before placement.
+    pub printed_leaves: BTreeMap<ShapeId, crate::spring::printed::Leaf>,
+    /// Printed spring applications explicitly requesting a linear FEM check.
+    pub fem_springs: Vec<crate::spring::SpringSiteId>,
     /// Unilateral contacts with stable site IDs across scoped copies.
     pub spring_stops: Vec<crate::spring_statics::SpringStop>,
     /// Dead wrenches in each applicable deliverable's ground axes.
@@ -2634,6 +2638,8 @@ impl std::fmt::Debug for Design {
             rides,
             springs,
             spring_sites,
+            printed_leaves,
+            fem_springs,
             spring_stops,
             applied_loads,
             scope_root,
@@ -2694,6 +2700,12 @@ impl std::fmt::Debug for Design {
         }
         if !spring_sites.is_empty() {
             d.field("spring_sites", spring_sites);
+        }
+        if !printed_leaves.is_empty() {
+            d.field("printed_leaves", printed_leaves);
+        }
+        if !fem_springs.is_empty() {
+            d.field("fem_springs", fem_springs);
         }
         if !spring_stops.is_empty() {
             d.field("spring_stops", spring_stops);

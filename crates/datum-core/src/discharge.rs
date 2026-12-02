@@ -320,7 +320,7 @@ pub fn discharge_with(
     // A MECHANISM design: every emitted deliverable (each pose of the machine) is lowered
     // on its own, and each obligation is measured within ONE pose's placements — never a
     // member of one pose against a member of another ([`Poses`]).
-    let mut poses = if crate::mounting::applies(design) {
+    let mut poses = if crate::mounting::applies(design) || !design.printed_leaves.is_empty() {
         Some(Poses::lower(design, backend, opts, &placements, &mut warnings, &mut untraced))
     } else {
         None
@@ -645,7 +645,18 @@ impl SpringForces {
                     }
                 }
                 if statics_verified {
+                    let roots_intact = crate::spring_pose::printed::leaf_views(
+                        &scoped,
+                        &solved.placements,
+                        &poses.general,
+                        &members,
+                        backend,
+                    )
+                    .is_ok();
                     for p in &poses.general {
+                        if crate::spring_pose::printed::is_leaf(p) && !roots_intact {
+                            continue;
+                        }
                         let value = match p.effort {
                             Effort::Force(v) | Effort::Torque(v) => v,
                             Effort::GeometryOnly => continue,
@@ -854,6 +865,27 @@ struct Poses {
     free: std::collections::BTreeMap<crate::ir::ShapeId, Option<Handle>>,
 }
 
+fn working_placements(
+    design: &Design,
+    mut placements: Placements,
+    backend: &mut impl GeometryBackend,
+) -> Result<Placements, String> {
+    if !design.printed_leaves.is_empty() {
+        let graph = crate::assembly::build_graph(design);
+        let solved = crate::assembly::solve(design, &graph);
+        crate::spring_pose::printed::apply_working_members(
+            design,
+            &graph,
+            &solved,
+            &mut placements,
+            true,
+            backend,
+        )
+        .map_err(|d| format!("[{}] {}", d.code.as_deref().unwrap_or("W0831"), d.message))?;
+    }
+    Ok(placements)
+}
+
 impl Poses {
     /// Lower every emitted deliverable of `opts.roots` (the design's inferred root —
     /// already lowered to `inferred` — when there are none), collecting each pose's
@@ -869,7 +901,8 @@ impl Poses {
         let mut poses = Vec::new();
         if opts.roots.is_empty() {
             let root = crate::history::assembly_root(design);
-            poses.push(Pose::new(design, design.clone(), root, Ok(inferred.clone())));
+            let placed = working_placements(design, inferred.clone(), backend);
+            poses.push(Pose::new(design, design.clone(), root, placed));
         }
         let mut seen = std::collections::BTreeSet::new();
         for &root in opts.roots.iter().filter(|r| seen.insert(**r)) {
@@ -885,7 +918,7 @@ impl Poses {
                             untraced.push(u.clone());
                         }
                     }
-                    Ok(l.placements)
+                    working_placements(&scoped, l.placements, backend)
                 }
                 Err(diags) => Err(diags
                     .first()

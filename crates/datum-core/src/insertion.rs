@@ -1245,7 +1245,7 @@ fn solve_order_located_on(
         screw_cuts,
     };
     if with_springs {
-        return solve_spring_order(&geom, solved, spring_poses, backend);
+        return solve_spring_order(&mut geom, solved, spring_poses, backend);
     }
     crate::ride_assembly::note(
         &format!("insertion order: setup ({n} members, joint motions, collar slides)"),
@@ -1586,7 +1586,7 @@ const MAX_MOUNT_SITES: usize = 16;
 /// spring path can still dead-end later. A failed subset is reusable because
 /// every remaining member and installed coil is in its original seated pose.
 fn solve_spring_order(
-    geom: &LocatedGeom<'_>,
+    geom: &mut LocatedGeom<'_>,
     solved: &SolveResult,
     poses: crate::spring_pose::PoseSet,
     backend: &mut impl GeometryBackend,
@@ -1634,6 +1634,19 @@ fn solve_spring_order(
         Ok(scene) => scene,
         Err(d) => return failure(d),
     };
+    if !geom.design.printed_leaves.is_empty() {
+        for (i, solid) in scene.rigid_members().enumerate() {
+            if let (Some(h), Some(b), Some(s)) = (
+                geom.handles.get_mut(i),
+                geom.boxes.get_mut(i),
+                geom.sboxes.get_mut(i),
+            ) {
+                *h = solid.0;
+                *b = solid.1;
+                *s = trusted_box(b);
+            }
+        }
+    }
     let mut fixed = 1u64;
     let mut present = 1u64;
     for (m, part) in geom.graph.parts.iter().enumerate().skip(1) {

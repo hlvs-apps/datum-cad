@@ -61,6 +61,8 @@ use crate::model::{
 pub enum Source {
     /// A made part (or a custom nut solid): its first copy's shape.
     Made(ShapeId),
+    /// A printed host at its solved deflection (one fused body).
+    LeafHost(ShapeId),
     /// Environment geometry (`reference(…)`, an import): placed, never fabricated.
     Reference(ShapeId),
     /// A purchased standard part: `Design::standard_parts[i]`, its envelope frozen.
@@ -344,9 +346,29 @@ pub fn plan_deliverable<B: GeometryBackend>(
         made.push((key, sig, shape, c));
         c
     };
+    let mut leaf_hosts = BTreeSet::new();
+    if !design.printed_leaves.is_empty() {
+        let bindings = datum_core::spring::SpringBindings::new(design, &graph);
+        for site in &design.spring_sites {
+            if site.mount == datum_core::spring::SpringMount::Leaf {
+                if let Some(host) = bindings.resolve(site).map_err(|d| vec![d])? {
+                    leaf_hosts.insert(host.a);
+                }
+            }
+        }
+    }
     let mut member_occ: Vec<usize> = Vec::with_capacity(members.len());
     for (i, (shape, name)) in members.iter().zip(&names).enumerate() {
-        let component = component_of(*shape, name, &mut plan, &mut taken);
+        let component = if leaf_hosts.contains(&i) {
+            let c = plan.components.len();
+            plan.components.push(PlannedComponent {
+                name: unique(&mut taken, &base_name(name)),
+                source: Source::LeafHost(*shape),
+            });
+            c
+        } else {
+            component_of(*shape, name, &mut plan, &mut taken)
+        };
         let pose = solved.placement(i).ok_or_else(|| {
             vec![no_pose(
                 format!("member `{name}` has no solved pose"),
@@ -713,6 +735,7 @@ pub fn lower_deliverable<B: GeometryBackend>(
     let design = cx.design();
     let mut components = Vec::with_capacity(plan.components.len());
     let mut spring_dependencies: Option<Vec<String>> = None;
+    let mut leaf_handles = None;
     for pc in &plan.components {
         let id = match &pc.source {
             Source::Made(root) | Source::Reference(root) => {
@@ -727,6 +750,53 @@ pub fn lower_deliverable<B: GeometryBackend>(
                 } else {
                     lower_part(cx, id, *root)?;
                 }
+                id
+            }
+            Source::LeafHost(root) => {
+                let span = design
+                    .shapes
+                    .get(root.0)
+                    .map_or(Span::new(0, 0), |s| s.span);
+                let handles = match leaf_handles.as_ref() {
+                    Some(handles) => handles,
+                    None => {
+                        leaf_handles.insert(datum_core::assembly_export::lower_working_leaf_hosts(
+                            design, plan.root, cx.backend,
+                        )?)
+                    }
+                };
+                let handle = handles
+                    .iter()
+                    .find(|(shape, _)| shape == root)
+                    .map(|(_, h)| *h)
+                    .ok_or_else(|| {
+                        vec![super::cx::internal(
+                            "the working leaf host was not built",
+                            span,
+                        )]
+                    })?;
+                let geom = cx
+                    .backend
+                    .describe_brep(handle)
+                    .map_err(|e| vec![e.into_diagnostic(span)])?;
+                let depends = match &spring_dependencies {
+                    Some(deps) => deps,
+                    None => spring_dependencies.insert(cx.guard_spring_parameters(span)?),
+                };
+                let id = cx.builder.component(&pc.name, ComponentRole::Made);
+                cx.diagnostics.push(Diagnostic::warning(
+                    format!("`{}` is exported as an exact frozen host with its integral leaf deflected", pc.name),
+                    span,
+                ).with_code("W0910"));
+                cx.add_frozen_body(
+                    id,
+                    &pc.name,
+                    FrozenRef {
+                        id: format!("{} operating leaf host", pc.name),
+                        brep: Some(Box::new(geom)),
+                    },
+                    depends.clone(),
+                );
                 id
             }
             Source::Purchased(part) => {

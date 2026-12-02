@@ -76,8 +76,12 @@ impl Bom {
         // Each site in a checked design belongs to at least one emitted assembly.
         // A site ID is the same physical application in every view of that assembly.
         for site in &design.spring_sites {
-            if let Some(spec) = design.springs.get(site.spring.0) {
-                *groups.entry(spring_line_key(spec.kind)).or_insert(0) += 1;
+            if let Some(key) = design
+                .springs
+                .get(site.spring.0)
+                .and_then(|spec| spring_line_key(spec.kind))
+            {
+                *groups.entry(key).or_insert(0) += 1;
             }
         }
 
@@ -216,10 +220,19 @@ fn wire_stock(material: WireMaterialId) -> &'static str {
     }
 }
 
-fn spring_line_key(kind: SpringKind) -> LineKey {
+fn spring_line_key(kind: SpringKind) -> Option<LineKey> {
     use crate::spring::strip::StripSpring;
     let (norm, kind_name, designation) = match kind {
-        SpringKind::Compression(coil) => return compression_line_key(coil),
+        SpringKind::Compression(coil) => return Some(compression_line_key(coil)),
+        SpringKind::Leaf(_) => return None,
+        SpringKind::PrintedCoil(s) => (
+            "FDM",
+            "printed coil",
+            format!(
+                "{} Ø{} × {} × {} × {} mm, {} active, up {:?}",
+                s.material.ident, s.diameter, s.width, s.thickness, s.free, s.turns, s.print_up
+            ),
+        ),
         SpringKind::Extension(s) => {
             let wire = s.wire();
             ("EN 13906-2", "extension spring", format!(
@@ -268,11 +281,11 @@ fn spring_line_key(kind: SpringKind) -> LineKey {
             format!("ID × cord {} × {} mm", s.inner_d(), s.cord()),
         ),
     };
-    LineKey {
+    Some(LineKey {
         norm: norm.into(),
         kind_name,
         designation,
-    }
+    })
 }
 
 fn compression_line_key(coil: Compression) -> LineKey {
