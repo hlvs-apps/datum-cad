@@ -34,6 +34,11 @@ pub(crate) enum Body {
     Extension(ExtensionPose),
     Leaf(LeafPose),
     PrintedCoil(CoilPose),
+    Flexure {
+        hinge: crate::spring::flexure::Hinge,
+        up: [f64; 3],
+        load: Option<f64>,
+    },
     Torsion {
         pose: Box<TorsionPose>,
         legs: [Transform; 2],
@@ -69,6 +74,7 @@ impl GeneralPose {
             Body::Leaf(p) => Ok(p
                 .leaf
                 .working_span(scratch, p.leaf.nose - self.length, span)),
+            Body::Flexure { hinge, .. } => Ok(hinge.geometry(scratch, self.length, span)),
             Body::PrintedCoil(p) => Ok(p.coil.geometry(scratch, self.length, span)),
             Body::Extension(pose) => pose
                 .pose_geometry(scratch, span)
@@ -266,6 +272,12 @@ impl GeneralPose {
                 }
                 Ok(())
             }
+            Body::Flexure { hinge, .. } => {
+                let site = design.spring_sites.get(self.site.0).ok_or_else(|| {
+                    self.diagnostic(design, "living-hinge site is missing", "E0831")
+                })?;
+                hinge.prove_roots(site, design, self.frames, body, pair, backend)
+            }
             Body::PrintedCoil(coil) => coil.bearing(design, self, body, pair, members, backend),
             Body::Ring {
                 measured: Some(_), ..
@@ -348,6 +360,37 @@ pub(crate) fn resolve(
     let frames = [a, b];
     let gap = AxialGap::between(a, b);
     let (frame, length, body, effort, stress) = match (spec.kind, site.mount) {
+        (SpringKind::Flexure(hinge), SpringMount::Flexure { .. }) => {
+            let local = a.inverse().compose(&b);
+            let q = local.rot[1][0].atan2(local.rot[0][0]);
+            let (gap, tilt) = crate::mechanism::closure_residual(
+                crate::ir::ConnectorKind::Flexure { joint: 0 },
+                &hinge.motion(q),
+                &local,
+            );
+            if gap > 1e-3 || tilt > 1e-6 {
+                return Err(fail(
+                    format!(
+                        "living-hinge arc closure differs by {gap:.6} mm and {:.6}°",
+                        tilt.to_degrees()
+                    ),
+                    "E0776",
+                ));
+            }
+            let up = crate::spring::flexure::print_up(design, bindings, site, members, hinge)?;
+            let stress = hinge
+                .limits(q, up, 0.0, 0.0)
+                .map_err(|(code, why)| fail(why, code))?;
+            let load =
+                crate::spring::flexure::reaction_bound(design, bindings, site, members, a, q);
+            (
+                a,
+                q,
+                Body::Flexure { hinge, up, load },
+                Effort::Torque(hinge.rate() * q),
+                Some(stress),
+            )
+        }
         (SpringKind::Leaf(leaf), SpringMount::Leaf) => {
             let height = printed::gap_check(site, design, a, b, true)?;
             let p = LeafPose::new(design, solved, bindings, site, members, a, leaf)?;
@@ -629,6 +672,20 @@ pub(crate) fn finish(
 ) -> Result<(), Diagnostic> {
     let [a, b] = p.frames;
     match p.body {
+        Body::Flexure { hinge, up, load } => {
+            let Some(load) = load else {
+                return Err(p.diagnostic(
+                    design,
+                    "living-hinge reactions lack a bounded planar load path",
+                    "W0833",
+                ));
+            };
+            p.stress = Some(
+                hinge
+                    .limits(p.length, up, load, load)
+                    .map_err(|(code, why)| p.diagnostic(design, why, code))?,
+            );
+        }
         Body::Leaf(leaf) => {
             let [_, pad] = member_pair(design, p.site, p.members, handles)?;
             let offset = leaf.pad_offset(design, p, pad, backend)?;

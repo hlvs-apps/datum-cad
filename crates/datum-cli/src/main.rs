@@ -2916,7 +2916,7 @@ fn run_bom(file: &Path) -> ExitCode {
 
     // Pure datum-core: group → sort → render. Deterministic by construction (a
     // BTreeMap-keyed grouping), so two runs print a byte-identical table.
-    let bom = Bom::of(design);
+    let bom = Bom::of_roots(design, emit_roots(&result));
     print!("{}", bom.render());
     ExitCode::SUCCESS
 }
@@ -4371,7 +4371,7 @@ fn print_motion(
     for s in &r.sweeps {
         let spec = &design.mech_joints[s.joint];
         let unit = |v: f64| {
-            if spec.kind == datum_core::ir::MechKind::Pivot {
+            if spec.kind.is_angular() {
                 format!("{:.2}°", v.to_degrees())
             } else {
                 format!("{v:.3}mm")
@@ -4402,7 +4402,7 @@ fn print_motion(
                 "  FAIL: {} #{k} leaves its range at driver {} (it reaches {})",
                 kspec.kind.form(),
                 unit(*q),
-                if kspec.kind == datum_core::ir::MechKind::Pivot {
+                if kspec.kind.is_angular() {
                     format!("{:.2}°", v.to_degrees())
                 } else {
                     format!("{v:.3}mm")

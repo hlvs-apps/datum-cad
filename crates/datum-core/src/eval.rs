@@ -4224,6 +4224,8 @@ impl<'a> Evaluator<'a> {
             | "spring_strip"
             | "disc_spring"
             | "wave_spring"
+            | "living_hinge"
+            | "flexure_joint"
             | "printed_leaf"
             | "printed_coil"
             | "leaf_between"
@@ -5998,9 +6000,11 @@ impl<'a> Evaluator<'a> {
                     max_play: play.value,
                 }))
             }
-            ("printed_leaf" | "printed_coil" | "leaf_between" | "spring_fem", _) => {
-                self.eval_printed_spring(name, argv, span)
-            }
+            (
+                "printed_leaf" | "printed_coil" | "leaf_between" | "spring_fem" | "living_hinge"
+                | "flexure_joint",
+                _,
+            ) => self.eval_printed_spring(name, argv, span),
             ("spring", [a, b, (Value::Spring(spring, _), _), rest @ ..]) => {
                 let a = self.spring_frame(a)?;
                 let b = self.spring_frame(b)?;
@@ -6243,6 +6247,83 @@ impl<'a> Evaluator<'a> {
                     span,
                 )
             }
+            (
+                "living_hinge",
+                [(Value::Number(l, ls), _), (Value::Number(w, ws), _), (Value::Number(t, ts), _), (Value::Material(material), _)],
+            ) => {
+                let Some(hinge) =
+                    crate::spring::flexure::Hinge::new([l.value, w.value, t.value], material)
+                else {
+                    self.fatal("living hinge requires FDM filament, printable width and thickness, and length at least ten times thickness", span, "E0848");
+                    return Err(Abort);
+                };
+                self.spend(span)?;
+                let id = SpringId(self.design.springs.len());
+                self.design.springs.push(SpringSpec {
+                    kind: SpringKind::Flexure(hinge),
+                    span,
+                });
+                Ok(Value::Spring(
+                    id,
+                    [ls, ws, ts].into_iter().all(|s| matches!(s, Sym::Const)),
+                ))
+            }
+            (
+                "flexure_joint",
+                [a, b, (Value::Spring(spring, _), at), (Value::Number(lo, _), _), (Value::Number(hi, _), _), pose @ ..],
+            ) => {
+                let a = self.spring_frame(a)?;
+                let b = self.spring_frame(b)?;
+                if !matches!(
+                    self.design.springs.get(spring.0).map(|s| s.kind),
+                    Some(SpringKind::Flexure(_))
+                ) {
+                    self.fatal("flexure_joint requires a living_hinge spring", *at, "E0831");
+                    return Err(Abort);
+                }
+                self.check_located_pair(
+                    "flexure_joint",
+                    a.interface,
+                    b.interface,
+                    span,
+                    true,
+                    false,
+                )?;
+                let at = match pose {
+                    [] => None,
+                    [(Value::Number(q, _), _)] => Some(q.value),
+                    _ => return Err(Abort),
+                };
+                let (lo, hi) = (lo.value, hi.value);
+                let angle = at.unwrap_or(0.0);
+                if !(lo.is_finite() && hi.is_finite() && lo < hi && (lo..=hi).contains(&angle)) {
+                    self.fatal("flexure_joint requires a finite increasing angle range containing its pose (zero by default)", span, "E0773");
+                    return Err(Abort);
+                }
+                if lo.abs().max(hi.abs()) > crate::spring::flexure::ANGLE_LIMIT + 1e-9 {
+                    self.fatal("living hinge travel must stay within ±30°", span, "E0848");
+                    return Err(Abort);
+                }
+                self.spend_n(2, span)?;
+                let joint = self.design.mech_joints.len();
+                let site = SpringSiteId(self.design.spring_sites.len());
+                let value =
+                    self.register_spring_site(*spring, a, b, SpringMount::Flexure { joint }, span)?;
+                self.design.mech_joints.push(crate::ir::MechJoint {
+                    kind: crate::ir::MechKind::Flexure { site },
+                    range: Some((lo, hi)),
+                    at,
+                    fit: None,
+                    span,
+                });
+                self.design.add_connector(Connector::new(
+                    ConnectorKind::Flexure { joint },
+                    a.interface,
+                    b.interface,
+                    span,
+                ));
+                Ok(value)
+            }
             ("spring_fem", [(Value::SpringSite(id), at)]) => {
                 let kind = self
                     .design
@@ -6250,7 +6331,10 @@ impl<'a> Evaluator<'a> {
                     .get(id.0)
                     .and_then(|s| self.design.springs.get(s.spring.0))
                     .map(|s| s.kind);
-                if !matches!(kind, Some(SpringKind::Leaf(_) | SpringKind::PrintedCoil(_))) {
+                if !matches!(
+                    kind,
+                    Some(SpringKind::Leaf(_) | SpringKind::PrintedCoil(_) | SpringKind::Flexure(_))
+                ) {
                     self.fatal(
                         "spring_fem requires a printed spring application",
                         *at,
@@ -6593,7 +6677,7 @@ impl<'a> Evaluator<'a> {
                         .map(|spec| spec.kind);
                     let torque = name == "spring_torque";
                     let matches_kind = if torque {
-                        matches!(kind, Some(SpringKind::Torsion(_)))
+                        matches!(kind, Some(SpringKind::Torsion(_) | SpringKind::Flexure(_)))
                     } else {
                         matches!(
                             kind,
@@ -9363,6 +9447,7 @@ impl<'a> Evaluator<'a> {
                 matches!(exprs.len(), 4 | 5),
                 "4 or 5 arguments (guide, carriage, lo, hi[, at])",
             ),
+            MechKind::Flexure { .. } => return Err(Abort),
             MechKind::Rest => (exprs.len() == 2, "2 arguments (support, part)"),
         };
         if !arity_ok {
@@ -9513,6 +9598,7 @@ impl<'a> Evaluator<'a> {
             MechKind::Slide => ConnectorKind::Slide { joint: j },
             MechKind::Rail => ConnectorKind::Rail { joint: j },
             MechKind::Rest => ConnectorKind::Rest { joint: j },
+            MechKind::Flexure { .. } => return Err(Abort),
         };
         self.design.add_connector(Connector::new(ck, a, b, span));
         Ok(Value::Unit)
@@ -11444,6 +11530,8 @@ fn is_builtin(name: &str) -> bool {
             | "spring_strip"
             | "disc_spring"
             | "wave_spring"
+            | "living_hinge"
+            | "flexure_joint"
             | "printed_leaf"
             | "printed_coil"
             | "leaf_between"

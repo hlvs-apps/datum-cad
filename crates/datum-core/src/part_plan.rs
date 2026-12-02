@@ -61,6 +61,162 @@ impl<'d> PrintKeys<'d> {
     }
 }
 
+/// A distinct pair of member occurrences joined into one relaxed print.
+/// The frames map each root to its own member's modeling frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HingePrint {
+    pub site: crate::spring::SpringSiteId,
+    pub members: crate::spring::SpringMembers,
+    pub shapes: [ShapeId; 2],
+    pub frames: [crate::assembly::Transform; 2],
+    pub hinge: crate::spring::flexure::Hinge,
+}
+
+pub fn hinge_prints(design: &Design, graph: &crate::assembly::AssemblyGraph) -> Vec<HingePrint> {
+    use crate::spring::{SpringBindings, SpringEnd, SpringKind, SpringMount, SpringSiteId};
+    if !design
+        .spring_sites
+        .iter()
+        .any(|s| matches!(s.mount, SpringMount::Flexure { .. }))
+    {
+        return Vec::new();
+    }
+    let bindings = SpringBindings::new(design, graph);
+    design
+        .spring_sites
+        .iter()
+        .enumerate()
+        .filter_map(|(i, site)| {
+            let SpringKind::Flexure(hinge) = design.springs.get(site.spring.0)?.kind else {
+                return None;
+            };
+            let members = bindings.resolve(site).ok()??;
+            let shapes = [
+                bindings.member_shape(members.a)?,
+                bindings.member_shape(members.b)?,
+            ];
+            let SpringEnd::Located(a) = site.a;
+            let [fa, fb] = [a, site.b].map(|root| root.interface);
+            let frame = |iface, shape| {
+                crate::assembly::interface_member_frame(design, iface, shape)
+                    .ok()
+                    .flatten()
+            };
+            Some(HingePrint {
+                site: SpringSiteId(i),
+                members,
+                shapes,
+                frames: [frame(fa, shapes[0])?, frame(fb, shapes[1])?],
+                hinge,
+            })
+        })
+        .collect()
+}
+
+/// One file per identical relaxed group, with the largest count in an emitted pose.
+pub fn distinct_hinge_prints(
+    design: &Design,
+    roots: impl IntoIterator<Item = ShapeId>,
+) -> Vec<(HingePrint, ShapeId, usize)> {
+    if !design
+        .spring_sites
+        .iter()
+        .any(|s| matches!(s.mount, crate::spring::SpringMount::Flexure { .. }))
+    {
+        return Vec::new();
+    }
+    let keys = PrintKeys::new(design);
+    let same = |a: &HingePrint, b: &HingePrint| {
+        a.site == b.site
+            || (a.hinge == b.hinge
+                && a.frames == b.frames
+                && a.shapes
+                    .iter()
+                    .zip(b.shapes)
+                    .all(|(&x, y)| x == y || keys.key(x).is_some_and(|k| Some(k) == keys.key(y))))
+    };
+    let mut prints = Vec::<(HingePrint, ShapeId, usize)>::new();
+    for root in roots {
+        let graph = crate::assembly::build_graph_for(design, root);
+        let mut here = Vec::<(HingePrint, usize)>::new();
+        for group in hinge_prints(design, &graph) {
+            if let Some((_, count)) = here.iter_mut().find(|(p, _)| same(p, &group)) {
+                *count += 1;
+            } else {
+                here.push((group, 1));
+            }
+        }
+        for (group, count) in here {
+            if let Some((_, _, existing)) = prints.iter_mut().find(|(p, ..)| same(p, &group)) {
+                *existing = (*existing).max(count);
+            } else {
+                prints.push((group, root, count));
+            }
+        }
+    }
+    prints
+}
+
+impl HingePrint {
+    /// Lower the two finished halves and the straight web in A's modeling frame.
+    pub fn lower_relaxed(
+        self,
+        design: &Design,
+        backend: &mut impl crate::geom::GeometryBackend,
+    ) -> Result<crate::geom::Lowered, Vec<crate::diag::Diagnostic>> {
+        use crate::geom::{lower_shape_to, lower_shape_to_with_warnings};
+        use crate::mechanism::place;
+        let site = design.spring_sites.get(self.site.0).ok_or_else(|| {
+            vec![crate::diag::Diagnostic::error(
+                "living-hinge site is missing",
+                crate::span::Span::new(0, 0),
+            )
+            .with_code("E0831")]
+        })?;
+        let fail = |why: String, code| vec![site.diagnostic(design, why, code)];
+        let measure = |e: crate::geom::GeometryError| fail(e.message, "W0831");
+        let [a, b] = self.shapes;
+        let mut a = lower_shape_to_with_warnings(design, backend, a)?;
+        let b = lower_shape_to_with_warnings(design, backend, b)?;
+        let [fa, fb] = self.frames;
+        let target = fa.compose(&self.hinge.motion(0.0));
+        let b_handle = place(backend, b.handle, &target.compose(&fb.inverse())).map_err(measure)?;
+        let mut scratch = Design::default();
+        let web_id = self.hinge.geometry(&mut scratch, 0.0, site.span);
+        let (web, _) = lower_shape_to(&scratch, backend, web_id)?;
+        let web = place(backend, web, &fa).map_err(measure)?;
+        let halves = [a.handle, b_handle];
+        self.hinge
+            .prove_roots(site, design, [fa, target], web, halves, backend)
+            .map_err(|d| vec![d])?;
+        for (u, v) in [(halves[0], halves[1]), (halves[0], web), (halves[1], web)] {
+            if backend.common_volume(u, v).map_err(measure)?
+                > crate::assembly_collision::SPRING_OVERLAP_EPS
+            {
+                return Err(fail(
+                    "living-hinge halves and web interfere in the relaxed print".into(),
+                    "E0839",
+                ));
+            }
+        }
+        let extended = self.hinge.relaxed_with_overlap(&mut scratch, site.span);
+        let (extended, _) = lower_shape_to(&scratch, backend, extended)?;
+        let extended = place(backend, extended, &fa).map_err(measure)?;
+        let print = backend
+            .fuse_many(&[halves[0], extended, halves[1]])
+            .map_err(measure)?;
+        if !backend.valid_single_solid(print).map_err(measure)? {
+            return Err(fail(
+                "the relaxed living hinge and its halves must fuse into one solid".into(),
+                "E0740",
+            ));
+        }
+        a.handle = print;
+        a.warnings.extend(b.warnings);
+        Ok(a)
+    }
+}
+
 /// A member's display name without its copy number and group path: `hebel/hebel 12` →
 /// `hebel` (the name of the one file all copies share).
 pub fn base_name(name: &str) -> String {

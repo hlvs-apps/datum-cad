@@ -128,6 +128,7 @@ impl Checker<'_> {
             let graph = crate::assembly::build_graph_for(design, root);
             let bindings = SpringBindings::new(design, &graph);
             let mut solved = None;
+            let mut printed = BTreeSet::new();
             for (site_index, (site, found)) in
                 design.spring_sites.iter().zip(&mut found).enumerate()
             {
@@ -143,6 +144,16 @@ impl Checker<'_> {
                     }
                 };
                 *found = true;
+                if matches!(site.mount, crate::spring::SpringMount::Flexure { .. })
+                    && (!printed.insert(members.a) | !printed.insert(members.b))
+                {
+                    self.diagnostics.push(site.diagnostic(
+                        design,
+                        "a member belongs to more than one living-hinge print group",
+                        "E0831",
+                    ));
+                    continue;
+                }
                 let solved = match settled.get(&root) {
                     Some(Some(pose)) => pose,
                     Some(None) => continue,

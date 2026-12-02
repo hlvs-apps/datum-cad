@@ -883,6 +883,45 @@ fn working_placements(
         )
         .map_err(|d| format!("[{}] {}", d.code.as_deref().unwrap_or("W0831"), d.message))?;
     }
+    if design
+        .spring_sites
+        .iter()
+        .any(|s| matches!(s.mount, crate::spring::SpringMount::Flexure { .. }))
+    {
+        if let Some(root) = crate::history::assembly_root(design) {
+            let graph = crate::assembly::build_graph_for(design, root);
+            let solved = crate::assembly::solve(design, &graph);
+            let groups = crate::part_plan::hinge_prints(design, &graph);
+            if !groups.is_empty() {
+                let members: Vec<_> = graph
+                    .parts
+                    .iter()
+                    .map(|p| placement_of(&placements, p.shape))
+                    .collect();
+                let poses = crate::spring_pose::resolve_poses(design, &graph, &solved);
+                let mut assembly = members
+                    .iter()
+                    .copied()
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or("a finished living-hinge assembly member is unavailable")?;
+                for group in groups {
+                    let p = poses
+                        .general
+                        .iter()
+                        .find(|p| p.site == group.site)
+                        .ok_or("the living-hinge web does not resolve at this pose")?;
+                    let body = p
+                        .lower_world(design, backend)
+                        .and_then(|body| p.bearing(design, body, &members, backend).map(|()| body))
+                        .map_err(|d| d.message)?;
+                    assembly.push(body);
+                }
+                let body = backend.compound(&assembly).map_err(|e| e.message)?;
+                placements.retain(|(shape, _)| *shape != root);
+                placements.push((root, body));
+            }
+        }
+    }
     Ok(placements)
 }
 

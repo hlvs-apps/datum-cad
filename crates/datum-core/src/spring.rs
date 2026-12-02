@@ -1,7 +1,8 @@
 //! Kernel-free spring specifications, applications and round-wire compression law.
 //!
 //! A [`SpringSite`] is a force element between located interfaces. It has no
-//! connector edge. All lengths are in mm, forces in N and stresses in MPa.
+//! connector edge of its own. A flexure shares its site with one mechanism joint.
+//! All lengths are in mm, forces in N and stresses in MPa.
 
 pub mod wire_ends;
 
@@ -16,6 +17,7 @@ use crate::material::{WireMaterialId, WireStock};
 use crate::span::Span;
 use crate::units::{Dimension, Quantity};
 
+pub mod flexure;
 pub mod printed;
 pub mod seal;
 pub mod strip;
@@ -95,6 +97,7 @@ pub enum SpringKind {
     Ring(seal::Ring),
     Leaf(printed::Leaf),
     PrintedCoil(printed::Coil),
+    Flexure(flexure::Hinge),
 }
 
 /// Kind information retained by inferred spring values in the type checker.
@@ -106,6 +109,7 @@ pub enum SpringFamily {
     Strip,
     Ring,
     PrintedCoil,
+    Flexure,
 }
 
 impl SpringFamily {
@@ -133,6 +137,7 @@ impl SpringFamily {
                 field,
                 "free_length" | "solid_length" | "min_length" | "outer_d" | "inner_d" | "rate"
             ),
+            Self::Flexure => matches!(field, "free_length" | "angular_rate"),
             Self::Ring => matches!(field, "inner_d" | "cord"),
         }
     }
@@ -165,6 +170,11 @@ impl SpringKind {
                 _ => return None,
             },
             Self::Leaf(_) => return None,
+            Self::Flexure(hinge) => match field {
+                "free_length" => hinge.length,
+                "angular_rate" => hinge.rate(),
+                _ => return None,
+            },
             Self::PrintedCoil(coil) => match field {
                 "free_length" => coil.free,
                 "solid_length" => coil.solid_length(),
@@ -237,13 +247,15 @@ pub enum SpringMount {
     Gland(seal::Gland),
     /// A cantilever fused into the member that owns its first frame.
     Leaf,
+    /// A living hinge and its own mechanism joint.
+    Flexure { joint: usize },
 }
 
 impl SpringMount {
     pub(crate) fn guide(self) -> Option<SpringGuide> {
         match self {
             Self::Axial { guide } | Self::Pivot { guide, .. } => guide,
-            Self::Gland(_) | Self::Leaf => None,
+            Self::Gland(_) | Self::Leaf | Self::Flexure { .. } => None,
         }
     }
 }
@@ -585,6 +597,13 @@ impl<'a> SpringBindings<'a> {
         let b = site.b;
         let (owner_a, owner_b) = (self.owner(a), self.owner(b));
         if matches!(owner_a, Owner::Missing) || matches!(owner_b, Owner::Missing) {
+            if matches!(site.mount, SpringMount::Flexure { .. }) && owner_a != owner_b {
+                return Err(site.diagnostic(
+                    self.design,
+                    "an emitted living-hinge print must contain both halves",
+                    "E0831",
+                ));
+            }
             return Ok(None);
         }
         let (Owner::Member(a_member), Owner::Member(b_member)) = (owner_a, owner_b) else {

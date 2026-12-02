@@ -70,6 +70,11 @@ impl GeneralInstalled {
                 )
             }
             Body::PrintedCoil(p) => Mount::PrintedCoil(p),
+            Body::Flexure { .. } => {
+                return Err(fail(
+                    "living hinges must arrive as one pre-joined print".into(),
+                ))
+            }
             Body::Strip(_, spec) => Mount::Strip(spec),
             Body::Ring {
                 ring,

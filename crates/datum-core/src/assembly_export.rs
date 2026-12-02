@@ -256,9 +256,20 @@ pub fn plan_springs<'a>(
     bodies.sort_by_key(SpringBody::site);
     Ok(bodies
         .into_iter()
-        .map(|pose| NamedSpring {
-            name: unique_name(&mut used, format!("spring-{}", pose.site().0 + 1)),
-            pose,
+        .map(|pose| {
+            let label = if design
+                .spring_sites
+                .get(pose.site().0)
+                .is_some_and(|s| matches!(s.mount, crate::spring::SpringMount::Flexure { .. }))
+            {
+                "living-hinge-web"
+            } else {
+                "spring"
+            };
+            NamedSpring {
+                name: unique_name(&mut used, format!("{label}-{}", pose.site().0 + 1)),
+                pose,
+            }
         })
         .collect())
 }

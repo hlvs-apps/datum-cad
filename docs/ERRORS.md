@@ -1102,6 +1102,9 @@ let cup = fuse(move(box(20mm, 12mm, 4mm), 0mm, -6mm, 0mm), sock);  // [E0740] 2 
 `z = −j.receiver_bottom` below the joint centre on (or into) the body, the ball's neck top at
 `z = j.mover_top` above it — or remove the stray piece.
 
+For a living hinge this diagnostic also covers either finished half or the complete
+relaxed fabrication group failing to form one connected solid.
+
 #### E0741 — a joint feature is barely attached to its part (kernel)
 
 For an integral leaf, keep the full root overlap intact, back both broad faces of
@@ -1125,6 +1128,10 @@ The floor rules out hairline / edge / point contact; it is not a strength proof 
 measured contact and the floor.
 **Fix:** fuse the feature onto the part's body over its attachment face (or embed it
 deeper).
+
+A living hinge checks the full designed `width × thickness` section at each
+root with at least 0.1 mm of overlap into the rigid half. Leave finished host
+material backing both broad faces throughout that overlap.
 
 #### E0737 — a jointed assembly cannot be put together (before a write)
 The joints' assembly motion — a snap joint's straight push through its hooks, a keyed joint's
@@ -2145,6 +2152,9 @@ A spring needs two located `provide(face, signature, locator)` interfaces on dis
 unambiguous members placed by the connector graph in at least one emitted deliverable.
 A complete root also needs the guide's located interface on one of the seats' rigid
 clusters. A field accessed through a `Spring` parameter must belong to its concrete kind.
+A living hinge also requires that each emit containing either half contains both, with
+one group per member, matching FDM settings, the builder filament and compatible print
+directions in the relaxed root frames.
 
 **Fix:** emit an assembly containing both seats and the guide, connect the members with
 positioning connectors, and use the accessor for the spring's kind.
@@ -2300,6 +2310,8 @@ end can engage and stay captured through travel.
 The leaf or rectangular coil has dimensions outside its documented ratios,
 the selected material or process lacks the FDM filament settings, the section
 is below the FDM minimum wall, or a leaf bends more than 10% of its span.
+A living hinge requires a span of at least ten thicknesses, travel within
+±30°, at least two extrusion widths of thickness and two layers of width.
 `spring_fem` also requires a printed application.
 
 **Fix:** assign a supported filament and manufacturing process, resize the
@@ -2368,7 +2380,9 @@ The equilibrium leaves multiple allocations of the contact reactions or driver
 efforts, and the certified bounds cannot decide the comparison. A requested
 printed-spring FEM check also reports W0833 when it was skipped, the operating
 load or mesh could not be resolved, or the available linear result did not
-corroborate the model.
+corroborate the model. A living hinge reports W0833 if its root forces
+cannot be bounded by a direct planar load path or requested FEM has no
+validated load and fixture model.
 
 **Fix:** use a determinate load path or a requirement decided by the full
 certified interval. For FEM, use `--fem` or `datum simulate` with gmsh and CalculiX

@@ -2794,6 +2794,68 @@ fn main() {
 }
 ```
 
+#### Printed living hinges
+
+| Form | Argument types in order | Result |
+|---|---|---|
+| `living_hinge(length, width, thickness, filament)` | three `Length` values and `Material` | `Spring` with `free_length` and `angular_rate` |
+| `flexure_joint(a, b, web, lo, hi [, at])` | two located `Face` values, `Spring`, two or three `Angle` values | `SpringSite` and one ranged angular joint |
+
+The two root locators have +Z along the hinge axis, +X along the relaxed span
+and +Y through the thickness. Width runs along Z. Put A's material on the −X
+side of its root and B's on +X in its own root frame. At zero angle B is one
+web length along A's +X with parallel axes. At angle θ, B rotates by `Rz(θ)`
+and its origin follows `(sin(θ)/κ, (1−cos(θ))/κ, 0)` with `κ = θ/length`.
+Loop closure uses both the translation and the rotation. Omit `at` for a
+passive coordinate that can settle under `load`. Use `spring_torque(site)`
+to compare the signed elastic moment at the solved pose with a `Torque`.
+
+Keep the span at least ten thicknesses long and each end of the range within
+±30° (E0848). The thickness must fit two extrusion widths and the width must
+fit two layers with the selected FDM settings. Use the same filament, resolved
+settings and relaxed print direction on both members. Every emitted pose must
+include both halves together, and each half can belong to only one hinge print
+group in a deliverable (E0831). A conflicting loop closure is E0776.
+
+With `I = width × thickness³ / 12`, the elastic moment is `EIθ/length` and
+the pure-bending strain is `thickness × |θ| / (2 × length)`. The repeated
+strain screen uses the across-layer allowance when the web bends across the
+layers. Use `print_up` parallel to the hinge axis for along-layer bending.
+The check also bounds combined strain when the planar reaction path is
+determinate (E0835). Unbounded reactions or an unsupported FEM cross-check
+report W0833. Assembly verifies each complete root section and host backing
+on both broad faces of its overlap (E0740, E0741), plus operating clearance
+(E0839, W0830). A direct hinge
+can certify the continuous range when its two sides are rigid and its halves
+stay behind their respective root planes.
+
+`datum export` writes one relaxed fused STEP/STL pair. `datum bom` counts the
+print once across identical emitted views. In assembled STEP the two rigid
+members and bent web have distinct product names. Fusion exports the exact
+working web and fixes the connector at the solved pose.
+
+```datum
+struct WebEnd { w: Length }
+
+fn hinged_clip() -> Part {
+    let a = move(box(10mm, 10mm, 8mm), -10mm, -5mm, 0mm);
+    let b = move(box(10mm, 10mm, 8mm), 0mm, -5mm, 0mm);
+    a.material = petg;
+    b.material = petg;
+    let root = move(cylinder(1mm, 1mm, datum_z()), 0mm, 0mm, 4mm);
+    let ra = provide(a.web, WebEnd { w: 8mm }, root);
+    let rb = provide(b.web, WebEnd { w: 8mm }, root);
+    let web = living_hinge(12mm, 8mm, 1mm, petg);
+    let hinge = flexure_joint(ra, rb, web, 0deg, 20deg, 10deg);
+    obligation(spring_torque(hinge) >= 14N * 1mm, fdm);
+    return assembly(a, b);
+}
+
+fn main() { process fdm; emit hinged_clip(); }
+```
+
+[Printed living-hinge clip](examples/printed_living_hinge.datum)
+
 ## 10. Standard (norm) parts
 
 Three builders take **bare norm-designation tokens** (an identifier like `M8`, or an integer

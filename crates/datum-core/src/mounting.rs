@@ -74,7 +74,7 @@ pub fn direction_words(d: [f64; 3]) -> String {
 pub fn instructions(
     design: &Design,
     graph: &AssemblyGraph,
-    _solved: &SolveResult,
+    solved: &SolveResult,
     order: &InsertionOrder,
 ) -> Mounting {
     let names = crate::assembly::member_display_names(design, graph);
@@ -88,6 +88,77 @@ pub fn instructions(
     let Some(&ground) = order.order.first() else {
         return Mounting { steps };
     };
+    let hinges = crate::part_plan::hinge_prints(design, graph);
+    if !hinges.is_empty() {
+        let poses = crate::spring_pose::resolve_poses(design, graph, solved);
+        let mut placed = std::collections::BTreeSet::new();
+        for &member in &order.order {
+            if placed.contains(&member) {
+                continue;
+            }
+            let group = hinges
+                .iter()
+                .find(|h| [h.members.a, h.members.b].contains(&member));
+            let (members, what, angle) = if let Some(group) = group {
+                let (a, b) = (name(group.members.a), name(group.members.b));
+                let q = poses
+                    .general
+                    .iter()
+                    .find(|p| p.site == group.site)
+                    .map(|p| p.length);
+                (
+                    vec![group.members.a, group.members.b],
+                    format!("the single relaxed print containing `{a}` and `{b}`"),
+                    q.filter(|q| q.abs() > 1e-8),
+                )
+            } else {
+                (vec![member], format!("`{}`", name(member)), None)
+            };
+            let bend = angle.map(|q| {
+                format!(
+                    "Bend the living hinge to {}° in free space and hold it at that pose.",
+                    fmt(q.to_degrees())
+                )
+            });
+            if let Some(axis) = order.withdrawals.get(member).copied().flatten() {
+                let direction = direction_words(axis.map(|x| -x));
+                let mut mates = Vec::new();
+                for e in &graph.edges {
+                    let is_bond = design
+                        .connectors
+                        .get(e.connector)
+                        .is_some_and(|c| c.kind == ConnectorKind::Glued);
+                    if !is_bond {
+                        continue;
+                    }
+                    if members.contains(&e.a) && placed.contains(&e.b) {
+                        mates.push(name(e.b));
+                    }
+                    if members.contains(&e.b) && placed.contains(&e.a) {
+                        mates.push(name(e.a));
+                    }
+                }
+                mates.sort();
+                mates.dedup();
+                let mates = mates
+                    .into_iter()
+                    .map(|m| format!("`{m}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if let Some(bend) = bend {
+                    steps.push(format!("Set out {what}. {bend}"));
+                    steps.push(format!("Insert the held print {direction}, then bond it to {mates} and let the adhesive cure."));
+                } else {
+                    steps.push(format!("Insert {what} {direction}, then bond it to {mates} and let the adhesive cure."));
+                }
+            } else {
+                steps.push(format!("Place {what} (the base)."));
+                steps.extend(bend);
+            }
+            placed.extend(members);
+        }
+        return Mounting { steps };
+    }
     steps.push(format!("Place `{}` (the base).", name(ground)));
     let position: Vec<Option<usize>> = (0..graph.parts.len())
         .map(|m| order.order.iter().position(|&x| x == m))

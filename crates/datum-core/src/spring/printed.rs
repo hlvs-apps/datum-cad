@@ -431,7 +431,12 @@ fn sweep(
     design.add_shape(ShapeKind::Sweep { profile, path }, span, vec![])
 }
 
-fn box_at(design: &mut Design, [x, y, z]: [f64; 3], at: [f64; 3], span: Span) -> ShapeId {
+pub(super) fn box_at(
+    design: &mut Design,
+    [x, y, z]: [f64; 3],
+    at: [f64; 3],
+    span: Span,
+) -> ShapeId {
     let shape = design.add_shape(
         ShapeKind::Box {
             dx: Quantity::mm(x),
@@ -444,7 +449,12 @@ fn box_at(design: &mut Design, [x, y, z]: [f64; 3], at: [f64; 3], span: Span) ->
     translate(design, shape, at, span)
 }
 
-fn translate(design: &mut Design, shape: ShapeId, [x, y, z]: [f64; 3], span: Span) -> ShapeId {
+pub(super) fn translate(
+    design: &mut Design,
+    shape: ShapeId,
+    [x, y, z]: [f64; 3],
+    span: Span,
+) -> ShapeId {
     design.add_shape(
         ShapeKind::Translate {
             dx: Quantity::mm(x),
@@ -454,6 +464,17 @@ fn translate(design: &mut Design, shape: ShapeId, [x, y, z]: [f64; 3], span: Spa
         span,
         vec![shape],
     )
+}
+
+pub(crate) fn join_section(
+    backend: &mut impl crate::geom::GeometryBackend,
+    a: crate::geom::Handle,
+    b: crate::geom::Handle,
+) -> crate::geom::GeometryResult<(crate::geom::Handle, f64)> {
+    let joined = backend.fuse(a, b)?;
+    let shared =
+        (backend.surface_area(a)? + backend.surface_area(b)? - backend.surface_area(joined)?) / 2.0;
+    Ok((joined, shared))
 }
 
 #[cfg(test)]

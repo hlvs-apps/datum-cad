@@ -1252,6 +1252,40 @@ to verify the root, force and mounting order. `datum export` writes the relaxed
 host for printing and the deflected host in the assembled STEP. Add
 `spring_fem(site)` and run `datum assembly --fem` to request the linear cross-check.
 
+#### A box with a printed living hinge
+
+Model the box and lid as two members. Put a located root at each edge, with
+both +Z axes along the intended hinge axis and relaxed +X pointing from the
+box toward the lid. Reserve the full web's width and thickness at each root.
+Put the box behind A's root plane and the lid beyond B's root plane, and leave
+space for the web and lid to sweep. Use matching FDM settings and filament on
+both parts.
+
+Inside the design function, after defining the two located faces `ra` and `rb`,
+add the web and hinge as follows.
+
+```datum
+let web = living_hinge(12mm, 8mm, 1mm, petg);
+let hinge = flexure_joint(ra, rb, web, 0deg, 20deg, 10deg);
+obligation(spring_torque(hinge) >= 14N * 1mm, fdm);
+```
+
+- Keep the flexible span at least ten times the thickness. Use at least two
+  extrusion widths of thickness and two layers of width.
+- Keep the full operating range within ±30°. A longer web reduces strain for
+  the same angle within that range. The repeated strain limit can narrow the
+  range further.
+- Align both resolved print directions with the hinge axis so the bending
+  strain runs along the layers. A tilted build direction incurs the
+  across-layer knockdown.
+- Emit both members in one `assembly`. Verify with `datum check` and
+  `datum assembly`. Use `datum export` for the one connected, straight print
+  and the separate working assembly with the curved web.
+
+The [complete clip example](../examples/printed_living_hinge.datum) uses the
+same root and print layout. Its 10° pose requires 14.544410 N·mm of bending
+moment, and assembly certifies the 0–20° operating range.
+
 #### A pull spring on two pins
 
 Place the pins with ordinary rigid connectors. Locate the bearing points with +Z along

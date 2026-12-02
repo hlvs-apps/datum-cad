@@ -253,7 +253,7 @@ fn resolve_drive(
             "E0841",
         ));
     }
-    if (spec.kind == MechKind::Pivot) != rotational {
+    if spec.kind.is_angular() != rotational {
         return Err(diagnostic(
             "use drive_torque for a pivot and drive_force for a rail or slide",
             "E0846",
@@ -479,6 +479,7 @@ impl Elastic {
             }
             SpringKind::Strip(s) => s.force(deformation).max(0.0),
             SpringKind::Torsion(s) => -s.angular_rate() * deformation.max(0.0),
+            SpringKind::Flexure(s) => -s.rate() * deformation,
             SpringKind::Ring(_) => 0.0,
             SpringKind::PrintedCoil(s) => s.force(deformation).max(0.0),
             SpringKind::Leaf(s) => {
@@ -652,6 +653,7 @@ fn solve_root(
             crate::spring::SpringMount::Pivot { wind_at_zero, .. } => {
                 Some((bindings.pivot(s)?, wind_at_zero))
             }
+            crate::spring::SpringMount::Flexure { joint } => Some((joint, 0.0)),
             _ => None,
         };
         let [a, b] = finished
@@ -1531,7 +1533,7 @@ impl Model<'_> {
                 let StaticsConstraint::Driver { joint, component } = *kind else {
                     return None;
                 };
-                let rotational = self.design.mech_joints.get(joint)?.kind == MechKind::Pivot;
+                let rotational = self.design.mech_joints.get(joint)?.kind.is_angular();
                 let effort = if all.basis.unique(&all.rows, i) {
                     Effort::Unique(*system.multipliers.get(i)?)
                 } else {

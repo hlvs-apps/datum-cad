@@ -562,11 +562,8 @@ pub(crate) fn leaf_views(
                 span,
             )?;
             let root_area = leaf.leaf.width * leaf.leaf.thickness;
-            let joined = backend.fuse(reconstructed, relaxed).map_err(measure)?;
-            let section = (backend.surface_area(reconstructed).map_err(measure)?
-                + backend.surface_area(relaxed).map_err(measure)?
-                - backend.surface_area(joined).map_err(measure)?)
-                / 2.0;
+            let (joined, section) =
+                printed::join_section(backend, reconstructed, relaxed).map_err(measure)?;
             let surface_eps = (root_area * 1e-6).max(1e-6);
             if !section.is_finite() || (section - root_area).abs() > surface_eps {
                 return Err(pose.diagnostic(design, format!(

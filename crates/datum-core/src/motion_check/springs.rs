@@ -607,7 +607,7 @@ impl Scene<'_> {
             // Only admit cross-side constraints that preserve the entire
             // translation analytically. A general passive loop can reverse
             // between witnesses and supplies no certified travel bound.
-            if kind == MechKind::Pivot {
+            if kind.is_angular() {
                 return None;
             }
             if self.translation_holds_spin(e, axis)? {

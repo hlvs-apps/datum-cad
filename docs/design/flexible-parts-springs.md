@@ -876,3 +876,19 @@ package and review `golden_check` changes individually.
 - **Motion evidence.** The existing bounded sweeps avoid a second certification system. Complex passive
   paths or combined drivers may produce `W0830`. Creep/cyclic life and varying pad normals remain
   outside the operating models. Printed PETG data in `MATERIALS.md` remains provisional.
+
+- **P3f direct operating sweeps.** Certify the hinge between two bilateral rigid sides with a
+  kernel distance and the curved-translation Lipschitz bound. Require the finished halves to lie
+  behind their root planes to close the zero-clearance root interval. Coupled modes and root
+  clearances without an enclosure report W0830.
+- **P3f pre-joined mounting.** Bend the relaxed print in free space and hold the checked pose while
+  moving both halves and the web together along a bonded mate approach. Other closure strategies
+  and unresolved approaches report W0832.
+- **P3f load and FEM bounds.** A direct planar reaction path uses the resultant force magnitude as
+  a conservative axial and transverse bound. Other paths and requested hinge FEM report W0833
+  until a validated 3D load and fixture model is available. The B-rep uses the straight limiting
+  section below 10⁻⁸ rad with its positional error included in the sweep bound.
+
+- **P3f integral root backing.** The leaf and both hinge roots share the embedded-root kernel
+  proof. Orient each hinge root so the probes check host backing along the two broad bending
+  faces across its full 0.1 mm overlap.

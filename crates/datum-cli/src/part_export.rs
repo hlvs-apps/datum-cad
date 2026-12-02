@@ -79,6 +79,7 @@ pub struct PlannedPart {
     pub shape: ShapeId,
     /// A derived print built at the coil's free length.
     pub coil: Option<datum_core::spring::printed::Coil>,
+    pub hinge: Option<datum_core::part_plan::HingePrint>,
     /// The collision-free file stem (`<stem>.step` / `<stem>.stl`).
     pub stem: String,
     /// The part's resolved print orientation (its build direction, part-local): the
@@ -149,6 +150,8 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
     let mut machines: Vec<MachinePrints> = Vec::new();
     let resolver = design.manufacturing_resolver();
     let mut seen: BTreeSet<ShapeId> = BTreeSet::new();
+    let hinge_prints =
+        datum_core::part_plan::distinct_hinge_prints(design, emits.iter().filter_map(|e| e.shape));
     for emit in emits {
         let Some(root) = emit.shape else {
             plan.purchased.push(emit.name.clone());
@@ -170,6 +173,7 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
             continue;
         }
         let names = member_display_names(design, &graph);
+        let groups = datum_core::part_plan::hinge_prints(design, &graph);
         if datum_core::mounting::applies(design) {
             // A mechanism assembly: one file per DISTINCT print (identical geometry by its
             // content digest AND the same resolved manufacturing — `print_up`, process,
@@ -195,7 +199,10 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
             let parts = members
                 .into_iter()
                 .zip(names.iter().map(|n| base_name(n)))
-                .filter(|(shape, _)| !design.is_reference(*shape));
+                .filter(|(shape, _)| {
+                    !design.is_reference(*shape)
+                        && !groups.iter().any(|group| group.shapes.contains(shape))
+                });
             let mut groups: Vec<(Option<PrintKey>, String, ShapeId, usize)> = Vec::new();
             // The shapes this deliverable placed so far: a nut shared by two mounts is placed
             // under each (the assembled STEP holds both), so every occurrence is a copy.
@@ -294,6 +301,20 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
     }
     let mut names: Vec<String> = named.iter().map(|(n, _, _)| n.clone()).collect();
     names.extend((1..=coils.len()).map(|i| format!("printed-coil-{i}")));
+    names.extend(hinge_prints.iter().map(|(group, root, _)| {
+        let graph = build_graph_for(design, *root);
+        let names = member_display_names(design, &graph);
+        let name = |i| {
+            names
+                .get(i)
+                .map_or_else(|| "part".into(), |n: &String| base_name(n))
+        };
+        format!(
+            "{}-{}-living-hinge",
+            name(group.members.a),
+            name(group.members.b)
+        )
+    }));
     // A mechanism assembly also gets its GLOBAL STEP, named by its `emit` — `<emit>_assembly`
     // when that is already a part's name. ONE `file_stems` call over the parts' and the
     // assemblies' names makes every stem distinct (parts first, so theirs are unchanged).
@@ -310,7 +331,8 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
         }
     }
     let mut stems = file_stems(&names);
-    let assembly_stems = stems.split_off(named.len() + coils.len());
+    let assembly_stems = stems.split_off(named.len() + coils.len() + hinge_prints.len());
+    let hinge_stems = stems.split_off(named.len() + coils.len());
     let coil_stems = stems.split_off(named.len());
     plan.assemblies = assemblies
         .into_iter()
@@ -323,6 +345,7 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
             deliverable,
             shape,
             coil: None,
+            hinge: None,
             stem,
             print_up: resolver.part(shape).print_up,
             count: counts.get(k).copied().unwrap_or(1),
@@ -334,8 +357,26 @@ pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
             deliverable,
             shape,
             coil: Some(coil),
+            hinge: None,
             stem,
             print_up: coil.print_up,
+            count,
+        });
+    }
+    for ((hinge, root, count), stem) in hinge_prints.into_iter().zip(hinge_stems) {
+        let [shape, _] = hinge.shapes;
+        let deliverable = emits
+            .iter()
+            .find(|e| e.shape == Some(root))
+            .map_or_else(|| stem.clone(), |e| e.name.clone());
+        plan.parts.push(PlannedPart {
+            name: stem.clone(),
+            deliverable,
+            shape,
+            coil: None,
+            hinge: Some(hinge),
+            stem,
+            print_up: resolver.part(shape).print_up,
             count,
         });
     }
@@ -488,7 +529,7 @@ pub fn export_parts(
         (datum_core::geom::Handle, Vec<datum_core::Diagnostic>),
     > = std::collections::BTreeMap::new();
     for part in &plan.parts {
-        let key = if part.coil.is_some() {
+        let key = if part.coil.is_some() || part.hinge.is_some() {
             None
         } else {
             canon.id(part.shape)
@@ -499,7 +540,9 @@ pub fn export_parts(
             continue;
         }
         let t0 = std::time::Instant::now();
-        let built = if let Some(coil) = part.coil {
+        let built = if let Some(hinge) = part.hinge {
+            hinge.lower_relaxed(design, &mut backend)
+        } else if let Some(coil) = part.coil {
             let mut scratch = Design::default();
             let span = design
                 .shapes
