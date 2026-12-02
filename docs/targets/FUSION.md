@@ -798,6 +798,13 @@ its first script. The MCP transport drops long polls now and then (`io: Peer dis
 the wait is retried. `--keep-going` saves a part whose datum check fails (the assembly needs
 every document) and ends `E0926` naming it.
 
+The v3 push (2026-12-02, folder `Hochhaus-Verschalung v3`, `--motion` at `lift()` and 4.6 mm):
+59 scripts (1 library, 27 parts, 3 assembly, 2 motion), every part's check OK (the closest:
+`plattenschraube`, 45 % of its volume bound), 150 joint origins (91 on rims, 56 on contact faces,
+3 on a component origin: `fadenfuehrung`, whose B-rep datum cannot describe — an internal edge),
+198 occurrences placed by 233 joints at datum's poses (worst 7e-15 mm) and both motion checks
+within 5.3e-8 mm of datum's solve.
+
 ### 13.6 One parameter for several part documents (measured 2026-12-02, not built yet)
 
 With one document per part, a parameter several parts use must be changeable in ONE place.
