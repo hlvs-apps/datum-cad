@@ -4,7 +4,7 @@ use crate::assembly::{build_graph, solve, Transform};
 use crate::diag::Diagnostic;
 use crate::geom::{
     lower_with_placements, placement_of, FemCase, FemFixture, FemForce, FemLeafGauge, FemOutcome,
-    GeometryBackend, GeometryError, Handle,
+    GeometryBackend, GeometryError, GeometryResult, Handle,
 };
 use crate::ir::{Design, PartManufacturing, ShapeId};
 use crate::mechanism::place;
@@ -166,7 +166,7 @@ fn run_case(
         .get(p.site.0)
         .map(|s| s.span)
         .unwrap_or(crate::span::Span::new(0, 0));
-    let (part, region_bounds, force, expected, limit, mfg, leaf_gauge) = match p.body {
+    let (part, fixture, load, force, expected, limit, mfg, leaf_gauge) = match p.body {
         Body::Leaf(leaf) => {
             let delta = leaf.leaf.nose - length;
             if delta > 0.05 * leaf.leaf.length {
@@ -187,6 +187,18 @@ fn run_case(
                     bbox.max[2] + 0.01,
                 ],
             ];
+            // Even a supported overlap can expose side or end faces. Leave a
+            // margin around the overlap so its faces and edges stay unclamped.
+            let margin = 0.01;
+            let y = leaf.leaf.width / 2.0 + margin;
+            let z = leaf.leaf.thickness / 2.0 + margin;
+            let exclude = region_box(
+                backend,
+                [[-leaf.leaf.overlap - margin, -y, -z], [margin, y, z]],
+            )
+            .map_err(geom)?;
+            let fixture = region_box(backend, root).map_err(geom)?;
+            let fixture = backend.cut(fixture, exclude).map_err(geom)?;
             let r = leaf.leaf.nose;
             let gauge = FemLeafGauge {
                 length: leaf.leaf.length,
@@ -201,7 +213,8 @@ fn run_case(
             let limit = leaf.check(length).map_err(|(_, why)| unresolved(why))?.1;
             (
                 part,
-                [root, load],
+                fixture,
+                region_box(backend, load).map_err(geom)?,
                 leaf.leaf.rate(leaf.material) * delta,
                 delta,
                 limit,
@@ -238,7 +251,8 @@ fn run_case(
                 .1;
             (
                 part,
-                [root, load],
+                region_box(backend, root).map_err(geom)?,
+                region_box(backend, load).map_err(geom)?,
                 c.force(length),
                 delta,
                 limit,
@@ -257,27 +271,6 @@ fn run_case(
             ))
         }
     };
-    let mut regions = Vec::new();
-    for [lo, hi] in region_bounds {
-        let [dx, dy, dz] = std::array::from_fn(|i| hi[i] - lo[i]);
-        let region = backend.box3(dx, dy, dz).map_err(geom)?;
-        regions.push(
-            place(
-                backend,
-                region,
-                &Transform {
-                    trans: lo,
-                    ..Transform::IDENTITY
-                },
-            )
-            .map_err(geom)?,
-        );
-    }
-    let [fixture, load] = regions.as_slice() else {
-        return Err(unresolved(
-            "could not resolve both printed spring FEM regions".into(),
-        ));
-    };
     let material = fem_material(&mfg)
         .ok_or_else(|| unresolved("printed spring FEM has no material data".into()))?;
     let e = material.youngs_modulus;
@@ -288,11 +281,11 @@ fn run_case(
         print: fem_print(&mfg),
         fixtures: vec![FemFixture {
             name: "fixed root or seat".into(),
-            region: *fixture,
+            region: fixture,
         }],
         forces: vec![FemForce {
             name: "working crown or seat".into(),
-            region: *load,
+            region: load,
             force: [0.0, 0.0, -force],
         }],
         mesh: Default::default(),
@@ -306,16 +299,11 @@ fn run_case(
         let safety_factor = coarse
             .observed_safety_factor
             .min(refined.observed_safety_factor);
-        let settled = |[a, b]: [f64; 2], tolerance: f64| {
-            [a, b].into_iter().all(|v| v.is_finite() && v > 0.0)
-                && (a - b).abs() <= tolerance * a.max(b)
-        };
         if !settled([coarse.root_strain, refined.root_strain], 0.10)
             || !settled([coarse.deflection, refined.deflection], 0.05)
         {
             return Err(unresolved(format!("printed leaf FEM did not settle on both meshes (root strain {:.6} / {:.6}, deflection {:.6} / {:.6} mm)", coarse.root_strain, refined.root_strain, coarse.deflection, refined.deflection)));
         }
-        let agrees = |measured: f64, analytic: f64| (measured - analytic).abs() <= 0.20 * analytic;
         if ![coarse, refined].iter().all(|level| {
             agrees(level.root_strain, analytic_strain) && agrees(level.deflection, expected)
         }) {
@@ -351,17 +339,30 @@ fn run_case(
         }
     };
     let displacement = report.max_deflection.value;
+    // The general solver already measures both meshes. It reports their
+    // maximum and the signed change normalized by that maximum.
+    let smaller = displacement * (1.0 - report.changes.deflection.abs());
+    if !settled([smaller, displacement], 0.05) {
+        return Err(unresolved(format!(
+            "printed coil FEM displacement did not settle on both meshes ({smaller:.6} / {displacement:.6} mm)"
+        )));
+    }
+    if ![smaller, displacement]
+        .into_iter()
+        .all(|measured| agrees(measured, expected))
+    {
+        return Err(unresolved(format!(
+            "printed coil FEM does not corroborate the model (deflection FEM {smaller:.6} / {displacement:.6} mm, analytic {expected:.6} mm, tolerance 20%)"
+        )));
+    }
     let strain = report.max_von_mises.value.max(report.max_interlayer.value) / e;
-    if !(displacement.is_finite() && displacement > 0.0 && strain.is_finite() && strain > 0.0) {
+    if !(strain.is_finite() && strain > 0.0 && report.safety_factor.value.is_finite()) {
         return Err(unresolved(
             "printed spring FEM returned no finite loaded response".into(),
         ));
     }
     if strain > limit || report.safety_factor.value < 1.0 {
         return Err(p.diagnostic(design, format!("printed spring FEM strain screen {strain:.6} exceeds the repeated limit {limit:.6}, or the material bond limit fails"), "E0835"));
-    }
-    if !(0.5 * expected..=2.0 * expected).contains(&displacement) {
-        return Err(unresolved(format!("FEM displacement {displacement:.6} mm does not corroborate the analytic {expected:.6} mm within a factor of two")));
     }
     Ok(SpringFemReport {
         site: p.site,
@@ -371,4 +372,25 @@ fn run_case(
         analytical_root_strain: None,
         safety_factor: report.safety_factor.value,
     })
+}
+
+fn region_box(
+    backend: &mut impl GeometryBackend,
+    [lo, hi]: [[f64; 3]; 2],
+) -> GeometryResult<Handle> {
+    let [dx, dy, dz] = std::array::from_fn(|i| hi[i] - lo[i]);
+    let region = backend.box3(dx, dy, dz)?;
+    place(
+        backend,
+        region,
+        &Transform::translation(lo[0], lo[1], lo[2]),
+    )
+}
+
+fn settled([a, b]: [f64; 2], tolerance: f64) -> bool {
+    [a, b].into_iter().all(|v| v.is_finite() && v > 0.0) && (a - b).abs() <= tolerance * a.max(b)
+}
+
+fn agrees(measured: f64, analytic: f64) -> bool {
+    (measured - analytic).abs() <= 0.20 * analytic
 }

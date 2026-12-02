@@ -1237,6 +1237,7 @@ binding for `leaf_between`. Apply `process fdm` and assign the host filament and
 toward the pad.
 
 - Keep the flexible span at least ten thicknesses long and meet the FDM minimum wall.
+- Back both broad faces of the root overlap with host material over its full length and width.
 - Locate the second part's finished pad with +Z toward the pad material. Leave
   0.025 mm edge margin around the crown contact throughout travel.
 - Keep the leaf preloaded and the deflection at or below 10% of the span.
