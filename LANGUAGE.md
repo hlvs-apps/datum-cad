@@ -2900,30 +2900,39 @@ side of its root and B's on +X in its own root frame. At zero angle B is one
 web length along A's +X with parallel axes. At angle θ, B rotates by `Rz(θ)`
 and its origin follows `(sin(θ)/κ, (1−cos(θ))/κ, 0)` with `κ = θ/length`.
 Loop closure uses both the translation and the rotation. Omit `at` for a
-passive coordinate that can settle under `load`. Use `spring_torque(site)`
-to compare the signed elastic moment at the solved pose with a `Torque`.
+passive coordinate that can settle under `load`. Supplying `at` models an
+external hold that must carry the reported drive torque. A load on the moving
+side of a held hinge reports W0834. Use `spring_torque(site)` to compare the
+signed elastic moment at the solved pose with a `Torque`.
 
 Keep the span at least ten thicknesses long and each end of the range within
-±30° (E0848). The thickness must fit two extrusion widths and the width must
-fit two layers with the selected FDM settings. Use the same filament, resolved
+±30° (E0848). Minimum web dimensions follow the relaxed print direction.
+A flat print needs two layers through the thickness and two extrusion widths
+across the width. Printing along the hinge axis reverses those requirements.
+For inclined directions, the two minimum dimensions are projected onto the
+thickness and width axes. Use the same filament, resolved
 settings and relaxed print direction on both members. Every emitted pose must
 include both halves together, and each half can belong to only one hinge print
 group in a deliverable (E0831). A conflicting loop closure is E0776.
 
 With `I = width × thickness³ / 12`, the elastic moment is `EIθ/length` and
 the pure-bending strain is `thickness × |θ| / (2 × length)`. The repeated
-strain screen uses the across-layer allowance when the web bends across the
-layers. Use `print_up` parallel to the hinge axis for along-layer bending.
-The check also bounds combined strain when the planar reaction path is
-determinate (E0835). Unbounded reactions or an unsupported FEM cross-check
+strain screen classifies the +X fibres in the relaxed frame. A flat print
+builds through the thickness so the fibres run along the layers. A build
+direction with a component along +X crosses layers and uses the reduced
+allowance. `datum check` screens the solved angle and both range endpoints,
+including the combined strain whenever a planar reaction bound is available
+(E0835). Unbounded reactions or an unsupported FEM cross-check
 report W0833. Assembly verifies each complete root section and host backing
 on both broad faces of its overlap (E0740, E0741), plus operating clearance
 (E0839, W0830). A direct hinge
 can certify the continuous range when its two sides are rigid and its halves
 stay behind their respective root planes.
 
-`datum export` writes one relaxed fused STEP/STL pair. `datum bom` counts the
-print once across identical emitted views. In assembled STEP the two rigid
+`datum export` writes one relaxed fused STEP/STL pair per distinct hinge print.
+`datum bom` counts the same copies by file stem. Poses of one machine share
+its print counts. Different machines each contribute their hinge copies.
+In assembled STEP the two rigid
 members and bent web have distinct product names. Fusion exports the exact
 working web and fixes the connector at the solved pose.
 
@@ -3318,7 +3327,7 @@ tools / kernel missing, `W0802` not converged, `W0803` element cap / timeout, `W
 failure, `W0805` a FAIL on a mesh-limited upper bound, `W0806` a region the mesh cannot
 resolve. Full entries: `docs/ERRORS.md` §4c.
 
-**Springs (E0830–E0850, W0830–W0833, §9.6)** — `E0830` stock or dimensions,
+**Springs (E0830–E0850, W0830–W0834, §9.6)** — `E0830` stock or dimensions,
 `E0831` binding or accessor, `E0832` alignment, `E0833` below the minimum working
 length, `E0834` loss of preload, `E0835` strength, `E0836` buckling, `E0837` guide
 coverage or fit, `E0838` no bearing patch, `E0839` collision, `E0840` blocked mounting,
@@ -3326,7 +3335,8 @@ coverage or fit, `E0838` no bearing patch, `E0839` collision, `E0840` blocked mo
 `E0844` missing restoring preload, `E0845` working geometry, `E0846` drive dimension,
 `E0848` printed-spring practice or domain.
 `W0830` unresolved travel, `W0831` unmeasured geometry, `W0832` unproven mounting,
-`W0833` unresolved effort or requested FEM. See [the spring diagnostic catalog](docs/ERRORS.md#4f-springs--the-e083x-band).
+`W0833` unresolved effort or requested FEM, `W0834` external hold on a loaded
+living hinge. See [the spring diagnostic catalog](docs/ERRORS.md#4f-springs--the-e083x-band).
 
 ---
 

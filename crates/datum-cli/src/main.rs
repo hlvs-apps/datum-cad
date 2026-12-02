@@ -2817,7 +2817,13 @@ fn assemble_deliverable(
         eprintln!("error: a retained joint failed its proofs");
         ExitCode::FAILURE
     } else if collision.has_collision() {
-        eprintln!("error: the assembly has colliding part(s)");
+        if collision.springs.diagnostics.iter().any(|d| {
+            d.severity == datum_core::Severity::Error && d.code.as_deref() == Some("E0741")
+        }) {
+            eprintln!("error: a printed spring failed its root embedment or attachment proof");
+        } else {
+            eprintln!("error: the assembly has colliding part(s)");
+        }
         ExitCode::FAILURE
     } else if motion.as_ref().is_some_and(|m| m.statics.status() == datum_core::discharge::Status::Fail) {
         eprintln!("error: the settled assembly failed its spring or stop proofs");
@@ -2962,7 +2968,7 @@ fn run_bom(file: &Path) -> ExitCode {
 
     // Pure datum-core: group → sort → render. Deterministic by construction (a
     // BTreeMap-keyed grouping), so two runs print a byte-identical table.
-    let bom = Bom::of_roots(design, emit_roots(&result));
+    let bom = Bom::of_emits(design, &result.emits);
     print!("{}", bom.render());
     ExitCode::SUCCESS
 }

@@ -29,7 +29,7 @@
 //! CAD deliverable, byte-identical to `datum build -o <stem>.step`). A part printed in its
 //! own `+Z` is written exactly as before.
 //!
-//! **File names** ([`file_stems`]): the part name with every character outside
+//! **File names** ([`datum_core::part_plan::file_stems`]): the part name with every character outside
 //! `[A-Za-z0-9_-]` replaced by `_` (`br/a` → `br_a`), capped at [`datum_core::part_plan::MAX_STEM`] bytes, a
 //! Windows device name (`con`, `nul`, `com1`, …) suffixed with `_`, then de-duplicated
 //! CASE-INSENSITIVELY (so the set is collision-free on every file system) in part order by
@@ -41,9 +41,9 @@
 //! BEFORE any STL, so each is taken from the unmeshed solid, exactly as `build -o` does.
 //!
 //! **Mechanism assemblies** (printed screws / mechanism joints) also get one GLOBAL STEP per
-//! assembly deliverable ([`PlannedAssembly`]: every member at its solved pose, real
+//! assembly deliverable ([`datum_core::part_plan::PlannedAssembly`]: every member at its solved pose, real
 //! threads), named by the `emit` (`<emit>_assembly` when a part already has that name).
-//! Its stem is planned in the SAME [`file_stems`] call as the parts' (after them), so it
+//! Its stem is planned together with the parts' (after them), so it
 //! never overwrites a part's file or another assembly's, whatever the case or sanitizing.
 //! An assembly with a spring also gets a global STEP. The purchased spring appears
 //! there at its installed length and contributes to the BOM.
@@ -57,387 +57,14 @@
 //! failure (`E0510`) keeps nothing from the export and leaves the user's previous files
 //! as they were.
 
-use datum_core::assembly::{build_graph_for, member_display_names};
-use datum_core::assembly_export::{panel_nut_name, panel_nut_sites};
-use datum_core::eval::EmittedDeliverable;
-use datum_core::ir::{Design, NutRef, ShapeId};
-use std::collections::{BTreeMap, BTreeSet};
+#[cfg(feature = "occt")]
+use datum_core::assembly::build_graph_for;
+use datum_core::ir::{Design, ShapeId};
+pub use datum_core::part_plan::plan_parts;
+use datum_core::part_plan::PartPlan;
+#[cfg(feature = "occt")]
+use datum_core::part_plan::{PlannedAssembly, PlannedPart};
 use std::path::{Path, PathBuf};
-
-// The naming and distinct-print rules live in `datum_core::part_plan`, shared with the
-// parametric export (`datum export --target …`).
-use datum_core::part_plan::{base_name, file_stems, sanitize, PrintKey, PrintKeys};
-
-/// One part the export will write.
-#[derive(Clone, Debug, PartialEq)]
-pub struct PlannedPart {
-    /// The part's name (the deliverable's, a member's display name, or `<part> nut`).
-    pub name: String,
-    /// The `emit` deliverable the part belongs to.
-    pub deliverable: String,
-    /// The part's geometry, lowered on its own (its modeling frame).
-    pub shape: ShapeId,
-    /// A derived print built at the coil's free length.
-    pub coil: Option<datum_core::spring::printed::Coil>,
-    pub hinge: Option<datum_core::part_plan::HingePrint>,
-    /// The collision-free file stem (`<stem>.step` / `<stem>.stl`).
-    pub stem: String,
-    /// The part's resolved print orientation (its build direction, part-local): the
-    /// STL is turned so it points `+Z` (see the module docs).
-    pub print_up: [f64; 3],
-    pub laser_kerf_mm: Option<f64>,
-    /// How many identical copies the deliverable holds (mechanism assemblies group
-    /// identical parts made and printed the same way into one file; 1 otherwise).
-    pub count: usize,
-}
-
-/// One mechanism deliverable's prints: each distinct DIGESTED print (its key) with how many
-/// copies the machine holds, and how many prints have no digest (each a file of its own).
-struct MachinePrints {
-    digested: Vec<(PrintKey, usize)>,
-    undigested: usize,
-}
-
-/// Whether two deliverables are the SAME machine (another pose of it): the same digested
-/// prints, each as often, and as many prints without a digest. Those cannot be compared, so
-/// a matching pose still plans them again (an extra file rather than a lost part).
-fn same_machine(a: &MachinePrints, b: &MachinePrints) -> bool {
-    a.undigested == b.undigested
-        && a.digested.len() == b.digested.len()
-        && b.digested
-            .iter()
-            .all(|(k, n)| a.digested.iter().any(|(ka, na)| ka == k && na == n))
-}
-
-/// The global STEP of a mechanism or spring assembly, written as `<stem>.step`
-/// with each member and installed spring at its solved pose.
-#[derive(Clone, Debug, PartialEq)]
-pub struct PlannedAssembly {
-    /// The `emit` deliverable's name (the STEP's top product).
-    pub name: String,
-    /// The deliverable's shape (the design is scoped to it for the write).
-    pub root: ShapeId,
-    /// Its collision-free file stem, planned together with every part's: never a part's
-    /// stem (nor another assembly's), whatever the case or the sanitizing.
-    pub stem: String,
-}
-
-/// Everything the export writes, plus the purchased deliverables it skips.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct PartPlan {
-    /// The parts, in emit order, then member order.
-    pub parts: Vec<PlannedPart>,
-    /// The mechanism and spring assemblies' global STEPs, in emit order.
-    pub assemblies: Vec<PlannedAssembly>,
-    /// The names of PURCHASED deliverables (bare standard parts) — not fabricated, so not
-    /// exported.
-    pub purchased: Vec<String>,
-}
-
-/// Enumerate the parts of `emits` (see the module docs), with their file stems.
-///
-/// Each emitted shape gets its own connector graph ([`build_graph_for`]) — the very
-/// graph the assembled STEP is planned from — so the members, their names
-/// ([`member_display_names`]: the binding, else `part-<i>`) and the panel nuts are
-/// exactly the assembled STEP's. A shape reached twice is exported once, under its first
-/// name: reached again by a later emit it adds nothing, while a nut shared by two mounts of
-/// one deliverable is one file counted once per mount (each mount places its own copy).
-pub fn plan_parts(design: &Design, emits: &[EmittedDeliverable]) -> PartPlan {
-    let mut plan = PartPlan::default();
-    let mut named: Vec<(String, String, ShapeId)> = Vec::new();
-    // The copy count of each `named` entry (index-aligned).
-    let mut counts: Vec<usize> = Vec::new();
-    // The prints of every mechanism deliverable planned so far (one per distinct machine).
-    let mut machines: Vec<MachinePrints> = Vec::new();
-    let resolver = design.manufacturing_resolver();
-    let mut seen: BTreeSet<ShapeId> = BTreeSet::new();
-    let hinge_prints =
-        datum_core::part_plan::distinct_hinge_prints(design, emits.iter().filter_map(|e| e.shape));
-    for emit in emits {
-        let Some(root) = emit.shape else {
-            plan.purchased.push(emit.name.clone());
-            continue;
-        };
-        let graph = build_graph_for(design, root);
-        let members: Vec<ShapeId> = graph.parts.iter().map(|p| p.shape).collect();
-        if members == [root] {
-            // A single-part deliverable is named by its `emit`. In a mechanism design
-            // environment geometry (`reference(…)`, imports) is never printed — emitted on its
-            // own no more than as an assembly member.
-            if datum_core::mounting::applies(design) && design.is_reference(root) {
-                continue;
-            }
-            if seen.insert(root) {
-                named.push((emit.name.clone(), emit.name.clone(), root));
-                counts.push(1);
-            }
-            continue;
-        }
-        let names = member_display_names(design, &graph);
-        let groups = datum_core::part_plan::hinge_prints(design, &graph);
-        if datum_core::mounting::applies(design) {
-            // A mechanism assembly: one file per DISTINCT print (identical geometry by its
-            // content digest AND the same resolved manufacturing — `print_up`, process,
-            // material; named by its source name without the copy number), counted;
-            // environment geometry (`reference(…)`, imports) is not printed.
-            let keys = PrintKeys::new(design);
-            // The custom nut SOLIDS of its `panel_mount`s are printed too (`<part> nut`, the
-            // part without its copy number): grouped exactly like the parts, so identical
-            // nuts — and the nuts of another pose — are one counted file as well.
-            let nuts: Vec<(ShapeId, String)> = panel_nut_sites(design, &graph)
-                .into_iter()
-                .filter_map(|site| match site.nut.nut {
-                    NutRef::Solid(nut) => Some((
-                        nut,
-                        match names.get(site.part) {
-                            Some(n) => format!("{} nut", base_name(n)),
-                            None => "panel nut".to_string(),
-                        },
-                    )),
-                    NutRef::Standard(_) => None,
-                })
-                .collect();
-            let parts = members
-                .into_iter()
-                .zip(names.iter().map(|n| base_name(n)))
-                .filter(|(shape, _)| {
-                    !design.is_reference(*shape)
-                        && !groups.iter().any(|group| group.shapes.contains(shape))
-                });
-            let mut groups: Vec<(Option<PrintKey>, String, ShapeId, usize)> = Vec::new();
-            // The shapes this deliverable placed so far: a nut shared by two mounts is placed
-            // under each (the assembled STEP holds both), so every occurrence is a copy.
-            let mut here: BTreeSet<ShapeId> = BTreeSet::new();
-            for (shape, name) in parts.chain(nuts) {
-                if !here.contains(&shape) && !seen.insert(shape) {
-                    // planned by an earlier deliverable
-                    continue;
-                }
-                here.insert(shape);
-                // One print file = the same geometry made and printed the same way: identical
-                // geometry with another `print_up` (turned differently in its STL), process or
-                // material is another file (without a digest a part is always its own file —
-                // the same shape again is that file's next copy).
-                let key = keys.key(shape);
-                match groups
-                    .iter_mut()
-                    .find(|(k, _, s, _)| (k.is_some() && *k == key) || *s == shape)
-                {
-                    Some(g) => g.3 += 1,
-                    None => groups.push((key, name, shape, 1)),
-                }
-            }
-            // The SAME machine in another pose (an earlier `emit` with exactly these digested
-            // prints, each as often, and as many without a digest) is already counted: its
-            // digested prints get no file again; a print without a digest cannot be proven
-            // the same part, so it is planned again (its own file, never lost). A different
-            // machine is counted in full, its prints shared with another machine its own files.
-            let prints = MachinePrints {
-                digested: groups
-                    .iter()
-                    .filter_map(|(k, _, _, n)| k.map(|k| (k, *n)))
-                    .collect(),
-                undigested: groups.iter().filter(|(k, ..)| k.is_none()).count(),
-            };
-            let same_pose = machines.iter().any(|m| same_machine(m, &prints));
-            if !same_pose {
-                machines.push(prints);
-            }
-            for (key, name, shape, n) in groups {
-                if same_pose && key.is_some() {
-                    continue;
-                }
-                named.push((name, emit.name.clone(), shape));
-                counts.push(n);
-            }
-            continue;
-        }
-        // The entry (index into `named`) of every shape this deliverable placed so far.
-        let mut here: BTreeMap<ShapeId, usize> = BTreeMap::new();
-        for (shape, name) in members.into_iter().zip(names) {
-            if seen.insert(shape) {
-                here.insert(shape, named.len());
-                named.push((name, emit.name.clone(), shape));
-                counts.push(1);
-            }
-        }
-        push_panel_nuts(
-            design,
-            &graph,
-            &emit.name,
-            (&mut seen, &mut here),
-            &mut named,
-            &mut counts,
-        );
-    }
-    let mut coils = Vec::<(datum_core::spring::printed::Coil, String, ShapeId, usize)>::new();
-    let mut sites = BTreeSet::new();
-    if design
-        .springs
-        .iter()
-        .any(|s| matches!(s.kind, datum_core::spring::SpringKind::PrintedCoil(_)))
-    {
-        for emit in emits {
-            let Some(root) = emit.shape else {
-                continue;
-            };
-            let graph = build_graph_for(design, root);
-            let bindings = datum_core::spring::SpringBindings::new(design, &graph);
-            for (i, site) in design.spring_sites.iter().enumerate() {
-                let Some(datum_core::spring::SpringKind::PrintedCoil(coil)) =
-                    design.springs.get(site.spring.0).map(|s| s.kind)
-                else {
-                    continue;
-                };
-                if !matches!(bindings.resolve(site), Ok(Some(_))) || !sites.insert(i) {
-                    continue;
-                }
-                if let Some((_, _, _, count)) = coils.iter_mut().find(|p| p.0 == coil) {
-                    *count += 1;
-                } else {
-                    coils.push((coil, emit.name.clone(), root, 1));
-                }
-            }
-        }
-    }
-    let mut names: Vec<String> = named.iter().map(|(n, _, _)| n.clone()).collect();
-    names.extend((1..=coils.len()).map(|i| format!("printed-coil-{i}")));
-    names.extend(hinge_prints.iter().map(|(group, root, _)| {
-        let graph = build_graph_for(design, *root);
-        let names = member_display_names(design, &graph);
-        let name = |i| {
-            names
-                .get(i)
-                .map_or_else(|| "part".into(), |n: &String| base_name(n))
-        };
-        format!(
-            "{}-{}-living-hinge",
-            name(group.members.a),
-            name(group.members.b)
-        )
-    }));
-    // A mechanism assembly also gets its GLOBAL STEP, named by its `emit` — `<emit>_assembly`
-    // when that is already a part's name. ONE `file_stems` call over the parts' and the
-    // assemblies' names makes every stem distinct (parts first, so theirs are unchanged).
-    let assemblies = assembly_targets(design, emits);
-    let part_stems: BTreeSet<String> = names
-        .iter()
-        .map(|n| sanitize(n).to_ascii_lowercase())
-        .collect();
-    for (name, _) in &assemblies {
-        if part_stems.contains(&sanitize(name).to_ascii_lowercase()) {
-            names.push(format!("{name}_assembly"));
-        } else {
-            names.push(name.clone());
-        }
-    }
-    let mut stems = file_stems(&names);
-    let assembly_stems = stems.split_off(named.len() + coils.len() + hinge_prints.len());
-    let hinge_stems = stems.split_off(named.len() + coils.len());
-    let coil_stems = stems.split_off(named.len());
-    plan.assemblies = assemblies
-        .into_iter()
-        .zip(assembly_stems)
-        .map(|((name, root), stem)| PlannedAssembly { name, root, stem })
-        .collect();
-    for (k, ((name, deliverable, shape), stem)) in named.into_iter().zip(stems).enumerate() {
-        let manufacturing = resolver.part(shape);
-        plan.parts.push(PlannedPart {
-            name,
-            deliverable,
-            shape,
-            coil: None,
-            hinge: None,
-            stem,
-            print_up: manufacturing.print_up,
-            laser_kerf_mm: manufacturing
-                .laser_kerf
-                .filter(|_| !design.is_reference(shape))
-                .map(|k| k.value),
-            count: counts.get(k).copied().unwrap_or(1),
-        });
-    }
-    for ((coil, deliverable, shape, count), stem) in coils.into_iter().zip(coil_stems) {
-        plan.parts.push(PlannedPart {
-            name: stem.clone(),
-            deliverable,
-            shape,
-            coil: Some(coil),
-            hinge: None,
-            stem,
-            print_up: coil.print_up,
-            laser_kerf_mm: None,
-            count,
-        });
-    }
-    for ((hinge, root, count), stem) in hinge_prints.into_iter().zip(hinge_stems) {
-        let [shape, _] = hinge.shapes;
-        let deliverable = emits
-            .iter()
-            .find(|e| e.shape == Some(root))
-            .map_or_else(|| stem.clone(), |e| e.name.clone());
-        plan.parts.push(PlannedPart {
-            name: stem.clone(),
-            deliverable,
-            shape,
-            coil: None,
-            hinge: Some(hinge),
-            stem,
-            print_up: resolver.part(shape).print_up,
-            laser_kerf_mm: None,
-            count,
-        });
-    }
-    plan
-}
-
-/// The emits that get a global STEP, in emit order. Metal springs appear here as
-/// operating bodies only. The print plan above still enumerates the rigid members.
-fn assembly_targets(design: &Design, emits: &[EmittedDeliverable]) -> Vec<(String, ShapeId)> {
-    let mechanism = datum_core::mounting::applies(design);
-    if !mechanism && design.spring_sites.is_empty() {
-        return Vec::new();
-    }
-    emits
-        .iter()
-        .filter_map(|e| e.shape.map(|root| (e, root)))
-        .filter(|(_, root)| {
-            (mechanism && build_graph_for(design, *root).parts.len() >= 2)
-                || datum_core::assembly_export::spring_assembly_graph(design, *root).is_some()
-        })
-        .map(|(e, root)| (e.name.clone(), root))
-        .collect()
-}
-
-/// A custom nut SOLID of a `panel_mount(hole, part, nut)` is fabricated too (the assembled
-/// STEP's `<part> nut`); a norm nut is purchased. Every deliverable kind but a mechanism
-/// assembly (which groups its nuts with its parts by content digest) plans its nuts here.
-/// One nut shape shared by several mounts is one file holding a copy per mount (the
-/// assembled STEP places it under each); a shape an earlier deliverable planned is skipped.
-/// `here` maps each shape this deliverable placed so far to its entry in `named`.
-fn push_panel_nuts(
-    design: &Design,
-    graph: &datum_core::assembly::AssemblyGraph,
-    deliverable: &str,
-    (seen, here): (&mut BTreeSet<ShapeId>, &mut BTreeMap<ShapeId, usize>),
-    named: &mut Vec<(String, String, ShapeId)>,
-    counts: &mut Vec<usize>,
-) {
-    for site in panel_nut_sites(design, graph) {
-        if let NutRef::Solid(nut) = site.nut.nut {
-            if let Some(&k) = here.get(&nut) {
-                if let Some(c) = counts.get_mut(k) {
-                    *c += 1;
-                }
-            } else if seen.insert(nut) {
-                let name = panel_nut_name(design, graph, &site);
-                here.insert(nut, named.len());
-                named.push((name, deliverable.to_string(), nut));
-                counts.push(1);
-            }
-        }
-    }
-}
 
 /// The paths of one part's two files in `dir`.
 #[cfg_attr(not(feature = "occt"), allow(dead_code))]
@@ -476,7 +103,7 @@ pub struct WrittenPart {
     /// The print orientation the STL was turned to (`None`: printed in its own `+Z`,
     /// written as modelled).
     pub print_up: Option<[f64; 3]>,
-    /// How many copies to print from this file ([`PlannedPart::count`]) — carried with the
+    /// How many copies to print from this file ([`datum_core::part_plan::PlannedPart::count`]) — carried with the
     /// file itself, since two mechanism files can share a part name (`brett`, `brett-2`).
     pub count: usize,
 }
@@ -1112,6 +739,7 @@ fn commit_staged(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
 
     // The stem rules' own tests live with them (`datum_core::part_plan`).
 

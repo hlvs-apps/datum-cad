@@ -635,7 +635,9 @@ especially for sustained loaded PETG. Use the existing repeated allowable as a s
   `I=b*t³/12`, `M=EI*θ/len`, `ε=t*|θ|/(2len)` [derived for pure bending]. Screen `|θ|≤30°` and
   `len/t≥10` [estimated], repeated strain and both integral roots. Require matching FDM settings and the
   builder's filament on A and B. Check that their `print_up` directions agree in the relaxed A frame.
-  Use that single print orientation for layer checks. Build an arc sweep (straight at zero) with tangent
+  Use the relaxed +X fibre for layer checks. A flat print builds through the web thickness (+Y) so
+  the fibres run along the layers. Project two extrusion widths and two layer heights onto the section
+  axes for the printable size screen. Build an arc sweep (straight at zero) with tangent
   extensions 0.1 mm into both halves for fusion in the print view. The centerline derivative with
   respect to θ has magnitude ≤`len/2` (integrate the turning tangent), so web/profile travel is bounded
   by `(len/2 + r_section + 0.1 mm)` times certified angular travel. Include B's curved translation in
@@ -688,12 +690,13 @@ and the deformed web.
 **Exports and counts.** `assembly_export::plan_assembly_export` and `write_assembly_step` /
 `write_named_assembly` append stand-alone spring bodies, replace A's product with its working leaf
 shape, or add the web to the working hinge assembly with both rigid members still addressable.
-`part_export::plan_parts` uses A's original relaxed fused part for an integral leaf. For a hinge,
+`part_plan::plan_parts` uses A's original relaxed fused part for an integral leaf. For a hinge,
 resolve both member placements at θ=0 in A's modeling frame and fuse the relaxed web with them. Use
-`part_plan::PrintKeys` on the fused solid and common settings for one STEP/STL pair named from the
-member names. Suppress the separate fabrication entries for both halves across poses. `Bom::of` consumes
-the same print-group identity and counts one printed part per hinge group, with identical groups
-aggregated by quantity and repeated views deduplicated. An integral leaf adds no BOM line. Group
+the halves' print keys, relaxed root frames and web specification to identify each STEP/STL
+pair. Name it from the two members and replace both members' fabrication entries with the hinge.
+Compare the hinge and rigid print keys and counts to recognize another pose of the same machine.
+Distinct machines each contribute their full hinge quantities. The BOM uses the same plan and
+identifies each hinge line by its file stem. An integral leaf adds no BOM line. Group
 standalone spring specifications by relaxed dimensions, stock, end form and rating, and export a
 separate relaxed print only for a separately printed kind. Working pose geometry remains scoped to the
 assembled export, drawn view and pose measurements.
@@ -715,7 +718,7 @@ TODOS.md](../../TODOS.md#editable-fusion-coil-for-round-wire-compression-springs
 
 ## 6. Diagnostics
 
-Reserve E0830–E0850 and W0830–W0833. A repository search of `docs/ERRORS.md` and `crates/` for every
+Reserve E0830–E0850 and W0830–W0834. A repository search of `docs/ERRORS.md` and `crates/` for every
 E/W/D/N number in 0830–0879 found no uses. Report the site/builder span, measured and allowable values,
 pose or interval, and label relevant locator and part spans. Use `E0100` and `E0313` for ordinary type
 and obligation-context errors. Add each code to the catalog in the same package that emits it. Extend
@@ -748,6 +751,7 @@ the existing `E0736`, `E0740` and `E0741` entries to cover integral features.
 | `W0831` | Kernel cannot determine seat bearing, guide fit or clearance | Supply measurable seats/guides and retry with the geometry backend. |
 | `W0832` | Mounting search exhausts its cap or cannot bound a transition | Supply a simpler entry/closure path. |
 | `W0833` | Requested FEM or unique/bounded reaction is unavailable | Provide a resolvable load path, a measurable region, or the FEM backend as reported. |
+| `W0834` | Applied load on a living hinge held at `at` | Provide an external hold that carries the reported drive torque, or omit `at` to solve the passive equilibrium. |
 
 ## 7. Implementation packages
 
@@ -885,7 +889,9 @@ package and review `golden_check` changes individually.
   moving both halves and the web together along a bonded mate approach. Other closure strategies
   and unresolved approaches report W0832.
 - **P3f load and FEM bounds.** A direct planar reaction path uses the resultant force magnitude as
-  a conservative axial and transverse bound. Other paths and requested hinge FEM report W0833
+  a conservative axial and transverse bound. The static check screens the operating angle and both
+  range endpoints. An explicit `at` on a loaded hinge models an external hold that carries the
+  drive torque (W0834). Other paths and requested hinge FEM report W0833
   until a validated 3D load and fixture model is available. The B-rep uses the straight limiting
   section below 10⁻⁸ rad with its positional error included in the sweep bound.
 
