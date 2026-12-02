@@ -3,7 +3,7 @@
 use super::{Effort, LocalWrench};
 use crate::assembly::{SolveResult, Transform};
 use crate::diag::Diagnostic;
-use crate::geom::{lower_shape_to, GeometryBackend, Handle};
+use crate::geom::{lower_shape_to, BBox, GeometryBackend, Handle};
 use crate::ir::{Design, ShapeId};
 use crate::mechanism::place;
 use crate::span::Span;
@@ -35,6 +35,7 @@ pub(crate) enum Body {
         pose: Box<TorsionPose>,
         legs: [Transform; 2],
         guide_frame: Option<Transform>,
+        slot_members: Box<[Vec<usize>; 2]>,
     },
     Strip(StripPose, StripSpring),
     Ring {
@@ -163,6 +164,7 @@ impl GeneralPose {
                 ref pose,
                 legs,
                 guide_frame,
+                ..
             } => torsion_capture(
                 design,
                 self,
@@ -316,6 +318,7 @@ pub(crate) fn resolve(
                     pose: Box::new(p),
                     legs: [la, lb],
                     guide_frame,
+                    slot_members: Box::new(bindings.torsion_slot_members(members)),
                 },
                 Effort::Torque(p.torque()),
                 Some(stress),
@@ -761,7 +764,7 @@ fn torsion_capture(
         return Err(fail("torsion application is missing".into(), "E0831"));
     };
     let SpringEnd::Located(axle) = site.a;
-    let [a, b] = member_pair(design, p.site, p.members, handles)?;
+    let [a, _] = member_pair(design, p.site, p.members, handles)?;
     let guide_fit = |backend: &mut _, claim, frame: Transform, body, kind, play| {
         finished_guide(design, backend, p, claim, frame, body, kind, play, 1e-6)
     };
@@ -798,7 +801,12 @@ fn torsion_capture(
             fail,
         )?;
     }
-    for ((leg, frame), seat) in pose.legs().into_iter().zip(slots).zip([a, b]) {
+    for ((leg, frame), seat) in pose
+        .legs()
+        .into_iter()
+        .zip(slots)
+        .zip(p.torsion_slot_bodies(design, handles, backend)?)
+    {
         let limits = slot_fit(backend, p, leg, frame, [body, seat])
             .map_err(|(code, message)| fail(message, code))?;
         check_limits(
@@ -867,6 +875,369 @@ fn finished_guide(
     ))
 }
 
+impl GeneralPose {
+    pub(crate) fn torsion_slot_bodies<B: GeometryBackend>(
+        &self,
+        design: &Design,
+        members: &[Option<Handle>],
+        backend: &mut B,
+    ) -> Result<[Handle; 2], Diagnostic> {
+        let Body::Torsion {
+            ref slot_members, ..
+        } = self.body
+        else {
+            return Err(self.diagnostic(design, "torsion application is missing", "E0831"));
+        };
+        let collect = |side: &[usize], backend: &mut B| {
+            let shells = side
+                .iter()
+                .map(|&m| members.get(m).copied().flatten())
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| {
+                    self.diagnostic(
+                        design,
+                        "finished torsion slot member is unavailable",
+                        "W0831",
+                    )
+                })?;
+            match shells.as_slice() {
+                [only] => Ok(*only),
+                _ => backend
+                    .compound(&shells)
+                    .map_err(|e| self.diagnostic(design, e.message, "W0831")),
+            }
+        };
+        let [a, b] = slot_members.as_ref();
+        Ok([collect(a, backend)?, collect(b, backend)?])
+    }
+
+    pub(crate) fn torsion_guide_range(
+        &self,
+        design: &Design,
+        members: &[Option<Handle>],
+        span: &wire_ends::TorsionSpan,
+        backend: &mut impl GeometryBackend,
+    ) -> Result<(), Diagnostic> {
+        let Body::Torsion { guide_frame, .. } = self.body else {
+            return Err(self.diagnostic(design, "torsion application is missing", "E0831"));
+        };
+        let [lo, hi] = span.ends;
+        let fail = |why, code| self.diagnostic(design, why, code);
+        let Some(site) = design.spring_sites.get(self.site.0) else {
+            return Err(fail("torsion application is missing".into(), "E0831"));
+        };
+        let SpringEnd::Located(axle) = site.a;
+        let [seat, _] = member_pair(design, self.site, self.members, members)?;
+        let (mut fit, room) = finished_guide(
+            design,
+            backend,
+            self,
+            axle.interface,
+            self.frames[0],
+            seat,
+            GuideKind::Rod,
+            None,
+            1e-6,
+        )?;
+        // The modeled lower coil plane moves with the lead as A remains at
+        // fixed height. Use the smallest available span at either endpoint.
+        let Body::Torsion { ref pose, .. } = self.body else {
+            return Err(fail("torsion application is missing".into(), "E0831"));
+        };
+        fit.covered_span = span.guide_span(**pose, fit.covered_span);
+        check_limits(
+            hi.mandrel(lo, fit, room)
+                .map_err(|e| fail(e.to_string(), e.code()))?,
+            fail,
+        )?;
+        if let Some((guide, frame)) = site.mount.guide().zip(guide_frame) {
+            let body = self
+                .members
+                .guide
+                .and_then(|m| members.get(m).copied().flatten())
+                .ok_or_else(|| fail("finished torsion guide is unavailable".into(), "W0831"))?;
+            let (mut fit, _) = finished_guide(
+                design,
+                backend,
+                self,
+                guide.frame.interface,
+                frame,
+                body,
+                guide.kind,
+                Some(guide.max_play),
+                1e-6,
+            )?;
+            fit.covered_span = span.guide_span(**pose, fit.covered_span);
+            check_limits(
+                hi.guide(lo, guide.kind, fit)
+                    .map_err(|e| fail(e.to_string(), e.code()))?,
+                fail,
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn torsion_slots_clear(
+        &self,
+        span: &wire_ends::TorsionSpan,
+        axis: Transform,
+        seats: [Handle; 2],
+        backend: &mut impl GeometryBackend,
+    ) -> bool {
+        let Body::Torsion { legs, .. } = self.body else {
+            return false;
+        };
+        let [lo, _] = span.ends;
+        legs.into_iter()
+            .zip(seats)
+            .zip(span.mid.legs())
+            .enumerate()
+            .all(|(end, ((marker, seat), leg))| {
+                let spin = end as f64;
+                let turn =
+                    crate::mechanism::rot_z_transform(-spin * (span.mid.wind() - self.length));
+                let relative = marker.inverse().compose(&axis).compose(&turn);
+                if norm(sub(relative.z_axis(), [0., 0., 1.])) > 1e-8 {
+                    return false;
+                }
+                let Some(tip) = span.leg_box(end, [1.0; 2], spin, relative) else {
+                    return false;
+                };
+                let Some(reach) = span.bearing_reach(end, relative, spin) else {
+                    return false;
+                };
+                let [yl, yh] = [tip.min[1], tip.max[1]].map(|y| y - relative.trans[1]);
+                let radial = lo.spec().outer_d() / 2.0
+                    + lo.spec().leg_lengths().into_iter().fold(0.0, f64::max);
+                let load = if end == 0 { [-yh, -yl] } else { [yl, yh] };
+                let wall = if load[0] > 0.25 * radial {
+                    1
+                } else if load[1] < -0.25 * radial {
+                    0
+                } else {
+                    return false;
+                };
+                let Ok(slot) = LegSlot::measure(backend, seat, marker, 2.0 * leg.max_wire_radius)
+                else {
+                    return false;
+                };
+                let [[left, right], _] = slot.walls;
+                let gap = if wall == 1 {
+                    right - tip.min[0]
+                } else {
+                    tip.max[0] - left
+                };
+                gap - reach <= SEAT_LINEAR_TOLERANCE
+                    && slot.witness(backend, seat, tip, leg, wall, reach).is_ok()
+            })
+    }
+}
+
+const LEG_CLEAR_CHUNKS: usize = 8;
+
+/// A concentric annulus bounds all helix clockings. The two leads need their
+/// own bounds, in the stationary frame of each obstacle. Only the small
+/// boxes that meet the obstacle's kernel box require an intersection test.
+pub(crate) fn torsion_clear(
+    backend: &mut impl GeometryBackend,
+    span: &wire_ends::TorsionSpan,
+    axis: Transform,
+    spin: f64,
+    motion: [f64; 2],
+    obstacle: Handle,
+) -> crate::geom::GeometryResult<bool> {
+    let [turn, slide] = motion;
+    let (radial, [low, high]) = span.coil();
+    let axial = [low + slide.min(0.0), high + slide.max(0.0)];
+    let tube = super::Envelope {
+        inner_radius: radial[0],
+        outer_radius: radial[1],
+        length: axial[1] - axial[0],
+    }
+    .build(
+        backend,
+        &axis.compose(&Transform::translation(0.0, 0.0, axial[0])),
+    )?;
+    if !clear_of(backend, tube, obstacle)? {
+        return Ok(false);
+    }
+    let turn = crate::mechanism::rot_z_transform(turn);
+    for end in 0..2 {
+        let phase = span.root_phase(end);
+        let frame = axis
+            .compose(&turn)
+            .compose(&crate::mechanism::rot_z_transform(phase));
+        let local = place(backend, obstacle, &frame.inverse())?;
+        let obstacle_box = backend.measure_bbox_tight(local)?;
+        let relative = crate::mechanism::rot_z_transform(-phase);
+        for i in 0..LEG_CLEAR_CHUNKS {
+            let u = [i, i + 1].map(|n| n as f64 / LEG_CLEAR_CHUNKS as f64);
+            let Some(mut bounds) = span.leg_box(end, u, spin, relative) else {
+                return Err(crate::geom::GeometryError::new(
+                    "could not enclose torsion leg",
+                ));
+            };
+            bounds.min[2] += slide.min(0.0);
+            bounds.max[2] += slide.max(0.0);
+            if (0..3)
+                .any(|j| bounds.max[j] < obstacle_box.min[j] || bounds.min[j] > obstacle_box.max[j])
+            {
+                continue;
+            }
+            let probe = box_at(backend, bounds, Transform::IDENTITY)?;
+            if !clear_of(backend, probe, local)? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+fn clear_of(
+    backend: &mut impl GeometryBackend,
+    a: Handle,
+    b: Handle,
+) -> crate::geom::GeometryResult<bool> {
+    // There are at most two series of leg boxes and one body annulus.
+    // Allocate the overlap allowance across them for their complete union.
+    let allowance =
+        crate::assembly_collision::SPRING_OVERLAP_EPS / (2 * LEG_CLEAR_CHUNKS + 1) as f64;
+    Ok((0.0..=allowance).contains(&backend.common_volume(a, b)?))
+}
+
+/// A finished rectangular slot. The locator fixes the four witness planes
+/// while the leg can move within the slot and along its open end.
+struct LegSlot {
+    frame: Transform,
+    walls: [[f64; 2]; 2],
+}
+
+impl LegSlot {
+    fn measure(
+        backend: &mut impl GeometryBackend,
+        seat: Handle,
+        frame: Transform,
+        wire: f64,
+    ) -> Result<Self, (&'static str, String)> {
+        let [x, y, z] = frame.trans;
+        let rays = [[-1., 0., 0.], [1., 0., 0.], [0., 0., -1.], [0., 0., 1.]].map(|dir| {
+            let [dx, dy, dz] = frame.apply_dir(dir);
+            [x, y, z, dx, dy, dz]
+        });
+        let hits = backend.ray_hits(seat, &rays).map_err(slot_unknown)?;
+        let distances = hits
+            .iter()
+            .map(|ts| {
+                ts.iter()
+                    .copied()
+                    .filter(|t| *t > 1e-7 && *t <= 8.0 * wire)
+                    .min_by(f64::total_cmp)
+            })
+            .collect::<Option<Vec<_>>>();
+        let Some([x0, x1, z0, z1]) = distances.and_then(|ds| <[f64; 4]>::try_from(ds).ok()) else {
+            return Err(slot_escape(
+                "torsion slot lacks a finished retaining or bearing wall",
+            ));
+        };
+        Ok(Self {
+            frame,
+            walls: [[-x0, x1], [-z0, z1]],
+        })
+    }
+
+    fn witness(
+        &self,
+        backend: &mut impl GeometryBackend,
+        seat: Handle,
+        tip: BBox,
+        leg: wire_ends::Leg,
+        loaded: usize,
+        reach: f64,
+    ) -> Result<Handle, (&'static str, String)> {
+        let [[x0, x1], [z0, z1]] = self.walls;
+        let [xl, yl, zl] = tip.min;
+        let [xh, yh, zh] = tip.max;
+        let r = leg.max_wire_radius;
+        let cap = wire_ends::SlotFit {
+            radial: [x0 - xl, x1 - xh],
+            axial: [z0 - zl, z1 - zh],
+            engagement: leg.min_wire_d / 4.0,
+            throat_max: 0.0,
+            bearing_gap: 0.0,
+        };
+        for limit in leg.capture(cap).map_err(|e| (e.code(), e.to_string()))? {
+            if !limit.passes() {
+                return Err(("E0847", limit.to_string()));
+            }
+        }
+        let wall = 0.015;
+        let along = leg.min_wire_d / 8.0;
+        let across = leg.min_wire_d / 12.0;
+        // A terminal disk's extremum along X can shift slightly along Y/Z
+        // when its tangent tilts. Enlarge the loaded wall witness accordingly.
+        let margin = (r * r - reach.max(0.0).powi(2)).max(0.0).sqrt();
+        let width = across.max(margin);
+        let y0 = yl - along.max(margin);
+        let y1 = yh + along.max(margin);
+        let witnesses = [
+            BBox {
+                min: [x0 - wall, y0, zl - width],
+                max: [x0, y1, zh + width],
+            },
+            BBox {
+                min: [x1, y0, zl - width],
+                max: [x1 + wall, y1, zh + width],
+            },
+            BBox {
+                min: [xl - across, yl - along, z0 - wall],
+                max: [xh + across, yh + along, z0],
+            },
+            BBox {
+                min: [xl - across, yl - along, z1],
+                max: [xh + across, yh + along, z1 + wall],
+            },
+        ];
+        let mut bearing = None;
+        for (i, bounds) in witnesses.into_iter().enumerate() {
+            let [dx, dy, dz] = sub(bounds.max, bounds.min);
+            let probe = box_at(backend, bounds, self.frame).map_err(slot_unknown)?;
+            let volume = backend.common_volume(probe, seat).map_err(slot_unknown)?;
+            if !volume.is_finite() || volume < dx * dy * dz * (1.0 - 1e-7) {
+                return Err(slot_escape(
+                    "torsion slot has an interrupted retaining or bearing wall",
+                ));
+            }
+            if i == loaded {
+                bearing = Some(probe);
+            }
+        }
+        bearing.ok_or(("W0831", "loaded leg wall could not be measured".into()))
+    }
+}
+
+fn slot_unknown(e: crate::geom::GeometryError) -> (&'static str, String) {
+    ("W0831", e.message)
+}
+
+fn slot_escape(message: &str) -> (&'static str, String) {
+    ("E0847", message.to_owned())
+}
+
+fn box_at(
+    backend: &mut impl GeometryBackend,
+    bounds: BBox,
+    frame: Transform,
+) -> crate::geom::GeometryResult<Handle> {
+    let [x, y, z] = sub(bounds.max, bounds.min);
+    let [dx, dy, dz] = bounds.min;
+    let body = backend.box3(x, y, z)?;
+    place(
+        backend,
+        body,
+        &frame.compose(&Transform::translation(dx, dy, dz)),
+    )
+}
+
 fn slot_fit(
     backend: &mut impl GeometryBackend,
     p: &GeneralPose,
@@ -874,91 +1245,37 @@ fn slot_fit(
     marker: Transform,
     [body, seat]: [Handle; 2],
 ) -> Result<wire_ends::SlotFit, (&'static str, String)> {
-    let unknown = |e: crate::geom::GeometryError| ("W0831", e.message);
-    let fail = |message: &str| ("E0847", message.to_owned());
-    let tip = p.frame.apply(leg.tip);
     let axis = p.frame.apply_dir(leg.axis);
     let transverse = marker.apply_dir([1.0, 0.0, 0.0]);
     let load = p.frame.apply_dir(leg.load_dir);
     let projection = dot(load, transverse);
-    if norm(sub(tip, marker.trans)) > SEAT_LINEAR_TOLERANCE {
-        return Err((
-            "E0847",
-            format!(
-                "torsion leg misses its slot target by {:.6} mm",
-                norm(sub(tip, marker.trans))
-            ),
-        ));
-    }
     if norm(sub(marker.z_axis(), axis)) > crate::spring::SEAT_ANGLE_TOLERANCE
         || projection.abs() < 0.25
     {
-        return Err(fail(
+        return Err(slot_escape(
             "leg slot needs axial +Z and transverse walls that oppose its tangential load",
         ));
     }
-    let depth = 2.0 * leg.max_wire_radius;
-    let rays = [transverse, scale(transverse, -1.0), axis, scale(axis, -1.0)]
-        .map(|dir| [tip[0], tip[1], tip[2], dir[0], dir[1], dir[2]]);
-    let hits = backend.ray_hits(seat, &rays).map_err(unknown)?;
-    let distances = hits
-        .iter()
-        .map(|ts| {
-            ts.iter()
-                .copied()
-                .filter(|t| *t > 1e-7 && *t <= 8.0 * depth)
-                .min_by(f64::total_cmp)
-        })
-        .collect::<Option<Vec<_>>>();
-    let Some([r1, r0, z1, z0]) = distances.and_then(|ds| <[f64; 4]>::try_from(ds).ok()) else {
-        return Err(fail(
-            "torsion slot lacks a finished retaining or bearing wall",
-        ));
-    };
-    let frame = Transform {
-        trans: tip,
-        ..marker
-    };
-    let wall = 0.015;
-    let half_depth = leg.min_wire_d / 8.0;
-    let span = 2.0 * half_depth;
-    let half_width = leg.min_wire_d / 12.0;
-    let width = 2.0 * half_width;
-    let witnesses = [
-        ([-r0 - wall, -half_depth, -half_width], [wall, span, width]),
-        ([r1, -half_depth, -half_width], [wall, span, width]),
-        ([-half_width, -half_depth, -z0 - wall], [width, span, wall]),
-        ([-half_width, -half_depth, z1], [width, span, wall]),
-    ];
-    let mut bearing = None;
-    for (i, (origin, [x, y, z])) in witnesses.into_iter().enumerate() {
-        let probe = backend.box3(x, y, z).map_err(unknown)?;
-        let probe = place(
-            backend,
-            probe,
-            &frame.compose(&Transform::translation(origin[0], origin[1], origin[2])),
-        )
-        .map_err(unknown)?;
-        if backend.common_volume(probe, seat).map_err(unknown)? < x * y * z * (1.0 - 1e-6) {
-            return Err(fail(
-                "torsion slot has an interrupted retaining or bearing wall",
-            ));
-        }
-        if i == usize::from(projection > 0.0) {
-            bearing = Some(backend.distance(body, probe).map_err(unknown)?);
-        }
-    }
-    let Some(bearing_gap) = bearing else {
-        return Err(("W0831", "loaded leg wall could not be measured".into()));
-    };
-    // The full wall has zero throat in the load direction over the witnessed
-    // slot span. Withdrawal through the open end is a separate mounting proof.
+    let slot = LegSlot::measure(backend, seat, marker, 2.0 * leg.max_wire_radius)?;
+    let [x, y, z] = marker.inverse().apply(p.frame.apply(leg.tip));
+    let probe = slot.witness(
+        backend,
+        seat,
+        BBox {
+            min: [x, y, z],
+            max: [x, y, z],
+        },
+        leg,
+        usize::from(projection > 0.0),
+        leg.max_wire_radius,
+    )?;
+    let [[x0, x1], [z0, z1]] = slot.walls;
     Ok(wire_ends::SlotFit {
-        radial: [-r0, r1],
-        axial: [-z0, z1],
-        engagement: span,
+        radial: [x0 - x, x1 - x],
+        axial: [z0 - z, z1 - z],
+        engagement: leg.min_wire_d / 4.0,
         throat_max: 0.0,
-        bearing_gap,
+        bearing_gap: backend.distance(body, probe).map_err(slot_unknown)?,
     })
 }
 
